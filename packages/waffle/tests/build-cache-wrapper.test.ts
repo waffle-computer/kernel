@@ -17,7 +17,13 @@ test.skipIf(process.platform === "win32")(
       tool("mountpoint", "exit 0")
       tool("mkdir", "exit 1")
       tool("sccache", 'test "$1" = --stop-server && echo "$SCCACHE_SERVER_UDS"')
-      for (const value of [undefined, "", join(scratch.path, "custom cache")]) {
+      const explicit = join(scratch.path, "custom cache")
+      const cases = [
+        [undefined, "unset"],
+        ["", "unset"],
+        [explicit, explicit],
+      ] as const
+      for (const [value, expected] of cases) {
         const result = spawnSync(
           "bash",
           [
@@ -37,7 +43,7 @@ test.skipIf(process.platform === "win32")(
         )
         expect(result.status, result.stderr).toBe(47)
         const [selected, server, stopped] = result.stdout.trim().split("\n")
-        expect(selected).toBe(value ? value : "unset")
+        expect(selected).toBe(expected)
         expect(server?.startsWith(join(scratch.path, "sc."))).toBe(true)
         expect(stopped).toBe(server)
         expect(readdirSync(scratch.path).some((name) => name.startsWith("sc."))).toBe(false)
