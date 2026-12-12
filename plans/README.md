@@ -28,7 +28,7 @@ Approved (2026-12-10, revised 2026-12-11): [FIFO and socket file types in uutils
 
 Approved (2026-12-10, revised 2026-12-11): [FIFO ends across processes](fifo-ends-across-processes.md): exec, spawn and fork carry a FIFO end; `addopen` close-first, real-program tests and the browser runs remain.
 
-Approved (2026-12-10): [Device mark on open descriptors](device-mark.md), so `fd_fdstat_get` reports devices as character devices from every thread and process, plus the `/dev/full` empty write and device `lseek`.
+[Device descriptors](device-mark.md) now retain their character type across threads and processes. The plan records the separate positional write gap.
 
 Approved (2026-12-11): [`/proc` entries that still differ from Linux](procfs-linux-gaps.md): `readlink` after the reap, `fd/N` mode and size, `exe` size, a zombie's `fd` listing, memory counters, writing `comm`, the controlling terminal, CPU times, thread counts, a fork child's start time, and the machine-wide files' memory, release, CPU count and CPU details.
 

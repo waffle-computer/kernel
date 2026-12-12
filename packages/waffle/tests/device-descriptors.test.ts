@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from "bun:test"
 import { EINVAL, ENOSPC, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
+import { describeResource } from "../core/descriptors.js"
 import { FDFLAG_APPEND } from "../core/fd-flags.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
+import { NodeKinds } from "../core/node-kinds.js"
 import { RIGHT_FD_READ, RIGHT_FD_TELL, RIGHTS_ALL } from "../core/rights.js"
 import { VirtualWhence } from "../core/virtual-cursor.js"
 import { FT_CHAR, FT_FILE, O_CREAT } from "../core/wasi/preview1-flags.js"
 import { allocateTtyTable } from "../proc/tty/table.js"
 import { VfsGuestClient, type GuestClientOptions } from "../vfs/transport/guest-client.js"
+import { VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { atomicHost } from "./fixtures/wasi-atomic-host.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -50,6 +53,37 @@ test("fdstat uses the open descriptor without a kernel request", () => {
   requests.length = 0
   for (const fd of fds) filetype(h, fd)
   expect(requests).toEqual([])
+})
+
+test("an inherited device installed before attach gets its type on first validation", () => {
+  let pending = false
+  const requests: number[] = []
+  class AttachingClient extends VfsGuestClient {
+    constructor(options: GuestClientOptions) {
+      super({ ...options, onRequest: requests.push.bind(requests) })
+    }
+    override readSlotStatus(fd: number) {
+      return pending ? undefined : super.readSlotStatus(fd)
+    }
+  }
+  const h = fixture(AttachingClient)
+  const fd = h.openFd(FULL)
+  const image = atomicHost(h.fs, {})
+  cleanup.push(() => image.wasi.descriptors.dispose())
+  pending = true
+  const handle = h.fs.adoptKernelFd(fd, NodeKinds.FILE)
+  const resource = { kind: NodeKinds.FILE, handle, append: false }
+  image.wasi.descriptors.inherit(fd, {
+    resource,
+    description: describeResource(resource, () => h.fs.release(handle)),
+    rightsBase: RIGHTS_ALL,
+    rightsInheriting: RIGHTS_ALL,
+  })
+  pending = false
+  requests.length = 0
+  expect(filetype(image, fd)).toBe(FT_CHAR)
+  expect(filetype(image, fd)).toBe(FT_CHAR)
+  expect(requests).toEqual([VfsOpcode.DESCRIBE_SLOT])
 })
 
 test("fdstat follows a reopened device through rights changes and slot replacement", () => {

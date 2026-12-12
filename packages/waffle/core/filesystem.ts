@@ -457,6 +457,7 @@ interface SlotGenerationStep {
 
 /** The kernel's exact WASI grant for one slot, valid only for slot generation `generation`. */
 export interface SlotGrantView {
+  readonly characterDevice: boolean
   readonly generation: number
   /** The open description the slot names. */
   readonly descId: number

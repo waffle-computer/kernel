@@ -1,4 +1,5 @@
 import { WasmForkImport, WasmImportModule, WasmJsKind } from "../memory/wasm-format.js"
+import { isCharacterDevice } from "./descriptor-binding.js"
 import { SeekWhence } from "./seek-whence.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
@@ -1145,6 +1146,7 @@ export class Wasi {
         else if (resource.kind === NodeKinds.PIPE) filetype = FT_UNKNOWN
         let fdflags = 0
         if (resource.kind === NodeKinds.FILE) {
+          if (isCharacterDevice(resource)) filetype = FT_CHAR
           const live = this.opts.fs.getFileFlags?.(resource.handle)
           const base = resource.fdflags ?? 0
           fdflags =
@@ -1338,6 +1340,14 @@ export class Wasi {
           this.view().setBigUint64(newOffsetPtr, next, true)
           return SUCCESS
         }
+        if (
+          entry.resource.kind === NodeKinds.DEVICE &&
+          entry.resource.device === SyntheticName.NULL
+        ) {
+          if (whence < 0 || whence >= SEEK_WHENCE.length) return EINVAL
+          this.view().setBigUint64(newOffsetPtr, 0n, true)
+          return SUCCESS
+        }
         if (entry.resource.kind !== NodeKinds.FILE) return ESPIPE
         const mode = SEEK_WHENCE[whence]
         if (!mode) return EINVAL
@@ -1353,6 +1363,10 @@ export class Wasi {
           const offset = tellVirtualFile(resource.virtualFile)
           if (typeof offset === "number") return -offset
           this.view().setBigUint64(ptr, offset, true)
+          return SUCCESS
+        }
+        if (resource.kind === NodeKinds.DEVICE && resource.device === SyntheticName.NULL) {
+          this.view().setBigUint64(ptr, 0n, true)
           return SUCCESS
         }
         if (resource.kind !== NodeKinds.FILE) return ESPIPE

@@ -2474,8 +2474,15 @@ device 0, which no filesystem takes, so they never match a file. Linux instead g
 devices on its own pipe and socket filesystems.
 
 Every devfs device, such as `/dev/null`, `/dev/zero`, `/dev/urandom` or a terminal, reports
-filetype 2 (`CHARACTER_DEVICE`) in `fd_filestat_get`, `path_filestat_get` and its directory entry,
-from the main thread and from a thread alike.
+filetype 2 (`CHARACTER_DEVICE`) in `fd_fdstat_get`, `fd_filestat_get`, `path_filestat_get` and its
+directory entry. Duplicates, sibling threads and processes that inherit the descriptor see the same
+type. The device type alone does not make a descriptor a terminal.
+
+With the required rights, `fd_seek` and `fd_tell` on `/dev/null`, `/dev/zero` and `/dev/full`
+return position zero. A seek accepts a signed offset with any valid origin. An invalid origin
+returns `EINVAL`. A plain `write` to `/dev/full` fails with `ENOSPC` even for zero bytes.
+Preview 1 represents this write with one empty vector. An `fd_write` with no vectors returns
+zero bytes without invoking the device.
 
 Every VFS inode sets bit 2 (`FILESTAT_EXT_BLOCKS`) with its 512-byte block count (0 for empty
 regular files and non-regular VFS inodes). A descriptor with no inode, such as a pipe, terminal

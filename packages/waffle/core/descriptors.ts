@@ -51,6 +51,7 @@ import {
   descriptorHandle,
   grantWithinBinding,
   isPipeEnd,
+  isCharacterDevice,
   isStream,
   matchesForkParentGrant,
   pipeKernelEndpoints,
@@ -58,6 +59,7 @@ import {
   resourceHandle,
   resourceNodeKind,
   resourceWithHandle,
+  syncBindingSnapshot,
   type Binding,
   type ForkTableSnapshot,
 } from "./descriptor-binding.js"
@@ -154,7 +156,13 @@ export function deviceEndpoint(device: DeviceEndpointValue, unit = 0): KernelEnd
 /** Host streams are callbacks in the realm that made them; the kernel marks their slots relay. */
 const HOST_STREAM_ENDPOINT = deviceEndpoint(DeviceEndpoint.HOST_STREAM)
 export type Resource =
-  | { kind: "file"; handle: FileHandle; append: boolean; fdflags?: number }
+  | {
+      kind: "file"
+      handle: FileHandle
+      append: boolean
+      fdflags?: number
+      characterDevice?: boolean
+    }
   | { kind: "directory"; handle: FileHandle }
   | Stream
 
@@ -528,24 +536,6 @@ export class DescriptorTable {
   #hasSiblingInTable(description: OpenDescription): boolean {
     return (mapGet(this.boundDescriptions, description) ?? 0) > 0
   }
-  /** Record the slot identity a binding is bound to; its grant cache starts stale. */
-  #syncSnapshot(binding: Binding, snapshot: SlotCacheSnapshot | undefined): void {
-    if (!snapshot) {
-      binding.slotGen = undefined
-      binding.slotDescId = undefined
-      binding.slotIncarnation = undefined
-      binding.slotKind = undefined
-      binding.endpointId = undefined
-      binding.slotAccess = undefined
-      return
-    }
-    binding.slotGen = GRANT_STALE
-    binding.slotDescId = snapshot.descId
-    binding.slotIncarnation = snapshot.slotIncarnation
-    binding.slotKind = snapshot.slotKind
-    binding.endpointId = snapshot.endpointId
-    binding.slotAccess = snapshot.access
-  }
   /** Take the kernel's exact grant as this binding's rights, close-on-exec and preopen name. */
   #applyGrant(binding: Binding, grant: SlotGrantView): void {
     binding.slotGen = grant.generation
@@ -554,6 +544,9 @@ export class DescriptorTable {
     binding.preopen = grant.preopen
     binding.cloexec = grant.cloexec
     binding.slotAccess = grant.access
+    const resource = binding.resource
+    if (resource.kind === NodeKinds.FILE && isCharacterDevice(resource) !== grant.characterDevice)
+      binding.resource = { ...resource, characterDevice: grant.characterDevice }
   }
   /**
    * Bind `binding` to a kernel slot and ask the kernel to narrow the slot's grant to the rights
@@ -571,7 +564,7 @@ export class DescriptorTable {
     binding.kernelFd = info.kernelFd
     binding.ownsHandle = ownsHandle
     binding.handleReleased = false
-    this.#syncSnapshot(binding, info.snapshot)
+    syncBindingSnapshot(binding, info.snapshot)
     if (!this.#control || !info.snapshot) return 0
     if (info.grant && grantWithinBinding(binding, info.grant)) {
       this.#applyGrant(binding, info.grant)
@@ -1729,7 +1722,7 @@ export class DescriptorTable {
     if (typeof placed === "number") return placed
     if (replaced) this.#forgetHandle(replaced)
     entry.kernelFd = to
-    this.#syncSnapshot(entry, placed.snapshot)
+    syncBindingSnapshot(entry, placed.snapshot)
     if (placed.grant) this.#applyGrant(entry, placed.grant)
     return 0
   }

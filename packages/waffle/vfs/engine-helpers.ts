@@ -1,6 +1,7 @@
 import { isDot, isDotDot, joinPathComponents, parseBytePath, validateEntryName } from "./bytes.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { type OpenIntent, refusesDirectoryOpen } from "../core/control/open-rules.js"
+import { openedDevice } from "./devfs-device.js"
 import type { SharedOfdState, VfsOpenFile } from "./ofd.js"
 import {
   ACCESS_EXEC,
@@ -392,6 +393,7 @@ export function buildSharedOfdState(
     description,
     directory: inode.kind === NodeKinds.DIRECTORY,
     fifo: inode.kind === NodeKinds.FIFO,
+    device: openedDevice(mount.driver, inode),
     append: Boolean(options.append),
     syncOnWrite: Boolean(options.sync),
     offset: 0n,

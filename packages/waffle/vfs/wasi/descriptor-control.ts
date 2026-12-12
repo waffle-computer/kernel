@@ -59,6 +59,7 @@ function toGrantView(description: SlotDescription): SlotGrantView {
     slotIncarnation: description.slotIncarnation,
     cloexec: description.cloexec,
     datagram: description.datagram,
+    characterDevice: description.characterDevice,
     access: description.access,
     rightsBase: description.grant.base,
     rightsInheriting: description.grant.inheriting,

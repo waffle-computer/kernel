@@ -14,6 +14,7 @@
 
 extern char **environ;
 enum { ORDINARY, NULL_DEV, ZERO_DEV, FULL_DEV, RANDOM_DEV, URANDOM_DEV, COUNT };
+enum { STAGED_FD = 40 };
 static const char *paths[COUNT] = {
     "ordinary", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
 };
@@ -69,7 +70,12 @@ static void spawn_child(char *self) {
   }
   pid_t pid;
   int status;
-  check(posix_spawn(&pid, self, NULL, NULL, args, environ) == 0, "posix_spawn");
+  posix_spawn_file_actions_t actions;
+  check(posix_spawn_file_actions_init(&actions) == 0, "file actions");
+  check(posix_spawn_file_actions_addopen(&actions, STAGED_FD, paths[FULL_DEV], O_RDWR, 0) == 0,
+        "addopen");
+  check(posix_spawn(&pid, self, &actions, NULL, args, environ) == 0, "posix_spawn");
+  check(posix_spawn_file_actions_destroy(&actions) == 0, "destroy actions");
   check(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, "child");
 }
 
@@ -100,6 +106,7 @@ int main(int argc, char **argv) {
       check(sscanf(argv[i + 2], "%d,%d,%d", &d->opened, &d->copy, &d->replaced) == 3, "child fds");
     }
     inspect(argv[1]);
+    describe(argv[1], FULL_DEV, "addopen", STAGED_FD, S_IFCHR);
 #ifndef __wasm_atomics__
     // The shared-memory profile cannot replace its image (docs/host-abi.md).
     if (strcmp(argv[1], "child") == 0) {

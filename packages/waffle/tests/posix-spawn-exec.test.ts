@@ -4228,6 +4228,7 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
           directoryWake: false,
           viaCtty: false,
           kernelStatus: false,
+          characterDevice: false,
           directory: true,
           append: false,
         },

@@ -8,8 +8,9 @@ import { mountDefaultEphemeral } from "./fixtures/ephemeral-mounts.js"
 
 test("kernel-backed null always resets the shared cursor", async () => {
   const vfs = new VfsEngine()
-  await mountDefaultEphemeral(vfs, { devfs: new DevfsDriver() })
-  const file = await vfs.openPath("/dev/null", { access: OpenAccess.READWRITE })
+  await mountDefaultEphemeral(vfs)
+  await vfs.mount({ at: "/devices", driver: new DevfsDriver(), createMountPoint: true })
+  const file = await vfs.openPath("/devices/null", { access: OpenAccess.READWRITE })
   try {
     expect(await file.seek(100n, "start")).toBe(0n)
     expect(await file.seek(-1n, "end")).toBe(0n)
