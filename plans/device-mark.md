@@ -1,6 +1,6 @@
 # Device mark on open descriptors
 
-Status: **Implemented** for descriptor type, plain writes, positional writes to `/dev/full` and seeks.
+Status: **Implemented** for descriptor type, plain writes, positional I/O and seeks.
 
 ## Resolution
 
@@ -24,9 +24,9 @@ with its offset. The kernel checks the open file's device policy before calling 
 A regular file completes the empty call locally. An empty positional write cannot clear
 `/proc/self/comm`.
 
-## Remaining gap on the synthetic null device
+## Positional I/O on the synthetic null device
 
-Linux returns zero for `pwrite(fd, "x", 0, 0)` on `/dev/null`. Both pinned libc profiles
-return `ESPIPE` on Waffle. The local null stream fails the descriptor kind check before
-the file write path runs. Resolve this separately at the stream boundary and include
-the null device in the native positional comparison.
+The WASI adapter recognizes the null stream by its device tag after checking rights and
+negative offsets. Within the [supported offset range](../docs/host-abi.md#positioned-reads-and-writes),
+the existing stream reads EOF and discards writes. The native comparison covers empty and
+nonempty calls through duplicates. The shared profile runs them in a sibling thread.
