@@ -17,6 +17,7 @@ import {
 import { join, resolve } from "node:path"
 import { releaseDownload } from "../../../tools/ci-release-download.ts"
 import {
+  functionNames,
   wasiBuildConfiguration,
   wasiSjljLinkFlags,
   wasiSysrootCommand,
@@ -107,7 +108,7 @@ function build(work: string, archive: string): string {
     AR: ar,
     RANLIB: join(config.sdk, "bin/llvm-ranlib"),
     CFLAGS: [target, sysroot, "-O2"].concat(EMULATIONS, config.cFlags).join(" "),
-    LDFLAGS: [target, sysroot, `-L${libs}`].join(" "),
+    LDFLAGS: [target, sysroot, "--no-wasm-opt", `-L${libs}`].join(" "),
     LIBS: ["-lwaffle_sockets"].concat(EMULATION_LIBS, wasiSjljLinkFlags).join(" "),
   }
   execFileSync(join(source, "configure"), CONFIGURE_FLAGS, {
@@ -144,6 +145,9 @@ export async function curlFixture(): Promise<string> {
     const archive = join(work, "curl.tar.xz")
     await download(archive)
     const built = build(work, archive)
+    const module = new WebAssembly.Module(readFileSync(built))
+    if (!functionNames(module).has("_start"))
+      throw new Error("Raw curl link lost its command entry name before caching")
     mkdirSync(join(cache, key), { recursive: true })
     renameSync(built, output)
     return output
