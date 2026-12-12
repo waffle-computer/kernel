@@ -54,6 +54,7 @@ export async function buildThreadFixtures(options: {
         `--target=${target}`,
         `--sysroot=${sysroot.path}`,
         "-pthread",
+        "--no-wasm-opt",
         "-O2",
         "-Wall",
         "-Werror",

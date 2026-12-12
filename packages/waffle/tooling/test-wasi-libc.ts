@@ -16,7 +16,12 @@ import {
   wasiSjljLinkFlags,
   wasiSysrootCommand,
 } from "../../../tools/program-build-tools.ts"
-import { optimizeProgram } from "../../../tools/program-optimize.ts"
+import { readWasiLibcPin, resolveWasiSdk } from "../../../tools/wasi-libc-install.ts"
+import {
+  optimizeProgram,
+  programOptimizerPath,
+  verifyProgramOptimizer,
+} from "../../../tools/program-optimize.ts"
 import { NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
 import {
   verifyLinkedInventoryArtifacts,
@@ -60,11 +65,14 @@ import {
 const selfPath = fileURLToPath(import.meta.url)
 const repo = dirname(dirname(selfPath))
 const monorepoRoot = resolve(repo, "../..")
-const sdk = process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-const defaultWasmOpt = resolve(monorepoRoot, ".build/binaryen-version_133/bin/wasm-opt")
-const wasmOptExecutable =
-  process.env.WASM_OPT ??
-  (existsSync(defaultWasmOpt) ? defaultWasmOpt : "/work/cache/wasm-tools/binaryen/bin/wasm-opt")
+// Imports of the phase helpers and --tool-op children do not need the full toolchain.
+let sdk: string
+let wasmOptExecutable: string
+let wasmtimeExecutable: string
+const wasmtimeVersion = "49.0.3"
+const wasmtimeHint = `Set WASMTIME to Wasmtime ${wasmtimeVersion} or put it on PATH.`
+// Clang would otherwise run an incidental wasm-opt before the scanner and explicit pass.
+const rawLink = "--no-wasm-opt"
 const scratch = process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir()
 let root = ""
 let temporary = ""
@@ -429,6 +437,7 @@ async function buildFixtures(): Promise<void> {
         const args = [
           join(sdk, "bin/clang"),
           "--target=wasm32-wasip1",
+          rawLink,
           "-O2",
           "-Wl,--initial-memory=262144",
           "-Wl,--max-memory=16777216",
@@ -450,6 +459,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wl,--max-memory=268435456",
@@ -462,6 +472,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         "-O2",
         join(repo, "tests/fixtures/wasi-command-guest.c"),
         "-o",
@@ -471,6 +482,7 @@ async function buildFixtures(): Promise<void> {
       await run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wl,--max-memory=268435456",
@@ -504,6 +516,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wall",
@@ -529,6 +542,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wall",
@@ -543,6 +557,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-mexec-model=reactor",
         "-O2",
@@ -610,6 +625,7 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
   const wasm = [
     join(sdk, "bin/clang"),
     "--target=wasm32-wasip1",
+    rawLink,
     `--sysroot=${sysroot}`,
     "-O2",
     "-Wall",
@@ -874,7 +890,7 @@ async function verifySysWaitHeaderAndKillLinks(
       "",
     ].join("\n"),
   )
-  const linkBase = [clang].concat(base, ["-Wl,--max-memory=268435456"])
+  const linkBase = [clang].concat(base, [rawLink, "-Wl,--max-memory=268435456"])
   await run(linkBase.concat([killOnly, processObject, "-o", join(root, "kill-only.wasm")]))
   await run(
     linkBase.concat([processObject, killOnly, "-o", join(root, "kill-only-reordered.wasm")]),
@@ -926,7 +942,7 @@ async function runProcessFixtures(): Promise<void> {
     [],
   )
   const buildersRun = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
+    wasmtimeExecutable,
     "run",
     join(fixtures, "spawn-builders-stock.wasm"),
   ])
@@ -936,7 +952,7 @@ async function runProcessFixtures(): Promise<void> {
     new Uint8Array(readFileSync(join(fixtures, "libc-spawn-startup-obs.wasm"))),
   )
   const control = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
+    wasmtimeExecutable,
     "run",
     "--dir",
     `${root}::/`,
@@ -1005,6 +1021,7 @@ async function buildNativeComparedFixtures(sysroot: string, commandCwdObject: st
       [
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wall",
@@ -1057,7 +1074,12 @@ async function buildSplitLtoSjljFixtures(sysroot: string): Promise<void> {
     ]),
   )
   const link = (flags: readonly string[], output: string) =>
-    run([clang].concat(target, ["-Wl,--max-memory=268435456", object], flags, ["-o", output]))
+    run(
+      [clang].concat(target, [rawLink, "-Wl,--max-memory=268435456", object], flags, [
+        "-o",
+        output,
+      ]),
+    )
 
   await link(wasiSjljLinkFlags, join(root, `${sjljFixture}.wasm`))
   const withoutExnref = wasiSjljLinkFlags.filter(
@@ -1088,13 +1110,7 @@ async function verifySplitLtoSjljFixtures(): Promise<void> {
   assert.ok(await hasExceptionTag(guest, bytes), "the -flto setjmp guest has no exception tag")
   rewriteInterrupts(bytes)
   // A second engine runs the exnref longjmp round trip before the browser runs.
-  const wasmtime = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
-    "run",
-    "-W",
-    "exceptions=y",
-    guest,
-  ])
+  const wasmtime = await capture([wasmtimeExecutable, "run", "-W", "exceptions=y", guest])
   assertCompleted(wasmtime)
   assert.equal(
     wasmtime.stdout,
@@ -1192,11 +1208,7 @@ async function runSteppedResetHandler(path: string): Promise<void> {
 
 // Linked without waffle-command-cwd.o or a signal call, abort stays a trap on a stock WASI host.
 async function runAbortGuest(path: string): Promise<void> {
-  const result = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
-    "run",
-    path,
-  ])
+  const result = await capture([wasmtimeExecutable, "run", path])
   assert.equal(result.stopped, false, `abort guest stopped before completion\n${result.stderr}`)
   assert.notEqual(result.exitCode, 0, "abort returned")
   assert.match(result.stderr, /unreachable/, "abort did not trap")
@@ -1206,8 +1218,8 @@ async function proveCommandStaging(sysroot: string, commandCwdObject: string) {
   const common = [
     join(sdk, "bin/clang"),
     "--target=wasm32-wasip1",
+    rawLink,
     `--sysroot=${sysroot}`,
-    "--no-wasm-opt",
     "-O2",
     "-Wl,--max-memory=268435456",
     join(repo, "tests/fixtures/command-cwd-guest.c"),
@@ -1345,14 +1357,7 @@ async function runHostVerification(): Promise<void> {
     () => runNativeSignalCases(),
     () => runSteppedResetHandler(join(fixtures, "signal-guest.wasm")),
     () => runAbortGuest(join(fixtures, "abort-guest.wasm")),
-    () =>
-      run([
-        process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
-        "run",
-        "--dir",
-        `${root}::/`,
-        join(fixtures, "patched.wasm"),
-      ]),
+    () => run([wasmtimeExecutable, "run", "--dir", `${root}::/`, join(fixtures, "patched.wasm")]),
     () =>
       // A second stock host proves that the patch adds no Waffle-only import requirement.
       run([
@@ -1372,12 +1377,11 @@ async function runHostVerification(): Promise<void> {
       ]),
     () => runProcessFixtures(),
     async () => {
-      const wasmtime = process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime"
       for (const [file, expectedOut] of [
         ["libc-sockets-stock.wasm", "libc-sockets-stock: ok\n"],
         ["libc-sockets-gc-unused.wasm", "libc-sockets-gc: ok\n"],
       ] as const) {
-        const res = await capture([wasmtime, "run", join(fixtures, file)])
+        const res = await capture([wasmtimeExecutable, "run", join(fixtures, file)])
         assertCompleted(res)
         assert.equal(res.stdout, expectedOut, file)
       }
@@ -1455,6 +1459,12 @@ async function runVerificationPhase(): Promise<void> {
 }
 
 async function runSetupPhase(): Promise<void> {
+  const version = await capture([wasmtimeExecutable, "--version"])
+  assert.ok(
+    version.exitCode === 0 &&
+      version.stdout.trim().split(/\s+/, 2).join(" ") === `wasmtime ${wasmtimeVersion}`,
+    wasmtimeHint,
+  )
   verifyWasiCommandStartupInventory(monorepoRoot)
   if (fixtures === root) await buildFixtures()
   else console.log(`Using cached wasi-libc fixtures: ${fixtures}`)
@@ -1539,6 +1549,12 @@ async function runSetupPhase(): Promise<void> {
 }
 
 async function runMain(): Promise<void> {
+  sdk = resolveWasiSdk(readWasiLibcPin(repo)).sdk
+  const wasmtime = Bun.which(process.env.WASMTIME ?? "wasmtime")
+  if (!wasmtime) throw new Error(wasmtimeHint)
+  wasmtimeExecutable = wasmtime
+  wasmOptExecutable = programOptimizerPath(monorepoRoot, process.env, { searchPath: true })
+  verifyProgramOptimizer(wasmOptExecutable)
   root = mkdtempSync(join(scratch, "waffle-preopen-test-"))
   temporary = join(root, "tmp")
   mkdirSync(temporary)

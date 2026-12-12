@@ -5,6 +5,7 @@
 //   WAFFLIFY_THREADED_FIXTURE=OUTDIR \
 //     cargo test --manifest-path crates/Cargo.toml -p wafflify --lib threaded -- --include-ignored
 //
+// With no overrides, the SDK and pinned optimizer can also come from PATH.
 // OUTDIR must not exist. It receives `linked.wasm` from the pinned threads sysroot and LTO, and
 // `optimized.wasm`, the same module after the production wasm-opt pass. The link writes its
 // map, input trace, archive extraction reasons, collected sections and the resolution of the
@@ -27,7 +28,11 @@ import {
   verifyWasiGuest,
   wasiBuildConfiguration,
 } from "./program-build-tools.ts"
-import { optimizeProgram, programCOptimizationFlags } from "./program-optimize.ts"
+import {
+  optimizeProgram,
+  programCOptimizationFlags,
+  programOptimizerPath,
+} from "./program-optimize.ts"
 
 const root = resolve(import.meta.dirname, "..")
 const waffle = resolve(root, "packages/waffle")
@@ -173,12 +178,13 @@ function link(command: string, args: readonly string[]) {
 }
 
 async function build(output: string) {
-  const sdk = realpathSync(process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux")
+  const executable = programOptimizerPath(root, process.env, { searchPath: true })
   const sysroot = await pinnedFixtureSysroot(WASI_THREADS_TARGET, undefined)
   const config = wasiBuildConfiguration(
     { root, waffle, target: WASI_THREADS_TARGET },
     { commandCwd: true },
   )
+  const sdk = realpathSync(config.sdk)
   assert.equal(realpathSync(config.sysroot), sysroot.path, "sysroot path changed")
   const paths = new Map([
     [output, Placeholder.Out],
@@ -196,6 +202,7 @@ async function build(output: string) {
     join(dirname(config.processObject), "waffle-continuation-fork.o"),
   ]
   const linkFlags = config.cLinkFlags.concat(
+    "--no-wasm-opt",
     "-Wl,--import-memory",
     "-Wl,--shared-memory",
     `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
@@ -222,12 +229,15 @@ async function build(output: string) {
     const file = join(output, name)
     writeFileSync(file, relativize(readFileSync(file, "utf8"), paths))
   }
-  const derivation = optimizeProgram({
-    source: linked,
-    destination: join(output, Output.Optimized),
-    verifyInput: (path) => verifyFixture(path),
-    verify: (path) => verifyFixture(path),
-  })
+  const derivation = optimizeProgram(
+    {
+      source: linked,
+      destination: join(output, Output.Optimized),
+      verifyInput: (path) => verifyFixture(path),
+      verify: (path) => verifyFixture(path),
+    },
+    { executable },
+  )
   const version = (tool: string) => relativize(run(join(sdk, "bin", tool), ["--version"]), paths)
   const identity = (name: string) => {
     const bytes = readFileSync(join(output, name))

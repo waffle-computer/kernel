@@ -15,6 +15,7 @@ import {
 import { dirname, resolve } from "node:path"
 import { test, type TestContext } from "node:test"
 import { pathToFileURL } from "node:url"
+import { writeFixtureSdk } from "./wasi-sjlj-flags-fixture.ts"
 import { programToolSources } from "../packages/waffle/tooling/program-tools-package.ts"
 import { programBytesIdentity, validateProgramDerivation } from "./program-derivation.ts"
 import { stageProgram, stripWasmNames } from "./program-build-tools.ts"
@@ -143,7 +144,7 @@ function createDisassemblerStub(context: TestContext): string {
   mkdirSync(parent, { recursive: true })
   const sdk = mkdtempSync(resolve(parent, "name-section-sdk-"))
   context.after(() => rmSync(sdk, { recursive: true, force: true }))
-  mkdirSync(resolve(sdk, "bin"), { recursive: true })
+  writeFixtureSdk(sdk)
   const objdump = resolve(sdk, "bin/llvm-objdump")
   writeFileSync(
     objdump,
@@ -159,8 +160,8 @@ esac
 }
 
 function withDisassemblerStub(context: TestContext): void {
-  const current = process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-  if (existsSync(resolve(current, "bin/llvm-objdump"))) return
+  const current = process.env.WASI_SDK_PATH
+  if (current && existsSync(resolve(current, "bin/llvm-objdump"))) return
   const previous = process.env.WASI_SDK_PATH
   context.after(() => {
     if (previous === undefined) delete process.env.WASI_SDK_PATH

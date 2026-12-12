@@ -2,15 +2,18 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+  accessSync,
+  constants,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, delimiter, dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { releaseDownload } from "./ci-release-download.ts"
 import { readDeterministicTarGzEntries } from "./tar-gz.ts"
@@ -228,19 +231,51 @@ export function hasSysrootOutputs(
   })
 }
 
-export function assertWasiSdkMatchesPin(sdk: string, pin: WasiLibcPin): string {
-  const versionPath = resolve(sdk, "VERSION")
-  const version = readFileSync(versionPath, "utf8")
-  const lines = version.split("\n")
-  if (
-    !lines.includes(pin.wasiSdkVersion) ||
-    !lines.includes(`wasi-libc: ${pin.wasiSdkLibcRevision}`)
-  ) {
-    throw new Error(
-      `WASI_SDK_PATH must name wasi-sdk ${pin.wasiSdkVersion} with wasi-libc ${pin.wasiSdkLibcRevision}`,
-    )
+function sdkVersion(sdk: string): string | undefined {
+  const compiler = resolve(sdk, "bin/clang")
+  try {
+    accessSync(compiler, constants.X_OK)
+    const version = resolve(sdk, "VERSION")
+    if (!statSync(compiler).isFile() || !statSync(version).isFile()) return
+    return readFileSync(version, "utf8")
+  } catch {
+    return
   }
-  return version
+}
+
+/** Ignore system clang installations. An explicit SDK must never fall through to PATH. */
+export function findWasiSdk(pin: WasiLibcPin, env: NodeJS.ProcessEnv = process.env) {
+  const roots = env.WASI_SDK_PATH
+    ? [resolve(env.WASI_SDK_PATH)]
+    : (env.PATH ?? "")
+        .split(delimiter)
+        .filter((entry) => basename(entry) === "bin")
+        .map(dirname)
+  for (const root of roots) {
+    const sdk = resolve(root)
+    const version = sdkVersion(sdk)
+    if (!version) continue
+    const lines = version.split("\n")
+    if (
+      lines.includes(pin.wasiSdkVersion) &&
+      lines.includes(`wasi-libc: ${pin.wasiSdkLibcRevision}`)
+    )
+      return { sdk, version }
+  }
+  if (env.WASI_SDK_PATH) throw sdkError(pin, env.WASI_SDK_PATH)
+}
+
+function sdkError(pin: WasiLibcPin, path?: string): Error {
+  const reason = path ? `Invalid SDK at ${path}. ` : ""
+  return new Error(
+    `${reason}Set WASI_SDK_PATH to wasi-sdk ${pin.wasiSdkVersion} with wasi-libc ${pin.wasiSdkLibcRevision} (VERSION and executable bin/clang), or unset WASI_SDK_PATH and put that SDK's bin directory on PATH.`,
+  )
+}
+
+export function resolveWasiSdk(pin: WasiLibcPin, env: NodeJS.ProcessEnv = process.env) {
+  const match = findWasiSdk(pin, env)
+  if (!match) throw sdkError(pin)
+  return match
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -367,8 +402,7 @@ export async function installWasiLibcSysroot(
   const output = resolve(destination)
   assert.ok(!lstatOrNull(output), `Sysroot output path already exists: ${output}`)
   const pin = readWasiLibcPin(waffleRoot)
-  const sdk = resolve(env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux")
-  assertWasiSdkMatchesPin(sdk, pin)
+  resolveWasiSdk(pin, env)
 
   const sysroot = pin.sysroots[target]
   const tarballBytes = await loadVerifiedTarballBytes(sysroot, env, options)

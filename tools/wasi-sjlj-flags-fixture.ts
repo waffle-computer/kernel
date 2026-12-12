@@ -23,6 +23,12 @@ export const expectedSjljLinkFlags = [
 
 const workspaceRoot = resolve(import.meta.dirname, "..")
 
+export function writeFixtureSdk(sdk: string) {
+  mkdirSync(resolve(sdk, "bin"), { recursive: true })
+  writeFileSync(resolve(sdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFileSync(resolve(sdk, "bin/clang"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+}
+
 export interface ReceiptedWasiRecipeOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly extraLibraries?: readonly string[]
@@ -38,8 +44,7 @@ export function createReceiptedWasiRecipe(options: ReceiptedWasiRecipeOptions = 
   mkdirSync(scratchParent, { recursive: true })
   const root = mkdtempSync(resolve(scratchParent, "waffle-wasi-recipe-"))
   const sdk = resolve(root, "sdk")
-  mkdirSync(sdk, { recursive: true })
-  writeFileSync(resolve(sdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFixtureSdk(sdk)
   const recipe: WasiBuildRecipe = {
     root,
     waffle: resolve(workspaceRoot, "packages/waffle"),

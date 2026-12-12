@@ -45,7 +45,7 @@ import {
 } from "./program-preparation.ts"
 import { verifyForkProfile, type ForkProfileVerification } from "./program-fork-verifier.ts"
 import {
-  assertWasiSdkMatchesPin,
+  resolveWasiSdk,
   DEFAULT_WASI_TARGET,
   hasSysrootOutputs,
   parseWasiTarget,
@@ -192,8 +192,7 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
   const env = recipeEnvironment(recipe)
   const target = recipe.target ?? wasiTarget
   const pin = readWasiLibcPin(waffle)
-  const sdk = resolve(env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux")
-  const version = assertWasiSdkMatchesPin(sdk, pin)
+  const { sdk, version } = resolveWasiSdk(pin, env)
   const builder = resolve(waffle, "scripts/build-wasi-libc.sh")
   const pinPath = resolve(waffle, "scripts/wasi-libc.json")
   const identity = createHash("sha256")
@@ -838,13 +837,9 @@ export function functionNames(module: WebAssembly.Module): Map<string, number> {
 
 // Inspect final guest code, not just imports or compiler command lines. The stock
 // scanner imports fdstat too, but never calls it from preopen discovery.
-function verifyPatchedScanner(path: string, sdk: string, names: Map<string, number>) {
+function verifyPatchedScanner(path: string, disassemble: Disassemble, names: Map<string, number>) {
   const scanner = "__wasilibc_populate_preopens"
-  const disassembly = execFileSync(
-    resolve(sdk, "bin/llvm-objdump"),
-    [`--disassemble-symbols=${scanner}`, path],
-    { encoding: "utf8", timeout: 60_000 },
-  )
+  const disassembly = disassemble(scanner)
   for (const syscall of ["__wasi_fd_prestat_get", "__wasi_fd_fdstat_get"]) {
     const index = names.get(syscall)
     assert.notEqual(index, undefined, `${path}: missing ${syscall}`)
@@ -1013,11 +1008,35 @@ function verifyProgramMemory(
   return `shared ${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
 }
 
-function disassembleSymbol(path: string, sdk: string, symbol: string): string {
-  return execFileSync(resolve(sdk, "bin/llvm-objdump"), [`--disassemble-symbols=${symbol}`, path], {
-    encoding: "utf8",
-    timeout: 60_000,
-  })
+// Source tools live in tools/, packaged tools in [dist/]tooling/program/.
+function verificationSdk(): string {
+  const directory = dirname(helper)
+  const root =
+    basename(directory) === "tools"
+      ? resolve(directory, "../packages/waffle")
+      : resolve(directory, "../..")
+  const waffle = basename(root) === "dist" ? dirname(root) : root
+  return resolveWasiSdk(readWasiLibcPin(waffle)).sdk
+}
+
+type Disassemble = (symbol: string) => string
+
+function guestDisassembler(path: string, sdk?: string): Disassemble {
+  return (symbol) => {
+    sdk ??= verificationSdk()
+    const tool = resolve(sdk, "bin/llvm-objdump")
+    try {
+      return execFileSync(tool, [`--disassemble-symbols=${symbol}`, path], {
+        encoding: "utf8",
+        timeout: 60_000,
+      })
+    } catch (cause) {
+      throw new Error(
+        `Cannot disassemble ${symbol} in ${path} with ${tool}. Check WASI_SDK_PATH.`,
+        { cause },
+      )
+    }
+  }
 }
 
 function firstCallOffset(disassembly: string, functionIndex: number): number {
@@ -1050,7 +1069,7 @@ function verifyOrderInStart(
 
 function verifySharedCommandCwd(
   path: string,
-  sdk: string,
+  disassemble: Disassemble,
   module: WebAssembly.Module,
   names: Map<string, number>,
   cwdImportIndex: number,
@@ -1079,7 +1098,7 @@ function verifySharedCommandCwd(
     undefined,
     `${path}: missing __wasilibc_set_initial_cwd function name; shared libc setter was not linked`,
   )
-  const startDisassembly = disassembleSymbol(path, sdk, "_start")
+  const startDisassembly = disassemble("_start")
   const hookOffset = firstCallOffset(startDisassembly, hookIndex!)
   assert.notEqual(
     hookOffset,
@@ -1087,7 +1106,7 @@ function verifySharedCommandCwd(
     `${path}: _start does not call __waffle_init_command_cwd; shared startup was not linked`,
   )
   verifyOrderInStart(path, names, startDisassembly, hookOffset, "__wasm_call_ctors")
-  const hookDisassembly = disassembleSymbol(path, sdk, "__waffle_init_command_cwd")
+  const hookDisassembly = disassemble("__waffle_init_command_cwd")
   const cwdCallOffset = firstCallOffset(hookDisassembly, cwdImportIndex)
   assert.notEqual(
     cwdCallOffset,
@@ -1198,7 +1217,7 @@ function verifyRequiredImports(
 
 function verifyCommandCwd(
   path: string,
-  sdk: string,
+  disassemble: Disassemble,
   module: WebAssembly.Module,
   names: Map<string, number>,
   mode?: CommandCwdVerification,
@@ -1218,7 +1237,7 @@ function verifyCommandCwd(
     verifyNoLibcProfileImports(path, module)
     return
   }
-  verifySharedCommandCwd(path, sdk, module, names, cwdImportIndex)
+  verifySharedCommandCwd(path, disassemble, module, names, cwdImportIndex)
 }
 
 /** The one `runtime_proc` import `__waffle_abort` needs: RAISE, then ABORT. */
@@ -1295,7 +1314,7 @@ export function verifyStandaloneWasiModule(path: string, options: StandaloneWasi
 }
 
 export function verifyWasiGuest(path: string, options: WasiGuestVerification = {}) {
-  const sdk = options.sdk ?? process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
+  const disassemble = guestDisassembler(path, options.sdk)
   const bytes = readFileSync(path)
   const module = new WebAssembly.Module(bytes)
   assertNoRetiredRuntimeFsImports(path, module)
@@ -1310,9 +1329,9 @@ export function verifyWasiGuest(path: string, options: WasiGuestVerification = {
     imports.some(
       (entry) => entry.module === WasmImportModule.WasiPreview1 && entry.name === "fd_prestat_get",
     )
-  if (hasScanner) verifyPatchedScanner(path, sdk, names)
+  if (hasScanner) verifyPatchedScanner(path, disassemble, names)
   else verifyMissingScanner(path, module, names, options.filesystemAdapter)
-  verifyCommandCwd(path, sdk, module, names, options.commandCwd)
+  verifyCommandCwd(path, disassemble, module, names, options.commandCwd)
   verifyRequiredImports(path, imports, options.requiredImports)
   // A Waffle command link resolves abort's SIGABRT hook whenever abort is linked.
   const commandAbort = options.commandCwd === VerificationMode.Shared && names.has("abort")

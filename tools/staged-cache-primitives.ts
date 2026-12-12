@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path"
 import { YAML } from "bun"
 import { wasiBuildConfiguration } from "./program-build-tools.ts"
 import {
+  programOptimizerPath,
   programOptimizationEnvironment,
   programOptimizationFlags,
   programOptimizationPolicy,
@@ -448,9 +449,7 @@ export function measureWasiSdk(root: string, env: NodeJS.ProcessEnv): WasiSdkFin
 }
 
 export function measureWasmOpt(root: string, env: NodeJS.ProcessEnv): WasmOptFingerprint {
-  const wasmOptPath = realpathSync(
-    resolve(env.WASM_OPT ?? resolve(root, ".build/binaryen-version_133/bin/wasm-opt")),
-  )
+  const wasmOptPath = programOptimizerPath(root, env)
   const wasmOptVersion = execFileSync(wasmOptPath, ["--version"], {
     cwd: root,
     env: programOptimizationEnvironment,
