@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { wasiBuildConfiguration } from "../../../../tools/program-build-tools.ts"
+import { functionNames, wasiBuildConfiguration } from "../../../../tools/program-build-tools.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
@@ -43,29 +43,34 @@ async function compile(directory: string, signal: AbortSignal) {
   for (const [program, modes] of Object.entries(cases)) {
     const input = join(import.meta.dir, program + ".c")
     const flags = ["-O2", "-pthread", "-Wall", "-Werror", input]
-    const wasm = program + ".wasm"
+    const wasmPath = program + ".wasm"
     await invoke(["cc"].concat(flags, ["-o", program]), directory, 0, signal)
+    // Keep the fixture raw even when Clang finds Binaryen on PATH.
     await invoke(
       [config.linker, `--target=${target}`, `--sysroot=${sysroot}`].concat(flags, [
+        "--no-wasm-opt",
         "-Wl,--import-memory",
         "-Wl,--shared-memory",
         "-Wl,--max-memory=1073741824",
         config.commandCwdObject,
         config.processObject,
         "-o",
-        wasm,
+        wasmPath,
       ]),
       directory,
       0,
       signal,
     )
+    const wasm = new Uint8Array(readFileSync(join(directory, wasmPath)))
+    if (!functionNames(new WebAssembly.Module(wasm)).has("wasi_thread_start"))
+      throw new Error(`${program}: raw pthread link lost its thread entry name`)
     const oracle: Oracle[] = []
     for (const [mode, code] of Object.entries(modes)) {
       const stdout = await invoke([join(directory, program), mode], directory, code, signal)
       if (!stdout.length) throw new Error(`Missing Linux output for ${mode}`)
       oracle.push({ mode, code, stdout })
     }
-    fixtures.push({ program, wasm: new Uint8Array(readFileSync(join(directory, wasm))), oracle })
+    fixtures.push({ program, wasm, oracle })
   }
   return fixtures
 }
