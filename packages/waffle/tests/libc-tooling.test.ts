@@ -216,6 +216,23 @@ for (const missing of [["node"], ["python3"], ["timeout"], ["node", "timeout"]])
     }
   })
 
+toolingTest("libc installation rejects an invalid SDK before reading the archive", async () => {
+  const f = fixture()
+  try {
+    const output = join(f.root, "output")
+    const env = { PATH: join(f.root, "sdk/bin"), WAFFLE_WASI_LIBC_ARCHIVE: join(f.root, "absent") }
+    for (const sdk of [join(f.root, "missing"), join(f.root, "sdk")]) {
+      writeFileSync(join(f.root, "sdk/VERSION"), "34.0\nwasi-libc: wrong\n")
+      await expect(
+        installWasiLibcSysroot(repo, output, { ...env, WASI_SDK_PATH: sdk }),
+      ).rejects.toThrow(/WASI_SDK_PATH.*wasi-sdk 34.0/)
+    }
+    expect(existsSync(output)).toBe(false)
+  } finally {
+    f.cleanup()
+  }
+})
+
 toolingTest("standalone libc build leaves no partial output on failure", async () => {
   const f = fixture()
   try {

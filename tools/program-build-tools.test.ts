@@ -23,7 +23,11 @@ import {
   type WasiBuildRecipe,
 } from "./program-build-tools.ts"
 import { wasiSysrootOutputs } from "./wasi-libc-install.ts"
-import { expectedSjljCompileFlags, expectedSjljLinkFlags } from "./wasi-sjlj-flags-fixture.ts"
+import {
+  expectedSjljCompileFlags,
+  expectedSjljLinkFlags,
+  writeFixtureSdk,
+} from "./wasi-sjlj-flags-fixture.ts"
 
 const realPinJson = readFileSync(
   resolve(import.meta.dirname, "../packages/waffle/scripts/wasi-libc.json"),
@@ -57,7 +61,7 @@ function fixture(run: (root: string, recipe: WasiBuildRecipe) => void) {
       mkdirSync(dirname(resolve(root, path)), { recursive: true })
       writeFileSync(resolve(root, path), contents)
     }
-    put("sdk/VERSION", "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+    writeFixtureSdk(resolve(root, "sdk"))
     put("waffle/scripts/wasi-libc.json", realPinJson)
     put("waffle/scripts/build-wasi-libc.sh", fixtureBuilderScript())
     run(root, {
@@ -253,7 +257,7 @@ test("an interrupted cold sysroot build publishes nothing and the next build rec
   let childPid: number | undefined
   try {
     const startedMarker = resolve(root, "started")
-    put("sdk/VERSION", "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+    writeFixtureSdk(resolve(root, "sdk"))
     put("waffle/scripts/wasi-libc.json", realPinJson)
     put(
       "waffle/scripts/build-wasi-libc.sh",
@@ -348,7 +352,7 @@ test("killing only the JS helper preserves a live Bash writer's staging dir unti
       mkdirSync(dirname(full), { recursive: true })
       writeFileSync(full, contents)
     }
-    put("sdk/VERSION", "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+    writeFixtureSdk(resolve(root, "sdk"))
     put("waffle/scripts/wasi-libc.json", realPinJson)
     put(
       "waffle/scripts/build-wasi-libc.sh",
@@ -525,6 +529,32 @@ test("unreceipted output is neither reused nor deleted", () => {
     writeFileSync(resolve(config.sysroot, "owner-data"), "preserve")
     assert.throws(() => wasiBuildEnvironment(recipe, ".build/guest"))
     assert.equal(readFileSync(resolve(config.sysroot, "owner-data"), "utf8"), "preserve")
+  })
+})
+
+test("SDK discovery uses the recipe PATH and keeps explicit configuration authoritative", () => {
+  fixture((root, recipe) => {
+    const sdk = resolve(root, "sdk")
+    const other = resolve(root, "other")
+    writeFixtureSdk(other)
+    const env = { PATH: resolve(other, "bin") }
+    const configured = wasiBuildConfiguration(recipe)
+    const discovered = wasiBuildConfiguration({ ...recipe, env })
+    assert.equal(discovered.sdk, other)
+    assert.notEqual(discovered.identity, configured.identity)
+    assert.equal(
+      wasiBuildConfiguration({ ...recipe, env: { ...env, WASI_SDK_PATH: sdk } }).identity,
+      configured.identity,
+    )
+    const hint = /WASI_SDK_PATH.*wasi-sdk 34.0.*wasi-libc.*bin\/clang.*PATH/
+    assert.throws(() => wasiBuildConfiguration({ ...recipe, env: {} }), hint)
+    rmSync(resolve(sdk, "bin/clang"))
+    assert.throws(
+      () => wasiBuildConfiguration({ ...recipe, env: { ...env, WASI_SDK_PATH: sdk } }),
+      hint,
+    )
+    rmSync(resolve(other, "VERSION"))
+    assert.throws(() => wasiBuildConfiguration({ ...recipe, env }), hint)
   })
 })
 

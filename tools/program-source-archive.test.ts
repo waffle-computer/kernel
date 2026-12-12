@@ -18,7 +18,7 @@ import { pathToFileURL } from "node:url"
 import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
 import { collectPackageSpdxClosure } from "./program-license-closure.ts"
 import { wasiLibcNotices } from "./program-notices.ts"
-import { readWasiLibcPin } from "./wasi-libc-install.ts"
+import { findWasiSdk, readWasiLibcPin, resolveWasiSdk } from "./wasi-libc-install.ts"
 import {
   buildCorrespondingSourceArchive,
   createDeterministicTarGz,
@@ -2500,196 +2500,199 @@ describe("content-addressed corresponding source archive", () => {
     )
   }, 60_000)
 
-  test("cold offline reconstruction rebuilds a real libc-linked C guest byte-for-byte with network disabled", async () => {
-    const sdkPath =
-      process.env.WASI_SDK_PATH ??
-      (existsSync("/work/cache/wasi-sdk-34.0-x86_64-linux/VERSION")
-        ? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-        : "")
-    expect(existsSync(resolve(sdkPath, "bin/clang"))).toBe(true)
+  const pin = readWasiLibcPin(resolve(repository, "packages/waffle"))
+  const skipOffline = !process.env.CI && !findWasiSdk(pin)
+  if (skipOffline)
+    console.warn("Skipping offline C reconstruction. Set WASI_SDK_PATH to wasi-sdk 34.0.")
+  const offline = test.skipIf(skipOffline)
+  offline(
+    "cold offline reconstruction rebuilds a real libc-linked C guest byte-for-byte with network disabled",
+    async () => {
+      const { sdk: sdkPath } = resolveWasiSdk(pin)
 
-    const commit = git(repository, ["rev-parse", "HEAD"])
-    const payloads = await ensurePinnedUpstreamPayloads(repository, commit, "packages/sed", [], {
-      download: false,
-    })
-    const pin = readWasiLibcPin(resolve(repository, "packages/waffle"))
-    const sysrootPayload = payloads.find(
-      (item) => item.expectedSha256 === pin.sysroots["wasm32-wasip1"].sha256,
-    )
-    expect(sysrootPayload).toBeDefined()
+      const commit = git(repository, ["rev-parse", "HEAD"])
+      const payloads = await ensurePinnedUpstreamPayloads(repository, commit, "packages/sed", [], {
+        download: false,
+      })
+      const sysrootPayload = payloads.find(
+        (item) => item.expectedSha256 === pin.sysroots["wasm32-wasip1"].sha256,
+      )
+      expect(sysrootPayload).toBeDefined()
 
-    // Build the reference C guest against the pinned prebuilt sysroot.
-    const refWork = resolve(scratch, "c-guest-ref")
-    const refSysroot = resolve(refWork, "sysroot")
-    const refScratch = resolve(refWork, "scratch")
-    mkdirSync(refScratch, { recursive: true })
-    execFileSync(
-      "bash",
-      [resolve(repository, "packages/waffle/scripts/build-wasi-libc.sh"), refSysroot],
-      {
-        cwd: repository,
-        env: {
-          ...process.env,
-          WASI_SDK_PATH: sdkPath,
-          WASI_LIBC_SCRATCH_ROOT: refScratch,
-          WAFFLE_WASI_LIBC_ARCHIVE: sysrootPayload!.path,
-          CI_RELEASE_CACHE: "",
-          GITHUB_ACTIONS: "true",
-          GITHUB_TOKEN: "",
-        },
-        stdio: "pipe",
-      },
-    )
-    const guestSource = readFileSync(
-      resolve(repository, "packages/waffle/tests/fixtures/command-cwd-guest.c"),
-      "utf8",
-    )
-    const compileGuest = (sourceFile: string, sysrootDir: string, outWasm: string) => {
+      // Build the reference C guest against the pinned prebuilt sysroot.
+      const refWork = resolve(scratch, "c-guest-ref")
+      const refSysroot = resolve(refWork, "sysroot")
+      const refScratch = resolve(refWork, "scratch")
+      mkdirSync(refScratch, { recursive: true })
       execFileSync(
-        resolve(sdkPath, "bin/clang"),
-        [
-          "--target=wasm32-wasip1",
-          `--sysroot=${sysrootDir}`,
-          "-Oz",
-          `-ffile-prefix-map=${resolve(sourceFile, "..")}=/guest`,
-          `-ffile-prefix-map=${sysrootDir}=/sysroot`,
-          "-Wl,--build-id=none",
-          sourceFile,
-          resolve(sysrootDir, "lib/wasm32-wasip1/waffle-command-cwd.o"),
-          "-o",
-          outWasm,
-        ],
+        "bash",
+        [resolve(repository, "packages/waffle/scripts/build-wasi-libc.sh"), refSysroot],
         {
-          env: { ...process.env, SOURCE_DATE_EPOCH: "0", LC_ALL: "C", TZ: "UTC" },
+          cwd: repository,
+          env: {
+            ...process.env,
+            WASI_SDK_PATH: sdkPath,
+            WASI_LIBC_SCRATCH_ROOT: refScratch,
+            WAFFLE_WASI_LIBC_ARCHIVE: sysrootPayload!.path,
+            CI_RELEASE_CACHE: "",
+            GITHUB_ACTIONS: "true",
+            GITHUB_TOKEN: "",
+          },
           stdio: "pipe",
         },
       )
-    }
-    const refC = resolve(refWork, "guest.c")
-    const refWasmPath = resolve(refWork, "guest.wasm")
-    writeFileSync(refC, guestSource)
-    compileGuest(refC, refSysroot, refWasmPath)
-    const refWasmBytes = readFileSync(refWasmPath)
-
-    // Create a self-contained git repo with the real Waffle pin/installer + this C guest.
-    const repo = resolve(scratch, "c-guest-repo")
-    const pkgDir = resolve(repo, "packages/c-guest")
-    mkdirSync(resolve(pkgDir, "src"), { recursive: true })
-    mkdirSync(resolve(pkgDir, "dist"), { recursive: true })
-    for (const rel of wasmBuildToolsAt(repository).concat(["packages/waffle/LICENSE"])) {
-      mkdirSync(resolve(repo, rel, ".."), { recursive: true })
-      cpSync(resolve(repository, rel), resolve(repo, rel), { dereference: true })
-    }
-    cpSync(resolve(repository, "packages/coreutils/LICENSE"), resolve(pkgDir, "LICENSE"))
-    writeFileSync(resolve(pkgDir, "src/guest.c"), guestSource)
-    const pkgManifest = {
-      name: "@waffle-os/c-guest-fixture",
-      version: "0.0.0",
-      private: true,
-      license: "MIT",
-    }
-    writeFileSync(resolve(pkgDir, "package.json"), `${JSON.stringify(pkgManifest, null, 2)}\n`)
-    writeFileSync(resolve(repo, "package.json"), '{"name":"fixture","private":true}\n')
-    git(repo, ["init", "-q"])
-    git(repo, ["add", "."])
-    git(repo, [
-      "-c",
-      "user.name=Waffle Test",
-      "-c",
-      "user.email=test@waffle.invalid",
-      "commit",
-      "-qm",
-      "c-guest fixture",
-    ])
-    const fixtureCommit = git(repo, ["rev-parse", "HEAD"])
-    const fixtureTree = git(repo, ["rev-parse", "HEAD:packages/c-guest"])
-
-    const packed = resolve(scratch, "c-guest-packed")
-    mkdirSync(resolve(packed, "dist"), { recursive: true })
-    cpSync(resolve(pkgDir, "LICENSE"), resolve(packed, "LICENSE"))
-    writeFileSync(resolve(packed, "dist/guest.wasm"), refWasmBytes)
-    writeFileSync(resolve(packed, "dist/THIRD_PARTY_NOTICES.txt"), wasiLibcNotices())
-    const noticeBytes = readFileSync(resolve(packed, "dist/THIRD_PARTY_NOTICES.txt"))
-    const artifacts = [
-      { path: "dist/guest.wasm", bytes: refWasmBytes.length, sha256: sha256(refWasmBytes) },
-      {
-        path: "dist/THIRD_PARTY_NOTICES.txt",
-        bytes: noticeBytes.length,
-        sha256: sha256(noticeBytes),
-      },
-    ]
-    const spdx = collectPackageSpdxClosure({
-      repoRoot: repo,
-      packageName: "@waffle-os/c-guest-fixture",
-      packageDirectory: "c-guest",
-      sourceRoot: pkgDir,
-      packedRoot: packed,
-      manifest: pkgManifest,
-      artifacts,
-      inBaseClosure: true,
-      allowCopyleftFamilies: new Set(),
-    })
-    const outDir = resolve(scratch, "c-guest-archive-out")
-    const receipt = buildCorrespondingSourceArchive({
-      repoRoot: repo,
-      packageName: "@waffle-os/c-guest-fixture",
-      sourceDirectory: "packages/c-guest",
-      sourceCommit: fixtureCommit,
-      sourceTree: fixtureTree,
-      packedRoot: packed,
-      manifest: pkgManifest,
-      spdx,
-      artifacts,
-      destinationDir: outDir,
-      assetBase: "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.99",
-      upstreamPayloads: payloads,
-    })
-    const archivePath = resolve(outDir, receipt.filename)
-
-    // Cold offline reconstruction with empty caches and network disabled.
-    reconstructFromSourceArchive(
-      archivePath,
-      "@waffle-os/c-guest-fixture",
-      receipt,
-      artifacts,
-      (extractedRoot, _manifest, ctx) => {
-        expect(ctx.wasiLibcArchive).toBeDefined()
-        const coldSysroot = resolve(extractedRoot, "cold-sysroot")
-        const coldScratch = resolve(extractedRoot, "cold-scratch")
-        const coldDist = resolve(extractedRoot, "cold-dist")
-        mkdirSync(coldScratch, { recursive: true })
-        mkdirSync(coldDist, { recursive: true })
-        const extractedRepo = resolve(extractedRoot, "repo")
+      const guestSource = readFileSync(
+        resolve(repository, "packages/waffle/tests/fixtures/command-cwd-guest.c"),
+        "utf8",
+      )
+      const compileGuest = (sourceFile: string, sysrootDir: string, outWasm: string) => {
         execFileSync(
-          "bash",
-          [resolve(extractedRepo, "packages/waffle/scripts/build-wasi-libc.sh"), coldSysroot],
+          resolve(sdkPath, "bin/clang"),
+          [
+            "--target=wasm32-wasip1",
+            `--sysroot=${sysrootDir}`,
+            "-Oz",
+            `-ffile-prefix-map=${resolve(sourceFile, "..")}=/guest`,
+            `-ffile-prefix-map=${sysrootDir}=/sysroot`,
+            "-Wl,--build-id=none",
+            sourceFile,
+            resolve(sysrootDir, "lib/wasm32-wasip1/waffle-command-cwd.o"),
+            "-o",
+            outWasm,
+          ],
           {
-            cwd: extractedRepo,
-            env: {
-              ...process.env,
-              WASI_SDK_PATH: sdkPath,
-              WASI_LIBC_SCRATCH_ROOT: coldScratch,
-              WAFFLE_WASI_LIBC_ARCHIVE: ctx.wasiLibcArchive!,
-              CI_RELEASE_CACHE: "",
-              GITHUB_ACTIONS: "true",
-              GITHUB_TOKEN: "",
-            },
+            env: { ...process.env, SOURCE_DATE_EPOCH: "0", LC_ALL: "C", TZ: "UTC" },
             stdio: "pipe",
           },
         )
-        const rebuiltWasm = resolve(coldDist, "guest.wasm")
-        compileGuest(
-          resolve(extractedRepo, "packages/c-guest/src/guest.c"),
-          coldSysroot,
-          rebuiltWasm,
-        )
-        return {
-          "dist/guest.wasm": readFileSync(rebuiltWasm),
-          "dist/THIRD_PARTY_NOTICES.txt": Buffer.from(wasiLibcNotices()),
-        }
-      },
-    )
-  }, 60_000)
+      }
+      const refC = resolve(refWork, "guest.c")
+      const refWasmPath = resolve(refWork, "guest.wasm")
+      writeFileSync(refC, guestSource)
+      compileGuest(refC, refSysroot, refWasmPath)
+      const refWasmBytes = readFileSync(refWasmPath)
+
+      // Create a self-contained git repo with the real Waffle pin/installer + this C guest.
+      const repo = resolve(scratch, "c-guest-repo")
+      const pkgDir = resolve(repo, "packages/c-guest")
+      mkdirSync(resolve(pkgDir, "src"), { recursive: true })
+      mkdirSync(resolve(pkgDir, "dist"), { recursive: true })
+      for (const rel of wasmBuildToolsAt(repository).concat(["packages/waffle/LICENSE"])) {
+        mkdirSync(resolve(repo, rel, ".."), { recursive: true })
+        cpSync(resolve(repository, rel), resolve(repo, rel), { dereference: true })
+      }
+      cpSync(resolve(repository, "packages/coreutils/LICENSE"), resolve(pkgDir, "LICENSE"))
+      writeFileSync(resolve(pkgDir, "src/guest.c"), guestSource)
+      const pkgManifest = {
+        name: "@waffle-os/c-guest-fixture",
+        version: "0.0.0",
+        private: true,
+        license: "MIT",
+      }
+      writeFileSync(resolve(pkgDir, "package.json"), `${JSON.stringify(pkgManifest, null, 2)}\n`)
+      writeFileSync(resolve(repo, "package.json"), '{"name":"fixture","private":true}\n')
+      git(repo, ["init", "-q"])
+      git(repo, ["add", "."])
+      git(repo, [
+        "-c",
+        "user.name=Waffle Test",
+        "-c",
+        "user.email=test@waffle.invalid",
+        "commit",
+        "-qm",
+        "c-guest fixture",
+      ])
+      const fixtureCommit = git(repo, ["rev-parse", "HEAD"])
+      const fixtureTree = git(repo, ["rev-parse", "HEAD:packages/c-guest"])
+
+      const packed = resolve(scratch, "c-guest-packed")
+      mkdirSync(resolve(packed, "dist"), { recursive: true })
+      cpSync(resolve(pkgDir, "LICENSE"), resolve(packed, "LICENSE"))
+      writeFileSync(resolve(packed, "dist/guest.wasm"), refWasmBytes)
+      writeFileSync(resolve(packed, "dist/THIRD_PARTY_NOTICES.txt"), wasiLibcNotices())
+      const noticeBytes = readFileSync(resolve(packed, "dist/THIRD_PARTY_NOTICES.txt"))
+      const artifacts = [
+        { path: "dist/guest.wasm", bytes: refWasmBytes.length, sha256: sha256(refWasmBytes) },
+        {
+          path: "dist/THIRD_PARTY_NOTICES.txt",
+          bytes: noticeBytes.length,
+          sha256: sha256(noticeBytes),
+        },
+      ]
+      const spdx = collectPackageSpdxClosure({
+        repoRoot: repo,
+        packageName: "@waffle-os/c-guest-fixture",
+        packageDirectory: "c-guest",
+        sourceRoot: pkgDir,
+        packedRoot: packed,
+        manifest: pkgManifest,
+        artifacts,
+        inBaseClosure: true,
+        allowCopyleftFamilies: new Set(),
+      })
+      const outDir = resolve(scratch, "c-guest-archive-out")
+      const receipt = buildCorrespondingSourceArchive({
+        repoRoot: repo,
+        packageName: "@waffle-os/c-guest-fixture",
+        sourceDirectory: "packages/c-guest",
+        sourceCommit: fixtureCommit,
+        sourceTree: fixtureTree,
+        packedRoot: packed,
+        manifest: pkgManifest,
+        spdx,
+        artifacts,
+        destinationDir: outDir,
+        assetBase: "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.99",
+        upstreamPayloads: payloads,
+      })
+      const archivePath = resolve(outDir, receipt.filename)
+
+      // Cold offline reconstruction with empty caches and network disabled.
+      reconstructFromSourceArchive(
+        archivePath,
+        "@waffle-os/c-guest-fixture",
+        receipt,
+        artifacts,
+        (extractedRoot, _manifest, ctx) => {
+          expect(ctx.wasiLibcArchive).toBeDefined()
+          const coldSysroot = resolve(extractedRoot, "cold-sysroot")
+          const coldScratch = resolve(extractedRoot, "cold-scratch")
+          const coldDist = resolve(extractedRoot, "cold-dist")
+          mkdirSync(coldScratch, { recursive: true })
+          mkdirSync(coldDist, { recursive: true })
+          const extractedRepo = resolve(extractedRoot, "repo")
+          execFileSync(
+            "bash",
+            [resolve(extractedRepo, "packages/waffle/scripts/build-wasi-libc.sh"), coldSysroot],
+            {
+              cwd: extractedRepo,
+              env: {
+                ...process.env,
+                WASI_SDK_PATH: sdkPath,
+                WASI_LIBC_SCRATCH_ROOT: coldScratch,
+                WAFFLE_WASI_LIBC_ARCHIVE: ctx.wasiLibcArchive!,
+                CI_RELEASE_CACHE: "",
+                GITHUB_ACTIONS: "true",
+                GITHUB_TOKEN: "",
+              },
+              stdio: "pipe",
+            },
+          )
+          const rebuiltWasm = resolve(coldDist, "guest.wasm")
+          compileGuest(
+            resolve(extractedRepo, "packages/c-guest/src/guest.c"),
+            coldSysroot,
+            rebuiltWasm,
+          )
+          return {
+            "dist/guest.wasm": readFileSync(rebuiltWasm),
+            "dist/THIRD_PARTY_NOTICES.txt": Buffer.from(wasiLibcNotices()),
+          }
+        },
+      )
+    },
+    60_000,
+  )
   test("a preparing family's archive carries the wafflify step, its runtime source and the CLI's vendored crates", async () => {
     const commit = git(repository, ["rev-parse", "HEAD"])
     const payloads = await ensurePinnedUpstreamPayloads(repository, commit, "packages/sed", [], {

@@ -378,8 +378,8 @@ for (const index of calls) console.log(\`  call \${index}\`);
 }
 
 function resolveTestSdk(context: TestContext): string {
-  const current = process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-  if (existsSync(resolve(current, "bin/llvm-objdump"))) return current
+  const current = process.env.WASI_SDK_PATH
+  if (current && existsSync(resolve(current, "bin/llvm-objdump"))) return current
   return createDisassemblerStub(context)
 }
 

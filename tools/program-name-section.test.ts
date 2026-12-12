@@ -159,8 +159,8 @@ esac
 }
 
 function withDisassemblerStub(context: TestContext): void {
-  const current = process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-  if (existsSync(resolve(current, "bin/llvm-objdump"))) return
+  const current = process.env.WASI_SDK_PATH
+  if (current && existsSync(resolve(current, "bin/llvm-objdump"))) return
   const previous = process.env.WASI_SDK_PATH
   context.after(() => {
     if (previous === undefined) delete process.env.WASI_SDK_PATH

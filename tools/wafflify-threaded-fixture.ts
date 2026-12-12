@@ -173,12 +173,12 @@ function link(command: string, args: readonly string[]) {
 }
 
 async function build(output: string) {
-  const sdk = realpathSync(process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux")
   const sysroot = await pinnedFixtureSysroot(WASI_THREADS_TARGET, undefined)
   const config = wasiBuildConfiguration(
     { root, waffle, target: WASI_THREADS_TARGET },
     { commandCwd: true },
   )
+  const sdk = realpathSync(config.sdk)
   assert.equal(realpathSync(config.sysroot), sysroot.path, "sysroot path changed")
   const paths = new Map([
     [output, Placeholder.Out],

@@ -20,6 +20,7 @@ import {
   programCOptimizationFlags,
   programOptimizationFlags,
   programOptimizer,
+  programOptimizerPath,
   programReleaseEnvironment,
   type OptimizerOptions,
 } from "./program-optimize.ts"
@@ -260,6 +261,26 @@ for (const mode of ["command-failed", "malformed-output", "verifier-rejected"]) 
     })
   })
 }
+
+test("optimizer discovery honors PATH, the local install and explicit overrides", () => {
+  fixture((_source, _destination, root) => {
+    const local = resolve(root, ".build/binaryen-version_133/bin")
+    const env = { PATH: root }
+    const hint = /WASM_OPT.*wasm-opt version 133/
+    assert.throws(() => programOptimizerPath(root, env), hint)
+    symlinkSync(process.execPath, resolve(root, "wasm-opt"))
+    assert.equal(programOptimizerPath(root, env), process.execPath)
+    mkdirSync(local, { recursive: true })
+    const cached = resolve(local, "wasm-opt")
+    writeFileSync(cached, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    assert.equal(programOptimizerPath(root, env), cached)
+    assert.equal(programOptimizerPath(root, { ...env, WASM_OPT: "wasm-opt" }), process.execPath)
+    assert.throws(
+      () => programOptimizerPath(root, { ...env, WASM_OPT: resolve(root, "missing") }),
+      hint,
+    )
+  })
+})
 
 test("untrusted tool binaries and version drift are rejected", () => {
   fixture((source, destination, directory) => {

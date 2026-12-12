@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+  accessSync,
+  constants,
   lstatSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { dirname, resolve } from "node:path"
+import { delimiter, dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { WasmCustomSection, WasmJsKind, WasmSection, WasmValType } from "./wasm-format.ts"
 
@@ -276,21 +278,43 @@ function verifyStructure(before: ReturnType<typeof inspectInput>, bytes: Uint8Ar
   return after
 }
 
-function tool(options: OptimizerOptions) {
+/** The CI install wins over PATH. A configured path never falls back to another binary. */
+export function programOptimizerPath(root: string, env: NodeJS.ProcessEnv) {
+  const override = env.WASM_OPT
+  const onPath = (env.PATH ?? "")
+    .split(delimiter)
+    .filter(Boolean)
+    .map((dir) => resolve(dir, override || "wasm-opt"))
+  const local = resolve(root, ".build/binaryen-version_133/bin/wasm-opt")
+  const candidates = override ? onPath : [local].concat(onPath)
+  for (const path of override?.includes("/") ? [override] : candidates) {
+    try {
+      accessSync(path, constants.X_OK)
+      if (statSync(path).isFile()) return realpathSync(path)
+    } catch {
+      continue
+    }
+  }
+  throw new Error(
+    `Set WASM_OPT to the pinned ${programOptimizer.version} executable or put wasm-opt on PATH.`,
+  )
+}
+
+export function verifyProgramOptimizer(executable: string) {
   assert.equal(process.platform, "linux", "Pinned optimizer currently requires Linux x64")
   assert.equal(process.arch, "x64", "Pinned optimizer currently requires Linux x64")
-  const executable = realpathSync(
-    resolve(
-      options.executable ??
-        process.env.WASM_OPT ??
-        fileURLToPath(new URL("../.build/binaryen-version_133/bin/wasm-opt", import.meta.url)),
-    ),
-  )
   assert.equal(
     sha256(readFileSync(executable)),
     programOptimizer.linuxX64Sha256,
-    "Unpinned wasm-opt executable",
+    `Unpinned wasm-opt executable. Set WASM_OPT to ${programOptimizer.version}.`,
   )
+}
+
+function tool(options: OptimizerOptions) {
+  const executable = options.executable
+    ? realpathSync(options.executable)
+    : programOptimizerPath(fileURLToPath(new URL("..", import.meta.url)), process.env)
+  verifyProgramOptimizer(executable)
   const execute = options.execute ?? execFileSync
   const env = programOptimizationEnvironment
   const version = execute(executable, ["--version"], { env, encoding: "utf8" }).toString().trim()

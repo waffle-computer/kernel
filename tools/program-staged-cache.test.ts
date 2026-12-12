@@ -370,7 +370,7 @@ test("programStagedCacheKey invalidates on a wasi-libc pin-only change", () => {
     const fakeSdk = resolve(root, "wasi-sdk")
     mkdirSync(resolve(fakeSdk, "bin"), { recursive: true })
     writeFileSync(resolve(fakeSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
-    writeFileSync(resolve(fakeSdk, "bin/clang"), "clang")
+    writeFileSync(resolve(fakeSdk, "bin/clang"), "clang", { mode: 0o755 })
     const fakeWasmOpt = resolve(root, "wasm-opt")
     writeFileSync(fakeWasmOpt, '#!/bin/sh\necho "wasm-opt version 133 (version_133)"\n')
     chmodSync(fakeWasmOpt, 0o755)

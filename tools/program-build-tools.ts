@@ -45,7 +45,7 @@ import {
 } from "./program-preparation.ts"
 import { verifyForkProfile, type ForkProfileVerification } from "./program-fork-verifier.ts"
 import {
-  assertWasiSdkMatchesPin,
+  resolveWasiSdk,
   DEFAULT_WASI_TARGET,
   hasSysrootOutputs,
   parseWasiTarget,
@@ -192,8 +192,7 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
   const env = recipeEnvironment(recipe)
   const target = recipe.target ?? wasiTarget
   const pin = readWasiLibcPin(waffle)
-  const sdk = resolve(env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux")
-  const version = assertWasiSdkMatchesPin(sdk, pin)
+  const { sdk, version } = resolveWasiSdk(pin, env)
   const builder = resolve(waffle, "scripts/build-wasi-libc.sh")
   const pinPath = resolve(waffle, "scripts/wasi-libc.json")
   const identity = createHash("sha256")
@@ -838,13 +837,9 @@ export function functionNames(module: WebAssembly.Module): Map<string, number> {
 
 // Inspect final guest code, not just imports or compiler command lines. The stock
 // scanner imports fdstat too, but never calls it from preopen discovery.
-function verifyPatchedScanner(path: string, sdk: string, names: Map<string, number>) {
+function verifyPatchedScanner(path: string, sdk: string | undefined, names: Map<string, number>) {
   const scanner = "__wasilibc_populate_preopens"
-  const disassembly = execFileSync(
-    resolve(sdk, "bin/llvm-objdump"),
-    [`--disassemble-symbols=${scanner}`, path],
-    { encoding: "utf8", timeout: 60_000 },
-  )
+  const disassembly = disassembleSymbol(path, sdk, scanner)
   for (const syscall of ["__wasi_fd_prestat_get", "__wasi_fd_fdstat_get"]) {
     const index = names.get(syscall)
     assert.notEqual(index, undefined, `${path}: missing ${syscall}`)
@@ -1013,11 +1008,19 @@ function verifyProgramMemory(
   return `shared ${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
 }
 
-function disassembleSymbol(path: string, sdk: string, symbol: string): string {
-  return execFileSync(resolve(sdk, "bin/llvm-objdump"), [`--disassemble-symbols=${symbol}`, path], {
-    encoding: "utf8",
-    timeout: 60_000,
-  })
+function disassembleSymbol(path: string, sdk: string | undefined, symbol: string): string {
+  const tool = sdk ? resolve(sdk, "bin/llvm-objdump") : "llvm-objdump"
+  try {
+    return execFileSync(tool, [`--disassemble-symbols=${symbol}`, path], {
+      encoding: "utf8",
+      timeout: 60_000,
+    })
+  } catch (cause) {
+    throw new Error(
+      `Cannot disassemble ${symbol} in ${path} with ${tool}. Check WASI_SDK_PATH (wasi-sdk 34.0).`,
+      { cause },
+    )
+  }
 }
 
 function firstCallOffset(disassembly: string, functionIndex: number): number {
@@ -1050,7 +1053,7 @@ function verifyOrderInStart(
 
 function verifySharedCommandCwd(
   path: string,
-  sdk: string,
+  sdk: string | undefined,
   module: WebAssembly.Module,
   names: Map<string, number>,
   cwdImportIndex: number,
@@ -1198,7 +1201,7 @@ function verifyRequiredImports(
 
 function verifyCommandCwd(
   path: string,
-  sdk: string,
+  sdk: string | undefined,
   module: WebAssembly.Module,
   names: Map<string, number>,
   mode?: CommandCwdVerification,
@@ -1295,7 +1298,7 @@ export function verifyStandaloneWasiModule(path: string, options: StandaloneWasi
 }
 
 export function verifyWasiGuest(path: string, options: WasiGuestVerification = {}) {
-  const sdk = options.sdk ?? process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
+  const sdk = options.sdk ?? process.env.WASI_SDK_PATH
   const bytes = readFileSync(path)
   const module = new WebAssembly.Module(bytes)
   assertNoRetiredRuntimeFsImports(path, module)
