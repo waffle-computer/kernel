@@ -1299,7 +1299,7 @@ async function createKernelHarness() {
     const caller: CallerContext = { contextKey: pid, uid: 0, gid: 0, umask: 0o022 }
     if (options?.taskPid !== undefined && !processTable.getProcess(pid)) {
       processTable.createProcess({
-        context: pid,
+        contextKey: pid,
         task: { taskPid: options.taskPid },
         caller,
       })
@@ -1332,8 +1332,8 @@ async function createKernelHarness() {
    */
   const stageExec = (parent: number, child: number) =>
     processTable.stageContext({
-      parentContext: parent,
-      childContext: child,
+      parentContextKey: parent,
+      childContextKey: child,
       sameTask: true,
       dropCloexec: true,
       port: 0,
@@ -1371,7 +1371,7 @@ test("POSIX record locks survive exec for inherited descriptors, release for CLO
     await h.stageExec(110, 111)
     const successor = h.spawnLane(111)
     h.processTable.publishProcess(111)
-    await h.processTable.retireContextByKey(predecessorKey)
+    await h.processTable.retireStagedContext(predecessorKey)
     // The successor holds the inherited descriptor and not the CLOEXEC one.
     expect(await errnoOf(successor.fstat(cloexecFd))).toBe(Errno.EBADF)
     expect(await errnoOf(successor.fstat(keepFd))).toBe(0)
@@ -1427,7 +1427,7 @@ test("I5 & I14: staged exec successor shares taskPid lock ownership across conte
 
     // Pre-commit rollback of a staged successor must drop zero taskPid locks on the predecessor.
     const aborted = await h.stageExec(410, 411)
-    await h.processTable.retireContextByKey(aborted.childContextKey)
+    await h.processTable.retireStagedContext(aborted.childContextKey)
     expect(await errnoOf(rival.fcntlLock(rivalKeepFd, writeLock))).toBe(Errno.EAGAIN)
     expect(await errnoOf(rival.fcntlLock(rivalCloexecFd, writeLock))).toBe(Errno.EAGAIN)
 
@@ -1437,7 +1437,7 @@ test("I5 & I14: staged exec successor shares taskPid lock ownership across conte
     expect(h.processTable.requireProcess(412).taskPid).toBe(taskPid)
     const successor = h.spawnLane(412)
     h.processTable.publishProcess(412)
-    await h.processTable.retireContextByKey(prevContextKey)
+    await h.processTable.retireStagedContext(prevContextKey)
 
     // Predecessor's FD_CLOEXEC lock released; inherited lock survived under stable taskPid=410 (not context pid 412).
     expect(await errnoOf(rival.fcntlLock(rivalCloexecFd, writeLock))).toBe(0)

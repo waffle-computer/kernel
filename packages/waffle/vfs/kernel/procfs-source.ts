@@ -7,7 +7,7 @@ import type { ExecutionActivity, ExecutionCounts } from "../transport/execution-
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ProcfsHooks, ProcfsLookup } from "../procfs.js"
 import type { ProcfsProcessSnapshot } from "../procfs-files.js"
-import type { CallerContext } from "../types.js"
+import type { ContextKey, CallerContext } from "../types.js"
 import type { FsContext, FsContextTable } from "./process-table.js"
 import { COMM_BYTES } from "./image-record.js"
 import { NO_TASK } from "./task-binding.js"
@@ -35,7 +35,7 @@ interface RowView {
   readonly context?: FsContext
   readonly identity?: ProcIdentity
   /** The context the view comes from, which versions the row's files. */
-  readonly version: number
+  readonly version: ContextKey
   /** The row shows its parent's view: its own context has no record yet. */
   readonly borrowed: boolean
 }
@@ -67,8 +67,8 @@ export class ProcfsSource implements ProcfsHooks {
    */
   constructor(
     private readonly contexts: FsContextTable,
-    private readonly left = new Map<number, ProcIdentity>(),
-    private readonly ttyTables?: ReadonlyMap<number, TtyTableView>,
+    private readonly left = new Map<ContextKey, ProcIdentity>(),
+    private readonly ttyTables?: ReadonlyMap<ContextKey, TtyTableView>,
     clock: KernelClock = workerClock,
     private readonly activity?: Pick<
       ExecutionActivity,
@@ -124,7 +124,7 @@ export class ProcfsSource implements ProcfsHooks {
     for (const directory of this.directories.values()) {
       for (const row of this.rows.captureProcRows(directory, true)) {
         const images =
-          row.state === this.rows.ProcState.ZOMBIE ? undefined : active?.get(row.context)
+          row.state === this.rows.ProcState.ZOMBIE ? undefined : active?.get(row.contextKey)
         totals.tasks += images?.tasks ?? 1
         if (row.state === this.rows.ProcState.RUNNING) totals.running += images?.running ?? 0
       }
@@ -157,7 +157,7 @@ export class ProcfsSource implements ProcfsHooks {
     )
   }
 
-  setComm(caller: CallerContext, tid: number, bytes: Uint8Array, expectedImage?: bigint): void {
+  setComm(caller: CallerContext, tid: number, bytes: Uint8Array, expectedImage?: ContextKey): void {
     const writer = this.contexts.getProcess(caller.contextKey)
     // Validate the writer inside the target capture so membership is rechecked after both
     // contexts have been read. No await separates the final check from replacement.
@@ -193,12 +193,12 @@ export class ProcfsSource implements ProcfsHooks {
       return
     }
     if (context.taskPid !== tid) throw new VfsErrnoError(Errno.ESRCH, "Task image has exited")
-    this.contexts.setComm(context.context, comm)
+    this.contexts.setComm(context.contextKey, comm)
   }
 
-  private readonly visible = (context: number, row: number, tid: number): boolean => {
-    if (this.contexts.getProcess(context)?.taskPid !== row) return false
-    return row === tid || this.activity?.secondary(context, tid) !== undefined
+  private readonly visible = (contextKey: ContextKey, row: number, tid: number): boolean => {
+    if (this.contexts.getProcess(contextKey)?.taskPid !== row) return false
+    return row === tid || this.activity?.secondary(contextKey, tid) !== undefined
   }
 
   getProcess(pid: number, lookup: ProcfsLookup = {}): ProcfsProcessSnapshot | undefined {
@@ -242,10 +242,10 @@ export class ProcfsSource implements ProcfsHooks {
     if (!lookup.sampleState || !this.activity || row.state !== rows.ProcState.RUNNING)
       return row.state
     // A borrowed program never supplies activity. A private child has its own active context.
-    const context = this.contexts.getProcess(child?.context ?? row.taskContext)
+    const context = this.contexts.getProcess(child?.contextKey ?? row.taskContextKey)
     if (!context || context.taskPid !== (child?.taskPid ?? row.taskRow)) return row.state
     const secondary = row.tid === row.taskRow ? MAIN_IMAGE : row.tid
-    const parked = this.activity.taskParked(context.context, secondary, lookup.caller?.signal)
+    const parked = this.activity.taskParked(context.contextKey, secondary, lookup.caller?.signal)
     return parked ? rows.ProcState.SLEEPING : row.state
   }
 
@@ -263,7 +263,7 @@ export class ProcfsSource implements ProcfsHooks {
     // The child inherits membership and run state, but has its own image and descriptors.
     if (
       fork &&
-      (anchor.taskContext !== fork.parent.context || anchor.state === rows.ProcState.ZOMBIE)
+      (anchor.taskContextKey !== fork.parent.contextKey || anchor.state === rows.ProcState.ZOMBIE)
     )
       return undefined
     const row = fork
@@ -271,11 +271,11 @@ export class ProcfsSource implements ProcfsHooks {
           ...anchor,
           pid: fork.child.taskPid,
           taskRow: fork.child.taskPid,
-          taskContext: fork.child.context,
+          taskContextKey: fork.child.contextKey,
           tid: fork.child.taskPid,
           tids: [fork.child.taskPid],
           ppid: anchor.pid,
-          context: fork.child.context,
+          contextKey: fork.child.contextKey,
           // The child borrows the parent's execution image until exec, never its CPU history.
           userTicks: 0,
           childTicks: 0,
@@ -288,7 +288,7 @@ export class ProcfsSource implements ProcfsHooks {
     const lane =
       anchor.tid === anchor.taskRow
         ? undefined
-        : this.activity?.secondary(anchor.taskContext, anchor.tid)
+        : this.activity?.secondary(anchor.taskContextKey, anchor.tid)
     if (anchor.tid !== anchor.taskRow && !lane) return undefined
     return { row, leader: view, task, lane, state }
   }
@@ -316,7 +316,7 @@ export class ProcfsSource implements ProcfsHooks {
       zombie,
       uid: identity?.uid ?? 0,
       gid: identity?.gid ?? 0,
-      image: BigInt(task.version),
+      image: task.version,
       comm: lane?.comm ?? identity?.comm ?? EMPTY_BYTES,
       started: identity?.started ?? 0,
       cmdline: image?.cmdline ?? EMPTY_BYTES,
@@ -334,9 +334,9 @@ export class ProcfsSource implements ProcfsHooks {
   }
 
   private typedView(row: ProcTaskGroup): RowView | undefined {
-    const context = this.contexts.getProcess(row.taskContext)
+    const context = this.contexts.getProcess(row.taskContextKey)
     if (context?.taskPid !== row.taskRow) return undefined
-    return { context, identity: identityOf(context), version: row.taskContext, borrowed: false }
+    return { context, identity: identityOf(context), version: row.taskContextKey, borrowed: false }
   }
 
   /**
@@ -352,19 +352,19 @@ export class ProcfsSource implements ProcfsHooks {
     row: ProcRow,
     rowOf: (pid: number) => ProcRow | undefined,
   ): RowView | undefined {
-    const own = this.contextOf(rows, row.context)
+    const own = this.contextOf(rows, row.contextKey)
     if (own)
-      return { context: own, identity: identityOf(own), version: row.context, borrowed: false }
+      return { context: own, identity: identityOf(own), version: row.contextKey, borrowed: false }
     // A context that already left still names its zombie; its descriptors are gone.
-    const kept = this.left.get(row.context)
-    if (kept) return { identity: kept, version: row.context, borrowed: false }
+    const kept = this.left.get(row.contextKey)
+    if (kept) return { identity: kept, version: row.contextKey, borrowed: false }
     const parentRow = rowOf(row.ppid)
-    const parent = parentRow ? this.contextOf(rows, parentRow.context) : undefined
+    const parent = parentRow ? this.contextOf(rows, parentRow.contextKey) : undefined
     if (!parentRow || !parent) return undefined
     return {
       context: parent,
       identity: identityOf(parent),
-      version: parentRow.context,
+      version: parentRow.contextKey,
       borrowed: true,
     }
   }
@@ -376,21 +376,21 @@ export class ProcfsSource implements ProcfsHooks {
     view: RowView,
   ): ProcfsProcessSnapshot["terminal"] {
     if (row.ttySlot === undefined) return undefined
-    let context = view.version
+    let contextKey = view.version
     if (row.state === rows.ProcState.ZOMBIE) {
       // The child's filesystem context has left. Its live session leader still maps the table.
       if (row.pid === row.sid) return undefined
       const leader = rows.captureProcRow(directory, row.sid)
       if (!leader || leader.state === rows.ProcState.ZOMBIE || leader.ttySlot !== row.ttySlot)
         return undefined
-      context = leader.context
+      contextKey = leader.contextKey
     }
-    const group = this.ttyTables?.get(context)?.foregroundGroup(row.ttySlot, row.sid)
+    const group = this.ttyTables?.get(contextKey)?.foregroundGroup(row.ttySlot, row.sid)
     return group === undefined ? undefined : { slot: row.ttySlot, foreground: group }
   }
 
-  private contextOf(rows: ProcRows, context: number): FsContext | undefined {
-    return context === rows.NO_CONTEXT ? undefined : this.contexts.getProcess(context)
+  private contextOf(rows: ProcRows, contextKey: ContextKey): FsContext | undefined {
+    return contextKey === rows.NO_CONTEXT ? undefined : this.contexts.getProcess(contextKey)
   }
 
   /**
@@ -401,13 +401,13 @@ export class ProcfsSource implements ProcfsHooks {
   private keepLeaving(proc: Readonly<FsContext>): void {
     const rows = this.rows
     if (!rows) return
-    this.left.set(proc.context, identityOf(proc))
-    const named = new Set<number>()
+    this.left.set(proc.contextKey, identityOf(proc))
+    const named = new Set<ContextKey>()
     const reserved = new Set<number>()
     for (const directory of this.directories.values())
       rows.collectProcIdentities(directory, named, reserved)
-    for (const [context, identity] of this.left) {
-      if (!named.has(context) && !reserved.has(identity.taskPid)) this.left.delete(context)
+    for (const [contextKey, identity] of this.left) {
+      if (!named.has(contextKey) && !reserved.has(identity.taskPid)) this.left.delete(contextKey)
     }
   }
 }

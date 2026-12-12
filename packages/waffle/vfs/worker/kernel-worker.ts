@@ -36,6 +36,7 @@ import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
 import {
+  type ContextKey,
   DEFAULT_GUEST_GID,
   DEFAULT_GUEST_UID,
   ROOT_CALLER,
@@ -196,7 +197,7 @@ export class VfsKernelWorkerHost {
   private readonly processTable: FsContextTable
   private readonly dispatcher: VfsKernelDispatcher
   private readonly socketScopes: SocketScopeRegistry
-  private readonly ttyTables = new Map<number, TtyTableView>()
+  private readonly ttyTables = new Map<ContextKey, TtyTableView>()
   private readonly procfs: ProcfsSource
   private devfsBootTimeNs = BigInt(Date.now()) * 1_000_000n
   private readonly socketReservations: SocketReservationTracker
@@ -298,12 +299,12 @@ export class VfsKernelWorkerHost {
       fifoPipes: () => this.endpointHolds.fifoPipes(),
       // A terminal table belongs to a context, so an exec predecessor's late retirement drops
       // only its own entry, never its successor's.
-      onContextInherited: (sourceContext, childContext) => {
-        const parentTable = this.ttyTables.get(sourceContext)
-        if (parentTable) this.ttyTables.set(childContext, parentTable)
+      onContextInherited: (sourceContextKey, childContextKey) => {
+        const parentTable = this.ttyTables.get(sourceContextKey)
+        if (parentTable) this.ttyTables.set(childContextKey, parentTable)
       },
-      onContextRetired: (context) => {
-        this.ttyTables.delete(context)
+      onContextRetired: (contextKey) => {
+        this.ttyTables.delete(contextKey)
       },
     })
     this.executableLeases = new ExecutableLeaseTable(
@@ -500,7 +501,7 @@ export class VfsKernelWorkerHost {
   private async dispatchHostRequest(req: HostRequest): Promise<HandledRequest> {
     switch (req.type) {
       case KernelRequestType.ADMIT_LANE:
-        return this.admitLane(req.id, req.context, req.caller)
+        return this.admitLane(req.id, req.contextKey, req.caller)
       case KernelRequestType.SERVE_KERNEL_ENDPOINTS:
         this.endpointHolds.serve()
         return ok(req.id)
@@ -511,7 +512,7 @@ export class VfsKernelWorkerHost {
           registered = true
           const caller: CallerContext = {
             ...(req.caller ?? HOST_CREATE_CALLER),
-            contextKey: req.context,
+            contextKey: req.contextKey,
           }
           const opts = {
             caller,
@@ -535,7 +536,7 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.INIT_PROCESS_CWD: {
         const caller: CallerContext = {
           ...(req.caller ?? HOST_CREATE_CALLER),
-          contextKey: req.context,
+          contextKey: req.contextKey,
         }
         return ok(req.id, await this.spawns.handle({ ...req, caller }, 0))
       }
@@ -544,7 +545,7 @@ export class VfsKernelWorkerHost {
         return ok(req.id, await this.spawns.handle(req, 0))
       case KernelRequestType.RESERVE_EXEC: {
         const result = await this.spawns.handle(req, 0)
-        return ok(req.id, result, () => this.processTable.exitProcess(req.childContext))
+        return ok(req.id, result, () => this.processTable.exitProcess(req.childContextKey))
       }
       case KernelRequestType.POPULATE_EXEC:
       case KernelRequestType.ATTACH_SPAWNED_LANE:
@@ -553,10 +554,13 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.FENCE_SPAWN_LANE:
         return ok(req.id, await this.spawns.handle(req, 0))
       case KernelRequestType.SET_TTY_TABLE:
-        if (req.buffer && !this.processTable.isRetired(req.context)) {
-          this.ttyTables.set(req.context, ensureTtyTableBootTime(req.buffer, this.devfsBootTimeNs))
+        if (req.buffer && !this.processTable.isRetired(req.contextKey)) {
+          this.ttyTables.set(
+            req.contextKey,
+            ensureTtyTableBootTime(req.buffer, this.devfsBootTimeNs),
+          )
         } else {
-          this.ttyTables.delete(req.context)
+          this.ttyTables.delete(req.contextKey)
         }
         return { response: { id: req.id, ok: true } }
       case KernelRequestType.SET_PROCESS_DIRECTORY:
@@ -565,7 +569,7 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.EXIT_PROCESS:
         await this.spawns.handle(req, 0)
         // The acknowledgement proves no request of the process can still write its lanes.
-        await this.dispatcher.processExitSettled(req.context)
+        await this.dispatcher.processExitSettled(req.contextKey)
         return { response: { id: req.id, ok: true } }
       case KernelRequestType.ATTACH_AUTHORITY_LANE:
         await this.spawns.handle(req, 0)
@@ -1211,10 +1215,10 @@ export class VfsKernelWorkerHost {
 
   private admitLane(
     reqId: number,
-    context: number,
-    caller: CallerContext = { ...HOST_CREATE_CALLER, contextKey: context },
+    contextKey: ContextKey,
+    caller: CallerContext = { ...HOST_CREATE_CALLER, contextKey },
   ): HandledRequest {
-    const laneCaller: CallerContext = { ...caller, contextKey: context }
+    const laneCaller: CallerContext = { ...caller, contextKey }
     const admitted = this.supervisor.admitLane()
     const channel = new MessageChannel()
     this.dispatcher.attachLane(admitted.view, channel.port1, { caller: laneCaller })
@@ -1224,7 +1228,7 @@ export class VfsKernelWorkerHost {
         ok: true,
         result: {
           laneId: admitted.view.laneId,
-          context,
+          contextKey,
           sab: admitted.view.sab,
           doorbellPort: channel.port2,
           ownerEpoch: admitted.ownerEpoch,

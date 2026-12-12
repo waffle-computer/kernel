@@ -19,8 +19,8 @@ afterEach(async () => {
   for (const env of envs.splice(0)) await env.dispose()
 })
 
-const caller = (context: number): CallerContext => ({
-  contextKey: context,
+const caller = (contextKey: number): CallerContext => ({
+  contextKey,
   uid: 0,
   gid: 0,
   umask: 0o022,
@@ -34,15 +34,19 @@ async function kernelEnv(options?: Parameters<typeof createKernelEnv>[0]): Promi
   return env
 }
 
-/** A guest lane on `context`, created first as a process running for `task`. */
-function guest(env: KernelEnv, context: number, task: TaskBinding | undefined) {
-  env.processTable.createProcess({ context, caller: caller(context), ...(task ? { task } : {}) })
-  return env.attachGuest(caller(context))
+/** A guest lane on `contextKey`, created first as a process running for `task`. */
+function guest(env: KernelEnv, contextKey: number, task: TaskBinding | undefined) {
+  env.processTable.createProcess({
+    contextKey,
+    caller: caller(contextKey),
+    ...(task ? { task } : {}),
+  })
+  return env.attachGuest(caller(contextKey))
 }
 
-/** The task binding of `context`'s record. */
-function taskOf(env: KernelEnv, context: number): TaskBinding {
-  const proc = env.processTable.requireProcess(context)
+/** The task binding of `contextKey`'s record. */
+function taskOf(env: KernelEnv, contextKey: number): TaskBinding {
+  const proc = env.processTable.requireProcess(contextKey)
   return { taskPid: proc.taskPid }
 }
 
@@ -52,13 +56,13 @@ async function lockPid(client: VfsGuestClient, fd: number, start: bigint) {
 }
 
 /**
- * Attach `context` to a new lane and publish it, as a spawned image does: `adopt` takes its
+ * Attach `contextKey` to a new lane and publish it, as a spawned image does: `adopt` takes its
  * pending record, `create` makes the record at attach.
  */
 async function attachSpawned(
   env: KernelEnv,
   laneId: number,
-  context: number,
+  contextKey: number,
   source: number,
   mode: "adopt" | "create",
 ) {
@@ -70,25 +74,25 @@ async function attachSpawned(
       id: 0,
       type: "attachSpawnedLane",
       laneId,
-      context,
+      contextKey,
       sab,
       doorbellPort: channel.port1,
       mode,
-      sourceContext: source,
+      sourceContextKey: source,
       parentCaller: caller(source),
       slotTable,
     },
     0,
   )
-  if (env.processTable.requireProcess(context).exec)
-    await env.spawns.handle({ id: 0, type: "populateExec", context }, 0)
-  await env.spawns.handle({ id: 0, type: "publishProcess", context }, 0)
+  if (env.processTable.requireProcess(contextKey).exec)
+    await env.spawns.handle({ id: 0, type: "populateExec", contextKey }, 0)
+  await env.spawns.handle({ id: 0, type: "publishProcess", contextKey }, 0)
   return new VfsGuestClient({
     laneId,
     sab,
     doorbellPort: channel.port2,
     ownerEpoch: env.supervisor.ownerEpoch,
-    caller: caller(context),
+    caller: caller(contextKey),
     slotTable,
   })
 }
@@ -102,13 +106,13 @@ test("every route that makes a context binds the owner task it runs for", async 
 
   // Owner spawn without file actions, and with them: STAGE_CONTEXT carries the child's task.
   await auth.kernel.stageContext({
-    parentContext: 40,
-    childContext: 41,
+    parentContextKey: 40,
+    childContextKey: 41,
     task: { taskPid: 9 },
   })
   await auth.kernel.stageContext({
-    parentContext: 40,
-    childContext: 42,
+    parentContextKey: 40,
+    childContextKey: 42,
     task: { taskPid: 10 },
     actions: [{ kind: "close", fd }],
   })
@@ -122,7 +126,11 @@ test("every route that makes a context binds the owner task it runs for", async 
   // fork child stages for its exec keeps that task.
   const childKey = await auth.kernel.forkEnterChild(parent.laneId, 44, 12)
   expect(taskOf(env, 44)).toEqual({ taskPid: 12 })
-  await auth.kernel.stageContext({ parentContextKey: childKey, childContext: 45, sameTask: true })
+  await auth.kernel.stageContext({
+    parentContextKey: childKey,
+    childContextKey: 45,
+    sameTask: true,
+  })
   expect(taskOf(env, 45)).toEqual({ taskPid: 12 })
   expect(taskOf(env, 40)).toEqual(parentTask)
 
@@ -137,21 +145,25 @@ test("every route that makes a context gives its caller that context's key", asy
   const fd = await parent.client.open("/caller", { access: "readwrite", create: true })
   const auth = await env.attachAuthority()
   await auth.kernel.stageContext({
-    parentContext: 80,
-    childContext: 81,
+    parentContextKey: 80,
+    childContextKey: 81,
     task: { taskPid: 42 },
   })
   await auth.kernel.spawnFds(80, 82, [fd], { taskPid: 43 })
   const childKey = await auth.kernel.forkEnterChild(parent.laneId, 83, 44)
-  await auth.kernel.stageContext({ parentContextKey: childKey, childContext: 84, sameTask: true })
+  await auth.kernel.stageContext({
+    parentContextKey: childKey,
+    childContextKey: 84,
+    sameTask: true,
+  })
   const created = await attachSpawned(env, 901, 85, 80, "create")
   try {
     // Each child is made from its parent's caller, yet names its own context, so a sibling lane
     // that attaches with the context's caller compares equal to it.
-    for (const context of [80, 81, 82, 83, 84, 85]) {
-      const recorded = env.processTable.requireProcess(context).caller
-      expect(recorded.contextKey).toBe(context)
-      expect(callersEqual(recorded, caller(context))).toBe(true)
+    for (const contextKey of [80, 81, 82, 83, 84, 85]) {
+      const recorded = env.processTable.requireProcess(contextKey).caller
+      expect(recorded.contextKey).toBe(contextKey)
+      expect(callersEqual(recorded, caller(contextKey))).toBe(true)
     }
   } finally {
     created.close()
@@ -241,8 +253,8 @@ async function reserveSuccessor(env: KernelEnv, route: (typeof EXEC_ROUTES)[numb
       {
         id: 0,
         type: "reserveExec",
-        sourceContext: 60,
-        childContext: 62,
+        sourceContextKey: 60,
+        childContextKey: 62,
         fds: [fd],
         ...(route === "exact table" ? { streams: [] } : {}),
       },
@@ -252,7 +264,7 @@ async function reserveSuccessor(env: KernelEnv, route: (typeof EXEC_ROUTES)[numb
   }
   if (route === "authority lane") {
     const auth = await env.attachAuthority()
-    await auth.kernel.stageContext({ parentContext: 60, childContext: 62, sameTask: true })
+    await auth.kernel.stageContext({ parentContextKey: 60, childContextKey: 62, sameTask: true })
     return attachSpawned(env, 900, 62, 60, "adopt")
   }
   await env.processTable.reserveExec(60, 62, { fds: [] }, 0)
@@ -304,7 +316,7 @@ test("a fork exec resolves in the parent context's active fork child, never by t
   const childKey = await auth.kernel.forkEnterChild(parent.laneId, 71, 42)
   await parent.client.chdir("/child-dir")
   const forkCwd = () =>
-    env.processTable.withCwdRefForContext({ forkParentContext: 70 }, async (cwd) =>
+    env.processTable.withCwdRefForContext({ forkParentContextKey: 70 }, async (cwd) =>
       decoder.decode(await env.engine.reconstructRetainedDirPath(cwd!)),
     )
   expect(await forkCwd()).toBe("/child-dir")
@@ -316,4 +328,53 @@ test("a fork exec resolves in the parent context's active fork child, never by t
   )
   await expect(forkCwd()).rejects.toMatchObject({ errno: Errno.ESRCH })
   expect(taskOf(env, 72).taskPid).toBe(42)
+})
+
+test("fork exit restores the original binding, shared slots and cancellation subscription", async () => {
+  const env = await kernelEnv()
+  const lane = guest(env, 100, { taskPid: 29 })
+  const { kernel } = await env.attachAuthority()
+  const table = env.processTable
+  const parent = table.requireProcess(100)
+  const slots = parent.fds.slotTable
+  expect(slots).toBeDefined()
+  const original = env.dispatcher.prepareForkEnter(lane.laneId)
+  expect(original).toEqual({ parentContextKey: 100, parentIncarnation: parent.incarnation })
+  const key = await kernel.forkEnterChild(lane.laneId, 101, 30)
+  expect(key).toBe(101)
+  const child = table.requireProcess(key)
+  expect(child.fds.slotTable).toBe(slots)
+  expect(child.threadCancels.get(lane.laneId)?.size).toBe(1)
+  expect(parent.threadCancels.has(lane.laneId)).toBe(false)
+  await kernel.forkExitChild(lane.laneId, key, "exit")
+  expect(parent.fds.slotTable).toBe(slots)
+  expect(parent.threadCancels.get(lane.laneId)?.size).toBe(1)
+  expect(env.dispatcher.prepareForkEnter(lane.laneId)).toEqual(original)
+  const next = await kernel.forkEnterChild(lane.laneId, 102, 31)
+  await kernel.forkExitChild(lane.laneId, key, "exit")
+  expect(table.requireProcess(next).fds.slotTable).toBe(slots)
+  await kernel.forkExitChild(lane.laneId, next, "exit")
+  expect(decoder.decode(await lane.client.getcwd())).toBe("/")
+})
+
+test("an absent stage join leaves allocation open while a fence refuses a late attach", async () => {
+  const env = await kernelEnv()
+  const { kernel } = await env.attachAuthority()
+  await kernel.retireStagedContext(101)
+  env.processTable.createProcess({ contextKey: 101 })
+  await kernel.fenceContext(102)
+  await kernel.retireStagedContext(102)
+  const attach = () => env.processTable.claimSpawned(102, "create", 101, caller(101))
+  expect(attach).toThrow(expect.objectContaining({ errno: Errno.EEXIST }))
+})
+
+test("equal numeric keys in separate filesystems have independent lifetimes", async () => {
+  const first = await kernelEnv()
+  const second = await kernelEnv()
+  const a = guest(first, 1, { taskPid: 29 })
+  const b = guest(second, 1, { taskPid: 30 })
+  await a.client.mkdir("/private", 0o755)
+  await first.processTable.exitProcess(1)
+  expect(taskOf(second, 1)).toEqual({ taskPid: 30 })
+  await expect(b.client.chdir("/private")).rejects.toMatchObject({ errno: Errno.ENOENT })
 })

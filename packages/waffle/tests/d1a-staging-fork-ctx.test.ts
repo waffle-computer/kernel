@@ -334,8 +334,8 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
 
       const auth = await env.attachAuthority()
       const staged = await auth.kernel.stageContext({
-        parentContext: 100,
-        childContext: 200,
+        parentContextKey: 100,
+        childContextKey: 200,
         task: { taskPid: 200 },
         sameTask: false,
         dropCloexec: true,
@@ -357,7 +357,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
         preopens: [{ path: "/", minFd: 3 }],
       })
 
-      expect(staged.childContextKey).toBeGreaterThan(0n)
+      expect(staged.childContextKey).toBe(200)
       // Because fd 3 was FD_CLOEXEC and dropped BEFORE implicit preopens, "/" lands at exact fd 3!
       expect(staged.preopenFds).toEqual([3])
 
@@ -370,17 +370,17 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
           id: 0,
           type: "attachSpawnedLane",
           laneId: 900,
-          context: 200,
+          contextKey: 200,
           sab: childLaneSab,
           doorbellPort: childCh.port1,
           mode: "adopt",
-          sourceContext: 100,
+          sourceContextKey: 100,
           parentCaller,
           slotTable: childSlotSab,
         },
         0,
       )
-      await env.spawns.handle({ id: 0, type: "publishProcess", context: 200 }, 0)
+      await env.spawns.handle({ id: 0, type: "publishProcess", contextKey: 200 }, 0)
       const childClient = new VfsGuestClient({
         laneId: 900,
         sab: childLaneSab,
@@ -465,8 +465,8 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       let caught: unknown
       try {
         await auth.kernel.stageContext({
-          parentContext: 110,
-          childContext: 210,
+          parentContextKey: 110,
+          childContextKey: 210,
           sameTask: true,
           dropCloexec: true,
           actions: [
@@ -511,12 +511,12 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
 
       // Successful sameTask staging aborted via retireContext must ALSO release ZERO parent locks!
       const staged = await auth.kernel.stageContext({
-        parentContext: 110,
-        childContext: 211,
+        parentContextKey: 110,
+        childContextKey: 211,
         sameTask: true,
         dropCloexec: true,
       })
-      await auth.kernel.retireContext({ contextKey: staged.childContextKey })
+      await auth.kernel.retireStagedContext(staged.childContextKey)
       expect(
         (
           await observer.client.fcntlGetLock(obsKeep, {
@@ -568,7 +568,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
 
       const auth = await env.attachAuthority()
       const childKey = await auth.kernel.forkEnterChild(parent.laneId, 220, 220)
-      expect(childKey).toBeGreaterThan(0n)
+      expect(childKey).toBe(220)
 
       // In child mode on the SAME parentLane: cwd changes, fdB closes, fdC opens, child locks /b.txt.
       await parent.client.chdir("/child-dir")
@@ -684,7 +684,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
 
       const stagedA = await auth.kernel.stageContext({
         parentContextKey: childKeyA,
-        childContext: 231,
+        childContextKey: 231,
         sameTask: true,
         dropCloexec: true,
       })
@@ -698,18 +698,18 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
           id: 0,
           type: "attachSpawnedLane",
           laneId: 910,
-          context: 231,
+          contextKey: 231,
           sab: succLaneSab,
           doorbellPort: succCh.port1,
           mode: "adopt",
-          sourceContext: 130,
+          sourceContextKey: 130,
           parentCaller,
           slotTable: succSlotSab,
           retiresChildContextKey: childKeyA,
         },
         0,
       )
-      await env.spawns.handle({ id: 0, type: "publishProcess", context: 231 }, 0)
+      await env.spawns.handle({ id: 0, type: "publishProcess", contextKey: 231 }, 0)
       succCh.port2.close()
 
       // Subsequent FORK_EXIT_CHILD from turn C is a clean idempotent no-op!
@@ -752,7 +752,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       })
       await auth.kernel.stageContext({
         parentContextKey: childKeyB,
-        childContext: 233,
+        childContextKey: 233,
         sameTask: true,
         dropCloexec: true,
       })
@@ -760,14 +760,14 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       await env.spawns.handle(
         {
           type: "exitProcess",
-          context: 233,
+          contextKey: 233,
           retiresChildContextKey: childKeyB,
         },
         0,
       )
 
       // Both childKeyB and successor 233 are gone, parent lane works again, and taskPid=301 lock is released!
-      expect(env.processTable.getByContextKey(childKeyB)).toBeUndefined()
+      expect(env.processTable.getProcess(childKeyB)).toBeUndefined()
       expect(env.processTable.getProcess(233)).toBeUndefined()
       expect(dec.decode(await parent.client.getcwd())).toBe("/")
       const obsRef = await observer.client.open("/refused.txt", { access: "readwrite" })
@@ -836,13 +836,13 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       expect(readSharedSlot(single.slotCells, childOnlyFd)).toBeDefined()
       await auth.kernel.stageContext({
         parentContextKey: activeChildKey,
-        childContext: 242,
+        childContextKey: 242,
         sameTask: true,
         dropCloexec: true,
       })
 
       await env.spawns.handle({ id: 0, type: "fenceSpawnLane", laneId: auth.laneId }, 0)
-      expect(env.processTable.getByContextKey(activeChildKey)).toBeUndefined()
+      expect(env.processTable.getProcess(activeChildKey)).toBeUndefined()
       expect(env.processTable.getProcess(242)).toBeUndefined()
       expect(readSharedSlot(single.slotCells, parentFd)).toBeDefined()
       expect(readSharedSlot(single.slotCells, childOnlyFd)).toBeUndefined()
@@ -1077,7 +1077,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       expect(launch2.forkExec).toBe(true)
       expect(launch2.retiresChildContextKey).toBe(forkChildKey)
       // The committed row names the successor's context, so /proc shows the exec'd name.
-      expect(captureProcRow(root.directory, reservedPid)?.context).toBe(launch2.contextKey)
+      expect(captureProcRow(root.directory, reservedPid)?.contextKey).toBe(launch2.contextKey)
       expect(launch2.transport.bindings.map((b) => b.fd)).toEqual([5])
       expect(launch2.transport.bindings[0]).toMatchObject({
         fd: 5,
@@ -1089,7 +1089,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       expect(staged2.taskPid).toBe(reservedPid)
       expect(dec.decode(await env.processTable.getcwd(launch2.contextKey))).toBe("/sub")
       await env.processTable.exitProcess(launch2.contextKey)
-      expect(env.processTable.getByContextKey(forkChildKey)).toBeUndefined()
+      expect(env.processTable.getProcess(forkChildKey)).toBeUndefined()
 
       // 3. Oversized stagePreopens fails E2BIG cleanly before reaching the kernel.
       const tooMany = Array.from({ length: MAX_SPAWN_FDS + 1 }, () => ({ path: "/" }))
@@ -1153,7 +1153,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       // Stage sameTask successor 261 sharing taskPid=320.
       await auth.kernel.stageContext({
         parentContextKey: childKey,
-        childContext: 261,
+        childContextKey: 261,
         sameTask: true,
         dropCloexec: true,
       })
@@ -1168,11 +1168,11 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
             id: 0,
             type: "attachSpawnedLane",
             laneId: parent.laneId,
-            context: 261,
+            contextKey: 261,
             sab: makeLaneSab(env.supervisor.ownerEpoch),
             doorbellPort: collideCh.port1,
             mode: "adopt",
-            sourceContext: 160,
+            sourceContextKey: 160,
             parentCaller,
             retiresChildContextKey: childKey,
           },
@@ -1186,7 +1186,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       expect(attachErr).toBeInstanceOf(VfsErrnoError)
       expect((attachErr as VfsErrnoError).errno).toBe(Errno.EEXIST)
       // Fork child is already retired (CLOEXEC lock released; non-CLOEXEC lock still held by staged 261).
-      expect(env.processTable.getByContextKey(childKey)).toBeUndefined()
+      expect(env.processTable.getProcess(childKey)).toBeUndefined()
       expect(
         await observer.client.fcntlGetLock(obsClo, {
           style: "posix",
@@ -1209,7 +1209,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       // Rollback exits the refused successor 261 (last live context for taskPid=320):
       // dead task's non-CLOEXEC POSIX lock MUST now be released!
       await env.spawns.handle(
-        { type: "exitProcess", context: 261, retiresChildContextKey: childKey },
+        { type: "exitProcess", contextKey: 261, retiresChildContextKey: childKey },
         0,
       )
       expect(env.processTable.getProcess(261)).toBeUndefined()
@@ -1242,12 +1242,12 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       })
       const obsLive = await observer.client.open("/live-parent-lock.txt", { access: "readwrite" })
       await auth.kernel.stageContext({
-        parentContext: 160,
-        childContext: 262,
+        parentContextKey: 160,
+        childContextKey: 262,
         sameTask: true,
         dropCloexec: true,
       })
-      await env.spawns.handle({ type: "exitProcess", context: 262 }, 0)
+      await env.spawns.handle({ type: "exitProcess", contextKey: 262 }, 0)
       expect(
         (
           await observer.client.fcntlGetLock(obsLive, {
@@ -1311,8 +1311,8 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
 
       // 1. Rollback path: stage sameTask successor, verify all 4 locks remain before and after retireContext.
       const aborted = await auth.kernel.stageContext({
-        parentContext: 170,
-        childContext: 270,
+        parentContextKey: 170,
+        childContextKey: 270,
         sameTask: true,
         dropCloexec: true,
         actions,
@@ -1320,15 +1320,15 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       for (const fd of [obsKeep, obsClose, obsDup, obsFrom]) {
         expect((await observer.client.fcntlGetLock(fd, lockSpec))?.pid).toBe(170)
       }
-      await auth.kernel.retireContext({ contextKey: aborted.childContextKey })
+      await auth.kernel.retireStagedContext(aborted.childContextKey)
       for (const fd of [obsKeep, obsClose, obsDup, obsFrom]) {
         expect((await observer.client.fcntlGetLock(fd, lockSpec))?.pid).toBe(170)
       }
 
       // 2. Commit path: stage sameTask successor 271, retire predecessor 170, then publishProcess(271).
       await auth.kernel.stageContext({
-        parentContext: 170,
-        childContext: 271,
+        parentContextKey: 170,
+        childContextKey: 271,
         sameTask: true,
         dropCloexec: true,
         actions,
@@ -1340,7 +1340,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
       }
 
       // Commit via publishProcess: close, replacing dup2, and closefrom locks release; untouched keep survives!
-      await env.spawns.handle({ id: 0, type: "publishProcess", context: 271 }, 0)
+      await env.spawns.handle({ id: 0, type: "publishProcess", contextKey: 271 }, 0)
       expect((await observer.client.fcntlGetLock(obsKeep, lockSpec))?.pid).toBe(170)
       expect(await observer.client.fcntlGetLock(obsClose, lockSpec)).toBeUndefined()
       expect(await observer.client.fcntlGetLock(obsDup, lockSpec)).toBeUndefined()
@@ -1372,8 +1372,8 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
 
       const auth = await env.attachAuthority()
       const staged = await auth.kernel.stageContext({
-        parentContext: 180,
-        childContext: 280,
+        parentContextKey: 180,
+        childContextKey: 280,
         dropCloexec: true,
         actions: [
           {
@@ -1416,17 +1416,17 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
           id: 0,
           type: "attachSpawnedLane",
           laneId: 980,
-          context: 280,
+          contextKey: 280,
           sab: childSab,
           doorbellPort: ch.port1,
           mode: "adopt",
-          sourceContext: 180,
+          sourceContextKey: 180,
           parentCaller,
           slotTable: childSlots,
         },
         0,
       )
-      await env.spawns.handle({ id: 0, type: "publishProcess", context: 280 }, 0)
+      await env.spawns.handle({ id: 0, type: "publishProcess", contextKey: 280 }, 0)
       const childClient = new VfsGuestClient({
         laneId: 980,
         sab: childSab,

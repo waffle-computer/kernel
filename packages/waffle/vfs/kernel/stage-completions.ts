@@ -1,3 +1,4 @@
+import type { ContextKey } from "../types.js"
 import { Errno, isVfsErrnoError, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type {
   FsContext,
@@ -8,7 +9,7 @@ import type {
 
 export interface PendingStage {
   readonly pending: true
-  readonly childContextKey: bigint
+  readonly childContextKey: ContextKey
 }
 
 export interface StageContinuation {
@@ -25,7 +26,7 @@ interface Completion {
 
 /** One authority attachment. The record owns the suspended operation and its successful result. */
 export class StageCompletions {
-  private readonly entries = new Map<bigint, Completion>()
+  private readonly entries = new Map<ContextKey, Completion>()
   private closed = false
 
   constructor(
@@ -58,7 +59,7 @@ export class StageCompletions {
           // The action task has settled, so release can join it. The tombstone keeps any
           // cleanup error for keyed rollback, independently of the original action error.
           const released = () => this.complete(key, entry)
-          void this.table.retireContextByKey(key).then(released, released)
+          void this.table.retireStagedContext(key).then(released, released)
         },
       )
       ack.resolve({ pending: true, childContextKey: key })
@@ -68,24 +69,24 @@ export class StageCompletions {
     return ack.promise
   }
 
-  private complete(key: bigint, entry: Completion): void {
+  private complete(key: ContextKey, entry: Completion): void {
     if (this.entries.get(key) !== entry) return
     entry.ready = true
     this.wake()
   }
 
-  *ready(): Iterable<bigint> {
+  *ready(): Iterable<ContextKey> {
     for (const [key, entry] of this.entries) {
       if (entry.ready) yield key
     }
   }
 
-  collect(key: bigint): Promise<StageContextResult> {
+  collect(key: ContextKey): Promise<StageContextResult> {
     const entry = this.entries.get(key)
     if (!entry?.ready) throw stageGone()
     this.entries.delete(key)
     if (entry.errno !== undefined) throw new VfsErrnoError(entry.errno)
-    const child = this.table.getByContextKey(key)
+    const child = this.table.getProcess(key)
     if (!child?.continuation?.parent.alive) throw stageGone()
     const { task } = child.continuation
     child.continuation = undefined
@@ -96,13 +97,13 @@ export class StageCompletions {
   async interruptPending(): Promise<void> {
     const releases: Promise<void>[] = []
     for (const [key, entry] of this.entries) {
-      if (!entry.ready) releases.push(this.table.retireContextByKey(key))
+      if (!entry.ready) releases.push(this.table.retireStagedContext(key))
     }
     // The saved action errno and any cleanup failure still belong to collection and rollback.
     await Promise.allSettled(releases)
   }
 
-  cancel(key: bigint): void {
+  cancel(key: ContextKey): void {
     this.entries.delete(key)
   }
 

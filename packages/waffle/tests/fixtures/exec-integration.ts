@@ -80,7 +80,7 @@ function ownerSpawnKernel(kernel: LocalKernel, localFs: ReturnType<typeof localP
       const request = {
         id: 0,
         type: KernelRequestType.INIT_PROCESS_CWD,
-        context: identity.contextKey,
+        contextKey: identity.contextKey,
         caller: identity.caller,
         cwd,
       } as const
@@ -118,7 +118,7 @@ function ownerSpawnKernel(kernel: LocalKernel, localFs: ReturnType<typeof localP
         },
       }
     },
-    exitSpawned: (context: number) => table.exitProcess(context),
+    exitSpawned: (contextKey: number) => table.exitProcess(contextKey),
   }
 }
 
@@ -282,8 +282,8 @@ export async function runExecIntegration(options: {
   const kernelProcessTable: FsContextTable = new FsContextTable(engine, {
     clock: { sinceBoot: () => ++readings, bootEpochMs: 0 },
     onContextInherited(source, child) {
-      const of = (context: number) => {
-        const proc = kernelProcessTable.getProcess(context)
+      const of = (contextKey: number) => {
+        const proc = kernelProcessTable.getProcess(contextKey)
         return { taskPid: proc?.taskPid ?? 0, started: proc?.started ?? 0 }
       }
       inherited.push({ source: of(source), child: of(child) })

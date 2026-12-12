@@ -24,7 +24,7 @@ async function fixture() {
   envs.push(env)
   const table = env.processTable
   const source = table.createProcess({
-    context: PARENT,
+    contextKey: PARENT,
     caller,
     task: { taskPid: PARENT_PID },
     image: requestedImage("/bin/sh", ["sh", "-i"]),
@@ -33,6 +33,7 @@ async function fixture() {
   const { kernel } = await env.attachAuthority()
   const stage = async () => {
     const staged = await kernel.stageContext(forkStage(PARENT, CHILD))
+    expect(staged.childContextKey).toBe(CHILD)
     const copy = table.requireProcess(CHILD)
     expect(copy.staged).toBe(true)
     expect(copy.taskPid).toBe(FORK_TASK.taskPid)
@@ -65,12 +66,12 @@ test("fd-table: fork keeps holes, flags and aliases until exec, with independent
   await parent.closeFd(alias)
   expect(child.listSlots()).toEqual([fd, alias])
   const exec = await kernel.stageContext({
-    parentContext: CHILD,
-    childContext: CHILD + 1,
+    parentContextKey: CHILD,
+    childContextKey: CHILD + 1,
     sameTask: true,
   })
   expect(exec.vfsEntries.map((entry) => entry.fd)).toEqual([fd])
-  await kernel.retireContext({ contextKey: exec.childContextKey })
+  await kernel.retireStagedContext(exec.childContextKey)
   await child.closeFd(fd)
   expect(parent.listSlots()).toEqual([fd])
 })

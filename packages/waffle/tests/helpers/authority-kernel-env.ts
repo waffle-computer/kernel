@@ -65,7 +65,7 @@ export async function createKernelEnv(
     // Guests stand in for owner-spawned processes: a fresh context runs as task `caller.contextKey`.
     if (!processTable.getProcess(caller.contextKey)) {
       processTable.createProcess({
-        context: caller.contextKey,
+        contextKey: caller.contextKey,
         caller,
         task: { taskPid: caller.contextKey },
       })

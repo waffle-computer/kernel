@@ -41,10 +41,10 @@ async function machine(afterSample?: (parked: boolean) => void) {
   cleanup.push(() => dispatcher.close())
   const source = new ProcfsSource(table, undefined, undefined, clock, {
     counts: () => dispatcher.activity.counts(),
-    secondary: (context, tid) => dispatcher.activity.secondary(context, tid),
-    writer: (context, signal) => dispatcher.activity.writer(context, signal),
-    taskParked(context, secondary, reader) {
-      const parked = dispatcher.activity.taskParked(context, secondary, reader)
+    secondary: (contextKey, tid) => dispatcher.activity.secondary(contextKey, tid),
+    writer: (contextKey, signal) => dispatcher.activity.writer(contextKey, signal),
+    taskParked(contextKey, secondary, reader) {
+      const parked = dispatcher.activity.taskParked(contextKey, secondary, reader)
       afterSample?.(parked)
       return parked
     },
@@ -52,7 +52,7 @@ async function machine(afterSample?: (parked: boolean) => void) {
   cleanup.push(() => source.clear())
   const rows = procRows(1, 1)
   table.createProcess({
-    context: 1,
+    contextKey: 1,
     task: { taskPid: 1 },
     caller: { ...ROOT_CALLER, contextKey: 1 },
   })
@@ -93,9 +93,9 @@ async function machine(afterSample?: (parked: boolean) => void) {
   }
   let nextTask = 100
   const threads = new OwnerThreads({ allocateTaskId: () => nextTask++, jobStopped: () => false })
-  const image = (context = 1, creatorKey?: number) => {
+  const image = (contextKey = 1, creatorKey?: number) => {
     const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
-    const guest = attach(parkLane, context, creatorKey)
+    const guest = attach(parkLane, contextKey, creatorKey)
     const key = guest.view.laneId
     const words = new Int32Array(parkLane)
     const publish = (value: number) => Atomics.store(words, ParkLaneWord.ACTIVITY, value)
@@ -109,14 +109,14 @@ async function machine(afterSample?: (parked: boolean) => void) {
     }
   }
   const mains = new Map<number, number>()
-  const main = (handle = rows.root, context = 1) => {
-    const lane = image(context)
+  const main = (handle = rows.root, contextKey = 1) => {
+    const lane = image(contextKey)
     threads.registerMain({ ...lane, handle, generation: 1 })
-    mains.set(context, lane.key)
+    mains.set(contextKey, lane.key)
     return lane
   }
-  const spawn = (handle = rows.root, context = 1, creator = mains.get(context)) => {
-    const lane = image(context, creator)
+  const spawn = (handle = rows.root, contextKey = 1, creator = mains.get(contextKey)) => {
+    const lane = image(contextKey, creator)
     const thread = threads.bindThread(threads.reserveThread(handle, 1), lane)
     const words = new Int32Array(lane.parkLane)
     expect(Atomics.load(words, ParkLaneWord.PERMIT)).toBe(PermitState.PENDING)
@@ -261,11 +261,11 @@ test("typed rows and their own secondary images use the selected context across 
   m.main().wake()
   m.spawn().park()
   const typed = m.rows.thread(m.rows.root, 9)
-  for (const context of [20, 21])
+  for (const contextKey of [20, 21])
     m.table.createProcess({
-      context,
+      contextKey,
       task: { taskPid: 9 },
-      caller: { ...ROOT_CALLER, contextKey: context },
+      caller: { ...ROOT_CALLER, contextKey },
     })
   m.rows.bindContext(typed, 20)
   m.main(typed, 20).park()
@@ -334,7 +334,7 @@ test("the private fork child borrows the lane, never the parent's state, until h
   cleanup.push(() => file.close())
   expect(new TextDecoder().decode(await readAllBytes(file))).toContain("State:\tS (sleeping)")
   await m.check("1", "R (running)", 0)
-  m.dispatcher.rebindLaneFromForkChild(fork.childContextKey, parent.contextKey)
+  m.dispatcher.rebindLaneFromForkChild(fork.childContextKey)
   await m.table.exitForkChild(fork.childContextKey, ForkExitMode.EXIT)
   await m.check("1", "S (sleeping)", 1)
 })
@@ -363,7 +363,7 @@ test("a typed task's exec or exit invalidates its sampled state even with an unc
   })
   const typed = m.rows.thread(m.rows.root, 9)
   m.table.createProcess({
-    context: 20,
+    contextKey: 20,
     task: { taskPid: 9 },
     caller: { ...ROOT_CALLER, contextKey: 20 },
   })
@@ -387,7 +387,7 @@ test("a new image cannot borrow a parked parent's activity or a predecessor's la
   m.rows.bindContext(child, 1)
   await m.check("4", "R (running)", 0)
   m.table.createProcess({
-    context: 6,
+    contextKey: 6,
     task: { taskPid: 1 },
     caller: { ...ROOT_CALLER, contextKey: 6 },
   })
@@ -462,13 +462,13 @@ test("every live sibling writes through its own lane and loses that authority at
 test("an attachment must inherit from a current creator in the same context", async () => {
   const m = await machine()
   const leader = m.main()
-  const other = m.table.createProcess({ context: 8, task: { taskPid: 8 } })
-  const rejected = (context: number) => {
-    expect(() => m.image(context, leader.key)).toThrow(
+  const other = m.table.createProcess({ contextKey: 8, task: { taskPid: 8 } })
+  const rejected = (contextKey: number) => {
+    expect(() => m.image(contextKey, leader.key)).toThrow(
       expect.objectContaining({ errno: Errno.ESRCH }),
     )
   }
-  rejected(other.context)
+  rejected(other.contextKey)
   await m.dispatcher.detachLaneSettled(leader.key)
   rejected(1)
   expect(m.source.getProcess(1)?.tids).toEqual([1])

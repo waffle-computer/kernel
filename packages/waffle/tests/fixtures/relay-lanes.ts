@@ -342,8 +342,8 @@ export async function withRelayLanes(
     await sharedFs.ready()
     const identity = sharedFs.createIdentity()
     const bIdentity = options.foreignRoot ? sharedFs.createIdentity() : identity
-    const rootOf = (context: number) =>
-      adopted(context === bIdentity.contextKey && options.foreignRoot ? B_ROOT : LANES_ROOT)
+    const rootOf = (contextKey: number) =>
+      adopted(contextKey === bIdentity.contextKey && options.foreignRoot ? B_ROOT : LANES_ROOT)
     // The page serves the pipes whose notices arrived, and the cursors lanes posted, to the kernel,
     // through the process broker's server.
     const ledger = new KernelMappedPipes(

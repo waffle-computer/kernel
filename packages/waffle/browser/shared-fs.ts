@@ -76,6 +76,7 @@ import {
   VFS_CELL_BYTES,
 } from "../vfs/runtime-bridge.js"
 import {
+  type ContextKey,
   type BytePath,
   type ContentVersion,
   type ExecutableCwdContext,
@@ -712,7 +713,7 @@ export class SharedFilesystem {
   /** The runtime handed its process service out: no lane is refunded before its receipt. */
   handOutLanes(): void {
     if (!this.charges.handOut()) return
-    for (const context of this.charges.contexts()) this.exposeProcess(context)
+    for (const contextKey of this.charges.contexts()) this.exposeProcess(contextKey)
     this.authorityLanes.exposeAll()
     this.parks.exposeAll()
   }
@@ -722,27 +723,27 @@ export class SharedFilesystem {
    * `transportFor` or `networkPathScope`: they, its later lanes and an exec successor's are
    * never refunded before their receipts.
    */
-  exposeProcess(context: number): void {
-    this.charges.expose(context)
-    this.parks.exposeProcess(context)
+  exposeProcess(contextKey: ContextKey): void {
+    this.charges.expose(contextKey)
+    this.parks.exposeProcess(contextKey)
   }
 
   /** A park posted for `context` may leave the runtime, so it is never reused. */
-  private parkLeaves(context: number): boolean {
-    return this.embedderKernel || this.charges.handedOut || this.charges.exposed(context)
+  private parkLeaves(contextKey: ContextKey): boolean {
+    return this.embedderKernel || this.charges.handedOut || this.charges.exposed(contextKey)
   }
 
   private postingPark(
-    context: number,
+    contextKey: ContextKey,
     laneId: number,
     park: ParkKernelHold | undefined,
   ): SharedArrayBuffer | undefined {
     return this.parks.postingPark(
-      context,
+      contextKey,
       laneId,
       park,
       this.host.accepting,
-      this.parkLeaves(context),
+      this.parkLeaves(contextKey),
     ).sab
   }
 
@@ -750,12 +751,12 @@ export class SharedFilesystem {
    * Record the kernel's release of `context`'s lanes. Only its success, or a proven kernel stop,
    * shows the kernel no longer maps them: a lost kernel's error proves nothing.
    */
-  private kernelReleasing<T>(context: number, pending: Promise<T>): Promise<T> {
+  private kernelReleasing<T>(contextKey: ContextKey, pending: Promise<T>): Promise<T> {
     void pending.then(
-      () => this.parks.releaseForContext(context),
+      () => this.parks.releaseForContext(contextKey),
       () => {},
     )
-    const charged = this.charges.get(context)
+    const charged = this.charges.get(contextKey)
     if (!charged || charged.kernel) return pending
     charged.kernel = pending.then(() => {
       charged.kernelReleased = true
@@ -886,13 +887,13 @@ export class SharedFilesystem {
     })
   }
 
-  setTtyTable(context: number, buffer: SharedArrayBuffer | null): void {
+  setTtyTable(contextKey: ContextKey, buffer: SharedArrayBuffer | null): void {
     if (this.disposed) return
     if (buffer && !this.stampedTtyTables.has(buffer)) {
       stampTtyTableBootTimeOnce(buffer, this.devfsBootTimeNs)
       this.stampedTtyTables.add(buffer)
     }
-    void this.host.setTtyTable(context, buffer).catch(() => {})
+    void this.host.setTtyTable(contextKey, buffer).catch(() => {})
   }
 
   initProcessCwd(
@@ -1079,11 +1080,11 @@ export class SharedFilesystem {
   }
 
   /** Exit a spawned context the page took over; tracked like a reap, so `drain` joins it. */
-  exitSpawned(context: number, retiresChildContextKey?: bigint): Promise<void> {
+  exitSpawned(contextKey: ContextKey, retiresChildContextKey?: ContextKey): Promise<void> {
     if (this.kernelHalted) return Promise.resolve()
     return this.released(
       this.track(
-        this.kernelReleasing(context, this.host.exitProcess(context, retiresChildContextKey)),
+        this.kernelReleasing(contextKey, this.host.exitProcess(contextKey, retiresChildContextKey)),
       ),
     )
   }
@@ -1881,7 +1882,7 @@ export class SharedFilesystem {
   }
 
   /** Resolve the context owning an attached guest lane id, if still tracked. */
-  contextForLane(laneId: number): number | undefined {
+  contextForLane(laneId: number): ContextKey | undefined {
     return (
       this.lanes.get(laneId)?.contextKey ??
       this.parks.contextFor(laneId) ??

@@ -30,7 +30,7 @@ type WorkerMsg =
       readonly instanceId: number
       readonly backend?: "tmpfs" | "diskfs"
       readonly laneId: number
-      readonly context: number
+      readonly contextKey: number
       readonly sab: SharedArrayBuffer
       readonly slotTable?: SharedArrayBuffer
       readonly ttyTable?: SharedArrayBuffer
@@ -45,7 +45,7 @@ type WorkerMsg =
       readonly type: "attach-lane"
       readonly instanceId: number
       readonly laneId: number
-      readonly context: number
+      readonly contextKey: number
       readonly sab: SharedArrayBuffer
       readonly slotTable?: SharedArrayBuffer
       readonly cwd?: string
@@ -55,12 +55,12 @@ type WorkerMsg =
   | {
       readonly type: "stage-successor"
       readonly instanceId: number
-      readonly sourceContext: number
+      readonly sourceContextKey: number
       readonly selection: ExecSelection
       /** A spawned child's task; absent, the record is the source's exec successor. */
       readonly task?: TaskBinding
       readonly laneId: number
-      readonly context: number
+      readonly contextKey: number
       readonly sab: SharedArrayBuffer
       readonly slotTable?: SharedArrayBuffer
       readonly cwd?: string
@@ -71,7 +71,7 @@ type WorkerMsg =
   | {
       readonly type: "publish-process" | "exit-process" | "populate-exec"
       readonly instanceId: number
-      readonly context: number
+      readonly contextKey: number
       readonly reply?: MessagePort
     }
   | {
@@ -137,7 +137,7 @@ function startInstance(msg: Extract<WorkerMsg, { type: "create-instance" }>): vo
     }
     const admitted = supervisor.registerExternalLane(msg.laneId, msg.sab)
     dispatcher.attachLane(admitted.view, msg.port, {
-      caller: testCaller(msg.context, msg.uid),
+      caller: testCaller(msg.contextKey, msg.uid),
       ...(msg.slotTable ? { slotTable: msg.slotTable } : {}),
       ...(msg.park ? { park: msg.park } : {}),
     })
@@ -177,8 +177,8 @@ function failLaneUnlessReady(
   )
 }
 
-function testCaller(context: number, uid = 1000) {
-  return { uid, gid: uid, groups: [], contextKey: context, umask: 0 }
+function testCaller(contextKey: number, uid = 1000) {
+  return { uid, gid: uid, groups: [], contextKey, umask: 0 }
 }
 
 /**
@@ -198,26 +198,26 @@ async function reserveSuccessor(
   try {
     const kernelFds = msg.task
       ? await processTable.spawnProcess(
-          msg.sourceContext,
-          msg.context,
+          msg.sourceContextKey,
+          msg.contextKey,
           msg.selection.fds,
           0,
           msg.task,
         )
-      : await processTable.reserveExec(msg.sourceContext, msg.context, msg.selection, 0)
+      : await processTable.reserveExec(msg.sourceContextKey, msg.contextKey, msg.selection, 0)
     const proc = processTable.claimSpawned(
-      msg.context,
+      msg.contextKey,
       "adopt",
-      msg.sourceContext,
-      testCaller(msg.sourceContext),
+      msg.sourceContextKey,
+      testCaller(msg.sourceContextKey),
       msg.task,
     )
     let stagedCwd: string | null | undefined
     if (msg.cwd !== undefined) {
-      if (msg.cwd === "/") await processTable.resetCwdToRoot(msg.context)
-      else await processTable.chdir(msg.context, msg.cwd)
+      if (msg.cwd === "/") await processTable.resetCwdToRoot(msg.contextKey)
+      else await processTable.chdir(msg.contextKey, msg.cwd)
     } else {
-      stagedCwd = await processTable.reconstructCwd(msg.context)
+      stagedCwd = await processTable.reconstructCwd(msg.contextKey)
     }
     const admitted = supervisor.registerExternalLane(msg.laneId, msg.sab)
     dispatcher.attachLane(admitted.view, msg.port, {
@@ -230,7 +230,7 @@ async function reserveSuccessor(
   } catch (error) {
     supervisor.releaseLane(msg.laneId)
     msg.port.close()
-    await processTable.exitProcess(msg.context)
+    await processTable.exitProcess(msg.contextKey)
     msg.reply.postMessage({ error: String(error) })
   }
 }
@@ -241,11 +241,11 @@ async function settleProcess(
   const existing = instances.get(msg.instanceId)
   if (existing) await existing.ready
   if (msg.type === "populate-exec") {
-    msg.reply?.postMessage(await existing?.processTable.populateExec(msg.context))
+    msg.reply?.postMessage(await existing?.processTable.populateExec(msg.contextKey))
     return
   }
-  if (msg.type === "publish-process") existing?.processTable.publishProcess(msg.context)
-  else await existing?.processTable.exitProcess(msg.context)
+  if (msg.type === "publish-process") existing?.processTable.publishProcess(msg.contextKey)
+  else await existing?.processTable.exitProcess(msg.contextKey)
   msg.reply?.postMessage(null)
 }
 
@@ -253,13 +253,13 @@ async function attachLane(msg: Extract<WorkerMsg, { type: "attach-lane" }>): Pro
   const existing = instances.get(msg.instanceId)
   if (!existing) return
   await existing.ready
-  const caller = { uid: 1000, gid: 1000, groups: [], contextKey: msg.context, umask: 0 }
+  const caller = { uid: 1000, gid: 1000, groups: [], contextKey: msg.contextKey, umask: 0 }
   if (msg.cwd !== undefined) {
-    if (!existing.processTable.getProcess(msg.context)) {
-      existing.processTable.createProcess({ context: msg.context, caller })
+    if (!existing.processTable.getProcess(msg.contextKey)) {
+      existing.processTable.createProcess({ contextKey: msg.contextKey, caller })
     }
-    if (msg.cwd === "/") await existing.processTable.resetCwdToRoot(msg.context)
-    else await existing.processTable.chdir(msg.context, msg.cwd)
+    if (msg.cwd === "/") await existing.processTable.resetCwdToRoot(msg.contextKey)
+    else await existing.processTable.chdir(msg.contextKey, msg.cwd)
   }
   const admitted = existing.supervisor.registerExternalLane(msg.laneId, msg.sab)
   existing.dispatcher.attachLane(admitted.view, msg.port, {

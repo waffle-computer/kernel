@@ -1,5 +1,6 @@
 // One guest Worker's socket lane as the router holds it, and what every lane op shares:
 // cancellation, the reply write, the claim around an op, and the endpoint waits.
+import type { ProcessContextRef } from "../../vfs/worker/protocol.js"
 import { EAGAIN, ECANCELED } from "../../core/control/errno.js"
 import type { KernelSocketEndpoint, KernelSocketTable } from "./endpoints.js"
 import { EndpointWake, OpInterrupt } from "./net-constants.js"
@@ -22,10 +23,7 @@ import {
   type SocketKernelBridge,
 } from "./socket-router-helpers.js"
 
-export interface ActiveProcessContext {
-  readonly contextKey: bigint
-  readonly contextIncarnation: bigint
-  readonly context: number
+export interface ActiveProcessContext extends ProcessContextRef {
   /** Read at each operation that captures outbound authority (a TCP connect). */
   readonly egress: NetworkEgress | undefined
 }

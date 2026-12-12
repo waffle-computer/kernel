@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { controlLoad, type ControlCells } from "../control.js"
 import {
   type findDirectoryJob,
@@ -203,7 +204,7 @@ export function confirmRejectedDirectory(transport: WorkerProcessTransport): voi
 export function createBrokerAccesses(
   active: (sender: WorkerProcessTransport) => boolean,
   ready: () => Promise<ProcessSupervisor>,
-  filesystemContextKey: (sender: WorkerProcessTransport) => number | undefined,
+  filesystemContextKey: (sender: WorkerProcessTransport) => ContextKey | undefined,
 ): ExecAccessBroker {
   const accesses = new ExecAccessBroker({
     active,

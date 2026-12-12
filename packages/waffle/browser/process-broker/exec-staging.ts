@@ -130,7 +130,7 @@ export class ExecStaging {
       },
       ...(stagedCwd !== undefined ? { stagedCwd } : {}),
       ...(transport.exactDescriptors
-        ? { cwdContext: { context: staged.identity.contextKey } }
+        ? { cwdContext: { contextKey: staged.identity.contextKey } }
         : {}),
     }
   }

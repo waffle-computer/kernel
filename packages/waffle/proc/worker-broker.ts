@@ -28,7 +28,7 @@ import { SpawnFinalizerState, SpawnFinalizer } from "./supervisor/spawn-finalize
 import { controlLoad, controlStore, controlCas } from "./control.js"
 import { DescriptorTable, type Resource } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
-import type { ExecutableCwdContext } from "../vfs/types.js"
+import type { ContextKey, ExecutableCwdContext } from "../vfs/types.js"
 import { claimOutcome, readOutcome } from "./outcome.js"
 import { MAIN_THREAD_ID, releaseArbiterExecing } from "./directory/arbiter.js"
 import {
@@ -121,7 +121,7 @@ export interface WorkerProcessBrokerOptions {
    * The filesystem context key `transport`'s process runs in, which an exec-access query for a
    * relative path with an empty cwd resolves against. Without it such a query is unsupported.
    */
-  filesystemContextKey?(transport: WorkerProcessTransport): number | undefined
+  filesystemContextKey?(transport: WorkerProcessTransport): ContextKey | undefined
   /**
    * Exec admission, before the commit: give the successor its own holds on the described
    * descriptors and its own attached filesystem lane. Write the resources into the transport. A

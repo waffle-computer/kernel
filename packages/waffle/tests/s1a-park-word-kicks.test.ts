@@ -518,7 +518,7 @@ describe("S1a: VFS guest & authority lanes (backstops disabled, dropped waitAsyn
     dispatcher.attachAuthorityLane(
       admitted.view,
       async (req) => {
-        if (req.type === "exitProcess") served.push(req.context)
+        if (req.type === "exitProcess") served.push(req.contextKey)
         return []
       },
       ch.port1,
@@ -848,7 +848,7 @@ describe("S1a: Idle socket polls park cleanly on threadPark and socket detach wa
     })
 
     const attached = await harness.router.attachWorker({
-      context: identity.contextKey,
+      contextKey: identity.contextKey,
       slotTable: identity.slotTable!,
       lane: laneSab,
       park: parkSab,

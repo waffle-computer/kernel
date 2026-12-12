@@ -1,3 +1,4 @@
+import type { ContextKey } from "../types.js"
 import {
   IMAGE_INACTIVE,
   MAIN_IMAGE,
@@ -60,8 +61,8 @@ export class ExecutionActivity {
       !lane ||
       lane.attachGeneration !== creator.generation ||
       !this.current(lane) ||
-      lane.context !== context.context ||
-      lane.baseContext !== context.context ||
+      lane.activeContextKey !== context.contextKey ||
+      lane.baseContextKey !== context.contextKey ||
       lane.processGeneration !== context.incarnation
     )
       throw new VfsErrnoError(Errno.ESRCH, "Thread creator is no longer attached")
@@ -72,20 +73,25 @@ export class ExecutionActivity {
   }
 
   /** Join the owner's published ID to the exact named attachment, even before guest entry. */
-  secondary(context: number, tid: number): AttachedLaneState | undefined {
+  secondary(contextKey: ContextKey, tid: number): AttachedLaneState | undefined {
     for (const lane of this.lanes.values()) {
-      if (lane.comm && lane.context === context && secondaryId(lane) === tid && this.current(lane))
+      if (
+        lane.comm &&
+        lane.activeContextKey === contextKey &&
+        secondaryId(lane) === tid &&
+        this.current(lane)
+      )
         return lane
     }
     return undefined
   }
 
   /** A framed control write can finish after its requesting image has retired. */
-  writer(context: number, signal: AbortSignal): number | undefined {
+  writer(contextKey: ContextKey, signal: AbortSignal): number | undefined {
     for (const lane of this.lanes.values()) {
       if (
         lane.cancelController?.signal !== signal ||
-        lane.context !== context ||
+        lane.activeContextKey !== contextKey ||
         !this.current(lane)
       )
         continue
@@ -97,24 +103,24 @@ export class ExecutionActivity {
   }
 
   /** Load follows the image that owns the lane, including during a private fork. */
-  counts(): ReadonlyMap<number, ExecutionCounts> {
-    const counts = new Map<number, ExecutionCounts>()
+  counts(): ReadonlyMap<ContextKey, ExecutionCounts> {
+    const counts = new Map<ContextKey, ExecutionCounts>()
     for (const lane of this.lanes.values()) {
       if (!this.current(lane)) continue
       const activity = imageActivity(lane)
       if (activity === IMAGE_INACTIVE) continue
-      const entry = counts.get(lane.baseContext) ?? { tasks: 0, running: 0 }
+      const entry = counts.get(lane.baseContextKey) ?? { tasks: 0, running: 0 }
       entry.tasks++
       if (activity > IMAGE_INACTIVE) entry.running++
-      counts.set(lane.baseContext, entry)
+      counts.set(lane.baseContextKey, entry)
     }
     return counts
   }
 
   /** Task state follows the active context, including a child borrowing its parent's lane. */
-  taskParked(context: number, secondary: number, reader?: AbortSignal): boolean {
+  taskParked(contextKey: ContextKey, secondary: number, reader?: AbortSignal): boolean {
     for (const lane of this.lanes.values()) {
-      if (lane.context !== context || !this.current(lane)) continue
+      if (lane.activeContextKey !== contextKey || !this.current(lane)) continue
       if (matchesParkedImage(lane, secondary, reader)) return true
     }
     return false

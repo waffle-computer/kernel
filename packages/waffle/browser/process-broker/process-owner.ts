@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import {
   bunWorkers,
   WorkerLifetimeType,
@@ -469,7 +470,7 @@ export class ProcessOwnerHost {
     slot: number,
     pid: number,
     generation: number,
-    contextKey: number,
+    contextKey: ContextKey,
   ): Promise<number> {
     return this.requestControl(this.pendingExecCommits, root, (id) => ({
       type: OwnerControlType.EXEC_COMMIT,
@@ -544,7 +545,7 @@ export class ProcessOwnerHost {
    * The fs kernel saw the process's last slot of terminal endpoint `endpointId` close in a lane
    * that did not release it: release the hold the epoch of fs context `contextKey` keeps.
    */
-  releaseTtyHold(contextKey: number, endpointId: number): void {
+  releaseTtyHold(contextKey: ContextKey, endpointId: number): void {
     this.postQuietly({ type: OwnerControlType.TTY_RELEASE_HOLD, contextKey, endpointId })
   }
 

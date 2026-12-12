@@ -24,15 +24,15 @@ test("stat reads the target's terminal, including slot zero, and rejects a recyc
   const { call, table } = await procfsKernelHost(cleanup)
   const leader = 10
   const child = 11
-  const context = 41
-  table.createProcess({ context: leader, task: { taskPid: leader } })
+  const contextKey = 41
+  table.createProcess({ contextKey: leader, task: { taskPid: leader } })
   table.createProcess({
-    context,
+    contextKey,
     task: { taskPid: child },
     image: requestedImage("/bin/sh", ["sh"]),
   })
   const rows = await mapProcRows(call, leader)
-  const handle = rows.add(child, context)
+  const handle = rows.add(child, contextKey)
   rows.setMembership(handle, child, leader)
   const text = kernelText(call)
   const terminal = async () => {
@@ -45,7 +45,7 @@ test("stat reads the target's terminal, including slot zero, and rejects a recyc
   }
   const buffer = allocateTtyTable()
   const writer = new TtyTableWriter(buffer)
-  expect((await call({ type: "setTtyTable", context, buffer })).ok).toBe(true)
+  expect((await call({ type: "setTtyTable", contextKey, buffer })).ok).toBe(true)
   const detached = captureProcRow(rows.directory, child)!
   writer.publishForeground(0, leader, leader)
   const cell = directoryState(handle).controllingTty
@@ -64,7 +64,7 @@ test("stat reads the target's terminal, including slot zero, and rejects a recyc
   writer.publishForeground(5, leader, child)
   controlStore(cell, 0, 6)
   expect(await terminal()).toEqual([Number(ptsDeviceNumber(5)), child])
-  expect((await call({ type: "setTtyTable", context, buffer: null })).ok).toBe(true)
+  expect((await call({ type: "setTtyTable", contextKey, buffer: null })).ok).toBe(true)
   expect(await terminal()).toEqual([0, -1])
 })
 
@@ -72,12 +72,12 @@ test("an unreaped member reads the live session's group after losing its filesys
   const { call, table } = await procfsKernelHost(cleanup)
   const rows = await mapProcRows(call, 1)
   const child = rows.add(2, 2)
-  table.createProcess({ context: 1, task: { taskPid: 1 } })
-  table.createProcess({ context: 2, task: { taskPid: 2 } })
+  table.createProcess({ contextKey: 1, task: { taskPid: 1 } })
+  table.createProcess({ contextKey: 2, task: { taskPid: 2 } })
   const buffer = allocateTtyTable()
   const writer = new TtyTableWriter(buffer)
-  for (const context of [1, 2])
-    expect((await call({ type: "setTtyTable", context, buffer })).ok).toBe(true)
+  for (const contextKey of [1, 2])
+    expect((await call({ type: "setTtyTable", contextKey, buffer })).ok).toBe(true)
   controlStore(directoryState(rows.root).controllingTty, 0, 1)
   controlStore(directoryState(child).controllingTty, 0, 1)
   writer.publishForeground(0, 1, 1)

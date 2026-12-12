@@ -108,7 +108,7 @@ export function makeS2a2OwnerEnv(
     generation: 1,
     contextKey,
     ...(options.vfsLaneId !== undefined ? { vfsLaneId: options.vfsLaneId } : {}),
-    caller: { contextKey: contextKey, uid: 0, gid: 0, umask: 0o022 },
+    caller: { contextKey, uid: 0, gid: 0, umask: 0o022 },
     ...(options.commandTransfer ? { commandTransfer: options.commandTransfer } : {}),
     lane: new OwnerLaneView(area),
     retired: false,

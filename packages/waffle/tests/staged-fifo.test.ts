@@ -148,7 +148,7 @@ function holdCollection() {
 test("a matched writer closes before delayed collection and the first failure survives retirement", async () => {
   const hold = holdCollection()
   const { spawn, child, parent, env, parked, page, close, root, image } = await setup(hold)
-  const parentContext = image.contextKey
+  const parentContextKey = image.contextKey
   const kernelFd = await parent.client.open("/", { access: OpenAccess.READ, directory: true })
   const waiting = parked()
   const stage = spawn(
@@ -167,7 +167,7 @@ test("a matched writer closes before delayed collection and the first failure su
     expect(env.processTable.getProcess(child)).toBeUndefined()
     expect(readAdmission(root.directory).active).toBe(1n)
     const pipe = Array.from(page.pipes.values())[0]!
-    const resource = env.processTable.requireProcess(parentContext).fds.require(fd).ofd.resource
+    const resource = env.processTable.requireProcess(parentContextKey).fds.require(fd).ofd.resource
     if (resource.kind !== OfdResourceKind.PIPE_END || !resource.fifo)
       throw new Error("Expected FIFO")
     const direction = PipeDirection.READ
@@ -214,8 +214,8 @@ test("two parked spawns sleep between scans while ordinary stages and exits make
   await two
   const independent = child + 20
   await kernel.stageContext({
-    parentContext: image.contextKey,
-    childContext: independent,
+    parentContextKey: image.contextKey,
+    childContextKey: independent,
     actions: [marker("/file", 5)],
   })
   await kernel.exitProcess(independent)
@@ -240,8 +240,8 @@ test("FIFO intent stays private to spawn and an ordinary spawn pays no collector
   const { kernel, image, child, spawn, close, calls } = await setup()
   await expect(
     kernel.stageContext({
-      parentContext: image.contextKey,
-      childContext: child + 1,
+      parentContextKey: image.contextKey,
+      childContextKey: child + 1,
       actions: [open("/p", OpenAccess.READWRITE)],
     }),
   ).rejects.toMatchObject({ errno: ENOTSUP })
@@ -256,8 +256,8 @@ test("a fork or retained close-on-exec table cannot request pending spawn action
     await expect(
       kernel.stageSpawnContext(
         {
-          parentContext: image.contextKey,
-          childContext: child,
+          parentContextKey: image.contextKey,
+          childContextKey: child,
           actions: [open("/p", OpenAccess.READWRITE)],
           ...options,
         },
@@ -437,11 +437,11 @@ test("failed cleanup stays joinable without replacing the original FIFO error", 
     false,
     0o666,
   )
-  const context = PARENT + 1
+  const contextKey = PARENT + 1
   const stage = f.kernel.stageSpawnContext(
     {
-      parentContext: PARENT,
-      childContext: context,
+      parentContextKey: PARENT,
+      childContextKey: contextKey,
       task: FORK_TASK,
       sourceFds: [f.write],
       actions: [{ ...open("/p", OpenAccess.WRITE, 10), nonBlock: true }],
@@ -452,7 +452,7 @@ test("failed cleanup stays joinable without replacing the original FIFO error", 
   await f.retiring
   f.release()
   await expect(stage).rejects.toMatchObject({ errno: ENXIO })
-  await expect(f.kernel.retireContext({ contextKey: BigInt(context) })).rejects.toThrow()
+  await expect(f.kernel.retireStagedContext(contextKey)).rejects.toThrow()
   expect(f.retired).toEqual(f.acquired)
   expect(f.faults).toHaveLength(1)
 })
@@ -462,15 +462,15 @@ test("failure completion belongs to one attachment, is consumed once and drains 
   const ready = Promise.withResolvers<void>()
   const owner = new StageCompletions(env.processTable, ready.resolve)
   const other = new StageCompletions(env.processTable, () => {})
-  const fail = (childContext: number) =>
+  const fail = (childContextKey: number) =>
     owner.start({
-      parentContext: image.contextKey,
-      childContext,
+      parentContextKey: image.contextKey,
+      childContextKey,
       port: 10,
       actions: [{ ...open("/p", OpenAccess.WRITE), nonBlock: true }],
     })
-  const key = BigInt(child)
-  await fail(child)
+  const key = (await fail(child)).childContextKey
+  expect(key).toBe(child)
   await ready.promise
   expect(Array.from(owner.ready())).toEqual([key])
   const missing = expect.objectContaining({ errno: Errno.ESRCH })

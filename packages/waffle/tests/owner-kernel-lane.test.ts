@@ -18,6 +18,7 @@ import {
   WORD_OPCODE,
   WORD_OWNER_EPOCH,
   WORD_REPLY_INCARNATION,
+  WORD_RES_HI,
   WORD_REQUEST_INCARNATION,
   WORD_STATE,
   nativeLaneWordWait,
@@ -124,7 +125,7 @@ test("a request published while the attach arms the first doorbell is served", a
   const lane = authority(undefined, doorbell.doorbellWait)
   await until(() => Atomics.load(lane.ctrl, WORD_REPLY_INCARNATION) === 500)
   expect(doorbell.pending).toBe(false)
-  expect(lane.served).toEqual([{ type: "exitProcess", context: 3 }])
+  expect(lane.served).toEqual([{ type: "exitProcess", contextKey: 3 }])
 })
 
 test("a request published between the doorbell's idle CAS and its re-arm is served", async () => {
@@ -140,8 +141,8 @@ test("a request published between the doorbell's idle CAS and its re-arm is serv
   expect(doorbell.pending).toBe(false)
   expect(Atomics.load(lane.ctrl, WORD_STATE)).toBe(LaneState.DONE)
   expect(lane.served).toEqual([
-    { type: "exitProcess", context: 1 },
-    { type: "exitProcess", context: 2 },
+    { type: "exitProcess", contextKey: 1 },
+    { type: "exitProcess", contextKey: 2 },
   ])
 })
 
@@ -281,4 +282,33 @@ test("a stopped lane keeps no view of its buffer while the owner still holds the
   await held.kernel.stopped()
   expect(await collectGarbage(() => held.buffer.deref() === undefined, 3_000)).toBe(true)
   expect(held.kernel).toBeInstanceOf(LaneKernel)
+})
+
+test("a corrupted stage echo cancels the requested key before reporting failure", async () => {
+  const reply = gate()
+  const lane = authority(async (request) => {
+    if (request.type !== "stageContext") return
+    await reply.opened
+    return { childContextKey: request.childContextKey, pending: true }
+  })
+  const owner = lane.owner(async (step) => {
+    if (
+      step !== "waiting" ||
+      Atomics.load(lane.ctrl, WORD_OPCODE) !== AuthorityOpcode.STAGE_CONTEXT
+    )
+      return
+    reply.open()
+    await until(() => Atomics.load(lane.ctrl, WORD_STATE) === LaneState.DONE)
+    Atomics.store(lane.ctrl, WORD_RES_HI, 1)
+  })
+  let registered = false
+  const result = owner.stageSpawnContext({ parentContextKey: 9, childContextKey: 42 }, () => {
+    registered = true
+    return new AbortController().signal
+  })
+  expect(await result.catch((error: unknown) => error)).toMatchObject({
+    message: "Unexpected staged context key",
+  })
+  expect(registered).toBe(false)
+  expect(lane.served.at(-1)).toEqual({ type: "retireStagedContext", contextKey: 42 })
 })

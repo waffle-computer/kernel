@@ -7,11 +7,11 @@ const enc = new TextEncoder()
 const dec = new TextDecoder()
 
 self.onmessage = (ev: MessageEvent) => {
-  const { laneId, sab, ownerEpoch, context, sharedFd, lockWaitFd } = ev.data as {
+  const { laneId, sab, ownerEpoch, contextKey, sharedFd, lockWaitFd } = ev.data as {
     laneId: number
     sab: SharedArrayBuffer
     ownerEpoch: number
-    context: number
+    contextKey: number
     sharedFd: number
     lockWaitFd: number
   }
@@ -21,7 +21,7 @@ self.onmessage = (ev: MessageEvent) => {
     sab,
     doorbellPort: port,
     ownerEpoch,
-    caller: { ...ROOT_CALLER, contextKey: context },
+    caller: { ...ROOT_CALLER, contextKey },
   })
 
   // 1. Relative openSync + getcwdSync + sharedFd readvSync across shared process state

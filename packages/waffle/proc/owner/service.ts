@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
 import type { ContinuationPage, OwnerContinuations } from "./continuation.js"
 import {
@@ -629,7 +630,7 @@ export class ProcessOwnerService {
    * The hold record is the once-only guard: an epoch that ended (exit or exec) dropped its record
    * as it retired, so a release that arrives after that finds nothing and does nothing.
    */
-  private releaseTtyHold(contextKey: number, endpointId: number): void {
+  private releaseTtyHold(contextKey: ContextKey, endpointId: number): void {
     for (const image of this.images.values()) {
       if (image.contextKey !== contextKey) continue
       image.root.ttys.closeHold(image.holder, endpointId)
