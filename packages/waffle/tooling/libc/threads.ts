@@ -5,11 +5,13 @@ import { ProcessExitKind } from "../../proc/types.ts"
 import { runLibcGuestFixture } from "../../tests/libc-guest-runner.ts"
 import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 
-const target = "wasm32-wasip1-threads"
+const threaded = "wasm32-wasip1-threads"
+const plain = "wasm32-wasip1"
 
 /** A pthread C fixture: built natively and as a Waffle command, both print `<name>.expected`. */
 interface ThreadFixture {
   readonly name: string
+  readonly alsoPlain?: boolean
   /** Where the runtime registers the guest; a guest that spawns itself finds it by `argv[0]`. */
   readonly programPath: string
   /** The sysroot's Waffle objects the guest links. */
@@ -32,12 +34,32 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  {
+    name: "libc-device",
+    programPath: "/bin/device",
+    objects: ["waffle-command-cwd.o", "waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+    alsoPlain: true,
+  },
 ]
 
-/** The names of the pthread fixtures, for the native oracle and the fixture cache. */
-export const threadFixtures: readonly string[] = fixtures.map(({ name }) => name)
+const guests = fixtures.flatMap((fixture) => {
+  const targets = fixture.alsoPlain ? [plain, threaded] : [threaded]
+  return targets.map((target) => ({
+    fixture,
+    target,
+    file: target === plain ? `${fixture.name}-plain.wasm` : `${fixture.name}.wasm`,
+  }))
+})
+
+const native = fixtures.map(({ name }) => name)
+export const threadFixtures = {
+  native,
+  files: guests.map(({ file }) => file).concat(native.map((name) => `${name}-native`)),
+}
 
 export async function buildThreadFixtures(options: {
+  readonly sysroot: string
   readonly repo: string
   readonly root: string
   readonly sdk: string
@@ -45,27 +67,31 @@ export async function buildThreadFixtures(options: {
   readonly run: (command: string[]) => Promise<void>
 }): Promise<void> {
   const { repo, root, sdk, signal, run } = options
-  const sysroot = await pinnedFixtureSysroot(target, signal)
-  for (const fixture of fixtures) {
-    const source = join(repo, `tests/fixtures/${fixture.name}.c`)
+  const threads = await pinnedFixtureSysroot(threaded, signal)
+  for (const { fixture, target, file } of guests) {
+    const sysroot = target === threaded ? threads.path : options.sysroot
+    const flags =
+      target === threaded ? ["-pthread", "-Wl,--import-memory", "-Wl,--shared-memory"] : []
     await run(
       [
         join(sdk, "bin/clang"),
         `--target=${target}`,
-        `--sysroot=${sysroot.path}`,
-        "-pthread",
+        `--sysroot=${sysroot}`,
         "--no-wasm-opt",
         "-O2",
         "-Wall",
         "-Werror",
-        source,
+        join(repo, `tests/fixtures/${fixture.name}.c`),
       ].concat(
-        fixture.objects.map((object) => join(sysroot.path, "lib", target, object)),
-        ["-Wl,--import-memory", "-Wl,--shared-memory"],
+        flags,
+        fixture.objects.map((object) => join(sysroot, "lib", target, object)),
         fixture.memoryFlags,
-        ["-o", join(root, `${fixture.name}.wasm`)],
+        ["-o", join(root, file)],
       ),
     )
+  }
+  for (const fixture of fixtures) {
+    const source = join(repo, `tests/fixtures/${fixture.name}.c`)
     await run([
       process.env.CC ?? "cc",
       "-O2",
@@ -82,12 +108,12 @@ export async function buildThreadFixtures(options: {
 /** Run the threaded guests before the other host commands take the runtime. */
 export async function runThreadFixtures(repo: string, built: string): Promise<void> {
   const decoder = new TextDecoder()
-  for (const fixture of fixtures) {
-    const result = await runLibcGuestFixture(built, `${fixture.name}.wasm`, fixture.programPath)
+  for (const { fixture, file } of guests) {
+    const result = await runLibcGuestFixture(built, file, fixture.programPath)
     const expected = readFileSync(join(repo, `tests/fixtures/${fixture.name}.expected`), "utf8")
-    assert.equal(decoder.decode(result.stderr.bytes), "", fixture.name)
-    assert.equal(decoder.decode(result.stdout.bytes), expected, fixture.name)
-    assert.equal(result.exit?.kind, ProcessExitKind.EXITED, fixture.name)
-    assert.equal(result.exit?.code, 0, fixture.name)
+    assert.equal(decoder.decode(result.stderr.bytes), "", file)
+    assert.equal(decoder.decode(result.stdout.bytes), expected, file)
+    assert.equal(result.exit?.kind, ProcessExitKind.EXITED, file)
+    assert.equal(result.exit?.code, 0, file)
   }
 }

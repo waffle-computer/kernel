@@ -1,0 +1,172 @@
+import { afterEach, expect, test } from "bun:test"
+import { EINVAL, ENOSPC, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
+import { describeResource } from "../core/descriptors.js"
+import { FDFLAG_APPEND } from "../core/fd-flags.js"
+import { reopenDescriptor } from "../core/fd-reopen.js"
+import { NodeKinds } from "../core/node-kinds.js"
+import { RIGHT_FD_READ, RIGHT_FD_TELL, RIGHTS_ALL } from "../core/rights.js"
+import { VirtualWhence } from "../core/virtual-cursor.js"
+import { FT_CHAR, FT_FILE, O_CREAT } from "../core/wasi/preview1-flags.js"
+import { allocateTtyTable } from "../proc/tty/table.js"
+import { VfsGuestClient, type GuestClientOptions } from "../vfs/transport/guest-client.js"
+import { VfsOpcode } from "../vfs/transport/lane-layout.js"
+import { atomicHost } from "./fixtures/wasi-atomic-host.js"
+import { TestVfs } from "./vfs-test-fs.js"
+
+const OUT = 64
+const INVALID_WHENCE = VirtualWhence.END + 1
+const UNWRITTEN = 0xffffffff
+const FULL = "dev/full"
+const cleanup: (() => void)[] = []
+afterEach(() => {
+  for (const release of cleanup.splice(0).toReversed()) release()
+})
+
+function fixture(guestClient = VfsGuestClient) {
+  const fs = new TestVfs({ ttyTable: allocateTtyTable(), guestClient })
+  cleanup.push(() => fs.close())
+  const host = atomicHost(fs)
+  cleanup.push(() => host.wasi.descriptors.dispose())
+  function openFd(path: string, flags = 0, fdflags = 0) {
+    const { fd, error } = host.open(path, flags, fdflags)
+    expect(error).toBe(SUCCESS)
+    return fd
+  }
+  return { ...host, fs, openFd }
+}
+
+function filetype(host: ReturnType<typeof atomicHost>, fd: number) {
+  expect(host.calls.fd_fdstat_get!(fd, OUT)).toBe(SUCCESS)
+  return host.view().getUint8(OUT)
+}
+
+test("fdstat uses the open descriptor without a kernel request", () => {
+  const requests: number[] = []
+  class Client extends VfsGuestClient {
+    constructor(options: GuestClientOptions) {
+      super({ ...options, onRequest: requests.push.bind(requests) })
+    }
+  }
+  const h = fixture(Client)
+  const fds = [h.openFd(FULL), h.openFd("ordinary", O_CREAT)]
+  expect(requests.length).toBeGreaterThan(0)
+  requests.length = 0
+  for (const fd of fds) filetype(h, fd)
+  expect(requests).toEqual([])
+})
+
+test("an inherited device installed before attach gets its type on first validation", () => {
+  let pending = false
+  const requests: number[] = []
+  class AttachingClient extends VfsGuestClient {
+    constructor(options: GuestClientOptions) {
+      super({ ...options, onRequest: requests.push.bind(requests) })
+    }
+    override readSlotStatus(fd: number) {
+      return pending ? undefined : super.readSlotStatus(fd)
+    }
+  }
+  const h = fixture(AttachingClient)
+  const fd = h.openFd(FULL)
+  const image = atomicHost(h.fs, {})
+  cleanup.push(() => image.wasi.descriptors.dispose())
+  pending = true
+  const handle = h.fs.adoptKernelFd(fd, NodeKinds.FILE)
+  const resource = { kind: NodeKinds.FILE, handle, append: false }
+  image.wasi.descriptors.inherit(fd, {
+    resource,
+    description: describeResource(resource, () => h.fs.release(handle)),
+    rightsBase: RIGHTS_ALL,
+    rightsInheriting: RIGHTS_ALL,
+  })
+  pending = false
+  requests.length = 0
+  expect(filetype(image, fd)).toBe(FT_CHAR)
+  expect(filetype(image, fd)).toBe(FT_CHAR)
+  expect(requests).toEqual([VfsOpcode.DESCRIBE_SLOT])
+})
+
+test("fdstat follows a reopened device through rights changes and slot replacement", () => {
+  const h = fixture()
+  const device = h.openFd(FULL)
+  const alias = reopenDescriptor(h.wasi.descriptors, h.fs, device, 0, 0, RIGHTS_ALL)
+  expect(alias).toBeGreaterThanOrEqual(0)
+  const file = h.openFd("ordinary", O_CREAT)
+  const sibling = atomicHost(h.fs, {})
+  cleanup.push(() => sibling.wasi.descriptors.dispose())
+  expect(sibling.wasi.descriptors.peek(alias)).toBeUndefined()
+  const types = [filetype(h, alias), filetype(sibling, alias)]
+  expect(h.calls.fd_fdstat_set_rights!(alias, RIGHT_FD_READ, 0n)).toBe(SUCCESS)
+  types.push(filetype(h, alias), filetype(sibling, alias))
+  expect(h.wasi.descriptors.dupTo(file, alias, false)).toBe(alias)
+  types.push(filetype(sibling, alias))
+  expect(h.wasi.descriptors.dupTo(device, alias, false)).toBe(alias)
+  types.push(filetype(sibling, alias))
+  expect(types).toEqual([FT_CHAR, FT_CHAR, FT_CHAR, FT_CHAR, FT_FILE, FT_CHAR])
+})
+
+for (const path of ["dev/null", "dev/zero", FULL]) {
+  test(`${path} ignores offsets but rejects an invalid origin`, () => {
+    const h = fixture()
+    const fd = h.openFd(path)
+    h.iovecs([new Uint8Array(4)])
+    expect(h.calls.fd_read!(fd, 0, 1, OUT)).toBe(SUCCESS)
+    expect(h.tell(fd)).toBe(0)
+    expect(h.calls.fd_seek!(fd, 0n, INVALID_WHENCE, OUT)).toBe(EINVAL)
+    for (const origin of Object.values(VirtualWhence)) {
+      h.view().setBigUint64(OUT, 1n, true)
+      expect(h.calls.fd_seek!(fd, -7n, origin, OUT)).toBe(SUCCESS)
+      expect(h.view().getBigUint64(OUT, true)).toBe(0n)
+      expect(h.tell(fd)).toBe(0)
+    }
+  })
+
+  test(`${path} enforces seek, tell and write rights independently`, () => {
+    const h = fixture()
+    const fd = h.openFd(path)
+    expect(h.calls.fd_fdstat_set_rights!(fd, RIGHT_FD_TELL, 0n)).toBe(SUCCESS)
+    expect(h.calls.fd_write!(fd, 0, 1, OUT)).toBe(ENOTCAPABLE)
+    expect(h.calls.fd_seek!(fd, 1n, VirtualWhence.SET, OUT)).toBe(ENOTCAPABLE)
+    expect(h.calls.fd_seek!(fd, 0n, VirtualWhence.CUR, OUT)).toBe(SUCCESS)
+    expect(h.tell(fd)).toBe(0)
+    expect(h.calls.fd_fdstat_set_rights!(fd, 0n, 0n)).toBe(SUCCESS)
+    expect(h.calls.fd_tell!(fd, OUT)).toBe(ENOTCAPABLE)
+    expect(h.calls.fd_seek!(fd, 0n, VirtualWhence.CUR, OUT)).toBe(ENOTCAPABLE)
+  })
+}
+
+test("the standard streams still deny seeking and telling", () => {
+  const h = fixture()
+  for (const fd of [0, 1, 2]) {
+    expect(h.calls.fd_seek!(fd, 0n, VirtualWhence.SET, OUT)).toBe(ENOTCAPABLE)
+    expect(h.calls.fd_tell!(fd, OUT)).toBe(ENOTCAPABLE)
+  }
+})
+
+test("other device cursors and regular files still use the requested offset", () => {
+  const h = fixture()
+  for (const fd of [
+    h.openFd("dev/random"),
+    h.openFd("dev/urandom"),
+    h.openFd("ordinary", O_CREAT),
+  ]) {
+    expect(h.calls.fd_seek!(fd, 7n, VirtualWhence.SET, OUT)).toBe(SUCCESS)
+    expect(h.calls.fd_seek!(fd, -1n, VirtualWhence.SET, OUT)).toBe(EINVAL)
+    expect(h.tell(fd)).toBe(7)
+  }
+})
+
+test("only one empty sequential iovec issues a write to /dev/full, even with O_APPEND", () => {
+  const h = fixture()
+  const empty = new Uint8Array()
+  h.iovecs([empty, empty])
+  const fd = h.openFd(FULL, 0, FDFLAG_APPEND)
+  for (const count of [0, 2]) {
+    h.view().setUint32(OUT, UNWRITTEN, true)
+    expect(h.calls.fd_write!(fd, 0, count, OUT)).toBe(SUCCESS)
+    expect(h.view().getUint32(OUT, true)).toBe(0)
+  }
+  h.view().setUint32(OUT, UNWRITTEN, true)
+  expect(h.calls.fd_write!(fd, 0, 1, OUT)).toBe(ENOSPC)
+  expect(h.view().getUint32(OUT, true)).toBe(UNWRITTEN)
+})

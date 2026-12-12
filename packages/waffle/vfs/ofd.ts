@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
+import type { openedDevice } from "./devfs-device.js"
 import { retryStaleRevision } from "./walk-retry.js"
 import { copyBytesFrom } from "./bytes.js"
 import { OpenAccess } from "../core/open-access.js"
@@ -60,6 +61,7 @@ export interface VfsOpenFile {
    * and the kernel's FIFO table owns it.
    */
   readonly fifo: boolean
+  readonly device: SharedOfdState["device"]
   /** A plain write can have an effect even when the guest supplies no bytes. */
   readonly control: boolean
   readonly append: boolean
@@ -158,6 +160,7 @@ export interface SharedOfdState {
   readonly description: DescriptionAccess | undefined
   readonly directory: boolean
   readonly fifo: boolean
+  readonly device: ReturnType<typeof openedDevice>
   append: boolean
   readonly syncOnWrite: boolean
   offset: bigint
@@ -314,6 +317,7 @@ export function createOpenFileHandle(
     access: shared.access,
     directory: shared.directory,
     fifo: shared.fifo,
+    device: shared.device,
     control: shared.mount.driver.writeControl !== undefined,
     get append(): boolean {
       return shared.append
@@ -614,6 +618,7 @@ async function seekTarget(
   offset: bigint,
   whence: Parameters<VfsOpenFile["seek"]>[1],
 ): Promise<bigint> {
+  if (shared.device?.zeroPosition) return 0n
   if (whence === SeekWhence.Current) return shared.offset + offset
   if (whence !== SeekWhence.End) return offset
   const { driver } = shared.mount
@@ -794,8 +799,8 @@ async function framedChunkReader(
   return (into, offset) => copyBytesFrom(bytes, offset, into)
 }
 
-/** Only a plain write delivers an empty first frame to the control file. */
-function controlFrames(
+/** Only a plain write delivers an empty first frame to a control file or device. */
+function plainWriteFrames(
   pullFrame: () => Promise<Uint8Array | undefined>,
   offset: bigint | undefined,
   forceAppend: boolean,
@@ -816,15 +821,19 @@ async function streamWriteToOfd(
   stageBuffer: Uint8Array | undefined,
   forceAppend = false,
 ): Promise<number> {
-  if (shared.mount.driver.writeDevice) {
-    const rec = await shared.mount.driver.getattr(caller, shared.inode)
-    if (rec.kind === NodeKinds.DEVICE) {
-      return writeDeviceFramed(shared.mount.driver, caller, shared.inode, pullFrame)
-    }
+  if (shared.device && shared.mount.driver.writeDevice) {
+    const frames = plainWriteFrames(pullFrame, explicitOffset, forceAppend)
+    return writeDeviceFramed(
+      shared.mount.driver,
+      caller,
+      shared.inode,
+      frames,
+      shared.device.writeEmpty,
+    )
   }
   assertWritableMount(shared.mount.flags)
   if (shared.mount.driver.writeControl) {
-    const frames = controlFrames(pullFrame, explicitOffset, forceAppend)
+    const frames = plainWriteFrames(pullFrame, explicitOffset, forceAppend)
     return shared.mount.driver.writeControl(caller, shared.inode, frames)
   }
   if (stageBuffer && stageBuffer.byteLength > 0) {
@@ -965,12 +974,14 @@ async function writeDeviceFramed(
   caller: CallerContext,
   inode: InodeId,
   pullFrame: () => Promise<Uint8Array | undefined>,
+  writeEmpty: boolean,
 ): Promise<number> {
+  let chunk = await pullFrame()
+  if (writeEmpty && chunk?.byteLength === 0) return driver.writeDevice!(caller, inode, chunk)
   let total = 0
-  while (true) {
-    const chunk = await pullFrame()
-    if (!chunk || chunk.byteLength === 0) break
+  while (chunk?.byteLength) {
     total += await driver.writeDevice!(caller, inode, chunk)
+    chunk = await pullFrame()
   }
   return total
 }
@@ -1051,12 +1062,8 @@ async function writeToOfd(
   explicitOffset: bigint | undefined,
   forceAppend = false,
 ): Promise<number> {
-  if (shared.mount.driver.writeDevice) {
-    const rec = await shared.mount.driver.getattr(caller, shared.inode)
-    if (rec.kind === NodeKinds.DEVICE) {
-      return shared.mount.driver.writeDevice(caller, shared.inode, bytes)
-    }
-  }
+  if (shared.device && shared.mount.driver.writeDevice)
+    return shared.mount.driver.writeDevice(caller, shared.inode, bytes)
   assertWritableMount(shared.mount.flags)
   if (shared.mount.driver.writeControl) {
     // The driver still validates the inode when there is no frame to apply.

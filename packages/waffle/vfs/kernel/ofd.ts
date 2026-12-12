@@ -449,6 +449,7 @@ export interface SlotDescription {
    * (`O_NONBLOCK`) are the kernel description's, which every lane reads and sets.
    */
   readonly kernelStatus: boolean
+  readonly characterDevice: boolean
   /** A filesystem slot naming a directory. */
   readonly directory: boolean
   /** A filesystem slot whose description appends. */
@@ -1297,6 +1298,9 @@ export class ProcessFdTable {
       viaCtty:
         entry.ofd.resource.kind === OfdResourceKind.TTY && entry.ofd.resource.viaCtty === true,
       kernelStatus: isFifoDescription(entry.ofd),
+      characterDevice:
+        entry.ofd.resource.kind === OfdResourceKind.VFS &&
+        entry.ofd.resource.file.device !== undefined,
       directory:
         entry.ofd.resource.kind === OfdResourceKind.VFS && entry.ofd.resource.file.directory,
       append: meta.append,
