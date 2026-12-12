@@ -278,21 +278,23 @@ function verifyStructure(before: ReturnType<typeof inspectInput>, bytes: Uint8Ar
   return after
 }
 
-/** An explicit path is definitive. Otherwise try the CI install before PATH. */
-function* optimizerCandidates(root: string, env: NodeJS.ProcessEnv) {
+/** Only fixture links disable Clang's own PATH-based wasm-opt pass. */
+export function programOptimizerPath(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  options: { searchPath?: boolean } = {},
+): string {
   const override = env.WASM_OPT
-  if (override?.includes("/")) {
-    yield override
-    return
+  const local = resolve(root, ".build/binaryen-version_133/bin/wasm-opt")
+  const candidates = []
+  if (!options.searchPath || override?.includes("/")) candidates.push(override ?? local)
+  else {
+    if (!override) candidates.push(local)
+    for (const dir of (env.PATH ?? "").split(delimiter)) {
+      if (dir) candidates.push(resolve(dir, override || "wasm-opt"))
+    }
   }
-  if (!override) yield resolve(root, ".build/binaryen-version_133/bin/wasm-opt")
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (dir) yield resolve(dir, override || "wasm-opt")
-  }
-}
-
-export function programOptimizerPath(root: string, env: NodeJS.ProcessEnv) {
-  for (const path of optimizerCandidates(root, env)) {
+  for (const path of candidates) {
     try {
       accessSync(path, constants.X_OK)
       if (statSync(path).isFile()) return realpathSync(path)
@@ -300,9 +302,7 @@ export function programOptimizerPath(root: string, env: NodeJS.ProcessEnv) {
       continue
     }
   }
-  throw new Error(
-    `Set WASM_OPT to the pinned ${programOptimizer.version} executable or put wasm-opt on PATH.`,
-  )
+  throw new Error(`Set WASM_OPT to the pinned ${programOptimizer.version} executable.`)
 }
 
 export function verifyProgramOptimizer(executable: string) {

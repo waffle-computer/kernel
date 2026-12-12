@@ -40,6 +40,7 @@ beforeAll(async () => {
           join(sdk, "bin/clang"),
           "--target=wasm32-wasip1",
           `--sysroot=${sysroot}`,
+          "--no-wasm-opt",
           "-O2",
           fileURLToPath(new URL("./fixtures/preview1-socket.c", import.meta.url)),
           "-o",
