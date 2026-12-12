@@ -1,4 +1,16 @@
-import { buildThreadFixtures, runThreadFixtures, threadFixtures } from "./libc/threads.ts"
+import { buildThreadFixtures, runThreadFixtures } from "./libc/threads.ts"
+import {
+  cachedFixtureFiles,
+  nativeComparedFixtures,
+  nativeOracles,
+  rustSysrootBundle,
+  s1bSignalFixture,
+  s2aSignalFixture,
+  s2bSignalFixture,
+  s3TimersFixture,
+  sjljFixture,
+  sjljLegacyArtifact,
+} from "./libc/fixtures.ts"
 import { tmpdir } from "node:os"
 import { WasmImportModule } from "../memory/wasm-format.ts"
 import assert from "node:assert/strict"
@@ -48,13 +60,11 @@ import { inPublicLoopback, publicLoopbackEnv } from "../tests/public-loopback.ts
 import {
   buildRustSysrootFixtures,
   RUST_CWD_COMMAND_WASM,
-  rustSysrootFixtureFiles,
   verifiedRustSysrootFixtures,
   type RustSysrootOptions,
 } from "../scripts/build-rust-sysroot-fixtures.ts"
 import {
   buildForkFixtures,
-  forkCachedArtifacts,
   forkProcFixtures,
   optimizeForkArtifact,
   verifyForkArtifactSet,
@@ -336,17 +346,6 @@ function assertCompleted(result: OwnedResult): void {
   assert.equal(result.stopped, false, `stopped before completion\n${result.stderr}`)
   assert.equal(result.exitCode, 0, result.stderr)
 }
-// C fixtures built natively and as Waffle commands; both must print fixtures/<name>.expected.
-const nativeComparedFixtures = [
-  "libc-posix-wiring",
-  "libc-proc",
-  "libc-pipe-fstat",
-  "libc-descriptor-io",
-  "libc-socket-poll",
-  "libc-socket-unconnected",
-  "libc-socket-refused-connect",
-  "libc-poll-fd-state",
-] as const
 // The native-compared fixtures that make pipes, spawn or wait, so their Waffle build links the
 // process object.
 const processComparedFixtures: ReadonlySet<string> = new Set([
@@ -363,23 +362,12 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-refused-connect",
   "libc-poll-fd-state",
 ])
-// Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.
-const sjljFixture = "libc-sjlj"
-const sjljLegacyArtifact = `${sjljFixture}-legacy.wasm`
-const s1bSignalFixture = "s1b-signal-dispatch"
-const s2aSignalFixture = "s2a-sigchld-waitid"
-const s2bSignalFixture = "s2b-sigpipe"
-const s3TimersFixture = "s3-timers-sleep"
-
 const preopenVariants = [
   ["patched", false],
   ["patched", true],
   ["stock", false],
   ["stock", true],
 ] as const
-
-/** The receipted Rust bundle's directory inside the fixture set, cached and verified whole. */
-const rustSysrootBundle = "rust-sysroot-fixtures"
 
 /** A development sysroot is linked by the Rust fixtures too, recorded as a local input. */
 function rustSysrootOptions(): RustSysrootOptions {
@@ -570,7 +558,15 @@ async function buildFixtures(): Promise<void> {
     () => buildForkFixtures(forkToolRunner(), sysroot, commandCwdObject),
     () => proveCommandStaging(sysroot, commandCwdObject),
     () => buildNativeComparedFixtures(sysroot, commandCwdObject),
-    () => buildThreadFixtures({ repo, root, sdk, run, signal: controller.signal }),
+    () =>
+      buildThreadFixtures({
+        repo,
+        root,
+        sdk,
+        run,
+        sysroot,
+        signal: controller.signal,
+      }),
     () => buildSplitLtoSjljFixtures(sysroot),
     () =>
       buildSignalFixtures(
@@ -1124,12 +1120,7 @@ async function verifySplitLtoSjljFixtures(): Promise<void> {
 /** Native Linux is the oracle: real Waffle Workers in every engine must print the same bytes.
  * The process fixture's native run is checked by runProcessFixtures, which retires its forks. */
 async function runNativeComparedOracles(): Promise<void> {
-  const compared = (nativeComparedFixtures as readonly string[]).concat(
-    forkProcFixtures,
-    threadFixtures,
-    [sjljFixture, s1bSignalFixture, s2aSignalFixture, s2bSignalFixture, s3TimersFixture],
-  )
-  for (const name of compared) {
+  for (const name of nativeOracles) {
     const expected = readFileSync(join(repo, `tests/fixtures/${name}.expected`), "utf8")
     const cwd = mkdtempSync(join(root, `${name}-native-`))
     const native = await capture([join(fixtures, `${name}-native`)], cwd)
@@ -1567,58 +1558,6 @@ async function runMain(): Promise<void> {
   const devSysrootActive = Boolean(process.env.WAFFLE_DEV_SYSROOT)
   const cache = devSysrootActive ? undefined : process.env.WASI_LIBC_FIXTURE_CACHE
   fixtures = cache && existsSync(cache) ? cache : root
-  const fixtureNames = [
-    "patched.wasm",
-    "patched-start.wasm",
-    "stock.wasm",
-    "stock-start.wasm",
-    "socket.wasm",
-    "wasi-command-guest.wasm",
-    "command-cwd-c.wasm",
-    "command-cwd-c-opt.wasm",
-    "command-cwd-rust.wasm",
-    "command-cwd-rust-opt.wasm",
-    "reactor-cwd.wasm",
-    "posix-modes.wasm",
-    "posix-modes-native",
-    "posix-modes-plain.wasm",
-    "signal-guest.wasm",
-    "signal-members.wasm",
-    "signal-pthreads.wasm",
-    "abort-guest.wasm",
-    "abort-command.wasm",
-    "libc-process.wasm",
-    "libc-process-native",
-    "process-groups.wasm",
-    "tty-libc.wasm",
-    "job-control-shell.wasm",
-    "tty-rust-layout.wasm",
-    "libc-posix-spawn-exec.wasm",
-    "libc-posix-spawn-exec-native",
-    "libc-spawn-startup-obs.wasm",
-    "spawn-builders-stock.wasm",
-    "libc-cloexec-stock.wasm",
-    "libc-sockets.wasm",
-    "libc-udp.wasm",
-    "libc-udp-egress.wasm",
-    "libc-dns.wasm",
-    "libc-udp-relay.wasm",
-    "libc-egress-spawner.wasm",
-    "libc-sockets-stock.wasm",
-    "libc-sockets-gc-unused.wasm",
-    "libc-sockets-pair-only.wasm",
-    "kill-only.wasm",
-    "kill-only-reordered.wasm",
-    "kill-only-cwd.wasm",
-    sjljLegacyArtifact,
-  ].concat(
-    rustSysrootFixtureFiles().map((name) => join(rustSysrootBundle, name)),
-    forkCachedArtifacts,
-    [`${s2bSignalFixture}-native`, "s3-sleep-waffle.wasm", "s3-sleep-stock.wasm"],
-    (nativeComparedFixtures as readonly string[])
-      .concat([sjljFixture, s1bSignalFixture, s2aSignalFixture, s3TimersFixture], threadFixtures)
-      .flatMap((name) => [`${name}.wasm`, `${name}-native`]),
-  )
   try {
     await runLibcPhases({
       signal: controller.signal,
@@ -1629,7 +1568,7 @@ async function runMain(): Promise<void> {
         await publishFixtureCacheStaged({
           sourceDir: root,
           cacheDir: cache,
-          files: fixtureNames,
+          files: cachedFixtureFiles(),
           signal: controller.signal,
         })
       },
