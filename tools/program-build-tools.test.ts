@@ -25,6 +25,7 @@ import {
 import { wasiSysrootOutputs } from "./wasi-libc-install.ts"
 import {
   expectedSjljCompileFlags,
+  expectedCLinkFlags,
   expectedSjljLinkFlags,
   writeFixtureSdk,
 } from "./wasi-sjlj-flags-fixture.ts"
@@ -179,8 +180,10 @@ test("opting into shared command-cwd startup appends waffle-command-cwd.o to C a
     const stock = wasiBuildConfiguration(recipe)
     const shared = wasiBuildConfiguration(recipe, { commandCwd: true })
     assert.equal(stock.sysroot, shared.sysroot)
-    assert.deepEqual(stock.cLinkFlags, [...expectedSjljLinkFlags])
-    assert.deepEqual(shared.cLinkFlags, [shared.commandCwdObject].concat(expectedSjljLinkFlags))
+    assert.deepEqual(stock.cLinkFlags, expectedCLinkFlags)
+    assert.ok(!stock.cFlags.includes("--no-wasm-opt"))
+    assert.ok(!stock.rustflags.includes("link-arg=--no-wasm-opt"))
+    assert.deepEqual(shared.cLinkFlags, [shared.commandCwdObject].concat(expectedCLinkFlags))
     assert.ok(!stock.rustflags.includes(`link-arg=${stock.commandCwdObject}`))
     assert.ok(shared.rustflags.includes(`link-arg=${shared.commandCwdObject}`))
     // Cargo's final link runs LTO code generation and pulls libsetjmp.
@@ -203,9 +206,7 @@ test("opting into fork profile appends -D_WAFFLE_FORK_PROFILE, waffle-process.o 
     )
     assert.deepEqual(
       forked.cLinkFlags,
-      [forked.commandCwdObject, forked.processObject, forked.forkObject].concat(
-        expectedSjljLinkFlags,
-      ),
+      [forked.commandCwdObject, forked.processObject, forked.forkObject].concat(expectedCLinkFlags),
     )
   })
 })
@@ -218,7 +219,7 @@ test("opting into sockets appends waffle-sockets.o to cLinkFlags and rustflags",
     assert.ok(!stock.cLinkFlags.includes(stock.socketsObject))
     assert.deepEqual(
       withSockets.cLinkFlags,
-      [withSockets.commandCwdObject, withSockets.socketsObject].concat(expectedSjljLinkFlags),
+      [withSockets.commandCwdObject, withSockets.socketsObject].concat(expectedCLinkFlags),
     )
     assert.ok(withSockets.rustflags.includes(`link-arg=${withSockets.socketsObject}`))
   })

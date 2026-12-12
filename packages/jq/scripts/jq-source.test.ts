@@ -8,7 +8,7 @@ import { wasiLibcLicenseTexts } from "../../../tools/program-notices.ts"
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import {
   jqConfigureArgs,
@@ -117,13 +117,13 @@ test("build recipe compiles upstream jq with shared K2 command-cwd startup and b
     assert.ok(cflags.includes(`-D${macro}=${jqWasiDepthLimit}`), `missing ${macro}`)
   }
   const ldflags = configure.env.LDFLAGS ?? ""
-  assert.match(ldflags, /--no-wasm-opt\b/)
+  assert.equal(ldflags.split(" ").filter((flag) => flag === "--no-wasm-opt").length, 1)
   assert.ok(ldflags.includes(`-Wl,--max-memory=${jqWasiMaxMemoryBytes}`))
   assert.ok(ldflags.includes(`-Wl,-z,stack-size=${jqWasiStackSizeBytes}`))
   assert.ok(ldflags.includes("-lwasi-emulated-signal"))
   assert.ok(ldflags.includes(`-Wl,${fixture.config.commandCwdObject}`))
   assert.ok(cflags.includes(expectedSjljCompileFlags.join(" ")))
-  assert.ok(ldflags.includes(expectedSjljLinkFlags.join(" ")))
+  assert.ok(ldflags.includes(expectedCLinkFlags.join(" ")))
   const make = invocations[1]
   assert.ok(make)
   assert.equal(make.command, "make")
