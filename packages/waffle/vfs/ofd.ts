@@ -799,13 +799,13 @@ async function framedChunkReader(
   return (into, offset) => copyBytesFrom(bytes, offset, into)
 }
 
-/** Only a plain write delivers an empty first frame to a control file or device. */
-function plainWriteFrames(
+/** Internal appends and positioned control writes cannot issue an empty command. */
+function writeFrames(
   pullFrame: () => Promise<Uint8Array | undefined>,
-  offset: bigint | undefined,
   forceAppend: boolean,
+  controlOffset?: bigint,
 ) {
-  if (offset === undefined && !forceAppend) return pullFrame
+  if (!forceAppend && controlOffset === undefined) return pullFrame
   return async () => {
     const frame = await pullFrame()
     return frame?.byteLength ? frame : undefined
@@ -822,18 +822,17 @@ async function streamWriteToOfd(
   forceAppend = false,
 ): Promise<number> {
   if (shared.device && shared.mount.driver.writeDevice) {
-    const frames = plainWriteFrames(pullFrame, explicitOffset, forceAppend)
     return writeDeviceFramed(
       shared.mount.driver,
       caller,
       shared.inode,
-      frames,
+      writeFrames(pullFrame, forceAppend),
       shared.device.writeEmpty,
     )
   }
   assertWritableMount(shared.mount.flags)
   if (shared.mount.driver.writeControl) {
-    const frames = plainWriteFrames(pullFrame, explicitOffset, forceAppend)
+    const frames = writeFrames(pullFrame, forceAppend, explicitOffset)
     return shared.mount.driver.writeControl(caller, shared.inode, frames)
   }
   if (stageBuffer && stageBuffer.byteLength > 0) {

@@ -1021,9 +1021,13 @@ export class Wasi {
         break
       }
     }
-    // libc sends write(..., 0) as one empty vector. A control file can act on it
-    // even though there are no bytes to place at EOF on an append descriptor.
-    if (empty) return count === 1 && at === null ? this.opts.fs.write(file.handle, chunks) : 0
+    // libc uses one empty vector for a zero-byte write or pwrite. Only devices
+    // need the positional call. A plain write can also act on a control file.
+    if (empty) {
+      if (count !== 1) return 0
+      if (at === null) return this.opts.fs.write(file.handle, chunks)
+      if (!isCharacterDevice(file)) return 0
+    }
     if (at !== null) return this.opts.fs.write(file.handle, chunks, at)
     const liveFlags = this.opts.fs.getFileFlags?.(file.handle)
     const isAppend = liveFlags !== undefined ? (liveFlags & FDFLAG_APPEND) !== 0 : file.append

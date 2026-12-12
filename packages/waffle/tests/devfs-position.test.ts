@@ -36,10 +36,15 @@ test("a declared empty frame reaches full once, absent and internal append frame
   const empty = new Uint8Array()
   try {
     expect(await full.writeFramed(async () => undefined)).toBe(0)
+    expect(await full.writeFramed(async () => undefined, { offset: 7n })).toBe(0)
     expect(await full.writeFramed(async () => empty, { append: true })).toBe(0)
     expect(devfs.writes).toEqual([])
     await expect(full.writeFramed(async () => empty)).rejects.toMatchObject({ errno: Errno.ENOSPC })
     expect(devfs.writes).toEqual([0])
+    await expect(full.writeFramed(async () => empty, { offset: 7n })).rejects.toMatchObject({
+      errno: Errno.ENOSPC,
+    })
+    expect(devfs.writes).toEqual([0, 0])
   } finally {
     await full.close()
   }

@@ -2480,9 +2480,10 @@ type. The device type alone does not make a descriptor a terminal.
 
 With the required rights, `fd_seek` and `fd_tell` on `/dev/null`, `/dev/zero` and `/dev/full`
 return position zero. A seek accepts a signed offset with any valid origin. An invalid origin
-returns `EINVAL`. A plain `write` to `/dev/full` fails with `ENOSPC` even for zero bytes.
-Preview 1 represents this write with one empty vector. An `fd_write` with no vectors returns
-zero bytes without invoking the device.
+returns `EINVAL`. Both `write` and `pwrite` to `/dev/full` fail with `ENOSPC` even for zero
+bytes. Preview 1 represents a zero-byte call with one empty vector. With no vectors or
+several empty vectors, `fd_write` and `fd_pwrite` on this device return zero bytes without
+calling the driver.
 
 Every VFS inode sets bit 2 (`FILESTAT_EXT_BLOCKS`) with its 512-byte block count (0 for empty
 regular files and non-regular VFS inodes). A descriptor with no inode, such as a pipe, terminal
@@ -2692,8 +2693,8 @@ checks run in Linux `pread64(2)`'s and `pwrite64(2)`'s order:
 - A negative offset returns `EINVAL` (`28`). The offset is a `u64` passed as an `i64`, so one of
   2^63 or more arrives negative and counts as negative.
 - Then the descriptor's kind: a directory returns `EISDIR` (`31`), a write to a synthetic `/etc`
-  file `EACCES` (`2`), and any other descriptor that is not a regular file `ESPIPE` (`70`). A
-  synthetic `/etc` file reads like a regular file.
+  file `EACCES` (`2`), and a stream `ESPIPE` (`70`). A synthetic `/etc` file reads like a regular
+  file. Kernel-backed devices such as `/dev/full` support positional I/O through the file path.
 - Offsets above 2^53−1 (`Number.MAX_SAFE_INTEGER`), the largest file offset the runtime holds,
   are past the end of any file. A read there returns 0 bytes, as Linux's read past `s_maxbytes`
   does. A write returns `EFBIG` (`22`), as `fd_allocate` and `fd_filestat_set_size` do for a size

@@ -155,8 +155,9 @@ export function decodeWriteCount(
   }
   if (count > 0) return count
   // Ordinary empty writes must not wait behind a parked cursor or inode writer.
-  if (req.opcode === VfsOpcode.PWRITE || resource.kind !== OfdResourceKind.VFS) return undefined
-  return resource.file.control || resource.file.device?.writeEmpty ? count : undefined
+  if (resource.kind !== OfdResourceKind.VFS) return undefined
+  if (resource.file.device?.writeEmpty) return count
+  return req.opcode === VfsOpcode.WRITE && resource.file.control ? count : undefined
 }
 
 function decodeOpenAccess(flags: number): OpenOptions["access"] {
