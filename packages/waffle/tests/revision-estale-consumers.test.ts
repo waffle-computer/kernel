@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
+import { appendFileSync, writeFileSync } from "node:fs"
+import { open } from "node:fs/promises"
+import { join } from "node:path"
 import { FilesystemError } from "../core/filesystem.js"
 import { ESTALE as WASI_ESTALE } from "../core/control/errno.js"
 import {
@@ -26,12 +29,14 @@ import { ROOT_CALLER, type CallerContext, type ContentRoot, type InodeId } from 
 import { wasiErrnoFromError } from "../vfs/wasi/errno-map.js"
 import { WALK_ATTEMPTS } from "../vfs/walk-retry.js"
 import { createEngineExecutableRegistry } from "./fixtures/vfs-executable-registry.js"
+import { hostCallsWith, inHost, mountHost } from "./support/hostfs-harness.js"
+import { makeHostScratch } from "./support/host-tree.js"
 import { expectErrno } from "./support/driver-conformance.js"
 
 // A host directory mount cannot keep a captured revision's bytes: once the file changes, a read
 // through the revision fails with ESTALE. Each consumer of revisions handles that: exec and rooted
 // readFile capture again once, a conditional write and a content match treat it as a mismatch,
-// archive export and a RevisionReader report it, and a guest read captures again before it has
+// archive export and a RevisionReader report it, and a revision-backed fd read retries before it has
 // delivered a byte and ends short after, since a local read never fails ESTALE.
 
 /**
@@ -290,6 +295,84 @@ const TWO_FRAMES = 2 * LANE_PAYLOAD_BYTES
 function pattern(length: number): Uint8Array<ArrayBuffer> {
   return Uint8Array.from({ length }, (_, index) => index % 251)
 }
+
+async function readWhileAppending(positioned: boolean): Promise<void> {
+  const scratch = makeHostScratch()
+  cleanups.push(() => scratch.remove())
+  const path = join(scratch.path, "log")
+  const seed = pattern(TWO_FRAMES)
+  writeFileSync(path, seed)
+  const writer = await open(path, "a")
+  cleanups.push(() => writer.close())
+  const records = ["first\n", "second\n"]
+  let appended = 0
+  const calls = hostCallsWith(({ base }) => ({
+    async read(handle, into, offset) {
+      const count = await base.read(handle, into, offset)
+      // Complete a real append while the guest read is still in progress.
+      const next = records[appended]
+      if (count > 0 && next !== undefined) {
+        await writer.appendFile(next)
+        appended++
+      }
+      return count
+    },
+  }))
+  const host = await mountHost(scratch.path, { calls })
+  cleanups.push(async () => {
+    await host.close()
+    expect(await host.driver.hostDescriptorCount()).toBe(0)
+  })
+  const guest = attachGuest(host.engine)
+  const fd = await guest.open(inHost("log"), { access: "read" })
+  const start = positioned ? 1n : 0n
+  await guest.seek(fd, start, "set")
+  const buf = new Uint8Array(TWO_FRAMES)
+  expect(await guest.read(fd, buf, positioned ? 0n : undefined)).toBe(seed.length)
+  expect(appended).toBe(records.length)
+  expect(buf).toEqual(seed)
+  expect(await guest.seek(fd, 0n, "current")).toBe(positioned ? start : BigInt(seed.length))
+  if (positioned) await guest.seek(fd, BigInt(seed.length), "set")
+  expect(dec.decode(buf.subarray(0, await guest.read(fd, buf)))).toBe(records.join(""))
+  expect(await guest.read(fd, buf)).toBe(0)
+  await writer.appendFile("again\n")
+  expect(dec.decode(buf.subarray(0, await guest.read(fd, buf)))).toBe("again\n")
+  expect(await guest.read(fd, buf)).toBe(0)
+  await guest.closeFd(fd)
+}
+
+const linuxTest = test.skipIf(process.platform !== "linux")
+linuxTest("a host append during each frame lets guest read progress", () =>
+  readWhileAppending(false),
+)
+linuxTest("a host append during each frame lets guest pread progress", () =>
+  readWhileAppending(true),
+)
+
+linuxTest(
+  "an oversized guest read at a full host frame boundary finishes with the exact count",
+  async () => {
+    const scratch = makeHostScratch()
+    cleanups.push(() => scratch.remove())
+    const host = await mountHost(scratch.path)
+    cleanups.push(() => host.close())
+    const guest = attachGuest(host.engine)
+    for (const length of [LANE_PAYLOAD_BYTES, TWO_FRAMES]) {
+      const bytes = pattern(length)
+      writeFileSync(join(scratch.path, "log"), bytes)
+      const fd = await guest.open(inHost("log"), { access: "read" })
+      const into = new Uint8Array(length + 1).fill(255)
+      expect(await guest.read(fd, into)).toBe(length)
+      expect(into.subarray(0, length)).toEqual(bytes)
+      expect(into[length]).toBe(255)
+      expect(await guest.seek(fd, 0n, "current")).toBe(BigInt(length))
+      expect(await guest.read(fd, into)).toBe(0)
+      appendFileSync(join(scratch.path, "log"), "next")
+      expect(dec.decode(into.subarray(0, await guest.read(fd, into)))).toBe("next")
+      await guest.closeFd(fd)
+    }
+  },
+)
 
 test("a guest read captures again when the host appends before it delivered a byte", async () => {
   const { driver, engine, root } = await mountStale()

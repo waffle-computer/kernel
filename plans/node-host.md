@@ -69,14 +69,11 @@ tree.
   hooks, `ContentRoot.reusable`, consumers that handle a revision read failing with `ESTALE`, and
   concurrent execs of one non-reusable revision sharing one load. These land with the driver:
   - **Exec after build.** The benchmark includes concurrent execs of one non-reusable program.
-  - **Guest reads under a steady writer.** A guest `read` that finds its revision stale twice in
-    a row before delivering a byte fails `EIO`. With `readPages` checking size and mtime around
-    every read, a host process appending to a log every few milliseconds makes `tail -f` hit
-    that within seconds, although an append never changes the bytes already read. Host fd
-    reads must not reach `EIO` under a steady writer: either serve them through the
-    description's read handle without revision validation, as native `read` does, or validate
-    only that the byte range read is unchanged, so an append is not stale. The driver slice
-    adds a test with a concurrent appender.
+  - **Whole-file reads under a steady writer.** Ordinary guest `read` and `pread` use live
+    ranges on Linux host directories. The separate fused `readFile` operation promises one
+    version of the whole file. It can still return `EIO` when a writer keeps changing that
+    version. Keep its revision checks until the host-directory driver can supply a consistent
+    snapshot or the whole-file contract changes.
   - **Opens that create.** An `O_CREAT` open awaits `openDescription` inside the engine's
     namespace mutation, so the driver's host I/O there holds the mutation chain; the benchmark
     includes `O_CREAT` opens. A refused admission after the open created the entry leaves the

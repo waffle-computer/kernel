@@ -1070,8 +1070,8 @@ export class VfsKernelDispatcher {
   }
 
   /**
-   * Multi-frame regular read / pread holding one OFD cursor lock and one captured revision
-   * across all frames (no interleaved offsets or torn revisions across lanes).
+   * Pin the description through the last reply. The open file owns cursor serialization
+   * and selects live ranges or a fixed revision or render for the transfer.
    */
   private async handleRead(
     state: AttachedLaneState,
