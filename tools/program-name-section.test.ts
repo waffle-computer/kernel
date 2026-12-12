@@ -15,6 +15,7 @@ import {
 import { dirname, resolve } from "node:path"
 import { test, type TestContext } from "node:test"
 import { pathToFileURL } from "node:url"
+import { writeFixtureSdk } from "./wasi-sjlj-flags-fixture.ts"
 import { programToolSources } from "../packages/waffle/tooling/program-tools-package.ts"
 import { programBytesIdentity, validateProgramDerivation } from "./program-derivation.ts"
 import { stageProgram, stripWasmNames } from "./program-build-tools.ts"
@@ -143,7 +144,7 @@ function createDisassemblerStub(context: TestContext): string {
   mkdirSync(parent, { recursive: true })
   const sdk = mkdtempSync(resolve(parent, "name-section-sdk-"))
   context.after(() => rmSync(sdk, { recursive: true, force: true }))
-  mkdirSync(resolve(sdk, "bin"), { recursive: true })
+  writeFixtureSdk(sdk)
   const objdump = resolve(sdk, "bin/llvm-objdump")
   writeFileSync(
     objdump,

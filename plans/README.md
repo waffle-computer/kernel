@@ -43,7 +43,7 @@ Approved (2026-12-11): [Node host follow-ups](node-host.md), mounting a host dir
 Approved, scheduled later: [Endpoint slot follow-ups](endpoint-slot-followups.md), a `DUP2` move
 flag, a cheaper lane round trip and broker-registered pipe ids.
 
-Approved, scheduled later (2026-12-11): [Toolchain path defaults](toolchain-path-defaults.md), reviewing
+Approved, scheduled later (2026-12-11): [Build cache directory](toolchain-path-defaults.md), reviewing
 the guarded sccache directory default in the build wrapper.
 
 Approved, scheduled later (owner, 2026-12-03): [Library adoption](library-adoption.md), terminal behavior from `line-discipline` and a disk image import and export tool. It also records the packet networking, Preview 2 and source-line ideas, and why `tcpip.js` was rejected.

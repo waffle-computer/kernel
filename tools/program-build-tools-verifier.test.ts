@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { writeFixtureSdk } from "./wasi-sjlj-flags-fixture.ts"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
@@ -72,6 +74,25 @@ function fixture(
 
 test("verifier accepts scanner code containing both probes and capped memory", () => {
   fixture((path, sdk) => verifyWasiGuest(path, { sdk }))
+})
+
+test("implicit disassembly uses the SDK even with a system llvm-objdump first on PATH", () => {
+  fixture((path, sdk) => {
+    writeFixtureSdk(sdk)
+    const decoy = resolve(sdk, "system/bin")
+    mkdirSync(decoy, { recursive: true })
+    writeFileSync(resolve(decoy, "llvm-objdump"), "#!/bin/sh\nexit 42\n", { mode: 0o755 })
+    const verifier = new URL("./program-build-tools.ts", import.meta.url)
+    const code = `import {verifyWasiGuest} from ${JSON.stringify(verifier.href)}; verifyWasiGuest(${JSON.stringify(path)})`
+    execFileSync(process.execPath, ["-e", code], {
+      env: {
+        ...process.env,
+        WASI_SDK_PATH: undefined,
+        PATH: `${decoy}:${sdk}/bin:${process.env.PATH}`,
+      },
+      stdio: "pipe",
+    })
+  })
 })
 
 test("an fdstat import alone does not prove the scanner was patched", () => {
