@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url"
 import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
 import { collectPackageSpdxClosure } from "./program-license-closure.ts"
 import { wasiLibcNotices } from "./program-notices.ts"
+import { wasiBuildConfiguration } from "./program-build-tools.ts"
 import { findWasiSdk, readWasiLibcPin, resolveWasiSdk } from "./wasi-libc-install.ts"
 import {
   buildCorrespondingSourceArchive,
@@ -2559,25 +2560,28 @@ describe("content-addressed corresponding source archive", () => {
       TZ: "UTC",
     }
     const compileGuest = (sourceFile: string, sysrootDir: string, outWasm: string) => {
+      const config = wasiBuildConfiguration(
+        {
+          root: repository,
+          waffle: resolve(repository, "packages/waffle"),
+          sysroot: sysrootDir,
+          env,
+        },
+        { commandCwd: true },
+      )
       execFileSync(
-        resolve(sdkPath, "bin/clang"),
+        config.linker,
         [
           "--target=wasm32-wasip1",
           `--sysroot=${sysrootDir}`,
           "-Oz",
-          "--no-wasm-opt",
           `-ffile-prefix-map=${resolve(sourceFile, "..")}=/guest`,
           `-ffile-prefix-map=${sysrootDir}=/sysroot`,
           "-Wl,--build-id=none",
-          sourceFile,
-          resolve(sysrootDir, "lib/wasm32-wasip1/waffle-command-cwd.o"),
           "-o",
           outWasm,
-        ],
-        {
-          env,
-          stdio: "pipe",
-        },
+        ].concat(config.cFlags, sourceFile, config.cLinkFlags),
+        { env, stdio: "pipe" },
       )
     }
     const refC = resolve(refWork, "guest.c")

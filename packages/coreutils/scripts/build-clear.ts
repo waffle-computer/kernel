@@ -45,9 +45,7 @@ const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes
 const fileSha256 = (path: string) => sha256(readFileSync(path))
 
 function scratchRoot(): string {
-  return (
-    process.env.CLEAR_SCRATCH_ROOT ?? process.env.RUNNER_TEMP ?? tmpdir()
-  )
+  return process.env.CLEAR_SCRATCH_ROOT ?? process.env.RUNNER_TEMP ?? tmpdir()
 }
 
 function oracleRoot(): string {
@@ -431,7 +429,6 @@ function clearWasiEnvironment(
   const targetFlags = `--target=${wasiTarget} --sysroot=${config.sysroot}`
   const ldflags = [
     targetFlags,
-    "--no-wasm-opt",
     "-Wl,--max-memory=268435456",
     "-lwasi-emulated-signal",
     "-lwasi-emulated-getpid",

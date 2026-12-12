@@ -21,6 +21,9 @@ export const expectedSjljLinkFlags = [
   "-lsetjmp",
 ] as const
 
+/** Clang alone owns the driver option. Cargo shares only the SjLj options. */
+export const expectedCLinkFlags = Array.from<string>(expectedSjljLinkFlags).concat("--no-wasm-opt")
+
 const workspaceRoot = resolve(import.meta.dirname, "..")
 
 export function writeFixtureSdk(sdk: string) {

@@ -217,7 +217,8 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
   const cLinkFlags = (options.commandCwd ? [commandCwdObject] : [])
     .concat(options.forkProfile ? [processObject, forkObject] : [])
     .concat(options.sockets ? [socketsObject] : [])
-    .concat(wasiSjljLinkFlags)
+    // Keep the name section until verification. Clang otherwise runs wasm-opt from PATH.
+    .concat(wasiSjljLinkFlags, "--no-wasm-opt")
   const rustflags = [
     "-C",
     "link-self-contained=no",

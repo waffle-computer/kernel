@@ -17,7 +17,7 @@ import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-star
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import lock from "../sources.lock.json" with { type: "json" }
 
@@ -96,7 +96,7 @@ test("WASI Git build wires fork profile, command-cwd, exnref SjLj flags, and zer
   assert.equal(calls[3]?.command, "make")
   assert.ok(capturedConfigMak.includes("-D_WAFFLE_FORK_PROFILE"), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(expectedSjljCompileFlags.join(" ")), capturedConfigMak)
-  assert.ok(capturedConfigMak.includes(expectedSjljLinkFlags.join(" ")), capturedConfigMak)
+  assert.ok(capturedConfigMak.includes(expectedCLinkFlags.join(" ")), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.commandCwdObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.processObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.forkObject), capturedConfigMak)

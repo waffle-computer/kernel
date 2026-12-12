@@ -278,7 +278,7 @@ function verifyStructure(before: ReturnType<typeof inspectInput>, bytes: Uint8Ar
   return after
 }
 
-/** Only fixture links disable Clang's own PATH-based wasm-opt pass. */
+/** Fixture commands opt into PATH lookup. Program builds use a configured path or the local install. */
 export function programOptimizerPath(
   root: string,
   env: NodeJS.ProcessEnv,

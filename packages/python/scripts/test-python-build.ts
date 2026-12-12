@@ -6,7 +6,7 @@ import {
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -250,7 +250,7 @@ test("official build stages link shared waffle-command-cwd.o and waffle-sockets.
     // LTO generates code at the final link, so the link carries the backend SjLj flags.
     assert.equal(
       step.env.LDFLAGS,
-      `${optimized} -Wl,--max-memory=268435456 ${[wasiFixture.config.commandCwdObject, wasiFixture.config.socketsObject].concat(expectedSjljLinkFlags).join(" ")}`,
+      `${optimized} -Wl,--max-memory=268435456 ${[wasiFixture.config.commandCwdObject, wasiFixture.config.socketsObject].concat(expectedCLinkFlags).join(" ")}`,
     )
   }
   assert.deepEqual(verified, [

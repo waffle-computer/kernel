@@ -202,7 +202,6 @@ async function build(output: string) {
     join(dirname(config.processObject), "waffle-continuation-fork.o"),
   ]
   const linkFlags = config.cLinkFlags.concat(
-    "--no-wasm-opt",
     "-Wl,--import-memory",
     "-Wl,--shared-memory",
     `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,

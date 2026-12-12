@@ -159,7 +159,6 @@ function jqCompilerFlags(
     .join(" ")
   const ldflags = [
     targetFlags,
-    "--no-wasm-opt",
     `-Wl,--max-memory=${jqWasiMaxMemoryBytes}`,
     `-Wl,-z,stack-size=${jqWasiStackSizeBytes}`,
     "-lwasi-emulated-signal",

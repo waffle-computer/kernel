@@ -17,7 +17,7 @@ import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-star
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import lock from "../sources.lock.json" with { type: "json" }
 
@@ -108,7 +108,7 @@ test("WASI build passes shared exnref setjmp flags and command-cwd to zlib and l
   assert.ok(archiveCFlags)
   assert.ok(archiveLdFlags)
   assert.ok(archiveCFlags.endsWith(` ${expectedSjljCompileFlags.join(" ")}`), archiveCFlags)
-  assert.ok(archiveLdFlags.includes(expectedSjljLinkFlags.join(" ")), archiveLdFlags)
+  assert.ok(archiveLdFlags.includes(expectedCLinkFlags.join(" ")), archiveLdFlags)
   assert.ok(archiveLdFlags.includes(fixture.config.commandCwdObject), archiveLdFlags)
   assert.match(archiveLdFlags, /-Wl,--max-memory=268435456/)
   assert.doesNotMatch(archiveLdFlags, /--wrap/)

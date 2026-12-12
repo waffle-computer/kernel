@@ -8,7 +8,7 @@ import type { WasiGuestVerification } from "../../../tools/program-build-tools.t
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import {
   buildGrep,
@@ -76,7 +76,7 @@ test("grep builds pinned FreeBSD grep against the shared patched WASI sysroot", 
       expectedSjljCompileFlags,
       sourceFiles,
       [fixture.config.commandCwdObject],
-      expectedSjljLinkFlags,
+      expectedCLinkFlags,
     ),
     cwd: scratch,
   })
