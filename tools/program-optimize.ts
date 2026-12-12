@@ -278,18 +278,21 @@ function verifyStructure(before: ReturnType<typeof inspectInput>, bytes: Uint8Ar
   return after
 }
 
-/** The CI install wins over PATH. A configured path never falls back to another binary. */
-export function programOptimizerPath(root: string, env: NodeJS.ProcessEnv) {
+/** An explicit path is definitive. Otherwise try the CI install before PATH. */
+function* optimizerCandidates(root: string, env: NodeJS.ProcessEnv) {
   const override = env.WASM_OPT
-  const candidates: string[] = []
-  if (!override) candidates.push(resolve(root, ".build/binaryen-version_133/bin/wasm-opt"))
-  if (override?.includes("/")) candidates.push(override)
-  else {
-    for (const dir of (env.PATH ?? "").split(delimiter)) {
-      if (dir) candidates.push(resolve(dir, override || "wasm-opt"))
-    }
+  if (override?.includes("/")) {
+    yield override
+    return
   }
-  for (const path of candidates) {
+  if (!override) yield resolve(root, ".build/binaryen-version_133/bin/wasm-opt")
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (dir) yield resolve(dir, override || "wasm-opt")
+  }
+}
+
+export function programOptimizerPath(root: string, env: NodeJS.ProcessEnv) {
+  for (const path of optimizerCandidates(root, env)) {
     try {
       accessSync(path, constants.X_OK)
       if (statSync(path).isFile()) return realpathSync(path)

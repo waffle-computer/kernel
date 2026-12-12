@@ -4,13 +4,13 @@ import { createHash } from "node:crypto"
 import {
   accessSync,
   constants,
-  statSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { basename, delimiter, dirname, join, resolve } from "node:path"

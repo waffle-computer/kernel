@@ -11,7 +11,7 @@ const sysroot = process.env.WASI_LIBC_SYSROOT_CACHE
 const cached =
   process.env.WAFFLE_LIBC_FIXTURES && join(process.env.WAFFLE_LIBC_FIXTURES, "socket.wasm")
 if (cached && !existsSync(cached)) throw Error("The libc fixture producer must build socket.wasm")
-const available = Boolean(cached || sysroot)
+const available = Boolean(cached) || Boolean(sysroot)
 if (!available)
   console.warn(
     "Skipping uncached socket compile. Set WASI_LIBC_SYSROOT_CACHE and WASI_SDK_PATH or supply WAFFLE_LIBC_FIXTURES.",

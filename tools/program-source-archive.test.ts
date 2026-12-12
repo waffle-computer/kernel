@@ -2501,7 +2501,7 @@ describe("content-addressed corresponding source archive", () => {
   }, 60_000)
 
   const pin = readWasiLibcPin(resolve(repository, "packages/waffle"))
-  const skipOffline = !process.env.CI && !findWasiSdk(pin)
+  const skipOffline = !process.env.CI && !process.env.GITHUB_ACTIONS && !findWasiSdk(pin)
   if (skipOffline)
     console.warn("Skipping offline C reconstruction. Set WASI_SDK_PATH to wasi-sdk 34.0.")
   test.skipIf(skipOffline)(

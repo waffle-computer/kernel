@@ -1534,7 +1534,7 @@ async function runSetupPhase(): Promise<void> {
 
 async function runMain(): Promise<void> {
   sdk = resolveWasiSdk(readWasiLibcPin(repo)).sdk
-  const wasmtime = Bun.which(process.env.WASMTIME || "wasmtime")
+  const wasmtime = Bun.which(process.env.WASMTIME ?? "wasmtime")
   if (!wasmtime) throw new Error(wasmtimeHint)
   wasmtimeExecutable = wasmtime
   wasmOptExecutable = programOptimizerPath(monorepoRoot, process.env)

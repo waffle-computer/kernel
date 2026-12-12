@@ -35,7 +35,7 @@ test("libc driver names missing tools before starting a fixture build", async ()
     expect(
       await failure({ WASMTIME: process.execPath, WASM_OPT: join(root, "missing") }),
     ).toContain("WASM_OPT")
-    expect(readdirSync(root).sort()).toEqual(["VERSION", "bin"])
+    expect(new Set(readdirSync(root))).toEqual(new Set(["VERSION", "bin"]))
   } finally {
     await rm(root, { recursive: true, force: true })
   }
