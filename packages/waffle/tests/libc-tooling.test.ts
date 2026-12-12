@@ -221,12 +221,12 @@ toolingTest("libc installation rejects an invalid SDK before reading the archive
   try {
     const output = join(f.root, "output")
     const env = { PATH: join(f.root, "sdk/bin"), WAFFLE_WASI_LIBC_ARCHIVE: join(f.root, "absent") }
-    for (const sdk of [join(f.root, "missing"), join(f.root, "sdk")]) {
-      writeFileSync(join(f.root, "sdk/VERSION"), "34.0\nwasi-libc: wrong\n")
-      await expect(
-        installWasiLibcSysroot(repo, output, { ...env, WASI_SDK_PATH: sdk }),
-      ).rejects.toThrow(/WASI_SDK_PATH.*wasi-sdk 34.0/)
-    }
+    const install = (sdk: string) =>
+      installWasiLibcSysroot(repo, output, { ...env, WASI_SDK_PATH: sdk })
+    const hint = /WASI_SDK_PATH.*wasi-sdk 34.0/
+    await expect(install(join(f.root, "missing"))).rejects.toThrow(hint)
+    writeFileSync(join(f.root, "sdk/VERSION"), "34.0\nwasi-libc: wrong\n")
+    await expect(install(join(f.root, "sdk"))).rejects.toThrow(hint)
     expect(existsSync(output)).toBe(false)
   } finally {
     f.cleanup()

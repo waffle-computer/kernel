@@ -8,6 +8,39 @@ import { publishFixtureCacheStaged, runBounded, runLibcPhases } from "../tooling
 
 const libcRunnerModule = resolve(import.meta.dir, "../tooling/test-wasi-libc.ts")
 
+test("libc driver names missing tools before starting a fixture build", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-libc-discovery-"))
+  try {
+    const bin = join(root, "bin")
+    mkdirSync(bin)
+    const env = {
+      PATH: bin,
+      WASI_LIBC_SCRATCH_ROOT: root,
+      WAFFLE_DEV_SYSROOT: join(root, "absent"),
+    }
+    const failure = async (overrides: NodeJS.ProcessEnv) => {
+      const result = await startOwned([process.execPath, libcRunnerModule], {
+        env: { ...env, ...overrides },
+        output: "pipe",
+        timeoutMs: 30_000,
+      }).result
+      expect(result.stopped).toBe(false)
+      expect(result.exitCode).not.toBe(0)
+      return result.stderr
+    }
+    expect(await failure({})).toContain("WASI_SDK_PATH")
+    writeFileSync(join(root, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+    writeFileSync(join(bin, "clang"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    expect(await failure({})).toContain("WASMTIME")
+    expect(
+      await failure({ WASMTIME: process.execPath, WASM_OPT: join(root, "missing") }),
+    ).toContain("WASM_OPT")
+    expect(readdirSync(root).sort()).toEqual(["VERSION", "bin"])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 120_000)
+
 async function captureRejection(work: Promise<unknown>): Promise<unknown> {
   try {
     await work
