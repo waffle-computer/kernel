@@ -45,7 +45,6 @@ import {
   processPollWait,
   socketImporter,
   workerSignalProbe,
-  type ExecDescriptorHandoff,
 } from "./worker/process-bindings.js"
 import { bindImportedMemory, createWorkerMemorySampler, startStep } from "./worker/memory.js"
 import {
@@ -62,9 +61,8 @@ import { NotificationWaitScope } from "./notification-wait.js"
 import type { NotificationConnection } from "./notification-relay.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
-import { ProcessReplaced } from "../proc/exec.js"
+import { ArbiterState, isArbiterExiting, readArbiter } from "../proc/directory/arbiter.js"
 import { directoryState, isCollectedProcess, wakeDirectory } from "../proc/directory.js"
-import { isArbiterExiting } from "../proc/directory/arbiter.js"
 import { awaitImageStart } from "./worker/start-permit.js"
 import {
   attachGroupMember,
@@ -128,20 +126,20 @@ function pollWasmFatal(
   outcome: OutcomeWord | null,
   localOutcome: ProcessExit | null,
   observedOutcome: () => ProcessExit | null,
-  isRetired: () => boolean,
+  checkRetired: () => void,
 ): number {
   if (!observer) {
     const code = fatalInterrupt(outcome)
     if (code !== 0) return code
     const settled = outcome ? readOutcome(outcome) : localOutcome
     if (settled) throw new WasiExit(waitStatus(settled))
-    if (isRetired()) throw new WasiExit(1)
+    checkRetired()
     return 0
   }
   const settled = observedOutcome()
   if (settled?.kind === ProcessExitKind.SIGNALED) return settled.code
   if (settled) throw new WasiExit(waitStatus(settled))
-  if (isRetired()) throw new WasiExit(1)
+  checkRetired()
   return 0
 }
 
@@ -466,7 +464,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let runtimeProcess: WorkerProcessClient | null = null
   let isThreadMember = false
   let hasSpawnedThread = false
-  let execHandoff: ExecDescriptorHandoff | undefined
+  let arbiter: ControlCells | undefined
   let process: ProcessABI | undefined
   let forkController: WorkerForkController | undefined
   let signalDispatcher: SignalDispatcher | undefined
@@ -487,12 +485,22 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     : undefined
   const revoked = () => isRevoked(req.filesystem)
   let localOutcome: ProcessExit | null = null
+  const isRetired = () => revoked() || cancellation.signal.aborted
+  const unwindRetired = (): never => {
+    // Exec revokes this lane without ending its process. A safe point can unwind
+    // the image, but only the page can prove it stopped and retire its context.
+    if (arbiter && readArbiter(arbiter).kind === ArbiterState.EXECING) terminated = true
+    throw new WasiExit(1)
+  }
   const checkFatal = () => {
-    const retired = revoked() || cancellation.signal.aborted
+    const retired = isRetired()
     const winner = observedOutcome()
     if (winner?.kind === ProcessExitKind.SIGNALED) defaultSignal(winner.code)
     if (winner) throw new WasiExit(waitStatus(winner))
-    if (retired) throw new WasiExit(1)
+    if (retired) unwindRetired()
+  }
+  const checkRetired = () => {
+    if (isRetired()) unwindRetired()
   }
   const jobStop = createJobStopController(
     req.processOwner?.doorbell,
@@ -626,7 +634,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (!terminated && outcome && !localOutcome) return readOutcome(outcome)
     return localOutcome
   }
-  const selectCompletion = (result: WorkerResult, replacing: boolean) => {
+  const selectCompletion = (result: WorkerResult) => {
     let settled = localOutcome
     let observationFailure =
       observer && isProcessExecutionTerminated(lastObservationFailure, observer)
@@ -652,7 +660,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       "error" in result &&
       !settled
     let winner: ProcessExit | null = null
-    if (!replacing && !terminated && !observationFailure) {
+    if (!terminated && !observationFailure) {
       winner =
         replacementFailure || runtimeDiagnostic || !executor.complete || startupFailure
           ? claim(ownResult, startupDiagnostic)
@@ -672,12 +680,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
   }
   const processTeardown = (): PosixTeardownMode => {
-    if (req.sharedMemory) return { kind: PosixTeardownKind.THREADED_PROCESS }
+    if (req.sharedMemory || terminated) return { kind: PosixTeardownKind.THREADED_PROCESS }
     if (isThreadMember || hasSpawnedThread) return { kind: PosixTeardownKind.THREAD_MEMBER }
     return { kind: PosixTeardownKind.PROCESS_EXIT }
   }
   const releaseWorkerResources = (
-    replacing: boolean,
     settled: ProcessExit | null,
     attempt: (cleanup: () => void) => boolean,
   ) => {
@@ -686,14 +693,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       if (!wasi) {
         const streams = ownedStreams(ownedStdio)
         closeDiscardedStdio(streams, new SetConstructor())
-        return
-      }
-      const handoff = replacing ? execHandoff : undefined
-      if (handoff) {
-        disposeProcessDescriptors(wasi, discardedStdio, {
-          kind: PosixTeardownKind.EXEC,
-          keptFds: handoff.keptFds,
-        })
         return
       }
       disposeProcessDescriptors(wasi, discardedStdio, processTeardown())
@@ -713,7 +712,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   }
   const publishCompletion = (
     result: WorkerResult,
-    replacing: boolean,
     decision: ReturnType<typeof selectCompletion>,
     released: boolean,
     cleanupErrors: string[],
@@ -746,7 +744,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (!released) {
       // A failed local release cannot certify quiescence. Leave completion unpublished so
       // the page must fence this process before termination or releasing inherited refs.
-      if (!replacing) winner ??= claim(ownResult)
+      winner ??= claim(ownResult)
       postToHost({
         type: WorkerMessageType.CLEANUP_ERROR,
         code: winner ? waitStatus(winner) : 126,
@@ -754,13 +752,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         message: cleanupErrors.join("\n"),
         cleanupErrors,
         sleep: sleepMode,
-      })
-      return
-    }
-    if (replacing) {
-      postToHost({
-        type: WorkerMessageType.REPLACED,
-        ...(cleanupErrors.length ? { cleanupErrors } : {}),
       })
       return
     }
@@ -815,8 +806,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       finishThreadImage(result)
       return
     }
-    const replacing = "replaced" in result
-    const decision = selectCompletion(result, replacing)
+    const decision = selectCompletion(result)
     const { settled, winner, runtimeDiagnostic, replacementFailure, startupFailure } = decision
     const cleanupErrors: string[] = []
     const collect = (error: unknown): void => {
@@ -861,11 +851,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     ) {
       attempt(() => executor.diagnostic?.(`${describeWorkerError(result.error)}\n`))
     }
-    const released = releaseWorkerResources(replacing, settled, attempt)
+    const released = releaseWorkerResources(settled, attempt)
     const { descriptorsReleased, filesystemReleased } = released
     publishCompletion(
       result,
-      replacing,
       decision,
       descriptorsReleased && filesystemReleased,
       cleanupErrors,
@@ -882,9 +871,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     return signal === undefined ? null : { code: 128 + signal, signal }
   }
   const finishError = (error: unknown): void => {
-    if (error instanceof ProcessReplaced) {
-      finish({ replaced: true })
-    } else if (observer && isProcessExecutionTerminated(error, observer)) {
+    if (observer && isProcessExecutionTerminated(error, observer)) {
       terminated = true
       finish({ code: 0 })
     } else if (observer && observedProcessExit(error, observer)) {
@@ -960,6 +947,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       runtimeState?.signals.interrupt ??
       (executor.interrupt ? new Int32ArrayConstructor(executor.interrupt) : undefined)
     if (runtimeState) {
+      arbiter = runtimeState.signals.arbiter
       isThreadMember = runtimeState.processKind === "thread"
       outcome = runtimeState.signals.outcome
       requestedSignal = runtimeState.signals.requestedSignal
@@ -1201,13 +1189,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     // Launch descriptors, snapshotted after bindings and before the guest can open its own.
     let inherited: readonly number[] = []
     const checkFatalCheckpoint = () =>
-      pollWasmFatal(
-        observer,
-        outcome,
-        localOutcome,
-        observedOutcome,
-        () => revoked() || cancellation.signal.aborted,
-      )
+      pollWasmFatal(observer, outcome, localOutcome, observedOutcome, checkRetired)
     const fatalCheckpoint = createFatalCheckpoint(
       enter,
       () => started,
@@ -1335,9 +1317,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           interrupted: workerInterrupted,
           park: threadPark,
           parkIfStopped: parkWhileJobStopped,
-          onExecCommit: (handoff) => {
-            execHandoff = handoff
-          },
           onThreadSpawn: () => {
             hasSpawnedThread = true
           },
