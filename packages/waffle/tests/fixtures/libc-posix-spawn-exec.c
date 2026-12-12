@@ -40,6 +40,13 @@ static int run_child(int argc, char **argv) {
     return 0;
   }
 
+  if (strcmp(mode, "lookup-path") == 0) {
+    const char *path = getenv("PATH");
+    check(path && strcmp(path, "child-only") == 0, "child PATH from envp");
+    say("lookup child: PATH=%s\n", path);
+    return 7;
+  }
+
   if (strcmp(mode, "rel-run") == 0) {
     char cwd[256];
     check(getcwd(cwd, sizeof cwd) != NULL, "rel-run getcwd");
@@ -318,6 +325,35 @@ static void open_pipe_alias(const char *self, int writer, int duplicate,
   check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
             WEXITSTATUS(status) == 0,
         "wait pipe alias");
+}
+
+// Only sub1/relbin/tool can run. The parent's tool is not executable and
+// the directory named by envp does not exist.
+static void check_lookup_path(const posix_spawn_file_actions_t *actions,
+                              const char *parent_path) {
+  char *args[] = {"tool", "lookup-path", NULL};
+  char *env[] = {"PATH=child-only", NULL};
+  check(setenv("PATH", parent_path, 1) == 0, "set parent PATH");
+  pid_t child = -1;
+#ifdef __wasi__
+  int rc = __waffle_spawnp_with_path(&child, "tool", actions, NULL, args, env,
+                                     "relbin");
+#else
+  // Linux has no explicit search argument. Run the expected file directly.
+  int rc = posix_spawn(&child, "relbin/tool", actions, NULL, args, env);
+#endif
+  check(rc == 0, "explicit lookup after chdir");
+  int status;
+  check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+            WEXITSTATUS(status) == 7,
+        "wait lookup child");
+  const char *path = getenv("PATH");
+  check(path && strcmp(path, parent_path) == 0, "parent PATH unchanged");
+  check(posix_spawnp(&child, "tool", actions, NULL, args, env) == EACCES,
+        "standard spawnp uses parent PATH");
+  path = getenv("PATH");
+  check(path && strcmp(path, parent_path) == 0, "parent PATH after spawnp");
+  say("lookup control: EACCES\n");
 }
 
 int main(int argc, char **argv) {
@@ -750,6 +786,8 @@ int main(int argc, char **argv) {
     check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
               WEXITSTATUS(status) == 0,
           "wait rel spawnp relbin");
+
+    check_lookup_path(&fa1, p_relbin);
 
     // Bare posix_spawnp with relative PATH preserves EACCES over trailing ENOENT
     // (parent's relnoexec/blocked_rel is executable, child's is 0644).
