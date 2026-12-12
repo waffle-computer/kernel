@@ -1,6 +1,6 @@
 import { slotTargets } from "../../core/fd-numbering.js"
 import { EIO } from "../../core/control/errno.ts"
-import type { CallerContext } from "../../vfs/types.js"
+import type { ContextKey, CallerContext } from "../../vfs/types.js"
 import type {
   StageContextResult,
   StageExpectedGrant,
@@ -127,7 +127,7 @@ export interface OwnerRoot {
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */
 export interface OwnerActiveChildContext {
   readonly parentLaneId: number
-  readonly childContextKey: bigint
+  readonly childContextKey: ContextKey
 }
 
 /** Reserved Phase 1 fork child identity, hidden phase-2 row, and terminal credit. */
@@ -135,7 +135,7 @@ export interface OwnerForkReservation {
   readonly pid: number
   readonly slot: number
   state: "reserved" | "committing"
-  readonly childContextKey: bigint
+  readonly childContextKey?: ContextKey
   /** Child-opened TTY holds acquired during this fork reservation (`endpointId -> refCount`). */
   readonly childTtyHolds: Map<number, number>
 }
@@ -146,7 +146,7 @@ export interface OwnerImage {
   readonly root: OwnerRoot
   readonly handle: DirectoryHandle
   readonly generation: number
-  readonly contextKey: number
+  readonly contextKey: ContextKey
   /**
    * The process epoch whose TTY holds the image uses: the epoch's main image key. A main image is
    * its own holder; a thread admitted into the epoch takes its main image's.
@@ -196,14 +196,14 @@ export interface OwnerSpawnLaunchPayload {
   /** Whether the request's launch attachment is on the image's attachment port. */
   readonly attachment: boolean
   readonly request: SpawnRequest
-  readonly contextKey: number
+  readonly contextKey: ContextKey
   /** Whether SPAWN_FDS or STAGE_CONTEXT created the child's kernel record, so the page adopts it. */
   readonly cloned: boolean
-  readonly parentContextKey: number
+  readonly parentContextKey: ContextKey
   readonly parentCaller: CallerContext
   readonly stamp: DirectoryStampUnit
   /** Optional Phase 1 fork child context key to retire idempotently at page receipt. */
-  readonly retiresChildContextKey?: bigint
+  readonly retiresChildContextKey?: ContextKey
   /** True when this launch payload commits a Phase 1 `FORK_EXEC` (never falls back to registry). */
   readonly forkExec?: true
   /** True when `stageActions` already set the child's kernel working directory (`chdir`/`fchdir`). */
@@ -258,7 +258,7 @@ export interface PreparedSpawn {
   readonly cwd: string
   readonly cgroup: string | undefined
   readonly hostPrograms: CommandPrograms | undefined
-  readonly contextKey: number
+  readonly contextKey: ContextKey
   readonly bindings: OwnerWireBinding[]
   readonly resources: readonly ExactStageResource[]
   /** Child-side ring reservations this spawn holds until the page owns the child. */
@@ -284,7 +284,8 @@ const fail = (errno: number, message: string) => new ProcessError(errno, message
 export interface PreparedStage {
   cloned?: number[]
   staged?: StageContextResult
-  pendingKey?: bigint
+  /** A FIFO handed off this request before returning the stage result. */
+  suspended?: true
   exactPlan?: ExactStagePlan
 }
 
@@ -413,14 +414,13 @@ export async function serveSpawn(
     const mayHold =
       stage.cloned !== undefined ||
       stage.staged !== undefined ||
-      stage.pendingKey !== undefined ||
+      stage.suspended === true ||
       kernelMayHoldClone(error)
     await rollback(
       prepared,
       directory,
       mayHold,
-      stage.staged?.childContextKey ?? stage.pendingKey,
-      stage.pendingKey !== undefined,
+      stage.suspended ? ContextRelease.STAGE : ContextRelease.EXIT,
       undefined,
       host,
     )
@@ -443,8 +443,7 @@ export async function serveSpawn(
       prepared,
       directory,
       cloned !== undefined || staged !== undefined,
-      staged?.childContextKey,
-      stage.pendingKey !== undefined,
+      stage.suspended ? ContextRelease.STAGE : ContextRelease.EXIT,
       armedRollback,
       host,
     )
@@ -525,8 +524,8 @@ function stageKernelContext(
   }
   if (options.dropCloexec === false) {
     return kernel.stageContext({
-      parentContext: image.contextKey,
-      childContext: prepared.contextKey,
+      parentContextKey: image.contextKey,
+      childContextKey: prepared.contextKey,
       task: spawnTask(prepared),
       dropCloexec: false,
       expectedGrants,
@@ -534,10 +533,8 @@ function stageKernelContext(
   }
   const { actions, sourceFds, guestFds, heldFds } = options
   const stage: LaneStageContextOptions = {
-    ...(forkChild
-      ? { parentContextKey: forkChild.childContextKey }
-      : { parentContext: image.contextKey }),
-    childContext: prepared.contextKey,
+    parentContextKey: forkChild?.childContextKey ?? image.contextKey,
+    childContextKey: prepared.contextKey,
     ...(forkChild ? {} : { task: spawnTask(prepared) }),
     sameTask: forkChild !== undefined,
     dropCloexec: true,
@@ -553,8 +550,8 @@ function stageKernelContext(
     image: requestedImage(prepared.request.executable, prepared.request.argv),
   }
   if (forkChild || !actions?.length) return kernel.stageContext(stage)
-  return kernel.stageSpawnContext(stage, (key) => {
-    out.pendingKey = key
+  return kernel.stageSpawnContext(stage, () => {
+    out.suspended = true
     checkSource(image)
     return (image.spawnCancel ??= new AbortController()).signal
   })
@@ -611,12 +608,14 @@ function failure(error: unknown): number {
   return -spawnError(error).errno
 }
 
+export const ContextRelease = { EXIT: "exit", FENCE: "fence", STAGE: "stage" } as const
+type ContextRelease = (typeof ContextRelease)[keyof typeof ContextRelease]
+
 /** Report every cleanup failure. Only a complete release permits a fork to return its credit. */
 export async function releasePreparedResources(
   prepared: PreparedSpawn,
   cloned: boolean,
-  stagedContextKey: bigint | undefined,
-  retireContext: boolean,
+  mode: ContextRelease,
   host: Pick<OwnerSpawnHost, "kernel" | "report">,
 ): Promise<boolean> {
   let released = true
@@ -650,13 +649,11 @@ export async function releasePreparedResources(
     report(error)
   }
   if (cloned) {
-    const target =
-      stagedContextKey === undefined
-        ? { context: prepared.contextKey }
-        : { contextKey: stagedContextKey }
-    const release = retireContext
-      ? host.kernel!.retireContext(target)
-      : host.kernel!.exitProcess(prepared.contextKey)
+    const kernel = host.kernel!
+    let release: Promise<void>
+    if (mode === ContextRelease.EXIT) release = kernel.exitProcess(prepared.contextKey)
+    else if (mode === ContextRelease.FENCE) release = kernel.fenceContext(prepared.contextKey)
+    else release = kernel.retireStagedContext(prepared.contextKey)
     await release.catch(report)
   }
   return released
@@ -667,13 +664,12 @@ async function rollback(
   prepared: PreparedSpawn,
   directory: SharedArrayBuffer,
   cloned: boolean,
-  stagedContextKey: bigint | undefined,
-  retireContext: boolean,
+  mode: ContextRelease,
   armed: ArmedRowRollback | undefined,
   host: OwnerSpawnHost,
 ): Promise<void> {
   try {
-    await releasePreparedResources(prepared, cloned, stagedContextKey, retireContext, host)
+    await releasePreparedResources(prepared, cloned, mode, host)
   } finally {
     if (armed) {
       // Post-arming failure: settle STAMP_WITNESS strictly before freeing the phase-2 row.
@@ -1293,7 +1289,7 @@ export function resolveStagedCwd(
 ): { readonly effectiveCwd: string; readonly publishedRequest: SpawnRequest } {
   const unresolvedCwd = cwdStaged && staged !== undefined && staged.stagedCwd === undefined
   const cwdContext =
-    cwdStaged && staged !== undefined ? ({ context: prepared.contextKey } as const) : undefined
+    cwdStaged && staged !== undefined ? ({ contextKey: prepared.contextKey } as const) : undefined
   const effectiveCwd =
     cwdStaged && staged?.stagedCwd !== undefined
       ? checkedProcessCwd(staged.stagedCwd)

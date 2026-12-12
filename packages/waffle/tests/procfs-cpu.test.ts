@@ -219,8 +219,8 @@ test("machine ticks survive reap, slot reuse and root removal while late samples
 
 test("machine totals include both live and reaped CPU time once, in the same 100 Hz ticks", async () => {
   const { call, table } = await procfsKernelHost(cleanup)
-  table.createProcess({ context: 1, task: { taskPid: 1 } })
-  table.createProcess({ context: 2, task: { taskPid: 2 } })
+  table.createProcess({ contextKey: 1, task: { taskPid: 1 } })
+  table.createProcess({ contextKey: 2, task: { taskPid: 2 } })
   const rows = await mapProcRows(call, 1)
   const text = kernelText(call)
   const taskTimes = async (pid: number) => {

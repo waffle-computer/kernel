@@ -151,7 +151,7 @@ export async function guestWatchCase(
       reap: (identity) => page.reap(identity),
       quiesce: (identity) => page.quiesce(identity),
       attachSpawned: (template, child, park) => page.attachSpawned(template, child, park),
-      exitSpawned: (context) => page.exitSpawned(context),
+      exitSpawned: (contextKey) => page.exitSpawned(contextKey),
       openSpawnLane: (stopped) => page.openSpawnLane(stopped),
       fenceSpawnLane: (laneId) => page.fenceSpawnLane(laneId),
       releaseSpawnLane: (laneId) => page.releaseSpawnLane(laneId),

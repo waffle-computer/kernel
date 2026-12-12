@@ -610,12 +610,12 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           publishImage: (identity, argv, exePath) =>
             filesystem.publishImage(identity, argv, exePath),
           initProcessCwd: (identity, cwd, image) => filesystem.initProcessCwd(identity, cwd, image),
-          setTtyTable: (pid, buffer) => filesystem.setTtyTable(pid, buffer),
+          setTtyTable: (contextKey, buffer) => filesystem.setTtyTable(contextKey, buffer),
           setProcessDirectory: (root, directory) => filesystem.setProcessDirectory(root, directory),
           attachSpawned: (template, child, park) => filesystem.attachSpawned(template, child, park),
-          exitSpawned: (pid, retiresChildContextKey) =>
-            filesystem.exitSpawned(pid, retiresChildContextKey),
-          exposeProcess: (pid) => filesystem.exposeProcess(pid),
+          exitSpawned: (contextKey, retiresChildContextKey) =>
+            filesystem.exitSpawned(contextKey, retiresChildContextKey),
+          exposeProcess: (contextKey) => filesystem.exposeProcess(contextKey),
           openSpawnLane: (stopped) => filesystem.openSpawnLane(stopped),
           fenceSpawnLane: (laneId) => filesystem.fenceSpawnLane(laneId),
           releaseSpawnLane: (laneId) => filesystem.releaseSpawnLane(laneId),

@@ -247,7 +247,7 @@ export class BrowserProcessBroker {
       onReleaseTtyTransfer: (transferId) => this.owners.releaseTtyTransfer(transferId),
     })
     this.served = new ServedAttachments(this.pipes, {
-      rootOf: (context) => this.images.rootPidForContextKey(context),
+      rootOf: (contextKey) => this.images.rootPidForContextKey(contextKey),
       noticesArrived: (rootPid) => this.owners.host.joins.noticesArrived(rootPid),
     })
     void this.retirementGate.promise.catch(() => {})
@@ -456,7 +456,7 @@ export class BrowserProcessBroker {
           this.served,
           this.images.kernelPipes,
           this.pipes,
-          (context) => this.images.rootPidForContextKey(context),
+          (contextKey) => this.images.rootPidForContextKey(contextKey),
           (endpointId, installer) => this.owners.host.releaseTtyHold(installer, endpointId),
           (error) => this.report(error),
         ),

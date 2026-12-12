@@ -174,7 +174,7 @@ test("INSTALL_ENDPOINT refuses guest-chosen pipe ids, zero terminal ids, unknown
   await engine.mount({ at: "/", driver: new TmpfsDriver({ rootMode: 0o777 }) })
   const table = new FsContextTable(engine)
   const proc = table.createProcess({
-    context: 77,
+    contextKey: 77,
     caller: { contextKey: 77, uid: 0, gid: 0, umask: 0o022 },
   })
   const grant = { base: RIGHT_FD_READ, inheriting: 0n }
@@ -253,7 +253,7 @@ test("INSTALL_ENDPOINT opens only a terminal slave through /dev/tty", async () =
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver: new TmpfsDriver({ rootMode: 0o777 }) })
   const proc = new FsContextTable(engine).createProcess({
-    context: 78,
+    contextKey: 78,
     caller: { contextKey: 78, uid: 0, gid: 0, umask: 0o022 },
   })
   const install = (kind: number, endpointId: number, secondary: boolean) =>

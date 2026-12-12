@@ -1,5 +1,5 @@
 import type { VfsOpenFile } from "../ofd.js"
-import type { OpenOptions } from "../types.js"
+import type { ContextKey, OpenOptions } from "../types.js"
 import type { SlotGrant } from "./grant.js"
 import type { CanonicalOfd, SlotInstallOptions } from "./ofd.js"
 import type { FsContextTable } from "./process-table.js"
@@ -8,7 +8,7 @@ interface FifoInstall {
   readonly file: VfsOpenFile
   readonly options: OpenOptions
   /** Live context whose root can supply a new pipe, including for an unpublished child. */
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly nonBlock: boolean
   readonly cloexec: boolean
   readonly signal: AbortSignal

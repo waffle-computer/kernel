@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.ts"
 import type { PipePublicationRegistry, PipeSharedHandle } from "../../proc/pipes.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
@@ -189,7 +190,7 @@ export function kernelEndpointServer(
   { pipes, cursors }: Pick<ServedAttachments, "pipes" | "cursors">,
   ledger: KernelMappedPipes,
   fifoPipes: FifoPipes,
-  rootOf: (context: number) => number | undefined,
+  rootOf: (contextKey: ContextKey) => number | undefined,
   releaseTerminal: (endpointId: number, installer: number) => void,
   report: (error: unknown) => void,
 ): KernelEndpointServer {

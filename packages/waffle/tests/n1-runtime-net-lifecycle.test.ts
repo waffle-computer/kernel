@@ -612,11 +612,9 @@ test("I7 fenceForkContext cancels active op, rejects fenced claims, resumes pare
     const childIdentity = h.fs.createIdentity()
     const childConn = h.fs.connect(childIdentity)
     childConn.port.close()
-    const childRef = await h.fs.socketKernelBridge().getProcessContext(childIdentity.contextKey)
     await h.router.resumeForkContext(imageKey, {
       kind: "child",
-      context: childIdentity.contextKey,
-      contextKey: childRef.contextKey,
+      contextKey: childIdentity.contextKey,
     })
     // Now fenced is cleared; resume back to parent context and verify full I/O works again.
     await h.router.fenceForkContext(imageKey)
@@ -678,7 +676,7 @@ test("I13 pagePinWords (4 KiB) reservation: exact delta, pre-construction refusa
     const tinyLedger = new SharedMemoryLedger(tinyPlatform, ALLOCATIONS).openRuntime(tinyPlatform)
     let constructed = 0
     const stubFs: SocketKernelBridge = {
-      getProcessContext: async () => ({ contextKey: 1n, contextIncarnation: 1n }),
+      getProcessContext: async () => ({ contextKey: 1, contextIncarnation: 1n }),
       installSocketFds: async () => [],
       reserveSocketSlot: async () => ({ reservationId: 1, fd: 3 }),
       commitSocketSlot: async () => ({ fd: 3, descId: 1, slotIncarnation: 1 }),
@@ -1121,11 +1119,9 @@ test("I7 SocketLaneManager.fenceForkContext waits for in-flight async socket-lan
     await fencePromise
     expect(fenceResolved).toBe(true)
 
-    const childRef = await h.fs.socketKernelBridge().getProcessContext(childIdentity.contextKey)
     await mgr.resumeForkContext(imageKey, {
       kind: "child",
-      context: childIdentity.contextKey,
-      contextKey: childRef.contextKey,
+      contextKey: childIdentity.contextKey,
     })
 
     // Issue NetOp.SOCKET over the lane: the newly created fd MUST be installed in childIdentity!
@@ -1169,7 +1165,7 @@ test("I10 pre-published NET_WORD_CANCEL prevents side effects across send, conne
   const ch = new MessageChannel()
   let outboundCalls = 0
   const attached = await h.router.attachWorker({
-    context: identity.contextKey,
+    contextKey: identity.contextKey,
     slotTable: identity.slotTable!,
     lane: laneSab,
     port: ch.port1,
@@ -1574,3 +1570,72 @@ test("poll_oneoff removes endpoint watches on ready, timeout, and EINTR paths wi
     await h.dispose()
   }
 }, 30_000)
+
+test("a wrong socket key cannot attach or clear the image fence", async () => {
+  let mismatch = true
+  const h = await createNetHarness({
+    wrapBridge: (base) => ({
+      ...base,
+      async getProcessContext(key) {
+        const ref = await base.getProcessContext(key)
+        return mismatch ? { ...ref, contextKey: key + 1 } : ref
+      },
+    }),
+  })
+  const identity = h.fs.createIdentity()
+  const channel = new MessageChannel()
+  try {
+    h.fs.connect(identity).port.close()
+    const available = h.router.freePinSlotCount
+    const attach = h.router
+      .attachWorker({
+        contextKey: identity.contextKey,
+        slotTable: identity.slotTable!,
+        lane: new SharedArrayBuffer(NET_LANE_BYTES),
+        port: channel.port1,
+      })
+      .catch((error: unknown) => error)
+    expect(await attach).toMatchObject({ message: "Invalid filesystem context reply" })
+    expect(h.router.freePinSlotCount).toBe(available)
+    mismatch = false
+    const imageKey = 900
+    const worker = await h.spawnWorker({ imageKey })
+    await h.router.fenceForkContext(imageKey)
+    mismatch = true
+    const resume = h.router
+      .resumeForkContext(imageKey, {
+        kind: "child",
+        contextKey: identity.contextKey,
+      })
+      .catch((error: unknown) => error)
+    expect(await resume).toMatchObject({ message: "Invalid filesystem context reply" })
+    const result = await worker.call<{ errno: number }>({
+      op: "socket",
+      domain: NET_DOMAIN_INET4,
+      type: NET_TYPE_STREAM,
+      protocol: NET_PROTO_TCP,
+    })
+    expect(result.errno).toBe(ECANCELED)
+    mismatch = false
+    const stale = h.router.resumeForkContext(imageKey, {
+      kind: "child",
+      contextKey: identity.contextKey,
+    })
+    await h.router.resumeForkContext(imageKey, { kind: "parent" })
+    await stale
+    const opened = await worker.call<{ errno: number; fd: number }>({
+      op: "socket",
+      domain: NET_DOMAIN_INET4,
+      type: NET_TYPE_STREAM,
+      protocol: NET_PROTO_TCP,
+    })
+    expect(opened.errno).toBe(SUCCESS)
+    expect(readSharedSlot(new Int32Array(worker.identity.slotTable!), opened.fd)).toBeDefined()
+    expect(readSharedSlot(new Int32Array(identity.slotTable!), opened.fd)).toBeUndefined()
+  } finally {
+    channel.port2.close()
+    await h.fs.quiesce(identity)
+    await h.fs.reap(identity)
+    await h.dispose()
+  }
+})

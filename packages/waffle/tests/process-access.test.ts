@@ -104,7 +104,8 @@ async function createAsyncVfsFixture(options?: {
 
   const reg = createMockVfsExecutableRegistry({
     lookup: async (path, cwdContext) => {
-      const cwdContextKey = cwdContext && "context" in cwdContext ? cwdContext.context : undefined
+      const cwdContextKey =
+        cwdContext && "contextKey" in cwdContext ? cwdContext.contextKey : undefined
       lookups.push({ path, ...(cwdContextKey === undefined ? {} : { cwdContextKey }) })
       if (deferred) {
         lookupStarted?.resolve()

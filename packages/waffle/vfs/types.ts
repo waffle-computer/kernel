@@ -4,16 +4,17 @@ export type InodeId = bigint
 export type MountId = string
 export type VolumeId = string
 export type FileIdentity = string
+/** A filesystem-local identity, independent of task and lane IDs. */
+export type ContextKey = number
 /**
  * Live kernel context, staged context, or the active fork child of a parent context, whose
- * retained cwd resolves relative executable paths. `context` and `forkParentContext` are filesystem
+ * retained cwd resolves relative executable paths. `contextKey` and `forkParentContextKey` are filesystem
  * context keys, never process ids. A parent has at most one active fork child: the child borrows
  * the parent's only lane, which refuses a second fork while in child mode.
  */
 export type ExecutableCwdContext =
-  | { readonly context: number }
-  | { readonly contextKey: bigint }
-  | { readonly forkParentContext: number }
+  | { readonly contextKey: ContextKey }
+  | { readonly forkParentContextKey: ContextKey }
 /** @public A package entry exports it because public signatures name it. */
 export type ContentVersion = string
 /** @public A package entry exports it because public signatures name it. */

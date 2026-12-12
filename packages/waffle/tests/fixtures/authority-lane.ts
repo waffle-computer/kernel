@@ -7,8 +7,12 @@ import type { SpawnHost } from "../../vfs/worker/spawn-host.js"
 
 /** What a fake kernel answers on the owner's authority lane. */
 export interface FakeKernel {
-  spawnFds(parentContext: number, childContext: number, fds: readonly number[]): Promise<number[]>
-  exitProcess(context: number): Promise<void>
+  spawnFds(
+    parentContextKey: number,
+    childContextKey: number,
+    fds: readonly number[],
+  ): Promise<number[]>
+  exitProcess(contextKey: number): Promise<void>
 }
 
 function laneBuffer(epoch: number): SharedArrayBuffer {
@@ -32,10 +36,10 @@ export function fakeKernelLane(kernel: FakeKernel): SpawnLane & { close(): void 
     admitted.view,
     (request) => {
       if (request.type === "spawnFds") {
-        return kernel.spawnFds(request.sourceContext, request.childContext, request.fds)
+        return kernel.spawnFds(request.sourceContextKey, request.childContextKey, request.fds)
       }
       if (request.type === "exitProcess") {
-        return kernel.exitProcess(request.context)
+        return kernel.exitProcess(request.contextKey)
       }
       return Promise.reject(new Error(`Unsupported fake authority request: ${request.type}`))
     },

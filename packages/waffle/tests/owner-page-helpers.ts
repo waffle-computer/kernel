@@ -97,13 +97,13 @@ export interface SpawnableHooks {
   readonly exited?: number[]
   /** Runs as an attached child's rollback finishes; a throw is the rollback's failure. */
   rollback?(child: SpawnedFilesystem): void | Promise<void>
-  /** Runs as a refused attach exits its pid; a throw is that exit's failure. */
+  /** Runs as a refused attach exits its context; a throw is that exit's failure. */
   exit?(child: SpawnedFilesystem): void | Promise<void>
 }
 
 /**
  * A test filesystem with the page-receipt half of owner spawn: `attachSpawned` mints the
- * child's identity from the root template, and `exitSpawned` records the pid.
+ * child's identity from the root template, and `exitSpawned` records the key.
  */
 export function spawnableFilesystem<T extends FixtureFilesystem>(
   filesystem: T,
@@ -169,8 +169,8 @@ export function spawnableFilesystem<T extends FixtureFilesystem>(
         },
       }
     },
-    async exitSpawned(pid: number) {
-      exited?.push(pid)
+    async exitSpawned(contextKey: number) {
+      exited?.push(contextKey)
     },
   })
 }

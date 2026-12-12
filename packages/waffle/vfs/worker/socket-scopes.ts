@@ -6,7 +6,14 @@ import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { FsContext, FsContextTable } from "../kernel/process-table.js"
 import { ACCESS_WRITE } from "../permissions.js"
 import type { VfsRootedFilesystem } from "../rooted.js"
-import { PATH_MAX, RootBinding, type CallerContext, type InodeId, type MountId } from "../types.js"
+import {
+  type ContextKey,
+  PATH_MAX,
+  RootBinding,
+  type CallerContext,
+  type InodeId,
+  type MountId,
+} from "../types.js"
 import {
   EBADF as WASI_EBADF,
   EIO as WASI_EIO,
@@ -128,11 +135,11 @@ async function releaseDir(entry: RetainedDirEntry): Promise<void> {
 
 function processHoldsDirectory(
   processTable: FsContextTable,
-  context: number,
+  contextKey: ContextKey,
   mountId: MountId,
   ino: InodeId,
 ): boolean {
-  const proc = processTable.getProcess(context)
+  const proc = processTable.getProcess(contextKey)
   if (!proc) return false
   return contextHoldsDirectory(proc, mountId, ino)
 }
@@ -220,13 +227,13 @@ export class SocketScopeRegistry {
   }
 
   async openScope(
-    context: number,
+    contextKey: ContextKey,
     dirHandle: number,
     caller: CallerContext,
   ): Promise<{ readonly scopeId: number; readonly rootIno: number }> {
     const dir = this.dirHandles.get(dirHandle)
     if (!dir) throw new VfsErrnoError(Errno.EPERM, "Unknown directory handle")
-    if (!processHoldsDirectory(this.processTable, context, dir.mountId, dir.ino)) {
+    if (!processHoldsDirectory(this.processTable, contextKey, dir.mountId, dir.ino)) {
       throw new VfsErrnoError(Errno.EPERM, "Guest process does not hold directory capability")
     }
     const live = await dir.root.stat(".")
@@ -307,10 +314,10 @@ export class SocketScopeRegistry {
   }
 
   private requireRootedContext(
-    contextKey: bigint,
+    contextKey: ContextKey,
     contextIncarnation: bigint,
   ): { readonly proc: FsContext; readonly rootIno: number } {
-    const proc = this.processTable.getByContextKey(contextKey)
+    const proc = this.processTable.getProcess(contextKey)
     if (!proc || !proc.alive || proc.incarnation !== contextIncarnation) {
       throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} is no longer active`)
     }
@@ -322,7 +329,7 @@ export class SocketScopeRegistry {
   }
 
   async bindProcessSocketPath(
-    contextKey: bigint,
+    contextKey: ContextKey,
     contextIncarnation: bigint,
     rawPath: string,
   ): Promise<PosixBoundSocketPath> {
@@ -394,7 +401,7 @@ export class SocketScopeRegistry {
   }
 
   async connectProcessSocketPath(
-    contextKey: bigint,
+    contextKey: ContextKey,
     contextIncarnation: bigint,
     rawPath: string,
   ): Promise<PosixSocketKey> {
@@ -492,7 +499,7 @@ export class SocketScopeRegistry {
         await this.closeDirHandle(req.handle)
         return { response: { id: req.id, ok: true } }
       case KernelRequestType.OPEN_SOCKET_SCOPE: {
-        const result = await this.openScope(req.context, req.dirHandle, req.caller)
+        const result = await this.openScope(req.contextKey, req.dirHandle, req.caller)
         return {
           response: { id: req.id, ok: true, result },
           settle: async (delivered) => {

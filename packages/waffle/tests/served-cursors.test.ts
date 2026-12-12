@@ -36,7 +36,7 @@ const cell = () => new SharedArrayBuffer(8)
 /** The page's cells, with every root's images still owing notices unless `host` says otherwise. */
 function servedCursors(host: Partial<NoticeWaitsHost> = {}): ServedCursors {
   return new ServedCursors({
-    rootOf: (context) => ROOTS.get(context),
+    rootOf: (contextKey) => ROOTS.get(contextKey),
     noticesArrived: () => false,
     ...host,
   })

@@ -207,7 +207,7 @@ test("interrupting a pinned empty comm write before its first frame preserves th
   const pending = lane.write(fd, new Uint8Array())
   try {
     await until(() => ofd.pinned, "comm write admission")
-    f.processTable.deliverSignal(proc.context, Signal.SIGUSR1)
+    f.processTable.deliverSignal(proc.contextKey, Signal.SIGUSR1)
   } finally {
     release.resolve(undefined)
     await blocker

@@ -31,7 +31,7 @@ afterEach(async () => {
 test("linear pages reach stat and statm without wrapping a 4 GiB memory", async () => {
   const { call, table } = await procfsKernelHost(cleanup)
   const pid = 1
-  table.createProcess({ context: pid, caller: { ...ROOT_CALLER, contextKey: pid } })
+  table.createProcess({ contextKey: pid, caller: { ...ROOT_CALLER, contextKey: pid } })
   const rows = await mapProcRows(call, pid)
   const text = kernelText(call)
   const before = captureProcRow(rows.directory, pid)!
@@ -83,7 +83,7 @@ test("failed exec preserves growth, committed exec rejects old and late publishe
   controlStore(admission, 0, -1)
   expect(serveExecCommit(image.root, root.slot, root.pid, 1, 12).ok).toBe(true)
   controlStore(admission, 0, 2)
-  expect(captureProcRow(root.directory, root.pid)).toMatchObject({ context: 12, memoryPages: 0 })
+  expect(captureProcRow(root.directory, root.pid)).toMatchObject({ contextKey: 12, memoryPages: 0 })
   before(4)
   memoryPublisher(root)?.(5)
   expect(size()).toBe(0)
@@ -140,7 +140,7 @@ test("a fork-exec row starts at generation one and a typed thread never publishe
     { contextKey: 11, armWitness: false },
   )
   memoryPublisher({ directory: rows.directory, slot, pid: 3, generation: 1 })!(6)
-  expect(captureProcRow(rows.directory, 3)).toMatchObject({ context: 11, memoryPages: 6 })
+  expect(captureProcRow(rows.directory, 3)).toMatchObject({ contextKey: 11, memoryPages: 6 })
 })
 
 test("the last image field accepts all 65,536 pages and exhausts without wrap", () => {

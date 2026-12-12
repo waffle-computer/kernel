@@ -27,9 +27,9 @@ afterEach(async () => {
 async function group() {
   const { table, call, engine } = await procfsKernelHost(cleanup)
   const rows = await mapProcRows(call, ROOT)
-  table.createProcess({ context: ROOT, task: { taskPid: ROOT } })
+  table.createProcess({ contextKey: ROOT, task: { taskPid: ROOT } })
   table.createProcess({
-    context: PID,
+    contextKey: PID,
     task: { taskPid: PID },
     image: requestedImage("/bin/my app", ["app"]),
   })
@@ -37,7 +37,7 @@ async function group() {
   const thread = (parent: typeof leader, tid: number) => {
     const handle = rows.thread(parent, tid)
     table.createProcess({
-      context: tid,
+      contextKey: tid,
       task: { taskPid: tid },
       image: requestedImage("/bin/member", ["member"]),
     })
@@ -241,8 +241,8 @@ test("only the selected group needs filesystem attachment checks", () => {
     threads.bindThread(threads.reserveThread(handle, 1), image(next))
   }
   const checked: number[] = []
-  const visible = (context: number) => {
-    checked.push(context)
+  const visible = (contextKey: number) => {
+    checked.push(contextKey)
     return true
   }
   for (const id of [PID, 101]) {
@@ -260,14 +260,14 @@ test("secondary images share a row but keep distinct task identities until retir
   const { leader, rows, call, list, text, absent } = await group()
   let next = 100
   const threads = new OwnerThreads({ allocateTaskId: () => next++, jobStopped: () => false })
-  const image = async (key: number, context: number, creator?: number) => {
+  const image = async (key: number, contextKey: number, creator?: number) => {
     const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
     const { port1, port2 } = new MessageChannel()
     cleanup.push(() => port2.close())
     const result = await call({
       type: "attachLane",
       laneId: key,
-      context,
+      contextKey,
       generation: 1,
       creator: creator === undefined ? undefined : { laneId: creator, generation: 1 },
       sab: new SharedArrayBuffer(LANE_TOTAL_BYTES),

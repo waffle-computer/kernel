@@ -852,19 +852,19 @@ test("runtime.run returns its child's filesystem lane after the lagging kernel e
     const ledger=globalThis[Symbol.for("waffle.shared-memory.ledger")];
     const charged=(sab)=>Reflect.get(ledger,"holders").has(Reflect.get(ledger,"values").get(sab)?.id);
     let runtime;
-    /** The child image whose filesystem context is \`context\`, read from the page's broker. */
-    const imageOf=async(context)=>{
+    /** The child image whose filesystem contextKey is \`contextKey\`, read from the page's broker. */
+    const imageOf=async(contextKey)=>{
       const images=Reflect.get((await commandOwners.get(runtime)()).broker,"images");
-      return Array.from(Reflect.get(images,"children").values()).find((child)=>child.filesystem.contextKey===context);
+      return Array.from(Reflect.get(images,"children").values()).find((child)=>child.filesystem.contextKey===contextKey);
     };
     /** Resolves once the child image's Worker and native resources have stopped. */
-    const nativelyStopped=async(context)=>{
-      const child=await imageOf(context);
+    const nativelyStopped=async(contextKey)=>{
+      const child=await imageOf(contextKey);
       assert.ok(child,"the child image is live when its exit reaches the kernel");
       while (!child.nativeStopping) await new Promise((resolve)=>setTimeout(resolve,5));
       await child.nativeStopping;
     };
-    let childContext;
+    let childContextKey;
     let childLane;
     let heldExit;
     let gated=0;
@@ -876,10 +876,10 @@ test("runtime.run returns its child's filesystem lane after the lagging kernel e
     class LaggingExitAck extends kernelWorkerClass() {
       postMessage(message){
         if (message.type===KernelRequestType.ATTACH_SPAWNED_LANE) {
-          childContext=message.context;
+          childContextKey=message.contextKey;
           childLane=message.sab;
         }
-        if (message.type===KernelRequestType.EXIT_PROCESS&&message.context===childContext) {
+        if (message.type===KernelRequestType.EXIT_PROCESS&&message.contextKey===childContextKey) {
           gated++;
           heldExit=message.id;
         }
@@ -888,7 +888,7 @@ test("runtime.run returns its child's filesystem lane after the lagging kernel e
       deliver(data){
         if (heldExit===undefined||data?.id!==heldExit) return super.deliver(data);
         heldExit=undefined;
-        void nativelyStopped(childContext).then(()=>setImmediate(()=>{
+        void nativelyStopped(childContextKey).then(()=>setImmediate(()=>{
           chargedAtAck=charged(childLane);
           super.deliver(data);
         }));
@@ -929,7 +929,7 @@ test("a filesystem lane collected before its kernel exit resolves still returns 
     // The runtime's own kernel, run in this realm, holds its first process exit's reply.
     class HeldExit extends kernelWorkerClass() {
       postMessage(message){
-        if (heldExit===undefined&&message.type===KernelRequestType.EXIT_PROCESS&&message.context>=2) heldExit=message.id;
+        if (heldExit===undefined&&message.type===KernelRequestType.EXIT_PROCESS&&message.contextKey>=2) heldExit=message.id;
         super.postMessage(message);
       }
       deliver(data){

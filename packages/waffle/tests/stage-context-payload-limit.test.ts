@@ -43,14 +43,14 @@ function actionsOfSize(fd: number, over: number, bytes = LANE_PAYLOAD_BYTES): St
 test("file actions one byte past the lane payload fail E2BIG and stage nothing", async () => {
   const env = await createKernelEnv()
   envs.push(env)
-  env.processTable.createProcess({ context: PARENT, caller, task: { taskPid: 7 } })
+  env.processTable.createProcess({ contextKey: PARENT, caller, task: { taskPid: 7 } })
   const parent = env.attachGuest(caller)
   const fd = await parent.client.open("/f", { access: "readwrite", create: true })
   const auth = await env.attachAuthority()
   const stage = (actions: readonly StageFileAction[]) =>
     auth.kernel.stageContext({
-      parentContext: PARENT,
-      childContext: CHILD,
+      parentContextKey: PARENT,
+      childContextKey: CHILD,
       task: { taskPid: 9 },
       actions,
     })
@@ -62,7 +62,7 @@ test("file actions one byte past the lane payload fail E2BIG and stage nothing",
 
   const fits = actionsOfSize(fd, 0)
   expect(encodedBytes(fits)).toBe(LANE_PAYLOAD_BYTES)
-  await stage(fits)
+  expect((await stage(fits)).childContextKey).toBe(CHILD)
   expect(env.processTable.requireProcess(CHILD).fds.get(fd)).toBeDefined()
 })
 
@@ -86,8 +86,11 @@ test("a 60,046-byte stage still reaches the FIFO action without spending payload
   const actions = prefix.concat(fifo)
   expect(encodedBytes(actions)).toBe(bytes)
   const stage = kernel.stageSpawnContext(
-    { parentContext: PARENT, childContext: CHILD, task: { taskPid: 9 }, actions },
-    () => new AbortController().signal,
+    { parentContextKey: PARENT, childContextKey: CHILD, task: { taskPid: 9 }, actions },
+    (contextKey) => {
+      expect(contextKey).toBe(CHILD)
+      return new AbortController().signal
+    },
   )
   await expect(stage).rejects.toMatchObject({ errno: ENXIO })
   expect(env.processTable.getProcess(CHILD)).toBeUndefined()

@@ -51,3 +51,41 @@ export async function entries(
 export const onBatch: NonNullable<FilesystemWatchOptions["onBatch"]> = (
   batch: FilesystemWatchBatch,
 ) => void batch.events
+
+type Host = typeof import("@waffle-os/runtime/adapter/host")
+type Client = import("@waffle-os/runtime/adapter/host").VfsWorkerHostClient
+type Filesystem = import("@waffle-os/runtime/adapter/host").SharedFilesystem
+type Broker = import("@waffle-os/runtime/adapter/host").BrowserProcessBrokerOptions
+type Router = NonNullable<ReturnType<NonNullable<Broker["currentSocketRouter"]>>>
+type Lane = Awaited<ReturnType<Client["admitGuestLane"]>>
+type SocketLane = Parameters<Router["attachWorker"]>[0]
+type Allocation = Parameters<Host["allocateVfsIdentity"]>[0]
+type Spawn = import("@waffle-os/runtime/adapter/host").SpawnRequest
+type Ref = Awaited<ReturnType<Client["getProcessContext"]>>
+type Same<A, B> = [A, B] extends [B, A] ? true : false
+type Check<T extends true> = T
+
+/** @compileFixture The source and NodeNext host contracts reject legacy fields and bigint keys. */
+export type ContextKeyChecks = [
+  Check<Same<Allocation["contextKey"], number | undefined>>,
+  Check<Same<Extract<"context", keyof Allocation | keyof Lane | keyof SocketLane>, never>>,
+  Check<Same<Lane["contextKey"], number>>,
+  Check<Same<Lane["caller"]["contextKey"], number>>,
+  Check<Same<SocketLane["contextKey"], number>>,
+  Check<
+    Same<
+      NonNullable<Spawn["cwdContext"]>,
+      { contextKey: number } | { forkParentContextKey: number }
+    >
+  >,
+  Check<Same<Ref, { contextKey: number; contextIncarnation: bigint }>>,
+  Check<Same<Parameters<Client["getProcessContext"]>, [number]>>,
+  Check<Same<Parameters<Client["installSocketFds"]>[0]["contextKey"], number>>,
+  Check<Same<Parameters<Client["reserveSocketSlot"]>[0]["contextKey"], number>>,
+  Check<Same<Parameters<Client["bindProcessSocketPath"]>[0]["contextKey"], number>>,
+  Check<Same<Parameters<Client["connectProcessSocketPath"]>[0]["contextKey"], number>>,
+  Check<Same<Parameters<Filesystem["exitSpawned"]>, [number, number?]>>,
+  Check<Same<Parameters<NonNullable<Broker["filesystem"]["exitSpawned"]>>, [number, number?]>>,
+  Check<Same<import("@waffle-os/runtime/adapter/node").FilesystemIdentity["contextKey"], number>>,
+  Check<Same<import("@waffle-os/runtime/adapter/worker").FilesystemIdentity["contextKey"], number>>,
+]

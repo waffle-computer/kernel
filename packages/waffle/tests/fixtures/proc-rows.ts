@@ -31,10 +31,10 @@ export function procRows(rootPid: number, rootContext: number, capacity = 8) {
     /** The root's own row, which the owner binds to its context at registration. */
     root: root as Handle,
     /** Publish a live row for `pid`, a child of the root, running in `context`. */
-    add(pid: number, context: number): Handle {
+    add(pid: number, contextKey: number): Handle {
       const child = reserveDirectoryProcess(root, pid, rootPid, state.job, rootPid, state.jobSlot)
       const handle = { ...root, ...child }
-      bindContext(handle, context)
+      bindContext(handle, contextKey)
       return handle
     },
     /** Publish a thread row `tid` of `process`: one more row under the process's logical pid. */
@@ -92,6 +92,6 @@ export function procRows(rootPid: number, rootContext: number, capacity = 8) {
   }
 }
 
-function bindContext(handle: Handle, context: number): void {
-  controlStore(directoryState(handle).context, 0, context)
+function bindContext(handle: Handle, contextKey: number): void {
+  controlStore(directoryState(handle).context, 0, contextKey)
 }

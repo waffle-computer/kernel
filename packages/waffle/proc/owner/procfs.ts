@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { MAX_USER_TICKS } from "../../core/control/clock-ticks.js"
 import { parkLaneUserTicks } from "../../core/control/park-lane.js"
 import { controlLoad, controlStore } from "../control.js"
@@ -60,7 +61,7 @@ export function bindRootContext(
   directory: SharedArrayBuffer,
   slot: number,
   pid: number,
-  contextKey: number,
+  contextKey: ContextKey,
 ): void {
   try {
     controlStore(directoryState({ directory, slot, pid }).context, 0, contextKey)

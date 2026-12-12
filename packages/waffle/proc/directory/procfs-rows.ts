@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 /**
  * The read adapter `/proc` uses on a process directory. The filesystem kernel maps each root's
  * directory read-only and reads anchor rows here; it never writes a word, and nothing a guest
@@ -48,7 +49,7 @@ export interface ProcRow {
   readonly sid: number
   readonly state: ProcState
   /** The filesystem context key of the image the row runs; `NO_CONTEXT` when it names none. */
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly userTicks: number
   readonly childTicks: number
   readonly memoryPages: number
@@ -124,7 +125,7 @@ function decode(slot: number, pid: number, words: readonly bigint[]): ProcRow | 
     pgid: group!,
     sid: session!,
     state: stateOf(outcome, run!),
-    context: key!,
+    contextKey: key!,
     userTicks: user! >>> 0,
     childTicks: children! >>> 0,
     memoryPages: pages!,
@@ -154,11 +155,11 @@ export interface ProcTaskGroup extends ProcRow {
   /** The selected task and the execution row that hosts it, which can differ from the leader. */
   readonly tid: number
   readonly taskRow: number
-  readonly taskContext: number
+  readonly taskContextKey: ContextKey
 }
 
 /** The filesystem supplies the live context and attachment half of task membership. */
-type VisibleTask = (context: number, row: number, tid: number) => boolean
+type VisibleTask = (contextKey: ContextKey, row: number, tid: number) => boolean
 
 /** Find the group without decoding unrelated leaders or consulting their filesystem lanes. */
 function groupOf(table: SlotTable, tid: number): number | undefined {
@@ -181,7 +182,7 @@ function addTasks(
   table: SlotTable,
   slot: number,
   id: number,
-  context: number,
+  contextKey: ContextKey,
   tids: number[],
   tid: number,
   visible?: VisibleTask,
@@ -190,14 +191,14 @@ function addTasks(
   // The final membership check drops exited threads and retains the zombie leader.
   if ((outcome & OUTCOME_TAG_MASK) !== 0n) return id === tid
   if (slotWord(table, slot, PROCESS_KIND, id) === ProcessKindWord.THREAD) {
-    if (visible && !visible(context, id, id)) return false
+    if (visible && !visible(contextKey, id, id)) return false
     tids.push(id)
   }
   let selected = id === tid
   for (let index = 0; index < MAX_PROCESS_THREADS; index++) {
     const secondary = slotWord(table, slot, PROCESS_THREAD_IDS + index, id)
     if (secondary === undefined || secondary === NO_THREAD) continue
-    if (visible && !visible(context, id, secondary)) continue
+    if (visible && !visible(contextKey, id, secondary)) continue
     tids.push(secondary)
     if (secondary === tid) selected = true
   }
@@ -217,25 +218,25 @@ function captureGroup(
   const tids = [pid]
   let leader: ProcRow | undefined
   let taskRow = NO_THREAD
-  let taskContext: number | undefined
+  let taskContextKey: ContextKey | undefined
   for (let slot = 0; slot < table.used; slot++) {
     const token = slotToken(table, slot)
     const id = Number(token >> 32n)
     if (id <= 0 || token !== phaseToken(id, RowPhase.LIVE)) continue
     if (slotWord(table, slot, PROCESS_ID, id) !== pid) continue
-    const context = slotWord(table, slot, PROCESS_CONTEXT, id)
-    if (context === undefined) continue
-    if (addTasks(table, slot, id, context, tids, tid, visible)) {
+    const contextKey = slotWord(table, slot, PROCESS_CONTEXT, id)
+    if (contextKey === undefined) continue
+    if (addTasks(table, slot, id, contextKey, tids, tid, visible)) {
       taskRow = id
-      taskContext = context
+      taskContextKey = contextKey
     }
     if (id === pid && isAnchor(table, slot, pid, token))
       leader = decode(slot, pid, rowWords(table, slot))
   }
-  if (!leader || taskContext === undefined) return undefined
+  if (!leader || taskContextKey === undefined) return undefined
   if (leader.state === ProcState.ZOMBIE) tids.length = 1
   if (!tids.includes(tid)) return undefined
-  return { ...leader, tids, tid, taskRow, taskContext }
+  return { ...leader, tids, tid, taskRow, taskContextKey }
 }
 
 /** Directory-only readers request a leader. Procfs can resolve any visible task. */
@@ -258,7 +259,7 @@ export function procRowCurrent(
   return (
     now.slot === row.slot &&
     now.taskRow === row.taskRow &&
-    now.taskContext === row.taskContext &&
+    now.taskContextKey === row.taskContextKey &&
     now.words.every((word, index) => word === row.words[index]) &&
     now.tids.length === row.tids.length &&
     now.tids.every((tid, index) => tid === row.tids[index])
@@ -272,7 +273,7 @@ export function procRowCurrent(
  */
 export function collectProcIdentities(
   directory: SharedArrayBuffer,
-  contexts: Set<number>,
+  contexts: Set<ContextKey>,
   reserved: Set<number>,
 ): void {
   const table = slotTable(directory, false)
@@ -283,8 +284,8 @@ export function collectProcIdentities(
     if (token === phaseToken(pid, RowPhase.RESERVED)) reserved.add(pid)
     // Only a published leader supplies a process identity. Thread rows cannot keep one.
     if (!isAnchor(table, slot, pid, token)) continue
-    const context = slotWord(table, slot, PROCESS_CONTEXT, pid)
-    if (context !== undefined) contexts.add(context)
+    const contextKey = slotWord(table, slot, PROCESS_CONTEXT, pid)
+    if (contextKey !== undefined) contexts.add(contextKey)
   }
 }
 

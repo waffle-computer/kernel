@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import type {
   StageContextResult,
   StageExpectedGrant,
@@ -12,11 +13,12 @@ import {
   encodeStageContextPayload,
 } from "../../vfs/transport/authority-lane.js"
 import type { ImageRecord } from "../../vfs/kernel/image-record.js"
-import { isVfsErrnoError } from "../../vfs/errno.js"
+import { Errno, isVfsErrnoError } from "../../vfs/errno.js"
 import {
   AUTHORITY_INCARNATION_MAX,
   AUX_LEN_NONE,
   AuthorityOpcode,
+  encodeContextKey,
   DoorbellState,
   ERRNO_OWNER_LOST,
   GUEST_FRAME_SEQ_START,
@@ -54,7 +56,7 @@ import {
   WORD_STATE,
   WORD_WAIT_SEQ,
 } from "../../vfs/transport/lane-layout.js"
-import { forkExitModeToWire, type ForkExitMode } from "../../vfs/kernel/fork-exit-mode.js"
+import { forkExitModeToWire, ForkExitMode } from "../../vfs/kernel/fork-exit-mode.js"
 import { packTaskBinding, type TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
 import {
@@ -103,9 +105,8 @@ export class KernelLaneLost extends ProcessError {
 }
 
 export interface LaneStageContextOptions {
-  readonly parentContext?: number
-  readonly parentContextKey?: bigint
-  readonly childContext: number
+  readonly parentContextKey: ContextKey
+  readonly childContextKey: ContextKey
   /** The task a spawned child runs for; a `sameTask` child keeps its parent's. */
   readonly task?: TaskBinding
   readonly sameTask?: boolean
@@ -186,7 +187,7 @@ export class LaneKernel {
     for (const finish of this.listeners) finish()
   }
   private readonly stages = new Map<
-    bigint,
+    ContextKey,
     ReturnType<typeof PromiseConstructor.withResolvers<StageContextResult>>
   >()
   private collecting = false
@@ -210,12 +211,12 @@ export class LaneKernel {
   }
 
   /**
-   * Clone `fds` of `sourceContext` into new context `childContext`, which runs for `task` and, when
+   * Clone `fds` of `sourceContextKey` into new context `childContextKey`, which runs for `task` and, when
    * `image` is given, that program; without it the child keeps the source's.
    */
   spawnFds(
-    sourceContext: number,
-    childContext: number,
+    sourceContextKey: ContextKey,
+    childContextKey: ContextKey,
     fds: readonly number[],
     task: TaskBinding,
     expectedIncarnations?: readonly number[],
@@ -228,8 +229,8 @@ export class LaneKernel {
         image === undefined ? undefined : spawnFdsPayload(image, wireWords, this.payloadScratch())
       const reply = await this.call(AuthorityOpcode.SPAWN_FDS, {
         flags: framed === undefined ? flags : flags | SpawnFdsFlagBit.WITH_IMAGE,
-        arg0: BigInt(sourceContext),
-        arg1: BigInt(childContext),
+        arg0: encodeContextKey(sourceContextKey),
+        arg1: encodeContextKey(childContextKey),
         arg2: packTaskBinding(task),
         ...(framed === undefined ? { fds: wireWords } : { payload: framed }),
         readReply: ReplyRead.INTS,
@@ -252,37 +253,51 @@ export class LaneKernel {
   /** Register the key in the stage turn, but never keep that turn while waiting for the peer. */
   stageSpawnContext(
     options: LaneStageContextOptions,
-    pending: (key: bigint) => AbortSignal,
+    pending: (key: ContextKey) => AbortSignal,
   ): Promise<StageContextResult> {
     return this.sendStage(options, pending)
   }
 
   private async sendStage(
     options: LaneStageContextOptions,
-    pending?: (key: bigint) => AbortSignal,
+    pending?: (key: ContextKey) => AbortSignal,
   ): Promise<StageContextResult> {
+    const { parentContextKey, childContextKey } = options
     const stage = await this.turn(async () => {
-      const arg0 = options.parentContextKey ?? BigInt(options.parentContext ?? 0)
+      const arg0 = encodeContextKey(parentContextKey)
+      const arg1 = encodeContextKey(childContextKey)
       const flags = stageContextFlags(options)
       const payload = stageContextFrame(() => this.payloadScratch(), options)
       const reply = await this.call(AuthorityOpcode.STAGE_CONTEXT, {
         flags: pending ? flags | StageContextFlagBit.MAY_PEND : flags,
         arg0,
-        arg1: BigInt(options.childContext),
+        arg1,
         arg2: packTaskBinding(options.task),
         payload,
         readReply: ReplyRead.BYTES,
       })
       if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(reply.published)
-      if (pending && ((reply.flags ?? 0) & ReplyFlagBit.STAGE_PENDING) !== 0) {
-        return { wait: this.registerStage(reply.res, pending(reply.res)) }
+      if (reply.errno) throw kernelError(reply.errno, "STAGE_CONTEXT failed")
+      if (reply.res !== arg1)
+        return { failure: kernelError(Errno.EIO, "Unexpected staged context key") }
+      if (((reply.flags ?? 0) & ReplyFlagBit.STAGE_PENDING) !== 0) {
+        if (!pending) return { failure: kernelError(Errno.EIO, "Unexpected pending stage") }
+        return { wait: this.registerStage(childContextKey, pending(childContextKey)) }
       }
-      return stageResult(reply)
+      try {
+        return stageResult(reply, childContextKey)
+      } catch (failure) {
+        return { failure }
+      }
     })
+    if ("failure" in stage) {
+      await this.retireStagedContext(childContextKey)
+      throw stage.failure
+    }
     return "wait" in stage ? stage.wait : stage
   }
 
-  private registerStage(key: bigint, signal: AbortSignal): Promise<StageContextResult> {
+  private registerStage(key: ContextKey, signal: AbortSignal): Promise<StageContextResult> {
     const stages = this.stages
     const waiter = PromiseConstructor.withResolvers<StageContextResult>()
     const cancel = () => {
@@ -333,22 +348,25 @@ export class LaneKernel {
     }
   }
 
-  private async collectOne(key: bigint): Promise<void> {
+  private async collectOne(key: ContextKey): Promise<void> {
     const stages = this.stages
     const waiter = stages.get(key)
     if (!waiter) return
     try {
+      const arg0 = encodeContextKey(key)
       const reply = await this.turn(() =>
         this.call(AuthorityOpcode.COLLECT_STAGED, {
           flags: 0,
-          arg0: key,
+          arg0,
           arg1: 0n,
           arg2: 0n,
           readReply: ReplyRead.BYTES,
         }),
       )
       if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(true)
-      waiter.resolve(stageResult(reply))
+      if (reply.errno) throw kernelError(reply.errno, "COLLECT_STAGED failed")
+      if (reply.res !== arg0) throw kernelError(Errno.EIO, "Unexpected collected context key")
+      waiter.resolve(stageResult(reply, key))
     } catch (error) {
       waiter.reject(error)
     } finally {
@@ -369,15 +387,17 @@ export class LaneKernel {
     if (this.isLost()) throw new KernelLaneLost(true)
   }
 
-  /**
-   * Retire a context without releasing its task's inherited POSIX locks (I5), by the context the
-   * owner drew or by its kernel `contextKey`.
-   */
-  async retireContext(
-    target: { readonly context: number } | { readonly contextKey: bigint },
-  ): Promise<void> {
-    const arg0 = "context" in target ? BigInt(target.context) : 0n
-    const arg1 = "contextKey" in target ? target.contextKey : 0n
+  /** Prevent a late attachment even if no record exists yet. */
+  fenceContext(contextKey: ContextKey): Promise<void> {
+    return this.retire(encodeContextKey(contextKey), 0n)
+  }
+
+  /** Join cleanup even after an acknowledged stage has left the live table. */
+  retireStagedContext(contextKey: ContextKey): Promise<void> {
+    return this.retire(0n, encodeContextKey(contextKey))
+  }
+
+  private async retire(arg0: bigint, arg1: bigint): Promise<void> {
     const reply = await this.turn(() =>
       this.call(AuthorityOpcode.RETIRE_CONTEXT, {
         flags: 0,
@@ -396,32 +416,41 @@ export class LaneKernel {
   }
 
   /** Atomically enter Phase 1 fork child mode on `parentLaneId`, borrowing its `slotTableSab` in place (I7). */
-  forkEnterChild(
+  async forkEnterChild(
     parentLaneId: number,
-    childContext: number,
+    childContextKey: ContextKey,
     childTaskPid: number,
-  ): Promise<bigint> {
-    return this.turn(async () => {
-      const reply = await this.call(AuthorityOpcode.FORK_ENTER_CHILD, {
+  ): Promise<ContextKey> {
+    const arg1 = encodeContextKey(childContextKey)
+    const reply = await this.turn(() =>
+      this.call(AuthorityOpcode.FORK_ENTER_CHILD, {
         flags: 0,
         arg0: BigInt(parentLaneId),
-        arg1: BigInt(childContext),
+        arg1,
         arg2: BigInt(childTaskPid),
         readReply: ReplyRead.NONE,
-      })
-      if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(reply.published)
-      if (reply.errno !== 0) throw kernelError(reply.errno, "FORK_ENTER_CHILD failed")
-      return reply.res
-    })
+      }),
+    )
+    if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(reply.published)
+    if (reply.errno !== 0) throw kernelError(reply.errno, "FORK_ENTER_CHILD failed")
+    if (reply.res !== arg1) {
+      await this.forkExitChild(parentLaneId, childContextKey, ForkExitMode.EXIT)
+      throw kernelError(Errno.EIO, "Unexpected fork child key")
+    }
+    return childContextKey
   }
 
   /** Idempotently exit Phase 1 fork child mode by `childContextKey` and restore the parent context (I7). */
-  forkExitChild(parentLaneId: number, childContextKey: bigint, mode: ForkExitMode): Promise<void> {
+  forkExitChild(
+    parentLaneId: number,
+    childContextKey: ContextKey,
+    mode: ForkExitMode,
+  ): Promise<void> {
     return this.turn(async () => {
       const reply = await this.call(AuthorityOpcode.FORK_EXIT_CHILD, {
         flags: 0,
         arg0: BigInt(parentLaneId),
-        arg1: childContextKey,
+        arg1: encodeContextKey(childContextKey),
         arg2: BigInt(forkExitModeToWire(mode)),
         readReply: ReplyRead.NONE,
       })
@@ -431,11 +460,11 @@ export class LaneKernel {
   }
 
   /** Resolves once the record is gone: on the kernel's reply, or after loss only on `stopped`. */
-  async exitProcess(context: number): Promise<void> {
+  async exitProcess(contextKey: ContextKey): Promise<void> {
     const reply = await this.turn(() =>
       this.call(AuthorityOpcode.EXIT_PROCESS, {
         flags: 0,
-        arg0: BigInt(context),
+        arg0: encodeContextKey(contextKey),
         arg1: 0n,
         arg2: 0n,
         readReply: ReplyRead.NONE,
@@ -623,9 +652,11 @@ export class LaneKernel {
   }
 }
 
-function stageResult(reply: Extract<Reply, { kind: typeof ReplyKind.done }>): StageContextResult {
-  if (reply.errno) throw kernelError(reply.errno, "STAGE_CONTEXT failed")
-  return { childContextKey: reply.res, ...decodeStageContextReply(reply.bytes) }
+function stageResult(
+  reply: Extract<Reply, { kind: typeof ReplyKind.done }>,
+  childContextKey: ContextKey,
+): StageContextResult {
+  return { childContextKey, ...decodeStageContextReply(reply.bytes) }
 }
 
 function storeU64(ctrl: Int32Array, lo: number, hi: number, value: bigint): void {
@@ -676,7 +707,6 @@ function stageContextFlags(options: LaneStageContextOptions): number {
   let flags = 0
   if (options.sameTask) flags |= StageContextFlagBit.SAME_TASK
   if (options.dropCloexec !== false) flags |= StageContextFlagBit.DROP_CLOEXEC
-  if (options.parentContextKey !== undefined) flags |= StageContextFlagBit.BY_CONTEXT_KEY
   if ((options.sourceFds ?? options.heldFds) !== undefined) {
     flags |= StageContextFlagBit.SELECTED_FDS
   }

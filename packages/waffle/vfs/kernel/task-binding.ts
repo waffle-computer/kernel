@@ -1,3 +1,4 @@
+import type { ContextKey } from "../types.js"
 import { objectFreeze } from "../../proc/intrinsics/core.ts"
 import { taskLessLockOwner } from "../locks.js"
 
@@ -20,8 +21,8 @@ export const NO_TASK_BINDING: TaskBinding = objectFreeze({ taskPid: NO_TASK })
  * The POSIX record lock owner of a context: its task, which keeps its locks across exec (I5,
  * I14). A context with no task owns its locks alone, under a negative key no task id can take.
  */
-export function lockOwnerOf(context: number, taskPid: number): number {
-  return taskPid === NO_TASK ? taskLessLockOwner(context) : taskPid
+export function lockOwnerOf(contextKey: ContextKey, taskPid: number): number {
+  return taskPid === NO_TASK ? taskLessLockOwner(contextKey) : taskPid
 }
 
 const TASK_MASK = 0xffff_ffffn

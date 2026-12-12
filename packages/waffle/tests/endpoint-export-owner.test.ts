@@ -174,11 +174,11 @@ test(
       const spawnLane = sharedFs.openSpawnLane(() => {})
       const kernel = new LaneKernel(spawnLane.sab, spawnLane.ownerEpoch)
       try {
-        const context = sharedFs.createIdentity().contextKey
+        const contextKey = sharedFs.createIdentity().contextKey
         const task = { taskPid: SOURCE_PID }
-        await kernel.spawnFds(identity.contextKey, context, [], task)
+        await kernel.spawnFds(identity.contextKey, contextKey, [], task)
         const attached = await sharedFs.attachSpawned(identity, {
-          contextKey: context,
+          contextKey,
           cloned: true,
           parentContextKey: identity.contextKey,
           parentCaller: identity.caller,

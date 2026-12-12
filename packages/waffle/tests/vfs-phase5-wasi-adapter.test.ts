@@ -28,7 +28,7 @@ describe("VFS Phase 5 WASI adapter & kernel worker host", () => {
       })
       expect(initRes.response.ok).toBe(true)
 
-      const admit = await host.handleRequest({ id: 2, type: "admitLane", context: 42 })
+      const admit = await host.handleRequest({ id: 2, type: "admitLane", contextKey: 42 })
       expect(admit.response.ok).toBe(true)
       if (!admit.response.ok) throw new Error(admit.response.message)
       const source = admit.response.result as AdmittedGuestLane
@@ -43,11 +43,11 @@ describe("VFS Phase 5 WASI adapter & kernel worker host", () => {
         sab: authoritySab,
       })
       expect(authority.response.ok).toBe(true)
-      await new LaneKernel(authoritySab, 1).spawnFds(source.context, 43, [], {
+      await new LaneKernel(authoritySab, 1).spawnFds(source.contextKey, 43, [], {
         taskPid: 43,
       })
       // `/proc` lists the processes the owner's rows hold: 42's row, and 43's under it.
-      const rows = procRows(42, source.context)
+      const rows = procRows(42, source.contextKey)
       rows.add(43, 43)
       const mapped = await host.handleRequest({
         id: 5,
@@ -62,15 +62,15 @@ describe("VFS Phase 5 WASI adapter & kernel worker host", () => {
         id: 8,
         type: "attachSpawnedLane",
         laneId: source.laneId + 1,
-        context: 43,
+        contextKey: 43,
         sab,
         doorbellPort: channel.port1,
         mode: "adopt",
-        sourceContext: source.context,
+        sourceContextKey: source.contextKey,
         parentCaller: source.caller,
       })
       expect(attached.response.ok).toBe(true)
-      const published = await host.handleRequest({ id: 9, type: "publishProcess", context: 43 })
+      const published = await host.handleRequest({ id: 9, type: "publishProcess", contextKey: 43 })
       expect(published.response.ok).toBe(true)
       const lane = {
         laneId: source.laneId + 1,

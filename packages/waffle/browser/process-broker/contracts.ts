@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import type { CreatorLane } from "../../vfs/transport/lane-layout.js"
 import type { ExecSelection, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
 import type {
@@ -51,18 +52,18 @@ export interface ReservedSuccessor extends StagedSuccessor {
 /** What the page knows of a spawned child's filesystem when the process owner hands it over. */
 export interface SpawnedFilesystem {
   /** The filesystem context key the owner drew from the shared allocator. */
-  readonly contextKey: number
+  readonly contextKey: ContextKey
   /** SPAWN_FDS or STAGE_CONTEXT created the record, so the attach adopts it. */
   readonly cloned: boolean
   /** The parent's filesystem context key. */
-  readonly parentContextKey: number
+  readonly parentContextKey: ContextKey
   /** The owner task the child runs for: a record the attach creates carries it. */
   readonly task: TaskBinding
   /** The program a record the attach creates runs, for `/proc`; absent, it keeps the parent's. */
   readonly image?: ImageRecord
   readonly parentCaller: FilesystemIdentity["caller"]
   /** Optional Phase 1 fork child context key to retire idempotently before hydrating or refusing. */
-  readonly retiresChildContextKey?: bigint
+  readonly retiresChildContextKey?: ContextKey
   /** Initial working directory to apply in the kernel unless already set by staged actions. */
   readonly cwd?: string
 }
@@ -120,10 +121,10 @@ export interface ProcessFilesystem {
    * proven. A kernel lost without that proof never resolves it, so the directory stays charged.
    */
   setProcessDirectory?(root: number, directory: SharedArrayBuffer | null): Promise<void>
-  /** Bind or clear the shared `TtyTable` for an adopted root's `/dev/pts/N` lookups. */
-  setTtyTable?(pid: number, buffer: SharedArrayBuffer | null): void
+  /** Bind or clear `contextKey`'s shared `TtyTable` for an adopted root's `/dev/pts/N` lookups. */
+  setTtyTable?(contextKey: ContextKey, buffer: SharedArrayBuffer | null): void
   /**
-   * Page receipt: attach a spawned child's lane. A rejection has exited the pid, or rejects
+   * Page receipt: attach a spawned child's lane. A rejection has exited the context, or rejects
    * with `RollbackError` when that exit failed.
    */
   attachSpawned?(
@@ -131,13 +132,13 @@ export interface ProcessFilesystem {
     child: SpawnedFilesystem,
     park?: ParkKernelHold,
   ): Promise<StagedSuccessor>
-  /** Exit a spawned pid that never attached (retiring any linked fork child context idempotently). */
-  exitSpawned?(pid: number, retiresChildContextKey?: bigint): Promise<void>
+  /** Exit a spawned context that never attached (retiring any linked fork child context idempotently). */
+  exitSpawned?(contextKey: ContextKey, retiresChildContextKey?: ContextKey): Promise<void>
   /**
-   * `pid`'s lanes may have left the runtime: they keep their charges until their receipts.
+   * `contextKey`'s lanes may have left the runtime: they keep their charges until their receipts.
    * Required with `releaseLanes`; the broker refuses a filesystem that refunds without it.
    */
-  exposeProcess?(pid: number): void
+  exposeProcess?(contextKey: ContextKey): void
   /**
    * Open the process owner's authority lane, admitted asynchronously. `stopped` runs once the
    * kernel Worker is stopped, or at once if it already is, or when admission is refused: from
@@ -157,7 +158,7 @@ export interface ProcessFilesystem {
   /** Subscribe to Page-side VFS owner loss notifications (fired after `OWNER_LOST` is published). */
   onOwnerLost?(listener: () => void): () => void
   /** Resolve the context owning an attached guest lane id, if still live. */
-  contextForLane?(laneId: number): number | undefined
+  contextForLane?(laneId: number): ContextKey | undefined
   connect(identity: FilesystemIdentity, park?: ParkKernelHold): FilesystemConnection
   connectSibling?(
     identity: FilesystemIdentity,

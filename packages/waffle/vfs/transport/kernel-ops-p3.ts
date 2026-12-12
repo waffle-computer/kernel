@@ -8,7 +8,7 @@ import {
   FD_RIGHT_WRITE,
   openRightsForAccess,
 } from "../kernel/index.js"
-import type { OpenOptions } from "../types.js"
+import type { ContextKey, OpenOptions } from "../types.js"
 import { openAtDir, readdirOpenDir, reopenOpenFile } from "../engine-wasi-ops.js"
 import { encodeDirectoryEntries } from "./codec.js"
 import { decodeOpenOptions } from "./dispatcher-state.js"
@@ -26,16 +26,16 @@ import type { VfsOpenFile } from "../ofd.js"
 /** Dispatch descriptor-relative opcodes (`OPENAT`, `READDIR_FD`). */
 export async function dispatchPhase3Op(
   host: Phase2DispatchHost,
-  context: number,
+  contextKey: ContextKey,
   req: Phase2OpRequest,
   signal: AbortSignal,
 ): Promise<boolean> {
   switch (req.opcode) {
     case VfsOpcode.OPENAT:
-      await handleOpenAt(host, context, req, signal)
+      await handleOpenAt(host, contextKey, req, signal)
       return true
     case VfsOpcode.READDIR_FD:
-      await handleReaddirFd(host, context, req)
+      await handleReaddirFd(host, contextKey, req)
       return true
     default:
       return false
@@ -121,11 +121,11 @@ function openAuthorizer(proc: ProcessState, grant: AuthorizedOpenRequest): () =>
 
 async function handleOpenAt(
   host: Phase2DispatchHost,
-  context: number,
+  contextKey: ContextKey,
   request: Phase2OpRequest,
   signal: AbortSignal,
 ): Promise<void> {
-  const proc = host.processTable.requireProcess(context)
+  const proc = host.processTable.requireProcess(contextKey)
   const { req, grant } = takeGrantRequest(request)
   const dirFd = Number(req.arg0)
   const emptyPath = (req.flags & OpenFlagBit.EMPTY_PATH) !== 0
@@ -134,7 +134,7 @@ async function handleOpenAt(
       throw new VfsErrnoError(Errno.EBADF, "O_EMPTY_PATH requires an open descriptor")
     }
     const authorize = grant ? openAuthorizer(proc, grant) : undefined
-    await handleOpenAtCwd(host, { context, proc, req, authorize, signal })
+    await handleOpenAtCwd(host, { contextKey, proc, req, authorize, signal })
     return
   }
   const dirEntry = proc.fds.require(dirFd, FD_RIGHT_STAT)
@@ -147,14 +147,14 @@ async function handleOpenAt(
   const authorize = grant ? openAuthorizer(proc, grant) : undefined
   await handleOpenAtVfsDir(
     host,
-    { context, proc, req, authorize, signal },
+    { contextKey, proc, req, authorize, signal },
     { ofd: dirEntry.ofd, rights: dirEntry.rights, emptyPath },
   )
 }
 
 /** One `OPENAT` request and the opener it is for. */
 interface OpenAtCall {
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly proc: ProcessState
   readonly req: Phase2OpRequest
   /** Repeats the directory grant check at the commit; absent without a `WASI_GRANT` request. */
@@ -179,7 +179,7 @@ async function finishFifoOpen(
   const fd = await installFifo(host.processTable, {
     file,
     options,
-    context: call.context,
+    contextKey: call.contextKey,
     nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
     cloexec: (req.flags & OpenFlagBit.CLOEXEC) !== 0,
     signal: call.signal,
@@ -221,14 +221,14 @@ function directoryGrantAtCommit(
 }
 
 async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Promise<void> {
-  const { context, proc, req, authorize } = call
+  const { contextKey, proc, req, authorize } = call
   const options = decodeOpenAtOptions(req.flags, Number(req.arg1))
   const cloexec = (req.flags & OpenFlagBit.CLOEXEC) !== 0
   const slot = reserveOpenSlot(proc, req)
   let openedOfd: CanonicalOfd | undefined
   let committed = false
   try {
-    const file = await host.processTable.withCwdRef(context, (cwd) =>
+    const file = await host.processTable.withCwdRef(contextKey, (cwd) =>
       openAtDir(
         host.engine,
         req.payload,
@@ -366,10 +366,10 @@ async function handleOpenAtVfsDir(
 
 async function handleReaddirFd(
   host: Phase2DispatchHost,
-  context: number,
+  contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
-  const proc = host.processTable.requireProcess(context)
+  const proc = host.processTable.requireProcess(contextKey)
   const dirFd = Number(req.arg0)
   const dirEntry = proc.fds.require(dirFd, FD_RIGHT_READ)
   const limit = Math.max(1, Math.min(256, Number(req.arg1) || 128))

@@ -67,7 +67,7 @@ async function read(image: OwnerVfsImage, kernelFd: number, length: number, offs
 function clonedChildren(f: OwnerVfsFixture): number[] {
   const children: number[] = []
   f.hooks.onRequest = (req) => {
-    if (req.type === "spawnFds") children.push(req.childContext)
+    if (req.type === "spawnFds") children.push(req.childContextKey)
   }
   return children
 }
@@ -272,8 +272,8 @@ test("a fatal signal after SPAWN_FDS refuses the spawn and leaves no record, OFD
   // Page requests carry an id; the owner's authority-lane requests do not.
   const portExits: number[] = []
   f.hooks.onRequest = (req) => {
-    if (req.type === "spawnFds") children.push(req.childContext)
-    if ("id" in req && req.type === "exitProcess") portExits.push(req.context)
+    if (req.type === "spawnFds") children.push(req.childContextKey)
+    if ("id" in req && req.type === "exitProcess") portExits.push(req.contextKey)
   }
   let cloned = 0
   const calls = f.spawnCalls()
@@ -327,7 +327,7 @@ test("a spawned host command writes its redirected stdout through its own connec
   const attaches: KernelWorkerRequest["type"][] = []
   const children: number[] = []
   f.hooks.onRequest = (req) => {
-    if (req.type === "spawnFds") children.push(req.childContext)
+    if (req.type === "spawnFds") children.push(req.childContextKey)
     if (req.type === "attachLane" || req.type === "attachSpawnedLane") attaches.push(req.type)
   }
   const childPid = await publishHostSpawn(
@@ -361,7 +361,7 @@ test("a spawn with no inherited fds makes no kernel trip: the page's attach crea
     if (req.type !== "publishImage") return
     published.push({ argv: req.argv, exePath: req.exePath })
     // The launch resolves the image only after the attach created the record.
-    const image = f.processTable.getProcess(req.context)?.image
+    const image = f.processTable.getProcess(req.contextKey)?.image
     atPublish.push({ comm: text(image?.comm), cmdline: text(image?.cmdline) })
   }
   const childPid = await publishHostSpawn(
@@ -480,7 +480,7 @@ test("a descriptor number SPAWN_FDS cannot carry is refused as BADF before any c
   const calls = f.spawnCalls()
   const children: number[] = []
   f.hooks.onRequest = (req) => {
-    if (req.type === "spawnFds") children.push(req.childContext)
+    if (req.type === "spawnFds") children.push(req.childContextKey)
   }
   const refused = await publishHostSpawn(
     parent.client,
