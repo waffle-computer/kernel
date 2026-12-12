@@ -93,6 +93,7 @@ static void exercise(int index) {
   say("%s", paths[index]);
   result("empty", write(d.opened, "x", 0));
   result("set", lseek(d.opened, 100, SEEK_SET));
+  if (index != NULL_DEV) result("pwrite-empty", pwrite(d.replaced, "x", 0, 0));
   result("dup-cur", lseek(d.copy, 0, SEEK_CUR));
   result("end", lseek(d.opened, 0, SEEK_END));
   result("one", write(d.opened, "x", 1));

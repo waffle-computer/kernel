@@ -1,6 +1,6 @@
 main checked open, dup and dup2
 inherited open, dup and dup2 checked
 /dev/null empty=0 set=0 dup-cur=0 end=0 one=1
-/dev/zero empty=0 set=0 dup-cur=0 end=0 one=1
-/dev/full empty=ENOSPC set=0 dup-cur=0 end=0 one=ENOSPC
-ordinary empty=0 set=100 dup-cur=100 end=3 one=1
+/dev/zero empty=0 set=0 pwrite-empty=0 dup-cur=0 end=0 one=1
+/dev/full empty=ENOSPC set=0 pwrite-empty=ENOSPC dup-cur=0 end=0 one=ENOSPC
+ordinary empty=0 set=100 pwrite-empty=0 dup-cur=100 end=3 one=1
