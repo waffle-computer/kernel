@@ -10,8 +10,8 @@ if [[ ${BUILD_CACHE:-1} == 0 ]] || ! command -v sccache >/dev/null; then
   exec "$@"
 fi
 if [[ -z ${SCCACHE_DIR:-} ]]; then
-  # An empty value selects the current directory. Unset it for sccache's own default.
-  unset SCCACHE_DIR
+  # An empty value selects the current directory. Keep it out of the child's environment.
+  export -n SCCACHE_DIR
   work_cache=/work/cache/sccache
   if mountpoint -q /work 2>/dev/null &&
      mkdir -p -- "$work_cache" 2>/dev/null &&
