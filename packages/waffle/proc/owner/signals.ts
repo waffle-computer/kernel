@@ -642,7 +642,7 @@ export function serveExecCommit(
   clearParentStartReceipts(root, state.pid)
   controlStore(state.execCommitted, 0, 1)
   commitMemoryImage({ directory: root.directory, slot, pid }, generation)
-  // From here `/proc` shows the successor: its context replaces the predecessor's.
+  // Bind the successor directly now that the filesystem has retired its predecessor.
   controlStore(state.context, 0, contextKey)
   if (state.signals.jobStopAck) controlStore(state.signals.jobStopAck, 0, 0)
   const execFatal = fatal || (root.timers?.rebindRealTimerOnExec(logicalPid, state) ?? 0)
