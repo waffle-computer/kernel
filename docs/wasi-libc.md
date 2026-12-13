@@ -8,7 +8,7 @@ Waffle preserves child binding numbers exactly. Before worker instantiation it r
 
 Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat_get`. An inherited fd 3 therefore prevents it from discovering root at fd 4. Waffle cannot fix a precompiled third-party scanner without lying about descriptors or translating guest fd numbers. Ordinary unmodified binaries still work when their preopens precede every non-preopen; fd-3 inheritance requires rebuilding the guest scanner.
 
-The shared sysroot is built from the `waffle` branch of `waffle-computer/wasi-libc` (forked from upstream `WebAssembly/wasi-libc` revision `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, shipped by wasi-sdk 34.0) and pinned by `packages/waffle/scripts/wasi-libc.json`. The pin is tag `waffle-v0.4.17`. The fork carries these changes on top of upstream.
+The shared sysroot is built from the `waffle` branch of `waffle-computer/wasi-libc` (forked from upstream `WebAssembly/wasi-libc` revision `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, shipped by wasi-sdk 34.0) and pinned by `packages/waffle/scripts/wasi-libc.json`. The pin is tag `waffle-v0.4.18`. The fork carries these changes on top of upstream.
 
 1. `preopen-scan`: after a prestat `BADF` or `INVAL` it probes `fd_fdstat_get`. Success skips the open non-preopen, `BADF` ends the scan, and other errors take libc's existing fatal error path. Lowest-free placement guarantees all preopens precede the first empty slot. Discovery cost depends on that occupied prefix, never on a sparse high target.
 2. `cwd-routing`: The command profile asks `runtime_fs.cwd_route` once per decision. Constructors can read the host cwd or open a relative path immediately. Plain commands and reactors use upstream entry points.
