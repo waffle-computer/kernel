@@ -87,6 +87,9 @@ class ByteRing {
     this.head = 0
     this.len = 0
   }
+  undoPushes(previousSize: number): void {
+    this.len = previousSize
+  }
   peek(): number {
     return this.buf[this.head]!
   }
@@ -523,6 +526,9 @@ export class TtyDiscipline {
     if (extended && b === this.termios.cc[TermiosCC.VLNEXT]) {
       return this.tryCanonQuote(echo && (lflag & TermiosLFlag.ECHOCTL) !== 0)
     }
+    if (extended && echo && b === this.termios.cc[TermiosCC.VREPRINT]) {
+      return this.tryCanonReprint(b)
+    }
     if (veof !== POSIX_VDISABLE && b === veof) {
       return this.tryCanonEof()
     }
@@ -540,6 +546,35 @@ export class TtyDiscipline {
       this.emitOutputByteUnchecked(Ascii.BS)
     }
     this.literalNext = true
+    return true
+  }
+
+  private tryCanonReprint(key: number): boolean {
+    // Without CR suppression every byte needs at least one slot. Even a
+    // maximum edit expanded entirely to caret pairs fits in the empty ring.
+    const size = this.outputQueue.size
+    if (
+      (this.termios.oflag & TermiosOFlag.ONOCR) === 0 &&
+      this.outputQueue.space < this.canonLine.length + 2
+    )
+      return false
+
+    // Reuse the position-dependent output rules. No reader can see the tail
+    // until this turn commits, so a failed attempt needs no copy of the line.
+    const col = this.outputCol
+    const start = this.canonStartCol
+    if (this.echoReprint(key)) return true
+    this.outputQueue.undoPushes(size)
+    this.outputCol = col
+    this.canonStartCol = start
+    return false
+  }
+
+  private echoReprint(key: number): boolean {
+    if (!this.tryEchoByte(key, key === Ascii.LF) || !this.tryEchoByte(Ascii.LF)) return false
+    for (const b of this.canonLine) {
+      if (!this.tryEchoByte(b, b === Ascii.LF)) return false
+    }
     return true
   }
 
