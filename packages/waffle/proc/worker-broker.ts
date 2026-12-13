@@ -61,7 +61,6 @@ import {
   attemptEach,
   bindingHandle,
   closedError,
-  collectUnlessCollected,
   combineCleanupErrors,
   confirmDisposedProcess,
   confirmRejectedDirectory,
@@ -95,7 +94,11 @@ export interface ReservedExec {
   readonly cwdContext?: ExecutableCwdContext
 }
 
+type SharedJob = NonNullable<ReturnType<typeof findDirectoryJob>>
+
 export interface WorkerProcessBrokerOptions {
+  /** The successful directory claim returns the leader outcome even after freeing the row. */
+  onJobCollected?(root: WorkerProcessTransport, group: SharedJob, exit: ProcessExit): void
   /** Reuse the host's supervisor and executable registry, including its legacy Bun children. */
   supervisor(): Promise<ProcessSupervisor>
   /** The admitted transport for `pid` was replaced or dropped, such as when it was reaped. */
@@ -257,8 +260,7 @@ export class WorkerProcessBroker {
     if (outstanding) throw new Error("Root directory still has unconfirmed or unreaped processes")
     const directory = workerProcessDirectoryId(root)
     const ownJob = this.sharedJob(state.job)
-    if (ownJob && controlLoad(ownJob.group.pending) === 0)
-      collectDirectoryJob(root.directory, ownJob.group.slot, state.job)
+    if (ownJob && controlLoad(ownJob.group.pending) === 0) this.collectJob(root, ownJob.group)
     for (const [member, binding] of this.bindings) {
       if (workerProcessDirectoryId(bindingHandle(binding)) !== directory) continue
       this.dropBinding(member)
@@ -303,10 +305,14 @@ export class WorkerProcessBroker {
     }
     return undefined
   }
+  private collectJob(root: WorkerProcessTransport, group: SharedJob): void {
+    const exit = collectDirectoryJob(root.directory, group.slot, group.id)
+    this.options.onJobCollected?.(root, group, exit)
+  }
   private reapTransports(job: number): void {
     const shared = this.sharedJob(job)
     if (shared && controlLoad(shared.group.pending) === 0)
-      collectDirectoryJob(shared.root.directory, shared.group.slot, job)
+      this.collectJob(shared.root, shared.group)
     for (const [pid, binding] of this.bindings) {
       if (this.bindingJob(pid, binding, job) !== job) continue
       this.dropBinding(pid)
@@ -361,7 +367,7 @@ export class WorkerProcessBroker {
           const shared = this.sharedJob(job)
           if (!shared) return this.acknowledgingJob === job || !supervisor.table.jobClaimed(job)
           if (controlLoad(shared.group.pending) !== 0) return false
-          collectDirectoryJob(shared.root.directory, shared.group.slot, job)
+          this.collectJob(shared.root, shared.group)
           return true
         })
         const stopChildAccess = supervisor.registerChildAccess((pid, consume) => {
@@ -1227,10 +1233,7 @@ export class WorkerProcessBroker {
       pending.push(this.ownedJobWork(root, group))
     }
   }
-  private ownedJobWork(
-    root: WorkerProcessTransport,
-    group: NonNullable<ReturnType<typeof findDirectoryJob>>,
-  ): Promise<void> {
+  private ownedJobWork(root: WorkerProcessTransport, group: SharedJob): Promise<void> {
     const key = `${workerProcessDirectoryId(root)}:${group.id}`
     const previous = this.ownedJobs.get(key)
     if (previous) return previous
@@ -1244,10 +1247,7 @@ export class WorkerProcessBroker {
     void work.then(settle, settle)
     return work
   }
-  private async closeSharedJob(
-    root: WorkerProcessTransport,
-    group: NonNullable<ReturnType<typeof findDirectoryJob>>,
-  ): Promise<void> {
+  private async closeSharedJob(root: WorkerProcessTransport, group: SharedJob): Promise<void> {
     await Promise.resolve()
     const stop = this.supervisor!.onJobRetirement((job) => {
       if (job === group.id) wakeWorkerProcess(root)
@@ -1262,11 +1262,16 @@ export class WorkerProcessBroker {
     if (!live) return
     this.storeRetirement(group.retirement, 1)
     this.reapSharedJob(group)
-    if (group.outcome.valid()) collectUnlessCollected(root.directory, group)
+    if (!group.outcome.valid()) return
+    try {
+      this.collectJob(root, group)
+    } catch (error) {
+      if (!isCollectedProcess(error)) throw error
+    }
   }
   /** When another worker's wait claimed or collected the job first, its host record retires
    * through reconcileCollectedJob instead. A reap failure while the job is unclaimed escapes. */
-  private reapSharedJob(group: NonNullable<ReturnType<typeof findDirectoryJob>>): void {
+  private reapSharedJob(group: SharedJob): void {
     const job = this.supervisor!.job(group.id)
     if (!job) return
     try {
@@ -1278,7 +1283,7 @@ export class WorkerProcessBroker {
   /** False when another worker collected the job first. */
   private async waitSharedRetirement(
     root: WorkerProcessTransport,
-    group: NonNullable<ReturnType<typeof findDirectoryJob>>,
+    group: SharedJob,
   ): Promise<boolean> {
     const wake = directoryWake(root.directory)
     for (;;) {

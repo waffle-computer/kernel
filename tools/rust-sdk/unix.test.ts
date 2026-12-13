@@ -15,6 +15,7 @@ import { runCommandCwdIntegration } from "../../packages/waffle/tests/fixtures/c
 import { loadWafflifyPreparation, stripWasmNames } from "../program-build-tools.ts"
 import { DEFAULT_WASI_TARGET } from "../wasi-libc-install.ts"
 import { testSockets } from "./sockets.ts"
+import { testCwd } from "./cwd.ts"
 import { profiles, stdCommands } from "./std.ts"
 
 const args = ["", "café"]
@@ -131,6 +132,7 @@ async function testFork(raw: Uint8Array<ArrayBuffer>) {
 async function verifyPrivateStd(directory: string) {
   const build = await stdCommands(directory, DEFAULT_WASI_TARGET)
   for (const profile of profiles) {
+    await testCwd(build, profile)
     const bytes = await build({ project: "unix", bin: "waffle-unix", profile })
     verifyPrivateImports(bytes)
     await testPrivateCommand(bytes)

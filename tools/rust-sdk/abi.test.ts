@@ -1,12 +1,12 @@
 import { withCommand } from "./command.ts"
 import { checkNegativeControls } from "./abi-controls.ts"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
-import { commandToolchain, verifyLink } from "./build.ts"
+import { commandToolchain, readCommand, verifyLink } from "./build.ts"
 import { stageLibrary } from "./library.ts"
 
 const command = "/bin/abi"
@@ -44,9 +44,8 @@ async function buildAbi(
   for (const profile of ["release", "debug"]) {
     await runOwned(profile === "debug" ? build : build.concat("--release"), project)
     await verifyLink(map, lib)
-    const bytes = new Uint8Array(
-      await readFile(join(directory, "target", stem, profile, "waffle-libc-abi.wasm")),
-    )
+    const output = join(directory, "target", stem, profile, "waffle-libc-abi.wasm")
+    const bytes = await readCommand(output, target)
     await checkAbi(bytes)
     if (profile === "debug" && target !== WASI_THREADS_TARGET)
       await checkNegativeControls({
@@ -55,7 +54,7 @@ async function buildAbi(
         lib,
         sdk,
         bytes,
-        output: join(directory, "target", stem, profile, "waffle-libc-abi.wasm"),
+        output,
       })
   }
 }

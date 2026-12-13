@@ -53,6 +53,7 @@ async function rejectPrototype({ project, build }: Probe, diagnostic: RegExp) {
   const { result } = startOwned(build, { ...project, output: "pipe", timeoutMs: 300_000 })
   const { stopped, exitCode, stderr } = await result
   assert.ok(!stopped && exitCode !== 0)
+  assert.match(stderr, /oracle\.c/)
   assert.match(stderr, diagnostic)
 }
 
@@ -88,5 +89,8 @@ export async function checkNegativeControls(probe: Probe) {
   )
   await alterBinding(identity, "getlogin() -> *mut", "getlogin() -> *const", () =>
     rejectPrototype(probe, /&getlogin differs from/),
+  )
+  await alterBinding(identity, "getlogin_r(buf: *mut", "getlogin_r(buf: *const", () =>
+    rejectPrototype(probe, /&getlogin_r differs from/),
   )
 }

@@ -44,6 +44,7 @@ import {
 import { TerminalOutputs } from "./process-broker/terminal-outputs.js"
 import { CommandLaunch } from "./process-broker/command-launch.js"
 import { requestSignalIfPresent, SignalDispatch } from "./process-broker/signal-dispatch.js"
+import { commandJobCollected } from "./process-broker/retirement/command-leader.js"
 import { CommandScopes } from "./process-broker/command-scopes.js"
 import { ExecStaging } from "./process-broker/exec-staging.js"
 import { ForkPrecommitCache } from "./process-broker/fork-precommit.js"
@@ -344,6 +345,7 @@ export class BrowserProcessBroker {
     )
     this.transport = new WorkerProcessBroker({
       supervisor: () => this.ready(),
+      onJobCollected: commandJobCollected,
       onTransportChanged: (pid) => this.images.transportChanged(pid),
       codec: (transport) => this.descriptors.forProcess(transport),
       discard: (token) => this.descriptors.discard().discard(token),
