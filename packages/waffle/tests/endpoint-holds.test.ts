@@ -106,7 +106,9 @@ describe("pipe ring holds", () => {
   test("a reclaim after the process exited leaves the ring to its revocation", () => {
     const { holds, hooks, description } = holding(6n)
     const release = holds.releasing(true, () => close(holds, description))
-    holds.forget()
+    holds.forget(() => {
+      throw new Error("unexpected kernel hold")
+    })
     release!.reclaim()
     expect(hooks.retired).toEqual([])
   })

@@ -12,6 +12,7 @@ import {
 } from "../../vfs/kernel/slot-table.js"
 import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
 import type {
+  SocketTransferBridge,
   InstalledSocketFd,
   PosixBoundSocketPath,
   PosixSocketKey,
@@ -27,6 +28,10 @@ import {
 } from "./endpoints.js"
 import type { NetworkEgress } from "./outbound.js"
 import {
+  NET_FD_INCARNATION,
+  NET_FD_WORDS,
+  NET_WORD_FDS,
+  NET_WORD_REPLY_FDS,
   NET_LANE_PAYLOAD_BYTES,
   NET_RECV_CONTINUE_BLOCK,
   NET_RECV_CONTINUE_NONBLOCK,
@@ -67,7 +72,7 @@ export const INITIAL_SOCKET_RIGHTS =
 const MAX_TIMEOUT_MS = 2_147_483_647
 
 /** Trusted fs-kernel RPC surface used solely by the Page-owned `KernelSocketRouter`. */
-export interface SocketKernelBridge {
+export interface SocketKernelBridge extends SocketTransferBridge {
   getProcessContext(contextKey: ProcessContextRef["contextKey"]): Promise<ProcessContextRef>
   installSocketFds(
     params: ProcessContextRef & {
@@ -162,6 +167,7 @@ export interface CallDeadline {
 }
 
 export interface ReplySpec {
+  readonly slots?: readonly InstalledSocketFd[]
   readonly kind: number
   readonly errno: number
   readonly val0?: number
@@ -300,6 +306,15 @@ export function writeLaneReply(
   Atomics.store(words, NET_WORD_REPLY_VAL0, (reply.val0 ?? 0) | 0)
   Atomics.store(words, NET_WORD_REPLY_VAL1, (reply.val1 ?? 0) | 0)
   Atomics.store(words, NET_WORD_REPLY_VAL2, (reply.val2 ?? 0) | 0)
+  const slots = reply.slots
+  Atomics.store(words, NET_WORD_REPLY_FDS, slots?.length ?? 0)
+  if (slots) {
+    for (const [index, slot] of slots.entries()) {
+      const base = NET_WORD_FDS + index * NET_FD_WORDS
+      Atomics.store(words, base, slot.fd)
+      Atomics.store(words, base + NET_FD_INCARNATION, slot.slotIncarnation)
+    }
+  }
   Atomics.store(words, NET_WORD_REPLY_VAL3, (reply.val3 ?? 0) | 0)
   Atomics.store(words, NET_WORD_REPLY_LEN, payloadLen)
   Atomics.store(words, NET_WORD_STATE, NET_STATE_DONE)

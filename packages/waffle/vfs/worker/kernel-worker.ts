@@ -98,6 +98,11 @@ import {
   type RemoteValue,
 } from "./protocol.js"
 import { RemoteObjectTable } from "./remote-objects.js"
+import {
+  SocketTransfers,
+  isSocketTransferRequest,
+  type SocketTransferRequest,
+} from "./socket-transfers.js"
 import { SocketDropSequence } from "./socket-drop-sequence.js"
 import {
   SocketReservationTracker,
@@ -167,7 +172,11 @@ type PreflightRequest = KernelRequestOf<
 /** Lanes, processes, files, executables, watches and socket paths: the host's own requests. */
 type HostRequest = Exclude<
   KernelWorkerRequest,
-  PreflightRequest | SpecRequest | SocketReservationRequest | SocketScopeRequest
+  | PreflightRequest
+  | SpecRequest
+  | SocketReservationRequest
+  | SocketScopeRequest
+  | SocketTransferRequest
 >
 
 function bytePathText(path: BytePath): string {
@@ -199,6 +208,7 @@ export class VfsKernelWorkerHost {
   private readonly pinRegistry: PinWordRegistry
   private readonly processTable: FsContextTable
   private readonly dispatcher: VfsKernelDispatcher
+  private readonly transfers: SocketTransfers
   private readonly socketScopes: SocketScopeRegistry
   private readonly ttyTables = new Map<ContextKey, TtyTableView>()
   private readonly procfs: ProcfsSource
@@ -346,6 +356,7 @@ export class VfsKernelWorkerHost {
       processTable: this.processTable,
     })
     this.socketScopes = new SocketScopeRegistry(this.engine, this.processTable)
+    this.transfers = new SocketTransfers(this.processTable, this.endpointHolds, this.socketScopes)
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
     this.unsubAutoSync = this.engine.onNamespaceChange(() => {
       this.scheduleBackgroundSync()
@@ -467,6 +478,7 @@ export class VfsKernelWorkerHost {
     }
     if (isSpecRequest(req)) return this.dispatchSpecRequest(req)
     if (isSocketReservationRequest(req)) return this.socketReservations.dispatch(req)
+    if (isSocketTransferRequest(req)) return this.transfers.dispatch(req)
     if (isSocketScopeRequest(req)) return this.socketScopes.dispatch(req)
     return this.dispatchHostRequest(req)
   }
@@ -1641,6 +1653,7 @@ export class VfsKernelWorkerHost {
     await this.executableLeases.releaseAll(attempt)
     await this.remote.closeAll()
     await attempt(() => this.viewHost.revokeAll())
+    await attempt(() => this.transfers.closeAll())
     await attempt(() => this.socketScopes.closeAll())
     this.socketReservations.dispose()
     await attempt(() => this.dispatcher.close())

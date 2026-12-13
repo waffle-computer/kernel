@@ -55,6 +55,10 @@ export interface RuntimeNetworkPathScope {
   readonly directory: FileHandle
 }
 export interface RuntimeNetwork {
+  /** Bind an exclusive Unix stream listener inside a retained directory. */
+  listenLocal(
+    options: import("../../vfs/worker/protocol.js").LocalBind,
+  ): Promise<import("./local-listener.js").RuntimeLocalListener>
   readonly runtimeId: string
   /**
    * Resolve `hostname` as a guest's `getaddrinfo` does: an IP literal, the runtime root's
@@ -366,6 +370,17 @@ export async function createRuntimeNetwork(
   let listeners = empty
   const network: RuntimeNetwork = Object.freeze({
     runtimeId,
+    async listenLocal(options: Parameters<RuntimeNetwork["listenLocal"]>[0]) {
+      assertLive()
+      const snapshot = {
+        directory: options.directory,
+        name: options.name,
+        credentials: { ...options.credentials },
+      }
+      const owner = await ensureSocketRouter()
+      if (!owner) throw new Error("Socket router unavailable")
+      return owner.listenLocal(snapshot)
+    },
     createHelper(options: Parameters<RuntimeNetwork["createHelper"]>[0]) {
       assertLive()
       const captured = snapshot(options)

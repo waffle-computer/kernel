@@ -192,6 +192,46 @@ export interface PosixSocketKey {
   readonly ino: number
 }
 
+export interface PeerCredentials {
+  readonly pid: number
+  readonly uid: number
+  readonly gid: number
+}
+
+export interface LocalBind {
+  readonly directory: number
+  readonly name: string
+  readonly credentials: PeerCredentials
+}
+
+export interface RetainTransfer {
+  readonly token: string
+  readonly source:
+    | { readonly context: ProcessContextRef; readonly slots: readonly InstalledSocketFd[] }
+    | { readonly handles: readonly string[] }
+}
+
+export type CancelTransfer =
+  | { readonly token: string; readonly transaction: string }
+  | { readonly context: ProcessContextRef; readonly slots: readonly InstalledSocketFd[] }
+
+export interface ReceiveTransfer {
+  readonly token: string
+  readonly transaction: string
+  readonly context?: ProcessContextRef
+  readonly capacity: number
+  readonly cloexec: boolean
+}
+
+export interface ReceivedTransfer {
+  readonly slots: readonly InstalledSocketFd[]
+  readonly handles: readonly {
+    readonly id: string
+    readonly readable: boolean
+    readonly pipe: boolean
+  }[]
+}
+
 export interface ProcessContextRef {
   readonly contextKey: ContextKey
   readonly contextIncarnation: bigint
@@ -264,6 +304,15 @@ export const KernelRequestType = objectFreeze({
   SCOPE_CONNECT_SOCKET: "scopeConnectSocket",
   SCOPE_UNBIND_SOCKET: "scopeUnbindSocket",
   CLOSE_SOCKET_SCOPE: "closeSocketScope",
+  SOCKET_CREDENTIALS: "socketCredentials",
+  OPEN_TRANSFER_FILE: "openTransferFile",
+  BIND_LOCAL_SOCKET: "bindLocalSocket",
+  RETAIN_TRANSFER_FDS: "retainTransferFds",
+  RELEASE_TRANSFER_FDS: "releaseTransferFds",
+  INSTALL_RECEIVED_FDS: "installReceivedFds",
+  CANCEL_RECEIVED_FDS: "cancelReceivedFds",
+  READ_TRANSFER_FILE: "readTransferFile",
+  CLOSE_TRANSFER_HANDLE: "closeTransferHandle",
   GET_PROCESS_CONTEXT: "getProcessContext",
   INSTALL_SOCKET_FDS: "installSocketFds",
   RESERVE_SOCKET_SLOT: "reserveSocketSlot",
@@ -293,7 +342,68 @@ export const KernelRequestType = objectFreeze({
   DISPOSE: "dispose",
 } as const)
 
+export interface SocketTransferBridge {
+  socketCredentials(params: ProcessContextRef): Promise<PeerCredentials>
+  openTransferFile(params: LocalBind): Promise<string>
+  bindLocalSocket(params: LocalBind): Promise<PosixBoundSocketPath>
+  retainTransferFds(params: RetainTransfer): Promise<void>
+  releaseTransferFds(params: string): Promise<void>
+  installReceivedFds(params: ReceiveTransfer): Promise<ReceivedTransfer>
+  cancelReceivedFds(params: CancelTransfer): Promise<void>
+  readTransferFile(params: {
+    readonly id: string
+    readonly offset: bigint
+    readonly length: number
+  }): Promise<Uint8Array>
+  closeTransferHandle(params: string): Promise<void>
+}
+
 export type KernelWorkerRequest =
+  | {
+      readonly type: typeof KernelRequestType.OPEN_TRANSFER_FILE
+      readonly id: number
+      readonly params: LocalBind
+    }
+  | {
+      readonly type: typeof KernelRequestType.SOCKET_CREDENTIALS
+      readonly id: number
+      readonly params: ProcessContextRef
+    }
+  | {
+      readonly type: typeof KernelRequestType.BIND_LOCAL_SOCKET
+      readonly id: number
+      readonly params: LocalBind
+    }
+  | {
+      readonly type: typeof KernelRequestType.RETAIN_TRANSFER_FDS
+      readonly id: number
+      readonly params: RetainTransfer
+    }
+  | {
+      readonly type: typeof KernelRequestType.RELEASE_TRANSFER_FDS
+      readonly id: number
+      readonly params: string
+    }
+  | {
+      readonly type: typeof KernelRequestType.INSTALL_RECEIVED_FDS
+      readonly id: number
+      readonly params: ReceiveTransfer
+    }
+  | {
+      readonly type: typeof KernelRequestType.CANCEL_RECEIVED_FDS
+      readonly id: number
+      readonly params: CancelTransfer
+    }
+  | {
+      readonly type: typeof KernelRequestType.READ_TRANSFER_FILE
+      readonly id: number
+      readonly params: { readonly id: string; readonly offset: bigint; readonly length: number }
+    }
+  | {
+      readonly type: typeof KernelRequestType.CLOSE_TRANSFER_HANDLE
+      readonly id: number
+      readonly params: string
+    }
   | {
       /** The page serves the pipes it attached: lanes may hand the kernel their rings from now. */
       readonly id: number

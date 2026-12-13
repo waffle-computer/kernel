@@ -132,7 +132,39 @@ every other name follows the pathname rules above, so a NUL anywhere else is `EI
 | `EBADF`        | the request reused a handle that already names a listener or socket      |
 | `ENOTSUP`      | standalone host                                                          |
 
-## Not supported
+## Trusted local services
 
-Datagram and seqpacket sockets, autobind (an empty abstract name), socket file descriptors passed between processes,
-credentials (`SO_PEERCRED`), hard links to sockets, and any connection to a host socket.
+A runtime host can bind a stream socket under a directory lease. A guest uses
+[the kernel socket imports](host-abi.md#kernel-posix-sockets-runtime_net) to connect,
+inspect peer credentials and pass regular files or pipe ends. The helper API above
+carries bytes only. The pinned C sysroot still rejects control buffers.
+
+```ts
+const directory = await runtime.filesystem.directoryHandle("/run/user/1000")
+const network = await runtime.network()
+const listener = await network.listenLocal({
+  directory: directory.handle,
+  name: "service",
+  credentials: { pid: 0, uid: 1000, gid: 1000 },
+})
+directory.release()
+worker.postMessage({ port: listener.port }, [listener.port])
+// After stopping the service
+await listener.close()
+```
+
+Use `await listener.openFile(directory.handle, "keymap")` before releasing a directory
+lease to create a read-only handle. Give its ID to the worker to send with a message.
+
+The transferable port emits `accepted` with a client number and credentials. Send a
+`LocalSocketRequest` with a unique numeric id. The `reply` echoes that id and a WASI
+errno. A client can have one pending `send` and one `receive`. Send up to 64 KiB with
+optional handle IDs and advance by the returned count. Retry a short send with just
+the remaining bytes. A receive specifies byte length and descriptor capacity. Empty
+data means EOF. Use `read` with a bigint offset for a readable file, `release` for
+each handle and `close` for a client. Handles can be forwarded between clients of
+the same listener. The service never maps the guest heap.
+
+The listener owns the mode 0600 socket until close. A replacement at the same name
+survives cleanup. Unix datagrams, seqpacket, autobind, passing sockets as rights,
+hard links to sockets and native operating system sockets remain unsupported.

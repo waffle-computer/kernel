@@ -39,6 +39,7 @@ export const BACKLOG_FULL = -15
 // class bindings to concurrent dynamic imports on affected module loaders.
 let compilation: ReturnType<typeof loadBufferNetworkModule> | undefined
 export interface SocketSink {
+  readonly unixEndpoint?: import("./endpoints.js").KernelSocketEndpoint
   data(bytes: Uint8Array): void
   end(): void
   writable?(): void
@@ -130,7 +131,7 @@ export interface PathListener {
   backlogLimit?: number
   /** Connections announced to the guest and not accepted yet (including claimed-uncommitted). */
   pending(): number
-  accept(socket: LoopbackSocket): void
+  accept(socket: LoopbackSocket, client?: SocketSink["unixEndpoint"]): void
   /** Subscribe to backlog space or listener close notifications (returns unsubscribe callback). */
   waitForBacklogSpace?(wake: (outcome: BacklogWake) => void): () => void
 }
@@ -545,7 +546,7 @@ export class NetNamespace {
     }
     const [client, server] = this.pair(ids, closed)
     client.receive(sink)
-    listener.accept(server)
+    listener.accept(server, sink.unixEndpoint)
     return client
   }
   /** One guarded step: create a pair and learn its peer, or the refusal status. */

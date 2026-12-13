@@ -26,6 +26,7 @@ import {
   RIGHT_SOCK_SHUTDOWN,
 } from "../../core/rights.js"
 import {
+  Int32ArrayConstructor,
   DataViewConstructor,
   Uint8ArrayConstructor,
   dataViewGetUint32,
@@ -40,6 +41,10 @@ import {
 const RangeErrorConstructor = RangeError
 import type { SignalDispatcherHandle } from "../../core/control/signal-restart.js"
 import {
+  NET_LANE_PAYLOAD_BYTES,
+  NET_SCM_MAX_FD,
+  NET_WORD_BYTES,
+  NET_FD_WORDS,
   NET_ADDR_BYTES,
   NET_DATAGRAM_MAX,
   NET_MSG_TRUNC,
@@ -56,6 +61,7 @@ import {
   type SocketDescriptorGrant,
   type SocketRecvResult,
 } from "./socket-client.js"
+import { refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { FT_SOCKET_DGRAM } from "../../core/wasi/constants.js"
 
@@ -96,6 +102,7 @@ interface RecvCall {
   readonly addrLenPtr: number
   readonly outLenPtr: number
   readonly outFlagsPtr?: number
+  readonly control?: { readonly ptr: number; readonly capacity: number; readonly countPtr: number }
 }
 
 /** Whether a resolved socket descriptor names a datagram socket. */
@@ -147,7 +154,7 @@ function writeOutputSpan(
 }
 
 /**
- * Create the 15 `runtime_net` Wasm guest imports bound to this Worker's `KernelSocketClient`,
+ * Create the `runtime_net` Wasm guest imports bound to this Worker's `KernelSocketClient`,
  * `DescriptorTable`, and `VfsRuntimeClient` host.
  */
 export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetImports {
@@ -273,6 +280,49 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     return errno
   }
 
+  const collectSlots = (view: DataView, ptr: number, count: number) => {
+    const slots = new Int32ArrayConstructor(count * NET_FD_WORDS)
+    for (let i = 0; i < count; i++) {
+      const fd = dataViewGetUint32(view, ptr + i * NET_WORD_BYTES, true)
+      const entry = descriptors.get(fd)
+      if (!entry) return EBADF
+      const incarnation = descriptorSlotIncarnation(entry)
+      if (!incarnation || descriptorKernelFd(entry) !== fd) return EBADF
+      slots[i * NET_FD_WORDS] = fd
+      slots[i * NET_FD_WORDS + 1] = incarnation
+    }
+    return slots
+  }
+
+  const adoptSlots = (slots: Int32Array): boolean => {
+    try {
+      for (let i = 0; i < typedArrayLength(slots); i += NET_FD_WORDS) {
+        const entry = descriptors.get(slots[i]!)
+        if (!entry || descriptorSlotIncarnation(entry) !== slots[i + 1]! >>> 0) return false
+        if (entry.resource.kind !== NodeKinds.FILE && entry.resource.kind !== NodeKinds.PIPE)
+          return false
+        refuseUnmappableEndpoint(entry.resource)
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const publishControl = (control: NonNullable<RecvCall["control"]>, slots?: Int32Array) => {
+    if (slots && !adoptSlots(slots)) {
+      for (let i = 0; i < typedArrayLength(slots); i += NET_FD_WORDS)
+        host.descriptorControl.closeSlot(slots[i]!, slots[i + 1]! >>> 0)
+      return EBADF
+    }
+    const view = memViews().view
+    const count = slots ? typedArrayLength(slots) / NET_FD_WORDS : 0
+    for (let i = 0; i < count; i++)
+      dataViewSetUint32(view, control.ptr + i * NET_WORD_BYTES, slots![i * NET_FD_WORDS]!, true)
+    dataViewSetUint32(view, control.countPtr, count, true)
+    return SUCCESS
+  }
+
   /** `send` and `sendto`: an empty address (`addrLen` 0) sends to the connected peer. */
   const sendTo = (
     fd: number,
@@ -282,6 +332,7 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     addrPtr: number,
     addrLen: number,
     outLenPtr: number,
+    control?: { ptr: number; count: number },
   ): number => {
     enterImport()
     const bPtr = bufPtr >>> 0
@@ -294,13 +345,22 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     if (!checkSpan(initial.len, bPtr, bLen)) return EFAULT
     if (!checkSpan(initial.len, aPtr, aLen)) return EFAULT
     if (aLen > NET_ADDR_BYTES) return EINVAL
+    if (control && control.count > NET_SCM_MAX_FD) return EINVAL
+    if (control && !checkSpan(initial.len, control.ptr, control.count * NET_WORD_BYTES))
+      return EFAULT
     const resolved = resolveFd(fd, RIGHT_FD_WRITE)
     if (typeof resolved === "number") return resolved
     // An oversized datagram fails before any of it is copied.
     if (bLen > NET_DATAGRAM_MAX && isDatagram(resolved.entry)) return EMSGSIZE
-    const data = copyGuestBytes(initial.bytes, bPtr, bLen)
+    const slots = control ? collectSlots(initial.view, control.ptr, control.count) : undefined
+    if (typeof slots === "number") return slots
+    const data = copyGuestBytes(
+      initial.bytes,
+      bPtr,
+      control ? Math.min(bLen, NET_LANE_PAYLOAD_BYTES) : bLen,
+    )
     const to = aLen > 0 ? copyGuestBytes(initial.bytes, aPtr, aLen) : undefined
-    const res = client.send(resolved.grant, data, flags >>> 0, false, to)
+    const res = client.send(resolved.grant, data, flags >>> 0, false, to, slots)
     checkActive()
     if (res.errno !== 0) {
       signalDispatcher?.dispatchAfterEffect()
@@ -328,6 +388,14 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     if (!checkSpan(initial.len, oPtr, 4)) return EFAULT
     if (fPtr !== undefined && !checkSpan(initial.len, fPtr, 4)) return EFAULT
     if (!checkSpan(initial.len, bPtr, bLen)) return EFAULT
+    const control = call.control
+    if (
+      control &&
+      (control.capacity > Math.floor(initial.len / NET_WORD_BYTES) ||
+        !checkSpan(initial.len, control.ptr, control.capacity * NET_WORD_BYTES) ||
+        !checkSpan(initial.len, control.countPtr, NET_WORD_BYTES))
+    )
+      return EFAULT
     const outSpec = checkOutputAddr(initial.view, initial.len, call.addrPtr, call.addrLenPtr)
     if (!outSpec) return EFAULT
     const resolved = resolveFd(fd, RIGHT_FD_READ)
@@ -337,7 +405,13 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     const staged = bLen > NET_DATAGRAM_MAX && isDatagram(resolved.entry) ? NET_DATAGRAM_MAX : bLen
     const scratch = new Uint8ArrayConstructor(staged)
     const op = fPtr === undefined ? NetOp.RECV : NetOp.RECVFROM
-    const res = client.recv(resolved.grant, scratch, flags, false, op)
+    const res = client.recv(
+      resolved.grant,
+      scratch,
+      flags,
+      false,
+      control ? { capacity: Math.min(control.capacity, NET_SCM_MAX_FD) } : op,
+    )
     checkActive()
     const errno = res.errno !== 0 ? res.errno : writeReceived(call, outSpec.maxLen, res, scratch)
     signalDispatcher?.dispatchAfterEffect()
@@ -353,6 +427,7 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     const bPtr = call.bufPtr >>> 0
     const oPtr = call.outLenPtr >>> 0
     const fPtr = call.outFlagsPtr === undefined ? undefined : call.outFlagsPtr >>> 0
+    if (call.control && publishControl(call.control, res.slots) !== SUCCESS) return EBADF
     const after = memViews()
     if (!checkSpan(after.len, oPtr, 4)) return EFAULT
     if (fPtr !== undefined && !checkSpan(after.len, fPtr, 4)) return EFAULT
@@ -554,6 +629,46 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
       return sendTo(fd, bufPtr, bufLen, flags, 0, 0, outLenPtr)
     },
 
+    sendmsg(
+      fd: number,
+      bufPtr: number,
+      bufLen: number,
+      flags: number,
+      addrPtr: number,
+      addrLen: number,
+      fdsPtr: number,
+      count: number,
+      outLenPtr: number,
+    ): number {
+      return sendTo(fd, bufPtr, bufLen, flags, addrPtr, addrLen, outLenPtr, {
+        ptr: fdsPtr >>> 0,
+        count: count >>> 0,
+      })
+    },
+    recvmsg(
+      fd: number,
+      bufPtr: number,
+      bufLen: number,
+      flags: number,
+      addrPtr: number,
+      addrLenPtr: number,
+      fdsPtr: number,
+      capacity: number,
+      outLenPtr: number,
+      outFlagsPtr: number,
+      countPtr: number,
+    ): number {
+      return recvFrom(fd, {
+        bufPtr,
+        bufLen,
+        flags,
+        addrPtr,
+        addrLenPtr,
+        outLenPtr,
+        outFlagsPtr,
+        control: { ptr: fdsPtr >>> 0, capacity: capacity >>> 0, countPtr: countPtr >>> 0 },
+      })
+    },
     sendto(
       fd: number,
       bufPtr: number,

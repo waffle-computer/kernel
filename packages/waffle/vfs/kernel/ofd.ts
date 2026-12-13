@@ -959,6 +959,14 @@ export class ProcessFdTable {
     return binding === undefined ? undefined : { ofd, ...binding }
   }
 
+  /** Publish an independently reserved ring together with received slots. A concurrent
+   * duplicate or another installation may already have supplied this table's reference. */
+  adoptReceivedRing(ofd: CanonicalOfd, ring: HeldPipeRing): boolean {
+    if (!this.holds || !this.acceptingHolds() || this.ringOf(ofd)) return false
+    this.holds.hold(ofd, ring)
+    return true
+  }
+
   /** The ring reference this table holds or borrows for pipe end `ofd`. */
   private ringOf(ofd: CanonicalOfd): HeldPipeRing | undefined {
     return this.holds?.ring(ofd) ?? this.lender?.ringOf(ofd)
@@ -1513,7 +1521,7 @@ export class ProcessFdTable {
       while (next < sources.length && !child.exited) {
         const { ofd, source } = sources[next]!
         const holdId = allocateDescriptionId()
-        const ring = await hooks.inherit(source, pid, holdId)
+        const ring = await hooks.inherit(source, source.kernelOwned ? source.ring.pid : pid, holdId)
         child.holdInherited(
           ofd,
           {
@@ -1737,7 +1745,7 @@ export class ProcessFdTable {
     this.exited = true
     this.deferredLockReleases.clear()
     if (options?.retireHolds) this.retireHolds()
-    else this.holds?.forget()
+    else this.holds?.forget((release) => this.trackReclaim(release))
     for (const call of this.borrowers) this.releaseBorrow(call)
     const all = Array.from(this.entries.values())
     this.entries.clear()

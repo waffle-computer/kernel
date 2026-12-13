@@ -145,6 +145,7 @@ test("runtime lazily memoizes networking and projects only live helper capabilit
     const network = await pending
     expect(Object.keys(network)).toEqual([
       "runtimeId",
+      "listenLocal",
       "createHelper",
       "lookup",
       "getListenerSnapshot",
@@ -627,3 +628,33 @@ test("egress option getter revocation cannot admit a helper after disposal begin
     await runtime.dispose()
   }
 })
+
+test("a local listener pins its directory across rename without activating the process host", async () => {
+  const runtime = create()
+  try {
+    const fs = runtime.filesystem
+    await fs.mkdirp("/run/parent")
+    const dir = await fs.directoryHandle("/run/parent")
+    const network = await runtime.network()
+    try {
+      const options = {
+        directory: dir.handle,
+        name: "service",
+        credentials: { pid: 0, uid: 1000, gid: 1000 },
+      }
+      await fs.move("/run/parent", "/run/moved")
+      const listener = await network.listenLocal(options)
+      await fs.writeFile("/run/moved/ordinary", "ok")
+      const stat = await fs.stat("/run/moved/service")
+      expect(stat?.mode).toBe(0o600)
+      await listener.close()
+      expect(await fs.stat("/run/moved/service")).toBeUndefined()
+      expect(await fs.readText("/run/moved/ordinary")).toBe("ok")
+      listener.port.close()
+    } finally {
+      dir.release()
+    }
+  } finally {
+    await runtime.dispose()
+  }
+}, 30000)

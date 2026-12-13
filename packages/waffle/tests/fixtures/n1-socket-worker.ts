@@ -4,6 +4,7 @@ import {
   INITIAL_WASI_SOCKET_RIGHTS,
   type RuntimeNetImports,
 } from "../../browser/worker/socket-abi.js"
+import { prepareExactExec } from "../../proc/owner/exact-bindings.js"
 import { KernelSocketClient } from "../../browser/worker/socket-client.js"
 import { DispatchFlags } from "../../core/control/signal-restart.js"
 import { PollKind, sameWord } from "../../proc/abi/poll.js"
@@ -139,6 +140,24 @@ export type SocketWorkerCommandBody =
       readonly optname: number
       readonly value: Uint8Array
     }
+  | {
+      readonly op: "sendmsg"
+      readonly fd: number
+      readonly data: Uint8Array
+      readonly flags: number
+      readonly fds: readonly number[]
+    }
+  | {
+      readonly op: "recvmsg"
+      readonly fd: number
+      readonly len: number
+      readonly flags: number
+      readonly capacity: number
+      readonly fault?: boolean
+    }
+  | { readonly op: "openFile"; readonly path: string }
+  | { readonly op: "execFds" }
+  | { readonly op: "cloexec"; readonly fd: number }
   | { readonly op: "send"; readonly fd: number; readonly data: Uint8Array; readonly flags: number }
   | { readonly op: "recv"; readonly fd: number; readonly len: number; readonly flags: number }
   | {
@@ -437,6 +456,11 @@ const NET_OPS = [
   "setsockopt",
   "send",
   "recv",
+  "sendmsg",
+  "recvmsg",
+  "openFile",
+  "execFds",
+  "cloexec",
   "sendto",
   "recvfrom",
   "shutdown",
@@ -514,6 +538,53 @@ function runRecvFrom(
 
 function runNetCommand(e: WorkerEnv, view: DataView, bytes: Uint8Array, cmd: NetCommand): unknown {
   switch (cmd.op) {
+    case "openFile":
+      return { fd: e.fs.client.openSync(cmd.path, { access: "readwrite", create: true }) }
+    case "execFds":
+      return prepareExactExec(e.wasi.descriptors).entries.map((entry) => entry.fd)
+    case "cloexec":
+      return e.wasi.descriptors.closeOnExec(cmd.fd)
+    case "sendmsg": {
+      bytes.set(cmd.data, SCRATCH_BUF)
+      for (const [i, fd] of cmd.fds.entries()) view.setInt32(256 + 4 * i, fd, true)
+      const errno = e.net.sendmsg!(
+        cmd.fd,
+        SCRATCH_BUF,
+        cmd.data.length,
+        cmd.flags,
+        0,
+        0,
+        256,
+        cmd.fds.length,
+        SCRATCH_OUT,
+      )
+      return { errno, written: errno ? 0 : view.getUint32(SCRATCH_OUT, true) }
+    }
+    case "recvmsg": {
+      const errno = e.net.recvmsg!(
+        cmd.fd,
+        SCRATCH_BUF,
+        cmd.len,
+        cmd.flags,
+        0,
+        0,
+        cmd.fault ? bytes.length : 256,
+        cmd.capacity,
+        SCRATCH_OUT,
+        SCRATCH_LEN,
+        96,
+      )
+      const count = errno ? 0 : view.getUint32(96, true)
+      return {
+        errno,
+        data: bytes.slice(
+          SCRATCH_BUF,
+          SCRATCH_BUF + (errno ? 0 : view.getUint32(SCRATCH_OUT, true)),
+        ),
+        fds: Array.from({ length: count }, (_, i) => view.getUint32(256 + 4 * i, true)),
+        flags: errno ? 0 : view.getUint32(SCRATCH_LEN, true),
+      }
+    }
     case "socket": {
       const errno = e.net.socket!(cmd.domain, cmd.type, cmd.protocol, SCRATCH_OUT)
       return { errno, fd: errno === 0 ? view.getUint32(SCRATCH_OUT, true) : -1 }

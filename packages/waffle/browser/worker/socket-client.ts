@@ -31,6 +31,9 @@ import {
   type SignalDispatcherHandle,
 } from "../../core/control/signal-restart.js"
 import {
+  NET_FD_WORDS,
+  NET_WORD_FDS,
+  NET_WORD_REPLY_FDS,
   NET_ADDR_BYTES,
   NET_ADDR_BYTE_OFFSET,
   NET_DATAGRAM_MAX,
@@ -167,6 +170,7 @@ export interface SocketCountResult {
 
 /** A receive: bytes copied, the whole datagram's length, output flags and its source address. */
 export interface SocketRecvResult extends SocketCountResult {
+  readonly slots?: Int32Array
   /** The full datagram length; equal to `count` for a stream. */
   readonly length: number
   /** Output `MSG_*` flags (`MSG_TRUNC` when a datagram did not fit). */
@@ -176,7 +180,7 @@ export interface SocketRecvResult extends SocketCountResult {
 }
 
 /** The receive ops: RECVFROM also returns the datagram's source address. */
-type RecvOp = typeof NetOp.RECV | typeof NetOp.RECVFROM
+type RecvOp = typeof NetOp.RECV | typeof NetOp.RECVFROM | { readonly capacity: number }
 
 const NO_ADDRESS = new Uint8ArrayConstructor(0)
 
@@ -415,10 +419,11 @@ export class KernelSocketClient {
     flags: number,
     propagateRestart = false,
     to?: Uint8Array,
+    slots?: Int32Array,
   ): SocketCountResult {
     const total = typedArrayLength(data)
-    if (total === 0) {
-      return this.finishSendSingle(grant, data, flags, propagateRestart, to)
+    if (total === 0 || slots) {
+      return this.finishSendSingle(grant, data, flags, propagateRestart, to, slots)
     }
     const callId = this.allocateCallId()
     let frameFlags = flags
@@ -457,6 +462,26 @@ export class KernelSocketClient {
    * Zero capacity. A stream answers at once; a datagram socket parks until a record arrives and
    * takes it, so the request is interruptible like any other receive.
    */
+  private requestReceive(
+    op: RecvOp,
+    grant: SocketDescriptorGrant,
+    length: number,
+    flags: number,
+    callId: number,
+  ) {
+    const message = typeof op === "object"
+    return this.request(
+      message ? NetOp.RECVMSG : op,
+      grant,
+      length,
+      flags,
+      callId,
+      message ? op.capacity : 0,
+      undefined,
+      true,
+    )
+  }
+
   private recvEmpty(
     grant: SocketDescriptorGrant,
     flags: number,
@@ -467,7 +492,7 @@ export class KernelSocketClient {
     return this.runSocketAttempt(
       propagateRestart,
       () => {
-        const reply = this.request(op, grant, 0, flags, callId, 0, undefined, true)
+        const reply = this.requestReceive(op, grant, 0, flags, callId)
         if (reply.kind !== NET_REPLY_DONE) throw new RestartError(replyRestartClass(reply.kind))
         return this.recvResult(reply, 0)
       },
@@ -481,7 +506,20 @@ export class KernelSocketClient {
       return { errno: reply.errno, count: 0, length: 0, flags: 0, address: NO_ADDRESS }
     const addressLen = Math.min(reply.addressLen, NET_ADDR_BYTES)
     const address = addressLen > 0 ? this.copyAddress(addressLen) : NO_ADDRESS
-    return { errno: 0, count, length: Math.max(count, reply.val2), flags: reply.val3, address }
+    const pairs = atomicsLoad(this.words, NET_WORD_REPLY_FDS) * NET_FD_WORDS
+    const slots = pairs
+      ? new Int32ArrayConstructor(
+          typedArraySubarray(this.words, NET_WORD_FDS, NET_WORD_FDS + pairs),
+        )
+      : undefined
+    return {
+      errno: 0,
+      count,
+      length: Math.max(count, reply.val2),
+      flags: reply.val3,
+      address,
+      slots,
+    }
   }
 
   private copyAddress(length: number): Uint8Array {
@@ -600,12 +638,26 @@ export class KernelSocketClient {
     flags: number,
     propagateRestart: boolean,
     to: Uint8Array | undefined,
+    slots?: Int32Array,
   ): SocketCountResult {
-    const op = to ? NetOp.SENDTO : NetOp.SEND
+    const plain = to ? NetOp.SENDTO : NetOp.SEND
+    const op = slots ? NetOp.SENDMSG : plain
     return this.runSocketAttempt(
       propagateRestart,
       () => {
-        const reply = this.request(op, grant, flags, 0, 0, 0, data, true, to)
+        const count = slots ? typedArrayLength(slots) / NET_FD_WORDS : 0
+        if (slots) typedArraySet(this.words, slots, NET_WORD_FDS)
+        const reply = this.request(
+          op,
+          grant,
+          flags,
+          0,
+          typedArrayLength(data),
+          count,
+          data,
+          true,
+          to,
+        )
         if (reply.kind !== NET_REPLY_DONE) throw new RestartError(replyRestartClass(reply.kind))
         if (reply.errno !== 0) return this.handleSendErrno(reply.errno, flags)
         return { errno: 0, count: reply.val0 }
@@ -633,7 +685,7 @@ export class KernelSocketClient {
     return this.runSocketAttempt(
       propagateRestart,
       () => {
-        const reply = this.request(op, grant, requested, flags, 0, 0, undefined, true)
+        const reply = this.requestReceive(op, grant, requested, flags, 0)
         if (reply.kind !== NET_REPLY_DONE) throw new RestartError(replyRestartClass(reply.kind))
         if (reply.errno !== 0) return this.recvResult(reply, 0)
         // The address is copied before PEEK_NEXT replies reuse the lane header.
@@ -694,7 +746,7 @@ export class KernelSocketClient {
     return this.runSocketAttempt(
       propagateRestart,
       () => {
-        const reply = this.request(op, grant, frameCap, frameFlags, callId, 0, undefined, true)
+        const reply = this.requestReceive(op, grant, frameCap, frameFlags, callId)
         if (reply.kind !== NET_REPLY_DONE) {
           if (copied > 0) return { done: true, result: partial() }
           throw new RestartError(replyRestartClass(reply.kind))
@@ -746,7 +798,7 @@ export class KernelSocketClient {
         op,
       )
       if (step.done) return step.result
-      first ??= step.reply
+      if (!first || step.reply.slots || step.reply.flags) first = step.reply
       copied += step.taken
       if (step.stop) break
       if (step.nextNonblock) frameFlags |= NET_MSG_DONTWAIT

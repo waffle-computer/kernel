@@ -102,6 +102,11 @@ export type {
   RuntimeNetworkProcessOwner,
 } from "./browser/net/listeners.js"
 export type {
+  RuntimeLocalListener,
+  LocalSocketRequest,
+  LocalSocketEvent,
+} from "./browser/net/local-listener.js"
+export type {
   Runtime,
   RuntimeTerminal,
   OpenTerminalOptions,

@@ -12,6 +12,15 @@ export function createSocketKernelBridge(
     return run()
   }
   return {
+    socketCredentials: (params) => afterReady(() => host.socketCredentials(params)),
+    openTransferFile: (params) => afterReady(() => host.openTransferFile(params)),
+    bindLocalSocket: (params) => afterReady(() => host.bindLocalSocket(params)),
+    retainTransferFds: (params) => afterReady(() => host.retainTransferFds(params)),
+    releaseTransferFds: (params) => afterReady(() => host.releaseTransferFds(params)),
+    installReceivedFds: (params) => afterReady(() => host.installReceivedFds(params)),
+    cancelReceivedFds: (params) => afterReady(() => host.cancelReceivedFds(params)),
+    readTransferFile: (params) => afterReady(() => host.readTransferFile(params)),
+    closeTransferHandle: (params) => afterReady(() => host.closeTransferHandle(params)),
     getProcessContext: (contextKey) => afterReady(() => host.getProcessContext(contextKey)),
     installSocketFds: (params) => afterReady(() => host.installSocketFds(params)),
     reserveSocketSlot: (params) => afterReady(() => host.reserveSocketSlot(params)),
