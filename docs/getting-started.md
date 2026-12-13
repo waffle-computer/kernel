@@ -91,6 +91,8 @@ try {
 
 Each filesystem kernel can hold one host directory. Mounting it at the guest root fails with `EINVAL`. A second directory, even a disjoint one, fails with `EBUSY` until the first driver's last reference closes. Use `runtime.mounts.bind` for another view of the same backing. Bind mounts inherit the original flags and can add read-only access. A lazy unmount can leave references alive.
 
+[Filesystem watches](filesystem-watch.md) report changes made through this Waffle runtime. After a host program edits a file directly, reread the file or list the directory again to refresh your view.
+
 Keep FIFOs and Unix socket paths on memory storage. Creating either on a host mount fails with `EPERM`. Host directory mounts require Linux with procfs and a supported filesystem. The generic filesystem worker and other platforms return `ENOTSUP`. The public worker entry points are unchanged.
 
 ## Next steps
