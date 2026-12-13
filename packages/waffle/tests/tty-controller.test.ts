@@ -17,6 +17,7 @@ import {
 } from "../core/control/errno.ts"
 import { describeResource, DescriptorTable } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
+import { PollEvent } from "../core/wasi/poll-event.js"
 import { ProcessABI } from "../proc/abi.js"
 import { allocateOwnerRequestArea, OwnerLaneView, OwnerRequestLane } from "../proc/owner/lane.js"
 import {
@@ -59,6 +60,7 @@ import {
   decodeTermios,
   decodeWinsize,
   TTY_JOB_CONTROL_RETRY,
+  TTY_OUTPUT_CAP,
   encodeTermios,
   encodeWinsize,
   ensureTtyTableBootTime,
@@ -1617,6 +1619,87 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       service.handle({ type: "release-root", key: 1 })
       service.stop()
     }
+  })
+
+  test("a parked master sees only surviving echo and each accepted signal dispatches in order", () => {
+    const { controller, table, signals } = makeController()
+    const c = makeCaller()
+    const m = controller.openPtmx(c, 0)
+    const empty = new Uint8Array(0)
+    controller.ioctl(c, m.endpointId, TtyIoctl.TIOCSPTLCK, 0, empty)
+    const s = controller.openPeerByMaster(c, m.endpointId, 0)
+    const reader = makeParkHarness()
+    expect(controller.read(c, m.endpointId, 2, false, reader.park)).toEqual({ kind: "parked" })
+    const input = enc.encode("a\x03\x03b\x1c\x1aZ\n")
+    expect(controller.write(c, m.endpointId, input, true)).toEqual({
+      kind: "done",
+      result: input.length,
+    })
+    expect(signals.map((event) => event.signal)).toEqual([
+      Signal.SIGINT,
+      Signal.SIGINT,
+      Signal.SIGQUIT,
+      Signal.SIGTSTP,
+    ])
+    expect(reader.completed).toEqual({ result: 2, payload: enc.encode("^Z") })
+    expect(table.readiness(m.slot, m.generation, m.role)).toMatchObject({
+      readable: true,
+      nbytes: 3,
+      poll: PollEvent.POLLIN | PollEvent.POLLOUT,
+    })
+    expect(controller.ioctl(c, m.endpointId, TtyIoctl.FIONREAD, 0, empty)).toEqual({
+      kind: "done",
+      result: 0,
+      payload: Uint8Array.of(3, 0, 0, 0),
+    })
+    expect(controller.read(c, m.endpointId, 32, true)).toMatchObject({
+      result: 3,
+      payload: enc.encode("Z\r\n"),
+    })
+    expect(controller.read(c, s.endpointId, 32, true)).toMatchObject({
+      result: 2,
+      payload: enc.encode("Z\n"),
+    })
+    expect(table.readiness(m.slot, m.generation, m.role)).toMatchObject({
+      readable: false,
+      nbytes: 0,
+      poll: PollEvent.POLLOUT,
+    })
+    controller.dispose()
+  })
+
+  test("a resumed signal precedes a parked slave writer and the drain waits for both", () => {
+    const { controller, signals } = makeController()
+    const c = makeCaller()
+    const m = controller.openPtmx(c, 0)
+    const empty = new Uint8Array(0)
+    controller.ioctl(c, m.endpointId, TtyIoctl.TIOCSPTLCK, 0, empty)
+    const s = controller.openPeerByMaster(c, m.endpointId, 0)
+    const fill = new Uint8Array(TTY_OUTPUT_CAP).fill(0x78)
+    controller.write(c, s.endpointId, fill, true)
+    const writer = makeParkHarness()
+    expect(controller.write(c, s.endpointId, enc.encode("!"), false, writer.park)).toEqual({
+      kind: "parked",
+    })
+    const drain = makeParkHarness()
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSBRK, 1, empty, drain.park)).toEqual({
+      kind: "parked",
+    })
+    controller.write(c, m.endpointId, enc.encode("xx\x03"), true)
+    expect(signals).toHaveLength(0)
+    expect(controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)).toMatchObject({
+      result: TTY_OUTPUT_CAP,
+      payload: fill,
+    })
+    expect(signals.map((event) => event.signal)).toEqual([Signal.SIGINT])
+    expect(writer.completed?.result).toBe(1)
+    expect(drain.completed).toBeUndefined()
+    expect(controller.read(c, m.endpointId, 32, true)).toMatchObject({
+      result: 3,
+      payload: enc.encode("^C!"),
+    })
+    expect(drain.completed?.result).toBe(0)
+    controller.dispose()
   })
 
   test("immediate TCSETS, parked TCSETSW, and parked TCSETSF commit cleanly without duplicate SIGINT delivery", () => {

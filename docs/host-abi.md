@@ -404,8 +404,14 @@ Job control on controlling terminals follows POSIX semantics:
 - `ECHO` controls whether the terminal echoes the signal byte. With `ECHOCTL` set, the default
   `VSUSP` byte (0x1a) echoes as `^Z`, and DEL configured as a signal byte echoes as `^?`.
   With `ECHOCTL` clear, the terminal echoes the byte itself. It adds no newline.
-- `NOFLSH` preserves unread input and the line under edit when the signal fires. With `NOFLSH`
-  clear the terminal discards both. This flag does not suppress the echo.
+- `NOFLSH` preserves unread input, the line under edit and pending echo. With `NOFLSH` clear,
+  a signal discards all three. The signal key itself still follows the echo settings. Slave
+  output and bytes already available to the master stay readable.
+- Waffle commits pending echo when it finishes processing queued input or pauses for space.
+  A single write can span several such passes, and one pass can process several writes.
+  Within a pass, Waffle also commits after a complete input operation brings pending echo
+  to at least 256 output bytes, or when `IMAXBEL` emits an overflow bell. These are Waffle
+  rules. Linux can deliver a different prefix of a long echo before a signal.
 - Background reads on a process's controlling terminal return `-EIO` when `SIGTTIN` is ignored or
   blocked or the process group is orphaned, and otherwise deliver `SIGTTIN` to the caller's process
   group (pausing until resumed or failing with `-EINTR` if `SIGTTIN` is caught).
