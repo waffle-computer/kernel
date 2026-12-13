@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -23,7 +24,10 @@ import {
   wasiSysrootCommand,
   type WasiBuildRecipe,
 } from "./program-build-tools.ts"
-import { wasiSysrootOutputs } from "./wasi-libc-install.ts"
+import { THREAD_MAX_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
+import { PAGE_BYTES } from "../packages/waffle/memory/wasm-pages.ts"
+import { fixtureArchives } from "./wasi-sysroot-fixture.ts"
+import { WASI_TARGETS, WASI_THREADS_TARGET, wasiSysrootOutputs } from "./wasi-libc-install.ts"
 import {
   expectedSjljCompileFlags,
   expectedCLinkFlags,
@@ -697,3 +701,108 @@ test("warm canonical and override receipts reject missing or mismatched sysroot-
     wasiBuildEnvironment(overrideRecipe, ".build/guest")
   })
 })
+
+function cppRecipe(recipe: WasiBuildRecipe) {
+  const { waffle } = recipe
+  const builder = "scripts/build-wasi-libc.sh"
+  copyFileSync(
+    resolve(import.meta.dirname, "../packages/waffle", builder),
+    resolve(waffle, builder),
+  )
+  const program = resolve(waffle, "tooling/program")
+  mkdirSync(program, { recursive: true })
+  for (const file of [
+    "wasi-libc-install.ts",
+    "tar-gz.ts",
+    "ci-release-download.ts",
+    "wasi-cxx-sysroot-outputs.txt",
+  ])
+    copyFileSync(resolve(import.meta.dirname, file), resolve(program, file))
+  const env = { ...recipe.env, ...fixtureArchives(waffle, WASI_THREADS_TARGET) }
+  return { ...recipe, env, target: WASI_THREADS_TARGET, cpp: true }
+}
+
+function prepare(recipe: WasiBuildRecipe) {
+  const [command, args] = wasiSysrootCommand(recipe)
+  return () => execFileSync(command, args, { cwd: recipe.root, env: recipe.env, stdio: "pipe" })
+}
+
+test("C++ and C install independently and warm C++ reuse checks the complete inventory", () => {
+  fixture((_root, base) => {
+    const recipe = cppRecipe(base)
+    const c = { ...recipe, cpp: false }
+    const { sysroot } = wasiBuildConfiguration(recipe)
+    const cRoot = wasiBuildConfiguration(c).sysroot
+    assert.notEqual(sysroot, cRoot)
+    prepare(c)()
+    assert.ok(!existsSync(resolve(cRoot, "include/c++")))
+    prepare(recipe)()
+    const canonical = prepare({ ...recipe, sysroot })
+    canonical()
+    const unwind = resolve(sysroot, "lib", recipe.target, "eh/libunwind.a")
+    const archive = readFileSync(unwind)
+    rmSync(unwind)
+    assert.throws(canonical, /Incomplete patched libc cache/)
+    writeFileSync(unwind, archive)
+    rmSync(resolve(sysroot, "share", recipe.target, "cxx-sysroot-outputs.txt"))
+    assert.throws(prepare(recipe), /Incomplete patched libc cache/)
+    rmSync(recipe.env.WAFFLE_WASI_LIBC_ARCHIVE)
+    prepare(c)()
+  })
+})
+
+test("C++ override receipts and the local child reject a missing private header", () => {
+  fixture((root, base) => {
+    const recipe = cppRecipe(base)
+    const sysroot = resolve(root, "local", recipe.target)
+    const override = prepare({ ...recipe, sysroot })
+    override()
+    override()
+    assert.throws(prepare({ ...recipe, sysroot, cpp: false }), /Incomplete patched libc cache/)
+    const local = { ...recipe, env: { ...recipe.env, WAFFLE_DEV_SYSROOT: dirname(sysroot) } }
+    const check = prepare(local)
+    check()
+    rmSync(resolve(sysroot, "include/c++/v1/__algorithm/all_of.h"))
+    assert.throws(override, /Incomplete patched libc cache/)
+    assert.throws(check, /missing development sysroot/)
+    assert.throws(() => wasiBuildConfiguration(local), /incomplete development sysroot/)
+    prepare({ ...local, cpp: false })()
+  })
+})
+
+for (const target of WASI_TARGETS) {
+  test(`C++ variants share profiles, SjLj and the command memory model for ${target}`, () => {
+    fixture((_root, base) => {
+      const recipe = { ...base, target, cpp: true }
+      const options = { forkProfile: true, sockets: true, locks: true }
+      const eh = wasiBuildConfiguration(recipe, options)
+      const noeh = wasiBuildConfiguration(recipe, { ...options, exceptions: false })
+      assert.equal(eh.cxx, resolve(eh.sdk, "bin/clang++"))
+      assert.equal(eh.sysroot, noeh.sysroot)
+      const threaded = target === WASI_THREADS_TARGET
+      const compile = Array.from<string>(expectedSjljCompileFlags)
+      const link = [eh.processObject, eh.forkObject, eh.socketsObject, eh.locksObject].concat(
+        expectedCLinkFlags,
+      )
+      if (threaded) {
+        compile.push("-pthread")
+        link.push("-pthread", "-Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start")
+      }
+      compile.push("-D_WAFFLE_FORK_PROFILE")
+      assert.deepEqual(eh.cFlags, compile)
+      assert.deepEqual(eh.cLinkFlags, link)
+      link.push(
+        threaded
+          ? `-Wl,--import-memory,--export-memory,--max-memory=${THREAD_MAX_MEMORY_PAGES * PAGE_BYTES}`
+          : "-Wl,--max-memory=268435456",
+      )
+      assert.deepEqual(eh.cxxFlags, compile.concat("-fwasm-exceptions"))
+      assert.deepEqual(noeh.cxxFlags, compile.concat("-fno-exceptions"))
+      assert.deepEqual(
+        eh.cxxLinkFlags,
+        link.concat("-fwasm-exceptions", "-Wl,-mllvm,-wasm-enable-eh", "-lunwind"),
+      )
+      assert.deepEqual(noeh.cxxLinkFlags, link.concat("-fno-exceptions"))
+    })
+  })
+}

@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { basename, delimiter, dirname, join, resolve } from "node:path"
+import { parseArgs } from "node:util"
 import { pathToFileURL } from "node:url"
 import { releaseDownload } from "./ci-release-download.ts"
 import { readDeterministicTarGzEntries } from "./tar-gz.ts"
@@ -52,6 +53,8 @@ export interface WasiLibcPin {
   readonly wasiSdkLibcRevision: string
   readonly tag: string
   readonly commit: string
+  readonly llvmRevision: string
+  readonly cxxSysroots: Readonly<Record<WasiTarget, WasiSysrootAsset>>
   readonly sysroots: Readonly<Record<WasiTarget, WasiSysrootAsset>>
   readonly sourceAsset: string
   readonly sourceSha256: string
@@ -109,16 +112,17 @@ function parseSysrootAssets(
   value: unknown,
   base: string,
   label: string,
+  field: "sysroots" | "cxxSysroots",
 ): Readonly<Record<WasiTarget, WasiSysrootAsset>> {
-  assert.ok(isRecord(value), `${label}: sysroots must be an object`)
+  assert.ok(isRecord(value), `${label}: ${field} must be an object`)
   assert.deepEqual(
     Object.keys(value).toSorted(),
     Array.from(WASI_TARGETS).toSorted(),
-    `${label}: sysroots must name exactly ${WASI_TARGETS.join(", ")}`,
+    `${label}: ${field} must name exactly ${WASI_TARGETS.join(", ")}`,
   )
   const entry = (target: WasiTarget): WasiSysrootAsset => {
     const raw = value[target]
-    const where = `${label}: sysroots.${target}`
+    const where = `${label}: ${field}.${target}`
     assert.ok(isRecord(raw), `${where} must be an object`)
     const asset = requiredString(raw, "asset", SIMPLE_TOKEN, where)
     const sha256 = requiredString(raw, "sha256", SHA256_HEX, where)
@@ -157,7 +161,9 @@ export function parseWasiLibcPin(
     wasiSdkLibcRevision,
     tag,
     commit,
-    sysroots: parseSysrootAssets(parsed.sysroots, base, label),
+    llvmRevision: requiredString(parsed, "llvmRevision", COMMIT_HEX, label),
+    sysroots: parseSysrootAssets(parsed.sysroots, base, label, "sysroots"),
+    cxxSysroots: parseSysrootAssets(parsed.cxxSysroots, base, label, "cxxSysroots"),
     sourceAsset,
     sourceSha256,
     sourceUrl: `${base}/${sourceAsset}`,
@@ -202,32 +208,65 @@ function lstatOrNull(path: string): ReturnType<typeof lstatSync> | undefined {
   }
 }
 
-function readProducerOutputContract(sysroot: string, target: WasiTarget): string[] | undefined {
-  const contractPath = resolve(sysroot, `share/${target}/sysroot-outputs.txt`)
-  const stat = lstatOrNull(contractPath)
-  if (!stat || !stat.isFile()) return undefined
-  return readFileSync(contractPath, "utf8").trim().split("\n").filter(Boolean)
+const C_OUTPUTS = "sysroot-outputs.txt"
+const CXX_OUTPUTS = "cxx-sysroot-outputs.txt"
+
+/** The complete producer inventory, including libc++ private headers. Only the triple varies. */
+export function wasiCxxSysrootOutputs(target: WasiTarget = DEFAULT_WASI_TARGET): readonly string[] {
+  return readFileSync(resolve(import.meta.dirname, "wasi-cxx-sysroot-outputs.txt"), "utf8")
+    .replaceAll(DEFAULT_WASI_TARGET, target)
+    .trimEnd()
+    .split("\n")
+}
+
+function matchesContract(
+  sysroot: string,
+  target: WasiTarget,
+  file: string,
+  outputs: readonly string[],
+): boolean {
+  const path = resolve(sysroot, "share", target, file)
+  if (!lstatOrNull(path)?.isFile()) return false
+  return readFileSync(path, "utf8") === outputs.join("\n") + "\n"
+}
+
+function hasFiles(sysroot: string, outputs: readonly string[]): boolean {
+  return outputs.every((rel) => lstatOrNull(resolve(sysroot, rel))?.isFile())
 }
 
 export function hasProducerOutputContract(
   sysroot: string,
   target: WasiTarget = DEFAULT_WASI_TARGET,
 ): boolean {
-  const producerOutputs = readProducerOutputContract(sysroot, target)
-  const expected = wasiSysrootOutputs(target)
-  if (!producerOutputs || producerOutputs.length !== expected.length) return false
-  return producerOutputs.every((item, index) => item === expected[index])
+  return matchesContract(sysroot, target, C_OUTPUTS, wasiSysrootOutputs(target))
+}
+
+export function hasCxxProducerOutputContract(
+  sysroot: string,
+  target: WasiTarget = DEFAULT_WASI_TARGET,
+  outputs = wasiCxxSysrootOutputs(target),
+): boolean {
+  return matchesContract(sysroot, target, CXX_OUTPUTS, outputs)
+}
+
+export function hasCxxSysrootOutputs(
+  sysroot: string,
+  target: WasiTarget = DEFAULT_WASI_TARGET,
+): boolean {
+  const outputs = wasiCxxSysrootOutputs(target)
+  return hasCxxProducerOutputContract(sysroot, target, outputs) && hasFiles(sysroot, outputs)
 }
 
 export function hasSysrootOutputs(
   sysroot: string,
   target: WasiTarget = DEFAULT_WASI_TARGET,
+  cpp = false,
 ): boolean {
-  if (!hasProducerOutputContract(sysroot, target)) return false
-  return wasiSysrootOutputs(target).every((rel) => {
-    const stat = lstatOrNull(resolve(sysroot, rel))
-    return Boolean(stat && stat.isFile())
-  })
+  return (
+    hasProducerOutputContract(sysroot, target) &&
+    hasFiles(sysroot, wasiSysrootOutputs(target)) &&
+    (!cpp || hasCxxSysrootOutputs(sysroot, target))
+  )
 }
 
 function sdkVersion(sdk: string): string | undefined {
@@ -281,31 +320,19 @@ function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
-function assertProducerOutputContract(staging: string, target: WasiTarget): void {
-  const producerOutputs = readProducerOutputContract(staging, target)
-  assert.ok(
-    producerOutputs !== undefined,
-    `Missing producer output contract: share/${target}/sysroot-outputs.txt`,
-  )
-  assert.deepEqual(
-    producerOutputs,
-    wasiSysrootOutputs(target),
-    "Producer sysroot-outputs.txt differs from Waffle's wasiSysrootOutputs contract",
-  )
-}
-
 export interface InstallWasiLibcOptions {
   readonly fetch?: (url: string, init?: RequestInit) => Promise<Response>
   /** The sysroot to install; defaults to `wasm32-wasip1`. */
   readonly target?: WasiTarget
+  readonly cpp?: boolean
 }
 
 async function loadVerifiedTarballBytes(
   sysroot: WasiSysrootAsset,
   env: NodeJS.ProcessEnv,
-  options?: InstallWasiLibcOptions,
+  archiveOverride: string | undefined,
+  options: InstallWasiLibcOptions,
 ): Promise<Uint8Array> {
-  const archiveOverride = env.WAFFLE_WASI_LIBC_ARCHIVE
   let bytes: Uint8Array
   if (archiveOverride) {
     bytes = readFileSync(resolve(archiveOverride))
@@ -313,7 +340,7 @@ async function loadVerifiedTarballBytes(
     const response = await releaseDownload(sysroot.url, {
       expectedSha256: sysroot.sha256,
       env,
-      fetch: options?.fetch,
+      fetch: options.fetch,
     })
     assert.ok(response.ok, `Failed to download Waffle sysroot (${response.status}): ${sysroot.url}`)
     bytes = new Uint8Array(await response.arrayBuffer())
@@ -385,58 +412,83 @@ function publishDirectoryNoReplace(
   }
 }
 
-/**
- * Installs the pinned Waffle sysroot for `target` into a new destination directory.
- * Always verifies SHA-256, strictly parses the tar.gz archive, stages into an exclusive sibling
- * directory on the destination filesystem, validates the complete output contract, and publishes
- * with no-replace semantics.
- */
+async function readSysrootArchive(
+  sysroot: WasiSysrootAsset,
+  override: string | undefined,
+  env: NodeJS.ProcessEnv,
+  options: InstallWasiLibcOptions,
+) {
+  const bytes = await loadVerifiedTarballBytes(sysroot, env, override, options)
+  const { files, directories } = readDeterministicTarGzEntries(bytes, sysroot.asset, false)
+  assert.ok(files.size > 0, `${sysroot.asset}: archive contains no files`)
+  for (const dir of directories) {
+    assert.ok(
+      dir === SYSROOT_ROOT || dir.startsWith(SYSROOT_PREFIX),
+      `${sysroot.asset}: unexpected directory outside ${SYSROOT_PREFIX}: ${dir}`,
+    )
+  }
+  for (const path of files.keys()) {
+    assert.ok(
+      path.startsWith(SYSROOT_PREFIX),
+      `${sysroot.asset}: unexpected entry outside ${SYSROOT_PREFIX}: ${path}`,
+    )
+  }
+  return files
+}
+
+function extractFiles(staging: string, files: ReadonlyMap<string, Buffer>) {
+  for (const [path, payload] of files) {
+    const output = resolve(staging, path.slice(SYSROOT_PREFIX.length))
+    assert.ok(output.startsWith(`${staging}/`), `extracted path escapes staging: ${path}`)
+    mkdirSync(dirname(output), { recursive: true })
+    writeFileSync(output, payload, { mode: 0o644, flag: "wx" })
+  }
+}
+
+/** Publish the verified C tree and optional disjoint C++ companion as one directory. */
 export async function installWasiLibcSysroot(
   waffleRoot: string,
   destination: string,
   env: NodeJS.ProcessEnv = process.env,
-  options?: InstallWasiLibcOptions,
+  options: InstallWasiLibcOptions = {},
 ): Promise<void> {
-  const target = options?.target ?? DEFAULT_WASI_TARGET
+  const target = options.target ?? DEFAULT_WASI_TARGET
   const output = resolve(destination)
   assert.ok(!lstatOrNull(output), `Sysroot output path already exists: ${output}`)
   const pin = readWasiLibcPin(waffleRoot)
   resolveWasiSdk(pin, env)
-
-  const sysroot = pin.sysroots[target]
-  const tarballBytes = await loadVerifiedTarballBytes(sysroot, env, options)
-  const { files, directories } = readDeterministicTarGzEntries(tarballBytes, sysroot.asset, false)
-  assert.ok(files.size > 0, `${sysroot.asset}: archive contains no files`)
-  for (const dirPath of directories) {
-    assert.ok(
-      dirPath === SYSROOT_ROOT || dirPath.startsWith(SYSROOT_PREFIX),
-      `${sysroot.asset}: unexpected directory outside ${SYSROOT_PREFIX}: ${dirPath}`,
+  const files = await readSysrootArchive(
+    pin.sysroots[target],
+    env.WAFFLE_WASI_LIBC_ARCHIVE,
+    env,
+    options,
+  )
+  if (options.cpp) {
+    const companion = await readSysrootArchive(
+      pin.cxxSysroots[target],
+      env.WAFFLE_WASI_CXX_ARCHIVE,
+      env,
+      options,
     )
+    for (const [path, bytes] of companion) {
+      assert.ok(!files.has(path), `C and C++ sysroot archives overlap at ${path}`)
+      files.set(path, bytes)
+    }
   }
-
   const parent = dirname(output)
   mkdirSync(parent, { recursive: true })
   const staging = prepareStagingDirectory(parent, basename(output), env)
   try {
-    for (const [entryPath, payload] of files) {
+    extractFiles(staging, files)
+    for (const file of options.cpp ? [C_OUTPUTS, CXX_OUTPUTS] : [C_OUTPUTS]) {
       assert.ok(
-        entryPath.startsWith(SYSROOT_PREFIX),
-        `${sysroot.asset}: unexpected entry outside ${SYSROOT_PREFIX}: ${entryPath}`,
+        lstatOrNull(resolve(staging, "share", target, file))?.isFile(),
+        `Missing producer output contract: share/${target}/${file}`,
       )
-      const rel = entryPath.slice(SYSROOT_PREFIX.length)
-      assert.ok(rel.length > 0, `${sysroot.asset}: empty relative path under ${SYSROOT_PREFIX}`)
-      const targetPath = resolve(staging, rel)
-      assert.ok(
-        targetPath.startsWith(`${staging}/`),
-        `${sysroot.asset}: extracted path escapes staging: ${entryPath}`,
-      )
-      mkdirSync(dirname(targetPath), { recursive: true })
-      writeFileSync(targetPath, payload, { mode: 0o644 })
     }
-    assertProducerOutputContract(staging, target)
     assert.ok(
-      hasSysrootOutputs(staging, target),
-      `${sysroot.asset}: extracted sysroot is missing required outputs`,
+      hasSysrootOutputs(staging, target, options.cpp),
+      `${target}: extracted sysroot is missing required outputs or differs from the producer contract`,
     )
     publishDirectoryNoReplace(staging, output, env)
   } finally {
@@ -444,13 +496,26 @@ export async function installWasiLibcSysroot(
   }
 }
 
+export function parseSysrootArgs(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    options: { target: { type: "string" }, cpp: { type: "boolean" } },
+    allowPositionals: true,
+  })
+  return {
+    target: parseWasiTarget(values.target ?? DEFAULT_WASI_TARGET),
+    cpp: Boolean(values.cpp),
+    positionals,
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const usage = "Usage: wasi-libc-install.ts [--target TRIPLE] WAFFLE_ROOT NEW_OUTPUT_DIRECTORY"
-  const args = process.argv.slice(2)
-  const targeted = args[0] === "--target"
-  const target = targeted ? parseWasiTarget(args[1] ?? "") : DEFAULT_WASI_TARGET
-  const [waffleRoot, destination, extra] = targeted ? args.slice(2) : args
-  if (!waffleRoot || !destination || extra !== undefined) throw new Error(usage)
-  await installWasiLibcSysroot(waffleRoot, destination, process.env, { target })
+  const { target, cpp, positionals } = parseSysrootArgs(process.argv.slice(2))
+  const [waffleRoot, destination, extra] = positionals
+  if (!waffleRoot || !destination || extra !== undefined)
+    throw new Error(
+      "Usage: wasi-libc-install.ts [--target TRIPLE] [--cpp] WAFFLE_ROOT NEW_OUTPUT_DIRECTORY",
+    )
+  await installWasiLibcSysroot(waffleRoot, destination, process.env, { target, cpp })
   process.stdout.write(`Installed pinned Waffle sysroot: ${resolve(destination)}\n`)
 }

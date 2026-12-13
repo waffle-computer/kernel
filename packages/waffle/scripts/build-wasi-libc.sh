@@ -12,12 +12,16 @@ else
 fi
 
 target=wasm32-wasip1
-if [[ $# == 3 && "$1" == --target ]]; then
-  target=$2
-  shift 2
-fi
-if [[ $# != 1 || -e "$1" || -L "$1" ]]; then
-  echo 'Usage: build-wasi-libc.sh [--target TRIPLE] NEW_OUTPUT_DIRECTORY (must not exist)' >&2
+cpp=()
+while (( $# > 1 )); do
+  case "$1" in
+    --cpp) cpp=(--cpp); shift ;;
+    --target) target=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+if [[ $# != 1 || "$1" == --* || -e "$1" || -L "$1" ]]; then
+  echo 'Usage: build-wasi-libc.sh [--target TRIPLE] [--cpp] NEW_OUTPUT_DIRECTORY (must not exist)' >&2
   exit 1
 fi
 readonly target
@@ -92,4 +96,4 @@ run() {
   return "$status"
 }
 
-run node "$installer" --target "$target" "$repo" "$output"
+run node "$installer" --target "$target" "${cpp[@]}" "$repo" "$output"
