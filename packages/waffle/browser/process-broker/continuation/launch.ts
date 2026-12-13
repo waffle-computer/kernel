@@ -4,7 +4,6 @@ import { RollbackError } from "../../rollback-error.js"
 import { RestoreStep } from "../../../proc/owner/message-types.js"
 const NO_FAILURE = 0
 import { ParkLaneWord } from "../../../core/control/park-lane.js"
-import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
 import { claimOutcome } from "../../../proc/outcome.js"
 import type { Reservation } from "../../../proc/owner/continuation/attempt.js"
 import type {
@@ -34,7 +33,7 @@ type Events = Parameters<WorkerImage["publish"]>[3]
 export interface RestoreLaunch {
   readonly parent: RuntimeChild
   readonly transport: WorkerProcessTransport
-  readonly registration: RestoreRegistration
+  readonly registration: Omit<RestoreRegistration, "control">
   readonly egress: NetworkEgress | undefined
 }
 
@@ -43,6 +42,7 @@ export interface RestoringWorker {
     RuntimeChild,
     "failed" | "threadPark" | "workerImage" | "attachments" | "ownerImage"
   >
+  readonly control: SharedArrayBuffer
   construct(): void
   post(source: RestoreSource, events: Events): void
   abort(): Promise<void>
@@ -55,7 +55,6 @@ export interface RestoringWorker {
 interface LaunchHost {
   readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore">
   readonly receipts: Pick<SpawnReceipts, "prepareRestore">
-  readonly reservations: RuntimeReservations
   readonly hooks?: ContinuationHooks
   send(event: RestoreControlMessage): void
   report(error: unknown): void
@@ -162,24 +161,14 @@ class PendingRestore {
     if (this.closed || !this.parent) return
     this.prepared = await this.host.receipts.prepareRestore(payload)
     if (this.closed) return
-    const control = this.host.reservations.buffer("control", {
-      kind: "fixed-buffer",
-      length: bytes(Int32Array.BYTES_PER_ELEMENT),
+    const { exitParent } = this.host.hooks ?? {}
+    const worker = this.host.images.prepareRestore({
+      parent: this.parent,
+      ...this.prepared,
+      registration: { attempt: this.key, exitParent },
     })
-    try {
-      const view = new Int32Array(control)
-      const { exitParent } = this.host.hooks ?? {}
-      this.worker = this.host.images.prepareRestore({
-        parent: this.parent,
-        ...this.prepared,
-        registration: { attempt: this.key, control, exitParent },
-      })
-      this.control = view
-    } catch (error) {
-      // Admission can fail before the park takes ownership. Its own abort may already have refunded it.
-      this.host.reservations.release("control", control)
-      throw error
-    }
+    this.worker = worker
+    this.control = new Int32Array(worker.control)
   }
 
   async captured(snapshot: CapturedImage) {

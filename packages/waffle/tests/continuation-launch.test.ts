@@ -1,20 +1,49 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
+import { CommandScopes } from "../browser/process-broker/command-scopes.js"
 import {
   RestoreLauncher,
   type RestoreLaunch,
 } from "../browser/process-broker/continuation/launch.js"
+import type { ImageHost } from "../browser/process-broker/image-records.js"
+import { ProcessImages } from "../browser/process-broker/process-images.js"
+import { ProcessOwnerHost } from "../browser/process-broker/process-owner.js"
+import type { RootDirectories } from "../browser/process-broker/root-directories.js"
+import type { SenderAdmission } from "../browser/process-broker/sender-admission.js"
 import type { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
-import { defaultSharedMemoryPlatform } from "../memory/platform.js"
-import { SharedMemoryLedger } from "../memory/reservations.js"
-import { RestoreStep } from "../proc/owner/message-types.js"
-import type { RestorePayload } from "../proc/owner/service-messages.js"
+import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
+import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
+import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
+import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
+import { registerSendOrThrowPost } from "../core/worker-post.js"
+import { defaultSharedMemoryPlatform } from "../memory/platform.js"
+import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memory/reservations.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
+import { ProcessIdentityAllocator } from "../proc/identity.js"
+import { OwnerControlType, RestoreStep } from "../proc/owner/message-types.js"
+import type { OwnerControlMessage } from "../proc/owner/service.js"
+import type { RestoreControlMessage, RestorePayload } from "../proc/owner/service-messages.js"
+import { PipePublicationRegistry } from "../proc/pipes.js"
+import { ExecutableRegistry } from "../proc/registry.js"
+import { ProcessTable } from "../proc/table.js"
+import { ProcessErrno } from "../proc/types.js"
+import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { WorkerProcessBroker } from "../proc/worker-broker.js"
+import { createWorkerProcessTransport } from "../proc/worker-client.js"
+import { preview1Launch } from "../programs/preview1.js"
 import { loadContinuationHost } from "./continuation-fork-assets.js"
 import { CONTINUATION_DEADLINE_MS, type ContinuationHost } from "./continuation-fork-cases.js"
 import { ABORTED, Guest, stopCase } from "./continuation-fork-stop-run.js"
+import {
+  InProcessOwnerWorker,
+  noDescriptors,
+  pipeFreeOwnerHost,
+  portedFilesystem,
+} from "./owner-page-helpers.js"
 import { testCap } from "./subprocess-caps.js"
+import { createTestVfsIdentity } from "./vfs-test-fs.js"
 
 const directory = process.env.WAFFLE_CONTINUATION_FIXTURES
 const workers = {
@@ -110,48 +139,331 @@ describe.skipIf(!directory)("restore errno at the failing operation", () => {
     )
 })
 
-test("refused restore releases its control before rollback", async () => {
-  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
-  const reservations = ledger.openRuntime(defaultSharedMemoryPlatform)
-  const failed = Promise.withResolvers<void>()
-  let control: SharedArrayBuffer | undefined
-  const launcher = new RestoreLauncher({
-    reservations,
-    images: {
-      restoreParent: () => ({}) as RestoreLaunch["parent"],
-      prepareRestore({ registration }) {
-        control = registration.control
-        throw new Error("admission refused")
+const ControlFault = {
+  ADMISSION: "admission",
+  UNSENT: "unsent",
+  AMBIGUOUS_PROVEN: "ambiguous-proven",
+  AMBIGUOUS_UNPROVEN: "ambiguous-unproven",
+} as const
+type ControlFault = (typeof ControlFault)[keyof typeof ControlFault]
+
+/** Minimal valid Wasm module with one defined 1-page memory (min=1, max=1). */
+const onePageModule = new WebAssembly.Module(
+  new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 5, 4, 1, 1, 1, 1]),
+)
+
+function buildRestoreOwnerWorker(mode: ControlFault) {
+  const inner = new InProcessOwnerWorker()
+  const nativePost = inner.postMessage.bind(inner)
+  let capturedControl: SharedArrayBuffer | undefined
+  let closeListener: ((event: Pick<Event, "isTrusted">) => void) | undefined
+  const send = (message: OwnerControlMessage) => {
+    if (message.type === OwnerControlType.IMAGE && message.restore) {
+      capturedControl = message.restore.control
+      if (mode !== ControlFault.ADMISSION) throw new Error(`register failed (${mode})`)
+    }
+    nativePost(message)
+  }
+  if (mode === ControlFault.UNSENT) registerSendOrThrowPost(send)
+  inner.postMessage = send
+
+  if (mode === ControlFault.AMBIGUOUS_UNPROVEN) {
+    const unprovenWorker = {
+      get onmessage() {
+        return inner.onmessage
       },
+      set onmessage(fn: ((event: MessageEvent) => void) | null) {
+        inner.onmessage = fn
+      },
+      get onerror() {
+        return inner.onerror
+      },
+      set onerror(fn: ((event: ErrorEvent) => void) | null) {
+        inner.onerror = fn
+      },
+      postMessage: send,
+      terminate: () => inner.terminate(),
+    }
+    return {
+      worker: unprovenWorker as unknown as Worker,
+      capturedControl: () => capturedControl,
+      finishExit: () => {},
+    }
+  }
+
+  if (mode === ControlFault.AMBIGUOUS_PROVEN) {
+    inner.addEventListener = (
+      type: string,
+      listener: (event: Pick<Event, "isTrusted">) => void,
+    ) => {
+      if (type === "close") closeListener = listener
+    }
+    inner.terminate = () => {
+      inner.terminated = true
+      inner.service.stop()
+    }
+  }
+
+  return {
+    worker: inner as unknown as Worker,
+    capturedControl: () => capturedControl,
+    finishExit: () => closeListener?.({ isTrusted: true }),
+  }
+}
+
+async function runRestoreControlCase(mode: ControlFault) {
+  preparedContinuations.add(onePageModule)
+  const platform =
+    mode === ControlFault.ADMISSION
+      ? declareSharedMemoryPlatform({
+          kind: "bounded",
+          budgetBytes: bytes(PAGE_BYTES - 1),
+          counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+        })
+      : defaultSharedMemoryPlatform
+  const ledger = new SharedMemoryLedger(platform)
+  const reservations = ledger.openRuntime(platform)
+  const identities = new ProcessIdentityAllocator()
+  const table = new ProcessTable(identities)
+  const registry = new ExecutableRegistry()
+  const ports: MessagePort[] = []
+  const vfsHolds = new Map<number, { release(): void }>()
+  const baseFs = portedFilesystem(ports)
+  const filesystem = {
+    ...baseFs,
+    connect(identity: Parameters<typeof baseFs.connect>[0], parkHold?: { release(): void }) {
+      if (parkHold) vfsHolds.set(identity.contextKey, parkHold)
+      return baseFs.connect(identity)
+    },
+    revoke(identity: Parameters<typeof baseFs.revoke>[0]) {
+      baseFs.revoke(identity)
+      vfsHolds.get(identity.contextKey)?.release()
+      vfsHolds.delete(identity.contextKey)
+    },
+  }
+  const ownerHarness = buildRestoreOwnerWorker(mode)
+  const ownerHost = new ProcessOwnerHost({
+    ...pipeFreeOwnerHost,
+    worker: () => ownerHarness.worker,
+    allocate: (length) => new SharedArrayBuffer(length),
+    allocateGrowable: (initial, maximum) =>
+      new SharedArrayBuffer(initial, { maxByteLength: maximum }),
+    launch() {},
+    fault() {},
+  })
+  const job = identities.job()
+  const rootTransport = createWorkerProcessTransport({
+    pid: identities.pid(),
+    job,
+    identity: identities.buffer,
+  })
+  const rootFs = createTestVfsIdentity()
+  rootTransport.data = {
+    filesystem: rootFs,
+    pipeRegistry: new PipePublicationRegistry().handle(),
+  }
+  const rootKey = ownerHost.registerRoot(rootTransport, rootFs)
+  ownerHost.registerImage(rootKey, rootTransport, rootFs)
+  const childTransport = createWorkerProcessTransport({
+    pid: identities.pid(),
+    job,
+    identity: identities.buffer,
+  })
+  const childFs = createTestVfsIdentity()
+  childTransport.data = {
+    filesystem: childFs,
+    pipeRegistry: new PipePublicationRegistry().handle(),
+  }
+  const transport = new WorkerProcessBroker({
+    supervisor: () => Promise.reject(new Error("unused")),
+    codec: noDescriptors,
+  })
+  const terminalOutputs = new TerminalOutputs(
+    { table },
+    () => false,
+    () => {},
+  )
+  const pipes = new WorkerPipeBroker({
+    allocateShared: (length) => new SharedArrayBuffer(length),
+  })
+  const imageHost: Partial<ImageHost> = {
+    suspended: () => false,
+    continuationHooks: () => ({}),
+    processOwnerImage: (t, fs, extra) =>
+      ownerHost.registerImage(rootKey, t, fs, undefined, undefined, extra),
+    retireProcessOwnerImage: (key) => ownerHost.retireImage(key),
+    processOwnerImageStopped: (key, proven) => ownerHost.imageStopped(key, proven),
+    report() {},
+  }
+  const images = new ProcessImages(
+    { table, filesystem, registry, reservations },
+    {
+      transport,
+      workers: new ReadyWorkerPool(),
+      pipes,
+      rootDirectories: {} as RootDirectories,
+      sharedGuests: new SharedMemoryHost(reservations, () => {}, {
+        set: setTimeout,
+        clear: clearTimeout,
+      }),
+      terminalOutputs,
+      admission: {} as SenderAdmission,
+      commands: new CommandScopes(),
+      signals: { registerPark: () => () => {} },
+      hostIdentity: null,
+    },
+    imageHost as ImageHost,
+  )
+  const executable = {
+    kind: "module" as const,
+    module: onePageModule,
+    interruptible: true,
+    adapter: {} as never,
+    execution: {} as never,
+  }
+  const parentChild = {
+    context: { request: { executable }, job },
+    continuation: {
+      [preview1Launch]: true,
+      request: { module: onePageModule, interruptible: true },
+    },
+  } as unknown as RestoreLaunch["parent"]
+  const failed =
+    Promise.withResolvers<Extract<RestoreControlMessage, { kind: typeof RestoreStep.FAILED }>>()
+  const launcher = new RestoreLauncher({
+    images: {
+      restoreParent: () => parentChild,
+      prepareRestore: (launch) => images.prepareRestore(launch),
     },
     receipts: {
       prepareRestore: async () =>
-        ({ rollback: async () => {} }) as Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>,
+        ({
+          transport: childTransport,
+          egress: undefined,
+          rollback: async () => {},
+        }) as unknown as Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>,
     },
     send(event) {
-      if (event.kind === RestoreStep.FAILED) failed.resolve()
+      if (event.kind === RestoreStep.FAILED) failed.resolve(event)
     },
     report: failed.reject,
   })
   const attempt = {
-    root: 1,
-    rootPid: 1,
-    parentPid: 1,
-    pid: 2,
+    root: rootKey,
+    rootPid: rootTransport.pid,
+    parentPid: rootTransport.pid,
+    pid: childTransport.pid,
     sourceImage: 1,
-    generation: 1,
+    generation: childTransport.generation,
     id: 1,
-    contextKey: 2,
+    contextKey: childFs.contextKey,
     attachment: false,
   }
+  return {
+    reservations,
+    ownerHost,
+    ownerHarness,
+    launcher,
+    failed,
+    attempt,
+    ports,
+    async dispose() {
+      ownerHarness.finishExit()
+      await launcher.dispose()
+      ownerHost.dispose()
+      for (const port of ports) port.close()
+      reservations.dispose()
+    },
+  }
+}
+
+test("admission refusal before control allocation leaks no control buffer", async () => {
+  const run = await runRestoreControlCase(ControlFault.ADMISSION)
   try {
-    await launcher.receive({ kind: RestoreStep.BEGIN, attempt })
-    await launcher.receive({ kind: RestoreStep.PREPARE, attempt, payload: {} as RestorePayload })
-    await failed.promise
-    expect(control).toBeDefined()
-    expect(reservations.charge("control", control!)?.charged).toBe(false)
+    await run.launcher.receive({ kind: RestoreStep.BEGIN, attempt: run.attempt })
+    await run.launcher.receive({
+      kind: RestoreStep.PREPARE,
+      attempt: run.attempt,
+      payload: {} as RestorePayload,
+    })
+    const failure = await run.failed.promise
+    expect(failure.errno).toBe(ProcessErrno.NOMEM)
+    expect(run.ownerHarness.capturedControl()).toBeUndefined()
+    expect(
+      run.reservations.snapshot().holders.filter((holder) => holder.label === "control"),
+    ).toEqual([])
   } finally {
-    await launcher.dispose()
-    reservations.dispose()
+    await run.dispose()
+  }
+})
+
+test("known-unsent registerImage throw refunds restore control immediately", async () => {
+  const run = await runRestoreControlCase(ControlFault.UNSENT)
+  try {
+    await run.launcher.receive({ kind: RestoreStep.BEGIN, attempt: run.attempt })
+    await run.launcher.receive({
+      kind: RestoreStep.PREPARE,
+      attempt: run.attempt,
+      payload: {} as RestorePayload,
+    })
+    await run.failed.promise
+    const control = run.ownerHarness.capturedControl()
+    expect(control).toBeDefined()
+    expect(run.reservations.charge("control", control!)?.charged).toBe(false)
+    expect(run.reservations.snapshot().debtBytes).toBe(0)
+  } finally {
+    await run.dispose()
+  }
+})
+
+test("ambiguous registerImage throw holds restore control until proven owner exit", async () => {
+  const run = await runRestoreControlCase(ControlFault.AMBIGUOUS_PROVEN)
+  try {
+    await run.launcher.receive({ kind: RestoreStep.BEGIN, attempt: run.attempt })
+    await run.launcher.receive({
+      kind: RestoreStep.PREPARE,
+      attempt: run.attempt,
+      payload: {} as RestorePayload,
+    })
+    await run.failed.promise
+    const control = run.ownerHarness.capturedControl()
+    expect(control).toBeDefined()
+    // Owner exit is still unproven: control must remain charged while the owner may map it.
+    expect(run.reservations.charge("control", control!)?.charged).toBe(true)
+    run.ownerHarness.finishExit()
+    expect(run.reservations.charge("control", control!)?.charged).toBe(false)
+    expect(run.reservations.snapshot().debtBytes).toBe(0)
+  } finally {
+    await run.dispose()
+  }
+})
+
+test("ambiguous registerImage throw turns restore control into permanent debt when exit proof fails", async () => {
+  const run = await runRestoreControlCase(ControlFault.AMBIGUOUS_UNPROVEN)
+  try {
+    await run.launcher.receive({ kind: RestoreStep.BEGIN, attempt: run.attempt })
+    await run.launcher.receive({
+      kind: RestoreStep.PREPARE,
+      attempt: run.attempt,
+      payload: {} as RestorePayload,
+    })
+    await run.failed.promise
+    const control = run.ownerHarness.capturedControl()
+    expect(control).toBeDefined()
+    expect(run.reservations.charge("control", control!)?.charged).toBe(true)
+    const debtControls = run.reservations
+      .snapshot()
+      .holders.filter(
+        (holder) =>
+          holder.label === "control" &&
+          holder.state === ChargeState.Debt &&
+          holder.declaredBytes === Int32Array.BYTES_PER_ELEMENT,
+      )
+    expect(debtControls).toHaveLength(1)
+    expect(run.reservations.snapshot().debtBytes).toBeGreaterThanOrEqual(
+      Int32Array.BYTES_PER_ELEMENT,
+    )
+  } finally {
+    await run.dispose()
   }
 })

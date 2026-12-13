@@ -880,12 +880,10 @@ export class ProcessImages {
       undefined,
     )
     const main = this.main.prepare(transport, state, start, options, admission)
-    main.threadPark!.retainControl(
-      this.options.reservations.charge("control", registration.control),
-    )
-    const posted = this.attachRestore(main, options, admission, registration)
+    const { control, posted } = this.attachRestore(main, options, admission, registration)
     return {
       main,
+      control,
       construct: () => this.main.construct(main, options),
       post: (source, events) =>
         this.main.publish(main, options, admission, posted, events, undefined, source),
@@ -913,12 +911,17 @@ export class ProcessImages {
     main: MainImage,
     options: WorkerLaunchOptions,
     admission: WorkerAdmission,
-    registration: RestoreRegistration,
+    registration: Omit<RestoreRegistration, "control">,
   ) {
     try {
-      const posted = this.main.attach(main, options, admission, registration)
+      const control = this.options.reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(Int32Array.BYTES_PER_ELEMENT),
+      })
+      main.threadPark!.retainControl(this.options.reservations.charge("control", control))
+      const posted = this.main.attach(main, options, admission, { ...registration, control })
       if (!main.ownerImage) throw new Error("restore registration refused")
-      return posted
+      return { control, posted }
     } catch (error) {
       admission.ticket.abort()
       this.detachAttachments(main, DetachWitness.UNPOSTED)
