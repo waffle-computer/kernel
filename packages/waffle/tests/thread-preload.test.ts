@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { MAX_RUNTIME_THREADS } from "../browser/process-broker/threads/images.js"
 import { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
@@ -42,12 +46,13 @@ async function withThreadProgram(
     images: ThreadImageWorkers,
     runtime: ReturnType<typeof createThreadRuntime>,
   ) => Promise<void>,
-  expectedErrors: readonly string[] = [],
+  checkErrors: (errors: readonly string[]) => void = (errors) => expect(errors).toEqual([]),
+  preview1?: URL,
 ) {
   const images = new ThreadImageWorkers()
   const restore = images.install()
   const errors: string[] = []
-  const runtime = createThreadRuntime(true, errors)
+  const runtime = createThreadRuntime(true, errors, undefined, preview1)
   try {
     await installPrograms(runtime, [
       defineProgramPackage({
@@ -56,7 +61,7 @@ async function withThreadProgram(
       }),
     ])
     await run(images, runtime)
-    expect<readonly string[]>(errors).toEqual(expectedErrors)
+    checkErrors(errors)
   } finally {
     await runtime.dispose().finally(restore)
   }
@@ -153,8 +158,73 @@ test(
         expect(images.images.has(spare)).toBe(false)
         expect(images.preloads.size).toBe(1)
       },
-      ["Error: Worker post refused"],
+      (errors) => expect(errors).toEqual(["Error: Worker post refused"]),
     )
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "a speculative preload module failure after claim refuses only the new thread and keeps main alive",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "waffle-preload-fetch-fail-"))
+    try {
+      const realEntry = await Bun.file(
+        new URL("../browser/preview1-worker.ts", import.meta.url),
+      ).text()
+      const realPreload = await Bun.file(
+        new URL("../browser/worker/preload.ts", import.meta.url),
+      ).text()
+      const realWorkerHref = new URL("../browser/worker.ts", import.meta.url).href
+      await mkdir(join(directory, "worker"))
+      await writeFile(join(directory, "worker/preload.ts"), realPreload)
+      await writeFile(join(directory, "preview1-worker.ts"), realEntry)
+      await writeFile(
+        join(directory, "worker.ts"),
+        [
+          `import { bootstrapObservedPreview1, bootstrapPreview1 as realBootstrap, preloadThread as realPreload } from ${JSON.stringify(realWorkerHref)}`,
+          `export { bootstrapObservedPreview1 }`,
+          `let failFetch`,
+          `export function preloadThread(lifetime) {`,
+          `  return realPreload(lifetime, () => {`,
+          `    const client = new Promise((_, reject) => { failFetch = () => reject(new Error("speculative module fetch failed")) })`,
+          `    const host = Promise.resolve([])`,
+          `    client.catch(() => {})`,
+          `    return { client, host }`,
+          `  })`,
+          `}`,
+          `export function bootstrapPreview1(request) {`,
+          `  failFetch?.()`,
+          `  return realBootstrap(request)`,
+          `}`,
+        ].join("\n"),
+      )
+      const entryUrl = pathToFileURL(join(directory, "preview1-worker.ts"))
+      await withThreadProgram(
+        sequentialSource,
+        async (images, runtime) => {
+          const command = runtime.spawn("/bin/spare")
+          void command.result.catch(() => {})
+          await until(() => images.images.size === 1)
+          images.signal(FIRST)
+          await until(() => images.retired(2))
+          const spare = Array.from(images.preloads.keys())[0]!
+          images.signal(SECOND)
+          await until(() => images.retired(3))
+          expect(images.tids.get(spare)).toBe(3)
+          expect(images.started.has(3)).toBe(false)
+          images.signal(FINISH)
+          expect((await command.result).exit?.code).toBe(0)
+        },
+        (errors) => {
+          expect(errors).toHaveLength(1)
+          expect(errors[0]).toContain("Error: thread 3: Error: speculative module fetch failed")
+        },
+        entryUrl,
+      )
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   },
   SUBPROCESS_TEST_MS,
 )
@@ -162,7 +232,7 @@ test(
 const entry = new URL("../browser/preview1-worker.ts", import.meta.url)
 
 test(
-  "Worker capacity goes to demand before a shared spare, with one retry",
+  "Worker capacity goes to demand before a shared spare, recovering on retry",
   async () => {
     const workers = new ReadyWorkerPool()
     const errors: unknown[] = []
@@ -172,6 +242,7 @@ test(
     const leaveLast = pool.join(() => true)
     const images = new ThreadImageWorkers()
     const restore = images.install()
+    let recovered: Worker | undefined
     try {
       pool.fill(entry)
       pool.fill(entry)
@@ -181,19 +252,106 @@ test(
       expect(workers.isIdle(spare)).toBe(true)
       let calls = 0
       const failure = new DOMException("Worker limit", "QuotaExceededError")
-      const factory = (): Worker => {
+      const alwaysFull = (): Worker => {
         calls++
         throw failure
       }
-      expect(() => workers.take(factory)).toThrow(failure)
+      expect(() => workers.take(alwaysFull)).toThrow(failure)
       expect(calls).toBe(2)
       expect(workers.isIdle(spare)).toBe(false)
+
+      pool.fill(entry)
+      const secondSpare = images.created[1]!
+      expect(workers.isIdle(secondSpare)).toBe(true)
+      let retryCalls = 0
+      recovered = workers.take(() => {
+        retryCalls++
+        if (retryCalls === 1) throw failure
+        return new Worker(entry, { type: "module" })
+      })
+      expect(retryCalls).toBe(2)
+      expect(workers.isIdle(secondSpare)).toBe(false)
+      expect(recovered).not.toBe(secondSpare)
+
       await leaveLast()
       expect(images.closed.has(spare)).toBe(true)
+      expect(images.closed.has(secondSpare)).toBe(true)
       expect(errors).toEqual([])
     } finally {
+      recovered?.terminate()
       workers.dispose()
       await pool.settled().finally(restore)
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "failed idle spare termination retains the Worker handle for retry without rejecting epoch leave",
+  async () => {
+    const errors: unknown[] = []
+    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+    const leaveFirst = pool.join(() => true)
+    const leaveSecond = pool.join(() => true)
+    const images = new ThreadImageWorkers()
+    const restore = images.install()
+    try {
+      pool.fill(entry)
+      const spare = images.created[0]!
+      const realTerminate = spare.terminate.bind(spare)
+      let terminateCalls = 0
+      spare.terminate = () => {
+        terminateCalls++
+        if (terminateCalls === 1) throw new Error("transient terminate refusal")
+        return realTerminate()
+      }
+      expect(pool.discard()).toBe(true)
+      expect(terminateCalls).toBe(1)
+      await leaveFirst()
+      expect(errors.map(String)).toEqual(["Error: transient terminate refusal"])
+      await leaveSecond()
+      expect(terminateCalls).toBe(2)
+      expect(images.closed.has(spare)).toBe(true)
+      await pool.settled()
+    } finally {
+      pool.dispose()
+      await pool.settled().finally(restore)
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "persistent idle spare stop failure does not reject epoch release but surfaces at pool disposal",
+  async () => {
+    const errors: unknown[] = []
+    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+    const leave = pool.join(() => true)
+    const images = new ThreadImageWorkers()
+    const restore = images.install()
+    let realTerminate: (() => void) | undefined
+    try {
+      pool.fill(entry)
+      const spare = images.created[0]!
+      realTerminate = spare.terminate.bind(spare)
+      let terminateCalls = 0
+      spare.terminate = () => {
+        terminateCalls++
+        throw new Error("permanent terminate refusal")
+      }
+      await leave()
+      expect(terminateCalls).toBe(1)
+      const leaveLater = pool.join(() => true)
+      pool.fill(entry)
+      expect(images.created.length).toBe(1)
+      await leaveLater()
+      expect(terminateCalls).toBeGreaterThanOrEqual(2)
+      pool.dispose()
+      await expect(pool.settled()).rejects.toThrow("permanent terminate refusal")
+      expect(errors.length).toBeGreaterThanOrEqual(3)
+    } finally {
+      realTerminate?.()
+      restore()
     }
   },
   SUBPROCESS_TEST_MS,

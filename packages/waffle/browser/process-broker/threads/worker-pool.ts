@@ -17,6 +17,13 @@ interface Spare {
   readonly exit: WorkerExitObserver
 }
 
+interface StoppingSpare {
+  readonly spare: Spare
+  stop: Promise<void>
+  retryable: boolean
+  error?: unknown
+}
+
 /**
  * A runtime has one Preview 1 entry. Only secondary images share its unused Worker.
  * The observer follows the Worker into an image or proves the spare's own stop.
@@ -25,7 +32,7 @@ export class ThreadWorkerPool {
   #spare?: Spare
   readonly #users = new Map<Release, () => boolean>()
   #disposed = false
-  readonly #stops = new Set<Promise<void>>()
+  readonly #stopping = new Set<StoppingSpare>()
 
   constructor(
     private readonly report: (error: unknown) => void,
@@ -48,7 +55,8 @@ export class ThreadWorkerPool {
     this.#users.delete(release)
     if (this.#users.size) return
     this.discard()
-    await this.settled()
+    this.#retryFailed()
+    await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
   }
 
   take(source: WorkerSource): Spare | undefined {
@@ -62,7 +70,9 @@ export class ThreadWorkerPool {
 
   /** The real launch has already posted. Speculation cannot refuse that launch. */
   fill(source: WorkerSource): void {
-    if (this.#spare || this.#disposed || !this.#hasRoom()) return
+    const stuck = this.#hasRetryableStop()
+    if (stuck) this.#retryFailed()
+    if (this.#spare || this.#disposed || stuck || !this.#hasRoom()) return
     const locks = bunWorkers ? undefined : lifetimeLocks()
     if (!bunWorkers && !locks) return
     try {
@@ -105,10 +115,42 @@ export class ThreadWorkerPool {
     const spare = this.#spare
     if (!spare) return false
     this.#spare = undefined
-    const stop = stopSpare(spare)
-    this.#stops.add(stop)
-    void stop.then(() => this.#stops.delete(stop), this.report)
+    const entry: StoppingSpare = { spare, stop: Promise.resolve(), retryable: false }
+    this.#stopping.add(entry)
+    this.#beginStop(entry)
     return true
+  }
+
+  #beginStop(entry: StoppingSpare): void {
+    const state = { terminated: false }
+    entry.retryable = false
+    entry.error = undefined
+    entry.stop = stopSpare(entry.spare, state).then(
+      () => {
+        this.#stopping.delete(entry)
+      },
+      (error: unknown) => {
+        entry.error = error
+        entry.retryable = !state.terminated
+        this.report(error)
+      },
+    )
+  }
+
+  #retryFailed(retried?: Set<StoppingSpare>): boolean {
+    let started = false
+    for (const entry of Array.from(this.#stopping)) {
+      if (!entry.retryable || retried?.has(entry)) continue
+      retried?.add(entry)
+      this.#beginStop(entry)
+      started = true
+    }
+    return started
+  }
+
+  #hasRetryableStop(): boolean {
+    for (const entry of this.#stopping) if (entry.retryable) return true
+    return false
   }
 
   dispose(): void {
@@ -117,17 +159,28 @@ export class ThreadWorkerPool {
   }
 
   async settled(): Promise<void> {
-    await Promise.all(this.#stops)
+    const retried = new Set<StoppingSpare>()
+    this.#retryFailed(retried)
+    await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
+    if (this.#retryFailed(retried)) {
+      await Promise.all(Array.from(this.#stopping, (entry) => entry.stop))
+    }
+    const errors = Array.from(this.#stopping, (entry) => entry.error).filter(
+      (error) => error !== undefined,
+    )
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, "unused thread Worker stops failed")
   }
 }
 
-async function stopSpare({ worker, exit }: Spare): Promise<void> {
+async function stopSpare({ worker, exit }: Spare, state: { terminated: boolean }): Promise<void> {
   worker.onmessage = null
   worker.onerror = null
+  const stopped = worker.terminate()
+  await stopped
+  state.terminated = true
   const proof = Promise.withResolvers<boolean>()
   exit.whenExited(proof.resolve)
-  const stopped = worker.terminate()
   exit.expectIdleExit(stopped)
-  await stopped
   if (!(await proof.promise)) throw new Error("unused thread Worker exit is unproven")
 }

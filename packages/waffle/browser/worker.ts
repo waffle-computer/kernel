@@ -288,7 +288,10 @@ function startupControl(connection: NotificationConnection | undefined, fs: File
 }
 
 function requestedProcessModules(req: RuntimeWorkerRequest) {
+  const preloaded = preloadedModules
+  preloadedModules = undefined
   if (!req.runtimeProcess) return null
+  if (preloaded && req.sharedMemory !== undefined) return preloaded
   return loadProcessModules(req.sharedMemory !== undefined)
 }
 
@@ -408,8 +411,9 @@ export function bootstrap<R extends RuntimeWorkerRequest>(
   return bootstrapWorker(req, executor, host, undefined, loads)
 }
 
-/** Lifetime handshake started during `preloadThread` and consumed by the subsequent bootstrap. */
+/** Lifetime handshake and process modules started during `preloadThread` and consumed by bootstrap. */
 let preloadedLifetime: Promise<void> | undefined
+let preloadedModules: ReturnType<typeof loadProcessModules> | undefined
 
 function takeLifetimeReady(
   lifetime: RuntimeWorkerRequest["lifetime"],
@@ -420,12 +424,18 @@ function takeLifetimeReady(
   return startWorkerLifetime(lifetime, postToHost) ?? inherited
 }
 
-/** The entry has no process or allocation grant until its bootstrap arrives. */
-export async function preloadThread(lifetime: RuntimeWorkerRequest["lifetime"]): Promise<void> {
+/**
+ * The entry has no process or allocation grant until its bootstrap arrives.
+ * Process modules start loading without awaiting them here so a failed speculative fetch reaches
+ * the accepted bootstrap's own startup error path rather than killing a claiming process.
+ */
+export function preloadThread(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  loadModules: (shared: boolean) => ReturnType<typeof loadProcessModules> = loadProcessModules,
+): void {
   const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
   preloadedLifetime = startWorkerLifetime(lifetime, postToHost)
-  const modules = loadProcessModules(true)
-  await Promise.all([modules.client, modules.host])
+  preloadedModules = loadModules(true)
 }
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {

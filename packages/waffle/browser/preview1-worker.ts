@@ -8,15 +8,19 @@ const context = globalThis as unknown as {
   ) => Promise<void>
 }
 let preload: Promise<void> | undefined
+let bootstrapStarted = false
 context.onmessage = async ({ data }) => {
   try {
     if ("type" in data) {
       if (data.type !== THREAD_PRELOAD) throw new Error("Unknown Preview 1 request")
       preload = import("./worker.js").then((worker) => worker.preloadThread(data.lifetime))
-      await preload
+      await preload.catch((error: unknown) => {
+        if (!bootstrapStarted) throw error
+      })
       return
     }
-    if (preload) await preload
+    bootstrapStarted = true
+    if (preload) await preload.catch(() => {})
     const implementation = await import("./worker.js")
     if (Array.isArray(data)) {
       await implementation.bootstrapObservedPreview1(data)
