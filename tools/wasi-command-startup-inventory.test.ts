@@ -251,14 +251,25 @@ test("inventory stock route admits the actual VFS benchmark guest and rejects ru
         .concat([2, importBody.length], importBody),
     )
     writeFileSync(resolve(root, "kill-only.wasm"), forged)
-    writeFileSync(resolve(root, "libc-device.wasm"), forged)
+    writeFileSync(resolve(root, "libc-proc-threads.wasm"), forged)
     writeFileSync(resolve(root, "libc-device-plain.wasm"), guestFixture())
     assert.throws(() => verifyLibcFixtureStartup(root, ["kill-only.wasm"]), /runtime_proc\.cwd/)
     assert.throws(
       () => verifyLibcFixtureStartup(root, ["libc-device-plain.wasm"]),
       /runtime_proc\.cwd/,
     )
-    assert.throws(() => verifyLibcFixtureStartup(root, ["libc-device.wasm"]), /thread-spawn/)
+    assert.throws(() => verifyLibcFixtureStartup(root, ["libc-proc-threads.wasm"]), /thread-spawn/)
+    // The linked check must use the fixture's startup contract rather than program admission.
+    assert.throws(
+      () =>
+        verifyLinkedInventoryArtifacts([
+          {
+            routeId: libcFixtureRoute("libc-proc-threads").id,
+            wasmPath: resolve(root, "libc-proc-threads.wasm"),
+          },
+        ]),
+      /thread-spawn/,
+    )
     const forgedPath = resolve(root, "forged-vfs.wasm")
     writeFileSync(forgedPath, forged)
     assert.throws(

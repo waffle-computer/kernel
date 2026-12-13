@@ -1,8 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
-import { wasmFunctionImports } from "./wasm-function-imports.ts"
-import * as wasmFormat from "./wasm-format.ts"
+import { WasiThreads, WasmImportModule, WasmJsKind } from "./wasm-format.ts"
 import {
   verifyStandaloneWasiModule,
   verifyWasiGuest,
@@ -1299,29 +1298,42 @@ export function libcFixtureRoute(file: string): WasiCommandStartupRoute {
  * memory limits. The producer's existing admission checks still verify each full profile.
  */
 export function verifyLibcFixtureStartup(directory: string, files: readonly string[]): void {
-  const { WasmImportModule, WasiThreads } = wasmFormat
   for (const file of files) {
-    if (!file.endsWith(".wasm")) continue
-    const route = libcFixtureRoute(file)
-    const imports = wasmFunctionImports(readFileSync(resolve(directory, file)), wasmFormat)
-    const cwd = imports.some(
-      ({ module, name }) => module === WasmImportModule.RuntimeProc && name === "cwd",
-    )
-    const probe =
-      route.status === "standalone-stock-wasi" && route.admissionProfile === "direct-abi-probe"
-    assert.equal(
-      cwd,
-      route.status === "shared-crt" || probe,
-      `${file}: runtime_proc.cwd import disagrees with ${route.id}`,
-    )
-    if (route.status !== "shared-crt" && route.status !== "fixture-control") continue
-    const threaded = imports.some(
-      ({ module, name }) => module === WasiThreads.Module && name === WasiThreads.Spawn,
-    )
-    assert.equal(
-      threaded,
-      route.target === WASI_THREADS_TARGET,
-      `${file}: wasi.thread-spawn import disagrees with ${route.id}`,
+    if (file.endsWith(".wasm"))
+      verifyFixtureImports(libcFixtureRoute(file), resolve(directory, file))
+  }
+}
+
+function verifyFixtureImports(route: WasiCommandStartupRoute, file: string): void {
+  const module = new WebAssembly.Module(readFileSync(file))
+  const imports = WebAssembly.Module.imports(module).filter(
+    (entry) => entry.kind === WasmJsKind.Function,
+  )
+  const cwd = imports.some(
+    ({ module, name }) => module === WasmImportModule.RuntimeProc && name === "cwd",
+  )
+  const probe =
+    route.status === "standalone-stock-wasi" && route.admissionProfile === "direct-abi-probe"
+  assert.equal(
+    cwd,
+    route.status === "shared-crt" || probe,
+    `${file}: runtime_proc.cwd import disagrees with ${route.id}`,
+  )
+  if (route.status !== "shared-crt" && route.status !== "fixture-control") return
+  const threaded = imports.some(
+    ({ module, name }) => module === WasiThreads.Module && name === WasiThreads.Spawn,
+  )
+  assert.equal(
+    threaded,
+    route.target === WASI_THREADS_TARGET,
+    `${file}: wasi.thread-spawn import disagrees with ${route.id}`,
+  )
+  if (threaded) {
+    assert.ok(
+      WebAssembly.Module.exports(module).some(
+        (entry) => entry.kind === WasmJsKind.Function && entry.name === WasiThreads.Start,
+      ),
+      `${file}: missing ${WasiThreads.Start} for ${route.id}`,
     )
   }
 }
@@ -1337,6 +1349,16 @@ function verifyRouteArtifact(
   artifact: LinkedInventoryArtifact,
   sdk?: string,
 ): void {
+  // Thread fixture producers own their memory shape, which can exceed the program limit.
+  // Shipped threaded commands still go through the full program verifier.
+  if (
+    route.status === "shared-crt" &&
+    route.packageName === "waffle" &&
+    route.target === WASI_THREADS_TARGET
+  ) {
+    verifyFixtureImports(route, artifact.wasmPath)
+    return
+  }
   if (route.status === "shared-crt" || route.status === "fixture-control") {
     verifyWasiGuest(artifact.wasmPath, {
       sdk,
