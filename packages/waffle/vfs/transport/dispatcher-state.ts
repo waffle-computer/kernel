@@ -2,10 +2,13 @@ import type { FsContextTable } from "../kernel/process-table.js"
 import type { StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ContextKey, CallerContext, OpenOptions } from "../types.js"
+import { LaneDescriptors } from "./lane-descriptors.js"
 import type { AuthorityServer } from "./authority-lane.js"
 import { loadGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
 import {
   AUTHORITY_INCARNATION_MAX,
+  CallHold,
+  WORD_CALL_HOLD,
   DoorbellState,
   LANE_PAYLOAD_BYTES,
   LaneState,
@@ -58,6 +61,7 @@ export interface RequestSnapshot {
 }
 
 export interface AttachedLaneState {
+  readonly descriptors: LaneDescriptors
   readonly view: LaneView
   /** Doorbell / reply-kick MessagePort (present for both guest and authority lanes). */
   readonly port: MessagePort | undefined
@@ -223,6 +227,7 @@ export function idleLane(
     port,
     park,
     authority,
+    descriptors: new LaneDescriptors(view.ctrl),
     baseContextKey: contextKey,
     baseGeneration: processGeneration,
     processGeneration,
@@ -288,6 +293,7 @@ export function resetLaneControlForAttach(ctrl: Int32Array): void {
   // Preserve WORD_REPLY_KICK_ARMED: a guest awaiting attach may already have armed it.
   Atomics.store(ctrl, WORD_WATCH_KICK_ARMED, KickFlag.DISARMED)
   Atomics.store(ctrl, WORD_PIN_DESC_ID, PIN_DESC_NONE)
+  Atomics.store(ctrl, WORD_CALL_HOLD, CallHold.NONE)
   // Preserve monotonic WORD_DOORBELL_SEQ across re-attaches so a waiting reader never sees wrap/rewind.
   Atomics.add(ctrl, WORD_DOORBELL_SEQ, 1)
 }

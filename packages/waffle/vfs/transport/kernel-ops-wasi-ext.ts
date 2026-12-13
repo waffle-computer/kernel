@@ -108,7 +108,7 @@ export class WasiExtRegistry {
     drainGroup: number,
   ): Promise<number> {
     const proc = host.processTable.requireProcess(contextKey)
-    const node = watchedNode(proc.fds.require(fd, FD_RIGHT_READ).ofd)
+    const node = watchedNode(proc.fds.require(fd, FD_RIGHT_READ, host.descriptors).ofd)
     const joined = drainGroup === 0 ? undefined : this.groupsByLane.get(laneCtrl)?.get(drainGroup)
     if (drainGroup !== 0 && !joined) {
       throw new VfsErrnoError(Errno.EINVAL, `Unknown drain group ${drainGroup}`)
@@ -446,7 +446,7 @@ async function withSocketDirFd<T>(
 ): Promise<T> {
   if (dirFd < 0) return host.processTable.withCwdRef(contextKey, fn)
   const proc = host.processTable.requireProcess(contextKey)
-  const ofd = proc.fds.require(dirFd, FD_RIGHT_READ).ofd
+  const ofd = proc.fds.require(dirFd, FD_RIGHT_READ, host.descriptors).ofd
   const dirRef = extractVfsDirRef(ofd)
   ofd.pinIo()
   try {
