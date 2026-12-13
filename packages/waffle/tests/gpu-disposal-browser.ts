@@ -274,7 +274,8 @@ function physicalProof(disposal: Record<string, unknown>) {
   )
   requireProof(
     before.filter(
-      (worker) => String(worker.url).includes("/gpu/service-worker.ts") && worker.stopped === false,
+      (worker) =>
+        String(worker.url).includes("/display/service-worker.ts") && worker.stopped === false,
     ).length === 1 &&
       before.some((worker) => worker.url === "/fs-worker.js" && worker.stopped === false),
     "wrong service topology or early filesystem stop",
@@ -297,7 +298,7 @@ function physicalProof(disposal: Record<string, unknown>) {
       "active worker stopped outside disposal boundary",
     )
   }
-  const serviceStop = stops.find((stop) => String(stop.url).includes("/gpu/service-worker.ts"))
+  const serviceStop = stops.find((stop) => String(stop.url).includes("/display/service-worker.ts"))
   const filesystemStop = stops.find((stop) => stop.url === "/fs-worker.js")
   requireProof(
     serviceStop !== undefined &&

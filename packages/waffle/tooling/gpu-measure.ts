@@ -79,7 +79,7 @@ export async function gpuMeasurementRoutes(
   routes["/gpu-guest.js"] = await browserBundle(
     fileURLToPath(new URL("integration-guest.ts", fixtures)),
   )
-  routes["/gpu/service-worker.ts"] = await browserBundle(
+  routes["/display/service-worker.ts"] = await browserBundle(
     fileURLToPath(new URL("integration-service-worker.ts", fixtures)),
   )
   routes["/fs-worker.js"] = await browserBundle(

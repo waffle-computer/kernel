@@ -638,7 +638,8 @@ function retirementResult(
   )
   proof(
     entries(runtime.workers).filter(
-      (worker) => typeof worker.url === "string" && worker.url.includes("/gpu/service-worker.ts"),
+      (worker) =>
+        typeof worker.url === "string" && worker.url.includes("/display/service-worker.ts"),
     ).length === 1,
     "GPU service topology changed",
   )

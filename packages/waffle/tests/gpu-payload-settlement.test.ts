@@ -2,7 +2,7 @@ import { serviceAccess } from "./fixtures/gpu/service-access.js"
 import { expect, spyOn, test } from "bun:test"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
 import type { GraphicsOpen } from "../browser/display/protocol.js"
-import type { GpuServiceReply } from "../browser/display/service-protocol.js"
+import type { DisplayServiceReply } from "../browser/display/service-protocol.js"
 import { CompletionOwner } from "../browser/gpu/completions.js"
 import { RecordRing } from "../browser/gpu/ring.js"
 import { GpuService } from "../browser/gpu/service.js"
@@ -25,7 +25,7 @@ function controlledTasks() {
     }
   }
   return {
-    create(root: object, send: (message: GpuServiceReply) => void) {
+    create(root: object, send: (message: DisplayServiceReply) => void) {
       globalThis.MessageChannel = ControlledChannel
       try {
         return new GpuService(send, { access: serviceAccess(), root })
@@ -108,7 +108,7 @@ test("payload terminal observation joins real native settlement with the service
     },
     createShaderModule: () => shader,
   }
-  const sent: GpuServiceReply[] = []
+  const sent: DisplayServiceReply[] = []
   const service = tasks.create(
     { requestAdapter: async () => ({ requestDevice: async () => device }) },
     (message) => sent.push(message),

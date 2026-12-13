@@ -1,4 +1,5 @@
 import { nativeCall, nativeObject } from "../../../browser/gpu/lowering.js"
+import { DisplaySurfaces } from "../../../browser/display/surfaces.js"
 import { GpuSurfaces } from "../../../browser/gpu/surfaces.js"
 import type { RecordRing } from "../../../browser/gpu/ring.js"
 import type { GpuConnection } from "../../../browser/gpu/scheduler.js"
@@ -369,7 +370,8 @@ async function destroyed(
   ring: RecordRing,
   control: string,
 ) {
-  const surfaces = new GpuSurfaces()
+  const displaySurfaces = new DisplaySurfaces()
+  const surfaces = new GpuSurfaces(displaySurfaces.presentationTarget())
   let source: object
   try {
     if (control === "destroy-buffer") {
@@ -388,7 +390,7 @@ async function destroyed(
           size: 4,
         }),
       ])
-    } else source = destroyTexture(connection, device, ring, surfaces, control)
+    } else source = destroyTexture(connection, device, ring, displaySurfaces, surfaces, control)
     const kind = control === "destroy-buffer" ? "buffer" : "texture"
     if (
       connection.replay.handles.native(h(5), kind) !== source ||
@@ -408,17 +410,18 @@ async function destroyed(
       acquiredFrame: control === "destroy-frame",
     }
   } finally {
-    surfaces.dispose(1)
+    displaySurfaces.dispose(1)
   }
 }
 function destroyTexture(
   connection: GpuConnection,
   device: object,
   ring: RecordRing,
+  displaySurfaces: DisplaySurfaces,
   surfaces: GpuSurfaces,
   control: string,
 ): object {
-  const source = acquiredTexture(connection, surfaces, control === "destroy-frame")
+  const source = acquiredTexture(connection, displaySurfaces, surfaces, control === "destroy-frame")
   call(connection, "texture.create_view", { result: h(9), receiver: h(5), descriptor: null })
   replies(ring)
   bind(connection, 6, "texture", source)
@@ -450,13 +453,18 @@ function destroyTexture(
   ])
   return source
 }
-function acquiredTexture(connection: GpuConnection, surfaces: GpuSurfaces, frame: boolean): object {
+function acquiredTexture(
+  connection: GpuConnection,
+  displaySurfaces: DisplaySurfaces,
+  surfaces: GpuSurfaces,
+  frame: boolean,
+): object {
   if (!frame) {
     create(connection, "texture", 5, textureDescriptor(22, 17))
     return connection.replay.handles.native(h(5), "texture")
   }
-  surfaces.register(1)
-  surfaces.attach([{ id: 1, canvas: new OffscreenCanvas(4, 4) }])
+  displaySurfaces.register(1)
+  displaySurfaces.attach([{ id: 1, canvas: new OffscreenCanvas(4, 4) }])
   const target = surfaces.connection([1], connection.completions)
   Object.assign(connection.replay.target, { surfaces: target })
   call(connection, "instance.create_surface", {
@@ -482,9 +490,10 @@ function acquiredTexture(connection: GpuConnection, surfaces: GpuSurfaces, frame
   return connection.replay.handles.native(h(5), "texture")
 }
 async function frameCopy(connection: GpuConnection, device: object, ring: RecordRing) {
-  const surfaces = new GpuSurfaces()
+  const displaySurfaces = new DisplaySurfaces()
+  const surfaces = new GpuSurfaces(displaySurfaces.presentationTarget())
   try {
-    const frame = acquiredTexture(connection, surfaces, true)
+    const frame = acquiredTexture(connection, displaySurfaces, surfaces, true)
     call(connection, "surface.get_current_texture", { result: h(6), receiver: h(30), token: 2 })
     if (connection.replay.handles.native(h(6), "texture") !== frame)
       throw new Error("Repeated acquire lost identity")
@@ -545,7 +554,7 @@ async function frameCopy(connection: GpuConnection, device: object, ring: Record
       sampledRows: [0, 256, 512, 768].map((at) => observed.slice(at, at + 16)),
     }
   } finally {
-    surfaces.dispose(1)
+    displaySurfaces.dispose(1)
   }
 }
 function invalidRenderCommand(control: string, limit: number): Uint8Array {

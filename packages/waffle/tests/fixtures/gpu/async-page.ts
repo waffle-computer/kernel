@@ -167,7 +167,7 @@ export function resumeAsync(slot = 0) {
 /** @browserEntry */
 export async function asyncServiceSnapshot(): Promise<unknown> {
   const worker = workers.find(
-    (owner) => owner.url.includes("/gpu/service-worker.ts") && !owner.stopped,
+    (owner) => owner.url.includes("/display/service-worker.ts") && !owner.stopped,
   )?.worker
   if (!worker) throw new Error("Async GPU service is not live")
   const id = crypto.randomUUID()
