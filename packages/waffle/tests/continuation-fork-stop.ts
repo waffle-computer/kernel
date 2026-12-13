@@ -1,5 +1,8 @@
 import type { ContinuationHooks } from "../browser/process-broker/continuation/hooks.js"
+import type { RewindInterruptWitness } from "../browser/worker/contracts.js"
 import { PermitState } from "../core/control/park-lane.js"
+import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
+import { readOutcome } from "../proc/outcome.js"
 import { CommandLeaderExit, Signal } from "../proc/types.js"
 import type { ContinuationCase } from "./continuation-fork-cases.js"
 import { check } from "./continuation-fork-stop-observe.js"
@@ -21,6 +24,8 @@ const Exit = {
 } as const
 const Cut = { EARLY: "early", LATE: "late" } as const
 type Cut = (typeof Cut)[keyof typeof Cut]
+const RewindDelivery = { PID: "pid", COMMAND: "command" } as const
+type RewindDelivery = (typeof RewindDelivery)[keyof typeof RewindDelivery]
 
 function exitAt(exitParent: NonNullable<ContinuationHooks["exitParent"]>) {
   return async (run: ForkRun) => {
@@ -219,6 +224,52 @@ function interruptParent(signal: number, policy: CommandLeaderExit = CommandLead
   }
 }
 
+function assertLiveRewindWitness(witness: RewindInterruptWitness | undefined): void {
+  check(witness !== undefined, "Missing live rewind interrupt witness")
+  check(
+    witness.checkpoints >= 2,
+    `Expected at least 2 live rewind checkpoints, saw ${witness.checkpoints}`,
+  )
+  check(
+    witness.fatalResult === Signal.SIGINT && witness.fatalMode === abi.modes.REWIND,
+    `Expected SIGINT fatal checkpoint in REWIND mode, saw ${JSON.stringify(witness)}`,
+  )
+  check(
+    witness.trapped && witness.modeAtExit === abi.modes.REWIND && !witness.resumed,
+    `Expected Wasm trap inside REWIND before fork_resume, saw ${JSON.stringify(witness)}`,
+  )
+}
+
+function liveRewindInterrupt(delivery: RewindDelivery) {
+  return async (run: ForkRun) => {
+    const checkpoint = run.gate("live rewind checkpoint")
+    const child = delivery === RewindDelivery.COMMAND ? run.gate("child activation") : undefined
+    let witness: RewindInterruptWitness | undefined
+    let witnessAttempt: Parameters<NonNullable<ContinuationHooks["rewindWitness"]>>[0] | undefined
+    const command = await run.launch(Guest.REWIND_SIGINT, {
+      rewindCheckpoint: checkpoint.hold,
+      rewindWitness: (attempt, observed) => {
+        witnessAttempt = attempt
+        witness = observed
+      },
+      ...(child ? { afterGrant: child.hold } : {}),
+    })
+    const fork = child
+      ? (await Promise.all([checkpoint.wait(command), child.wait(command)]))[0]
+      : await checkpoint.wait(command)
+    check(!readOutcome(fork.parent.signals.outcome), "Parent exited before async SIGINT")
+    if (delivery === RewindDelivery.COMMAND) await command.signal(Signal.SIGINT)
+    else await run.broker.kill(fork.parent.pid, Signal.SIGINT)
+    checkpoint.release()
+    child?.release()
+    const expectedOutput = delivery === RewindDelivery.COMMAND ? "" : ORPHAN
+    expectDeath(await command.result, Signal.SIGINT, expectedOutput)
+    check(witnessAttempt === fork.attempt, "Live rewind witness belonged to another attempt")
+    assertLiveRewindWitness(witness)
+    await run.refunded()
+  }
+}
+
 async function failedRewind(run: ForkRun) {
   const command = await run.launch(Guest.KILL, { failParentRewind: true })
   expectFailure(await command.result, ORPHAN, "fork: rewind lost")
@@ -328,6 +379,8 @@ export const stopCases: readonly ContinuationCase[] = [
   stopCase("group-cut fatal early", groupCut(Cut.EARLY, Signal.SIGTERM), ABORTED),
   stopCase("group-cut fatal late", groupCut(Cut.LATE, Signal.SIGTERM)),
   stopCase("rewind-interrupt", interruptParent(Signal.SIGINT)),
+  stopCase("rewind-interrupt live", liveRewindInterrupt(RewindDelivery.PID)),
+  stopCase("rewind-interrupt command signal", liveRewindInterrupt(RewindDelivery.COMMAND)),
   stopCase("parent-gap-death", gapDeath, ABORTED),
   stopCase("dispose-mid-fork stage", disposeDuringStage, ABORTED),
   stopCase("dispose-mid-fork stopped", disposeStopped, ABORTED),

@@ -33,6 +33,25 @@ import type { OutputStream, WorkerMessageType } from "./message-types.js"
 // The runtime Worker's request, its messages to the page, and the executor contract a guest
 // policy implements. browser/worker.ts re-exports them with the bootstrap that runs them.
 
+export const ForkPausePoint = {
+  CAPTURE: "capture",
+  BEFORE_FINISH: "beforeFinish",
+  REWINDING: "rewinding",
+  REWIND_CHECKPOINT: "rewindCheckpoint",
+  AFTER_GRANT: "afterGrant",
+} as const
+export type ForkPausePoint = (typeof ForkPausePoint)[keyof typeof ForkPausePoint]
+
+/** Observed inside the parent Worker while executing live Wasm rewind. */
+export interface RewindInterruptWitness {
+  readonly checkpoints: number
+  readonly fatalResult: number
+  readonly fatalMode: number | undefined
+  readonly trapped: boolean
+  readonly modeAtExit: number
+  readonly resumed: boolean
+}
+
 /** Supplied only by a private command-owner observation. */
 export interface ContinuationProbe {
   readonly reserveSignal?: number
@@ -41,6 +60,7 @@ export interface ContinuationProbe {
   readonly capture?: boolean
   readonly beforeFinish?: boolean
   readonly rewinding?: boolean
+  readonly rewindCheckpoint?: boolean
   readonly afterGrant?: boolean
 }
 
@@ -113,8 +133,9 @@ export type SleepMode = "atomics" | "busy-wait"
 export type RuntimeWorkerMessage =
   | {
       type: typeof WorkerMessageType.PAUSE_FORK
-      point: "capture" | "beforeFinish" | "rewinding" | "afterGrant"
+      point: ForkPausePoint
       id: number
+      witness?: RewindInterruptWitness
     }
   | { type: typeof WorkerMessageType.CAPTURE; snapshot: CapturedImage }
   | { type: typeof WorkerMessageType.RESTORE_READY; id: number }

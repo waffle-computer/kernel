@@ -102,6 +102,29 @@ static void kill_boundary(void) {
   check(0, "parent survived kill boundary");
 }
 
+static volatile unsigned rewind_tag;
+
+__attribute__((noinline)) static pid_t deep_rewind_fork(unsigned depth) {
+  if (!depth)
+    return start_child();
+  unsigned saved = depth ^ rewind_tag;
+  pid_t pid = deep_rewind_fork(depth - 1);
+  check(saved == (depth ^ rewind_tag), "rewind frame");
+  return pid;
+}
+
+static void rewind_sigint(void) {
+  // Each rewound frame consumes 3 countdown ticks ($rewind + restore helper + pop),
+  // so 3000 frames cross at least two ordinary 4096-tick fatal checkpoints before fork_resume.
+  enum { depth = 3000 };
+  pid_t pid = deep_rewind_fork(depth);
+  if (!pid) {
+    check(write(STDOUT_FILENO, "orphan\n", 7) == 7, "orphan write");
+    _exit(0);
+  }
+  check(0, "parent survived live rewind SIGINT");
+}
+
 static const struct {
   const char *name;
   void (*run)(void);
@@ -132,6 +155,7 @@ static const struct {
     {"stale-ready", stale_ready},
     {"stopped-abort", stopped_abort},
     {"kill-boundary", kill_boundary},
+    {"rewind-sigint", rewind_sigint},
 };
 
 static void run_option(const char *name, const char *option) {

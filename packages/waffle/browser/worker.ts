@@ -192,6 +192,7 @@ import {
   writeRuntimeDiagnostic,
 } from "./worker/completion.js"
 import {
+  ForkPausePoint,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
   type RuntimeWorkerHost,
@@ -1438,7 +1439,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         initializeObservation()
         workerStarted()
         const state = setup()
-        command.pause("afterGrant", restore.snapshot.id, checkActive)
+        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActive)
         if (!startPermitted(req, state.runtimeState, checkFatal, undefined))
           return command.activationFailed()
         checkActive()

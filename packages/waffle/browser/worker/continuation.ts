@@ -22,7 +22,7 @@ import {
 import { ProcessError } from "../../proc/types.js"
 import type { WorkerProcessClient } from "../../proc/worker-client.js"
 import { ContinuationFailure } from "./completion.js"
-import type { RuntimeWorkerRequest, RuntimeWorkerHost } from "./contracts.js"
+import { ForkPausePoint, type RuntimeWorkerRequest, type RuntimeWorkerHost } from "./contracts.js"
 
 export const ForkError = {
   Protocol: "fork: invalid parent protocol",
@@ -62,6 +62,16 @@ export interface LiveBindings {
 
 const WAITING_FOR_RELEASE = 0
 const BARRIER_CAP_MS = 60_000
+const WasmRuntimeError = WebAssembly.RuntimeError
+const noop = () => {}
+
+interface RewindObservation {
+  readonly id: number
+  checkpoints: number
+  paused: boolean
+  fatalResult: number
+  fatalMode: number | undefined
+}
 
 type Imported = (...args: number[]) => unknown
 
@@ -78,17 +88,14 @@ export class CommandContinuation {
   private fatal?: ContinuationFailure
   private hidden?: (resume: boolean) => number
   private poison?: (error: ContinuationFailure) => void
+  private rewindObserver?: RewindObservation
 
   constructor(
     readonly request: RuntimeWorkerRequest,
     readonly post: RuntimeWorkerHost["postMessage"],
   ) {}
 
-  pause(
-    point: "capture" | "beforeFinish" | "rewinding" | "afterGrant",
-    id: number,
-    check: () => void,
-  ): void {
+  pause(point: ForkPausePoint, id: number, check: () => void): void {
     const probe = this.request.continuation?.probe
     if (!probe?.[point] || !probe.gate) return
     const gate = new Int32ArrayConstructor(probe.gate)
@@ -159,7 +166,9 @@ export class CommandContinuation {
     const fn = this.live!.imports[module]![name] as Imported
     this.depth++
     try {
-      return fn(...args)
+      const value = fn(...args)
+      if (checkpoint && this.rewindObserver) this.observeRewindCheckpoint(value as number)
+      return value
     } finally {
       this.depth--
     }
@@ -244,18 +253,70 @@ export class CommandContinuation {
     return error
   }
 
+  private observeRewindCheckpoint(value: number): void {
+    const observer = this.rewindObserver
+    if (!observer || this.result === undefined) return
+    const mode = this.image.state()
+    if (mode !== abi.modes.REWIND) return
+    observer.checkpoints++
+    if (value !== 0) {
+      observer.fatalResult = value
+      observer.fatalMode = mode
+      return
+    }
+    if (observer.paused) return
+    observer.paused = true
+    this.pause(ForkPausePoint.REWIND_CHECKPOINT, observer.id, noop)
+  }
+
+  private finishRewindObservation(trapped: boolean): void {
+    const observer = this.rewindObserver
+    if (!observer) return
+    this.rewindObserver = undefined
+    this.post({
+      type: WorkerMessageType.PAUSE_FORK,
+      point: ForkPausePoint.REWIND_CHECKPOINT,
+      id: observer.id,
+      witness: {
+        checkpoints: observer.checkpoints,
+        fatalResult: observer.fatalResult,
+        fatalMode: observer.fatalMode,
+        trapped,
+        modeAtExit: this.image.state(),
+        resumed: this.result === undefined,
+      },
+    })
+  }
+
+  private beginRewindObservation(): void {
+    if (!this.live || !this.request.continuation?.probe?.rewindCheckpoint) return
+    this.rewindObserver = {
+      id: this.id!,
+      checkpoints: 0,
+      paused: false,
+      fatalResult: 0,
+      fatalMode: undefined,
+    }
+  }
+
   /** A fresh child binds its waits inside the resumed leaf. A parent already has
    * its bindings. Both drop guest wait supervision before any host-side cleanup. */
   replay(arena: number): void {
     this.live?.wasi[resumeCommand]()
+    let trapped = false
     try {
       this.image.rewind(arena)
       if (this.live) {
-        this.pause("rewinding", this.id!, this.live.checkActive)
+        this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)
         if (this.request.continuation?.probe?.failParentRewind) this.fail(ForkError.Lost)
       }
+      this.beginRewindObservation()
       this.image.start()
+    } catch (error) {
+      trapped = isInstance(error, WasmRuntimeError)
+      throw error
     } finally {
+      this.finishRewindObservation(trapped)
       this.live?.wasi.descriptors.superviseKernelWaits(undefined)
     }
   }
@@ -273,9 +334,9 @@ export class CommandContinuation {
       const { capture } = await import("./capture.js")
       const id = this.id
       const live = this.live!
-      this.pause("capture", id, live.checkActive)
+      this.pause(ForkPausePoint.CAPTURE, id, live.checkActive)
       const { arena, result } = capture(this.image, id, live, this.post, () =>
-        this.pause("beforeFinish", id, live.checkActive),
+        this.pause(ForkPausePoint.BEFORE_FINISH, id, live.checkActive),
       )
       this.result = result
       this.live!.checkActive()
