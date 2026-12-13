@@ -84,6 +84,11 @@ export { attemptEach, throwFailures }
 
 export interface ReservedExec {
   populate(): Promise<string | null | undefined>
+  /**
+   * The exec maps explicit kernel descriptors. `populate` binds them before the owner seal, so a
+   * source a sibling replaced while the executable resolved still refuses the call.
+   */
+  readonly bindsBeforeSeal?: boolean
   /** Retained live kernel cwd for exact exec (`string` = canonical path, `null` = unlinked). */
   readonly stagedCwd?: string | null
   /** Retained kernel process identity whose live `cwdRef` resolves relative exec paths. */
@@ -824,6 +829,7 @@ export class WorkerProcessBroker {
         caller,
         request: execRequest,
         descriptors,
+        ...(reservedExec.bindsBeforeSeal ? { bindsBeforeSeal: true } : {}),
         populate: async () => {
           const cwd = await reservedExec.populate()
           if (!live()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")

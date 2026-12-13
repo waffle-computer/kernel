@@ -719,6 +719,7 @@ export class ProcessSupervisor {
     staged: {
       caller?: ExecCaller
       request: ExecRequest
+      bindsBeforeSeal?: boolean
       populate(): Promise<string | null | undefined>
       descriptors: DescriptorTable
       complete(result: number, error?: unknown): void
@@ -763,6 +764,7 @@ export class ProcessSupervisor {
       image,
       request: snapshot({ ...staged.request, job: record.job }, { job: record.job }),
       descriptors: staged.descriptors,
+      ...(staged.bindsBeforeSeal ? { bindsBeforeSeal: true } : {}),
       populate: () => (population ??= staged.populate()),
       publish: () => (publication ??= Promise.resolve(staged.publish?.())),
       state: { phase: ReplacementPhase.RESOLVING },
@@ -871,6 +873,11 @@ export class ProcessSupervisor {
       replacement.admission = admission
       if (this.retirement.hasProcessSibling(record.pid))
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
+      // Explicit sources bind once while a refusal can still return to the running caller.
+      if (replacement.bindsBeforeSeal) {
+        await replacement.populate()
+        active()
+      }
       await admission?.seal()
       active()
       replacement.state = { phase: ReplacementPhase.COMMITTED }

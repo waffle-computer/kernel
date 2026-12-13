@@ -1,5 +1,6 @@
 import type { ExecEndpoint, ExecSlot, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
 import { OfdResourceKind } from "../../vfs/kernel/ofd-resource-kind.js"
+import { FilesystemError } from "../../core/filesystem.js"
 import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../proc/types.js"
 import type { ReservedExec } from "../../proc/worker-broker.js"
 import {
@@ -132,12 +133,17 @@ export class ExecStaging {
     if (retainedTransfers.size) this.ttyTransfers.set(transport, retainedTransfers)
     return {
       populate: async () => {
-        const snapshot = await staged.populate()
+        const snapshot = await staged.populate().catch((error: unknown) => {
+          throw error instanceof FilesystemError
+            ? new ProcessError(error.errno, error.message)
+            : error
+        })
         if (!snapshot) return
         await this.applySnapshot(transport, source, tokens, keptReferences, snapshot)
         if (snapshot.stagedCwd !== null) transport.cwd = snapshot.stagedCwd
         return snapshot.stagedCwd
       },
+      ...(!transport.exactDescriptors && kept.length > 0 ? { bindsBeforeSeal: true } : {}),
       ...(stagedCwd !== undefined ? { stagedCwd } : {}),
       ...(transport.exactDescriptors
         ? { cwdContext: { contextKey: staged.identity.contextKey } }

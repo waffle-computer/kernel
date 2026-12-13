@@ -2492,6 +2492,117 @@ test("explicit exec keeps locks through remapped files and releases locks for om
   await main.exit
 })
 
+/** A threaded source whose sibling locks `/first` and holds `/mapped` and `/other` open. */
+async function explicitSource() {
+  const f = await fixture(async () => 0, withheldFinalization(512))
+  const main = await threadedSource(f, 1)
+  const sibling = imageLane(f.workers[1]!)
+  const rival = siblingLane(f, (f.root.data as { filesystem: VfsIdentity }).filesystem)
+  const context = main.identity.contextKey
+  const first = await f.openKernelFile(context, "/first")
+  const mapped = await f.openKernelFile(context, "/mapped")
+  const other = await f.openKernelFile(context, "/other")
+  const lock = { style: "posix", type: "exclusive", start: 0n, length: 4n } as const
+  await sibling.fcntlLock(first, lock)
+  const rivalFirst = await rival.open("/first", { access: "read" })
+  const locked = async () => (await rival.fcntlGetLock(rivalFirst, lock))?.pid
+  expect(await locked()).toBe(main.pid)
+  const table = new DescriptorTable()
+  cleanup.push(() => table.dispose())
+  table.openAt(5, { kind: "file", handle: first, append: false }, ALL_RIGHTS, 0n)
+  table.openAt(6, { kind: "file", handle: mapped, append: false }, ALL_RIGHTS, 0n)
+  const fds = [
+    { parent: 5, child: 10 },
+    { parent: 6, child: 11 },
+  ]
+  const next = () => f.workers.find((worker) => worker.request.runtimeProcess?.generation === 2)
+  const arbiter = () => readArbiter(workerProcessState(main.transport).signals.arbiter).kind
+  return { f, main, sibling, first, mapped, other, locked, table, fds, next, arbiter }
+}
+
+test("explicit exec refuses a source a sibling replaced during lookup and keeps the caller running", async () => {
+  const { f, main, sibling, first, mapped, other, locked, table, fds, next, arbiter } =
+    await explicitSource()
+  const resolve = f.registry.resolve.bind(f.registry)
+  f.registry.resolve = async (...args) => {
+    const resolved = await resolve(...args)
+    expect(await sibling.dup2(other, mapped)).toBe(mapped)
+    return resolved
+  }
+  const { completion, admitted } = f.exec(main, table, request("next", fds))
+  await admitted
+  await until(() => readExecCompletion(completion) !== null, "stale source refusal")
+  expect(readExecCompletion(completion)?.result).toBe(-ProcessErrno.BADF)
+  expect(arbiter()).toBe(ArbiterState.RUNNING)
+  expect(main.worker.terminated).toBe(false)
+  expect(f.workers[1]!.terminated).toBe(false)
+  expect(next()).toBeUndefined()
+  // Rolling back the clone of /first releases none of the process's locks on it.
+  expect(await locked()).toBe(main.pid)
+  expect(await sibling.writev(mapped, [encoder.encode("alive")])).toBe(5)
+  expect(await f.readFile("/other")).toBe("alive")
+  f.registry.resolve = resolve
+  const retry = f.exec(main, table, request("next", fds))
+  await retry.admitted
+  await until(() => next() !== undefined, "explicit successor")
+  expect(readExecCompletion(retry.completion)).toBeNull()
+  expect(await locked()).toBe(main.pid)
+  next()!.emit({ type: WorkerMessageType.EXIT, code: 0 })
+  await main.exit
+})
+
+test("explicit exec binds its sources before the seal, so a later dup2 cannot redirect them", async () => {
+  const { f, main, sibling, first, mapped, other, table, fds, next, arbiter } =
+    await explicitSource()
+  const context = main.identity.contextKey
+  const firstId = f.processTable.requireProcess(context).fds.require(first).ofd.id
+  const mappedId = f.processTable.requireProcess(context).fds.require(mapped).ofd.id
+  const populate = f.processTable.populateExec.bind(f.processTable)
+  const states: number[] = []
+  f.processTable.populateExec = async (contextKey) => {
+    const snapshot = await populate(contextKey)
+    states.push(arbiter())
+    expect(await sibling.dup2(other, mapped)).toBe(mapped)
+    return snapshot
+  }
+  const { completion } = f.exec(main, table, request("next", fds))
+  await until(() => next() !== undefined, "explicit successor")
+  expect(states).toEqual([ArbiterState.RUNNING])
+  expect(readExecCompletion(completion)).toBeNull()
+  const successor = f.processTable.requireProcess(next()!.request.filesystem.contextKey).fds
+  expect(successor.require(10).ofd.id).toBe(firstId)
+  expect(successor.require(11).ofd.id).toBe(mappedId)
+  next()!.emit({ type: WorkerMessageType.EXIT, code: 0 })
+  await main.exit
+})
+
+test("a kill while explicit sources bind joins the bind and retires the unsealed successor", async () => {
+  const { f, main, table, fds, next, arbiter } = await explicitSource()
+  const binding = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  cleanup.push(() => release.resolve())
+  let successor = 0
+  f.hooks.onRequest = (req) => {
+    if (req.type !== "populateExec") return
+    successor = req.contextKey
+    binding.resolve()
+    return release.promise
+  }
+  const { completion, admitted } = f.exec(main, table, request("next", fds))
+  await binding.promise
+  expect(arbiter()).toBe(ArbiterState.RUNNING)
+  f.supervisor.kill(main.pid, 9)
+  await f.readFile("/proc/meminfo")
+  expect(f.alive(successor)).toBe(true)
+  release.resolve()
+  await admitted
+  expect(await main.exit).toMatchObject({ kind: "signaled", code: 9 })
+  await f.fs.drain()
+  expect(readExecCompletion(completion)).toBeNull()
+  expect(f.alive(successor)).toBe(false)
+  expect(next()).toBeUndefined()
+})
+
 test("exec cannot pass a lost release to a new image, but positive Worker exits still retire the backing", async () => {
   const f = await fixture(async () => 0, withheldFinalization(512))
   const main = await threadedSource(f, 1)

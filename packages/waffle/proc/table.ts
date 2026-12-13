@@ -164,6 +164,8 @@ export interface ProcessReplacement {
   admission?: ReplacementAdmission
   readonly image: ProcessImage
   request: Readonly<SpawnRequest>
+  /** `populate` binds explicit descriptors before the seal (`ReservedExec.bindsBeforeSeal`). */
+  readonly bindsBeforeSeal?: boolean
   populate(): Promise<string | null | undefined>
   publish(): Promise<void>
   readonly descriptors: DescriptorTable

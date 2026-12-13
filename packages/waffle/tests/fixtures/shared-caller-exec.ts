@@ -18,6 +18,8 @@ import { adoptPipeRuntimeRoot } from "../threads-runtime-host.js"
 import { onAbandonedTest, realGlobalWorker, swapGlobalWorker } from "../helpers/global-worker.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../vfs/runtime-bridge.js"
 import { publishHostSpawn } from "../../proc/owner/host-spawn.js"
+import { ArbiterState, readArbiter } from "../../proc/directory/arbiter.js"
+import { ImagePhase } from "../../proc/table.js"
 
 export type SharedExecMode =
   | "replace"
@@ -164,12 +166,13 @@ export async function sharedCallerExec(mode: SharedExecMode) {
                 ...reserved,
                 populate() {
                   snapshot.resolve()
-                  beforeStop?.()
                   return reserved.populate()
                 },
               }
             },
             revokeLane: async (identity) => {
+              // The page revokes the source's lane only after the seal, before its native stop.
+              if (identity.sections === sourceFilesystem?.sections) beforeStop?.()
               if (mode === "filesystem-fence" && identity.sections === sourceFilesystem?.sections) {
                 fenceEntered.resolve()
               }
@@ -350,7 +353,10 @@ export async function sharedCallerExec(mode: SharedExecMode) {
     const admittedWorker = sourceWorker
     const admittedSource = source
     const admittedRuntime = runtime
-    const originalRootPid = workerProcessState(service.transportFor(pid)!).rootPid
+    const sourceState = workerProcessState(service.transportFor(pid)!)
+    const originalRootPid = sourceState.rootPid
+    // The supervisor retires the image only once the page has finished the owner's seal.
+    const sealed = () => supervisor.get(pid)?.image.phase === ImagePhase.RETIRING
     const observer = captureProcessObserver(source.observation)
     const group = service.memoryGroupOf(pid)
     assert(group)
@@ -393,7 +399,10 @@ export async function sharedCallerExec(mode: SharedExecMode) {
         controllerStopGate.resolve()
       }
       if (lateSource) {
+        // Explicit sources bind before the seal; the acquisition held here outlasts both.
         await snapshot.promise
+        await settled(sealed)
+        assert.equal(readArbiter(sourceState.signals.arbiter).kind, ArbiterState.EXECING)
         assert.equal(targetEntries, 0)
         assert.equal(stopped.has(admittedWorker), false)
         assert.equal(service.memoryGroupOf(pid), group)

@@ -980,7 +980,13 @@ export class SharedFilesystem {
       return {
         identity,
         kernelFds,
-        populate: () => this.host.populateExec(identity.contextKey),
+        // A stale explicit source refuses the exec with the kernel's errno, as a reserve does.
+        populate: () =>
+          this.host.populateExec(identity.contextKey).catch((error: unknown) => {
+            throw isVfsErrnoError(error)
+              ? new FilesystemError(fsErrno(error), error.message)
+              : error
+          }),
         ...(attached !== undefined ? { stagedCwd: attached.stagedCwd } : {}),
         publish,
         rollback,
