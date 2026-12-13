@@ -33,7 +33,38 @@ import type { OutputStream, WorkerMessageType } from "./message-types.js"
 // The runtime Worker's request, its messages to the page, and the executor contract a guest
 // policy implements. browser/worker.ts re-exports them with the bootstrap that runs them.
 
+/** Supplied only by a private command-owner observation. */
+export interface ContinuationProbe {
+  readonly reserveSignal?: number
+  readonly failParentRewind?: boolean
+  readonly gate?: SharedArrayBuffer
+  readonly capture?: boolean
+  readonly beforeFinish?: boolean
+  readonly rewinding?: boolean
+  readonly afterGrant?: boolean
+}
+
+export interface CapturedImage {
+  readonly id: number
+  readonly arena: number
+  readonly generation: number
+  readonly top: number
+  readonly topChunk: number
+  memory: ArrayBuffer
+}
+
+export interface RestoreSource {
+  readonly control: SharedArrayBuffer
+  readonly snapshot: CapturedImage
+}
+
 export interface RuntimeWorkerRequest {
+  /** A checked command delivered by the built-in launcher, including its restored descendants. */
+  readonly continuation?: {
+    readonly executable: string
+    readonly restore?: RestoreSource
+    readonly probe?: ContinuationProbe
+  }
   readonly controlGrant: SharedControlGrant
   /** Broker-owned latest actual memory sample, never a limit or a real-time guarantee. */
   memoryObservation?: SharedArrayBuffer
@@ -79,6 +110,14 @@ export interface RuntimeWorkerRequest {
 
 export type SleepMode = "atomics" | "busy-wait"
 export type RuntimeWorkerMessage =
+  | {
+      type: typeof WorkerMessageType.PAUSE_FORK
+      point: "capture" | "beforeFinish" | "rewinding" | "afterGrant"
+      id: number
+    }
+  | { type: typeof WorkerMessageType.CAPTURE; snapshot: CapturedImage }
+  | { type: typeof WorkerMessageType.RESTORE_READY; id: number }
+  | { type: typeof WorkerMessageType.RESTORE_FAILED; id: number; errno: number; message: string }
   | WorkerProcessMessage
   | WorkerLifetimeReply
   | { type: typeof WorkerMessageType.SHARED_CONTROL_ALLOCATION; buffer: SharedArrayBuffer }

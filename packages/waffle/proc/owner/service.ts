@@ -1,6 +1,7 @@
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
-import type { ContinuationPage, OwnerContinuations } from "./continuation.js"
+import { describeFailures } from "../../core/control/error-causes.js"
+import type { Reservation, ContinuationPage, OwnerContinuations } from "./continuation/attempt.js"
 import {
   reportWorkerLifetime,
   WorkerLifetimeType,
@@ -39,7 +40,7 @@ import {
 } from "./groups.js"
 import { LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
 import { OwnerDoorbell } from "./doorbell.js"
-import { OwnerControlType, OwnerPageType } from "./message-types.js"
+import { OwnerControlType, OwnerPageType, RestoreStep } from "./message-types.js"
 import type {
   MainRegistration,
   ServiceControlMessage,
@@ -159,6 +160,7 @@ export type OwnerPageMessage = WorkerLifetimeReply | ForkFencePageMessage | Serv
 
 export interface OwnerPage {
   readonly continuation?: ContinuationPage
+  readonly restoreTransport?: true
   postMessage(message: OwnerPageMessage): void
   /** Optional host error sink when a fault notice cannot be posted; defaults to uncaught microtask throw. */
   reportError?(error: unknown): void
@@ -198,6 +200,7 @@ export class ProcessOwnerService {
   private faulted = false
   private threadSpawns?: OwnerThreadSpawns
   private continuations?: OwnerContinuations
+  private restoreTransport?: import("./continuation/transport.js").RestoreTransport
 
   constructor(
     private readonly page: OwnerPage,
@@ -385,6 +388,9 @@ export class ProcessOwnerService {
       case OwnerControlType.SIGNAL_ACK:
         this.acknowledgeSignal(message.id, message.ok, message.errno)
         return
+      case OwnerControlType.RESTORE:
+        this.restoreTransport?.receive(message.event)
+        return
       case OwnerControlType.IMAGE:
         this.register(message)
         return
@@ -535,6 +541,10 @@ export class ProcessOwnerService {
   }
 
   private register(message: MainRegistration): void {
+    if (message.restore) {
+      if (!this.restoreTransport?.attach(message, message.restore)) this.refuseImage(message)
+      return
+    }
     const root = this.roots.get(message.root)
     if (!root || !this.doorbell) {
       this.refuseImage(message)
@@ -572,6 +582,7 @@ export class ProcessOwnerService {
       ...(message.hostPrograms === undefined ? {} : { hostPrograms: message.hostPrograms }),
       ...(message.commandTransfer ? { commandTransfer: message.commandTransfer } : {}),
       ...(message.hostCommand ? { hostCommand: true } : {}),
+      ...(message.continuation ? { continuation: true } : {}),
       lane,
       ...(park ? { park } : {}),
       retired: false,
@@ -1297,11 +1308,21 @@ export class ProcessOwnerService {
   }
 
   private async reserveContinuation(image: OwnerImage, id: number, body: OwnerRequestBody) {
-    const page = this.page.continuation
     const kernel = this.kernel
-    if (!page || !kernel || !this.doorbell) return -ENOSYS
+    if (
+      !kernel ||
+      !this.doorbell ||
+      (!this.page.continuation && !(this.page.restoreTransport && image.continuation))
+    )
+      return -ENOSYS
     if (!this.continuations) {
-      const { OwnerContinuations } = await import("./continuation.ts")
+      const { OwnerContinuations, RestoreTransport } = await import("./continuation/attempt.ts")
+      const page =
+        this.page.continuation ??
+        (this.restoreTransport ??= new RestoreTransport((event) => {
+          if (!this.postPageMessage({ type: OwnerPageType.RESTORE, event }))
+            throw new OwnerFaulted()
+        }))
       this.continuations ??= new OwnerContinuations({
         kernel,
         page,
@@ -1312,7 +1333,8 @@ export class ProcessOwnerService {
           return () => this.installMain(child, message)
         },
         refuse: (registration) => this.refuseImage(registration),
-        failedCleanup: (parent, error) => this.failedContinuationCleanup(parent, error),
+        failedCleanup: (parent, attempt, error) =>
+          this.failedContinuationCleanup(parent, attempt, error),
         fault: (error) => this.faultOwner(error),
       })
     }
@@ -1328,7 +1350,11 @@ export class ProcessOwnerService {
     return this.continuations.reserve(image, id, body)
   }
 
-  private failedContinuationCleanup(parent: OwnerImage, error: Error): void {
+  private failedContinuationCleanup(
+    parent: OwnerImage,
+    attempt: Reservation,
+    error: AggregateError,
+  ): void {
     // A selected exit can still be draining output. Leave publication to its writer.
     const row = this.images.get(parent.key) === parent && this.resolveLiveImageRow(parent.key)
     if (
@@ -1340,7 +1366,16 @@ export class ProcessOwnerService {
       this.postSignalNotice(parent.root.key, { ...outcome, signal: Signal.SIGKILL })
       this.reconcileRootLifecycles(parent.root)
     }
-    this.reportFatalError(error)
+    this.postPageMessage({
+      type: OwnerPageType.RESTORE,
+      event: {
+        kind: RestoreStep.CLEANUP_FAILED,
+        attempt,
+        message: error.message,
+        primary: describeFailures([error.cause]),
+        cleanup: describeFailures(error.errors),
+      },
+    })
   }
 
   /**

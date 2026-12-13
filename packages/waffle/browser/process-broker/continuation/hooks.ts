@@ -1,0 +1,121 @@
+import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
+import type { PublicationProbe } from "../../../proc/owner/message-types.js"
+import type { ThreadParkHold } from "../threads/park.js"
+import type { WorkerImage } from "../worker-image.js"
+import type { ContinuationProbe } from "../../worker/contracts.js"
+import { commandOwners } from "../../command-owner.js"
+import type { BrowserProcessBroker } from "../../process-broker.js"
+
+export interface ContinuationAttempt {
+  readonly root: number
+  readonly sourceImage: number
+  readonly generation: number
+  readonly id: number
+  readonly pid: number
+  readonly parentPid: number
+  readonly contextKey: number
+  readonly signal: AbortSignal
+  permit(): number | undefined
+  wakeParent(): void
+  fail(error: Error): void
+  expire(): void
+  forwardReady(): void
+  terminateParent(): Promise<void>
+}
+interface ContinuationSnapshot {
+  readonly memory: ArrayBuffer
+  readonly bytes: number
+  readonly arena: number
+  readonly generation: number
+  readonly top: number
+  readonly topChunk: number
+}
+type Barrier = (attempt: ContinuationAttempt) => Promise<void> | void
+export interface ContinuationHooks {
+  diagnostic?(event: import("../../../proc/owner/service-messages.js").RestoreDiagnostic): void
+  readonly reserveSignal?: number
+  begin?(attempt: ContinuationAttempt): void
+  readonly failParentRewind?: boolean
+  readonly exitParent?: PublicationProbe
+  readonly prepare?: Barrier
+  readonly capture?: Barrier
+  readonly beforeFinish?: Barrier
+  readonly rewinding?: Barrier
+  readonly afterGrant?: Barrier
+  readonly construct?: Barrier
+  readonly post?: Barrier
+  readonly ready?: Barrier
+  snapshot?(attempt: ContinuationAttempt, snapshot: ContinuationSnapshot): Promise<void> | void
+  rollback?(attempt: ContinuationAttempt, reason: Error): Promise<void> | void
+  accepted?(attempt: ContinuationAttempt): void
+  adopt?(attempt: ContinuationAttempt): void
+  settled?(attempt: ContinuationAttempt, committed: boolean): void
+}
+
+/** Private to the command owner. A test can intercept one broker without handing it out. */
+const installed = new WeakMap<BrowserProcessBroker, ContinuationHooks>()
+export async function installContinuationHooks(
+  runtime: Parameters<typeof commandOwners.get>[0],
+  hooks: ContinuationHooks,
+) {
+  const owner = commandOwners.get(runtime)
+  if (!owner) throw new Error("unregistered runtime")
+  const { broker } = await owner()
+  if (installed.has(broker)) throw new Error("continuation hooks already installed")
+  installed.set(broker, hooks)
+  return () => {
+    if (installed.get(broker) === hooks) installed.delete(broker)
+  }
+}
+
+export function continuationHooks(broker: BrowserProcessBroker) {
+  return installed.get(broker)
+}
+
+const attempts = new WeakMap<WorkerImage, ContinuationAttempt>()
+export function watchFork(image: WorkerImage, attempt: ContinuationAttempt) {
+  attempts.set(image, attempt)
+}
+
+/** Test-only rendezvous. The guest still parks on its supervised wake sequence and
+ * remains killable. Only images with a requested barrier map this additional word. */
+export function probeFork(
+  hooks: ContinuationHooks,
+  reservations: RuntimeReservations,
+  image: WorkerImage,
+  park: ThreadParkHold,
+  events: Parameters<WorkerImage["publish"]>[3],
+): ContinuationProbe {
+  const { reserveSignal, failParentRewind, capture, beforeFinish, rewinding, afterGrant } = hooks
+  if (!capture && !beforeFinish && !rewinding && !afterGrant)
+    return { reserveSignal, failParentRewind }
+  const gate = reservations.buffer("control", {
+    kind: "fixed-buffer",
+    length: bytes(Int32Array.BYTES_PER_ELEMENT),
+  })
+  park.retainControl(reservations.charge("control", gate))
+  const word = new Int32Array(gate)
+  events.pause = ({ point, id }) => {
+    const attempt = attempts.get(image)
+    const release = () => {
+      Atomics.store(word, 0, id)
+      park.wake()
+    }
+    if (attempt?.id !== id) return release()
+    void Promise.resolve()
+      .then(() => hooks[point]?.(attempt))
+      .then(release, (error: Error) => {
+        attempt.fail(error)
+        release()
+      })
+  }
+  return {
+    gate,
+    reserveSignal,
+    failParentRewind,
+    capture: Boolean(capture),
+    beforeFinish: Boolean(beforeFinish),
+    rewinding: Boolean(rewinding),
+    afterGrant: Boolean(afterGrant),
+  }
+}

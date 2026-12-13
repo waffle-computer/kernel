@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 import { GroupAdmission } from "../browser/process-broker/group-admission.js"
-import { HeldLifetimes } from "../browser/process-broker/held-lifetimes.js"
+import { HeldLifetimes } from "../browser/process-broker/retirement/held-lifetimes.js"
 import { MemoryGroups } from "../group/state.js"
 import { bytes, SharedMemoryLedger } from "../memory/reservations.js"
 import { issuePlatform } from "../memory/platform.js"

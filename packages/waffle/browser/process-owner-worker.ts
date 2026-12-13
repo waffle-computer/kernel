@@ -6,6 +6,7 @@ import { ProcessOwnerService, type OwnerControlMessage } from "../proc/owner/ser
  * rings the doorbell.
  */
 const service = new ProcessOwnerService({
+  restoreTransport: true,
   postMessage: (message) => self.postMessage(message),
 })
 self.onmessage = (event: MessageEvent) => service.handle(event.data as OwnerControlMessage)

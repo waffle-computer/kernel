@@ -88,6 +88,8 @@ import {
   resolveSpawnSources,
   revokeProcessTargets,
   runForkCancel,
+  runContinuationReserve,
+  runContinuationFinish,
   runForkExec,
   runForkExit,
   runForkReserve,
@@ -554,6 +556,7 @@ export class WorkerProcessClient {
     parentPid: number,
     request: SpawnRequest,
     description?: WorkerSpawnDescription,
+    stage?: { readonly dropCloexec: false },
   ): OwnerSpawnPlan {
     this.admitTransfer()
     if (parentPid !== this.pid)
@@ -588,6 +591,7 @@ export class WorkerProcessClient {
         snapshot.fileActions,
         codec,
         this.options.transport.pid,
+        stage,
       )
       bindings = exact.bindings
       exportedResources = exact.resources
@@ -1158,6 +1162,31 @@ export class WorkerProcessClient {
       this.pid,
     )
   }
+  continuationReserve(
+    request: SpawnRequest,
+    dispatcher: import("../core/control/signal-restart.js").SignalDispatcherHandle,
+  ): number {
+    return runContinuationReserve(
+      this.continuationLane(false),
+      () =>
+        this.ownerRequest(this.pid, request, this.options.describeSpawn?.("process"), {
+          dropCloexec: false,
+        }),
+      dispatcher,
+    )
+  }
+
+  continuationFinish(id: number, errno: number): number {
+    return runContinuationFinish(this.continuationLane(true), id, errno)
+  }
+
+  private continuationLane(finishing: boolean) {
+    const { parkIfStopped } = this.options
+    if (!this.park || !parkIfStopped)
+      throw new ProcessError(ProcessErrno.NOTSUP, "fork requires supervised waits")
+    return { ...this.forkLaneContext(finishing), park: this.park, parkIfStopped }
+  }
+
   /** Reserve a hidden Phase 1 fork child slot and enter child VFS context in one lane request. */
   forkReserve(): number {
     return runForkReserve(this.forkLaneContext(false))

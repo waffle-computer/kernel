@@ -8,6 +8,10 @@ export type DefaultLauncherAbiSummary =
   | { readonly valid: true }
   | { readonly valid: false; readonly reason: string }
 
+/** Only explicitly prepared, checked module objects qualify. A cooperative registration
+ * of the same object still lacks the launcher's interruptible provenance. */
+export const preparedContinuations = new WeakSet<WebAssembly.Module>()
+
 const defaultLauncherSummaries = new WeakMap<WebAssembly.Module, DefaultLauncherAbiSummary>()
 
 /** Record the inspector's verdict for `module`; only `recordDefaultLauncherAbi` calls this. */

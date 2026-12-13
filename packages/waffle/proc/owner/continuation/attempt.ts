@@ -1,7 +1,7 @@
-import type { ContextKey } from "../../vfs/types.js"
-import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../../core/control/errno.js"
-import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import type { ContextKey } from "../../../vfs/types.js"
+import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../../../core/control/errno.js"
+import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../../../core/control/park-lane.js"
+import { NodeKinds } from "../../../core/node-kinds.js"
 import {
   abortDirectoryFork,
   directoryHasProcessSibling,
@@ -10,23 +10,23 @@ import {
   publishReservedDirectoryRow,
   RowPublishKind,
   type DirectoryStampUnit,
-} from "../directory.js"
-import { epochAdmits } from "../directory/arbiter.js"
-import { cancelTimeout, scheduleTimeout } from "../intrinsics.js"
-import { claimedSignalPending, SignalClaim } from "../signals.js"
+} from "../../directory.js"
+import { epochAdmits } from "../../directory/arbiter.js"
+import { cancelTimeout, scheduleTimeout } from "../../intrinsics.js"
+import { claimedSignalPending, SignalClaim } from "../../signals.js"
 import {
   FIRST_IMAGE_GENERATION,
   checkedProcessCwd,
   JobLifetime,
   ProcessError,
   type SpawnRequest,
-} from "../types.js"
-import { reserveForkChild } from "./fork.js"
-import type { LaneKernel } from "./kernel-lane.js"
-import type { MainRegistration } from "./service-messages.js"
-import { OWNER_MAX_REQUEST_ID, type OwnerRequestArea } from "./lane.js"
-import type { OwnerRequestBody } from "./request-codec.js"
-import { ResourceKind } from "./resource-kind.js"
+} from "../../types.js"
+import { reserveForkChild } from "../fork.js"
+import type { LaneKernel } from "../kernel-lane.js"
+import type { MainRegistration } from "../service-messages.js"
+import { OWNER_MAX_REQUEST_ID, type OwnerRequestArea } from "../lane.js"
+import type { OwnerRequestBody } from "../request-codec.js"
+import { ResourceKind } from "../resource-kind.js"
 import {
   buildOwnerLaunchTransport,
   checkedRequest,
@@ -37,14 +37,17 @@ import {
   ContextRelease,
   releasePreparedResources,
   runStagePhase,
+  resolveStagedCwd,
   type OwnerImage,
   type OwnerLaunchTransport,
   type OwnerRoot,
   type PreparedSpawn,
   type PreparedStage,
-} from "./spawn.js"
-import { isLogicalProcessStopped } from "./stop.js"
-import { ThreadImagePhase } from "./threads.js"
+} from "../spawn.js"
+import { isLogicalProcessStopped } from "../stop.js"
+import { ThreadImagePhase } from "../threads.js"
+
+export { RestoreTransport } from "./transport.js"
 
 const RESTORE_DEADLINE_MS = 60_000
 
@@ -53,7 +56,9 @@ function armDeadline(expire: () => void): () => void {
   return () => cancelTimeout(handle)
 }
 
-interface Reservation {
+export interface Reservation {
+  readonly parentPid: number
+  readonly rootPid: number
   readonly root: number
   readonly sourceImage: number
   readonly generation: number
@@ -72,11 +77,18 @@ export interface RestoreImage extends OwnerRequestArea {
 }
 
 interface RestoreTicket {
-  prepare(transport: OwnerLaunchTransport, request: SpawnRequest): Promise<RestoreImage>
+  prepare(
+    transport: OwnerLaunchTransport,
+    request: SpawnRequest,
+    parent: OwnerImage,
+  ): Promise<RestoreImage>
   /** Authorize construction. Only the restored leaf, never image registration, reports READY. */
-  restore(ready: () => void): void
+  restore(ready: () => void, expire: () => void): void
+  beforeObservation?(): void
+  beforePublish?(): void
   /** Sticky host record, also sampled by the directory publisher on both sides of LIVE. */
   failed(): boolean
+  failure?(): ProcessError | undefined
   /** Fence and join page attachments. The owner fences the allocated key, even before the stage reply. */
   rollback(reason: unknown): Promise<void>
   /** Take the stamp and publish the staged VFS record without launching another image. */
@@ -94,7 +106,7 @@ interface ContinuationHost {
   readonly kernel: LaneKernel
   prepareMain(root: OwnerRoot, message: MainRegistration): () => void
   refuse(image: RestoreImage): void
-  failedCleanup(parent: OwnerImage, error: Error): void
+  failedCleanup(parent: OwnerImage, attempt: Reservation, error: AggregateError): void
   fault(error: unknown): void
 }
 
@@ -153,8 +165,12 @@ function admittedBody(body: OwnerRequestBody, job: number): OwnerRequestBody {
 }
 
 function refusal(error: unknown): number {
-  if (error instanceof RangeError) return -ENOMEM
-  if (error instanceof ProcessError && error.errno === ENOMEM) return -ENOMEM
+  try {
+    if (error instanceof RangeError || (error instanceof ProcessError && error.errno === ENOMEM))
+      return -ENOMEM
+  } catch {
+    // A foreign exception may reject even a prototype or property read.
+  }
   return -EAGAIN
 }
 
@@ -178,11 +194,25 @@ class Attempt {
   constructor(
     readonly parent: OwnerImage,
     readonly id: number,
+    rootPid: number,
     private readonly child: DirectoryStampUnit,
     private readonly prepared: PreparedSpawn,
     private readonly host: ContinuationHost,
     private readonly remove: () => void,
-  ) {}
+  ) {
+    this.reservation = {
+      parentPid: parent.handle.pid,
+      rootPid,
+      root: parent.root.key,
+      sourceImage: parent.key,
+      generation: parent.generation,
+      id: this.id,
+      pid: child.pid,
+      contextKey: prepared.contextKey,
+      attachment: prepared.needsAttachment,
+    }
+  }
+  private readonly reservation: Reservation
 
   start(): Promise<Reply> {
     const { promise } = this.reply!
@@ -192,37 +222,30 @@ class Attempt {
 
   private async stage(): Promise<void> {
     const { parent, prepared, host, child } = this
-    const reservation = {
-      root: parent.root.key,
-      sourceImage: parent.key,
-      generation: parent.generation,
-      id: this.id,
-      pid: child.pid,
-      contextKey: prepared.contextKey,
-      attachment: prepared.needsAttachment,
-    }
-    this.ticket = host.page.begin(reservation, (error) => this.abort(error))
+    this.ticket = host.page.begin(this.reservation, (error) => this.abort(error))
     if (this.phase !== Phase.STAGING) return
     const stage: PreparedStage = {}
     await runStagePhase(parent, prepared, undefined, true, host, stage, { dropCloexec: false })
     if (this.phase !== Phase.STAGING) return
     if (!liveParent(parent)) return void this.retire()
     const { bindings, resources } = materializeStagedBindings(parent, prepared, stage)
+    const { effectiveCwd, publishedRequest } = resolveStagedCwd(prepared, stage.staged, true)
     const transport = buildOwnerLaunchTransport(
       parent,
       { kind: NodeKinds.DIRECTORY, ...child },
       prepared,
-      prepared.cwd,
+      effectiveCwd,
       bindings,
       resources,
     )
-    this.attaching = this.ticket.prepare(transport, prepared.request)
+    this.attaching = this.ticket.prepare(transport, publishedRequest, parent)
     const registration = await this.attaching
     this.attaching = undefined
     if (this.phase !== Phase.STAGING) return host.refuse(registration)
     this.registration = registration
     if (!liveParent(parent)) return void this.retire()
-    if (this.ticket.failed()) throw new Error("fork: child preparation failed")
+    if (this.ticket.failed())
+      throw this.ticket.failure?.() ?? new Error("fork: child preparation failed")
     this.phase = Phase.CAPTURE
     this.reply!.resolve(0)
     this.reply = undefined
@@ -243,10 +266,11 @@ class Attempt {
     this.phase = Phase.RESTORING
     try {
       const schedule = this.host.page.armDeadline ?? armDeadline
-      this.cancelDeadline = schedule(() => {
+      const expire = () => {
         if (this.phase === Phase.RESTORING) this.abort(new Error("fork: restore deadline expired"))
-      })
-      this.ticket!.restore(() => this.ready())
+      }
+      this.cancelDeadline = schedule(expire)
+      this.ticket!.restore(() => this.ready(), expire)
     } catch (error) {
       this.abort(error)
     }
@@ -268,7 +292,7 @@ class Attempt {
     if (this.phase === Phase.CLOSED || this.phase === Phase.RELEASING) return
     if (this.abandoned || !liveParent(this.parent)) return void this.retire()
     if (this.phase !== Phase.RELEASED && this.ticket?.failed())
-      return this.abort(new Error("fork: child restore failed"))
+      return this.abort(this.ticket.failure?.() ?? new Error("fork: child restore failed"))
     if (isLogicalProcessStopped(this.parent.root, this.parent.handle.pid)) return
     if (this.phase === Phase.READY) this.commit()
     if (this.phase === Phase.RELEASED && this.reply) this.close(this.result)
@@ -285,6 +309,7 @@ class Attempt {
     const install = this.host.prepareMain(parent.root, {
       ...registration,
       ...child,
+      continuation: true,
       root: parent.root.key,
       generation: FIRST_IMAGE_GENERATION,
       contextKey: prepared.contextKey,
@@ -310,14 +335,19 @@ class Attempt {
         parent.handle,
         child.slot,
         child.pid,
-        { kind: RowPublishKind.RESTORE, failed: () => ticket.failed() },
         {
+          kind: RowPublishKind.RESTORE,
+          failed: () => ticket.failed(),
+          beforeObservation: ticket.beforeObservation,
+        },
+        {
+          beforePublish: ticket.beforePublish,
           contextKey: prepared.contextKey,
           checkParent: (current) => checkLiveParent(parent, current, false),
         },
       )
     } catch (error) {
-      return this.abort(error)
+      return this.abort(ticket.failure?.() ?? error)
     }
     // LIVE is irreversible. End the attempt before registration can grant the permit.
     this.close(child.pid)
@@ -377,11 +407,14 @@ class Attempt {
       kernel: this.host.kernel,
       report: (error) => errors.push(error),
     })
-    if (!released || errors.length || !abortDirectoryFork(this.child)) {
+    if (released && !errors.length && !abortDirectoryFork(this.child))
+      errors.push(new Error("fork: reserved child identity lost during rollback"))
+    if (!released || errors.length) {
       this.close(undefined)
       return this.host.failedCleanup(
         this.parent,
-        new AggregateError(errors, "fork: abort cleanup failed"),
+        this.reservation,
+        new AggregateError(errors, "fork: abort cleanup failed", { cause: reason }),
       )
     }
     this.registration = undefined
@@ -436,7 +469,7 @@ export class OwnerContinuations {
         parent.cgroup,
         request,
       )
-      const attempt = new Attempt(parent, id, child, prepared, this.host, () =>
+      const attempt = new Attempt(parent, id, row.rootPid, child, prepared, this.host, () =>
         this.attempts.delete(parent),
       )
       this.attempts.set(parent, attempt)

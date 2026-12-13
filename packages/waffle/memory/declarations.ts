@@ -4,6 +4,7 @@ import {
   WasmImportKind,
   WasmImportModule,
   WasmValType,
+  WasmSection,
 } from "./wasm-format.ts"
 import { decodeWasmLimits, type WasmLimits } from "./limits.ts"
 import { pages, THREAD_MAX_MEMORY_PAGES, type WasmPages } from "./platform.js"
@@ -250,23 +251,8 @@ export function inspectThreadSource(data: Uint8Array): ThreadModuleDeclaration |
     fail()
   const spawns = functions.filter(isThreadSpawn)
   if (sections.has(5) || spawns.length !== 1) fail()
-  const typesReader = new Reader(sections.get(1) ?? new Uint8Array([0]))
-  const types = Array.from({ length: typesReader.u32() }, () => signature(typesReader))
-  // Every other import links against the image's ordinary Preview 1 and runtime namespaces.
+  const { types, exported } = commandSignatures(sections, functions)
   if (!matchesSignature(types[spawns[0]!.type], [WasmValType.I32], [WasmValType.I32])) fail()
-  const functionReader = new Reader(sections.get(3) ?? new Uint8Array([0]))
-  const indices = functions
-    .map((value) => value.type)
-    .concat(Array.from({ length: functionReader.u32() }, () => functionReader.u32()))
-  const exports = new Reader(sections.get(7) ?? new Uint8Array([0]))
-  const exported = new Map<string, Signature | undefined>()
-  const exportCount = exports.u32()
-  for (let index = 0; index < exportCount; index++) {
-    const name = text(exports),
-      kind = exports.byte(),
-      position = exports.u32()
-    if (kind === 0) exported.set(name, types[indices[position] ?? -1])
-  }
   if (
     !matchesSignature(exported.get("_start"), [], []) ||
     !matchesSignature(exported.get("wasi_thread_start"), [0x7f, 0x7f], [])
@@ -281,4 +267,49 @@ export function inspectThreadSource(data: Uint8Array): ThreadModuleDeclaration |
     actualMaximumPages: maximum,
     sourceMaximumPages: declaration.maximumPages,
   })
+}
+
+function commandSignatures(
+  sections: Map<number, Uint8Array>,
+  functions: readonly ThreadFunctionImport[],
+) {
+  const typesReader = new Reader(sections.get(1) ?? new Uint8Array([0]))
+  const types = Array.from({ length: typesReader.u32() }, () => signature(typesReader))
+
+  const functionReader = new Reader(sections.get(3) ?? new Uint8Array([0]))
+  const indices = functions
+    .map((value) => value.type)
+    .concat(Array.from({ length: functionReader.u32() }, () => functionReader.u32()))
+  const exports = new Reader(sections.get(7) ?? new Uint8Array([0]))
+  const exported = new Map<string, Signature | undefined>()
+  const globals = new Map<string, number>()
+  const exportCount = exports.u32()
+  for (let index = 0; index < exportCount; index++) {
+    const name = text(exports),
+      kind = exports.byte(),
+      position = exports.u32()
+    if (kind === WasmImportKind.Function) exported.set(name, types[indices[position] ?? -1])
+    if (kind === WasmImportKind.Global) globals.set(name, position)
+  }
+  return { types, exported, globals }
+}
+
+/** Reflection omits function signatures, global mutability and the start section. */
+export function inspectStaticCommand(data: Uint8Array) {
+  const sections = threadSections(data)
+  if (!sections || sections.has(WasmSection.Start)) return
+  const imported = threadImports(sections.get(WasmSection.Import))
+  if (!imported || imported.memories.length) return
+  const { exported, globals } = commandSignatures(sections, imported.functions)
+  return {
+    matches(name: string, parameters: readonly number[], results: readonly number[]) {
+      return matchesSignature(exported.get(name), parameters, results)
+    },
+    global(name: string) {
+      const index = globals.get(name)
+      const body = sections.get(WasmSection.Global)
+      if (index === undefined || !body) return
+      return { index, body: new Reader(body) }
+    },
+  }
 }

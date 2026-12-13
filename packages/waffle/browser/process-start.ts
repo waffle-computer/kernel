@@ -57,7 +57,9 @@ export interface ProcessStartRecord {
   readonly at: Partial<Record<ProcessStartStep, number>>
 }
 
-export function processStartRecord(context: ProcessLifecycle): ProcessStartRecord {
+export function processStartRecord(
+  context: Pick<ProcessLifecycle, "pid" | "parentPid" | "job" | "generation" | "request">,
+): ProcessStartRecord {
   return {
     pid: context.pid,
     parentPid: context.parentPid,

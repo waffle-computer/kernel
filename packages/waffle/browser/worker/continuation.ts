@@ -1,0 +1,273 @@
+import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
+import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
+import { resumeCommand, type Wasi } from "../../core/wasi.js"
+import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
+import { WASM_FATAL_IMPORT, WasmForkImport, WasmImportModule } from "../../memory/wasm-format.js"
+import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
+import { WorkerMessageType } from "./message-types.js"
+import {
+  atomicsLoad,
+  atomicsStore,
+  atomicsWait,
+  Int32ArrayConstructor,
+  isInstance,
+  wasmModuleImports,
+} from "../../proc/intrinsics.js"
+import { ProcessError } from "../../proc/types.js"
+import type { WorkerProcessClient } from "../../proc/worker-client.js"
+import { ContinuationFailure } from "./completion.js"
+import type { RuntimeWorkerRequest, RuntimeWorkerHost } from "./contracts.js"
+
+export const ForkError = {
+  Protocol: "fork: invalid parent protocol",
+  Capture: "fork: capture failed",
+  Exhausted: "fork: continuation arena exhausted",
+  Lost: "fork: rewind lost",
+  Closed: "fork: closed import",
+  Activation: "fork: child activation failed",
+} as const
+
+export interface Runner {
+  readonly memory: WebAssembly.Memory
+  state(): number
+  arena(): number
+  rewind(address: number): void
+  start(): void
+}
+
+export function runner(instance: WebAssembly.Instance): Runner {
+  const exports = instance.exports
+  return {
+    memory: exports.memory as WebAssembly.Memory,
+    state: exports[abi.exports.state] as () => number,
+    arena: exports[abi.exports.arena] as () => number,
+    rewind: exports[abi.exports.rewind] as (address: number) => void,
+    start: exports[abi.exports.root] as () => void,
+  }
+}
+
+export interface LiveBindings {
+  readonly wasi: Wasi
+  readonly client: WorkerProcessClient
+  readonly dispatcher: SignalDispatcher
+  readonly imports: WebAssembly.Imports
+  checkActive(): void
+}
+
+const WAITING_FOR_RELEASE = 0
+const BARRIER_CAP_MS = 60_000
+
+type Imported = (...args: number[]) => unknown
+
+/** One set of imports for the whole instance. Before grant only the restore checkpoint
+ * and resumed leaf can run. A parent with a reservation is already inside libc's fork. */
+export class CommandContinuation {
+  private injected = false
+  private image!: Runner
+  private live?: LiveBindings
+  private id?: number
+  private deferred = false
+  private result?: number
+  private depth = 0
+  private fatal?: ContinuationFailure
+  private hidden?: (resume: boolean) => number
+  private poison?: (error: ContinuationFailure) => void
+
+  constructor(
+    readonly request: RuntimeWorkerRequest,
+    readonly post: RuntimeWorkerHost["postMessage"],
+  ) {}
+
+  pause(
+    point: "capture" | "beforeFinish" | "rewinding" | "afterGrant",
+    id: number,
+    check: () => void,
+  ): void {
+    const probe = this.request.continuation?.probe
+    if (!probe?.[point] || !probe.gate) return
+    const gate = new Int32ArrayConstructor(probe.gate)
+    const park = new Int32ArrayConstructor(this.request.parkLane!)
+    atomicsStore(gate, 0, WAITING_FOR_RELEASE)
+    this.post({ type: WorkerMessageType.PAUSE_FORK, point, id })
+    for (;;) {
+      const seq = atomicsLoad(park, 0)
+      check()
+      if (atomicsLoad(gate, 0) === id) return
+      if (atomicsWait(park, 0, seq, BARRIER_CAP_MS) === "timed-out")
+        this.fail("fork: test barrier expired")
+    }
+  }
+
+  get reserved(): boolean {
+    return this.id !== undefined
+  }
+
+  imports(): WebAssembly.Imports {
+    const imports: WebAssembly.Imports = Object.create(null)
+    const entries = wasmModuleImports(this.request.module)
+    for (let i = 0; i < entries.length; i++) {
+      const { module, name } = entries[i]!
+      const namespace = (imports[module] ??= Object.create(null))
+      const proc = module === WasmImportModule.RuntimeProc
+      namespace[name] = (...args: number[]) => this.invoke(module, name, proc, args)
+    }
+    return imports
+  }
+
+  bind(instance: WebAssembly.Instance, live: LiveBindings): void {
+    this.image = runner(instance)
+    if (this.hidden) live.wasi[resumeCommand]()
+    this.live = live
+    this.hidden = undefined
+    this.poison = undefined
+  }
+
+  restore(
+    instance: WebAssembly.Instance,
+    gate: (resume: boolean) => number,
+    poison: (error: ContinuationFailure) => void,
+  ): void {
+    this.image = runner(instance)
+    this.hidden = gate
+    this.poison = poison
+  }
+
+  private invoke(module: string, name: string, proc: boolean, args: number[]): unknown {
+    if (this.fatal) throw this.fatal
+    const checkpoint = proc && name === WASM_FATAL_IMPORT
+    const resume = proc && name === WasmForkImport.Resume
+    if (this.hidden) {
+      if (checkpoint) return this.hidden(false)
+      if (resume && this.image.state() === abi.modes.NORMAL) return this.hidden(true)
+      return this.fail(ForkError.Closed)
+    }
+    if (resume) return this.resume()
+    if (this.id !== undefined && !checkpoint) this.guardCriticalEnter(proc, name, args)
+    if (proc && name === WasmForkImport.Reserve) return this.reserve()
+    const fn = this.live!.imports[module]![name] as Imported
+    this.depth++
+    try {
+      return fn(...args)
+    } finally {
+      this.depth--
+    }
+  }
+
+  private guardCriticalEnter(proc: boolean, name: string, args: number[]): void {
+    if (
+      !proc ||
+      this.deferred ||
+      name !== "signal" ||
+      args[0] !== 0 ||
+      args[1] !== RuntimeSignalMode.CRITICAL_ENTER
+    )
+      this.fail(ForkError.Protocol)
+    this.deferred = true
+  }
+
+  private reserve(): number {
+    const { client, dispatcher, checkActive } = this.live!
+    checkActive()
+    if (this.depth || dispatcher.dispatching || dispatcher.isInCriticalSection) return -ENOSYS
+    const { args, env, continuation, runtimeProcess } = this.request
+    const request = {
+      executable: continuation!.executable,
+      argv: args,
+      env,
+      cwd: runtimeProcess!.cwd,
+      exactDescriptors: true,
+      fds: [],
+      job: client.job,
+    }
+    if (!this.injected && continuation?.probe?.reserveSignal) {
+      this.injected = true
+      client.kill(client.pid, continuation.probe.reserveSignal)
+    }
+    let id: number
+    try {
+      id = client.continuationReserve(request, dispatcher)
+    } catch (error) {
+      checkActive()
+      if (isInstance(error, ProcessError) || error instanceof RangeError) {
+        dispatcher.dispatchAfterEffect()
+        return isInstance(error, ProcessError) ? -error.errno : -ENOMEM
+      }
+      throw error
+    }
+    if (id < 0) return id
+    this.id = id
+    checkActive()
+    return 0
+  }
+
+  private resume(): number {
+    if (this.result === undefined || this.image.state() !== abi.modes.NORMAL)
+      return this.fail(ForkError.Protocol)
+    this.live!.checkActive()
+    const result = this.result
+    this.result = undefined
+    this.id = undefined
+    this.deferred = false
+    return result
+  }
+
+  activationFailed(): never {
+    return this.fail(ForkError.Activation)
+  }
+
+  fail(message: string): never {
+    if (!this.fatal) {
+      this.fatal = new ContinuationFailure(message)
+      this.poison?.(this.fatal)
+    }
+    throw this.fatal
+  }
+
+  /** Reject a lost rewind or a failed capture even when Wasm caught an import exception. */
+  failure(error: unknown): unknown {
+    if (this.fatal) return this.fatal
+    if (error instanceof ContinuationFailure) return error
+    if (this.result !== undefined || this.hidden) return new ContinuationFailure(ForkError.Lost)
+    if (this.id !== undefined) return new ContinuationFailure(ForkError.Capture)
+    return error
+  }
+
+  /** A fresh child binds its waits inside the resumed leaf. A parent already has
+   * its bindings. Both drop guest wait supervision before any host-side cleanup. */
+  replay(arena: number): void {
+    this.live?.wasi[resumeCommand]()
+    try {
+      this.image.rewind(arena)
+      if (this.live) {
+        this.pause("rewinding", this.id!, this.live.checkActive)
+        if (this.request.continuation?.probe?.failParentRewind) this.fail(ForkError.Lost)
+      }
+      this.image.start()
+    } finally {
+      this.live?.wasi.descriptors.superviseKernelWaits(undefined)
+    }
+  }
+
+  async complete(exit: number | null): Promise<number | null> {
+    for (;;) {
+      if (this.fatal) throw this.fatal
+      if (this.result !== undefined) this.fail(ForkError.Lost)
+      if (exit !== null) return exit
+      const mode = this.image.state()
+      if (mode === abi.modes.NORMAL && this.id === undefined) return null
+      if (this.id === undefined || !this.deferred) this.fail(ForkError.Protocol)
+      if (mode === abi.modes.FAILED) this.fail(ForkError.Exhausted)
+      if (mode !== abi.modes.CAPTURED) this.fail(ForkError.Protocol)
+      const { capture } = await import("./capture.js")
+      const id = this.id
+      const live = this.live!
+      this.pause("capture", id, live.checkActive)
+      const { arena, result } = capture(this.image, id, live, this.post, () =>
+        this.pause("beforeFinish", id, live.checkActive),
+      )
+      this.result = result
+      this.live!.checkActive()
+      this.replay(arena)
+    }
+  }
+}

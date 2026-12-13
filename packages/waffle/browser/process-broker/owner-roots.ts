@@ -87,6 +87,7 @@ export interface OwnerRootsHost {
   pipeRegistry(rootPid: number): PipePublicationRegistry | undefined
   /** The image's `settlePorts` step, by owner image key. */
   settlePorts(key: number): void
+  restore?(event: import("../../proc/owner/service-messages.js").RestorePageMessage): void
   /** Build the image of a reserved thread; see `ProcessOwnerHostOptions.launchThread`. */
   launchThread(payload: ThreadLaunchPayload): void
   /** Precommit `FORK_EXEC` target cache owned by the broker. */
@@ -278,6 +279,7 @@ export class OwnerRoots {
         broker.retryGroupSeals()
       },
       launch: (payload) => this.receipts.receive(payload),
+      restore: (event) => broker.restore?.(event),
       launchThread: (payload) => broker.launchThread(payload),
       signalNotice: (notice) => this.handleSignalNotice(notice),
       fenceForkContext: (imageKey) =>
@@ -454,7 +456,9 @@ export class OwnerRoots {
    * A launch payload's attachment, from its image's join. Rejects when the page refuses the
    * payload as a start failure.
    */
-  private async join(payload: OwnerSpawnLaunchPayload): Promise<SpawnAttachment | undefined> {
+  private async join(
+    payload: Omit<OwnerSpawnLaunchPayload, "stamp">,
+  ): Promise<SpawnAttachment | undefined> {
     const attachment = await this.host.joins.payload(
       payload.sourceImage,
       payload.id,
@@ -718,7 +722,9 @@ export class OwnerRoots {
     filesystem: FilesystemIdentity,
     extra?: OwnerImageRegistration,
   ) {
-    const root = this.roots.get(workerProcessState(transport).rootPid)
+    const root = this.roots.get(
+      extra?.restore?.attempt.rootPid ?? workerProcessState(transport).rootPid,
+    )
     if (!root || this.failure !== undefined) return undefined
     const rootData = root.transport.data as {
       readonly ttyTable?: { readonly buffer: SharedArrayBuffer }

@@ -64,6 +64,7 @@ export type RuntimeSupervisor = Omit<
   // Embedders spawn through the process owner (`runtime.spawn`, `runtime.run`). The page's
   // adoption of the owner's admitted spawns stays private to the page.
   | "reserveAdmittedSpawn"
+  | "adoptRestored"
   | "dispose"
   | "registerOwnedJobCleanup"
   | "registerProcessQuiescence"

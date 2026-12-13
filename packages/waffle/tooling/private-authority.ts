@@ -83,7 +83,9 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker ITIMER_REAL and POSIX timer store; guests never import it.",
   "proc/owner/exact-stage.ts":
     "Process-owner Worker exact-table spawn staging; guests never import it.",
-  "proc/owner/continuation.ts":
+  "proc/owner/continuation/transport.ts":
+    "The owner Worker matches restoration channels and replies to private attempt identities.",
+  "proc/owner/continuation/attempt.ts":
     "Only the process owner stages, publishes and unwinds hidden children.",
   "proc/owner/fork.ts":
     "Process-owner Worker fork reserve/cancel/exit/exec turns; guests never import it.",
@@ -144,27 +146,6 @@ interface PayloadException {
 // here require a payload provenance explanation in docs/private-authority.md.
 export const payloadExceptions: readonly PayloadException[] = [
   {
-    file: "browser/worker.ts",
-    scope: "bootstrapAllocated.output",
-    rule: "mutable-getter",
-    expression: "data.buffer",
-    reason: "Output bytes supplied by guest-owned WASM memory, not process control memory.",
-  },
-  {
-    file: "browser/worker.ts",
-    scope: "bootstrapAllocated.write",
-    rule: "mutable-getter",
-    expression: "data.length",
-    reason: "Guest terminal output bytes, not private process or filesystem state.",
-  },
-  {
-    file: "browser/worker.ts",
-    scope: "bootstrapAllocated.post",
-    rule: "mutable-getter",
-    expression: "data.length",
-    reason: "Guest stdout/stderr bytes, not a private process control buffer.",
-  },
-  {
     file: "browser/runtime-terminals.ts",
     scope: "createRuntimeTerminalCodec.import.write",
     rule: "mutable-builtin",
@@ -217,6 +198,10 @@ export const enforcedModules = [
   "browser/worker/preview1.ts",
   "browser/worker/memory.ts",
   "browser/worker/fork-controller.ts",
+  "browser/worker/dependencies.ts",
+  "browser/worker/capture.ts",
+  "browser/worker/continuation.ts",
+  "browser/worker/restore.ts",
   "browser/worker/standalone-proc-imports.ts",
   "browser/worker/stdio.ts",
   "browser/preview1-socket.ts",

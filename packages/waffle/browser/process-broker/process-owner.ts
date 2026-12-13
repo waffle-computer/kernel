@@ -26,7 +26,7 @@ import {
   type SpawnAttachment,
 } from "../../proc/owner/attachment.js"
 import { sharedSpawnBacking } from "../../proc/owner/backing.js"
-import { OwnerControlType, OwnerPageType } from "../../proc/owner/message-types.js"
+import { OwnerControlType, OwnerPageType, RestoreStep } from "../../proc/owner/message-types.js"
 import type {
   ForkResumeTarget,
   OwnerControlMessage,
@@ -40,7 +40,7 @@ import type { PipePublicationRegistryHandle, PipeSharedHandle } from "../../proc
 import type { TtyTransferRecord } from "../../proc/tty/controller.js"
 import { ProcessErrno, ProcessError } from "../../proc/types.js"
 import { workerProcessState, type WorkerProcessTransport } from "../../proc/worker-client.js"
-import { isWorkerTtyDescriptorToken } from "../../proc/worker-pipes.js"
+import { imageRegistration } from "./threads/owner-registration.js"
 import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
 import {
   createModuleWorker,
@@ -48,6 +48,7 @@ import {
   serviceWorkerSource,
   type WorkerSource,
 } from "../worker/source.js"
+import { describeFailures } from "../../core/control/error-causes.js"
 import { postSendsOrThrows } from "../../core/worker-post.js"
 import type { SpawnLane } from "./contracts.js"
 import type { StopDrain } from "./worker-image.js"
@@ -110,6 +111,7 @@ export interface ProcessOwnerHostOptions {
   retainAlias?(original: SharedArrayBuffer, alias: SharedArrayBuffer): boolean
   reportStopFailure?(error: unknown): void
   launch(payload: OwnerLaunchPayload): void
+  restore?(event: import("../../proc/owner/service-messages.js").RestorePageMessage): void
   /**
    * Build the image of a reserved thread. It binds the reservation with `ADMIT_THREAD` carrying
    * the payload's ticket, or reports `threadFailed(ticket)` when it cannot. Absent, every
@@ -212,6 +214,8 @@ export type ImageHolder = (typeof ImageHolder)[keyof typeof ImageHolder]
 
 /** What a guest image registers beside its request area. */
 export interface OwnerImageRegistration {
+  readonly continuation?: true
+  readonly restore?: import("../../proc/owner/service-messages.js").RestoreRegistration
   readonly parkLane?: SharedArrayBuffer
   readonly onAccepted?: () => void
   readonly onSettled?: (proven: boolean) => void
@@ -581,6 +585,22 @@ export class ProcessOwnerHost {
     this.postQuietly({ type: OwnerControlType.TTY_SESSION_LEADER_EXIT, root, sessionId })
   }
 
+  restoreEvent(event: import("../../proc/owner/service-messages.js").RestoreControlMessage) {
+    const message = { type: OwnerControlType.RESTORE, event } as const
+    if (event.kind !== RestoreStep.RELEASED) return this.postQuietly(message)
+    if (this.faulted) return
+    try {
+      // Only the Worker which requested rollback can join this release. Never queue it.
+      if (!this.worker || this.exitWatch?.ready === false || this.disposed)
+        throw new Error("restore owner unavailable")
+      this.send(this.worker, message, [])
+    } catch (error) {
+      this.enterFault(
+        new ProcessOwnerFault(`process owner release failed: ${describeFailures([error])}`),
+      )
+    }
+  }
+
   /** Thread image `key` ran its start section: the owner answers its `thread-spawn` caller. */
   threadReady(key: number): void {
     this.postQuietly({ type: OwnerControlType.THREAD_READY, key })
@@ -716,14 +736,15 @@ export class ProcessOwnerHost {
     extra?: OwnerImageRegistration,
   ): { readonly key: number; readonly channel: ProcessOwnerChannel } {
     const key = this.nextKey++
+    const attempt = extra?.restore?.attempt
     const attachments = new MessageChannelConstructor()
     const kickChannel = new MessageChannelConstructor()
     if (holder === ImageHolder.GUEST) {
-      const state = workerProcessState(transport)
+      const logicalPid = attempt ? transport.pid : workerProcessState(transport).processIdentity.pid
       this.guestLanes.set(key, { area, guest: "running" })
       this.imageIdentities.set(key, {
         root,
-        logicalPid: state.processIdentity.pid,
+        logicalPid,
         pid: transport.pid,
         generation: transport.generation,
       })
@@ -731,7 +752,11 @@ export class ProcessOwnerHost {
     if (holder === ImageHolder.COMMAND) this.commandAreas.set(key, area)
     this.lanes.set(key, new OwnerLaneView(area))
     // The page end belongs to the join, not the image: image shutdown never touches it.
-    this.joins.open(key, workerProcessState(transport).rootPid, attachments.port1)
+    this.joins.open(
+      key,
+      attempt?.rootPid ?? workerProcessState(transport).rootPid,
+      attachments.port1,
+    )
     // Register the settlement witness before posting so any fault or ambiguous send settles it.
     if (extra?.onSettled) this.imageSettledHooks.set(key, extra.onSettled)
     extra?.onAccepted?.()
@@ -749,7 +774,7 @@ export class ProcessOwnerHost {
               kickPort: kickChannel.port1,
             }
           : {
-              ...this.image(key, root, transport, filesystem),
+              ...imageRegistration(key, root, transport, filesystem, extra),
               ...(holder === ImageHolder.COMMAND ? { hostCommand: true } : {}),
               lane: area.lane,
               body: area.body,
@@ -1191,35 +1216,6 @@ export class ProcessOwnerHost {
     this.options.ownerStopped?.()
   }
 
-  private image(
-    key: number,
-    root: number,
-    transport: WorkerProcessTransport,
-    filesystem: VfsIdentity,
-  ): Omit<Extract<OwnerControlMessage, { type: typeof OwnerControlType.IMAGE }>, "lane" | "body"> {
-    const ttyTransfers: number[] = []
-    for (const resource of transport.resources) {
-      if (isWorkerTtyDescriptorToken(resource) && resource.transferId !== undefined)
-        ttyTransfers.push(resource.transferId)
-    }
-    return {
-      type: OwnerControlType.IMAGE,
-      key,
-      root,
-      directory: transport.directory,
-      slot: transport.slot,
-      pid: transport.pid,
-      generation: transport.generation,
-      contextKey: filesystem.contextKey,
-      vfsLaneId: filesystem.laneId,
-      caller: filesystem.caller,
-      ...(transport.cgroup === undefined ? {} : { cgroup: transport.cgroup }),
-      ...(transport.hostPrograms === undefined ? {} : { hostPrograms: transport.hostPrograms }),
-      ...(transport.commandTransfer ? { commandTransfer: transport.commandTransfer } : {}),
-      ...(ttyTransfers.length ? { ttyTransfers } : {}),
-    }
-  }
-
   private releasePageSent(key: number): void {
     const sent = this.pageSent.get(key)
     if (!sent) return
@@ -1563,6 +1559,12 @@ export class ProcessOwnerHost {
         if (message.payload.kind === "spawn") this.retainInheritedBacking(message.payload)
         this.options.launch(message.payload)
         return
+      case OwnerPageType.RESTORE:
+        if (this.faulted || this.disposed) return
+        if (message.event.kind === RestoreStep.PREPARE)
+          this.retainInheritedBacking(message.event.payload)
+        this.options.restore?.(message.event)
+        return
       case OwnerPageType.THREAD_LAUNCH:
         if (this.faulted || this.disposed) return
         if (this.options.launchThread) this.options.launchThread(message.payload)
@@ -1751,7 +1753,9 @@ export class ProcessOwnerHost {
     )
   }
 
-  private retainInheritedBacking(payload: OwnerSpawnLaunchPayload): void {
+  private retainInheritedBacking(
+    payload: Pick<OwnerSpawnLaunchPayload, "transport" | "sourceImage">,
+  ): void {
     const sourceImage = this.ownerBackings.get(payload.sourceImage)
     // A child launched with page-charged attachment backing passes that hold on to its
     // descendants, and its image registration keeps it until all of its owner turns finish.

@@ -222,7 +222,7 @@ export class WorkerForkController {
   buildForkImports(
     fatal: () => number,
   ): Record<WasmForkImport | typeof WASM_FATAL_IMPORT, (...args: number[]) => number> {
-    // Refuse before libc suspends until the kernel can resume both images.
+    // The prepared command runner intercepts these two calls. Every other launch refuses them.
     const unsupportedContinuation = () => {
       this.assertNotLanding()
       this.options.checkActive()

@@ -1,14 +1,53 @@
 import type { ContextKey, CallerContext } from "../../vfs/types.js"
+import type { Reservation } from "./continuation/attempt.js"
+import type { DirectoryStampUnit } from "../directory.js"
 import type { PipePublicationRegistryHandle, PipeSharedHandle } from "../pipes.js"
 import type { TtyTransferRecord } from "../tty/controller.js"
 import type { CommandPrograms } from "../types.js"
-import type { OwnerControlType, OwnerPageType } from "./message-types.js"
+import type {
+  OwnerControlType,
+  OwnerPageType,
+  RestoreStep,
+  PublicationProbe,
+} from "./message-types.js"
 import type { OwnerSignalTarget } from "./signals.js"
-import type { OwnerLaunchPayload } from "./spawn.js"
+import type { OwnerLaunchPayload, OwnerSpawnLaunchPayload } from "./spawn.js"
 import type { ThreadLaunchPayload } from "./thread-spawns.js"
+
+export type RestorePayload = Omit<OwnerSpawnLaunchPayload, "stamp">
+export interface RestoreDiagnostic {
+  readonly kind: typeof RestoreStep.CLEANUP_FAILED
+  readonly attempt: Reservation
+  readonly message: string
+  readonly primary: string
+  readonly cleanup: string
+}
+export type RestorePageMessage = RestoreDiagnostic | RestoreLaunchMessage
+export type RestoreLaunchMessage = {
+  readonly attempt: Reservation
+} & (
+  | { kind: typeof RestoreStep.BEGIN | typeof RestoreStep.RESTORE | typeof RestoreStep.ACCEPTED }
+  | { kind: typeof RestoreStep.PREPARE; payload: RestorePayload }
+  | { kind: typeof RestoreStep.ADOPT; stamp: DirectoryStampUnit }
+  | { kind: typeof RestoreStep.ROLLBACK; message: string; observedFailure: boolean }
+)
+export type RestoreControlMessage = {
+  readonly attempt: Reservation
+} & (
+  | { kind: typeof RestoreStep.READY | typeof RestoreStep.EXPIRE }
+  | { kind: typeof RestoreStep.FAILED; message: string; errno: number }
+  | { kind: typeof RestoreStep.RELEASED; ok: true }
+  | { kind: typeof RestoreStep.RELEASED; ok: false; error: string }
+)
+export interface RestoreRegistration {
+  readonly attempt: Reservation
+  readonly control: SharedArrayBuffer
+  readonly exitParent?: PublicationProbe
+}
 
 /** Page to owner, on the owner Worker's own channel. */
 export type ServiceControlMessage =
+  | { readonly type: typeof OwnerControlType.RESTORE; readonly event: RestoreControlMessage }
   | { readonly type: typeof OwnerControlType.DOORBELL; readonly doorbell: SharedArrayBuffer }
   | {
       readonly type: typeof OwnerControlType.KERNEL
@@ -100,6 +139,8 @@ export type ServiceControlMessage =
     }
   | {
       readonly type: typeof OwnerControlType.IMAGE
+      readonly continuation?: true
+      readonly restore?: RestoreRegistration
       readonly key: number
       readonly root: number
       readonly directory: SharedArrayBuffer
@@ -238,6 +279,7 @@ export type PipeNoticeDisposition = "accepted" | "closed" | "rejected"
 
 /** Owner to page. */
 export type ServicePageMessage =
+  | { readonly type: typeof OwnerPageType.RESTORE; readonly event: RestorePageMessage }
   | { readonly type: typeof OwnerPageType.LAUNCH; readonly payload: OwnerLaunchPayload }
   | { readonly type: typeof OwnerPageType.THREAD_LAUNCH; readonly payload: ThreadLaunchPayload }
   | { readonly type: typeof OwnerPageType.REFUSED; readonly key: number; readonly id: number }

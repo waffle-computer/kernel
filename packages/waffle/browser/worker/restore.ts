@@ -1,0 +1,105 @@
+import { describeFailures } from "../../core/control/error-causes.js"
+import { EAGAIN, ENOMEM, SUCCESS } from "../../core/control/errno.js"
+import { awaitStartPermit, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
+import { PAGE_BYTES } from "../../memory/wasm-pages.js"
+import {
+  ArrayBufferConstructor,
+  Int32ArrayConstructor,
+  Uint8ArrayConstructor,
+  atomicsLoad,
+  atomicsCompareExchange,
+  typedArraySet,
+  wasmMemoryBuffer,
+  wasmMemoryByteLength,
+} from "../../proc/intrinsics.js"
+import { isOwnerFaulted } from "../../proc/control.js"
+import { readArena } from "./capture.js"
+import { type CommandContinuation, ForkError, runner } from "./continuation.js"
+import { ContinuationFailure } from "./completion.js"
+import type { RestoreSource } from "./contracts.js"
+import { WorkerMessageType } from "./message-types.js"
+
+function install(
+  memory: WebAssembly.Memory,
+  source: RestoreSource,
+  poison: (error: unknown, errno: number) => void,
+): void {
+  const { snapshot } = source
+  const delta = snapshot.memory.byteLength - wasmMemoryByteLength(memory)
+  if (delta < 0 || delta % PAGE_BYTES) throw new ContinuationFailure(ForkError.Lost)
+  if (delta) {
+    try {
+      memory.grow(delta / PAGE_BYTES)
+    } catch (error) {
+      poison(error, ENOMEM)
+      throw error
+    }
+  }
+  typedArraySet(
+    new Uint8ArrayConstructor(wasmMemoryBuffer(memory)),
+    new Uint8ArrayConstructor(snapshot.memory),
+  )
+  // The bootstrap request lives for the whole command. Only the installed bytes remain.
+  snapshot.memory = new ArrayBufferConstructor(0)
+  readArena(memory, snapshot.arena, snapshot.generation)
+}
+
+/** The only way out of restricted restore is through the resumed leaf, on this very stack. */
+export async function restoreCommand(
+  command: CommandContinuation,
+  source: RestoreSource,
+  activate: (instance: WebAssembly.Instance) => void,
+): Promise<number | null | undefined> {
+  const { request, post } = command
+  const { id, arena } = source.snapshot
+  const control = new Int32ArrayConstructor(source.control)
+  const park = request.parkLane!
+  const words = new Int32ArrayConstructor(park)
+  const stopped = () =>
+    atomicsLoad(control, 0) !== SUCCESS ||
+    atomicsLoad(words, ParkLaneWord.PERMIT) === PermitState.REVOKED ||
+    isOwnerFaulted(request.processOwner!.fault)
+  let granted = false
+  let activated = false
+  const poison = (error: unknown, errno: number = EAGAIN) => {
+    if (granted) return
+    if (atomicsCompareExchange(control, 0, SUCCESS, errno) !== SUCCESS) return
+    post({
+      type: WorkerMessageType.RESTORE_FAILED,
+      id,
+      errno,
+      message: describeFailures([error]),
+    })
+  }
+  try {
+    const instance = new WebAssembly.Instance(request.module, command.imports())
+    const image = runner(instance)
+    install(image.memory, source, poison)
+    command.restore(
+      instance,
+      (resume) => {
+        if (stopped()) return command.fail(ForkError.Lost)
+        if (!resume) return 0
+        readArena(image.memory, arena, source.snapshot.generation)
+        post({ type: WorkerMessageType.RESTORE_READY, id })
+        if (!awaitStartPermit(park, stopped, () => true)) return command.fail(ForkError.Lost)
+        granted = true
+        try {
+          activate(instance)
+        } catch {
+          return command.activationFailed()
+        }
+        activated = true
+        return 0
+      },
+      poison,
+    )
+    command.replay(arena)
+    if (!activated) command.fail(ForkError.Lost)
+    return await command.complete(null)
+  } catch (error) {
+    if (activated) throw command.failure(error)
+    if (granted) throw new ContinuationFailure(ForkError.Activation, { cause: error })
+    poison(command.failure(error))
+  }
+}

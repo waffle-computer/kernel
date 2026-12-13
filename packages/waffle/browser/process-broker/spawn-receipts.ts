@@ -34,7 +34,8 @@ import {
   type ProcessExit,
   type SpawnRequest,
 } from "../../proc/types.js"
-import type { SpawnReceipt } from "../../proc/worker-broker.js"
+import type { RestorePayload } from "../../proc/owner/service-messages.js"
+import type { RestoredWorker, SpawnReceipt } from "../../proc/worker-broker.js"
 import { workerProcessDirectoryId, type WorkerProcessTransport } from "../../proc/worker-client.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../vfs/runtime-bridge.js"
 import type { NetworkEgress } from "../net/outbound.js"
@@ -89,7 +90,7 @@ export interface SpawnReceiptsHost {
   /** True once the page registered `pid`: a settled receipt that admitted its child. */
   registered(pid: number): boolean
   /** The payload's launch attachment; rejects when the page refuses the payload. */
-  join(payload: OwnerSpawnLaunchPayload): Promise<SpawnAttachment | undefined>
+  join(payload: RestorePayload): Promise<SpawnAttachment | undefined>
   /** The child's endpoint for one reservation, with a lifetime cell charged to it. */
   bindPipe(reservation: PipeReservation, fdflags: SharedArrayBuffer): PipeEndpointHandle
   /** Drop a reservation that no endpoint owns. */
@@ -277,6 +278,85 @@ export class SpawnReceipts {
       ? this.admitPreset(entry).catch((error: unknown) => this.host.report(error))
       : this.dropPreset(entry)
     this.trackSettlement(entry, payload.root, remembered, settled)
+  }
+
+  /** The owner keeps all raw reservations until LIVE. Binding creates the child's
+   * private views. An abort discards those views, then the owner releases each hold. */
+  async prepareRestore(payload: RestorePayload) {
+    const { root, transport: raw, request } = payload
+    const { pid, directory } = raw
+    const joined = this.host.join(payload)
+    joined.catch(() => {})
+    const lifetime = this.host.allocateLifetime(directory, pid)
+    const transport = Object.assign(raw, { lifetime })
+    const committed = raw.resources as CommittedResource[]
+    const egress = this.host.sourceEgress?.(payload.sourceImage)
+    let staged: StagedSuccessor | undefined
+    const rollback = async () => {
+      this.host.releaseLifetime?.(lifetime)
+      if (staged) await this.host.rollback(pid, staged)
+    }
+    try {
+      const attachment = await joined
+      transport.resources = joinSpawnResources(
+        committed,
+        attachment,
+        (reservation, flags) => this.host.bindPipe(reservation, flags),
+        transport.bindings,
+      )
+      staged = await this.attach(payload, transport)
+      transport.data = {
+        ...attachment?.data,
+        ...(transport.data as object),
+        filesystem: staged.identity,
+      }
+    } catch (error) {
+      await rollback()
+      throw error
+    }
+    const adopt = (
+      stamp: DirectoryStampUnit,
+      restored: RestoredWorker,
+      stop: () => Promise<void>,
+    ) => {
+      const entry: SpawnReceived = {
+        kind: "spawn",
+        pid,
+        payload: { ...payload, stamp },
+        transport,
+        egress,
+        committed,
+        reservations: new Set(),
+        ttyTransfers: new Set(),
+        processCollected: false,
+        released: false,
+        abandoned: false,
+      }
+      this.recordReceived(root, pid)
+      this.received.set(pid, entry)
+      this.byPid.set(pid, entry)
+      const settled = this.host.admit(transport, request, {
+        attached: Promise.resolve(),
+        restored,
+        open: () => this.host.open() && !entry.abandoned,
+        registered: () => {
+          this.host.holdEgress?.(pid, egress)
+          staged!.publish()
+        },
+        rollback: async () => {
+          await stop()
+          await rollback()
+        },
+        installFinalizer: (finalizer) => {
+          entry.finalizer = finalizer
+        },
+        settleStamp: () => this.settleStamp(entry),
+        untrack: () => this.untrack(entry),
+      })
+      this.trackSettlement(entry, root, false, settled)
+      return settled
+    }
+    return { transport, egress, adopt, rollback }
   }
 
   private receiveSpawn(payload: OwnerSpawnLaunchPayload): void {
@@ -781,7 +861,7 @@ export class SpawnReceipts {
   }
 
   private async attach(
-    payload: OwnerSpawnLaunchPayload,
+    payload: RestorePayload,
     transport: WorkerProcessTransport,
   ): Promise<StagedSuccessor> {
     const template = this.host.template(payload.root)

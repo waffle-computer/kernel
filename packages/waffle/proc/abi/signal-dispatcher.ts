@@ -57,6 +57,10 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     return this.guestDispatch !== undefined && this.options.signalView() !== undefined
   }
 
+  get dispatching(): boolean {
+    return this.hostDispatchDepth !== 0
+  }
+
   get isInCriticalSection(): boolean {
     return this.criticalDepth > 0
   }

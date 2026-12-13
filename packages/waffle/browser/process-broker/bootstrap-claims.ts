@@ -27,6 +27,23 @@ export function claimBootstrapCapabilities<
   claim: SharedArrayBuffer,
   records: BootstrapCapabilities<Filesystem, Outcome>,
 ): BootstrapCapabilities<Claimed<Filesystem>, Claimed<Outcome>> {
+  const outcome = records.outcome
+  const diagnostic = outcome.type === "outcome-cell" && outcome.diagnostic
+  return {
+    ...claimImageCapabilities(claim, records),
+    outcome: {
+      ...outcome,
+      ...(diagnostic ? { diagnostic: { ...diagnostic, bootstrapClaim: claim } } : {}),
+      bootstrapClaim: claim,
+    },
+  }
+}
+
+/** A restored Worker acquires its outcome from the directory only after the grant. */
+export function claimImageCapabilities<Filesystem extends object>(
+  claim: SharedArrayBuffer,
+  records: { filesystem: Filesystem; runtimeProcess: WorkerProcessTransport },
+) {
   const stamp = <T extends object>(record: T): Claimed<T> => ({ ...record, bootstrapClaim: claim })
   const endpoint = (handle: PipeEndpointHandle) =>
     stamp(handle.registry ? { ...handle, registry: stamp(handle.registry) } : handle)
@@ -37,7 +54,6 @@ export function claimBootstrapCapabilities<
     return value
   }
   const transport = records.runtimeProcess
-  const outcome = records.outcome
   return {
     filesystem: stamp(records.filesystem),
     runtimeProcess: stamp({
@@ -45,11 +61,6 @@ export function claimBootstrapCapabilities<
       resources: transport.resources.map(token),
       data: claimedData(transport.data, stamp),
     }),
-    outcome: stamp(
-      outcome.type === "outcome-cell" && outcome.diagnostic
-        ? { ...outcome, diagnostic: stamp(outcome.diagnostic) }
-        : outcome,
-    ),
   }
 }
 

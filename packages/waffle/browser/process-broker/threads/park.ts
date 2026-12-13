@@ -30,6 +30,7 @@ export class ThreadParkHold {
   readonly sab: SharedArrayBuffer
   readonly view: Int32Array
   private readonly charge: BufferCharge | undefined
+  private readonly additional: BufferCharge[] = []
   private readonly holds = new Set<ThreadParkRecipient>()
   private pinnedSab: SharedArrayBuffer | undefined
   private deferred = false
@@ -68,6 +69,15 @@ export class ThreadParkHold {
     }
   }
 
+  /** A separate fixed control sent only alongside this park lane. Every mapper is
+   * already retained here. Charge it separately against the same unmapping proofs. */
+  retainControl(charge: BufferCharge | undefined): void {
+    if (!charge) return
+    if (this.exposed) charge.expose()
+    charge.defer()
+    this.additional.push(charge)
+  }
+
   /** Increment and notify this Worker's park word. */
   wake(): void {
     Atomics.add(this.view, 0, 1)
@@ -91,6 +101,7 @@ export class ThreadParkHold {
     if (this.exposed || this.released) return
     this.exposed = true
     this.charge?.expose()
+    for (const held of this.additional) held.expose()
   }
 
   /** Settle any managed recipient hold (`proven === false` records permanent unproven debt). */
@@ -102,6 +113,7 @@ export class ThreadParkHold {
       this.unprovenDebt = true
       this.deferred = false
       this.charge?.unproven()
+      for (const held of this.additional) held.unproven()
       this.pinnedSab = undefined
       this.onRetired?.(this)
       return
@@ -152,6 +164,10 @@ export class ThreadParkHold {
       this.charge?.undefer()
     }
     if (!this.exposed) this.charge?.release()
+    for (const held of this.additional) {
+      held.undefer()
+      if (!this.exposed) held.release()
+    }
     this.onRetired?.(this)
   }
 }
