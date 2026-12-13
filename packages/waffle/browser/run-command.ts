@@ -11,7 +11,7 @@ import {
   type CommandOwner,
 } from "./command-owner.js"
 import { controlLoad } from "../proc/control.js"
-import { directoryJob, findDirectoryProcess } from "../proc/directory.js"
+import { CommandLeaderWaiter, type Leader } from "./process-broker/retirement/command-leader.js"
 import type { PipeEndpoint } from "../proc/pipes.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
 import { readOutcome } from "../proc/outcome.js"
@@ -96,11 +96,6 @@ class Capture {
   }
 }
 
-interface Leader {
-  readonly job: number
-  readonly state: ReturnType<typeof directoryJob>
-}
-
 function createHostTerminalCodec(
   baseCodec: WorkerDescriptorCodec,
   hostTerminalSlave: Stream,
@@ -137,6 +132,7 @@ class Command {
   private owner?: BrowserProcessBroker
   private terminalLease?: HostTerminalSpawnLease
   private activeLeader?: Leader
+  private waiter?: CommandLeaderWaiter
   private jobStopped = false
   private input?: CommandInput
   private outputTask?: Promise<void>
@@ -149,6 +145,7 @@ class Command {
     private readonly executable: string,
     private readonly options: CommandOptions,
     private readonly stopped: AbortSignal,
+    private readonly wait: typeof atomicsWaitAsync,
   ) {
     this.stdout = new Capture(options.stdout)
     this.stderr = new Capture(options.stderr)
@@ -203,7 +200,11 @@ class Command {
     const sig = checkedSignal(signal)
     const leader = await this.leader.promise
     if (!leader || this.settled || this.runtime.disposed || !this.root) return
-    if (leader.state.outcome.valid() && controlLoad(leader.state.pending) > 0)
+    if (
+      "outcome" in leader.state &&
+      leader.state.outcome.valid() &&
+      controlLoad(leader.state.pending) > 0
+    )
       await this.owner?.killJob(leader.job, sig)
   }
 
@@ -217,6 +218,8 @@ class Command {
       return { exit, stdout: this.stdout.result(), stderr: this.stderr.result() }
     } finally {
       this.settled = true
+      this.waiter?.release()
+      this.waiter = undefined
       this.leader.resolve(undefined)
       this.stopped.removeEventListener("abort", this.stop)
       this.disposeSignal.removeEventListener("abort", this.dispose)
@@ -427,6 +430,7 @@ class Command {
       }
       // The page is the command image's producer: it publishes on the image's own lane and
       // waits on its directory, as a guest does. No message carries the spawn.
+      this.waiter = new CommandLeaderWaiter(root)
       pid = await owner.commandSpawn(root, (processOwner) => {
         const client = new WorkerProcessClient({
           transport: root,
@@ -445,9 +449,7 @@ class Command {
     }
     if (writer && stdin !== undefined && stdin !== "closed")
       this.input = new CommandInput(writer, stdin, this.failIO)
-    const state = findDirectoryProcess(root, pid)
-    if (!state) throw new Error("Command leader was not published")
-    return { job: state.job, state: directoryJob(root.directory, state.jobSlot, state.job) }
+    return this.waiter.bind(pid)
   }
 
   private openHostTerminalSlave(stdin: CommandOptions["stdin"]): Stream | undefined {
@@ -521,7 +523,7 @@ class Command {
 
   /** Reads the leader's outcome once it has one, stopping the rest of its tree when asked to. */
   private leaderExit(leader: Leader): ProcessExit | null {
-    const exit = readOutcome(leader.state.outcome)
+    const exit = "outcome" in leader.state ? readOutcome(leader.state.outcome) : leader.state
     if (exit && this.options.onLeaderExit === CommandLeaderExit.STOP) this.stop()
     return exit
   }
@@ -554,7 +556,7 @@ class Command {
         if (exit) return exit
         throw new Error("Command leader retired without an outcome")
       }
-      await atomicsWaitAsync(wake, 0, expected).value
+      await this.wait(wake, 0, expected).value
     }
   }
 
@@ -571,7 +573,7 @@ class Command {
         if (!leader || exit) return exit
         throw new Error("Command leader retired without an outcome")
       }
-      await atomicsWaitAsync(wake, 0, expected).value
+      await this.wait(wake, 0, expected).value
     }
   }
 }
@@ -581,8 +583,9 @@ export function runCommand(
   executable: string,
   options: CommandOptions,
   stopped: AbortSignal,
+  wait = atomicsWaitAsync,
 ) {
-  const command = new Command(runtime, executable, options, stopped)
+  const command = new Command(runtime, executable, options, stopped, wait)
   return {
     result: command.execute(),
     signal: (signal: ProcessSignal) => command.signal(signal),
