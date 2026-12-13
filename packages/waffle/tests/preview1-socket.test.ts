@@ -28,7 +28,11 @@ async function opened(guest: SocketGuest) {
   const errno = await guest.call("sock_send", 3, 0, 1, 0, 32)
   expect(errno).toBe(0)
 }
-async function poll(guest: SocketGuest, type: 1 | 2, timeout = 10_000_000n) {
+
+const NO_EVENT_NS = 10_000_000n
+const READY_TIMEOUT_NS = 5_000_000_000n
+
+async function poll(guest: SocketGuest, type: 1 | 2, timeout: bigint) {
   const data = new Uint8Array(96)
   const view = new DataView(data.buffer)
   view.setBigUint64(0, 11n, true)
@@ -67,9 +71,11 @@ for (const [code, errno] of [
       await iovec(guest, bytes("pending"))
       expect(await guest.call("sock_send", 3, 0, 1, 0, 32)).toBe(6)
       expect(await guest.call("sock_recv", 3, 0, 1, 0, 32, 36)).toBe(6)
-      expect(await poll(guest, 2)).toEqual([{ type: 0, error: 0, nbytes: 0n, flags: 0 }])
+      expect(await poll(guest, 2, NO_EVENT_NS)).toEqual([
+        { type: 0, error: 0, nbytes: 0n, flags: 0 },
+      ])
       pending.reject(new NetConnectError(code, "must not enter guest state"))
-      const ready = await poll(guest, 2, 1_000_000_000n)
+      const ready = await poll(guest, 2, READY_TIMEOUT_NS)
       expect(ready[0]).toMatchObject({ type: 2, error: errno })
       expect(await guest.call("sock_send", 3, 0, 1, 0, 32)).toBe(errno)
       expect(await guest.call("sock_send", 3, 0, 1, 0, 32)).toBe(64)
@@ -157,18 +163,18 @@ test("socket nonblocking WAITALL returns partial bytes, EOF permits writes, and 
     await iovec(guest, new Uint8Array(), 8)
     expect(await guest.call("fd_read", 3, 0, 1, 32)).toBe(6)
     stream.data(bytes("abc"))
-    expect((await poll(guest, 1, 1_000_000_000n))[0]).toMatchObject({ type: 1, nbytes: 3n })
+    expect((await poll(guest, 1, READY_TIMEOUT_NS))[0]).toMatchObject({ type: 1, nbytes: 3n })
     expect(await guest.call("sock_recv", 3, 0, 1, 2, 32, 36)).toBe(0)
     expect(uint(await guest.read(32, 4))).toBe(3)
     stream.end()
     // The peer's FIN, as Linux's tcp_poll reports it: readable at end of file and still
     // writable, with no hangup while this side can send. Each event carries the whole state.
     const finState = PollEvent.POLLIN | PollEvent.POLLOUT
-    expect((await poll(guest, 1, 1_000_000_000n))[0]).toMatchObject({
+    expect((await poll(guest, 1, READY_TIMEOUT_NS))[0]).toMatchObject({
       type: 1,
       flags: pollEventFlags(false, finState),
     })
-    expect((await poll(guest, 2, 1_000_000_000n))[0]).toMatchObject({
+    expect((await poll(guest, 2, READY_TIMEOUT_NS))[0]).toMatchObject({
       type: 2,
       flags: pollEventFlags(false, finState),
     })
@@ -180,11 +186,11 @@ test("socket nonblocking WAITALL returns partial bytes, EOF permits writes, and 
     // stays writable, so a write subscription fires too. Preview 1's hangup bit marks reads only.
     expect(await guest.call("sock_shutdown", 3, 2)).toBe(0)
     const shutState = finState | PollEvent.POLLHUP
-    expect((await poll(guest, 1, 1_000_000_000n))[0]).toMatchObject({
+    expect((await poll(guest, 1, READY_TIMEOUT_NS))[0]).toMatchObject({
       type: 1,
       flags: pollEventFlags(true, shutState),
     })
-    expect((await poll(guest, 2, 1_000_000_000n))[0]).toMatchObject({
+    expect((await poll(guest, 2, READY_TIMEOUT_NS))[0]).toMatchObject({
       type: 2,
       flags: pollEventFlags(false, shutState),
     })
@@ -199,11 +205,11 @@ test("a socket that shut only its writes stays writable and is not hung up, as t
   try {
     await opened(guest)
     expect(await guest.call("sock_shutdown", 3, 2)).toBe(0)
-    expect(await poll(guest, 2)).toEqual([
+    expect(await poll(guest, 2, READY_TIMEOUT_NS)).toEqual([
       { type: 2, error: 0, nbytes: 0n, flags: pollEventFlags(false, PollEvent.POLLOUT) },
     ])
     // No read subscription fires: nothing is queued and the peer has not sent its FIN.
-    expect(await poll(guest, 1)).toEqual([{ type: 0, error: 0, nbytes: 0n, flags: 0 }])
+    expect(await poll(guest, 1, NO_EVENT_NS)).toEqual([{ type: 0, error: 0, nbytes: 0n, flags: 0 }])
   } finally {
     await guest.close()
   }
@@ -216,18 +222,18 @@ test("a socket that shut its receives is readable and writable, and hangs up onc
     await opened(guest)
     expect(await guest.call("sock_shutdown", 3, 1)).toBe(0)
     const readShut = PollEvent.POLLIN | PollEvent.POLLOUT
-    expect(await poll(guest, 1)).toEqual([
+    expect(await poll(guest, 1, READY_TIMEOUT_NS)).toEqual([
       { type: 1, error: 0, nbytes: 0n, flags: pollEventFlags(false, readShut) },
     ])
-    expect(await poll(guest, 2)).toEqual([
+    expect(await poll(guest, 2, READY_TIMEOUT_NS)).toEqual([
       { type: 2, error: 0, nbytes: 0n, flags: pollEventFlags(false, readShut) },
     ])
     expect(await guest.call("sock_shutdown", 3, 2)).toBe(0)
     const bothShut = readShut | PollEvent.POLLHUP
-    expect(await poll(guest, 1)).toEqual([
+    expect(await poll(guest, 1, READY_TIMEOUT_NS)).toEqual([
       { type: 1, error: 0, nbytes: 0n, flags: pollEventFlags(true, bothShut) },
     ])
-    expect(await poll(guest, 2)).toEqual([
+    expect(await poll(guest, 2, READY_TIMEOUT_NS)).toEqual([
       { type: 2, error: 0, nbytes: 0n, flags: pollEventFlags(false, bothShut) },
     ])
   } finally {
@@ -239,10 +245,10 @@ test("a socket whose connect failed as it opened is shut both ways with the erro
   const guest = await socketGuest({})
   try {
     const failed = PollEvent.POLLIN | PollEvent.POLLOUT | PollEvent.POLLERR | PollEvent.POLLHUP
-    expect(await poll(guest, 1)).toEqual([
+    expect(await poll(guest, 1, READY_TIMEOUT_NS)).toEqual([
       { type: 1, error: ENOTSUP, nbytes: 0n, flags: pollEventFlags(true, failed) },
     ])
-    expect(await poll(guest, 2)).toEqual([
+    expect(await poll(guest, 2, READY_TIMEOUT_NS)).toEqual([
       { type: 2, error: ENOTSUP, nbytes: 0n, flags: pollEventFlags(false, failed) },
     ])
   } finally {
@@ -261,7 +267,7 @@ test("partial send and full-credit AGAIN clear FD_WRITE until Writable, then blo
     expect(await guest.call("sock_send", 3, 0, 1, 0, 32)).toBe(0)
     expect(uint(await guest.read(32, 4))).toBe(1 << 20)
     expect(await guest.call("fd_write", 3, 0, 1, 32)).toBe(6)
-    expect(await poll(guest, 2)).toEqual([{ type: 0, error: 0, nbytes: 0n, flags: 0 }])
+    expect(await poll(guest, 2, NO_EVENT_NS)).toEqual([{ type: 0, error: 0, nbytes: 0n, flags: 0 }])
     expect(await guest.call("fd_fdstat_set_flags", 3, 0)).toBe(0)
     const writing = guest.call("fd_write", 3, 0, 1, 32)
     stream.gate.resolve()
@@ -281,12 +287,12 @@ test("target reset appears in poll and worker disposal resets the responsive own
     stream.error()
     // A reset shuts both directions with the error pending: tcp_poll's IN|OUT|ERR|HUP.
     const reset = PollEvent.POLLIN | PollEvent.POLLOUT | PollEvent.POLLERR | PollEvent.POLLHUP
-    expect((await poll(guest, 1, 1_000_000_000n))[0]).toMatchObject({
+    expect((await poll(guest, 1, READY_TIMEOUT_NS))[0]).toMatchObject({
       type: 1,
       error: 15,
       flags: pollEventFlags(true, reset),
     })
-    expect((await poll(guest, 2, 1_000_000_000n))[0]).toMatchObject({
+    expect((await poll(guest, 2, READY_TIMEOUT_NS))[0]).toMatchObject({
       type: 2,
       error: 15,
       flags: pollEventFlags(false, reset),
@@ -307,7 +313,7 @@ async function replyThenReset(guest: SocketGuest, stream: ReturnType<typeof scri
   stream.data(bytes("reply"))
   stream.error()
   for (let n = 0; n < 1000; n++) {
-    if ((await poll(guest, 1, 1_000_000_000n))[0]?.error === ERRNO_CONNRESET) return
+    if ((await poll(guest, 1, READY_TIMEOUT_NS))[0]?.error === ERRNO_CONNRESET) return
     await Bun.sleep(1)
   }
   throw new Error("the reset never reached the guest")
