@@ -36,6 +36,7 @@ import {
 } from "../../../tools/program-optimize.ts"
 import { anonymousPipeOutput, HostCwd, NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
 import {
+  verifyLibcFixtureStartup,
   verifyLinkedInventoryArtifacts,
   verifyWasiCommandStartupInventory,
 } from "../../../tools/wasi-command-startup-inventory.ts"
@@ -1467,6 +1468,7 @@ async function runSetupPhase(): Promise<void> {
   if (fixtures === root) await buildFixtures()
   else console.log(`Using cached wasi-libc fixtures: ${fixtures}`)
   verifyRustSysrootBundle(fixtures)
+  verifyLibcFixtureStartup(fixtures, cachedFixtureFiles())
   await runOwnedToolOp({
     kind: "verify-inventory",
     artifacts: [

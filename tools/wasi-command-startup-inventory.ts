@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { basename, resolve } from "node:path"
+import { wasmFunctionImports } from "./wasm-function-imports.ts"
+import * as wasmFormat from "./wasm-format.ts"
 import {
   verifyStandaloneWasiModule,
   verifyWasiGuest,
@@ -80,6 +82,14 @@ export interface StandaloneStockWasiRoute extends BaseStartupRoute {
   readonly reason: string
 }
 
+/** A test link without cwd startup. It can still use Waffle's process or socket imports. */
+interface FixtureControlRoute extends BaseStartupRoute {
+  readonly status: "fixture-control"
+  readonly packageName: "waffle"
+  readonly target?: WasiTarget
+  readonly reason: string
+}
+
 export interface NonWasiRuntimeRoute extends BaseStartupRoute {
   readonly status: "non-wasi-runtime"
   readonly reason: string
@@ -94,6 +104,7 @@ export interface BlockedSourceDraftRoute extends BaseStartupRoute {
 
 export type WasiCommandStartupRoute =
   | SharedCrtRoute
+  | FixtureControlRoute
   | PendingCutoverRoute
   | BlockedSourceDraftRoute
   | StandaloneStockWasiRoute
@@ -115,7 +126,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     id: "waffle-proof-c-command-cwd",
     packageName: "waffle",
     producer: "c-command",
-    commands: ["command-cwd-c"],
+    commands: ["command-cwd-c", "command-cwd-c-opt"],
     buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
@@ -126,21 +137,37 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     id: "waffle-libc-posix-wiring-fixture",
     packageName: "waffle",
     producer: "c-command",
-    commands: ["libc-posix-wiring"],
+    commands: [
+      "libc-posix-wiring",
+      "libc-proc",
+      "libc-pipe-fstat",
+      "libc-descriptor-io",
+      "libc-socket-poll",
+      "libc-socket-unconnected",
+      "libc-socket-refused-connect",
+      "libc-poll-fd-state",
+    ],
     buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: [
       "packages/waffle/tests/fixtures/libc-posix-wiring.c",
+      "packages/waffle/tests/fixtures/libc-proc.c",
+      "packages/waffle/tests/fixtures/libc-pipe-fstat.c",
+      "packages/waffle/tests/fixtures/libc-descriptor-io.c",
+      "packages/waffle/tests/fixtures/libc-socket-poll.c",
+      "packages/waffle/tests/fixtures/libc-socket-unconnected.c",
+      "packages/waffle/tests/fixtures/libc-socket-refused-connect.c",
+      "packages/waffle/tests/fixtures/libc-poll-fd-state.c",
       "packages/waffle/tests/fixtures/libc-fixture.h",
     ],
-    note: "Linux-compatible libc fixture compared with native output on Waffle Workers.",
+    note: "The native comparison suite links each command with shared startup and adds process and socket objects as needed.",
   },
   {
     id: "waffle-proof-rust-command-cwd",
     packageName: "waffle",
     producer: "rust-command",
-    commands: ["command-cwd-rust"],
+    commands: ["command-cwd-rust", "command-cwd-rust-opt"],
     buildRoute: "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
@@ -155,6 +182,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     buildRoute: "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
+    target: WASI_THREADS_TARGET,
     sourceFiles: ["packages/waffle/tests/fixtures/threads.rs"],
     note: "Pinned Rust 1.98.1 std::thread fixture linked against the Waffle threads sysroot's CRT + waffle-command-cwd.o, for the default launcher's thread images.",
   },
@@ -166,6 +194,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     buildRoute: "packages/waffle/scripts/build-c-thread-fixture.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
+    target: WASI_THREADS_TARGET,
     sourceFiles: ["packages/waffle/tests/fixtures/threads-c.c"],
     note: "C pthread fixture linked against the Waffle threads sysroot's CRT + waffle-command-cwd.o, with its exact imports checked, for the default launcher's thread images.",
   },
@@ -177,6 +206,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     buildRoute: "packages/waffle/tests/pthread-conformance/build.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
+    target: WASI_THREADS_TARGET,
     sourceFiles: [
       "packages/waffle/tests/pthread-conformance/sync.c",
       "packages/waffle/tests/pthread-conformance/io.c",
@@ -202,7 +232,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     packageName: "waffle",
     producer: "c-command",
     commands: ["abort-command"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    buildRoute: "packages/waffle/tests/signal-libc-tooling.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: ["packages/waffle/tests/fixtures/abort-guest.c"],
@@ -212,8 +242,16 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     id: "waffle-libc-fork-s2q",
     packageName: "waffle",
     producer: "c-command",
-    commands: ["libc-fork-s2q"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    commands: [
+      "libc-fork-s2q",
+      "libc-fork-s2q-O0",
+      "libc-fork-s2q-O0-opt",
+      "libc-fork-s2q-O2",
+      "libc-fork-s2q-O2-opt",
+      "libc-fork-s2q-Oz-lto",
+      "libc-fork-s2q-Oz-lto-opt",
+    ],
+    buildRoute: "packages/waffle/tests/fork-libc-tooling.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: [
@@ -226,28 +264,33 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     id: "waffle-libc-fork-start-command",
     packageName: "waffle",
     producer: "c-command",
-    commands: ["libc-fork-start-command"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    commands: ["libc-fork-start-command", "libc-fork-proc", "libc-fork-self", "procfs-comm"],
+    buildRoute: "packages/waffle/tests/fork-libc-tooling.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: [
       "packages/waffle/tests/fixtures/libc-fork-start-command.c",
+      "packages/waffle/tests/fixtures/libc-fork-proc.c",
+      "packages/waffle/tests/fixtures/libc-fork-self.c",
+      "packages/waffle/tests/fixtures/procfs-comm.c",
       "packages/waffle/tests/fixtures/libc-fixture.h",
     ],
-    note: "Git start_command-shaped E2E fork fixture linked with waffle-command-cwd.o, waffle-process.o, waffle-locks.o, and waffle-fork.o.",
+    note: "The fork command and its process fixtures link shared startup, process, lock and fork objects.",
   },
   {
     id: "waffle-libc-sockets",
     packageName: "waffle",
     producer: "c-fixture",
-    commands: ["libc-sockets", "libc-udp", "libc-udp-egress"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    commands: ["libc-sockets", "libc-udp", "libc-udp-egress", "libc-dns", "libc-udp-relay"],
+    buildRoute: "packages/waffle/tooling/libc/socket-fixtures.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: [
       "packages/waffle/tests/fixtures/libc-sockets.c",
       "packages/waffle/tests/fixtures/libc-udp.c",
       "packages/waffle/tests/fixtures/libc-udp-egress.c",
+      "packages/waffle/tests/fixtures/libc-dns.c",
+      "packages/waffle/tests/fixtures/libc-udp-relay.c",
     ],
     note: "Compiled C POSIX stream and datagram socket suites, and the external UDP egress client, linked with waffle-command-cwd.o, waffle-process.o, and waffle-sockets.o.",
   },
@@ -256,7 +299,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     packageName: "waffle",
     producer: "c-fixture",
     commands: ["s1b-signal-dispatch"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    buildRoute: "packages/waffle/tests/signal-libc-tooling.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: ["packages/waffle/tests/fixtures/s1b-signal-dispatch.c"],
@@ -267,7 +310,7 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     packageName: "waffle",
     producer: "c-fixture",
     commands: ["s2a-sigchld-waitid"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    buildRoute: "packages/waffle/tests/signal-libc-tooling.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: ["packages/waffle/tests/fixtures/s2a-sigchld-waitid.c"],
@@ -289,11 +332,189 @@ export const WASI_COMMAND_STARTUP_INVENTORY: readonly WasiCommandStartupRoute[] 
     packageName: "waffle",
     producer: "c-fixture",
     commands: ["s3-timers-sleep"],
-    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    buildRoute: "packages/waffle/tests/signal-libc-tooling.ts",
     status: "shared-crt",
     linkedAdmission: "waffle-command-cwd.o",
     sourceFiles: ["packages/waffle/tests/fixtures/s3-timers-sleep.c"],
     note: "Compiled C S3 ITIMER_REAL, POSIX timer_*, SI_TIMER coexistence/overruns, interruptible clock_nanosleep/nanosleep/sleep/usleep, and execv timer semantics parity fixture linked with waffle-command-cwd.o and waffle-process.o.",
+  },
+  {
+    id: "waffle-libc-process",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: [
+      "libc-process",
+      "process-groups",
+      "tty-libc",
+      "job-control-shell",
+      "libc-posix-spawn-exec",
+      "libc-spawn-startup-obs",
+    ],
+    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: [
+      "packages/waffle/tests/fixtures/libc-process.c",
+      "packages/waffle/tests/fixtures/process-groups-guest.c",
+      "packages/waffle/tests/fixtures/tty-libc-guest.c",
+      "packages/waffle/tests/fixtures/job-control-shell.c",
+      "packages/waffle/tests/fixtures/libc-posix-spawn-exec.c",
+      "packages/waffle/tests/fixtures/libc-spawn-startup-obs.c",
+    ],
+    note: "Process, terminal and spawn commands link the process object and shared cwd startup.",
+  },
+  {
+    id: "waffle-tty-rust-layout",
+    packageName: "waffle",
+    producer: "rust-fixture",
+    commands: ["tty-rust-layout"],
+    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: ["packages/waffle/tests/fixtures/tty-rust-layout.rs"],
+    note: "The Rust terminal layout probe links the plain command startup object.",
+  },
+  {
+    id: "waffle-kill-only-cwd",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["kill-only-cwd"],
+    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: ["packages/waffle/tooling/test-wasi-libc.ts"],
+    note: "The generated kill probe adds shared startup to the process link.",
+  },
+  {
+    id: "waffle-libc-device-plain",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["libc-device-plain"],
+    buildRoute: "packages/waffle/tooling/libc/threads.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: ["packages/waffle/tests/fixtures/libc-device.c"],
+    note: "The plain device command uses both cwd and process objects.",
+  },
+  {
+    id: "waffle-libc-pthreads",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["libc-proc-threads", "libc-device"],
+    buildRoute: "packages/waffle/tooling/libc/threads.ts",
+    status: "shared-crt",
+    target: WASI_THREADS_TARGET,
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: [
+      "packages/waffle/tests/fixtures/libc-proc-threads.c",
+      "packages/waffle/tests/fixtures/libc-device.c",
+    ],
+    note: "Both pthread commands use shared cwd startup. Only the device command also links the process object.",
+  },
+  {
+    id: "waffle-libc-egress-spawner",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["libc-egress-spawner"],
+    buildRoute: "packages/waffle/tooling/libc/socket-fixtures.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: ["packages/waffle/tests/fixtures/libc-egress-spawner.c"],
+    note: "The egress parent links the process object and shared startup without the sockets object.",
+  },
+  {
+    id: "waffle-libc-fork-sockets",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["s1b-fork-sendmsg", "libc-fork-udp", "libc-egress"],
+    buildRoute: "packages/waffle/tests/fork-libc-tooling.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: [
+      "packages/waffle/tests/fixtures/s1b-fork-sendmsg.c",
+      "packages/waffle/tests/fixtures/libc-fork-udp.c",
+      "packages/waffle/tests/fixtures/libc-egress.c",
+    ],
+    note: "Socket and egress fork cases use the same cwd startup as the fork suite.",
+  },
+  {
+    id: "waffle-libc-fork-controls",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: [
+      "libc-fork-single-opt",
+      "libc-fork-wrapper-O2",
+      "libc-fork-wrapper-Oz-lto-opt",
+      "libc-fork-legacy",
+      "libc-fork-bad-join",
+      "libc-fork-bad-helper-boundary",
+      "libc-fork-bad-eh-alloca",
+    ],
+    buildRoute: "packages/waffle/tests/fork-libc-tooling.ts",
+    status: "shared-crt",
+    linkedAdmission: "waffle-command-cwd.o",
+    sourceFiles: [
+      "packages/waffle/tests/fixtures/libc-fork-wrapper.c",
+      "packages/waffle/tests/fork-libc-tooling.ts",
+    ],
+    note: "The generated probes and escaped wrapper link shared startup even when fork verification must reject the artifact.",
+  },
+  {
+    id: "waffle-process-only",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["kill-only", "kill-only-reordered"],
+    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    status: "fixture-control",
+    reason: "Both link orders exercise the process object alone.",
+  },
+  {
+    id: "waffle-thread-signal-mask",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["thread-signal-mask"],
+    buildRoute: "packages/waffle/tooling/libc/threads.ts",
+    status: "fixture-control",
+    target: WASI_THREADS_TARGET,
+    reason: "The pthread mask test links only the process object.",
+  },
+  {
+    id: "waffle-signal-pthreads",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["signal-pthreads"],
+    buildRoute: "packages/waffle/tests/signal-libc-tooling.ts",
+    status: "fixture-control",
+    target: WASI_THREADS_TARGET,
+    reason: "The pthread signal probe wraps signal imports without a cwd object.",
+  },
+  {
+    id: "waffle-signal-controls",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["signal-members", "s3-sleep-stock", "s3-sleep-waffle"],
+    buildRoute: "packages/waffle/tests/signal-libc-tooling.ts",
+    status: "fixture-control",
+    reason:
+      "Signal members and both sleep controls omit cwd startup. Only the Waffle sleep link adds the process object.",
+  },
+  {
+    id: "waffle-libc-sockets-pair-only",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["libc-sockets-pair-only"],
+    buildRoute: "packages/waffle/tooling/libc/socket-fixtures.ts",
+    status: "fixture-control",
+    reason: "The socketpair probe opts into sockets alone.",
+  },
+  {
+    id: "waffle-libc-plain-controls",
+    packageName: "waffle",
+    producer: "c-fixture",
+    commands: ["posix-modes-plain", "spawn-builders-stock", "libc-sjlj", "libc-sjlj-legacy"],
+    buildRoute: "packages/waffle/tooling/test-wasi-libc.ts",
+    status: "fixture-control",
+    reason: "The plain mode, spawn builder and both split-link SjLj controls omit cwd startup.",
   },
   {
     id: "tar-libarchive-c",
@@ -1063,6 +1284,48 @@ export function verifyWasiCommandStartupInventory(
   }
 }
 
+/** The libc cache includes optimized variants and a second copy of the Rust command. */
+export function libcFixtureRoute(file: string): WasiCommandStartupRoute {
+  const command = basename(file, ".wasm")
+  const matches = WASI_COMMAND_STARTUP_INVENTORY.filter(
+    (route) => route.packageName === "waffle" && route.commands.includes(command),
+  )
+  assert.equal(matches.length, 1, `${file}: expected exactly one libc startup route`)
+  return matches[0]!
+}
+
+/**
+ * Check every cached link, including fork rejection cases and pthread fixtures with their own
+ * memory limits. The producer's existing admission checks still verify each full profile.
+ */
+export function verifyLibcFixtureStartup(directory: string, files: readonly string[]): void {
+  const { WasmImportModule, WasiThreads } = wasmFormat
+  for (const file of files) {
+    if (!file.endsWith(".wasm")) continue
+    const route = libcFixtureRoute(file)
+    const imports = wasmFunctionImports(readFileSync(resolve(directory, file)), wasmFormat)
+    const cwd = imports.some(
+      ({ module, name }) => module === WasmImportModule.RuntimeProc && name === "cwd",
+    )
+    const probe =
+      route.status === "standalone-stock-wasi" && route.admissionProfile === "direct-abi-probe"
+    assert.equal(
+      cwd,
+      route.status === "shared-crt" || probe,
+      `${file}: runtime_proc.cwd import disagrees with ${route.id}`,
+    )
+    if (route.status !== "shared-crt" && route.status !== "fixture-control") continue
+    const threaded = imports.some(
+      ({ module, name }) => module === WasiThreads.Module && name === WasiThreads.Spawn,
+    )
+    assert.equal(
+      threaded,
+      route.target === WASI_THREADS_TARGET,
+      `${file}: wasi.thread-spawn import disagrees with ${route.id}`,
+    )
+  }
+}
+
 export interface LinkedInventoryArtifact {
   readonly routeId: string
   readonly wasmPath: string
@@ -1074,11 +1337,11 @@ function verifyRouteArtifact(
   artifact: LinkedInventoryArtifact,
   sdk?: string,
 ): void {
-  if (route.status === "shared-crt") {
+  if (route.status === "shared-crt" || route.status === "fixture-control") {
     verifyWasiGuest(artifact.wasmPath, {
       sdk,
       filesystemAdapter: artifact.filesystemAdapter,
-      commandCwd: "shared",
+      commandCwd: route.status === "shared-crt" ? "shared" : "none",
       ...(route.target ? { target: route.target } : {}),
     })
     return
