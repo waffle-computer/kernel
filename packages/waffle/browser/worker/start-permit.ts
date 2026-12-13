@@ -1,6 +1,8 @@
+import type { SecondaryTask } from "../../proc/abi.js"
+import type { RuntimeWorkerRequest, RuntimeWorkerState } from "./contracts.js"
 import { awaitStartPermit } from "../../core/control/park-lane.js"
 import type { ControlCells } from "../../proc/control.js"
-import { epochAdmits } from "../../proc/directory/arbiter.js"
+import { epochAdmits, isArbiterExiting } from "../../proc/directory/arbiter.js"
 
 /** An image's epoch: its process row's arbiter and image admission, and its own generation. */
 export interface ImageEpoch {
@@ -24,4 +26,35 @@ export function awaitImageStart(
   const admits = () =>
     !epoch || epochAdmits(epoch.row.signals.arbiter, epoch.row.imageAdmission, epoch.generation)
   return awaitStartPermit(lane, stopped, admits)
+}
+
+/**
+ * An image registered with a process owner runs no guest code before the owner grants its start
+ * permit and the image's own read of its epoch confirms the grant. A refusal while the process
+ * exits leaves the outcome to the exit's claimant.
+ */
+export function startPermitted(
+  req: RuntimeWorkerRequest,
+  runtimeState: RuntimeWorkerState | null,
+  checkFatal: () => void,
+  secondaryTask: SecondaryTask | undefined,
+): boolean {
+  if (req.threadEntry && (!req.runtimeProcess || !req.parkLane || !req.processOwner))
+    throw new Error("secondary thread requires a process and an owner start permit")
+  if (!req.parkLane || !req.processOwner) return true
+  const stopped = () => {
+    checkFatal()
+    return false
+  }
+  const epoch =
+    runtimeState && req.runtimeProcess
+      ? { row: runtimeState, generation: req.runtimeProcess.generation }
+      : undefined
+  if (awaitImageStart(req.parkLane, epoch, stopped)) {
+    secondaryTask?.bind(req.parkLane)
+    return true
+  }
+  checkFatal()
+  if (runtimeState && isArbiterExiting(runtimeState.signals.arbiter)) return false
+  throw new Error("the process owner refused this image's start")
 }

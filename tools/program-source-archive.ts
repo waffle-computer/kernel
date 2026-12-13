@@ -78,6 +78,7 @@ export const REQUIRED_WASM_BUILD_TOOLS = [
   "tools/ci-release-download.ts",
   "tools/wasi-libc-install.ts",
   "tools/program-build-tools.ts",
+  "tools/waffle-process.cfg",
   "tools/program-fork-verifier.ts",
   "tools/program-fork-wasm.ts",
   "tools/program-optimize.ts",

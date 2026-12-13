@@ -21,9 +21,9 @@ async function runGuest(path: string, args: string[]) {
       (entry): entry is [string, string] => entry[1] !== undefined,
     ),
   )
-  const module = await WebAssembly.compile(readFileSync(path))
+  const bytes = readFileSync(path)
   const locks = await loadStockLocks()
-  process.exitCode = runWasiCommand(module, {
+  process.exitCode = runWasiCommand(bytes, {
     cwd: "/",
     args: ["nl"].concat(args),
     env,

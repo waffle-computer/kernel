@@ -717,7 +717,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   }
 })
 
-test("the native WASI command harness and shared command-cwd startup inputs select libc qualification", () => {
+test("the native WASI command harness and libc profile inputs select libc qualification", () => {
   expect(selected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
   expect(selected("libc", "tools/rust-sdk/target.ts")).toBe(true)
   expect(selected("libc", "tools/program-wasi-command.ts")).toBe(true)
@@ -728,7 +728,7 @@ test("the native WASI command harness and shared command-cwd startup inputs sele
   expect(selected("libc", "tools/program-fork-wasm.ts")).toBe(true)
   expect(selected("libc", "tools/program-optimize.ts")).toBe(true)
   expect(selected("libc", ".github/actions/program-optimizer/action.yml")).toBe(true)
-  expect(selected("libc", "tools/wasi-command-startup-inventory.ts")).toBe(true)
+  expect(selected("libc", "tools/linked-artifacts.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/test-wasi-libc.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/libc/fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/libc/threads.ts")).toBe(true)
@@ -1938,7 +1938,7 @@ test("git-wasi selects WASI SDK, patched libc, optimizer, and runs artifact-chec
   for (const path of [
     "packages/waffle/proc/abi.ts",
     "tools/program-fork-verifier.ts",
-    "tools/wasi-command-startup-inventory.ts",
+    "tools/linked-artifacts.ts",
   ]) {
     expect(selected("git_wasi", path), path).toBe(true)
   }
@@ -1978,7 +1978,7 @@ test("leaf filters stay isolated from unrelated packages", () => {
   expect(selected("awk", "packages/jq/src/index.ts")).toBe(false)
   expect(selected("jq", "packages/jq/scripts/build-jq.ts")).toBe(true)
   expect(selected("jq", "tools/program-wasi-command.ts")).toBe(true)
-  expect(selected("jq", "tools/wasi-command-startup-inventory.ts")).toBe(true)
+  expect(selected("jq", "tools/linked-artifacts.ts")).toBe(true)
   expect(selected("jq", "rust-toolchain.toml")).toBe(false)
   expect(selected("jq", "packages/coreutils/src/lib.rs")).toBe(false)
   expect(selected("diffutils", "packages/diffutils/src/index.ts")).toBe(true)
@@ -2503,7 +2503,7 @@ test("coreutils builds remaining guests once, packs once, and qualifies packed w
     "tools/program-package.ts",
     "tools/program-notices.ts",
     "tools/program-wasi-command.ts",
-    "tools/wasi-command-startup-inventory.ts",
+    "tools/linked-artifacts.ts",
     "tools/waffle-family-metadata.ts",
   ]) {
     expect(selected("coreutils", path), path).toBe(true)
@@ -3640,7 +3640,7 @@ test("Python's browser gates run in browser-webkit on every CPython build or net
     "tools/program-optimize.ts",
     "tools/tar-gz.ts",
     "tools/wasi-libc-install.ts",
-    "tools/wasi-command-startup-inventory.ts",
+    "tools/linked-artifacts.ts",
     "tools/program-wasi-command.ts",
     "packages/waffle/scripts/wasi-libc.json",
     "packages/waffle/scripts/build-wasi-libc.sh",

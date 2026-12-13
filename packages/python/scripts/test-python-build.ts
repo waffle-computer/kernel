@@ -1,3 +1,10 @@
+import { linkedImports } from "../../../tools/linked-imports.ts"
+import {
+  RUNTIME_PROC_SIGNATURES,
+  RUNTIME_FS_SIGNATURES,
+  RUNTIME_NET_SIGNATURES,
+  WASI_PREVIEW1_SIGNATURES,
+} from "../../waffle/core/preview1-abi.ts"
 import { validateProgramDerivation } from "../../../tools/program-derivation.ts"
 import {
   stagedProgramFiles,
@@ -68,50 +75,51 @@ function wasmFunctionBody(instructions: readonly number[]): number[] {
   return wasmInteger(body.length).concat(body)
 }
 
-/**
- * A minimal interpreter with Waffle's shared command-cwd startup. `networkImports` adds
- * `runtime_net` function imports after `runtime_proc.cwd`, the way waffle-sockets.o links them.
- */
-function sharedCommandCwdFixture(networkImports: readonly string[] = []): Buffer {
-  // Defined functions follow the imports, so their indices shift by the network import count.
-  const at = (index: number) => index + networkImports.length
-  const types = [2, 0x60, 0, 0, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]
-  const network = networkImports.flatMap((name) =>
-    wasmText("runtime_net").concat(wasmText(name), [0, 1]),
-  )
-  const imports = [1 + networkImports.length].concat(
-    wasmText("runtime_proc"),
-    wasmText("cwd"),
-    [0, 1],
-    network,
-  )
-  const functions = [5, 0, 0, 0, 0, 0]
+function profileFixture(network = true): Buffer {
+  const tables = new Map([
+    ["runtime_proc", RUNTIME_PROC_SIGNATURES],
+    ["runtime_fs", RUNTIME_FS_SIGNATURES],
+    ["runtime_net", RUNTIME_NET_SIGNATURES],
+    ["wasi_snapshot_preview1", WASI_PREVIEW1_SIGNATURES],
+  ])
+  const calls = linkedImports
+    .get(pythonStartupRouteId + "/python")!
+    .filter((name) => network || !name.startsWith("runtime_net."))
+  const count = calls.length
+  const types = wasmInteger(count + 1).concat([0x60, 0, 0])
+  const imports = wasmInteger(count)
+  for (const [index, call] of calls.entries()) {
+    const [namespace, name] = call.split(".")
+    const sig = tables.get(namespace!)?.get(name!)
+    assert.ok(sig, call)
+    types.push(0x60, sig.params.length, ...sig.params, sig.results.length, ...sig.results)
+    imports.push(...wasmText(namespace!), ...wasmText(name!), 0, ...wasmInteger(index + 1))
+  }
+  const functions = [2, 0, 0]
   const memory = [1, 1, 1].concat(wasmInteger(4096))
-  const exports = [2].concat(wasmText("_start"), [0, at(1)], wasmText("memory"), [2, 0])
-  const store = (offset: number, value: number) => [0x41, offset, 0x41, value, 0x36, 0x02, 0x00]
-  const code = [5].concat(
-    // 1: _start -> __waffle_init_command_cwd, __wasm_call_ctors, __main_void
-    wasmFunctionBody([0x10, at(2), 0x10, at(3), 0x10, at(5)]),
-    // 2: __waffle_init_command_cwd -> runtime_proc.cwd(0, 0), __wasilibc_set_initial_cwd
-    wasmFunctionBody([0x41, 0, 0x41, 0, 0x10, 0, 0x1a, 0x10, at(4)]),
-    // 3: __wasm_call_ctors
-    wasmFunctionBody(store(4, 1)),
-    // 4: __wasilibc_set_initial_cwd
-    wasmFunctionBody(store(8, 2)),
-    // 5: __main_void
-    wasmFunctionBody(store(12, 3)),
-  )
-  const names = [5].concat(
-    [at(1)],
+  const exports = [2].concat(
     wasmText("_start"),
-    [at(2)],
-    wasmText("__waffle_init_command_cwd"),
-    [at(3)],
-    wasmText("__wasm_call_ctors"),
-    [at(4)],
-    wasmText("__wasilibc_set_initial_cwd"),
-    [at(5)],
-    wasmText("__main_void"),
+    [0],
+    wasmInteger(count),
+    wasmText("memory"),
+    [2, 0],
+  )
+  const prestat = calls.indexOf("wasi_snapshot_preview1.fd_prestat_get")
+  const fdstat = calls.indexOf("wasi_snapshot_preview1.fd_fdstat_get")
+  const probe = (index: number) => [0x41, 3, 0x41, 0, 0x10].concat(wasmInteger(index), 0x1a)
+  const code = [2].concat(
+    wasmFunctionBody([0x10].concat(wasmInteger(count + 1))),
+    wasmFunctionBody(probe(prestat).concat(probe(fdstat))),
+  )
+  const names = [4].concat(
+    wasmInteger(fdstat),
+    wasmText("__wasi_fd_fdstat_get"),
+    wasmInteger(prestat),
+    wasmText("__wasi_fd_prestat_get"),
+    wasmInteger(count),
+    wasmText("_start"),
+    wasmInteger(count + 1),
+    wasmText("__wasilibc_populate_preopens"),
   )
   return Buffer.from(
     [0, 97, 115, 109, 1, 0, 0, 0].concat(
@@ -158,12 +166,12 @@ test("CPython uses the singular helper with explicit monorepo and family roots",
   const source = readFileSync(new URL("./build-python.ts", import.meta.url), "utf8")
   assert.match(source, /wasiSysrootCommand\(recipe\)/)
   assert.match(source, /wasiBuildConfiguration\(\{ \.\.\.recipe, env \}, pythonLinkOptions\)/)
-  assert.match(source, /const pythonLinkOptions = \{ commandCwd: true, sockets: true \} as const/)
+  assert.match(source, /const pythonLinkOptions = \{ profile: true, sockets: true \} as const/)
   assert.match(source, /verifyLinkedInventoryArtifacts/)
   assert.doesNotMatch(source, /\.\/wasi-build\.ts|\.\/verify-wasi-guests\.ts/)
 })
 
-test("official build stages link shared waffle-command-cwd.o and waffle-sockets.o, use the Node WASI command runner, and cap memory", async (context) => {
+test("official build stages link shared waffle-process.o and waffle-sockets.o, use the Node WASI command runner, and cap memory", async (context) => {
   const wasiFixture = createReceiptedWasiRecipe({
     env: {
       PATH: "/tools",
@@ -250,13 +258,15 @@ test("official build stages link shared waffle-command-cwd.o and waffle-sockets.
     // LTO generates code at the final link, so the link carries the backend SjLj flags.
     assert.equal(
       step.env.LDFLAGS,
-      `${optimized} -Wl,--max-memory=268435456 ${[wasiFixture.config.commandCwdObject, wasiFixture.config.socketsObject].concat(expectedCLinkFlags).join(" ")}`,
+      `${optimized} -Wl,--max-memory=268435456 ${[wasiFixture.config.processObject, wasiFixture.config.socketsObject].concat(expectedCLinkFlags).join(" ")}`,
     )
   }
   assert.deepEqual(verified, [
     { path: result.guest, options: pythonGuestVerification(wasiFixture.sdk) },
   ])
   assert.deepEqual(pythonGuestVerification(wasiFixture.sdk).requiredImports, [
+    "runtime_proc.process_id",
+    "runtime_fs.cwd_route",
     "runtime_net.socket",
     "runtime_net.sendto",
   ])
@@ -356,21 +366,19 @@ function createDisassemblerStub(context: TestContext): string {
   context.after(() => rmSync(sdk, { recursive: true, force: true }))
   mkdirSync(resolve(sdk, "bin"), { recursive: true })
   const objdump = resolve(sdk, "bin/llvm-objdump")
-  // The calls sharedCommandCwdFixture's bodies make. Its defined functions follow every import,
-  // so their indices move with the runtime_net imports the fixture carries.
+  // The calls profileFixture's __wasilibc_populate_preopens body makes.
   writeFileSync(
     objdump,
     `#!/usr/bin/env node
 const { readFileSync } = process.getBuiltinModule("node:fs");
 const [flag, path] = process.argv.slice(2);
+if (flag !== "--disassemble-symbols=__wasilibc_populate_preopens") process.exit(0);
 const module = new WebAssembly.Module(readFileSync(path));
 const imports = WebAssembly.Module.imports(module).filter((entry) => entry.kind === "function");
-const at = (index) => index + imports.length - 1;
-const calls = {
-  "--disassemble-symbols=_start": [at(2), at(3), at(5)],
-  "--disassemble-symbols=__waffle_init_command_cwd": [0, at(4)],
-}[flag] ?? [];
-for (const index of calls) console.log(\`  call \${index}\`);
+for (const name of ["fd_prestat_get", "fd_fdstat_get"]) {
+  const index = imports.findIndex((entry) => entry.module === "wasi_snapshot_preview1" && entry.name === name);
+  if (index >= 0) console.log(\`  call \${index}\`);
+}
 `,
   )
   chmodSync(objdump, 0o755)
@@ -386,10 +394,7 @@ function resolveTestSdk(context: TestContext): string {
 test("a validated artifact stages without building and rejects legacy or altered interpreters", (context) => {
   const { directory, output, put } = fixture(context)
   const sdk = resolveTestSdk(context)
-  const required = pythonGuestVerification().requiredImports ?? []
-  const interpreter = sharedCommandCwdFixture(
-    required.map((name) => name.slice("runtime_net.".length)),
-  )
+  const interpreter = profileFixture()
   put("artifact/python.wasm", interpreter)
   put("artifact/python.NOTICES.txt", "license text")
   put("artifact/python-licenses.json", "{}")
@@ -403,7 +408,7 @@ test("a validated artifact stages without building and rejects legacy or altered
     waffle: "d0c5f8a1a9a6723c2f9fccf5df8544b8aad84a00",
     appliedPatches: [],
     startupRouteId: pythonStartupRouteId,
-    commandCwd: "shared",
+    profile: "shared",
     assets,
   }
   put("artifact/python-build.json", JSON.stringify(receipt))
@@ -437,7 +442,7 @@ test("a validated artifact stages without building and rejects legacy or altered
     assert.deepEqual(readFileSync(resolve(staged, path)), readFileSync(resolve(output, path)), path)
   // A producer from before the sockets link: same CPython and startup route, an authentic
   // receipt, but its interpreter still binds the libc socket stubs that return ENOSYS.
-  const preNetwork = sharedCommandCwdFixture()
+  const preNetwork = profileFixture(false)
   put("artifact/python.wasm", preNetwork)
   put(
     "artifact/python-build.json",
@@ -462,7 +467,7 @@ test("a validated artifact stages without building and rejects legacy or altered
   put("artifact/python.wasm", cappedWasiFixture)
   assert.throws(
     () => stagePythonArtifact(output, resolve(directory, "missing-shared-cwd"), sdk),
-    /missing runtime_proc\.cwd import/,
+    /missing required import runtime_proc\.process_id/,
   )
   put("artifact/python.wasm", Uint8Array.from(interpreter).slice(0, -1))
   assert.throws(() => stagePythonArtifact(output, resolve(directory, "altered"), sdk))
@@ -509,7 +514,7 @@ test("generated Python audit imports resolve in Node from the package directory"
   const { directory, put } = fixture(context)
   put(
     "audit-api.mjs",
-    "export class Wasi {}\nexport function installLibcProfile() {}\nexport class SharedFilesystem {}\nexport class VfsRuntimeClient {}\n",
+    "export class Wasi {}\nexport function allocateSharedControl() {}\nexport function installLibcProfile() {}\nexport class SharedFilesystem {}\nexport class VfsRuntimeClient {}\n",
   )
   const script = pythonAuditScript(
     {

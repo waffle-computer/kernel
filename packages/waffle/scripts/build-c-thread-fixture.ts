@@ -13,13 +13,14 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import {
   assertExactImports,
   digest,
+  developmentSysroot,
   pinnedFixtureSysroot,
   pinnedSysrootIdentity,
   rootInventory,
   type FileDigest,
   SYSROOT_SOURCE,
   type FixtureSysroot,
-  type ReleaseSysrootIdentity,
+  type SysrootIdentity,
 } from "./fixture-sysroot.ts"
 import { CommandCleanupError, startOwned } from "./owned-command.ts"
 
@@ -35,31 +36,20 @@ const initialPages = 17
 const maximumPages = 16384
 /**
  * The pthread fixture linked with the Waffle threads sysroot's `crt1-command.o` and its Waffle
- * command startup object, so its threads resolve paths through their process's working directory.
+ * process object. Threads resolve paths through their process's working directory.
  */
 export const C_THREAD_FIXTURE_WASM = "c-threads.wasm"
 export const C_THREAD_FIXTURE_RECEIPT = "c-threads.receipt.json"
 const sysrootPlaceholder = "$SYSROOT"
 const sysrootFlag = `--sysroot=${sysrootPlaceholder}`
 const compileFlags = ["--target=wasm32-wasip1-threads", sysrootFlag, "-pthread", "-O2", "-g0"]
-const linkObjects = [
-  `${sysrootPlaceholder}/lib/${target}/waffle-command-cwd.o`,
-  `${sysrootPlaceholder}/lib/${target}/waffle-process.o`,
-]
+const linkObjects = [`${sysrootPlaceholder}/lib/${target}/waffle-process.o`]
 /**
  * Exact final imports of the pthread fixture, including command startup, libc path calls,
  * process creation and wait.
  */
 export const C_THREAD_FIXTURE_IMPORTS = [
   "env.memory:memory",
-  "runtime_fs.path_open_mode:function",
-  "runtime_proc.cwd:function",
-  "runtime_fs.nprocessors:function",
-  "runtime_fs.uname_release:function",
-  "runtime_fs.path_filestat_ext:function",
-  "runtime_fs.chdir:function",
-  "runtime_fs.fchdir:function",
-  "runtime_fs.getcwd:function",
   "runtime_proc.waitid:function",
   "runtime_proc.job_of:function",
   "runtime_proc.spawn:function",
@@ -86,6 +76,14 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "wasi_snapshot_preview1.sched_yield:function",
   "wasi.thread-spawn:function",
   "runtime_proc.signal:function",
+  "runtime_fs.nprocessors:function",
+  "runtime_fs.uname_release:function",
+  "runtime_fs.path_open_mode:function",
+  "runtime_fs.path_filestat_ext:function",
+  "runtime_fs.cwd_route:function",
+  "runtime_fs.chdir:function",
+  "runtime_fs.fchdir:function",
+  "runtime_fs.getcwd:function",
 ] as const
 const linkFlags = [
   // Keep the raw link identical even when Clang can find Binaryen on PATH.
@@ -109,7 +107,7 @@ type FixtureReceipt = Readonly<{
     target: string
     sdkVersion: string
     sdkLibcRevision: string
-    sysroot: ReleaseSysrootIdentity
+    sysroot: SysrootIdentity
     compileFlags: readonly string[]
     linkFlags: readonly string[]
     linkObjects: readonly string[]
@@ -150,10 +148,12 @@ function stringArray(value: unknown, label: string): string[] {
   return Array.from(value, (entry) => stringValue(entry, label))
 }
 
-function sysrootIdentityValue(value: unknown, label: string): ReleaseSysrootIdentity {
+function sysrootIdentityValue(value: unknown, label: string): SysrootIdentity {
   const entry = record(value, label)
   const target = stringValue(entry.target, `${label}.target`)
   if (target !== "wasm32-wasip1-threads") throw new Error(`${label}.target must be ${target}`)
+  if (entry.source === SYSROOT_SOURCE.local)
+    return { source: SYSROOT_SOURCE.local, target, path: stringValue(entry.path, label) }
   if (entry.source !== SYSROOT_SOURCE.release)
     throw new Error(`${label}.source must be ${SYSROOT_SOURCE.release}`)
   return {
@@ -226,7 +226,7 @@ function contract(): FixtureReceipt["contract"] {
     target,
     sdkVersion,
     sdkLibcRevision,
-    sysroot: pinnedSysrootIdentity(target),
+    sysroot: developmentSysroot(target)?.identity ?? pinnedSysrootIdentity(target),
     compileFlags,
     linkFlags,
     linkObjects,
@@ -426,7 +426,7 @@ export async function buildCThreadFixtureForTest(
 ): Promise<FixtureReceipt> {
   const output = await ensureExternalOutput(directory, signal)
   const sdk = sdkPath()
-  const sysroot = await pinnedFixtureSysroot(target, signal)
+  const sysroot = developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, signal))
   const staged = mkdtempSync(join(dirname(output), ".c-threads-fixture-"))
   try {
     const depfile = join(staged, "dependencies.d")
@@ -556,7 +556,7 @@ export async function verifyCThreadCompiler(
 ): Promise<void> {
   const output = existingOutput(directory)
   const receipt = readReceipt(output)
-  const sysroot = await pinnedFixtureSysroot(target, signal)
+  const sysroot = developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, signal))
   const scratch = mkdtempSync(join(dirname(output), ".c-threads-verify-"))
   let actual: Inventories
   try {

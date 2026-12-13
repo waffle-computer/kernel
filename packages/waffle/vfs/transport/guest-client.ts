@@ -734,11 +734,11 @@ export class VfsGuestClient {
     )
   }
 
-  async link(existing: BytePath, destination: BytePath): Promise<void> {
+  async link(existing: BytePath, destination: BytePath, follow = false): Promise<void> {
     this.unwrapSimple(
       await this.runSimpleAsync(
         VfsOpcode.LINK_AT,
-        RenameFlagBit.ROOTED,
+        RenameFlagBit.ROOTED | (follow ? RenameFlagBit.FOLLOW : 0),
         -1n,
         -1n,
         0n,

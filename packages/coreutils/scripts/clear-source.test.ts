@@ -83,14 +83,14 @@ test("obsolete Rust clear producer is removed and clear uses the common wasi-lib
   assert.match(builder, /wasiBuildConfiguration/)
   assert.match(builder, /wasiSysrootCommand/)
   assert.match(builder, /verifyWasiGuest/)
-  assert.match(builder, /commandCwd:\s*true/)
-  assert.match(builder, /commandCwd:\s*"shared"/)
+  assert.match(builder, /profile:\s*true/)
+  assert.match(builder, /profile:\s*"shared"/)
   assert.doesNotMatch(builder, /runtime_proc|set_current_dir/)
   assert.doesNotMatch(builder, /rmSync\(root\b/)
   assert.ok(coreutilsNames.includes("clear"))
   assert.equal(coreutilsPackageNames.includes("clear"), false)
   assert.equal(usesProgramCatalogs("clear"), false)
-  assert.deepEqual(verificationOptions("clear"), { commandCwd: "shared" })
+  assert.deepEqual(verificationOptions("clear"), { profile: "shared" })
 })
 
 test("ncurses configure and make execution carries the shared exnref setjmp flags", async (context) => {
@@ -128,7 +128,7 @@ test("ncurses configure and make execution carries the shared exnref setjmp flag
   const configure = calls[1]
   assert.ok(configure)
   assert.ok(configure.command.endsWith("/configure"))
-  const expectedLdSuffix = ` ${[fixture.config.commandCwdObject].concat(expectedCLinkFlags).join(" ")}`
+  const expectedLdSuffix = ` ${[fixture.config.processObject].concat(expectedCLinkFlags).join(" ")}`
   for (const step of calls.slice(1)) {
     assert.equal(step.env?.CC, fixture.config.linker)
     assert.ok(step.env?.CFLAGS)
@@ -137,7 +137,7 @@ test("ncurses configure and make execution carries the shared exnref setjmp flag
     assert.ok(step.env.LDFLAGS.endsWith(expectedLdSuffix), step.env.LDFLAGS)
     assert.equal(step.env.LDFLAGS.split(" ").filter((flag) => flag === "--no-wasm-opt").length, 1)
   }
-  assert.deepEqual(checks, [{ path: guest, options: { sdk: fixture.sdk, commandCwd: "shared" } }])
+  assert.deepEqual(checks, [{ path: guest, options: { sdk: fixture.sdk, profile: "shared" } }])
 })
 
 test("native oracle publication never deletes unowned sentinel entries, symlinks, or stale metadata", async () => {

@@ -35,7 +35,7 @@ function cargoJobs(): string {
 export function buildChecksums() {
   const ownedSource = prepareChecksumSource()
   const env = {
-    ...wasiBuildEnvironment(familyRecipe, cargoTarget, { commandCwd: true }),
+    ...wasiBuildEnvironment(familyRecipe, cargoTarget, { profile: true }),
     ...programReleaseEnvironment,
   }
   const jobs = `-j${cargoJobs()}`

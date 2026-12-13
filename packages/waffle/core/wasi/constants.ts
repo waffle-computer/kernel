@@ -19,7 +19,8 @@ import { RIGHT_FD_SEEK, RIGHT_FD_TELL, RIGHTS_ALL } from "../rights.js"
 import { EFAULT, EINVAL, SUCCESS } from "../control/errno.js"
 import { NodeKinds } from "../node-kinds.js"
 import { LOOKUP_SYMLINK_FOLLOW } from "./preview1-flags.js"
-import { EventRecord, WasiSize, SubscriptionRecord } from "./layout.js"
+import { WasiSize } from "./layout.js"
+import { EventRecord, SubscriptionRecord } from "./poll-layout.js"
 export {
   EACCES,
   EBADF,
@@ -92,8 +93,7 @@ export type SupportedClock = typeof CLOCK_REALTIME | typeof CLOCK_MONOTONIC
 export function isSupportedClock(id: number): id is SupportedClock {
   return id === CLOCK_REALTIME || id === CLOCK_MONOTONIC
 }
-export const SUBCLOCK_ABSTIME = 1
-export const EVENTTYPE_CLOCK = 0
+export { SUBCLOCK_ABSTIME, EVENTTYPE_CLOCK } from "./poll-layout.js"
 export const EVENTTYPE_FD_READ = 1
 export const EVENTTYPE_FD_WRITE = 2
 /**
@@ -304,20 +304,33 @@ export function wasiMachineId(state: WasiState): string | undefined {
   return state.explicitMachineId ?? state.opts.fs.machineId
 }
 
-export function wasiRootNamespace(state: WasiState): boolean {
-  const root = state.descriptors.rootPreopen()
+export function wasiRootNamespace(state: WasiState, profile = false): boolean {
+  const fs = state.opts.fs
+  const root = profile ? state.descriptors.placementRoot() : state.descriptors.cachedRoot()
   if (root?.resource.kind !== NodeKinds.DIRECTORY) return false
   const handle = root.resource.handle
-  if (handle === state.literalRoot) return true
-  // Query kernel identity without opening a second root descriptor when supported.
-  const fs = state.opts.fs
-  if (fs.isRootDirectory) return fs.isRootDirectory(handle)
-  // Any other spelling may pass through links, so compare what it actually opened.
-  return fs.stat(handle).ino === fs.stat(fs.preopen("/")).ino
+  if (!profile && handle === state.literalRoot) return true
+  const identity = fs.isRootDirectory?.(handle)
+  if (typeof identity === "boolean") return identity
+  if (profile) throw new TypeError("unknown root preopen identity")
+  return false
 }
 
 export function wasiRooted(state: WasiState): boolean {
   return (state.rootedSnapshot ??= wasiRootNamespace(state))
+}
+
+/** Live authority may disappear after admission. Never reclassify the image on failure. */
+export function liveRoot(state: WasiState) {
+  if (!wasiRooted(state)) return undefined
+  const root = state.descriptors.rootPreopen()
+  if (root?.resource.kind !== NodeKinds.DIRECTORY) return undefined
+  try {
+    return state.opts.fs.isRootDirectory?.(root.resource.handle) ? root : undefined
+  } catch (error) {
+    if (error instanceof FilesystemError) return undefined
+    throw error
+  }
 }
 
 export function wasiReadPathname(state: WasiState, ptr: number, len: number): string {

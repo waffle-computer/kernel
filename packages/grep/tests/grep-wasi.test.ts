@@ -894,14 +894,14 @@ async function proveRuntimeProcCwd(session: FamilyAcceptanceSession): Promise<vo
     readonly expectedStdout: string
   }[] = [
     {
-      label: "PWD unset uses shared runtime_proc.cwd",
+      label: "PWD unset uses shared runtime_fs.getcwd",
       cwd: "/review",
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
       args: ["hit", "file"],
       expectedStdout: "review-hit\n",
     },
     {
-      label: "PWD=/ still uses shared runtime_proc.cwd /review",
+      label: "PWD=/ still uses shared runtime_fs.getcwd /review",
       cwd: "/review",
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C", PWD: "/" },
       args: ["hit", "file"],
@@ -1038,7 +1038,7 @@ test("FreeBSD grep WASI binary passes core usage cases, real-world flags, EISDIR
           run: proveBrokenStdoutPipe,
         },
         {
-          name: "runtime_proc.cwd overrides missing or stale PWD",
+          name: "runtime_fs.getcwd overrides missing or stale PWD",
           family: "grep",
           run: proveRuntimeProcCwd,
         },
@@ -1110,7 +1110,7 @@ function runDirectGrepWithFaultyStdin(
       runtime_proc: commandProcessImports(() => {
         if (!memory) throw new Error("grep memory is required before runtime_proc")
         return memory
-      }, "/"),
+      }),
     },
     stdout: (chunk) => stdoutChunks.push(chunk.slice()),
     stderr: (chunk) => stderrChunks.push(chunk.slice()),

@@ -195,7 +195,8 @@ test("no inherited accessor ever receives a binding, preopen or ordinary", () =>
     table.restore(12, table.get(preopen)!)
     table.inherit(13, table.get(ordinary)!)
     table.setCloexec(ordinary, true)
-    expect(table.rootPreopen()?.preopen).toBe("/")
+    expect(table.rootPreopen()).toBeUndefined()
+    expect(() => table.placementRoot()).toThrow("ambiguous root preopens")
     expect(table.inheritable()).toEqual([ordinary, copy, exact, 13])
     expect([preopen, ordinary, copy, exact, 12, 13].map((fd) => table.closeOnExec(fd))).toEqual([
       false,

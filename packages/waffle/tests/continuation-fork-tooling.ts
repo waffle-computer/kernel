@@ -57,7 +57,6 @@ export async function buildContinuationFixtures(
   const link = clang.concat(
     [
       object,
-      join(library, "waffle-command-cwd.o"),
       join(library, "waffle-process.o"),
       join(library, "waffle-locks.o"),
       join(library, "waffle-sockets.o"),

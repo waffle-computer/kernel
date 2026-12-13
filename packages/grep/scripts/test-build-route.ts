@@ -75,7 +75,7 @@ test("grep builds pinned FreeBSD grep against the shared patched WASI sysroot", 
     ].concat(
       expectedSjljCompileFlags,
       sourceFiles,
-      [fixture.config.commandCwdObject],
+      [fixture.config.processObject],
       expectedCLinkFlags,
     ),
     cwd: scratch,
@@ -83,7 +83,7 @@ test("grep builds pinned FreeBSD grep against the shared patched WASI sysroot", 
   assert.deepEqual(checks, [
     {
       path: resolve(releaseDir, "grep.wasm"),
-      options: { sdk: fixture.sdk, commandCwd: "shared" },
+      options: { sdk: fixture.sdk, profile: "shared" },
     },
   ])
   assert.equal(lock.upstream.revision, "16a79708d089423ec0c3d32f25e7ca97ae58e97b")

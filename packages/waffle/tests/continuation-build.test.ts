@@ -2,7 +2,7 @@ import { test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve, join } from "node:path"
-import { verifyLibcFixtureStartup } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLibcFixtureImports } from "../../../tools/linked-artifacts.ts"
 import { runOwned } from "../scripts/owned-command.ts"
 import {
   buildContinuationFixtures,
@@ -27,7 +27,7 @@ test.skipIf(!output)(
     }
     try {
       await buildContinuationFixtures({ run, sdk, repo, root }, sysroot)
-      verifyLibcFixtureStartup(root, continuationCachedArtifacts)
+      verifyLibcFixtureImports(root, continuationCachedArtifacts)
       await verifyNativeContinuations({ root })
       mkdirSync(output!)
       await prepareContinuations(root, output!)

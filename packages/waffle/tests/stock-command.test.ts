@@ -1,0 +1,113 @@
+import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { resolve } from "node:path"
+import { spawnSync } from "node:child_process"
+import wabt from "wabt"
+import { inspectDefaultLauncherAbi } from "../core/preview1-abi.ts"
+
+const runner = resolve(import.meta.dir, "../../../tools/program-wasi-command.ts")
+const compiler = await wabt()
+const route = '(import "runtime_fs" "cwd_route" (func $route (result i32)))'
+const command = '(memory (export "memory") 1) (func (export "_start"))'
+
+function compile(wat: string) {
+  const module = compiler.parseWat("stock-command.wat", "(module " + wat + ")", {
+    exceptions: true,
+    threads: true,
+  })
+  try {
+    return new Uint8Array(module.toBinary({}).buffer)
+  } finally {
+    module.destroy()
+  }
+}
+
+function invoke(wat: string, options: string[] = []) {
+  const directory = mkdtempSync(
+    resolve(process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir(), "waffle-stock-"),
+  )
+  try {
+    const path = resolve(directory, "guest.wasm")
+    writeFileSync(path, compile(wat))
+    return spawnSync("node", [runner].concat(options, "--", path), {
+      encoding: "utf8",
+      timeout: 30000,
+    })
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+test("both byte admission passes require one exact route function and refuse legacy imports", () => {
+  for (const rewritten of [false, true]) {
+    const inspect = (imports: string) =>
+      inspectDefaultLauncherAbi(compile(imports + command), { rewritten }).valid
+    expect(inspect(route)).toBe(true)
+    for (const bad of [
+      '(import "runtime_fs" "cwd_route" (global i32))',
+      '(import "runtime_fs" "cwd_route" (func (param i32) (result i32)))',
+      '(import "runtime_fs" "cwd_route" (func (result i64)))',
+      route + route.replace("$route", "$duplicate"),
+      '(import "runtime_proc" "cwd" (func (param i32 i32) (result i32)))',
+    ])
+      expect(inspect(bad)).toBe(false)
+  }
+})
+
+test("stock commands refuse imported memory with and without thread spawn", () => {
+  const memory = '(import "env" "memory" (memory 1 2 shared))'
+  const thread = '(import "wasi" "thread-spawn" (func (param i32) (result i32)))'
+  const entries = '(func (export "_start")) (func (export "wasi_thread_start") (param i32 i32))'
+  for (const imports of [memory, thread + memory]) {
+    const result = invoke(imports + entries)
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain("stock commands require private")
+  }
+})
+
+test("internal start work and the pure route are allowed", () => {
+  const result = invoke(
+    route +
+      command +
+      "(func $init (i32.store (i32.const 0) (i32.const 7)) (if (call $route) (then unreachable))) (start $init)",
+  )
+  expect(result.status, result.stderr).toBe(0)
+  for (const cwd of ["", "relative"])
+    expect(invoke(route + command, ["--cwd", cwd]).stderr).toContain("absolute")
+})
+
+const early = [
+  ["runtime_fs", "getcwd", 3],
+  ["runtime_proc", "process_id", 0],
+  ["runtime_proc", "pipe2", 2],
+  ["runtime_net", "socket", 4],
+  ["wasi_snapshot_preview1", "random_get", 2],
+  ["wasi_snapshot_preview1", "fd_close", 1],
+  ["wasi_snapshot_preview1", "fd_renumber", 2],
+  ["runtime_fs", "fd_flock", 2],
+] as const
+for (const [namespace, name, count] of early) {
+  test("true start refuses " + namespace + "." + name + " before dispatch", () => {
+    const binding =
+      '(import "' +
+      namespace +
+      '" "' +
+      name +
+      '" (func $early ' +
+      "(param i32) ".repeat(count) +
+      "(result i32)))"
+    const call = "(drop (call $early " + "(i32.const 0) ".repeat(count) + "))"
+    const result = invoke(route + binding + command + "(func $init " + call + ") (start $init)")
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain("Wasm start section called " + namespace + "." + name)
+  })
+}
+test("catching an early exception does not admit the command", () => {
+  const result = invoke(
+    route +
+      '(import "runtime_proc" "process_id" (func $pid (result i32))) (memory (export "memory") 1) (func $init (try (do (drop (call $pid))) (catch_all))) (start $init) (func (export "_start") unreachable)',
+  )
+  expect(result.stderr).toContain("Wasm start section called runtime_proc.process_id")
+  expect(result.stderr).not.toContain("RuntimeError: unreachable")
+})

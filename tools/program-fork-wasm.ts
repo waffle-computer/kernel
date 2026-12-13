@@ -1,6 +1,7 @@
 // Layer 3 fail-closed Wasm binary verifier for Waffle's opt-in C fork-to-exec profile.
 import assert from "node:assert/strict"
 import {
+  CWD_ROUTE_IMPORT,
   WASM_FUNC_TYPE,
   WasmAtomic,
   WasmCatch,
@@ -270,6 +271,47 @@ function inspectTypeSection(path: string, section: BinaryReader): FunctionSignat
     types.push({ params, results })
   }
   return types
+}
+
+/** Validate the route type at final link, including guests with extra (fork or network) imports. */
+export function verifyRouteType(path: string, bytes: Uint8Array) {
+  const reader = new BinaryReader(bytes)
+  reader.slice(8)
+  let types: FunctionSignature[] = []
+  while (reader.offset < bytes.length) {
+    const sectionKind = reader.integer()
+    const section = new BinaryReader(reader.slice(reader.integer()))
+    if (sectionKind === WasmSection.Type) types = inspectTypeSection(path, section)
+    if (sectionKind !== WasmSection.Import) continue
+    return verifyRouteImport(path, section, types)
+  }
+  assert.fail(path + ": missing import section")
+}
+
+function verifyRouteImport(
+  path: string,
+  section: BinaryReader,
+  types: readonly FunctionSignature[],
+) {
+  const count = section.integer()
+  for (let index = 0; index < count; index++) {
+    const mod = section.name()
+    const name = section.name()
+    const kind = section.byte()
+    if (kind === WasmImportKind.Memory) {
+      skipLimits(section, path, true)
+      continue
+    }
+    assert.equal(kind, WasmImportKind.Function, path + ": expected command function import")
+    const type = types[section.integer()]
+    if (mod === WasmImportModule.RuntimeFs && name === CWD_ROUTE_IMPORT)
+      return assert.deepEqual(
+        type,
+        { params: [], results: [WasmValType.I32] },
+        path + ": invalid runtime_fs.cwd_route signature",
+      )
+  }
+  assert.fail(path + ": missing runtime_fs.cwd_route")
 }
 
 interface ParsedImports {

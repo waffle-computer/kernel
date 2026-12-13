@@ -105,7 +105,7 @@ export function buildAwkWasi(source: string, options: AwkWasiBuildOptions = {}):
   const recipe = options.recipe ?? familyRecipe
   const execute = options.execute ?? run
   const verifier = options.verifier ?? verifyWasiGuest
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const [command, args] = wasiSysrootCommand(recipe)
   execute(command, args, recipe.root)
   const guest = resolve(options.releaseDir ?? releaseDirectory, "awk.wasm")
@@ -123,7 +123,7 @@ export function buildAwkWasi(source: string, options: AwkWasiBuildOptions = {}):
     ].concat(config.cFlags, files, config.cLinkFlags, ["-lm"]),
     source,
   )
-  verifier(guest, { sdk: config.sdk, commandCwd: "shared" })
+  verifier(guest, { sdk: config.sdk, profile: "shared" })
   return guest
 }
 
@@ -131,11 +131,11 @@ function stage(guest: string): void {
   const directory = resolve(packageRoot, "dist")
   mkdirSync(directory, { recursive: true })
   const output = resolve(directory, "awk.wasm")
-  const config = wasiBuildConfiguration(familyRecipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(familyRecipe, { profile: true })
   const derivation = stageProgram(
     guest,
     output,
-    { sdk: config.sdk, commandCwd: "shared" },
+    { sdk: config.sdk, profile: "shared" },
     undefined,
     { prepare: wafflifyPreparation },
   )

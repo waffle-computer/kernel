@@ -332,7 +332,7 @@ test("Node CLI smoke test runs under node without importing Bun", () => {
     )
     expect(verifyResult.stderr).not.toMatch(/ERR_MODULE_NOT_FOUND|Cannot find package 'bun'/)
     // Past module load, root/dist inventory checks, and admitProgramPackage into verifyWasiGuest.
-    expect(verifyResult.stderr).toMatch(/memory|WASI|preopen|commandCwd|disassembl|sdk/i)
+    expect(verifyResult.stderr).toMatch(/memory|WASI|preopen|profile|disassembl|sdk/i)
   })
 })
 
@@ -414,9 +414,13 @@ test("programStagedCacheKey invalidates on a wasi-libc pin-only change", () => {
 test("ensureXargsSysroot invokes locked sysroot preparation even without a pre-restored libc cache", () => {
   withScratch((root) => {
     const calls: Array<{ command: string; args: readonly string[]; cwd: string }> = []
-    ensureXargsSysroot((command, args, options) => {
-      calls.push({ command, args, cwd: options.cwd })
-    }, root)
+    ensureXargsSysroot(
+      (command, args, options) => {
+        calls.push({ command, args, cwd: options.cwd })
+      },
+      root,
+      {},
+    )
     expect(calls).toHaveLength(1)
     expect(calls[0]?.command).toBe("flock")
     expect(calls[0]?.args).toContain("--prepare")

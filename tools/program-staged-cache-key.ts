@@ -93,6 +93,7 @@ const sharedBaseInputs: readonly string[] = [
   "tools/ci-release-download.ts",
   "tools/wasi-libc-install.ts",
   "tools/program-build-tools.ts",
+  "tools/waffle-process.cfg",
   "tools/program-fork-verifier.ts",
   "tools/program-fork-wasm.ts",
   "tools/wasm-format.ts",
@@ -107,7 +108,8 @@ const sharedBaseInputs: readonly string[] = [
   "tools/staged-cache-snapshot.ts",
   "tools/program-staged-cache-key.ts",
   "tools/program-staged-cache.ts",
-  "tools/wasi-command-startup-inventory.ts",
+  "tools/linked-artifacts.ts",
+  "tools/linked-imports.ts",
 ]
   .concat(preparingStepFiles(workspaceRoot))
   .filter((path, index, all) => all.indexOf(path) === index)

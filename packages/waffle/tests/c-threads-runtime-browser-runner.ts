@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { cThreadBrowserSources, readCThreadsPacket } from "./c-threads-packet.js"
 import { runnerPort } from "./runner-port.js"
-import { verifiedCThreadFixture } from "../scripts/build-c-thread-fixture.js"
+import { verifiedCThreadFixture, verifyCThreadCompiler } from "../scripts/build-c-thread-fixture.js"
 import {
   cThreadArtifactSha256,
   cThreadReceiptSha256,
@@ -33,7 +33,8 @@ const receipt = createHash("sha256")
   .update(readFileSync(join(directory, "c-threads.receipt.json")))
   .digest("hex")
 if (artifact !== cThreadArtifactSha256) throw new Error(`C artifact changed: ${artifact}`)
-if (receipt !== cThreadReceiptSha256) throw new Error(`C receipt changed: ${receipt}`)
+if (!packet && process.env.WAFFLE_DEV_SYSROOT) await verifyCThreadCompiler(directory)
+else if (receipt !== cThreadReceiptSha256) throw new Error(`C receipt changed: ${receipt}`)
 
 if (args[0] === "--bun") {
   const report = await runCThreadsRuntime(wasm, selected, true)

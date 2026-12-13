@@ -316,6 +316,7 @@ export interface FileSystem {
     path: string,
     followFinal?: boolean,
     rooted?: boolean,
+    paired?: boolean,
   ): EmbedderResolvedPath | number
   /** Single guarded lookup. Returned inode handles are held until release. */
   resolveCooperative?(

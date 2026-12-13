@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { resolve } from "node:path"
 import { test } from "node:test"
-import type { WasiGuestVerification } from "../../../tools/program-build-tools.ts"
+import { rustProcessLink, type WasiGuestVerification } from "../../../tools/program-build-tools.ts"
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
@@ -68,7 +68,7 @@ test("find and xargs use separate catalog transactions with exact bins, SjLj fla
   ])
   for (const invocation of calls) {
     const rustflags = invocation.env.CARGO_ENCODED_RUSTFLAGS?.split("\x1f") ?? []
-    assert.ok(rustflags.includes(`link-arg=${fixture.config.commandCwdObject}`))
+    assert.ok(rustflags.includes(`link-arg=${rustProcessLink}`))
     for (const flag of expectedSjljLinkFlags) {
       assert.ok(rustflags.includes(`link-arg=${flag}`), flag)
     }
@@ -80,7 +80,7 @@ test("find and xargs use separate catalog transactions with exact bins, SjLj fla
     checks,
     programNames.map((name) => ({
       path: resolve(releaseDirectory, `${name}.wasm`),
-      options: { commandCwd: "shared" },
+      options: { profile: "shared" },
     })),
   )
 })
@@ -109,6 +109,6 @@ test("xargs-only qualification does not rebuild the unchanged find guest", (cont
   assert.deepEqual(calls[0]?.slice(-2), ["--bin", "xargs"])
   assert.equal(calls[0]?.includes("find"), false)
   assert.deepEqual(checks, [
-    { path: resolve(releaseDirectory, "xargs.wasm"), options: { commandCwd: "shared" } },
+    { path: resolve(releaseDirectory, "xargs.wasm"), options: { profile: "shared" } },
   ])
 })

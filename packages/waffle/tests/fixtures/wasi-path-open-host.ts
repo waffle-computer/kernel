@@ -37,9 +37,15 @@ export function countingFs(inner: FileSystem): {
       return innerPermissions(handle)
     }
   }
-  fs.resolve = (directory: FileHandle, path: string, followFinal?: boolean, rooted?: boolean) => {
+  fs.resolve = (
+    directory: FileHandle,
+    path: string,
+    followFinal?: boolean,
+    rooted?: boolean,
+    paired?: boolean,
+  ) => {
     counts.resolve++
-    return inner.resolve(directory, path, followFinal, rooted)
+    return inner.resolve(directory, path, followFinal, rooted, paired)
   }
   fs.create = (...args) => {
     counts.create++

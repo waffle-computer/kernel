@@ -788,13 +788,13 @@ describe("I8: one authenticated exec caller", () => {
     const spawns = new OwnerThreadSpawns()
     const main = threads.registerMain({ key: 81, handle, generation: epoch, parkLane: lane().lane })
     const caller = { key: main.key, holder: main.key, handle, generation: epoch }
-    const starting = spawns.begin(threads, caller, 1)
+    const starting = spawns.begin(threads, caller, 1, true)
     spawns.bind(starting.payload.ticket, handle.pid, { key: 82, parkLane: lane().lane })
     const thread = threads.image(82)!
     threads.grantPermit(thread.key)
     const pending = lane()
-    const unbound = spawns.begin(threads, caller, 2)
-    const bound = spawns.begin(threads, caller, 3)
+    const unbound = spawns.begin(threads, caller, 2, true)
+    const bound = spawns.begin(threads, caller, 3, true)
     spawns.bind(bound.payload.ticket, handle.pid, { key: 83, parkLane: pending.lane })
     expect(() => threads.sealExec(handle, 83, epoch)).toThrow(ProcessError)
     expect(() => threads.sealExec(handle, 81, epoch + 1)).toThrow(ProcessError)

@@ -4,6 +4,10 @@
 #include <sys/stat.h>
 #include <wasi/api.h>
 
+static int non_preopen(__wasi_errno_t result) {
+  return result == __WASI_ERRNO_BADF || result == __WASI_ERRNO_INVAL;
+}
+
 static int initialized;
 static int early_result;
 
@@ -17,7 +21,7 @@ void early_preopens(void) {
   if (read(fd, text, sizeof(text)) != sizeof(text) || text[0] != 'f' || text[6] != 'e') early_result = 42;
   if (close(fd)) early_result = 43;
   __wasi_prestat_t prestat;
-  if (__wasi_fd_prestat_get(3, &prestat) == __WASI_ERRNO_BADF) {
+  if (non_preopen(__wasi_fd_prestat_get(3, &prestat))) {
     struct stat status;
     if (fstat(3, &status) || status.st_size != 0) { early_result = 49; return; }
     // In the inherited layout fd 3 must remain the requested writable resource.
@@ -35,7 +39,7 @@ int main(void) {
   if (read(fd, &first, 1) != 1 || first != 'f') return 46;
   if (close(fd)) return 47;
   __wasi_prestat_t prestat;
-  if (__wasi_fd_prestat_get(3, &prestat) == __WASI_ERRNO_BADF) {
+  if (non_preopen(__wasi_fd_prestat_get(3, &prestat))) {
     struct stat status;
     if (fstat(3, &status) || status.st_size != 0) return 50;
     if (write(3, "main\n", 5) != 5) return 48;

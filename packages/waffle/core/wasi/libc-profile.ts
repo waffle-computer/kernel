@@ -1,3 +1,5 @@
+import { writeCwd } from "./cwd-writer.ts"
+import { CwdRoute } from "./preview1-flags.ts"
 // The libc profile's `runtime_fs` imports (docs/host-abi.md#libc-profile-imports). Only a guest
 // linked with the profile imports them, so the bootstrap loads this module for that guest alone.
 import type { FileStat } from "../filesystem.js"
@@ -30,6 +32,8 @@ import {
   O_NOCTTY,
   O_WRITE,
   wasiReadPathname,
+  liveRoot,
+  wasiRootNamespace,
   wasiRooted,
   type WasiState,
 } from "./constants.js"
@@ -152,16 +156,16 @@ function accessIn(
 
 /** The root preopen whose grant authorizes a working-directory change, or `ENOTCAPABLE`. */
 function cwdRootAuthority(state: WasiState): Descriptor | number {
-  const root = state.descriptors.rootPreopen()
-  if (!root || root.resource.kind !== NodeKinds.DIRECTORY || !wasiRooted(state)) return ENOTCAPABLE
+  const root = liveRoot(state)
+  if (!root) return ENOTCAPABLE
   return (root.rightsBase & RIGHT_PATH_FILESTAT_GET) !== 0n ? root : ENOTCAPABLE
 }
 
 function cwdChdir(state: WasiState, ptr: number, len: number): number {
   const chdir = state.opts.fs.chdir
-  if (!chdir) return ENOSYS
   const root = cwdRootAuthority(state)
   if (typeof root === "number") return root
+  if (!chdir) return ENOTCAPABLE
   const name = wasiReadPathname(state, ptr, len)
   // The kernel checks the root's right again against its slot's current grant.
   return state.descriptors.withGrantRight(root, RIGHT_PATH_FILESTAT_GET, () =>
@@ -171,13 +175,13 @@ function cwdChdir(state: WasiState, ptr: number, len: number): number {
 
 function cwdFchdir(state: WasiState, fd: number): number {
   const fchdir = state.opts.fs.fchdir
-  if (!fchdir) return ENOSYS
   const entry = state.descriptors.get(fd >>> 0)
   if (!entry) return EBADF
   const resource = entry.resource
   if (resource.kind !== NodeKinds.DIRECTORY) return ENOTDIR
   const root = cwdRootAuthority(state)
   if (typeof root === "number") return root
+  if (!fchdir) return ENOTCAPABLE
   return state.descriptors.withGrantRight(root, RIGHT_PATH_FILESTAT_GET, () =>
     fchdir.call(state.opts.fs, resource.handle),
   )
@@ -186,26 +190,21 @@ function cwdFchdir(state: WasiState, fd: number): number {
 function cwdGetcwd(state: WasiState, buf: number, capacity: number, used: number): number {
   const getcwd = state.opts.fs.getcwd
   if (!getcwd) return ENOSYS
-  buf >>>= 0
-  capacity >>>= 0
-  used >>>= 0
-  const bytes = state.memory.bytes()
-  if (buf + capacity > bytes.length || used + 4 > bytes.length) return EFAULT
-  if (capacity > 0 && buf < used + 4 && used < buf + capacity) return EINVAL
-  const current = getcwd.call(state.opts.fs)
-  if (typeof current === "number") return current
-  const length = pathByteLength(current)
-  // Reacquire after the service round trip; another thread may have grown shared memory.
-  state.memory.view().setUint32(used, length, true)
-  if (length > capacity) return ERANGE
-  writePathBytes(current, state.memory.range(buf, length))
-  return SUCCESS
+  return writeCwd(state.memory, () => getcwd.call(state.opts.fs), buf, capacity, used)
 }
 
 /** Serve the libc profile's imports from `wasi`. */
-export function installLibcProfile(wasi: Wasi): void {
+export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
   const state = wasi.state
   const fs = state.opts.fs
+  if (!fs.getcwd) throw new TypeError("libc profile requires getcwd")
+  const rooted = inherited ?? wasiRootNamespace(state, true)
+  if (state.rootedSnapshot !== undefined && state.rootedSnapshot !== rooted)
+    throw new TypeError("conflicting image cwd route")
+  if (rooted && (!fs.isRootDirectory || fs.cwdHandle === undefined || !fs.chdir || !fs.fchdir))
+    throw new TypeError("incomplete kernel cwd adapter")
+  state.rootedSnapshot = rooted
+  const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
   const fdFilestatExt = wasi.descriptorCall(RIGHT_FD_FILESTAT_GET, (resource, ptr: number) =>
     wasi.fdFilestat(resource, ptr, EXTENDED_FILESTAT),
   )
@@ -287,6 +286,7 @@ export function installLibcProfile(wasi: Wasi): void {
       state.memory.view().setUint32(previousOut, fs.umask((mask >>> 0) & 0o777), true)
       return SUCCESS
     },
+    cwd_route: () => route,
     chdir: cwdChdir.bind(null, state),
     fchdir: cwdFchdir.bind(null, state),
     getcwd: cwdGetcwd.bind(null, state),

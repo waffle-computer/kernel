@@ -1196,7 +1196,7 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
   const compiled = new WebAssembly.Module(rewritten)
   const fullWasi = new Wasi({
     fs,
-    preopens: { "/": "/" },
+    preopens: {},
     args: [],
     env: {},
     stdout: () => {},

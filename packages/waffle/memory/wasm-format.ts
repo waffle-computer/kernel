@@ -231,6 +231,8 @@ export const WasmJsKind = Object.freeze({
   Tag: "tag",
 } as const satisfies Record<string, ReturnType<typeof WebAssembly.Module.imports>[number]["kind"]>)
 
+export const CWD_ROUTE_IMPORT = "cwd_route"
+
 /** The name under which a guest exports, or imports from `env`, its linear memory. */
 export const WASM_MEMORY_NAME = "memory"
 

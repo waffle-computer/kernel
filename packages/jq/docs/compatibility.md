@@ -12,7 +12,7 @@ This package runs upstream jqlang/jq 1.8.2 compiled for `wasm32-wasip1` with bun
 
 - **Bounded nesting depth (512).** Upstream jq sets `MAX_PARSING_DEPTH`, `MAX_PRINT_DEPTH`, `MAX_PATH_DEPTH`, `MAX_CMP_DEPTH`, `MAX_OBJECT_MERGE_DEPTH`, `MAX_EQUAL_DEPTH`, and `MAX_CONTAINS_DEPTH` to `10000`. On WebAssembly, depth `10000` exhausts host call stacks before those checks trigger. This build links with a 1 MiB C stack (`-Wl,-z,stack-size=1048576`) and sets all seven `MAX_*_DEPTH` macros to `512` so deeply nested inputs return jq's structured depth errors instead of trapping.
 - **Memory cap and signals.** The guest links with `-Wl,--max-memory=268435456` (256 MiB) and `-D_WASI_EMULATED_SIGNAL` / `-lwasi-emulated-signal` to satisfy decNumber's `<signal.h>` reference.
-- **Shared command-cwd startup (K2).** `packages/jq` links Waffle's shared Preview 1 `waffle-command-cwd.o` startup object from the patched `wasi-libc` sysroot with no jq-specific cwd adapter. Startup initializes libc cwd directly from `runtime_proc.cwd` before constructors and leaves `env.PWD` untouched.
+- **Shared cwd routing (K2).** `packages/jq` links Waffle's shared Preview 1 `waffle-process.o` profile. Relative file operations use the host cwd and leave `env.PWD` untouched.
 - **Documentation excluded.** Upstream `docs/` (CC-BY-3.0) is excluded with `--disable-docs`.
 
 ## Recheck
@@ -25,4 +25,4 @@ node packages/jq/scripts/test-upstream.ts
 bun test packages/jq/tests/jq-wasi.test.ts
 ```
 
-`dist/jq.sizes.json` records the raw linked Wasm, name-stripped Wasm, Brotli, gzip, and shared `wasi-libc` / `waffle-command-cwd.o` receipt identities for the pinned upstream archive.
+`dist/jq.sizes.json` records the raw linked Wasm, name-stripped Wasm, Brotli, gzip, and shared `wasi-libc` / `waffle-process.o` receipt identities for the pinned upstream archive.

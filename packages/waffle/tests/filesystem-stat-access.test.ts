@@ -451,13 +451,13 @@ test("an opened null device keeps the runtime's own inode when /dev/null is not 
   const link = loop.resolve(loop.preopen("/"), "dev/null", false)
   if (typeof link === "number") throw new Error(`resolve errno ${link}`)
   expect(loop.symlink(link, "null")).toBe(0)
-  for (const fs of [file, loop]) {
-    const harness = createExtHarness(fs)
+  const regular = createExtHarness(file)
+  for (const harness of [regular, createExtHarness(loop)]) {
     const opened = harness.wasi.descriptors.open(createNullDevice(), RIGHTS_ALL, 0n)
     expect(harness.fdExt(opened)).toMatchObject({ errno: 0, stat: RUNTIME_NULL })
   }
   // stat reports the entry itself: here, the regular file.
-  const named = createExtHarness(file).pathExt("dev/null")
+  const named = regular.pathExt("dev/null")
   expect(named).toMatchObject({ errno: 0, stat: { filetype: FT_FILE, size: 3n } })
 })
 

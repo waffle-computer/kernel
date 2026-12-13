@@ -363,21 +363,21 @@ test("packed @waffle-os/jq tarball installs and executes in a clean Waffle consu
       readFileSync(resolve(installedJq, "dist/jq.sizes.json"), "utf8"),
     ) as {
       startupRouteId: string
-      commandCwd: string
+      profile: string
       libcRecipeIdentity: string
-      commandCwdObjectSha256: string
+      processObjectSha256: string
     }
     assert.equal(receipt.startupRouteId, "jq-upstream-c")
-    assert.equal(receipt.commandCwd, "shared")
+    assert.equal(receipt.profile, "shared")
     assert.match(receipt.libcRecipeIdentity, /^[0-9a-f]{64}$/)
-    assert.match(receipt.commandCwdObjectSha256, /^[0-9a-f]{64}$/)
+    assert.match(receipt.processObjectSha256, /^[0-9a-f]{64}$/)
 
     const packedModule = new WebAssembly.Module(readFileSync(resolve(installedJq, "dist/jq.wasm")))
     assert.ok(
       WebAssembly.Module.imports(packedModule).some(
-        (entry) => entry.module === "runtime_proc" && entry.name === "cwd",
+        (entry) => entry.module === "runtime_fs" && entry.name === "cwd_route",
       ),
-      "packed dist/jq.wasm must import runtime_proc.cwd",
+      "packed dist/jq.wasm must import runtime_fs.cwd_route",
     )
 
     const script = [

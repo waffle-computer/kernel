@@ -1,6 +1,8 @@
 // Preview 1's open and lookup flag bits and file types. This module imports nothing, so Node-run tools
 // (tools/program-wasi-command.ts) load it directly.
 
+export const CwdRoute = Object.freeze({ PREOPENS: 0, KERNEL: 1 } as const)
+
 export const O_CREAT = 1
 export const O_DIRECTORY = 2
 export const O_EXCL = 4

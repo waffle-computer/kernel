@@ -16,6 +16,7 @@ export interface ThreadLaunchPayload {
   readonly tid: number
   /** The guest's `wasi_thread_start` argument, passed through unread. */
   readonly startArg: number
+  readonly rooted: boolean
 }
 
 /** The image that asked for the thread, as the owner registered it. */
@@ -60,6 +61,7 @@ export class OwnerThreadSpawns {
     threads: OwnerThreads,
     caller: ThreadSpawnCaller,
     startArg: number,
+    rooted: boolean,
   ): { readonly payload: ThreadLaunchPayload; readonly result: Promise<number> } {
     const reservation = threads.reserveThread(caller.handle, caller.generation)
     const signalMask = creatorSignalMask(caller)
@@ -80,6 +82,7 @@ export class OwnerThreadSpawns {
       pid: reservation.pid,
       tid: reservation.tid,
       startArg,
+      rooted,
     }
     return { payload, result: promise }
   }

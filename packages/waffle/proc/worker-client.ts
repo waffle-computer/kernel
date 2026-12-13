@@ -1006,13 +1006,13 @@ export class WorkerProcessClient {
    * `wasi.thread-spawn`: the owner reserves a thread id and the page launches its image. Returns
    * the thread id once the image ran its start section, or a negated errno.
    */
-  threadSpawn(startArg: number): number {
+  threadSpawn(startArg: number, rooted: boolean): number {
     if (!this.options.processOwner) return -ProcessErrno.NOTSUP
     // A stopped sibling cannot finish its start section. Acknowledge the stop while
     // waiting for that same spawn reply, so the caller joins the stop quorum too.
     return runOwnerFrameBlocking(
       this.forkLaneContext(true),
-      encodeOwnerThreadSpawn(startArg),
+      encodeOwnerThreadSpawn(startArg, rooted),
       undefined,
       this.options.parkIfStopped,
     )

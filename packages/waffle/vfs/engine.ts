@@ -24,7 +24,7 @@ import {
   reconstructCanonicalDirPath,
   rejectMagicSymlink,
   resolveOrCreateOpenTarget,
-  resolveParentAndLeafTarget,
+  resolveMutationParent,
   retainAndVerifyRootDirectory,
   revalidateEntryRootsForDriver,
   stepMountDotDot,
@@ -1457,26 +1457,10 @@ export class VfsEngine {
     )
   }
 
-  private resolveParentAndLeaf(
-    rawPath: Uint8Array,
-    policy: ResolvePolicy,
-  ): Promise<{
-    readonly mount: MountNode
-    readonly parent: InodeRecord
-    readonly leaf: Uint8Array
-    readonly trailingSlash: boolean
-    readonly linkChainTag: string
-  }> {
-    return resolveParentAndLeafTarget({
-      rawPath,
-      rootMount: policy.rootMount,
-      rootDir: policy.rootDir,
-      startMount: policy.startMount,
-      startDir: policy.startDir,
-      caller: policy.caller,
-      resolveExistingParent: (parentBytes) =>
-        this.resolveExisting(parentBytes, { ...policy, followFinal: true }),
-    })
+  private resolveParentAndLeaf(rawPath: Uint8Array, policy: ResolvePolicy, followSource = false) {
+    return resolveMutationParent(rawPath, policy, followSource, (path, walk) =>
+      this.resolveExisting(path, walk),
+    )
   }
 
   private async openUnderPolicy(
@@ -1649,10 +1633,15 @@ export class VfsEngine {
       emitMutation: (ev) => this.emitMutationAndInvalidate(ev),
       runMutation: (fn) => this.runSerializedMutation(fn),
       truncateOpened: (file, target) => this.truncateOpened(file, target),
-      openParentRoot: async (rawPath, caller, cwd, rooted = true) => {
-        if (rooted || !cwd) return this.openParentRootForPath(rawPath, caller, cwd)
-        const res = await this.resolveParentAndLeaf(rawPath, policyFor(caller, false, cwd, false))
-        return this.wrapParentRoot(res, caller, "reject", "vfs-wasi-parent")
+      openParentRoot: async (rawPath, caller, cwd, rooted = true, followSource = false) => {
+        const policy = policyFor(caller, followSource, cwd, rooted)
+        const res = await this.resolveParentAndLeaf(rawPath, policy, followSource)
+        return this.wrapParentRoot(
+          res,
+          caller,
+          policy.confineToMount ? "reject" : "in-root",
+          "vfs-wasi-parent",
+        )
       },
     }
   }

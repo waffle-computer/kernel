@@ -5,8 +5,8 @@
 #include <string.h>
 #include <wasi/api.h>
 
-__attribute__((import_module("runtime_proc"), import_name("cwd")))
-extern int32_t runtime_cwd(char *out, uint32_t capacity);
+__attribute__((import_module("runtime_fs"), import_name("getcwd")))
+extern int32_t runtime_cwd(char *out, uint32_t capacity, uint32_t *used);
 
 int main(int argc, char **argv) {
   const char expected[] = "/workspace/\xe6\xb7\xb1";
@@ -14,19 +14,22 @@ int main(int argc, char **argv) {
   char buffer[32];
   memset(buffer, 0x41, sizeof(buffer));
 
-  assert(runtime_cwd(NULL, 0) == length);
-  assert(runtime_cwd(buffer, length - 1) == length);
+  uint32_t used;
+  assert(runtime_cwd(NULL, 0, &used) == __WASI_ERRNO_RANGE && used == length);
+  assert(runtime_cwd(buffer, length - 1, &used) == __WASI_ERRNO_RANGE && used == length);
   for (size_t index = 0; index < sizeof(buffer); index++) assert(buffer[index] == 'A');
-  assert(runtime_cwd((char *)UINTPTR_MAX, 1) == -__WASI_ERRNO_FAULT);
-  assert(runtime_cwd((char *)UINTPTR_MAX, length) == -__WASI_ERRNO_FAULT);
-  assert(runtime_cwd(buffer, length) == length);
+  assert(runtime_cwd((char *)UINTPTR_MAX, 1, &used) == __WASI_ERRNO_FAULT);
+  assert(runtime_cwd((char *)UINTPTR_MAX, length, &used) == __WASI_ERRNO_FAULT);
+  assert(runtime_cwd(buffer, length, (uint32_t *)(buffer + 1)) == __WASI_ERRNO_INVAL);
+  assert(runtime_cwd(buffer, length, (uint32_t *)UINTPTR_MAX) == __WASI_ERRNO_FAULT);
+  assert(runtime_cwd(buffer, length, &used) == 0 && used == length);
   assert(memcmp(buffer, expected, length) == 0);
   assert(buffer[length] == 'A');
 
   const size_t pages = __builtin_wasm_memory_grow(0, 1);
   assert(pages != SIZE_MAX);
   char *new_page = (char *)(pages * 65536);
-  assert(runtime_cwd(new_page, length) == length);
+  assert(runtime_cwd(new_page, length, &used) == 0 && used == length);
   assert(memcmp(new_page, expected, length) == 0);
 
   assert(argc == 3);

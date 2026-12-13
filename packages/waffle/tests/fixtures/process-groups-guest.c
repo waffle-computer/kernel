@@ -1,6 +1,6 @@
 // Process groups and sessions through the patched libc (docs/processes.md, "Process groups").
 // Built by tooling/test-wasi-libc.ts with -D_GNU_SOURCE, waffle-process.o and the shared
-// command-cwd startup (for `mkfifo`), and run by
+// cwd routing (for `mkfifo`), and run by
 // tests/process-groups-libc.test.ts as a host launch. Spawning has no libc wrapper yet, so
 // children come from runtime_proc.spawn directly.
 #include <errno.h>

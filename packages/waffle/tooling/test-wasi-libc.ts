@@ -20,6 +20,7 @@ import { join, dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   hasSysrootOutputs,
+  rustProcessLink,
   stageProgram,
   verifyWasiGuest,
   waffleLibcProfileImports,
@@ -37,10 +38,9 @@ import {
 import { anonymousPipeOutput, HostCwd, NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
 import {
   libcFixtureRoute,
-  verifyLibcFixtureStartup,
+  verifyLibcFixtureImports,
   verifyLinkedInventoryArtifacts,
-  verifyWasiCommandStartupInventory,
-} from "../../../tools/wasi-command-startup-inventory.ts"
+} from "../../../tools/linked-artifacts.ts"
 import { rewriteInterrupts } from "../interrupt/rewriter.ts"
 import { createRuntime } from "../runtime.ts"
 import { KERNEL_FIFO_HOLDER_PID } from "../proc/identity.ts"
@@ -63,7 +63,7 @@ import {
   buildRustSysrootFixtures,
   RUST_CWD_COMMAND_WASM,
   verifiedRustSysrootFixtures,
-  type RustSysrootOptions,
+  rustSysrootOptions,
 } from "../scripts/build-rust-sysroot-fixtures.ts"
 import {
   buildForkFixtures,
@@ -203,8 +203,6 @@ type ToolOp =
     }
   | {
       readonly kind: "stage-command-cwd"
-      readonly early: string
-      readonly invalid: string
       readonly plain: string
       readonly staged: string
       readonly sdk: string
@@ -234,7 +232,7 @@ function runToolOp(op: ToolOp): void {
       {
         source: op.source,
         destination: op.destination,
-        verify: (path) => verifyWasiGuest(path, { sdk: op.sdk, commandCwd: "shared" }),
+        verify: (path) => verifyWasiGuest(path, { sdk: op.sdk, profile: "shared" }),
       },
       { executable: op.executable },
     )
@@ -249,18 +247,18 @@ function runToolOp(op: ToolOp): void {
       .map((name) => `runtime_fs.${name}`)
     verifyWasiGuest(join(op.root, "libc-process.wasm"), {
       sdk: op.sdk,
-      commandCwd: "shared",
+      profile: "shared",
       requiredImports: Array.from(systemImports, (name) => `runtime_fs.${name}`),
     })
     const posixModesContract = {
       sdk: op.sdk,
-      commandCwd: "shared",
+      profile: "shared",
       requiredImports: posixModesImports,
     } as const
     verifyWasiGuest(join(op.root, "posix-modes.wasm"), posixModesContract)
-    verifyWasiGuest(join(op.root, "posix-modes-plain.wasm"), { sdk: op.sdk, commandCwd: "none" })
+    verifyWasiGuest(join(op.root, "posix-modes-plain.wasm"), { sdk: op.sdk, profile: "none" })
     assert.throws(
-      () => verifyWasiGuest(join(op.root, "posix-modes.wasm"), { sdk: op.sdk, commandCwd: "none" }),
+      () => verifyWasiGuest(join(op.root, "posix-modes.wasm"), { sdk: op.sdk, profile: "none" }),
       /must not import runtime_(proc|fs)\./,
     )
     const renamed = join(op.root, "posix-modes-renamed-import.wasm")
@@ -284,13 +282,8 @@ function runToolOp(op: ToolOp): void {
     return
   }
   if (op.kind === "stage-command-cwd") {
-    const verification = { sdk: op.sdk, commandCwd: "shared" } as const
+    const verification = { sdk: op.sdk, profile: "shared" } as const
     const options = { optimizerExecutable: op.executable }
-    assert.throws(
-      () => stageProgram(op.early, op.invalid, verification, undefined, options),
-      /must run before __main_void/,
-    )
-    assert.ok(!existsSync(op.invalid), "invalid command startup was published")
     stageProgram(op.plain, op.staged, verification, undefined, options)
     return
   }
@@ -348,15 +341,6 @@ function assertCompleted(result: OwnedResult): void {
   assert.equal(result.stopped, false, `stopped before completion\n${result.stderr}`)
   assert.equal(result.exitCode, 0, result.stderr)
 }
-// The native-compared fixtures that make pipes, spawn or wait, so their Waffle build links the
-// process object.
-const processComparedFixtures: ReadonlySet<string> = new Set([
-  "libc-proc",
-  "libc-pipe-fstat",
-  "libc-descriptor-io",
-  "libc-socket-poll",
-  "libc-poll-fd-state",
-])
 // The native-compared fixtures that open sockets, so their Waffle build links the sockets object.
 const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-poll",
@@ -370,12 +354,6 @@ const preopenVariants = [
   ["stock", false],
   ["stock", true],
 ] as const
-
-/** A development sysroot is linked by the Rust fixtures too, recorded as a local input. */
-function rustSysrootOptions(): RustSysrootOptions {
-  const devSysroot = process.env.WAFFLE_DEV_SYSROOT
-  return devSysroot ? { local: { "wasm32-wasip1": resolve(devSysroot) } } : {}
-}
 
 /** Checks the whole Rust bundle and that the staged command is the bundle's own bytes. */
 function verifyRustSysrootBundle(directory: string): void {
@@ -395,7 +373,7 @@ function verifyRustSysrootBundle(directory: string): void {
 async function resolveSysroot(): Promise<string> {
   const devSysroot = process.env.WAFFLE_DEV_SYSROOT
   if (devSysroot) {
-    const resolved = resolve(devSysroot)
+    const resolved = resolve(devSysroot, "wasm32-wasip1")
     assert.ok(
       hasSysrootOutputs(resolved),
       `WAFFLE_DEV_SYSROOT is missing required sysroot outputs: ${resolved}`,
@@ -414,11 +392,8 @@ async function resolveSysroot(): Promise<string> {
 
 async function buildFixtures(): Promise<void> {
   const sysroot = await resolveSysroot()
-  const commandCwdObject = join(sysroot, "lib/wasm32-wasip1/waffle-command-cwd.o")
-  assert.ok(
-    existsSync(commandCwdObject),
-    `Missing shared command-cwd startup object: ${commandCwdObject}`,
-  )
+  const processObject = join(sysroot, "lib/wasm32-wasip1/waffle-process.o")
+  assert.ok(existsSync(processObject), `Missing libc profile object: ${processObject}`)
   const posixModes = join(repo, "tests/fixtures/posix-modes-guest.c")
   const preopenTasks: (() => Promise<void>)[] = preopenVariants.map(
     ([flavor, start]) =>
@@ -464,6 +439,9 @@ async function buildFixtures(): Promise<void> {
         "--target=wasm32-wasip1",
         rawLink,
         "-O2",
+        "-Wl,--max-memory=268435456",
+        `--sysroot=${sysroot}`,
+        processObject,
         join(repo, "tests/fixtures/wasi-command-guest.c"),
         "-o",
         join(root, "wasi-command-guest.wasm"),
@@ -477,7 +455,7 @@ async function buildFixtures(): Promise<void> {
         "-O2",
         "-Wl,--max-memory=268435456",
         join(repo, "tests/fixtures/command-cwd-guest.c"),
-        commandCwdObject,
+        processObject,
         "-o",
         join(root, "command-cwd-c.wasm"),
       ])
@@ -490,7 +468,7 @@ async function buildFixtures(): Promise<void> {
       })
     },
     async () => {
-      // The Rust producer links the same sysroot and startup object as the C twin.
+      // The Rust producer links the same sysroot and process profile as the C twin.
       const rust = join(root, rustSysrootBundle)
       await buildRustSysrootFixtures(rust, { ...rustSysrootOptions(), signal: controller.signal })
       await copyFile(join(rust, RUST_CWD_COMMAND_WASM), join(root, "command-cwd-rust.wasm"))
@@ -513,7 +491,7 @@ async function buildFixtures(): Promise<void> {
         "-Werror",
         "-Wl,--max-memory=268435456",
         posixModes,
-        commandCwdObject,
+        processObject,
         join(sysroot, "lib/wasm32-wasip1/waffle-sockets.o"),
         "-o",
         join(root, "posix-modes.wasm"),
@@ -556,10 +534,10 @@ async function buildFixtures(): Promise<void> {
         "-o",
         join(root, "reactor-cwd.wasm"),
       ]),
-    () => buildProcessFixtures(sysroot, commandCwdObject),
-    () => buildForkFixtures(forkToolRunner(), sysroot, commandCwdObject),
-    () => proveCommandStaging(sysroot, commandCwdObject),
-    () => buildNativeComparedFixtures(sysroot, commandCwdObject),
+    () => buildProcessFixtures(sysroot, processObject),
+    () => buildForkFixtures(forkToolRunner(), sysroot, processObject),
+    () => proveCommandStaging(sysroot, processObject),
+    () => buildNativeComparedFixtures(sysroot, processObject),
     () =>
       buildThreadFixtures({
         repo,
@@ -586,7 +564,7 @@ async function buildFixtures(): Promise<void> {
           assertCompleted,
         },
         sysroot,
-        commandCwdObject,
+        processObject,
       ),
   ]
   // Synchronize any rustup toolchain auto-install once before parallel rustc tasks run.
@@ -615,8 +593,7 @@ function renameImport(
 }
 
 /** The POSIX process fixture for Waffle and natively, plus the stock-WASI control. */
-async function buildProcessFixtures(sysroot: string, commandCwdObject: string): Promise<void> {
-  const processObject = join(sysroot, "lib/wasm32-wasip1/waffle-process.o")
+async function buildProcessFixtures(sysroot: string, processObject: string): Promise<void> {
   const locksObject = join(sysroot, "lib/wasm32-wasip1/waffle-locks.o")
   assert.ok(existsSync(processObject), `Missing process surface object: ${processObject}`)
   assert.ok(existsSync(locksObject), `Missing advisory lock object: ${locksObject}`)
@@ -633,7 +610,6 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
   await run(
     wasm.concat([
       join(repo, "tests/fixtures/libc-process.c"),
-      commandCwdObject,
       processObject,
       locksObject,
       "-o",
@@ -646,7 +622,6 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
       `-DFIFO_HOLDER=${KERNEL_FIFO_HOLDER_PID}`,
       join(repo, "tests/fixtures/process-groups-guest.c"),
       processObject,
-      commandCwdObject,
       "-o",
       join(root, "process-groups.wasm"),
     ]),
@@ -655,7 +630,6 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
     wasm.concat([
       "-D_GNU_SOURCE",
       join(repo, "tests/fixtures/tty-libc-guest.c"),
-      commandCwdObject,
       processObject,
       "-o",
       join(root, "tty-libc.wasm"),
@@ -665,7 +639,6 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
     wasm.concat([
       "-D_GNU_SOURCE",
       join(repo, "tests/fixtures/job-control-shell.c"),
-      commandCwdObject,
       processObject,
       "-o",
       join(root, "job-control-shell.wasm"),
@@ -689,7 +662,7 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
     "-C",
     "link-arg=-Wl,--max-memory=268435456",
     "-C",
-    `link-arg=${commandCwdObject}`,
+    `link-arg=${rustProcessLink}`,
     join(repo, "tests/fixtures/tty-rust-layout.rs"),
     "-o",
     join(root, "tty-rust-layout.wasm"),
@@ -697,7 +670,6 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
   await run(
     wasm.concat([
       join(repo, "tests/fixtures/libc-posix-spawn-exec.c"),
-      commandCwdObject,
       processObject,
       locksObject,
       "-o",
@@ -707,7 +679,6 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
   await run(
     wasm.concat([
       join(repo, "tests/fixtures/libc-spawn-startup-obs.c"),
-      commandCwdObject,
       processObject,
       "-o",
       join(root, "libc-spawn-startup-obs.wasm"),
@@ -757,13 +728,7 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
       join(root, "libc-cloexec-stock.wasm"),
     ]),
   )
-  await buildSocketFixtures(
-    { repo, root, sdk, run },
-    sysroot,
-    commandCwdObject,
-    processObject,
-    wasm,
-  )
+  await buildSocketFixtures({ repo, root, sdk, run }, sysroot, processObject, wasm)
   await run([
     process.env.CC ?? "cc",
     "-O2",
@@ -782,7 +747,7 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
     "-o",
     join(root, "libc-posix-spawn-exec-native"),
   ])
-  await verifySysWaitHeaderAndKillLinks(sysroot, processObject, commandCwdObject)
+  await verifySysWaitHeaderAndKillLinks(sysroot, processObject)
 }
 
 function forkToolRunner(): ForkToolRunner {
@@ -810,12 +775,11 @@ function forkToolRunner(): ForkToolRunner {
 /**
  * Verifies `<sys/wait.h>` exposes `<signal.h>` without `-D_WASI_EMULATED_SIGNAL` (while keeping
  * `waitid` guarded), and proves `kill()` links with `waffle-process.o` regardless of link order
- * or `waffle-command-cwd.o` even when the caller references no signal setup function.
+ * or `waffle-process.o` even when the caller references no signal setup function.
  */
 async function verifySysWaitHeaderAndKillLinks(
   sysroot: string,
   processObject: string,
-  commandCwdObject: string,
 ): Promise<void> {
   const clang = join(sdk, "bin/clang")
   const base = ["--target=wasm32-wasip1", `--sysroot=${sysroot}`, "-O2", "-Wall", "-Werror"]
@@ -893,15 +857,6 @@ async function verifySysWaitHeaderAndKillLinks(
   await run(
     linkBase.concat([processObject, killOnly, "-o", join(root, "kill-only-reordered.wasm")]),
   )
-  await run(
-    linkBase.concat([
-      killOnly,
-      processObject,
-      commandCwdObject,
-      "-o",
-      join(root, "kill-only-cwd.wasm"),
-    ]),
-  )
 }
 
 /** Native Linux is the oracle: the Waffle runs must print exactly what it prints. */
@@ -973,7 +928,7 @@ async function runProcessFixtures(): Promise<void> {
         request: { module: context.module, args: context.request.argv, env: context.request.env },
       }),
     )
-    for (const name of ["kill-only.wasm", "kill-only-reordered.wasm", "kill-only-cwd.wasm"]) {
+    for (const name of ["kill-only.wasm", "kill-only-reordered.wasm"]) {
       const source = new Uint8Array(readFileSync(join(fixtures, name)))
       const compiled = new WebAssembly.Module(source)
       const imported = WebAssembly.Module.imports(compiled)
@@ -1006,15 +961,11 @@ async function runProcessFixtures(): Promise<void> {
   }
 }
 
-async function buildNativeComparedFixtures(sysroot: string, commandCwdObject: string) {
-  const processObject = join(sysroot, "lib/wasm32-wasip1/waffle-process.o")
+async function buildNativeComparedFixtures(sysroot: string, processObject: string) {
   const socketsObject = join(sysroot, "lib/wasm32-wasip1/waffle-sockets.o")
   for (const name of nativeComparedFixtures) {
     const source = join(repo, `tests/fixtures/${name}.c`)
-    const objects = [commandCwdObject].concat(
-      processComparedFixtures.has(name) ? [processObject] : [],
-      socketComparedFixtures.has(name) ? [socketsObject] : [],
-    )
+    const objects = [processObject].concat(socketComparedFixtures.has(name) ? [socketsObject] : [])
     await run(
       [
         join(sdk, "bin/clang"),
@@ -1206,7 +1157,7 @@ async function runSteppedResetHandler(path: string): Promise<void> {
   )
 }
 
-// Linked without waffle-command-cwd.o or a signal call, abort stays a trap on a stock WASI host.
+// Linked without waffle-process.o or a signal call, abort stays a trap on a stock WASI host.
 async function runAbortGuest(path: string): Promise<void> {
   const result = await capture([wasmtimeExecutable, "run", path])
   assert.equal(result.stopped, false, `abort guest stopped before completion\n${result.stderr}`)
@@ -1214,7 +1165,7 @@ async function runAbortGuest(path: string): Promise<void> {
   assert.match(result.stderr, /unreachable/, "abort did not trap")
 }
 
-async function proveCommandStaging(sysroot: string, commandCwdObject: string) {
+async function proveCommandStaging(sysroot: string, processObject: string) {
   const common = [
     join(sdk, "bin/clang"),
     "--target=wasm32-wasip1",
@@ -1223,18 +1174,13 @@ async function proveCommandStaging(sysroot: string, commandCwdObject: string) {
     "-O2",
     "-Wl,--max-memory=268435456",
     join(repo, "tests/fixtures/command-cwd-guest.c"),
-    commandCwdObject,
+    processObject,
   ]
-  const early = join(root, "command-cwd-early-main.wasm")
-  const invalid = join(root, "command-cwd-early-main-staged.wasm")
-  await run(common.concat(["-nostartfiles", "-DWAFFLE_TEST_EARLY_MAIN", "-o", early]))
   const plain = join(root, "command-cwd-plain-main.wasm")
   const staged = join(root, "command-cwd-plain-main-staged.wasm")
   await run(common.concat(["-DWAFFLE_TEST_PLAIN_MAIN", "-o", plain]))
   await runOwnedToolOp({
     kind: "stage-command-cwd",
-    early,
-    invalid,
     plain,
     staged,
     sdk,
@@ -1273,6 +1219,7 @@ async function runCommandHarnessProof(
   preopenRoot: string,
   cwd: string,
   pwd?: string,
+  first?: string,
 ): Promise<void> {
   const runner = resolve(monorepoRoot, "tools/program-wasi-command.ts")
   const args = ["node", "--disable-warning=ExperimentalWarning", runner, "--cwd", cwd]
@@ -1290,6 +1237,7 @@ async function runCommandHarnessProof(
     denied.stdout,
     `ctor_cwd=${cwd}\nmain_cwd=${cwd}\npwd=${expectedPwd}\nctor_fs_denied=1\nmain_fs_denied=1\n`,
   )
+  if (first) args.push("--env", `CWD_FIRST=${first}`)
   const result = await capture(args.concat("--dir", `/=${preopenRoot}`, "--", wasmPath))
   assertCompleted(result)
   assert.equal(
@@ -1303,7 +1251,7 @@ async function runCommandHarnessProof(
   }
 }
 
-const commandCwdGuests = [
+const cwdGuests = [
   "command-cwd-c.wasm",
   "command-cwd-c-opt.wasm",
   "command-cwd-rust.wasm",
@@ -1311,9 +1259,19 @@ const commandCwdGuests = [
 ] as const
 
 async function verifyCommandHarnessGuests(): Promise<void> {
-  for (const guest of commandCwdGuests) {
-    await runCommandHarnessProof(join(fixtures, guest), root, "/workspace/深", undefined)
-    await runCommandHarnessProof(join(fixtures, guest), root, "/workspace/深", "/forged")
+  for (const guest of cwdGuests) {
+    const source = join(fixtures, guest)
+    const prepared = join(root, "prepared-" + guest)
+    // Match the default launcher's exact transformation on the same input bytes.
+    writeFileSync(prepared, rewriteInterrupts(readFileSync(source)))
+    for (const path of [source, prepared]) await exerciseCommandLookups(path)
+  }
+}
+
+async function exerciseCommandLookups(path: string): Promise<void> {
+  for (const first of [undefined, "change", "open"]) {
+    await runCommandHarnessProof(path, root, "/workspace/深", undefined, first)
+    await runCommandHarnessProof(path, root, "/workspace/深", "/forged", first)
   }
 }
 
@@ -1327,6 +1285,7 @@ async function runHostVerification(): Promise<void> {
           "bun",
           "test",
           "./tests/wasi-libc.test.ts",
+          "./tests/libc-cwd-routing.test.ts",
           "./tests/preview1-socket-libc.test.ts",
           "./tests/signal-libc.test.ts",
           "./tests/posix-modes-libc.test.ts",
@@ -1463,11 +1422,10 @@ async function runSetupPhase(): Promise<void> {
       version.stdout.trim().split(/\s+/, 2).join(" ") === `wasmtime ${wasmtimeVersion}`,
     wasmtimeHint,
   )
-  verifyWasiCommandStartupInventory(monorepoRoot)
   if (fixtures === root) await buildFixtures()
   else console.log(`Using cached wasi-libc fixtures: ${fixtures}`)
   verifyRustSysrootBundle(fixtures)
-  verifyLibcFixtureStartup(fixtures, cachedFixtureFiles())
+  verifyLibcFixtureImports(fixtures, cachedFixtureFiles())
   await runOwnedToolOp({
     kind: "verify-inventory",
     artifacts: [

@@ -608,6 +608,7 @@ export const StatFlagBit = objectFreeze({
 } as const)
 
 export const RenameFlagBit = objectFreeze({
+  FOLLOW: 1 << 3,
   NOREPLACE: 1 << 0,
   EXCHANGE: 1 << 1,
   /** Resolve relative to directory FDs with POSIX root-namespace semantics. */

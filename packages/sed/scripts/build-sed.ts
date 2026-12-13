@@ -51,7 +51,7 @@ export function buildSed(options: SedBuildOptions = {}) {
     root: workspaceRoot,
     program: "sed",
     manifest: resolve(packageRoot, "Cargo.toml"),
-    env: environment(familyRecipe, targetDirectory, { commandCwd: true }),
+    env: environment(familyRecipe, targetDirectory, { profile: true }),
   })
   const buildArgs = [
     "build",
@@ -74,7 +74,7 @@ export function buildSed(options: SedBuildOptions = {}) {
     buildArgs,
   )
   execute(command, args, { cwd: workspaceRoot, env, stdio: "inherit" })
-  verifier(resolve(releaseDirectory, "sed.wasm"), { commandCwd: "shared" })
+  verifier(resolve(releaseDirectory, "sed.wasm"), { profile: "shared" })
 }
 
 export function stageSed() {
@@ -83,7 +83,7 @@ export function stageSed() {
     resolve(packageRoot, directory, "sed.wasm"),
   )
   for (const path of destinations) mkdirSync(resolve(path, ".."), { recursive: true })
-  stageProgram(guest, destinations, { commandCwd: "shared" }, undefined, {
+  stageProgram(guest, destinations, { profile: "shared" }, undefined, {
     prepare: wafflifyPreparation,
   })
 }

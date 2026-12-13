@@ -20,6 +20,7 @@ export const programToolSources = [
   "ci-release-download.ts",
   "wasi-libc-install.ts",
   "program-build-tools.ts",
+  "waffle-process.cfg",
   "program-fork-verifier.ts",
   "program-fork-wasm.ts",
   "wasm-format.ts",

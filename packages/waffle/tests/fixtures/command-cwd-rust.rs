@@ -1,7 +1,5 @@
-// Final-link Rust proof for Waffle's shared Preview 1 command-cwd CRT startup.
-// Intentionally declares no runtime_proc import, calls no set_current_dir(),
-// and never reads PWD to set the working directory. The shared startup sets the
-// working directory before constructors run. A constructor and main then each run
+// Final-link Rust proof for Waffle's shared Preview 1 cwd routing.
+// The first operation uses std. A constructor and main each run
 // a relative open and a relative rename through Rust std; `--rename-cwd FROM TO`
 // renames the working directory and repeats both through it. Its C twin is
 // command-cwd-guest.c; both print the same report.
@@ -20,7 +18,16 @@ struct CtorReport {
 static STARTUP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 static CTOR_REPORT: OnceLock<CtorReport> = OnceLock::new();
 
+fn first_lookup() {
+    match std::env::var("CWD_FIRST").as_deref() {
+        Ok("open") => drop(std::fs::File::open("rel.txt").unwrap()),
+        Ok("change") => std::env::set_current_dir(".").unwrap(),
+        _ => {}
+    }
+}
+
 extern "C" fn record_startup_cwd() {
+    first_lookup();
     let report = CtorReport {
         cwd: std::env::current_dir()
             .ok()
@@ -51,6 +58,7 @@ fn current_dir() -> String {
 }
 
 fn main() {
+    first_lookup();
     let main_sequence = STARTUP_SEQUENCE.fetch_add(1, Ordering::SeqCst);
     let ctor = CTOR_REPORT.get().unwrap_or_else(|| std::process::exit(26));
     if ctor.sequence >= main_sequence {

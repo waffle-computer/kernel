@@ -92,7 +92,7 @@ async function execSed(
   }
 }
 
-test("sed native WASI harness resolves relative files and scripts via runtime_proc.cwd regardless of PWD", () => {
+test("sed native WASI harness resolves relative files and scripts via runtime_fs.getcwd regardless of PWD", () => {
   const guest = resolve(packageRoot, "dist/sed.wasm")
   const scratch = mkdtempSync(resolve(scratchBase(), "waffle-sed-harness-"))
   try {

@@ -8,7 +8,7 @@ The native oracle is compiled from this same source archive and patch, with the 
 
 - Standard onetrue-awk program evaluation, including records, fields, variables, arrays, functions, arithmetic, formatting, regular expressions, `sub` and `gsub`, stdin, and named files.
 - `-F`, `-v`, `-f`, and `--version` as provided by the upstream CLI. Upstream also supports `--`; the fixture corpus does not explicitly cover it.
-- Preview 1 stdin, file descriptors, and shared `waffle-command-cwd.o` startup from `runtime_proc.cwd` with `PWD` absent or forged.
+- Preview 1 stdin, file descriptors, and cwd resolution through the shared libc profile with `PWD` absent or forged.
 
 The Waffle suite checks `/usr/bin/awk` and `/bin/awk` as aliases of one lazy program payload. It checks zero-fetch registration, one payload fetch across all fixtures, caller-owned filesystem and process-service reuse, replacement-file preservation and runtime ownership. Removal waits for physical guest stop. The nonterminating guest returns `{ kind: "signaled", code: 2, status: 130 }` after SIGINT.
 

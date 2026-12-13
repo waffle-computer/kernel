@@ -8,6 +8,7 @@
  */
 
 import {
+  CWD_ROUTE_IMPORT,
   WASM_FATAL_IMPORT,
   WASM_MEMORY_NAME,
   WasiThreads,
@@ -138,6 +139,7 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["umask", fn([I32, I32])],
   ["chdir", fn([I32, I32])],
   ["fchdir", fn([I32])],
+  [CWD_ROUTE_IMPORT, fn([])],
   ["getcwd", fn([I32, I32, I32])],
 ])
 
@@ -147,7 +149,6 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["thread_id", fn([])],
   ["thread_id_of", fn([I32])],
   ["parent_process_id", fn([])],
-  ["cwd", fn([I32, I32])],
   ["exec_access", fn([I32, I32, I32, I32])],
   ["spawn", fn([I32, I32])],
   ["exec", fn([I32, I32])],
@@ -258,6 +259,7 @@ export interface DefaultLauncherAbiOptions {
    * adds: `__waffle_fatal`, and for a threaded image the supervised waits.
    */
   readonly rewritten: boolean
+  readonly privateCommand?: boolean
 }
 
 /** What one pass over the sections found; the module's shape is judged once it ends. */
@@ -269,6 +271,7 @@ interface AbiScan {
   definesMemory: boolean
   /** Imported memories; each one was checked to be the shared `env.memory`. */
   importedMemories: number
+  cwdRoute?: boolean
   threadSpawn: boolean
   readonly waits: Set<string>
   /** The type of the exported `wasi_thread_start` function, if any. */
@@ -323,6 +326,8 @@ export function inspectDefaultLauncherAbi(
       reason: error instanceof Error ? error.message : "malformed wasm binary",
     }
   }
+  if (options.privateCommand && (scan.threadSpawn || scan.importedMemories))
+    return { valid: false, reason: "stock commands require private, defined memory" }
   const reason = shapeFailure(scan)
   return reason === undefined ? { valid: true } : { valid: false, reason }
 }
@@ -514,6 +519,10 @@ function validateFunctionImport(
   if (!expected) return `unsupported import ${mod}.${name}`
   if (!wasmSignatureMatches(scan.types[typeIndex], expected)) {
     return `invalid import signature for ${mod}.${name}`
+  }
+  if (mod === WasmImportModule.RuntimeFs && name === CWD_ROUTE_IMPORT) {
+    if (scan.cwdRoute) return "duplicate runtime_fs.cwd_route"
+    scan.cwdRoute = true
   }
   if (mod === WasiThreads.Module) scan.threadSpawn = true
   else if (mod === WasmImportModule.RuntimeProc && WAIT_SIGNATURES.has(name)) scan.waits.add(name)

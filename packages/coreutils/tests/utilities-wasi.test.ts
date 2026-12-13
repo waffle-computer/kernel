@@ -1018,8 +1018,8 @@ async function testBrokenStdoutPipe(session: FamilyAcceptanceSession) {
 }
 
 /**
- * Non-root cwd coverage powered by Waffle's shared wasi-libc command-cwd startup
- * (`waffle-command-cwd.o`). Exercises relative operands with PWD absent and forged.
+ * Non-root cwd coverage powered by Waffle's shared wasi-libc cwd routing
+ * (`waffle-process.o`). Exercises relative operands with PWD absent and forged.
  */
 export async function runNonRootCwdSuite(session: FamilyAcceptanceSession) {
   await session.filesystem.mkdirp("/sub/work")

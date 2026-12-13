@@ -104,6 +104,7 @@ export interface RuntimeChild {
  * (tid 1) is the `RuntimeChild` that holds this record; every other thread image is in `threads`.
  */
 export interface SharedGuestImages {
+  rooted?: boolean
   readonly backing: SharedGuestBacking
   /** The main image's alias. */
   readonly alias: SharedGuestAlias

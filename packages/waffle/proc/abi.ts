@@ -463,7 +463,6 @@ export class ProcessABI {
         this.assertNotLanding()
         return this.childMode ? this.childMode.parentLogicalPid : processIdentity.parentPid
       },
-      cwd: (ptr, capacity) => this.result(() => this.cwd(ptr!, capacity!)),
       exec_access: (ptr, length, cwdPtr, cwdLength) =>
         this.result(() =>
           this.childMode ? -NOSYS : this.execAccess(ptr!, length!, cwdPtr!, cwdLength!),
@@ -704,23 +703,6 @@ export class ProcessABI {
     if (pid !== 0) this.options.service.spawnDiagnostic?.(this.options.pid, pid)
     if (length <= capacity >>> 0) typedArraySet(output, bytes)
     return length
-  }
-  private cwd(ptr: number, capacity: number): number {
-    if (
-      !Number.isInteger(ptr) ||
-      !Number.isInteger(capacity) ||
-      ptr < -0x80000000 ||
-      ptr > 0xffffffff ||
-      capacity < -0x80000000 ||
-      capacity > 0xffffffff
-    )
-      return -ProcessErrno.INVAL
-    const cwd = this.options.service.cwd(this.options.pid)
-    const bytes = new TextEncoder().encode(cwd)
-    const output = this.span(ptr, capacity)
-    this.options.service.cwd(this.options.pid)
-    if (bytes.length <= capacity >>> 0) output.set(bytes)
-    return bytes.length
   }
   private reopen(fd: number, oflags: number, fdflags: number, base: bigint, out: number): number {
     const view = this.view(out, 4)

@@ -11,8 +11,8 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 Every Waffle import a guest can call, by module. The sections below specify them;
 `bun run check:owners` fails when this index and the host's import tables differ.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `cwd`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
+- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`
 
@@ -114,33 +114,12 @@ with `noatime`. Host-facing workspace metadata reports mtime in whole millisecon
 
 ### Initial process cwd
 
-`runtime_proc.cwd(buf_ptr: i32, buf_len: i32) -> i32` returns the caller's initial
-cwd as a full UTF-8 byte count, excluding any NUL terminator. It writes the bytes
-only when the count fits `buf_len`. A zero-capacity query or short buffer writes
-nothing; no prefix or terminator is copied. The guest can query, allocate, and call
-again. The path is preserved exactly, without normalization or filesystem lookup.
-
-Both arguments use unsigned i32 address/length semantics. Every call validates the
-whole supplied memory span, including zero-capacity queries and short buffers:
-`ptr == memory size, len == 0` is valid; a pointer past memory or a span extending
-past it returns `-EFAULT` (`-21`). Invalid non-i32 JavaScript arguments return
-`-EINVAL` (`-28`). Memory is reacquired after reading process metadata, and caller
-liveness is rechecked before copying. A dead, disposed, collected or foreign
-worker-process caller returns `-ESRCH` (`-71`). Other failures retain signed WASI
-errno. No output is written on failure. Existing fatal process guards may unwind
-before the import runs rather than resume a guest with a selected fatal outcome.
-
-The import reads only the authenticated caller's immutable process metadata. It
-does not read or change `env`, `PWD`, the filesystem, or libc's current directory.
 Spawn cwd must be absolute, NUL-free and representable as UTF-8. Direct roots set
 it with `createRoot({ cwd })` / `reserveRoot({ cwd })`; shared roots set it with
 `createWorkerProcessTransport({ cwd })`, and `adoptRuntimeRoot` retains that value
 through lazy supervisor activation. Only omitted root cwd defaults to `/`.
 Embedders with a real root cwd must pass it at root creation. Children snapshot
 `SpawnRequest.cwd` into their existing transport and supervisor record.
-
-This is a bootstrap query seam. The consuming guest must initialize its real libc
-cwd before running application code; this import alone does not initialize it.
 
 ### PID
 
@@ -2313,7 +2292,7 @@ calls (`path_open_cooperative`, `path_permissions_get`, `path_filestat_set_mode`
   `lookup()` children, `listFiles()`, `stat()` and `resolvePath()` results, symlink targets, and
   watch event names. Raw `0xff` is `"\uDCFF"`, distinct from a literal `"\uFFFD"`, and a leading
   `U+FEFF` stays part of the name, so every listed key looks up the entry it came from.
-- Process JSON (`spawn` and `exec`), `runtime_proc.cwd`, and executable lookup or access queries
+- Process JSON (`spawn` and `exec`), and executable lookup or access queries
   (`runtime_proc.exec_access`) remain strict UTF-8.
 
 ## Inode permission query
@@ -2390,8 +2369,8 @@ mutation support returns `ENOTSUP`, errno 58.
 ## Libc profile imports
 
 Waffle's shared libc (see `docs/wasi-libc.md`) reaches system information, creation modes,
-the process umask and inode ownership through these `runtime_fs` imports. Each returns zero or a positive WASI errno.
-Only a command linked with `waffle-command-cwd.o` imports them; a stock link imports Preview 1
+the process umask and inode ownership through these `runtime_fs` imports. Except for `cwd_route`, each returns zero or a positive WASI errno.
+Only a command linked with `waffle-process.o` imports them; a stock link imports Preview 1
 alone, and the process Worker loads the code that serves the profile only for a program that
 imports it.
 
@@ -2411,6 +2390,7 @@ runtime_fs.path_access(dirfd: u32, path_ptr: u32, path_len: u32, amode: u32,
   lookupflags: u32) -> errno
 runtime_fs.chdir(path_ptr: u32, path_len: u32) -> errno
 runtime_fs.fchdir(fd: u32) -> errno
+runtime_fs.cwd_route() -> i32
 runtime_fs.getcwd(buf_ptr: u32, capacity: u32, used_ptr: u32) -> errno
 ```
 
@@ -2592,16 +2572,44 @@ non-directories on `R_OK`, `RIGHT_FD_WRITE` on `W_OK`, returning `EACCES` when a
 VFS runs before inheriting-rights attenuation, a read-only mount still reports `EROFS` even when
 `RIGHT_FD_WRITE` is absent.
 
-`chdir`, `fchdir` and `getcwd` manage the filesystem kernel's inode-pinned current working
-directory. `chdir` and `fchdir` require an open root (`/`) preopen carrying
-`RIGHT_PATH_FILESTAT_GET` (returning `ENOTCAPABLE` otherwise); `fchdir` also validates that `fd`
-is an open directory descriptor (`EBADF` / `ENOTDIR`). `getcwd` writes the reconstructed canonical
-UTF-8 path length into `used_ptr` (a little-endian u32), copies the path into `[buf_ptr, buf_ptr +
-length)` when `length <= capacity`, and returns `ERANGE` without writing buffer bytes when
-`capacity < length` (or `ENOENT` if the working directory has been unlinked). Relative Preview 1 and
-`runtime_fs` path calls carrying the reserved `dirfd = 0xfffffffe` (`AT_FDCWD`) resolve from the
-kernel working directory under the root (`/`) preopen's attenuated rights, failing with `EBADF`
-when no root preopen is open.
+`cwd_route` returns an immutable image constant. A profiled link that retains the private
+relative resolver or the cwd change decision imports this function exactly once. Both source and
+rewritten programs must use the function signature above. A global, duplicate or other signature
+fails admission. Libc traps on any other answer.
+
+- `0` (`PREOPENS`) selects real preopen descriptors. Scoped Waffle commands and stock Node
+  read the host name until the first successful local `chdir`. Libc then owns the name. It selects
+  the longest whole-component guest prefix and never retries a shorter grant on denial.
+- `1` (`KERNEL`) selects the retained kernel directory. Relative operations carry the original
+  spelling and `dirfd = 0xfffffffe` (`AT_FDCWD`). Renames follow the inode. Unlink makes
+  `getcwd` return `ENOENT`. A missing or replaced root gives `EBADF` for this operand.
+  The kernel checks the live root and its current rights for each operation.
+
+Waffle checks every live slash preopen after final placement. Duplicate slots or unknown identity
+fail admission. Only a directory backed by the filesystem root and a complete cwd adapter qualify
+for kernel routing. Threads and fork children inherit the decision. Exec makes a new decision
+for the successor. Rollback preserves the old one. Neither the route nor the name grants access.
+Raw replacement of a numeric fd cached by libc can change what that fd names.
+
+On stock Node, only `--dir` grants a directory. `--cwd` must be absolute, well formed and NUL-free.
+Omission selects `/`. The host leaves `PWD` untouched. A Wasm start section can perform internal
+work and call only `cwd_route`. Another import rejects launch even when the guest catches the
+exception. Constructors run with memory and Preview 1 bound.
+
+The stock host returns `-ENOSYS` from `runtime_proc.clock_nanosleep` so libc polls Preview 1.
+For one absolute clock subscription the adapter reads the selected clock through `clock_time_get`,
+subtracts it from the deadline and asks Node to wait for the remaining duration. It restores
+the guest subscription on return. This keeps an absolute monotonic deadline from being treated
+as an interval since zero.
+
+`getcwd` checks both spans before writing. Out-of-bounds spans return `EFAULT` and overlap
+returns `EINVAL`. The host writes the UTF-8 length as a little-endian u32 at `used_ptr`.
+Insufficient capacity returns `ERANGE` without changing the path buffer. Success copies exactly
+that many bytes with no terminator, including when memory grew since the last call.
+
+On Waffle, `chdir` and `fchdir` require kernel routing and a live root with
+`RIGHT_PATH_FILESTAT_GET` or return `ENOTCAPABLE`. First `fchdir` checks the supplied fd
+for `EBADF` or `ENOTDIR`. The stock host returns `ENOSYS` for host cwd changes.
 
 ## Threaded program imports
 

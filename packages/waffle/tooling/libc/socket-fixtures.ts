@@ -14,7 +14,6 @@ export interface SocketFixtureContext {
 export async function buildSocketFixtures(
   ctx: SocketFixtureContext,
   sysroot: string,
-  commandCwdObject: string,
   processObject: string,
   wasm: readonly string[],
 ): Promise<void> {
@@ -28,7 +27,6 @@ export async function buildSocketFixtures(
       "-Wl,--wrap=malloc",
       "-Wl,--wrap=free",
       join(repo, "tests/fixtures/libc-sockets.c"),
-      commandCwdObject,
       processObject,
       socketsObject,
       "-o",
@@ -40,7 +38,6 @@ export async function buildSocketFixtures(
       "-Wextra",
       "-Wl,--gc-sections",
       join(repo, "tests/fixtures/libc-udp.c"),
-      commandCwdObject,
       processObject,
       socketsObject,
       "-o",
@@ -52,7 +49,6 @@ export async function buildSocketFixtures(
       "-Wextra",
       "-Wl,--gc-sections",
       join(repo, "tests/fixtures/libc-udp-egress.c"),
-      commandCwdObject,
       processObject,
       socketsObject,
       "-o",
@@ -64,7 +60,6 @@ export async function buildSocketFixtures(
       "-Wextra",
       "-Wl,--gc-sections",
       join(repo, "tests/fixtures/libc-dns.c"),
-      commandCwdObject,
       processObject,
       socketsObject,
       "-o",
@@ -76,7 +71,6 @@ export async function buildSocketFixtures(
       "-Wextra",
       "-Wl,--gc-sections",
       join(repo, "tests/fixtures/libc-udp-relay.c"),
-      commandCwdObject,
       processObject,
       socketsObject,
       "-o",
@@ -87,7 +81,6 @@ export async function buildSocketFixtures(
     wasm.concat([
       "-Wextra",
       join(repo, "tests/fixtures/libc-egress-spawner.c"),
-      commandCwdObject,
       processObject,
       "-o",
       join(root, "libc-egress-spawner.wasm"),
@@ -135,7 +128,7 @@ export async function buildSocketFixtures(
   )
   verifyWasiGuest(join(root, "libc-sockets-stock.wasm"), {
     sdk,
-    commandCwd: "none",
+    profile: "none",
     runtimeProc: "none",
     runtimeNet: "none",
   })
@@ -143,22 +136,22 @@ export async function buildSocketFixtures(
   verifyWasiGuest(join(root, "libc-egress-spawner.wasm"), { sdk, runtimeNet: "none" })
   verifyWasiGuest(join(root, "libc-sockets-gc-unused.wasm"), {
     sdk,
-    commandCwd: "none",
+    profile: "none",
     runtimeProc: "none",
     runtimeNet: "none",
   })
-  // Sockets-only link (without waffle-command-cwd.o) passes commandCwd: "none",
+  // Sockets-only link (without waffle-process.o) passes profile: "none",
   // and fails only when runtimeNet: "none" is requested explicitly.
   verifyWasiGuest(join(root, "libc-sockets-pair-only.wasm"), {
     sdk,
-    commandCwd: "none",
+    profile: "none",
     runtimeProc: "none",
   })
   assert.throws(
     () =>
       verifyWasiGuest(join(root, "libc-sockets-pair-only.wasm"), {
         sdk,
-        commandCwd: "none",
+        profile: "none",
         runtimeProc: "none",
         runtimeNet: "none",
       }),

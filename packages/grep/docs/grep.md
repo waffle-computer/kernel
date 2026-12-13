@@ -21,7 +21,7 @@ grep -C 2 'error' app.log
 
 ## WASI adaptation
 
-`scripts/build-grep.ts` links Waffle's shared `waffle-command-cwd.o` startup object so `wasi-libc` initializes the working directory from `runtime_proc.cwd` before constructors and `main` (`PWD` stays ordinary environment and does not override or break launch cwd). `patches/freebsd-grep-wasi.patch` keeps upstream matching and CLI parsing intact while adapting only host boundaries:
+`scripts/build-grep.ts` links Waffle's `waffle-process.o` profile so `wasi-libc` uses the host cwd for relative operations (`PWD` stays ordinary environment and does not override or break launch cwd). `patches/freebsd-grep-wasi.patch` keeps upstream matching and CLI parsing intact while adapting only host boundaries:
 
 - Calls `setlocale(LC_ALL, "C")` when `LC_ALL`, `LC_CTYPE`, and `LANG` are all absent or empty (calling `setlocale(LC_ALL, "")` otherwise), leaving the environment unchanged
 - Uses `read(2)` stdio buffering instead of FreeBSD-only `mmap` and propagates mid-stream read failures separately from EOF with status `2` (while preserving `-q` match precedence)

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { ProcessExitKind } from "../../proc/types.ts"
 import { runLibcGuestFixture } from "../../tests/libc-guest-runner.ts"
-import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
+import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 
 const threaded = "wasm32-wasip1-threads"
 const plain = "wasm32-wasip1"
@@ -24,7 +24,7 @@ const fixtures: readonly ThreadFixture[] = [
   {
     name: "libc-proc-threads",
     programPath: "/bin/proc-threads",
-    objects: ["waffle-command-cwd.o"],
+    objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--initial-memory=1114112", "-Wl,--max-memory=1073741824"],
   },
   // Each thread's own mask across nested pthread creation and posix_spawn.
@@ -37,7 +37,7 @@ const fixtures: readonly ThreadFixture[] = [
   {
     name: "libc-device",
     programPath: "/bin/device",
-    objects: ["waffle-command-cwd.o", "waffle-process.o"],
+    objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
     alsoPlain: true,
   },
@@ -67,7 +67,7 @@ export async function buildThreadFixtures(options: {
   readonly run: (command: string[]) => Promise<void>
 }): Promise<void> {
   const { repo, root, sdk, signal, run } = options
-  const threads = await pinnedFixtureSysroot(threaded, signal)
+  const threads = developmentSysroot(threaded) ?? (await pinnedFixtureSysroot(threaded, signal))
   for (const { fixture, target, file } of guests) {
     const sysroot = target === threaded ? threads.path : options.sysroot
     const flags =
