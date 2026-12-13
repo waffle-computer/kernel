@@ -164,7 +164,7 @@ export class FakeLocks {
   private settle(entry: Entry, lock: Lock | null): void {
     let result: unknown
     try {
-      result = entry.callback(lock)
+      result = this.as(entry.client, () => entry.callback(lock))
     } catch (error) {
       if (lock) this.release(entry.name, entry)
       entry.reject(error)

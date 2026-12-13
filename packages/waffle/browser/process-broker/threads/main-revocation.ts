@@ -1,6 +1,10 @@
+import { controlLoad } from "../../../proc/control.js"
+import { readOutcome } from "../../../proc/outcome.js"
 import { wakeWorkerProcess } from "../../../proc/owner/worker-transport.js"
+import { workerProcessState } from "../../../proc/worker-client.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
-import type { ImageHost, RuntimeChild } from "../image-records.js"
+import type { ImageHost, RuntimeChild, SharedGuestImages } from "../image-records.js"
+import type { StopDrain } from "../worker-image.js"
 import type { ThreadAttachmentEpoch } from "./attachments.js"
 
 /** The initial thread of a process image, the only thread attached in a non-threaded image. */
@@ -25,6 +29,29 @@ export function lostImageReleases(host: ImageHost, child: RuntimeChild, tid: num
       `thread ${tid} of process ${pid} stopped inside its lane's releases. Process exit releases the remaining pipe references.`,
     ),
   )
+}
+
+/** Whether a shared guest epoch has live thread images or a spare-pool membership to stop. */
+export function hasThreadStops(shared: SharedGuestImages | undefined): boolean {
+  return shared !== undefined && (shared.threads.size > 0 || shared.releaseSpare !== undefined)
+}
+
+/**
+ * The owner refuses the image's requests once its outcome is published, its admission is
+ * closed, or its incarnation is collected.
+ */
+export function mainAttachmentDrain(host: ImageHost, child: RuntimeChild): StopDrain | undefined {
+  if (child.ownerImage === undefined) return undefined
+  const fenced = () => {
+    try {
+      const admission = workerProcessState(child.transport).imageAdmission
+      if (controlLoad(admission) !== child.generation) return true
+      return readOutcome(child.context.outcome) !== null
+    } catch {
+      return true // collected
+    }
+  }
+  return host.processOwnerImageDrain(child.ownerImage, fenced)
 }
 
 /** The revocation state a process image keeps for its main thread's attachments. */
