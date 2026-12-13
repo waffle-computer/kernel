@@ -63,6 +63,7 @@ interface StagedSurfaceFrame {
   readonly width: number
   readonly height: number
   readonly bytes: number
+  readonly textureVersion: number
 }
 
 export interface DisplaySurfacesOptions {
@@ -262,7 +263,9 @@ export class DisplaySurfaces {
   presentShm(id: number, frame: DisplayShmFrame): void {
     const visible = this.get(id)
     if (!visible) throw new Error("Surface unavailable for SHM presentation")
-    const bitmap = this.#presenter.render(id, frame)
+    const bitmap = this.#presenter.render(id, frame, {
+      requireComplete: this.#hasUnlatchedSurface(id),
+    })
     if (this.#suppressTransfer) {
       bitmap.close()
       return
@@ -281,8 +284,13 @@ export class DisplaySurfaces {
       if (!this.get(update.id)) throw new Error(`Surface ${update.id} unavailable for staging`)
     }
     const staged: StagedSurfaceFrame[] = []
+    const batchIds = new Set<number>()
     try {
-      for (const update of updates) staged.push(this.#renderStagedUpdate(update))
+      for (const update of updates) {
+        const requireComplete = this.#hasUnlatchedSurface(update.id) || batchIds.has(update.id)
+        staged.push(this.#renderStagedUpdate(update, requireComplete))
+        batchIds.add(update.id)
+      }
     } catch (error) {
       for (const item of staged) this.#presenter.invalidateSurface(item.id)
       this.#discardStagedList(staged)
@@ -298,9 +306,19 @@ export class DisplaySurfaces {
     revisions.set(revision, staged)
   }
 
-  #renderStagedUpdate(update: ServiceShmUpdate): StagedSurfaceFrame {
+  #hasUnlatchedSurface(id: number): boolean {
+    for (const revisions of this.#staged.values()) {
+      for (const list of revisions.values()) {
+        if (list.some((item) => item.id === id)) return true
+      }
+    }
+    return false
+  }
+
+  #renderStagedUpdate(update: ServiceShmUpdate, requireComplete: boolean): StagedSurfaceFrame {
     const bytes = update.frame.width * update.frame.height * BYTES_PER_PIXEL
-    const bitmap = this.#presenter.render(update.id, update.frame)
+    const bitmap = this.#presenter.render(update.id, update.frame, { requireComplete })
+    const textureVersion = this.#presenter.textureVersion(update.id)
     try {
       this.#reserveMemory(bytes, update.id)
     } catch (error) {
@@ -315,6 +333,7 @@ export class DisplaySurfaces {
       width: update.frame.width,
       height: update.frame.height,
       bytes,
+      textureVersion,
     }
   }
 
@@ -374,6 +393,9 @@ export class DisplaySurfaces {
         this.#presenter.invalidateSurface(item.id)
         this.#abortRemainingLatch(selected, index + 1)
         throw error
+      }
+      if (this.#presenter.textureVersion(item.id) !== item.textureVersion) {
+        this.#presenter.invalidateSurface(item.id)
       }
     }
   }

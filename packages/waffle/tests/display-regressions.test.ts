@@ -467,3 +467,100 @@ test("P2-1: unconsumed GPU bitmap is closed when pixel-budget reservation or tra
   expect(surfaces.snapshot().pixelMemoryBytes).toBe(0)
   surfaces.disposeAll()
 })
+
+test("R2-P1: unlatched staged revision blocks partial staged and direct updates and invalidates overwritten textures on latch", async () => {
+  const { flushRaf } = mockDomEnvironment(cleanups)
+  const glMock = createMockWebGl2Factory()
+  const bridge = createInProcessDisplayWorker({ createScratchCanvas: glMock.createCanvas })
+  const owner = createDisplayOwner(() => {}, { worker: () => bridge.worker })
+  cleanups.push(() => owner.dispose())
+
+  const s1 = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(1).canvas))
+  const s2 = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(2).canvas))
+  await s1.presentShm(makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [128, 128, 128, 255]))
+  await s2.presentShm(makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [128, 128, 128, 255]))
+
+  const partial = () =>
+    makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [250, 250, 250, 255], {
+      damage: [{ x: 0, y: 0, width: 1, height: 1 }],
+    })
+
+  // Stage R1 [s1=42, s2=99] without latching.
+  const rev1 = owner.display.stageRevision(1, 1, [
+    { surface: s1, frame: makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [42, 42, 42, 255]) },
+    { surface: s2, frame: makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [99, 99, 99, 255]) },
+  ])
+
+  // Partial staged revision and direct partial presentShm against unlatched s1 are rejected.
+  await expect(
+    owner.display.stageRevision(2, 1, [{ surface: s1, frame: partial() }]),
+  ).rejects.toMatchObject({
+    name: "DisplayShmError",
+    code: DisplayShmErrorCode.fullRefreshRequired,
+  })
+  await expect(s1.presentShm(partial())).rejects.toMatchObject({
+    name: "DisplayShmError",
+    code: DisplayShmErrorCode.fullRefreshRequired,
+  })
+
+  // A self-contained full-frame revision on s1 succeeds; canceling R1 via s2.unmap() lets R2 latch cleanly.
+  const rev2 = owner.display.stageRevision(2, 2, [
+    { surface: s1, frame: makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [200, 200, 200, 255]) },
+  ])
+  s2.unmap()
+  await expect(rev1).rejects.toThrow("Surface unmapped")
+  flushRaf()
+  await expect(rev2).resolves.toMatchObject({ revision: 2, applied: true })
+
+  // After R1 was canceled and invalidated s1's texture, a partial update still requires a full refresh.
+  await expect(s1.presentShm(partial())).rejects.toMatchObject({
+    name: "DisplayShmError",
+    code: DisplayShmErrorCode.fullRefreshRequired,
+  })
+  await s1.presentShm(makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [200, 200, 200, 255]))
+  await expect(s1.presentShm(partial())).resolves.toBeUndefined()
+
+  // Out-of-order full direct present between stage and latch invalidates the texture on latch.
+  const rev3 = owner.display.stageRevision(3, 1, [
+    { surface: s1, frame: makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [50, 50, 50, 255]) },
+  ])
+  await s1.presentShm(makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888, [180, 180, 180, 255]))
+  flushRaf()
+  await expect(rev3).resolves.toMatchObject({ revision: 1, applied: true })
+  await expect(s1.presentShm(partial())).rejects.toMatchObject({
+    name: "DisplayShmError",
+    code: DisplayShmErrorCode.fullRefreshRequired,
+  })
+})
+
+test("P1-2: mid-batch install failure in 3-surface latch closes remaining bitmaps and rejects", async () => {
+  const { flushRaf } = mockDomEnvironment(cleanups)
+  const glMock = createMockWebGl2Factory()
+  const bridge = createInProcessDisplayWorker({ createScratchCanvas: glMock.createCanvas })
+  const owner = createDisplayOwner(() => {}, { worker: () => bridge.worker })
+  cleanups.push(() => owner.dispose())
+
+  const v1 = createVisibleOffscreen(1)
+  const v2 = createVisibleOffscreen(2, {
+    onTransfer(bitmap) {
+      if (bitmap !== null) throw new Error("second surface boom")
+    },
+  })
+  const v3 = createVisibleOffscreen(3)
+  const s1 = owner.display.createSurface(mockHtmlCanvas(v1.canvas))
+  const s2 = owner.display.createSurface(mockHtmlCanvas(v2.canvas))
+  const s3 = owner.display.createSurface(mockHtmlCanvas(v3.canvas))
+
+  const rev = owner.display.stageRevision(1, 1, [
+    { surface: s1, frame: makeShmFrame(4, 4, DisplayPixelFormat.Xrgb8888) },
+    { surface: s2, frame: makeShmFrame(4, 4, DisplayPixelFormat.Xrgb8888) },
+    { surface: s3, frame: makeShmFrame(4, 4, DisplayPixelFormat.Xrgb8888) },
+  ])
+  flushRaf()
+  await expect(rev).rejects.toThrow("second surface boom")
+  expect(v1.transfers).toHaveLength(1)
+  expect(v3.transfers).toHaveLength(0)
+  expect(glMock.bitmaps[1]?.closed).toBe(true)
+  expect(glMock.bitmaps[2]?.closed).toBe(true)
+  expect(bridge.service()!.snapshot()).toMatchObject({ stagedRevisions: 0, stagedPixelBytes: 0 })
+})

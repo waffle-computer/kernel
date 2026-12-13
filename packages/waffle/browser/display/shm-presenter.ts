@@ -61,6 +61,7 @@ interface RetainedTexture {
   format: DisplayPixelFormat
   bytes: number
   validBase: boolean
+  version: number
 }
 
 interface GlState {
@@ -97,6 +98,7 @@ export class ShmPresenter {
   #partialUploads = 0
   #draws = 0
   #evictions = 0
+  #nextVersion = 1
 
   constructor(options: ShmPresenterOptions) {
     this.#memory = options.memory
@@ -130,12 +132,20 @@ export class ShmPresenter {
     }
   }
 
-  render(surfaceId: number, frame: DisplayShmFrame): ImageBitmap {
+  textureVersion(surfaceId: number): number {
+    return this.#textures.get(surfaceId)?.version ?? 0
+  }
+
+  render(
+    surfaceId: number,
+    frame: DisplayShmFrame,
+    options?: { readonly requireComplete?: boolean },
+  ): ImageBitmap {
     validateDimensions(frame.width, frame.height)
     validateFormat(frame.format)
     validateFrameData(frame)
     if (this.#gl && this.#gl.gl.isContextLost()) this.#resetLostContext()
-    const hasValidBase = this.#hasValidBase(surfaceId, frame)
+    const hasValidBase = !options?.requireComplete && this.#hasValidBase(surfaceId, frame)
     if (!hasValidBase && !isCompleteFrame(frame)) {
       throw new DisplayShmError(
         DisplayShmErrorCode.fullRefreshRequired,
@@ -301,6 +311,7 @@ export class ShmPresenter {
       this.#uploadPixels(gl, frame, !hasValidBase)
       entry.format = frame.format
       entry.validBase = true
+      entry.version = this.#nextVersion++
     } catch (error) {
       this.#deleteTextureEntry(surfaceId, entry)
       throw error
@@ -331,7 +342,15 @@ export class ShmPresenter {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.bindTexture(gl.TEXTURE_2D, null)
-    const entry: RetainedTexture = { texture, width, height, format, bytes, validBase: false }
+    const entry: RetainedTexture = {
+      texture,
+      width,
+      height,
+      format,
+      bytes,
+      validBase: false,
+      version: 0,
+    }
     this.#textures.set(surfaceId, entry)
     return entry
   }
