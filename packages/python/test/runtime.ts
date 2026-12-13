@@ -17,7 +17,7 @@ try {
   const result = await qualifyPython(runtime, {
     workerUrl: new URL("browser/preview1-worker.js", nodeRoot),
     wasmUrl: new URL("/assets/python.wasm", server.origin),
-    payloadUrl: new URL("/assets/python-stdlib.json", server.origin),
+    archiveUrl: new URL("/assets/python-stdlib.tgz", server.origin),
   })
   console.log(JSON.stringify({ engine: "Node", node: process.version, result }))
 } finally {

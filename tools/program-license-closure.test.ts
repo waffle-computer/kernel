@@ -1,3 +1,4 @@
+import { sampleArchive } from "../packages/python/tests/stdlib-fixture.ts"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -576,10 +577,49 @@ describe("artifact-level SPDX license closure", () => {
     rmSync(resolve(root, "assets/other.js"))
 
     // A pin for a file the package does not ship, and malformed entries, are refused.
+    rmSync(resolve(root, path))
     pin([{ path: "assets/missing.js", sha256: pinned, substitutions: fill }])
     expect(() => collect()).toThrow(
       /Pinned script templates not in the package: assets\/missing\.js/,
     )
+    const archive = "assets/python-stdlib.tgz"
+    const member = "Lib/flamegraph.js"
+    const nested = archive + "!/" + member
+    const save = (scripts: Record<string, string>) =>
+      writeFileSync(resolve(root, archive), sampleArchive(scripts).archive)
+    const declare = (key: string, text: string) =>
+      writeFileSync(
+        resolve(source, "package-artifacts.json"),
+        JSON.stringify({
+          files: [archive],
+          scriptTemplates: [{ path: key, sha256: sha256(text), substitutions: fill }],
+        }),
+      )
+    save({ [member]: template })
+    for (const invalid of [
+      archive + "!/../evil.js",
+      "assets/../" + archive + "!/Lib/a.js",
+      archive + "!/Lib/a!/b.js",
+      archive + "!/Lib//a.js",
+      archive + "!/Lib/./a.js",
+    ]) {
+      declare(invalid, template)
+      expect(() => markers()).toThrow(/invalid scriptTemplates/)
+    }
+    declare(nested, template)
+    expect(markers()).toEqual([{ path: nested, expression: "GPL-2.0-only" }])
+    save({ [member]: template, "Lib/vendor/d3.min.js": "// SPDX-License-Identifier: MIT" })
+    expect(() => collect()).toThrow(/d3.min.js embeds code marked MIT/)
+    save({})
+    expect(() => markers()).toThrow(/not in the package/)
+    save({ [member]: template + " " })
+    expect(() => markers()).toThrow(/pinned as a script template/)
+    declare(nested, template + " ")
+    expect(markers()).toHaveLength(1)
+    const malformed = template + "const = ;"
+    save({ [member]: malformed })
+    declare(nested, malformed)
+    expect(() => markers()).toThrow(/does not parse/)
     for (const entry of [
       { path: "../flamegraph.js", sha256: pinned, substitutions: fill },
       { path: "assets/flamegraph.html", sha256: pinned, substitutions: fill },
@@ -613,7 +653,7 @@ describe("artifact-level SPDX license closure", () => {
     const templates = readScriptTemplates(python, "@waffle-os/python")
     expect(Array.from(templates)).toEqual([
       [
-        "assets/python-files/Lib/profiling/sampling/_flamegraph_assets/flamegraph.js",
+        "assets/python-stdlib.tgz!/Lib/profiling/sampling/_flamegraph_assets/flamegraph.js",
         {
           sha256: "9b39e61bfeadb6e4f9132c6dedb3b6f62f421821dc98261079ca6942f7649995",
           placeholders: ["{{FLAMEGRAPH_DATA}}"],

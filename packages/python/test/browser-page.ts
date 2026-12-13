@@ -33,6 +33,7 @@ export interface PageRun {
   readonly result: unknown
   readonly disposed: string | null
   readonly diagnostics: readonly string[]
+  readonly expectedDiagnostics: readonly string[]
 }
 
 /**
@@ -96,5 +97,9 @@ export async function runBrowserPage(
       })
     })
   const disposed = await page.locator("body").getAttribute("data-disposed")
-  return { result, disposed, diagnostics: diagnostics.slice() }
+  // Firefox reports this once even on a blank page that only constructs a TransformStream.
+  // Preserve it in the report. Every other diagnostic, including a second warning, fails.
+  const warning = `console:warning:[JavaScript Warning: "The execution of microtasks on this page was reordered to avoid unsafe execution." {file: "${page.url()}" line: 0}]`
+  const expectedDiagnostics = engine === "firefox" && diagnostics.includes(warning) ? [warning] : []
+  return { result, disposed, diagnostics: diagnostics.slice(), expectedDiagnostics }
 }

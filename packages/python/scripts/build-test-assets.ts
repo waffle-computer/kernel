@@ -1,3 +1,4 @@
+import { moduleName, stdlibModule, pythonFileCount } from "./stdlib.ts"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
@@ -12,7 +13,7 @@ import { wafflifyPreparation } from "../../../tools/program-wafflify.ts"
 
 // Configures, compiles and links python.wasm against the pinned Waffle sysroot, verifies the
 // guest, prepares it with the wafflify CLI, and writes it with its prepared receipt module, the
-// stdlib manifest and payload tree into OUTPUT, the layout the browser gates serve from
+// stdlib archive and descriptor into OUTPUT, the layout the browser gates serve from
 // `assets/`. The assets carry no producer receipt and are not qualified: releases stage a
 // qualified artifact with scripts/stage-assets.ts instead.
 const [destination, parent] = process.argv.slice(2)
@@ -29,7 +30,9 @@ await withPythonWorkspace(resolve(parent ?? familyTargetRoot), async (work) => {
       resolve(output, `python${preparedModuleSuffix}`),
       preparedReference("python", operation.receipt),
     )
-    stagePythonPayload(initialLib, host, output)
+    const descriptor = stagePythonPayload(initialLib, host, output)
+    assert.equal(descriptor.payloadFiles, pythonFileCount)
+    writeFileSync(resolve(output, moduleName), stdlibModule(descriptor))
   } catch (error) {
     rmSync(output, { recursive: true, force: true })
     throw error

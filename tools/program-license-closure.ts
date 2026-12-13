@@ -1,3 +1,4 @@
+import { createRequire } from "node:module"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -1627,15 +1628,24 @@ const TEMPLATE_REPLACEMENT = "null"
 /** A second fill that differs from `null` inside a comment and parses wherever `null` does. */
 const TEMPLATE_PROBE = "undefined"
 
-/**
- * A normalized relative packed path to a script-named file outside `node_modules`, which the
- * marker scan skips.
- */
+const stdlibPath = "assets/python-stdlib.tgz"
+const qualifier = "!/"
+
+function canonicalPath(path: string) {
+  return (
+    !/[!\\\0]/.test(path) &&
+    posix.normalize(path) === path &&
+    path
+      .split("/")
+      .every((part) => part && part !== "." && part !== ".." && part !== "node_modules")
+  )
+}
+
 function isTemplatePath(path: unknown): path is string {
-  if (typeof path !== "string") return false
-  const relativePath =
-    posix.normalize(path) === path && !posix.isAbsolute(path) && !path.startsWith("../")
-  return relativePath && SCRIPT_FILE.test(path) && !path.split("/").includes("node_modules")
+  if (typeof path !== "string" || !SCRIPT_FILE.test(path)) return false
+  const parts = path.split(qualifier)
+  if (!parts.every(canonicalPath)) return false
+  return parts.length === 1 || (parts.length === 2 && parts[0] === stdlibPath)
 }
 
 /** Exactly `{ placeholder, replacement }`, with a `{{NAME}}` placeholder and `null`. */
@@ -1675,6 +1685,11 @@ export function readScriptTemplates(sourceRoot: string, packageName: string): Sc
       isScriptTemplatePin(item),
       `${packageName}: invalid scriptTemplates entry ${JSON.stringify(item)}`,
     )
+    if (item.path.includes(qualifier))
+      assert.ok(
+        Array.isArray(recipe?.files) && recipe.files.includes(stdlibPath),
+        "Undeclared Python stdlib archive",
+      )
     assert.ok(!templates.has(item.path), `${packageName}: duplicate script template ${item.path}`)
     const placeholders = item.substitutions.map((substitution) => substitution.placeholder)
     assert.equal(
@@ -1698,33 +1713,51 @@ export function embeddedLicenseMarkers(
   packedRoot: string,
   templates: ScriptTemplates = NO_SCRIPT_TEMPLATES,
 ): EmbeddedLicenseMarker[] {
-  const missing = Array.from(templates.keys()).filter(
-    (path) => lstatIfExists(resolve(packedRoot, path))?.isFile() !== true,
-  )
-  const listed = missing.join(", ")
-  assert.equal(missing.length, 0, `Pinned script templates not in the package: ${listed}`)
-  return packedScriptMarkers(packedRoot, "", templates)
+  const remaining = new Map(templates)
+  const scan = (path: string, bytes: Buffer) => {
+    const template = remaining.get(path)
+    remaining.delete(path)
+    const comments = template
+      ? templateComments(path, bytes, template)
+      : scriptComments(path, bytes.toString("utf8"))
+    return Array.from(commentMarkers(path, comments), (expression) => ({ path, expression }))
+  }
+  const markers = packedScriptMarkers(packedRoot, "", scan)
+  const listed = Array.from(remaining.keys()).join(", ")
+  assert.equal(remaining.size, 0, `Pinned script templates not in the package: ${listed}`)
+  return markers
+}
+
+type ScanScript = (path: string, bytes: Buffer) => EmbeddedLicenseMarker[]
+
+function archivedMarkers(root: string, scan: ScanScript) {
+  const python: typeof import("../packages/python/scripts/stdlib.ts") = createRequire(
+    import.meta.url,
+  )("../packages/python/scripts/stdlib.ts")
+  const { files } = python.validatePythonPayload(resolve(root, "assets"))
+  const markers: EmbeddedLicenseMarker[] = []
+  for (const [path, bytes] of files)
+    if (SCRIPT_FILE.test(path))
+      markers.push(...scan(stdlibPath + qualifier + path, Buffer.from(bytes.buffer)))
+  return markers
 }
 
 function packedScriptMarkers(
   packedRoot: string,
   rel: string,
-  templates: ScriptTemplates,
+  scan: ScanScript,
 ): EmbeddedLicenseMarker[] {
   const directory = rel ? resolve(packedRoot, rel) : packedRoot
   return readdirSync(directory, { withFileTypes: true })
-    .toSorted((a, b) => (a.name < b.name ? -1 : 1))
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
     .flatMap((entry) => {
       const path = rel ? `${rel}/${entry.name}` : entry.name
       if (entry.isDirectory() && entry.name !== "node_modules")
-        return packedScriptMarkers(packedRoot, path, templates)
-      if (!entry.isFile() || !SCRIPT_FILE.test(entry.name)) return []
-      const bytes = readFileSync(resolve(packedRoot, path))
-      const template = templates.get(path)
-      const comments = template
-        ? templateComments(path, bytes, template)
-        : scriptComments(path, bytes.toString("utf8"))
-      return Array.from(commentMarkers(path, comments), (expression) => ({ path, expression }))
+        return packedScriptMarkers(packedRoot, path, scan)
+      if (!entry.isFile()) return []
+      if (path === stdlibPath) return archivedMarkers(packedRoot, scan)
+      if (!SCRIPT_FILE.test(entry.name)) return []
+      return scan(path, readFileSync(resolve(packedRoot, path)))
     })
 }
 

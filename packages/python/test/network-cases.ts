@@ -114,7 +114,7 @@ export const networkCases = [
 export interface NetworkAssets {
   readonly workerUrl: URL
   readonly wasmUrl: URL
-  readonly payloadUrl: URL
+  readonly archiveUrl: URL
 }
 
 export interface NetworkCaseResult {
@@ -148,7 +148,11 @@ export async function runNetworkCases(
         interruptible: context.interruptible,
       },
     })
-  const installation = await installPython(runtime, { ...assets, prepared: PYTHON_PREPARED, launcher })
+  const installation = await installPython(runtime, {
+    ...assets,
+    prepared: PYTHON_PREPARED,
+    launcher,
+  })
   const results: NetworkCaseResult[] = []
   try {
     await runtime.filesystem.mkdirp("/home/guest")

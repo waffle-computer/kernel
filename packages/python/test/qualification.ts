@@ -17,7 +17,7 @@ export async function qualifyPython(
   options: {
     workerUrl: URL
     wasmUrl: URL
-    payloadUrl: URL
+    archiveUrl: URL
     publicUsageCases?: readonly PublicUsageCase[]
   },
 ) {
@@ -58,11 +58,8 @@ export async function qualifyPython(
     for (const [name, text] of Object.entries(sources))
       await runtime.filesystem.writeFile(`/home/guest/${name}`, text)
     // Borrow one identical stdlib file and verify it survives this installation's disposal.
-    const osUrl = new URL("python-files/Lib/os.py", options.payloadUrl)
-    const borrowedResponse = await original(osUrl)
-    check(borrowedResponse.ok, "Borrowed stdlib fixture fetch failed")
-    const borrowed = new Uint8Array(await borrowedResponse.arrayBuffer())
-    await runtime.filesystem.writeFile("/Lib/os.py", borrowed)
+    const borrowed = "/Lib/__phello__/ham/eggs.py"
+    await runtime.filesystem.writeFile(borrowed, new Uint8Array())
     root = await createProgramTestRoot(runtime)
     const results: unknown[] = []
     let cold = 0
@@ -94,7 +91,7 @@ export async function qualifyPython(
       assert.equal(launched.env.TOKEN, "preserved")
       assert.deepEqual(launched.argv, [PYTHON_ARGV0].concat(argv.slice(1)))
       cold ||= requests.length
-      check(cold > 2650, "Full payload was not loaded")
+      assert.deepEqual(requests.toSorted(), [options.wasmUrl.href, options.archiveUrl.href].sort())
       assert.equal(requests.length, cold, "Warm Python fetched its assets again")
       results.push({ script: example.script, pwd: example.pwd, ...actual })
     }
@@ -117,10 +114,7 @@ export async function qualifyPython(
       new TextDecoder().decode(await runtime.filesystem.readFile("/caller-data")),
       "preserve me",
     )
-    assert.deepEqual(
-      Array.from((await runtime.filesystem.readFile("/Lib/os.py")) ?? []),
-      Array.from(borrowed),
-    )
+    assert.equal((await runtime.filesystem.readFile(borrowed))?.length, 0)
     return {
       results,
       publicUsage,
