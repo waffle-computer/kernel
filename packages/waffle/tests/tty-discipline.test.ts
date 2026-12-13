@@ -95,6 +95,97 @@ describe("TTY termios & winsize wire codecs", () => {
   })
 })
 
+describe("PTY erase echo", () => {
+  const { ECHO, ECHOE, ECHOCTL } = TermiosLFlag
+  const visual = ECHO | ECHOE | ECHOCTL
+  const wipe = "\b \b"
+
+  function terminal(flags: number, erase = 0x7f) {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag = (t.lflag & ~visual) | flags
+    t.cc[TermiosCC.VERASE] = erase
+    t.oflag |= TermiosOFlag.ONOCR
+    d.setTermiosNow(t)
+    return d
+  }
+
+  // Linux openpty. With ONOCR the final slave CR reaches the master only off column zero.
+  test.each([
+    { flags: visual, input: "\x01\x7f", echo: "^A" + wipe.repeat(2), kept: "" },
+    { flags: visual, input: "é\x01\x7f", echo: "é^A" + wipe.repeat(2) + "\r", kept: "é" },
+    { flags: visual, input: "Aé\x7f", echo: "Aé" + wipe + "\r", kept: "A" },
+    { flags: visual, input: "é\x7f", echo: "é" + wipe, kept: "" },
+    { flags: ECHO | ECHOE, input: "A\x01\x7f", echo: "A\x01\r", kept: "A" },
+    { flags: ECHO | ECHOCTL, input: "Ax\x7f", echo: "Ax^?\r", kept: "A" },
+    { flags: ECHO, input: "Ax\x7f", echo: "Ax\x7f\r", kept: "A" },
+    { flags: ECHOE | ECHOCTL, input: "Ax\x7f", echo: "", kept: "A" },
+    { flags: ECHO | ECHOCTL, input: "\x7f", echo: "", kept: "" },
+  ])("erase echo and remaining columns %# (flags $flags)", ({ flags, input, echo, kept }) => {
+    const d = terminal(flags)
+    d.writeMaster(enc.encode(input + "\x04"))
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(kept) })
+    d.writeSlave(enc.encode("\r"))
+    expect(readAllMaster(d)).toBe(echo)
+  })
+
+  test("echoed and written UTF-8 use the same column count for ONOCR", () => {
+    const d = terminal(visual)
+    const t = d.getTermios()
+    d.writeSlave(enc.encode("é\b\r"))
+    expect(readAllMaster(d)).toBe("é\b")
+    t.iflag &= ~TermiosIFlag.IUTF8
+    d.setTermiosNow(t)
+    d.writeSlave(enc.encode("é\b\r"))
+    expect(readAllMaster(d)).toBe("é\b\r")
+    d.writeMaster(enc.encode("é\x7f\x04"))
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: Uint8Array.of(0xc3) })
+    d.writeSlave(enc.encode("\r"))
+    expect(readAllMaster(d)).toBe("é" + wipe + "\r")
+  })
+
+  test("noncanonical DEL keeps its value when echoed as ^?", () => {
+    const d = terminal(visual)
+    const t = d.getTermios()
+    t.lflag &= ~TermiosLFlag.ICANON
+    d.setTermiosNow(t)
+    d.writeMaster(Uint8Array.of(0x7f))
+    expect(readAllMaster(d)).toBe("^?")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: Uint8Array.of(0x7f) })
+  })
+
+  test("literal DEL echoes as ^? and Ctrl-H erases both columns", () => {
+    const d = terminal(visual, 0x08)
+    d.writeMaster(enc.encode("A\x7f\b\n"))
+    expect(readAllMaster(d)).toBe("A^?" + wipe.repeat(2) + "\r\n")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("A\n") })
+  })
+
+  test.each([
+    { flags: visual, erase: 0x7f, prefix: "A\x01", echo: wipe.repeat(2), kept: "A" },
+    { flags: ECHO | ECHOCTL, erase: 0x7f, prefix: "Ax", echo: "^?", kept: "A" },
+    { flags: visual, erase: 0x08, prefix: "A", echo: "^?", kept: "A\x7f" },
+  ])(
+    "wait for all echo bytes with flags $flags and VERASE $erase",
+    ({ flags, erase, prefix, echo, kept }) => {
+      const d = terminal(flags, erase)
+      d.writeMaster(enc.encode(prefix))
+      readAllMaster(d)
+      expect(d.writeSlave(new Uint8Array(TTY_OUTPUT_CAP).fill(0x78))).toBe(TTY_OUTPUT_CAP)
+      d.writeMaster(Uint8Array.of(0x7f, 0x04))
+      for (let free = 0; free < echo.length; free++) {
+        expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP - free)
+        expect(d.masterIngress.size).toBe(2)
+        expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+        expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: enc.encode("x") })
+      }
+      expect(d.masterIngress.size).toBe(0)
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(kept) })
+      expect(readAllMaster(d)).toBe("x".repeat(TTY_OUTPUT_CAP - echo.length) + echo)
+    },
+  )
+})
+
 describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () => {
   test("canonical line editing (VERASE, VKILL, ICRNL, ECHO, ONLCR)", () => {
     const d = openDiscipline()

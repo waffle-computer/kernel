@@ -23,10 +23,21 @@ const UTF8_CONTINUATION_MASK = 0xc0
 const UTF8_CONTINUATION_TAG = 0x80
 /** ASCII control bytes the line discipline treats specially. */
 const Ascii = {
+  BS: 0x08,
   TAB: 0x09,
   LF: 0x0a,
   CR: 0x0d,
+  SPACE: 0x20,
+  CARET: 0x5e,
+  DEL: 0x7f,
 } as const
+// Toggling bit 6 maps C0 bytes to @ through _, and DEL to ?.
+const CARET_TOGGLE = 0x40
+const ERASE_COLUMN = new Uint8Array([Ascii.BS, Ascii.SPACE, Ascii.BS])
+
+function isEchoControl(b: number): boolean {
+  return b === Ascii.DEL || (b < Ascii.SPACE && b !== Ascii.TAB && b !== Ascii.LF && b !== Ascii.CR)
+}
 
 /** Fixed-capacity ring buffer for bounded TTY ingress and output queues. */
 class ByteRing {
@@ -456,7 +467,7 @@ export class TtyDiscipline {
     const veol = this.termios.cc[TermiosCC.VEOL] ?? POSIX_VDISABLE
 
     if (verase !== POSIX_VDISABLE && b === verase) {
-      return this.tryCanonErase(echo, (lflag & TermiosLFlag.ECHOE) !== 0)
+      return this.tryCanonErase(verase, echo)
     }
     if (vkill !== POSIX_VDISABLE && b === vkill) {
       return this.tryCanonKill(echo, (lflag & TermiosLFlag.ECHOK) !== 0)
@@ -471,25 +482,24 @@ export class TtyDiscipline {
     return this.tryCanonOrdinary(b, echo)
   }
 
-  private tryCanonErase(echo: boolean, echoe: boolean): boolean {
+  private tryCanonErase(verase: number, echo: boolean): boolean {
     // Linux IUTF8 groups trailing continuation bytes with the preceding byte,
     // even for incomplete input. A line of just continuation bytes stays intact.
     let start = this.canonLine.length - 1
-    if ((this.termios.iflag & TermiosIFlag.IUTF8) !== 0) {
-      while (
-        start >= 0 &&
-        (this.canonLine[start]! & UTF8_CONTINUATION_MASK) === UTF8_CONTINUATION_TAG
-      )
-        start--
-    }
+    while (start >= 0 && this.isContinuation(this.canonLine[start]!)) start--
     if (start < 0) return true
-    if (echo && echoe) {
-      if (this.outputQueue.space < 3) return false
-      this.emitOutputByteUnchecked(0x08)
-      this.emitOutputByteUnchecked(0x20)
-      this.emitOutputByteUnchecked(0x08)
-    }
+    if (echo && !this.tryEchoErase(verase, this.canonLine[start]!)) return false
     this.canonLine.length = start
+    return true
+  }
+
+  private tryEchoErase(verase: number, erased: number): boolean {
+    const flags = this.termios.lflag
+    if ((flags & TermiosLFlag.ECHOE) === 0) return this.tryEchoData(verase)
+    let columns = 1
+    if (isEchoControl(erased)) columns = (flags & TermiosLFlag.ECHOCTL) !== 0 ? 2 : 0
+    if (this.outputQueue.space < columns * ERASE_COLUMN.length) return false
+    for (let i = 0; i < columns; i++) this.emitSequenceUnchecked(ERASE_COLUMN)
     return true
   }
 
@@ -540,11 +550,7 @@ export class TtyDiscipline {
       }
       return true
     }
-    if (echo) {
-      const seq = this.echoSequenceForData(b)
-      if (!this.canEmitSequence(seq)) return false
-      this.emitSequenceUnchecked(seq)
-    }
+    if (echo && !this.tryEchoData(b)) return false
     this.canonLine.push(b)
     return true
   }
@@ -554,11 +560,7 @@ export class TtyDiscipline {
     const canAppendTail = this.canAppendRawTail()
     if (!canAppendTail && this.readableCount >= TTY_MAX_CANON_RECORDS) return false
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
-    if (echo) {
-      const seq = this.echoSequenceForData(b)
-      if (!this.canEmitSequence(seq)) return false
-      this.emitSequenceUnchecked(seq)
-    }
+    if (echo && !this.tryEchoData(b)) return false
     this.appendRawByte(b)
     return true
   }
@@ -621,23 +623,33 @@ export class TtyDiscipline {
   }
 
   private echoSequenceForControl(b: number): Uint8Array {
-    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && b < 0x20) {
-      return new Uint8Array([0x5e, b + 0x40, Ascii.LF])
+    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && b < Ascii.SPACE) {
+      return new Uint8Array([Ascii.CARET, b ^ CARET_TOGGLE, Ascii.LF])
     }
     return new Uint8Array([b, Ascii.LF])
   }
 
-  private echoSequenceForData(b: number): Uint8Array {
-    if (
-      (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 &&
-      b < 0x20 &&
-      b !== Ascii.TAB &&
-      b !== Ascii.LF &&
-      b !== Ascii.CR
-    ) {
-      return new Uint8Array([0x5e, b + 0x40])
+  private tryEchoData(b: number): boolean {
+    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && isEchoControl(b)) {
+      if (this.outputQueue.space < 2) return false
+      this.emitOutputByteUnchecked(Ascii.CARET)
+      this.emitOutputByteUnchecked(b ^ CARET_TOGGLE)
+      return true
     }
-    return new Uint8Array([b])
+    if (this.outputExpandedLength(b) > this.outputQueue.space) return false
+    this.emitOutputByteUnchecked(b)
+    return true
+  }
+
+  private isContinuation(b: number): boolean {
+    return (
+      (b & UTF8_CONTINUATION_MASK) === UTF8_CONTINUATION_TAG &&
+      (this.termios.iflag & TermiosIFlag.IUTF8) !== 0
+    )
+  }
+
+  private advancesColumn(b: number): boolean {
+    return b >= Ascii.SPACE && b !== Ascii.DEL && !this.isContinuation(b)
   }
 
   private canEmitSequence(seq: Uint8Array): boolean {
@@ -676,8 +688,8 @@ export class TtyDiscipline {
       }
       return { len: 1, nextCol: 0 }
     }
-    if (b === 0x08) return { len: 1, nextCol: col > 0 ? col - 1 : 0 }
-    if (b >= 0x20 && b < 0x7f) return { len: 1, nextCol: col + 1 }
+    if (b === Ascii.BS) return { len: 1, nextCol: col > 0 ? col - 1 : 0 }
+    if (this.advancesColumn(b)) return { len: 1, nextCol: col + 1 }
     return { len: 1, nextCol: col }
   }
 
@@ -709,13 +721,13 @@ export class TtyDiscipline {
       this.outputCol = 0
       return
     }
-    if (b === 0x08) {
-      this.outputQueue.pushByte(0x08)
+    if (b === Ascii.BS) {
+      this.outputQueue.pushByte(Ascii.BS)
       if (this.outputCol > 0) this.outputCol--
       return
     }
     this.outputQueue.pushByte(b)
-    if (b >= 0x20 && b < 0x7f) this.outputCol++
+    if (this.advancesColumn(b)) this.outputCol++
   }
 
   private pushRecord(rec: ReadableRecord): void {

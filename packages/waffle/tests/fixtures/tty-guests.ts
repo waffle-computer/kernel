@@ -598,7 +598,7 @@ function buildHostInteractive(): Record<string, string> {
     (if (i32.ne (i32.load16_u (i32.const 16402)) (i32.const 90)) (then unreachable))
     ;; Handle SIGWINCH
     (drop (call $signal (i32.const ${SIGWINCH}) (i32.const 2)))
-    ;; Announce ready, read canonical line "ho\\n" (from host typing "hi\\x7fo\\n"), echo back
+    ;; Announce ready, read canonical line "ho\\n" (after erasing i and Ctrl-A), echo back
     (call $write_all (i32.const 1) ${strings.ref("ready")})
     (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 3))
     (call $write_all (i32.const 1) ${strings.ref("echo")})
