@@ -13,7 +13,9 @@ wasm-encoder = { workspace = true, features = ["wasmparser"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 wat = { workspace = true }
+wasm-mutate = "0.264.0"
 wasm-smith = { version = "0.264.0", default-features = false, features = ["wasmparser"] }
 arbitrary = "1.4.2"
 wasmtime = { version = "48.0.10", default-features = false, features = ["cranelift", "runtime", "std", "gc", "gc-drc"] }
