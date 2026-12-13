@@ -5,17 +5,23 @@ import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad } from "../proc/control.js"
 import { directoryState } from "../proc/directory.js"
 import { phaseToken, RowPhase, STAMP_WITNESS } from "../proc/directory/admission.js"
-import { ArbiterState, MAIN_THREAD_ID, readArbiter } from "../proc/directory/arbiter.js"
+import {
+  ArbiterState,
+  epochAdmits,
+  MAIN_THREAD_ID,
+  readArbiter,
+} from "../proc/directory/arbiter.js"
 import { slotTable, slotToken, slotWord } from "../proc/directory/state.js"
 import { claimOutcome, publishSelected, readOutcome, selectOutcome } from "../proc/outcome.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { encodeOwnerSignalDisposition } from "../proc/owner/request-codec.js"
+import { selectContinuationKill } from "../proc/owner/service.js"
 import { signalDisposition } from "../proc/signals.js"
 import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.js"
 import { ROOT_CALLER } from "../vfs/types.js"
 import { continuationOwner, permit, reserve, result } from "./fixtures/continuation-owner.js"
-import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { eventually, HANG_CAP_MS, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"
 
 setDefaultTimeout(TEST_CAP_MS)
@@ -121,14 +127,13 @@ function seal(f: Fixture, request = sealRequest(f)) {
 }
 
 // A posted page request is a separate turn. Sample the row at delivery, before dispatch.
-function queueSeal(f: Fixture, expected: typeof KILLED | null) {
+async function queueSeal(f: Fixture, expected: typeof KILLED | null) {
   const { port1: page, port2: owner } = new MessageChannel()
   const request = sealRequest(f)
   const reply = Promise.withResolvers<ReturnType<typeof seal>>()
-  cleanup.push(async () => {
-    owner.close()
-    page.close()
-  })
+  const cancel = () => reply.reject(new Error("exec seal request did not complete"))
+  const timer = setTimeout(cancel, HANG_CAP_MS)
+  cleanup.push(async () => cancel())
   owner.onmessage = (event: MessageEvent<typeof request>) => {
     try {
       expect(event.data).toEqual(request)
@@ -140,8 +145,14 @@ function queueSeal(f: Fixture, expected: typeof KILLED | null) {
       reply.reject(error)
     }
   }
-  page.postMessage(request)
-  return reply.promise
+  try {
+    page.postMessage(request)
+    return await reply.promise
+  } finally {
+    clearTimeout(timer)
+    owner.close()
+    page.close()
+  }
 }
 
 function killNotices(f: Fixture) {
@@ -218,7 +229,8 @@ test("a queued page seal loses to cleanup in the kernel stop turn", async () => 
   expect(readArbiter(signals.arbiter).kind).toBe(ArbiterState.EXITING)
   expect(controlLoad(imageAdmission)).toBe(f.main.transport.generation)
   expect(controlLoad(execCommitted)).toBe(0)
-  expect(killNotices(f)).toHaveLength(1)
+  const parent = f.main.transport.pid
+  expect(killNotices(f)).toMatchObject([{ pids: [parent], fatalPids: [parent] }])
   await pinned(f, request)
 })
 
@@ -226,6 +238,7 @@ test("exec seals the source while rollback is joining the page", async () => {
   const f = await continuationOwner(cleanup)
   const request = await atRestore(f)
   const join = Promise.withResolvers<void>()
+  cleanup.push(async () => join.reject(UNPROVED))
   f.hooks.rollback = () => join.promise
   request.attempt.fail(FAILURE)
   try {
@@ -347,6 +360,20 @@ test("a prior terminal selection still draining output is left to its original p
     beforePublication,
     killNotices: killNotices(f),
   }).toEqual({ beforePublication: null, killNotices: [] })
+})
+
+test("proc_exit can win after the admission check without cleanup publishing it", async () => {
+  const f = await continuationOwner(cleanup)
+  const { signals, imageAdmission } = f.main.row
+  const { arbiter, outcome } = signals
+  expect(epochAdmits(arbiter, imageAdmission, f.main.transport.generation)).toBe(true)
+  // The same numeric code as SIGKILL is still an ordinary exit.
+  const exit = { kind: ProcessExitKind.EXITED, code: Signal.SIGKILL } as const
+  expect(selectOutcome(outcome, exit)).toMatchObject(exit)
+  expect(selectContinuationKill(outcome)).toBe(false)
+  expect(readOutcome(outcome)).toBeNull()
+  expect(publishSelected(outcome)).toBe(true)
+  expect(readOutcome(outcome)).toMatchObject(exit)
 })
 
 test("the original writer publishes an exit selected during the rollback join", async () => {

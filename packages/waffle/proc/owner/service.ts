@@ -13,7 +13,7 @@ import { directoryState, isCollectedProcess, wakeDirectory } from "../directory.
 import { epochAdmits, MAIN_THREAD_ID, THREAD_ID_LIMIT } from "../directory/arbiter.js"
 import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
-import { readOutcome } from "../outcome.js"
+import { readOutcome, selectOutcome, type OutcomeWord } from "../outcome.js"
 import { attachPipePublicationRegistry } from "../pipes.js"
 import {
   claimedSignalPending,
@@ -26,7 +26,7 @@ import { spawnError } from "../start-failure.js"
 import { callerSignalClaim, HOST_TTY_IMAGE_KEY, type TtyCaller } from "../tty/caller.js"
 import { TtyController, type TtyParkContext } from "../tty/controller.js"
 import { allocateTtyTable } from "../tty/table.js"
-import { ProcessErrno, ProcessError, Signal } from "../types.js"
+import { ProcessErrno, ProcessError, ProcessExitKind, Signal } from "../types.js"
 import {
   deliverTtyGroupSignal,
   deliverTtySessionLeaderSignal,
@@ -116,6 +116,13 @@ import { OwnerThreads, refuseStartPermit } from "./threads.js"
 
 export type { ForkResumeTarget }
 export type { PipeNoticeDisposition } from "./service-messages.js"
+
+/** A Worker can select proc_exit after admission was checked. Signal delivery publishes
+ * the winner, so only enter it if SIGKILL is the selected outcome. */
+export function selectContinuationKill(word: OutcomeWord): boolean {
+  const winner = selectOutcome(word, { kind: ProcessExitKind.SIGNALED, code: Signal.SIGKILL })
+  return winner?.kind === ProcessExitKind.SIGNALED && winner.code === Signal.SIGKILL
+}
 
 /**
  * What a thread image shares with its main image: the process, its credentials and the epoch's
@@ -1324,7 +1331,11 @@ export class ProcessOwnerService {
   private failedContinuationCleanup(parent: OwnerImage, error: Error): void {
     // A selected exit can still be draining output. Leave publication to its writer.
     const row = this.images.get(parent.key) === parent && this.resolveLiveImageRow(parent.key)
-    if (row && epochAdmits(row.signals.arbiter, row.imageAdmission, parent.generation)) {
+    if (
+      row &&
+      epochAdmits(row.signals.arbiter, row.imageAdmission, parent.generation) &&
+      selectContinuationKill(row.signals.outcome)
+    ) {
       const outcome = servePageSignalPid(parent.root, parent.handle.pid, Signal.SIGKILL)
       this.postSignalNotice(parent.root.key, { ...outcome, signal: Signal.SIGKILL })
       this.reconcileRootLifecycles(parent.root)
