@@ -747,7 +747,7 @@ export function isDeliverableCell(cell: number): boolean {
 /** The checked scans' predicate, without per-cell validity and identity decoding. Loads are
  * full-width atomics like every writer's CAS. Validity is checked again after the pass, so a
  * collection during it fails as the checked read would instead of reading as "none". */
-function mayHoldPendingSignal(state: ControlCells): boolean {
+export function mayHoldPendingSignal(state: ControlCells): boolean {
   if (isInstance(state, TaggedCells)) return mayHoldTaggedPendingSignal(state)
   for (let signal = 1; signal <= 64; signal++)
     if (isDeliverableCell(atomicsLoad(state, signal))) return true
@@ -768,6 +768,13 @@ function mayHoldTaggedPendingSignal(state: TaggedCells): boolean {
 }
 function deliverable(state: ControlCells, signal: number): boolean {
   return isDeliverableCell(controlLoad(state, signal))
+}
+/** Exact set for comparing two attempts to dispatch an unclaimed delivery. */
+export function deliverableSignalSet(state: ControlCells): bigint {
+  let set = 0n
+  for (let signal = 1; signal <= 64; signal++)
+    if (deliverable(state, signal)) set |= signalBit(signal)
+  return set
 }
 function rearmPendingSignal(state: ControlCells, interrupt: ControlCells): void {
   for (let signal = 1; signal <= 64; signal++) {

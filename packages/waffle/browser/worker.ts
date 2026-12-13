@@ -95,7 +95,7 @@ import {
   type ProcessExit,
   ObservationSourceKind,
 } from "../proc/types.js"
-import { defaultSignalTerminates, stopsByDefault } from "../proc/signals.js"
+import { defaultSignalTerminates, SignalClaim, stopsByDefault } from "../proc/signals.js"
 import {
   VfsRuntimeClient as FilesystemClient,
   type RelayedEndpointsLoader,
@@ -331,10 +331,18 @@ type ProcessImportTarget = Record<string, (...args: never[]) => number | void>
 async function installSupervisedWaits(
   loading: ReturnType<typeof loadSupervisedWaits>,
   processImports: ProcessImportTarget,
-  image: Omit<SupervisedWaitImage, "parkLane">,
+  image: Pick<SupervisedWaitImage, "memory" | "terminal" | "stop"> & {
+    readonly park: Int32Array | undefined
+    readonly threaded: boolean
+    readonly signalClaim: SignalClaim
+    readonly dispatcher: SignalDispatcher
+  },
 ): Promise<void> {
   if (!loading) return
-  const waits = (await loading)(image)
+  const { memory, terminal, stop, park, threaded, signalClaim, dispatcher } = image
+  const signals =
+    threaded && park && signalClaim === SignalClaim.MAIN ? { dispatcher, park } : undefined
+  const waits = (await loading)({ memory, terminal, stop, signals })
   processImports[WasmWaitImport.Wait32] = waits[WasmWaitImport.Wait32]
   processImports[WasmWaitImport.Wait64] = waits[WasmWaitImport.Wait64]
 }
@@ -1229,6 +1237,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     await installSupervisedWaits(supervisedWaits, processImports, {
       memory: () => boundMemory,
       terminal: checkFatalCheckpoint,
+      dispatcher: signalDispatcher,
+      signalClaim,
+      threaded: req.sharedMemory !== undefined,
+      park: threadPark,
       stop: jobStop,
     })
     const hostCallFd = executor.hostCallFd

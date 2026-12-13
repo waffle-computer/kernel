@@ -159,6 +159,7 @@ import {
   stopsByDefault,
   type SignalTransport,
   SignalDispositionOutcome,
+  SignalClaim,
 } from "./signals.js"
 import {
   FIRST_IMAGE_GENERATION,
@@ -858,7 +859,12 @@ export class WorkerProcessClient {
       throw new ProcessError(ProcessErrno.PERM, "process is outside the caller's ancestry")
     if (sig === 0) return undefined
     const target = this.find(pid)
-    const requiresOwner = isJobControlSignal(sig) || sig === Signal.SIGCHLD
+    // Shared secondaries have the same PID and row as main but a different park lane.
+    // The owner wakes main and announces the committed delivery to the page.
+    const requiresOwner =
+      this.options.signalClaim === SignalClaim.PROCESS_WIDE ||
+      isJobControlSignal(sig) ||
+      sig === Signal.SIGCHLD
     if (
       sig === Signal.SIGKILL ||
       (this.isSameImage(target) && (!requiresOwner || !this.options.processOwner))

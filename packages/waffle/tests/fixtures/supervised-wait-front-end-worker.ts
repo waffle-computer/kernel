@@ -1,3 +1,4 @@
+import { bindDelivery, type WaitDelivery } from "./wait-delivery.js"
 import { parentPort, workerData } from "node:worker_threads"
 import { createJobStopController } from "../../browser/worker/job-stop.js"
 import { createFrontEndWaitImports } from "../../browser/worker/supervised-waits.js"
@@ -18,6 +19,7 @@ export interface FrontEndWaitInput {
   readonly expected: number | bigint
   /** Hold the waiter in the check-to-sleep window until the test opens the gate. */
   readonly window: boolean
+  readonly delivery?: WaitDelivery
 }
 
 export type FrontEndWaitReply =
@@ -29,14 +31,15 @@ const port = parentPort
 if (!port) throw new Error("missing owned parent port")
 let checks = 0
 let parks = 0
-const terminal = () => {
-  // The first terminal check follows the stop reread. Only the window test holds it here.
-  const value = terminalInterrupt(input.outcome)
-  checks++
-  if (checks !== 1) return value
+function hold() {
   Atomics.store(input.gate, 0, 1)
   Atomics.notify(input.gate, 0)
   if (input.window) Atomics.wait(input.gate, 1, 0)
+}
+const delivery = input.delivery ? bindDelivery(input.delivery, hold) : undefined
+const terminal = () => {
+  const value = terminalInterrupt(input.outcome)
+  if (!delivery && ++checks === 1) hold()
   return value
 }
 // The outcome word stands in for the fatal interrupt word here. The front-end's fatal check does
@@ -58,6 +61,7 @@ const waits = createFrontEndWaitImports({
   parkLane: input.parkLane,
   memory: () => input.memory,
   terminal,
+  signals: delivery?.binding,
   stop: {
     onFutexWaitEnter: () => jobStop.onFutexWaitEnter(),
     onFutexWaitExit: () => jobStop.onFutexWaitExit(),
@@ -75,7 +79,11 @@ try {
   })
   const run = instance.exports.run
   if (typeof run !== "function") throw new Error("missing test entry")
-  const result = run(input.address, input.expected, -1n)
+  let result = run(input.address, input.expected, -1n)
+  if (delivery?.betweenWaits()) {
+    if (result !== 0) throw new Error("the pending signal did not prevent sleep")
+    result = run(input.address, input.expected, -1n)
+  }
   port.postMessage({ kind: "returned", result, parks } satisfies FrontEndWaitReply)
 } catch (error) {
   const native = error instanceof WebAssembly.RuntimeError

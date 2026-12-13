@@ -21,6 +21,7 @@ export interface SupervisedWaitImage {
   memory(): WebAssembly.Memory | undefined
   /** Nonzero once the process is terminal: the wait then traps instead of returning. */
   terminal(): number
+  readonly signals?: WaitLifecycle["signals"]
   readonly stop: WaitStopCells
 }
 
@@ -31,8 +32,9 @@ export interface SupervisedWaitImage {
  * instead. A waiter woken while its image is stopped (by an application wake or a waker) parks on
  * the park word until continue, then returns as a spurious wake.
  */
-function waitStopLifecycle(stop: WaitStopCells): WaitLifecycle {
+function waitStopLifecycle({ stop, signals }: SupervisedWaitImage): WaitLifecycle {
   return {
+    signals,
     registered: () => stop.onFutexWaitEnter(),
     cleared: () => stop.onFutexWaitExit(),
     resumed: () => {
@@ -50,7 +52,7 @@ function waitStopLifecycle(stop: WaitStopCells): WaitLifecycle {
  */
 export function createFrontEndWaitImports(image: SupervisedWaitImage) {
   const cells = parkLaneWaitCells(image.parkLane)
-  const lifecycle = waitStopLifecycle(image.stop)
+  const lifecycle = waitStopLifecycle(image)
   let waits: ReturnType<typeof createSupervisedWaitImports> | undefined
   const bound = () => {
     if (waits) return waits

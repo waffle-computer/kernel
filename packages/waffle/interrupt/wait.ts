@@ -37,6 +37,16 @@ interface CapturedWaitRegistration extends WaitRegistration {
 }
 /** How the image around a supervised wait takes part in stops. */
 export interface WaitLifecycle {
+  /** Bound only for the main image of a threaded process. */
+  readonly signals?:
+    | {
+        readonly park: Int32Array
+        readonly dispatcher: {
+          shouldInterruptWait(park: Int32Array): boolean
+          dispatchAfterWait(park: Int32Array): void
+        }
+      }
+    | undefined
   /**
    * The registration is published. Returns whether the wait may sleep: false when a stop raced
    * the entry, and the wait then returns as a spurious wake.
@@ -84,6 +94,7 @@ export function createSupervisedWaitImports(
     lastGeneration > MAX_WAIT_GENERATION
   )
     throw new RangeError("invalid wait generation")
+  const signals = lifecycle.signals
   let generation = lastGeneration
 
   function wait(
@@ -111,15 +122,28 @@ export function createSupervisedWaitImports(
         buffer,
       })
       if (terminal()) result = TRAP
-      else result = sleeps ? nativeWait(buffer, effective, expected, timeout) : WaitResult.OK
+      else if (!sleeps) result = WaitResult.OK
+      else {
+        // Let the native comparison decide mismatch even if a pending handler prevents sleep.
+        const pending = signals?.dispatcher.shouldInterruptWait(signals.park)
+        result = nativeWait(buffer, effective, expected, pending ? 0n : timeout)
+        if (pending && timeout !== 0n && result === WaitResult.TIMED_OUT) result = WaitResult.OK
+      }
     } finally {
       atomicsStore(cells, WaitCell.Generation, NO_WAIT_GENERATION)
       lifecycle.cleared(current)
     }
-    if (terminal()) return TRAP
-    if (!lifecycle.resumed()) return result
-    // A fatal interrupt may have been published while the image was stopped.
-    return terminal() ? TRAP : WaitResult.OK
+    if (terminal() || result === TRAP) return TRAP
+    if (lifecycle.resumed()) {
+      if (terminal()) return TRAP
+      result = WaitResult.OK
+    }
+    // Guest reentry can itself wait, stop or unwind. Only a stop at the native boundary
+    // overrides the result. A later stop still parks before we return to the caller.
+    if (!signals) return result
+    signals.dispatcher.dispatchAfterWait(signals.park)
+    lifecycle.resumed()
+    return terminal() ? TRAP : result
   }
 
   function nativeWait(

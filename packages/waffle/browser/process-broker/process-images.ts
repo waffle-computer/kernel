@@ -61,6 +61,7 @@ import {
   isCollectedProcess,
 } from "../../proc/directory.js"
 import { controlLoad } from "../../proc/control.js"
+import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import {
@@ -942,6 +943,8 @@ export class ProcessImages {
     const { context, transport, filesystem } = child
     const park = child.threadPark!
     const report = (error: unknown) => this.host.report(error)
+    const wait = waitAttachment(park.sab, () => imageSharedMemory(child), report)
+    if (child.sharedGuest) child.sharedGuest.wakeSignalWait = wait.wakeSignal
     const mainProviders: ThreadAttachmentProvider[] = [
       parkAttachment(park, (view) => this.owners.signals.registerPark(context.pid, view)),
       socketAttachment(this.socketLanes, () => {
@@ -979,7 +982,7 @@ export class ProcessImages {
       }),
       // A supervised wait may return to Wasm as soon as it wakes. Publish the lane
       // revocation first, so the resumed safe point cannot finish the old command.
-      waitAttachment(park.sab, () => imageSharedMemory(child), report),
+      wait,
     ]
     // Each thread attaches its own lanes; a threaded process's thread component provides them.
     return new ThreadAttachmentEpoch(
@@ -1345,6 +1348,26 @@ export class ProcessImages {
     if (this.owners.rootDirectories.hasRoot(pid)) return
     Object.assign(child, this.host.takeController(pid))
     this.host.forgetController(pid)
+  }
+  /** A delayed notice can only prompt a check of this generation's own deliverable cells. */
+  wakeSignalWait(pid: number, directoryId: string): void {
+    const child = this.children.get(pid)
+    const shared = child?.sharedGuest
+    if (!child || !shared || shared.sealed || shared.ended || child.group) return
+    if (child.revocation || child.failed || child.stopping || child.stopped || child.replacing)
+      return
+    if (isRevoked(child.filesystem) || workerProcessDirectoryId(child.transport) !== directoryId)
+      return
+    const record = this.options.table.get(pid)
+    if (record?.rootPid === undefined || record.revoked || record.result) return
+    const root = this.owners.rootDirectories.transportFor(record.rootPid)
+    if (!root || workerProcessDirectoryId(root) !== directoryId) return
+    const image = record.image
+    if (image.phase !== ImagePhase.CURRENT || image.generation !== child.generation) return
+    const { signals, imageAdmission } = workerProcessState(child.transport)
+    if (!epochAdmits(signals.arbiter, imageAdmission, child.generation)) return
+    if (readOutcome(signals.outcome) || !mayHoldPendingSignal(signals.signalState)) return
+    shared.wakeSignalWait?.()
   }
   private currentChild(child: RuntimeChild): boolean {
     const image = this.options.table.get(child.context.pid)?.image

@@ -26,12 +26,20 @@ import type { OwnerRoots } from "./owner-roots.js"
 import type { OwnerSignalResult } from "./process-owner.js"
 import type { RootDirectories } from "./root-directories.js"
 
+type SignalSupervisor = Pick<ProcessSupervisor, "get" | "kill" | "observeSignal">
+interface Delivery {
+  readonly directoryId: string | undefined
+  readonly pids: readonly number[]
+  readonly fatalPids: readonly number[]
+}
+
 interface SignalHost {
   suspended(): boolean
-  ready(): Promise<ProcessSupervisor>
-  supervisor(): ProcessSupervisor | undefined
+  ready(): Promise<SignalSupervisor>
+  supervisor(): SignalSupervisor | undefined
   holdJobObservation(job: number): () => void
   revoke(pid: number, directoryId?: string): void
+  wakeSignalWait(pid: number, directoryId: string): void
   wake(): void
   pumpAndWatch(): void
   report(error: unknown): void
@@ -53,8 +61,11 @@ export class SignalDispatch {
   private readonly parks = new Map<number, Set<Int32Array>>()
   constructor(
     private readonly options: { readonly table: ProcessTable },
-    private readonly rootDirectories: RootDirectories,
-    private readonly owners: OwnerRoots,
+    private readonly rootDirectories: Pick<
+      RootDirectories,
+      "entries" | "transports" | "transportFor" | "reserved" | "reservations"
+    >,
+    private readonly owners: Pick<OwnerRoots, "fault" | "rootKey" | "signalPid" | "signalJob">,
     private readonly host: SignalHost,
   ) {
     this.stopTrackingRemoved = options.table.onRemove((record) => this.recordRemoved(record))
@@ -118,12 +129,11 @@ export class SignalDispatch {
     const rootPid = this.ownerRootForPid(pid)
     if (rootPid !== undefined) {
       if (sig === Signal.SIGKILL) return this.killManagedDirect(rootPid, pid)
+      const directoryId = this.directoryId(rootPid)
       const result = await this.signalOwnerPid(rootPid, pid, sig)
       if (!result) return
-      this.reconcileOwnerResult(result, rootPid)
-      const supervisor = await this.host.ready()
-      if (this.host.suspended()) return
-      this.observeTargets(supervisor, result.pids, sig)
+      const supervisor = await this.reconcile([{ ...result, directoryId }], result.pids, sig, true)
+      if (!supervisor || this.host.suspended()) return
       if (!result.found && !supervisor.get(pid)?.result)
         throw new ProcessError(ProcessErrno.SRCH, `unknown process ${pid}`)
       return
@@ -203,7 +213,8 @@ export class SignalDispatch {
   ): Promise<void> {
     if (this.host.suspended()) return
     const roots = this.ownerRootsForJob(job)
-    const ownerResults: { readonly rootPid: number; readonly result: OwnerSignalResult }[] = []
+    const deliveries: Delivery[] = []
+    const failures: unknown[] = []
     const published = new Set<number>()
     const releaseHold = roots.length > 0 ? this.host.holdJobObservation(job) : undefined
     let shouldWake = false
@@ -211,29 +222,27 @@ export class SignalDispatch {
       // Publish disjoint non-owner targets before signaling the owner so neither the periodic pump
       // nor a fast managed worker exit can trigger revocations while plain targets lack an outcome.
       shouldWake = this.publishDirectJobTargets(job, sig, published, reserved, roots.length > 0)
-      const pending = roots.map((rootPid) =>
-        this.signalOwnerJob(rootPid, job, sig).then((result) => ({ rootPid, result })),
-      )
-      for (const entry of await Promise.all(pending)) {
-        if (!entry.result) return
-        ownerResults.push({ rootPid: entry.rootPid, result: entry.result })
-        for (const pid of entry.result.pids) published.add(pid)
+      const pending = roots.map((rootPid) => this.signalOwnerJob(rootPid, job, sig))
+      // One failed root cannot discard deliveries another root has already committed.
+      for (const entry of await Promise.allSettled(pending)) {
+        if (entry.status === "rejected") {
+          failures.push(entry.reason)
+          continue
+        }
+        if (!entry.value) continue
+        deliveries.push(entry.value)
+        for (const pid of entry.value.pids) published.add(pid)
       }
-      if (this.host.suspended()) return
-      if (roots.length > 0) {
-        shouldWake = true
+      if (roots.length && deliveries.length === roots.length && !this.host.suspended())
         this.publishDirectJobTargets(job, sig, published, reserved, false)
-      }
+    } catch (error) {
+      failures.push(error)
     } finally {
-      releaseHold?.()
+      if (releaseHold) this.runRequired(releaseHold, failures)
       if (releaseHold && !this.host.suspended()) this.runOptional(() => this.host.pumpAndWatch())
     }
-    for (const { rootPid, result } of ownerResults) this.revokeOwnerResult(result, rootPid)
-    if (!requireSupervisor) return this.finishManagedJob(published, sig, shouldWake)
-    if (shouldWake) this.runOptional(() => this.host.wake())
-    const supervisor = await this.host.ready()
-    if (this.host.suspended()) return
-    this.observeTargets(supervisor, published, sig)
+    if (this.host.suspended()) return throwFailures(failures)
+    await this.reconcile(deliveries, published, sig, requireSupervisor, failures, shouldWake)
   }
   private publishDirectJobTargets(
     job: number,
@@ -249,11 +258,6 @@ export class SignalDispatch {
     }
     return direct.length > 0
   }
-  private finishManagedJob(published: ReadonlySet<number>, sig: number, shouldWake: boolean): void {
-    const supervisor = this.host.suspended() ? undefined : this.host.supervisor()
-    if (supervisor) this.observeTargets(supervisor, published, sig)
-    if (shouldWake) this.runOptional(() => this.host.wake())
-  }
   private publishDirectJobTarget(pid: number, target: SignalTransport, signal: number): void {
     if (signal === Signal.SIGKILL) return this.publishDirectKill(pid, target)
     const { transport, primary } = this.withPark(pid, target)
@@ -267,10 +271,7 @@ export class SignalDispatch {
   ): Promise<boolean> {
     const rootPid = captured.rootPid
     if (rootPid !== undefined && this.owners.rootKey(rootPid) !== undefined) {
-      const result = await this.owners.signalPid(rootPid, pid, signal)
-      this.reconcileOwnerResult(result, rootPid)
-      const supervisor = this.host.supervisor()
-      if (supervisor) this.observeTargets(supervisor, result.pids, signal)
+      const result = await this.publishManagedPid(rootPid, pid, signal)
       return result.delivered
     }
     const supervisor = this.host.supervisor()
@@ -343,35 +344,41 @@ export class SignalDispatch {
     signal: number,
   ): void {
     const failures: unknown[] = []
-    for (const pid of fatalPids)
-      this.runRequired(() => this.host.revoke(pid, directoryId), failures)
+    const delivery = { directoryId, pids, fatalPids }
+    this.revokeDelivery(delivery, failures)
     const supervisor = this.host.suspended() ? undefined : this.host.supervisor()
     if (supervisor) this.observeTargetsSafely(supervisor, pids, signal, failures)
     this.runOptional(() => this.host.wake())
     if (!this.host.suspended()) this.runOptional(() => this.host.pumpAndWatch())
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) throw new AggregateError(failures, "Host signal reconciliation failed")
+    this.wakeDelivery(delivery)
+    throwFailures(failures)
   }
   private async deliverManagedPid(pid: number, signal: number): Promise<void> {
     const sig = checkedKillSignal(signal)
     if (sig === 0) return
     const rootPid = this.ownerRootForPid(pid)
     if (rootPid === undefined) return
-    const result = await this.owners.signalPid(rootPid, pid, sig)
-    this.reconcileOwnerResult(result, rootPid)
-    if (this.host.suspended()) return
-    const supervisor = this.host.supervisor()
-    if (supervisor) this.observeTargets(supervisor, result.pids, sig)
+    await this.publishManagedPid(rootPid, pid, sig)
+  }
+  private async publishManagedPid(
+    rootPid: number,
+    pid: number,
+    signal: number,
+  ): Promise<OwnerSignalResult> {
+    const directoryId = this.directoryId(rootPid)
+    const result = await this.owners.signalPid(rootPid, pid, signal)
+    await this.reconcile([{ ...result, directoryId }], result.pids, signal, false)
+    return result
   }
   private observeTargets(
-    supervisor: ProcessSupervisor,
+    supervisor: SignalSupervisor,
     pids: Iterable<number>,
     signal: number,
   ): void {
     for (const pid of pids) if (supervisor.get(pid)) supervisor.observeSignal(pid, signal)
   }
   private observeTargetsSafely(
-    supervisor: ProcessSupervisor,
+    supervisor: SignalSupervisor,
     pids: Iterable<number>,
     signal: number,
     failures: unknown[],
@@ -385,7 +392,7 @@ export class SignalDispatch {
     }
   }
   private observeTargetSafely(
-    supervisor: ProcessSupervisor,
+    supervisor: SignalSupervisor,
     pid: number,
     signal: number,
     onFailure: (error: unknown) => void,
@@ -408,7 +415,11 @@ export class SignalDispatch {
     try {
       step()
     } catch (error) {
-      this.host.report(error)
+      try {
+        this.host.report(error)
+      } catch {
+        // Diagnostics are optional too. Continue reconciling the remaining targets.
+      }
     }
   }
   private directTarget(pid: number): SignalTransport | undefined {
@@ -508,27 +519,59 @@ export class SignalDispatch {
       throw error
     }
   }
+  private directoryId(rootPid: number): string | undefined {
+    const root = this.rootDirectories.transportFor(rootPid)
+    return root ? workerProcessDirectoryId(root) : undefined
+  }
   private async signalOwnerJob(
     rootPid: number,
     job: number,
     signal: number,
-  ): Promise<OwnerSignalResult | undefined> {
+  ): Promise<Delivery | undefined> {
+    const directoryId = this.directoryId(rootPid)
     try {
-      return await this.owners.signalJob(rootPid, job, signal)
+      const result = await this.owners.signalJob(rootPid, job, signal)
+      return { ...result, directoryId }
     } catch (error) {
       if (this.host.suspended() && !this.owners.fault()) return undefined
       throw error
     }
   }
-  private revokeOwnerResult(result: OwnerSignalResult, rootPid: number): void {
-    const root = this.rootDirectories.transportFor(rootPid)
-    const directoryId = root ? workerProcessDirectoryId(root) : undefined
-    for (const pid of result.fatalPids) this.host.revoke(pid, directoryId)
+  private revokeDelivery(delivery: Delivery, failures: unknown[]): void {
+    for (const pid of delivery.fatalPids)
+      this.runRequired(() => this.host.revoke(pid, delivery.directoryId), failures)
   }
-  private reconcileOwnerResult(result: OwnerSignalResult, rootPid: number): void {
-    this.revokeOwnerResult(result, rootPid)
-    this.runOptional(() => this.host.wake())
+  private wakeDelivery({ directoryId, pids }: Delivery): void {
+    if (directoryId === undefined || this.host.suspended()) return
+    for (const pid of pids) this.runOptional(() => this.host.wakeSignalWait(pid, directoryId))
   }
+  private async reconcile(
+    deliveries: readonly Delivery[],
+    published: Iterable<number>,
+    signal: number,
+    requireSupervisor: boolean,
+    failures: unknown[] = [],
+    direct = false,
+  ): Promise<SignalSupervisor | undefined> {
+    for (const delivery of deliveries) this.revokeDelivery(delivery, failures)
+    if (direct || deliveries.length) this.runOptional(() => this.host.wake())
+    let supervisor: SignalSupervisor | undefined
+    try {
+      supervisor = requireSupervisor ? await this.host.ready() : this.host.supervisor()
+      if (supervisor && !this.host.suspended())
+        this.observeTargetsSafely(supervisor, published, signal, failures)
+    } catch (error) {
+      failures.push(error)
+    }
+    for (const delivery of deliveries) this.wakeDelivery(delivery)
+    throwFailures(failures)
+    return supervisor
+  }
+}
+
+function throwFailures(failures: readonly unknown[]): void {
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) throw new AggregateError(failures, "Host signal reconciliation failed")
 }
 
 /** Non-owner fallback for plain records and unattached reservations outside any owner root. */
