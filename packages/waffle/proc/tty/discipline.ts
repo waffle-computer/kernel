@@ -455,7 +455,7 @@ export class TtyDiscipline {
     const veof = this.termios.cc[TermiosCC.VEOF] ?? POSIX_VDISABLE
     const veol = this.termios.cc[TermiosCC.VEOL] ?? POSIX_VDISABLE
 
-    if ((verase !== POSIX_VDISABLE && b === verase) || b === 0x08) {
+    if (verase !== POSIX_VDISABLE && b === verase) {
       return this.tryCanonErase(echo, (lflag & TermiosLFlag.ECHOE) !== 0)
     }
     if (vkill !== POSIX_VDISABLE && b === vkill) {

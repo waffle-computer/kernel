@@ -114,6 +114,23 @@ describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () =
     if (r2.kind === "data") expect(dec.decode(r2.bytes)).toBe("ok\n")
   })
 
+  test.each([
+    { erase: 0x7f, line: "Aé\bC#D\0\n" },
+    { erase: 0x08, line: "AB\x7fC#D\0\n" },
+    { erase: 0x23, line: "Aé\bB\x7fD\0\n" },
+    { erase: POSIX_VDISABLE, line: "Aé\bB\x7fC#D\0\n" },
+  ])("only the configured VERASE edits a canonical line ($erase)", ({ erase, line }) => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.cc[TermiosCC.VERASE] = erase
+    t.lflag &= ~TermiosLFlag.ECHO
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("p\x04q\nAé\bB\x7fC#D\0\n"))
+    for (const record of ["p", "q\n", line]) {
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(record) })
+    }
+  })
+
   // Linux openpty with ICANON and VERASE=DEL. Compare bytes even for malformed input.
   const eraseCases = [
     { label: "ASCII", utf8: true, bytes: [0x41, 0x78], kept: [0x41] },
@@ -180,7 +197,7 @@ describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () =
     const t = d.getTermios()
     t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)
     d.setTermiosNow(t)
-    const bytes = Uint8Array.of(0x41, 0xc3, 0xa9, 0x7f, 0x0a)
+    const bytes = Uint8Array.of(0x41, 0xc3, 0xa9, 0x08, 0x7f, 0x0a)
     d.writeMaster(bytes)
     expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes })
   })
