@@ -12,11 +12,24 @@ unsafe extern "C" {
         stop: c_int,
         core: bool,
     ) -> bool;
+    fn check_device(device: dev_t, high: c_uint, low: c_uint) -> bool;
     fn file_type(mode: mode_t) -> mode_t;
     fn check_set(set: *mut fd_set, low: c_int, high: c_int) -> bool;
 }
 
 pub fn compare() {
+    for (high, low) in [
+        (0, 0),
+        (1, 3),
+        (0xfff, 0xff),
+        (0x1000, 0x100),
+        (0x89ab_cdef, 0x7654_3210),
+        (u32::MAX, u32::MAX),
+    ] {
+        let device = makedev(high, low);
+        assert!(unsafe { check_device(device, high, low) });
+        assert_eq!((major(device), minor(device)), (high, low));
+    }
     for s in 0..=u16::MAX as i32 {
         assert!(unsafe {
             check_status(

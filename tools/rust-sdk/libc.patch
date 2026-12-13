@@ -1,20 +1,20 @@
 diff --git a/build.rs b/build.rs
-index 67da9c6..bcb6a00 100644
+index a0553dd..785c761 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -47,6 +47,7 @@ const CHECK_CFG_EXTRA: &[(&str, &[&str])] = &[
-         "target_os",
+@@ -126,6 +126,7 @@ const CHECK_CFG_EXTRA: &[(&str, &[&str])] = &[
          &[
              "switch", "aix", "ohos", "hurd", "rtems", "visionos", "nuttx", "cygwin", "qurt", "qnx",
+             "helenos",
 +            "waffle",
          ],
      ),
      (
 diff --git a/src/lib.rs b/src/lib.rs
-index a95a967..1e4a5ba 100644
+index 7afa57a..653b7ce 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -246,6 +246,11 @@ cfg_if! {
+@@ -290,6 +290,11 @@ cfg_if! {
          mod solid;
          pub use crate::solid::*;
 
@@ -27,7 +27,7 @@ index a95a967..1e4a5ba 100644
      } else if #[cfg(unix)] {
          mod primitives;
 diff --git a/src/new/common/mod.rs b/src/new/common/mod.rs
-index acb1891..263f544 100644
+index 34b0526..233cd03 100644
 --- a/src/new/common/mod.rs
 +++ b/src/new/common/mod.rs
 @@ -35,5 +35,14 @@ pub(crate) mod netbsd_like;
@@ -43,14 +43,14 @@ index acb1891..263f544 100644
 +))]
 +pub(crate) mod wasi_socket;
 +
- #[cfg(target_family = "unix")]
+ #[cfg(any(target_family = "unix", target_os = "qurt"))]
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..df8c25d
+index 0000000..d5d1bbe
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,639 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -170,6 +170,18 @@ index 0000000..df8c25d
 +pub const F_SETFD: c_int = 2;
 +pub const F_GETFL: c_int = 3;
 +pub const F_SETFL: c_int = 4;
++pub const POSIX_FADV_DONTNEED: c_int = 4;
++pub const POSIX_FADV_NOREUSE: c_int = 5;
++pub const POSIX_FADV_NORMAL: c_int = 0;
++pub const POSIX_FADV_RANDOM: c_int = 2;
++pub const POSIX_FADV_SEQUENTIAL: c_int = 1;
++pub const POSIX_FADV_WILLNEED: c_int = 3;
++pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
++pub const PTHREAD_CREATE_DETACHED: c_int = 1;
++pub const SOCK_CLOEXEC: c_int = 0x00002000;
++pub const SOCK_NONBLOCK: c_int = 0x00004000;
++pub const SOL_SOCKET: c_int = 0x7fffffff;
++pub const SO_TYPE: c_int = 3;
 +pub const FD_CLOEXEC: c_int = 1;
 +pub const FD_SETSIZE: size_t = 1024;
 +pub const O_APPEND: c_int = 0x0001;
@@ -319,16 +331,151 @@ index 0000000..df8c25d
 +pub const EOPNOTSUPP: c_int = ENOTSUP;
 +pub const EWOULDBLOCK: c_int = EAGAIN;
 +
++pub const _SC_ARG_MAX: c_int = 0;
++pub const _SC_CHILD_MAX: c_int = 1;
++pub const _SC_CLK_TCK: c_int = 2;
++pub const _SC_NGROUPS_MAX: c_int = 3;
 +pub const _SC_OPEN_MAX: c_int = 4;
++pub const _SC_STREAM_MAX: c_int = 5;
++pub const _SC_TZNAME_MAX: c_int = 6;
++pub const _SC_JOB_CONTROL: c_int = 7;
++pub const _SC_SAVED_IDS: c_int = 8;
++pub const _SC_REALTIME_SIGNALS: c_int = 9;
++pub const _SC_PRIORITY_SCHEDULING: c_int = 10;
++pub const _SC_TIMERS: c_int = 11;
++pub const _SC_ASYNCHRONOUS_IO: c_int = 12;
++pub const _SC_PRIORITIZED_IO: c_int = 13;
++pub const _SC_SYNCHRONIZED_IO: c_int = 14;
++pub const _SC_FSYNC: c_int = 15;
++pub const _SC_MAPPED_FILES: c_int = 16;
++pub const _SC_MEMLOCK: c_int = 17;
++pub const _SC_MEMLOCK_RANGE: c_int = 18;
++pub const _SC_MEMORY_PROTECTION: c_int = 19;
++pub const _SC_MESSAGE_PASSING: c_int = 20;
++pub const _SC_SEMAPHORES: c_int = 21;
++pub const _SC_SHARED_MEMORY_OBJECTS: c_int = 22;
++pub const _SC_AIO_LISTIO_MAX: c_int = 23;
++pub const _SC_AIO_MAX: c_int = 24;
++pub const _SC_AIO_PRIO_DELTA_MAX: c_int = 25;
++pub const _SC_DELAYTIMER_MAX: c_int = 26;
++pub const _SC_MQ_OPEN_MAX: c_int = 27;
++pub const _SC_MQ_PRIO_MAX: c_int = 28;
++pub const _SC_VERSION: c_int = 29;
 +pub const _SC_PAGESIZE: c_int = 30;
 +pub const _SC_PAGE_SIZE: c_int = _SC_PAGESIZE;
++pub const _SC_RTSIG_MAX: c_int = 31;
++pub const _SC_SEM_NSEMS_MAX: c_int = 32;
++pub const _SC_SEM_VALUE_MAX: c_int = 33;
++pub const _SC_SIGQUEUE_MAX: c_int = 34;
++pub const _SC_TIMER_MAX: c_int = 35;
++pub const _SC_BC_BASE_MAX: c_int = 36;
++pub const _SC_BC_DIM_MAX: c_int = 37;
++pub const _SC_BC_SCALE_MAX: c_int = 38;
++pub const _SC_BC_STRING_MAX: c_int = 39;
++pub const _SC_COLL_WEIGHTS_MAX: c_int = 40;
++pub const _SC_EXPR_NEST_MAX: c_int = 42;
++pub const _SC_LINE_MAX: c_int = 43;
++pub const _SC_RE_DUP_MAX: c_int = 44;
++pub const _SC_2_VERSION: c_int = 46;
++pub const _SC_2_C_BIND: c_int = 47;
++pub const _SC_2_C_DEV: c_int = 48;
++pub const _SC_2_FORT_DEV: c_int = 49;
++pub const _SC_2_FORT_RUN: c_int = 50;
++pub const _SC_2_SW_DEV: c_int = 51;
++pub const _SC_2_LOCALEDEF: c_int = 52;
++pub const _SC_UIO_MAXIOV: c_int = 60;
 +pub const _SC_IOV_MAX: c_int = 60;
++pub const _SC_THREADS: c_int = 67;
++pub const _SC_THREAD_SAFE_FUNCTIONS: c_int = 68;
++pub const _SC_GETGR_R_SIZE_MAX: c_int = 69;
 +pub const _SC_GETPW_R_SIZE_MAX: c_int = 70;
++pub const _SC_LOGIN_NAME_MAX: c_int = 71;
++pub const _SC_TTY_NAME_MAX: c_int = 72;
++pub const _SC_THREAD_DESTRUCTOR_ITERATIONS: c_int = 73;
++pub const _SC_THREAD_KEYS_MAX: c_int = 74;
 +pub const _SC_THREAD_STACK_MIN: c_int = 75;
++pub const _SC_THREAD_THREADS_MAX: c_int = 76;
++pub const _SC_THREAD_ATTR_STACKADDR: c_int = 77;
++pub const _SC_THREAD_ATTR_STACKSIZE: c_int = 78;
++pub const _SC_THREAD_PRIORITY_SCHEDULING: c_int = 79;
++pub const _SC_THREAD_PRIO_INHERIT: c_int = 80;
++pub const _SC_THREAD_PRIO_PROTECT: c_int = 81;
++pub const _SC_THREAD_PROCESS_SHARED: c_int = 82;
 +pub const _SC_NPROCESSORS_CONF: c_int = 83;
 +pub const _SC_NPROCESSORS_ONLN: c_int = 84;
++pub const _SC_PHYS_PAGES: c_int = 85;
++pub const _SC_AVPHYS_PAGES: c_int = 86;
++pub const _SC_ATEXIT_MAX: c_int = 87;
++pub const _SC_PASS_MAX: c_int = 88;
++pub const _SC_XOPEN_VERSION: c_int = 89;
++pub const _SC_XOPEN_XCU_VERSION: c_int = 90;
++pub const _SC_XOPEN_UNIX: c_int = 91;
++pub const _SC_XOPEN_CRYPT: c_int = 92;
++pub const _SC_XOPEN_ENH_I18N: c_int = 93;
++pub const _SC_XOPEN_SHM: c_int = 94;
++pub const _SC_2_CHAR_TERM: c_int = 95;
++pub const _SC_2_UPE: c_int = 97;
++pub const _SC_XOPEN_XPG2: c_int = 98;
++pub const _SC_XOPEN_XPG3: c_int = 99;
++pub const _SC_XOPEN_XPG4: c_int = 100;
++pub const _SC_NZERO: c_int = 109;
++pub const _SC_XBS5_ILP32_OFF32: c_int = 125;
++pub const _SC_XBS5_ILP32_OFFBIG: c_int = 126;
++pub const _SC_XBS5_LP64_OFF64: c_int = 127;
++pub const _SC_XBS5_LPBIG_OFFBIG: c_int = 128;
++pub const _SC_XOPEN_LEGACY: c_int = 129;
++pub const _SC_XOPEN_REALTIME: c_int = 130;
++pub const _SC_XOPEN_REALTIME_THREADS: c_int = 131;
++pub const _SC_ADVISORY_INFO: c_int = 132;
++pub const _SC_BARRIERS: c_int = 133;
++pub const _SC_CLOCK_SELECTION: c_int = 137;
++pub const _SC_CPUTIME: c_int = 138;
++pub const _SC_THREAD_CPUTIME: c_int = 139;
++pub const _SC_MONOTONIC_CLOCK: c_int = 149;
++pub const _SC_READER_WRITER_LOCKS: c_int = 153;
++pub const _SC_SPIN_LOCKS: c_int = 154;
++pub const _SC_REGEXP: c_int = 155;
++pub const _SC_SHELL: c_int = 157;
++pub const _SC_SPAWN: c_int = 159;
++pub const _SC_SPORADIC_SERVER: c_int = 160;
++pub const _SC_THREAD_SPORADIC_SERVER: c_int = 161;
++pub const _SC_TIMEOUTS: c_int = 164;
++pub const _SC_TYPED_MEMORY_OBJECTS: c_int = 165;
++pub const _SC_2_PBS: c_int = 168;
++pub const _SC_2_PBS_ACCOUNTING: c_int = 169;
++pub const _SC_2_PBS_LOCATE: c_int = 170;
++pub const _SC_2_PBS_MESSAGE: c_int = 171;
++pub const _SC_2_PBS_TRACK: c_int = 172;
++pub const _SC_SYMLOOP_MAX: c_int = 173;
++pub const _SC_STREAMS: c_int = 174;
++pub const _SC_2_PBS_CHECKPOINT: c_int = 175;
++pub const _SC_V6_ILP32_OFF32: c_int = 176;
++pub const _SC_V6_ILP32_OFFBIG: c_int = 177;
++pub const _SC_V6_LP64_OFF64: c_int = 178;
++pub const _SC_V6_LPBIG_OFFBIG: c_int = 179;
 +pub const _SC_HOST_NAME_MAX: c_int = 180;
++pub const _SC_TRACE: c_int = 181;
++pub const _SC_TRACE_EVENT_FILTER: c_int = 182;
++pub const _SC_TRACE_INHERIT: c_int = 183;
++pub const _SC_TRACE_LOG: c_int = 184;
++pub const _SC_IPV6: c_int = 235;
++pub const _SC_RAW_SOCKETS: c_int = 236;
++pub const _SC_V7_ILP32_OFF32: c_int = 237;
++pub const _SC_V7_ILP32_OFFBIG: c_int = 238;
++pub const _SC_V7_LP64_OFF64: c_int = 239;
++pub const _SC_V7_LPBIG_OFFBIG: c_int = 240;
++pub const _SC_SS_REPL_MAX: c_int = 241;
++pub const _SC_TRACE_EVENT_NAME_MAX: c_int = 242;
++pub const _SC_TRACE_NAME_MAX: c_int = 243;
++pub const _SC_TRACE_SYS_MAX: c_int = 244;
++pub const _SC_TRACE_USER_EVENT_MAX: c_int = 245;
++pub const _SC_XOPEN_STREAMS: c_int = 246;
++pub const _SC_THREAD_ROBUST_PRIO_INHERIT: c_int = 247;
++pub const _SC_THREAD_ROBUST_PRIO_PROTECT: c_int = 248;
++pub const _SC_MINSIGSTKSZ: c_int = 249;
++pub const _SC_SIGSTKSZ: c_int = 250;
 +
++// FIXME(msrv): `addr_of!(EXTERN_STATIC)` is now safe; remove `unsafe` when MSRV >= 1.82
 +#[allow(unused_unsafe)]
 +pub static CLOCK_MONOTONIC: clockid_t = unsafe { clockid_t(core::ptr::addr_of!(_CLOCK_MONOTONIC)) };
 +#[allow(unused_unsafe)]
@@ -439,6 +586,11 @@ index 0000000..df8c25d
 +    pub fn recv(socket: c_int, buf: *mut c_void, len: size_t, flags: c_int) -> ssize_t;
 +    pub fn poll(fds: *mut pollfd, nfds: nfds_t, timeout: c_int) -> c_int;
 +    pub fn readlink(path: *const c_char, buf: *mut c_char, bufsz: size_t) -> ssize_t;
++    pub fn fpathconf(filedes: c_int, name: c_int) -> c_long;
++    pub fn pathconf(path: *const c_char, name: c_int) -> c_long;
++    pub fn sleep(secs: c_uint) -> c_uint;
++    pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
++    pub fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advise: c_int) -> c_int;
 +    pub fn sysconf(name: c_int) -> c_long;
 +    pub fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
 +    pub fn faccessat(dirfd: c_int, pathname: *const c_char, mode: c_int, flags: c_int) -> c_int;
@@ -478,7 +630,16 @@ index 0000000..df8c25d
 +    pub fn pthread_attr_destroy(attr: *mut pthread_attr_t) -> c_int;
 +    pub fn pthread_attr_getstacksize(attr: *const pthread_attr_t, stacksize: *mut size_t) -> c_int;
 +    pub fn pthread_attr_setstacksize(attr: *mut pthread_attr_t, stack_size: size_t) -> c_int;
++    pub fn pthread_attr_getdetachstate(attr: *const pthread_attr_t, state: *mut c_int) -> c_int;
 +    pub fn pthread_attr_setdetachstate(attr: *mut pthread_attr_t, state: c_int) -> c_int;
++    pub fn pthread_attr_getguardsize(attr: *const pthread_attr_t, b: *mut size_t) -> c_int;
++    pub fn pthread_attr_setguardsize(attr: *mut pthread_attr_t, b: size_t) -> c_int;
++    pub fn pthread_attr_getstack(
++        attr: *const pthread_attr_t,
++        b: *mut *mut c_void,
++        c: *mut size_t,
++    ) -> c_int;
++    pub fn pthread_attr_setstack(attr: *mut pthread_attr_t, b: *mut c_void, c: size_t) -> c_int;
 +    pub fn pthread_detach(thread: pthread_t) -> c_int;
 +
 +    pub fn pthread_key_create(
@@ -492,12 +653,18 @@ index 0000000..df8c25d
 +
 +f! {
 +    pub unsafe fn FD_ISSET(fd: c_int, set: *const fd_set) -> bool {
++        if fd < 0 || (fd as usize) >= FD_SETSIZE {
++            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
++        }
 +        let set = &*set;
 +        let n = set.__nfds;
 +        return set.__fds[..n].iter().any(|p| *p == fd);
 +    }
 +
 +    pub unsafe fn FD_SET(fd: c_int, set: *mut fd_set) -> () {
++        if fd < 0 || (fd as usize) >= FD_SETSIZE {
++            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
++        }
 +        let set = &mut *set;
 +        let n = set.__nfds;
 +        if !set.__fds[..n].iter().any(|p| *p == fd) {
@@ -525,10 +692,10 @@ index 0000000..df8c25d
 +}
 diff --git a/src/new/common/wasi_socket.rs b/src/new/common/wasi_socket.rs
 new file mode 100644
-index 0000000..3aeae7a
+index 0000000..af3ed44
 --- /dev/null
 +++ b/src/new/common/wasi_socket.rs
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,174 @@
 +//! Socket declarations shared by newer WASI profiles and Waffle.
 +use crate::prelude::*;
 +
@@ -603,7 +770,6 @@ index 0000000..3aeae7a
 +
 +pub const MSG_NOSIGNAL: c_int = 0x4000;
 +pub const SO_REUSEADDR: c_int = 2;
-+pub const SO_TYPE: c_int = 3;
 +pub const SO_ERROR: c_int = 4;
 +pub const SO_BROADCAST: c_int = 6;
 +pub const SO_SNDBUF: c_int = 7;
@@ -615,9 +781,6 @@ index 0000000..3aeae7a
 +pub const SO_DOMAIN: c_int = 39;
 +pub const SOCK_DGRAM: c_int = 5;
 +pub const SOCK_STREAM: c_int = 6;
-+pub const SOCK_NONBLOCK: c_int = 0x00004000;
-+
-+pub const SOL_SOCKET: c_int = 0x7fffffff;
 +
 +pub const AF_UNSPEC: c_int = 0;
 +pub const AF_INET: c_int = 1;
@@ -708,7 +871,7 @@ index 0000000..3aeae7a
 +    pub fn gai_strerror(ecode: c_int) -> *const c_char;
 +}
 diff --git a/src/new/mod.rs b/src/new/mod.rs
-index f4387e7..67b7cb4 100644
+index 5f3accb..963288c 100644
 --- a/src/new/mod.rs
 +++ b/src/new/mod.rs
 @@ -14,7 +14,7 @@
@@ -720,7 +883,7 @@ index f4387e7..67b7cb4 100644
 
  /* The `pub(crate) use ...` statements are commented while the modules are empty */
 
-@@ -128,6 +128,10 @@ cfg_if! {
+@@ -131,6 +131,10 @@ cfg_if! {
      } else if #[cfg(target_os = "vxworks")] {
          mod vxworks;
          pub(crate) use vxworks::*;
@@ -731,25 +894,110 @@ index f4387e7..67b7cb4 100644
      } else if #[cfg(target_os = "wasi")] {
          mod wasi;
          // pub(crate) use wasi::*;
-diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
+diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..f411abe
+index 0000000..f746abd
 --- /dev/null
-+++ b/src/new/waffle/mod.rs
++++ b/src/new/waffle/fs.rs
 @@ -0,0 +1,90 @@
-+//! The wasm32 Waffle command ABI.
-+
-+pub use crate::new::common::wasi_libc::*;
 +use crate::prelude::*;
++use crate::{dev_t, mode_t, timeval};
 +
-+mod net;
-+mod process;
-+mod spawn;
-+mod terminal;
-+pub use net::*;
-+pub use process::*;
-+pub use spawn::*;
-+pub use terminal::*;
++pub type fsblkcnt_t = u64;
++pub type fsfilcnt_t = u64;
++
++s! {
++    pub struct statvfs {
++        pub f_bsize: c_ulong,
++        pub f_frsize: c_ulong,
++        pub f_blocks: fsblkcnt_t,
++        pub f_bfree: fsblkcnt_t,
++        pub f_bavail: fsblkcnt_t,
++        pub f_files: fsfilcnt_t,
++        pub f_ffree: fsfilcnt_t,
++        pub f_favail: fsfilcnt_t,
++        pub f_fsid: c_ulong,
++        __f_fsid_pad: Padding<c_uint>,
++        pub f_flag: c_ulong,
++        pub f_namemax: c_ulong,
++        pub f_type: c_uint,
++        __reserved: Padding<[c_int; 5]>,
++    }
++}
++
++pub const ST_RDONLY: c_ulong = 1;
++pub const ST_NOSUID: c_ulong = 2;
++pub const ST_NODEV: c_ulong = 4;
++pub const ST_NOEXEC: c_ulong = 8;
++pub const ST_SYNCHRONOUS: c_ulong = 16;
++pub const ST_MANDLOCK: c_ulong = 64;
++pub const ST_WRITE: c_ulong = 128;
++pub const ST_APPEND: c_ulong = 256;
++pub const ST_IMMUTABLE: c_ulong = 512;
++pub const ST_NOATIME: c_ulong = 1024;
++pub const ST_NODIRATIME: c_ulong = 2048;
++pub const ST_RELATIME: c_ulong = 4096;
++
++pub const _PC_LINK_MAX: c_int = 0;
++pub const _PC_MAX_CANON: c_int = 1;
++pub const _PC_MAX_INPUT: c_int = 2;
++pub const _PC_NAME_MAX: c_int = 3;
++pub const _PC_PATH_MAX: c_int = 4;
++pub const _PC_PIPE_BUF: c_int = 5;
++pub const _PC_CHOWN_RESTRICTED: c_int = 6;
++pub const _PC_NO_TRUNC: c_int = 7;
++pub const _PC_VDISABLE: c_int = 8;
++pub const _PC_SYNC_IO: c_int = 9;
++pub const _PC_ASYNC_IO: c_int = 10;
++pub const _PC_PRIO_IO: c_int = 11;
++pub const _PC_SOCK_MAXBUF: c_int = 12;
++pub const _PC_FILESIZEBITS: c_int = 13;
++pub const _PC_REC_INCR_XFER_SIZE: c_int = 14;
++pub const _PC_REC_MAX_XFER_SIZE: c_int = 15;
++pub const _PC_REC_MIN_XFER_SIZE: c_int = 16;
++pub const _PC_REC_XFER_ALIGN: c_int = 17;
++pub const _PC_ALLOC_SIZE_MIN: c_int = 18;
++pub const _PC_SYMLINK_MAX: c_int = 19;
++pub const _PC_2_SYMLINKS: c_int = 20;
++
++// Waffle uses musl's split device numbers, including the upper 20 major and 24 minor bits.
++const MAJOR_LOW: dev_t = 0xfff;
++const MINOR_LOW: dev_t = 0xff;
++
++f! {
++    pub const safe fn major(dev: dev_t) -> c_uint {
++        (((dev >> 8) & MAJOR_LOW) | ((dev >> 32) & !MAJOR_LOW)) as c_uint
++    }
++
++    pub const safe fn minor(dev: dev_t) -> c_uint {
++        ((dev & MINOR_LOW) | ((dev >> 12) & !MINOR_LOW)) as c_uint
++    }
++
++    pub const safe fn makedev(major: c_uint, minor: c_uint) -> dev_t {
++        let major = major as dev_t;
++        let minor = minor as dev_t;
++        ((major & !MAJOR_LOW) << 32) | ((major & MAJOR_LOW) << 8)
++            | ((minor & !MINOR_LOW) << 12) | (minor & MINOR_LOW)
++    }
++}
++
++extern "C" {
++    pub fn mknod(pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
++    pub fn mknodat(dirfd: c_int, pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
++    pub fn utimes(filename: *const c_char, times: *const timeval) -> c_int;
++    pub fn mkstemp(template: *mut c_char) -> c_int;
++    pub fn statvfs(path: *const c_char, buf: *mut statvfs) -> c_int;
++    pub fn fstatvfs(fd: c_int, buf: *mut statvfs) -> c_int;
++    pub fn mkdtemp(template: *mut c_char) -> *mut c_char;
++}
+diff --git a/src/new/waffle/identity.rs b/src/new/waffle/identity.rs
+new file mode 100644
+index 0000000..4ae8a14
+--- /dev/null
++++ b/src/new/waffle/identity.rs
+@@ -0,0 +1,73 @@
++use crate::prelude::*;
++use crate::{gid_t, size_t, uid_t};
 +
 +s! {
 +    pub struct passwd {
@@ -760,6 +1008,99 @@ index 0000000..f411abe
 +        pub pw_gecos: *mut c_char,
 +        pub pw_dir: *mut c_char,
 +        pub pw_shell: *mut c_char,
++    }
++
++    pub struct group {
++        pub gr_name: *mut c_char,
++        pub gr_passwd: *mut c_char,
++        pub gr_gid: gid_t,
++        pub gr_mem: *mut *mut c_char,
++    }
++}
++
++extern "C" {
++    pub fn getuid() -> uid_t;
++    pub fn geteuid() -> uid_t;
++    pub fn getgid() -> gid_t;
++    pub fn getegid() -> gid_t;
++    pub fn getpwuid(uid: uid_t) -> *mut passwd;
++    pub fn getpwnam(name: *const c_char) -> *mut passwd;
++    pub fn getgrgid(gid: gid_t) -> *mut group;
++    pub fn getgrnam(name: *const c_char) -> *mut group;
++    pub fn getpwuid_r(
++        uid: uid_t,
++        pwd: *mut passwd,
++        buf: *mut c_char,
++        len: size_t,
++        result: *mut *mut passwd,
++    ) -> c_int;
++    pub fn getpwnam_r(
++        name: *const c_char,
++        pwd: *mut passwd,
++        buf: *mut c_char,
++        len: size_t,
++        result: *mut *mut passwd,
++    ) -> c_int;
++    pub fn getgrnam_r(
++        name: *const c_char,
++        grp: *mut group,
++        buf: *mut c_char,
++        len: size_t,
++        result: *mut *mut group,
++    ) -> c_int;
++    pub fn getgrgid_r(
++        gid: gid_t,
++        grp: *mut group,
++        buf: *mut c_char,
++        len: size_t,
++        result: *mut *mut group,
++    ) -> c_int;
++    pub fn setgroups(size: size_t, list: *const gid_t) -> c_int;
++    pub fn initgroups(user: *const c_char, group: gid_t) -> c_int;
++    pub fn getgrouplist(
++        user: *const c_char,
++        group: gid_t,
++        groups: *mut gid_t,
++        count: *mut c_int,
++    ) -> c_int;
++
++    // waffle-v0.4.17 lacks these three symbols. Its unistd.h also guards getgroups.
++    pub fn getgroups(size: c_int, groups: *mut gid_t) -> c_int;
++    pub fn getlogin() -> *mut c_char;
++    pub fn getlogin_r(buf: *mut c_char, len: size_t) -> c_int;
++}
+diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
+new file mode 100644
+index 0000000..2701fb4
+--- /dev/null
++++ b/src/new/waffle/mod.rs
+@@ -0,0 +1,83 @@
++//! The wasm32 Waffle command ABI.
++
++pub use crate::new::common::wasi_libc::*;
++use crate::prelude::*;
++
++mod fs;
++mod identity;
++mod net;
++mod process;
++mod spawn;
++mod terminal;
++pub use fs::*;
++pub use identity::*;
++pub use net::*;
++pub use process::*;
++pub use spawn::*;
++pub use terminal::*;
++
++s! {
++    pub struct utsname {
++        pub sysname: [c_char; 65],
++        pub nodename: [c_char; 65],
++        pub release: [c_char; 65],
++        pub version: [c_char; 65],
++        pub machine: [c_char; 65],
++        pub domainname: [c_char; 65],
 +    }
 +
 +    pub struct flock {
@@ -800,6 +1141,7 @@ index 0000000..f411abe
 +pub const POLLPRI: c_short = 0x0200;
 +
 +extern "C" {
++    pub fn uname(buf: *mut utsname) -> c_int;
 +    pub fn dup(fd: c_int) -> c_int;
 +    pub fn dup2(fd: c_int, newfd: c_int) -> c_int;
 +    pub fn dup3(fd: c_int, newfd: c_int, flags: c_int) -> c_int;
@@ -815,24 +1157,13 @@ index 0000000..f411abe
 +    pub fn mkfifo(path: *const c_char, mode: mode_t) -> c_int;
 +    pub fn mkfifoat(fd: c_int, path: *const c_char, mode: mode_t) -> c_int;
 +    pub fn umask(mask: mode_t) -> mode_t;
-+    pub fn getuid() -> uid_t;
-+    pub fn geteuid() -> uid_t;
-+    pub fn getgid() -> gid_t;
-+    pub fn getegid() -> gid_t;
-+    pub fn getpwuid_r(
-+        uid: uid_t,
-+        pwd: *mut passwd,
-+        buf: *mut c_char,
-+        len: size_t,
-+        result: *mut *mut passwd,
-+    ) -> c_int;
 +}
 diff --git a/src/new/waffle/net.rs b/src/new/waffle/net.rs
 new file mode 100644
-index 0000000..ac08436
+index 0000000..e3c94d2
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,60 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -870,7 +1201,6 @@ index 0000000..ac08436
 +pub const MSG_DONTWAIT: c_int = 0x0040;
 +pub const SO_RCVTIMEO: c_int = 20;
 +pub const SO_SNDTIMEO: c_int = 21;
-+pub const SOCK_CLOEXEC: c_int = 0x00002000;
 +pub const SOMAXCONN: c_int = 128;
 +
 +extern "C" {
@@ -884,19 +1214,24 @@ index 0000000..ac08436
 +        exceptfds: *mut crate::fd_set,
 +        timeout: *mut crate::timeval,
 +    ) -> c_int;
++    pub fn pselect(
++        nfds: c_int,
++        readfds: *mut crate::fd_set,
++        writefds: *mut crate::fd_set,
++        errorfds: *mut crate::fd_set,
++        timeout: *const crate::timespec,
++        sigmask: *const crate::sigset_t,
++    ) -> c_int;
 +    pub fn gethostname(name: *mut c_char, len: size_t) -> c_int;
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..4f69608
+index 0000000..6f31b8d
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,171 @@
 +use crate::prelude::*;
-+use crate::{
-+    pid_t,
-+    pthread_attr_t,
-+};
++use crate::{pid_t, timespec};
 +
 +pub type sighandler_t = usize;
 +
@@ -907,6 +1242,10 @@ index 0000000..4f69608
 +}
 +
 +s_no_extra_traits! {
++    pub struct sem_t {
++        __val: Padding<[c_int; 4 * size_of::<c_long>() / size_of::<c_int>()]>,
++    }
++
 +    pub struct siginfo_t {
 +        pub si_signo: c_int,
 +        pub si_errno: c_int,
@@ -963,8 +1302,14 @@ index 0000000..4f69608
 +pub const SA_RESTART: c_int = 0x10000000;
 +pub const SA_SIGINFO: c_int = 4;
 +
-+pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
-+pub const PTHREAD_CREATE_DETACHED: c_int = 1;
++pub const SA_NOCLDSTOP: c_int = 1;
++pub const SA_NOCLDWAIT: c_int = 2;
++pub const SA_NODEFER: c_int = 0x40000000;
++pub const SA_ONSTACK: c_int = 0x08000000;
++pub const SA_RESETHAND: c_int = 0x80000000u32 as c_int;
++
++pub const SA_UNSUPPORTED: c_int = 0x00000400;
++pub const SA_EXPOSE_TAGBITS: c_int = 0x00000800;
 +
 +pub const WNOHANG: c_int = 1;
 +pub const WUNTRACED: c_int = 2;
@@ -979,7 +1324,7 @@ index 0000000..4f69608
 +const WAIT_CODE: c_int = 0xff;
 +const WAIT_CODE_SHIFT: u32 = 8;
 +
-+safe_f! {
++f! {
 +    pub const safe fn WEXITSTATUS(status: c_int) -> c_int {
 +        (status >> WAIT_CODE_SHIFT) & WAIT_CODE
 +    }
@@ -1023,6 +1368,14 @@ index 0000000..4f69608
 +    pub fn getpgrp() -> pid_t;
 +    pub fn getsid(pid: pid_t) -> pid_t;
 +    pub fn setsid() -> pid_t;
++    pub fn alarm(seconds: c_uint) -> c_uint;
++    pub fn pause() -> c_int;
++    pub fn execv(path: *const c_char, argv: *const *const c_char) -> c_int;
++    pub fn execve(
++        path: *const c_char,
++        argv: *const *const c_char,
++        envp: *const *const c_char,
++    ) -> c_int;
 +    pub fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
 +    pub fn kill(pid: pid_t, sig: c_int) -> c_int;
 +    pub fn killpg(group: pid_t, sig: c_int) -> c_int;
@@ -1040,19 +1393,13 @@ index 0000000..4f69608
 +    pub fn sigsuspend(set: *const sigset_t) -> c_int;
 +    pub fn sigprocmask(how: c_int, set: *const sigset_t, old: *mut sigset_t) -> c_int;
 +    pub fn pthread_sigmask(how: c_int, set: *const sigset_t, old: *mut sigset_t) -> c_int;
-+    pub fn pthread_attr_getguardsize(attr: *const pthread_attr_t, size: *mut size_t) -> c_int;
-+    pub fn pthread_attr_setguardsize(attr: *mut pthread_attr_t, size: size_t) -> c_int;
-+    pub fn pthread_attr_getdetachstate(attr: *const pthread_attr_t, state: *mut c_int) -> c_int;
-+    pub fn pthread_attr_getstack(
-+        attr: *const pthread_attr_t,
-+        addr: *mut *mut c_void,
-+        size: *mut size_t,
-+    ) -> c_int;
-+    pub fn pthread_attr_setstack(
-+        attr: *mut pthread_attr_t,
-+        addr: *mut c_void,
-+        size: size_t,
-+    ) -> c_int;
++    pub fn sem_init(sem: *mut sem_t, pshared: c_int, value: c_uint) -> c_int;
++    pub fn sem_destroy(sem: *mut sem_t) -> c_int;
++    pub fn sem_wait(sem: *mut sem_t) -> c_int;
++    pub fn sem_trywait(sem: *mut sem_t) -> c_int;
++    pub fn sem_timedwait(sem: *mut sem_t, timeout: *const timespec) -> c_int;
++    pub fn sem_post(sem: *mut sem_t) -> c_int;
++    pub fn sem_getvalue(sem: *mut sem_t, value: *mut c_int) -> c_int;
 +}
 diff --git a/src/new/waffle/spawn.rs b/src/new/waffle/spawn.rs
 new file mode 100644
@@ -1348,10 +1695,10 @@ index 0000000..3d33de1
 +    ) -> c_int;
 +}
 diff --git a/src/wasi/mod.rs b/src/wasi/mod.rs
-index 9bce096..87e9561 100644
+index 32878dc..4406aba 100644
 --- a/src/wasi/mod.rs
 +++ b/src/wasi/mod.rs
-@@ -3,39 +3,16 @@
+@@ -3,32 +3,11 @@
  //! `wasi-libc` project provides multiple libraries including emulated features, but we list only
  //! basic features with `libc.a` here.
 
@@ -1384,6 +1731,9 @@ index 9bce096..87e9561 100644
 -pub type nfds_t = c_ulong;
  pub type wchar_t = i32;
  pub type nl_item = c_int;
+ #[cfg_attr(
+@@ -37,9 +16,7 @@ pub type nl_item = c_int;
+ )]
  pub type __wasi_rights_t = u64;
  pub type locale_t = *mut __locale_struct;
 -pub type pthread_t = *mut c_void;
@@ -1392,7 +1742,7 @@ index 9bce096..87e9561 100644
  pub type pthread_spinlock_t = c_int;
 
  s_no_extra_traits! {
-@@ -47,7 +24,6 @@ s_no_extra_traits! {
+@@ -51,7 +28,6 @@ s_no_extra_traits! {
 
  extern_ty! {
      pub type FILE;
@@ -1400,7 +1750,7 @@ index 9bce096..87e9561 100644
      pub type __locale_struct;
  }
 
-@@ -55,17 +31,6 @@ extern_ty! {
+@@ -59,17 +35,6 @@ extern_ty! {
  unsafe impl Send for DIR {}
  unsafe impl Sync for DIR {}
 
@@ -1418,7 +1768,7 @@ index 9bce096..87e9561 100644
  s! {
      #[repr(align(8))]
      pub struct fpos_t {
-@@ -87,18 +52,6 @@ s! {
+@@ -91,18 +56,6 @@ s! {
          pub __tm_nsec: c_int,
      }
 
@@ -1437,7 +1787,7 @@ index 9bce096..87e9561 100644
      pub struct tms {
          pub tms_utime: clock_t,
          pub tms_stime: clock_t,
-@@ -111,11 +64,6 @@ s! {
+@@ -115,11 +68,6 @@ s! {
          pub it_value: timespec,
      }
 
@@ -1449,7 +1799,7 @@ index 9bce096..87e9561 100644
      pub struct lconv {
          pub decimal_point: *mut c_char,
          pub thousands_sep: *mut c_char,
-@@ -143,44 +91,11 @@ s! {
+@@ -147,44 +95,11 @@ s! {
          pub int_n_sign_posn: c_char,
      }
 
@@ -1494,7 +1844,7 @@ index 9bce096..87e9561 100644
      pub struct pthread_mutexattr_t {
          __attr: c_uint,
      }
-@@ -214,54 +129,13 @@ s! {
+@@ -218,343 +133,17 @@ s! {
      }
  }
 
@@ -1547,12 +1897,12 @@ index 9bce096..87e9561 100644
 -pub const O_RDWR: c_int = O_WRONLY | O_RDONLY;
 -pub const O_ACCMODE: c_int = O_EXEC | O_RDWR | O_SEARCH;
  pub const O_NOCTTY: c_int = 0x0;
- pub const POSIX_FADV_DONTNEED: c_int = 4;
- pub const POSIX_FADV_NOREUSE: c_int = 5;
-@@ -269,142 +143,11 @@ pub const POSIX_FADV_NORMAL: c_int = 0;
- pub const POSIX_FADV_RANDOM: c_int = 2;
- pub const POSIX_FADV_SEQUENTIAL: c_int = 1;
- pub const POSIX_FADV_WILLNEED: c_int = 3;
+-pub const POSIX_FADV_DONTNEED: c_int = 4;
+-pub const POSIX_FADV_NOREUSE: c_int = 5;
+-pub const POSIX_FADV_NORMAL: c_int = 0;
+-pub const POSIX_FADV_RANDOM: c_int = 2;
+-pub const POSIX_FADV_SEQUENTIAL: c_int = 1;
+-pub const POSIX_FADV_WILLNEED: c_int = 3;
 -pub const AT_FDCWD: c_int = -2;
 -pub const AT_EACCESS: c_int = 0x0;
 -pub const AT_SYMLINK_NOFOLLOW: c_int = 0x1;
@@ -1604,7 +1954,7 @@ index 9bce096..87e9561 100644
 -pub const POLLNVAL: c_short = 0x4000;
 -pub const POLLRDNORM: c_short = 0x1;
 -pub const POLLWRNORM: c_short = 0x2;
--
+
 -pub const E2BIG: c_int = 1;
 -pub const EACCES: c_int = 2;
 -pub const EADDRINUSE: c_int = 3;
@@ -1683,84 +2033,198 @@ index 9bce096..87e9561 100644
 -pub const ENOTCAPABLE: c_int = 76;
 -pub const EOPNOTSUPP: c_int = ENOTSUP;
 -pub const EWOULDBLOCK: c_int = EAGAIN;
-
- pub const _SC_ARG_MAX: c_int = 0;
- pub const _SC_CHILD_MAX: c_int = 1;
- pub const _SC_CLK_TCK: c_int = 2;
- pub const _SC_NGROUPS_MAX: c_int = 3;
+-
+-pub const _SC_ARG_MAX: c_int = 0;
+-pub const _SC_CHILD_MAX: c_int = 1;
+-pub const _SC_CLK_TCK: c_int = 2;
+-pub const _SC_NGROUPS_MAX: c_int = 3;
 -pub const _SC_OPEN_MAX: c_int = 4;
- pub const _SC_STREAM_MAX: c_int = 5;
- pub const _SC_TZNAME_MAX: c_int = 6;
- pub const _SC_JOB_CONTROL: c_int = 7;
-@@ -430,8 +173,6 @@ pub const _SC_DELAYTIMER_MAX: c_int = 26;
- pub const _SC_MQ_OPEN_MAX: c_int = 27;
- pub const _SC_MQ_PRIO_MAX: c_int = 28;
- pub const _SC_VERSION: c_int = 29;
+-pub const _SC_STREAM_MAX: c_int = 5;
+-pub const _SC_TZNAME_MAX: c_int = 6;
+-pub const _SC_JOB_CONTROL: c_int = 7;
+-pub const _SC_SAVED_IDS: c_int = 8;
+-pub const _SC_REALTIME_SIGNALS: c_int = 9;
+-pub const _SC_PRIORITY_SCHEDULING: c_int = 10;
+-pub const _SC_TIMERS: c_int = 11;
+-pub const _SC_ASYNCHRONOUS_IO: c_int = 12;
+-pub const _SC_PRIORITIZED_IO: c_int = 13;
+-pub const _SC_SYNCHRONIZED_IO: c_int = 14;
+-pub const _SC_FSYNC: c_int = 15;
+-pub const _SC_MAPPED_FILES: c_int = 16;
+-pub const _SC_MEMLOCK: c_int = 17;
+-pub const _SC_MEMLOCK_RANGE: c_int = 18;
+-pub const _SC_MEMORY_PROTECTION: c_int = 19;
+-pub const _SC_MESSAGE_PASSING: c_int = 20;
+-pub const _SC_SEMAPHORES: c_int = 21;
+-pub const _SC_SHARED_MEMORY_OBJECTS: c_int = 22;
+-pub const _SC_AIO_LISTIO_MAX: c_int = 23;
+-pub const _SC_AIO_MAX: c_int = 24;
+-pub const _SC_AIO_PRIO_DELTA_MAX: c_int = 25;
+-pub const _SC_DELAYTIMER_MAX: c_int = 26;
+-pub const _SC_MQ_OPEN_MAX: c_int = 27;
+-pub const _SC_MQ_PRIO_MAX: c_int = 28;
+-pub const _SC_VERSION: c_int = 29;
 -pub const _SC_PAGESIZE: c_int = 30;
 -pub const _SC_PAGE_SIZE: c_int = _SC_PAGESIZE;
- pub const _SC_RTSIG_MAX: c_int = 31;
- pub const _SC_SEM_NSEMS_MAX: c_int = 32;
- pub const _SC_SEM_VALUE_MAX: c_int = 33;
-@@ -453,16 +194,13 @@ pub const _SC_2_FORT_RUN: c_int = 50;
- pub const _SC_2_SW_DEV: c_int = 51;
- pub const _SC_2_LOCALEDEF: c_int = 52;
- pub const _SC_UIO_MAXIOV: c_int = 60;
+-pub const _SC_RTSIG_MAX: c_int = 31;
+-pub const _SC_SEM_NSEMS_MAX: c_int = 32;
+-pub const _SC_SEM_VALUE_MAX: c_int = 33;
+-pub const _SC_SIGQUEUE_MAX: c_int = 34;
+-pub const _SC_TIMER_MAX: c_int = 35;
+-pub const _SC_BC_BASE_MAX: c_int = 36;
+-pub const _SC_BC_DIM_MAX: c_int = 37;
+-pub const _SC_BC_SCALE_MAX: c_int = 38;
+-pub const _SC_BC_STRING_MAX: c_int = 39;
+-pub const _SC_COLL_WEIGHTS_MAX: c_int = 40;
+-pub const _SC_EXPR_NEST_MAX: c_int = 42;
+-pub const _SC_LINE_MAX: c_int = 43;
+-pub const _SC_RE_DUP_MAX: c_int = 44;
+-pub const _SC_2_VERSION: c_int = 46;
+-pub const _SC_2_C_BIND: c_int = 47;
+-pub const _SC_2_C_DEV: c_int = 48;
+-pub const _SC_2_FORT_DEV: c_int = 49;
+-pub const _SC_2_FORT_RUN: c_int = 50;
+-pub const _SC_2_SW_DEV: c_int = 51;
+-pub const _SC_2_LOCALEDEF: c_int = 52;
+-pub const _SC_UIO_MAXIOV: c_int = 60;
 -pub const _SC_IOV_MAX: c_int = 60;
- pub const _SC_THREADS: c_int = 67;
- pub const _SC_THREAD_SAFE_FUNCTIONS: c_int = 68;
- pub const _SC_GETGR_R_SIZE_MAX: c_int = 69;
+-pub const _SC_THREADS: c_int = 67;
+-pub const _SC_THREAD_SAFE_FUNCTIONS: c_int = 68;
+-pub const _SC_GETGR_R_SIZE_MAX: c_int = 69;
 -pub const _SC_GETPW_R_SIZE_MAX: c_int = 70;
- pub const _SC_LOGIN_NAME_MAX: c_int = 71;
- pub const _SC_TTY_NAME_MAX: c_int = 72;
- pub const _SC_THREAD_DESTRUCTOR_ITERATIONS: c_int = 73;
- pub const _SC_THREAD_KEYS_MAX: c_int = 74;
+-pub const _SC_LOGIN_NAME_MAX: c_int = 71;
+-pub const _SC_TTY_NAME_MAX: c_int = 72;
+-pub const _SC_THREAD_DESTRUCTOR_ITERATIONS: c_int = 73;
+-pub const _SC_THREAD_KEYS_MAX: c_int = 74;
 -pub const _SC_THREAD_STACK_MIN: c_int = 75;
- pub const _SC_THREAD_THREADS_MAX: c_int = 76;
- pub const _SC_THREAD_ATTR_STACKADDR: c_int = 77;
- pub const _SC_THREAD_ATTR_STACKSIZE: c_int = 78;
-@@ -470,8 +208,6 @@ pub const _SC_THREAD_PRIORITY_SCHEDULING: c_int = 79;
- pub const _SC_THREAD_PRIO_INHERIT: c_int = 80;
- pub const _SC_THREAD_PRIO_PROTECT: c_int = 81;
- pub const _SC_THREAD_PROCESS_SHARED: c_int = 82;
+-pub const _SC_THREAD_THREADS_MAX: c_int = 76;
+-pub const _SC_THREAD_ATTR_STACKADDR: c_int = 77;
+-pub const _SC_THREAD_ATTR_STACKSIZE: c_int = 78;
+-pub const _SC_THREAD_PRIORITY_SCHEDULING: c_int = 79;
+-pub const _SC_THREAD_PRIO_INHERIT: c_int = 80;
+-pub const _SC_THREAD_PRIO_PROTECT: c_int = 81;
+-pub const _SC_THREAD_PROCESS_SHARED: c_int = 82;
 -pub const _SC_NPROCESSORS_CONF: c_int = 83;
 -pub const _SC_NPROCESSORS_ONLN: c_int = 84;
- pub const _SC_PHYS_PAGES: c_int = 85;
- pub const _SC_AVPHYS_PAGES: c_int = 86;
- pub const _SC_ATEXIT_MAX: c_int = 87;
-@@ -522,7 +258,6 @@ pub const _SC_V6_ILP32_OFF32: c_int = 176;
- pub const _SC_V6_ILP32_OFFBIG: c_int = 177;
- pub const _SC_V6_LP64_OFF64: c_int = 178;
- pub const _SC_V6_LPBIG_OFFBIG: c_int = 179;
+-pub const _SC_PHYS_PAGES: c_int = 85;
+-pub const _SC_AVPHYS_PAGES: c_int = 86;
+-pub const _SC_ATEXIT_MAX: c_int = 87;
+-pub const _SC_PASS_MAX: c_int = 88;
+-pub const _SC_XOPEN_VERSION: c_int = 89;
+-pub const _SC_XOPEN_XCU_VERSION: c_int = 90;
+-pub const _SC_XOPEN_UNIX: c_int = 91;
+-pub const _SC_XOPEN_CRYPT: c_int = 92;
+-pub const _SC_XOPEN_ENH_I18N: c_int = 93;
+-pub const _SC_XOPEN_SHM: c_int = 94;
+-pub const _SC_2_CHAR_TERM: c_int = 95;
+-pub const _SC_2_UPE: c_int = 97;
+-pub const _SC_XOPEN_XPG2: c_int = 98;
+-pub const _SC_XOPEN_XPG3: c_int = 99;
+-pub const _SC_XOPEN_XPG4: c_int = 100;
+-pub const _SC_NZERO: c_int = 109;
+-pub const _SC_XBS5_ILP32_OFF32: c_int = 125;
+-pub const _SC_XBS5_ILP32_OFFBIG: c_int = 126;
+-pub const _SC_XBS5_LP64_OFF64: c_int = 127;
+-pub const _SC_XBS5_LPBIG_OFFBIG: c_int = 128;
+-pub const _SC_XOPEN_LEGACY: c_int = 129;
+-pub const _SC_XOPEN_REALTIME: c_int = 130;
+-pub const _SC_XOPEN_REALTIME_THREADS: c_int = 131;
+-pub const _SC_ADVISORY_INFO: c_int = 132;
+-pub const _SC_BARRIERS: c_int = 133;
+-pub const _SC_CLOCK_SELECTION: c_int = 137;
+-pub const _SC_CPUTIME: c_int = 138;
+-pub const _SC_THREAD_CPUTIME: c_int = 139;
+-pub const _SC_MONOTONIC_CLOCK: c_int = 149;
+-pub const _SC_READER_WRITER_LOCKS: c_int = 153;
+-pub const _SC_SPIN_LOCKS: c_int = 154;
+-pub const _SC_REGEXP: c_int = 155;
+-pub const _SC_SHELL: c_int = 157;
+-pub const _SC_SPAWN: c_int = 159;
+-pub const _SC_SPORADIC_SERVER: c_int = 160;
+-pub const _SC_THREAD_SPORADIC_SERVER: c_int = 161;
+-pub const _SC_TIMEOUTS: c_int = 164;
+-pub const _SC_TYPED_MEMORY_OBJECTS: c_int = 165;
+-pub const _SC_2_PBS: c_int = 168;
+-pub const _SC_2_PBS_ACCOUNTING: c_int = 169;
+-pub const _SC_2_PBS_LOCATE: c_int = 170;
+-pub const _SC_2_PBS_MESSAGE: c_int = 171;
+-pub const _SC_2_PBS_TRACK: c_int = 172;
+-pub const _SC_SYMLOOP_MAX: c_int = 173;
+-pub const _SC_STREAMS: c_int = 174;
+-pub const _SC_2_PBS_CHECKPOINT: c_int = 175;
+-pub const _SC_V6_ILP32_OFF32: c_int = 176;
+-pub const _SC_V6_ILP32_OFFBIG: c_int = 177;
+-pub const _SC_V6_LP64_OFF64: c_int = 178;
+-pub const _SC_V6_LPBIG_OFFBIG: c_int = 179;
 -pub const _SC_HOST_NAME_MAX: c_int = 180;
- pub const _SC_TRACE: c_int = 181;
- pub const _SC_TRACE_EVENT_FILTER: c_int = 182;
- pub const _SC_TRACE_INHERIT: c_int = 183;
-@@ -545,10 +280,6 @@ pub const _SC_MINSIGSTKSZ: c_int = 249;
- pub const _SC_SIGSTKSZ: c_int = 250;
+-pub const _SC_TRACE: c_int = 181;
+-pub const _SC_TRACE_EVENT_FILTER: c_int = 182;
+-pub const _SC_TRACE_INHERIT: c_int = 183;
+-pub const _SC_TRACE_LOG: c_int = 184;
+-pub const _SC_IPV6: c_int = 235;
+-pub const _SC_RAW_SOCKETS: c_int = 236;
+-pub const _SC_V7_ILP32_OFF32: c_int = 237;
+-pub const _SC_V7_ILP32_OFFBIG: c_int = 238;
+-pub const _SC_V7_LP64_OFF64: c_int = 239;
+-pub const _SC_V7_LPBIG_OFFBIG: c_int = 240;
+-pub const _SC_SS_REPL_MAX: c_int = 241;
+-pub const _SC_TRACE_EVENT_NAME_MAX: c_int = 242;
+-pub const _SC_TRACE_NAME_MAX: c_int = 243;
+-pub const _SC_TRACE_SYS_MAX: c_int = 244;
+-pub const _SC_TRACE_USER_EVENT_MAX: c_int = 245;
+-pub const _SC_XOPEN_STREAMS: c_int = 246;
+-pub const _SC_THREAD_ROBUST_PRIO_INHERIT: c_int = 247;
+-pub const _SC_THREAD_ROBUST_PRIO_PROTECT: c_int = 248;
+-pub const _SC_MINSIGSTKSZ: c_int = 249;
+-pub const _SC_SIGSTKSZ: c_int = 250;
+ pub const HOST_NAME_MAX: c_int = 255;
 
- // FIXME(msrv): `addr_of!(EXTERN_STATIC)` is now safe; remove `unsafe` when MSRV >= 1.82
+-// FIXME(msrv): `addr_of!(EXTERN_STATIC)` is now safe; remove `unsafe` when MSRV >= 1.82
 -#[allow(unused_unsafe)]
 -pub static CLOCK_MONOTONIC: clockid_t = unsafe { clockid_t(core::ptr::addr_of!(_CLOCK_MONOTONIC)) };
 -#[allow(unused_unsafe)]
 -pub static CLOCK_REALTIME: clockid_t = unsafe { clockid_t(core::ptr::addr_of!(_CLOCK_REALTIME)) };
-
- pub const ABDAY_1: crate::nl_item = 0x20000;
- pub const ABDAY_2: crate::nl_item = 0x20001;
-@@ -615,31 +346,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
+-
+ pub const LC_CTYPE: c_int = 0;
+ pub const LC_NUMERIC: c_int = 1;
+ pub const LC_TIME: c_int = 2;
+@@ -628,8 +217,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
  pub const YESSTR: crate::nl_item = 0x50002;
  pub const NOSTR: crate::nl_item = 0x50003;
 
+-pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
+-pub const PTHREAD_CREATE_DETACHED: c_int = 1;
+ pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
+ pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
+ pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
+@@ -662,44 +249,6 @@ pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
+ pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 1;
+ pub const PTHREAD_CANCELED: *mut c_void = usize::MAX as *mut c_void;
+ pub const PTHREAD_BARRIER_SERIAL_THREAD: c_int = -1;
 -pub const PTHREAD_STACK_MIN: usize = 2048;
 -pub const TIMER_ABSTIME: c_int = 1;
 -
+-pub const SOCK_CLOEXEC: c_int = 0x00002000;
+-pub const SOCK_NONBLOCK: c_int = 0x00004000;
+-
+-pub const SOL_SOCKET: c_int = 0x7fffffff;
+-
+-pub const SO_TYPE: c_int = 3;
+-
 -f! {
 -    pub unsafe fn FD_ISSET(fd: c_int, set: *const fd_set) -> bool {
+-        if fd < 0 || (fd as usize) >= FD_SETSIZE {
+-            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+-        }
 -        let set = &*set;
 -        let n = set.__nfds;
 -        return set.__fds[..n].iter().any(|p| *p == fd);
 -    }
 -
 -    pub unsafe fn FD_SET(fd: c_int, set: *mut fd_set) -> () {
+-        if fd < 0 || (fd as usize) >= FD_SETSIZE {
+-            panic!("fd {fd} out of range: valid fds are 0..FD_SETSIZE (0..{FD_SETSIZE})");
+-        }
 -        let set = &mut *set;
 -        let n = set.__nfds;
 -        if !set.__fds[..n].iter().any(|p| *p == fd) {
@@ -1778,7 +2242,7 @@ index 9bce096..87e9561 100644
  #[cfg_attr(
      feature = "rustc-dep-of-std",
      link(
-@@ -654,30 +360,13 @@ f! {
+@@ -714,30 +263,13 @@ f! {
      link(name = "c", cfg(not(target_feature = "crt-static")))
  )]
  extern "C" {
@@ -1809,7 +2273,7 @@ index 9bce096..87e9561 100644
      pub fn feof(f: *mut FILE) -> c_int;
      pub fn ferror(f: *mut FILE) -> c_int;
      pub fn fflush(f: *mut FILE) -> c_int;
-@@ -703,7 +392,6 @@ extern "C" {
+@@ -763,7 +295,6 @@ extern "C" {
      pub fn atexit(a: extern "C" fn()) -> c_int;
      pub fn at_quick_exit(a: extern "C" fn()) -> c_int;
      pub fn quick_exit(a: c_int) -> !;
@@ -1817,7 +2281,7 @@ index 9bce096..87e9561 100644
      pub fn rand_r(a: *mut c_uint) -> c_int;
      pub fn random() -> c_long;
      pub fn srandom(a: c_uint);
-@@ -720,13 +408,6 @@ extern "C" {
+@@ -780,13 +311,6 @@ extern "C" {
      pub fn asctime_r(a: *const tm, b: *mut c_char) -> *mut c_char;
      pub fn ctime_r(a: *const time_t, b: *mut c_char) -> *mut c_char;
 
@@ -1831,7 +2295,7 @@ index 9bce096..87e9561 100644
      pub fn isalnum(c: c_int) -> c_int;
      pub fn isalpha(c: c_int) -> c_int;
      pub fn iscntrl(c: c_int) -> c_int;
-@@ -772,18 +453,9 @@ extern "C" {
+@@ -832,18 +356,9 @@ extern "C" {
      pub fn strstr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn strcasecmp(s1: *const c_char, s2: *const c_char) -> c_int;
      pub fn strncasecmp(s1: *const c_char, s2: *const c_char, n: size_t) -> c_int;
@@ -1850,7 +2314,7 @@ index 9bce096..87e9561 100644
      pub fn fprintf(stream: *mut crate::FILE, format: *const c_char, ...) -> c_int;
      pub fn printf(format: *const c_char, ...) -> c_int;
      pub fn snprintf(s: *mut c_char, n: size_t, format: *const c_char, ...) -> c_int;
-@@ -794,95 +466,22 @@ extern "C" {
+@@ -854,126 +369,31 @@ extern "C" {
      pub fn getchar_unlocked() -> c_int;
      pub fn putchar_unlocked(c: c_int) -> c_int;
 
@@ -1899,14 +2363,14 @@ index 9bce096..87e9561 100644
 -
 -    pub fn access(path: *const c_char, amode: c_int) -> c_int;
 -    pub fn close(fd: c_int) -> c_int;
-     pub fn fpathconf(filedes: c_int, name: c_int) -> c_long;
+-    pub fn fpathconf(filedes: c_int, name: c_int) -> c_long;
      pub fn getopt(argc: c_int, argv: *const *mut c_char, optstr: *const c_char) -> c_int;
 -    pub fn isatty(fd: c_int) -> c_int;
 -    pub fn link(src: *const c_char, dst: *const c_char) -> c_int;
 -    pub fn lseek(fd: c_int, offset: off_t, whence: c_int) -> off_t;
-     pub fn pathconf(path: *const c_char, name: c_int) -> c_long;
+-    pub fn pathconf(path: *const c_char, name: c_int) -> c_long;
 -    pub fn rmdir(path: *const c_char) -> c_int;
-     pub fn sleep(secs: c_uint) -> c_uint;
+-    pub fn sleep(secs: c_uint) -> c_uint;
 -    pub fn unlink(c: *const c_char) -> c_int;
 -    pub fn pread(fd: c_int, buf: *mut c_void, count: size_t, offset: off_t) -> ssize_t;
 -    pub fn pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: off_t) -> ssize_t;
@@ -1945,8 +2409,8 @@ index 9bce096..87e9561 100644
 -
      pub fn fseeko(stream: *mut crate::FILE, offset: off_t, whence: c_int) -> c_int;
      pub fn ftello(stream: *mut crate::FILE) -> off_t;
-     pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
-@@ -890,30 +489,13 @@ extern "C" {
+-    pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
+
      pub fn strcasestr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn getline(lineptr: *mut *mut c_char, n: *mut size_t, stream: *mut FILE) -> ssize_t;
 
@@ -1955,7 +2419,7 @@ index 9bce096..87e9561 100644
 -    pub fn readv(fd: c_int, iov: *const crate::iovec, iovcnt: c_int) -> ssize_t;
 -    pub fn pwritev(fd: c_int, iov: *const crate::iovec, iovcnt: c_int, offset: off_t) -> ssize_t;
 -    pub fn preadv(fd: c_int, iov: *const crate::iovec, iovcnt: c_int, offset: off_t) -> ssize_t;
-     pub fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advise: c_int) -> c_int;
+-    pub fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advise: c_int) -> c_int;
 -    pub fn futimens(fd: c_int, times: *const crate::timespec) -> c_int;
 -    pub fn utimensat(
 -        dirfd: c_int,
@@ -1977,7 +2441,7 @@ index 9bce096..87e9561 100644
 
      pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
      pub fn nl_langinfo_l(item: crate::nl_item, loc: crate::locale_t) -> *mut c_char;
-@@ -1021,35 +603,6 @@ extern "C" {
+@@ -1081,48 +501,11 @@ extern "C" {
      pub fn arc4random_buf(a: *mut c_void, b: size_t);
      pub fn arc4random_uniform(a: u32) -> u32;
 
@@ -2000,9 +2464,22 @@ index 9bce096..87e9561 100644
 -    pub fn pthread_attr_destroy(attr: *mut pthread_attr_t) -> c_int;
 -    pub fn pthread_attr_getstacksize(attr: *const pthread_attr_t, stacksize: *mut size_t) -> c_int;
 -    pub fn pthread_attr_setstacksize(attr: *mut pthread_attr_t, stack_size: size_t) -> c_int;
+-    pub fn pthread_attr_getdetachstate(attr: *const pthread_attr_t, state: *mut c_int) -> c_int;
 -    pub fn pthread_attr_setdetachstate(attr: *mut pthread_attr_t, state: c_int) -> c_int;
+-    pub fn pthread_attr_getguardsize(attr: *const pthread_attr_t, b: *mut size_t) -> c_int;
+-    pub fn pthread_attr_setguardsize(attr: *mut pthread_attr_t, b: size_t) -> c_int;
+-    pub fn pthread_attr_getstack(
+-        attr: *const pthread_attr_t,
+-        b: *mut *mut c_void,
+-        c: *mut size_t,
+-    ) -> c_int;
+-    pub fn pthread_attr_setstack(attr: *mut pthread_attr_t, b: *mut c_void, c: size_t) -> c_int;
 -    pub fn pthread_detach(thread: pthread_t) -> c_int;
--
+     pub fn pthread_setcancelstate(a: c_int, b: *mut c_int) -> c_int;
+     pub fn pthread_setcanceltype(a: c_int, b: *mut c_int) -> c_int;
+     pub fn pthread_testcancel();
+     pub fn pthread_once(a: *mut pthread_once_t, b: extern "C" fn()) -> c_int;
+
 -    pub fn pthread_key_create(
 -        key: *mut pthread_key_t,
 -        dtor: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -2014,10 +2491,10 @@ index 9bce096..87e9561 100644
          lock: *mut pthread_mutex_t,
          attr: *const pthread_mutexattr_t,
 diff --git a/src/wasi/p2.rs b/src/wasi/p2.rs
-index 7332a77..a430cd9 100644
+index 2a724ac..a430cd9 100644
 --- a/src/wasi/p2.rs
 +++ b/src/wasi/p2.rs
-@@ -1,188 +1,15 @@
+@@ -1,184 +1,15 @@
 +pub use crate::new::common::wasi_socket::*;
  use crate::prelude::*;
 
@@ -2100,7 +2577,6 @@ index 7332a77..a430cd9 100644
  pub const MSG_PEEK: c_int = 0x0002;
 
 -pub const SO_REUSEADDR: c_int = 2;
--pub const SO_TYPE: c_int = 3;
 -pub const SO_ERROR: c_int = 4;
 -pub const SO_BROADCAST: c_int = 6;
 -pub const SO_SNDBUF: c_int = 7;
@@ -2115,9 +2591,6 @@ index 7332a77..a430cd9 100644
 -
 -pub const SOCK_DGRAM: c_int = 5;
 -pub const SOCK_STREAM: c_int = 6;
--pub const SOCK_NONBLOCK: c_int = 0x00004000;
--
--pub const SOL_SOCKET: c_int = 0x7fffffff;
 -
 -pub const AF_UNSPEC: c_int = 0;
 -pub const AF_INET: c_int = 1;

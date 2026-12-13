@@ -49,6 +49,13 @@ async function alterBinding(
   }
 }
 
+async function rejectPrototype({ project, build }: Probe, diagnostic: RegExp) {
+  const { result } = startOwned(build, { ...project, output: "pipe", timeoutMs: 300_000 })
+  const { stopped, exitCode, stderr } = await result
+  assert.ok(!stopped && exitCode !== 0)
+  assert.match(stderr, diagnostic)
+}
+
 /** Corrupt only the private copy. The shared probe must still build from the original binding. */
 export async function checkNegativeControls(probe: Probe) {
   const { bytes, project, sdk, build, output } = probe
@@ -73,11 +80,13 @@ export async function checkNegativeControls(probe: Probe) {
     join(root, "common/wasi_libc.rs"),
     "request: c_int, ...",
     "request: c_int, arg: *const c_int",
-    async () => {
-      const result = await startOwned(build, { ...project, output: "pipe", timeoutMs: 300_000 })
-        .result
-      assert.ok(!result.stopped && result.exitCode !== 0)
-      assert.match(result.stderr, /&ioctl differs from/)
-    },
+    () => rejectPrototype(probe, /&ioctl differs from/),
+  )
+  const identity = join(root, "waffle/identity.rs")
+  await alterBinding(identity, "getgroups(size: c_int", "getgroups(size: size_t", () =>
+    rejectPrototype(probe, /&getgroups differs from/),
+  )
+  await alterBinding(identity, "getlogin() -> *mut", "getlogin() -> *const", () =>
+    rejectPrototype(probe, /&getlogin differs from/),
   )
 }

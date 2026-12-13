@@ -40,9 +40,14 @@ export async function stageLibrary(directory: string) {
   const source = rustc("--print", "sysroot")
   await stageCompiler(sdk, source)
   const library = join(sdk, sources, "library")
-  const libc = join(sdk, sources, "waffle-libc")
+  const cargo = join(source, "bin/cargo")
+  const vendor = join(sdk, sources, "vendor")
+  const libc = join(vendor, "libc")
   await cp(join(source, sources, "library"), library, { recursive: true })
-  await cp(join(library, "vendor/libc-0.2.189"), libc, { recursive: true })
+  // Only the source lock has a registry checksum. The std and command locks use the patched path.
+  await runOwned([cargo, "vendor", "--locked", "--quiet", vendor], {
+    cwd: join(import.meta.dir, "libc-source"),
+  })
   const patch = (name: string) => join(import.meta.dir, name)
   // If the temporary directory is inside a checkout, Git would silently skip unrelated paths.
   const env = { PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: sdk }
@@ -52,5 +57,5 @@ export async function stageLibrary(directory: string) {
     env,
   })
   // Calling Cargo through rustup can put the original driver ahead of the staged copy.
-  return { cargo: join(source, "bin/cargo"), rustc: join(sdk, "bin/rustc"), libc }
+  return { cargo, rustc: join(sdk, "bin/rustc"), libc }
 }

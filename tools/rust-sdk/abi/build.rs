@@ -13,6 +13,7 @@ struct Oracle {
     c: String,
     rust: String,
     prototypes: String,
+    guarded: String,
     count: usize,
 }
 
@@ -65,14 +66,24 @@ impl Oracle {
         }
     }
 
-    fn symbol(&mut self, item: ForeignItem) {
-        match item {
-            ForeignItem::Fn(item) => {
-                let name = &item.sig.ident;
-                let ty = declarations::prototype(&item.sig);
-                writeln!(self.prototypes, "CHECK_TYPE(&{name}, {ty});").unwrap();
+    fn function(&mut self, sig: syn::Signature) {
+        let name = sig.ident.to_string();
+        let check = format!("CHECK_TYPE(&{name}, {});\n", declarations::prototype(&sig));
+        // waffle-v0.4.17 lacks three definitions. Only getgroups needs the upstream
+        // view of unistd.h, isolated in guarded.c so other headers keep their WASI types.
+        match name.as_str() {
+            "getgroups" => self.guarded.push_str(&check),
+            "getlogin" | "getlogin_r" => self.prototypes.push_str(&check),
+            _ => {
+                self.prototypes.push_str(&check);
                 self.compare(&format!("&{name}"), &format!("libc::{name} as *const ()"));
             }
+        }
+    }
+
+    fn symbol(&mut self, item: ForeignItem) {
+        match item {
+            ForeignItem::Fn(item) => self.function(item.sig),
             ForeignItem::Static(item) if matches!(item.vis, Visibility::Public(_)) => {
                 let name = item.ident;
                 let ty = declarations::c_type(&item.ty);
@@ -116,7 +127,7 @@ impl Oracle {
         match mac.path.get_ident().unwrap().to_string().as_str() {
             "s" | "s_paren" | "s_no_extra_traits" => self.collect(syn::parse2(mac.tokens).unwrap()),
             // Opaque DIR has no sizeof. Function-like macros are exercised by the guest.
-            "extern_ty" | "f" | "safe_f" => {}
+            "extern_ty" | "f" => {}
             name => panic!("unhandled binding macro {name}"),
         }
     }
@@ -148,6 +159,8 @@ fn main() {
         "common/wasi_libc.rs",
         "common/wasi_socket.rs",
         "waffle/mod.rs",
+        "waffle/fs.rs",
+        "waffle/identity.rs",
         "waffle/net.rs",
         "waffle/process.rs",
         "waffle/spawn.rs",
@@ -166,6 +179,10 @@ fn main() {
         ),
     )
     .unwrap();
+    fs::write(out.join("guarded.h"), oracle.guarded).unwrap();
+    println!("cargo:rerun-if-changed=check-type.h");
+    println!("cargo:rerun-if-changed=sysmacros.h");
+    println!("cargo:rerun-if-changed=guarded.c");
     println!("cargo:rerun-if-changed=oracle.c");
     let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap();
     let mut cc = cc::Build::new();
@@ -174,6 +191,7 @@ fn main() {
     }
     cc.include(out)
         .file("oracle.c")
+        .file("guarded.c")
         .flag("-fno-builtin")
         .warnings_into_errors(true)
         .compile("oracle");
