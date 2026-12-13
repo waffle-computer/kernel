@@ -110,6 +110,93 @@ function expectAtomicEcho(d: TtyDiscipline, input: Uint8Array, echo: string, sla
   expect(readAllMaster(d)).toBe("x".repeat(TTY_OUTPUT_CAP - size) + echo)
 }
 
+describe("PTY signal echo", () => {
+  const { ECHO, ECHOCTL, NOFLSH, ISIG } = TermiosLFlag
+  const { VINTR, VQUIT, VSUSP } = TermiosCC
+
+  test.each([
+    { slot: VINTR, signal: Signal.SIGINT, key: "\x03", display: "^C" },
+    { slot: VQUIT, signal: Signal.SIGQUIT, key: "\x1c", display: "^\\" },
+    { slot: VSUSP, signal: Signal.SIGTSTP, key: "\x1a", display: "^Z" },
+    { slot: VINTR, signal: Signal.SIGINT, key: "\x7f", display: "^?" },
+    { slot: VQUIT, signal: Signal.SIGQUIT, key: "\x7f", display: "^?" },
+    { slot: VSUSP, signal: Signal.SIGTSTP, key: "\x7f", display: "^?" },
+    { slot: VSUSP, signal: Signal.SIGTSTP, key: "#", display: "#" },
+  ])(
+    "signal $signal echoes $display without a trailing newline",
+    ({ slot, signal, key, display }) => {
+      const d = openDiscipline()
+      const t = d.getTermios()
+      t.cc[slot] = key.charCodeAt(0)
+      d.setTermiosNow(t)
+      expect(d.writeMaster(enc.encode(key + "Z\n")).signals).toEqual([signal])
+      expect(readAllMaster(d)).toBe(display + "Z\r\n")
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("Z\n") })
+    },
+  )
+
+  test.each([{ keep: true }, { keep: false }])(
+    "NOFLSH=$keep controls input retention independently of echo",
+    ({ keep }) => {
+      const d = openDiscipline()
+      const t = d.getTermios()
+      if (keep) t.lflag |= NOFLSH
+      d.setTermiosNow(t)
+      d.writeMaster(enc.encode("p\nq"))
+      expect(readAllMaster(d)).toBe("p\r\nq")
+      expect(d.writeMaster(enc.encode("\x1aZ\n")).signals).toEqual([Signal.SIGTSTP])
+      expect(readAllMaster(d)).toBe("^ZZ\r\n")
+      for (const line of keep ? ["p\n", "qZ\n"] : ["Z\n"]) {
+        expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(line) })
+      }
+      expect(d.readSlave(1)).toEqual({ kind: "would-block" })
+    },
+  )
+
+  test.each([
+    { clear: ECHO, echo: "", signals: [Signal.SIGQUIT], slave: "Z\n" },
+    { clear: ECHOCTL, echo: "\x7fZ\r\n", signals: [Signal.SIGQUIT], slave: "Z\n" },
+    { clear: ISIG, echo: "^?Z\r\n", signals: [], slave: "\x7fZ\n" },
+  ])("DEL with local flag $clear disabled", ({ clear, echo, signals, slave }) => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag &= ~clear
+    t.cc[VQUIT] = 0x7f
+    t.cc[TermiosCC.VERASE] = POSIX_VDISABLE
+    d.setTermiosNow(t)
+    expect(d.writeMaster(enc.encode("\x7fZ\n")).signals).toEqual(signals)
+    expect(readAllMaster(d)).toBe(echo)
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(slave) })
+  })
+
+  test("a blocked signal waits for both caret bytes before flushing and firing once", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.cc[VINTR] = 0x7f
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("a\n"))
+    expect(readAllMaster(d)).toBe("a\r\n")
+    expect(d.writeSlave(new Uint8Array(TTY_OUTPUT_CAP).fill(0x78))).toBe(TTY_OUTPUT_CAP)
+    expect(d.writeMaster(Uint8Array.of(0x7f)).signals).toEqual([])
+    expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: enc.encode("x") })
+    expect(d.fionreadBytes).toBe(2)
+    expect(d.masterIngress.size).toBe(1)
+    expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP - 1)
+    expect(d.readMaster(1)).toEqual({
+      kind: "data",
+      signals: [Signal.SIGINT],
+      bytes: enc.encode("x"),
+    })
+    expect(d.masterIngress.size).toBe(0)
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(TTY_OUTPUT_CAP)).toEqual({
+      kind: "data",
+      signals: [],
+      bytes: enc.encode("x".repeat(TTY_OUTPUT_CAP - 2) + "^?"),
+    })
+  })
+})
+
 describe("PTY erase echo", () => {
   const { ECHO, ECHOE, ECHOCTL } = TermiosLFlag
   const visual = ECHO | ECHOE | ECHOCTL
@@ -660,7 +747,7 @@ describe("TTY line discipline — strict byte-order ingress, OPOST, raw VMIN/VTI
 
     const w = d.writeMaster(new Uint8Array([0x1a]))
     expect(w.signals).toEqual([Signal.SIGTSTP])
-    expect(readAllMaster(d)).toBe("^Z\r\n")
+    expect(readAllMaster(d)).toBe("^Z")
     expect(d.readSlave(16)).toEqual({ kind: "would-block" })
 
     // Setting VSUSP to POSIX_VDISABLE (0) disables Ctrl-Z and passes 0x1a through.

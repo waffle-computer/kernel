@@ -456,13 +456,11 @@ export class TtyDiscipline {
     signal: number,
   ): { readonly committed: boolean; readonly signal: number } {
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
-    const echoBytes = echo ? this.echoSequenceForControl(b) : EMPTY_BYTES
-    if (echo && !this.canEmitSequence(echoBytes)) return { committed: false, signal: 0 }
+    if (echo && !this.tryEchoByte(b, b === Ascii.LF)) return { committed: false, signal: 0 }
     if ((this.termios.lflag & TermiosLFlag.NOFLSH) === 0) {
       this.canonLine.length = 0
       this.clearReadable()
     }
-    if (echo) this.emitSequenceUnchecked(echoBytes)
     return { committed: true, signal }
   }
 
@@ -502,7 +500,7 @@ export class TtyDiscipline {
   }
 
   private tryEchoErase(verase: number, start: number): boolean {
-    if ((this.termios.lflag & TermiosLFlag.ECHOE) === 0) return this.tryEchoData(verase)
+    if ((this.termios.lflag & TermiosLFlag.ECHOE) === 0) return this.tryEchoByte(verase)
     const erased = this.canonLine[start]!
     if (erased === Ascii.TAB) {
       const width = this.erasedTabWidth(start)
@@ -581,7 +579,7 @@ export class TtyDiscipline {
       }
       return true
     }
-    if (echo && !this.tryEchoData(b)) return false
+    if (echo && !this.tryEchoByte(b, false, this.canonLine.length === 0)) return false
     this.canonLine.push(b)
     return true
   }
@@ -592,7 +590,7 @@ export class TtyDiscipline {
     if (!canAppendTail && this.readableCount >= TTY_MAX_CANON_RECORDS) return false
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
     // Linux echoes a literal LF as ^J under ECHOCTL, but ICRNL produces a line break.
-    if (echo && !this.tryEchoData(b, input === Ascii.LF)) return false
+    if (echo && !this.tryEchoByte(b, input === Ascii.LF)) return false
     this.appendRawByte(b)
     return true
   }
@@ -654,20 +652,13 @@ export class TtyDiscipline {
     }
   }
 
-  private echoSequenceForControl(b: number): Uint8Array {
-    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && b < Ascii.SPACE) {
-      return new Uint8Array([Ascii.CARET, b ^ CARET_TOGGLE, Ascii.LF])
-    }
-    return new Uint8Array([b, Ascii.LF])
-  }
-
-  private tryEchoData(b: number, literalLf = false): boolean {
+  private tryEchoByte(b: number, literalLf = false, startsLine = false): boolean {
     const caret =
       (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))
     const needed = caret ? 2 : this.outputExpandedLength(b)
     if (this.outputQueue.space < needed) return false
     // Capture only on commit, before the first echo can move the cursor.
-    if (this.isCanonical && this.canonLine.length === 0) this.canonStartCol = this.outputCol
+    if (startsLine) this.canonStartCol = this.outputCol
     if (caret) {
       this.emitOutputByteUnchecked(Ascii.CARET)
       this.emitOutputByteUnchecked(b ^ CARET_TOGGLE)
@@ -690,44 +681,16 @@ export class TtyDiscipline {
     return col + 1
   }
 
-  private canEmitSequence(seq: Uint8Array): boolean {
-    let col = this.outputCol
-    let needed = 0
-    for (let i = 0; i < seq.byteLength; i++) {
-      const step = this.expandedForCol(seq[i]!, col)
-      needed += step.len
-      col = step.nextCol
-    }
-    return needed <= this.outputQueue.space
-  }
-
   private emitSequenceUnchecked(seq: Uint8Array): void {
     for (let i = 0; i < seq.byteLength; i++) this.emitOutputByteUnchecked(seq[i]!)
   }
 
   private outputExpandedLength(b: number): number {
-    return this.expandedForCol(b, this.outputCol).len
-  }
-
-  private expandedForCol(
-    b: number,
-    col: number,
-  ): { readonly len: number; readonly nextCol: number } {
     const oflag = this.termios.oflag
-    if ((oflag & TermiosOFlag.OPOST) === 0) return { len: 1, nextCol: col }
-    if (b === Ascii.LF) {
-      if ((oflag & TermiosOFlag.ONLCR) !== 0) return { len: 2, nextCol: 0 }
-      return { len: 1, nextCol: (oflag & TermiosOFlag.ONLRET) !== 0 ? 0 : col }
-    }
-    if (b === Ascii.CR) {
-      if ((oflag & TermiosOFlag.ONOCR) !== 0 && col === 0) return { len: 0, nextCol: 0 }
-      if ((oflag & TermiosOFlag.OCRNL) !== 0) {
-        return { len: 1, nextCol: (oflag & TermiosOFlag.ONLRET) !== 0 ? 0 : col }
-      }
-      return { len: 1, nextCol: 0 }
-    }
-    if (b === Ascii.BS) return { len: 1, nextCol: col > 0 ? col - 1 : 0 }
-    return { len: 1, nextCol: this.nextOutputColumn(b, col) }
+    if ((oflag & TermiosOFlag.OPOST) === 0) return 1
+    if (b === Ascii.LF && (oflag & TermiosOFlag.ONLCR) !== 0) return 2
+    if (b === Ascii.CR && (oflag & TermiosOFlag.ONOCR) !== 0 && this.outputCol === 0) return 0
+    return 1
   }
 
   private returnToMargin(): void {

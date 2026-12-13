@@ -226,8 +226,9 @@ export function ttyFailures(reports: TtyReports): string[] {
   const found: string[] = []
   // duplex: [ptsBefore=44(ENOENT), ptsLive=0, masterKind=2, slaveKind=2, hasOk=1, rawByte=33('!'), rows=42, cols=132, sigwinch=28, childExit=0, sighup=1, ptsAfter=44(ENOENT)]
   expectEqual(found, "duplex", reports[TTY.duplex], [44, 0, 2, 2, 1, 33, 42, 132, 28, 0, 1, 44])
-  // ctrlc: [err=27(EINTR), sig=2(SIGINT), ioctlRc=0, firstByte=111('o'), childExit=0]
-  expectEqual(found, "ctrlc", reports[TTY.ctrlc], [27, 2, 0, 111, 0])
+  // ctrlc: [err=27(EINTR), sig=2(SIGINT), ioctlRc=0, firstByte=111('o'), master echo, childExit=0]
+  const echo = Array.from(enc.encode("^Cok\r\n"))
+  expectEqual(found, "ctrlc", reports[TTY.ctrlc], [27, 2, 0, 111].concat(echo, 0))
   // grandchild: [inheritedFlags=4, badExec=-44(ENOENT), cloexecErr=8(EBADF), afterFlags=0, 'g'=103, '\r'=13, childExit=0, eioErr=29(EIO)]
   expectEqual(found, "grandchild", reports[TTY.grandchild], [4, -44, 8, 0, 103, 13, 0, 29])
   // poll: [nevents=1, ud=20(pipe), nevents=1, ud=10(tty), nbytes=0, flags, fionread=4, zeroRead=0, eofRead=0, lineRead=4];
