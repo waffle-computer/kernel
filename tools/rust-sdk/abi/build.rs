@@ -72,6 +72,8 @@ impl Oracle {
         // waffle-v0.4.17 lacks three definitions. Only getgroups needs the upstream
         // view of unistd.h, isolated in guarded.c so other headers keep their WASI types.
         match name.as_str() {
+            // Taking its address would turn the ABI probe into a continuation command.
+            "fork" => writeln!(self.prototypes, "#ifndef RUST_ATOMICS\n{check}#endif").unwrap(),
             "getgroups" => self.guarded.push_str(&check),
             "getlogin" | "getlogin_r" => self.prototypes.push_str(&check),
             _ => {
@@ -188,6 +190,8 @@ fn main() {
     let mut cc = cc::Build::new();
     if features.split(',').any(|f| f == "atomics") {
         cc.define("RUST_ATOMICS", None);
+    } else {
+        cc.define("_WAFFLE_CONTINUATION_FORK", None);
     }
     cc.include(out)
         .file("oracle.c")
