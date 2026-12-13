@@ -1275,25 +1275,23 @@ async function runCommandHarnessProof(
   pwd?: string,
 ): Promise<void> {
   const runner = resolve(monorepoRoot, "tools/program-wasi-command.ts")
-  const args = [
-    "node",
-    "--disable-warning=ExperimentalWarning",
-    runner,
-    "--cwd",
-    cwd,
-    "--dir",
-    `/=${preopenRoot}`,
-  ]
+  const args = ["node", "--disable-warning=ExperimentalWarning", runner, "--cwd", cwd]
   if (pwd !== undefined) args.push("--env", `PWD=${pwd}`)
-  args.push("--", wasmPath)
+  const expectedPwd = pwd ?? "<unset>"
   const directory = join(preopenRoot, cwd)
   for (const step of ["ctor", "main"]) {
     rmSync(join(directory, `${step}-to.txt`), { force: true })
     writeFileSync(join(directory, `${step}-from.txt`), step)
   }
-  const result = await capture(args)
+  // The same cwd is visible before main even when the host grants no directory access.
+  const denied = await capture(args.concat("--", wasmPath, "--stdout-only"))
+  assertCompleted(denied)
+  assert.equal(
+    denied.stdout,
+    `ctor_cwd=${cwd}\nmain_cwd=${cwd}\npwd=${expectedPwd}\nctor_fs_denied=1\nmain_fs_denied=1\n`,
+  )
+  const result = await capture(args.concat("--dir", `/=${preopenRoot}`, "--", wasmPath))
   assertCompleted(result)
-  const expectedPwd = pwd ?? "<unset>"
   assert.equal(
     result.stdout,
     `ctor_cwd=${cwd}\nctor_rel=deep-node\nctor_rename=0\nmain_cwd=${cwd}\nmain_rel=deep-node\n` +
