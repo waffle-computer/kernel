@@ -18,6 +18,7 @@ import {
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -364,6 +365,23 @@ function createDisassemblerStub(context: TestContext): string {
   const sdk = mkdtempSync(resolve(parent, "python-build-sdk-"))
   context.after(() => rmSync(sdk, { recursive: true, force: true }))
   mkdirSync(resolve(sdk, "bin"), { recursive: true })
+  const objdump = resolve(sdk, "bin/llvm-objdump")
+  // The calls profileFixture's __wasilibc_populate_preopens body makes.
+  writeFileSync(
+    objdump,
+    `#!/usr/bin/env node
+const { readFileSync } = process.getBuiltinModule("node:fs");
+const [flag, path] = process.argv.slice(2);
+if (flag !== "--disassemble-symbols=__wasilibc_populate_preopens") process.exit(0);
+const module = new WebAssembly.Module(readFileSync(path));
+const imports = WebAssembly.Module.imports(module).filter((entry) => entry.kind === "function");
+for (const name of ["fd_prestat_get", "fd_fdstat_get"]) {
+  const index = imports.findIndex((entry) => entry.module === "wasi_snapshot_preview1" && entry.name === name);
+  if (index >= 0) console.log(\`  call \${index}\`);
+}
+`,
+  )
+  chmodSync(objdump, 0o755)
   return sdk
 }
 
