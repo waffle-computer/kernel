@@ -161,9 +161,15 @@ jobs:
               - "tools/runtime-source.ts"
               - "tools/wasi-command-startup-inventory.ts"
               - "packages/waffle/tooling/test-wasi-libc.ts"
-              - "packages/waffle/tooling/libc/socket-fixtures.ts"
-              - "packages/waffle/tooling/libc/fixtures.ts"
-              - "packages/waffle/tooling/libc/threads.ts"
+              - "packages/waffle/tooling/libc/**"
+              # Continuation fixtures are prepared with the shared Wafflify Wasm on every run.
+              - ".github/actions/wafflify-wasm/**"
+              - "crates/Cargo.lock"
+              - "crates/Cargo.toml"
+              - "crates/wafflify/**"
+              - "crates/wafflify-wasm/**"
+              - "packages/waffle/scripts/build-wafflify.ts"
+              - "packages/waffle/tooling/program-tools-package.ts"
               - "packages/waffle/scripts/build-rust-sysroot-fixtures.ts"
               - "packages/waffle/tooling/vfs-guest.ts"
             relay_server:
@@ -1036,7 +1042,8 @@ jobs:
               - "tools/wasi-libc-install.ts"
               - "tools/program-fork-verifier.ts"
               - "tools/program-fork-wasm.ts"
-              - "packages/waffle/memory/wasm-format.ts"
+              - "packages/waffle/memory/**"
+              - "packages/waffle/programs/**"
               - "tools/program-optimize.ts"
               - "tools/program-wasi-command.ts"
               - "tools/program-wasi-lock-table.ts"
@@ -1046,9 +1053,15 @@ jobs:
               - "packages/waffle/scripts/wasi-libc.json"
               - "packages/waffle/scripts/build-wasi-libc.sh"
               - "packages/waffle/tooling/test-wasi-libc.ts"
-              - "packages/waffle/tooling/libc/socket-fixtures.ts"
-              - "packages/waffle/tooling/libc/fixtures.ts"
-              - "packages/waffle/tooling/libc/threads.ts"
+              - "packages/waffle/tooling/libc/**"
+              # Continuation fixtures are prepared with the shared Wafflify Wasm on every run.
+              - ".github/actions/wafflify-wasm/**"
+              - "crates/Cargo.lock"
+              - "crates/Cargo.toml"
+              - "crates/wafflify/**"
+              - "crates/wafflify-wasm/**"
+              - "packages/waffle/scripts/build-wafflify.ts"
+              - "packages/waffle/tooling/program-tools-package.ts"
               - "packages/waffle/scripts/build-rust-sysroot-fixtures.ts"
               - "packages/waffle/scripts/fixture-sysroot.ts"
               - "packages/waffle/tests/fixtures/threads.rs"
@@ -1089,6 +1102,8 @@ jobs:
               - "packages/waffle/tests/fork-libc.test.ts"
               - "packages/waffle/tests/fork-libc-tooling.ts"
               - "packages/waffle/tests/fork-libc-browser-runner.ts"
+              - "packages/waffle/tests/continuation-*.ts"
+              - "packages/waffle/tests/runtime-host-*.ts"
               - "packages/waffle/tests/sockets-libc.test.ts"
               - "packages/waffle/tests/network-egress-libc.test.ts"
               - "packages/waffle/tests/network-egress-udp-libc.test.ts"
@@ -3253,7 +3268,7 @@ jobs:
         if: needs.artifacts.outputs.libc == 'true'
         with:
           path: ${{ runner.temp }}/libc-fixtures
-          key: ${{ runner.os }}-libc-sdk34-bun${{ env.BUN_VERSION }}-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'tools/program-build-tools.ts', 'tools/program-fork-verifier.ts', 'tools/program-fork-wasm.ts', 'packages/waffle/memory/wasm-format.ts', 'tools/program-optimize.ts', 'tools/wasi-command-startup-inventory.ts', 'packages/waffle/tooling/vfs-guest.ts', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/tooling/test-wasi-libc.ts', 'packages/waffle/tooling/libc/socket-fixtures.ts', 'packages/waffle/tooling/libc/fixtures.ts', 'packages/waffle/tooling/libc/threads.ts', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'packages/waffle/tests/fixtures/wasm-start-section.ts', 'packages/waffle/tests/signal-libc-runtime.ts', 'packages/waffle/tests/signal-libc-tooling.ts', 'packages/waffle/tests/fork-libc-tooling.ts', '.github/actions/program-optimizer/action.yml', 'packages/waffle/tests/fixtures/**/*.c', 'packages/waffle/tests/fixtures/**/*.h', 'packages/waffle/tests/fixtures/**/*.rs') }}
+          key: ${{ runner.os }}-libc-sdk34-bun${{ env.BUN_VERSION }}-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'tools/program-build-tools.ts', 'tools/program-fork-verifier.ts', 'tools/program-fork-wasm.ts', 'packages/waffle/memory/wasm-format.ts', 'tools/program-optimize.ts', 'tools/wasi-command-startup-inventory.ts', 'packages/waffle/tooling/vfs-guest.ts', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/tooling/test-wasi-libc.ts', 'packages/waffle/tooling/libc/socket-fixtures.ts', 'packages/waffle/tooling/libc/fixtures.ts', 'packages/waffle/tooling/libc/threads.ts', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'packages/waffle/tests/fixtures/wasm-start-section.ts', 'packages/waffle/tests/signal-libc-runtime.ts', 'packages/waffle/tests/signal-libc-tooling.ts', 'packages/waffle/tests/fork-libc-tooling.ts', 'packages/waffle/tests/continuation-fork-tooling.ts', '.github/actions/program-optimizer/action.yml', 'packages/waffle/tests/fixtures/**/*.c', 'packages/waffle/tests/fixtures/**/*.h', 'packages/waffle/tests/fixtures/**/*.rs') }}
       - uses: actions/cache@v4
         if: needs.artifacts.outputs.libc == 'true' && steps.fixtures.outputs.cache-hit != 'true'
         with:

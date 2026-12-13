@@ -1,4 +1,5 @@
 import { bytes, declareSharedMemoryPlatform } from "../memory/reservations.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import type { Runtime } from "../runtime.js"
 import {
   type ContinuationCase,
@@ -82,6 +83,39 @@ async function handler(run: ForkRun) {
   check(!run.begun.length, "Fork from a handler reserved a child")
 }
 
+// Three guest maxima plus their control grants and runtime backing, with
+// less than a fourth maximum available even before its controls.
+const GUEST_MAXIMUM = 256 * MIB
+const CAPACITY = 4 * GUEST_MAXIMUM
+
+async function capacity(run: ForkRun) {
+  const rollback = run.gate("exhausted guest budget")
+  const command = await run.launch(Guest.CAPACITY, { rollback: rollback.hold })
+  await rollback.wait(command)
+  const full = run.runtime.sharedMemory.snapshot()
+  const guests = full.holders.filter(
+    ({ shape, declaredBytes }) => shape.kind === "guest" && declaredBytes > 0,
+  )
+  check(run.copies.length === 2, "Expected only two successful captures")
+  check(
+    guests.length === 3 &&
+      guests.every(
+        ({ state, declaredBytes }) => state === ChargeState.Live && declaredBytes === GUEST_MAXIMUM,
+      ),
+    `Expected three live guest maxima, saw ${JSON.stringify(guests)}`,
+  )
+  check(
+    full.availableBytes !== null &&
+      full.availableBytes < GUEST_MAXIMUM &&
+      !full.contradictions.length,
+    `Expected a budget refusal, saw ${full.availableBytes} available and ${full.contradictions.length} contradictions`,
+  )
+  rollback.release()
+  await run.success(command, Guest.CAPACITY)
+  await run.refunded()
+  check(!guestMaxima(run.runtime).length, "Guest maxima survived exit proof")
+}
+
 const refusal = { runtime: bounded(ONE_MAXIMUM, true) }
 
 /** Negative control: the refused fork's two pipes are an extra charge beyond a committed fork's
@@ -105,6 +139,14 @@ function extraChargeRejected(): ContinuationCase {
 }
 
 export const accountingCases: readonly ContinuationCase[] = [
+  stopCase(
+    Guest.CAPACITY,
+    capacity,
+    { committed: 2, aborted: 1 },
+    {
+      runtime: bounded(CAPACITY, true),
+    },
+  ),
   stopCase("unsupported handler", handler, NONE),
   stopCase("budget-policy counted", admitted, COMMITTED, {
     runtime: bounded(TWO_MAXIMA, true),

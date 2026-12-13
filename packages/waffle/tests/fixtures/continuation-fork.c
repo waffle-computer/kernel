@@ -113,6 +113,8 @@ static const struct {
     {"jump-both", jump_both},
     {"jump-then-fork", jump_then_fork},
     {"arena-growth", arena_growth},
+    {"deep-replay", deep_replay},
+    {"capacity", capacity},
     {"exec-and-exit", exec_and_exit},
     {"activate-once", activate_once},
     {"hooks", hooks},

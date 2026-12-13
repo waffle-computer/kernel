@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { rustSysrootFixtureFiles } from "../../scripts/build-rust-sysroot-fixtures.ts"
+import { continuationCachedArtifacts } from "../../tests/continuation-fork-tooling.ts"
 import { forkCachedArtifacts, forkProcFixtures } from "../../tests/fork-libc-tooling.ts"
 import { threadFixtures } from "./threads.ts"
 
@@ -80,6 +81,7 @@ export function cachedFixtureFiles(): string[] {
   ].concat(
     rustSysrootFixtureFiles().map((name) => join(rustSysrootBundle, name)),
     forkCachedArtifacts,
+    continuationCachedArtifacts,
     threadFixtures.files,
     [`${s2bSignalFixture}-native`, "s3-sleep-waffle.wasm", "s3-sleep-stock.wasm"],
     (nativeComparedFixtures as readonly string[])
@@ -87,3 +89,39 @@ export function cachedFixtureFiles(): string[] {
       .flatMap((name) => [`${name}.wasm`, `${name}-native`]),
   )
 }
+
+/** Representative links that also pass full admission beyond the startup import checks. */
+export const linkedInventoryFixtures = [
+  "command-cwd-c.wasm",
+  "command-cwd-c-opt.wasm",
+  "command-cwd-rust.wasm",
+  "command-cwd-rust-opt.wasm",
+  "reactor-cwd.wasm",
+  "posix-modes.wasm",
+  "libc-posix-wiring.wasm",
+  "socket.wasm",
+  "libc-cloexec-stock.wasm",
+  "patched.wasm",
+  "stock.wasm",
+  "wasi-command-guest.wasm",
+  "signal-guest.wasm",
+  "abort-guest.wasm",
+  "abort-command.wasm",
+  "libc-fork-s2q-O2.wasm",
+  "libc-fork-s2q-Oz-lto-opt.wasm",
+  "libc-fork-start-command.wasm",
+  "libc-sockets.wasm",
+  "libc-udp.wasm",
+  "libc-udp-egress.wasm",
+  "libc-dns.wasm",
+  `${s1bSignalFixture}.wasm`,
+  `${s2aSignalFixture}.wasm`,
+  `${s2bSignalFixture}.wasm`,
+  `${s3TimersFixture}.wasm`,
+  "libc-sockets-stock.wasm",
+  "libc-sockets-gc-unused.wasm",
+  "libc-proc-threads.wasm",
+  "libc-device.wasm",
+  "libc-device-plain.wasm",
+  "thread-signal-mask.wasm",
+]

@@ -1,6 +1,9 @@
+import { buildContinuationFixtures } from "../tests/continuation-fork-tooling.ts"
+import { prepareContinuationGate } from "./libc/continuation.ts"
 import { buildThreadFixtures, runThreadFixtures } from "./libc/threads.ts"
 import {
   cachedFixtureFiles,
+  linkedInventoryFixtures,
   nativeComparedFixtures,
   nativeOracles,
   rustSysrootBundle,
@@ -558,6 +561,7 @@ async function buildFixtures(): Promise<void> {
       ]),
     () => buildProcessFixtures(sysroot, commandCwdObject),
     () => buildForkFixtures(forkToolRunner(), sysroot, commandCwdObject),
+    () => buildContinuationFixtures(forkToolRunner(), sysroot),
     () => proveCommandStaging(sysroot, commandCwdObject),
     () => buildNativeComparedFixtures(sysroot, commandCwdObject),
     () =>
@@ -1317,7 +1321,7 @@ async function verifyCommandHarnessGuests(): Promise<void> {
   }
 }
 
-async function runHostVerification(): Promise<void> {
+async function runHostVerification(continuations: () => Promise<void>): Promise<void> {
   await runThreadFixtures(repo, fixtures)
   await runVfsStockRouteProof(join(root, "vfs-guest.wasm"))
   const tasks: (() => Promise<void>)[] = [
@@ -1351,6 +1355,7 @@ async function runHostVerification(): Promise<void> {
           WASI_LIBC_SCRATCH_ROOT: scratch,
         }),
       ),
+    continuations,
     () => verifyForkFixtures(forkToolRunner()),
     () => runNativeSignalCases(),
     () => runSteppedResetHandler(join(fixtures, "signal-guest.wasm")),
@@ -1392,9 +1397,10 @@ async function runHostVerification(): Promise<void> {
 }
 
 async function runVerificationPhase(): Promise<void> {
+  const fork = await prepareContinuationGate(forkToolRunner(), scratch, controller.signal)
   await runBounded(
     [
-      runHostVerification,
+      () => runHostVerification(fork.host),
       () =>
         run(["bun", "tests/signal-libc-browser-runner.ts", "chromium", "firefox", "webkit"], {
           ...process.env,
@@ -1412,11 +1418,7 @@ async function runVerificationPhase(): Promise<void> {
           ],
           { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, STORAGE_SCRATCH_ROOT: scratch },
         ),
-      () =>
-        run(
-          ["bun", join(repo, "tests/fork-libc-browser-runner.ts"), "chromium", "firefox", "webkit"],
-          { ...process.env, WAFFLE_LIBC_FIXTURES: fixtures, WASI_LIBC_SCRATCH_ROOT: scratch },
-        ),
+      fork.browsers,
       () =>
         run(
           [
@@ -1470,40 +1472,10 @@ async function runSetupPhase(): Promise<void> {
   verifyLibcFixtureStartup(fixtures, cachedFixtureFiles())
   await runOwnedToolOp({
     kind: "verify-inventory",
-    artifacts: [
-      "command-cwd-c.wasm",
-      "command-cwd-c-opt.wasm",
-      "command-cwd-rust.wasm",
-      "command-cwd-rust-opt.wasm",
-      "reactor-cwd.wasm",
-      "posix-modes.wasm",
-      "libc-posix-wiring.wasm",
-      "socket.wasm",
-      "libc-cloexec-stock.wasm",
-      "patched.wasm",
-      "stock.wasm",
-      "wasi-command-guest.wasm",
-      "signal-guest.wasm",
-      "abort-guest.wasm",
-      "abort-command.wasm",
-      "libc-fork-s2q-O2.wasm",
-      "libc-fork-s2q-Oz-lto-opt.wasm",
-      "libc-fork-start-command.wasm",
-      "libc-sockets.wasm",
-      "libc-udp.wasm",
-      "libc-udp-egress.wasm",
-      "libc-dns.wasm",
-      `${s1bSignalFixture}.wasm`,
-      `${s2aSignalFixture}.wasm`,
-      `${s2bSignalFixture}.wasm`,
-      `${s3TimersFixture}.wasm`,
-      "libc-sockets-stock.wasm",
-      "libc-sockets-gc-unused.wasm",
-      "libc-proc-threads.wasm",
-      "libc-device.wasm",
-      "libc-device-plain.wasm",
-      "thread-signal-mask.wasm",
-    ].map((file) => ({ routeId: libcFixtureRoute(file).id, wasmPath: join(fixtures, file) })),
+    artifacts: linkedInventoryFixtures.map((file) => ({
+      routeId: libcFixtureRoute(file).id,
+      wasmPath: join(fixtures, file),
+    })),
     sdk,
   })
   // Populate shared scratch fixture files before starting parallel verification readers.
@@ -1549,6 +1521,9 @@ async function runMain(): Promise<void> {
         })
       },
     })
+  } catch (error) {
+    if (error instanceof CommandCleanupError) safeToRemove = false
+    throw error
   } finally {
     process.removeListener("SIGINT", interrupt)
     process.removeListener("SIGTERM", interrupt)

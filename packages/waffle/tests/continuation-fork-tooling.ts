@@ -113,10 +113,14 @@ export async function prepareContinuations(fixtures: string, output: string): Pr
   writeFileSync(join(output, CONTINUATION_MANIFEST), JSON.stringify(manifest))
 }
 
-export async function verifyNativeContinuations(ctx: Pick<ForkToolRunner, "root">) {
+export async function verifyNativeContinuations(
+  ctx: Pick<ForkToolRunner, "root" | "fixtures">,
+  signal?: AbortSignal,
+) {
   for (const name of portableNames) {
     const cwd = mkdtempSync(join(ctx.root, "continuation-native-"))
-    const result = await startOwned([join(ctx.root, native), name], {
+    const result = await startOwned([join(ctx.fixtures, native), name], {
+      signal,
       cwd,
       timeoutMs: 60_000,
       stdin: portableInput(name),
