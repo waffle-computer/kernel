@@ -95,6 +95,21 @@ describe("TTY termios & winsize wire codecs", () => {
   })
 })
 
+function expectAtomicEcho(d: TtyDiscipline, input: Uint8Array, echo: string, slave: string) {
+  const size = enc.encode(echo).length
+  expect(d.writeSlave(new Uint8Array(TTY_OUTPUT_CAP).fill(0x78))).toBe(TTY_OUTPUT_CAP)
+  expect(d.writeMaster(input).consumed).toBe(input.length)
+  for (let free = 0; free < size; free++) {
+    expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP - free)
+    expect(d.masterIngress.size).toBe(input.length)
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: enc.encode("x") })
+  }
+  expect(d.masterIngress.size).toBe(0)
+  expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(slave) })
+  expect(readAllMaster(d)).toBe("x".repeat(TTY_OUTPUT_CAP - size) + echo)
+}
+
 describe("PTY erase echo", () => {
   const { ECHO, ECHOE, ECHOCTL } = TermiosLFlag
   const visual = ECHO | ECHOE | ECHOCTL
@@ -171,19 +186,68 @@ describe("PTY erase echo", () => {
       const d = terminal(flags, erase)
       d.writeMaster(enc.encode(prefix))
       readAllMaster(d)
-      expect(d.writeSlave(new Uint8Array(TTY_OUTPUT_CAP).fill(0x78))).toBe(TTY_OUTPUT_CAP)
-      d.writeMaster(Uint8Array.of(0x7f, 0x04))
-      for (let free = 0; free < echo.length; free++) {
-        expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP - free)
-        expect(d.masterIngress.size).toBe(2)
-        expect(d.readSlave(32)).toEqual({ kind: "would-block" })
-        expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: enc.encode("x") })
-      }
-      expect(d.masterIngress.size).toBe(0)
-      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(kept) })
-      expect(readAllMaster(d)).toBe("x".repeat(TTY_OUTPUT_CAP - echo.length) + echo)
+      expectAtomicEcho(d, Uint8Array.of(0x7f, 0x04), echo, kept)
     },
   )
+})
+
+describe("PTY newline echo", () => {
+  const { ICRNL, IGNCR, INLCR, ISTRIP } = TermiosIFlag
+  const { ECHO, ECHOCTL, ECHONL } = TermiosLFlag
+  const { OPOST, ONLCR, OCRNL } = TermiosOFlag
+  const control = ECHO | ECHOCTL
+  const crlf = OPOST | ONLCR
+
+  function noncanonical(iflag: number, lflag: number, oflag: number) {
+    const d = openDiscipline()
+    d.setTermiosNow({ ...d.getTermios(), iflag, lflag, oflag })
+    return d
+  }
+
+  // Linux openpty: literal LF and CR mapped to LF reach the slave alike but echo differently.
+  test.each([
+    { iflag: ICRNL, lflag: control, oflag: crlf, slave: "\n\n", echo: "^J\r\n" },
+    { iflag: ICRNL, lflag: control, oflag: 0, slave: "\n\n", echo: "^J\n" },
+    { iflag: INLCR, lflag: control, oflag: crlf, slave: "\r\r", echo: "^M^M" },
+    { iflag: ICRNL | INLCR, lflag: control, oflag: crlf, slave: "\r\n", echo: "^M\r\n" },
+    { iflag: IGNCR | ICRNL, lflag: control, oflag: crlf, slave: "\n", echo: "^J" },
+    { iflag: 0, lflag: ECHO, oflag: crlf, slave: "\n\r", echo: "\r\n\r" },
+    { iflag: 0, lflag: ECHO, oflag: OPOST | OCRNL, slave: "\n\r", echo: "\n\n" },
+    { iflag: 0, lflag: ECHOCTL | ECHONL, oflag: crlf, slave: "\n\r", echo: "" },
+  ])("noncanonical input and output mapping %#", ({ iflag, lflag, oflag, slave, echo }) => {
+    const d = noncanonical(iflag, lflag, oflag)
+    d.writeMaster(enc.encode("\n\r"))
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(slave) })
+    expect(readAllMaster(d)).toBe(echo)
+  })
+
+  test("strip the high bit before distinguishing LF from a mapped CR", () => {
+    const d = noncanonical(ISTRIP | ICRNL, control, crlf)
+    d.writeMaster(Uint8Array.of(0x8a, 0x8d))
+    expect(readAllMaster(d)).toBe("^J\r\n")
+    expect(d.readSlave(2)).toEqual({ kind: "data", signals: [], bytes: enc.encode("\n\n") })
+  })
+
+  test.each([
+    { iflag: ICRNL, input: "\n", slave: "\n", echo: "^J" },
+    { iflag: INLCR, input: "\n", slave: "\r", echo: "^M" },
+    { iflag: ICRNL, input: "\r", slave: "\n", echo: "\r\n" },
+  ])("a two-byte newline echo waits for both slots %#", ({ iflag, input, slave, echo }) => {
+    const d = noncanonical(iflag, control, crlf)
+    expectAtomicEcho(d, enc.encode(input), echo, slave)
+  })
+
+  test("canonical LF and mapped CR still end separate records and honor ECHONL", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag = (t.lflag | ECHONL) & ~ECHO
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("a\nb\r"))
+    expect(readAllMaster(d)).toBe("\r\n\r\n")
+    for (const line of ["a\n", "b\n"]) {
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(line) })
+    }
+  })
 })
 
 describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () => {

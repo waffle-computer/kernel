@@ -420,7 +420,8 @@ export class TtyDiscipline {
     readonly signal: number
   } {
     const iflag = this.termios.iflag
-    let b = (iflag & TermiosIFlag.ISTRIP) !== 0 ? raw & 0x7f : raw
+    const input = (iflag & TermiosIFlag.ISTRIP) !== 0 ? raw & 0x7f : raw
+    let b = input
     if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0) return { committed: true, signal: 0 }
     if (b === Ascii.CR && (iflag & TermiosIFlag.ICRNL) !== 0) b = Ascii.LF
     else if (b === Ascii.LF && (iflag & TermiosIFlag.INLCR) !== 0) b = Ascii.CR
@@ -432,7 +433,7 @@ export class TtyDiscipline {
     if (this.isCanonical) {
       return { committed: this.tryCommitCanonByte(b), signal: 0 }
     }
-    return { committed: this.tryCommitRawByte(b), signal: 0 }
+    return { committed: this.tryCommitRawByte(b, input), signal: 0 }
   }
 
   private matchSignalByte(b: number): number {
@@ -555,12 +556,15 @@ export class TtyDiscipline {
     return true
   }
 
-  private tryCommitRawByte(b: number): boolean {
+  private tryCommitRawByte(b: number, input: number): boolean {
     if (this.readableBytes >= TTY_READABLE_CAP) return false
     const canAppendTail = this.canAppendRawTail()
     if (!canAppendTail && this.readableCount >= TTY_MAX_CANON_RECORDS) return false
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
-    if (echo && !this.tryEchoData(b)) return false
+    // Linux echoes an LF produced by ICRNL as a line break. Literal LF
+    // and any resulting CR instead use caret notation when ECHOCTL is set.
+    const caretNewline = input === Ascii.LF || b === Ascii.CR
+    if (echo && !this.tryEchoData(b, caretNewline)) return false
     this.appendRawByte(b)
     return true
   }
@@ -629,8 +633,8 @@ export class TtyDiscipline {
     return new Uint8Array([b, Ascii.LF])
   }
 
-  private tryEchoData(b: number): boolean {
-    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && isEchoControl(b)) {
+  private tryEchoData(b: number, caretNewline = false): boolean {
+    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (caretNewline || isEchoControl(b))) {
       if (this.outputQueue.space < 2) return false
       this.emitOutputByteUnchecked(Ascii.CARET)
       this.emitOutputByteUnchecked(b ^ CARET_TOGGLE)
