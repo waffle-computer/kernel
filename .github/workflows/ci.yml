@@ -1134,6 +1134,16 @@ jobs:
               - "tools/wasi-libc-install.ts"
               - "tools/wasi-cxx-sysroot-outputs.txt"
               - "packages/waffle/cmake/**"
+              - "packages/waffle/tests/cpp-conformance/**"
+              - "packages/waffle/link/**"
+              - "packages/waffle/tests/threads-runtime-*.ts"
+              - "packages/waffle/tests/threads-guest-module.ts"
+              - "tools/program-derivation.ts"
+              - "tools/program-preparation.ts"
+              - "tools/program-symbols.ts"
+              - "tools/wasm-function-imports.ts"
+              - "packages/waffle/tests/owner-page-helpers.ts"
+              - "packages/waffle/tests/helpers/global-worker.ts"
               - "tools/program-fork-verifier.ts"
               - "tools/program-fork-wasm.ts"
               - "packages/waffle/memory/**"
@@ -3472,6 +3482,27 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
         run: bun run --cwd packages/waffle test:cmake
+      # The release cache holds the SHA-checked yaml-cpp archive. Cache only raw links
+      # and noeh maps here. Re-run Binaryen, both rewriters and all guests on every hit.
+      - name: Identify the CMake fixture tools
+        id: cpp-tools
+        if: needs.artifacts.outputs.libc == 'true'
+        run: echo "version=$(sha256sum "$(command -v cmake)" "$(command -v make)" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Cache linked C++20 fixtures
+        id: cpp-fixtures
+        if: needs.artifacts.outputs.libc == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cpp-fixtures
+          key: cpp-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpp-tools.outputs.version }}-${{ env.WASI_SDK_SHA256 }}-${{ env.BUN_VERSION }}-${{ hashFiles('packages/waffle/tests/cpp-conformance/**', 'packages/waffle/cmake/**', 'packages/waffle/tooling/libc/packed-toolchain.ts', 'packages/waffle/package.json', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'tools/program-build-tools.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'tools/tar-gz.ts', 'tools/ci-release-download.ts') }}
+      - name: Run C++20 and yaml-cpp in Bun, Chromium, Firefox and WebKit
+        if: needs.artifacts.outputs.libc == 'true'
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
+          CPP_FIXTURE_CACHE: ${{ runner.temp }}/cpp-fixtures
+          CPP_FIXTURE_CACHE_HIT: ${{ steps.cpp-fixtures.outputs.cache-hit }}
+        run: bun packages/waffle/tests/cpp-conformance/runner.ts
       - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
         if: needs.artifacts.outputs.libc == 'true'
         env:

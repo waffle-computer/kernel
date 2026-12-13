@@ -2126,6 +2126,7 @@ const lifecycleSuites: Readonly<Record<string, readonly string[]>> = {
   ".": ["test:browser", "programs:browser"],
   "packages/waffle": ["test:browser"],
 }
+const cppRunner = "packages/waffle/tests/cpp-conformance/runner.ts"
 const pthreadRunner = "packages/waffle/tests/pthread-conformance/runner.ts"
 
 /**
@@ -2135,6 +2136,7 @@ const pthreadRunner = "packages/waffle/tests/pthread-conformance/runner.ts"
  * runner's closure reaches it.
  */
 const ownScratchRoots: Readonly<Record<string, string>> = {
+  [cppRunner]: "WASI_LIBC_SCRATCH_ROOT",
   [pthreadRunner]: "PROCESS_SCRATCH_ROOT",
   "packages/waffle/tests/c-threads-runtime-browser-runner.ts": "PROCESS_SCRATCH_ROOT",
   "packages/waffle/tests/dns-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
@@ -2214,6 +2216,55 @@ function workflowSteps() {
     return Array.isArray(jobSteps) ? jobSteps.map(record) : []
   })
 }
+
+test("C++20 runs in the libc gate with both targets and the pinned yaml-cpp archive", () => {
+  const directory = dirname(cppRunner)
+  const sources = readdirSync(join(repositoryRoot, directory)).map((file) => join(directory, file))
+  const inputs = sources.concat(importClosure([cppRunner], { dynamic: false }), [
+    "packages/waffle/cmake/waffle-toolchain.cmake",
+    "packages/waffle/scripts/wasi-libc.json",
+    "packages/waffle/scripts/build-wasi-libc.sh",
+  ])
+  expect(inputs.filter((path) => !selected("libc", path))).toEqual([])
+  const runs = workflowSteps().filter((step) => step.run === `bun ${cppRunner}`)
+  expect(runs).toHaveLength(1)
+  const step = runs[0]!
+  expect(step.if).toBe("needs.artifacts.outputs.libc == 'true'")
+  expect(scratchVariables(step)).toEqual(["WASI_LIBC_SCRATCH_ROOT"])
+  const env = record(step.env)
+  expect(env.WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  const index = browserWebkitSteps.indexOf(step)
+  expect(index).toBeGreaterThan(0)
+  const before = browserWebkitSteps.slice(0, index)
+  for (const action of [
+    "release-downloads",
+    "wafflify-wasm",
+    "program-optimizer",
+    "playwright-browsers",
+  ])
+    expect(
+      before.some((row) => row.uses === "./.github/actions/" + action),
+      action,
+    ).toBe(true)
+  const cache = before.find((row) => row.id === "cpp-fixtures")
+  expect(cache?.uses).toBe("actions/cache@v4")
+  expect(cache?.if).toBe(step.if)
+  const options = record(cache?.with)
+  expect(options.path).toBe(env.CPP_FIXTURE_CACHE)
+  expect(env.CPP_FIXTURE_CACHE_HIT).toBe("${{ steps.cpp-fixtures.outputs.cache-hit }}")
+  for (const input of [
+    "env.WASI_SDK_SHA256",
+    "steps.cpp-tools.outputs.version",
+    directory + "/**",
+    "packages/waffle/cmake/**",
+    "packages/waffle/scripts/wasi-libc.json",
+    "packages/waffle/scripts/fixture-sysroot.ts",
+    "packages/waffle/tooling/libc/packed-toolchain.ts",
+    "tools/ci-release-download.ts",
+    "tools/wasi-libc-install.ts",
+  ])
+    expect(options.key).toContain(input)
+})
 
 test("the pthread matrix selects the browser job for the native and Wasm fixture inputs", () => {
   const sources = [

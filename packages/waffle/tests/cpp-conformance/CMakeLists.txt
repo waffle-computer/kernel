@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.31)
+project(conformance LANGUAGES C CXX)
+add_compile_options(-O1 -UNDEBUG)
+
+if(NOT WAFFLE_EXCEPTIONS)
+  add_executable(noeh noeh.cpp)
+  target_link_options(noeh PRIVATE -Wl,-Map=noeh.map)
+  return()
+endif()
+
+add_executable(features features.cpp throw.cpp filesystem.cpp)
+add_executable(mixed mixed.cpp jump.c)
+add_executable(lto mixed.cpp jump.c)
+target_compile_options(lto PRIVATE -flto)
+target_link_options(lto PRIVATE -flto)
+
+# Negative control. Use the SDK's default lowering for this translation unit only.
+add_executable(legacy legacy.cpp)
+set_property(TARGET legacy PROPERTY COMPILE_OPTIONS -fwasm-exceptions)
+if(WAFFLE_TARGET STREQUAL "wasm32-wasip1-threads")
+  target_compile_options(legacy PRIVATE -pthread)
+  add_executable(threads threads.cpp)
+else()
+  target_compile_definitions(features PRIVATE SINGLE_THREADED)
+endif()

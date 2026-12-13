@@ -1,6 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
   VerificationMode,
@@ -12,37 +11,13 @@ import {
 import { THREAD_MAX_MEMORY_PAGES } from "../../memory/platform.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
-import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
+import { run, withPackedToolchain } from "./packed-toolchain.ts"
 import { createThreadRuntime } from "../../tests/threads-runtime-host.js"
 
 const waffle = resolve(import.meta.dir, "../..")
 const root = resolve(waffle, "../..")
 const source = join(import.meta.dir, "cmake")
-const controller = new AbortController()
-const { signal } = controller
-const environment = { ...process.env }
-delete environment.WASI_SDK_PATH
 type Config = ReturnType<typeof wasiBuildConfiguration>
-
-async function run(command: readonly string[], cwd: string, failure?: string) {
-  const result = await startOwned(command, {
-    cwd,
-    env: environment,
-    output: "pipe",
-    signal,
-    timeoutMs: 120_000,
-  }).result
-  const log = result.stdout + result.stderr
-  assert(!result.stopped, `Stopped ${command.join(" ")}\n${log}`)
-  if (failure) {
-    assert.notEqual(result.exitCode, 0, log)
-    assert(log.includes(failure), log)
-    return log
-  }
-  assert.equal(result.exitCode, 0, `${command.join(" ")}\n${log}`)
-  assert.doesNotMatch(log, /-Wunused-command-line-argument/)
-  return log
-}
 
 function checkCommands(log: string, config: Config, objects: readonly string[]) {
   assert.doesNotMatch(log, /-Wunused-command-line-argument/)
@@ -174,22 +149,8 @@ async function buildVariant(
   await execute(await compareGuest(build, config, exceptions), exceptions)
 }
 
-async function checkToolchain(directory: string) {
-  const archive = join(directory, "runtime.tgz")
-  await run([process.execPath, "pm", "pack", "--ignore-scripts", "--filename", archive], waffle)
-  const file = "package/cmake/waffle-toolchain.cmake"
-  await run(["tar", "-xzf", archive, file], directory)
-  const { sdk } = wasiBuildConfiguration({ root, waffle })
-  const configure = [
-    "cmake",
-    "-G",
-    "Unix Makefiles",
-    "-S",
-    source,
-    `-DCMAKE_TOOLCHAIN_FILE=${join(directory, file)}`,
-    "-DCMAKE_POLICY_DEFAULT_CMP0137=NEW",
-    `-DWAFFLE_SDK_PATH=${sdk}`,
-  ]
+await withPackedToolchain(async (directory, flags, signal) => {
+  const configure = flags.concat("-S", source)
   await run(
     configure.concat("-B", "invalid", "-DWAFFLE_TARGET=wasm32-wasip2"),
     directory,
@@ -217,20 +178,4 @@ async function checkToolchain(directory: string) {
       await buildVariant(directory, args, wasiBuildConfiguration(recipe, options), exceptions)
     }
   }
-}
-
-const directory = mkdtempSync(join(process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir(), "waffle-cmake-"))
-const stop = () => controller.abort()
-const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
-for (const event of signals) process.on(event, stop)
-let retired = true
-try {
-  await checkToolchain(directory)
-  signal.throwIfAborted()
-} catch (error) {
-  retired = !(error instanceof CommandCleanupError)
-  throw error
-} finally {
-  for (const event of signals) process.off(event, stop)
-  if (retired) rmSync(directory, { recursive: true, force: true })
-}
+})
