@@ -501,7 +501,7 @@ function buildGrandchild(): Record<string, string> {
  * zero-length read non-consumption, and FIONREAD.
  */
 function buildPoll(): Record<string, string> {
-  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abé\x7fc\n")
+  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abé\x7f\b\n")
   const guest = moduleWat(
     strings,
     "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32)",
@@ -541,7 +541,7 @@ function buildPoll(): Record<string, string> {
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17200))))
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17216))))
     (call $rec (i32.load16_u (i32.const 17224)))
-    ;; Erase the two bytes of é behind EOF. FIONREAD counts only "abc\\n".
+    ;; Behind EOF, DEL erases é and Ctrl-H stays in the four-byte record.
     (call $write_all (local.get $master) ${strings.ref("line")})
     (if (call $tty_ioctl (local.get $slave) (i32.const ${TtyIoctl.FIONREAD}) (i32.const 17600))
       (then unreachable))
@@ -551,9 +551,10 @@ function buildPoll(): Record<string, string> {
     (call $rec (i32.load (i32.const 24)))
     (if (call $read_once (local.get $slave) (i32.const 17700) (i32.const 16)) (then unreachable))
     (call $rec (i32.load (i32.const 24)))
-    ;; Next read gets "abc\\n" (4 bytes)
+    ;; Next read gets "ab", a literal Ctrl-H and newline.
     (if (call $read_once (local.get $slave) (i32.const 17700) (i32.const 16)) (then unreachable))
     (call $rec (i32.load (i32.const 24)))
+    (if (i32.ne (i32.load8_u offset=2 (i32.const 17700)) (i32.const 8)) (then unreachable))
     (drop (call $fd_close (local.get $slave)))
     (drop (call $fd_close (local.get $master)))
     (drop (call $fd_close (local.get $p0)))
