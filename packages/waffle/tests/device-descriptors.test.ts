@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { EFBIG, EINVAL, ENOSPC, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
+import { EFBIG, EINVAL, EIO, ENOSPC, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
 import { describeResource } from "../core/descriptors.js"
 import { FDFLAG_APPEND } from "../core/fd-flags.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
@@ -23,6 +23,7 @@ import { TestVfs } from "./vfs-test-fs.js"
 const OUT = 64
 const INVALID_WHENCE = VirtualWhence.END + 1
 const UNWRITTEN = 0xffffffff
+const NULL_DEVICE = "dev/null"
 const FULL = "dev/full"
 const cleanup: (() => void)[] = []
 afterEach(() => {
@@ -117,7 +118,7 @@ test("fdstat follows a reopened device through rights changes and slot replaceme
   expect(types).toEqual([FT_CHAR, FT_CHAR, FT_CHAR, FT_CHAR, FT_FILE, FT_CHAR])
 })
 
-for (const path of ["dev/null", "dev/zero", FULL]) {
+for (const path of [NULL_DEVICE, "dev/zero", FULL]) {
   test(`${path} ignores offsets but rejects an invalid origin`, () => {
     const h = fixture()
     const fd = h.openFd(path)
@@ -228,4 +229,66 @@ test("async positional writes preserve a single empty device vector", async () =
   expect(await h.fs.client.writev(fd, [], 0n)).toBe(0)
   expect(await h.fs.client.writev(fd, [empty, empty], 0n)).toBe(0)
   await expect(h.fs.client.write(fd, empty, 0n)).rejects.toMatchObject({ errno: Errno.ENOSPC })
+})
+
+test("positional null writes discard every vector and reads return EOF", () => {
+  const h = recordingFixture()
+  const fd = h.openFd(NULL_DEVICE, 0, FDFLAG_APPEND)
+  const copy = h.wasi.descriptors.dup(fd)
+  const largest = BigInt(Number.MAX_SAFE_INTEGER)
+  h.iovecs([new Uint8Array(), Uint8Array.of(1, 2), Uint8Array.of(3)])
+  const data = new Uint8Array(h.memory.buffer, h.view().getUint32(0, true), 3)
+  h.requests.length = 0
+  for (const [count, written] of [
+    [0, 0],
+    [1, 0],
+    [3, 3],
+  ] as const) {
+    h.view().setUint32(OUT, UNWRITTEN, true)
+    expect(h.calls.fd_pwrite!(copy, 0, count, largest, OUT)).toBe(SUCCESS)
+    expect(h.view().getUint32(OUT, true)).toBe(written)
+    h.view().setUint32(OUT, UNWRITTEN, true)
+    expect(h.calls.fd_pread!(fd, 0, count, largest, OUT)).toBe(SUCCESS)
+    expect(h.view().getUint32(OUT, true)).toBe(0)
+  }
+  expect(data).toEqual(Uint8Array.of(1, 2, 3))
+  expect(h.requests).toEqual([])
+  expect([h.tell(fd), h.tell(copy)]).toEqual([0, 0])
+})
+
+test("positional null I/O checks rights before offsets and offsets before vectors", () => {
+  const h = fixture()
+  const fd = h.openFd(NULL_DEVICE)
+  const pastEnd = h.memory.buffer.byteLength
+  const tooBig = BigInt(Number.MAX_SAFE_INTEGER) + 1n
+  h.view().setUint32(OUT, UNWRITTEN, true)
+  expect(h.calls.fd_pwrite!(fd, pastEnd, 1, tooBig, OUT)).toBe(EFBIG)
+  expect(h.view().getUint32(OUT, true)).toBe(UNWRITTEN)
+  expect(h.calls.fd_pread!(fd, pastEnd, 1, tooBig, OUT)).toBe(SUCCESS)
+  expect(h.view().getUint32(OUT, true)).toBe(0)
+  for (const call of [h.calls.fd_pread!, h.calls.fd_pwrite!]) {
+    h.view().setUint32(OUT, UNWRITTEN, true)
+    expect(call(fd, pastEnd, 1, -1n, OUT)).toBe(EINVAL)
+    for (const rights of [RIGHT_FD_SEEK, RIGHT_FD_READ | RIGHT_FD_WRITE]) {
+      const restricted = h.openFd(NULL_DEVICE)
+      expect(h.calls.fd_fdstat_set_rights!(restricted, rights, 0n)).toBe(SUCCESS)
+      expect(call(restricted, pastEnd, 1, -1n, OUT)).toBe(ENOTCAPABLE)
+    }
+    expect(h.view().getUint32(OUT, true)).toBe(UNWRITTEN)
+  }
+})
+
+test("positional null I/O checks vector and result addresses even at EOF", () => {
+  const h = fixture()
+  const fd = h.openFd(NULL_DEVICE)
+  const pastEnd = h.memory.buffer.byteLength
+  for (const call of [h.calls.fd_pread!, h.calls.fd_pwrite!]) {
+    h.iovecs([Uint8Array.of(1)])
+    h.view().setUint32(OUT, UNWRITTEN, true)
+    expect(call(fd, 0, 1, 7n, pastEnd)).toBe(EIO)
+    expect(call(fd, pastEnd, 1, 7n, OUT)).toBe(EIO)
+    h.view().setUint32(0, pastEnd, true)
+    expect(call(fd, 0, 1, 7n, OUT)).toBe(EIO)
+    expect(h.view().getUint32(OUT, true)).toBe(UNWRITTEN)
+  }
 })

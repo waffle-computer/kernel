@@ -166,6 +166,10 @@ import { NodeKinds } from "./node-kinds.js"
 
 export type { WasiOptions } from "./wasi/constants.js"
 
+function isNullDevice(resource: Resource): boolean {
+  return resource.kind === NodeKinds.DEVICE && resource.device === SyntheticName.NULL
+}
+
 function hasNonEmptyChunks(chunks: readonly Uint8Array[]): boolean {
   for (let i = 0; i < chunks.length; i++) {
     if (chunks[i]!.length > 0) return true
@@ -1246,12 +1250,13 @@ export class Wasi {
               nreadPtr,
             )
           }
-          if (resource.kind !== NodeKinds.FILE) return ESPIPE
+          if (resource.kind !== NodeKinds.FILE && !isNullDevice(resource)) return ESPIPE
           if (!isSupportedFileSize(offset)) return wasiWriteResult(this.state, 0, nreadPtr)
-          return this.runInterruptibleIo(
-            () => this.readIn(resource, this.iovecs(iovs, count), Number(offset)),
-            nreadPtr,
-          )
+          return this.runInterruptibleIo(() => {
+            const chunks = this.iovecs(iovs, count)
+            if (resource.kind !== NodeKinds.FILE) return resource.read(chunks)
+            return this.readIn(resource, chunks, Number(offset))
+          }, nreadPtr)
         },
       ),
       fd_pwrite: this.descriptorCall(
@@ -1260,12 +1265,12 @@ export class Wasi {
           if (offset < 0n) return EINVAL
           if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
           if (resource.kind === NodeKinds.DEVICE && resource.virtualFile) return EACCES
-          if (resource.kind !== NodeKinds.FILE) return ESPIPE
+          if (resource.kind !== NodeKinds.FILE && !isNullDevice(resource)) return ESPIPE
           if (!isSupportedFileSize(offset)) return EFBIG
-          return this.runInterruptibleIo(
-            () => this.writeOut(resource, iovs, count, Number(offset)),
-            nwrittenPtr,
-          )
+          return this.runInterruptibleIo(() => {
+            if (resource.kind !== NodeKinds.FILE) return resource.write(this.iovecs(iovs, count))
+            return this.writeOut(resource, iovs, count, Number(offset))
+          }, nwrittenPtr)
         },
       ),
       fd_prestat_get: (fd: number, ptr: number) => {

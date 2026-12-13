@@ -2692,13 +2692,20 @@ checks run in Linux `pread64(2)`'s and `pwrite64(2)`'s order:
   rights check with no Linux counterpart; a pipe never holds `RIGHT_FD_SEEK`.
 - A negative offset returns `EINVAL` (`28`). The offset is a `u64` passed as an `i64`, so one of
   2^63 or more arrives negative and counts as negative.
-- Then the descriptor's kind: a directory returns `EISDIR` (`31`), a write to a synthetic `/etc`
-  file `EACCES` (`2`), and a stream `ESPIPE` (`70`). A synthetic `/etc` file reads like a regular
-  file. Kernel-backed devices such as `/dev/full` support positional I/O through the file path.
+- A directory returns `EISDIR` (`31`). A synthetic `/etc` file reads like a regular file and
+  rejects writes with `EACCES` (`2`). The synthetic null stream supports positional I/O.
+  Other streams return `ESPIPE` (`70`). Kernel-backed devices such as `/dev/full` support
+  positional I/O through the file path.
 - Offsets above 2^53−1 (`Number.MAX_SAFE_INTEGER`), the largest file offset the runtime holds,
   are past the end of any file. A read there returns 0 bytes, as Linux's read past `s_maxbytes`
   does. A write returns `EFBIG` (`22`), as `fd_allocate` and `fd_filestat_set_size` do for a size
   past the same bound.
+
+At any supported offset, `fd_pread` on the synthetic null device returns zero bytes and
+leaves the destination untouched. `fd_pwrite` discards the bytes and reports the total
+length of the vectors, including zero for an empty write. Both calls check the same guest
+memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
+sibling threads.
 
 ## Advisory file locks
 

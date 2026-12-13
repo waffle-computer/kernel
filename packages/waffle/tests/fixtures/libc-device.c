@@ -53,9 +53,21 @@ static void inspect(const char *role) {
   }
 }
 
+static void null_positioned(void) {
+  struct descriptors d = files[NULL_DEV];
+  char byte = 'x';
+  check(pwrite(d.replaced, "ab", 0, 17) == 0, "empty null pwrite");
+  check(pwrite(d.replaced, "ab", 2, 23) == 2, "null pwrite");
+  check(pread(d.copy, &byte, 0, 31) == 0, "empty null pread");
+  check(pread(d.copy, &byte, 1, 47) == 0 && byte == 'x', "null pread");
+  check(lseek(d.opened, 0, SEEK_CUR) == 0, "null cursor");
+  say("null positional writes discarded, reads at EOF, cursor unchanged\n");
+}
+
 #ifdef WITH_SIBLING
 static void *sibling(void *unused) {
   inspect("sibling");
+  null_positioned();
   return NULL;
 }
 #endif
@@ -93,7 +105,7 @@ static void exercise(int index) {
   say("%s", paths[index]);
   result("empty", write(d.opened, "x", 0));
   result("set", lseek(d.opened, 100, SEEK_SET));
-  if (index != NULL_DEV) result("pwrite-empty", pwrite(d.replaced, "x", 0, 0));
+  result("pwrite-empty", pwrite(d.replaced, "x", 0, 0));
   result("dup-cur", lseek(d.copy, 0, SEEK_CUR));
   result("end", lseek(d.opened, 0, SEEK_END));
   result("one", write(d.opened, "x", 1));
@@ -139,6 +151,8 @@ int main(int argc, char **argv) {
   pthread_t thread;
   check(pthread_create(&thread, NULL, sibling, NULL) == 0, "pthread_create");
   check(pthread_join(thread, NULL) == 0, "pthread_join");
+#else
+  null_positioned();
 #endif
   spawn_child(argv[0]);
   exercise(NULL_DEV);
