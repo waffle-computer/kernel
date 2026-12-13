@@ -14,7 +14,7 @@ import {
   type AttachedSocketLaneHandle,
   type SocketKernelBridge,
 } from "../../browser/net/socket-router.js"
-import { SharedFilesystem } from "../../browser/shared-fs.js"
+import { SharedFilesystem, type SharedFilesystemOptions } from "../../browser/shared-fs.js"
 import { directoryState } from "../../proc/directory.js"
 import { outcomeWord, serializeOutcome } from "../../proc/outcome.js"
 import type { SignalTransport } from "../../proc/signals.js"
@@ -158,9 +158,10 @@ export async function launchSocketWorkerClient(
 }
 
 export async function createNetHarness(opts?: {
+  readonly filesystemWorker?: SharedFilesystemOptions["worker"]
   readonly wrapBridge?: (base: SocketKernelBridge) => SocketKernelBridge
 }): Promise<NetTestHarness> {
-  const fs = new SharedFilesystem({ storage: "memory" })
+  const fs = new SharedFilesystem({ storage: "memory", worker: opts?.filesystemWorker })
   await fs.ready()
   const ns = await NetNamespace.create()
   const sockets = new KernelSocketTable(ns)
@@ -184,7 +185,7 @@ export async function createNetHarness(opts?: {
       : new Int32Array(laneSab, NET_WORD_PARK * 4, 1)
     const ch = new MessageChannel()
     const attached = await router.attachWorker({
-      context: identity.contextKey,
+      contextKey: identity.contextKey,
       slotTable: identity.slotTable!,
       lane: laneSab,
       port: ch.port1,

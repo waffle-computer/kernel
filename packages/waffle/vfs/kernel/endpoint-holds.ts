@@ -13,7 +13,7 @@ export const HeldEndpointKind = objectFreeze({
  * page maps the pipe once a notice from that context's root attached it.
  */
 export interface PipeRingBinding {
-  readonly ring: PipeRing
+  readonly ring: PipeRing & { readonly flagsId?: string }
   readonly installer: number
 }
 

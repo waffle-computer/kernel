@@ -332,11 +332,17 @@ test("admitNoLifetime releases prepared executable lease before awaiting a pause
   const joinGate = Promise.withResolvers<undefined>()
   const joinEntered = Promise.withResolvers<void>()
   let leaseReleased = 0
+  const exits: [number, number | undefined][] = []
   const transport = createWorkerProcessTransport({ capacity: 4, pid: 12 })
   transport.resources = [{ kind: "plain-attached" }]
   stampDirectoryAdmission(transport.directory)
   const receipts = new SpawnReceipts({
     ...receiptHostDefaults(),
+    filesystem: {
+      exitSpawned: async (contextKey: number, child?: number) => {
+        exits.push([contextKey, child])
+      },
+    } as never,
     allocateLifetime: () => {
       throw new RangeError("simulated shared-memory budget exhaustion")
     },
@@ -385,6 +391,7 @@ test("admitNoLifetime releases prepared executable lease before awaiting a pause
     attachment: true,
     request: guestRequest,
     contextKey: 1002,
+    retiresChildContextKey: 901,
     cloned: false,
     parentContextKey: 1,
     parentCaller: {} as never,
@@ -396,6 +403,8 @@ test("admitNoLifetime releases prepared executable lease before awaiting a pause
   expect(leaseReleased).toBe(1)
   joinGate.resolve(undefined)
   await receipts.fence()
+  expect(exits.length).toBeGreaterThan(0)
+  for (const keys of exits) expect(keys).toEqual([1002, 901])
   expect(leaseReleased).toBe(1)
   expect(reports).toEqual([])
 })

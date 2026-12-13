@@ -159,8 +159,8 @@ export async function continuationOwner(
   const env = options.env ?? (await createKernelEnv())
   const page = pageFor(env)
   const stops: (() => void)[] = []
-  const contextKey = options.contextKey ?? ROOT
-  const owner = mountOwnerRoot({ key: ROOT, contextKey }, stops, {
+  const rootContextKey = options.contextKey ?? ROOT
+  const owner = mountOwnerRoot({ key: ROOT, contextKey: rootContextKey }, stops, {
     continuation: options.disabled ? undefined : page.continuation,
     reportError: (error) => page.errors.push(error),
   })
@@ -186,9 +186,9 @@ export async function continuationOwner(
     epoch: env.supervisor.ownerEpoch,
   })
   let nextKey = ROOT
-  function register(transport = leader, context = contextKey) {
-    const caller = { ...ROOT_CALLER, contextKey: context }
-    if (!env.processTable.getProcess(context)) env.attachGuest(caller)
+  function register(transport = leader, contextKey = rootContextKey) {
+    const caller = { ...ROOT_CALLER, contextKey }
+    if (!env.processTable.getProcess(contextKey)) env.attachGuest(caller)
     const registration = image(nextKey++)
     service.handle({
       type: OwnerControlType.IMAGE,
@@ -198,7 +198,7 @@ export async function continuationOwner(
       slot: transport.slot,
       pid: transport.pid,
       generation: transport.generation,
-      contextKey: context,
+      contextKey,
       caller,
     })
     expect(permit(registration)).toBe(PermitState.GRANTED)
@@ -209,7 +209,7 @@ export async function continuationOwner(
   const another = () => {
     const transport = reserveOwnerChild(leader)
     releaseDirectoryStampUnit(transport)
-    return register(transport, contextKey + nextKey)
+    return register(transport, rootContextKey + nextKey)
   }
   const stage = async (parent = main) => {
     const id = reserve(parent.lane, options.body)

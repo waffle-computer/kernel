@@ -9,8 +9,15 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$root/target}
 if [[ ${BUILD_CACHE:-1} == 0 ]] || ! command -v sccache >/dev/null; then
   exec "$@"
 fi
-if [[ -z ${SCCACHE_DIR:-} ]] && mountpoint -q /work 2>/dev/null; then
-  export SCCACHE_DIR=/work/cache/sccache
+if [[ -z ${SCCACHE_DIR:-} ]]; then
+  # An empty value selects the current directory. Keep it out of the child's environment.
+  export -n SCCACHE_DIR
+  work_cache=/work/cache/sccache
+  if mountpoint -q /work 2>/dev/null &&
+     mkdir -p -- "$work_cache" 2>/dev/null &&
+     [[ -w "$work_cache" && -x "$work_cache" ]]; then
+    export SCCACHE_DIR="$work_cache"
+  fi
 fi
 socket_dir=$(mktemp -d "${SCCACHE_SOCKET_ROOT:-/tmp}/sc.XXXXXXXX")
 export SCCACHE_SERVER_UDS=$socket_dir/server

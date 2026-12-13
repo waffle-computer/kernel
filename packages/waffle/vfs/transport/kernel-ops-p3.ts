@@ -1,3 +1,4 @@
+import { installFifo } from "../kernel/fifo-install.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { authorizeOpenGrant, type OpenGrantRequest, type SlotGrant } from "../kernel/grant.js"
 import {
@@ -7,7 +8,7 @@ import {
   FD_RIGHT_WRITE,
   openRightsForAccess,
 } from "../kernel/index.js"
-import type { OpenOptions } from "../types.js"
+import type { ContextKey, OpenOptions } from "../types.js"
 import { openAtDir, readdirOpenDir, reopenOpenFile } from "../engine-wasi-ops.js"
 import { encodeDirectoryEntries } from "./codec.js"
 import { decodeOpenOptions } from "./dispatcher-state.js"
@@ -25,16 +26,16 @@ import type { VfsOpenFile } from "../ofd.js"
 /** Dispatch descriptor-relative opcodes (`OPENAT`, `READDIR_FD`). */
 export async function dispatchPhase3Op(
   host: Phase2DispatchHost,
-  context: number,
+  contextKey: ContextKey,
   req: Phase2OpRequest,
   signal: AbortSignal,
 ): Promise<boolean> {
   switch (req.opcode) {
     case VfsOpcode.OPENAT:
-      await handleOpenAt(host, context, req, signal)
+      await handleOpenAt(host, contextKey, req, signal)
       return true
     case VfsOpcode.READDIR_FD:
-      await handleReaddirFd(host, context, req)
+      await handleReaddirFd(host, contextKey, req)
       return true
     default:
       return false
@@ -120,11 +121,11 @@ function openAuthorizer(proc: ProcessState, grant: AuthorizedOpenRequest): () =>
 
 async function handleOpenAt(
   host: Phase2DispatchHost,
-  context: number,
+  contextKey: ContextKey,
   request: Phase2OpRequest,
   signal: AbortSignal,
 ): Promise<void> {
-  const proc = host.processTable.requireProcess(context)
+  const proc = host.processTable.requireProcess(contextKey)
   const { req, grant } = takeGrantRequest(request)
   const dirFd = Number(req.arg0)
   const emptyPath = (req.flags & OpenFlagBit.EMPTY_PATH) !== 0
@@ -133,7 +134,7 @@ async function handleOpenAt(
       throw new VfsErrnoError(Errno.EBADF, "O_EMPTY_PATH requires an open descriptor")
     }
     const authorize = grant ? openAuthorizer(proc, grant) : undefined
-    await handleOpenAtCwd(host, { context, proc, req, authorize, signal })
+    await handleOpenAtCwd(host, { contextKey, proc, req, authorize, signal })
     return
   }
   const dirEntry = proc.fds.require(dirFd, FD_RIGHT_STAT)
@@ -146,14 +147,14 @@ async function handleOpenAt(
   const authorize = grant ? openAuthorizer(proc, grant) : undefined
   await handleOpenAtVfsDir(
     host,
-    { context, proc, req, authorize, signal },
+    { contextKey, proc, req, authorize, signal },
     { ofd: dirEntry.ofd, rights: dirEntry.rights, emptyPath },
   )
 }
 
 /** One `OPENAT` request and the opener it is for. */
 interface OpenAtCall {
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly proc: ProcessState
   readonly req: Phase2OpRequest
   /** Repeats the directory grant check at the commit; absent without a `WASI_GRANT` request. */
@@ -174,57 +175,23 @@ async function finishFifoOpen(
   file: VfsOpenFile,
   slot: FdSlotReservation,
 ): Promise<void> {
-  const fd = await commitFifoOpen(host, call, options, file, slot)
   const { req, proc } = call
-  host.finishOk(BigInt(fd), describesOpen(req.flags) ? describeOpened(host, proc, fd) : 0)
-}
-
-/** The FIFO open code and the kernel's FIFO table, loaded on the first FIFO open. */
-async function loadFifos(host: Phase2DispatchHost) {
-  const [open, table] = await Promise.all([
-    import("./kernel-fifo-open.js"),
-    host.processTable.fifos(),
-  ])
-  return { ...open, table }
-}
-
-async function commitFifoOpen(
-  host: Phase2DispatchHost,
-  call: OpenAtCall,
-  options: OpenOptions,
-  file: VfsOpenFile,
-  slot: FdSlotReservation,
-): Promise<number> {
-  let grant: SlotGrant | undefined
-  let fifos: Awaited<ReturnType<typeof loadFifos>>
-  try {
-    grant = call.authorize?.()
-    // FIFO opens are rare: their code loads on the first one.
-    fifos = await loadFifos(host)
-  } catch (error) {
-    await file.close({ skipPosixRelease: true }).catch(() => {})
-    throw error
-  }
-  const { openFifoDescription, fifoInstallOptions, table } = fifos
-  const nonBlock = (call.req.flags & OpenFlagBit.NONBLOCK) !== 0
-  const ofd = await openFifoDescription({
-    table,
+  const fd = await installFifo(host.processTable, {
     file,
     options,
-    context: call.context,
-    nonBlock,
+    contextKey: call.contextKey,
+    nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
+    cloexec: (req.flags & OpenFlagBit.CLOEXEC) !== 0,
     signal: call.signal,
+    authorize: call.authorize,
+    commit(ofd, install) {
+      if (!host.canAdmit() || !proc.alive) {
+        throw new VfsErrnoError(Errno.ESRCH, "Lane or process retired during openat")
+      }
+      return slot.commit(ofd, install)
+    },
   })
-  try {
-    if (!host.canAdmit() || !call.proc.alive) {
-      throw new VfsErrnoError(Errno.ESRCH, "Lane or process retired during openat")
-    }
-    const cloexec = (call.req.flags & OpenFlagBit.CLOEXEC) !== 0
-    return slot.commit(ofd, fifoInstallOptions(ofd, grant, cloexec))
-  } catch (error) {
-    await ofd.drop().catch(() => {})
-    throw error
-  }
+  host.finishOk(BigInt(fd), describesOpen(req.flags) ? describeOpened(host, proc, fd) : 0)
 }
 
 /**
@@ -254,14 +221,14 @@ function directoryGrantAtCommit(
 }
 
 async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Promise<void> {
-  const { context, proc, req, authorize } = call
+  const { contextKey, proc, req, authorize } = call
   const options = decodeOpenAtOptions(req.flags, Number(req.arg1))
   const cloexec = (req.flags & OpenFlagBit.CLOEXEC) !== 0
   const slot = reserveOpenSlot(proc, req)
   let openedOfd: CanonicalOfd | undefined
   let committed = false
   try {
-    const file = await host.processTable.withCwdRef(context, (cwd) =>
+    const file = await host.processTable.withCwdRef(contextKey, (cwd) =>
       openAtDir(
         host.engine,
         req.payload,
@@ -399,10 +366,10 @@ async function handleOpenAtVfsDir(
 
 async function handleReaddirFd(
   host: Phase2DispatchHost,
-  context: number,
+  contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
-  const proc = host.processTable.requireProcess(context)
+  const proc = host.processTable.requireProcess(contextKey)
   const dirFd = Number(req.arg0)
   const dirEntry = proc.fds.require(dirFd, FD_RIGHT_READ)
   const limit = Math.max(1, Math.min(256, Number(req.arg1) || 128))

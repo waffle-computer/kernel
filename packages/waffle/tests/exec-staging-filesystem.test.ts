@@ -201,8 +201,8 @@ async function fixture(
       setProcessDirectory: (rootPid, directory) => fs.setProcessDirectory(rootPid, directory),
       publishImage: (identity, argv, exePath) => fs.publishImage(identity, argv, exePath),
       attachSpawned: (template, child, park) => fs.attachSpawned(template, child, park),
-      exitSpawned: (context) => fs.exitSpawned(context),
-      exposeProcess: (context) => fs.exposeProcess(context),
+      exitSpawned: (contextKey) => fs.exitSpawned(contextKey),
+      exposeProcess: (contextKey) => fs.exposeProcess(contextKey),
       openSpawnLane: (stopped) => fs.openSpawnLane(stopped),
       fenceSpawnLane: (laneId) => fs.fenceSpawnLane(laneId),
       releaseSpawnLane: (laneId) => fs.releaseSpawnLane(laneId),
@@ -485,7 +485,7 @@ async function execOnce(f: Fixture, outcome: Outcome, exposed = false) {
 
 async function expectExecReleased(f: Fixture, outcome: Outcome): Promise<void> {
   const successor = await execOnce(f, outcome)
-  expect(f.alive(successor.context)).toBe(false)
+  expect(f.alive(successor.contextKey)).toBe(false)
   expect(f.pageLanes()).toBe(0)
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
@@ -513,7 +513,7 @@ test("repeated execs retire every successor and reuse rolled-back lanes", async 
 test("exec reserves its successor over the page host port", async () => {
   const f = await fixture()
   const before = f.spawnCalls()
-  expect(f.alive((await execOnce(f, "retired")).context)).toBe(false)
+  expect(f.alive((await execOnce(f, "retired")).contextKey)).toBe(false)
   const after = f.spawnCalls()
   expect(after.port).toBeGreaterThan(before.port)
   expect(after.lane).toBe(before.lane)
@@ -547,9 +547,9 @@ test("an exec stages its successor's record with the program the exec asked for"
 test("an exec successor's launch publishes its resolved image on the successor's record", async () => {
   const f = await fixture()
   const image = await f.source()
-  const published: { context: number; argv: readonly string[] }[] = []
+  const published: { contextKey: number; argv: readonly string[] }[] = []
   f.hooks.onRequest = (req) => {
-    if (req.type === "publishImage") published.push({ context: req.context, argv: req.argv })
+    if (req.type === "publishImage") published.push({ contextKey: req.contextKey, argv: req.argv })
   }
   try {
     const argv = ["source", "--after-exec"]
@@ -561,9 +561,9 @@ test("an exec successor's launch publishes its resolved image on the successor's
     await until(() => image.worker.terminated, "predecessor stop")
     expect(readExecCompletion(completion)).toBeNull()
     await until(() => published.length > 0, "successor image publish")
-    const successor = published[0]!.context
+    const successor = published[0]!.contextKey
     expect(successor).not.toBe(image.identity.contextKey)
-    expect(published).toEqual([{ context: successor, argv }])
+    expect(published).toEqual([{ contextKey: successor, argv }])
     await f.fs.drain()
     const record = f.processTable.requireProcess(successor).image!
     expect(new TextDecoder().decode(record.cmdline)).toBe("source\0--after-exec\0")
@@ -760,7 +760,7 @@ for (const outcome of ["attach-refused", "killed-in-reserve", "retired"] as cons
     const spare = outcome === "retired" ? 0 : VFS_LANE_BYTES + VFS_SLOT_TABLE_BYTES
     const baseline = reservations.snapshot().availableBytes! - spare
     for (let cycle = 0; cycle < 6; cycle++) {
-      expect(f.alive((await execOnce(f, outcome)).context)).toBe(false)
+      expect(f.alive((await execOnce(f, outcome)).contextKey)).toBe(false)
       await ownerLanesReturned(f)
       await budgetReturns(reservations, baseline)
     }
@@ -835,8 +835,8 @@ test("a failed exec reports its result only after the successor's kernel exit se
   let successor = 0
   let exitHeld = false
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
-    if (req.type !== "exitProcess" || req.context !== successor) return
+    if (req.type === "reserveExec") successor = req.childContextKey
+    if (req.type !== "exitProcess" || req.contextKey !== successor) return
     exitHeld = true
     return held.promise
   }
@@ -968,7 +968,7 @@ function stdioWatch(f: Fixture) {
   let successor = 0
   let detaches = 0
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
+    if (req.type === "reserveExec") successor = req.childContextKey
     if (req.type === "detachLane") detaches++
     if (req.type === "attachLane" || req.type === "attachSpawnedLane") attaches.push(req.type)
   }
@@ -1080,7 +1080,7 @@ test("a source killed while its successor's attach is held finishes retiring onl
   const attaching = Promise.withResolvers<void>()
   let successor = 0
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
+    if (req.type === "reserveExec") successor = req.childContextKey
     if (req.type !== "attachSpawnedLane") return
     attaching.resolve()
     return held.promise
@@ -1137,8 +1137,8 @@ test("disposal empties the spare lanes, and a rollback that settles later does n
   let successor = 0
   let exitHeld = false
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
-    if (req.type !== "exitProcess" || req.context !== successor) return
+    if (req.type === "reserveExec") successor = req.childContextKey
+    if (req.type !== "exitProcess" || req.contextKey !== successor) return
     exitHeld = true
     return held.promise
   }
@@ -1208,7 +1208,7 @@ async function overlappingExecs(f: Fixture, second: "exec" | "replay" = "exec") 
   }
   const successors: number[] = []
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successors.push(req.childContext)
+    if (req.type === "reserveExec") successors.push(req.childContextKey)
   }
   const kept = request("cmd", [{ parent: 5, child: 1 }])
   const first = f.exec(image, descriptors, kept)
@@ -1217,7 +1217,7 @@ async function overlappingExecs(f: Fixture, second: "exec" | "replay" = "exec") 
   cleanup.push(() => held.resolve())
   let attachHeld = false
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successors.push(req.childContext)
+    if (req.type === "reserveExec") successors.push(req.childContextKey)
     if (req.type !== "attachSpawnedLane") return
     attachHeld = true
     return held.promise
@@ -1322,7 +1322,7 @@ test("a refused replay of a command exec leaves its handoff, so quiescence waits
   cleanup.push(() => exit.resolve())
   let exitHeld = false
   f.hooks.onRequest = (req) => {
-    if (req.type !== "exitProcess" || req.context !== successor) return
+    if (req.type !== "exitProcess" || req.contextKey !== successor) return
     exitHeld = true
     return exit.promise
   }
@@ -1352,7 +1352,7 @@ test("a failed staging rollback after the source is killed fails the source's re
   const attaching = Promise.withResolvers<void>()
   let successor = 0
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
+    if (req.type === "reserveExec") successor = req.childContextKey
     if (req.type !== "attachSpawnedLane") return
     attaching.resolve()
     return attach.promise
@@ -1414,7 +1414,7 @@ async function failedRollback(
 ) {
   let successor = 0
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
+    if (req.type === "reserveExec") successor = req.childContextKey
   }
   const exit = f.processTable.exitProcess
   f.processTable.exitProcess = (pid) =>
@@ -1990,11 +1990,11 @@ function siblingLane(f: Fixture, identity: VfsIdentity) {
 test("exact exec snapshots kernel descriptors and cwd after executable resolution", async () => {
   const f = await fixture()
   const image = await f.source()
-  const context = image.identity.contextKey
-  const source = f.processTable.requireProcess(context)
-  const kept = await f.openKernelFile(context, "/kept")
+  const contextKey = image.identity.contextKey
+  const source = f.processTable.requireProcess(contextKey)
+  const kept = await f.openKernelFile(contextKey, "/kept")
   const keptId = source.fds.require(kept).ofd.id
-  const dropped = await f.openKernelFile(context, "/dropped")
+  const dropped = await f.openKernelFile(contextKey, "/dropped")
   const alias = 17
   const sibling = siblingLane(f, image.identity)
   await sibling.mkdir("/changed")
@@ -2008,7 +2008,7 @@ test("exact exec snapshots kernel descriptors and cwd after executable resolutio
   }
   let successor = 0
   f.hooks.onRequest = (req) => {
-    if (req.type === "attachSpawnedLane") successor = req.context
+    if (req.type === "attachSpawnedLane") successor = req.contextKey
   }
   const { completion, admitted } = f.exec(image, new DescriptorTable(), {
     ...request("next"),
@@ -2101,7 +2101,7 @@ test("cancellation joins an in-flight snapshot and refunds the unlaunched image"
   let successor = 0
   f.hooks.onRequest = (req) => {
     if (req.type !== "populateExec") return
-    successor = req.context
+    successor = req.contextKey
     snapshot.resolve()
     return release.promise
   }
@@ -2402,7 +2402,7 @@ test("a failed sibling detach after seal kills the process and rolls back its re
   }
   let successor = 0
   f.hooks.onRequest = (req) => {
-    if (req.type === "reserveExec") successor = req.childContext
+    if (req.type === "reserveExec") successor = req.childContextKey
   }
   const { completion } = f.exec(main, new DescriptorTable(), request("next"))
   expect(await main.exit).toMatchObject({ kind: "signaled", code: 9 })
@@ -2421,7 +2421,7 @@ test("SIGKILL during successor publication joins the kernel acknowledgement befo
   const record = f.supervisor.table.require(image.pid)
   f.hooks.onRequest = (req) => {
     if (req.type !== "publishProcess") return
-    publishing.resolve(req.context)
+    publishing.resolve(req.contextKey)
     return release.promise
   }
   const { completion } = f.exec(image, new DescriptorTable(), request("next"))

@@ -17,7 +17,7 @@ import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-star
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import lock from "../sources.lock.json" with { type: "json" }
 
@@ -93,10 +93,18 @@ test("WASI Git build wires fork profile, command-cwd, exnref SjLj flags, and zer
   assert.equal(built.guest, resolve(releaseDir, "git.wasm"))
   assert.equal(calls.length, 4)
   assert.equal(calls[0]?.command, "flock")
+  const zlib = calls[1]
+  assert.ok(zlib && zlib.command === "cmake")
+  assert.ok(zlib.args.includes("-DCMAKE_BUILD_TYPE=MinSizeRel"))
+  const cflags = zlib.args.find((arg) => arg.startsWith("-DCMAKE_C_FLAGS="))
+  assert.ok(cflags)
+  assert.doesNotMatch(cflags, /[=\s]-O/)
+  assert.ok(cflags.includes(expectedSjljCompileFlags.join(" ")))
   assert.equal(calls[3]?.command, "make")
+  assert.match(capturedConfigMak, /\s-Oz\b/)
   assert.ok(capturedConfigMak.includes("-D_WAFFLE_FORK_PROFILE"), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(expectedSjljCompileFlags.join(" ")), capturedConfigMak)
-  assert.ok(capturedConfigMak.includes(expectedSjljLinkFlags.join(" ")), capturedConfigMak)
+  assert.ok(capturedConfigMak.includes(expectedCLinkFlags.join(" ")), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.commandCwdObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.processObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.forkObject), capturedConfigMak)

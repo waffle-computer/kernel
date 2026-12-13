@@ -59,23 +59,23 @@ export async function spawnKeeping(
 ): Promise<Spawned> {
   const spawnLane = sharedFs.openSpawnLane(() => {})
   const kernel = new LaneKernel(spawnLane.sab, spawnLane.ownerEpoch)
-  const childContext = sharedFs.createIdentity().contextKey
+  const childContextKey = sharedFs.createIdentity().contextKey
   const task = { taskPid: CHILD_PID }
   // The clone reports as an endpoint: the child holds a ring reference of its own to a pipe end,
   // and shares a FIFO end's description.
   const childSlot =
     path === ClonePath.LEGACY
-      ? (await kernel.spawnFds(parent.contextKey, childContext, [slot], task))[0]!
+      ? (await kernel.spawnFds(parent.contextKey, childContextKey, [slot], task))[0]!
       : endpointSlot(
           await kernel.stageContext({
-            parentContext: parent.contextKey,
-            childContext,
+            parentContextKey: parent.contextKey,
+            childContextKey,
             task,
             sourceFds: [slot],
           }),
         )
   const attached = await sharedFs.attachSpawned(parent, {
-    contextKey: childContext,
+    contextKey: childContextKey,
     cloned: true,
     parentContextKey: parent.contextKey,
     parentCaller: parent.caller,
@@ -152,9 +152,9 @@ export async function stageExec(
 }
 
 /** Fork `child`'s lane `c` into a fork child running as `FORK_PID`: its context key. */
-export async function forked(lanes: RelayLanes, child: Spawned, c: RemoteLane): Promise<bigint> {
-  const forkContext = lanes.sharedFs.createIdentity().contextKey
-  const forkKey = await child.kernel.forkEnterChild(child.identity.laneId, forkContext, FORK_PID)
+export async function forked(lanes: RelayLanes, child: Spawned, c: RemoteLane): Promise<number> {
+  const forkContextKey = lanes.sharedFs.createIdentity().contextKey
+  const forkKey = await child.kernel.forkEnterChild(child.identity.laneId, forkContextKey, FORK_PID)
   expect(await c.run(RelayLaneOp.FORK_ENTER, 0)).toEqual({ errno: 0 })
   return forkKey
 }
@@ -167,23 +167,23 @@ export async function forked(lanes: RelayLanes, child: Spawned, c: RemoteLane): 
 export async function execFromFork(
   lanes: RelayLanes,
   child: Spawned,
-  forkKey: bigint,
+  forkKey: number,
   path: ClonePath,
 ): Promise<{ readonly identity: VfsIdentity; readonly slot: number }> {
-  const successorContext = lanes.sharedFs.createIdentity().contextKey
+  const successorContextKey = lanes.sharedFs.createIdentity().contextKey
   const slot = endpointSlot(
     await child.kernel.stageContext({
       parentContextKey: forkKey,
-      childContext: successorContext,
+      childContextKey: successorContextKey,
       sameTask: true,
       // The child's import moved its slot to the guest fd it binds.
       ...(path === ClonePath.EXACT ? { sourceFds: [CHILD_FD] } : { endpointFds: [CHILD_FD] }),
     }),
   )
   const attached = await lanes.sharedFs.attachSpawned(child.identity, {
-    contextKey: successorContext,
+    contextKey: successorContextKey,
     cloned: true,
-    parentContextKey: Number(forkKey),
+    parentContextKey: forkKey,
     parentCaller: child.identity.caller,
     task: { taskPid: FORK_PID },
     retiresChildContextKey: forkKey,

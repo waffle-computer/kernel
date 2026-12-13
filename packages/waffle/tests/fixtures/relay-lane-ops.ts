@@ -39,6 +39,8 @@ export const RelayLaneOp = {
    * flags (`F_GETFL`).
    */
   FDSTAT: "fdstat",
+  SET_FLAGS: "set-flags",
+  SET_RIGHTS: "set-rights",
   /** Set close-on-exec on `fd`, as `fcntl(F_SETFD, FD_CLOEXEC)` does: the errno. */
   CLOEXEC: "cloexec",
   /** A terminal ioctl `request` with `payload` as its input: the result and any output bytes. */
@@ -112,8 +114,10 @@ export const RelayControl = {
    * makes found nothing to move and is about to wait. A test whose thread is blocked waits on it.
    */
   SERVED: 2,
+  ENDPOINT_IO: 3,
+  FCNTL_FD: 4,
 } as const
-export const RELAY_CONTROL_BYTES = 12
+export const RELAY_CONTROL_BYTES = 5 * Int32Array.BYTES_PER_ELEMENT
 
 /** The base rights of a relay test pipe's read and write ends. */
 export const PIPE_READ_RIGHTS = RIGHT_FD_READ | RIGHT_POLL_FD_READWRITE

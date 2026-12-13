@@ -98,8 +98,8 @@ async function createKernelEnv(options?: {
    */
   const stageExec = (parent: number, child: number) =>
     processTable.stageContext({
-      parentContext: parent,
-      childContext: child,
+      parentContextKey: parent,
+      childContextKey: child,
       sameTask: true,
       dropCloexec: true,
       port: 0,
@@ -434,20 +434,20 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       const callerA: CallerContext = { contextKey: 7, uid: 0, gid: 0, umask: 0o022 }
       const callerB: CallerContext = { contextKey: 9, uid: 0, gid: 0, umask: 0o022 }
       const ctxA = env.processTable.createProcess({
-        context: 7,
+        contextKey: 7,
         task: { taskPid: 100 },
         caller: callerA,
         slotTable: slotsA,
       })
       const ctxB = env.processTable.createProcess({
-        context: 9,
+        contextKey: 9,
         task: { taskPid: 101 },
         caller: callerB,
       })
 
       expect(ctxA.taskPid).toBe(100)
       expect(ctxB.taskPid).toBe(101)
-      expect(env.processTable.getByContextKey(ctxA.contextKey)).toBe(ctxA)
+      expect(env.processTable.getProcess(ctxA.contextKey)).toBe(ctxA)
 
       const clientA = env.attachClient(callerA)
       const clientB = env.attachClient(callerB)
@@ -539,7 +539,7 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       ctxA2.fds.attachSlotTable(slotsA2)
       expect(ctxA2.taskPid).toBe(100)
       expect(ctxA2.contextKey).not.toBe(ctxA.contextKey)
-      expect(env.processTable.getByContextKey(ctxA2.contextKey)).toBe(ctxA2)
+      expect(env.processTable.getProcess(ctxA2.contextKey)).toBe(ctxA2)
       expect(ctxA2.fds.get(fdLock)).toBeDefined()
       expect(ctxA2.fds.get(fdTty)).toBeDefined()
       expect(readSharedSlot(slotsA2.cells, fdTty)?.endpointId).toBe(55)
@@ -552,7 +552,7 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       // inherited descriptors' taskPid=100 record locks!
       await env.processTable.retireContext(7)
       expect(env.processTable.getProcess(7)).toBeUndefined()
-      expect(env.processTable.getByContextKey(ctxA.contextKey)).toBeUndefined()
+      expect(env.processTable.getProcess(ctxA.contextKey)).toBeUndefined()
       expect(readSharedSlot(slotsA.cells, fdLock)).toBeUndefined()
       expect(sockCloexecOfd.isClosed).toBe(true)
       expect(ttyOfd.isClosed).toBe(false)
@@ -632,7 +632,7 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       // A supplied ProcessFdTable must agree with the context's task lock owner.
       expect(() =>
         env.processTable.createProcess(
-          { context: 12, task: { taskPid: 700 } },
+          { contextKey: 12, task: { taskPid: 700 } },
           new ProcessFdTable(env.engine.locks, { lockOwnerPid: 12 }),
         ),
       ).toThrow(VfsErrnoError)
@@ -640,7 +640,7 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
 
       const customFds = new ProcessFdTable(env.engine.locks, { lockOwnerPid: 713 })
       const derivedProc = env.processTable.createProcess(
-        { context: 13, task: { taskPid: 713 } },
+        { contextKey: 13, task: { taskPid: 713 } },
         customFds,
       )
       expect(derivedProc.taskPid).toBe(713)
@@ -687,9 +687,9 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
     const unregister = pinRegistry.register(70, pinWords, 0)
     try {
       const slots = makeSlotTable(16)
-      env.processTable.createProcess({ context: 70, task: { taskPid: 700 } })
+      env.processTable.createProcess({ contextKey: 70, task: { taskPid: 700 } })
       const child = env.processTable.createProcess({
-        context: 71,
+        contextKey: 71,
         task: { taskPid: 701 },
         slotTable: slots,
       })
@@ -699,41 +699,41 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
         pinSharedSlot(slots.cells, pipeFd, pinWords, 0, SlotKind.PIPE, SlotAccess.WRITE),
       ).toBeDefined()
 
-      // Pre-retiring an unused context PID fences both exec staging and createProcess.
+      // Pre-retiring an unused key fences both exec staging and createProcess.
       await env.processTable.retireContext(99)
       await expect(env.stageExec(70, 99)).rejects.toThrow(VfsErrnoError)
-      expect(() => env.processTable.createProcess({ context: 99 })).toThrow(VfsErrnoError)
+      expect(() => env.processTable.createProcess({ contextKey: 99 })).toThrow(VfsErrnoError)
 
-      let listenerRetirePid: Promise<void> | undefined
-      let listenerRetireKey: Promise<void> | undefined
-      const unsub = env.processTable.onProcessExit((exitedPid) => {
-        if (exitedPid !== 71) return
-        listenerRetirePid = env.processTable.retireContext(71)
-        listenerRetireKey = env.processTable.retireContextByKey(child.contextKey)
+      let listenerFence: Promise<void> | undefined
+      let listenerStage: Promise<void> | undefined
+      const unsub = env.processTable.onProcessExit((exitedKey) => {
+        if (exitedKey !== 71) return
+        listenerFence = env.processTable.retireContext(71)
+        listenerStage = env.processTable.retireStagedContext(child.contextKey)
       })
 
       let retire1Done = false
       let retire2Done = false
-      let listenerRetirePidDone = false
-      let listenerRetireKeyDone = false
+      let listenerFenceDone = false
+      let listenerStageDone = false
       let exitAllDone = false
       const retire1 = env.processTable.retireContext(71).then(() => {
         retire1Done = true
       })
       unsub()
-      const listenerPidDone = listenerRetirePid!.then(() => {
-        listenerRetirePidDone = true
+      const fenceDone = listenerFence!.then(() => {
+        listenerFenceDone = true
       })
-      const listenerKeyDone = listenerRetireKey!.then(() => {
-        listenerRetireKeyDone = true
+      const stageDone = listenerStage!.then(() => {
+        listenerStageDone = true
       })
       // Immediately fenced: lookup hides it, ensureProcess and createProcess refuse recreation.
       expect(env.processTable.getProcess(71)).toBeUndefined()
-      expect(env.processTable.getByContextKey(child.contextKey)).toBeUndefined()
+      expect(env.processTable.getProcess(child.contextKey)).toBeUndefined()
       expect(() =>
         env.processTable.ensureProcess({ contextKey: 71, uid: 0, gid: 0, umask: 0o022 }),
       ).toThrow(VfsErrnoError)
-      expect(() => env.processTable.createProcess({ context: 71 })).toThrow(VfsErrnoError)
+      expect(() => env.processTable.createProcess({ contextKey: 71 })).toThrow(VfsErrnoError)
 
       // Listener joins, repeated retireContext, and exitAll must ALL wait for the pin.
       const retire2 = env.processTable.retireContext(71).then(() => {
@@ -746,25 +746,25 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       await new Promise((resolve) => setTimeout(resolve, 15))
       expect(retire1Done).toBe(false)
       expect(retire2Done).toBe(false)
-      expect(listenerRetirePidDone).toBe(false)
-      expect(listenerRetireKeyDone).toBe(false)
+      expect(listenerFenceDone).toBe(false)
+      expect(listenerStageDone).toBe(false)
       expect(exitAllDone).toBe(false)
       expect(drops).toHaveLength(0)
 
       unpinSharedSlot(pinWords, 0)
-      await Promise.all([retire1, retire2, listenerPidDone, listenerKeyDone, exitAllPromise])
+      await Promise.all([retire1, retire2, fenceDone, stageDone, exitAllPromise])
       expect(retire1Done).toBe(true)
       expect(retire2Done).toBe(true)
-      expect(listenerRetirePidDone).toBe(true)
-      expect(listenerRetireKeyDone).toBe(true)
+      expect(listenerFenceDone).toBe(true)
+      expect(listenerStageDone).toBe(true)
       expect(exitAllDone).toBe(true)
       expect(drops).toHaveLength(1)
       expect(drops[0]?.endpointId).toBe(303)
 
-      // Ordinary exitProcess followed by listener retireContext + retireContextByKey must also join the pin.
+      // Ordinary exitProcess followed by listener retireContext + retireStagedContext must also join the pin.
       const exitChildSlots = makeSlotTable(16)
       const exitChild = env.processTable.createProcess({
-        context: 72,
+        contextKey: 72,
         task: { taskPid: 702 },
         slotTable: exitChildSlots,
       })
@@ -781,39 +781,39 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
         ),
       ).toBeDefined()
 
-      let exitJoinedByPid: Promise<void> | undefined
-      let exitJoinedByKey: Promise<void> | undefined
-      const unsubExit = env.processTable.onProcessExit((exitedPid) => {
-        if (exitedPid !== 72) return
-        exitJoinedByPid = env.processTable.retireContext(72)
-        exitJoinedByKey = env.processTable.retireContextByKey(exitChild.contextKey)
+      let exitJoinedByFence: Promise<void> | undefined
+      let exitJoinedByStage: Promise<void> | undefined
+      const unsubExit = env.processTable.onProcessExit((exitedKey) => {
+        if (exitedKey !== 72) return
+        exitJoinedByFence = env.processTable.retireContext(72)
+        exitJoinedByStage = env.processTable.retireStagedContext(exitChild.contextKey)
       })
 
       let exitDone = false
-      let exitJoinedPidDone = false
-      let exitJoinedKeyDone = false
+      let exitFenceDone = false
+      let exitStageDone = false
       const exitFirst = env.processTable.exitProcess(72).then(() => {
         exitDone = true
       })
       unsubExit()
-      const exitPidTrack = exitJoinedByPid!.then(() => {
-        exitJoinedPidDone = true
+      const exitFenceTrack = exitJoinedByFence!.then(() => {
+        exitFenceDone = true
       })
-      const exitKeyTrack = exitJoinedByKey!.then(() => {
-        exitJoinedKeyDone = true
+      const exitStageTrack = exitJoinedByStage!.then(() => {
+        exitStageDone = true
       })
 
       await new Promise((resolve) => setTimeout(resolve, 15))
       expect(exitDone).toBe(false)
-      expect(exitJoinedPidDone).toBe(false)
-      expect(exitJoinedKeyDone).toBe(false)
+      expect(exitFenceDone).toBe(false)
+      expect(exitStageDone).toBe(false)
       expect(drops).toHaveLength(1)
 
       unpinSharedSlot(pinWords, 0)
-      await Promise.all([exitFirst, exitPidTrack, exitKeyTrack])
+      await Promise.all([exitFirst, exitFenceTrack, exitStageTrack])
       expect(exitDone).toBe(true)
-      expect(exitJoinedPidDone).toBe(true)
-      expect(exitJoinedKeyDone).toBe(true)
+      expect(exitFenceDone).toBe(true)
+      expect(exitStageDone).toBe(true)
       expect(drops).toHaveLength(2)
       expect(drops[1]?.endpointId).toBe(304)
     } finally {
@@ -832,14 +832,14 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
     const pinWords = makePinBuffer(1)
     const unregister = pinRegistry.register(80, pinWords, 0)
     try {
-      for (const [pid, endpointId, mode] of [
+      for (const [contextKey, endpointId, mode] of [
         [81, 401, "exit"],
         [82, 402, "retire"],
       ] as const) {
         const slots = makeSlotTable(16)
         const proc = env.processTable.createProcess({
-          context: pid,
-          task: { taskPid: pid * 10 },
+          contextKey,
+          task: { taskPid: contextKey * 10 },
           slotTable: slots,
         })
         const pipe = new CanonicalOfd({ kind: "pipe-end", endpointId, direction: "write" })
@@ -850,14 +850,16 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
         // The close commits at once; its last-reference reclamation waits for the sibling pin.
         proc.fds.close(fd)
         const released =
-          mode === "exit" ? env.processTable.exitProcess(pid) : env.processTable.retireContext(pid)
-        const done = released.then(() => events.push(`${mode} ${pid}`))
+          mode === "exit"
+            ? env.processTable.exitProcess(contextKey)
+            : env.processTable.retireContext(contextKey)
+        const done = released.then(() => events.push(`${mode} ${contextKey}`))
         await new Promise((resolve) => setTimeout(resolve, 15))
         expect(events).toEqual([])
 
         unpinSharedSlot(pinWords, 0)
         await done
-        expect(events).toEqual([`drop ${endpointId}`, `${mode} ${pid}`])
+        expect(events).toEqual([`drop ${endpointId}`, `${mode} ${contextKey}`])
         events.length = 0
       }
     } finally {
@@ -872,7 +874,7 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       const parentSlots = makeSlotTable(32)
       const parentCaller: CallerContext = { contextKey: 50, uid: 0, gid: 0, umask: 0o022 }
       const parent = env.processTable.createProcess({
-        context: 50,
+        contextKey: 50,
         caller: parentCaller,
         slotTable: parentSlots,
       })
@@ -916,7 +918,7 @@ describe("D1a-1: shared slot table, pin-word last-close scan, task lock owner, f
       expect(dec.decode(await env.processTable.getcwd(52))).toBe("/workspace/nested")
 
       // Live F_GETLK on spawnProcess, claimSpawned("create"), and enterForkChild reports explicit taskPid
-      // (501 / 502 / 504), not VFS context PID (51 / 52 / 54), and clears on close/exit.
+      // (501 / 502 / 504), not VFS context key (51 / 52 / 54), and clears on close/exit.
       const child51Client = env.attachClient({ contextKey: 51, uid: 0, gid: 0, umask: 0o022 })
       const child52Client = env.attachClient(child52Caller)
       await child51Client.fcntlLock(0, {

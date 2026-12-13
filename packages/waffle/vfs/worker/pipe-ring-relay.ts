@@ -67,6 +67,7 @@ export type PipeRelayTarget = InstalledPipeTarget | AdoptedPipeTarget
 export interface RelayReply {
   readonly res: bigint
   readonly replyBytes: number
+  readonly replyFlags?: number
 }
 
 /** The page no longer serves a pipe whose ring reference the kernel must release. */

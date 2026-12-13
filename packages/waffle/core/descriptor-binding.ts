@@ -68,9 +68,18 @@ export function resourceNodeKind(resource: Resource): "file" | "directory" | "so
   if (resource.kind === NodeKinds.SOCKET) return "socket"
   return "file"
 }
+export function isCharacterDevice(resource: Extract<Resource, { kind: "file" }>): boolean {
+  return objectHasOwn(resource, "characterDevice") && resource.characterDevice === true
+}
 export function resourceWithHandle(resource: Resource, handle: FileHandle): Resource {
   if (resource.kind === NodeKinds.FILE) {
-    return { kind: NodeKinds.FILE, handle, append: resource.append, fdflags: resource.fdflags }
+    return {
+      kind: NodeKinds.FILE,
+      handle,
+      append: resource.append,
+      fdflags: resource.fdflags,
+      characterDevice: isCharacterDevice(resource),
+    }
   }
   if (resource.kind === NodeKinds.DIRECTORY) return { kind: NodeKinds.DIRECTORY, handle }
   if (resource.withHandle) return resource.withHandle(handle)
@@ -146,6 +155,28 @@ export function bindFailure(bound: number): Error {
   if (bound === -EMFILE) return new RangeError("descriptor table is full")
   if (bound === -ENFILE) return new FilesystemError(ENFILE, "kernel open file limit reached")
   return new ErrorConstructor(`kernel descriptor bind failed (${bound})`)
+}
+
+/** Record the slot identity a binding is bound to; its grant cache starts stale. */
+export function syncBindingSnapshot(
+  binding: Binding,
+  snapshot: SlotCacheSnapshot | undefined,
+): void {
+  if (!snapshot) {
+    binding.slotGen = undefined
+    binding.slotDescId = undefined
+    binding.slotIncarnation = undefined
+    binding.slotKind = undefined
+    binding.endpointId = undefined
+    binding.slotAccess = undefined
+    return
+  }
+  binding.slotGen = GRANT_STALE
+  binding.slotDescId = snapshot.descId
+  binding.slotIncarnation = snapshot.slotIncarnation
+  binding.slotKind = snapshot.slotKind
+  binding.endpointId = snapshot.endpointId
+  binding.slotAccess = snapshot.access
 }
 
 /**

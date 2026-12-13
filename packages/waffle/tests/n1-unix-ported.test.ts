@@ -1,4 +1,8 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { describe, expect, onTestFinished, spyOn, test } from "bun:test"
+import { readdirSync } from "node:fs"
+import { nodeWorkers } from "../adapter/node-workers.js"
+import { makeHostScratch } from "./support/host-tree.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import type { KernelSocketEndpoint } from "../browser/net/endpoints.js"
 import {
   encodeWireSockAddr,
@@ -22,6 +26,7 @@ import {
   EINVAL,
   EMFILE,
   ENOENT,
+  EPERM,
   EPIPE,
   SUCCESS,
 } from "../core/control/errno.js"
@@ -161,6 +166,47 @@ async function runPlainStreamParity(
   expect(got.read).toBe(8)
   expect(dec.decode(got.data)).toBe("sock-msg")
 }
+
+test.skipIf(process.platform !== "linux")(
+  "a guest pathname bind on a Linux host mount returns EPERM and leaves the socket unbound",
+  async () => {
+    const scratch = makeHostScratch()
+    onTestFinished(scratch.remove)
+    const workers = nodeWorkers()
+    const h = await createNetHarness({ filesystemWorker: workers.fs })
+    try {
+      const mount = await h.fs.mounts.mount({ type: "host", at: "/work", hostPath: scratch.path })
+      await h.fs.writeFile("/work/regular", "writable")
+      const guest = await h.spawnWorker()
+      const { errno, fd } = await guest.call<{ errno: number; fd: number }>({
+        op: "socket",
+        domain: NET_DOMAIN_UNIX,
+        type: NET_TYPE_STREAM,
+        protocol: NET_PROTO_DEFAULT,
+      })
+      expect(errno).toBe(SUCCESS)
+      const bind = (path: string) =>
+        guest.call<{ errno: number }>({ op: "bind", fd, addr: unixAddr(path) })
+      const hostPath = "/work/service.sock"
+      expect((await bind(hostPath)).errno).toBe(EPERM)
+      expect(await h.fs.lookup(hostPath)).toBeUndefined()
+      expect(readdirSync(scratch.path)).toEqual(["regular"])
+
+      // The same socket can still bind a pathname on the memory filesystem.
+      const memoryPath = "/tmp/service.sock"
+      expect((await bind(memoryPath)).errno).toBe(SUCCESS)
+      expect((await h.fs.lookup(memoryPath))?.kind).toBe("socket")
+      expect(await guest.call({ op: "close", fd })).toEqual({ errno: SUCCESS })
+      expect(await h.fs.remove(memoryPath)).toBe(true)
+      await h.fs.mounts.unmount(mount.id)
+    } finally {
+      await h.dispose()
+      await workers.exited()
+    }
+    expect(workers.running).toBe(0)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
 describe("Ported AF_UNIX stream invariants on live N1 socket engine", () => {
   test("plain stream write -> poll_oneoff(FD_READ) -> read parity across same-worker and sibling-worker routes", async () => {

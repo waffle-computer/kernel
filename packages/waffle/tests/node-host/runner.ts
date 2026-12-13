@@ -12,7 +12,9 @@ import { createRuntime, type Runtime, type RuntimeOptions } from "@waffle-os/run
 import { NodeWorker, nodeWorkers, type NodeWorkers } from "@waffle-os/runtime/adapter/node"
 import { processGroupFailures, runProcessGroupScenarios } from "../fixtures/process-groups-e2e.js"
 import { runTtyScenarios, ttyFailures } from "../fixtures/tty-e2e.js"
+import { hostMount, runHostFixture, hostFixtureName } from "./host-directory.js"
 import {
+  hostCwdCases,
   NODE_HOST_CASES,
   NODE_HOST_GUESTS,
   NODE_HOST_LIBC_OPTION,
@@ -410,6 +412,12 @@ async function runCase(id: NodeHostCase, directory: string): Promise<string[]> {
       return workerScope()
     case "first-spawn-loads-process-code":
       return firstSpawn(await command())
+    case "host-mount": {
+      await within(Promise.all(hosts.map((host) => host.exited())), "previous filesystem workers")
+      const guests = await command()
+      const runtime = createRuntime({ filesystem: { storage: "memory" }, workers: workers() })
+      return within(hostMount(runtime, guests.exit130!), "host mount")
+    }
     case "program-output":
       return programOutput(await command())
     case "process-groups":
@@ -469,6 +477,15 @@ async function libcMain(directory: string): Promise<void> {
   const encoded = await readFile(join(directory, NODE_HOST_GUESTS.libc), "utf8")
   const fixtures = JSON.parse(encoded) as readonly NodeHostLibcFixture[]
   for (const fixture of fixtures) await report(fixture.name, () => libcFixture(fixture))
+  for (const id of hostCwdCases) {
+    await report(id, async () => {
+      const fixture = fixtures.find((item) => item.name === hostFixtureName(id))
+      if (!fixture) throw new Error(`Missing fixture for ${id}`)
+      const source = Uint8Array.from(Buffer.from(fixture.wasm, "base64"))
+      const runtime = await guestRuntime(workers(), { [`/${fixture.name}`]: source })
+      return runHostFixture(runtime, fixture, id, LIBC_DEADLINE_MS)
+    })
+  }
   await report(NODE_HOST_LIBC_RELEASE, workerRelease)
 }
 

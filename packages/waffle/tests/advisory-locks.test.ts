@@ -1,7 +1,13 @@
 import * as fc from "@shaulavo/standards/dist/fast-check.js"
 import { closeProcess } from "./fixtures/dispatcher-probes.js"
 import { mountDefaultEphemeral } from "./fixtures/ephemeral-mounts.js"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, onTestFinished, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { nodeWorkers } from "../adapter/node-workers.js"
+import { createRuntime } from "../runtime.js"
+import { makeHostScratch } from "./support/host-tree.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { Wasi } from "../core/index.js"
 import {
@@ -597,6 +603,78 @@ describe("VfsLockManager semantics", () => {
     expect(await waiter.promise).toBe(Errno.EINTR)
   })
 })
+
+test.skipIf(process.platform !== "linux")(
+  "guest flock and POSIX locks share a Linux host inode across a Waffle bind",
+  async () => {
+    const scratch = makeHostScratch()
+    onTestFinished(scratch.remove)
+    const workers = nodeWorkers()
+    const runtime = createRuntime({ workers })
+    const guests: GuestWorkerHandle[] = []
+    try {
+      writeFileSync(join(scratch.path, "shared"), "a")
+      writeFileSync(join(scratch.path, "other"), "b")
+      const mount = await runtime.mounts.mount({
+        type: "host",
+        hostPath: scratch.path,
+        at: "/work",
+      })
+      await runtime.filesystem.mkdirp("/alias")
+      const source = await runtime.filesystem.root("/work")
+      let bind
+      try {
+        bind = await runtime.mounts.bind(source, "/alias", { readOnly: false })
+      } finally {
+        await source.close()
+      }
+
+      const owner = await launchLockWorker(runtime.filesystem.fork())
+      guests.push(owner)
+      const peer = await launchLockWorker(runtime.filesystem.fork())
+      guests.push(peer)
+      const original = await owner.open("work/shared")
+      const another = await owner.open("alias/shared")
+      const rival = await peer.open("alias/shared")
+      const unrelated = await peer.open("alias/other")
+      const exclusive = LOCK_EX | LOCK_NB
+      const record = (fd: number) => peer.lock(fd, F_SETLK, F_WRLCK, 0, 1)
+
+      expect(await owner.flock(original, exclusive)).toBe(0)
+      expect(await owner.lock(original, F_SETLK, F_WRLCK, 0, 1)).toEqual({ errno: 0 })
+      expect(await owner.flock(another, exclusive)).toBe(EAGAIN)
+      expect(await owner.lock(another, F_GETLK, F_WRLCK, 0, 1)).toMatchObject({
+        errno: 0,
+        conflict: { type: F_UNLCK },
+      })
+      expect(await peer.flock(rival, exclusive)).toBe(EAGAIN)
+      expect(await record(rival)).toEqual({ errno: EAGAIN })
+      expect(await peer.flock(unrelated, exclusive)).toBe(0)
+      expect(await record(unrelated)).toEqual({ errno: 0 })
+
+      // Closing another open of the same inode releases the process lock alone.
+      expect(await owner.close(another)).toBe(0)
+      expect(await record(rival)).toEqual({ errno: 0 })
+      expect(await peer.flock(rival, exclusive)).toBe(EAGAIN)
+      expect(await owner.close(original)).toBe(0)
+      expect(await peer.flock(rival, exclusive)).toBe(0)
+      expect(await peer.close(rival)).toBe(0)
+      expect(await peer.close(unrelated)).toBe(0)
+      for (const guest of guests) {
+        await guest.call({ op: "dispose" })
+        await runtime.filesystem.quiesce(guest.identity)
+      }
+      await runtime.mounts.unmount(bind.id)
+      await runtime.mounts.unmount(mount.id)
+    } finally {
+      for (const guest of guests) guest.terminate()
+      await runtime.dispose()
+      await workers.exited()
+    }
+    expect(workers.running).toBe(0)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
 describe("runtime_fs advisory locks over the VFS WASI adapter", () => {
   test("fd_flock and fd_lock work with dup, rights, whence, negative len, invalid ops, and unlink", async () => {
@@ -1299,7 +1377,7 @@ async function createKernelHarness() {
     const caller: CallerContext = { contextKey: pid, uid: 0, gid: 0, umask: 0o022 }
     if (options?.taskPid !== undefined && !processTable.getProcess(pid)) {
       processTable.createProcess({
-        context: pid,
+        contextKey: pid,
         task: { taskPid: options.taskPid },
         caller,
       })
@@ -1332,8 +1410,8 @@ async function createKernelHarness() {
    */
   const stageExec = (parent: number, child: number) =>
     processTable.stageContext({
-      parentContext: parent,
-      childContext: child,
+      parentContextKey: parent,
+      childContextKey: child,
       sameTask: true,
       dropCloexec: true,
       port: 0,
@@ -1371,7 +1449,7 @@ test("POSIX record locks survive exec for inherited descriptors, release for CLO
     await h.stageExec(110, 111)
     const successor = h.spawnLane(111)
     h.processTable.publishProcess(111)
-    await h.processTable.retireContextByKey(predecessorKey)
+    await h.processTable.retireStagedContext(predecessorKey)
     // The successor holds the inherited descriptor and not the CLOEXEC one.
     expect(await errnoOf(successor.fstat(cloexecFd))).toBe(Errno.EBADF)
     expect(await errnoOf(successor.fstat(keepFd))).toBe(0)
@@ -1427,7 +1505,7 @@ test("I5 & I14: staged exec successor shares taskPid lock ownership across conte
 
     // Pre-commit rollback of a staged successor must drop zero taskPid locks on the predecessor.
     const aborted = await h.stageExec(410, 411)
-    await h.processTable.retireContextByKey(aborted.childContextKey)
+    await h.processTable.retireStagedContext(aborted.childContextKey)
     expect(await errnoOf(rival.fcntlLock(rivalKeepFd, writeLock))).toBe(Errno.EAGAIN)
     expect(await errnoOf(rival.fcntlLock(rivalCloexecFd, writeLock))).toBe(Errno.EAGAIN)
 
@@ -1437,7 +1515,7 @@ test("I5 & I14: staged exec successor shares taskPid lock ownership across conte
     expect(h.processTable.requireProcess(412).taskPid).toBe(taskPid)
     const successor = h.spawnLane(412)
     h.processTable.publishProcess(412)
-    await h.processTable.retireContextByKey(prevContextKey)
+    await h.processTable.retireStagedContext(prevContextKey)
 
     // Predecessor's FD_CLOEXEC lock released; inherited lock survived under stable taskPid=410 (not context pid 412).
     expect(await errnoOf(rival.fcntlLock(rivalCloexecFd, writeLock))).toBe(0)

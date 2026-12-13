@@ -150,7 +150,7 @@ export class TestVfs extends VfsWasiFileSystem {
     const instanceId = nextInstanceId++
     const uid = options.uid ?? DEFAULT_UID
     const laneId = instanceId
-    const context = instanceId
+    const contextKey = instanceId
     const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
     const slotTable = new SharedArrayBuffer(VFS_SLOT_TABLE_BYTES)
     Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
@@ -162,7 +162,7 @@ export class TestVfs extends VfsWasiFileSystem {
         instanceId,
         backend: options.backend,
         laneId,
-        context,
+        contextKey,
         sab,
         slotTable,
         ...(options.ttyTable ? { ttyTable: options.ttyTable } : {}),
@@ -178,7 +178,7 @@ export class TestVfs extends VfsWasiFileSystem {
       slotTable,
       doorbellPort: channel.port2,
       ownerEpoch: 1,
-      caller: { uid, gid: uid, groups: [], contextKey: context, umask: 0 },
+      caller: { uid, gid: uid, groups: [], contextKey, umask: 0 },
     })
     super(client, options)
     this.instanceId = instanceId
@@ -338,7 +338,7 @@ export function connectTestVfsIdentity(
         instanceId,
         backend,
         laneId: identity.laneId,
-        context: identity.contextKey,
+        contextKey: identity.contextKey,
         sab: identity.sab,
         slotTable: identity.slotTable,
         ...(park ? { park } : {}),
@@ -352,7 +352,7 @@ export function connectTestVfsIdentity(
         type: "attach-lane",
         instanceId,
         laneId: identity.laneId,
-        context: identity.contextKey,
+        contextKey: identity.contextKey,
         sab: identity.sab,
         slotTable: identity.slotTable,
         ...(cwd !== undefined ? { cwd } : {}),
@@ -470,11 +470,11 @@ export async function reserveTestVfsSuccessor(
     {
       type: "stage-successor",
       instanceId,
-      sourceContext: source.contextKey,
+      sourceContextKey: source.contextKey,
       selection,
       ...(task ? { task } : {}),
       laneId: identity.laneId,
-      context: identity.contextKey,
+      contextKey: identity.contextKey,
       sab: identity.sab,
       slotTable: identity.slotTable,
       ...(cwd !== undefined ? { cwd } : {}),
@@ -505,7 +505,7 @@ export async function reserveTestVfsSuccessor(
   const staged: ReservedSuccessor = {
     populate: () =>
       ask<ExecSnapshot | undefined>(
-        { type: "populate-exec", instanceId, context: identity.contextKey },
+        { type: "populate-exec", instanceId, contextKey: identity.contextKey },
         [],
       ),
     identity,
@@ -515,11 +515,11 @@ export async function reserveTestVfsSuccessor(
       getSharedWorker().postMessage({
         type: "publish-process",
         instanceId,
-        context: identity.contextKey,
+        contextKey: identity.contextKey,
       }),
     rollback: async () => {
       revokeVfsIdentity(identity)
-      await ask({ type: "exit-process", instanceId, context: identity.contextKey }, [])
+      await ask({ type: "exit-process", instanceId, contextKey: identity.contextKey }, [])
       dispose()
     },
   }

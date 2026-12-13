@@ -1,3 +1,4 @@
+import type { ContextKey } from "../vfs/types.js"
 import type { OwnedKernelInit } from "../vfs/worker/protocol.js"
 import { reservationUpdates, runtimeBudgetBytes } from "../memory/runtime-budget.js"
 import { allocateSharedControl } from "../memory/control.js"
@@ -187,7 +188,7 @@ export class FilesystemBuffers {
  * back once its Workers have physically stopped.
  */
 export class ContextLaneCharges {
-  private readonly byContext = new Map<number, ChargedLanes>()
+  private readonly byContext = new Map<ContextKey, ChargedLanes>()
   /**
    * Contexts whose lanes left the runtime through a public handle. Their lanes, and an exec
    * successor's, keep their charges until their own receipts.
@@ -209,13 +210,13 @@ export class ContextLaneCharges {
     return this.lanesHandedOut
   }
 
-  get(context: number): ChargedLanes | undefined {
-    return this.byContext.get(context)
+  get(contextKey: ContextKey): ChargedLanes | undefined {
+    return this.byContext.get(contextKey)
   }
 
   /** `context` was exposed through a public handle. */
-  exposed(context: number): boolean {
-    return this.exposedContexts.has(context)
+  exposed(contextKey: ContextKey): boolean {
+    return this.exposedContexts.has(contextKey)
   }
 
   /** Record `identity`'s lane charge, and its context's slot table charge if it has none yet. */
@@ -239,12 +240,12 @@ export class ContextLaneCharges {
     }
   }
 
-  canRefund(context: number): boolean {
+  canRefund(contextKey: ContextKey): boolean {
     return (
       !this.lanesHandedOut &&
-      !this.exposedContexts.has(context) &&
-      !this.postedContexts.has(context) &&
-      !this.byContext.get(context)?.exposed
+      !this.exposedContexts.has(contextKey) &&
+      !this.postedContexts.has(contextKey) &&
+      !this.byContext.get(contextKey)?.exposed
     )
   }
 
@@ -260,8 +261,8 @@ export class ContextLaneCharges {
    * page wrappers can be collected; lift the guest-mapping hold only when the guest itself is
    * detached (`guestStopped`), never on a kernel attach refusal alone.
    */
-  unpin(context: number, laneId: number, guestStopped: boolean): void {
-    const charged = this.byContext.get(context)
+  unpin(contextKey: ContextKey, laneId: number, guestStopped: boolean): void {
+    const charged = this.byContext.get(contextKey)
     if (!charged) return
     const entry = charged.lanes.get(laneId)
     if (entry) {
@@ -270,10 +271,10 @@ export class ContextLaneCharges {
         entry.deferred = false
         entry.charge.undefer()
       }
-      if (guestStopped && !this.canRefund(context)) charged.lanes.delete(laneId)
+      if (guestStopped && !this.canRefund(contextKey)) charged.lanes.delete(laneId)
     }
     if (charged.lanes.size === 0 && !charged.slotTable && !charged.kernel) {
-      this.byContext.delete(context)
+      this.byContext.delete(contextKey)
     }
   }
 
@@ -286,10 +287,10 @@ export class ContextLaneCharges {
   }
 
   /** `context`'s lane was posted to an embedder's kernel Worker, which keeps it. */
-  postedToEmbedder(context: number): void {
-    const charged = this.byContext.get(context)
+  postedToEmbedder(contextKey: ContextKey): void {
+    const charged = this.byContext.get(contextKey)
     if (charged) charged.exposed = true
-    this.postedContexts.add(context)
+    this.postedContexts.add(contextKey)
   }
 
   /** Every lane is reachable from embedder code from now on; false if that was already so. */
@@ -304,9 +305,9 @@ export class ContextLaneCharges {
   }
 
   /** `context`'s lanes, later ones included, keep their charges until their receipts. */
-  expose(context: number): void {
-    this.exposedContexts.add(context)
-    const charged = this.byContext.get(context)
+  expose(contextKey: ContextKey): void {
+    this.exposedContexts.add(contextKey)
+    const charged = this.byContext.get(contextKey)
     if (!charged) return
     charged.exposed = true
     for (const lane of charged.lanes.values()) lane.charge.expose()
@@ -314,20 +315,20 @@ export class ContextLaneCharges {
   }
 
   /** Forget `context`'s charges and hand them back. */
-  takeCharges(context: number): ChargedLanes | undefined {
-    const charged = this.byContext.get(context)
-    this.byContext.delete(context)
+  takeCharges(contextKey: ContextKey): ChargedLanes | undefined {
+    const charged = this.byContext.get(contextKey)
+    this.byContext.delete(contextKey)
     return charged
   }
 
   /** Forget `context` entirely: its charges, and whether its lanes left the runtime. */
-  take(context: number): {
+  take(contextKey: ContextKey): {
     readonly charged: ChargedLanes | undefined
     readonly leftRuntime: boolean
   } {
-    const charged = this.takeCharges(context)
-    const exposed = this.exposedContexts.delete(context)
-    const posted = this.postedContexts.delete(context)
+    const charged = this.takeCharges(contextKey)
+    const exposed = this.exposedContexts.delete(contextKey)
+    const posted = this.postedContexts.delete(contextKey)
     return { charged, leftRuntime: this.lanesHandedOut || exposed || posted }
   }
 

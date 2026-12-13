@@ -94,8 +94,8 @@ async function kernelFixture(tmpfsBytes = 64 * 1024 * 1024) {
   }
 
   /** An async lane on this thread for context `context`. */
-  const lane = (context: number): VfsGuestClient => {
-    const caller: CallerContext = { contextKey: context, uid: 0, gid: 0, umask: 0o022 }
+  const lane = (contextKey: number): VfsGuestClient => {
+    const caller: CallerContext = { contextKey, uid: 0, gid: 0, umask: 0o022 }
     // One allocator names every lane, so a guest connection never reuses a lane id.
     const identity = allocateVfsIdentity({ allocator, ownerEpoch: 1, rootRevocation })
     const admitted = supervisor.registerExternalLane(identity.laneId, identity.sab)
@@ -310,6 +310,7 @@ test("an empty write preserves a stored file and its cursor, including with O_AP
     await lane.seek(fd, 1n, "set")
     const before = await lane.fstat(fd)
     expect(await lane.write(fd, new Uint8Array())).toBe(0)
+    expect(await lane.write(fd, new Uint8Array(), 10n)).toBe(0)
     expect(await lane.fstat(fd)).toEqual(before)
     expect(await lane.seek(fd, 0n, "current")).toBe(1n)
     await lane.closeFd(fd)
@@ -446,6 +447,7 @@ test("WASI append uses the atomic end offset, refreshes grown guest memory, and 
   expect(host.calls.fd_pwrite!(fd, 0, 1, 0n, 1024)).toBe(0)
   expect(appendCalls).toBe(1)
   expect(host.tell(fd)).toBe(12)
+  expect(host.tell(duplicate)).toBe(12)
   expect(await filesystem.readText("/shared")).toBe("Peedotherabc")
   expect(host.errors).toEqual([])
 })
@@ -589,6 +591,7 @@ test("a parked write stays invisible and lets empty writes finish before it comm
     const empty = new Uint8Array()
     expect(await lane.write(plain, empty)).toBe(0)
     expect(await lane.write(append, empty)).toBe(0)
+    expect(await lane.write(append, empty, 1n)).toBe(0)
     expect(await sibling.client.write(writers[0]!, empty)).toBe(0)
     expect(Atomics.load(gate, 0)).toBe(WriteGate.CLOSED)
   } finally {

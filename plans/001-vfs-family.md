@@ -435,16 +435,11 @@ each page at that dispose.
 
 ### Follow-up: one representation for a filesystem context key, 2026-12-10
 
-Status: Approved follow-up. Found in the review of PR 1274, which named every context key
-`contextKey` and left its representation alone. A context is one value stored two ways: the
-`number` drawn from the identity counter (`contextKey` on `VfsIdentity` and `CallerContext`,
-`context` on the kernel record) and a `bigint` built from it with `BigInt(context)`
-(`contextKey` on `FsContext`, `EnterForkChildResult`, fork resume, `ProcessContextRef`
-and the socket router). The counter is Int32 and `assertUnusedContext` stops reuse, so the bigint
-carries nothing the number does not, and `{ context } | { contextKey }` unions in
-`ExecutableCwdContext` and the owner's kernel retire target are two spellings of one record.
+Status: Complete. The filesystem allocator supplies one numeric `ContextKey` for each image.
+The process table, owner, dispatcher, socket router and Worker messages use that key directly.
+The authority lane checks keys before encoding and decoding them. Procfs widens the key only
+when it creates an inode version.
 
-Next step: a single `ContextKey` number type named `contextKey` everywhere. Delete the bigint
-field from those records, collapse each union to `{ contextKey }`, and widen to `bigint` only
-where a lane word encodes or decodes it (`arg0`, the retired child's key). That removes the
-`context` and `contextKey` naming split with the second representation.
+An allocation fence still prevents a late attach. Retiring an acknowledged stage joins its
+cleanup, including a failed release. A cwd lookup by `forkParentContextKey` still requires an
+active borrowed child. Task IDs, lane IDs and incarnations keep their separate roles.

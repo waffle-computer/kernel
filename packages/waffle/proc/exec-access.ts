@@ -1,3 +1,4 @@
+import type { ContextKey } from "../vfs/types.js"
 import { isCollectedProcess } from "./directory.js"
 import {
   EXEC_ACCESS_CELL,
@@ -237,13 +238,14 @@ export function createRegistryExecAccessBroker(options: {
   readonly registry: ExecutableRegistry
   active(sender: WorkerProcessTransport): boolean
   commandPrograms(sender: WorkerProcessTransport): CommandPrograms | undefined
-  filesystemContextKey(sender: WorkerProcessTransport): number
+  filesystemContextKey(sender: WorkerProcessTransport): ContextKey
 }): ExecAccessBroker {
   return new ExecAccessBroker({
     active: options.active,
     check: async (sender, path, cwd, active, signal, trackPendingVfs) => {
       const cwdArg = cwd === "" ? null : cwd
-      const cwdContext = cwd === "" ? { context: options.filesystemContextKey(sender) } : undefined
+      const cwdContext =
+        cwd === "" ? { contextKey: options.filesystemContextKey(sender) } : undefined
       await options.registry.check(
         path,
         cwdArg,

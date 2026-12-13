@@ -310,7 +310,7 @@ export class ForkPrecommitCache {
       registry: host.registry,
       executableName: host.executableName(senderPid, message.executable),
       commandPrograms: sender.hostPrograms ?? host.commandPrograms(rootPid),
-      cwdContext: { forkParentContext: fsIdentity.contextKey },
+      cwdContext: { forkParentContextKey: fsIdentity.contextKey },
       assertCoherent: host.assertCoherent,
       active: () => {
         if (host.suspended() || isRevoked(fsIdentity)) return false

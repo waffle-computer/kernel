@@ -1,3 +1,4 @@
+import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { exportsBySlot, selectForClone } from "./fd-selection.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -42,7 +43,7 @@ import {
   pipeEndResource,
   type EndpointSlotRequest,
   type PipeSlotsRequest,
-  type SharedCursorBinding,
+  type DescriptionCellBinding,
 } from "./endpoint-resource.js"
 import { boundEndpointGrant } from "./endpoint-grant.js"
 import { OfdResourceKind } from "./ofd-resource-kind.js"
@@ -125,6 +126,7 @@ export type CanonicalOfdResource =
        * its endpoint id (read for any end that can read), not everything it can do.
        */
       readonly fifo?: FifoEnd
+      readonly flags?: DescriptionCellBinding
     }
   | { readonly kind: "socket-end"; readonly endpointId: number; readonly datagram: boolean }
   | {
@@ -143,7 +145,7 @@ export type CanonicalOfdResource =
        * A synthetic file's shared cursor, by the id its installing lane published it under: the
        * kernel relays the file's cursor operations to it for a lane that cannot map it.
        */
-      readonly cursor?: SharedCursorBinding
+      readonly cursor?: DescriptionCellBinding
     }
 
 type DirectPlaneResourceKind = "pipe-end" | "socket-end" | "tty" | "device"
@@ -153,8 +155,8 @@ export interface LastRefDrop {
   readonly endpointId: number
   readonly descriptionId: bigint
   readonly slotDescId: number
-  /** A synthetic file's shared cursor, which nothing relays to once its description is gone. */
-  readonly cursor?: string
+  /** The page holds this cell until the last reference goes. */
+  readonly cellId?: string
 }
 
 export interface CanonicalOfdOptions {
@@ -201,6 +203,7 @@ function buildLastRefDrop(ofd: CanonicalOfd): LastRefDrop | undefined {
     return {
       kind: res.kind,
       endpointId: res.endpointId,
+      ...(res.kind === OfdResourceKind.PIPE_END && res.flags ? { cellId: res.flags.id } : {}),
       descriptionId: ofd.id,
       slotDescId: ofd.slotDescId,
     }
@@ -210,7 +213,7 @@ function buildLastRefDrop(ofd: CanonicalOfd): LastRefDrop | undefined {
     endpointId: res.deviceKind,
     descriptionId: ofd.id,
     slotDescId: ofd.slotDescId,
-    ...(res.cursor === undefined ? {} : { cursor: res.cursor.id }),
+    ...(res.cursor === undefined ? {} : { cellId: res.cursor.id }),
   }
 }
 
@@ -449,6 +452,7 @@ export interface SlotDescription {
    * (`O_NONBLOCK`) are the kernel description's, which every lane reads and sets.
    */
   readonly kernelStatus: boolean
+  readonly characterDevice: boolean
   /** A filesystem slot naming a directory. */
   readonly directory: boolean
   /** A filesystem slot whose description appends. */
@@ -997,7 +1001,7 @@ export class ProcessFdTable {
     right: bigint,
     anyOf: boolean,
   ):
-    | { readonly ofd: CanonicalOfd; readonly cursor: SharedCursorBinding; readonly unit: number }
+    | { readonly ofd: CanonicalOfd; readonly cursor: DescriptionCellBinding; readonly unit: number }
     | undefined {
     this.requireWasiRight(fd, incarnation, right, anyOf)
     const ofd = this.require(fd).ofd
@@ -1038,8 +1042,8 @@ export class ProcessFdTable {
       write.release()
       throw error
     }
-    const readEnd = pipeEndResource(pipeId, PipeDirection.READ)
-    const writeEnd = pipeEndResource(pipeId, PipeDirection.WRITE)
+    const readEnd = pipeEndResource(pipeId, PipeDirection.READ, request.rings?.[0])
+    const writeEnd = pipeEndResource(pipeId, PipeDirection.WRITE, request.rings?.[1])
     const grant = (base: bigint) => ({ base, inheriting: 0n })
     let readFd: number
     const readOfd = new CanonicalOfd(readEnd)
@@ -1297,6 +1301,9 @@ export class ProcessFdTable {
       viaCtty:
         entry.ofd.resource.kind === OfdResourceKind.TTY && entry.ofd.resource.viaCtty === true,
       kernelStatus: isFifoDescription(entry.ofd),
+      characterDevice:
+        entry.ofd.resource.kind === OfdResourceKind.VFS &&
+        entry.ofd.resource.file.device !== undefined,
       directory:
         entry.ofd.resource.kind === OfdResourceKind.VFS && entry.ofd.resource.file.directory,
       append: meta.append,
@@ -1316,9 +1323,13 @@ export class ProcessFdTable {
     return { before, after: this.slotGeneration(fd) }
   }
 
-  getStatusFlags(fd: number): number {
-    const ofd = this.require(fd).ofd
+  getStatusFlags(fd: number, expectedIncarnation?: number, cell?: Int32Array): number {
+    const ofd = this.requireGrant(fd, undefined, expectedIncarnation).ofd
     let flags = accessStatusBits(ofd)
+    if (ofd.resource.kind === OfdResourceKind.PIPE_END && ofd.resource.flags) {
+      if (!cell) throw new VfsErrnoError(Errno.EIO, "Pipe status cell is not mapped")
+      return flags | (Atomics.load(cell, 0) & FDFLAG_NONBLOCK ? STATUS_FLAG_NONBLOCK : 0)
+    }
     if (ofd.nonBlock) flags |= STATUS_FLAG_NONBLOCK
     if (ofd.resource.kind === OfdResourceKind.VFS) {
       if (ofd.resource.file.append) flags |= STATUS_FLAG_APPEND
@@ -1329,11 +1340,22 @@ export class ProcessFdTable {
 
   /**
    * Set slot `fd`'s open file description status flags; returns the generation step the change
-   * made to slot `fd` (every slot bound to the description republishes).
+   * made to slot `fd`. A shared pipe word changes in place without republishing slots.
    */
-  setStatusFlags(fd: number, flags: number, expectedIncarnation?: number): GenerationStep {
+  setStatusFlags(
+    fd: number,
+    flags: number,
+    expectedIncarnation?: number,
+    cell?: Int32Array,
+  ): GenerationStep {
     const ofd = this.requireGrant(fd, FD_RIGHT_SET_FLAGS, expectedIncarnation).ofd
     const before = this.slotGeneration(fd)
+    if (ofd.resource.kind === OfdResourceKind.PIPE_END && ofd.resource.flags) {
+      if (!cell) throw new VfsErrnoError(Errno.EIO, "Pipe status cell is not mapped")
+      if (flags & STATUS_FLAG_NONBLOCK) Atomics.or(cell, 0, FDFLAG_NONBLOCK)
+      else Atomics.and(cell, 0, ~FDFLAG_NONBLOCK)
+      return { before, after: before }
+    }
     ofd.nonBlock = (flags & STATUS_FLAG_NONBLOCK) !== 0
     if (ofd.resource.kind === OfdResourceKind.VFS) {
       ofd.resource.file.setAppend((flags & STATUS_FLAG_APPEND) !== 0)

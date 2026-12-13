@@ -22,10 +22,10 @@ export interface AttachmentJoinsHost {
   attachPipe(handle: unknown, rootPid: number): PipeNoticeDisposition
   /** False once the root the image was admitted under is released. */
   rootLive(rootPid: number): boolean
-  /** A synthetic file's offset cell a guest of root `rootPid` posted for the kernel to relay. */
-  postCursor?(rootPid: number, cursorId: unknown, cell: unknown): void
-  /** The kernel refused the slot cursor `cursorId` was posted for. */
-  withdrawCursor?(cursorId: unknown): void
+  /** A description cell a guest of root `rootPid` posted for the kernel to relay. */
+  postCell?(rootPid: number, cellId: unknown, cell: unknown): void
+  /** The kernel refused the slot cell `cellId` was posted for. */
+  withdrawCell?(cellId: unknown): void
   /**
    * An image of root `rootPid` had a counted notice dispatched, or its join released and took
    * any undelivered ones with it: `noticesArrived` may have changed.
@@ -33,7 +33,7 @@ export interface AttachmentJoinsHost {
   noticed?(rootPid: number): void
   /** Forward the notice's terminal disposition to the owner. */
   forward(image: number, seq: number, disposition: PipeNoticeDisposition): void
-  /** Notices (pipe notices and cursor posts) the image counted on its lane. */
+  /** Notices (pipe notices and cell posts) the image counted on its lane. */
   announced(image: number): number
   /** The latest request id the image marked as having posted its attachment. */
   attached(image: number): number
@@ -79,7 +79,7 @@ interface Join {
   portThrough: number
   readonly stored: Map<number, SpawnAttachment>
   readonly waiting: Map<number, Waiting>
-  /** Counted notices dispatched, pipe notices and cursor posts; the sequence number of the last. */
+  /** Counted notices dispatched, pipe notices and cell posts; the sequence number of the last. */
   dispatched: number
   stopSettled: boolean
   ownerSettled: boolean
@@ -96,7 +96,7 @@ function violation(key: number): ProcessError {
 /**
  * The page's receipt join for every image's attachment port. Per image it merges two
  * id-ordered streams: the guest's attachments and withdrawals on the port, and the owner's
- * dispositions on its page channel. It also serves the image's pipe notices and cursor posts,
+ * dispositions on its page channel. It also serves the image's pipe notices and cell posts,
  * which outlive the image while its root lives. Its one release is the only place a page end closes.
  */
 export class AttachmentJoins {
@@ -152,10 +152,10 @@ export class AttachmentJoins {
   }
 
   private message(join: Join, message: AttachmentPortMessage): void {
-    if (message?.type === AttachmentPortType.PIPE) return this.pipe(join, message.handle)
-    if (message?.type === AttachmentPortType.CURSOR) return this.cursor(join, message)
-    if (message?.type === AttachmentPortType.CURSOR_WITHDRAWN)
-      return this.notice(join, () => this.withdrawn(message.cursor))
+    if (message?.type === AttachmentPortType.PIPE) return this.pipe(join, message)
+    if (message?.type === AttachmentPortType.CELL) return this.cell(join, message)
+    if (message?.type === AttachmentPortType.CELL_WITHDRAWN)
+      return this.notice(join, () => this.withdrawn(message.cellId))
     if (
       message?.type !== AttachmentPortType.ATTACH &&
       message?.type !== AttachmentPortType.WITHDRAWN
@@ -189,21 +189,24 @@ export class AttachmentJoins {
     join.stored.set(id, message.attachment)
   }
 
-  /** A synthetic file's offset cell, kept for the kernel while the image's root lives. */
-  private cursor(join: Join, message: { readonly cursor: unknown; readonly cell: unknown }): void {
+  /** A description cell, kept for the kernel while the image's root lives. */
+  private cell(join: Join, message: { readonly cellId: unknown; readonly cell: unknown }): void {
     this.notice(join, () => {
       if (!this.host.rootLive(join.rootPid)) return "rejected"
-      this.host.postCursor?.(join.rootPid, message.cursor, message.cell)
+      this.host.postCell?.(join.rootPid, message.cellId, message.cell)
       return "accepted"
     })
   }
 
-  private withdrawn(cursor: unknown): PipeNoticeDisposition {
-    this.host.withdrawCursor?.(cursor)
+  private withdrawn(cellId: unknown): PipeNoticeDisposition {
+    this.host.withdrawCell?.(cellId)
     return "accepted"
   }
 
-  private pipe(join: Join, handle: unknown): void {
+  private pipe(
+    join: Join,
+    { handle, flags }: Extract<AttachmentPortMessage, { type: typeof AttachmentPortType.PIPE }>,
+  ): void {
     this.notice(join, (seq) => {
       try {
         this.host.receivedPipe?.(join.key, seq, handle)
@@ -211,6 +214,9 @@ export class AttachmentJoins {
         this.host.report(error)
       }
       if (!this.host.rootLive(join.rootPid)) return "rejected"
+      if (flags) {
+        for (const post of flags) this.host.postCell?.(join.rootPid, post.cellId, post.cell)
+      }
       return this.host.attachPipe(handle, join.rootPid)
     })
   }

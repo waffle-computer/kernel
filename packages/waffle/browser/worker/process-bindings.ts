@@ -108,8 +108,8 @@ export function processBindingOptions(
   const attachments = options.processOwner
     ? modules.ownerAttachmentPort(options.processOwner)
     : undefined
-  // So are synthetic files' offset cells, which the kernel relays to the process's other lanes.
-  if (attachments) fs.publishCursors(attachments.cursors)
+  // Publish offsets and pipe status on the same ordered port.
+  if (attachments) fs.publishCells(attachments.cells)
   const descriptors = wasi.descriptors
   // A spawned or exec'd image adopts a kernel-backed endpoint its parent exported by slot.
   const fsCodecOptions = {
@@ -121,7 +121,6 @@ export function processBindingOptions(
     transport,
     checkActive,
     ...(options.interrupted ? { interrupted: options.interrupted } : {}),
-    ...(attachments ? { notice: (handle) => attachments.postPipe(handle) } : {}),
     fallback: createFilesystemDescriptorCodec(fs, fsCodecOptions),
     registry: workerProcessPipeRegistry(transport),
   })
@@ -180,7 +179,9 @@ export function processBindingOptions(
     allocateShared: options.allocateShared,
     createPipe: () => {
       checkActive()
-      return pipes.createPipe()
+      const ends = pipes.createPipe()
+      attachments?.postPipePair(ends[0], ends[1])
+      return ends
     },
     revokeProcess: (pid) => pipes.revokeProcess(pid),
     registerRevocation: (hook) => {

@@ -243,7 +243,7 @@ test("Gate 5: canonical exact-table staging preserves non-CLOEXEC fd 4, and fail
     expect(env.image.activeChildContext?.childContextKey).toBe(childCtx.childContextKey)
     // Child cwd is STILL "/sub" and CLOEXEC fd 3 is STILL open in the live child context!
     expect(new TextDecoder().decode(await parent.client.getcwd())).toBe("/sub")
-    const liveChildCtx = kenv.processTable.getByContextKey(childCtx.childContextKey)!
+    const liveChildCtx = kenv.processTable.getProcess(childCtx.childContextKey)!
     expect(liveChildCtx.fds.get(fdCloexec)).toBeDefined()
     expect(liveChildCtx.fds.get(fdKeep)).toBeDefined()
 
@@ -401,7 +401,7 @@ test("Gate 5: attachSpawned with retiresChildContextKey retires active child con
     await kenv.spawns.handle(
       {
         type: "exitProcess",
-        context: 9999,
+        contextKey: 9999,
         retiresChildContextKey: childCtx.childContextKey,
       },
       0,
@@ -526,7 +526,7 @@ test("FORK_EXEC exactDescriptors unifies onto S1c exact-table staging, cwdContex
     expect(payload.transport.exactDescriptors).toBe(true)
     expect(payload.transport.cwd).toBe("/sub")
     expect(payload.request.cwd).toBe("/sub")
-    expect(payload.request.cwdContext).toEqual({ context: payload.contextKey })
+    expect(payload.request.cwdContext).toEqual({ contextKey: payload.contextKey })
     expect(payload.request.unresolvedCwd).toBeUndefined()
     expect(payload.transport.bindings.map((b) => b.fd)).toEqual([3, 4, 6])
     expect(payload.transport.bindings.find((b) => b.fd === 3)?.preopen).toBe("/")

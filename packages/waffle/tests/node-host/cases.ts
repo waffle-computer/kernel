@@ -6,6 +6,7 @@ export const NODE_HOST_CASES = [
   "worker-scope",
   "first-spawn-loads-process-code",
   "program-output",
+  "host-mount",
   "process-groups",
   "tty",
   "independent-runtimes",
@@ -55,16 +56,36 @@ export const NODE_HOST_LIBC_RELEASE = "worker-release"
  */
 export const NODE_HOST_LIBC_OPTION = "libc"
 
+/** Additional Node results reuse the existing libc binaries and leave the common list intact. */
+export const HostCwd = {
+  Wiring: "host-posix-wiring",
+  Descriptors: "host-descriptor-io",
+  Pipe: "host-pipe",
+  Fifo: "host-fifo",
+} as const
+export type HostCwdCase = (typeof HostCwd)[keyof typeof HostCwd]
+export const hostCwdCases = process.platform === "linux" ? Object.values(HostCwd) : []
+
+/** Both native and guest runs of the anonymous-only mode print this part of the full oracle. */
+export function anonymousPipeOutput(expected: string): string {
+  const end = expected.indexOf("named FIFO stdin:")
+  if (end <= 0) throw new Error("Missing named FIFO control in pipe oracle")
+  return expected.slice(0, end)
+}
+
+export const hostProbeChannel = `waffle-node-host-${process.pid}`
+
 /** Every id a Node run reports: a host case, a libc fixture, or the libc leg's closing case. */
 export type NodeHostResultId =
   | NodeHostCase
+  | HostCwdCase
   | NodeHostLibcFixtureName
   | typeof NODE_HOST_LIBC_RELEASE
 
 const libcFixtureIds: readonly NodeHostResultId[] = NODE_HOST_LIBC_FIXTURES
 
 /** The libc leg's report order: every fixture, then the release case. */
-export const NODE_HOST_LIBC_CASES = libcFixtureIds.concat(NODE_HOST_LIBC_RELEASE)
+export const NODE_HOST_LIBC_CASES = libcFixtureIds.concat(hostCwdCases, NODE_HOST_LIBC_RELEASE)
 
 /** One case's outcome, as the Node run prints it. */
 export interface NodeHostResult {

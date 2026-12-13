@@ -1,4 +1,4 @@
-import type { CallerContext } from "../../vfs/types.js"
+import type { ContextKey, CallerContext } from "../../vfs/types.js"
 import type { PipePublicationRegistryHandle, PipeSharedHandle } from "../pipes.js"
 import type { TtyTransferRecord } from "../tty/controller.js"
 import type { CommandPrograms } from "../types.js"
@@ -25,7 +25,7 @@ export type ServiceControlMessage =
       /** The root's own row and the filesystem context its image runs in. */
       readonly slot: number
       readonly pid: number
-      readonly contextKey: number
+      readonly contextKey: ContextKey
       readonly identity: SharedArrayBuffer
       readonly pipeRegistry: PipePublicationRegistryHandle
       readonly vfsAllocator: SharedArrayBuffer
@@ -53,7 +53,7 @@ export type ServiceControlMessage =
       readonly generation: number
       readonly guest: boolean
       /** The successor's filesystem context key, bound to the row as the exec commits. */
-      readonly contextKey: number
+      readonly contextKey: ContextKey
     }
   | {
       readonly type: typeof OwnerControlType.SIGNAL_PID
@@ -106,7 +106,7 @@ export type ServiceControlMessage =
       readonly slot: number
       readonly pid: number
       readonly generation: number
-      readonly contextKey: number
+      readonly contextKey: ContextKey
       readonly vfsLaneId?: number
       readonly caller: CallerContext
       readonly cgroup?: string
@@ -167,7 +167,7 @@ export type ServiceControlMessage =
        * images run in fs context `contextKey`. An epoch that ended released its holds already.
        */
       readonly type: typeof OwnerControlType.TTY_RELEASE_HOLD
-      readonly contextKey: number
+      readonly contextKey: ContextKey
       readonly endpointId: number
     }
   | {

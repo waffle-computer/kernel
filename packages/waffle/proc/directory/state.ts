@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { allocateSharedControl } from "../../memory/control.ts"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
 import { TaggedCells, packedControl, controlLoad, type CellValidity } from "../control.js"
@@ -16,6 +17,7 @@ import {
   PROCESS_ARBITER,
   PROCESS_RUN_STATE,
   PROCESS_CONTEXT,
+  NO_CONTEXT,
   PROCESS_CTTY,
   PROCESS_USER_TICKS,
   PROCESS_CHILD_TICKS,
@@ -755,4 +757,13 @@ export function returnDirectoryProcess(handle: DirectoryHandle): void {
   )
   freeReturnedProcess(raw, handle.pid)
   wakeDirectory(handle.directory)
+}
+
+/** Bind the row's image to its filesystem context, or to none, before the row turns live. */
+export function storeRowContext(
+  raw: BigInt64Array,
+  pid: number,
+  contextKey: ContextKey | undefined,
+): void {
+  atomicsStore(raw, PROCESS_CONTEXT, packedControl(pid, contextKey ?? NO_CONTEXT))
 }

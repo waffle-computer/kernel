@@ -48,7 +48,7 @@ import {
 
 /** Post-rewrite Phase 1 fork resume target supplied by the process owner via Page. */
 export type SocketForkResumeTarget =
-  | { readonly kind: "child"; readonly context: number; readonly contextKey: bigint }
+  | { readonly kind: "child"; readonly contextKey: ProcessContextRef["contextKey"] }
   | { readonly kind: "parent" }
 
 /** Fixed size (4 KiB = 1024 Int32 slots) of the Page-private `pagePinWords` table (I13). */
@@ -68,18 +68,18 @@ const MAX_TIMEOUT_MS = 2_147_483_647
 
 /** Trusted fs-kernel RPC surface used solely by the Page-owned `KernelSocketRouter`. */
 export interface SocketKernelBridge {
-  getProcessContext(context: number): Promise<ProcessContextRef>
-  installSocketFds(params: {
-    readonly contextKey: bigint
-    readonly contextIncarnation: bigint
-    readonly ownerToken: number
-    readonly endpoints: readonly SocketInstallSpec[]
-  }): Promise<readonly InstalledSocketFd[]>
-  reserveSocketSlot(params: {
-    readonly contextKey: bigint
-    readonly contextIncarnation: bigint
-    readonly ownerToken: number
-  }): Promise<ReservedSocketSlot>
+  getProcessContext(contextKey: ProcessContextRef["contextKey"]): Promise<ProcessContextRef>
+  installSocketFds(
+    params: ProcessContextRef & {
+      readonly ownerToken: number
+      readonly endpoints: readonly SocketInstallSpec[]
+    },
+  ): Promise<readonly InstalledSocketFd[]>
+  reserveSocketSlot(
+    params: ProcessContextRef & {
+      readonly ownerToken: number
+    },
+  ): Promise<ReservedSocketSlot>
   commitSocketSlot(params: {
     readonly reservationId: number
     readonly endpointId: number
@@ -91,18 +91,18 @@ export interface SocketKernelBridge {
   }): Promise<InstalledSocketFd>
   cancelSocketSlot(reservationId: number): Promise<void>
   cancelWorkerSocketReservations(ownerToken: number): Promise<void>
-  bindProcessSocketPath(params: {
-    readonly contextKey: bigint
-    readonly contextIncarnation: bigint
-    readonly path: string
-  }): Promise<PosixBoundSocketPath>
+  bindProcessSocketPath(
+    params: ProcessContextRef & {
+      readonly path: string
+    },
+  ): Promise<PosixBoundSocketPath>
   commitSocketPath(rollbackId: number): Promise<void>
   rollbackSocketPath(rollbackId: number): Promise<void>
-  connectProcessSocketPath(params: {
-    readonly contextKey: bigint
-    readonly contextIncarnation: bigint
-    readonly path: string
-  }): Promise<PosixSocketKey>
+  connectProcessSocketPath(
+    params: ProcessContextRef & {
+      readonly path: string
+    },
+  ): Promise<PosixSocketKey>
   /**
    * Map the router's pin table and its one-word drop sequence, which the kernel publishes each
    * socket drop's number into once the drop's event is posted. Resolves the number the sequence
@@ -137,7 +137,7 @@ export interface KernelSocketRouterOptions {
 }
 
 export interface AttachSocketLaneOptions {
-  readonly context: number
+  readonly contextKey: ProcessContextRef["contextKey"]
   readonly slotTable: SharedArrayBuffer
   readonly lane: SharedArrayBuffer
   readonly port: MessagePort

@@ -1,5 +1,6 @@
 import { ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { GuestClose } from "./fixtures/guest-close.js"
+import { withFifoAdmission } from "./fixtures/staged-fifo.js"
 import { afterEach, expect, test, spyOn } from "bun:test"
 import {
   onAbandonedTest,
@@ -2854,16 +2855,16 @@ test("plain singleton exec ignores an unrelated pending directory admission", as
 test("shared caller exec preserves its directory-wide admission guard and rollback", async () => {
   const f = await fixture({ shared: true })
   const admission = workerProcessState(f.broker.transportFor(f.pid)!).imageAdmission
-  const release = beginDirectoryAdmission(f.root.directory)
   try {
-    expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
-    expect(controlLoad(admission)).toBe(1)
-    expect(f.table.require(f.pid).image.phase).toBe("current")
-    expect(f.caller.service.cwd(f.pid)).toBe("/")
-    release()
-    expect(await f.stage(request({ executable: "host" }))).toBeNull()
+    await withFifoAdmission(f.root, async (release) => {
+      expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
+      expect(controlLoad(admission)).toBe(1)
+      expect(f.table.require(f.pid).image.phase).toBe("current")
+      expect(f.caller.service.cwd(f.pid)).toBe("/")
+      await release()
+      expect(await f.stage(request({ executable: "host" }))).toBeNull()
+    })
   } finally {
-    release()
     await f.close()
   }
 })

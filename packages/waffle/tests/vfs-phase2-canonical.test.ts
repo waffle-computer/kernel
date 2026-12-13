@@ -61,7 +61,7 @@ async function createPhase2Harness() {
   const spawnLane = (caller: CallerContext): VfsGuestClient => {
     if (!processTable.getProcess(caller.contextKey)) {
       processTable.createProcess({
-        context: caller.contextKey,
+        contextKey: caller.contextKey,
         task: { taskPid: caller.contextKey },
         caller,
       })
@@ -157,7 +157,7 @@ async function forkExec(table: FsContextTable, parent: number, successor: number
   const fork = table.enterForkChild(parent, incarnation, forkContext, successor, 0)
   await table.stageContext({
     parentContextKey: fork.childContextKey,
-    childContext: successor,
+    childContextKey: successor,
     sameTask: true,
     dropCloexec: true,
     includeCwd: false,
@@ -318,15 +318,15 @@ describe("VFS Phase 2 Canonical Semantics Integration (K5-K7)", () => {
       expect(held.map((entry) => entry.fd)).toContain(childCloexec)
       const predecessorKey = h.processTable.requireProcess(201).contextKey
       await h.processTable.stageContext({
-        parentContext: 201,
-        childContext: 203,
+        parentContextKey: 201,
+        childContextKey: 203,
         sameTask: true,
         dropCloexec: true,
         port: 0,
       })
       const successor = h.spawnLane({ contextKey: 203, uid: 0, gid: 0, umask: 0o022 })
       h.processTable.publishProcess(203)
-      await h.processTable.retireContextByKey(predecessorKey)
+      await h.processTable.retireStagedContext(predecessorKey)
       await expectErrno(successor.fstat(childCloexec), Errno.EBADF)
       expect((await successor.fstat(fdKeep)).size).toBe(10n)
       const successorFds = h.processTable.requireProcess(203).fds.listEntries()
@@ -440,7 +440,7 @@ describe("VFS Phase 2 Canonical Semantics Integration (K5-K7)", () => {
           laneId: workerLane.view.laneId,
           sab: workerLane.view.sab,
           ownerEpoch: workerLane.ownerEpoch,
-          context: pid,
+          contextKey: pid,
           sharedFd,
           lockWaitFd,
         },
@@ -657,7 +657,7 @@ describe("VFS Phase 2 Canonical Semantics Integration (K5-K7)", () => {
       // Exiting pid 900 releases PID locks synchronously BEFORE PID reuse!
       const exitPromise = h.processTable.exitProcess(900)
       h.processTable.createProcess({
-        context: 900,
+        contextKey: 900,
         task: { taskPid: 900 },
         caller: rootCaller,
       })

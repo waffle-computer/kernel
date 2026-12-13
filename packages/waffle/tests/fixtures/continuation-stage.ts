@@ -4,8 +4,8 @@ import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
 
 export const FORK_TASK = { taskPid: 77 }
 
-export function forkStage(parentContext: number, childContext: number) {
-  return { parentContext, childContext, task: FORK_TASK, dropCloexec: false }
+export function forkStage(parentContextKey: number, childContextKey: number) {
+  return { parentContextKey, childContextKey, task: FORK_TASK, dropCloexec: false }
 }
 
 export async function withForkLane<T>(
@@ -28,8 +28,8 @@ export async function attachFork(fs: SharedFilesystem, parent: VfsIdentity) {
   return withForkLane(fs, parent, async (kernel, request) => {
     await kernel.stageContext(request)
     const attached = await fs.attachSpawned(parent, {
-      contextKey: request.childContext,
-      parentContextKey: request.parentContext,
+      contextKey: request.childContextKey,
+      parentContextKey: request.parentContextKey,
       parentCaller: parent.caller,
       task: request.task,
       cloned: true,

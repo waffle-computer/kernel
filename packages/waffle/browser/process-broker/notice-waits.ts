@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 /** A kernel request waiting for a notice, bound to its installer's root when known. */
 interface Waiter {
   readonly rootPid: number | undefined
@@ -6,7 +7,7 @@ interface Waiter {
 
 export interface NoticeWaitsHost {
   /** The root of the live process with fs context `context`; `undefined` once it is gone. */
-  rootOf(context: number): number | undefined
+  rootOf(contextKey: ContextKey): number | undefined
   /**
    * Every live image of root `rootPid` (of every root, when `undefined`) has had each notice it
    * counted dispatched. An image whose join released before then lost the rest with it.

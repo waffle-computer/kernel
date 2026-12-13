@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { UnprovenWorkers } from "./worker-observation.js"
 import { EXEC_SEAL } from "../../memory/shared-guest.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
@@ -216,7 +217,7 @@ export class ProcessImages {
     this.#handedOut.add(transport)
     this.#lifetimes.expose(transport.lifetime)
     this.threadParks.exposePid(pid)
-    const lanes = (transport.data as { filesystem?: { contextKey: number } } | undefined)
+    const lanes = (transport.data as { filesystem?: { contextKey: ContextKey } } | undefined)
       ?.filesystem
     if (lanes) this.options.filesystem.exposeProcess?.(lanes.contextKey)
     return transport
@@ -227,12 +228,15 @@ export class ProcessImages {
     return this.#handedOut.has(transport)
   }
 
-  readonly #workerLanes = new Set<number>()
+  readonly #workerLanes = new Set<ContextKey>()
 
   readonly #heldLanes = new HeldLanes(
     (pid) =>
-      (this.owners.transport.get(pid)?.data as { filesystem?: { contextKey: number } } | undefined)
-        ?.filesystem?.contextKey,
+      (
+        this.owners.transport.get(pid)?.data as
+          | { filesystem?: { contextKey: ContextKey } }
+          | undefined
+      )?.filesystem?.contextKey,
     (identity, unmapped) => {
       this.#workerLanes.delete(identity.contextKey)
       this.options.filesystem.releaseLanes?.(identity, unmapped)
@@ -332,13 +336,13 @@ export class ProcessImages {
   }
 
   /** Resolve the root directory transport owning a live child with filesystem context `contextKey`. */
-  rootTransportForContextKey(contextKey: number): WorkerProcessTransport | undefined {
+  rootTransportForContextKey(contextKey: ContextKey): WorkerProcessTransport | undefined {
     const rootPid = this.rootPidForContextKey(contextKey)
     return rootPid === undefined ? undefined : this.owners.rootDirectories.transportFor(rootPid)
   }
 
   /** The root of the live child with filesystem context `contextKey`. */
-  rootPidForContextKey(contextKey: number): number | undefined {
+  rootPidForContextKey(contextKey: ContextKey): number | undefined {
     for (const child of this.children.values()) {
       if (child.filesystem.contextKey === contextKey) return child.identity.rootPid
     }

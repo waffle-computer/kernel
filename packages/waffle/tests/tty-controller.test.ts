@@ -1876,8 +1876,8 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       ctrlB.openPtmx(makeCaller({ imageKey: 2, uid: 2222, gid: 2222 }), 0)
 
       // Register Root A (pid 10), spawn intermediate parent (pid 11) -> grandchild (pid 12)
-      await host.handleRequest({ id: 2, type: "setTtyTable", context: 10, buffer: tableA })
-      await host.handleRequest({ id: 3, type: "initProcessCwd", context: 10, cwd: "/" })
+      await host.handleRequest({ id: 2, type: "setTtyTable", contextKey: 10, buffer: tableA })
+      await host.handleRequest({ id: 3, type: "initProcessCwd", contextKey: 10, cwd: "/" })
       const epoch = 1
       const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
       Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, epoch)
@@ -1889,11 +1889,11 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       await authority.spawnFds(11, 12, [], { taskPid: 12 })
 
       // Register Root B (pid 20) with colliding slot 0 / generation 1 (uid 2222)
-      await host.handleRequest({ id: 6, type: "setTtyTable", context: 20, buffer: tableB })
-      await host.handleRequest({ id: 7, type: "initProcessCwd", context: 20, cwd: "/" })
+      await host.handleRequest({ id: 6, type: "setTtyTable", contextKey: 20, buffer: tableB })
+      await host.handleRequest({ id: 7, type: "initProcessCwd", contextKey: 20, cwd: "/" })
 
       // Exit intermediate parent (pid 11) in Root A!
-      await host.handleRequest({ id: 8, type: "exitProcess", context: 11 })
+      await host.handleRequest({ id: 8, type: "exitProcess", contextKey: 11 })
 
       const engine = (
         host as unknown as {
@@ -1924,7 +1924,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       expect(stB.gid).toBe(2222)
 
       // Unbound foreign pid (99) NEVER sees Root A or Root B's /dev/pts/0 (even if only 1 table exists)!
-      await host.handleRequest({ id: 9, type: "setTtyTable", context: 20, buffer: null })
+      await host.handleRequest({ id: 9, type: "setTtyTable", contextKey: 20, buffer: null })
       await expect(
         engine.statPath(pts0, { caller: { contextKey: 99, uid: 0, gid: 0, umask: 0o022 } }),
       ).rejects.toThrow(VfsErrnoError)
@@ -1950,7 +1950,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
         ): Promise<{ kind: string; uid: number; gid: number }>
       }
       processTable: {
-        getProcess(pid: number): { readonly contextKey: bigint } | undefined
+        getProcess(contextKey: number): { readonly contextKey: number } | undefined
       }
       supervisor: { readonly ownerEpoch: number }
       ttyTables: Map<number, unknown>
@@ -1979,13 +1979,13 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       await host.handleRequest({
         id: nextId++,
         type: "setTtyTable",
-        context: 10,
+        contextKey: 10,
         buffer: tableBuf,
       })
       await host.handleRequest({
         id: nextId++,
         type: "initProcessCwd",
-        context: 10,
+        contextKey: 10,
         cwd: "/",
         caller: { contextKey: 10, uid: 1111, gid: 1111, umask: 0o022 },
       })
@@ -2009,8 +2009,8 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       let stageErr: unknown
       try {
         await authKernel.stageContext({
-          parentContext: 10,
-          childContext: 11,
+          parentContextKey: 10,
+          childContextKey: 11,
           actions: [
             {
               kind: "open",
@@ -2031,29 +2031,29 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       await expect(statPts0(11)).rejects.toThrow(VfsErrnoError)
 
       // 2. stageContext with parentContextKey over authority lane binds child immediately,
-      // and retireContext({ contextKey }) cleans up ttyTables + namespace (including idempotent repeat)!
+      // and retireStagedContext(contextKey) cleans up ttyTables + namespace (including idempotent repeat)!
       const stagedByKey = await authKernel.stageContext({
         parentContextKey: rootContextKey,
-        childContext: 12,
+        childContextKey: 12,
       })
       expect(internals.ttyTables.has(12)).toBe(true)
       expect((await statPts0(12)).uid).toBe(1111)
 
-      await authKernel.retireContext({ contextKey: stagedByKey.childContextKey })
+      await authKernel.retireStagedContext(stagedByKey.childContextKey)
       expect(internals.ttyTables.has(12)).toBe(false)
       await expect(statPts0(12)).rejects.toThrow(VfsErrnoError)
-      // Late / idempotent retireContextByKey stays clean
-      await authKernel.retireContext({ contextKey: stagedByKey.childContextKey })
+      // Late / idempotent retireStagedContext stays clean
+      await authKernel.retireStagedContext(stagedByKey.childContextKey)
       expect(internals.ttyTables.has(12)).toBe(false)
 
-      // 3. stageContext with parentPid over authority lane + retireContext by contextKey
-      const pidStaged = await authKernel.stageContext({
-        parentContext: 10,
-        childContext: 13,
+      // 3. An allocation fence must also release the staged tty table.
+      const fenced = await authKernel.stageContext({
+        parentContextKey: 10,
+        childContextKey: 13,
       })
       expect(internals.ttyTables.has(13)).toBe(true)
       expect((await statPts0(13)).uid).toBe(1111)
-      await authKernel.retireContext({ contextKey: pidStaged.childContextKey })
+      await authKernel.fenceContext(fenced.childContextKey)
       expect(internals.ttyTables.has(13)).toBe(false)
       await expect(statPts0(13)).rejects.toThrow(VfsErrnoError)
 
@@ -2069,7 +2069,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
         laneId: guestLaneId,
         sab: guestSab,
         doorbellPort: ch.port1,
-        context: 10,
+        contextKey: 10,
         caller: { contextKey: 10, uid: 1111, gid: 1111, umask: 0o022 },
         generation: 1,
       })
@@ -2082,7 +2082,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
 
       const forkStaged = await authKernel.stageContext({
         parentContextKey: forkKeyA,
-        childContext: 15,
+        childContextKey: 15,
         sameTask: true,
       })
       expect(internals.ttyTables.has(15)).toBe(true)
@@ -2095,7 +2095,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       await authKernel.forkExitChild(guestLaneId, forkKeyA, "exec-commit")
       expect(internals.ttyTables.has(14)).toBe(false)
       // Retire the staged successor by key too
-      await authKernel.retireContext({ contextKey: forkStaged.childContextKey })
+      await authKernel.retireStagedContext(forkStaged.childContextKey)
       expect(internals.ttyTables.has(15)).toBe(false)
 
       // 4b. forkEnterChild -> forkExitChild("exit")
@@ -2107,7 +2107,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
 
       // 4c. forkEnterChild + staged pending record swept by fenceSpawnLane(authLaneId)
       await authKernel.forkEnterChild(guestLaneId, 17, 17)
-      await authKernel.stageContext({ parentContext: 10, childContext: 18 })
+      await authKernel.stageContext({ parentContextKey: 10, childContextKey: 18 })
       expect(internals.ttyTables.has(17)).toBe(true)
       expect(internals.ttyTables.has(18)).toBe(true)
       await host.handleRequest({ id: nextId++, type: "fenceSpawnLane", laneId: authLaneId })
@@ -2121,32 +2121,32 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       await host.handleRequest({
         id: nextId++,
         type: "setTtyTable",
-        context: 40,
+        contextKey: 40,
         buffer: tableBuf,
       })
       const failedInit = await host.handleRequest({
         id: nextId++,
         type: "initProcessCwd",
-        context: 40,
+        contextKey: 40,
         cwd: "/missing",
       })
       expect(failedInit.response.ok).toBe(false)
       expect(internals.ttyTables.has(40)).toBe(false)
-      await host.handleRequest({ id: nextId++, type: "initProcessCwd", context: 40, cwd: "/" })
+      await host.handleRequest({ id: nextId++, type: "initProcessCwd", contextKey: 40, cwd: "/" })
       await expect(statPts0(40)).rejects.toThrow(VfsErrnoError)
-      await host.handleRequest({ id: nextId++, type: "exitProcess", context: 40 })
+      await host.handleRequest({ id: nextId++, type: "exitProcess", contextKey: 40 })
 
       // Transaction rollback via rollbackProcessCwd also clears ttyTables across PID reuse
       await host.handleRequest({
         id: nextId++,
         type: "setTtyTable",
-        context: 41,
+        contextKey: 41,
         buffer: tableBuf,
       })
       const txResp = (await host.handleRequest({
         id: nextId++,
         type: "initProcessCwd",
-        context: 41,
+        contextKey: 41,
         cwd: "/",
       })) as { response: { ok: true; result: number } }
       await host.handleRequest({
@@ -2155,15 +2155,15 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
         txId: txResp.response.result,
       })
       expect(internals.ttyTables.has(41)).toBe(false)
-      await host.handleRequest({ id: nextId++, type: "initProcessCwd", context: 41, cwd: "/" })
+      await host.handleRequest({ id: nextId++, type: "initProcessCwd", contextKey: 41, cwd: "/" })
       await expect(statPts0(41)).rejects.toThrow(VfsErrnoError)
-      await host.handleRequest({ id: nextId++, type: "exitProcess", context: 41 })
+      await host.handleRequest({ id: nextId++, type: "exitProcess", contextKey: 41 })
 
       // 6. Late setTtyTable after exitProcess (tombstoned PID) is ignored and never resurrects a binding!
       await host.handleRequest({
         id: nextId++,
         type: "setTtyTable",
-        context: 41,
+        contextKey: 41,
         buffer: tableBuf,
       })
       expect(internals.ttyTables.has(41)).toBe(false)
@@ -2481,15 +2481,25 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       })
       const rootA = allocateTtyTable()
       const rootB = allocateTtyTable()
-      await host.handleRequest({ id: nextId++, type: "setTtyTable", context: 101, buffer: rootA })
-      await host.handleRequest({ id: nextId++, type: "setTtyTable", context: 202, buffer: rootB })
-      await host.handleRequest({ id: nextId++, type: "initProcessCwd", context: 101, cwd: "/" })
-      await host.handleRequest({ id: nextId++, type: "initProcessCwd", context: 202, cwd: "/" })
+      await host.handleRequest({
+        id: nextId++,
+        type: "setTtyTable",
+        contextKey: 101,
+        buffer: rootA,
+      })
+      await host.handleRequest({
+        id: nextId++,
+        type: "setTtyTable",
+        contextKey: 202,
+        buffer: rootB,
+      })
+      await host.handleRequest({ id: nextId++, type: "initProcessCwd", contextKey: 101, cwd: "/" })
+      await host.handleRequest({ id: nextId++, type: "initProcessCwd", contextKey: 202, cwd: "/" })
 
       const foreignReject = await host.handleRequest({
         id: nextId++,
         type: "setTtyTable",
-        context: 303,
+        contextKey: 303,
         buffer: tableForeign,
       })
       expect(foreignReject.response.ok).toBe(false)
@@ -2595,11 +2605,11 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
           const origHandle = kernel.handleRequest.bind(kernel)
           kernel.handleRequest = async (req, deliver) => {
             if (req.type !== "setTtyTable") return origHandle(req, deliver)
-            heldSetTtyPids.push(req.context)
+            heldSetTtyPids.push(req.contextKey)
             if (heldSetTtyPids.length === 1) markSetTtySeen()
             await setTtyTableGate
             const res = await origHandle(req, deliver)
-            if (req.context === rootPidForDone) markRootSetTtyDone()
+            if (req.contextKey === rootPidForDone) markRootSetTtyDone()
             return res
           }
           return fakeFsWorker as unknown as Worker

@@ -28,11 +28,11 @@ afterEach(async () => {
   for (const step of cleanups.splice(0).toReversed()) await step()
 })
 
-const caller = (context: number): CallerContext => ({
+const caller = (contextKey: number): CallerContext => ({
   uid: 1000,
   gid: 1000,
   groups: [],
-  contextKey: context,
+  contextKey,
   umask: 0o022,
 })
 
@@ -43,13 +43,13 @@ async function kernelEnv(): Promise<KernelEnv> {
 }
 
 /** Adopt-and-commit `context` as a root through the kernel's page port. */
-async function adoptInKernel(env: KernelEnv, context: number, program: ProgramRequest) {
+async function adoptInKernel(env: KernelEnv, contextKey: number, program: ProgramRequest) {
   const txId = (await env.spawns.handle(
     {
       id: 0,
       type: KernelRequestType.INIT_PROCESS_CWD,
-      context,
-      caller: caller(context),
+      contextKey,
+      caller: caller(contextKey),
       cwd: "/",
       image: requestedImage(program.executable, program.argv),
     },
@@ -109,7 +109,7 @@ test("a fork child of an adopted root shows the root's name and argv", async () 
   await auth.kernel.forkEnterChild(root.laneId, CHILD, CHILD_TASK)
 
   // The owner publishes the child at its commit turn.
-  await env.spawns.handle({ id: 0, type: KernelRequestType.PUBLISH_PROCESS, context: CHILD }, 0)
+  await env.spawns.handle({ id: 0, type: KernelRequestType.PUBLISH_PROCESS, contextKey: CHILD }, 0)
   const child = env.processTable.requireProcess(CHILD)
   expect(child.taskPid).toBe(CHILD_TASK)
   expect(decoder.decode(child.image!.comm)).toBe("sh")
@@ -119,7 +119,7 @@ test("a fork child of an adopted root shows the root's name and argv", async () 
 test("adopting a record that already runs an image keeps that image", async () => {
   const env = await kernelEnv()
   const running = requestedImage("/bin/first", ["first"])
-  env.processTable.createProcess({ context: ROOT, caller: caller(ROOT), image: running })
+  env.processTable.createProcess({ contextKey: ROOT, caller: caller(ROOT), image: running })
   await adoptInKernel(env, ROOT, SHELL)
   expect(env.processTable.requireProcess(ROOT).image).toBe(running)
 })

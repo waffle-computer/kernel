@@ -146,7 +146,7 @@ async function createRawLaneSession(connect?: NetConnect): Promise<RawLaneSessio
   const payload = new Uint8Array(laneSab, NET_LANE_HEADER_BYTES, NET_LANE_PAYLOAD_BYTES)
   const ch = new MessageChannel()
   const attached = await h.router.attachWorker({
-    context: identity.contextKey,
+    contextKey: identity.contextKey,
     slotTable: identity.slotTable!,
     lane: laneSab,
     port: ch.port1,
@@ -1107,7 +1107,7 @@ test("R3 P1: concurrent AF_UNIX connects on aliases of the same socket settle bo
     const payload = new Uint8Array(laneSab, NET_LANE_HEADER_BYTES, NET_LANE_PAYLOAD_BYTES)
     const ch = new MessageChannel()
     const attached = await h.router.attachWorker({
-      context: identity.contextKey,
+      contextKey: identity.contextKey,
       slotTable: identity.slotTable!,
       lane: laneSab,
       port: ch.port1,

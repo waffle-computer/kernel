@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -33,6 +34,7 @@ import {
   checkSource,
   materializeStagedBindings,
   prepareSpawnResources,
+  ContextRelease,
   releasePreparedResources,
   runStagePhase,
   type OwnerImage,
@@ -57,7 +59,7 @@ interface Reservation {
   readonly generation: number
   readonly id: number
   readonly pid: number
-  readonly contextKey: number
+  readonly contextKey: ContextKey
   readonly attachment: boolean
 }
 
@@ -75,7 +77,7 @@ interface RestoreTicket {
   restore(ready: () => void): void
   /** Sticky host record, also sampled by the directory publisher on both sides of LIVE. */
   failed(): boolean
-  /** Fence and join page attachments. The owner retires the staged kernel context by number. */
+  /** Fence and join page attachments. The owner fences the allocated key, even before the stage reply. */
   rollback(reason: unknown): Promise<void>
   /** Take the stamp and publish the staged VFS record without launching another image. */
   adopt(stamp: DirectoryStampUnit): void
@@ -371,7 +373,7 @@ class Attempt {
     } catch (error) {
       errors.push(error)
     }
-    const released = await releasePreparedResources(this.prepared, true, undefined, true, {
+    const released = await releasePreparedResources(this.prepared, true, ContextRelease.FENCE, {
       kernel: this.host.kernel,
       report: (error) => errors.push(error),
     })

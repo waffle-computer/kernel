@@ -115,7 +115,7 @@ async function abortWriters({ a, sharedFs, identity, pipe }: RelayLanes) {
     expect(a.call("fd_close", last.write)).toBe(SUCCESS)
     expect(a.call("fd_close", shared.write)).toBe(SUCCESS)
     expect(tryReadA(a, last.read)).toBe(-EAGAIN)
-    await kernel.retireContext({ context: request.childContext })
+    await kernel.fenceContext(request.childContextKey)
     expect(tryReadA(a, last.read)).toBe(0)
     expect(tryReadA(a, shared.read)).toBe(-EAGAIN)
     expect(writeText(a, alias, "alive")).toBe(SUCCESS)

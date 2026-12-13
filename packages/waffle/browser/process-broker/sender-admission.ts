@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
 import { isVfsIdentityRevoked as isRevoked } from "../../vfs/runtime-bridge.js"
 import {
@@ -43,7 +44,7 @@ export function senderRevoked(
 export interface ChildExecAccessState {
   readonly active: boolean
   readonly hostPrograms: CommandPrograms | undefined
-  readonly filesystemContextKey: number
+  readonly filesystemContextKey: ContextKey
 }
 
 /** Single `ExecAccessBroker` shared across root and child image generations in `BrowserProcessBroker`. */

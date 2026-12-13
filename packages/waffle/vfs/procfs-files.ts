@@ -1,4 +1,4 @@
-import type { OpenOptions } from "./types.js"
+import type { ContextKey, OpenOptions } from "./types.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { clockTicks } from "../core/control/clock-ticks.js"
 import { ptsDeviceNumber } from "../core/filesystem.js"
@@ -21,7 +21,7 @@ export interface ProcfsProcessSnapshot {
   readonly uid: number
   readonly gid: number
   /** Changes when the process runs a new image; versions its files' contents. */
-  readonly image: bigint
+  readonly image: ContextKey
   /** The name's bytes as the process set them; `status` escapes them as it prints. */
   readonly comm: Uint8Array
   readonly cmdline: Uint8Array

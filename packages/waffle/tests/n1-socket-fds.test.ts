@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { KernelRequestType, type KernelWorkerRequest } from "../vfs/worker/protocol.js"
+import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SOCKET_DROP_SEQUENCE_BYTES } from "../browser/net/socket-drop-fence.js"
 import { ExecStaging } from "../browser/process-broker/exec-staging.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
@@ -851,8 +853,8 @@ test("real-lane spawn, action-bearing posix_spawn (STAGE_CONTEXT tag=socket), Ex
 
       // 3a. Action-bearing posix_spawn (STAGE_CONTEXT): dup2 socket onto fd 9, drop CLOEXEC sockCloexec!
       const staged = await kernelLane.stageContext({
-        parentContext: parentIdentity.contextKey,
-        childContext: sharedFs.createIdentity().contextKey,
+        parentContextKey: parentIdentity.contextKey,
+        childContextKey: sharedFs.createIdentity().contextKey,
         dropCloexec: true,
         actions: [{ kind: "dup2", oldFd: sockKeep!.fd, newFd: 9 }],
       })
@@ -862,7 +864,7 @@ test("real-lane spawn, action-bearing posix_spawn (STAGE_CONTEXT tag=socket), Ex
       expect(socketEntries[0]!.rights).toBe(
         FD_RIGHT_READ | FD_RIGHT_WRITE | FD_RIGHT_POLL | FD_RIGHT_SET_FLAGS,
       )
-      await kernelLane.retireContext({ contextKey: staged.childContextKey })
+      await kernelLane.retireStagedContext(staged.childContextKey)
 
       // 3b. ExecStaging clones SocketKernelFdToken via reserveSuccessor and renumbers cleanly!
       const pipes = new WorkerPipeBroker()
@@ -1736,4 +1738,40 @@ test("exact posix_spawn and exact exec preserve canonical socket inheritance, du
       await sharedFs.reapProcess(parentIdentity)
     }
   })
+})
+
+test("the host accepts only the requested numeric context with its bigint incarnation", async () => {
+  const replies: unknown[] = [
+    { contextKey: 12n, contextIncarnation: 1n },
+    { contextKey: 13, contextIncarnation: 1n },
+    { contextKey: 12, contextIncarnation: 1 },
+    undefined,
+  ]
+  const invalidCount = replies.length
+  class WrongContext extends kernelWorkerClass() {
+    override postMessage(request: KernelWorkerRequest) {
+      if (request.type !== KernelRequestType.GET_PROCESS_CONTEXT || replies.length === 0)
+        return super.postMessage(request)
+      this.deliver({ id: request.id, ok: true, result: replies.shift() })
+    }
+  }
+  const fs = new SharedFilesystem({
+    storage: "memory",
+    worker: () => new WrongContext() as unknown as Worker,
+  })
+  try {
+    await fs.ready()
+    const admitted = await fs.host.admitGuestLane(12, { contextKey: 13, uid: 8, gid: 9, umask: 0 })
+    admitted.doorbellPort.close()
+    expect(admitted.contextKey).toBe(12)
+    expect(admitted.caller.contextKey).toBe(12)
+    expect(admitted).not.toHaveProperty("context")
+    for (let i = 0; i < invalidCount; i++)
+      await expectErrno(fs.host.getProcessContext(12), Errno.EIO)
+    const ref = await fs.host.getProcessContext(12)
+    expect(ref.contextKey).toBe(12)
+    expect(typeof ref.contextIncarnation).toBe("bigint")
+  } finally {
+    await fs.dispose()
+  }
 })

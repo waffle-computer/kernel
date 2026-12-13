@@ -1,3 +1,4 @@
+import type { ContextKey } from "../vfs/types.js"
 import { MAX_USER_TICKS } from "../core/control/clock-ticks.js"
 import {
   type TaggedCells,
@@ -22,8 +23,6 @@ import {
   PROCESS_SID,
   STAMP_WITNESS,
   PROCESS_SIGCHLD_INFO,
-  NO_CONTEXT,
-  PROCESS_CONTEXT,
   SLOT_USER_TICKS,
   PROCESS_USER_TICKS,
   PROCESS_CHILD_TICKS,
@@ -101,6 +100,7 @@ import {
   directoryObservationLocation,
   freeReturnedProcess,
   returnDirectoryProcess,
+  storeRowContext,
 } from "./directory/state.js"
 import {
   initializeReservedRow,
@@ -452,7 +452,7 @@ function joinDirectoryJob(
 }
 export interface DirectorySpawnOptions {
   /** The filesystem context the new image runs in; published with the row. */
-  readonly contextKey?: number
+  readonly contextKey?: ContextKey
   readonly armWitness?: boolean
   readonly onArmed?: (rollback: { readonly stamp: DirectoryStampUnit; releaseRow(): void }) => void
   readonly checkParent?: (parent: ReturnType<typeof directoryState>) => void
@@ -464,7 +464,7 @@ const RESTORE_FAILURE = { kind: ProcessExitKind.EXITED, code: 126 } as const
 
 export interface PublishReservedRowOptions {
   /** The filesystem context the new image runs in; published with the row. */
-  readonly contextKey?: number
+  readonly contextKey?: ContextKey
   readonly armWitness?: boolean
   readonly checkParent?: (parent: ReturnType<typeof directoryState>) => void
   readonly beforePublish?: () => void
@@ -594,11 +594,6 @@ function populateProcessRow(
   atomicsStore(raw, IMAGE_ADMISSION, packedControl(pid, 1))
   atomicsStore(raw, PROCESS_PGID, packedControl(pid, membership.pgid))
   atomicsStore(raw, PROCESS_SID, packedControl(pid, membership.sid))
-}
-
-/** Bind the row's image to its filesystem context, or to none, before the row turns live. */
-function storeRowContext(raw: BigInt64Array, pid: number, contextKey: number | undefined): void {
-  atomicsStore(raw, PROCESS_CONTEXT, packedControl(pid, contextKey ?? NO_CONTEXT))
 }
 
 function clearRowWords(raw: BigInt64Array, pid: number, preserveWitness: boolean): void {

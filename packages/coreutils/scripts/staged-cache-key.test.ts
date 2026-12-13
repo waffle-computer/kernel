@@ -107,7 +107,7 @@ function createLiveRepoFixture(scratch: string) {
   const fakeSdk = resolve(scratch, "wasi-sdk")
   mkdirSync(resolve(fakeSdk, "bin"), { recursive: true })
   writeFileSync(resolve(fakeSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
-  writeFileSync(resolve(fakeSdk, "bin/clang"), "clang-bytes")
+  writeFileSync(resolve(fakeSdk, "bin/clang"), "clang-bytes", { mode: 0o755 })
   writeFileSync(resolve(fakeSdk, "bin/wasm-ld"), "lld-bytes")
 
   const fakeWasmOpt = resolve(scratch, "wasm-opt")

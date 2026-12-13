@@ -16,9 +16,9 @@ export interface NodeWorkers {
   exited(): Promise<void>
 }
 
-/** The package's `./workers/*` entries: their `node` condition names the generated Node output. */
+/** Only the private filesystem entry can load the Linux host directory driver. */
 const entries = {
-  fs: import.meta.resolve("@waffle-os/runtime/workers/fs"),
+  fs: new URL("./node-fs-worker.ts", import.meta.url).href,
   processOwner: import.meta.resolve("@waffle-os/runtime/workers/process-owner"),
   preview1: import.meta.resolve("@waffle-os/runtime/workers/preview1"),
   notification: import.meta.resolve("@waffle-os/runtime/workers/notification"),

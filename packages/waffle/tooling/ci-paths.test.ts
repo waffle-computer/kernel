@@ -15,7 +15,12 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { NODE_HOST_CASES, NODE_HOST_LIBC_FIXTURES } from "../tests/node-host/cases.ts"
+import {
+  HostCwd,
+  NODE_HOST_CASES,
+  NODE_HOST_LIBC_CASES,
+  NODE_HOST_LIBC_FIXTURES,
+} from "../tests/node-host/cases.ts"
 import "../scripts/wafflify-ci.test.ts"
 import { workerOracleFixtureArgs } from "./test-wasi-libc.ts"
 
@@ -725,7 +730,10 @@ test("the native WASI command harness and shared command-cwd startup inputs sele
   expect(selected("libc", ".github/actions/program-optimizer/action.yml")).toBe(true)
   expect(selected("libc", "tools/wasi-command-startup-inventory.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/test-wasi-libc.ts")).toBe(true)
+  expect(selected("libc", "packages/waffle/tooling/libc/fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/libc/threads.ts")).toBe(true)
+  expect(selected("libc", "packages/waffle/tests/libc-guest-runner.ts")).toBe(true)
+  expect(selected("libc", "packages/waffle/tests/fixtures/libc-device.expected")).toBe(true)
   expect(selected("libc", "packages/waffle/tooling/libc/socket-fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/build-rust-sysroot-fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/fixture-sysroot.ts")).toBe(true)
@@ -796,6 +804,8 @@ test("the native WASI command harness and shared command-cwd startup inputs sele
   for (const input of [
     "packages/waffle/tests/fixtures/libc-process.c",
     "packages/waffle/tests/fixtures/libc-proc-threads.c",
+    "packages/waffle/tests/fixtures/libc-device.c",
+    "packages/waffle/tooling/libc/fixtures.ts",
     "packages/waffle/tooling/libc/threads.ts",
     "packages/waffle/tooling/libc/socket-fixtures.ts",
     "packages/waffle/tests/fixtures/libc-cloexec-stock.c",
@@ -2910,6 +2920,7 @@ test("artifacts stages one relay binary for every consumer when relay inputs cha
     "if-no-files-found": "error",
   })
   // Every pattern that triggers browser, libc or relay-server must also select the relay artifact.
+  expect(selectsRelay("packages/waffle/tooling/libc/fixtures.ts")).toBe(true)
   expect(selectsRelay("packages/waffle/tooling/libc/threads.ts")).toBe(true)
   expect(selectsRelay("packages/waffle/tooling/libc/socket-fixtures.ts")).toBe(true)
   const serverPatterns = filters.relay_server
@@ -3455,6 +3466,7 @@ test("the Core job runs the Node host conformance cases against its packed archi
     "worker-scope",
     "first-spawn-loads-process-code",
     "program-output",
+    "host-mount",
     "process-groups",
     "tty",
     "independent-runtimes",
@@ -3499,6 +3511,9 @@ test("the Core job runs the Node host conformance cases against its packed archi
     "packages/waffle/browser/fs-worker.ts",
     "packages/waffle/proc/owner/service.ts",
     "packages/waffle/vfs/worker/kernel-worker.ts",
+    "packages/waffle/adapter/node-fs-worker.ts",
+    "packages/waffle/adapter/node-host-mounts.ts",
+    "packages/waffle/tests/node-host/host-directory.ts",
     "packages/waffle/tests/node-host/runner.ts",
     "packages/waffle/tests/fixtures/tty-e2e.ts",
     "packages/waffle/tests/fixtures/process-groups-guests.ts",
@@ -3859,6 +3874,17 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "s2b-sigpipe",
     "s3-timers-sleep",
   ])
+  const hostOnly: Array<(typeof HostCwd)[keyof typeof HostCwd]> = [
+    "host-posix-wiring",
+    "host-descriptor-io",
+    "host-pipe",
+    "host-fifo",
+  ]
+  expect(Object.values(HostCwd)).toEqual(hostOnly)
+  const expected: typeof NODE_HOST_LIBC_CASES = Array.from(NODE_HOST_LIBC_FIXTURES)
+  expect(NODE_HOST_LIBC_CASES).toEqual(
+    expected.concat(process.platform === "linux" ? hostOnly : [], "worker-release"),
+  )
   // The job that runs test:libc installs the pinned Node line the Node leg requires.
   const node = browserWebkitSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
   const libc = browserWebkitSteps.findIndex((step) => step.run === "bun run test:libc")
@@ -3869,6 +3895,9 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
   for (const path of [
     "packages/waffle/adapter/node-workers.ts",
     "packages/waffle/build.ts",
+    "packages/waffle/adapter/node-fs-worker.ts",
+    "packages/waffle/adapter/node-host-mounts.ts",
+    "packages/waffle/tests/node-host/host-directory.ts",
     "packages/waffle/tests/node-host/runner.ts",
     "packages/waffle/tests/node-host/cases.ts",
     "packages/waffle/tests/fixtures/libc-pipe-fstat.c",

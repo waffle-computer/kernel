@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   cpSync,
@@ -18,7 +18,8 @@ import { pathToFileURL } from "node:url"
 import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
 import { collectPackageSpdxClosure } from "./program-license-closure.ts"
 import { wasiLibcNotices } from "./program-notices.ts"
-import { readWasiLibcPin } from "./wasi-libc-install.ts"
+import { wasiBuildConfiguration } from "./program-build-tools.ts"
+import { findWasiSdk, readWasiLibcPin, resolveWasiSdk } from "./wasi-libc-install.ts"
 import {
   buildCorrespondingSourceArchive,
   createDeterministicTarGz,
@@ -1462,7 +1463,7 @@ describe("content-addressed corresponding source archive", () => {
         [
           "-e",
           `
-            import { execFileSync } from "node:child_process";
+            import { execFileSync, spawnSync } from "node:child_process";
             import { resolve } from "node:path";
             import { verifyWasiGuest, wasiBuildEnvironment, wasiTarget } from "./tools/program-build-tools.ts";
             import { programReleaseEnvironment } from "./tools/program-optimize.ts";
@@ -2500,19 +2501,22 @@ describe("content-addressed corresponding source archive", () => {
     )
   }, 60_000)
 
-  test("cold offline reconstruction rebuilds a real libc-linked C guest byte-for-byte with network disabled", async () => {
-    const sdkPath =
-      process.env.WASI_SDK_PATH ??
-      (existsSync("/work/cache/wasi-sdk-34.0-x86_64-linux/VERSION")
-        ? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-        : "")
-    expect(existsSync(resolve(sdkPath, "bin/clang"))).toBe(true)
+  const pin = readWasiLibcPin(resolve(repository, "packages/waffle"))
+  const skipOffline = !process.env.CI && !process.env.GITHUB_ACTIONS && !findWasiSdk(pin)
+  if (skipOffline)
+    console.warn("Skipping offline C reconstruction. Set WASI_SDK_PATH to wasi-sdk 34.0.")
+  test.skipIf(skipOffline)(
+    "cold offline reconstruction rebuilds a real libc-linked C guest byte-for-byte with network disabled",
+    rebuildOffline,
+    60_000,
+  )
+  async function rebuildOffline() {
+    const { sdk: sdkPath } = resolveWasiSdk(pin)
 
     const commit = git(repository, ["rev-parse", "HEAD"])
     const payloads = await ensurePinnedUpstreamPayloads(repository, commit, "packages/sed", [], {
       download: false,
     })
-    const pin = readWasiLibcPin(resolve(repository, "packages/waffle"))
     const sysrootPayload = payloads.find(
       (item) => item.expectedSha256 === pin.sysroots["wasm32-wasip1"].sha256,
     )
@@ -2544,9 +2548,29 @@ describe("content-addressed corresponding source archive", () => {
       resolve(repository, "packages/waffle/tests/fixtures/command-cwd-guest.c"),
       "utf8",
     )
+    // SDK Clang normally schedules wasm-opt when it sees it on PATH. Prove that this
+    // PATH would select the decoy, then protect both the reference and rebuilt guests.
+    const decoy = resolve(refWork, "wasm-opt")
+    writeFileSync(decoy, "#!/bin/sh\nexit 42\n", { mode: 0o755 })
+    const env = {
+      ...process.env,
+      PATH: `${refWork}:${process.env.PATH}`,
+      SOURCE_DATE_EPOCH: "0",
+      LC_ALL: "C",
+      TZ: "UTC",
+    }
     const compileGuest = (sourceFile: string, sysrootDir: string, outWasm: string) => {
+      const config = wasiBuildConfiguration(
+        {
+          root: repository,
+          waffle: resolve(repository, "packages/waffle"),
+          sysroot: sysrootDir,
+          env,
+        },
+        { commandCwd: true },
+      )
       execFileSync(
-        resolve(sdkPath, "bin/clang"),
+        config.linker,
         [
           "--target=wasm32-wasip1",
           `--sysroot=${sysrootDir}`,
@@ -2554,20 +2578,22 @@ describe("content-addressed corresponding source archive", () => {
           `-ffile-prefix-map=${resolve(sourceFile, "..")}=/guest`,
           `-ffile-prefix-map=${sysrootDir}=/sysroot`,
           "-Wl,--build-id=none",
-          sourceFile,
-          resolve(sysrootDir, "lib/wasm32-wasip1/waffle-command-cwd.o"),
           "-o",
           outWasm,
-        ],
-        {
-          env: { ...process.env, SOURCE_DATE_EPOCH: "0", LC_ALL: "C", TZ: "UTC" },
-          stdio: "pipe",
-        },
+        ].concat(config.cFlags, sourceFile, config.cLinkFlags),
+        { env, stdio: "pipe" },
       )
     }
     const refC = resolve(refWork, "guest.c")
     const refWasmPath = resolve(refWork, "guest.wasm")
     writeFileSync(refC, guestSource)
+    const plan = spawnSync(
+      resolve(sdkPath, "bin/clang"),
+      ["--target=wasm32-wasip1", "-Oz", "-###", refC],
+      { env, encoding: "utf8" },
+    )
+    expect(plan.status).toBe(0)
+    expect(plan.stderr).toContain(decoy)
     compileGuest(refC, refSysroot, refWasmPath)
     const refWasmBytes = readFileSync(refWasmPath)
 
@@ -2689,7 +2715,8 @@ describe("content-addressed corresponding source archive", () => {
         }
       },
     )
-  }, 60_000)
+  }
+
   test("a preparing family's archive carries the wafflify step, its runtime source and the CLI's vendored crates", async () => {
     const commit = git(repository, ["rev-parse", "HEAD"])
     const payloads = await ensurePinnedUpstreamPayloads(repository, commit, "packages/sed", [], {

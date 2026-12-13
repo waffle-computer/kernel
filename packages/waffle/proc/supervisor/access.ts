@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { ErrnoName } from "../../core/control/errno-name.ts"
 import { fsErrno as errno } from "../../vfs/runtime-bridge.js"
 import { isValidExecAccessInput } from "../exec.js"
@@ -41,7 +42,7 @@ export interface SupervisorExecAccessOptions {
    * against. The process table does not know it, and a task's pid is not one: without it such a
    * query is unsupported. Absolute paths never need it.
    */
-  readonly filesystemContextKey?: number
+  readonly filesystemContextKey?: ContextKey
 }
 
 async function runSupervisorExecAccess(
@@ -90,7 +91,7 @@ async function runSupervisorExecAccess(
     const cwdArg = cwd === "" ? null : cwd
     const cwdContext =
       relativeToContext && filesystemContextKey !== undefined
-        ? { context: filesystemContextKey }
+        ? { contextKey: filesystemContextKey }
         : undefined
     await host.registry.check(
       path,

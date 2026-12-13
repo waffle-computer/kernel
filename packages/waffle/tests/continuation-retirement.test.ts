@@ -10,6 +10,7 @@ import { reserveForkChild } from "../proc/owner/fork.js"
 import type { LaneKernel } from "../proc/owner/kernel-lane.js"
 import {
   prepareSpawnResources,
+  ContextRelease,
   releasePreparedResources,
   runStagePhase,
 } from "../proc/owner/spawn.js"
@@ -88,7 +89,7 @@ function startStage(kernel: LaneKernel, results: string[]) {
     },
   )
   async function rollback() {
-    const released = await releasePreparedResources(prepared, true, undefined, true, host)
+    const released = await releasePreparedResources(prepared, true, ContextRelease.FENCE, host)
     expect(pipes.enrolledPids()).toEqual([root.pid])
     expect(findDirectoryProcess(root, child.pid)).toBeUndefined()
     if (released) return abortDirectoryFork(child)
@@ -132,7 +133,7 @@ test("vfs-stage-failure: one hold per writer description, EAGAIN only after its 
 })
 
 for (const late of [false, true]) {
-  test(`a rejected release stays failed by number and key (reservation after exit: ${late})`, async () => {
+  test(`a rejected release stays failed through both the allocation fence and the stage join (reservation after exit: ${late})`, async () => {
     const f = await rollbackFixture({ late, rejectRelease: true })
     if (!late) await f.retiring
     const exiting = f.table.retireContext(CHILD).then(
@@ -143,12 +144,14 @@ for (const late of [false, true]) {
     await f.retiring
     expect(f.results).toEqual([])
     f.release()
-    expect(await exiting).toBeInstanceOf(Error)
+    const failure = await exiting
+    expect(failure).toBeInstanceOf(Error)
+    expect(await f.table.retireStagedContext(CHILD).catch((error: unknown) => error)).toBe(failure)
     expect(await f.stage).not.toMatchObject({ errno: ProcessErrno.AGAIN })
     expect(f.retired).toEqual(f.acquired)
     expect(f.faults).toHaveLength(1)
     expect(await f.rollback()).toBe(false)
-    await expect(f.kernel.retireContext({ contextKey: BigInt(CHILD) })).rejects.toThrow()
+    await expect(f.kernel.retireStagedContext(CHILD)).rejects.toThrow()
   })
 }
 
@@ -157,8 +160,8 @@ for (const action of [false, true]) {
     const f = await pipeFixture(cleanup, { rejectRelease: true })
     const stage = action
       ? f.kernel.stageContext({
-          parentContext: PARENT,
-          childContext: CHILD,
+          parentContextKey: PARENT,
+          childContextKey: CHILD,
           task: FORK_TASK,
           sourceFds: [f.write],
           actions: [{ kind: StageActionKind.FCHDIR, fd: f.moved }],
@@ -171,8 +174,8 @@ for (const action of [false, true]) {
     expect(await reply).toMatchObject({ errno: action ? ProcessErrno.BADF : ProcessErrno.AGAIN })
     expect(f.parent.listSlots()).toEqual(f.slots)
     expect(f.faults).toHaveLength(1)
-    await expect(f.kernel.retireContext({ context: CHILD })).rejects.toThrow()
-    await expect(f.kernel.retireContext({ contextKey: BigInt(CHILD) })).rejects.toThrow()
+    await expect(f.kernel.fenceContext(CHILD)).rejects.toThrow()
+    await expect(f.kernel.retireStagedContext(CHILD)).rejects.toThrow()
     expect(f.retired).toEqual(f.acquired)
   })
 }

@@ -1,3 +1,4 @@
+import { NO_CONTEXT } from "../proc/directory/admission.js"
 import { afterEach, expect, test } from "bun:test"
 import { OpenAccess } from "../core/open-access.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
@@ -20,7 +21,7 @@ afterEach(async () => {
 async function fixture() {
   const { call, table, engine } = await procfsKernelHost(cleanup)
   const parent = table.createProcess({
-    context: ROOT,
+    contextKey: ROOT,
     task: { taskPid: ROOT },
     caller: { ...ROOT_CALLER, uid: 1000, gid: 1000 },
     image: requestedImage("/bin/parent", ["parent"]),
@@ -47,7 +48,7 @@ async function errorOf(operation: Promise<unknown>) {
 test("comm writes match Linux for a live, zombie and reaped child", async () => {
   const k = await fixture()
   const child = k.table.createProcess({
-    context: CONTEXT,
+    contextKey: CONTEXT,
     task: { taskPid: CHILD },
     caller: k.parent.caller,
     image: requestedImage("/bin/child", ["child", "arg"]),
@@ -112,7 +113,7 @@ for (const [mode, write] of Object.entries(placedWrites)) {
     expect(await write(await k.open(k.parent.caller, path))).toBe(0)
     expect(await k.text(path)).toBe("parent\n")
     const child = k.table.createProcess({
-      context: CONTEXT,
+      contextKey: CONTEXT,
       task: { taskPid: CHILD },
       caller: k.parent.caller,
     })
@@ -127,16 +128,16 @@ test("a task comm follows live group membership and rejects writers outside the 
   const tid = 55
   const member = k.rows.thread(k.rows.root, tid)
   const typed = k.table.createProcess({
-    context: 44,
+    contextKey: 44,
     task: { taskPid: tid },
     image: requestedImage("/bin/member", ["member"]),
     caller: k.parent.caller,
   })
-  k.rows.bindContext(member, typed.context)
+  k.rows.bindContext(member, typed.contextKey)
   const path = `/proc/${ROOT}/task/${tid}/comm`
   const own = await k.open(k.parent.caller, path)
   const foreign = k.table.createProcess({
-    context: CONTEXT,
+    contextKey: CONTEXT,
     task: { taskPid: CHILD },
     caller: k.parent.caller,
   })
@@ -167,8 +168,8 @@ test("a fork child's framed write changes just its own name once", async () => {
   const k = await fixture()
   const fork = k.table.enterForkChild(ROOT, k.parent.incarnation, CONTEXT, CHILD, 0)
   cleanup.push(() => k.table.exitForkChild(fork.childContextKey, ForkExitMode.EXIT))
-  const child = k.table.requireProcess(fork.childContext)
-  k.rows.add(CHILD, child.context)
+  const child = k.table.requireProcess(fork.childContextKey)
+  k.rows.add(CHILD, child.contextKey)
   const own = await k.open(child.caller, "/proc/self/comm")
   const frames = [encoder.encode("first"), encoder.encode("-second-part"), encoder.encode("tail")]
   expect(await own.writeFramed(async () => frames.shift())).toBe(21)
@@ -189,22 +190,22 @@ test("a read-only bind of procfs refuses even the writer's own comm", async () =
 test("a held typed control follows exec between calls but a framed write cannot cross it", async () => {
   const k = await fixture()
   const member = k.rows.thread(k.rows.root, CHILD)
-  const create = (context: number, name: string) =>
+  const create = (contextKey: number, name: string) =>
     k.table.createProcess({
-      context,
+      contextKey,
       task: { taskPid: CHILD },
       caller: k.parent.caller,
       image: requestedImage(name, [name]),
     })
   const old = create(45, "before")
   const next = create(46, "after")
-  k.rows.bindContext(member, old.context)
+  k.rows.bindContext(member, old.contextKey)
   const file = await k.open(old.caller, `/proc/${CHILD}/comm`)
   const frames = [encoder.encode("lost")]
   const write = (writer: CallerContext) =>
     file.writeFramed(
       async () => {
-        if (!frames.length) k.rows.bindContext(member, next.context)
+        if (!frames.length) k.rows.bindContext(member, next.contextKey)
         return frames.shift()
       },
       { writer },
@@ -223,16 +224,32 @@ test("a stale leader cannot rename its successor through an inherited control", 
   const k = await fixture()
   const file = await k.open(k.parent.caller, "/proc/self/comm")
   const successor = k.table.createProcess({
-    context: CONTEXT,
+    contextKey: CONTEXT,
     task: { taskPid: ROOT },
     caller: k.parent.caller,
     image: requestedImage("/next", ["next"]),
   })
-  k.rows.bindContext(k.rows.root, successor.context)
+  k.rows.bindContext(k.rows.root, successor.contextKey)
   await expect(file.write(empty)).rejects.toMatchObject({ errno: Errno.ESRCH })
   expect(await k.text(`/proc/${ROOT}/comm`)).toBe("next\n")
   const copy = await file.duplicate(successor.caller)
   cleanup.push(() => copy.close())
   expect(await copy.write(encoder.encode("after"))).toBe(5)
   expect(await k.text(`/proc/${ROOT}/comm`)).toBe("after\n")
+})
+
+test("a comm target missing at the first frame cannot match a later live image", async () => {
+  const k = await fixture()
+  const file = await k.open(k.parent.caller, "/proc/self/comm")
+  k.rows.bindContext(k.rows.root, NO_CONTEXT)
+  const frames = [encoder.encode("lost")]
+  const write = file.writeFramed(
+    async () => {
+      k.rows.bindContext(k.rows.root, k.parent.contextKey)
+      return frames.shift()
+    },
+    { writer: k.parent.caller },
+  )
+  await expect(write).rejects.toMatchObject({ errno: Errno.ESRCH })
+  expect(await k.text(`/proc/${ROOT}/comm`)).toBe("parent\n")
 })

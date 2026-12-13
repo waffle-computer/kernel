@@ -1,3 +1,4 @@
+import type { PendingStage, StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type {
   StageContextResult,
@@ -7,7 +8,7 @@ import type {
   StagePreopenSpec,
   StageVfsEntry,
 } from "../kernel/process-table.js"
-import { forkExitModeFromWire, type ForkExitMode } from "../kernel/fork-exit-mode.js"
+import { forkExitModeFromWire, ForkExitMode } from "../kernel/fork-exit-mode.js"
 import { unpackTaskBinding, type TaskBinding } from "../kernel/task-binding.js"
 import {
   readImageFrame,
@@ -15,16 +16,20 @@ import {
   writeImageFrame,
   type ImageRecord,
 } from "../kernel/image-record.js"
-import type { OpenOptions } from "../types.js"
-import { decodeOpenOptions } from "./dispatcher-state.js"
+import type { ContextKey, OpenOptions } from "../types.js"
+import { decodeOpenOptions, type AttachedLaneState } from "./dispatcher-state.js"
 import {
   AuthorityOpcode,
+  decodeContextKey,
+  encodeContextKey,
   LANE_PAYLOAD_BYTES,
   MAX_SPAWN_FDS,
   OpenFlagBit,
   openOptionFlags,
   SpawnFdsFlagBit,
   StageContextFlagBit,
+  ReplyFlagBit,
+  WORD_WAIT_SEQ,
 } from "./lane-layout.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
@@ -116,8 +121,8 @@ export function encodeSpawnFdsFrame(
 export type AuthorityRequest =
   | {
       readonly type: "spawnFds"
-      readonly sourceContext: number
-      readonly childContext: number
+      readonly sourceContextKey: ContextKey
+      readonly childContextKey: ContextKey
       /** The newly spawned process runs for this task, if any. */
       readonly task?: TaskBinding
       readonly fds: readonly number[]
@@ -128,14 +133,14 @@ export type AuthorityRequest =
     }
   | {
       readonly type: "exitProcess"
-      readonly context: number
-      readonly retiresChildContextKey?: bigint
+      readonly contextKey: ContextKey
+      readonly retiresChildContextKey?: ContextKey
     }
   | {
       readonly type: "stageContext"
-      readonly parentContext?: number
-      readonly parentContextKey?: bigint
-      readonly childContext: number
+      readonly completions?: StageCompletions
+      readonly parentContextKey: ContextKey
+      readonly childContextKey: ContextKey
       readonly task?: TaskBinding
       readonly sameTask: boolean
       readonly dropCloexec: boolean
@@ -152,20 +157,19 @@ export type AuthorityRequest =
       readonly image?: ImageRecord
     }
   | {
-      readonly type: "retireContext"
-      readonly context?: number
-      readonly contextKey?: bigint
+      readonly type: "fenceContext" | "retireStagedContext"
+      readonly contextKey: ContextKey
     }
   | {
       readonly type: "forkEnterChild"
       readonly parentLaneId: number
-      readonly childContext: number
+      readonly childContextKey: ContextKey
       readonly childTaskPid: number
     }
   | {
       readonly type: "forkExitChild"
       readonly parentLaneId: number
-      readonly childContextKey: bigint
+      readonly childContextKey: ContextKey
       readonly mode: ForkExitMode
     }
 
@@ -183,7 +187,8 @@ interface AuthorityFrame {
   readonly payload: Uint8Array
 }
 
-export interface AuthorityFrameResult {
+interface AuthorityFrameResult {
+  readonly flags?: number
   readonly res: bigint
   /** Number of reply bytes written into the lane payload buffer. */
   readonly replyBytes: number
@@ -825,27 +830,46 @@ export function decodeStageContextReply(payload: Uint8Array): {
   return { preopenFds, vfsEntries, ...(stagedCwd === undefined ? {} : { stagedCwd }) }
 }
 
+/** Take the ready snapshot in the same synchronous turn that publishes its sequence. */
+export async function dispatchAuthorityFrame(
+  state: AttachedLaneState,
+  frame: AuthorityFrame,
+  publish: (res: bigint, bytes: number, flags?: number) => void,
+): Promise<void> {
+  const { view, authority, stages } = state
+  const reply = new Int32Array(view.sab, view.payload.byteOffset)
+  const result = await serveAuthorityFrame(authority!, frame, reply, view.payload, stages!)
+  if (typeof result !== "function") {
+    publish(result.res, result.replyBytes, result.flags)
+    return
+  }
+  const bytes = result()
+  const published = (Atomics.load(view.ctrl, WORD_WAIT_SEQ) + 1) | 0
+  publish(BigInt(published), bytes)
+}
+
 /**
  * Decode and serve one authority-lane frame. Non-authority opcodes are refused with EBADF, and
  * malformed or oversized frames are refused before `serve` runs.
  */
-export async function serveAuthorityFrame(
+async function serveAuthorityFrame(
   serve: AuthorityServer,
   frame: AuthorityFrame,
   reply: Int32Array,
   replyPayload: Uint8Array,
-): Promise<AuthorityFrameResult> {
+  stages: StageCompletions,
+): Promise<AuthorityFrameResult | (() => number)> {
   switch (frame.opcode) {
     case AuthorityOpcode.EXIT_PROCESS:
-      await serve({ type: "exitProcess", context: Number(frame.arg0) })
+      await serve({ type: "exitProcess", contextKey: decodeContextKey(frame.arg0) })
       return { res: 0n, replyBytes: 0 }
     case AuthorityOpcode.SPAWN_FDS: {
       const decoded = decodeSpawnFds(frame)
       const task = unpackTaskBinding(frame.arg2)
       const cloned = (await serve({
         type: "spawnFds",
-        sourceContext: Number(frame.arg0),
-        childContext: Number(frame.arg1),
+        sourceContextKey: decodeContextKey(frame.arg0),
+        childContextKey: decodeContextKey(frame.arg1),
         ...(task ? { task } : {}),
         ...decoded,
       })) as number[]
@@ -854,21 +878,23 @@ export async function serveAuthorityFrame(
       return { res: BigInt(count), replyBytes: count * 4 }
     }
     case AuthorityOpcode.STAGE_CONTEXT: {
-      const byContextKey = (frame.flags & StageContextFlagBit.BY_CONTEXT_KEY) !== 0
+      const childContextKey = decodeContextKey(frame.arg1)
       const sameTask = (frame.flags & StageContextFlagBit.SAME_TASK) !== 0
       const dropCloexec = (frame.flags & StageContextFlagBit.DROP_CLOEXEC) !== 0
       const hasMachineId = (frame.flags & StageContextFlagBit.HAS_MACHINE_ID) !== 0
       const includeCwd = (frame.flags & StageContextFlagBit.INCLUDE_CWD) !== 0
       const heldFds = (frame.flags & StageContextFlagBit.HELD_FDS) !== 0
+      const mayPend = (frame.flags & StageContextFlagBit.MAY_PEND) !== 0
+      if (mayPend && (sameTask || !dropCloexec))
+        throw new VfsErrnoError(Errno.EINVAL, "Only a new spawn may wait for a FIFO")
       const { actions, preopens, sourceFds, guestFds, expectedGrants, endpointFds, image } =
         decodeStageContextPayload(frame.payload, frame.flags)
       const task = unpackTaskBinding(frame.arg2)
-      const staged = (await serve({
+      const staged = await serve({
         type: "stageContext",
-        ...(byContextKey
-          ? { parentContextKey: frame.arg0 }
-          : { parentContext: Number(frame.arg0) }),
-        childContext: Number(frame.arg1),
+        ...(mayPend ? { completions: stages } : {}),
+        parentContextKey: decodeContextKey(frame.arg0),
+        childContextKey,
         ...(task ? { task } : {}),
         sameTask,
         dropCloexec,
@@ -882,37 +908,46 @@ export async function serveAuthorityFrame(
         includeCwd,
         ...(expectedGrants !== undefined ? { expectedGrants } : {}),
         ...(image === undefined ? {} : { image }),
-      })) as StageContextResult
-      try {
-        const replyBytes = encodeStageContextReply(
-          staged.preopenFds,
-          staged.vfsEntries,
-          staged.stagedCwd,
-          replyPayload,
-        )
-        return { res: staged.childContextKey, replyBytes }
-      } catch (err) {
-        await serve({ type: "retireContext", contextKey: staged.childContextKey }).catch(() => {})
-        throw err
-      }
+      })
+      return stageReply(serve, staged, childContextKey, replyPayload, mayPend ? stages : undefined)
+    }
+    case AuthorityOpcode.STAGED_READY:
+      return () => writeReadyStages(stages, replyPayload)
+    case AuthorityOpcode.COLLECT_STAGED: {
+      const key = decodeContextKey(frame.arg0)
+      return stageReply(serve, await stages.collect(key), key, replyPayload)
     }
     case AuthorityOpcode.RETIRE_CONTEXT: {
-      const context = Number(frame.arg0)
-      await serve(
-        context !== 0
-          ? { type: "retireContext", context }
-          : { type: "retireContext", contextKey: frame.arg1 },
-      )
+      if (frame.arg0 !== 0n && frame.arg1 !== 0n)
+        throw new VfsErrnoError(Errno.EINVAL, "Ambiguous retirement target")
+      if (frame.arg0 !== 0n) {
+        await serve({ type: "fenceContext", contextKey: decodeContextKey(frame.arg0) })
+        return { res: 0n, replyBytes: 0 }
+      }
+      const contextKey = decodeContextKey(frame.arg1)
+      stages.cancel(contextKey)
+      await serve({ type: "retireStagedContext", contextKey })
       return { res: 0n, replyBytes: 0 }
     }
     case AuthorityOpcode.FORK_ENTER_CHILD: {
-      const childContextKey = (await serve({
+      const parentLaneId = Number(frame.arg0)
+      const childContextKey = decodeContextKey(frame.arg1)
+      const result = await serve({
         type: "forkEnterChild",
-        parentLaneId: Number(frame.arg0),
-        childContext: Number(frame.arg1),
+        parentLaneId,
+        childContextKey,
         childTaskPid: Number(frame.arg2),
-      })) as bigint
-      return { res: childContextKey, replyBytes: 0 }
+      })
+      if (result !== childContextKey) {
+        await serve({
+          type: "forkExitChild",
+          parentLaneId,
+          childContextKey,
+          mode: ForkExitMode.EXIT,
+        })
+        throw new VfsErrnoError(Errno.EIO, "Unexpected fork child key")
+      }
+      return { res: encodeContextKey(childContextKey), replyBytes: 0 }
     }
     case AuthorityOpcode.FORK_EXIT_CHILD: {
       const modeVal = Number(frame.arg2)
@@ -923,7 +958,7 @@ export async function serveAuthorityFrame(
       await serve({
         type: "forkExitChild",
         parentLaneId: Number(frame.arg0),
-        childContextKey: frame.arg1,
+        childContextKey: decodeContextKey(frame.arg1),
         mode,
       })
       return { res: 0n, replyBytes: 0 }
@@ -931,4 +966,71 @@ export async function serveAuthorityFrame(
     default:
       throw new VfsErrnoError(Errno.EBADF, "An authority lane may only run authority opcodes")
   }
+}
+
+function isStageResult(
+  value: unknown,
+  key: ContextKey,
+): value is StageContextResult | PendingStage {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("childContextKey" in value) ||
+    value.childContextKey !== key
+  )
+    return false
+  if ("pending" in value) return value.pending === true
+  return (
+    "preopenFds" in value &&
+    Array.isArray(value.preopenFds) &&
+    "vfsEntries" in value &&
+    Array.isArray(value.vfsEntries) &&
+    (!("stagedCwd" in value) || typeof value.stagedCwd === "string")
+  )
+}
+
+/** Roll back the requested child, never an identity from a malformed reply. */
+async function stageReply(
+  serve: AuthorityServer,
+  staged: unknown,
+  contextKey: ContextKey,
+  payload: Uint8Array,
+  stages?: StageCompletions,
+): Promise<AuthorityFrameResult> {
+  try {
+    if (!isStageResult(staged, contextKey))
+      throw new VfsErrnoError(Errno.EIO, "Invalid stage result")
+    const res = encodeContextKey(contextKey)
+    if ("pending" in staged) {
+      if (!stages) throw new VfsErrnoError(Errno.EIO, "Unexpected pending stage")
+      return { res, replyBytes: 0, flags: ReplyFlagBit.STAGE_PENDING }
+    }
+    const replyBytes = encodeStageContextReply(
+      staged.preopenFds,
+      staged.vfsEntries,
+      staged.stagedCwd,
+      payload,
+    )
+    return { res, replyBytes }
+  } catch (err) {
+    stages?.cancel(contextKey)
+    await serve({ type: "retireStagedContext", contextKey })
+    throw err
+  }
+}
+
+function writeReadyStages(stages: StageCompletions, payload: Uint8Array): number {
+  const cursor = new BinaryCursor(payload)
+  for (const key of stages.ready()) {
+    if (cursor.offset === payload.byteLength) break
+    cursor.writeU64(encodeContextKey(key))
+  }
+  return cursor.offset
+}
+
+export function decodeReadyStages(payload: Uint8Array): ContextKey[] {
+  const cursor = new BinaryCursor(payload)
+  const keys: ContextKey[] = []
+  while (cursor.offset < payload.byteLength) keys.push(decodeContextKey(cursor.readU64()))
+  return keys
 }

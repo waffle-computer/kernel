@@ -5,7 +5,7 @@ import { test } from "node:test"
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import { buildDiffutils, packageRoot } from "./build-diffutils.ts"
 import { sourceLock } from "./build-config.ts"
@@ -73,7 +73,7 @@ test("build recipe compiles only optimized diff and cmp guests", async (context)
   assert.match(configure.env.CFLAGS ?? "", /-Oz/)
   assert.ok((configure.env.LDFLAGS ?? "").includes(fixture.config.commandCwdObject))
   assert.ok((configure.env.CFLAGS ?? "").includes(expectedSjljCompileFlags.join(" ")))
-  assert.ok((configure.env.LDFLAGS ?? "").includes(expectedSjljLinkFlags.join(" ")))
+  assert.ok((configure.env.LDFLAGS ?? "").includes(expectedCLinkFlags.join(" ")))
   assert.equal(configure.env.CC, fixture.config.linker)
   assert.equal(configure.env.WASI_SDK_PATH, fixture.sdk)
   assert.equal(configure.env.INHERITED, "yes")

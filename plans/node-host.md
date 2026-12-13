@@ -1,39 +1,22 @@
 # Node host follow-ups
 
-Status: Approved (2026-12-11), scheduled next after the Node WASI overlay removal.
-
-Under Node, `createRuntime({ workers: nodeWorkers() })` runs the same filesystem kernel, process
-owner and guest Workers as the browser, on `worker_threads`. The removed Node WASI overlay
-(`proc/node-wasi.ts`) also let a guest reach real host directories through `node:wasi` preopens.
-Until this lands, `nodeWorkers()` has no equivalent: its filesystem is memory storage only.
+Status: Approved (2026-12-11).
 
 ## Host directory mounts on Node
 
-Planned for Linux: a Node runtime mounts a host directory at a guest path, so a program run by a
-Node embedder reads and writes real files. Today `main` has the read-only driver with no
-production caller yet. bun-wasm's Node host needs it to give Bun's CLI the host's working
-tree.
+Linux `nodeWorkers()` can mount one host directory below the guest root. The filesystem
+worker loads the driver on first use. The engine owns its open files, attachments and binds.
+The default layout keeps temporary files and special nodes on memory storage.
 
-- **Shape.** A `node:fs` storage backend behind the VFS, owned by the kernel Worker beside memory,
-  IndexedDB and OPFS. Each request is served in the kernel Worker, so permissions, descriptors,
-  `/proc` and FIFOs stay one implementation. It is not a second descriptor path beside the
-  kernel, as the overlay was.
-- **Loading.** Node only and pay-for-use: the backend never enters a browser bundle and loads
-  only when a runtime mounts a host directory.
-- **Design first.** A design note covers containment inside the mount root (`..`, absolute
-  symlinks, symlink and rename races, resolving one component at a time under the root),
-  read-only mounts, non-goals, how descriptors, `stat` identity, locks and watches fit the
-  kernel, the `nodeWorkers()` and `createRuntime` API, PR slices, and conformance. The existing VFS
-  conformance suite runs against the new backend, plus escape tests.
-- **Prior art.** Node's `node:wasi` preopens, Wasmtime's and WASIX's directory mapping, and the
-  BrowserFS and ZenFS Node backends.
-- **Platforms.** Linux first. Node's `fs` has no `openat`. The mount root opens once by the
-  embedder's path; after that the held directory descriptor is the common boundary. A child-name
-  lookup appends the name to the held parent, `/proc/self/fd/<fd>/<name>`: the child opens
-  `O_PATH|O_NOFOLLOW`, and `lstat` and `readlink` use the same spelling. Listing opens the held
-  directory itself through `/proc/self/fd/<fd>/`. A data open reopens the checked object through
-  its own descriptor's magic link, never by name. On every other platform a host mount fails with
-  `ENOTSUP`, and the message names the platform.
+- **Multiple independent roots.** A second backing fails with `EBUSY`, even for disjoint paths.
+  Keep this limit until admission can establish non-overlap for host bind aliases as well as
+  ordinary paths. A nested source bound under an unrelated parent can hide its original ancestry.
+  Waffle binds share the same driver and lock space.
+- **External changes.** Guest mutations produce watch events. Host-side change reporting
+  remains separate work.
+- **Workload qualification.** The Linux driver measurements include creating opens and
+  concurrent execution. Application workload qualification and cross-process lock and IPC
+  checks remain separate from kernel conformance.
 - **macOS (decided: stays unsupported, read-only mounts included).** Probes on macOS 27.2.1
   (APFS, Node 26 and Bun 1.4, three runs each) found no complete replacement for the Linux
   mechanism among the tested candidates and the public `fs` exports, promises and file handles:
@@ -65,19 +48,8 @@ tree.
   kernel thread. A fallback that checks each path component with `lstat` and then uses the joined
   path stays ruled out: a guest running two processes can swap a directory for an outside symlink
   between one process's check and its use.
-- **Owed by the host-directory driver.** The kernel side it needs is in place: description
-  hooks, `ContentRoot.reusable`, consumers that handle a revision read failing with `ESTALE`, and
-  concurrent execs of one non-reusable revision sharing one load. These land with the driver:
-  - **Exec after build.** The benchmark includes concurrent execs of one non-reusable program.
-  - **Guest reads under a steady writer.** A guest `read` that finds its revision stale twice in
-    a row before delivering a byte fails `EIO`. With `readPages` checking size and mtime around
-    every read, a host process appending to a log every few milliseconds makes `tail -f` hit
-    that within seconds, although an append never changes the bytes already read. Host fd
-    reads must not reach `EIO` under a steady writer: either serve them through the
-    description's read handle without revision validation, as native `read` does, or validate
-    only that the byte range read is unchanged, so an append is not stale. The driver slice
-    adds a test with a concurrent appender.
-  - **Opens that create.** An `O_CREAT` open awaits `openDescription` inside the engine's
-    namespace mutation, so the driver's host I/O there holds the mutation chain; the benchmark
-    includes `O_CREAT` opens. A refused admission after the open created the entry leaves the
-    entry in place, and tests cover what the driver does with it.
+- **Whole-file reads under a steady writer.** Ordinary guest `read` and `pread` use live
+  ranges on Linux host directories. The separate fused `readFile` operation promises one
+  version of the whole file. It can still return `EIO` when a writer keeps changing that
+  version. Keep its revision checks until the host-directory driver can supply a consistent
+  snapshot or the whole-file contract changes.

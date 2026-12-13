@@ -4,7 +4,7 @@
 import { LockRangeFault, resolveLockRange } from "../core/wasi/lock-commands.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { Errno, VfsErrnoError } from "./errno.js"
-import type { InodeId, LockConflict, LockRequest } from "./types.js"
+import type { ContextKey, InodeId, LockConflict, LockRequest } from "./types.js"
 
 /** The lock families a request names: BSD `flock`, POSIX record locks and open-file-description locks. */
 export const LockStyle = objectFreeze({
@@ -42,7 +42,7 @@ export interface LockHolder {
  * The POSIX lock owner of filesystem context `contextKey` when it runs for no task, such as a
  * public file handle. It is negative, so no task id can take it, and F_GETLK reports no pid.
  */
-export function taskLessLockOwner(contextKey: number): number {
+export function taskLessLockOwner(contextKey: ContextKey): number {
   return -contextKey
 }
 

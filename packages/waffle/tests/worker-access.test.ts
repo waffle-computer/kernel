@@ -47,9 +47,9 @@ function createFixture(options: FixtureOptions = {}) {
   const slowWaiters = new Set<() => void>()
   const contextLookups: number[] = []
   const inContextCwd = (path: string, cwdContext: ExecutableCwdContext | undefined): string => {
-    if (path.startsWith("/") || !cwdContext || !("context" in cwdContext)) return path
-    contextLookups.push(cwdContext.context)
-    const cwd = options.contextCwds?.get(cwdContext.context)
+    if (path.startsWith("/") || !cwdContext || !("contextKey" in cwdContext)) return path
+    contextLookups.push(cwdContext.contextKey)
+    const cwd = options.contextCwds?.get(cwdContext.contextKey)
     if (cwd === undefined) throw { errno: Errno.ESRCH }
     return `${cwd}/${path}`
   }
@@ -315,16 +315,16 @@ for (const [path, expected] of [
 }
 
 test("an empty cwd resolves against the sender's filesystem context, not its task pid", async () => {
-  const context = 7
+  const contextKey = 7
   const probe = createFixture()
   const pid = probe.client.pid
   probe.close()
-  expect(pid).not.toBe(context)
+  expect(pid).not.toBe(contextKey)
   // The task pid's number names another context, whose directory holds no `guest`.
   const f = createFixture({
-    filesystemContextKey: context,
+    filesystemContextKey: contextKey,
     contextCwds: new Map([
-      [context, "/bin"],
+      [contextKey, "/bin"],
       [pid, "/bin/dir"],
     ]),
   })
@@ -332,7 +332,7 @@ test("an empty cwd resolves against the sender's filesystem context, not its tas
     const ticket = f.client.requestExecAccess(f.client.pid, "./guest", "")
     await f.deliver()
     expect(ticket.poll()).toBe(0)
-    expect(f.contextLookups).toEqual([context])
+    expect(f.contextLookups).toEqual([contextKey])
   } finally {
     f.close()
   }

@@ -1136,7 +1136,7 @@ test("a refused ordinary or sibling lane attach rolls back kernel registration b
     return new WeakRef(conn.sab)
   })()
   // Process exits in the kernel while the sibling attachLane request is still in flight.
-  await fake.request({ type: "exitProcess", context: retiredParent.contextKey })
+  await fake.request({ type: "exitProcess", contextKey: retiredParent.contextKey })
   // Real accounting pin holds the sibling lane before the refusal arrives.
   expect(chargedLanes.get(retiredParent.contextKey)?.lanes.get(siblingLaneId)?.pinned).toBe(
     siblingRef.deref(),

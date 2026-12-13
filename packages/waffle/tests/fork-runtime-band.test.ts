@@ -8,9 +8,12 @@ import { OpenAccess } from "../core/open-access.js"
 import { FcntlFdCmd } from "../vfs/transport/lane-layout.js"
 import { openRuntimeSlot } from "../vfs/transport/slot-description.js"
 import { createKernelLane, type KernelLane } from "./fixtures/kernel-lane.js"
-import { guestModule } from "./fixtures/publication-wasm.js"
+import { RIGHT_FD_READ } from "../core/rights.js"
+import { FT_CHAR } from "../core/wasi/preview1-flags.js"
+import { SUCCESS } from "../core/control/errno.js"
+import { fdstatLane, openLane, relayLanePreview1 } from "./fixtures/relay-lane-ops.js"
 
-const module = guestModule("wasi_snapshot_preview1", [{ name: "fd_close", parameters: ["i32"] }])
+const module = relayLanePreview1()
 
 interface ForkRig {
   readonly lane: KernelLane
@@ -216,5 +219,17 @@ test("a Phase 1 fork child's lookups never evict the parent's lookup bases out o
     for (let index = 0; index < churn; index++) lane.fs.resolve(root, `d${index % bases}/f`)
     expect(baseFds.filter((fd) => holds(lane, fd))).toEqual([])
     expect(holds(lane, RUNTIME_FD_BASE)).toBe(false)
+  })
+})
+
+test("the fork child and restored parent keep the opened device type", async () => {
+  await withForkRig(async ({ lane, inForkChild }) => {
+    const { fd, errno } = openLane(lane, "dev/zero", { rights: RIGHT_FD_READ })
+    expect(errno).toBe(SUCCESS)
+    const check = () => {
+      expect(fdstatLane(lane, fd)).toMatchObject({ errno: SUCCESS, filetype: FT_CHAR })
+    }
+    await inForkChild(check)
+    check()
   })
 })

@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../../vfs/types.js"
 import { initializeBootstrapClaim } from "../../../core/control/bootstrap-claim.js"
 import { reportWithCauses } from "../../../core/control/error-causes.js"
 import { allocateSharedControl } from "../../../memory/control.js"
@@ -329,7 +330,7 @@ export function registerOwnerWithThreadPark<T>(
 /** Subscribe to VFS watch-wake and owner-loss notifications; returns one combined teardown hook. */
 export function subscribeVfsRuntimeHooks(
   filesystem: ProcessFilesystem,
-  rootForContextKey: (contextKey: number) => WorkerProcessTransport | undefined,
+  rootForContextKey: (contextKey: ContextKey) => WorkerProcessTransport | undefined,
   allRoots: () => Iterable<WorkerProcessTransport>,
   onOwnerLost: () => void,
   extraCleanup?: () => void,

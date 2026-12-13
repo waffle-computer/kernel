@@ -3,13 +3,13 @@
 // arrives when the rules say so, and hands back the end the new description holds.
 import { OpenAccess } from "../../core/open-access.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import type { FifoAccess, FifoEnd, FifoTable } from "../kernel/fifo.js"
-import { pipeEndpointId } from "../kernel/endpoint-resource.js"
-import { UNRESTRICTED_GRANT, type SlotGrant } from "../kernel/grant.js"
-import { CanonicalOfd, endpointInstallOptions, type SlotInstallOptions } from "../kernel/ofd.js"
-import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
+import type { FifoAccess, FifoEnd, FifoTable } from "./fifo.js"
+import { pipeEndpointId } from "./endpoint-resource.js"
+import { UNRESTRICTED_GRANT, type SlotGrant } from "./grant.js"
+import { CanonicalOfd, endpointInstallOptions, type SlotInstallOptions } from "./ofd.js"
+import { OfdResourceKind } from "./ofd-resource-kind.js"
 import type { VfsOpenFile } from "../ofd.js"
-import type { OpenOptions } from "../types.js"
+import type { ContextKey, OpenOptions } from "../types.js"
 
 /** What a FIFO open needs beyond the inode the engine opened. */
 export interface FifoOpenParams {
@@ -18,7 +18,7 @@ export interface FifoOpenParams {
   readonly file: VfsOpenFile
   readonly options: OpenOptions
   /** The opener's fs context. */
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly nonBlock: boolean
   readonly signal: AbortSignal
 }
@@ -46,7 +46,7 @@ export async function openFifoDescription(params: FifoOpenParams): Promise<Canon
   const end = await params.table.open(params.file, {
     access,
     nonBlock: params.nonBlock,
-    opener: params.context,
+    opener: params.contextKey,
     signal: params.signal,
   })
   const ofd: CanonicalOfd = new CanonicalOfd(fifoEndResource(end), {

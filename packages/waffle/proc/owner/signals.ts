@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { commitMemoryImage } from "../directory/memory-pages.js"
 import { commandTransferFailed } from "../command-transfer.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
@@ -605,7 +606,7 @@ export function serveExecCommit(
   slot: number,
   pid: number,
   generation: number,
-  contextKey: number,
+  contextKey: ContextKey,
   guest: boolean,
 ): ExecCommitOutcome {
   const preSwept = sweepRoot(root)

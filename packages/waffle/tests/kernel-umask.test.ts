@@ -14,7 +14,7 @@ afterEach(async () => {
 
 function table() {
   const processes = new FsContextTable(new VfsEngine())
-  processes.createProcess({ context: 10, caller })
+  processes.createProcess({ contextKey: 10, caller })
   return processes
 }
 
