@@ -195,9 +195,23 @@ test(
     const runtimeProcImports = imports
       .filter((entry) => entry.module === "runtime_proc")
       .map((entry) => entry.name)
+    assert.ok(!runtimeProcImports.includes("cwd"), "tar must not import retired runtime_proc.cwd")
     assert.deepEqual(
       runtimeProcImports.toSorted(),
-      ["claim_signal", "cwd", "signal", "signal_mask"]
+      [
+        "claim_signal",
+        "fd_cloexec",
+        "fd_dup",
+        "job_of",
+        "pipe2",
+        "poll",
+        "release_start_status",
+        "signal",
+        "signal_mask",
+        "spawn",
+        "start_status",
+        "waitid",
+      ]
         .concat(preparedImportsOf(derivation))
         .toSorted(),
       "tar must import only the waffle-process.o profile, libc signal/abort paths and the interrupt instrumentation from runtime_proc",
@@ -210,7 +224,14 @@ test(
       [],
       "tar's runtime_fs imports must all come from the shared libc profile",
     )
-    for (const name of ["umask", "path_open_mode", "fd_filestat_ext", "fd_filestat_set_mode"]) {
+    for (const name of [
+      "cwd_route",
+      "getcwd",
+      "umask",
+      "path_open_mode",
+      "fd_filestat_ext",
+      "fd_filestat_set_mode",
+    ]) {
       assert.ok(runtimeFsImports.includes(name), `tar must import runtime_fs.${name}`)
     }
   },
