@@ -5,6 +5,8 @@ import { EINVAL, ENOMEM, EPIPE } from "../../core/control/errno.js"
 export interface GraphicsConnection {
   readonly port: MessagePort
   readonly gpu: boolean
+  /** Eligible command images receive one private primary and no direct window list. */
+  readonly primary?: true
   /** Launch-wide revocation remains observable before any open message is delivered. */
   readonly revocation: SharedArrayBuffer
   readonly surfaces: readonly { readonly id: number; readonly info: SharedArrayBuffer }[]

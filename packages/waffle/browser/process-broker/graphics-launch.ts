@@ -1,4 +1,4 @@
-import { graphicsSessionOwner, type GraphicsSession } from "../display/graphics-session.js"
+import { graphicsSessionOwner, type GraphicsSession } from "../display/eligibility.js"
 import type { RuntimeDisplay } from "../display/owner.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import type { CommandScopes } from "./command-scopes.js"

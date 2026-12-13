@@ -24,7 +24,7 @@ import {
 } from "./lowering.js"
 import {
   GPU_TERMINAL,
-  FAILED_PRESENT,
+  NO_PRESENT_TICKET,
   ServiceCredit,
   GpuCallError,
   GpuProtocolError,
@@ -314,7 +314,10 @@ export class GpuReplay {
   }
   #exception(call: DecodedCall, result: Handle | undefined, error: unknown): void {
     if (call.layout.lowering.kind === GpuLoweringKind.surfacePresent) {
-      this.completions.publish("present", wireNumber(call.fields.token), 0, FAILED_PRESENT)
+      this.completions.publish("present", wireNumber(call.fields.token), 0, {
+        status: gpuStream.enums["enum.status"].error,
+        ticket: NO_PRESENT_TICKET,
+      })
       return
     }
     const message = errorMessage(error)

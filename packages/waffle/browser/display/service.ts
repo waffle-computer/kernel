@@ -463,8 +463,11 @@ export class DisplayService {
 
   #notifyPrimary(id: number, grant: DisplayGrant, open: GraphicsOpen): void {
     if (grant.primary !== open.id || grant.phase !== GrantPhase.live) return
-    if (Atomics.load(new Int32Array(open.control), OpenControl.status) === OpenStatus.open)
+    const status = Atomics.load(new Int32Array(open.control), OpenControl.status)
+    if (status === OpenStatus.open)
       this.send({ type: ServiceMessageType.gpuOpened, grant: id, id: open.id })
+    if (status < OpenStatus.pending)
+      this.send({ type: ServiceMessageType.closed, grant: id, id: open.id })
   }
 
   #onGpuLoadFailed(): void {

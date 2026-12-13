@@ -2,11 +2,11 @@ import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gp
 import {
   createGraphicsSession,
   createLaunchPorts,
-  type GraphicsSession,
   type LaunchPorts,
   type PrimaryImage,
 } from "./graphics-session.js"
-export type { GraphicsSession } from "./graphics-session.js"
+import type { GraphicsSession } from "./eligibility.js"
+export type { GraphicsSession } from "./eligibility.js"
 export type { DisplayGpuClient, DisplayGpuBinding } from "./gpu-bindings.js"
 import { graphicsLaunchRetention } from "./launch-retention.js"
 import {
@@ -195,6 +195,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   const grants = new Map<number, GrantOwner>()
   const pendingPresents = new Map<number, PendingPresent>()
   const revisions = new RevisionLatchController()
+  const lifetime = new AbortController()
   let nextSurface = 1,
     nextGrant = 1,
     nextPresent = 1,
@@ -823,6 +824,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       assertLive()
       return createGraphicsSession(
         display,
+        lifetime.signal,
         onOpen,
         commandBytes,
         completionBytes,
@@ -858,6 +860,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   }
   const suspend = () => {
     disposed = true
+    lifetime.abort()
     if (frame !== undefined) cancelAnimationFrame(frame)
     frame = undefined
     revisions.failAll("Display disposed")

@@ -63,7 +63,7 @@ for (const entry of ["browser/worker.ts", "browser/gpu/guest.ts", "browser/displ
     ).toEqual([])
     expect(
       Object.keys(result.metafile.inputs).filter((path) =>
-        /browser\/(?:display\/(?:owner|gpu-bindings|graphics-session|revision-latch|service-readers|launch-retention|service|service-worker|surfaces|shm-presenter)|gpu\/(?:access|frame-slot|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
+        /browser\/(?:display\/(?:owner|eligibility|gpu-bindings|graphics-session|revision-latch|service-readers|launch-retention|service|service-worker|surfaces|shm-presenter)|gpu\/(?:access|frame-slot|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
           path,
         ),
       ),

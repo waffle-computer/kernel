@@ -1,3 +1,4 @@
+import { registerSession, type GraphicsSession, type ImageEligibility } from "./eligibility.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 import type { DisplayGpuClient } from "./gpu-bindings.js"
@@ -11,17 +12,6 @@ import {
   type GraphicsOpen,
 } from "./protocol.js"
 
-export interface GraphicsSession {
-  revoke(): void
-}
-
-interface ImageEligibility {
-  readonly pid: number
-  readonly generation: number
-  readonly signal: AbortSignal
-  active(): boolean
-}
-
 export interface PrimaryImage extends ImageEligibility {
   opened(client: DisplayGpuClient): void
 }
@@ -31,32 +21,26 @@ export interface LaunchPorts {
   readonly connection: GraphicsConnection
 }
 
-interface SessionOwner {
-  readonly display: object
-  readonly signal: AbortSignal
-  launch(image: ImageEligibility): GraphicsGrant
-}
-
-const sessions = new WeakMap<GraphicsSession, SessionOwner>()
-
-export function graphicsSessionOwner(session: GraphicsSession, display: object): SessionOwner {
-  const owner = sessions.get(session)
-  if (owner?.display !== display) throw new Error("Foreign graphics session")
-  if (owner.signal.aborted) throw new Error("Revoked graphics session")
-  return owner
-}
-
 export function createLaunchPorts(
   commandBytes: number,
   completionBytes: number,
   gpu: boolean,
   surfaces: GraphicsConnection["surfaces"],
+  primary?: true,
 ): LaunchPorts {
   const channel = new MessageChannelConstructor()
   const revocation = allocateSharedControl(64)
   return {
     port: channel.port1,
-    connection: { port: channel.port2, revocation, surfaces, gpu, commandBytes, completionBytes },
+    connection: {
+      port: channel.port2,
+      revocation,
+      surfaces,
+      gpu,
+      commandBytes,
+      completionBytes,
+      primary,
+    },
   }
 }
 
@@ -68,23 +52,17 @@ type Mint = (
 
 export function createGraphicsSession(
   display: object,
+  lifetime: AbortSignal,
   opened: PrimaryImage["opened"],
   commandBytes: number,
   completionBytes: number,
   mint: Mint,
 ): GraphicsSession {
-  const controller = new AbortController()
-  const session = Object.freeze({ revoke: () => controller.abort() })
-  sessions.set(session, {
-    display,
-    signal: controller.signal,
-    launch(image) {
-      if (controller.signal.aborted || !image.active()) throw new Error("Stale GPU image")
-      const ports = createLaunchPorts(commandBytes, completionBytes, true, [])
-      return lazyLaunch(ports, { ...image, opened }, mint)
-    },
+  return registerSession(display, lifetime, (image) => {
+    if (!image.active()) throw new Error("Stale GPU image")
+    const ports = createLaunchPorts(commandBytes, completionBytes, true, [], true)
+    return lazyLaunch(ports, { ...image, opened }, mint)
   })
-  return session
 }
 
 /** The endpoint has no grant identity, service, connection slot or surface until OPEN. */

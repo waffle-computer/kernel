@@ -38,6 +38,7 @@ function openRecord(id = 1): GraphicsOpen {
 }
 function guest(
   options: {
+    primary?: true
     gpu?: boolean
     limit?: number
     failPost?: boolean
@@ -80,6 +81,7 @@ function guest(
       revocation,
       surfaces: [],
       gpu: options.gpu ?? true,
+      primary: options.primary,
       commandBytes: 4096,
       completionBytes: 4096,
     },
@@ -122,6 +124,13 @@ test("output spans validate before allocation and surface-only grants expose no 
   expect(rig.invoke("open", 0, 65535)).toBe(-28)
   expect(rig.receipts).toHaveLength(0)
   expect(guest({ gpu: false }).imports.imports.runtime_gpu).toBeUndefined()
+})
+test("desktop images receive no direct window list and refuse competing opens before allocation", () => {
+  const rig = guest({ primary: true })
+  expect(rig.imports.imports.runtime_window).toBeUndefined()
+  expect(rig.invoke("open", 0, 0)).toBe(0)
+  expect(rig.invoke("open", 0, 4)).toBeLessThan(0)
+  expect(rig.receipts).toHaveLength(4)
 })
 test("post failure returns a bounded failure, no live command ring", () => {
   const rig = guest({ failPost: true })

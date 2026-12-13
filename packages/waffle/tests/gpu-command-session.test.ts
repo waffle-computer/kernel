@@ -1,8 +1,16 @@
+import { graphicsSessionOwner } from "../browser/display/eligibility.js"
+import { createDisplayOwner } from "../browser/display/owner.js"
+import { enrollGraphics } from "./fixtures/gpu/service-access.js"
+import { graphicsOpen } from "./fixtures/gpu/core-fixture.js"
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
 import wabt from "wabt"
 import { createRuntime, type DisplayGpuClient, type Runtime } from "../runtime.js"
 import * as gpu from "../browser/gpu/service.js"
-import { GPU_CONNECTION_LIMIT, GPU_SURFACE_LIMIT } from "../browser/display/protocol.js"
+import {
+  GPU_CONNECTION_LIMIT,
+  GPU_SURFACE_LIMIT,
+  type GraphicsOpen,
+} from "../browser/display/protocol.js"
 import {
   createInProcessDisplayWorker,
   createVisibleOffscreen,
@@ -206,5 +214,78 @@ test("revoking the session mid-open excludes the delayed service and wakes the g
   loading.resolve(gpu)
   expect((await running.result).exit).toMatchObject({ code: 0 })
   expect(clients).toHaveLength(0)
+  expect(worker.service()!.snapshot().connections).toBe(0)
+})
+
+test("an explicit grant binds a window only after its connection opens and removes it independently", async () => {
+  mockDomEnvironment(cleanups)
+  const worker = createInProcessDisplayWorker({ root: {}, gpu })
+  const owner = createDisplayOwner(() => {}, {
+    commandBytes: 4096,
+    completionBytes: 4096,
+    worker: () => worker.worker,
+  })
+  cleanups.push(() => owner.dispose())
+  const first = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(1).canvas))
+  const second = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(2).canvas))
+  const grant = owner.display.grant({ gpu: true, surfaces: [first] })
+  cleanups.push(() => grant.connection.port.close())
+  enrollGraphics(grant)
+  await expect(grant.bind(1, second, 1)).rejects.toThrow()
+  const request = graphicsOpen()
+  grant.connection.port.postMessage(request)
+  expect(await openStatus(request)).toBe(1)
+  const binding = await grant.bind(1, second, 1)
+  await expect(binding.commit(1)).rejects.toThrow()
+  first.dispose()
+  expect(worker.service()!.snapshot()).toMatchObject({ connections: 1, gpuBindings: 1 })
+  await binding.dispose()
+  expect(worker.service()!.snapshot()).toMatchObject({ connections: 1, gpuBindings: 0 })
+  grant.dispose()
+  await grant.retired()
+})
+
+async function openStatus(request: GraphicsOpen) {
+  const control = new Int32Array(request.control)
+  while (Atomics.load(control, 0) === 0) await Atomics.waitAsync(control, 0, 0, 1000).value
+  return Atomics.load(control, 0)
+}
+
+test("the private port serializes two open envelopes even while the GPU backend is loading", async () => {
+  mockDomEnvironment(cleanups)
+  const loading = Promise.withResolvers<typeof gpu>()
+  const worker = createInProcessDisplayWorker({ root: {}, loadGpu: () => loading.promise })
+  const owner = createDisplayOwner(() => {}, {
+    commandBytes: 4096,
+    completionBytes: 4096,
+    worker: () => worker.worker,
+  })
+  cleanups.push(() => owner.dispose())
+  const opened: DisplayGpuClient[] = []
+  const session = owner.display.createGraphicsSession((client) => opened.push(client))
+  const policy = graphicsSessionOwner(session, owner.display)
+  const launch = policy.launch({
+    pid: 7,
+    generation: 1,
+    signal: policy.signal,
+    active: () => !policy.signal.aborted,
+  })
+  cleanups.push(() => launch.connection.port.close())
+  cleanups.push(() => session.revoke())
+  enrollGraphics(launch)
+  expect(worker.service()).toBeUndefined()
+  const pending = graphicsOpen(1)
+  const competing = graphicsOpen(2)
+  launch.connection.port.postMessage(pending)
+  launch.connection.port.postMessage(competing)
+  expect(await openStatus(competing)).toBeLessThan(0)
+  expect(Atomics.load(new Int32Array(pending.control), 0)).toBe(0)
+  expect(opened).toHaveLength(0)
+  loading.resolve(gpu)
+  expect(await openStatus(pending)).toBe(1)
+  expect(opened).toHaveLength(1)
+  expect(worker.service()!.snapshot().connections).toBe(1)
+  session.revoke()
+  await launch.retired()
   expect(worker.service()!.snapshot().connections).toBe(0)
 })

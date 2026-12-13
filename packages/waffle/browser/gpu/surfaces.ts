@@ -1,6 +1,7 @@
 import type { Dictionary } from "./lowering.js"
 import type { SurfaceTarget } from "./replay.js"
 import type { CompletionOwner } from "./completions.js"
+import { gpuStream } from "./generated/tables.js"
 import { FrameSlot } from "./frame-slot.js"
 import {
   ServiceMessageType,
@@ -20,9 +21,7 @@ const MAX_GPU_SURFACE_DIM = 4096
 const MAX_GPU_SURFACE_IMAGE_BYTES = 256 * 1024 * 1024
 const GPU_SURFACE_USAGE_COPY_DST = 2
 const GPU_SURFACE_USAGE_COPY_SRC = 1
-const SURFACE_STATUS_SUCCESS = 1
-const SURFACE_STATUS_LOST = 5
-const SURFACE_STATUS_TIMEOUT = 3
+const AcquireStatus = gpuStream.enums["enum.surface_get_current_texture_status"]
 const MAX_TICKET = 0xffffffff
 
 interface Binding {
@@ -280,15 +279,19 @@ export class SurfaceConnection implements SurfaceTarget {
 
   acquire(surface: object): ReturnType<SurfaceTarget["acquire"]> {
     const presenter = this.#presenter(surface)
-    if (presenter.loss.lost) return { kind: "ready", texture: null, status: SURFACE_STATUS_LOST }
+    if (presenter.loss.lost) return { kind: "ready", texture: null, status: AcquireStatus.lost }
     if (!presenter.slot.available)
-      return { kind: "ready", texture: null, status: SURFACE_STATUS_TIMEOUT }
+      return { kind: "ready", texture: null, status: AcquireStatus.timeout }
     if (!presenter.frame) {
       const texture = presenter.device.createTexture(presenter.configuration)
       this.counts.frameTexturesCreated++
       presenter.frame = { texture }
     }
-    return { kind: "ready", texture: presenter.frame.texture, status: SURFACE_STATUS_SUCCESS }
+    return {
+      kind: "ready",
+      texture: presenter.frame.texture,
+      status: AcquireStatus.success_optimal,
+    }
   }
 
   textureDestroyed(texture: object): void {
@@ -300,8 +303,8 @@ export class SurfaceConnection implements SurfaceTarget {
   }
 
   present(surface: object): ReturnType<SurfaceTarget["present"]> {
-    const reference = this.#reference(surface)
     const presenter = this.#presenter(surface)
+    const reference = presenter.reference
     if (!presenter.slot.available || !presenter.frame || presenter.loss.lost)
       throw new GpuCallError("No live frame")
     const binding = reference.binding
@@ -313,7 +316,6 @@ export class SurfaceConnection implements SurfaceTarget {
     device.pushErrorScope("validation")
     device.pushErrorScope("out-of-memory")
     device.pushErrorScope("internal")
-    let bitmap
     let validation
     try {
       const encoder = device.createCommandEncoder()
@@ -323,12 +325,6 @@ export class SurfaceConnection implements SurfaceTarget {
         presenter.configuration.size,
       )
       device.queue.submit([encoder.finish()])
-      bitmap = this.surfaceOwner.presentation.stage(
-        reference.id,
-        presenter.canvas.transferToImageBitmap(),
-        presenter.width,
-        presenter.height,
-      )
     } finally {
       // Pop synchronously before another record can change the device's error scopes.
       validation = Promise.all([
@@ -338,9 +334,15 @@ export class SurfaceConnection implements SurfaceTarget {
       ])
       frame.texture.destroy()
     }
+    const bitmap = this.surfaceOwner.presentation.stage(
+      reference.id,
+      presenter.canvas.transferToImageBitmap(),
+      presenter.width,
+      presenter.height,
+    )
     presenter.slot.stage(ticket, bitmap, validation)
     this.counts.presents++
-    return { status: SURFACE_STATUS_SUCCESS, ticket }
+    return { status: gpuStream.enums["enum.status"].success, ticket }
   }
 
   unconfigure(surface: object): void {

@@ -30,7 +30,7 @@ interface Reservation {
 
 interface Pending {
   readonly reservation: Reservation
-  readonly result: PromiseWithResolvers<void>
+  readonly result: ReturnType<typeof Promise.withResolvers<void>>
 }
 
 /** Page-side reservations cover transfer, acknowledgement and removal on the same worker port. */

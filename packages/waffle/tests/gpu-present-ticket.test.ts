@@ -224,6 +224,17 @@ test("abandon, reconfigure, removal and loss close only their own bitmap once", 
   expect(f.visible.transfers).toEqual([])
 })
 
+test("a terminal ring before publication refuses the committed image", async () => {
+  const f = fixture()
+  const ack = f.commit(f.submit())
+  await settle()
+  f.connection.commands.terminate(4)
+  f.display.tick()
+  expect(f.visible.transfers).toHaveLength(0)
+  expect(f.bitmaps[0]!.closes).toBe(1)
+  expect(ack).toEqual([false])
+})
+
 test("teardown drops a committed frame even if native validation completes later", async () => {
   const f = fixture()
   const ack = f.commit(f.submit())

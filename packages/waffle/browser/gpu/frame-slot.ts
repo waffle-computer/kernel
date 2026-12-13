@@ -12,6 +12,7 @@ interface Submission {
 /** A page tick publishes a ready bitmap once its binding authorizes the frame. */
 export class FrameSlot implements DisplayFrameListener {
   #pending?: Submission
+  #published?: object
 
   constructor(
     private readonly live: () => boolean,
@@ -29,6 +30,7 @@ export class FrameSlot implements DisplayFrameListener {
     validation: Promise<readonly (GPUError | null)[]>,
   ): void {
     const identity = {}
+    this.#published = undefined
     // A direct frame already has page authorization. Native scopes can settle behind
     // unrelated queue submissions, so keep reporting their errors asynchronously.
     this.#pending = { ticket, bitmap, identity, ready: ticket === NO_PRESENT_TICKET }
@@ -45,6 +47,11 @@ export class FrameSlot implements DisplayFrameListener {
 
   #validated(identity: object, error: string | undefined): void {
     const pending = this.#pending
+    if (this.#published === identity) {
+      this.#published = undefined
+      if (error !== undefined && this.live()) this.failed(error)
+      return
+    }
     if (!pending || pending.identity !== identity) return
     if (error === undefined) {
       pending.ready = true
@@ -72,6 +79,7 @@ export class FrameSlot implements DisplayFrameListener {
   }
 
   drop(): boolean {
+    this.#published = undefined
     const pending = this.#pending
     if (!pending) return false
     this.#pending = undefined
@@ -90,6 +98,7 @@ export class FrameSlot implements DisplayFrameListener {
     this.#pending = undefined
     try {
       pending.bitmap.publish()
+      this.#published = pending.identity
       pending.committed?.(true)
     } catch (error) {
       this.failed(String(error))
