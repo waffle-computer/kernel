@@ -1277,7 +1277,7 @@ Adapted upstream files:
 - `libc-bottom-half/CMakeLists.txt`: installs `lib/<target>/waffle-continuation-fork.o`, which `wasiSysrootOutputs` in `tools/wasi-libc-install.ts` lists.
 - `libc-top-half/musl/include/unistd.h`: declares `fork()` under `_WAFFLE_CONTINUATION_FORK` and rejects selecting it together with `_WAFFLE_FORK_PROFILE`.
 
-Original Waffle addition: `libc-bottom-half/sources/waffle-continuation-fork.c` defines `fork()` over `runtime_proc.fork_reserve`, `runtime_proc.signal`'s critical-section deferral, the `wafflify.suspend` intrinsic on a zeroed, 16-byte-aligned 64 KiB static arena, and `runtime_proc.fork_resume`. Waffle does not serve `fork_reserve` or `fork_resume` yet, and no program links the object.
+Original Waffle addition: `libc-bottom-half/sources/waffle-continuation-fork.c` defines `fork()` over `runtime_proc.fork_reserve`, `runtime_proc.signal`'s critical-section deferral, the `wafflify.suspend` intrinsic on a zeroed, 16-byte-aligned 64 KiB static arena, and `runtime_proc.fork_resume`. The built-in Preview 1 launcher serves [both fork imports](host-abi.md#continuation-fork) for eligible single-threaded commands.
 
 ## FIFO creation in shared libc
 

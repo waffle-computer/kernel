@@ -82,10 +82,24 @@ A symbol sidecar binds to a module whose diagnostics carry its source hash, thro
 map. That holds for both paths: a module rewritten at load time maps its definitions past the
 imports the rewriter added.
 
-For programs prepared with the continuation fork profile, `runtime_proc.fork_reserve() -> i32`
-and `runtime_proc.fork_resume() -> i32` both return `-ENOSYS` until the kernel implements the
-fork transaction. On refusal, libc returns `-1` from `fork()` and sets `errno` to `ENOSYS`
-without suspending the caller.
+### Continuation fork
+
+The built-in Preview 1 launcher enables `fork()` for interruptible, single-threaded commands
+with private linear memory and a checked `fork: "continuation"` receipt. The process must have
+a process owner and run without a memory group or graphics grant. The build transforms
+`wafflify.suspend` into the code that saves and restores the call stack.
+
+- `runtime_proc.fork_reserve() -> i32` returns zero when the kernel has reserved a hidden child.
+  A negative WASI errno tells libc to return `-1` and set `errno` without suspending the caller.
+- After capture, the kernel restores the snapshot in a fresh instance. The child stays hidden
+  until it reaches the resume point. On success, `runtime_proc.fork_resume() -> i32` returns
+  the child PID in the parent and zero in the child. If the kernel rolls back the reservation,
+  the parent resumes with a negative WASI errno.
+
+On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
+the two functions alone does not qualify a command. A module registered with `cooperative: true`
+has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
+with `ENOEXEC`. A command cannot mix these imports with the [Phase 1 interface](#fork-phase-1).
 
 ## WASI clocks
 

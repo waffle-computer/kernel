@@ -123,7 +123,7 @@ async function testFork(raw: Uint8Array<ArrayBuffer>) {
       const result = await runtime.run(path, [], { deadlineMs: 60_000 })
       expect(new TextDecoder().decode(result.stderr.bytes)).toBe("")
       expect(result.exit).toMatchObject(ok)
-      expect(new TextDecoder().decode(result.stdout.bytes)).toBe("fork refused\n")
+      expect(new TextDecoder().decode(result.stdout.bytes)).toBe("fork ok\n")
     },
     { prepared: receipt },
   )
@@ -151,7 +151,7 @@ async function verifyPrivateStd(directory: string) {
   }
 }
 
-test("private Unix std runs locked same-file, walkdir, subprocesses, fork refusal and sockets in debug and fat LTO", async () => {
+test("private Unix std runs locked same-file, walkdir, subprocesses, fork and sockets in debug and fat LTO", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "waffle-std-"))
   try {
     await verifyPrivateStd(scratch)

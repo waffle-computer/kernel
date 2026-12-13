@@ -49,6 +49,24 @@ function imageSharedMemory(child: MainImage): ArrayBufferLike | undefined {
   return child.group?.group.buffer() ?? child.sharedGuest?.memory?.buffer
 }
 
+// Only the built-in command launcher can transfer the loader's decision across realms.
+// Cooperative registrations can even name the same compiled object.
+export function supportsContinuation(
+  options: WorkerLaunchOptions,
+  sharedGuest: boolean,
+  context?: Pick<ProcessContext, "module" | "interruptible">,
+): boolean {
+  return (
+    options[preview1Launch] === true &&
+    options.request.interruptible === true &&
+    preparedContinuations.has(options.request.module) &&
+    !sharedGuest &&
+    !options.memoryGroup &&
+    !options.graphics &&
+    (!context || (context.module === options.request.module && context.interruptible))
+  )
+}
+
 type Source = ConstructorParameters<typeof ProcessImages>
 
 /** One constructor, attachment epoch and publication path for every main Worker. A
@@ -78,8 +96,7 @@ export class MainImageLauncher {
     const filesystem = filesystemIdentity(transport)
     const { ticket, sharedGuest, buffers } = admission
     const { memory, claim, threadPark } = buffers
-    const hooks = this.host.continuationHooks?.()
-    const stopUnwindMs = hooks?.stopUnwindMs
+    const stopUnwindMs = this.host.continuationHooks?.()?.stopUnwindMs
     const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
       ...(stopUnwindMs !== undefined ? { stopUnwindMs } : {}),
       releasesLost: () => {
@@ -122,19 +139,7 @@ export class MainImageLauncher {
       ...(options.executableName ? { executableName: options.executableName } : {}),
       ...(sharedGuest ? { sharedGuest } : {}),
     }
-    // Only the built-in command launcher can transfer the loader's decision across realms.
-    // Cooperative registrations can even name the same compiled object.
-    if (
-      hooks &&
-      options[preview1Launch] &&
-      options.request.interruptible &&
-      preparedContinuations.has(options.request.module) &&
-      !sharedGuest &&
-      !options.memoryGroup &&
-      !options.graphics &&
-      (!context || (context.module === options.request.module && context.interruptible))
-    )
-      child.continuation = options
+    if (supportsContinuation(options, Boolean(sharedGuest), context)) child.continuation = options
     this.lifecycle.mapped(child)
     return child
   }

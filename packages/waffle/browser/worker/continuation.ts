@@ -327,13 +327,11 @@ export class CommandContinuation {
     this.live?.wasi[resumeCommand]()
     try {
       this.image.rewind(arena)
-      if (this.live) {
+      const probe = this.request.continuation?.probe
+      if (this.live && probe) {
         this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)
-        if (this.request.continuation?.probe?.failParentRewind) this.fail(ForkError.Lost)
-      }
-      if (this.live && this.request.continuation?.probe?.rewindCheckpoint) {
-        this.replayObserved()
-        return
+        if (probe.failParentRewind) this.fail(ForkError.Lost)
+        if (probe.rewindCheckpoint) return this.replayObserved()
       }
       this.image.start()
     } finally {
@@ -354,10 +352,12 @@ export class CommandContinuation {
       const { capture } = await import("./capture.js")
       const id = this.id
       const live = this.live!
-      this.pause(ForkPausePoint.CAPTURE, id, live.checkActive)
-      const { arena, result } = capture(this.image, id, live, this.post, () =>
-        this.pause(ForkPausePoint.BEFORE_FINISH, id, live.checkActive),
-      )
+      const probe = this.request.continuation?.probe
+      if (probe?.capture) this.pause(ForkPausePoint.CAPTURE, id, live.checkActive)
+      const beforeFinish = probe?.beforeFinish
+        ? () => this.pause(ForkPausePoint.BEFORE_FINISH, id, live.checkActive)
+        : undefined
+      const { arena, result } = capture(this.image, id, live, this.post, beforeFinish)
       this.result = result
       this.live!.checkActive()
       this.replay(arena)

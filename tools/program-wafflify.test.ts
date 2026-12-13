@@ -15,7 +15,6 @@ import { dirname, relative, resolve } from "node:path"
 import { test } from "node:test"
 import { createRuntime } from "@waffle-os/runtime"
 import { defineProgramPackage, installPrograms } from "@waffle-os/runtime/programs"
-import { ENOSYS } from "../packages/waffle/core/control/errno.ts"
 import { InterruptProfile } from "../packages/waffle/core/interrupt-profile.ts"
 import { ContinuationAbi } from "../packages/waffle/interrupt/continuation-abi.ts"
 import { WAFFLIFY_REVISION } from "../packages/waffle/interrupt/prepared.ts"
@@ -134,8 +133,7 @@ test(
   },
 )
 
-// Link the actual libc implementation. A refused fork never reaches resume, so call that
-// import separately after saving errno to check both host refusals.
+// Link the actual libc implementation and verify that a staged continuation fork runs end to end.
 function forkFixture(directory: string) {
   const { linker, sysroot, target } = commandToolchain()
   const output = resolve(directory, "fork.wasm")
@@ -146,6 +144,7 @@ function forkFixture(directory: string) {
       `--sysroot=${sysroot}`,
       "-D_WAFFLE_CONTINUATION_FORK",
       "-Wl,--max-memory=268435456",
+      resolve(sysroot, "lib", target, "waffle-process.o"),
       resolve(sysroot, "lib", target, "waffle-continuation-fork.o"),
       "-o",
       output,
@@ -154,16 +153,17 @@ function forkFixture(directory: string) {
       "-",
     ],
     {
-      input: `#include <errno.h>
-#include <stdio.h>
+      input: `#include <stdio.h>
+#include <sys/wait.h>
 #include <unistd.h>
-__attribute__((import_module("runtime_proc"), import_name("fork_resume")))
-extern int __waffle_rp_fork_resume(void);
 int main(void) {
-  errno = 0;
-  pid_t result = fork();
-  int error = errno;
-  printf("%d %d %d\\n", (int)result, error, __waffle_rp_fork_resume());
+  pid_t pid = fork();
+  if (pid < 0) return 1;
+  if (pid == 0) _exit(42);
+  int status = 0;
+  if (waitpid(pid, &status, 0) != pid) return 2;
+  if (!WIFEXITED(status)) return 3;
+  printf("fork ok %d\\n", WEXITSTATUS(status));
   return 0;
 }`,
     },
@@ -174,21 +174,25 @@ int main(void) {
 }
 
 // A cold build downloads and verifies the pinned sysroot before linking the guest.
-test("a prepared continuation fork returns -1 with ENOSYS", { timeout: 300_000 }, async () => {
-  const { bytes, step } = scratch(forkFixture)
-  assert.equal(step.receipt.fork, ContinuationAbi.fork_profile)
-  const program = { path: "/bin/fork", source: async () => bytes, prepared: step.receipt }
-  const runtime = createRuntime()
-  try {
-    await installPrograms(runtime, [defineProgramPackage({ name: "fork", programs: [program] })])
-    const result = await runtime.spawn(program.path, []).result
-    assert.ok(result.exit?.kind === "exited")
-    assert.equal(result.exit.code, 0)
-    assert.equal(new TextDecoder().decode(result.stdout.bytes), `-1 ${ENOSYS} ${-ENOSYS}\n`)
-  } finally {
-    await runtime.dispose()
-  }
-})
+test(
+  "a prepared continuation fork creates and waits for a child",
+  { timeout: 300_000 },
+  async () => {
+    const { bytes, step } = scratch(forkFixture)
+    assert.equal(step.receipt.fork, ContinuationAbi.fork_profile)
+    const program = { path: "/bin/fork", source: async () => bytes, prepared: step.receipt }
+    const runtime = createRuntime()
+    try {
+      await installPrograms(runtime, [defineProgramPackage({ name: "fork", programs: [program] })])
+      const result = await runtime.spawn(program.path, []).result
+      assert.ok(result.exit?.kind === "exited")
+      assert.equal(result.exit.code, 0)
+      assert.equal(new TextDecoder().decode(result.stdout.bytes), "fork ok 42\n")
+    } finally {
+      await runtime.dispose()
+    }
+  },
+)
 
 test("staging prepares the stripped program and publishes its receipt module", () => {
   scratch((directory) => {

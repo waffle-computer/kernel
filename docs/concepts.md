@@ -19,7 +19,7 @@ Waffle builds the kernel directly for WebAssembly userland:
 - **Small, pay-for-use footprint.** The WASI core is 18,631 bytes gzipped (measured 2026-12-02). The process supervisor, Rust network module, display bridge, and individual userland commands load only when first used.
 - **No JSPI requirement today.** Guest workers block synchronously in `Atomics.wait` on shared memory while the page or filesystem worker serves their call, so unmodified WASI Preview 1 binaries work in Chrome, Firefox, and Safari (including iOS) today.
 
-The trade-off is that programs compile to `wasm32-wasip1` rather than running raw ARM64 Linux binaries, and POSIX `fork()` is planned via Wafflify continuations rather than shipped today (see [Status and roadmap](status.md)).
+Programs target `wasm32-wasip1`. Single-threaded commands prepared by Wafflify can [call `fork()`](processes.md#fork-via-wafflify) to resume in two processes with separate copies of linear memory.
 
 ## One runtime per page
 
