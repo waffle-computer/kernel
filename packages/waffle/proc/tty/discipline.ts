@@ -511,10 +511,13 @@ export class TtyDiscipline {
     if (verase !== POSIX_VDISABLE && b === verase) {
       return this.tryCanonErase(verase, echo)
     }
-    if (extended && b === this.termios.cc[TermiosCC.VWERASE]) {
+    // VKILL enters the Linux eraser even with IEXTEN clear. A shared key
+    // then selects word erase, unless VERASE already matched above.
+    const kill = vkill !== POSIX_VDISABLE && b === vkill
+    if ((extended || kill) && b === this.termios.cc[TermiosCC.VWERASE]) {
       return this.tryCanonErase(b, echo, true)
     }
-    if (vkill !== POSIX_VDISABLE && b === vkill) {
+    if (kill) {
       return this.tryCanonKill(echo, (lflag & TermiosLFlag.ECHOK) !== 0)
     }
     if (extended && b === this.termios.cc[TermiosCC.VLNEXT]) {
@@ -581,13 +584,17 @@ export class TtyDiscipline {
     for (let i = this.canonLine.length - 1; i >= start; i--) {
       const bytes = this.eraseEchoBytes(i)
       if (this.canonLine[i] === Ascii.TAB) {
-        for (let n = 0; n < bytes; n++) this.outputQueue.pushByte(Ascii.BS)
-        this.outputCol = Math.max(0, this.outputCol - bytes)
+        this.emitTabEraseUnchecked(bytes)
         continue
       }
       for (let n = 0; n < bytes; n += ERASE_COLUMN.length) this.emitSequenceUnchecked(ERASE_COLUMN)
     }
     return true
+  }
+
+  private emitTabEraseUnchecked(width: number): void {
+    for (let i = 0; i < width; i++) this.outputQueue.pushByte(Ascii.BS)
+    this.outputCol = Math.max(0, this.outputCol - width)
   }
 
   private eraseEchoBytes(index: number): number {

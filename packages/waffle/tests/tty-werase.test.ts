@@ -71,6 +71,17 @@ test.each([
   expect(d.readSlave(16)).toEqual(data(kept + "Z\n"))
 })
 
+test("a shared kill and word erase key still erases one word with IEXTEN off", () => {
+  const d = new TtyDiscipline()
+  const t = d.getTermios()
+  t.lflag &= ~IEXTEN
+  t.cc[TermiosCC.VKILL] = t.cc[TermiosCC.VWERASE]!
+  d.setTermiosNow(t)
+  d.writeMaster(enc.encode("A bc" + erase + "Z\n"))
+  expect(d.readSlave(16)).toEqual(data("A Z\n"))
+  expect(d.readMaster(32)).toEqual(data("A bc" + wipe.repeat(2) + "Z\r\n"))
+})
+
 test("word erase respects byte mode and incomplete UTF-8", () => {
   const d = new TtyDiscipline()
   d.writeMaster(Uint8Array.of(0x80, 0xbf, 0x61, 0xe2, 0x82, 0x17, 0x0a))
