@@ -140,11 +140,27 @@ fn lookup(host: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn open_fds() -> io::Result<Vec<i32>> {
+    let mut fds = Vec::new();
+    for entry in fs::read_dir("/proc/self/fd")? {
+        let name = entry?.file_name();
+        let fd = name
+            .to_str()
+            .and_then(|value| value.parse::<i32>().ok())
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, format!("bad fd {name:?}")))?;
+        fds.push(fd);
+    }
+    fds.sort_unstable();
+    Ok(fds)
+}
+
 fn main() -> io::Result<()> {
     if let Some(host) = env::args().nth(1) {
         return lookup(&host);
     }
     let first_free = fs::File::open("/")?.as_raw_fd();
+    let baseline_fds = open_fds()?;
+    assert!(baseline_fds.contains(&first_free));
     for ip in [
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(Ipv6Addr::LOCALHOST),
@@ -154,6 +170,7 @@ fn main() -> io::Result<()> {
     }
     unix()?;
     assert_eq!(fs::File::open("/")?.as_raw_fd(), first_free);
+    assert_eq!(open_fds()?, baseline_fds);
     println!("sockets ok");
     Ok(())
 }
