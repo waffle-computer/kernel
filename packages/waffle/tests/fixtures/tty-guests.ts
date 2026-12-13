@@ -340,7 +340,7 @@ function buildCtrlC(): Record<string, string> {
         { parent: 5, child: 5 },
       ]),
     )
-    .add("ctrlc", "\x03")
+    .add("ctrlc", "xxxxxxxx\x03")
     .add("after", "ok\n")
   const parent = moduleWat(
     parentStrings,
@@ -362,7 +362,7 @@ function buildCtrlC(): Record<string, string> {
     (local.set $pid (call $spawn ${parentStrings.ref("spawn")}))
     (if (i32.le_s (local.get $pid) (i32.const 0)) (then unreachable))
     (drop (call $fd_close (local.get $p1)))
-    ;; Wait for child ready byte, pause briefly so child parks in owner lane, then send ^C
+    ;; Send pending input and ^C together after the child is ready. Only ^C should echo.
     (call $read_exact (local.get $p0) (i32.const 16416) (i32.const 1))
     (call $sleep_ms (i32.const 40))
     (call $write_all (local.get $master) ${parentStrings.ref("ctrlc")})

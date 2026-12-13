@@ -20,10 +20,21 @@ import {
 
 const EMPTY_BYTES = new Uint8Array(0)
 const NO_SIGNAL = 0
+// Waffle commits whole operations at this many emitted bytes. Linux counts
+// encoded echo operations instead. Neither rule depends on master write size.
+const ECHO_COMMIT_BYTES = 256
+
+interface OutputMark {
+  size: number
+  column: number
+  origin: number
+}
+
 const UTF8_CONTINUATION_MASK = 0xc0
 const UTF8_CONTINUATION_TAG = 0x80
 /** ASCII bytes the line discipline treats specially. */
 const Ascii = {
+  BEL: 0x07,
   BS: 0x08,
   TAB: 0x09,
   LF: 0x0a,
@@ -387,11 +398,16 @@ export class TtyDiscipline {
       this.drainCanonLineToRaw()
       if (this.canonLine.length > 0) return signals
     }
+    if (this.masterIngress.size === 0) return signals
+    // Only this synchronous drain can undo its own pending echo. Returning,
+    // including on blockage, protects the entire tail for the next drain.
+    const mark = this.outputMark()
     while (this.masterIngress.size > 0) {
       const raw = this.masterIngress.peek()
-      const step = this.tryCommitIngressByte(raw)
+      const step = this.tryCommitIngressByte(raw, mark)
       if (!step.committed) break
       this.masterIngress.popByte()
+      if (this.outputQueue.size - mark.size >= ECHO_COMMIT_BYTES) this.commitEcho(mark)
       if (step.signal !== NO_SIGNAL) signals.push(step.signal)
     }
     return signals
@@ -457,14 +473,37 @@ export class TtyDiscipline {
     return copied === limit ? out : out.subarray(0, copied)
   }
 
-  private tryCommitIngressByte(raw: number): {
+  private outputMark(): OutputMark {
+    return { size: this.outputQueue.size, column: this.outputCol, origin: this.canonStartCol }
+  }
+
+  private commitEcho(mark: OutputMark): void {
+    mark.size = this.outputQueue.size
+    mark.column = this.outputCol
+    mark.origin = this.canonStartCol
+  }
+
+  private restoreOutput(mark: OutputMark): void {
+    this.outputQueue.undoPushes(mark.size)
+    this.outputCol = mark.column
+    this.canonStartCol = mark.origin
+  }
+
+  private tryCommitIngressByte(
+    raw: number,
+    mark: OutputMark,
+  ): {
     readonly committed: boolean
     readonly signal: number
   } {
     const iflag = this.termios.iflag
     const input = (iflag & TermiosIFlag.ISTRIP) !== 0 ? raw & 0x7f : raw
     if (this.literalNext) {
-      const committed = this.tryCanonOrdinary(input, (this.termios.lflag & TermiosLFlag.ECHO) !== 0)
+      const committed = this.tryCanonOrdinary(
+        input,
+        (this.termios.lflag & TermiosLFlag.ECHO) !== 0,
+        mark,
+      )
       if (committed) this.literalNext = false
       return { committed, signal: NO_SIGNAL }
     }
@@ -476,10 +515,10 @@ export class TtyDiscipline {
 
     if ((this.termios.lflag & TermiosLFlag.ISIG) !== 0) {
       const sig = this.matchSignalByte(b)
-      if (sig !== NO_SIGNAL) return this.tryCommitSignalByte(b, sig)
+      if (sig !== NO_SIGNAL) return this.tryCommitSignalByte(b, sig, mark)
     }
     if (this.isCanonical) {
-      return { committed: this.tryCommitCanonByte(b), signal: NO_SIGNAL }
+      return { committed: this.tryCommitCanonByte(b, mark), signal: NO_SIGNAL }
     }
     return { committed: this.tryCommitRawByte(b, input), signal: NO_SIGNAL }
   }
@@ -495,17 +534,28 @@ export class TtyDiscipline {
   private tryCommitSignalByte(
     b: number,
     signal: number,
+    mark: OutputMark,
   ): { readonly committed: boolean; readonly signal: number } {
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
-    if (echo && !this.tryEchoByte(b, b === Ascii.LF)) return { committed: false, signal: NO_SIGNAL }
-    if ((this.termios.lflag & TermiosLFlag.NOFLSH) === 0) {
+    const flush = (this.termios.lflag & TermiosLFlag.NOFLSH) === 0
+    const caret = this.echoAsCaret(b, b === Ascii.LF)
+    // A signal can reclaim pending echo only if it fits at the restored
+    // cursor. Otherwise the preceding bytes must remain intact for the reader.
+    const size = flush ? mark.size : this.outputQueue.size
+    const column = flush ? mark.column : this.outputCol
+    if (echo && this.echoByteLength(b, caret, column) > this.outputQueue.capacity - size) {
+      return { committed: false, signal: NO_SIGNAL }
+    }
+    if (flush) {
+      this.restoreOutput(mark)
       this.truncateEdit(0)
       this.clearReadable()
     }
+    if (echo) this.emitEchoUnchecked(b, caret)
     return { committed: true, signal }
   }
 
-  private tryCommitCanonByte(b: number): boolean {
+  private tryCommitCanonByte(b: number, mark: OutputMark): boolean {
     const lflag = this.termios.lflag
     const echo = (lflag & TermiosLFlag.ECHO) !== 0
     const extended = b !== POSIX_VDISABLE && (lflag & TermiosLFlag.IEXTEN) !== 0
@@ -539,7 +589,7 @@ export class TtyDiscipline {
       const echoNl = echo || (b === Ascii.LF && (lflag & TermiosLFlag.ECHONL) !== 0)
       return this.tryCanonTerminator(b, echoNl)
     }
-    return this.tryCanonOrdinary(b, echo)
+    return this.tryCanonOrdinary(b, echo, mark)
   }
 
   private tryCanonQuote(showMarker: boolean): boolean {
@@ -555,7 +605,6 @@ export class TtyDiscipline {
   private tryCanonReprint(key: number): boolean {
     // Without CR suppression every byte needs at least one slot. Even a
     // maximum edit expanded entirely to caret pairs fits in the empty ring.
-    const size = this.outputQueue.size
     if (
       (this.termios.oflag & TermiosOFlag.ONOCR) === 0 &&
       this.outputQueue.space < this.canonLine.length + 2
@@ -564,12 +613,9 @@ export class TtyDiscipline {
 
     // Reuse the position-dependent output rules. No reader can see the tail
     // until this turn commits, so a failed attempt needs no copy of the line.
-    const col = this.outputCol
-    const start = this.canonStartCol
+    const mark = this.outputMark()
     if (this.echoReprint(key)) return true
-    this.outputQueue.undoPushes(size)
-    this.outputCol = col
-    this.canonStartCol = start
+    this.restoreOutput(mark)
     return false
   }
 
@@ -711,11 +757,13 @@ export class TtyDiscipline {
     return true
   }
 
-  private tryCanonOrdinary(b: number, echo: boolean): boolean {
+  private tryCanonOrdinary(b: number, echo: boolean, mark: OutputMark): boolean {
     if (this.canonLine.length >= TTY_MAX_CANON_LINE - 1) {
       if ((this.termios.iflag & TermiosIFlag.IMAXBEL) !== 0) {
         if (this.outputQueue.space < 1) return false
-        this.emitOutputByteUnchecked(0x07)
+        this.emitOutputByteUnchecked(Ascii.BEL)
+        // The overflow bell is terminal output, so protect it and its prefix.
+        this.commitEcho(mark)
       }
       return true
     }
@@ -803,21 +851,32 @@ export class TtyDiscipline {
   }
 
   private tryEchoByte(b: number, literalLf = false, startsLine = false, reserve = 0): boolean {
-    const caret =
-      (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))
-    const needed = caret ? 2 : this.outputExpandedLength(b)
+    const caret = this.echoAsCaret(b, literalLf)
+    const needed = this.echoByteLength(b, caret, this.outputCol)
     if (this.outputQueue.space < needed + reserve) return false
     // Capture only on commit, before the first echo can move the cursor.
     if (startsLine) this.canonStartCol = this.outputCol
+    this.emitEchoUnchecked(b, caret)
+    return true
+  }
+
+  private echoAsCaret(b: number, literalLf: boolean): boolean {
+    return (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))
+  }
+
+  private echoByteLength(b: number, caret: boolean, column: number): number {
+    return caret ? 2 : this.outputExpandedLength(b, column)
+  }
+
+  private emitEchoUnchecked(b: number, caret: boolean): void {
     if (caret) {
       // Linux advances both caret columns even with OPOST disabled.
       this.outputQueue.pushByte(Ascii.CARET)
       this.outputQueue.pushByte(b ^ CARET_TOGGLE)
       this.outputCol += 2
-      return true
+      return
     }
     this.emitOutputByteUnchecked(b)
-    return true
   }
 
   private isContinuation(b: number): boolean {
@@ -837,11 +896,11 @@ export class TtyDiscipline {
     for (let i = 0; i < seq.byteLength; i++) this.emitOutputByteUnchecked(seq[i]!)
   }
 
-  private outputExpandedLength(b: number): number {
+  private outputExpandedLength(b: number, column = this.outputCol): number {
     const oflag = this.termios.oflag
     if ((oflag & TermiosOFlag.OPOST) === 0) return 1
     if (b === Ascii.LF && (oflag & TermiosOFlag.ONLCR) !== 0) return 2
-    if (b === Ascii.CR && (oflag & TermiosOFlag.ONOCR) !== 0 && this.outputCol === 0) return 0
+    if (b === Ascii.CR && (oflag & TermiosOFlag.ONOCR) !== 0 && column === 0) return 0
     return 1
   }
 
