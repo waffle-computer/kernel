@@ -21,26 +21,25 @@ import type { CallerContext } from "../../vfs/types.js"
 
 const DEFAULT_CAPACITY = 8
 
+interface RootOptions {
+  readonly key: number
+  readonly contextKey: number
+  /** The page acknowledges each fatal signal notice before the owner answers its requester. */
+  readonly acknowledgeSignals?: boolean
+  /** Process rows in the directory; 8 unless given. */
+  readonly capacity?: number
+}
+
 /**
  * An owner service with its doorbell and a session leader's root, recording every page message it
  * posts. `cleanup` receives the service's stop.
  */
 export function mountOwnerRoot(
-  root: {
-    readonly key: number
-    readonly contextKey: number
-    /** The page acknowledges each fatal signal notice before the owner answers its requester. */
-    readonly acknowledgeSignals?: boolean
-    /** Process rows in the directory; 8 unless given. */
-    readonly capacity?: number
-  },
+  root: RootOptions,
   cleanup: (() => void)[],
   page: Omit<OwnerPage, "postMessage"> = {},
 ) {
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-  const leader = createWorkerProcessTransport({ capacity: root.capacity ?? DEFAULT_CAPACITY })
-  const pipes = new PipePublicationRegistry()
-  pipes.registerProcess(leader.pid)
   const pages: OwnerPageMessage[] = []
   const vfsAllocator = new SharedArrayBuffer(8)
   const service = new ProcessOwnerService({
@@ -49,6 +48,33 @@ export function mountOwnerRoot(
   })
   cleanup.push(() => service.stop())
   service.handle({ type: OwnerControlType.DOORBELL, doorbell })
+  const attach = (options: RootOptions, identity?: SharedArrayBuffer) =>
+    attachRoot(service, doorbell, vfsAllocator, options, identity)
+  const first = attach(root)
+  return {
+    doorbell,
+    pages,
+    service,
+    vfsAllocator,
+    ...first,
+    anotherRoot: (options: RootOptions) => attach(options, first.leader.identity),
+  }
+}
+
+/** Roots share the owner's PID allocator and doorbell, but have independent directories. */
+function attachRoot(
+  service: ProcessOwnerService,
+  doorbell: SharedArrayBuffer,
+  vfsAllocator: SharedArrayBuffer,
+  root: RootOptions,
+  identity?: SharedArrayBuffer,
+) {
+  const leader = createWorkerProcessTransport({
+    identity,
+    capacity: root.capacity ?? DEFAULT_CAPACITY,
+  })
+  const pipes = new PipePublicationRegistry()
+  pipes.registerProcess(leader.pid)
   service.handle({
     type: OwnerControlType.ROOT,
     key: root.key,
@@ -80,5 +106,5 @@ export function mountOwnerRoot(
     })
     return new OwnerRequestLane(area, doorbell)
   }
-  return { doorbell, leader, pages, service, vfsAllocator, pipes, register }
+  return { leader, pipes, register }
 }
