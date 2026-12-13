@@ -25,6 +25,7 @@ export const Guest = {
   HOOKS: "hooks",
   ACTIVATE: "activate-once",
   KILL: "kill-boundary",
+  REWIND_SIGINT: "rewind-sigint",
   GROUP: "group-cut",
   STALE: "stale-ready",
   ABORT: "stopped-abort",

@@ -22,7 +22,7 @@ import {
 import { ProcessError } from "../../proc/types.js"
 import type { WorkerProcessClient } from "../../proc/worker-client.js"
 import { ContinuationFailure } from "./completion.js"
-import type { RuntimeWorkerRequest, RuntimeWorkerHost } from "./contracts.js"
+import { ForkPausePoint, type RuntimeWorkerRequest, type RuntimeWorkerHost } from "./contracts.js"
 
 export const ForkError = {
   Protocol: "fork: invalid parent protocol",
@@ -61,7 +61,18 @@ export interface LiveBindings {
 }
 
 const WAITING_FOR_RELEASE = 0
+const NO_FATAL_SIGNAL = 0
 const BARRIER_CAP_MS = 60_000
+const WasmRuntimeError = WebAssembly.RuntimeError
+const noop = () => {}
+
+interface RewindObservation {
+  readonly id: number
+  checkpoints: number
+  paused: boolean
+  resumed: boolean
+  fatalResult: number
+}
 
 type Imported = (...args: number[]) => unknown
 
@@ -78,17 +89,14 @@ export class CommandContinuation {
   private fatal?: ContinuationFailure
   private hidden?: (resume: boolean) => number
   private poison?: (error: ContinuationFailure) => void
+  private rewindObserver?: RewindObservation
 
   constructor(
     readonly request: RuntimeWorkerRequest,
     readonly post: RuntimeWorkerHost["postMessage"],
   ) {}
 
-  pause(
-    point: "capture" | "beforeFinish" | "rewinding" | "afterGrant",
-    id: number,
-    check: () => void,
-  ): void {
+  pause(point: ForkPausePoint, id: number, check: () => void): void {
     const probe = this.request.continuation?.probe
     if (!probe?.[point] || !probe.gate) return
     const gate = new Int32ArrayConstructor(probe.gate)
@@ -111,6 +119,7 @@ export class CommandContinuation {
   imports(rooted: boolean | undefined): WebAssembly.Imports {
     const imports: WebAssembly.Imports = Object.create(null)
     const entries = wasmModuleImports(this.request.module)
+    const observeRewind = Boolean(this.request.continuation?.probe?.rewindCheckpoint)
     for (let i = 0; i < entries.length; i++) {
       const { module, name } = entries[i]!
       const namespace = (imports[module] ??= Object.create(null))
@@ -121,6 +130,14 @@ export class CommandContinuation {
         continue
       }
       const proc = module === WasmImportModule.RuntimeProc
+      if (observeRewind && proc && name === WASM_FATAL_IMPORT) {
+        namespace[name] = (...args: number[]) => this.invokeObservedFatal(module, name, args)
+        continue
+      }
+      if (observeRewind && proc && name === WasmForkImport.Resume) {
+        namespace[name] = (...args: number[]) => this.invokeObservedResume(module, name, args)
+        continue
+      }
       namespace[name] = (...args: number[]) => this.invoke(module, name, proc, args)
     }
     return imports
@@ -163,6 +180,17 @@ export class CommandContinuation {
     } finally {
       this.depth--
     }
+  }
+
+  private invokeObservedFatal(module: string, name: string, args: number[]): unknown {
+    const value = this.invoke(module, name, true, args)
+    if (this.rewindObserver) this.observeRewindCheckpoint(value as number)
+    return value
+  }
+
+  private invokeObservedResume(module: string, name: string, args: number[]): unknown {
+    if (this.rewindObserver) this.rewindObserver.resumed = true
+    return this.invoke(module, name, true, args)
   }
 
   private guardCriticalEnter(proc: boolean, name: string, args: number[]): void {
@@ -244,6 +272,55 @@ export class CommandContinuation {
     return error
   }
 
+  private observeRewindCheckpoint(value: number): void {
+    const observer = this.rewindObserver
+    if (!observer || observer.resumed || this.result === undefined) return
+    observer.checkpoints++
+    if (value !== NO_FATAL_SIGNAL) {
+      observer.fatalResult = value
+      return
+    }
+    if (observer.paused) return
+    observer.paused = true
+    this.pause(ForkPausePoint.REWIND_CHECKPOINT, observer.id, noop)
+  }
+
+  private finishRewindObservation(trapped: boolean): void {
+    const observer = this.rewindObserver
+    if (!observer) return
+    this.rewindObserver = undefined
+    this.post({
+      type: WorkerMessageType.PAUSE_FORK,
+      point: ForkPausePoint.REWIND_CHECKPOINT,
+      id: observer.id,
+      witness: {
+        checkpoints: observer.checkpoints,
+        fatalResult: observer.fatalResult,
+        trapped,
+        resumed: observer.resumed || this.result === undefined,
+      },
+    })
+  }
+
+  private replayObserved(): void {
+    this.rewindObserver = {
+      id: this.id!,
+      checkpoints: 0,
+      paused: false,
+      resumed: false,
+      fatalResult: NO_FATAL_SIGNAL,
+    }
+    let trapped = false
+    try {
+      this.image.start()
+    } catch (error) {
+      trapped = isInstance(error, WasmRuntimeError)
+      throw error
+    } finally {
+      this.finishRewindObservation(trapped)
+    }
+  }
+
   /** A fresh child binds its waits inside the resumed leaf. A parent already has
    * its bindings. Both drop guest wait supervision before any host-side cleanup. */
   replay(arena: number): void {
@@ -251,8 +328,12 @@ export class CommandContinuation {
     try {
       this.image.rewind(arena)
       if (this.live) {
-        this.pause("rewinding", this.id!, this.live.checkActive)
+        this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)
         if (this.request.continuation?.probe?.failParentRewind) this.fail(ForkError.Lost)
+      }
+      if (this.live && this.request.continuation?.probe?.rewindCheckpoint) {
+        this.replayObserved()
+        return
       }
       this.image.start()
     } finally {
@@ -273,9 +354,9 @@ export class CommandContinuation {
       const { capture } = await import("./capture.js")
       const id = this.id
       const live = this.live!
-      this.pause("capture", id, live.checkActive)
+      this.pause(ForkPausePoint.CAPTURE, id, live.checkActive)
       const { arena, result } = capture(this.image, id, live, this.post, () =>
-        this.pause("beforeFinish", id, live.checkActive),
+        this.pause(ForkPausePoint.BEFORE_FINISH, id, live.checkActive),
       )
       this.result = result
       this.live!.checkActive()

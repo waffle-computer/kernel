@@ -1,7 +1,13 @@
-import type { ContinuationHooks } from "../browser/process-broker/continuation/hooks.js"
+import type {
+  ContinuationAttempt,
+  ContinuationHooks,
+} from "../browser/process-broker/continuation/hooks.js"
+import type { RewindInterruptWitness } from "../browser/worker/contracts.js"
 import { PermitState } from "../core/control/park-lane.js"
+import { readOutcome } from "../proc/outcome.js"
 import { CommandLeaderExit, Signal } from "../proc/types.js"
-import type { ContinuationCase } from "./continuation-fork-cases.js"
+import { bounded } from "../testing/page-runner/driver.js"
+import { CONTINUATION_DEADLINE_MS, type ContinuationCase } from "./continuation-fork-cases.js"
 import { check } from "./continuation-fork-stop-observe.js"
 import {
   ABORTED,
@@ -21,6 +27,8 @@ const Exit = {
 } as const
 const Cut = { EARLY: "early", LATE: "late" } as const
 type Cut = (typeof Cut)[keyof typeof Cut]
+const RewindDelivery = { PID: "pid", COMMAND: "command" } as const
+type RewindDelivery = (typeof RewindDelivery)[keyof typeof RewindDelivery]
 
 function exitAt(exitParent: NonNullable<ContinuationHooks["exitParent"]>) {
   return async (run: ForkRun) => {
@@ -219,6 +227,53 @@ function interruptParent(signal: number, policy: CommandLeaderExit = CommandLead
   }
 }
 
+function assertLiveRewindWitness(witness: RewindInterruptWitness): void {
+  check(
+    witness.checkpoints >= 2,
+    `Expected at least 2 live rewind checkpoints, saw ${witness.checkpoints}`,
+  )
+  check(
+    witness.fatalResult === Signal.SIGINT,
+    `Expected SIGINT fatal checkpoint during rewind, saw ${JSON.stringify(witness)}`,
+  )
+  check(
+    witness.trapped && !witness.resumed,
+    `Expected Wasm trap inside rewind before fork_resume, saw ${JSON.stringify(witness)}`,
+  )
+}
+
+function liveRewindInterrupt(delivery: RewindDelivery) {
+  return async (run: ForkRun) => {
+    const checkpoint = run.gate("live rewind checkpoint")
+    const child = run.gate("child activation")
+    const observed = Promise.withResolvers<{
+      readonly attempt: ContinuationAttempt
+      readonly witness: RewindInterruptWitness
+    }>()
+    const command = await run.launch(Guest.REWIND_SIGINT, {
+      stopUnwindMs: CONTINUATION_DEADLINE_MS,
+      rewindCheckpoint: checkpoint.hold,
+      rewindWitness: (attempt, witness) => observed.resolve({ attempt, witness }),
+      afterGrant: child.hold,
+    })
+    const [fork] = await Promise.all([checkpoint.wait(command), child.wait(command)])
+    check(!readOutcome(fork.parent.signals.outcome), "Parent exited before async SIGINT")
+    if (delivery === RewindDelivery.COMMAND) await command.signal(Signal.SIGINT)
+    else await run.broker.kill(fork.parent.pid, Signal.SIGINT)
+    checkpoint.release()
+    const [witnessRecord] = await Promise.all([
+      bounded(observed.promise, CONTINUATION_DEADLINE_MS, "live rewind witness"),
+      fork.parentSignaled(Signal.SIGINT),
+    ])
+    child.release()
+    const expectedOutput = delivery === RewindDelivery.COMMAND ? "" : ORPHAN
+    expectDeath(await command.result, Signal.SIGINT, expectedOutput)
+    check(witnessRecord.attempt === fork.attempt, "Live rewind witness belonged to another attempt")
+    assertLiveRewindWitness(witnessRecord.witness)
+    await run.refunded()
+  }
+}
+
 async function failedRewind(run: ForkRun) {
   const command = await run.launch(Guest.KILL, { failParentRewind: true })
   expectFailure(await command.result, ORPHAN, "fork: rewind lost")
@@ -328,6 +383,8 @@ export const stopCases: readonly ContinuationCase[] = [
   stopCase("group-cut fatal early", groupCut(Cut.EARLY, Signal.SIGTERM), ABORTED),
   stopCase("group-cut fatal late", groupCut(Cut.LATE, Signal.SIGTERM)),
   stopCase("rewind-interrupt", interruptParent(Signal.SIGINT)),
+  stopCase("rewind-interrupt live", liveRewindInterrupt(RewindDelivery.PID)),
+  stopCase("rewind-interrupt command signal", liveRewindInterrupt(RewindDelivery.COMMAND)),
   stopCase("parent-gap-death", gapDeath, ABORTED),
   stopCase("dispose-mid-fork stage", disposeDuringStage, ABORTED),
   stopCase("dispose-mid-fork stopped", disposeStopped, ABORTED),

@@ -78,7 +78,10 @@ export class MainImageLauncher {
     const filesystem = filesystemIdentity(transport)
     const { ticket, sharedGuest, buffers } = admission
     const { memory, claim, threadPark } = buffers
+    const hooks = this.host.continuationHooks?.()
+    const stopUnwindMs = hooks?.stopUnwindMs
     const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
+      ...(stopUnwindMs !== undefined ? { stopUnwindMs } : {}),
       releasesLost: () => {
         if (liveImage(child)) return lostImageReleases(this.host, child, MAIN_THREAD_ID)
         this.host.report(
@@ -122,7 +125,7 @@ export class MainImageLauncher {
     // Only the built-in command launcher can transfer the loader's decision across realms.
     // Cooperative registrations can even name the same compiled object.
     if (
-      this.host.continuationHooks?.() &&
+      hooks &&
       options[preview1Launch] &&
       options.request.interruptible &&
       preparedContinuations.has(options.request.module) &&

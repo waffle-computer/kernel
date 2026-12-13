@@ -2,7 +2,7 @@ import { bytes, type RuntimeReservations } from "../../../memory/reservations.js
 import type { PublicationProbe } from "../../../proc/owner/message-types.js"
 import type { ThreadParkHold } from "../threads/park.js"
 import type { WorkerImage } from "../worker-image.js"
-import type { ContinuationProbe } from "../../worker/contracts.js"
+import type { ContinuationProbe, RewindInterruptWitness } from "../../worker/contracts.js"
 import { commandOwners } from "../../command-owner.js"
 import type { BrowserProcessBroker } from "../../process-broker.js"
 
@@ -34,6 +34,7 @@ type Barrier = (attempt: ContinuationAttempt) => Promise<void> | void
 export interface ContinuationHooks {
   diagnostic?(event: import("../../../proc/owner/service-messages.js").RestoreDiagnostic): void
   readonly reserveSignal?: number
+  readonly stopUnwindMs?: number
   begin?(attempt: ContinuationAttempt): void
   readonly failParentRewind?: boolean
   readonly exitParent?: PublicationProbe
@@ -41,7 +42,9 @@ export interface ContinuationHooks {
   readonly capture?: Barrier
   readonly beforeFinish?: Barrier
   readonly rewinding?: Barrier
+  readonly rewindCheckpoint?: Barrier
   readonly afterGrant?: Barrier
+  rewindWitness?(attempt: ContinuationAttempt, witness: RewindInterruptWitness): void
   readonly construct?: Barrier
   readonly post?: Barrier
   readonly ready?: Barrier
@@ -86,8 +89,16 @@ export function probeFork(
   park: ThreadParkHold,
   events: Parameters<WorkerImage["publish"]>[3],
 ): ContinuationProbe {
-  const { reserveSignal, failParentRewind, capture, beforeFinish, rewinding, afterGrant } = hooks
-  if (!capture && !beforeFinish && !rewinding && !afterGrant)
+  const {
+    reserveSignal,
+    failParentRewind,
+    capture,
+    beforeFinish,
+    rewinding,
+    rewindCheckpoint,
+    afterGrant,
+  } = hooks
+  if (!capture && !beforeFinish && !rewinding && !rewindCheckpoint && !afterGrant)
     return { reserveSignal, failParentRewind }
   const gate = reservations.buffer("control", {
     kind: "fixed-buffer",
@@ -95,8 +106,13 @@ export function probeFork(
   })
   park.retainControl(reservations.charge("control", gate))
   const word = new Int32Array(gate)
-  events.pause = ({ point, id }) => {
+  events.pause = ({ point, id, witness }) => {
     const attempt = attempts.get(image)
+    if (witness && attempt?.id === id) {
+      hooks.rewindWitness?.(attempt, witness)
+      return
+    }
+    if (witness) return
     const release = () => {
       Atomics.store(word, 0, id)
       park.wake()
@@ -116,6 +132,7 @@ export function probeFork(
     capture: Boolean(capture),
     beforeFinish: Boolean(beforeFinish),
     rewinding: Boolean(rewinding),
+    rewindCheckpoint: Boolean(rewindCheckpoint),
     afterGrant: Boolean(afterGrant),
   }
 }
