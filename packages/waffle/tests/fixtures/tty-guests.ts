@@ -501,7 +501,7 @@ function buildGrandchild(): Record<string, string> {
  * zero-length read non-consumption, and FIONREAD.
  */
 function buildPoll(): Record<string, string> {
-  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abc\n")
+  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abé\x7fc\n")
   const guest = moduleWat(
     strings,
     "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32)",
@@ -541,7 +541,7 @@ function buildPoll(): Record<string, string> {
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17200))))
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17216))))
     (call $rec (i32.load16_u (i32.const 17224)))
-    ;; Write "abc\\n" behind the EOF -> FIONREAD must report 4 (skipping EOF)
+    ;; Erase the two bytes of é behind EOF. FIONREAD counts only "abc\\n".
     (call $write_all (local.get $master) ${strings.ref("line")})
     (if (call $tty_ioctl (local.get $slave) (i32.const ${TtyIoctl.FIONREAD}) (i32.const 17600))
       (then unreachable))

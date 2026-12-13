@@ -114,6 +114,77 @@ describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () =
     if (r2.kind === "data") expect(dec.decode(r2.bytes)).toBe("ok\n")
   })
 
+  // Linux openpty with ICANON and VERASE=DEL. Compare bytes even for malformed input.
+  const eraseCases = [
+    { label: "ASCII", utf8: true, bytes: [0x41, 0x78], kept: [0x41] },
+    { label: "UTF-8", utf8: true, bytes: [0x41, 0xc3, 0xa9], kept: [0x41] },
+    { label: "byte mode", utf8: false, bytes: [0x41, 0xc3, 0xa9], kept: [0x41, 0xc3] },
+    { label: "incomplete", utf8: true, bytes: [0x41, 0xe2, 0x82], kept: [0x41] },
+    { label: "orphan bytes", utf8: true, bytes: [0x80, 0xbf], kept: [0x80, 0xbf] },
+    { label: "invalid suffix", utf8: true, bytes: [0x41, 0x80, 0xbf], kept: [] },
+  ]
+  test.each(eraseCases)(
+    "VERASE respects the current line and IUTF8 ($label)",
+    ({ utf8, bytes, kept }) => {
+      const d = openDiscipline()
+      const t = d.getTermios()
+      if (utf8) t.iflag |= TermiosIFlag.IUTF8
+      else t.iflag &= ~TermiosIFlag.IUTF8
+      d.setTermiosNow(t)
+      d.writeMaster(Uint8Array.from(bytes.concat(0x7f, 0x0a)))
+      const erase = kept.length === bytes.length ? [] : [0x08, 0x20, 0x08]
+      expect(d.readMaster(32)).toEqual({
+        kind: "data",
+        signals: [],
+        bytes: Uint8Array.from(bytes.concat(erase, 13, 10)),
+      })
+      expect(d.readSlave(32)).toEqual({
+        kind: "data",
+        signals: [],
+        bytes: Uint8Array.from(kept.concat(0x0a)),
+      })
+    },
+  )
+
+  test("a split UTF-8 erase preserves nonempty VEOF and newline boundaries", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag &= ~TermiosLFlag.ECHO
+    d.setTermiosNow(t)
+    d.writeMaster(Uint8Array.of(0x61, 0x04, 0x62, 0x0a, 0x63, 0xe2))
+    d.writeMaster(Uint8Array.of(0x82, 0xac, 0x7f, 0x04, 0x64, 0x0a))
+    for (const line of ["a", "b\n", "c", "d\n"]) {
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(line) })
+    }
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(32)).toEqual({ kind: "would-block" })
+  })
+
+  test("VERASE commits the edit only when the whole erase echo fits", () => {
+    const d = openDiscipline()
+    d.writeMaster(enc.encode("A😀"))
+    expect(readAllMaster(d)).toBe("A😀")
+    const fill = new Uint8Array(TTY_OUTPUT_CAP - 2).fill(0x78)
+    expect(d.writeSlave(fill)).toBe(fill.length)
+    expect(d.writeMaster(Uint8Array.of(0x7f, 0x04)).consumed).toBe(2)
+    expect(d.pendingOutputBytes).toBe(fill.length)
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: Uint8Array.of(0x78) })
+    expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP)
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("A") })
+    expect(readAllMaster(d)).toBe("x".repeat(fill.length - 1) + "\b \b")
+  })
+
+  test("noncanonical input keeps both the UTF-8 bytes and VERASE", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)
+    d.setTermiosNow(t)
+    const bytes = Uint8Array.of(0x41, 0xc3, 0xa9, 0x7f, 0x0a)
+    d.writeMaster(bytes)
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes })
+  })
+
   test("partial line reads by two readers stay within head record without crossing lines", () => {
     const d = openDiscipline()
     d.writeMaster(enc.encode("abcdef\n1234\n"))
