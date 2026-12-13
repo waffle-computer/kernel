@@ -1,4 +1,4 @@
-// Source-first package: emit one Node module per source, preserving shared state.
+// Keep shared Node modules separate so imports in the same realm see the same state.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { buildNetwork, NETWORK_ASSETS } from "./tooling/build-network"
@@ -277,6 +277,15 @@ export function rewriteNodeImports(code: string, source: string, root: string): 
   return code
 }
 
+/** This entry owns a fresh realm. Avoid resolving its module graph again in each Worker. */
+async function buildPreview1Worker(source: string, output: string): Promise<void> {
+  const result = await Bun.build({ entrypoints: [source], target: "node", minify: true })
+  const [entry] = result.outputs
+  if (!result.success || !entry || result.outputs.length !== 1)
+    throw new AggregateError(result.logs, "Expected one self-contained Preview 1 Worker")
+  await Bun.write(output, entry)
+}
+
 export async function buildNodeModules(
   root = import.meta.dir,
   prepareNetwork = buildNetwork,
@@ -287,13 +296,15 @@ export async function buildNodeModules(
   const outdir = join(root, "dist")
   rmSync(outdir, { recursive: true, force: true })
   const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" })
+  const preview1 = join(root, "browser/preview1-worker.ts")
   async function emit(path: string): Promise<void> {
     if (!/\.(?:ts|js)$/.test(path) || path.endsWith(".d.ts")) return
     const source = join(root, path)
+    const output = join(outdir, path.replace(/\.ts$/, ".js"))
+    if (source === preview1) return buildPreview1Worker(source, output)
     let code = await Bun.file(source).text()
     if (path.endsWith(".ts")) code = transpiler.transformSync(code)
     code = rewriteNodeImports(code, source, root)
-    const output = join(outdir, path.replace(/\.ts$/, ".js"))
     mkdirSync(dirname(output), { recursive: true })
     await Bun.write(output, code)
   }
