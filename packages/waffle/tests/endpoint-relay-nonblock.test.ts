@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
-import { EAGAIN, ENOTCAPABLE, ENOTSUP, SUCCESS } from "../core/control/errno.js"
+import { EAGAIN, EPIPE, ENOTCAPABLE, ENOTSUP, SUCCESS } from "../core/control/errno.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS } from "../core/rights.js"
+import { VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import {
   fdstatLane,
@@ -36,6 +37,8 @@ function pipeTest(label: string, run: (lanes: RelayLanes, pipe: Pipe) => Promise
       expect(lanes.a.call("fd_close", pipe.write)).toBe(SUCCESS)
       expect(lanes.a.call("fd_close", pipe.read)).toBe(SUCCESS)
       await eventually(() => lanes.sharedFs.kernelPipeCount, 0)
+      await eventually(() => lanes.cells.size, 0)
+      expect(lanes.releasedCells.toSorted()).toEqual(lanes.postedCells.toSorted())
       expect(lanes.unmapped).toEqual(lanes.mapped)
       expect(lanes.faults).toEqual([])
       expect(lanes.createdFifos).toEqual([])
@@ -155,4 +158,88 @@ pipeTest(
     expect(full).toEqual({ result: { errno: EAGAIN, written: 0 }, waited: false })
     expect(remaining).toBe(-EAGAIN)
   },
+)
+
+pipeTest(
+  "the holder observes a right removed by the sibling, without losing get access",
+  async (lanes, { write }) => {
+    const { a, b } = lanes
+    expect(a.call("fd_fdstat_set_flags", write, FDFLAG_NONBLOCK)).toBe(SUCCESS)
+    expect(await b.run(RelayLaneOp.SET_RIGHTS, write, { rights: PIPE_WRITE_RIGHTS })).toBe(SUCCESS)
+    expect(a.call("fd_fdstat_set_flags", write, 0)).toBe(ENOTCAPABLE)
+    await expectFlags(lanes, write, FDFLAG_NONBLOCK)
+  },
+)
+
+pipeTest(
+  "a paired install stays one request and only explicit relay status calls use fcntl",
+  async (lanes, { read, write }) => {
+    const { a, b, control, aRequests, cellRequests, postedCells } = lanes
+    expect(aRequests.filter((op) => op === VfsOpcode.INSTALL_PIPE)).toHaveLength(1)
+    expect(postedCells).toHaveLength(2)
+    aRequests.length = 0
+    expect(a.call("fd_fdstat_set_flags", read, FDFLAG_NONBLOCK)).toBe(SUCCESS)
+    expect(fdstatLane(a, read)).toMatchObject({ errno: SUCCESS, fdflags: FDFLAG_NONBLOCK })
+    expect(writeText(a, write, "a")).toBe(SUCCESS)
+    expect(await b.run(RelayLaneOp.READ, read, { count: 1 })).toEqual({ errno: SUCCESS, text: "a" })
+    expect(await b.run(RelayLaneOp.WRITE, write, { text: "b" })).toEqual({
+      errno: SUCCESS,
+      written: 1,
+    })
+    expect(readText(a, read, 1)).toEqual({ errno: SUCCESS, text: "b" })
+    expect(aRequests).toEqual([])
+    expect(cellRequests).toEqual([])
+    expect(await b.run(RelayLaneOp.READ, read, { count: 1 })).toEqual({ errno: EAGAIN, text: "" })
+    expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(3)
+    expect(Atomics.load(control, RelayControl.FCNTL_FD)).toBe(0)
+    await expectFlags(lanes, read, FDFLAG_NONBLOCK)
+    expect(await b.run(RelayLaneOp.SET_FLAGS, read, { fdflags: 0 })).toBe(SUCCESS)
+    expect(Atomics.load(control, RelayControl.FCNTL_FD)).toBe(2)
+    expect(cellRequests).toEqual([postedCells[0]!])
+  },
+)
+
+test(
+  "a nonblocking relay keeps partial writes, EOF, empty transfers and EPIPE",
+  () =>
+    withRelayLanes(async ({ a, b, pipe, sharedFs, cells }) => {
+      const first = pipe(rights)
+      const second = pipe(rights)
+      try {
+        const capacity = first.controller.sharedHandle().capacity
+        for (const fd of [first.read, first.write, second.write])
+          expect(a.call("fd_fdstat_set_flags", fd, FDFLAG_NONBLOCK)).toBe(SUCCESS)
+        const payload = "a".repeat(capacity)
+        expect(await b.run(RelayLaneOp.WRITE, first.write, { text: payload + "b" })).toEqual({
+          errno: SUCCESS,
+          written: capacity,
+        })
+        expect(await b.run(RelayLaneOp.WRITE, first.write, { text: "" })).toEqual({
+          errno: SUCCESS,
+          written: 0,
+        })
+        expect(a.call("fd_close", first.write)).toBe(SUCCESS)
+        expect(await b.run(RelayLaneOp.READ, first.read, { count: capacity })).toEqual({
+          errno: SUCCESS,
+          text: payload,
+        })
+        expect(await b.run(RelayLaneOp.READ, first.read, { count: 1 })).toEqual({
+          errno: SUCCESS,
+          text: "",
+        })
+        expect(a.call("fd_close", first.read)).toBe(SUCCESS)
+        expect(a.call("fd_close", second.read)).toBe(SUCCESS)
+        expect(await b.run(RelayLaneOp.WRITE, second.write, { text: "x" })).toEqual({
+          errno: EPIPE,
+          written: 0,
+        })
+        expect(a.call("fd_close", second.write)).toBe(SUCCESS)
+        await eventually(() => sharedFs.kernelPipeCount, 0)
+        await eventually(() => cells.size, 0)
+      } finally {
+        first.controller.dispose()
+        second.controller.dispose()
+      }
+    }),
+  TEST_CAP_MS,
 )

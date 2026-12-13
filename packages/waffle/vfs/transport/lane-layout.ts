@@ -558,6 +558,9 @@ export const EndpointIoOp = objectFreeze({
 } as const)
 export type EndpointIoOp = (typeof EndpointIoOp)[keyof typeof EndpointIoOp]
 
+/** Above arg2's slot incarnation: an explicit try operation never needs the status cell. */
+export const ENDPOINT_TRY = 1n << 32n
+
 /** `ENDPOINT_IO` `POLL` reply bits. */
 export const EndpointReadiness = objectFreeze({
   READABLE: 1,
@@ -674,6 +677,8 @@ export const ReplyFlagBit = objectFreeze({
   RELEASE_HERE: 1 << 2,
   /** STAGE_CONTEXT returned a child key to collect in a later authority turn. */
   STAGE_PENDING: 1 << 3,
+  /** ENDPOINT_IO hit EAGAIN on a nonblocking anonymous pipe end. */
+  PIPE_NONBLOCK: 1 << 4,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

@@ -140,7 +140,7 @@ test(
     try {
       // A counted notice is in flight, so the request waits: the post may still be on its way.
       ownerLaneTurns(owner).lane.announce()
-      const unknown = server.cursor("never-posted", INSTALLER)
+      const unknown = server.cell("never-posted", INSTALLER)
       // The notice arrives, and only the cursors' wake can answer the request.
       pipe = host.createPipe()
       expect(await settled(unknown)).toBeUndefined()

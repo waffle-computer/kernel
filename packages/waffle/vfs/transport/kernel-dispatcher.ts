@@ -971,6 +971,7 @@ export class VfsKernelDispatcher {
           (errno, replyFlags, replyEpoch) => this.finishError(state, errno, replyFlags, replyEpoch),
           () => this.supervisor.currentNamespaceEpoch,
           () => this.supervisor.bumpNamespaceEpoch(),
+          this.relayEndpoints,
         )
         const handled =
           (await dispatchPhase2Op(host, state.activeContextKey, req, signal)) ||
@@ -1046,7 +1047,7 @@ export class VfsKernelDispatcher {
       req.payload,
       state.view.payload,
     )
-    this.finishOk(state, reply.res, reply.replyBytes)
+    this.finishOk(state, reply.res, reply.replyBytes, reply.replyFlags)
   }
 
   private async handleDup(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {

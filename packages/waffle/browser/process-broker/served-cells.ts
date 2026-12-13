@@ -1,13 +1,24 @@
+import { CellKind, type DescriptionCell } from "../../core/relay/description-cell.js"
 import { CURSOR_CELL_BYTES } from "../../core/virtual-cursor.js"
 import { NoticeWaits, type NoticeWaitsHost } from "./notice-waits.js"
 
-interface PostedCursor {
+function validCell(value: unknown): value is DescriptionCell {
+  if (!value || typeof value !== "object" || !("kind" in value) || !("buffer" in value))
+    return false
+  const { kind, buffer } = value
+  if (!(buffer instanceof SharedArrayBuffer) || ("growable" in buffer && buffer.growable))
+    return false
+  if (kind === CellKind.OFFSET) return buffer.byteLength === CURSOR_CELL_BYTES
+  return kind === CellKind.PIPE_FLAGS && buffer.byteLength === Int32Array.BYTES_PER_ELEMENT
+}
+
+interface PostedCell {
   readonly rootPid: number
   readonly cell: SharedArrayBuffer
 }
 
 /**
- * The synthetic-file offset cells guests posted on their images' attachment ports, served to the
+ * The description cells guests posted on their images' attachment ports, served to the
  * fs kernel by id. A lane posts a cell before it installs the file's kernel slot, on another
  * channel, so a kernel request can arrive first and waits for the post (`NoticeWaits`). A post
  * that can no longer arrive is answered `undefined`, and the kernel fails the operation `EIO`. A
@@ -21,8 +32,8 @@ interface PostedCursor {
  * the next root retires. Its root is unknown until the post arrives; a post that comes after that
  * is kept as any post is, and goes with its own root.
  */
-export class ServedCursors {
-  readonly #posted = new Map<string, PostedCursor>()
+export class ServedCells {
+  readonly #posted = new Map<string, PostedCell>()
   /** Ids the kernel released before their posts arrived. */
   readonly #releasedEarly = new Set<string>()
   readonly #notices: NoticeWaits
@@ -41,23 +52,23 @@ export class ServedCursors {
     return this.#releasedEarly.size
   }
 
-  /** A guest of root `rootPid` posted `cell` as cursor `cursorId`. The first post of an id wins. */
-  post(rootPid: number, cursorId: unknown, cell: unknown): void {
-    if (typeof cursorId !== "string" || this.#posted.has(cursorId)) return
-    if (!(cell instanceof SharedArrayBuffer) || cell.byteLength !== CURSOR_CELL_BYTES) return
-    if (this.#releasedEarly.delete(cursorId)) return
-    this.#posted.set(cursorId, { rootPid, cell })
-    this.#notices.arrived(cursorId)
+  /** A guest of root `rootPid` posted `cell` as id `cellId`. The first post of an id wins. */
+  post(rootPid: number, cellId: unknown, cell: unknown): void {
+    if (typeof cellId !== "string" || this.#posted.has(cellId)) return
+    if (!validCell(cell)) return
+    if (this.#releasedEarly.delete(cellId)) return
+    this.#posted.set(cellId, { rootPid, cell: cell.buffer })
+    this.#notices.arrived(cellId)
   }
 
   /**
-   * Cursor `cursorId`'s cell, which a lane of fs context `installer` posted. `undefined` when the
+   * Id `cellId`'s cell, which a lane of fs context `installer` posted. `undefined` when the
    * description goes first, when the post can no longer arrive, or when another root posted it.
    */
-  async cursor(cursorId: string, installer: number): Promise<SharedArrayBuffer | undefined> {
+  async cell(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined> {
     const rootPid = this.host.rootOf(installer)
-    if (!this.#posted.has(cursorId)) await this.#notices.until(cursorId, rootPid)
-    const posted = this.#posted.get(cursorId)
+    if (!this.#posted.has(cellId)) await this.#notices.until(cellId, rootPid)
+    const posted = this.#posted.get(cellId)
     const foreign = rootPid !== undefined && posted?.rootPid !== rootPid
     return foreign ? undefined : posted?.cell
   }
@@ -71,18 +82,18 @@ export class ServedCursors {
   }
 
   /**
-   * The description that installed cursor `cursorId` is gone. The kernel asks for no cursor after
+   * The description that installed `cellId` is gone. The kernel asks for no cell after
    * this, so a request still waiting has its answer, and the id is remembered only for a post
    * still on its way.
    */
-  released(cursorId: string): void {
-    if (!this.#posted.delete(cursorId)) this.#releasedEarly.add(cursorId)
-    this.#notices.arrived(cursorId)
+  released(cellId: string): void {
+    if (!this.#posted.delete(cellId)) this.#releasedEarly.add(cellId)
+    this.#notices.arrived(cellId)
   }
 
-  /** The kernel refused the slot `cursorId` was posted for; the post came first on the same port. */
-  withdrawn(cursorId: unknown): void {
-    if (typeof cursorId === "string") this.#posted.delete(cursorId)
+  /** The kernel refused the slot `cellId` was posted for; the post came first on the same port. */
+  withdrawn(cellId: unknown): void {
+    if (typeof cellId === "string") this.#posted.delete(cellId)
   }
 
   /**
@@ -90,8 +101,8 @@ export class ServedCursors {
    * request for one after this is answered `undefined`.
    */
   rootRetired(rootPid: number): void {
-    for (const [cursorId, posted] of this.#posted) {
-      if (posted.rootPid === rootPid) this.#posted.delete(cursorId)
+    for (const [cellId, posted] of this.#posted) {
+      if (posted.rootPid === rootPid) this.#posted.delete(cellId)
     }
     this.#releasedEarly.clear()
   }

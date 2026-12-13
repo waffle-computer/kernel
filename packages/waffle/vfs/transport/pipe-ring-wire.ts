@@ -1,9 +1,13 @@
 import type { PipeRing } from "../../core/filesystem.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 
+export interface InstallRing extends PipeRing {
+  readonly flagsId?: string
+}
+
 /**
  * One ring in an `INSTALL_ENDPOINT` or `INSTALL_PIPE` request payload: process, ring slot, ring
- * incarnation, `RingFlag` bits and the pipe id's UTF-8 length, then the id itself.
+ * incarnation, `RingFlag` bits and the UTF-8 lengths of the pipe and status ids, then both ids.
  */
 const RingLayout = {
   PID: 0,
@@ -11,7 +15,8 @@ const RingLayout = {
   INCARNATION: 8,
   FLAGS: 12,
   ID_LENGTH: 16,
-  BYTES: 20,
+  STATUS_LENGTH: 20,
+  BYTES: 24,
 } as const
 
 const RingFlag = {
@@ -23,10 +28,13 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 /** Encode `rings` as an install request payload, one entry per end in install order. */
-export function encodePipeRings(rings: readonly PipeRing[]): Uint8Array {
-  const ids = rings.map((ring) => encoder.encode(ring.pipeId))
+export function encodePipeRings(rings: readonly InstallRing[]): Uint8Array {
+  const ids = rings.map((ring) => ({
+    pipe: encoder.encode(ring.pipeId),
+    flags: encoder.encode(ring.flagsId),
+  }))
   let length = 0
-  for (const id of ids) length += RingLayout.BYTES + id.byteLength
+  for (const id of ids) length += RingLayout.BYTES + id.pipe.byteLength + id.flags.byteLength
   const payload = new Uint8Array(length)
   const view = new DataView(payload.buffer)
   let offset = 0
@@ -41,9 +49,12 @@ export function encodePipeRings(rings: readonly PipeRing[]): Uint8Array {
       ring.directoryWake ? RingFlag.DIRECTORY_WAKE : 0,
       true,
     )
-    view.setUint32(offset + RingLayout.ID_LENGTH, id.byteLength, true)
-    payload.set(id, offset + RingLayout.BYTES)
-    offset += RingLayout.BYTES + id.byteLength
+    view.setUint32(offset + RingLayout.ID_LENGTH, id.pipe.byteLength, true)
+    view.setUint32(offset + RingLayout.STATUS_LENGTH, id.flags.byteLength, true)
+    payload.set(id.pipe, offset + RingLayout.BYTES)
+    offset += RingLayout.BYTES + id.pipe.byteLength
+    payload.set(id.flags, offset)
+    offset += id.flags.byteLength
   }
   return payload
 }
@@ -52,31 +63,35 @@ export function encodePipeRings(rings: readonly PipeRing[]): Uint8Array {
  * Decode the `count` rings an install request names, or none from an empty payload: a lane that
  * installs an end without a ring keeps releasing it itself.
  */
-export function decodePipeRings(payload: Uint8Array, count: number): readonly PipeRing[] {
+export function decodePipeRings(payload: Uint8Array, count: number): readonly InstallRing[] {
   if (payload.byteLength === 0) return []
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
-  const rings: PipeRing[] = []
+  const rings: InstallRing[] = []
   let offset = 0
   for (let index = 0; index < count; index++) {
     if (offset + RingLayout.BYTES > payload.byteLength) throw truncated()
     const idLength = view.getUint32(offset + RingLayout.ID_LENGTH, true)
     const idStart = offset + RingLayout.BYTES
-    if (idStart + idLength > payload.byteLength) throw truncated()
+    const flagsStart = idStart + idLength
+    const end = flagsStart + view.getUint32(offset + RingLayout.STATUS_LENGTH, true)
+    if (end > payload.byteLength) throw truncated()
     rings.push({
       pid: view.getUint32(offset + RingLayout.PID, true),
       slot: view.getUint32(offset + RingLayout.SLOT, true),
       incarnation: view.getUint32(offset + RingLayout.INCARNATION, true),
       directoryWake:
         (view.getUint32(offset + RingLayout.FLAGS, true) & RingFlag.DIRECTORY_WAKE) !== 0,
-      pipeId: decoder.decode(payload.subarray(idStart, idStart + idLength)),
+      pipeId: decoder.decode(payload.subarray(idStart, flagsStart)),
+      flagsId: decodeCellId(payload.subarray(flagsStart, end)),
     })
-    offset = idStart + idLength
+    offset = end
   }
+  if (offset !== payload.byteLength) throw truncated()
   return rings
 }
 
-/** The longest shared-cursor id an install names, in UTF-8 bytes. */
-const MAX_CURSOR_ID_BYTES = 64
+/** The longest description cell id an install names, in UTF-8 bytes. */
+const MAX_CELL_ID_BYTES = 64
 
 /**
  * A synthetic file's `INSTALL_ENDPOINT` payload: the id its lane published the file's shared
@@ -86,11 +101,11 @@ export function encodeCursorId(id: string): Uint8Array {
   return encoder.encode(id)
 }
 
-/** The shared-cursor id a device install names, or `undefined` from an empty payload. */
-export function decodeCursorId(payload: Uint8Array): string | undefined {
+/** The description cell id a device install names, or `undefined` from an empty payload. */
+export function decodeCellId(payload: Uint8Array): string | undefined {
   if (payload.byteLength === 0) return undefined
-  if (payload.byteLength > MAX_CURSOR_ID_BYTES) {
-    throw new VfsErrnoError(Errno.EINVAL, "Shared cursor id is too long")
+  if (payload.byteLength > MAX_CELL_ID_BYTES) {
+    throw new VfsErrnoError(Errno.EINVAL, "Description cell id is too long")
   }
   return decoder.decode(payload)
 }

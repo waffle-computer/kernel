@@ -2,9 +2,9 @@ import { expect, test } from "bun:test"
 import { CURSOR_CELL_BYTES } from "../core/virtual-cursor.js"
 import { Errno } from "../vfs/errno.js"
 import { EndpointIoOp } from "../vfs/transport/lane-layout.js"
-import { KernelCursors } from "../vfs/worker/kernel-cursors.js"
+import { KernelCells } from "../vfs/worker/kernel-cells.js"
 import { PageRequests } from "../vfs/worker/page-request.js"
-import { CursorEventType, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
+import { CellEventType, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
 
 // The fs kernel maps a synthetic file's cursor from the page on a relayed lane's first operation.
 // A last close that races that operation must leave nothing waiting on the page.
@@ -24,10 +24,10 @@ function settled<T>(promise: Promise<T>): Promise<T | typeof HANG | unknown> {
 }
 
 interface Harness {
-  readonly cursors: KernelCursors
+  readonly cursors: KernelCells
   readonly page: PageRequests
   readonly events: KernelWorkerNotification[]
-  /** The page's answer to each cursor request, by id. */
+  /** The page's answer to each cell request, by id. */
   readonly cells: Map<string, SharedArrayBuffer>
 }
 
@@ -37,17 +37,17 @@ function harness(silent = false): Harness {
   const cells = new Map<string, SharedArrayBuffer>()
   const emit = (event: KernelWorkerNotification) => {
     events.push(event)
-    if (silent || event.type !== CursorEventType.REQUEST) return
-    const { request, cursor } = event
-    queueMicrotask(() => page.answered(request, cells.get(cursor)))
+    if (silent || event.type !== CellEventType.REQUEST) return
+    const { request, cellId } = event
+    queueMicrotask(() => page.answered(request, cells.get(cellId)))
   }
   const page = new PageRequests(() => emit)
-  const cursors = new KernelCursors(() => emit, page)
+  const cursors = new KernelCells(() => emit, page)
   return { cursors, page, events, cells }
 }
 
-function target(cursor: string, descriptionId: bigint, open: () => boolean) {
-  return { cursor, installer: INSTALLER, length: LENGTH, descriptionId, open }
+function target(cellId: string, descriptionId: bigint, open: () => boolean) {
+  return { cellId, installer: INSTALLER, length: LENGTH, descriptionId, open }
 }
 
 test("a last close while the relay first loads fails the operation and asks the page nothing", async () => {
@@ -67,7 +67,7 @@ test("a last close while the relay first loads fails the operation and asks the 
   const outcome = await settled(read)
   expect(outcome).not.toBe(HANG)
   expect((outcome as { errno?: number }).errno).toBe(Errno.EBADF)
-  expect(events.map((event) => event.type)).toEqual([CursorEventType.RELEASED])
+  expect(events.map((event) => event.type)).toEqual([CellEventType.RELEASED])
 })
 
 test("a close while the cursor is mapped fails the operation, and the relay forgets the mapping", async () => {
@@ -82,7 +82,7 @@ test("a close while the cursor is mapped fails the operation, and the relay forg
     4n,
   )
   // The request went out while the description was open; the close comes before its answer.
-  expect(events.map((event) => event.type)).toEqual([CursorEventType.REQUEST])
+  expect(events.map((event) => event.type)).toEqual([CellEventType.REQUEST])
   open = false
   cursors.ended(2n, "c")
   const outcome = await settled(read)
@@ -113,8 +113,8 @@ test("the request names the context that installed the description", async () =>
     new Uint8Array(),
     0n,
   )
-  const request = events.find((event) => event.type === CursorEventType.REQUEST)
-  expect(request).toMatchObject({ cursor: "c", installer: INSTALLER })
+  const request = events.find((event) => event.type === CellEventType.REQUEST)
+  expect(request).toMatchObject({ cellId: "c", installer: INSTALLER })
 })
 
 test("a cell the page cannot serve for an open description fails each operation EIO", async () => {
@@ -126,7 +126,7 @@ test("a cell the page cannot serve for an open description fails each operation 
     expect((outcome as { errno?: number }).errno).toBe(Errno.EIO)
   }
   // The page's answer stands for the description: it is asked once.
-  expect(events.filter((event) => event.type === CursorEventType.REQUEST)).toHaveLength(1)
+  expect(events.filter((event) => event.type === CellEventType.REQUEST)).toHaveLength(1)
 })
 
 test("a request the page has not answered when the kernel stops ends, and later ones ask nothing", async () => {
@@ -138,7 +138,7 @@ test("a request the page has not answered when the kernel stops ends, and later 
     new Uint8Array(),
     4n,
   )
-  expect(events.map((event) => event.type)).toEqual([CursorEventType.REQUEST])
+  expect(events.map((event) => event.type)).toEqual([CellEventType.REQUEST])
   page.stop()
   const outcome = await settled(read)
   expect(outcome).not.toBe(HANG)
@@ -154,4 +154,23 @@ test("a request the page has not answered when the kernel stops ends, and later 
   )
   expect((late as { errno?: number }).errno).toBe(Errno.EIO)
   expect(events).toHaveLength(1)
+})
+
+test("a cell of the wrong kind fails closed and shutdown settles a pending flags mapping", async () => {
+  const { cursors, cells, page } = harness()
+  const relay = await cursors.server()
+  cells.set("flags", new SharedArrayBuffer(CURSOR_CELL_BYTES))
+  cells.set("offset", new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const flags = relay.flags(target("flags", 8n, () => true))
+  expect(await settled(flags)).toMatchObject({ errno: Errno.EIO })
+  const read = relay.serve(
+    target("offset", 9n, () => true),
+    EndpointIoOp.READ,
+    new Uint8Array(),
+    1n,
+  )
+  expect(await settled(read)).toMatchObject({ errno: Errno.EIO })
+  const pending = relay.flags(target("pending", 10n, () => true))
+  page.stop()
+  expect(await settled(pending)).toMatchObject({ errno: Errno.EIO })
 })

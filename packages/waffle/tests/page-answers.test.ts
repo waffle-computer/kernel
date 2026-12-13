@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 import {
-  CursorEventType,
+  CellEventType,
   KernelRequestType,
   PipeRingEventType,
   type KernelWorkerRequest,
@@ -58,12 +58,12 @@ test(
         create: () => undefined,
         unmap() {},
         fault() {},
-        cursor: () => Promise.reject(new Error("cursor failed")),
-        cursorReleased() {},
+        cell: () => Promise.reject(new Error("cell failed")),
+        cellReleased() {},
         terminalReleased() {},
       })
       worker.deliver({ type: PipeRingEventType.REQUEST, pipeId: "p", installer: 1, request: 1 })
-      worker.deliver({ type: CursorEventType.REQUEST, cursor: "c", installer: 1, request: 2 })
+      worker.deliver({ type: CellEventType.REQUEST, cellId: "c", installer: 1, request: 2 })
       await eventuallyLength(answers, 2)
       await Bun.sleep(SETTLE_MS)
       expect(answers.toSorted((left, right) => left.request - right.request)).toEqual([
@@ -92,11 +92,11 @@ test(
         create: () => undefined,
         unmap() {},
         fault() {},
-        cursor: () => Promise.resolve(cell),
-        cursorReleased() {},
+        cell: () => Promise.resolve(cell),
+        cellReleased() {},
         terminalReleased() {},
       })
-      worker.deliver({ type: CursorEventType.REQUEST, cursor: "c", installer: 1, request: 3 })
+      worker.deliver({ type: CellEventType.REQUEST, cellId: "c", installer: 1, request: 3 })
       await eventuallyLength(answers, 1)
       await Bun.sleep(SETTLE_MS)
       expect(answers).toEqual([{ request: 3, value: cell }])
@@ -134,11 +134,11 @@ test(
         create: () => undefined,
         unmap() {},
         fault() {},
-        cursor: () => Promise.resolve(new SharedArrayBuffer(8)),
-        cursorReleased() {},
+        cell: () => Promise.resolve(new SharedArrayBuffer(8)),
+        cellReleased() {},
         terminalReleased() {},
       })
-      worker.deliver({ type: CursorEventType.REQUEST, cursor: "c", installer: 1, request: 7 })
+      worker.deliver({ type: CellEventType.REQUEST, cellId: "c", installer: 1, request: 7 })
       await eventuallyLength(answers, 1)
       await Bun.sleep(SETTLE_MS)
       expect(answers).toEqual([{ request: 7, value: undefined }])

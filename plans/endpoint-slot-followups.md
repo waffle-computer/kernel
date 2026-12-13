@@ -45,11 +45,18 @@ mapping of the pipe it asks the page for, and the process's last close of the en
 reference from whichever lane closes it (`vfs/kernel/endpoint-holds.ts`,
 `vfs/worker/pipe-ring-relay.ts`, `core/relay/pipe.ts`).
 
+An anonymous end shares its `PipeEndpoint.fdflags` word across direct holders and relayed
+lanes. The paired pipe notice carries both words. A direct end installed separately posts
+its word under a fresh id at installation. The kernel maps a word on a status request or
+when an ordinary transfer would block, then drops the mapping on the description's last
+release. See `tests/endpoint-relay-nonblock.test.ts`, `tests/pipe-status-lifetime.test.ts`
+and the Linux comparison in `tests/pthread-conformance/io.c`.
+
 Synthetic `/etc` files and the root's page terminal destinations are relayed too. A synthetic
 file's slot names the file as its device unit and carries the id of the offset cell its opener
 posted to the page; another lane builds the text itself and reads, seeks and tells through
 `ENDPOINT_IO`, which the kernel runs on the cell (`core/relay/synthetic.ts`,
-`vfs/worker/cursor-relay.ts`, `browser/process-broker/served-cursors.ts`). A runtime terminal's
+`vfs/worker/cell-relay.ts`, `browser/process-broker/served-cells.ts`). A runtime terminal's
 slot names its destination, and another lane writes it through its own terminal output buffer
 (`installRuntimeTerminals` in `browser/runtime-terminals.ts`). Importing a token and adopting a
 slot both record the original destination and whether the guest sees it as a pipe. An exact
@@ -115,9 +122,7 @@ The child and parent share the file offset. A threaded process still refuses exe
 - A retired thread image stays known to the owner until its requests settle, and in that window
   an exec transfer request naming it is still served. Threaded exec must refuse it, for example by
   checking `image.retired` in `handleTtyRetainTransfer`.
-- A relayed end shares no fdflags with the holder, so `O_NONBLOCK` set in one lane does not apply
-  in another.
-- A kernel request for a pipe or cursor whose installer process is gone waits until no image of
+- A kernel request for a pipe or description cell whose installer process is gone waits until no image of
   any root has a notice in flight, since the installer's root is no longer known. A root that keeps
   notices in flight then delays the answer, and the leak report of a retirement map with it.
   Remembering the root of each held endpoint's installer would bound the wait to that root.

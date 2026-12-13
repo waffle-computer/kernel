@@ -52,7 +52,7 @@ import {
   StorageBackend,
 } from "../types.js"
 import { ExecutableLeaseTable } from "./executable-leases.js"
-import { KernelCursors } from "./kernel-cursors.js"
+import { KernelCells } from "./kernel-cells.js"
 import { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
 import { PageRequests } from "./page-request.js"
 import type { ExtentDisk } from "../diskfs/disk.js"
@@ -258,15 +258,16 @@ export class VfsKernelWorkerHost {
   )
   /** `ENDPOINT_IO`'s server: each part loads on the first operation that reaches it. */
   private readonly endpointRelay: EndpointRelayServer = {
+    flags: async (target) => (await this.cells.server()).flags(target),
     serve: async (target, op, request, arg, reply) => {
       if (target.kind === RelayTargetKind.CURSOR) {
-        return (await this.cursors.server()).serve(target, op, request, arg)
+        return (await this.cells.server()).serve(target, op, request, arg)
       }
       return (await this.endpointHolds.server()).serve(target, op, request, Number(arg), reply)
     },
   }
-  /** The synthetic-file cursors lanes post to the page, which the kernel relays on request. */
-  private readonly cursors = new KernelCursors(() => this.emitEvent, this.page)
+  /** The description cells lanes post to the page, which the kernel relays on request. */
+  private readonly cells = new KernelCells(() => this.emitEvent, this.page)
 
   constructor(emitEvent?: KernelEventSink, options: KernelWorkerHostOptions = {}) {
     this.emitEvent = emitEvent
@@ -285,7 +286,7 @@ export class VfsKernelWorkerHost {
     }
     const onLastRef = (drop: LastRefDrop) => {
       if (this.disposed) return
-      if (drop.cursor !== undefined) this.cursors.ended(drop.descriptionId, drop.cursor)
+      if (drop.cellId !== undefined) this.cells.ended(drop.descriptionId, drop.cellId)
       if (drop.kind !== OfdResourceKind.SOCKET_END) return
       this.postSocketDrop("last-ref-drop", drop)
     }

@@ -429,6 +429,14 @@ Flag bit 0 is close-on-exec. `runtime_proc.pipe(out_ptr)` is `pipe2(out_ptr, 0)`
 `runtime_proc.dup(fd)` creates a binding without the flag. `pipe2` sets the flag on both ends
 before it returns. Other `pipe2` flag bits return `-EINVAL` (`-28`).
 
+On an anonymous pipe, `O_NONBLOCK` belongs to the open description of one end.
+A change through `fcntl(F_SETFL)` or Preview 1 `fd_fdstat_set_flags` affects subsequent
+calls through every duplicate and thread sharing that description. The other end keeps
+its own flags. An empty read with a writer open or a write that cannot make progress on
+a full pipe returns `EAGAIN` while the flag is set. Clearing it restores blocking for
+subsequent calls. Each descriptor still needs its own `FD_FDSTAT_SET_FLAGS` right to
+change the flag.
+
 A process holds at most 4096 descriptors, numbered 0 to 4095: the kernel allocates every number
 below that limit and keeps the numbers above it for the runtime's own descriptors, which guest
 calls cannot reach. A descriptor table without a kernel numbers up to `0x7fffffff`.

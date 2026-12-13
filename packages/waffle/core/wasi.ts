@@ -1161,6 +1161,14 @@ export class Wasi {
             live !== undefined
               ? (base & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) | live
               : (base & ~FDFLAG_APPEND) | (resource.append ? FDFLAG_APPEND : 0)
+        } else if (
+          resource.kind === NodeKinds.PIPE &&
+          !resource.fifo &&
+          resource.kernelHandle !== undefined
+        ) {
+          const live = this.opts.fs.getFileFlags?.(resource.kernelHandle)
+          if (live === undefined) return EBADF
+          fdflags = live & FDFLAG_NONBLOCK
         } else if (resource.kind === NodeKinds.SOCKET && resource.kernelHandle !== undefined) {
           const live = this.opts.fs.getFileFlags?.(resource.kernelHandle)
           fdflags = live !== undefined ? live & FDFLAG_NONBLOCK : (resource.fdflags ?? 0)
@@ -1196,8 +1204,9 @@ export class Wasi {
             return SUCCESS
           }
           if (flags & ~FDFLAG_NONBLOCK) return ENOTSUP
-          // A kernel socket's and a FIFO end's flags are their kernel description's.
-          const kernelStatus = resource.kind === NodeKinds.SOCKET || resource.fifo === true
+          // A direct pipe has no kernel handle. A relay updates the holder's word via F_SETFL.
+          const kernelStatus =
+            resource.kind === NodeKinds.SOCKET || resource.kind === NodeKinds.PIPE
           if (kernelStatus && resource.kernelHandle !== undefined) {
             const err = this.opts.fs.setFileFlags?.(resource.kernelHandle, flags)
             if (err) return err
