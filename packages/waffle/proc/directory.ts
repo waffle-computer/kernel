@@ -912,7 +912,7 @@ export function confirmDirectoryProcessWithPolicy(
     options?.beforePublish?.(outcome)
     releaseJobPending(state)
   }
-  const deferWake = Boolean(options?.deferWake)
+  const deferWake = options?.deferWake ?? false
   if (autoReap) {
     const live = phaseToken(handle.pid, RowPhase.LIVE)
     const retiredHere =

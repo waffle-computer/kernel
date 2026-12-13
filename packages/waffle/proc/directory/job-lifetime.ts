@@ -21,7 +21,12 @@ import {
   slotToken,
   slotWord,
 } from "./state.js"
-import { arrayAppend, atomicsLoad } from "../intrinsics/core.js"
+import {
+  BigIntConstructor,
+  NumberConstructor,
+  arrayAppend,
+  atomicsLoad,
+} from "../intrinsics/core.js"
 import { SignalAction, requestSignal } from "../signals.js"
 import { ProcessErrno, ProcessError, type ProcessExit, ProcessExitKind, Signal } from "../types.js"
 
@@ -53,7 +58,7 @@ function readTaggedProcessOutcome(
     if ((encoded & OUTCOME_TAG_MASK) !== 0n) {
       return { found: true, outcome: decodeOutcome(encoded) }
     }
-    if ((encoded & ~OUTCOME_LIVE_FLAGS_MASK) !== BigInt(pid) << 3n) continue
+    if ((encoded & ~OUTCOME_LIVE_FLAGS_MASK) !== BigIntConstructor(pid) << 3n) continue
     return { found: true, outcome: null }
   }
   return { found: false }
@@ -181,7 +186,7 @@ export function settleDirectoryJobLifetimes(
 /** Only an open caller-fatal job (1, phase 1 or 2) or a closing live job (3, phase 1) can change. */
 function settlingLifetimeId(table: SlotTable, slot: number): number {
   const token = slotToken(table, slot)
-  const id = Number(token >> 32n)
+  const id = NumberConstructor(token >> 32n)
   const phase = token & 0xffffffffn
   if (!id || (phase !== RowPhase.LIVE && phase !== RowPhase.RESERVED)) return 0
   const lifetime = slotWord(table, slot, JobRow.LIFETIME, id)
