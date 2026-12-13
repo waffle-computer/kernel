@@ -31,6 +31,7 @@ async function measure(root: string) {
     "network minified chunk gzip": network.chunkGzip,
     "network buffer loader gzip": network.bufferLoaderGzip,
     "GPU display gzip": gpu.display,
+    "Display service gzip": gpu.displayService,
     "GPU guest gzip": gpu.guest,
     "GPU service gzip": gpu.service,
   }

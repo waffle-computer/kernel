@@ -1,6 +1,6 @@
 import type {
-  GpuServiceRequest,
-  GpuServiceReply,
+  DisplayServiceRequest,
+  DisplayServiceReply,
 } from "../../../browser/display/service-protocol.js"
 
 interface DisposalOwner {
@@ -8,7 +8,7 @@ interface DisposalOwner {
   readonly retiredAck: boolean
 }
 export function disposalRetirementReady(
-  message: GpuServiceRequest | GpuServiceReply,
+  message: DisplayServiceRequest | DisplayServiceReply,
   owners: readonly DisposalOwner[],
   selectedGrant: number | undefined,
 ): boolean {

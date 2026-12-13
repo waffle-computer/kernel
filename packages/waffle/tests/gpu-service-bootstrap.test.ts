@@ -30,7 +30,7 @@ for (const duplicate of [false, true])
       cleanups.push(() => fence.close().join())
     } else worker.postMessage({ type: "tick" })
     expect(await failed).toContain(
-      duplicate ? "Duplicate GPU service bootstrap" : "request before bootstrap",
+      duplicate ? "Duplicate display service bootstrap" : "request before bootstrap",
     )
   })
 test("late bootstrap attaches to the closed allocation without reopening or settling old controls", async () => {

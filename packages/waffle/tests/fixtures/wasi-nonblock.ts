@@ -9,6 +9,7 @@ const module = guestModule("wasi_snapshot_preview1", [
   { name: "fd_fdstat_set_rights", parameters: ["i32", "i64", "i64"] },
   { name: "fd_read", parameters: ["i32", "i32", "i32", "i32"] },
   { name: "fd_write", parameters: ["i32", "i32", "i32", "i32"] },
+  { name: "sock_send", parameters: ["i32", "i32", "i32", "i32", "i32"] },
 ])
 
 export function nonblockGuest(
@@ -19,12 +20,12 @@ export function nonblockGuest(
   const wasi = new Wasi({
     args: [],
     env: {},
-    fs: new MemFS(),
     preopens: {},
     stdout() {},
     stderr() {},
     sleep() {},
     ...options,
+    fs: options.fs ?? new MemFS(),
     stdio,
     namespaces: { env: { memory } },
   })
@@ -38,10 +39,11 @@ export function nonblockGuest(
     if (errno) throw new Error(`fdstat failed: ${errno}`)
     return view.getUint16(130, true)
   }
-  const io = (name: "fd_read" | "fd_write", fd: number, size = 1, count = 1) => {
+  const io = (name: "fd_read" | "fd_write" | "sock_send", fd: number, size = 1, count = 1) => {
     view.setUint32(256, 4096, true)
     view.setUint32(260, size, true)
     view.setUint32(264, 0xabcdef, true)
+    if (name === "sock_send") return call(name, fd, 256, count, 0, 264)
     return call(name, fd, 256, count, 264)
   }
   return { wasi, memory, view, call, flags, io }

@@ -31,7 +31,7 @@ async function arm(page: Page) {
   const control = await checkpoint(page, "GPU_FRAME colour=red frame=1 validation=none")
   if (
     control.workers.filter((worker: { url: string }) =>
-      worker.url.includes("/gpu/service-worker.ts"),
+      worker.url.includes("/display/service-worker.ts"),
     ).length !== 1
   )
     throw new Error("Fairness control did not use exactly one shared GPU service")

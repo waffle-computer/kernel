@@ -1,7 +1,11 @@
 import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
-import { RelaySlotChanged, type EndpointRelay, type RelaySlot } from "../../core/relay/endpoint.js"
+import {
+  DescriptorSlotChanged,
+  type EndpointRelay,
+  type RelaySlot,
+} from "../../core/relay/endpoint.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import { Errno } from "../errno.js"
 import { STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
@@ -75,7 +79,7 @@ export function endpointRelayClient(
       payload,
     )
     if (reply.errno === Errno.ESTALE && client.holdsDescriptor(slot.fd))
-      throw new RelaySlotChanged()
+      throw new DescriptorSlotChanged()
     return reply
   }
   return {

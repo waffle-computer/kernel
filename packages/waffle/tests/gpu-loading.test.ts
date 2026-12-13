@@ -11,6 +11,7 @@ for (const entry of [
   "vfs/index.ts",
   "proc/index.ts",
   "browser/display/owner.ts",
+  "browser/display/service-worker.ts",
 ]) {
   test(`${entry} has no eager GPU or process activation edge`, async () => {
     const build = await Bun.build({
@@ -62,22 +63,24 @@ for (const entry of ["browser/worker.ts", "browser/gpu/guest.ts", "browser/displ
     ).toEqual([])
     expect(
       Object.keys(result.metafile.inputs).filter((path) =>
-        /browser\/(?:display\/(?:owner|service-readers|launch-retention)|gpu\/(?:access|command-reader|service|service-worker|surfaces|replay|scheduler|completions))\.ts$/.test(
+        /browser\/(?:display\/(?:owner|revision-latch|service-readers|launch-retention|service|service-worker|surfaces|shm-presenter)|gpu\/(?:access|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
           path,
         ),
       ),
     ).toEqual([])
   })
 }
-test("separate service entry reaches real WebGPU service without a process implementation", async () => {
+test("separate display service entry reaches real WebGPU service lazily without a process implementation", async () => {
   const result = await Bun.build({
-    entrypoints: [fileURLToPath(new URL("../browser/gpu/service-worker.ts", import.meta.url))],
+    entrypoints: [fileURLToPath(new URL("../browser/display/service-worker.ts", import.meta.url))],
     metafile: true,
     target: "browser",
   })
   if (!result.success || !result.metafile)
     throw new Error(result.logs.map((log) => log.message).join("\n"))
   const inputs = Object.keys(result.metafile.inputs)
+  expect(inputs.some((path) => path.endsWith("display/surfaces.ts"))).toBe(true)
+  expect(inputs.some((path) => path.endsWith("display/shm-presenter.ts"))).toBe(true)
   expect(inputs.some((path) => path.endsWith("gpu/replay.ts"))).toBe(true)
   expect(inputs.some((path) => path.endsWith("gpu/surfaces.ts"))).toBe(true)
   expect(inputs.filter((path) => /proc\/(?:supervisor|table|registry)\.ts$/.test(path))).toEqual([])

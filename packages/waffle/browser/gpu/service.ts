@@ -1,4 +1,4 @@
-import { validGraphicsOpen } from "../display/open.js"
+import { settleGraphicsOpen, validGraphicsOpen } from "../display/open.js"
 import {
   OpenControl,
   OpenStatus,
@@ -7,15 +7,14 @@ import {
 } from "../display/protocol.js"
 import {
   ServiceMessageType,
-  type GpuServiceRequest,
-  type GpuServiceReply,
+  type DisplayPresentationTarget,
+  type DisplayServiceReply,
 } from "../display/service-protocol.js"
 import { ServiceRun, type ServiceAccess } from "../display/service-readers.js"
 import { ConnectionAccess, accessed } from "./access.js"
 import { GpuConnection, GpuScheduler } from "./scheduler.js"
 import { RecordRing } from "./ring.js"
 import {
-  gpuPayloadLayout,
   GPU_COMMAND_HEADER_BYTES,
   GPU_COMPLETION_HEADER_BYTES,
 } from "../display/generated/graphics-layout.js"
@@ -37,25 +36,52 @@ interface ConnectionOwner {
   readonly surfaceIds: ReadonlySet<number>
   waiting: boolean
 }
+
 interface GrantOwner {
   readonly access: ConnectionAccess
   readonly opening: Set<GraphicsOpen>
   phase: "live" | "sealed" | "settling" | "ready-to-ack" | "retired" | "retained"
 }
+
+export type GpuServiceMessage =
+  | {
+      readonly type: typeof ServiceMessageType.open
+      readonly grant: number
+      readonly open: GraphicsOpen
+      readonly surfaces: readonly { readonly id: number }[]
+    }
+  | { readonly type: typeof ServiceMessageType.close; readonly grant: number; readonly id: number }
+  | { readonly type: typeof ServiceMessageType.revoke; readonly grant: number }
+
 export interface GpuServiceOptions {
   readonly access: ServiceAccess
+  readonly presentation?: DisplayPresentationTarget
   readonly root?: object
-  readonly suppressTransfer?: boolean
+  readonly createTaskChannel?: () => MessageChannel
 }
-/** Dedicated responsive realm. Never imported by a guest worker. */
+
+const emptyPresentation: DisplayPresentationTarget = Object.freeze({
+  isLive: () => false,
+  present(_id: number, bitmap: ImageBitmap) {
+    bitmap.close()
+    throw new Error("Display presentation target unavailable")
+  },
+  registerFrameListener() {
+    throw new Error("Display presentation target unavailable")
+  },
+  registerCleanupHook() {
+    throw new Error("Display presentation target unavailable")
+  },
+})
+
+/** Dedicated WebGPU replay service loaded lazily by the display worker on first GPU open. */
 export class GpuService {
-  readonly #surfaceDisposals = new Map<number, readonly ConnectionOwner[]>()
   readonly #grants = new Map<number, GrantOwner>()
   readonly #connections = new Map<string, ConnectionOwner>()
   readonly #scheduler = new GpuScheduler()
   readonly #credit = new ServiceCredit()
   readonly #surfaces: GpuSurfaces
-  readonly #tasks = new MessageChannel()
+  readonly #tasks: MessageChannel
   readonly #root: object | undefined
   #slices = 0
   #scheduled = false
@@ -65,15 +91,13 @@ export class GpuService {
   #disposed: (() => void) | undefined
   #rejectDispose: ((error: unknown) => void) | undefined
   readonly #failures: unknown[] = []
+
   constructor(
-    readonly send: (message: GpuServiceReply) => void,
+    readonly send: (message: DisplayServiceReply) => void,
     private readonly options: GpuServiceOptions,
   ) {
-    this.#surfaces = new GpuSurfaces(
-      options.suppressTransfer,
-      () => this.#acceptingSurfaces(),
-      () => this.#surfaceIdle(),
-    )
+    this.#tasks = options.createTaskChannel ? options.createTaskChannel() : new MessageChannel()
+    this.#surfaces = new GpuSurfaces(options.presentation ?? emptyPresentation)
     this.#root = accessed(
       options.access,
       undefined as object | undefined,
@@ -81,17 +105,79 @@ export class GpuService {
     )
     this.#tasks.port1.onmessage = () => this.#turn()
   }
-  receive(message: GpuServiceRequest): void {
+
+  receive(message: GpuServiceMessage): void {
     this.options.access.run(() => {
       this.#receive(message)
       return undefined
     })
   }
-  #receive(message: GpuServiceRequest): void {
+
+  admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void {
+    this.options.access.run(() => {
+      if (!this.#live || this.#disposing) return
+      this.#admitOpen(grantId, open, surfaceIds)
+      return undefined
+    })
+  }
+
+  closeConnection(grantId: number, id: number): void {
+    this.options.access.run(() => {
+      if (!this.#live || this.#disposing) return
+      this.#close(grantId, id, GPU_TERMINAL.closed)
+      return undefined
+    })
+  }
+
+  revokeGrant(grantId: number): void {
+    this.options.access.run(() => {
+      if (!this.#live || this.#disposing) return
+      this.#revoke(grantId)
+      return undefined
+    })
+  }
+
+  /** Called by DisplayService after DisplaySurfaces.tick() restores frame credit. */
+  wake(): void {
+    this.#schedule()
+  }
+
+  /** Revoke GPU grants holding `surfaceId` and return their grant IDs for cleanup coordination. */
+  invalidateSurface(surfaceId: number): readonly number[] {
+    const grantIds = new Set<number>()
+    for (const owner of this.#connections.values()) {
+      if (!owner.surfaceIds.has(surfaceId)) continue
+      grantIds.add(owner.grant)
+    }
+    for (const grantId of grantIds) this.#revoke(grantId)
+    if (grantIds.size) this.#schedule()
+    return Array.from(grantIds)
+  }
+
+  isGrantActive(grantId: number): boolean {
+    const grant = this.#grants.get(grantId)
+    if (!grant) return false
+    if (grant.access.active) return true
+    for (const owner of this.#connections.values()) {
+      if (owner.grant === grantId && owner.access.active) return true
+    }
+    return false
+  }
+
+  markGrantRetained(grantId: number): void {
+    this.#grant(grantId).phase = "retained"
+    this.send({ type: ServiceMessageType.retirementFailed, grant: grantId })
+  }
+
+  #receive(message: GpuServiceMessage): void {
     if (!this.#live || this.#disposing) return
     switch (message.type) {
       case ServiceMessageType.open:
-        this.#admitOpen(message)
+        this.#admitOpen(
+          message.grant,
+          message.open,
+          message.surfaces.map((surface) => surface.id),
+        )
         return
       case ServiceMessageType.close:
         this.#close(message.grant, message.id, GPU_TERMINAL.closed)
@@ -99,22 +185,13 @@ export class GpuService {
       case ServiceMessageType.revoke:
         this.#revoke(message.grant)
         return
-      case ServiceMessageType.tick:
-        this.#surfaces.tick()
-        this.#schedule()
-        return
-      case ServiceMessageType.surfaceRegister:
-        this.#surfaces.register(message.id)
-        return
-      case ServiceMessageType.surfaceDispose:
-        this.#disposeSurface(message.id)
-        return
       default: {
         const exhaustive: never = message
         throw new Error(String(exhaustive))
       }
     }
   }
+
   #grant(id: number): GrantOwner {
     let grant = this.#grants.get(id)
     if (!grant) {
@@ -127,69 +204,73 @@ export class GpuService {
     }
     return grant
   }
-  #admitOpen(message: Extract<GpuServiceRequest, { type: typeof ServiceMessageType.open }>): void {
-    const grant = this.#grant(message.grant)
-    if (grant.phase !== "live") {
-      try {
-        this.#surfaces.attach(message.surfaces.filter((surface) => surface.canvas !== undefined))
-      } catch {
-        // Ownership failures never authorize access to the retired command envelope.
-      }
-      return
-    }
-    grant.opening.add(message.open)
+
+  #admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void {
+    const grant = this.#grant(grantId)
+    if (grant.phase !== "live") return
+    grant.opening.add(open)
     grant.access.run(() => {
-      this.#open(message, grant)
-      if (grant.access.live) grant.opening.delete(message.open)
+      this.#open(grantId, open, surfaceIds, grant)
+      if (grant.access.live) grant.opening.delete(open)
       return undefined
     })
   }
+
   #open(
-    message: Extract<GpuServiceRequest, { type: typeof ServiceMessageType.open }>,
+    grantId: number,
+    open: GraphicsOpen,
+    surfaceIds: readonly number[],
     grant: GrantOwner,
   ): void {
-    const open = message.open
     const valid = validGraphicsOpen(
       open,
       open.commands.byteLength - RECORD_RING_HEADER_BYTES,
       open.replies.byteLength - RECORD_RING_HEADER_BYTES,
     )
-    if (!valid) grant.opening.delete(open)
-    let attached = true
-    try {
-      this.#surfaces.attach(message.surfaces)
-    } catch {
-      attached = false
-    }
-    if (!grant.access.live || !this.#acceptingSurfaces()) return
-    if (!valid) return
-    if (!attached) {
-      failOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service)
+    if (!valid) {
+      grant.opening.delete(open)
       return
+    }
+    if (!grant.access.live) return
+    for (const id of surfaceIds) {
+      if (!this.#surfaces.presentation.isLive(id)) {
+        settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service, true)
+        return
+      }
     }
     const control = new Int32Array(open.control)
     if (Atomics.load(control, OpenControl.status) !== OpenStatus.pending) {
-      failOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked, true)
       return
     }
     if (!this.#root) {
-      failOpen(open, -ENOTSUP, GPU_TERMINAL.service)
+      settleGraphicsOpen(open, -ENOTSUP, GPU_TERMINAL.service, true)
       return
     }
     if (
       this.#connections.size >= GPU_CONNECTION_LIMIT ||
-      this.#connections.has(key(message.grant, open.id))
+      this.#connections.has(key(grantId, open.id))
     ) {
-      failOpen(open, GPU_ERRNO.resource, GPU_TERMINAL.resource)
+      settleGraphicsOpen(open, GPU_ERRNO.resource, GPU_TERMINAL.resource, true)
       return
     }
+    this.#createConnection(grantId, open, surfaceIds, grant, control)
+  }
+
+  #createConnection(
+    grantId: number,
+    open: GraphicsOpen,
+    surfaceIds: readonly number[],
+    grant: GrantOwner,
+    control: Int32Array,
+  ): void {
     let connection: GpuConnection | undefined
     const access = new ConnectionAccess(grant.access, () => this.#schedule(), this.options.access)
-    const retire = (reason: number) => this.#close(message.grant, open.id, reason)
+    const retire = (reason: number) => this.#close(grantId, open.id, reason)
     try {
       const commands = new RecordRing(open.commands, GPU_COMMAND_HEADER_BYTES),
         replies = new RecordRing(open.replies, GPU_COMPLETION_HEADER_BYTES)
-      const target: { root: object; surfaces?: SurfaceTarget } = { root: this.#root }
+      const target: { root: object; surfaces?: SurfaceTarget } = { root: this.#root! }
       connection = new GpuConnection(commands, replies, target, this.#credit, {
         arena: new Uint8Array(open.arena),
         access,
@@ -197,11 +278,11 @@ export class GpuService {
         requestRetirement: retire,
       })
       const surfaces = (target.surfaces = this.#surfaces.connection(
-        message.surfaces.map((surface) => surface.id),
+        surfaceIds,
         connection.completions,
       ))
       const owner: ConnectionOwner = {
-        grant: message.grant,
+        grant: grantId,
         access,
         phase: "live",
         reason: undefined,
@@ -210,10 +291,10 @@ export class GpuService {
         open,
         connection,
         surfaces,
-        surfaceIds: new Set(message.surfaces.map((surface) => surface.id)),
+        surfaceIds: new Set(surfaceIds),
         waiting: false,
       }
-      this.#connections.set(key(message.grant, open.id), owner)
+      this.#connections.set(key(grantId, open.id), owner)
       grant.opening.delete(open)
       this.#scheduler.add(connection)
       if (!grant.access.live) return
@@ -236,26 +317,16 @@ export class GpuService {
         connection?.completions.finishRetirement(GPU_TERMINAL.service)
         return undefined
       })
-      failOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service, true)
     }
   }
-  #acceptingSurfaces(): boolean {
-    return (
-      this.#live && !this.#disposing && this.options.access.run(() => undefined) === ServiceRun.ran
-    )
-  }
-  #surfaceIdle(): void {
-    if (this.#disposing && this.options.access.run(() => undefined) === ServiceRun.closed) {
-      this.#finishDispose()
-      return
-    }
-    this.#schedule()
-  }
+
   #schedule(): void {
     if (this.#scheduled || !this.#live) return
     this.#scheduled = true
     this.#tasks.port2.postMessage(null)
   }
+
   #turn(): void {
     this.#scheduled = false
     this.options.access.run(() => {
@@ -263,6 +334,7 @@ export class GpuService {
       return undefined
     })
   }
+
   #admittedTurn(): void {
     if (!this.#live) return
     this.#slices++
@@ -280,6 +352,7 @@ export class GpuService {
     }
     if (progress) this.#schedule()
   }
+
   #arm(owner: ConnectionOwner): void {
     if (owner.waiting || owner.phase !== "live") return
     const ring = owner.connection.commands
@@ -298,10 +371,12 @@ export class GpuService {
       })
     })
   }
+
   #close(grant: number, id: number, reason: number): void {
     const owner = this.#connections.get(key(grant, id))
     if (owner) this.#seal(owner, reason)
   }
+
   #seal(owner: ConnectionOwner, reason: number): void {
     if (owner.phase !== "live") return
     owner.reason = reason
@@ -310,40 +385,18 @@ export class GpuService {
     this.#scheduler.remove(owner.connection)
     this.#schedule()
   }
+
   #revoke(id: number): void {
     const grant = this.#grant(id)
     if (grant.phase !== "live") return
     grant.phase = "sealed"
     grant.access.seal()
-    for (const owner of this.#connections.values())
+    for (const owner of this.#connections.values()) {
       if (owner.grant === id) this.#seal(owner, GPU_TERMINAL.revoked)
-    this.#schedule()
-  }
-  #disposeSurface(id: number): void {
-    if (!this.#surfaces.invalidate(id) || this.#surfaceDisposals.has(id)) return
-    const owners = Array.from(this.#connections.values()).filter((owner) =>
-      owner.surfaceIds.has(id),
-    )
-    this.#surfaceDisposals.set(id, owners)
-    for (const owner of owners) this.#revoke(owner.grant)
-    this.#schedule()
-  }
-  #disposeQueuedSurfaces(): void {
-    for (const [id, owners] of this.#surfaceDisposals) this.#disposeQueuedSurface(id, owners)
-  }
-  #disposeQueuedSurface(id: number, owners: readonly ConnectionOwner[]): void {
-    if (owners.some((owner) => this.#grant(owner.grant).access.active)) return
-    try {
-      if (this.#surfaces.dispose(id)) this.#surfaceDisposals.delete(id)
-    } catch {
-      this.#surfaceDisposals.delete(id)
-      for (const owner of owners) this.#retainGrant(owner.grant)
     }
+    this.#schedule()
   }
-  #retainGrant(id: number): void {
-    this.#grant(id).phase = "retained"
-    this.send({ type: ServiceMessageType.retirementFailed, grant: id })
-  }
+
   #retireQueued(): void {
     // Capture the ack set before cleanup. Cleanup can reenter receive(), but cannot ack inline.
     const acknowledgements = Array.from(this.#grants).filter(
@@ -356,7 +409,6 @@ export class GpuService {
       if (owner.access.active || this.#grant(owner.grant).access.active) continue
       this.#retire(owner)
     }
-    this.#disposeQueuedSurfaces()
     for (const [id, grant] of this.#grants) this.#readyGrant(id, grant)
     for (const [id, grant] of acknowledgements) {
       if (grant.phase !== "ready-to-ack" || grant.access.active || grant.opening.size) continue
@@ -365,15 +417,16 @@ export class GpuService {
     }
     if (
       this.#disposing &&
-      !this.#surfaceDisposals.size &&
       (!this.#connections.size ||
         Array.from(this.#connections.values()).every((owner) => owner.phase === "retained"))
     )
       this.#finishDispose()
   }
+
   #readyGrant(id: number, grant: GrantOwner): void {
     if (grant.phase !== "sealed" || grant.access.active) return
-    for (const open of grant.opening) failOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
+    for (const open of grant.opening)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked, true)
     grant.opening.clear()
     const owned = Array.from(this.#connections.values()).filter((owner) => owner.grant === id)
     if (owned.some((owner) => owner.phase === "retained")) {
@@ -384,6 +437,7 @@ export class GpuService {
     grant.phase = "ready-to-ack"
     this.#schedule()
   }
+
   #retire(owner: ConnectionOwner): void {
     owner.phase = "settling"
     const reason = owner.reason ?? GPU_TERMINAL.closed
@@ -410,6 +464,7 @@ export class GpuService {
       this.send({ type: ServiceMessageType.retirementFailed, grant: owner.grant })
     }
   }
+
   #cleanupConnection(owner: ConnectionOwner, reason: number): void {
     // Detach callbacks before cleanup, but keep surface handles valid for replay release.
     owner.surfaces.stopPublishing()
@@ -429,6 +484,7 @@ export class GpuService {
     }
     if (failures.length) throw new AggregateError(failures, "GPU connection cleanup failed")
   }
+
   snapshot() {
     return {
       connections: this.#connections.size,
@@ -437,11 +493,12 @@ export class GpuService {
         0,
       ),
       slices: this.#slices,
-      cleanupFailures: this.#failures.length + this.#surfaces.failures.length,
+      cleanupFailures: this.#failures.length,
       heapBytes: this.#credit.used,
       ...this.#surfaces.snapshot(),
     }
   }
+
   dispose(): Promise<void> {
     if (this.#disposal) return this.#disposal
     this.#disposal = new Promise<void>((resolve, reject) => {
@@ -450,7 +507,6 @@ export class GpuService {
     })
     void this.#disposal.catch(() => {})
     this.#disposing = true
-    this.#surfaces.invalidateAll()
     const admitted = this.options.access.run(() => {
       for (const id of this.#grants.keys()) this.#revoke(id)
       for (const owner of this.#connections.values()) this.#seal(owner, GPU_TERMINAL.service)
@@ -464,6 +520,7 @@ export class GpuService {
     }
     return this.#disposal
   }
+
   #abandonOwner(owner: ConnectionOwner): void {
     if (owner.phase === "retained") return
     owner.access.seal()
@@ -475,33 +532,26 @@ export class GpuService {
       this.#failures.push(error)
     }
   }
+
   #finishDispose(): void {
-    if (this.#surfaces.active) return
-    this.#surfaces.disposeAll()
-    if (this.#surfaces.active) return
     this.#live = false
     this.#tasks.port1.close()
     this.#tasks.port2.close()
-    const failures = this.#failures.concat(this.#surfaces.failures)
-    if (failures.length)
-      this.#rejectDispose?.(new AggregateError(failures, "GPU service cleanup retained"))
+    if (this.#failures.length)
+      this.#rejectDispose?.(new AggregateError(this.#failures, "GPU service cleanup retained"))
     else this.#disposed?.()
   }
 }
+
+export function createGpuService(
+  send: (message: DisplayServiceReply) => void,
+  options: GpuServiceOptions,
+): GpuService {
+  return new GpuService(send, options)
+}
+
 function key(grant: number, id: number): string {
   return `${grant}:${id}`
-}
-function failOpen(open: GraphicsOpen, errno: number, reason: number): void {
-  const selected = new RecordRing(open.commands, GPU_COMMAND_HEADER_BYTES).terminate(reason).reason
-  new RecordRing(open.replies, GPU_COMPLETION_HEADER_BYTES).terminate(selected)
-  Atomics.store(new Int32Array(open.arena, gpuPayloadLayout.terminalOffset, 1), 0, selected)
-  const control = new Int32Array(open.control)
-  Atomics.store(control, OpenControl.reason, selected)
-  let openErrno = errno
-  if (selected !== reason)
-    openErrno = selected === GPU_TERMINAL.resource ? GPU_ERRNO.resource : GPU_ERRNO.terminal
-  Atomics.compareExchange(control, OpenControl.status, OpenStatus.pending, openErrno)
-  Atomics.notify(control, OpenControl.status)
 }
 
 function nativeRoot(): object | undefined {

@@ -48,8 +48,64 @@ export const OpenStatus = Object.freeze({ pending: 0, open: 1 })
 export const OPEN_CONTROL_BYTES = 64
 /** Live graphics connections any one owner admits; each holds two rings and a 1 MiB payload arena. */
 export const GPU_CONNECTION_LIMIT = 8
-/** Surfaces the page display and the GPU service each track; bounds their per-surface state. */
+/** Active WebGPU surface bindings tracked by the GPU service. */
 export const GPU_SURFACE_LIMIT = 16
+/** Software display surfaces admitted per image owner. */
+export const DISPLAY_IMAGE_SURFACE_LIMIT = 32
+/** Total display surfaces admitted per runtime. */
+export const DISPLAY_SURFACE_LIMIT = 64
+/** Maximum width or height in pixels for a display surface. */
+export const DISPLAY_MAX_SURFACE_DIM = 4096
+/** Default runtime-wide pixel memory ceiling in bytes for retained software surfaces, scratch, and staged frames. */
+export const DISPLAY_PIXEL_MEMORY_LIMIT = 256 * 1024 * 1024
+
+/** Pixel formats accepted by the display worker's WebGL2 software presenter. */
+export const DisplayPixelFormat = objectFreeze({
+  Xrgb8888: "xrgb8888",
+  Argb8888: "argb8888",
+} as const)
+export type DisplayPixelFormat = (typeof DisplayPixelFormat)[keyof typeof DisplayPixelFormat]
+
+/** Structured error codes reported for software SHM presentation and revision failures. */
+export const DisplayShmErrorCode = objectFreeze({
+  fullRefreshRequired: "full-refresh-required",
+  invalidFrame: "invalid-frame",
+  pixelMemoryLimit: "pixel-memory-limit",
+  surfaceUnavailable: "surface-unavailable",
+  internal: "internal",
+} as const)
+export type DisplayShmErrorCode = (typeof DisplayShmErrorCode)[keyof typeof DisplayShmErrorCode]
+
+export class DisplayShmError extends Error {
+  readonly code: DisplayShmErrorCode
+  constructor(code: DisplayShmErrorCode, message: string) {
+    super(message)
+    this.name = "DisplayShmError"
+    this.code = code
+  }
+}
+
+export interface DisplayRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface DisplayPackedRect extends DisplayRect {
+  readonly byteOffset: number
+  readonly stride: number
+}
+
+export interface DisplayShmFrame {
+  readonly width: number
+  readonly height: number
+  readonly format: DisplayPixelFormat
+  readonly pixels: ArrayBuffer
+  readonly stride?: number
+  readonly damage?: readonly DisplayRect[]
+  readonly packedRects?: readonly DisplayPackedRect[]
+}
 
 /** Int32 cells of a surface's published info; `version` is a seqlock (odd while writing). */
 export const SurfaceInfoCell = Object.freeze({

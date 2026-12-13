@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
 import { NetProtocol, NetType } from "../browser/net/endpoints.js"
 import { NET_DOMAIN_INET4 } from "../browser/net/socket-lane-layout.js"
-import { createRuntimeNetImports } from "../browser/worker/socket-abi.js"
+import {
+  createRuntimeNetImports,
+  INITIAL_WASI_SOCKET_RIGHTS,
+} from "../browser/worker/socket-abi.js"
 import {
   KernelSocketStream,
   liveSlotIdentity,
@@ -9,13 +12,18 @@ import {
   type KernelSocketStreamHost,
   type SocketDescriptorGrant,
 } from "../browser/worker/socket-client.js"
-import { EBADF, SUCCESS } from "../core/control/errno.js"
+import { EBADF, ESTALE, SUCCESS } from "../core/control/errno.js"
 import { DescriptorTable } from "../core/descriptors.js"
-import type { DescriptorControl, SlotCacheSnapshot } from "../core/filesystem.js"
+import {
+  FilesystemError,
+  type DescriptorControl,
+  type SlotCacheSnapshot,
+} from "../core/filesystem.js"
 import { SLOT_CLOSED } from "../core/slot-closed.js"
 import { SLOT_GEN, SLOT_WORDS } from "../vfs/kernel/slot-table.js"
 import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { createNetHarness } from "./fixtures/n1-socket-harness.js"
+import { nonblockGuest } from "./fixtures/wasi-nonblock.js"
 
 const OUT = 0
 const BUF = 64
@@ -183,6 +191,7 @@ test("a slot closed or replaced before the held publish still fails with EBADF",
     const closedHandle = vfs.adoptKernelFd(closed.fd, "socket", closed.slotIncarnation)
     const closedStream = new KernelSocketStream(client, host, closedHandle)
     vfs.client.closeFdSync(closed.fd, closed.slotIncarnation)
+    expect(closedStream.fdflags).toBe(0)
     held(closed.fd, () => {
       expect(closedStream.write([new Uint8Array(BYTES)])).toBe(-EBADF)
       expect(closedStream.read([new Uint8Array(BYTES)])).toBe(-EBADF)
@@ -194,6 +203,8 @@ test("a slot closed or replaced before the held publish still fails with EBADF",
     const replacedStream = new KernelSocketStream(client, host, replacedHandle)
     const other = await kernelSocket()
     vfs.client.dup2Sync(other.fd, replaced.fd)
+    expect(() => host.getFileFlags(replacedHandle)).toThrow(new FilesystemError(ESTALE))
+    expect(replacedStream.fdflags).toBe(0)
     held(replaced.fd, () => {
       expect(replacedStream.write([new Uint8Array(BYTES)])).toBe(-EBADF)
       expect(replacedStream.read([new Uint8Array(BYTES)])).toBe(-EBADF)
@@ -210,6 +221,42 @@ test("a slot closed or replaced before the held publish still fails with EBADF",
     expect(spy.grants).toEqual([])
   })
 }, 30_000)
+
+test.each(["fd_read", "fd_write", "sock_send"] as const)(
+  "%s returns EBADF when dup2 replaces the socket during the flag lookup",
+  async (operation) => {
+    await withSockets(async ({ vfs, host, spy, client, kernelSocket }) => {
+      const guest = nonblockGuest({}, { fs: vfs })
+      const slot = await kernelSocket()
+      const other = await kernelSocket()
+      const handle = host.adoptKernelFd(slot.fd, "socket", slot.slotIncarnation)
+      // Replace the slot after WASI selects the stream, before the adapter reads its flags.
+      const stream = new KernelSocketStream(
+        client,
+        {
+          descriptorControl: host.descriptorControl,
+          adoptKernelFd: host.adoptKernelFd.bind(host),
+          release: host.release.bind(host),
+          getFileFlags(selected) {
+            vfs.client.dup2Sync(other.fd, slot.fd)
+            return host.getFileFlags(selected)
+          },
+        },
+        handle,
+      )
+      const table = guest.wasi.descriptors
+      try {
+        const fd = table.open(stream, INITIAL_WASI_SOCKET_RIGHTS, 0n, () => host.release(handle))
+        expect(guest.io(operation, fd)).toBe(EBADF)
+        expect(() => host.getFileFlags(handle)).toThrow(new FilesystemError(ESTALE))
+        expect(spy.grants).toEqual([])
+      } finally {
+        table.dispose()
+      }
+    })
+  },
+  30_000,
+)
 
 test("only a slot mid-publish asks the kernel; other failed reads stay failed", () => {
   const live: SlotCacheSnapshot = {

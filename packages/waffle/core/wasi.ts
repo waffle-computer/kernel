@@ -6,11 +6,13 @@ import {
   WasmJsKind,
 } from "../memory/wasm-format.js"
 import { isCharacterDevice } from "./descriptor-binding.js"
+import { VirtualWhence } from "./virtual-cursor.js"
 import { SeekWhence } from "./seek-whence.js"
-import { RelaySlotChanged } from "./relay/endpoint.js"
+import { withDescriptor } from "./wasi/descriptor-call.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
+  RIGHTS_NONE,
   RIGHT_FD_DATASYNC,
   RIGHT_FD_READ,
   RIGHT_FD_SEEK,
@@ -69,7 +71,6 @@ import {
   DescriptorTable,
   OpenDescription,
   MAX_DESCRIPTOR,
-  type Descriptor,
   type Resource,
   type Stream,
 } from "./descriptors.js"
@@ -682,20 +683,24 @@ export class Wasi {
     return out
   }
 
-  private socketCall(fd: number, right: bigint, run: (socket: Stream) => number): number {
+  private socketCall(
+    fd: number,
+    right: bigint,
+    run: (socket: Stream, rights: bigint) => number,
+  ): number {
     const entry = this.descriptors.get(fd >>> 0)
     if (!entry) return EBADF
     if (entry.resource.kind !== NodeKinds.SOCKET) return ENOTSOCK
     if ((entry.rightsBase & right) !== right) return ENOTCAPABLE
-    return run(entry.resource)
+    const socket = entry.resource
+    return this.descriptors.withGrantRight(entry, right, () => run(socket, entry.rightsBase))
   }
 
-  private socketAccept(socket: Stream, fd: number, flags: number, out: number): number {
+  private socketAccept(socket: Stream, rights: bigint, flags: number, out: number): number {
     if (!socket.accept) return EINVAL
     if (flags & ~FDFLAG_NONBLOCK) return EINVAL
     if (out + 4 > this.bytes().length) return EFAULT
-    const entry = this.descriptors.get(fd)!
-    if (!(entry.rightsBase & RIGHT_SOCK_ACCEPT)) return ENOTCAPABLE
+    if (!(rights & RIGHT_SOCK_ACCEPT)) return ENOTCAPABLE
     const accepted = socket.accept(flags)
     if (typeof accepted === "number") {
       this.opts.signalDispatcher?.dispatchAfterEffect()
@@ -710,7 +715,7 @@ export class Wasi {
       const output = this.view()
       if (out + 4 > output.byteLength) return EFAULT
       next = this.descriptors.add(new OpenDescription(accepted, release), {
-        rightsBase: entry.rightsBase & ~RIGHT_SOCK_ACCEPT,
+        rightsBase: rights & ~RIGHT_SOCK_ACCEPT,
         rightsInheriting: 0n,
       })
       output.setUint32(out, next, true)
@@ -1076,31 +1081,8 @@ export class Wasi {
     right: bigint,
     operation: (resource: Resource, ...args: Args) => number,
   ): (fd: number, ...args: Args) => number {
-    return (fd, ...args) => this.runDescriptorCall(fd, right, operation, args)
-  }
-
-  private runDescriptorCall<Args extends unknown[]>(
-    fd: number,
-    right: bigint,
-    operation: (resource: Resource, ...args: Args) => number,
-    args: Args,
-  ): number {
-    let stale: Descriptor | undefined
-    for (;;) {
-      const entry = this.descriptors.get(fd)
-      if (!entry || entry === stale) return EBADF
-      if ((entry.rightsBase & right) !== right) return ENOTCAPABLE
-      try {
-        return this.descriptors.withGrantRight(entry, right, () =>
-          operation(entry.resource, ...args),
-        )
-      } catch (error) {
-        // Only a refused relay acquisition needs a new view. After admission even a
-        // blocked transfer keeps its original description until it completes.
-        if (!(error instanceof RelaySlotChanged)) throw error
-        stale = entry
-      }
-    }
+    return (fd, ...args) =>
+      withDescriptor(this.descriptors, fd, right, (entry) => operation(entry.resource, ...args))
   }
 
   private functions() {
@@ -1181,10 +1163,9 @@ export class Wasi {
           view.setBigUint64(ptr + Fdstat.RightsInheriting, target.entry.rightsInheriting, true)
           return SUCCESS
         }
-        const entry = this.descriptors.get(fd)
-        if (!entry) return EBADF
-        const view = this.view()
-        return writeFdstat(entry, this.opts.fs, view, ptr)
+        return withDescriptor(this.descriptors, fd, RIGHTS_NONE, (entry) =>
+          writeFdstat(entry, this.opts.fs, this.view(), ptr),
+        )
       },
       fd_fdstat_set_flags: this.descriptorCall(
         RIGHT_FD_FDSTAT_SET_FLAGS,
@@ -1351,35 +1332,41 @@ export class Wasi {
       fd_renumber: (from: number, to: number) =>
         this.descriptors.renumber(from, to) ? SUCCESS : EBADF,
       fd_seek: (fd: number, offset: bigint, whence: number, newOffsetPtr: number) => {
-        const entry = this.descriptors.get(fd)
-        if (!entry) return EBADF
         // Seeking by 0 from the cursor only reads it: `fd_tell` authorizes it as well as `fd_seek`.
-        const right = offset === 0n && whence === 1 ? RIGHT_FD_TELL | RIGHT_FD_SEEK : RIGHT_FD_SEEK
-        if (!(entry.rightsBase & right)) return ENOTCAPABLE
-        if (entry.resource.kind === NodeKinds.DIRECTORY) return EISDIR
-        if (entry.resource.kind === NodeKinds.DEVICE && entry.resource.virtualFile) {
-          const next = seekVirtualFile(entry.resource.virtualFile, offset, whence)
-          if (typeof next === "number") return -next
-          this.view().setBigUint64(newOffsetPtr, next, true)
-          return SUCCESS
-        }
-        if (
-          entry.resource.kind === NodeKinds.DEVICE &&
-          entry.resource.device === SyntheticName.NULL
-        ) {
-          if (whence < 0 || whence >= SEEK_WHENCE.length) return EINVAL
-          this.view().setBigUint64(newOffsetPtr, 0n, true)
-          return SUCCESS
-        }
-        if (entry.resource.kind !== NodeKinds.FILE) return ESPIPE
-        const mode = SEEK_WHENCE[whence]
-        if (!mode) return EINVAL
-        const handle = entry.resource.handle
-        const pos = this.descriptors.withGrantRights([{ entry, right, anyOf: true }], () =>
-          this.opts.fs.seek(handle, offset, mode),
+        const right =
+          offset === 0n && whence === VirtualWhence.CUR
+            ? RIGHT_FD_TELL | RIGHT_FD_SEEK
+            : RIGHT_FD_SEEK
+        return withDescriptor(
+          this.descriptors,
+          fd,
+          right,
+          (entry) => {
+            if (entry.resource.kind === NodeKinds.DIRECTORY) return EISDIR
+            if (entry.resource.kind === NodeKinds.DEVICE && entry.resource.virtualFile) {
+              const next = seekVirtualFile(entry.resource.virtualFile, offset, whence)
+              if (typeof next === "number") return -next
+              this.view().setBigUint64(newOffsetPtr, next, true)
+              return SUCCESS
+            }
+            if (
+              entry.resource.kind === NodeKinds.DEVICE &&
+              entry.resource.device === SyntheticName.NULL
+            ) {
+              if (whence < 0 || whence >= SEEK_WHENCE.length) return EINVAL
+              this.view().setBigUint64(newOffsetPtr, 0n, true)
+              return SUCCESS
+            }
+            if (entry.resource.kind !== NodeKinds.FILE) return ESPIPE
+            const mode = SEEK_WHENCE[whence]
+            if (!mode) return EINVAL
+            const handle = entry.resource.handle
+            const pos = this.opts.fs.seek(handle, offset, mode)
+            this.view().setBigUint64(newOffsetPtr, pos, true)
+            return SUCCESS
+          },
+          true,
         )
-        this.view().setBigUint64(newOffsetPtr, pos, true)
-        return SUCCESS
       },
       fd_tell: this.descriptorCall(RIGHT_FD_TELL, (resource, ptr: number) => {
         if (resource.kind === NodeKinds.DEVICE && resource.virtualFile) {
@@ -1605,7 +1592,9 @@ export class Wasi {
       },
       sched_yield: () => SUCCESS,
       sock_accept: (fd: number, flags: number, out: number) =>
-        this.socketCall(fd, 0n, (socket) => this.socketAccept(socket, fd >>> 0, flags, out >>> 0)),
+        this.socketCall(fd, RIGHTS_NONE, (socket, rights) =>
+          this.socketAccept(socket, rights, flags, out >>> 0),
+        ),
       sock_recv: (
         fd: number,
         data: number,

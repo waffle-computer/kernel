@@ -65,7 +65,7 @@ for (const name of ["space root", "literal %20 café"]) {
       "/qualification-worker.js",
       "/async-page.js",
       "/gpu-guest.js",
-      "/gpu/service-worker.ts",
+      "/display/service-worker.ts",
       "/fs-worker.js",
       "/process-owner-worker.js",
       "/gpu-async-operations.js",

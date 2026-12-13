@@ -168,7 +168,7 @@
         "types"
       ],
       "packages/waffle/browser/net/module.ts": ["exports", "types"],
-      "packages/waffle/browser/gpu/service-worker.ts": ["exports", "types"],
+      "packages/waffle/browser/display/service-worker.ts": ["exports", "types"],
       "packages/waffle/tooling/program/program-build-tools.ts": ["exports", "types"],
       "packages/waffle/testing/page-runner/{consumer,consumer-page,playwright-driver,framework,framework-page}.ts": [
         "exports",
@@ -248,6 +248,8 @@
           "tests/fixtures/{browser-cell-clone,private-authority-cases}.ts",
           "tests/fixtures/wait-async-{waiter,notifier}.ts",
           "tests/fixtures/size-flows/entry.ts",
+          "tests/fixtures/display/shm-browser-page.ts",
+          "tests/fixtures/display/shm-tight-worker.ts",
           "tests/fixtures/gpu/{async-native,integration-guest,measurement-runtime,measurement-desktop}.ts",
           "tests/{c-threads-packet-runner,gpu-browser-qualification,spawn-latency-benchmark}.ts",
           "tests/endpoint-relay-benchmark.ts",

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { EBADF, EIO, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
+import { EIO, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
 import { describeResource } from "../core/descriptors.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS } from "../core/rights.js"
@@ -43,7 +43,7 @@ test(
 )
 
 test(
-  "last close settles a pending pipe status lookup and discards both late posts",
+  "a pending fdstat keeps its pipe status until the call returns after last close",
   () =>
     withRelayLanes(async ({ a, b, pipe, cellRequests, holdNotices, cells }) => {
       const held = holdNotices()
@@ -53,11 +53,11 @@ test(
         await eventually(() => cellRequests.length, 1)
         expect(a.call("fd_close", read)).toBe(SUCCESS)
         expect(a.call("fd_close", write)).toBe(SUCCESS)
-        expect((await answer).errno).toBe(EBADF)
-        await eventually(() => cells.releasedEarly, 2)
+        await eventually(() => cells.releasedEarly, 1)
         held.deliver()
+        expect(await answer).toMatchObject({ errno: SUCCESS, fdflags: 0 })
+        await eventually(() => cells.size, 0)
         expect(cells.releasedEarly).toBe(0)
-        expect(cells.size).toBe(0)
       } finally {
         controller.dispose()
       }

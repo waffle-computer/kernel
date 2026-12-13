@@ -432,7 +432,7 @@ function failedService(result: Record<string, unknown>, original: ReturnType<typ
     "not the authentic worker fault",
   )
   const workers = entries(before.workers),
-    services = workers.filter((item) => String(item.url).includes("/gpu/service-worker.ts"))
+    services = workers.filter((item) => String(item.url).includes("/display/service-worker.ts"))
   requireProof(
     services.length === 1 && services[0]!.stopped === false && fault.worker === services[0]!.id,
     "wrong failed service worker",
@@ -519,7 +519,7 @@ function failedService(result: Record<string, unknown>, original: ReturnType<typ
     const current = entries(state.workers)
     requireProof(
       current.find((item) => item.id === service.id)?.stopped === true &&
-        current.filter((item) => String(item.url).includes("/gpu/service-worker.ts")).length ===
+        current.filter((item) => String(item.url).includes("/display/service-worker.ts")).length ===
           1 &&
         current.some((item) => item.url === "/fs-worker.js" && item.stopped === false),
       "failed service revived or runtime topology stopped",
@@ -695,7 +695,7 @@ function recoveredService(
       "old publication revived through recovery",
     )
     const workers = entries(observation.workers),
-      services = workers.filter((item) => String(item.url).includes("/gpu/service-worker.ts"))
+      services = workers.filter((item) => String(item.url).includes("/display/service-worker.ts"))
     requireProof(
       services.length === 2 &&
         services[0]!.id === failed.service.id &&
