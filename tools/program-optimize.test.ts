@@ -13,7 +13,9 @@ import {
 } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
+import { THREAD_MAX_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
 import { verifyWasiGuest } from "./program-build-tools.ts"
+import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
   optimizeProgram,
   programOptimizationCoverage,
@@ -467,6 +469,85 @@ test("optimizer preserves target features Binaryen does not model", () => {
     )[0]
     assert.ok(features)
     assert.ok(new TextDecoder().decode(features).includes("call-indirect-overlong"))
+  })
+})
+
+function sharedAtomicGuest(maximumPages: number, withAtomicsFeature: boolean) {
+  const imports = [2].concat(
+    text("env"),
+    text("memory"),
+    [2, 3, 1],
+    integer(maximumPages),
+    text("wasi"),
+    text("thread-spawn"),
+    [0, 0],
+  )
+  const exports = [2].concat(text("wasi_thread_start"), [0, 1], text("bump"), [0, 2])
+  // i32.atomic.rmw.add(0, local.0) followed by memory.atomic.notify(0, 1)
+  const bumpBody = [
+    0, 0x41, 0, 0x20, 0, 0xfe, 0x1e, 0x02, 0x00, 0x41, 0, 0x41, 1, 0xfe, 0x00, 0x02, 0x00, 0x1a,
+    0x0b,
+  ]
+  const features = withAtomicsFeature
+    ? custom("target_features", [1, 0x2b].concat(text("atomics")))
+    : []
+  return new Uint8Array(
+    [0, 97, 115, 109, 1, 0, 0, 0].concat(
+      signatures(signature([0x7f], [0x7f]), signature([0x7f, 0x7f], [])),
+      section(2, imports),
+      section(3, [2, 1, 0]),
+      section(7, exports),
+      section(10, [2, 2, 0, 0x0b].concat(integer(bumpBody.length), bumpBody)),
+      features,
+    ),
+  )
+}
+
+test("shared atomic guests with a lower memory maximum optimize with pinned flags", () => {
+  fixture((source, destination) => {
+    const verifyThreaded = (path: string) =>
+      verifyWasiGuest(path, {
+        target: WASI_THREADS_TARGET,
+        threadMaximumPages: THREAD_MAX_MEMORY_PAGES,
+      })
+    writeFileSync(source, sharedAtomicGuest(THREAD_MAX_MEMORY_PAGES, true))
+    optimizeProgram({ source, destination, verifyInput: verifyThreaded, verify: verifyThreaded })
+    const output = readFileSync(destination)
+    const module = new WebAssembly.Module(output)
+    const features = WebAssembly.Module.customSections(module, "target_features")[0]
+    assert.ok(features)
+    assert.ok(new TextDecoder().decode(features).includes("atomics"))
+    const memory = new WebAssembly.Memory({
+      initial: 1,
+      maximum: THREAD_MAX_MEMORY_PAGES,
+      shared: true,
+    })
+    const instance = new WebAssembly.Instance(module, {
+      env: { memory },
+      wasi: { "thread-spawn": () => -1 },
+    })
+    const bump = instance.exports.bump
+    assert.ok(typeof bump === "function")
+    assert.equal(bump(5), 0)
+    assert.equal(bump(7), 5)
+    assert.equal(Atomics.load(new Int32Array(memory.buffer), 0), 12)
+  })
+  fixture((source, destination) => {
+    writeFileSync(source, sharedAtomicGuest(THREAD_MAX_MEMORY_PAGES, false))
+    assert.throws(
+      () =>
+        optimizeProgram({
+          source,
+          destination,
+          verify: (path) =>
+            verifyWasiGuest(path, {
+              target: WASI_THREADS_TARGET,
+              threadMaximumPages: THREAD_MAX_MEMORY_PAGES,
+            }),
+        }),
+      /Atomic operations require threads/,
+    )
+    assert.equal(readFileSync(destination, "utf8"), "accepted destination")
   })
 })
 
