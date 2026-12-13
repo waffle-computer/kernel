@@ -12,13 +12,13 @@ import {
   releaseDirectoryStampUnit,
 } from "../../proc/directory.js"
 import { RunState } from "../../proc/directory/admission.js"
-import type { ContinuationPage, RestoreImage } from "../../proc/owner/continuation.js"
+import type { ContinuationPage, RestoreImage } from "../../proc/owner/continuation/attempt.js"
 import {
   allocateOwnerRequestArea,
   OWNER_DOORBELL_SEQ,
   OwnerRequestLane,
 } from "../../proc/owner/lane.js"
-import { OwnerControlType } from "../../proc/owner/message-types.js"
+import { OwnerControlType, OwnerPageType, RestoreStep } from "../../proc/owner/message-types.js"
 import {
   encodeOwnerRequest,
   OwnerRequestKind,
@@ -250,6 +250,12 @@ export async function continuationOwner(
   return {
     ...owner,
     ...page,
+    diagnostics: () =>
+      pages.flatMap((message) =>
+        message.type === OwnerPageType.RESTORE && message.event.kind === RestoreStep.CLEANUP_FAILED
+          ? [message.event]
+          : [],
+      ),
     rootKey: ROOT,
     env,
     main,

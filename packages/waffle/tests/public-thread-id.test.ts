@@ -305,6 +305,30 @@ test(
   TEST_CAP_MS,
 )
 
+// A command cannot mix the two fork interfaces. Check the unqualified imports
+// independently so both refusals and the borrowed child's task identity run.
+test(
+  "unqualified continuation calls leave the calling task unchanged",
+  async () => {
+    const source = await compileWat(
+      "unqualified-task",
+      `(module
+    ${imports}
+    (import "runtime_proc" "fork_reserve" (func $reserve (result i32)))
+    (import "runtime_proc" "fork_resume" (func $resume (result i32)))
+    (memory (export "memory") 1)
+    (func (export "_start") (local $parent i32)
+      (local.set $parent (call $task))
+      (if (i32.ne (call $reserve) (i32.const ${-ENOSYS})) (then unreachable))
+      (if (i32.ne (call $resume) (i32.const ${-ENOSYS})) (then unreachable))
+      (if (i32.ne (local.get $parent) (call $task)) (then unreachable))))`,
+    )
+    const command = await launch.program.start(source, { filesystem: { storage: "memory" } })
+    expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
+  },
+  TEST_CAP_MS,
+)
+
 test(
   "a borrowed child sees its reserved PID and fork_restore hands the parent its task back",
   async () => {
@@ -315,13 +339,9 @@ test(
     (import "runtime_proc" "fork_begin" (func $begin (result i32)))
     (import "runtime_proc" "fork_exit" (func $exit (param i32) (result i32)))
     (import "runtime_proc" "fork_restore" (func $restore (result i32)))
-    (import "runtime_proc" "fork_reserve" (func $reserve (result i32)))
-    (import "runtime_proc" "fork_resume" (func $resume (result i32)))
     (memory (export "memory") 1)
     (func (export "_start") (local $parent i32) (local $child i32)
       (local.set $parent (call $task))
-      (if (i32.ne (call $reserve) (i32.const ${-ENOSYS})) (then unreachable))
-      (if (i32.ne (call $resume) (i32.const ${-ENOSYS})) (then unreachable))
       (if (call $begin) (then unreachable))
       (local.set $child (call $task))
       (if (i32.eq (local.get $child) (local.get $parent)) (then unreachable))

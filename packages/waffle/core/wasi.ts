@@ -203,6 +203,8 @@ export class WasiExit extends ExecutionUnwind {
 /** `runtime_fs` functions by import name. */
 export type FilesystemImports = Record<string, (...args: never[]) => number>
 
+export const resumeCommand = Symbol("resume a suspended command")
+
 export class Wasi {
   /**
    * Host-ABI calls the guest makes through `sock_send` on HOST_CALL_FD (net/trampoline.ts,
@@ -465,7 +467,7 @@ export class Wasi {
     beforeStart?.()
     // While the guest runs, a descriptor lookup's kernel wait unwinds on a fatal signal and parks
     // for a job stop; the host's own lookups before and after wait without the guest's control.
-    this.descriptors.superviseKernelWaits(this.guestWait)
+    this[resumeCommand]()
     try {
       run()
       return null
@@ -475,6 +477,12 @@ export class Wasi {
     } finally {
       this.descriptors.superviseKernelWaits(undefined)
     }
+  }
+
+  /** Re-enter the same command after a suspension. Bindings and the original root layout
+   * belong to the image, even if its descriptor table changed during the command. */
+  [resumeCommand](): void {
+    this.descriptors.superviseKernelWaits(this.guestWait)
   }
 
   /** Bind one process memory before reactors, side modules or host callbacks execute. */

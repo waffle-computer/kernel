@@ -1,5 +1,5 @@
-import { bytes, type BufferCharge, type RuntimeReservations } from "../../memory/reservations.js"
-import { initializeDirectoryLifetime } from "../../proc/directory.js"
+import { bytes, type BufferCharge, type RuntimeReservations } from "../../../memory/reservations.js"
+import { initializeDirectoryLifetime } from "../../../proc/directory.js"
 
 const LIFETIME_BYTES = 16
 

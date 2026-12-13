@@ -1,4 +1,4 @@
-import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
+import type { VfsIdentity } from "../../../vfs/runtime-bridge.js"
 
 type LaneIdentity = Pick<VfsIdentity, "contextKey">
 

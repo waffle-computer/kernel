@@ -205,14 +205,15 @@ test("a receipt is no proof of instrumentation: uninstrumented bytes are ENOEXEC
   await expect(compiling).rejects.toThrow(/lacks the interrupt imports/)
 })
 
-test("a module exporting the fork ABI global needs a receipt naming the fork profile", async () => {
+test("a fork ABI global requires the fork profile and the complete continuation interface", async () => {
   const { bytes, receipt } = await prepare(forkExporting())
   const unforked = compileInterruptibleOwned(bytes, resolveProfile, { prepared: receipt })
   await expect(unforked).rejects.toBeInstanceOf(ExecutableFormatError)
   await expect(unforked).rejects.toThrow(/fork profile does not match/)
   const forked = { ...receipt, fork: ContinuationAbi.fork_profile }
-  const module = await compileInterruptibleOwned(bytes, resolveProfile, { prepared: forked })
-  expect(module).toBeInstanceOf(WebAssembly.Module)
+  await expect(
+    compileInterruptibleOwned(bytes, resolveProfile, { prepared: forked }),
+  ).rejects.toBeInstanceOf(ExecutableFormatError)
 })
 
 for (const order of [

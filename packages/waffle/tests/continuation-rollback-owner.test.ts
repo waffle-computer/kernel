@@ -3,7 +3,7 @@ import { EAGAIN } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad } from "../proc/control.js"
-import { directoryState } from "../proc/directory.js"
+import { abortDirectoryFork, directoryState } from "../proc/directory.js"
 import { phaseToken, RowPhase, STAMP_WITNESS } from "../proc/directory/admission.js"
 import {
   ArbiterState,
@@ -12,7 +12,9 @@ import {
   readArbiter,
 } from "../proc/directory/arbiter.js"
 import { slotTable, slotToken, slotWord } from "../proc/directory/state.js"
+import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { claimOutcome, publishSelected, readOutcome, selectOutcome } from "../proc/outcome.js"
+import { reserveForkChild } from "../proc/owner/fork.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { encodeOwnerSignalDisposition } from "../proc/owner/request-codec.js"
@@ -71,11 +73,13 @@ function unproved(f: Fixture) {
 }
 
 async function failedJoin(f: Fixture, attempt: Restoring["attempt"], id: number) {
-  await eventually(() => f.errors.length, 1)
-  // The fixture injects an error sink. This observes the owner decision, not Worker survival.
-  expect(f.errors[0]).toBeInstanceOf(AggregateError)
-  expect(f.errors[0]).toMatchObject({ message: DIAGNOSIS })
-  expect((f.errors[0] as AggregateError).errors).toEqual([UNPROVED])
+  await eventually(() => f.diagnostics().length, 1)
+  expect(f.errors).toEqual([])
+  expect(f.diagnostics()[0]).toMatchObject({
+    message: DIAGNOSIS,
+    attempt: attempt.reservation,
+    cleanup: expect.stringContaining(UNPROVED.message),
+  })
   expect(f.main.lane.nextId).toBe(id + 1)
   expect(f.main.lane.result(id)).toBeUndefined()
   expect(attempt.rollbacks).toHaveLength(1)
@@ -432,8 +436,55 @@ test("unproved preparation cleanup preserves the initiating value and withholds 
   const attempt = f.tickets[0]!
   await failedJoin(f, attempt, id)
   expect(attempt.rollbacks[0]).toBe(cause)
+  expect(f.diagnostics()[0]?.primary).toContain("without a string form")
   expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
   expect(controlLoad(f.main.row.jobPending)).toBe(pending)
   expect(reserved(f, attempt)).not.toBe(ARMED)
   expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 1n })
+})
+
+test("rollback with a missing reservation tag leaves the replacement and its credit alone", async () => {
+  const f = await continuationOwner(cleanup)
+  const { attempt, id, pending } = await atRestore(f)
+  const original = attempt.transport!
+  const { directory, identity } = f.leader
+  // Reuse the slot through the directory allocator while the page join is outstanding.
+  const join = Promise.withResolvers<void>()
+  f.hooks.rollback = () => join.promise
+  attempt.fail(FAILURE)
+  let replacement: ReturnType<typeof reserveForkChild> | undefined
+  try {
+    expect(attempt.rollbacks).toEqual([FAILURE])
+    expect(abortDirectoryFork(original)).toBe(true)
+    replacement = reserveForkChild({
+      directory,
+      identities: new ProcessIdentityAllocator(identity),
+    })
+    expect(replacement.slot).toBe(original.slot)
+    expect(replacement.pid).not.toBe(original.pid)
+    join.resolve()
+    await eventually(() => f.diagnostics().length, 1)
+    expect(f.diagnostics()[0]).toMatchObject({
+      attempt: attempt.reservation,
+      message: DIAGNOSIS,
+      primary: expect.stringContaining(FAILURE.message),
+      cleanup: expect.stringContaining("reserved child identity lost during rollback"),
+    })
+    expect(f.errors).toEqual([])
+    expect(f.main.lane.nextId).toBe(id + 1)
+    expect(f.main.lane.result(id)).toBeUndefined()
+    expect(attempt.adoptions).toEqual([])
+    expect(permit(attempt.child)).toBe(PermitState.REVOKED)
+    expect(controlLoad(f.main.row.jobPending)).toBe(pending)
+    expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
+    expect(killNotices(f)).toHaveLength(1)
+    const table = slotTable(directory, false)
+    expect(slotToken(table, original.slot)).toBe(phaseToken(replacement.pid, RowPhase.RESERVED))
+    expect(slotWord(table, original.slot, STAMP_WITNESS, replacement.pid)).not.toBe(ARMED)
+    expect(readAdmission(directory)).toMatchObject({ active: 0n, reserved: 1n })
+  } finally {
+    join.resolve()
+    if (replacement) expect(abortDirectoryFork(replacement)).toBe(true)
+  }
+  expect(readAdmission(directory)).toMatchObject({ active: 0n, reserved: 0n })
 })

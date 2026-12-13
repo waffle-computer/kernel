@@ -303,6 +303,7 @@ export interface WorkerLaunchOptions<T extends RuntimeWorkerRequest = RuntimeWor
   graphics?: GraphicsGrant
   request: Omit<
     T,
+    | "continuation"
     | "filesystem"
     | "runtimeProcess"
     | "hostIdentity"

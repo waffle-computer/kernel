@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
+import { WasmSection } from "../memory/wasm-format.ts"
 import { addStartSection } from "./fixtures/wasm-start-section.ts"
 
-function fixture(start: boolean): Uint8Array<ArrayBuffer> {
+function fixture(start: boolean, tag = false): Uint8Array<ArrayBuffer> {
   const text = (value: string) => {
     const bytes = Array.from(new TextEncoder().encode(value))
     return [bytes.length].concat(bytes)
@@ -13,6 +14,7 @@ function fixture(start: boolean): Uint8Array<ArrayBuffer> {
       section(1, [2, 96, 0, 0, 96, 1, 127, 0]),
       section(2, [1].concat(text("fixture"), text("mark"), [0, 1])),
       section(3, [2, 0, 0]),
+      tag ? section(WasmSection.Tag, [1, 0, 0]) : [],
       section(7, [1].concat(text("early_preopens"), [0, 2])),
       start ? section(8, [1]) : [],
       section(10, [2, 6, 0, 65, 1, 16, 0, 11, 6, 0, 65, 2, 16, 0, 11]),
@@ -34,6 +36,15 @@ for (const start of [false, true])
     )
     expect(observed).toEqual(start ? [1, 2] : [2])
   })
+test("a tag before the exports does not displace the new initializer", () => {
+  const input = fixture(false, true)
+  expect(WebAssembly.validate(input)).toBe(true)
+  const observed: number[] = []
+  const module = new WebAssembly.Module(addStartSection(input, "early_preopens"))
+  new WebAssembly.Instance(module, { fixture: { mark: (value: number) => observed.push(value) } })
+  expect(observed).toEqual([2])
+})
+
 test("start-section fixture rejects a missing exported entry point", () => {
   expect(() => addStartSection(fixture(true), "missing")).toThrow("missing start export")
 })

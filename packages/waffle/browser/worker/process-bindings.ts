@@ -314,24 +314,27 @@ export function createRaiseSigpipe(options: RaiseSigpipeOptions): () => void {
   }
 }
 
-export async function prepareKernelSockets(options: {
-  readonly socketLane: SocketLaneConnection | undefined
-  readonly netImports: Record<string, (...args: number[]) => number>
-  readonly host: FilesystemClient
-  readonly descriptors: Wasi["descriptors"]
-  readonly getMemory: () => WebAssembly.Memory | undefined
-  readonly checkActive: () => void
-  readonly checkFatal?: () => void
-  readonly isJobStopped?: () => boolean
-  readonly parkIfJobStopped?: () => void
-  readonly park?: Int32Array
-  readonly guardImport?: () => void
-  readonly interruptPending: (() => boolean) | undefined
-  readonly raiseSigpipe: () => void
-  readonly signalDispatcher?: SignalDispatcher
-}) {
+export function prepareKernelSockets(
+  socketModule: typeof import("./socket-abi.js") | undefined,
+  options: {
+    readonly socketLane: SocketLaneConnection | undefined
+    readonly netImports: Record<string, (...args: number[]) => number>
+    readonly host: FilesystemClient
+    readonly descriptors: Wasi["descriptors"]
+    readonly getMemory: () => WebAssembly.Memory | undefined
+    readonly checkActive: () => void
+    readonly checkFatal?: () => void
+    readonly isJobStopped?: () => boolean
+    readonly parkIfJobStopped?: () => void
+    readonly park?: Int32Array
+    readonly guardImport?: () => void
+    readonly interruptPending: (() => boolean) | undefined
+    readonly raiseSigpipe: () => void
+    readonly signalDispatcher?: SignalDispatcher
+  },
+) {
   if (!options.socketLane) return undefined
-  const { bootstrapWorkerKernelSockets } = await import("./socket-abi.js")
+  const { bootstrapWorkerKernelSockets } = socketModule!
   options.checkActive()
   return bootstrapWorkerKernelSockets({
     connection: options.socketLane,

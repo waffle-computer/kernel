@@ -19,6 +19,7 @@ export const OwnerControlType = objectFreeze({
   PIPE_NOTICE: "pipe-notice",
   IMAGE: "image",
   ADMIT_THREAD: "admit-thread",
+  RESTORE: "restore",
   THREAD_READY: "thread-ready",
   THREAD_FAILED: "thread-failed",
   RETIRE_IMAGE: "retire-image",
@@ -42,6 +43,7 @@ export const OwnerControlType = objectFreeze({
 /** The `type` of each owner-to-page message. */
 export const OwnerPageType = objectFreeze({
   LAUNCH: "launch",
+  RESTORE: "restore",
   THREAD_LAUNCH: "thread-launch",
   REFUSED: "refused",
   FORK_DISPOSED: "fork-disposed",
@@ -62,3 +64,24 @@ export const OwnerPageType = objectFreeze({
   FENCE_FORK_CONTEXT: "fence-fork-context",
   RESUME_FORK_CONTEXT: "resume-fork-context",
 })
+
+/** Private restore exchanges are bound to one reservation and use the existing owner channel. */
+export const RestoreStep = objectFreeze({
+  BEGIN: "begin",
+  PREPARE: "prepare",
+  RESTORE: "restore",
+  ACCEPTED: "accepted",
+  ADOPT: "adopt",
+  ROLLBACK: "rollback",
+  READY: "ready",
+  EXPIRE: "expire",
+  FAILED: "failed",
+  RELEASED: "released",
+  CLEANUP_FAILED: "cleanup-failed",
+} as const)
+export const PublicationProbe = objectFreeze({
+  BEFORE: "beforeObservation",
+  AFTER: "beforePublish",
+  CLOSING: "closeJobBeforePublish",
+} as const)
+export type PublicationProbe = (typeof PublicationProbe)[keyof typeof PublicationProbe]
