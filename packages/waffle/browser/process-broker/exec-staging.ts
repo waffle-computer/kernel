@@ -1,5 +1,6 @@
 import type {
   ExecEndpoint,
+  ExecSelection,
   ExecSlot,
   ExecSnapshot,
   ExecStream,
@@ -89,38 +90,14 @@ export class ExecStaging {
   ): Promise<ReservedExec> {
     if (!this.filesystem.reserveSuccessor)
       throw new ProcessError(ProcessErrno.NOTSUP, "filesystem cannot stage an exec successor")
-    const kept: number[] = []
-    const keptIncarnations: number[] = []
-    const keptReferences: number[] = []
-    for (let reference = 0; reference < described.length; reference++) {
-      const token = described[reference]
-      if (isKeptKernelSlot(token)) {
-        kept.push(token.kernelFd)
-        keptIncarnations.push(token.slotIncarnation ?? 0)
-        keptReferences.push(reference)
-      } else if (claimsKernelSlot(token)) {
-        throw new ProcessError(ProcessErrno.INVAL, "exec kernel descriptor is malformed")
-      }
-    }
-    const targets = slotTargets(transport.bindings, keptReferences)
-    const sources = streamSources(transport.bindings, described)
-    const streams = transport.exactDescriptors ? sources : undefined
-    const explicitSources = transport.exactDescriptors
-      ? []
-      : sources.map(({ fd, incarnation }) => ({ fd, incarnation }))
+    const { selection, keptReferences, bindsBeforeSeal } = execSelection(transport, described)
     const identity = filesystemIdentity(source)
     const origin: StagingSource = { transport: source, ttyImage: this.tty?.sourceImage(source) }
     const park = this.parks?.allocate(transport.pid)
     const staged = await this.filesystem
       .reserveSuccessor(
         identity,
-        {
-          fds: kept,
-          expectedIncarnations: keptIncarnations,
-          targets,
-          streams,
-          ...(explicitSources.length > 0 ? { streamSources: explicitSources } : {}),
-        },
+        selection,
         transport.exactDescriptors ? undefined : transport.cwd,
         park?.vfsHold(),
         image,
@@ -172,9 +149,7 @@ export class ExecStaging {
         if (snapshot.stagedCwd !== null) transport.cwd = snapshot.stagedCwd
         return snapshot.stagedCwd
       },
-      ...(!transport.exactDescriptors && kept.length + explicitSources.length > 0
-        ? { bindsBeforeSeal: true }
-        : {}),
+      ...(bindsBeforeSeal ? { bindsBeforeSeal } : {}),
       ...(stagedCwd !== undefined ? { stagedCwd } : {}),
       ...(transport.exactDescriptors
         ? { cwdContext: { contextKey: staged.identity.contextKey } }
@@ -338,6 +313,47 @@ export class ExecStaging {
         // A token this page cannot discard holds nothing the successor retained.
       }
     }
+  }
+}
+
+/**
+ * What the kernel checks at admission: the descriptions the successor keeps as kernel slots, and
+ * the kernel slot each page stream came from.
+ */
+function execSelection(
+  transport: WorkerProcessTransport,
+  described: readonly unknown[],
+): { selection: ExecSelection; keptReferences: number[]; bindsBeforeSeal: boolean } {
+  const fds: number[] = []
+  const expectedIncarnations: number[] = []
+  const keptReferences: number[] = []
+  for (let reference = 0; reference < described.length; reference++) {
+    const token = described[reference]
+    if (isKeptKernelSlot(token)) {
+      fds.push(token.kernelFd)
+      expectedIncarnations.push(token.slotIncarnation ?? 0)
+      keptReferences.push(reference)
+    } else if (claimsKernelSlot(token)) {
+      throw new ProcessError(ProcessErrno.INVAL, "exec kernel descriptor is malformed")
+    }
+  }
+  const targets = slotTargets(transport.bindings, keptReferences)
+  const streams = streamSources(transport.bindings, described)
+  if (transport.exactDescriptors) {
+    const selection = { fds, expectedIncarnations, targets, streams }
+    return { selection, keptReferences, bindsBeforeSeal: false }
+  }
+  const sources = streams.map(({ fd, incarnation }) => ({ fd, incarnation }))
+  return {
+    selection: {
+      fds,
+      expectedIncarnations,
+      targets,
+      ...(sources.length > 0 ? { streamSources: sources } : {}),
+    },
+    keptReferences,
+    // An explicit exec checks its sources once while a refusal can still reach the caller.
+    bindsBeforeSeal: fds.length + sources.length > 0,
   }
 }
 

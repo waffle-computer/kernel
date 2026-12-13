@@ -59,6 +59,49 @@ function execStaging(lanes: TtyLanes, refused: () => number | undefined = () => 
   return { source, target, codec, retained, released, pipes, staging }
 }
 
+type StagedExec = ReturnType<typeof execStaging>
+type StagedPty = ReturnType<TtyLanes["openPty"]>
+
+/** Both terminal ends' successor tokens, each carrying the transfer staging retained for it. */
+function terminalTokens(staged: StagedExec, pty: StagedPty, slaveFd = pty.slave) {
+  const slave = resourceAt(staged.target, slaveFd)
+  const master = resourceAt(staged.target, pty.master)
+  if (!isWorkerTtyDescriptorToken(slave) || !isWorkerTtyDescriptorToken(master))
+    throw new Error("lost a terminal end")
+  const { retained } = staged
+  expect(slave).toMatchObject({ endpointId: pty.slaveId, transferId: retained.get(pty.slaveId) })
+  expect(master).toMatchObject({ endpointId: pty.masterId, transferId: retained.get(pty.masterId) })
+  return { master, slave }
+}
+
+/**
+ * Once the source's slots closed, which hangs up nothing, the successor adopts both transfers. Its
+ * close ends the pair, and staging released each transfer exactly once.
+ */
+async function adoptTerminal(
+  lanes: TtyLanes,
+  staged: StagedExec,
+  pty: StagedPty,
+  tokens: ReturnType<typeof terminalTokens>,
+) {
+  await lanes.owner.settled()
+  expect(lanes.terminals.readSlot(pty.slot).slave.hangup).toBe(false)
+  await lanes.endEpoch()
+  const successor = await lanes.admitSuccessor([
+    tokens.master.transferId!,
+    tokens.slave.transferId!,
+  ])
+  expect(successor.tty.describe(pty.slaveId).endpointId).toBe(pty.slaveId)
+  expect(successor.tty.describe(pty.masterId).endpointId).toBe(pty.masterId)
+  successor.tty.close(pty.slaveId)
+  successor.tty.close(pty.masterId)
+  await staged.staging.discard(staged.target)
+  const transfers = [pty.masterId, pty.slaveId].map((id) => staged.retained.get(id)!)
+  expect(staged.released.toSorted((x, y) => x - y)).toEqual(transfers.toSorted((x, y) => x - y))
+  await lanes.owner.settled()
+  expect(lanes.terminals.readSlot(pty.slot).live).toBe(false)
+}
+
 const NULL_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE
 const SYNTHETIC_RIGHTS = RIGHT_FD_READ | RIGHT_FD_SEEK | RIGHT_FD_TELL
 const HOSTS = SyntheticFile.HOSTS
@@ -77,12 +120,14 @@ function referenceOf(target: WorkerProcessTransport, fd: number): number | undef
 
 async function exerciseLateEnds(lanes: TtyLanes) {
   for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
-  const { source, target, retained, released, pipes, staging } = execStaging(lanes)
+  const staged = execStaging(lanes)
+  const { source, target, pipes, staging } = staged
   try {
     const reservation = await staging.reserve(target, source, [], () => true)
     // While the executable resolves, the process opens a terminal, /dev/null and /etc/hosts.
     // Lane B, another thread, opens /dev/null and duplicates the slave and the file.
-    const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+    const pty = lanes.openPty()
+    const { master, slave } = pty
     const nullA = openPath(lanes.a, "/dev/null", NULL_RIGHTS)
     const hosts = openPath(lanes.a, `/etc/${HOSTS}`, SYNTHETIC_RIGHTS)
     expect(readText(lanes.a, hosts, 5).errno).toBe(0)
@@ -125,29 +170,11 @@ async function exerciseLateEnds(lanes: TtyLanes) {
     })
     expect(file.offset).toBe((await lanes.cells.cell(posted!, lanes.identity.contextKey))!)
     // Each terminal end carries its own transfer, so the old slots' close hangs up nothing.
-    const slaveToken = resourceAt(target, slave)
-    const masterToken = resourceAt(target, master)
-    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
-      throw new Error("lost a terminal end")
-    expect(slaveToken).toMatchObject({ endpointId: slaveId, transferId: retained.get(slaveId) })
-    expect(masterToken).toMatchObject({ endpointId: masterId, transferId: retained.get(masterId) })
+    const tokens = terminalTokens(staged, pty)
     for (const fd of [slaveAlias.fd, hostsAlias.fd, nullB.fd, closing.fd])
       expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
     for (const fd of [master, slave, nullA, hosts]) expect(lanes.a.call("fd_close", fd)).toBe(0)
-    await lanes.owner.settled()
-    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
-    await lanes.endEpoch()
-    const successor = await lanes.admitSuccessor([masterToken.transferId!, slaveToken.transferId!])
-    expect(successor.tty.describe(slaveId).endpointId).toBe(slaveId)
-    expect(successor.tty.describe(masterId).endpointId).toBe(masterId)
-    successor.tty.close(slaveId)
-    successor.tty.close(masterId)
-    await staging.discard(target)
-    expect(released.toSorted((x, y) => x - y)).toEqual(
-      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
-    )
-    await lanes.owner.settled()
-    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+    await adoptTerminal(lanes, staged, pty, tokens)
   } finally {
     await staging.discard(target)
     pipes.dispose()
@@ -353,9 +380,11 @@ test(
  */
 async function exerciseReplacedStreams(lanes: TtyLanes) {
   for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
-  const { source, target, codec, retained, released, pipes, staging } = execStaging(lanes)
+  const staged = execStaging(lanes)
+  const { source, target, codec, released, pipes, staging } = staged
   const table = lanes.a.wasi.descriptors
-  const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+  const pty = lanes.openPty()
+  const { master, slave } = pty
   const slaveAlias = table.dup(slave)
   const masterAlias = table.dup(master)
   const exported = [master, masterAlias, slave, slaveAlias]
@@ -372,28 +401,12 @@ async function exerciseReplacedStreams(lanes: TtyLanes) {
     const fds = target.bindings.map(({ fd }) => fd).toSorted((x, y) => x - y)
     expect(fds).toEqual([ROOT_PREOPEN, master, slave, slaveAlias].toSorted((x, y) => x - y))
     expect(resourceAt(target, slave)).toEqual({ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 })
-    const slaveToken = resourceAt(target, slaveAlias)
-    const masterToken = resourceAt(target, master)
-    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
-      throw new Error("lost a terminal end")
-    expect(slaveToken).toMatchObject({ endpointId: slaveId, transferId: retained.get(slaveId) })
-    expect(masterToken).toMatchObject({ endpointId: masterId, transferId: retained.get(masterId) })
+    const tokens = terminalTokens(staged, pty, slaveAlias)
     expect(released).toEqual([])
 
     for (const fd of [master, masterAlias, slave, slaveAlias])
       expect(lanes.a.call("fd_close", fd)).toBe(0)
-    await lanes.owner.settled()
-    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
-    await lanes.endEpoch()
-    const successor = await lanes.admitSuccessor([masterToken.transferId!, slaveToken.transferId!])
-    successor.tty.close(slaveId)
-    successor.tty.close(masterId)
-    await staging.discard(target)
-    expect(released.toSorted((x, y) => x - y)).toEqual(
-      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
-    )
-    await lanes.owner.settled()
-    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+    await adoptTerminal(lanes, staged, pty, tokens)
   } finally {
     await staging.discard(target)
     pipes.dispose()
@@ -414,8 +427,10 @@ test(
 async function exerciseRelayedExec(lanes: TtyLanes) {
   for (const fd of [0, 1, 2])
     expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
-  const { source, target, retained, released, pipes, staging } = execStaging(lanes)
-  const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+  const staged = execStaging(lanes)
+  const { source, target, pipes, staging } = staged
+  const pty = lanes.openPty()
+  const { master, slave } = pty
   const hosts = openPath(lanes.a, `/etc/${HOSTS}`, SYNTHETIC_RIGHTS)
   expect(readText(lanes.a, hosts, 5).errno).toBe(0)
   for (const fd of [slave, hosts])
@@ -432,26 +447,10 @@ async function exerciseRelayedExec(lanes: TtyLanes) {
     const file = resourceAt(target, hosts) as { offset: SharedArrayBuffer }
     expect(file).toMatchObject({ kind: ResourceKind.SYNTHETIC_FILE, file: HOSTS, fdflags: 0 })
     expect(file.offset).toBe((await lanes.cells.cell(posted!, lanes.identity.contextKey))!)
-    const slaveToken = resourceAt(target, slave)
-    const masterToken = resourceAt(target, master)
-    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
-      throw new Error("lost a terminal end")
-    expect(slaveToken).toMatchObject({ endpointId: slaveId, transferId: retained.get(slaveId) })
-    expect(masterToken).toMatchObject({ endpointId: masterId, transferId: retained.get(masterId) })
+    const tokens = terminalTokens(staged, pty)
 
     for (const fd of [master, slave, hosts]) expect(lanes.a.call("fd_close", fd)).toBe(0)
-    await lanes.owner.settled()
-    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
-    await lanes.endEpoch()
-    const successor = await lanes.admitSuccessor([masterToken.transferId!, slaveToken.transferId!])
-    successor.tty.close(slaveId)
-    successor.tty.close(masterId)
-    await staging.discard(target)
-    expect(released.toSorted((x, y) => x - y)).toEqual(
-      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
-    )
-    await lanes.owner.settled()
-    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+    await adoptTerminal(lanes, staged, pty, tokens)
   } finally {
     await staging.discard(target)
     pipes.dispose()

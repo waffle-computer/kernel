@@ -89,11 +89,11 @@ const FDSTAT_ERRNO = 2100
 /** The root preopen, where the main opens `/dev/ptmx`. */
 const ROOT_PREOPEN = 3
 /** The lowest free descriptor after the root preopen, which the opened master takes. */
-export const terminalFd = 4
+const terminalFd = 4
 const CHARACTER_DEVICE = 2
 /** The successor's exit when the descriptor is not a terminal, or its fdstat errno past this. */
-export const notTerminalCode = 90
-export const fdstatFailedBase = 100
+const notTerminalCode = 90
+const fdstatFailedBase = 100
 const terminalImports = imports.concat(
   {
     name: "path_open",
