@@ -136,6 +136,26 @@ function liveDirectoryRow(root: OwnerRoot, pid: number): DirectoryProcess | unde
   }
 }
 
+function coalescePendingSigchld(
+  root: OwnerRoot,
+  target: DirectoryProcess,
+  blocked: boolean,
+  disposition: number,
+): SignalRequestResult | undefined {
+  if (blocked || disposition !== SignalDisposition.HANDLE) {
+    return { action: blocked ? SignalAction.BLOCKED : SignalAction.IGNORE, outcome: null }
+  }
+  try {
+    controlCas(target.signals.interrupt, 0, 0, Signal.SIGCHLD)
+  } catch (error) {
+    if (isCollectedProcess(error)) return undefined
+    throw error
+  }
+  wakeDirectory(root.directory)
+  wakeOwnerProcessParks(root, target.pid)
+  return { action: SignalAction.HANDLED, outcome: null }
+}
+
 /**
  * Sole ProcessOwner writer of `SIGCHLD` `SIGNAL_PENDING` and `PROCESS_SIGCHLD_INFO`.
  * Coalesces without overwriting `PROCESS_SIGCHLD_INFO` while `SIGNAL_PENDING == 1`;
@@ -159,13 +179,7 @@ export function publishSigchld(
   const disposition = cell & DISPOSITION_MASK
   if ((cell & SIGNAL_PENDING) !== 0) {
     // Coalesce: never overwrite PROCESS_SIGCHLD_INFO while an earlier SIGCHLD is still pending.
-    if (!blocked && disposition === SignalDisposition.HANDLE) {
-      controlCas(target.signals.interrupt, 0, 0, Signal.SIGCHLD)
-      wakeDirectory(root.directory)
-      wakeOwnerProcessParks(root, target.pid)
-      return { action: SignalAction.HANDLED, outcome: null }
-    }
-    return { action: blocked ? SignalAction.BLOCKED : SignalAction.IGNORE, outcome: null }
+    return coalescePendingSigchld(root, target, blocked, disposition)
   }
   if (!blocked && disposition !== SignalDisposition.HANDLE) {
     return { action: SignalAction.IGNORE, outcome: null }
