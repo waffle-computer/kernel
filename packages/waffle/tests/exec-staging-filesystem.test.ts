@@ -2521,7 +2521,7 @@ async function explicitSource() {
 }
 
 test("explicit exec refuses a source a sibling replaced during lookup and keeps the caller running", async () => {
-  const { f, main, sibling, first, mapped, other, locked, table, fds, next, arbiter } =
+  const { f, main, sibling, mapped, other, locked, table, fds, next, arbiter } =
     await explicitSource()
   const resolve = f.registry.resolve.bind(f.registry)
   f.registry.resolve = async (...args) => {
