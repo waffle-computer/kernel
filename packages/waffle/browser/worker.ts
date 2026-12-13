@@ -120,10 +120,12 @@ import { ExecutableFormatError } from "../proc/start-failure.js"
 
 import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
-  loadProcessModules,
   loadProcessModulesFor,
   loadSupervisedWaits,
   installSupervisedWaits,
+  requestedProcessModules,
+  startPreloadedThread,
+  takeLifetimeReady,
 } from "./worker/dependencies.js"
 
 function pollWasmFatal(
@@ -179,11 +181,7 @@ import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operati
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 import { parkLaneStopAck } from "../core/control/park-lane.ts"
 
-import {
-  awaitWorkerLifetime,
-  startWorkerLifetime,
-  type WorkerLifetimeReply,
-} from "../core/worker-exit-lock.js"
+import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
@@ -293,16 +291,6 @@ function startupControl(connection: NotificationConnection | undefined, fs: File
   return { cancellation, notifications, startupCancelled, cancelStartup }
 }
 
-function requestedProcessModules(
-  req: RuntimeWorkerRequest,
-  loadClient?: WorkerBootstrapLoads["loadProcessClient"],
-) {
-  const preloaded = preloadedModules
-  preloadedModules = undefined
-  if (!req.runtimeProcess) return null
-  if (preloaded && req.sharedMemory !== undefined && !loadClient) return preloaded
-  return loadProcessModules(req, loadClient)
-}
 function initialProcessOutcome<R extends RuntimeWorkerRequest>(
   request: R,
   executor: WorkerExecutor<R> | HostProgramExecutor<R>,
@@ -357,31 +345,15 @@ export function bootstrap<R extends RuntimeWorkerRequest>(
   return bootstrapWorker(req, executor, host, undefined, loads)
 }
 
-/** Lifetime handshake and process modules started during `preloadThread` and consumed by bootstrap. */
-let preloadedLifetime: Promise<void> | undefined
-let preloadedModules: ReturnType<typeof loadProcessModulesFor> | undefined
-
-function takeLifetimeReady(
-  lifetime: RuntimeWorkerRequest["lifetime"],
-  postToHost: (reply: WorkerLifetimeReply) => void,
-): Promise<void> | undefined {
-  const inherited = preloadedLifetime
-  preloadedLifetime = undefined
-  return startWorkerLifetime(lifetime, postToHost) ?? inherited
-}
-
-/**
- * The entry has no process or allocation grant until its bootstrap arrives.
- * Process modules start loading without awaiting them here so a failed speculative fetch reaches
- * the accepted bootstrap's own startup error path rather than killing a claiming process.
- */
+/** The entry has no process or allocation grant until its bootstrap arrives. */
 export function preloadThread(
   lifetime: RuntimeWorkerRequest["lifetime"],
-  loadModules: (shared: boolean) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+  loadModules: (
+    shared: boolean,
+  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
 ): void {
   const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
-  preloadedLifetime = startWorkerLifetime(lifetime, postToHost)
-  preloadedModules = loadModules(true)
+  startPreloadedThread(lifetime, postToHost, loadModules)
 }
 
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
