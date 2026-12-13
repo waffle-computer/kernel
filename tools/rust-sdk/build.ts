@@ -45,6 +45,9 @@ async function configureToolchain(directory: string, target: WasiTarget, local?:
   if (threaded) {
     // --undefined extracts archive members, but section GC drops an unused spawn import.
     link.push("-pthread", "-Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start")
+  } else {
+    // Section GC discards the continuation imports and arena unless the command calls fork.
+    link.push(join(lib, "waffle-continuation-fork.o"))
   }
   const map = join(directory, `${stem}.map`)
   link.push(`-Wl,-Map,${map}`)

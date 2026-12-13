@@ -1226,10 +1226,10 @@ index 0000000..e3c94d2
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..6f31b8d
+index 0000000..af3ed44
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,174 @@
 +use crate::prelude::*;
 +use crate::{pid_t, timespec};
 +
@@ -1361,6 +1361,9 @@ index 0000000..6f31b8d
 +
 +extern "C" {
 +    pub fn __waffle_fill_stdio(fd: c_int) -> c_int;
++    // Only private commands can be prepared for continuation fork.
++    #[cfg(not(target_feature = "atomics"))]
++    pub fn fork() -> pid_t;
 +    pub fn getpid() -> pid_t;
 +    pub fn getppid() -> pid_t;
 +    pub fn getpgid(pid: pid_t) -> pid_t;
