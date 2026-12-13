@@ -1,3 +1,5 @@
+import { SlotKind } from "../../core/slot-kind.js"
+import type { CellPublisher } from "../../core/relay/description-cell.js"
 import {
   FilesystemError,
   PROBE_PATH_LIMIT,
@@ -17,7 +19,6 @@ import {
   type ProbeKind,
   type ResolvedPath,
   type CreateIntent,
-  type CursorPublisher,
   type RetainIntent,
   type WasiGrantRequest,
   type SocketBinding,
@@ -135,8 +136,8 @@ export class VfsWasiFileSystem implements FileSystem {
   private readonly incarnations = new Map<number, FileHandle>()
   private readonly lookups: LookupCaches
   private readonly directories: DirectoryReader
-  /** Where this lane publishes its synthetic files' shared cursors (`publishCursors`). */
-  private cursorPublisher: CursorPublisher | undefined
+  /** Where this lane publishes its description cells (`publishCells`). */
+  private cellPublisher: CellPublisher | undefined
 
   constructor(
     readonly client: VfsGuestClient,
@@ -202,18 +203,17 @@ export class VfsWasiFileSystem implements FileSystem {
         const rec = this.handles.get(handle)
         return rec?.kind === "open" ? rec.endpointHold : undefined
       },
-      cursorPublisher: () => this.cursorPublisher,
+      cellPublisher: () => this.cellPublisher,
     })
     this.watches = createVfsWatchAdapter(this.client, (handle) => this.requireOpenFd(handle))
     this.resetCwdScope()
   }
 
   /**
-   * Publish the shared cursor of each synthetic file this lane installs through `publish`, so
-   * another lane of the process reaches the file's offset through the kernel's relay.
+   * Publish synthetic offsets and pipe status so other lanes reach them through the kernel.
    */
-  publishCursors(publish: CursorPublisher): void {
-    this.cursorPublisher = publish
+  publishCells(publish: CellPublisher): void {
+    this.cellPublisher = publish
   }
 
   chdir(path: string): number {
@@ -944,14 +944,18 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   getFileFlags(handle: FileHandle): number | undefined {
-    const fd = this.requireOpenFd(handle)
+    const rec = this.handles.get(handle)
+    const open = rec?.kind === "open" ? rec : undefined
+    const fd = open?.fd ?? this.requireOpenFd(handle)
     if (fd === null) return undefined
-    const slot = this.client.readSlot(fd)
+    // Use the binding's kind, even if another slot now occupies the number. A pipe
+    // holder changes its shared word without republishing the slot table.
+    const slot = open?.description?.kind === SlotKind.PIPE ? undefined : this.client.readSlot(fd)
     if (slot !== undefined) {
       return (slot.append ? FDFLAG_APPEND : 0) | (slot.nonBlock ? FDFLAG_NONBLOCK : 0)
     }
     try {
-      const raw = Number(this.client.fcntlFdSync(fd, FcntlFdCmd.F_GETFL, 0n))
+      const raw = Number(this.client.fcntlFdSync(fd, FcntlFdCmd.F_GETFL, 0n, open?.slotIncarnation))
       return (
         ((raw & STATUS_FLAG_APPEND) !== 0 ? FDFLAG_APPEND : 0) |
         ((raw & STATUS_FLAG_NONBLOCK) !== 0 ? FDFLAG_NONBLOCK : 0)

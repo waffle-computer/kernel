@@ -127,7 +127,7 @@ function attachSocketLane(
       }
       hold.router = router
       const attached = await router.attachWorker({
-        context: filesystem.contextKey,
+        contextKey: filesystem.contextKey,
         slotTable: filesystem.slotTable!,
         lane: hold.lane,
         port: hold.pagePort,

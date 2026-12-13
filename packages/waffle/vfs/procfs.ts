@@ -9,6 +9,7 @@ import { COMM_BYTES } from "./kernel/image-record.js"
 import { allocateDeviceId } from "./device-ids.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "./errno.js"
 import {
+  type ContextKey,
   type AppliedMutation,
   type CallerContext,
   type ContentRoot,
@@ -75,7 +76,7 @@ export interface ProcfsHooks {
   /** One snapshot of the task and its group. */
   getProcess(pid: number, lookup?: ProcfsLookup): ProcfsProcessSnapshot | undefined
   /** Assign a name to the selected task in the writer's group. */
-  setComm(caller: CallerContext, tid: number, bytes: Uint8Array, expectedImage?: bigint): void
+  setComm(caller: CallerContext, tid: number, bytes: Uint8Array, expectedImage?: ContextKey): void
   /** The last pid issued among the processes the kernel has run; it never goes down. */
   lastPid(): number
 }
@@ -176,6 +177,7 @@ const SEQUENCE_TAGS: ReadonlySet<ProcTag> = new Set(["status", "stat", "statm", 
  * context, and no context key is 0 (`NO_CONTEXT`), so no live image shares it.
  */
 const GONE_VERSION = 0n
+const NO_IMAGE = 0
 /** Linux's `GLOBAL_ROOT_UID`/`GLOBAL_ROOT_GID`: owns `/proc` and reaped pid directories. */
 const ROOT_ID = 0
 /** The version of every machine-wide entry, which names no process and so no image. */
@@ -448,7 +450,7 @@ export class ProcfsDriver implements FilesystemDriver {
     // A held file follows exec between calls. An in-progress transfer cannot rename its successor.
     const image =
       typeof source === "function"
-        ? (this.hooks.getProcess(binding.pid, { caller: writer })?.image ?? GONE_VERSION)
+        ? (this.hooks.getProcess(binding.pid, { caller: writer })?.image ?? NO_IMAGE)
         : undefined
     let frame = typeof source === "function" ? await source() : source
     // An interrupted transfer can end before its first frame. An empty frame clears comm.
@@ -697,7 +699,7 @@ export class ProcfsDriver implements FilesystemDriver {
     const entry =
       tag === TASK_DIRECTORY ? { ...shape, nlink: shape.nlink + BigInt(proc.tids.length) } : shape
     const size = tag === "fd_dir" ? BigInt(proc.fds.length) : shape.size
-    return this.shapedRecord(ino, entry, proc.uid, proc.gid, proc.image, size)
+    return this.shapedRecord(ino, entry, proc.uid, proc.gid, BigInt(proc.image), size)
   }
 
   private shapedRecord(

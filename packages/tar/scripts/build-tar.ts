@@ -235,10 +235,10 @@ function wasiCMakeConfiguration(options: {
     options.cLinkFlags.some((flag) => flag.endsWith("waffle-command-cwd.o")),
     "tar WASI build must link shared waffle-command-cwd.o",
   )
+  // Let MinSizeRel optimize both builds without enabling wasm-opt on CMake probes.
   const cFlags = [
     `--target=${wasiTarget}`,
     `--sysroot=${options.sysroot}`,
-    "-Oz",
     `-ffile-prefix-map=${options.libarchiveSource}=libarchive`,
     `-ffile-prefix-map=${options.zlibSource}=zlib`,
   ]
@@ -285,7 +285,6 @@ function wasiZlibCMakeArgs(config: WasiCompileConfiguration, zlibSource: string)
   const baseCFlags = [
     `--target=${wasiTarget}`,
     `--sysroot=${config.sysroot}`,
-    "-Oz",
     `-ffile-prefix-map=${zlibSource}=zlib`,
   ]
     .concat(config.cFlags)

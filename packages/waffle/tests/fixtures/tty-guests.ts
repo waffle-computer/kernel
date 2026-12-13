@@ -1,5 +1,5 @@
 import wabt from "wabt"
-import { TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
+import { TermiosLFlag, TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
 import type { TtyGuests } from "./tty-e2e.js"
 import { TTY } from "./tty-paths.js"
 
@@ -501,7 +501,7 @@ function buildGrandchild(): Record<string, string> {
  * zero-length read non-consumption, and FIONREAD.
  */
 function buildPoll(): Record<string, string> {
-  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abc\n")
+  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abé\x7f\b\n")
   const guest = moduleWat(
     strings,
     "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32)",
@@ -541,7 +541,7 @@ function buildPoll(): Record<string, string> {
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17200))))
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17216))))
     (call $rec (i32.load16_u (i32.const 17224)))
-    ;; Write "abc\\n" behind the EOF -> FIONREAD must report 4 (skipping EOF)
+    ;; Behind EOF, DEL erases é and Ctrl-H stays in the four-byte record.
     (call $write_all (local.get $master) ${strings.ref("line")})
     (if (call $tty_ioctl (local.get $slave) (i32.const ${TtyIoctl.FIONREAD}) (i32.const 17600))
       (then unreachable))
@@ -551,9 +551,10 @@ function buildPoll(): Record<string, string> {
     (call $rec (i32.load (i32.const 24)))
     (if (call $read_once (local.get $slave) (i32.const 17700) (i32.const 16)) (then unreachable))
     (call $rec (i32.load (i32.const 24)))
-    ;; Next read gets "abc\\n" (4 bytes)
+    ;; Next read gets "ab", a literal Ctrl-H and newline.
     (if (call $read_once (local.get $slave) (i32.const 17700) (i32.const 16)) (then unreachable))
     (call $rec (i32.load (i32.const 24)))
+    (if (i32.ne (i32.load8_u offset=2 (i32.const 17700)) (i32.const 8)) (then unreachable))
     (drop (call $fd_close (local.get $slave)))
     (drop (call $fd_close (local.get $master)))
     (drop (call $fd_close (local.get $p0)))
@@ -572,6 +573,7 @@ function buildHostInteractive(): Record<string, string> {
   const strings = new StringTable()
     .add("ready", "READY\n")
     .add("echo", "ECHO:")
+    .add("noncanonical", "BYTES\n")
     .add("raw", "RAW\n")
     .add("ok", "OK\n")
   const interactive = moduleWat(
@@ -597,16 +599,25 @@ function buildHostInteractive(): Record<string, string> {
     (if (i32.ne (i32.load16_u (i32.const 16402)) (i32.const 90)) (then unreachable))
     ;; Handle SIGWINCH
     (drop (call $signal (i32.const ${SIGWINCH}) (i32.const 2)))
-    ;; Announce ready, read canonical line "ho\\n" (from host typing "hi\\x7fo\\n"), echo back
+    ;; Announce ready, read canonical line "ho\\n" (after erasing i and Ctrl-A), echo back
     (call $write_all (i32.const 1) ${strings.ref("ready")})
     (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 3))
     (call $write_all (i32.const 1) ${strings.ref("echo")})
     (call $write_all (i32.const 1) (i32.const 16416) (i32.const 3))
-    ;; Switch to raw mode (clear ICANON=2 and ECHO=8, VMIN=1, VTIME=0)
+    ;; Clear ICANON but keep ECHO and ECHOCTL for one noncanonical read.
     (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCGETS}) (i32.const 16448))
       (then unreachable))
     (local.set $lflag (i32.load (i32.const 16460)))
-    (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const -11)))
+    (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const ${~TermiosLFlag.ICANON})))
+    (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCSETS}) (i32.const 16448))
+      (then unreachable))
+    (call $write_all (i32.const 1) ${strings.ref("noncanonical")})
+    (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 2))
+    ;; Both LF and CR arrive as LF with the default ICRNL.
+    (if (i32.ne (i32.load8_u (i32.const 16416)) (i32.const 10)) (then unreachable))
+    (if (i32.ne (i32.load8_u (i32.const 16417)) (i32.const 10)) (then unreachable))
+    ;; Disable echo for the raw byte after resize.
+    (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const ${~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)})))
     (i32.store8 (i32.const 16471) (i32.const 1))
     (i32.store8 (i32.const 16470) (i32.const 0))
     (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCSETS}) (i32.const 16448))

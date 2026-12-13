@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { ExecStaging } from "../browser/process-broker/exec-staging.js"
 import { SUCCESS } from "../core/control/errno.js"
+import { RIGHT_FD_READ } from "../core/rights.js"
+import { FT_CHAR } from "../core/wasi/preview1-flags.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import {
   createFilesystemDescriptorCodec,
@@ -13,7 +15,12 @@ import { createWorkerProcessTransport, type WorkerDescriptorCodec } from "../pro
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
 import type { VfsIdentity } from "../vfs/runtime-bridge.js"
 import { createTestOwnerHarness } from "./fixtures/owner-spawn-harness.js"
-import { RelayLaneOp, type DescribedImage, type PipeFds } from "./fixtures/relay-lane-ops.js"
+import {
+  RelayLaneOp,
+  openLane,
+  type DescribedImage,
+  type PipeFds,
+} from "./fixtures/relay-lane-ops.js"
 import {
   eventually,
   PIPE_PID,
@@ -174,11 +181,11 @@ test(
       const spawnLane = sharedFs.openSpawnLane(() => {})
       const kernel = new LaneKernel(spawnLane.sab, spawnLane.ownerEpoch)
       try {
-        const context = sharedFs.createIdentity().contextKey
+        const contextKey = sharedFs.createIdentity().contextKey
         const task = { taskPid: SOURCE_PID }
-        await kernel.spawnFds(identity.contextKey, context, [], task)
+        await kernel.spawnFds(identity.contextKey, contextKey, [], task)
         const attached = await sharedFs.attachSpawned(identity, {
-          contextKey: context,
+          contextKey,
           cloned: true,
           parentContextKey: identity.contextKey,
           parentCaller: identity.caller,
@@ -228,3 +235,59 @@ test(
   },
   TEST_CAP_MS,
 )
+
+async function execDevice(lanes: RelayLanes, exactDescriptors: boolean) {
+  const { a, sharedFs, identity } = lanes
+  for (const fd of [0, 1, 2]) expect(a.call("fd_close", fd)).toBe(SUCCESS)
+  const codec = createFilesystemDescriptorCodec(a.fs)
+  const source = createWorkerProcessTransport({ pid: SOURCE_PID, job: 1, cwd: "/" })
+  const successor = { ...source, exactDescriptors }
+  const device = openLane(a, "dev/zero", { rights: RIGHT_FD_READ })
+  expect(device.errno).toBe(SUCCESS)
+  const target = exactDescriptors ? device.fd : SINK_FD
+  const described: unknown[] = []
+  if (!exactDescriptors) {
+    described.push(codec.export(a.wasi.descriptors.get(device.fd)!, SOURCE_PID))
+    successor.bindings = [
+      { fd: target, reference: 0, rightsBase: RIGHT_FD_READ, rightsInheriting: 0n },
+    ]
+  }
+  const pipes = new WorkerPipeBroker()
+  const staging = new ExecStaging(sharedFs, pipes, { discard: () => codec })
+  try {
+    const stage = await staging.reserve(
+      successor,
+      { ...source, data: { filesystem: identity } },
+      described,
+      () => true,
+    )
+    await stage.populate()
+    staging.publish(successor)
+    expect(successor.bindings.map(({ fd }) => fd)).toContain(target)
+    const image = await launchedLane(
+      lanes,
+      (successor.data as { filesystem: VfsIdentity }).filesystem,
+      successor.bindings,
+      successor.resources,
+    )
+    return await image.run(RelayLaneOp.FDSTAT, target)
+  } finally {
+    pipes.dispose()
+  }
+}
+
+const SINK_FD = 19
+for (const exact of [true, false]) {
+  const selection = exact
+    ? "exact exec without a prior device token"
+    : "explicit exec at a different fd"
+  test(
+    `${selection} preserves an inherited character device`,
+    async () => {
+      await withRelayLanes(async (lanes) => {
+        expect(await execDevice(lanes, exact)).toMatchObject({ errno: SUCCESS, filetype: FT_CHAR })
+      })
+    },
+    TEST_CAP_MS,
+  )
+}

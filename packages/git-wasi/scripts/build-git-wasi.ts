@@ -411,10 +411,10 @@ export async function buildWasiGit(options: GitWasiBuildOptions = {}): Promise<{
   mkdirSync(base, { recursive: true })
   const work = mkdtempSync(resolve(base, "waffle-git-wasi-"))
   try {
+    // MinSizeRel optimizes target objects. An -O flag here also runs wasm-opt on CMake probes.
     const zlibCFlags = [
       `--target=${wasiTarget}`,
       `--sysroot=${config.sysroot}`,
-      "-Oz",
       `-ffile-prefix-map=${zlibSource}=zlib`,
     ]
       .concat(config.cFlags)

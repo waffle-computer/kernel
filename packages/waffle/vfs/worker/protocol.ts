@@ -1,8 +1,9 @@
-import type { CreatorLane } from "../transport/lane-layout.js"
+import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type {
+  ContextKey,
   BytePath,
   CallerContext,
   ContentVersion,
@@ -43,7 +44,10 @@ export class UnsupportedFormatError extends Error {
 
 export interface KernelWorkerMountConfig {
   readonly at: string
-  readonly type: "tmpfs" | "diskfs" | "procfs" | "devfs"
+  readonly type: MountSpec["type"]
+  readonly hostPath?: string
+  readonly crossMounts?: boolean
+  readonly owner?: { readonly uid: number; readonly gid: number }
   readonly workspace?: string
   /** An issued id from the workspace catalog: refused unless the catalog lists it. */
   readonly catalog?: boolean
@@ -133,7 +137,7 @@ export interface RemoteReadArg {
 
 export interface AdmittedGuestLane {
   readonly laneId: number
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly sab: SharedArrayBuffer
   readonly doorbellPort: MessagePort
   readonly ownerEpoch: number
@@ -189,8 +193,23 @@ export interface PosixSocketKey {
 }
 
 export interface ProcessContextRef {
-  readonly contextKey: bigint
+  readonly contextKey: ContextKey
   readonly contextIncarnation: bigint
+}
+
+export function readProcessContext(value: unknown, contextKey: ContextKey): ProcessContextRef {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("contextKey" in value) ||
+    !isContextKey(value.contextKey) ||
+    value.contextKey !== contextKey ||
+    !("contextIncarnation" in value) ||
+    typeof value.contextIncarnation !== "bigint" ||
+    value.contextIncarnation <= 0n
+  )
+    throw new VfsErrnoError(Errno.EIO, "Invalid filesystem context reply")
+  return { contextKey, contextIncarnation: value.contextIncarnation }
 }
 
 /** The `type` of every request the page sends the kernel Worker. */
@@ -282,7 +301,7 @@ export type KernelWorkerRequest =
   | {
       /**
        * The page's one answer to the kernel's request `request` (a pipe ring's `REQUEST` or
-       * `CREATE`, or a cursor's `REQUEST`). It comes as a request of its own, not on a one-shot
+       * `CREATE`, or a cell's `REQUEST`). It comes as a request of its own, not on a one-shot
        * reply port: Firefox fails to deliver a `SharedArrayBuffer` posted on a port its sender
        * closes in the same task.
        */
@@ -299,7 +318,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.ADMIT_LANE
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly caller?: CallerContext
     }
   | {
@@ -307,19 +326,19 @@ export type KernelWorkerRequest =
       readonly type: typeof KernelRequestType.ATTACH_LANE
       readonly creator?: CreatorLane
       readonly laneId: number
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly sab: SharedArrayBuffer
       readonly doorbellPort: MessagePort
       readonly caller?: CallerContext
       readonly generation?: number
       readonly slotTable?: SharedArrayBuffer
       readonly park?: SharedArrayBuffer
-      readonly retiresChildContextKey?: bigint
+      readonly retiresChildContextKey?: ContextKey
     }
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.INIT_PROCESS_CWD
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly caller?: CallerContext
       readonly cwd: string
       /** The image of the program the root runs, applied when the adoption commits. */
@@ -344,27 +363,27 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.SET_TTY_TABLE
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly buffer: SharedArrayBuffer | null
     }
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.EXIT_PROCESS
-      readonly context: number
-      readonly retiresChildContextKey?: bigint
+      readonly contextKey: ContextKey
+      readonly retiresChildContextKey?: ContextKey
     }
   /** The page reserves a same-task record, attaches its lane, then requests the snapshot. */
   | (ExecSelection & {
       readonly id: number
       readonly type: typeof KernelRequestType.RESERVE_EXEC
-      readonly sourceContext: number
-      readonly childContext: number
+      readonly sourceContextKey: ContextKey
+      readonly childContextKey: ContextKey
       readonly image?: ImageRecord
     })
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.POPULATE_EXEC
-      readonly context: number
+      readonly contextKey: ContextKey
     }
   /**
    * Attach a spawned lane: `adopt` the pending record a spawn or exec staged, or `create` one for
@@ -374,11 +393,11 @@ export type KernelWorkerRequest =
       readonly id: number
       readonly type: typeof KernelRequestType.ATTACH_SPAWNED_LANE
       readonly laneId: number
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly sab: SharedArrayBuffer
       readonly doorbellPort: MessagePort
       readonly mode: "adopt" | "create"
-      readonly sourceContext: number
+      readonly sourceContextKey: ContextKey
       /** Only a newly created spawn record takes a task here. */
       readonly task?: TaskBinding
       /** The program a `create` record runs; absent, it keeps the source's. */
@@ -387,13 +406,13 @@ export type KernelWorkerRequest =
       readonly generation?: number
       readonly slotTable?: SharedArrayBuffer
       readonly park?: SharedArrayBuffer
-      readonly retiresChildContextKey?: bigint
+      readonly retiresChildContextKey?: ContextKey
       readonly cwd?: string
     }
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.PUBLISH_PROCESS
-      readonly context: number
+      readonly contextKey: ContextKey
     }
   /** Map a process root's directory read-only for `/proc`, or drop it with `null`. */
   | {
@@ -406,7 +425,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.PUBLISH_IMAGE
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly argv: readonly string[]
       readonly exePath?: string
     }
@@ -576,7 +595,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.OPEN_SOCKET_SCOPE
-      readonly context: number
+      readonly contextKey: ContextKey
       readonly dirHandle: number
       readonly caller: CallerContext
     }
@@ -607,12 +626,12 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.GET_PROCESS_CONTEXT
-      readonly context: number
+      readonly contextKey: ContextKey
     }
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.INSTALL_SOCKET_FDS
-      readonly contextKey: bigint
+      readonly contextKey: ContextKey
       readonly contextIncarnation: bigint
       readonly ownerToken: number
       readonly endpoints: readonly SocketInstallSpec[]
@@ -620,7 +639,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.RESERVE_SOCKET_SLOT
-      readonly contextKey: bigint
+      readonly contextKey: ContextKey
       readonly contextIncarnation: bigint
       readonly ownerToken: number
     }
@@ -648,7 +667,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.BIND_PROCESS_SOCKET_PATH
-      readonly contextKey: bigint
+      readonly contextKey: ContextKey
       readonly contextIncarnation: bigint
       readonly path: string
     }
@@ -665,7 +684,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.CONNECT_PROCESS_SOCKET_PATH
-      readonly contextKey: bigint
+      readonly contextKey: ContextKey
       readonly contextIncarnation: bigint
       readonly path: string
     }
@@ -874,30 +893,30 @@ interface HostPipeRingFaultNotification {
   readonly message: string
 }
 
-/** The notifications the kernel sends the page about the synthetic-file cursors it relays. */
-export const CursorEventType = objectFreeze({
-  REQUEST: "cursor-request",
-  RELEASED: "cursor-released",
+/** The notifications the kernel sends the page about the description cells it relays. */
+export const CellEventType = objectFreeze({
+  REQUEST: "cell-request",
+  RELEASED: "cell-released",
 } as const)
-type CursorEventType = (typeof CursorEventType)[keyof typeof CursorEventType]
+type CellEventType = (typeof CellEventType)[keyof typeof CellEventType]
 
 /**
- * The kernel needs cursor `cursor`'s cell to relay an operation on a synthetic file. The page
+ * The kernel needs cell `cellId` to relay an operation on a description. The page
  * answers the cell once a lane has posted it, or `undefined` once nothing will, as
  * `ANSWER_PAGE_REQUEST` for `request`.
  */
-interface HostCursorRequestNotification {
-  readonly type: typeof CursorEventType.REQUEST
-  readonly cursor: string
+interface HostCellRequestNotification {
+  readonly type: typeof CellEventType.REQUEST
+  readonly cellId: string
   /** The fs context that installed the description, whose lane posted the cell. */
   readonly installer: number
   readonly request: number
 }
 
-/** The description that installed cursor `cursor` is gone: the page drops the cell. */
-interface HostCursorReleasedNotification {
-  readonly type: typeof CursorEventType.RELEASED
-  readonly cursor: string
+/** The description that installed `cellId` is gone: the page drops the cell. */
+interface HostCellReleasedNotification {
+  readonly type: typeof CellEventType.RELEASED
+  readonly cellId: string
 }
 
 /** The notifications the kernel sends the page about the terminal endpoints it holds. */
@@ -936,8 +955,8 @@ export type KernelWorkerNotification =
   | HostPipeRingReleasedNotification
   | HostPipeRingFaultNotification
   | HostPipeRingCreateNotification
-  | HostCursorRequestNotification
-  | HostCursorReleasedNotification
+  | HostCellRequestNotification
+  | HostCellReleasedNotification
   | HostTerminalReleasedNotification
   | HostWatchWakeNotification
 
@@ -950,13 +969,13 @@ export function isPipeRingEvent(data: KernelWorkerNotification): data is PipeRin
   return PIPE_RING_EVENT_TYPES.has(data.type)
 }
 
-/** A notification about the synthetic-file cursors the kernel relays. */
-export type CursorEvent = Extract<KernelWorkerNotification, { readonly type: CursorEventType }>
+/** A notification about the description cells the kernel relays. */
+export type CellEvent = Extract<KernelWorkerNotification, { readonly type: CellEventType }>
 
-const CURSOR_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(CursorEventType))
+const CELL_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(CellEventType))
 
-export function isCursorEvent(data: KernelWorkerNotification): data is CursorEvent {
-  return CURSOR_EVENT_TYPES.has(data.type)
+export function isCellEvent(data: KernelWorkerNotification): data is CellEvent {
+  return CELL_EVENT_TYPES.has(data.type)
 }
 
 /** A notification about the terminal endpoints the kernel holds. */

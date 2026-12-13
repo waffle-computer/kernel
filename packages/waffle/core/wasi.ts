@@ -1,4 +1,5 @@
 import { WasmForkImport, WasmImportModule, WasmJsKind } from "../memory/wasm-format.js"
+import { isCharacterDevice } from "./descriptor-binding.js"
 import { SeekWhence } from "./seek-whence.js"
 import { RelaySlotChanged } from "./relay/endpoint.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
@@ -166,6 +167,10 @@ import {
 import { NodeKinds } from "./node-kinds.js"
 
 export type { WasiOptions } from "./wasi/constants.js"
+
+function isNullDevice(resource: Resource): boolean {
+  return resource.kind === NodeKinds.DEVICE && resource.device === SyntheticName.NULL
+}
 
 function hasNonEmptyChunks(chunks: readonly Uint8Array[]): boolean {
   for (let i = 0; i < chunks.length; i++) {
@@ -1030,9 +1035,13 @@ export class Wasi {
         break
       }
     }
-    // libc sends write(..., 0) as one empty vector. A control file can act on it
-    // even though there are no bytes to place at EOF on an append descriptor.
-    if (empty) return count === 1 && at === null ? this.opts.fs.write(file.handle, chunks) : 0
+    // libc uses one empty vector for a zero-byte write or pwrite. Only devices
+    // need the positional call. A plain write can also act on a control file.
+    if (empty) {
+      if (count !== 1) return 0
+      if (at === null) return this.opts.fs.write(file.handle, chunks)
+      if (!isCharacterDevice(file)) return 0
+    }
     if (at !== null) return this.opts.fs.write(file.handle, chunks, at)
     // The kernel chooses append or cursor placement under the acquired description's lock.
     // A guest-side flag read could belong to a slot replaced before WRITE arrives.
@@ -1177,12 +1186,21 @@ export class Wasi {
         else if (resource.kind === NodeKinds.PIPE) filetype = FT_UNKNOWN
         let fdflags = 0
         if (resource.kind === NodeKinds.FILE) {
+          if (isCharacterDevice(resource)) filetype = FT_CHAR
           const live = this.opts.fs.getFileFlags?.(resource.handle)
           const base = resource.fdflags ?? 0
           fdflags =
             live !== undefined
               ? (base & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) | live
               : (base & ~FDFLAG_APPEND) | (resource.append ? FDFLAG_APPEND : 0)
+        } else if (
+          resource.kind === NodeKinds.PIPE &&
+          !resource.fifo &&
+          resource.kernelHandle !== undefined
+        ) {
+          const live = this.opts.fs.getFileFlags?.(resource.kernelHandle)
+          if (live === undefined) return EBADF
+          fdflags = live & FDFLAG_NONBLOCK
         } else if (resource.kind === NodeKinds.SOCKET && resource.kernelHandle !== undefined) {
           const live = this.opts.fs.getFileFlags?.(resource.kernelHandle)
           fdflags = live !== undefined ? live & FDFLAG_NONBLOCK : (resource.fdflags ?? 0)
@@ -1218,8 +1236,9 @@ export class Wasi {
             return SUCCESS
           }
           if (flags & ~FDFLAG_NONBLOCK) return ENOTSUP
-          // A kernel socket's and a FIFO end's flags are their kernel description's.
-          const kernelStatus = resource.kind === NodeKinds.SOCKET || resource.fifo === true
+          // A direct pipe has no kernel handle. A relay updates the holder's word via F_SETFL.
+          const kernelStatus =
+            resource.kind === NodeKinds.SOCKET || resource.kind === NodeKinds.PIPE
           if (kernelStatus && resource.kernelHandle !== undefined) {
             const err = this.opts.fs.setFileFlags?.(resource.kernelHandle, flags)
             if (err) return err
@@ -1272,12 +1291,13 @@ export class Wasi {
               nreadPtr,
             )
           }
-          if (resource.kind !== NodeKinds.FILE) return ESPIPE
+          if (resource.kind !== NodeKinds.FILE && !isNullDevice(resource)) return ESPIPE
           if (!isSupportedFileSize(offset)) return wasiWriteResult(this.state, 0, nreadPtr)
-          return this.runInterruptibleIo(
-            () => this.readIn(resource, this.iovecs(iovs, count), Number(offset)),
-            nreadPtr,
-          )
+          return this.runInterruptibleIo(() => {
+            const chunks = this.iovecs(iovs, count)
+            if (resource.kind !== NodeKinds.FILE) return resource.read(chunks)
+            return this.readIn(resource, chunks, Number(offset))
+          }, nreadPtr)
         },
       ),
       fd_pwrite: this.descriptorCall(
@@ -1286,12 +1306,12 @@ export class Wasi {
           if (offset < 0n) return EINVAL
           if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
           if (resource.kind === NodeKinds.DEVICE && resource.virtualFile) return EACCES
-          if (resource.kind !== NodeKinds.FILE) return ESPIPE
+          if (resource.kind !== NodeKinds.FILE && !isNullDevice(resource)) return ESPIPE
           if (!isSupportedFileSize(offset)) return EFBIG
-          return this.runInterruptibleIo(
-            () => this.writeOut(resource, iovs, count, Number(offset)),
-            nwrittenPtr,
-          )
+          return this.runInterruptibleIo(() => {
+            if (resource.kind !== NodeKinds.FILE) return resource.write(this.iovecs(iovs, count))
+            return this.writeOut(resource, iovs, count, Number(offset))
+          }, nwrittenPtr)
         },
       ),
       fd_prestat_get: (fd: number, ptr: number) => {
@@ -1370,6 +1390,14 @@ export class Wasi {
           this.view().setBigUint64(newOffsetPtr, next, true)
           return SUCCESS
         }
+        if (
+          entry.resource.kind === NodeKinds.DEVICE &&
+          entry.resource.device === SyntheticName.NULL
+        ) {
+          if (whence < 0 || whence >= SEEK_WHENCE.length) return EINVAL
+          this.view().setBigUint64(newOffsetPtr, 0n, true)
+          return SUCCESS
+        }
         if (entry.resource.kind !== NodeKinds.FILE) return ESPIPE
         const mode = SEEK_WHENCE[whence]
         if (!mode) return EINVAL
@@ -1385,6 +1413,10 @@ export class Wasi {
           const offset = tellVirtualFile(resource.virtualFile)
           if (typeof offset === "number") return -offset
           this.view().setBigUint64(ptr, offset, true)
+          return SUCCESS
+        }
+        if (resource.kind === NodeKinds.DEVICE && resource.device === SyntheticName.NULL) {
+          this.view().setBigUint64(ptr, 0n, true)
           return SUCCESS
         }
         if (resource.kind !== NodeKinds.FILE) return ESPIPE

@@ -582,16 +582,16 @@ test("Gate 4: buffer-free no-lifetime fallback adopts new/existing shared jobs, 
 
   const discarded: unknown[] = []
   const releasedPipes: PipeReservation[] = []
-  const exitedVfs: { pid: number; key?: bigint }[] = []
+  const exitedVfs: { contextKey: number; retiresChildContextKey?: number }[] = []
   const kernelLosses: unknown[] = []
   let failExit = false
 
   const pipe = new PipeController({ relay: "manual" })
   const receipts = new SpawnReceipts({
     filesystem: {
-      exitSpawned: async (pid: number, key?: bigint) => {
+      exitSpawned: async (contextKey: number, retiresChildContextKey?: number) => {
         if (failExit) throw new Error("kernel lane lost")
-        exitedVfs.push({ pid, key })
+        exitedVfs.push({ contextKey, retiresChildContextKey })
       },
     } as never,
     template: () => ({}) as never,
@@ -666,7 +666,7 @@ test("Gate 4: buffer-free no-lifetime fallback adopts new/existing shared jobs, 
     parentContextKey: 1,
     parentCaller: { contextKey: 1, uid: 0, gid: 0, umask: 0o022 },
     stamp: stamp1,
-    retiresChildContextKey: 77n,
+    retiresChildContextKey: 77,
   } as OwnerLaunchPayload)
   await receipts.admitted(child1Pid)
 
@@ -674,7 +674,7 @@ test("Gate 4: buffer-free no-lifetime fallback adopts new/existing shared jobs, 
   expect(table.get(child1Pid)?.result).toMatchObject({ kind: "start-failed" })
   expect(discarded).toEqual([plainToken, { id: "plain-attached" }])
   expect(releasedPipes).toEqual([pipeRes1])
-  expect(exitedVfs).toEqual([{ pid: 501, key: 77n }])
+  expect(exitedVfs).toEqual([{ contextKey: 501, retiresChildContextKey: 77 }])
   expect(admissionActive(root.directory)).toBe(0n)
 
   // 2. Existing job paired with preselected fatal SIGTERM: no-lifetime fallback preserves SIGTERM (first-wins)!

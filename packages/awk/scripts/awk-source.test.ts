@@ -10,7 +10,7 @@ import { buildAwkWasi } from "./build-awk.ts"
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import type { WasiGuestVerification } from "../../../tools/program-build-tools.ts"
 
@@ -84,8 +84,8 @@ test("WASI compile and link execution carries the shared exnref setjmp flags", (
     Array.from(expectedSjljCompileFlags),
   )
   assert.deepEqual(
-    compileCall.args.slice(-expectedSjljLinkFlags.length - 1),
-    Array.from<string>(expectedSjljLinkFlags).concat(["-lm"]),
+    compileCall.args.slice(-expectedCLinkFlags.length - 1),
+    Array.from<string>(expectedCLinkFlags).concat(["-lm"]),
   )
   assert.ok(compileCall.args.includes(fixture.config.commandCwdObject))
   assert.deepEqual(checks, [{ path: guest, options: { sdk: fixture.sdk, commandCwd: "shared" } }])

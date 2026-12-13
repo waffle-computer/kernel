@@ -368,14 +368,7 @@ export class VfsEngine {
         node.unmounting = false
         throw new VfsErrnoError(Errno.EBUSY, "Mount became busy during unmount")
       }
-      node.detached = true
-      if (node.parentMount && node.coveredInode !== undefined) {
-        node.parentMount.children.delete(node.coveredInode)
-        node.parentMount.refCount = Math.max(0, node.parentMount.refCount - 1)
-        decrementCoveredCount(node.parentMount.driverRef.coveredInodes, node.coveredInode)
-      }
-      if (this.rootMount === node) this.rootMount = undefined
-      this.mounts.delete(id)
+      this.unlinkMount(node)
       this.notifyNamespaceChange()
       this.detachedMounts.set(id, node)
       this.watches.invalidateMount(id, "reopened")
@@ -383,6 +376,29 @@ export class VfsEngine {
       this.detachedMounts.delete(id)
       return node
     })
+  }
+
+  private unlinkMount(node: MountNode): void {
+    node.detached = true
+    if (node.parentMount && node.coveredInode !== undefined) {
+      node.parentMount.children.delete(node.coveredInode)
+      node.parentMount.refCount = Math.max(0, node.parentMount.refCount - 1)
+      decrementCoveredCount(node.parentMount.driverRef.coveredInodes, node.coveredInode)
+    }
+    if (this.rootMount === node) this.rootMount = undefined
+    this.mounts.delete(node.id)
+  }
+
+  /** Terminal cleanup after failed startup or after all users of this kernel have drained. */
+  async retireHostMounts(): Promise<void> {
+    for (const table of [this.mounts, this.detachedMounts]) {
+      for (const node of table.values()) {
+        if (node.driver.kind !== DriverKind.HOST) continue
+        if (node.detached) table.delete(node.id)
+        else this.unlinkMount(node)
+        await this.finalizeDetachedMount(node)
+      }
+    }
   }
 
   listMounts(): readonly MountInfo[] {

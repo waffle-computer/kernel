@@ -1,3 +1,8 @@
+import {
+  AttachmentPortType,
+  OwnerAttachmentPort,
+  type AttachmentPortMessage,
+} from "../proc/owner/attachment.js"
 import { expect, test } from "bun:test"
 import { createNullDevice } from "../core/devices.js"
 import { describeResource, descriptorKernelFd, type Stream } from "../core/descriptors.js"
@@ -198,12 +203,33 @@ test("pipe() on a full kernel table installs neither end", () => {
     const pipe = new PipeController({ capacity: 64 })
     const read = pipe.retain(PARENT, "read")
     const write = pipe.retain(PARENT, "write")
-    expect(() =>
-      table.addPipe(describeResource(read), describeResource(write), {
-        readBase: PIPE_READ_RIGHTS,
-        writeBase: PIPE_WRITE_RIGHTS,
-      }),
-    ).toThrow(RangeError)
+    const messages: AttachmentPortMessage[] = []
+    let counted = 0
+    const port = new OwnerAttachmentPort(
+      { postMessage: (message) => messages.push(message) },
+      () => counted++,
+    )
+    lane.fs.publishCells(port.cells)
+    port.postPipePair(read, write)
+    try {
+      expect(() =>
+        table.addPipe(describeResource(read), describeResource(write), {
+          readBase: PIPE_READ_RIGHTS,
+          writeBase: PIPE_WRITE_RIGHTS,
+        }),
+      ).toThrow(RangeError)
+      const notice = messages[0]
+      if (notice?.type !== AttachmentPortType.PIPE || !notice.flags)
+        throw new Error("missing pipe flags")
+      expect(counted).toBe(3)
+      expect(messages.slice(1)).toEqual(
+        notice.flags.map(({ cellId }) => ({ type: AttachmentPortType.CELL_WITHDRAWN, cellId })),
+      )
+    } finally {
+      read.close()
+      write.close()
+      pipe.dispose()
+    }
     expect(table.snapshotAll()).toHaveLength(before)
     // The free kernel fd is still free.
     opened.push(table.open(createNullDevice(), RIGHT_FD_READ, 0n))

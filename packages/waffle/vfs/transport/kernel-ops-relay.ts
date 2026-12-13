@@ -1,3 +1,6 @@
+import { EAGAIN } from "../../core/control/errno.js"
+import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
+import type { DescriptionCellBinding } from "../kernel/endpoint-resource.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { CanonicalOfd, DescriptorBorrow, ProcessFdTable } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -10,21 +13,30 @@ import {
 } from "../../core/rights.js"
 import { syntheticFileFromCode, syntheticFileLength } from "../../core/synthetic-files.js"
 import { objectFreeze } from "../../proc/intrinsics/core.ts"
-import type { CursorRelayTarget } from "../worker/cursor-relay.js"
+import type { CellTarget, OffsetTarget } from "../worker/cell-relay.js"
 import type { PipeRelayTarget, RelayReply } from "../worker/pipe-ring-relay.js"
-import { ENDPOINT_POLL_NBYTES_SHIFT, EndpointIoOp, EndpointReadiness } from "./lane-layout.js"
+import {
+  ENDPOINT_POLL_NBYTES_SHIFT,
+  ENDPOINT_TRY,
+  EndpointIoOp,
+  EndpointReadiness,
+  ReplyFlagBit,
+} from "./lane-layout.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import type { FifoEnd } from "../kernel/fifo.js"
+
+const WOULD_BLOCK = -BigInt(EAGAIN)
 
 /** What a relayed operation reaches: a held pipe end's ring, or a synthetic file's cursor. */
 export const RelayTargetKind = objectFreeze({ PIPE: "pipe", CURSOR: "cursor" } as const)
 
 type RelayTarget =
   | ({ readonly kind: typeof RelayTargetKind.PIPE } & PipeRelayTarget)
-  | ({ readonly kind: typeof RelayTargetKind.CURSOR } & CursorRelayTarget)
+  | ({ readonly kind: typeof RelayTargetKind.CURSOR } & OffsetTarget)
 
 /** The kernel's endpoint relay, each part loaded on its first use. */
 export interface EndpointRelayServer {
+  flags(target: CellTarget): Promise<Int32Array>
   /** One operation on `target`: `arg` is the request's `arg1`. */
   serve(
     target: RelayTarget,
@@ -33,6 +45,19 @@ export interface EndpointRelayServer {
     arg: bigint,
     reply: Uint8Array,
   ): Promise<RelayReply>
+}
+
+export function pipeFlags(
+  server: EndpointRelayServer,
+  ofd: CanonicalOfd,
+  flags: DescriptionCellBinding,
+) {
+  return server.flags({
+    cellId: flags.id,
+    installer: flags.installer,
+    descriptionId: ofd.id,
+    open: () => !ofd.isClosed,
+  })
 }
 
 /** The WASI right an `ENDPOINT_IO` operation needs in the caller's slot grant. */
@@ -98,7 +123,7 @@ async function serveCursorIo(
   if (!relay || file === undefined) throw unrelayed()
   const target = {
     kind: RelayTargetKind.CURSOR,
-    cursor: held.cursor.id,
+    cellId: held.cursor.id,
     installer: held.cursor.installer,
     length: syntheticFileLength(file),
     descriptionId: held.ofd.id,
@@ -130,7 +155,12 @@ async function servePipeIo(
   held.ofd.pinIo()
   try {
     const server = await relay()
-    return await server.serve(target, request.flags, payload, request.arg1, reply)
+    const result = await server.serve(target, request.flags, payload, request.arg1, reply)
+    if (result.res !== WOULD_BLOCK || !resource.flags || (request.arg2 & ENDPOINT_TRY) !== 0n)
+      return result
+    const flags = await pipeFlags(server, held.ofd, resource.flags)
+    if (!(Atomics.load(flags, 0) & FDFLAG_NONBLOCK)) return result
+    return { ...result, replyFlags: ReplyFlagBit.PIPE_NONBLOCK }
   } finally {
     await held.ofd.unpinIo()
   }

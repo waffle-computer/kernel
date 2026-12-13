@@ -135,7 +135,7 @@ export async function buildForkFixtures(
   ]
   const s2qSource = join(ctx.repo, "tests/fixtures/libc-fork-s2q.c")
   const s2qObjects = [commandCwdObject, processObject, forkObject]
-  const linkMem = ["-Wl,--max-memory=268435456"]
+  const linkFlags = ["--no-wasm-opt", "-Wl,--max-memory=268435456"]
 
   const buildS2qVariant = async (name: string, optFlags: readonly string[]) => {
     const out = join(ctx.root, `libc-fork-s2q-${name}.wasm`)
@@ -149,7 +149,7 @@ export async function buildForkFixtures(
         [s2qSource],
         s2qObjects,
         wasiSjljLinkFlags,
-        linkMem,
+        linkFlags,
         ["-o", out],
       ),
     )
@@ -169,7 +169,7 @@ export async function buildForkFixtures(
         ["-O2", join(ctx.repo, `tests/fixtures/${fixture}.c`)],
         [commandCwdObject, processObject, locksObject, forkObject],
         wasiSjljLinkFlags,
-        linkMem,
+        linkFlags,
         ["-o", join(ctx.root, `${fixture}.wasm`)],
       ),
     )
@@ -198,7 +198,7 @@ export async function buildForkFixtures(
       wasiSjljCompileFlags,
       [singleSource, commandCwdObject, processObject, forkObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", singleWasm],
     ),
   )
@@ -215,7 +215,7 @@ export async function buildForkFixtures(
       s2qObjects,
       [socketsObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "s1b-fork-sendmsg.wasm")],
     ),
   )
@@ -229,7 +229,7 @@ export async function buildForkFixtures(
       s2qObjects,
       [socketsObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-fork-udp.wasm")],
     ),
   )
@@ -243,7 +243,7 @@ export async function buildForkFixtures(
       s2qObjects,
       [socketsObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-egress.wasm")],
     ),
   )
@@ -258,7 +258,7 @@ export async function buildForkFixtures(
       s2qObjects,
       [socketsObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "s2b-sigpipe.wasm")],
     ),
   )
@@ -274,7 +274,7 @@ export async function buildForkFixtures(
       ["-O2", wrapperSource],
       s2qObjects,
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-fork-wrapper-O2.wasm")],
     ),
   )
@@ -287,7 +287,7 @@ export async function buildForkFixtures(
       ["-Oz", "-flto", wrapperSource],
       s2qObjects,
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", wrapperLto],
     ),
   )
@@ -307,7 +307,7 @@ export async function buildForkFixtures(
       ["-D_WAFFLE_FORK_PROFILE", "-O2", "-mllvm", "-wasm-enable-sjlj"],
       [singleSource, commandCwdObject, processObject, forkObject],
       ["-Wl,-mllvm,-wasm-enable-sjlj", "-lsetjmp"],
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-fork-legacy.wasm")],
     ),
   )
@@ -346,7 +346,7 @@ export async function buildForkFixtures(
       wasiSjljCompileFlags,
       [badJoinSource, commandCwdObject, processObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-fork-bad-join.wasm")],
     ),
   )
@@ -387,7 +387,7 @@ export async function buildForkFixtures(
       wasiSjljCompileFlags,
       [badHelperSource, commandCwdObject, processObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-fork-bad-helper-boundary.wasm")],
     ),
   )
@@ -420,7 +420,7 @@ export async function buildForkFixtures(
       wasiSjljCompileFlags,
       [badEhAllocaSource, commandCwdObject, processObject, forkObject],
       wasiSjljLinkFlags,
-      linkMem,
+      linkFlags,
       ["-o", join(ctx.root, "libc-fork-bad-eh-alloca.wasm")],
     ),
   )
@@ -475,10 +475,11 @@ async function verifyForkCompileAndLinkGuards(
   assert.notEqual(ehOnly.exitCode, 0, "Layer 1 must refuse -mexception-handling without SjLj")
   assert.match(ehOnly.stderr, /Waffle fork profile requires/)
 
+  const linkTarget = target.concat("--no-wasm-opt")
   // Layer 2a: valid SjLj object linked without waffle-fork.o fails with undefined __waffle_fork.
   const noForkObj = await ctx.capture(
     [clang].concat(
-      target,
+      linkTarget,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
       [source, commandCwdObject, processObject],
@@ -492,7 +493,7 @@ async function verifyForkCompileAndLinkGuards(
   // Layer 2b: linked with waffle-fork.o but without -lsetjmp fails with undefined __wasm_setjmp/__wasm_longjmp.
   const noSetjmpLib = await ctx.capture(
     [clang].concat(
-      target,
+      linkTarget,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
       [source, commandCwdObject, processObject, forkObject],
@@ -505,7 +506,7 @@ async function verifyForkCompileAndLinkGuards(
   // Layer 2c: -fwasm-exceptions without -mllvm -wasm-enable-sjlj fails link (unlowered setjmp).
   const fwasmNoSjlj = await ctx.capture(
     [clang].concat(
-      target,
+      linkTarget,
       ["-D_WAFFLE_FORK_PROFILE", "-fwasm-exceptions", "-O2"],
       [source, commandCwdObject, processObject, forkObject, "-lsetjmp"],
       ["-o", join(ctx.root, "l2c.wasm")],
@@ -524,7 +525,7 @@ async function verifyForkCompileAndLinkGuards(
     ]),
   )
   const ltoNoLinkSjlj = await ctx.capture(
-    [clang].concat(target, [
+    [clang].concat(linkTarget, [
       "-Oz",
       "-flto",
       ltoObj,

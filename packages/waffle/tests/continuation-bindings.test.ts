@@ -65,12 +65,16 @@ function describe(lanes: RelayLanes, pid: number) {
   return { request, attachment }
 }
 
-async function stageBindings(lanes: RelayLanes, kernel: LaneKernel, childContext: number) {
+async function stageBindings(lanes: RelayLanes, kernel: LaneKernel, childContextKey: number) {
   const { image, root } = makeS2a2OwnerEnv({ contextKey: lanes.identity.contextKey })
   const child = reserveForkChild(image.root)
   const job = directoryState(root).job
   const { request, attachment } = describe(lanes, root.pid)
-  Atomics.store(new Int32Array(image.root.vfsAllocator), IdentityCounter.NEXT_CONTEXT, childContext)
+  Atomics.store(
+    new Int32Array(image.root.vfsAllocator),
+    IdentityCounter.NEXT_CONTEXT,
+    childContextKey,
+  )
   const prepared = prepareSpawnResources(
     image,
     child.pid,
@@ -181,8 +185,8 @@ async function checkNextExec(lanes: RelayLanes, identity: VfsIdentity, child: De
   }
 }
 
-async function installFork(lanes: RelayLanes, kernel: LaneKernel, childContext: number) {
-  const { identity, transport } = await stageBindings(lanes, kernel, childContext)
+async function installFork(lanes: RelayLanes, kernel: LaneKernel, childContextKey: number) {
+  const { identity, transport } = await stageBindings(lanes, kernel, childContextKey)
   const fs = new VfsRuntimeClient(lanes.sharedFs.connect(identity))
   const child = new DescriptorTable()
   const chunks: string[] = []
@@ -214,7 +218,7 @@ test(
       const pipe = lanes.pipe()
       expect(parent.moveTo(pipe.read, 6)).toBe(true)
       await withForkLane(lanes.sharedFs, lanes.identity, (kernel, request) =>
-        installFork(lanes, kernel, request.childContext),
+        installFork(lanes, kernel, request.childContextKey),
       )
     })
   },

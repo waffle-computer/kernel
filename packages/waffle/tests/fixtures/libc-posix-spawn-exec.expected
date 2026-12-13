@@ -18,6 +18,8 @@ rel-run: sub1/chdir
 rel-run: sub1/spawnp-slash
 rel-run: sub1/empty-path
 rel-run: sub1/relbin
+lookup child: PATH=child-only
+lookup control: EACCES
 rel-spawnp-eacces: EACCES
 rel-run: sub2/fchdir
 rel-run: sub2/lead-empty

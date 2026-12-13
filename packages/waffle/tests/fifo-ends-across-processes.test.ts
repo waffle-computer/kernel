@@ -277,8 +277,8 @@ for (const crossing of Object.values(Crossing)) {
           expect(await c.run(RelayLaneOp.CLOEXEC, CHILD_FD)).toEqual({ errno: SUCCESS })
           // The exec clones the whole table, as a legacy exec does, and drops close-on-exec slots.
           const staged = await child.kernel.stageContext({
-            parentContext: child.identity.contextKey,
-            childContext: lanes.sharedFs.createIdentity().contextKey,
+            parentContextKey: child.identity.contextKey,
+            childContextKey: lanes.sharedFs.createIdentity().contextKey,
             sameTask: true,
           })
           const endpoints = staged.vfsEntries.filter(

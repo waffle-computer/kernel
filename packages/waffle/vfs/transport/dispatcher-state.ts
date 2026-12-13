@@ -1,5 +1,7 @@
+import type { FsContextTable } from "../kernel/process-table.js"
+import type { StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import type { CallerContext, OpenOptions } from "../types.js"
+import type { ContextKey, CallerContext, OpenOptions } from "../types.js"
 import { LaneDescriptors } from "./lane-descriptors.js"
 import type { AuthorityServer } from "./authority-lane.js"
 import { loadGrantRequirements, type GrantRequirement } from "./grant-requirements.js"
@@ -67,12 +69,11 @@ export interface AttachedLaneState {
   readonly park: Int32Array | undefined
   /** Set on an authority lane: it has no process binding and may only run authority opcodes. */
   readonly authority: AuthorityServer | undefined
-  readonly baseContext: number
+  stages?: StageCompletions
+  readonly baseContextKey: ContextKey
   readonly baseGeneration: bigint
-  readonly baseContextKey: bigint
-  context: number
   processGeneration: bigint
-  activeContextKey: bigint
+  activeContextKey: ContextKey
   readonly attachGeneration: number
   /** Only a managed secondary has a name here. Renames replace these immutable bytes. */
   comm?: Uint8Array
@@ -158,8 +159,9 @@ export function decodeWriteCount(
   }
   if (count > 0) return count
   // Ordinary empty writes must not wait behind a parked cursor or inode writer.
-  if (req.opcode === VfsOpcode.PWRITE || resource.kind !== OfdResourceKind.VFS) return undefined
-  return resource.file.control ? count : undefined
+  if (resource.kind !== OfdResourceKind.VFS) return undefined
+  if (resource.file.device?.writeEmpty) return count
+  return req.opcode === VfsOpcode.WRITE && resource.file.control ? count : undefined
 }
 
 function decodeOpenAccess(flags: number): OpenOptions["access"] {
@@ -215,9 +217,8 @@ export function idleLane(
   view: LaneView,
   port: MessagePort | undefined,
   authority: AuthorityServer | undefined,
-  context: number,
+  contextKey: ContextKey,
   processGeneration: bigint,
-  contextKey = 0n,
   attachGeneration = 0,
   park?: Int32Array,
 ): AttachedLaneState {
@@ -227,10 +228,8 @@ export function idleLane(
     park,
     authority,
     descriptors: new LaneDescriptors(view.ctrl),
-    baseContext: context,
-    baseGeneration: processGeneration,
     baseContextKey: contextKey,
-    context,
+    baseGeneration: processGeneration,
     processGeneration,
     activeContextKey: contextKey,
     attachGeneration,
@@ -256,6 +255,21 @@ export function isValidRequestIncarnation(state: AttachedLaneState, incarnation:
     state.lastIncarnation === AUTHORITY_INCARNATION_MAX &&
     incarnation === 1
   )
+}
+
+/** Bind cancellation to the selected context and only the lane's current request. */
+export function registerLaneCancellation(
+  table: FsContextTable,
+  state: AttachedLaneState,
+  contextKey: ContextKey,
+): () => void {
+  const { ctrl, laneId } = state.view
+  return table.registerThreadCancel(contextKey, laneId, () => {
+    if (!state.active || state.cancelController === undefined) return
+    if (Atomics.load(ctrl, WORD_REQUEST_INCARNATION) !== state.activeIncarnation) return
+    Atomics.store(ctrl, WORD_CANCEL, LaneCancel.REQUESTED)
+    interruptRequest(state)
+  })
 }
 
 /** Abort the lane's admitted request and wake it if it waits on a guest frame. */

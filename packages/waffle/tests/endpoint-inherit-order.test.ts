@@ -86,7 +86,7 @@ async function parentWithPipe(hooks: EndpointHoldHooks) {
   await engine.mount({ at: "/", driver: new TmpfsDriver({ rootMode: 0o755 }), type: "tmpfs" })
   const table = new FsContextTable(engine, { endpointHolds: hooks })
   const parent = table.createProcess({
-    context: PARENT,
+    contextKey: PARENT,
     caller: ROOT_CALLER,
     task: { taskPid: PARENT },
     slotTable: new SharedSlotTableWriter(new SharedArrayBuffer(slotTableByteLength(SLOT_CAPACITY))),
@@ -180,10 +180,10 @@ test("a fork child's exec reserves only the ends it keeps by slot", async () => 
   const { hooks, reservations, retired } = recordingHooks([])
   const { table, parent, write } = await parentWithPipe(hooks)
   const entered = table.enterForkChild(PARENT, parent.incarnation, CHILD, CHILD_PID, FORK_TAG)
-  const stage = (childContext: number, endpoints?: readonly number[]) =>
+  const stage = (childContextKey: number, endpoints?: readonly number[]) =>
     table.stageContext({
       parentContextKey: entered.childContextKey,
-      childContext,
+      childContextKey,
       sameTask: true,
       ...(endpoints === undefined ? {} : { endpointFds: endpoints }),
       port: 0,

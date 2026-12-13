@@ -18,8 +18,9 @@ export interface RelaySlot {
 export interface EndpointRelay {
   /** The slot a binding's handle holds now, or `undefined` once it holds none. */
   slotOf(handle: FileHandle): RelaySlot | undefined
-  tryRead(slot: RelaySlot, chunks: readonly Uint8Array[]): number
-  tryWrite(slot: RelaySlot, chunks: readonly Uint8Array[]): number
+  /** Undefined asks the caller to wait. Explicit tries always return a count or errno. */
+  read(slot: RelaySlot, chunks: readonly Uint8Array[], immediate: boolean): number | undefined
+  write(slot: RelaySlot, chunks: readonly Uint8Array[], immediate: boolean): number | undefined
   readiness(slot: RelaySlot): Readiness
   /** Whether the slot's kernel description is nonblocking (`O_NONBLOCK`). */
   nonBlocking(slot: RelaySlot): boolean

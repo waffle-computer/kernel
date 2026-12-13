@@ -234,23 +234,23 @@ test(
   "the kernel maps a cursor once and drops it once, on the description's last close",
   async () => {
     await withRelayLanes(async (lanes) => {
-      const { a, b, cursors, cursorRequests, releasedCursors, sharedFs, identity } = lanes
+      const { a, b, cells, cellRequests, releasedCells, sharedFs, identity } = lanes
       const fd = openPath(a, etc(SyntheticFile.RESOLV_CONF), SYNTHETIC_RIGHTS)
-      expect(cursors.size).toBe(1)
+      expect(cells.size).toBe(1)
       await b.run(RelayLaneOp.READ, fd, { count: 2 })
       const { fd: copy } = await b.run<{ fd: number }>(RelayLaneOp.DUP, fd)
       await b.run(RelayLaneOp.READ, copy, { count: 2 })
       await b.run(RelayLaneOp.TELL, copy)
-      expect(cursorRequests).toHaveLength(1)
+      expect(cellRequests).toHaveLength(1)
 
       expect(a.call("fd_close", fd)).toBe(0)
-      expect(releasedCursors).toEqual([])
+      expect(releasedCells).toEqual([])
       expect((await b.run<{ errno: number }>(RelayLaneOp.CLOSE, copy)).errno).toBe(0)
-      await eventually(() => releasedCursors.length, 1)
+      await eventually(() => releasedCells.length, 1)
       // A round trip after the release orders any second one before the check.
       await sharedFs.host.getProcessContext(identity.contextKey)
-      expect(releasedCursors).toEqual(cursorRequests)
-      expect(cursors.size).toBe(0)
+      expect(releasedCells).toEqual(cellRequests)
+      expect(cells.size).toBe(0)
     })
   },
   TEST_CAP_MS,
@@ -259,7 +259,7 @@ test(
 test(
   "a relayed operation that reaches the kernel before A's cursor post waits for it",
   async () => {
-    await withRelayLanes(async ({ a, b, holdNotices, cursorInstallers, identity }) => {
+    await withRelayLanes(async ({ a, b, holdNotices, cellInstallers, identity }) => {
       const text = syntheticFileText(SyntheticFile.HOSTS, a.fs.machineId)!
       const { deliver } = holdNotices()
       const fd = openPath(a, etc(SyntheticFile.HOSTS), SYNTHETIC_RIGHTS)
@@ -272,7 +272,7 @@ test(
       deliver()
       expect(await reply).toEqual({ errno: 0, text: text.slice(0, 4) })
       // The request names the context that installed the description: A's process.
-      expect(cursorInstallers).toEqual([identity.contextKey])
+      expect(cellInstallers).toEqual([identity.contextKey])
     })
   },
   TEST_CAP_MS,
@@ -309,16 +309,16 @@ for (const microseconds of [0, 150, 300, 600]) {
   test(
     `A's last close racing B's first cursor operation (${microseconds} µs in) settles it`,
     async () => {
-      await withRelayLanes(async ({ a, b, cursors, sharedFs, identity }) => {
+      await withRelayLanes(async ({ a, b, cells, sharedFs, identity }) => {
         const fd = openPath(a, etc(SyntheticFile.HOSTS), SYNTHETIC_RIGHTS)
         const reply = b.run<ReadResult>(RelayLaneOp.READ, fd, { count: 4 })
         await new Promise((resolve) => setTimeout(resolve, 0))
         spin(microseconds)
         expect(a.call("fd_close", fd)).toBe(0)
         expect([0, EBADF]).toContain((await reply).errno)
-        await eventually(() => cursors.size, 0)
+        await eventually(() => cells.size, 0)
         await sharedFs.host.getProcessContext(identity.contextKey)
-        expect(cursors.releasedEarly).toBe(0)
+        expect(cells.releasedEarly).toBe(0)
       })
     },
     TEST_CAP_MS,
@@ -329,20 +329,20 @@ test(
   "a read waiting for its cursor post survives last close and releases the cursor after the read",
   async () => {
     await withRelayLanes(async (lanes) => {
-      const { a, b, cursors, cursorRequests, releasedCursors, holdNotices } = lanes
+      const { a, b, cells, cellRequests, releasedCells, holdNotices } = lanes
       const text = syntheticFileText(SyntheticFile.HOSTS, a.fs.machineId)!
       const { deliver } = holdNotices()
       const fd = openPath(a, etc(SyntheticFile.HOSTS), SYNTHETIC_RIGHTS)
       const reply = b.run<ReadResult>(RelayLaneOp.READ, fd, { count: 4 })
-      await eventually(() => cursorRequests.length, 1)
+      await eventually(() => cellRequests.length, 1)
       expect(a.call("fd_close", fd)).toBe(0)
-      expect(releasedCursors).toEqual([])
+      expect(releasedCells).toEqual([])
       deliver()
       expect(await reply).toEqual({ errno: 0, text: text.slice(0, 4) })
-      await eventually(() => releasedCursors.length, 1)
-      expect(releasedCursors).toEqual(cursorRequests)
-      expect(cursors.size).toBe(0)
-      expect(cursors.releasedEarly).toBe(0)
+      await eventually(() => releasedCells.length, 1)
+      expect(releasedCells).toEqual(cellRequests)
+      expect(cells.size).toBe(0)
+      expect(cells.releasedEarly).toBe(0)
     })
   },
   TEST_CAP_MS,
@@ -351,14 +351,14 @@ test(
 test(
   "B's first operation after A's root retired with the cell fails EIO: no image is left to post it",
   async () => {
-    await withRelayLanes(async ({ a, b, cursors, releasedCursors }) => {
+    await withRelayLanes(async ({ a, b, cells, releasedCells }) => {
       const fd = openPath(a, etc(SyntheticFile.HOSTS), SYNTHETIC_RIGHTS)
-      cursors.rootRetired(LANES_ROOT)
+      cells.rootRetired(LANES_ROOT)
       expect((await b.run<ReadResult>(RelayLaneOp.READ, fd, { count: 4 })).errno).toBe(EIO)
       // The root's exit closes its descriptions; here A closes the last one.
       expect(a.call("fd_close", fd)).toBe(0)
-      await eventually(() => releasedCursors.length, 1)
-      expect(cursors.size).toBe(0)
+      await eventually(() => releasedCells.length, 1)
+      expect(cells.size).toBe(0)
     })
   },
   TEST_CAP_MS,
@@ -367,7 +367,7 @@ test(
 test(
   "B's operation on a cell whose post was lost fails EIO, and A's own reads go on",
   async () => {
-    await withRelayLanes(async ({ a, b, cursors, holdNotices }) => {
+    await withRelayLanes(async ({ a, b, cells, holdNotices }) => {
       const text = syntheticFileText(SyntheticFile.HOSTS, a.fs.machineId)!
       const { lose } = holdNotices()
       const fd = openPath(a, etc(SyntheticFile.HOSTS), SYNTHETIC_RIGHTS)
@@ -383,7 +383,7 @@ test(
       expect((await b.run<ReadResult>(RelayLaneOp.READ, fd, { count: 4 })).errno).toBe(EIO)
       expect(readText(a, fd, 4)).toEqual({ errno: 0, text: text.slice(0, 4) })
       expect(a.call("fd_close", fd)).toBe(0)
-      expect(cursors.size).toBe(0)
+      expect(cells.size).toBe(0)
     })
   },
   TEST_CAP_MS,
@@ -395,14 +395,14 @@ const KERNEL_RESERVED_FD = 1000
 test(
   "an install the kernel refuses withdraws the cursor A posted for it",
   async () => {
-    await withRelayLanes(async ({ a, cursors, postedCursors }) => {
+    await withRelayLanes(async ({ a, cells, postedCells }) => {
       const text = syntheticFileText(SyntheticFile.HOSTS, a.fs.machineId)!
       const description = new OpenDescription(createSyntheticFile(SyntheticFile.HOSTS, text))
       reserveSlot(a.fs.client, KERNEL_RESERVED_FD)
       const rights = { rightsBase: SYNTHETIC_RIGHTS, rightsInheriting: 0n }
       expect(() => a.wasi.descriptors.addAt(KERNEL_RESERVED_FD, description, rights)).toThrow()
-      expect(postedCursors).toHaveLength(1)
-      expect(cursors.size).toBe(0)
+      expect(postedCells).toHaveLength(1)
+      expect(cells.size).toBe(0)
     })
   },
   TEST_CAP_MS,

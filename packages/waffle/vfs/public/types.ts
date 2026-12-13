@@ -56,6 +56,16 @@ export type MountSpec = { readonly createMountPoint?: boolean } & (
       readonly noexec?: boolean
       readonly nodev?: boolean
     }
+  | {
+      readonly at: BytePath
+      /** One non-root Linux directory per kernel, available through nodeWorkers(). */
+      readonly type: "host"
+      readonly hostPath: string
+      readonly readOnly?: boolean
+      readonly noexec?: boolean
+      readonly crossMounts?: boolean
+      readonly owner?: { readonly uid: number; readonly gid: number }
+    }
   | { readonly at: BytePath; readonly type: "procfs" }
   | { readonly at: BytePath; readonly type: "devfs" }
 )

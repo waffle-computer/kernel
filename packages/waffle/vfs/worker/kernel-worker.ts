@@ -17,6 +17,7 @@ import { RuntimeViewHost } from "../ownership/runtime-view.js"
 import { ProcfsDriver } from "../procfs.js"
 import { ProcfsSource } from "../kernel/procfs-source.js"
 import { workerClock } from "../kernel/kernel-clock.js"
+import { checkHostMounts, type HostMounts } from "./host-mount.js"
 import { kernelProcfsSystem, validateKernelMemory } from "./kernel-procfs-system.js"
 import {
   PublicRootedHandle,
@@ -36,6 +37,7 @@ import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
 import {
+  type ContextKey,
   DEFAULT_GUEST_GID,
   DEFAULT_GUEST_UID,
   ROOT_CALLER,
@@ -51,7 +53,7 @@ import {
   StorageBackend,
 } from "../types.js"
 import { ExecutableLeaseTable } from "./executable-leases.js"
-import { KernelCursors } from "./kernel-cursors.js"
+import { KernelCells } from "./kernel-cells.js"
 import { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
 import { PageRequests } from "./page-request.js"
 import type { ExtentDisk } from "../diskfs/disk.js"
@@ -174,6 +176,7 @@ function bytePathText(path: BytePath): string {
 
 /** Strategies a kernel host resolves once, at construction. */
 export interface KernelWorkerHostOptions {
+  readonly hostDirectories?: () => HostMounts
   /** Construct the single engine that owns this host's mounts. */
   readonly createEngine?: (tmpfsBudget: TmpfsBudget) => VfsEngine
   /**
@@ -190,13 +193,14 @@ export interface KernelWorkerHostOptions {
  * (isolating OPFS sync access handles inside sibling `opfs-io-worker.ts`).
  */
 export class VfsKernelWorkerHost {
+  private readonly hostDirectories: HostMounts | undefined
   private readonly engine: VfsEngine
   private readonly supervisor: LaneSupervisor
   private readonly pinRegistry: PinWordRegistry
   private readonly processTable: FsContextTable
   private readonly dispatcher: VfsKernelDispatcher
   private readonly socketScopes: SocketScopeRegistry
-  private readonly ttyTables = new Map<number, TtyTableView>()
+  private readonly ttyTables = new Map<ContextKey, TtyTableView>()
   private readonly procfs: ProcfsSource
   private devfsBootTimeNs = BigInt(Date.now()) * 1_000_000n
   private readonly socketReservations: SocketReservationTracker
@@ -257,18 +261,20 @@ export class VfsKernelWorkerHost {
   )
   /** `ENDPOINT_IO`'s server: each part loads on the first operation that reaches it. */
   private readonly endpointRelay: EndpointRelayServer = {
+    flags: async (target) => (await this.cells.server()).flags(target),
     serve: async (target, op, request, arg, reply) => {
       if (target.kind === RelayTargetKind.CURSOR) {
-        return (await this.cursors.server()).serve(target, op, request, arg)
+        return (await this.cells.server()).serve(target, op, request, arg)
       }
       return (await this.endpointHolds.server()).serve(target, op, request, Number(arg), reply)
     },
   }
-  /** The synthetic-file cursors lanes post to the page, which the kernel relays on request. */
-  private readonly cursors = new KernelCursors(() => this.emitEvent, this.page)
+  /** The description cells lanes post to the page, which the kernel relays on request. */
+  private readonly cells = new KernelCells(() => this.emitEvent, this.page)
 
   constructor(emitEvent?: KernelEventSink, options: KernelWorkerHostOptions = {}) {
     this.emitEvent = emitEvent
+    this.hostDirectories = options.hostDirectories?.()
     const join = () => this.joinAdmittedWork()
     const joinAdmitted = options.joinAdmitted
     this.joinAdmitted = joinAdmitted ? () => joinAdmitted(join) : join
@@ -284,7 +290,7 @@ export class VfsKernelWorkerHost {
     }
     const onLastRef = (drop: LastRefDrop) => {
       if (this.disposed) return
-      if (drop.cursor !== undefined) this.cursors.ended(drop.descriptionId, drop.cursor)
+      if (drop.cellId !== undefined) this.cells.ended(drop.descriptionId, drop.cellId)
       if (drop.kind !== OfdResourceKind.SOCKET_END) return
       this.postSocketDrop("last-ref-drop", drop)
     }
@@ -298,12 +304,12 @@ export class VfsKernelWorkerHost {
       fifoPipes: () => this.endpointHolds.fifoPipes(),
       // A terminal table belongs to a context, so an exec predecessor's late retirement drops
       // only its own entry, never its successor's.
-      onContextInherited: (sourceContext, childContext) => {
-        const parentTable = this.ttyTables.get(sourceContext)
-        if (parentTable) this.ttyTables.set(childContext, parentTable)
+      onContextInherited: (sourceContextKey, childContextKey) => {
+        const parentTable = this.ttyTables.get(sourceContextKey)
+        if (parentTable) this.ttyTables.set(childContextKey, parentTable)
       },
-      onContextRetired: (context) => {
-        this.ttyTables.delete(context)
+      onContextRetired: (contextKey) => {
+        this.ttyTables.delete(contextKey)
       },
     })
     this.executableLeases = new ExecutableLeaseTable(
@@ -500,7 +506,7 @@ export class VfsKernelWorkerHost {
   private async dispatchHostRequest(req: HostRequest): Promise<HandledRequest> {
     switch (req.type) {
       case KernelRequestType.ADMIT_LANE:
-        return this.admitLane(req.id, req.context, req.caller)
+        return this.admitLane(req.id, req.contextKey, req.caller)
       case KernelRequestType.SERVE_KERNEL_ENDPOINTS:
         this.endpointHolds.serve()
         return ok(req.id)
@@ -511,7 +517,7 @@ export class VfsKernelWorkerHost {
           registered = true
           const caller: CallerContext = {
             ...(req.caller ?? HOST_CREATE_CALLER),
-            contextKey: req.context,
+            contextKey: req.contextKey,
           }
           const opts = {
             caller,
@@ -535,7 +541,7 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.INIT_PROCESS_CWD: {
         const caller: CallerContext = {
           ...(req.caller ?? HOST_CREATE_CALLER),
-          contextKey: req.context,
+          contextKey: req.contextKey,
         }
         return ok(req.id, await this.spawns.handle({ ...req, caller }, 0))
       }
@@ -544,7 +550,7 @@ export class VfsKernelWorkerHost {
         return ok(req.id, await this.spawns.handle(req, 0))
       case KernelRequestType.RESERVE_EXEC: {
         const result = await this.spawns.handle(req, 0)
-        return ok(req.id, result, () => this.processTable.exitProcess(req.childContext))
+        return ok(req.id, result, () => this.processTable.exitProcess(req.childContextKey))
       }
       case KernelRequestType.POPULATE_EXEC:
       case KernelRequestType.ATTACH_SPAWNED_LANE:
@@ -553,10 +559,13 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.FENCE_SPAWN_LANE:
         return ok(req.id, await this.spawns.handle(req, 0))
       case KernelRequestType.SET_TTY_TABLE:
-        if (req.buffer && !this.processTable.isRetired(req.context)) {
-          this.ttyTables.set(req.context, ensureTtyTableBootTime(req.buffer, this.devfsBootTimeNs))
+        if (req.buffer && !this.processTable.isRetired(req.contextKey)) {
+          this.ttyTables.set(
+            req.contextKey,
+            ensureTtyTableBootTime(req.buffer, this.devfsBootTimeNs),
+          )
         } else {
-          this.ttyTables.delete(req.context)
+          this.ttyTables.delete(req.contextKey)
         }
         return { response: { id: req.id, ok: true } }
       case KernelRequestType.SET_PROCESS_DIRECTORY:
@@ -565,7 +574,7 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.EXIT_PROCESS:
         await this.spawns.handle(req, 0)
         // The acknowledgement proves no request of the process can still write its lanes.
-        await this.dispatcher.processExitSettled(req.context)
+        await this.dispatcher.processExitSettled(req.contextKey)
         return { response: { id: req.id, ok: true } }
       case KernelRequestType.ATTACH_AUTHORITY_LANE:
         await this.spawns.handle(req, 0)
@@ -716,7 +725,11 @@ export class VfsKernelWorkerHost {
       at: bytePathText(spec.at),
       ...(spec.createMountPoint !== undefined ? { createMountPoint: spec.createMountPoint } : {}),
     }
-    if (spec.type !== DriverKind.DISKFS) return this.mountOne({ ...spec, ...base }, this.config)
+    if (spec.type !== DriverKind.DISKFS) {
+      const mount = { ...spec, ...base }
+      checkHostMounts([mount], this.hostDirectories)
+      return this.mountOne(mount, this.config)
+    }
     return this.mountDiskfs(
       {
         ...base,
@@ -872,6 +885,7 @@ export class VfsKernelWorkerHost {
     if (config.tmpfsBytes !== undefined) this.tmpfsBudget = new TmpfsBudget(config.tmpfsBytes)
     validateKernelMemory(config)
     const mounts = config.mounts
+    checkHostMounts(mounts, this.hostDirectories)
     for (const spec of mounts) {
       if (spec.type === DriverKind.DISKFS) diskWorkspaceId(spec)
     }
@@ -884,10 +898,16 @@ export class VfsKernelWorkerHost {
       }
       if (this.startupLoss) throw this.startupLoss
     } catch (error) {
-      if (!this.startupLoss) throw error
-      // A lost OPFS I/O Worker ends startup: every workspace it mounted lets go now.
-      await closeDisks(this.mountedDisks, this.retiringDisks)
-      throw this.startupLoss
+      const failure = this.startupLoss ?? error
+      if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
+      try {
+        await this.retireHostMounts()
+      } catch (cleanup) {
+        const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
+        if (isVfsErrnoError(failure)) throw new VfsErrnoError(failure.errno, message)
+        throw new AggregateError([failure, cleanup], message)
+      }
+      throw failure
     }
     this.initialized = true
   }
@@ -930,7 +950,18 @@ export class VfsKernelWorkerHost {
         createMountPoint: spec.createMountPoint ?? true,
       })
     }
-    return this.mountDiskfs(spec, config)
+    if (spec.type === DriverKind.HOST) {
+      return this.hostDirectories!.mount(this.engine, spec, this.lifetime.signal)
+    }
+    if (spec.type === DriverKind.DISKFS) return this.mountDiskfs(spec, config)
+    throw new VfsErrnoError(Errno.EINVAL, "Unknown mount type")
+  }
+
+  private async retireHostMounts(): Promise<void> {
+    if (!this.hostDirectories) return
+    await this.engine.retireHostMounts()
+    // A watch can drop the last detached reference before retirement sees the node.
+    await this.hostDirectories.drain()
   }
 
   private async mountDiskfs(
@@ -1211,10 +1242,10 @@ export class VfsKernelWorkerHost {
 
   private admitLane(
     reqId: number,
-    context: number,
-    caller: CallerContext = { ...HOST_CREATE_CALLER, contextKey: context },
+    contextKey: ContextKey,
+    caller: CallerContext = { ...HOST_CREATE_CALLER, contextKey },
   ): HandledRequest {
-    const laneCaller: CallerContext = { ...caller, contextKey: context }
+    const laneCaller: CallerContext = { ...caller, contextKey }
     const admitted = this.supervisor.admitLane()
     const channel = new MessageChannel()
     this.dispatcher.attachLane(admitted.view, channel.port1, { caller: laneCaller })
@@ -1224,7 +1255,7 @@ export class VfsKernelWorkerHost {
         ok: true,
         result: {
           laneId: admitted.view.laneId,
-          context,
+          contextKey,
           sab: admitted.view.sab,
           doorbellPort: channel.port2,
           ownerEpoch: admitted.ownerEpoch,
@@ -1616,6 +1647,7 @@ export class VfsKernelWorkerHost {
     this.procfs.clear()
     // A runtime taken over already committed and closed every disk.
     if (this.initialized && !this.takeover?.takenOver) await attempt(() => this.engine.syncAll())
+    await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
     for (const worker of this.ioWorkers.splice(0)) {
       worker.terminate()
@@ -1626,10 +1658,13 @@ export class VfsKernelWorkerHost {
 }
 
 /** Attach a `VfsKernelWorkerHost` to a Web Worker global scope or `MessagePort`. */
-export function installVfsKernelWorker(scope: WorkerMessageScope): VfsKernelWorkerHost {
+export function installVfsKernelWorker(
+  scope: WorkerMessageScope,
+  options?: KernelWorkerHostOptions,
+): VfsKernelWorkerHost {
   const host = new VfsKernelWorkerHost((event, transfer) => {
     scope.postMessage(event, transfer ?? [])
-  })
+  }, options)
   const post = (response: KernelWorkerResponse, transfer?: Transferable[]) => {
     scope.postMessage(response, transfer ?? [])
   }

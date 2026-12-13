@@ -303,11 +303,15 @@ libc's `poll` joins the events of one `pollfd` and masks them to the requested e
 does. A failed event is marked too: a closed descriptor is `NVAL` and one without the poll right is
 `ERR`.
 
-- A pipe or FIFO reports its whole state as Linux's `pipe_poll` computes it, for the ends its
-  rights open, whichever direction was subscribed. A reading end is `IN` while bytes are queued
-  and `HUP` once no writer is left. A writing end is `OUT` while the buffer has room and `ERR` once
-  no reader is left. A `Stream` with `kind: "pipe"` reports its queued bytes in `Readiness.nbytes`;
-  one that leaves it out reads as drained once its writers close.
+- A pipe or FIFO reports its whole state as Linux's `pipe_poll` computes it, whichever direction
+  was subscribed. A reading end reports `IN` while bytes are queued and `HUP` once no writer is
+  left. A writing end reports `OUT` while the buffer has room and `ERR` once no reader is left.
+  The Preview 1 hangup bit remains set on reader loss.
+  Without `FileSystem.descriptorControl`, stdio has both read and write rights. A `PipeEndpoint`
+  writer supplies its own `Readiness.poll` when the last reader closes. Custom pipe streams
+  should also supply this field when the descriptor rights do not identify the open end.
+  A `Stream` with `kind: "pipe"` reports its queued bytes in `Readiness.nbytes`. One that
+  omits it reads as drained once its writers close.
 - A pseudoterminal end reports its whole state as `n_tty_poll` computes it. The master is `IN`
   while the slave's output waits, `OUT` while its input has room, with or without a slave, and
   `HUP` once the last slave closed. A slave whose master closed is `IN | OUT | ERR | HUP`, as
@@ -424,6 +428,14 @@ runtime_proc.fill_stdio(fd: i32) -> i32
 Flag bit 0 is close-on-exec. `runtime_proc.pipe(out_ptr)` is `pipe2(out_ptr, 0)`, and
 `runtime_proc.dup(fd)` creates a binding without the flag. `pipe2` sets the flag on both ends
 before it returns. Other `pipe2` flag bits return `-EINVAL` (`-28`).
+
+On an anonymous pipe, `O_NONBLOCK` belongs to the open description of one end.
+A change through `fcntl(F_SETFL)` or Preview 1 `fd_fdstat_set_flags` affects subsequent
+calls through every duplicate and thread sharing that description. The other end keeps
+its own flags. An empty read with a writer open or a write that cannot make progress on
+a full pipe returns `EAGAIN` while the flag is set. Clearing it restores blocking for
+subsequent calls. Each descriptor still needs its own `FD_FDSTAT_SET_FLAGS` right to
+change the flag.
 
 A process holds at most 4096 descriptors, numbered 0 to 4095: the kernel allocates every number
 below that limit and keeps the numbers above it for the runtime's own descriptors, which guest
@@ -784,6 +796,10 @@ applies its explicit `cwd` and descriptor bindings.
   `O_CREAT` of a name ending in `/` is `-EISDIR` once its parents resolve. Empty pathnames
   in `open` or `chdir` fail with `-ENOENT` at action execution time. Leaving a named preopen
   behind an empty slot `>= 3` returns `-EINVAL`.
+  A FIFO open uses the same partner and nonblocking rules as `path_open`. Later actions wait
+  for it to finish. A failed spawn leaves earlier filesystem changes such as newly created
+  files in place. Once the owner claims the spawn, handled signals and job stops wait until
+  it settles. Retiring the caller cancels the pending spawn without repeating any actions.
 - `searchPath`: optional colon-delimited `PATH` string (rejected on `exec` and rejected with
   `-EINVAL` when `executable` contains `/`) instructing executable admission to resolve a bare
   `executable` name against `searchPath` at the child's final retained working directory after
@@ -854,7 +870,9 @@ group's sole launched member. Reserved or retained members and unresolved same-d
 spawn or adapter acquisitions cause precommit `-ENOTSUP`. The owner orders this check
 against concurrent spawn intents and closes the group to later joins in one synchronous
 transition, after target lookup and before signal reset. It never cancels an earlier join
-or waits for a child to finish to make the caller eligible.
+or waits for a child to finish to make the caller eligible. Unlike Linux, Waffle can refuse
+such a replacement for the entire time an unrelated sibling in the same root waits for a
+FIFO in a spawn action. Other roots can still replace their images.
 
 The host target retains the exact program and launcher registration through lookup and
 source stop. Guest JSON, environment, module contents, paths and adapter names supply no
@@ -1986,7 +2004,7 @@ until it. Kind 7 is `-EINVAL` in a process that is not a group member.
 
 The network helper performs injected `fetch` operations and writes responses to a shared ring. The host side exposes nonblocking handles and preview HTTP framing. Preview routing and service-worker registration are consumer policies; Waffle exports the routing and protocol services without choosing a URL scope.
 
-Shared hosts also carry pathname stream sockets through `listenPath` and `connectPath`. Their wire requests are `unix-listen`, `unix-connect` and the acknowledged `unix-close`, answered in the same 12-byte reply cell with a WASI errno on failure. Socket nodes report Preview1 filetype 6 (`SOCKET_STREAM`). See [Unix-domain stream sockets](unix-sockets.md).
+Shared hosts also carry pathname and abstract Unix stream sockets through `listenPath` and `connectPath`. The helper acknowledges `unix-listen`, `unix-connect`, `unix-shutdown-read` and `unix-close` through the same 12-byte reply cell. Socket nodes report Preview1 filetype 6 (`SOCKET_STREAM`). See [Unix-domain stream sockets](unix-sockets.md).
 
 ### Outbound connector
 
@@ -2006,17 +2024,26 @@ The helper limits unread inbound bytes and unsettled outbound writes to 1 MiB pe
 Target EOF is `Kind.End` and does not prevent guest writes. Shutdown closes only the local write
 side, while full close closes the write side gracefully and cancels reads.
 
-### Loopback TCP close
+### Loopback stream read counts
 
-Shared hosts pass a four-byte `read` cell with `tcp-connect` and `tcp-accept`. The guest's control
-grant pays for it. Both requests wait for the helper to register the cell before the guest can
-read. The guest publishes the number of bytes it read before returning each read. The helper
-compares that count with the bytes it delivered, even if the guest exits before the last
-`tcp-read` credit reaches the helper.
+Shared hosts pass a four-byte `read` cell with loopback `tcp-connect`, `unix-connect` and both
+families' `tcp-accept` requests. The guest's control grant pays for it. The helper counts deliveries
+from the moment the connection opens, including data sent before accept. Connect and accept wait
+for the helper to register the cell before the guest can read. The guest updates the count
+before each read returns. The helper compares that count with the bytes it delivered, even if
+the guest exits before the last `tcp-read` credit reaches the helper.
 
 Both counts wrap modulo 2³¹. The 1 MiB receive window keeps the gap smaller than a full turn.
 Once `SHUT_RD` drops a byte, the guest stores −1 permanently. Returning credit for discarded
 bytes can then let the sender run through any number of turns without hiding an unread byte.
+
+On a Unix stream, `SHUT_RD` waits for the helper to stop the peer's writes
+(`unix-shutdown-read`). Later writes fail with `EPIPE` and add no unread bytes.
+The reverse direction stays open. Closing with unread bytes resets the peer. Its writes fail
+with `EPIPE` and leave `ECONNRESET` for one read after any queued bytes. Later reads return EOF.
+A fully drained close goes straight to EOF after the queued bytes.
+
+### Loopback TCP close
 
 A listener close or helper disposal resets every unaccepted TCP connection, even with no data.
 A connection stays unaccepted until the helper registers the accept. On an established connection,
@@ -2388,8 +2415,9 @@ signal ends a waiting open with `EINTR`, or restarts it when every handler is `S
 job stop stops the process while its open waits. Exec, spawn and fork carry the end by its kernel
 slot, as one open file description. The descriptor is a pipe end: `fd_filestat_get` reports the
 FIFO's inode, and seeking fails with `ESPIPE`. Its `O_NONBLOCK` belongs to the open file
-description, as on Linux: `fd_fdstat_set_flags` on one descriptor changes it for every duplicate. A runtime without a page that makes pipes, and any
-open path other than `path_open`, refuses a FIFO with `ENOTSUP`. As on Linux, `O_TRUNC` does not
+description, as on Linux: `fd_fdstat_set_flags` on one descriptor changes it for every duplicate.
+Only `path_open` and spawn file actions can open a FIFO by name. Making the backing pipe
+requires a page that serves pipes. Other open paths return `ENOTSUP`. As on Linux, `O_TRUNC` does not
 truncate a FIFO, and truncating one by name fails with `EINVAL` before any permission check,
 without opening it. A read-only mount never refuses a FIFO open with `EROFS`, because, as on
 Linux, it refuses writes to files, directories and links only.
@@ -2454,8 +2482,16 @@ device 0, which no filesystem takes, so they never match a file. Linux instead g
 devices on its own pipe and socket filesystems.
 
 Every devfs device, such as `/dev/null`, `/dev/zero`, `/dev/urandom` or a terminal, reports
-filetype 2 (`CHARACTER_DEVICE`) in `fd_filestat_get`, `path_filestat_get` and its directory entry,
-from the main thread and from a thread alike.
+filetype 2 (`CHARACTER_DEVICE`) in `fd_fdstat_get`, `fd_filestat_get`, `path_filestat_get` and its
+directory entry. Duplicates, sibling threads and processes that inherit the descriptor see the same
+type. The device type alone does not make a descriptor a terminal.
+
+With the required rights, `fd_seek` and `fd_tell` on `/dev/null`, `/dev/zero` and `/dev/full`
+return position zero. A seek accepts a signed offset with any valid origin. An invalid origin
+returns `EINVAL`. Both `write` and `pwrite` to `/dev/full` fail with `ENOSPC` even for zero
+bytes. Preview 1 represents a zero-byte call with one empty vector. With no vectors or
+several empty vectors, `fd_write` and `fd_pwrite` on this device return zero bytes without
+calling the driver.
 
 Every VFS inode sets bit 2 (`FILESTAT_EXT_BLOCKS`) with its 512-byte block count (0 for empty
 regular files and non-regular VFS inodes). A descriptor with no inode, such as a pipe, terminal
@@ -2664,13 +2700,20 @@ checks run in Linux `pread64(2)`'s and `pwrite64(2)`'s order:
   rights check with no Linux counterpart; a pipe never holds `RIGHT_FD_SEEK`.
 - A negative offset returns `EINVAL` (`28`). The offset is a `u64` passed as an `i64`, so one of
   2^63 or more arrives negative and counts as negative.
-- Then the descriptor's kind: a directory returns `EISDIR` (`31`), a write to a synthetic `/etc`
-  file `EACCES` (`2`), and any other descriptor that is not a regular file `ESPIPE` (`70`). A
-  synthetic `/etc` file reads like a regular file.
+- A directory returns `EISDIR` (`31`). A synthetic `/etc` file reads like a regular file and
+  rejects writes with `EACCES` (`2`). The synthetic null stream supports positional I/O.
+  Other streams return `ESPIPE` (`70`). Kernel-backed devices such as `/dev/full` support
+  positional I/O through the file path.
 - Offsets above 2^53−1 (`Number.MAX_SAFE_INTEGER`), the largest file offset the runtime holds,
   are past the end of any file. A read there returns 0 bytes, as Linux's read past `s_maxbytes`
   does. A write returns `EFBIG` (`22`), as `fd_allocate` and `fd_filestat_set_size` do for a size
   past the same bound.
+
+At any supported offset, `fd_pread` on the synthetic null device returns zero bytes and
+leaves the destination untouched. `fd_pwrite` discards the bytes and reports the total
+length of the vectors, including zero for an empty write. Both calls check the same guest
+memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
+sibling threads.
 
 ## Advisory file locks
 

@@ -1,3 +1,4 @@
+import type { ContextKey } from "../types.js"
 import { FilesystemError } from "../../core/filesystem.js"
 import type { RuntimeReservations } from "../../memory/reservations.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
@@ -35,7 +36,7 @@ export interface AuthoritySpawnLane {
 
 interface LaneParkEntry {
   readonly laneId: number
-  readonly context: number
+  readonly contextKey: ContextKey
   readonly view: Int32Array
   readonly hold: ParkHoldHandle
 }
@@ -56,7 +57,7 @@ export class SharedFsParkRegistry {
   }
 
   contextFor(laneId: number): number | undefined {
-    return this.laneParks.get(laneId)?.context
+    return this.laneParks.get(laneId)?.contextKey
   }
 
   private allEntries(): LaneParkEntry[] {
@@ -67,14 +68,14 @@ export class SharedFsParkRegistry {
     for (const park of this.allEntries()) park.hold.expose()
   }
 
-  exposeProcess(context: number): void {
+  exposeProcess(contextKey: ContextKey): void {
     for (const park of this.allEntries()) {
-      if (park.context === context) park.hold.expose()
+      if (park.contextKey === contextKey) park.hold.expose()
     }
   }
 
   postingPark(
-    context: number,
+    contextKey: ContextKey,
     laneId: number,
     park: ParkHoldHandle | undefined,
     accepting: boolean,
@@ -94,7 +95,7 @@ export class SharedFsParkRegistry {
     }
     if (exposed) park.expose()
     if (previous) this.retainedParks.add(previous)
-    this.laneParks.set(laneId, { laneId, context, view: new Int32Array(park.sab), hold: park })
+    this.laneParks.set(laneId, { laneId, contextKey, view: new Int32Array(park.sab), hold: park })
     return { sab: park.sab, replaced: previous }
   }
 
@@ -146,14 +147,14 @@ export class SharedFsParkRegistry {
     })
   }
 
-  releaseForContext(context: number): void {
+  releaseForContext(contextKey: ContextKey): void {
     for (const [laneId, entry] of Array.from(this.laneParks.entries())) {
-      if (entry.context !== context) continue
+      if (entry.contextKey !== contextKey) continue
       this.laneParks.delete(laneId)
       entry.hold.release()
     }
     for (const entry of Array.from(this.retainedParks)) {
-      if (entry.context !== context) continue
+      if (entry.contextKey !== contextKey) continue
       this.retainedParks.delete(entry)
       entry.hold.release()
     }
@@ -357,17 +358,17 @@ export class AuthorityLanePool {
 
 /** Tracks sibling (thread) VFS lanes per process id for `SharedFilesystem`. */
 export class SiblingLaneMap {
-  private readonly byContext = new Map<number, Map<number, VfsIdentity>>()
+  private readonly byContext = new Map<ContextKey, Map<number, VfsIdentity>>()
 
   get size(): number {
     return this.byContext.size
   }
 
-  add(context: number, sibling: VfsIdentity): void {
-    let lanes = this.byContext.get(context)
+  add(contextKey: ContextKey, sibling: VfsIdentity): void {
+    let lanes = this.byContext.get(contextKey)
     if (!lanes) {
       lanes = new Map()
-      this.byContext.set(context, lanes)
+      this.byContext.set(contextKey, lanes)
     }
     lanes.set(sibling.laneId, sibling)
   }
@@ -380,16 +381,16 @@ export class SiblingLaneMap {
     return retained
   }
 
-  takeAll(context: number, parks: SharedFsParkRegistry): VfsIdentity[] {
-    const lanes = this.byContext.get(context)
-    this.byContext.delete(context)
+  takeAll(contextKey: ContextKey, parks: SharedFsParkRegistry): VfsIdentity[] {
+    const lanes = this.byContext.get(contextKey)
+    this.byContext.delete(contextKey)
     const taken = Array.from(lanes?.values() ?? [])
     for (const sibling of taken) wakeVfsLaneLost(sibling, parks.viewFor(sibling.laneId))
     return taken
   }
 
-  wakeContext(context: number, parks: SharedFsParkRegistry): void {
-    for (const sibling of this.byContext.get(context)?.values() ?? []) {
+  wakeContext(contextKey: ContextKey, parks: SharedFsParkRegistry): void {
+    for (const sibling of this.byContext.get(contextKey)?.values() ?? []) {
       wakeVfsLaneLost(sibling, parks.viewFor(sibling.laneId))
     }
   }

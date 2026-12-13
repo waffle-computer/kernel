@@ -102,7 +102,7 @@ describe("VFS core: mounts, paths, permissions, OFDs, locks, virtual drivers, wa
       sid: 1,
       state: "R",
       zombie: false,
-      image: 1n,
+      image: 1,
       comm,
       cmdline: new Uint8Array(0),
       started: 0,
@@ -164,7 +164,7 @@ describe("VFS core: mounts, paths, permissions, OFDs, locks, virtual drivers, wa
           sid: 1,
           state: "R",
           zombie: false,
-          image: 7n,
+          image: 7,
           comm: enc.encode("app"),
           cmdline: enc.encode("app\0--flag\0"),
           started: 0,
@@ -661,7 +661,7 @@ describe("VFS core: mounts, paths, permissions, OFDs, locks, virtual drivers, wa
     const exeF = await root.open("bin.wasm", { access: "write", create: true, mode: 0o755 })
     await exeF.write(enc.encode("KEEP-ME"))
     await exeF.close()
-    let procImage = 1n
+    let procImage = 1
     let procGone = false
     let procCmd = enc.encode("first-proc\0")
     const procDriver = new ProcfsDriver(
@@ -710,7 +710,7 @@ describe("VFS core: mounts, paths, permissions, OFDs, locks, virtual drivers, wa
     )
     expect(dec.decode((await root.readFile("bin.wasm")).bytes)).toBe("KEEP-ME")
     const cmdFd = await vfs.openPath("/proc2/99/cmdline", { access: "read" }, c99)
-    procImage = 2n
+    procImage = 2
     procCmd = enc.encode("second-proc\0")
     expect(dec.decode(await readAllBytes(cmdFd))).toBe("second-proc\0")
     procGone = true
@@ -827,7 +827,7 @@ describe("VFS core: mounts, paths, permissions, OFDs, locks, virtual drivers, wa
                 sid: 1,
                 state: "R",
                 zombie: false,
-                image: BigInt(pid),
+                image: pid,
                 comm: enc.encode(`p${pid}`),
                 cmdline: enc.encode(`p${pid}`),
                 exePath: enc.encode("/bin/p"),

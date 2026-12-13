@@ -1,3 +1,8 @@
+import {
+  CellKind,
+  type CellPublisher,
+  type DescriptionCell,
+} from "../../core/relay/description-cell.js"
 import { allocateSharedControl } from "../../memory/allocator.js"
 import {
   arrayAppend,
@@ -17,9 +22,8 @@ import {
   weakMapHas,
   weakMapSet,
 } from "../intrinsics.ts"
-import type { CursorPublisher } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
-import type { PipeEndpointHandle, PipeReservation } from "../pipes.js"
+import type { PipeEndpoint, PipeEndpointHandle, PipeReservation } from "../pipes.js"
 import type { TtyRole } from "../tty/table.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -193,9 +197,14 @@ export const AttachmentPortType = objectFreeze({
   ATTACH: "attach",
   WITHDRAWN: "withdrawn",
   PIPE: "pipe",
-  CURSOR: "cursor",
-  CURSOR_WITHDRAWN: "cursor-withdrawn",
+  CELL: "cell",
+  CELL_WITHDRAWN: "cell-withdrawn",
 })
+
+interface CellPost {
+  readonly cellId: string
+  readonly cell: DescriptionCell
+}
 
 /** Guest to page, on the image's attachment port, in the order the guest posted them. */
 export type AttachmentPortMessage =
@@ -205,13 +214,17 @@ export type AttachmentPortMessage =
       readonly attachment: SpawnAttachment
     }
   | { readonly type: typeof AttachmentPortType.WITHDRAWN; readonly id: number }
-  | { readonly type: typeof AttachmentPortType.PIPE; readonly handle: unknown }
   | {
-      readonly type: typeof AttachmentPortType.CURSOR
-      readonly cursor: string
-      readonly cell: SharedArrayBuffer
+      readonly type: typeof AttachmentPortType.PIPE
+      readonly handle: unknown
+      readonly flags?: readonly [CellPost, CellPost]
     }
-  | { readonly type: typeof AttachmentPortType.CURSOR_WITHDRAWN; readonly cursor: string }
+  | {
+      readonly type: typeof AttachmentPortType.CELL
+      readonly cellId: string
+      readonly cell: DescriptionCell
+    }
+  | { readonly type: typeof AttachmentPortType.CELL_WITHDRAWN; readonly cellId: string }
 
 /** The guest's end of its image's attachment port. */
 export class OwnerAttachmentPort {
@@ -233,21 +246,41 @@ export class OwnerAttachmentPort {
     this.port.postMessage({ type: AttachmentPortType.PIPE, handle })
     this.announce()
   }
-  /**
-   * Synthetic files' offset cells, each posted under a new unguessable id that the file's kernel
-   * slot carries: the kernel maps the cell from the page by it. Posts and withdrawals are counted
-   * as pipe notices are, so an image's stop waits for them and they reach the page before its
-   * port closes.
-   */
-  readonly cursors: CursorPublisher = {
-    post: (cell) => {
-      const cursor = cryptoRandomUUID()
-      this.port.postMessage({ type: AttachmentPortType.CURSOR, cursor, cell })
+  /** Only the guest's paired install publishes both words. A command may keep one end locally. */
+  postPipePair(reader: PipeEndpoint, writer: PipeEndpoint): void {
+    try {
+      const read = cryptoRandomUUID()
+      const write = cryptoRandomUUID()
+      const readFlags = reader.kernelEndpoint.pipeFlags!
+      const writeFlags = writer.kernelEndpoint.pipeFlags!
+      this.port.postMessage({
+        type: AttachmentPortType.PIPE,
+        handle: reader.handle(),
+        flags: [
+          { cellId: read, cell: { kind: CellKind.PIPE_FLAGS, buffer: readFlags.buffer } },
+          { cellId: write, cell: { kind: CellKind.PIPE_FLAGS, buffer: writeFlags.buffer } },
+        ],
+      })
+      readFlags.posted = read
+      writeFlags.posted = write
       this.announce()
-      return cursor
+    } catch (error) {
+      reader.close()
+      writer.close()
+      throw error
+    }
+  }
+
+  /** Count individual description posts and withdrawals on the same port as pipe notices. */
+  readonly cells: CellPublisher = {
+    post: (cell) => {
+      const cellId = cryptoRandomUUID()
+      this.port.postMessage({ type: AttachmentPortType.CELL, cellId, cell })
+      this.announce()
+      return cellId
     },
-    withdraw: (cursor) => {
-      this.port.postMessage({ type: AttachmentPortType.CURSOR_WITHDRAWN, cursor })
+    withdraw: (cellId) => {
+      this.port.postMessage({ type: AttachmentPortType.CELL_WITHDRAWN, cellId })
       this.announce()
     },
   }

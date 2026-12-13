@@ -1,4 +1,4 @@
-import type { PipeRing, WasiGrantRequest } from "../../core/filesystem.js"
+import type { WasiGrantRequest } from "../../core/filesystem.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { SlotGrant } from "../kernel/grant.js"
@@ -25,7 +25,7 @@ import {
   ReplyFlagBit,
   VfsOpcode,
 } from "./lane-layout.js"
-import { encodeCursorId, encodePipeRings } from "./pipe-ring-wire.js"
+import { encodeCursorId, encodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
 
 /**
  * Fixed head of a slot description, the payload of `DESCRIBE_SLOT`, `NARROW_GRANT`, `DUP` and
@@ -55,6 +55,7 @@ const DescriptionFlag = {
   DIRECTORY_WAKE: 64,
   VIA_CTTY: 128,
   KERNEL_STATUS: 256,
+  CHARACTER_DEVICE: 512,
 } as const
 
 /**
@@ -86,6 +87,7 @@ export function encodeSlotDescription(description: SlotDescription, dst: Uint8Ar
   if (description.relay) flags |= DescriptionFlag.RELAY
   if (description.datagram) flags |= DescriptionFlag.DATAGRAM
   if (description.directory) flags |= DescriptionFlag.DIRECTORY
+  if (description.characterDevice) flags |= DescriptionFlag.CHARACTER_DEVICE
   if (description.append) flags |= DescriptionFlag.APPEND
   if (description.directoryWake) flags |= DescriptionFlag.DIRECTORY_WAKE
   if (description.viaCtty) flags |= DescriptionFlag.VIA_CTTY
@@ -125,6 +127,7 @@ function decodeSlotDescription(fd: number, payload: Uint8Array): SlotDescription
     grant,
     relay: (flags & DescriptionFlag.RELAY) !== 0,
     directory: (flags & DescriptionFlag.DIRECTORY) !== 0,
+    characterDevice: (flags & DescriptionFlag.CHARACTER_DEVICE) !== 0,
     append: (flags & DescriptionFlag.APPEND) !== 0,
     directoryWake: (flags & DescriptionFlag.DIRECTORY_WAKE) !== 0,
     viaCtty: (flags & DescriptionFlag.VIA_CTTY) !== 0,
@@ -396,7 +399,7 @@ export interface EndpointInstallRequest {
   /** Refuse to replace a slot at targetFd. */
   readonly vacantOnly?: boolean
   /** A pipe end's ring, which the kernel then holds for the lane (`relay` in the reply). */
-  readonly ring?: PipeRing
+  readonly ring?: InstallRing
   /** A terminal endpoint whose hold the kernel then keeps for the lane (`relay` in the reply). */
   readonly held?: boolean
   /** A terminal opened through `/dev/tty` (`viaCtty` in the reply). */
@@ -444,7 +447,7 @@ export function installPipeSlots(
   readBase: bigint,
   writeBase: bigint,
   cloexec: boolean,
-  rings?: readonly [PipeRing, PipeRing],
+  rings?: readonly [InstallRing, InstallRing],
 ): readonly [SlotDescription, SlotDescription] {
   const reply = client.invokeSync(
     VfsOpcode.INSTALL_PIPE,

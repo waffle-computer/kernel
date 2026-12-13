@@ -4,7 +4,6 @@ set -euo pipefail
 # Installs one of Waffle's hash-pinned prebuilt sysroots (wasm32-wasip1 by default, or
 # wasm32-wasip1-threads) from waffle-computer/wasi-libc. Pin source of truth: scripts/wasi-libc.json.
 readonly repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-readonly sdk=${WASI_SDK_PATH:-/work/cache/wasi-sdk-34.0-x86_64-linux}
 
 if [[ -n "${WASI_LIBC_SCRATCH_ROOT:-}" ]]; then
   readonly scratch=$WASI_LIBC_SCRATCH_ROOT
@@ -26,11 +25,6 @@ if [[ ! -f "$repo/scripts/wasi-libc.json" ]]; then
   echo "Missing wasi-libc pin manifest: $repo/scripts/wasi-libc.json" >&2
   exit 1
 fi
-if [[ ! -x "$sdk/bin/clang" || ! -f "$sdk/VERSION" ]]; then
-  echo 'WASI_SDK_PATH must name the pinned wasi-sdk directory (missing bin/clang or VERSION)' >&2
-  exit 1
-fi
-
 missing=()
 for tool in node python3 setsid timeout; do
   command -v "$tool" >/dev/null || missing+=("$tool")
@@ -85,7 +79,6 @@ trap 'exit 143' TERM
 
 mkdir "$work/tmp"
 export TMPDIR="$work/tmp" TMP="$work/tmp" TEMP="$work/tmp"
-export WASI_SDK_PATH="$sdk"
 export WAFFLE_WASI_LIBC_STAGE_DIR="$stage"
 # Background wait is interruptible in Bash; a foreground external command would
 # defer the TERM trap until after child descendants finished.

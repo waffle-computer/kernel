@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import {
   bunWorkers,
   WorkerLifetimeType,
@@ -119,10 +120,10 @@ export interface ProcessOwnerHostOptions {
   attachPipe(handle: unknown, rootPid: number): PipeNoticeDisposition
   /** False once the page released the root `rootPid`. */
   rootLive(rootPid: number): boolean
-  /** A synthetic file's offset cell a guest of root `rootPid` posted for the kernel to relay. */
-  postCursor?(rootPid: number, cursorId: unknown, cell: unknown): void
-  /** The kernel refused the slot cursor `cursorId` was posted for. */
-  withdrawCursor?(cursorId: unknown): void
+  /** A description cell a guest of root `rootPid` posted for the kernel to relay. */
+  postCell?(rootPid: number, cellId: unknown, cell: unknown): void
+  /** The kernel refused the slot cell `cellId` was posted for. */
+  withdrawCell?(cellId: unknown): void
   /** An image of root `rootPid` had a counted notice dispatched, or its join released. */
   attachmentsNoticed?(rootPid: number): void
   /** The image's `settlePorts` step, before its attachment port's page end closes. */
@@ -337,8 +338,8 @@ export class ProcessOwnerHost {
     this.joins = new AttachmentJoins({
       attachPipe: (handle, rootPid) => options.attachPipe(handle, rootPid),
       rootLive: (rootPid) => options.rootLive(rootPid),
-      postCursor: (rootPid, cursorId, cell) => options.postCursor?.(rootPid, cursorId, cell),
-      withdrawCursor: (cursorId) => options.withdrawCursor?.(cursorId),
+      postCell: (rootPid, cellId, cell) => options.postCell?.(rootPid, cellId, cell),
+      withdrawCell: (cellId) => options.withdrawCell?.(cellId),
       noticed: (rootPid) => options.attachmentsNoticed?.(rootPid),
       forward: (image, seq, disposition) => this.forwardNotice(image, seq, disposition),
       announced: (key) => this.lanes.get(key)?.announced() ?? 0,
@@ -469,7 +470,7 @@ export class ProcessOwnerHost {
     slot: number,
     pid: number,
     generation: number,
-    contextKey: number,
+    contextKey: ContextKey,
   ): Promise<number> {
     return this.requestControl(this.pendingExecCommits, root, (id) => ({
       type: OwnerControlType.EXEC_COMMIT,
@@ -544,7 +545,7 @@ export class ProcessOwnerHost {
    * The fs kernel saw the process's last slot of terminal endpoint `endpointId` close in a lane
    * that did not release it: release the hold the epoch of fs context `contextKey` keeps.
    */
-  releaseTtyHold(contextKey: number, endpointId: number): void {
+  releaseTtyHold(contextKey: ContextKey, endpointId: number): void {
     this.postQuietly({ type: OwnerControlType.TTY_RELEASE_HOLD, contextKey, endpointId })
   }
 

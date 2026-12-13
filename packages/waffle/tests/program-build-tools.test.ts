@@ -49,7 +49,8 @@ const root = resolve("fixture-" + process.env.RUNTIME);
 const waffle = resolve(root, "selected-waffle");
 const sdk = resolve(root, "sdk");
 mkdirSync(resolve(waffle, "scripts"), { recursive: true });
-mkdirSync(sdk, { recursive: true });
+mkdirSync(resolve(sdk, "bin"), { recursive: true });
+writeFileSync(resolve(sdk, "bin/clang"), "#!/bin/sh\\nexit 1\\n", { mode: 0o755 });
 writeFileSync(resolve(sdk, "VERSION"), "34.0\\nwasi-libc: 2e6fb9d8ee0c\\n");
 const pinJson = readFileSync(resolve("node_modules/@waffle-os/runtime/scripts/wasi-libc.json"), "utf8");
 writeFileSync(resolve(waffle, "scripts/wasi-libc.json"), pinJson);
@@ -365,7 +366,8 @@ globalThis.fetch = async (input, init) => {
           cwd: standalone,
           env: {
             ...process.env,
-            WASI_SDK_PATH: standaloneSdk,
+            WASI_SDK_PATH: undefined,
+            PATH: join(standaloneSdk, "bin") + ":" + process.env.PATH,
             WASI_LIBC_SCRATCH_ROOT: standalone,
             CI_RELEASE_CACHE: releaseCache,
             GITHUB_ACTIONS: "true",

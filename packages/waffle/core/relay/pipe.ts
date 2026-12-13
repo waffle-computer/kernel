@@ -60,9 +60,8 @@ function relayedPipe(
  * One binding's view of a pipe end whose ring another realm maps, served by the kernel. Each
  * binding, a dup's included, has its own view on its own slot (`withHandle`), and every transfer
  * names that slot, so the kernel authorizes it against the grant of the descriptor the guest
- * named. A view keeps no state of the pipe: the kernel's view of the ring is what the holding lane
- * sees. Its fdflags are not shared with the holder, so a blocking read stays a blocking read here
- * whatever the holder sets. A FIFO end's are the kernel's (`RelayedFifo`).
+ * named. Only a transfer that would block consults the holder's status word. The reply tells the
+ * caller whether to wait, so ordinary transfers need no separate flag query.
  */
 class RelayedPipe implements Stream {
   readonly kind = "pipe" as const
@@ -91,29 +90,31 @@ class RelayedPipe implements Stream {
   }
   tryRead(chunks: readonly Uint8Array[]): number {
     const slot = this.slot()
-    return slot ? this.relay.tryRead(slot, chunks) : -EBADF
+    return slot ? (this.relay.read(slot, chunks, true) ?? -EAGAIN) : -EBADF
   }
   tryWrite(chunks: readonly Uint8Array[]): number {
     const slot = this.slot()
-    return slot ? this.relay.tryWrite(slot, chunks) : -EBADF
+    return slot ? (this.relay.write(slot, chunks, true) ?? -EAGAIN) : -EBADF
   }
   read(chunks: readonly Uint8Array[]): number {
-    return this.block(() => this.tryRead(chunks))
+    return this.block((slot) => this.relay.read(slot, chunks, false))
   }
   write(chunks: readonly Uint8Array[]): number {
-    return this.block(() => this.tryWrite(chunks))
+    return this.block((slot) => this.relay.write(slot, chunks, false))
   }
   readiness(): Readiness {
     const slot = this.slot()
     if (slot) return this.relay.readiness(slot)
     return { readable: false, writable: false, hangup: false, error: EBADF }
   }
-  private block(transfer: () => number): number {
+  private block(transfer: (slot: RelaySlot) => number | undefined): number {
     for (;;) {
       const observed = atomicsLoad(this.wait.wake, 0)
       this.wait.checkActive()
-      const result = transfer()
-      if (result !== -EAGAIN) return result
+      const slot = this.slot()
+      if (!slot) return -EBADF
+      const result = transfer(slot)
+      if (result !== undefined) return result
       if (this.wait.interrupted()) return -EINTR
       if (this.directoryWake) atomicsWait(this.wait.wake, 0, observed)
       else atomicsWait(this.wait.wake, 0, observed, FOREIGN_WAKE_RECHECK_MS)

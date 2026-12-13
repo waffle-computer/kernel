@@ -31,6 +31,7 @@ export async function buildSignalFixtures(
   const { repo, root, sdk, run, capture, assertCompleted } = ctx
   const clang = [
     join(sdk, "bin/clang"),
+    "--no-wasm-opt",
     "--target=wasm32-wasip1",
     `--sysroot=${sysroot}`,
     "-O2",
@@ -49,6 +50,7 @@ export async function buildSignalFixtures(
   const threads = await pinnedFixtureSysroot(target, ctx.signal)
   await run([
     join(sdk, "bin/clang"),
+    "--no-wasm-opt",
     `--target=${target}`,
     `--sysroot=${threads.path}`,
     "-pthread",

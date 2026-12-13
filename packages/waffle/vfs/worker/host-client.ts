@@ -21,8 +21,9 @@ import type {
   RootedFilesystem,
   RuntimeViewGrants,
 } from "../public/types.js"
-import { type CreatorLane, VfsOwnerLostError } from "../transport/lane-layout.js"
+import { isContextKey, type CreatorLane, VfsOwnerLostError } from "../transport/lane-layout.js"
 import type {
+  ContextKey,
   BytePath,
   CallerContext,
   ContentVersion,
@@ -48,7 +49,7 @@ import {
   type HostWatchNotification,
   type HostWriteFileResult,
   type InstalledSocketFd,
-  isCursorEvent,
+  isCellEvent,
   isPipeRingEvent,
   isTerminalEvent,
   type KernelWorkerInitConfig,
@@ -60,12 +61,13 @@ import {
   type KernelWorkerRequest,
   type KernelWorkerResponse,
   type PipeRingEvent,
-  CursorEventType,
-  type CursorEvent,
+  CellEventType,
+  type CellEvent,
   PipeRingEventType,
   type PosixBoundSocketPath,
   type PosixSocketKey,
   type ProcessContextRef,
+  readProcessContext,
   RemoteMethod,
   RemoteValueKind,
   type RemoteObjectRef,
@@ -341,8 +343,8 @@ export class VfsWorkerHostClient {
       this.pipeRingEvent(data)
       return
     }
-    if (isCursorEvent(data)) {
-      this.cursorEvent(data)
+    if (isCellEvent(data)) {
+      this.cellEvent(data)
       return
     }
     if (isTerminalEvent(data)) {
@@ -514,16 +516,16 @@ export class VfsWorkerHostClient {
   }
 
   /**
-   * The kernel's requests for the synthetic-file cursors it relays. A request waits for the lane's
+   * The kernel's requests for the description cells it relays. A request waits for the lane's
    * post of the cell; a page that serves no pipes answers `undefined`.
    */
-  private cursorEvent(data: CursorEvent): void {
+  private cellEvent(data: CellEvent): void {
     const server = this.endpointServer
-    if (data.type === CursorEventType.RELEASED) {
-      if (server) isolate(() => server.cursorReleased(data.cursor))
+    if (data.type === CellEventType.RELEASED) {
+      if (server) isolate(() => server.cellReleased(data.cellId))
       return
     }
-    void this.answerPage(data.request, () => server?.cursor(data.cursor, data.installer))
+    void this.answerPage(data.request, () => server?.cell(data.cellId, data.installer))
   }
 
   /**
@@ -676,17 +678,22 @@ export class VfsWorkerHostClient {
     return client
   }
 
-  admitGuestLane(context: number, caller?: CallerContext): Promise<AdmittedGuestLane> {
-    return this.call({
+  async admitGuestLane(contextKey: ContextKey, caller?: CallerContext): Promise<AdmittedGuestLane> {
+    if (!isContextKey(contextKey))
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid guest context key")
+    const lane = (await this.call({
       type: KernelRequestType.ADMIT_LANE,
-      context,
+      contextKey,
       ...(caller ? { caller } : {}),
-    }) as Promise<AdmittedGuestLane>
+    })) as AdmittedGuestLane
+    if (lane?.contextKey !== contextKey || lane.caller?.contextKey !== contextKey)
+      throw new VfsErrnoError(Errno.EIO, "Unexpected guest lane context")
+    return lane
   }
 
   attachGuestLane(
     laneId: number,
-    context: number,
+    contextKey: ContextKey,
     sab: SharedArrayBuffer,
     doorbellPort: MessagePort,
     caller?: CallerContext,
@@ -700,7 +707,7 @@ export class VfsWorkerHostClient {
         type: KernelRequestType.ATTACH_LANE,
         ...(creator ? { creator } : {}),
         laneId,
-        context,
+        contextKey,
         sab,
         doorbellPort,
         ...(caller ? { caller } : {}),
@@ -720,23 +727,23 @@ export class VfsWorkerHostClient {
     }) as Promise<void>
   }
 
-  setTtyTable(context: number, buffer: SharedArrayBuffer | null): Promise<void> {
+  setTtyTable(contextKey: ContextKey, buffer: SharedArrayBuffer | null): Promise<void> {
     return this.call({
       type: KernelRequestType.SET_TTY_TABLE,
-      context,
+      contextKey,
       buffer,
     }) as Promise<void>
   }
 
   initProcessCwd(
-    context: number,
+    contextKey: ContextKey,
     cwd: string,
     caller?: CallerContext,
     image?: ImageRecord,
   ): Promise<number> {
     return this.call({
       type: KernelRequestType.INIT_PROCESS_CWD,
-      context,
+      contextKey,
       cwd,
       ...(caller ? { caller } : {}),
       ...(image ? { image } : {}),
@@ -751,46 +758,46 @@ export class VfsWorkerHostClient {
     return this.call({ type: KernelRequestType.ROLLBACK_PROCESS_CWD, txId }) as Promise<void>
   }
 
-  exitProcess(context: number, retiresChildContextKey?: bigint): Promise<void> {
+  exitProcess(contextKey: ContextKey, retiresChildContextKey?: ContextKey): Promise<void> {
     return this.call({
       type: KernelRequestType.EXIT_PROCESS,
-      context,
+      contextKey,
       ...(retiresChildContextKey !== undefined ? { retiresChildContextKey } : {}),
     }) as Promise<void>
   }
 
   reserveExec(
-    sourceContext: number,
-    childContext: number,
+    sourceContextKey: ContextKey,
+    childContextKey: ContextKey,
     selection: ExecSelection,
     image?: ImageRecord,
   ): Promise<readonly number[]> {
     return this.call({
       ...selection,
       type: KernelRequestType.RESERVE_EXEC,
-      sourceContext,
-      childContext,
+      sourceContextKey,
+      childContextKey,
       ...(image ? { image } : {}),
     }) as Promise<readonly number[]>
   }
 
-  populateExec(context: number): Promise<ExecSnapshot | undefined> {
-    return this.call({ type: KernelRequestType.POPULATE_EXEC, context }) as Promise<
+  populateExec(contextKey: ContextKey): Promise<ExecSnapshot | undefined> {
+    return this.call({ type: KernelRequestType.POPULATE_EXEC, contextKey }) as Promise<
       ExecSnapshot | undefined
     >
   }
 
   attachSpawnedLane(
     laneId: number,
-    context: number,
+    contextKey: ContextKey,
     sab: SharedArrayBuffer,
     doorbellPort: MessagePort,
     mode: "adopt" | "create",
-    sourceContext: number,
+    sourceContextKey: ContextKey,
     parentCaller: CallerContext,
     generation?: number,
     slotTable?: SharedArrayBuffer,
-    retiresChildContextKey?: bigint,
+    retiresChildContextKey?: ContextKey,
     cwd?: string,
     park?: SharedArrayBuffer,
     image?: ImageRecord,
@@ -800,11 +807,11 @@ export class VfsWorkerHostClient {
       {
         type: KernelRequestType.ATTACH_SPAWNED_LANE,
         laneId,
-        context,
+        contextKey,
         sab,
         doorbellPort,
         mode,
-        sourceContext,
+        sourceContextKey,
         ...(image ? { image } : {}),
         ...(task ? { task } : {}),
         parentCaller,
@@ -818,8 +825,8 @@ export class VfsWorkerHostClient {
     ) as Promise<{ readonly stagedCwd: string | null } | undefined>
   }
 
-  publishProcess(context: number): Promise<void> {
-    return this.call({ type: KernelRequestType.PUBLISH_PROCESS, context }) as Promise<void>
+  publishProcess(contextKey: ContextKey): Promise<void> {
+    return this.call({ type: KernelRequestType.PUBLISH_PROCESS, contextKey }) as Promise<void>
   }
 
   setProcessDirectory(root: number, directory: SharedArrayBuffer | null): Promise<void> {
@@ -830,10 +837,10 @@ export class VfsWorkerHostClient {
     }) as Promise<void>
   }
 
-  publishImage(context: number, argv: readonly string[], exePath?: string): Promise<void> {
+  publishImage(contextKey: ContextKey, argv: readonly string[], exePath?: string): Promise<void> {
     return this.call({
       type: KernelRequestType.PUBLISH_IMAGE,
-      context,
+      contextKey,
       argv,
       ...(exePath === undefined ? {} : { exePath }),
     }) as Promise<void>
@@ -1088,13 +1095,13 @@ export class VfsWorkerHostClient {
   }
 
   openSocketScope(
-    context: number,
+    contextKey: ContextKey,
     dirHandle: number,
     caller: CallerContext,
   ): Promise<{ readonly scopeId: number; readonly rootIno: number }> {
     return this.call({
       type: KernelRequestType.OPEN_SOCKET_SCOPE,
-      context,
+      contextKey,
       dirHandle,
       caller,
     }) as Promise<{
@@ -1138,15 +1145,16 @@ export class VfsWorkerHostClient {
     }
   }
 
-  getProcessContext(context: number): Promise<ProcessContextRef> {
-    return this.call({
+  async getProcessContext(contextKey: ContextKey): Promise<ProcessContextRef> {
+    const result = await this.call({
       type: KernelRequestType.GET_PROCESS_CONTEXT,
-      context,
-    }) as Promise<ProcessContextRef>
+      contextKey,
+    })
+    return readProcessContext(result, contextKey)
   }
 
   installSocketFds(params: {
-    readonly contextKey: bigint
+    readonly contextKey: ContextKey
     readonly contextIncarnation: bigint
     readonly ownerToken: number
     readonly endpoints: readonly SocketInstallSpec[]
@@ -1161,7 +1169,7 @@ export class VfsWorkerHostClient {
   }
 
   reserveSocketSlot(params: {
-    readonly contextKey: bigint
+    readonly contextKey: ContextKey
     readonly contextIncarnation: bigint
     readonly ownerToken: number
   }): Promise<ReservedSocketSlot> {
@@ -1207,7 +1215,7 @@ export class VfsWorkerHostClient {
   }
 
   bindProcessSocketPath(params: {
-    readonly contextKey: bigint
+    readonly contextKey: ContextKey
     readonly contextIncarnation: bigint
     readonly path: string
   }): Promise<PosixBoundSocketPath> {
@@ -1226,7 +1234,7 @@ export class VfsWorkerHostClient {
   }
 
   connectProcessSocketPath(params: {
-    readonly contextKey: bigint
+    readonly contextKey: ContextKey
     readonly contextIncarnation: bigint
     readonly path: string
   }): Promise<PosixSocketKey> {
@@ -1651,7 +1659,7 @@ function disposedError(): VfsErrnoError {
   return new VfsErrnoError(Errno.EBADF, "VFS Kernel Worker is disposed")
 }
 
-/** What the page serves the kernel for the endpoints it relays: pipe rings and cursors. */
+/** What the page serves the kernel for the endpoints it relays: pipe rings and description cells. */
 export interface KernelEndpointServer {
   /**
    * Pipe `pipeId`'s shared state, once a lane of fs context `installer`, which installed an end of
@@ -1668,12 +1676,12 @@ export interface KernelEndpointServer {
   /** The kernel could not release a ring reference it held, so the reference leaked. */
   fault(error: Error): void
   /**
-   * Synthetic-file cursor `cursorId`'s cell, once a lane of fs context `installer` posted it;
-   * `undefined` once nothing will. The page keeps the cell for the kernel until `cursorReleased`.
+   * Description cell `cellId`, once a lane of fs context `installer` posted it;
+   * `undefined` once nothing will. The page keeps the cell for the kernel until `cellReleased`.
    */
-  cursor(cursorId: string, installer: number): Promise<SharedArrayBuffer | undefined>
-  /** The description that installed cursor `cursorId` is gone. */
-  cursorReleased(cursorId: string): void
+  cell(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined>
+  /** The description that installed `cellId` is gone. */
+  cellReleased(cellId: string): void
   /**
    * The process's last slot of terminal endpoint `endpointId` closed in a lane that did not release
    * its hold: the process owner releases the hold it keeps for the epoch of fs context `installer`,

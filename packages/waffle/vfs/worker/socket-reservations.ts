@@ -1,3 +1,4 @@
+import type { ContextKey } from "../types.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
   CanonicalOfd,
@@ -37,21 +38,21 @@ export type SocketReservationRequest = KernelRequestOf<(typeof SOCKET_RESERVATIO
 export const isSocketReservationRequest = kernelRequestGuard(SOCKET_RESERVATION_REQUESTS)
 
 export interface SocketProcessContext {
-  readonly contextKey: bigint
+  readonly contextKey: ContextKey
   readonly incarnation: bigint
   readonly alive: boolean
   readonly fds: ProcessFdTable
 }
 
 export interface SocketProcessLookup {
-  requireProcess(context: number): SocketProcessContext
-  getByContextKey(contextKey: bigint): SocketProcessContext | undefined
-  onContextRelease(listener: (contextKey: bigint) => void): () => void
+  requireProcess(contextKey: ContextKey): SocketProcessContext
+  getProcess(contextKey: ContextKey): SocketProcessContext | undefined
+  onContextRelease(listener: (contextKey: ContextKey) => void): () => void
 }
 
 interface PendingSocketReservation {
   readonly id: number
-  readonly contextKey: bigint
+  readonly contextKey: ContextKey
   readonly contextIncarnation: bigint
   readonly ownerToken: number
   readonly reservation: FdSlotReservation
@@ -94,7 +95,7 @@ export class SocketReservationTracker {
   private readonly onLastFdClosed: (drop: LastRefDrop) => void
   private readonly onLastRef: (drop: LastRefDrop) => void
   private readonly byId = new Map<number, PendingSocketReservation>()
-  private readonly byContextKey = new Map<bigint, Set<number>>()
+  private readonly byContextKey = new Map<ContextKey, Set<number>>()
   private readonly byOwnerToken = new Map<number, Set<number>>()
   private readonly fencedOwners = new Set<number>()
   private readonly unsubscribeContextRelease: () => void
@@ -111,13 +112,13 @@ export class SocketReservationTracker {
     })
   }
 
-  getProcessContext(context: number): ProcessContextRef {
-    const proc = this.processTable.requireProcess(context)
+  getProcessContext(contextKey: ContextKey): ProcessContextRef {
+    const proc = this.processTable.requireProcess(contextKey)
     return { contextKey: proc.contextKey, contextIncarnation: proc.incarnation }
   }
 
   installSocketFds(
-    contextKey: bigint,
+    contextKey: ContextKey,
     contextIncarnation: bigint,
     ownerToken: number,
     endpoints: readonly SocketInstallSpec[],
@@ -148,7 +149,7 @@ export class SocketReservationTracker {
   }
 
   reserveSocketSlot(
-    contextKey: bigint,
+    contextKey: ContextKey,
     contextIncarnation: bigint,
     ownerToken: number,
   ): ReservedSocketSlot {
@@ -179,7 +180,7 @@ export class SocketReservationTracker {
         `Socket slot reservation ${reservationId} was cancelled or already committed`,
       )
     }
-    const proc = this.processTable.getByContextKey(record.contextKey)
+    const proc = this.processTable.getProcess(record.contextKey)
     if (!proc || !proc.alive || proc.incarnation !== record.contextIncarnation) {
       record.reservation.release()
       throw new VfsErrnoError(Errno.ESRCH, `Context ${record.contextKey} is no longer active`)
@@ -210,7 +211,7 @@ export class SocketReservationTracker {
     }
   }
 
-  cancelContext(contextKey: bigint): void {
+  cancelContext(contextKey: ContextKey): void {
     const ids = this.byContextKey.get(contextKey)
     if (!ids) return
     for (const id of Array.from(ids)) {
@@ -243,7 +244,9 @@ export class SocketReservationTracker {
   dispatch(req: SocketReservationRequest): HandledRequest {
     switch (req.type) {
       case KernelRequestType.GET_PROCESS_CONTEXT:
-        return { response: { id: req.id, ok: true, result: this.getProcessContext(req.context) } }
+        return {
+          response: { id: req.id, ok: true, result: this.getProcessContext(req.contextKey) },
+        }
       case KernelRequestType.INSTALL_SOCKET_FDS:
         return {
           response: {
@@ -317,8 +320,8 @@ export class SocketReservationTracker {
     this.pinRegistry.unregisterAllTables()
   }
 
-  private requireContext(contextKey: bigint, contextIncarnation: bigint): SocketProcessContext {
-    const proc = this.processTable.getByContextKey(contextKey)
+  private requireContext(contextKey: ContextKey, contextIncarnation: bigint): SocketProcessContext {
+    const proc = this.processTable.getProcess(contextKey)
     if (!proc || !proc.alive || proc.incarnation !== contextIncarnation) {
       throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} is not active`)
     }

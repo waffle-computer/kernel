@@ -83,7 +83,7 @@ function kernelLedger() {
 }
 
 /** The live process with fs context `context` belongs to `ROOT_PID`. */
-const rootOfContext = (context: number) => (context === ROOT_PID ? ROOT_PID : undefined)
+const rootOfContext = (contextKey: number) => (contextKey === ROOT_PID ? ROOT_PID : undefined)
 
 /** Whether `directories` reports `directory` unmapped after the pending turns ran. */
 async function settledUnmap(

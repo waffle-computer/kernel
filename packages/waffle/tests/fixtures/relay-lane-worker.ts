@@ -1,3 +1,4 @@
+import { VfsOpcode } from "../../vfs/transport/lane-layout.js"
 import { ProcessError } from "../../core/control/errors.js"
 import {
   describeResource,
@@ -166,9 +167,9 @@ function relayIo(request: RelayLaneRequest): RelayIoResult {
     return offsetIo(relay!.seek(slot, request.offset ?? 0n, request.whence ?? 0))
   if (request.io === RelayIo.TELL) return offsetIo(relay!.tell(slot))
   if (request.io === RelayIo.WRITE)
-    return { result: relay!.tryWrite(slot, [utf8.encode(request.text ?? "")]) }
+    return { result: relay!.write(slot, [utf8.encode(request.text ?? "")], true) }
   const buffer = new Uint8Array(RELAY_BYTES)
-  const result = relay!.tryRead(slot, [buffer])
+  const result = relay!.read(slot, [buffer], true)!
   return { result, text: text.decode(buffer.subarray(0, Math.max(result, 0))) }
 }
 
@@ -456,6 +457,10 @@ function run(target: KernelLane, request: RelayLaneRequest): unknown {
       return filestatLane(target, request.fd)
     case RelayLaneOp.FDSTAT:
       return fdstatLane(target, request.fd)
+    case RelayLaneOp.SET_RIGHTS:
+      return target.call("fd_fdstat_set_rights", request.fd, request.rights!, 0n)
+    case RelayLaneOp.SET_FLAGS:
+      return target.call("fd_fdstat_set_flags", request.fd, request.fdflags!)
     case RelayLaneOp.CLOEXEC:
       return { errno: target.wasi.descriptors.setCloexec(request.fd, true) }
     case RelayLaneOp.IOCTL:
@@ -507,6 +512,10 @@ async function start(data: Start): Promise<void> {
     : data.connection
   lane = createKernelLane({ client, dispose() {} }, relayLanePreview1(), {
     sibling: data.own !== true,
+    onRequest(opcode) {
+      if (opcode === VfsOpcode.ENDPOINT_IO) Atomics.add(control, RelayControl.ENDPOINT_IO, 1)
+      if (opcode === VfsOpcode.FCNTL_FD) Atomics.add(control, RelayControl.FCNTL_FD, 1)
+    },
     ...(data.fifos ? { profile: fifoProfile() } : {}),
     ...(data.releaseGate ? { onReleasesClaimed: parkAt(new Int32Array(data.releaseGate)) } : {}),
     // A pending signal also ends a FIFO open parked in the kernel, as a guest's does.
@@ -545,10 +554,10 @@ async function start(data: Start): Promise<void> {
 
 function startOpener(data: StartOpener): void {
   lane = createKernelLane({ client: data.connection, dispose() {} }, relayLanePreview1())
-  lane.fs.publishCursors({
+  lane.fs.publishCells({
     post: (cell) => {
       const cursor = crypto.randomUUID()
-      postMessage({ cursor, cell })
+      postMessage({ cursor, cell: cell.buffer })
       return cursor
     },
     withdraw() {},

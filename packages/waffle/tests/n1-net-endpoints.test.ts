@@ -10,10 +10,10 @@ import {
 } from "../browser/net/endpoints.js"
 import { NetHelper } from "../browser/net/helper.js"
 import { SOCKET_DROP_SEQUENCE_BYTES } from "../browser/net/socket-drop-fence.js"
-import { BACKLOG_FULL, NetNamespace, TCP_REFUSED } from "../browser/net/namespace.js"
+import { BACKLOG_FULL, NetNamespace, TCP_INVALID, TCP_REFUSED } from "../browser/net/namespace.js"
 import { ConnectOutcome } from "../browser/net/net-constants.js"
 import type { NetConnect } from "../browser/net/outbound.js"
-import { Kind } from "../browser/net/protocol.js"
+import { Kind, READ_COUNT_BYTES } from "../browser/net/protocol.js"
 import { createRing, RingReader } from "../browser/net/ring.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
@@ -829,6 +829,13 @@ test("bound TCP sockets reserve one port on loopback connect and reject unhonora
   })
 })
 
+function registerAccept(helper: NetHelper, listener: number, id: number, bytes: number) {
+  const reply = new SharedArrayBuffer(12)
+  const read = new SharedArrayBuffer(bytes)
+  helper.handle({ type: "tcp-accept", listener, id, read, reply })
+  return Array.from(new Int32Array(reply))
+}
+
 test("blocking POSIX AF_UNIX connect parks on a full NetHelper listener and wakes on accept or close", async () => {
   await withSocketTable(async (table, ns) => {
     const ring = createRing()
@@ -870,7 +877,7 @@ test("blocking POSIX AF_UNIX connect parks on a full NetHelper listener and wake
       waiter1.parkOnBacklogListener(res1.listener, (reason) => wakes.push(`w1:${reason}`))
       waiter2.parkOnBacklogListener(res1.listener, (reason) => wakes.push(`w2:${reason}`))
 
-      // Pull the first announced connection from the ring and notify NetHelper of tcp-accept!
+      // A failed registration must leave this child queued and both waiters parked.
       let rec: ReturnType<RingReader["drain"]>[number] | undefined
       await waitUntil(() => {
         rec = reader.drain()[0]
@@ -879,6 +886,18 @@ test("blocking POSIX AF_UNIX connect parks on a full NetHelper listener and wake
       expect(rec?.kind).toBe(Kind.Conn)
       const { conn } = JSON.parse(dec.decode(rec!.payload)) as { conn: number }
       helper.handle({ type: "tcp-accept", listener: listenerId, id: conn })
+      expect(registerAccept(helper, listenerId, conn, READ_COUNT_BYTES - 1)).toEqual([
+        1,
+        TCP_INVALID,
+        0,
+      ])
+      expect(wakes).toEqual([])
+      expect(registerAccept(helper, listenerId, conn, READ_COUNT_BYTES)).toEqual([1, 0, 0])
+      expect(registerAccept(helper, listenerId, conn, READ_COUNT_BYTES)).toEqual([
+        1,
+        TCP_INVALID,
+        0,
+      ])
       expect(wakes).toEqual(["w1:space"])
       expect(table.connectUnixAbstract(waiter1, name)).toEqual({ kind: "connected" })
 
@@ -930,7 +949,7 @@ test("connectProcessSocketPath rejects with ESRCH when context retires while pat
   })
 
   await engine.mount({ at: "/", driver: slowDriver, type: "tmpfs" })
-  const proc = processTable.createProcess({ context: 1, caller: ROOT_CALLER })
+  const proc = processTable.createProcess({ contextKey: 1, caller: ROOT_CALLER })
   const rootOfd = await engine.openPath("/", { access: "read", directory: true }, ROOT_CALLER)
   await proc.fds.installAt(3, new CanonicalOfd({ kind: "vfs", file: rootOfd }), {
     rights: FD_RIGHT_READ,
@@ -947,7 +966,7 @@ test("connectProcessSocketPath rejects with ESRCH when context retires while pat
       "/app.sock",
     )
     await pausedReady
-    await processTable.retireContext(proc.context)
+    await processTable.retireContext(proc.contextKey)
     releaseLookup()
 
     let caught: unknown
@@ -983,7 +1002,7 @@ test("bindProcessSocketPath and connectProcessSocketPath revalidate AFTER suspen
 
   async function spawnRootedWithCwd(pid: number) {
     const cwdRef = await engine.retainDirectory(encodeBytePath("/"), ROOT_CALLER)
-    const proc = processTable.createProcess({ context: pid, caller: ROOT_CALLER, cwdRef })
+    const proc = processTable.createProcess({ contextKey: pid, caller: ROOT_CALLER, cwdRef })
     const rootOfd = await engine.openPath("/", { access: "read", directory: true }, ROOT_CALLER)
     await proc.fds.installAt(3, new CanonicalOfd({ kind: "vfs", file: rootOfd }), {
       rights: FD_RIGHT_READ,
@@ -1011,7 +1030,7 @@ test("bindProcessSocketPath and connectProcessSocketPath revalidate AFTER suspen
       "/cleanup-race.sock",
     )
     await bindCleanupReady
-    await processTable.retireContext(bindProc.context)
+    await processTable.retireContext(bindProc.contextKey)
     releaseBindCleanup()
     let bindErr: unknown
     try {
@@ -1052,7 +1071,7 @@ test("bindProcessSocketPath and connectProcessSocketPath revalidate AFTER suspen
       "/existing.sock",
     )
     await connCleanupReady
-    await processTable.retireContext(connProc.context)
+    await processTable.retireContext(connProc.contextKey)
     releaseConnCleanup()
     let connErr: unknown
     try {

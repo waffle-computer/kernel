@@ -1,4 +1,5 @@
-import { type AuthorityServer, serveAuthorityFrame } from "./authority-lane.js"
+import { StageCompletions } from "../kernel/stage-completions.js"
+import { type AuthorityServer, dispatchAuthorityFrame } from "./authority-lane.js"
 import { KickFlag, atomicsWaitAsync } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { openFusedFirstChunk, readFusedChunk, type FusedOpening } from "./fused-read-file.js"
@@ -20,7 +21,7 @@ import {
 import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-table.js"
 import type { VfsOpenFile } from "../ofd.js"
 import { LockStyle } from "../locks.js"
-import { ROOT_CALLER, type CallerContext, type PathStat } from "../types.js"
+import { type ContextKey, ROOT_CALLER, type CallerContext, type PathStat } from "../types.js"
 import { encodePathStat } from "./codec.js"
 import {
   ScratchByteBudget,
@@ -31,6 +32,7 @@ import {
   interruptRequest,
   isValidRequestIncarnation,
   resetLaneControlForAttach,
+  registerLaneCancellation,
   snapshotArgs,
   type AttachedLaneState,
   type RequestSnapshot,
@@ -153,11 +155,15 @@ export class VfsKernelDispatcher {
   private readonly retiring = new Map<number, Promise<void>>()
   private readonly handover = new ReleaseHandover()
   /** Requests still running on lanes a context's exit retired, by context; each leaves as it settles. */
-  private readonly exitingTasks = new Map<number, Set<Promise<void>>>()
+  private readonly exitingTasks = new Map<ContextKey, Set<Promise<void>>>()
   /** Pin-word registrations kept alive across logical revocation until stop/quiescence/exit (I1). */
   private readonly retainedPins = new Map<
     number,
-    { readonly context: number; readonly processGeneration: bigint; readonly unsub: () => void }
+    {
+      readonly contextKey: ContextKey
+      readonly processGeneration: bigint
+      readonly unsub: () => void
+    }
   >()
   private readonly inFlightPromises = new Set<Promise<void>>()
   private readonly maxFusedReadBytes: number
@@ -212,15 +218,17 @@ export class VfsKernelDispatcher {
     this.unsubLaneRelease = this.supervisor.onLaneReleased((laneId, clearPin) => {
       this.detachLane(laneId, { releasePin: clearPin })
     })
-    this.unsubProcessExit = this.processTable.onProcessExit((context, generation) => {
-      this.wasiExt.closeProcessWatches(context)
-      this.releaseRetainedPinsForProcess(context, generation)
+    this.unsubProcessExit = this.processTable.onProcessExit((contextKey, generation) => {
+      this.wasiExt.closeProcessWatches(contextKey)
+      this.releaseRetainedPinsForProcess(contextKey, generation)
       const lanes = Array.from(this.attached.values()).concat(
         Array.from(this.pendingAttach.values()),
       )
       for (const state of lanes) {
-        const matchesActive = state.context === context && state.processGeneration === generation
-        const matchesBase = state.baseContext === context && state.baseGeneration === generation
+        const matchesActive =
+          state.activeContextKey === contextKey && state.processGeneration === generation
+        const matchesBase =
+          state.baseContextKey === contextKey && state.baseGeneration === generation
         if (!matchesActive && !matchesBase) continue
         this.retireLaneState(state, true, true)
         // An exited process keeps no lane registration: its budget slot returns at once.
@@ -236,22 +244,23 @@ export class VfsKernelDispatcher {
    * `WORD_ATTACH_GENERATION`. A lane carries one guest client at a time, and old and new
    * clients share its memory, so the previous client must be gone before re-attaching.
    */
-  hasAttachedLaneForContext(context: number): boolean {
+  hasAttachedLaneForContext(contextKey: ContextKey): boolean {
     for (const state of this.attached.values()) {
-      if (state.context === context || state.baseContext === context) return true
+      if (state.activeContextKey === contextKey || state.baseContextKey === contextKey) return true
     }
     for (const state of this.pendingAttach.values()) {
-      if (state.context === context || state.baseContext === context) return true
+      if (state.activeContextKey === contextKey || state.baseContextKey === contextKey) return true
     }
     return false
   }
 
-  private hasOtherLaneForContext(context: number, laneId: number): boolean {
+  private hasOtherLaneForContext(contextKey: ContextKey, laneId: number): boolean {
     for (const state of this.attached.values()) {
-      if (state.context === context && state.view.laneId !== laneId && !state.detached) return true
+      if (state.activeContextKey === contextKey && state.view.laneId !== laneId && !state.detached)
+        return true
     }
     for (const state of this.pendingAttach.values()) {
-      if (state.context === context && state.view.laneId !== laneId) return true
+      if (state.activeContextKey === contextKey && state.view.laneId !== laneId) return true
     }
     return false
   }
@@ -317,7 +326,6 @@ export class VfsKernelDispatcher {
       undefined,
       caller.contextKey,
       proc.incarnation,
-      proc.contextKey,
       attachGeneration,
       park,
     )
@@ -363,16 +371,7 @@ export class VfsKernelDispatcher {
       unsubPin = this.pinRegistry.register(state.view.laneId, ctrl, WORD_PIN_DESC_ID)
     }
     try {
-      state.unsubCancel = this.processTable.registerThreadCancel(
-        state.context,
-        state.view.laneId,
-        () => {
-          if (!state.active || state.cancelController === undefined) return
-          if (Atomics.load(ctrl, WORD_REQUEST_INCARNATION) !== state.activeIncarnation) return
-          Atomics.store(ctrl, WORD_CANCEL, LaneCancel.REQUESTED)
-          interruptRequest(state)
-        },
-      )
+      state.unsubCancel = registerLaneCancellation(this.processTable, state, state.activeContextKey)
     } catch (err) {
       unsubPin?.()
       throw err
@@ -419,7 +418,10 @@ export class VfsKernelDispatcher {
     if (!atomicsWaitAsync && !port) {
       throw new VfsErrnoError(Errno.ENOTSUP, "Atomics.waitAsync is missing")
     }
-    const state = idleLane(view, port, serve, AUTHORITY_CONTEXT, -1n, 0n)
+    const state = idleLane(view, port, serve, AUTHORITY_CONTEXT, -1n)
+    state.stages = new StageCompletions(this.processTable, () =>
+      wakeLaneWaiters(view.ctrl, undefined, port),
+    )
     this.attached.set(view.laneId, state)
     if (port) {
       port.onmessage = () => {
@@ -434,7 +436,7 @@ export class VfsKernelDispatcher {
    * child context so a refusal leaves both process table and lane untouched (I7).
    */
   prepareForkEnter(parentLaneId: number): {
-    readonly parentContext: number
+    readonly parentContextKey: ContextKey
     readonly parentIncarnation: bigint
   } {
     const state = this.attached.get(parentLaneId)
@@ -452,7 +454,7 @@ export class VfsKernelDispatcher {
       if (
         candidate.authority === undefined &&
         !candidate.detached &&
-        candidate.context === state.context
+        candidate.activeContextKey === state.activeContextKey
       ) {
         laneCount++
       }
@@ -460,7 +462,7 @@ export class VfsKernelDispatcher {
     if (laneCount > 1) {
       throw new VfsErrnoError(Errno.ENOSYS, "Phase 1 fork requires a single-threaded process")
     }
-    return { parentContext: state.context, parentIncarnation: state.processGeneration }
+    return { parentContextKey: state.activeContextKey, parentIncarnation: state.processGeneration }
   }
 
   /** Bind `parentLaneId` onto a newly created Phase 1 fork child context (I7). */
@@ -469,22 +471,11 @@ export class VfsKernelDispatcher {
     if (!state || state.authority !== undefined || state.detached) {
       throw new VfsErrnoError(Errno.ESRCH, `Guest lane ${parentLaneId} is not active`)
     }
-    const ctrl = state.view.ctrl
-    const nextUnsub = this.processTable.registerThreadCancel(
-      child.childContext,
-      state.view.laneId,
-      () => {
-        if (!state.active || state.cancelController === undefined) return
-        if (Atomics.load(ctrl, WORD_REQUEST_INCARNATION) !== state.activeIncarnation) return
-        Atomics.store(ctrl, WORD_CANCEL, LaneCancel.REQUESTED)
-        interruptRequest(state)
-      },
-    )
+    const nextUnsub = registerLaneCancellation(this.processTable, state, child.childContextKey)
     state.unsubCancel?.()
     state.unsubCancel = nextUnsub
-    state.context = child.childContext
-    state.processGeneration = child.childIncarnation
     state.activeContextKey = child.childContextKey
+    state.processGeneration = child.childIncarnation
   }
 
   /**
@@ -492,7 +483,7 @@ export class VfsKernelDispatcher {
    * Guarded strictly by `activeContextKey === childContextKey` so a detached or rebound lane is
    * never clobbered.
    */
-  rebindLaneFromForkChild(childContextKey: bigint, parentContextKey: bigint): void {
+  rebindLaneFromForkChild(childContextKey: ContextKey): void {
     for (const state of this.attached.values()) {
       if (
         state.authority !== undefined ||
@@ -503,21 +494,10 @@ export class VfsKernelDispatcher {
       }
       state.unsubCancel?.()
       state.unsubCancel = undefined
-      state.context = state.baseContext
+      state.activeContextKey = state.baseContextKey
       state.processGeneration = state.baseGeneration
-      state.activeContextKey = parentContextKey
-      if (this.processTable.isIncarnationAlive(state.baseContext, state.baseGeneration)) {
-        const ctrl = state.view.ctrl
-        state.unsubCancel = this.processTable.registerThreadCancel(
-          state.baseContext,
-          state.view.laneId,
-          () => {
-            if (!state.active || state.cancelController === undefined) return
-            if (Atomics.load(ctrl, WORD_REQUEST_INCARNATION) !== state.activeIncarnation) return
-            Atomics.store(ctrl, WORD_CANCEL, LaneCancel.REQUESTED)
-            interruptRequest(state)
-          },
-        )
+      if (this.processTable.isIncarnationAlive(state.baseContextKey, state.baseGeneration)) {
+        state.unsubCancel = registerLaneCancellation(this.processTable, state, state.baseContextKey)
       }
     }
   }
@@ -594,18 +574,19 @@ export class VfsKernelDispatcher {
    * Wait for every request still running on a lane `context`'s exit retired. The exit interrupts
    * them, but one may still be writing its lane, so an exit acknowledgement waits for this.
    */
-  async processExitSettled(context: number): Promise<void> {
-    const tasks = this.exitingTasks.get(context)
+  async processExitSettled(contextKey: ContextKey): Promise<void> {
+    const tasks = this.exitingTasks.get(contextKey)
     if (tasks) await Promise.allSettled(Array.from(tasks))
   }
 
-  private joinOnExit(context: number, task: Promise<void>): void {
-    const tasks = this.exitingTasks.get(context) ?? new Set<Promise<void>>()
-    this.exitingTasks.set(context, tasks)
+  private joinOnExit(contextKey: ContextKey, task: Promise<void>): void {
+    const tasks = this.exitingTasks.get(contextKey) ?? new Set<Promise<void>>()
+    this.exitingTasks.set(contextKey, tasks)
     tasks.add(task)
     const settled = () => {
       tasks.delete(task)
-      if (!tasks.size && this.exitingTasks.get(context) === tasks) this.exitingTasks.delete(context)
+      if (!tasks.size && this.exitingTasks.get(contextKey) === tasks)
+        this.exitingTasks.delete(contextKey)
     }
     void task.then(settled, settled)
   }
@@ -630,6 +611,9 @@ export class VfsKernelDispatcher {
     while (this.inFlightPromises.size > 0) {
       await Promise.allSettled(Array.from(this.inFlightPromises))
     }
+    // A takeover or shutdown must also join work that left its request to wait for a FIFO.
+    if (!this.admissionSealed) return
+    await Promise.all(Array.from(this.attached.values(), (lane) => lane.stages?.interruptPending()))
   }
 
   close(): Promise<void> {
@@ -686,9 +670,9 @@ export class VfsKernelDispatcher {
     entry.unsub()
   }
 
-  private releaseRetainedPinsForProcess(context: number, processGeneration: bigint): void {
+  private releaseRetainedPinsForProcess(contextKey: ContextKey, processGeneration: bigint): void {
     for (const [laneId, entry] of Array.from(this.retainedPins.entries())) {
-      if (entry.context !== context || entry.processGeneration !== processGeneration) continue
+      if (entry.contextKey !== contextKey || entry.processGeneration !== processGeneration) continue
       this.retainedPins.delete(laneId)
       entry.unsub()
     }
@@ -697,12 +681,14 @@ export class VfsKernelDispatcher {
   private retireLaneState(state: AttachedLaneState, wakeGuest: boolean, releasePin = true): void {
     // However the lane left, its context's exit, lane re-attach and detach wait for its active request.
     if (state.activeTask) {
-      this.joinOnExit(state.context, state.activeTask)
-      if (state.baseContext !== state.context) this.joinOnExit(state.baseContext, state.activeTask)
+      this.joinOnExit(state.activeContextKey, state.activeTask)
+      if (state.baseContextKey !== state.activeContextKey)
+        this.joinOnExit(state.baseContextKey, state.activeTask)
       this.trackRetiringTask(state.view.laneId, state.activeTask)
     }
     state.detached = true
     if (!state.active) state.descriptors.release()
+    state.stages?.close()
     if (this.attached.get(state.view.laneId) === state) this.attached.delete(state.view.laneId)
     if (this.pendingAttach.get(state.view.laneId) === state) {
       this.pendingAttach.delete(state.view.laneId)
@@ -714,7 +700,7 @@ export class VfsKernelDispatcher {
         unsubPin()
       } else {
         this.retainedPins.set(state.view.laneId, {
-          context: state.context,
+          contextKey: state.activeContextKey,
           processGeneration: state.processGeneration,
           unsub: unsubPin,
         })
@@ -756,7 +742,7 @@ export class VfsKernelDispatcher {
     (lane) =>
       !lane.authority &&
       this.canAdmit(lane) &&
-      this.processTable.isIncarnationAlive(lane.baseContext, lane.baseGeneration),
+      this.processTable.isIncarnationAlive(lane.baseContextKey, lane.baseGeneration),
   )
 
   private canAdmit(state: AttachedLaneState): boolean {
@@ -766,7 +752,7 @@ export class VfsKernelDispatcher {
       !this.supervisor.isTerminated &&
       !state.detached &&
       (state.authority !== undefined ||
-        this.processTable.isIncarnationAlive(state.context, state.processGeneration))
+        this.processTable.isIncarnationAlive(state.activeContextKey, state.processGeneration))
     )
   }
 
@@ -887,7 +873,7 @@ export class VfsKernelDispatcher {
     try {
       const caller = state.authority
         ? ROOT_CALLER
-        : this.getProcessCaller(state.context, state.processGeneration)
+        : this.getProcessCaller(state.activeContextKey, state.processGeneration)
       const req = snapshotArgs(state.view, caller)
       state.activeIncarnation = req.incarnation
       if (!isValidRequestIncarnation(state, req.incarnation)) {
@@ -928,12 +914,16 @@ export class VfsKernelDispatcher {
     req: RequestSnapshot,
     signal: AbortSignal,
   ): Promise<void> {
-    if (state.authority) return this.handleAuthority(state, state.authority, req)
+    if (state.authority) {
+      return dispatchAuthorityFrame(state, req, (res, bytes, flags) =>
+        this.finishOk(state, res, bytes, flags),
+      )
+    }
     if (req.opcode >= AuthorityOpcode.SPAWN_FDS) {
       throw new VfsErrnoError(Errno.EBADF, "Only an authority lane may run authority opcodes")
     }
     if (req.grantRequirements.length > 0) {
-      const fds = this.processTable.requireProcess(state.context).fds
+      const fds = this.processTable.requireProcess(state.activeContextKey).fds
       state.descriptors.authorize(fds, req.grantRequirements)
     }
     switch (req.opcode) {
@@ -977,28 +967,24 @@ export class VfsKernelDispatcher {
           () => this.supervisor.currentNamespaceEpoch,
           () => this.supervisor.bumpNamespaceEpoch(),
           state.descriptors,
+          this.relayEndpoints,
         )
         const handled =
-          (await dispatchPhase2Op(host, state.context, req, signal)) ||
-          (await dispatchPhase3Op(host, state.context, req, signal)) ||
-          (await dispatchWasiOp(host, state.context, req)) ||
-          (await dispatchWasiExtOp(host, this.wasiExt, state.view.ctrl, state.context, req))
+          (await dispatchPhase2Op(host, state.activeContextKey, req, signal)) ||
+          (await dispatchPhase3Op(host, state.activeContextKey, req, signal)) ||
+          (await dispatchWasiOp(host, state.activeContextKey, req)) ||
+          (await dispatchWasiExtOp(
+            host,
+            this.wasiExt,
+            state.view.ctrl,
+            state.activeContextKey,
+            req,
+          ))
         if (!handled) {
           throw new VfsErrnoError(Errno.ENOTSUP, `Unknown VFS opcode ${req.opcode}`)
         }
       }
     }
-  }
-
-  /** The authority lane's two requests; anything else is refused with EBADF. */
-  private async handleAuthority(
-    state: AttachedLaneState,
-    serve: AuthorityServer,
-    req: RequestSnapshot,
-  ): Promise<void> {
-    const reply = new Int32Array(state.view.sab, state.view.payload.byteOffset)
-    const { res, replyBytes } = await serveAuthorityFrame(serve, req, reply, state.view.payload)
-    this.finishOk(state, res, replyBytes)
   }
 
   private async handleFstat(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
@@ -1023,7 +1009,7 @@ export class VfsKernelDispatcher {
   private handleClose(state: AttachedLaneState, req: RequestSnapshot): void {
     const fd = Number(req.arg0)
     const expectedIncarnation = req.arg1 !== 0n ? Number(req.arg1) : undefined
-    const proc = this.processTable.requireProcess(state.context)
+    const proc = this.processTable.requireProcess(state.activeContextKey)
     const release = proc.fds.releasing((req.flags & CloseFlag.HELD) !== 0, () =>
       proc.fds.close(fd, expectedIncarnation),
     )
@@ -1031,7 +1017,7 @@ export class VfsKernelDispatcher {
   }
 
   private async handleEndpointIo(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const fds = this.processTable.requireProcess(state.context).fds
+    const fds = this.processTable.requireProcess(state.activeContextKey).fds
     const reply = await serveEndpointIo(
       fds,
       this.relayEndpoints,
@@ -1040,11 +1026,11 @@ export class VfsKernelDispatcher {
       state.view.payload,
       state.descriptors,
     )
-    this.finishOk(state, reply.res, reply.replyBytes)
+    this.finishOk(state, reply.res, reply.replyBytes, reply.replyFlags)
   }
 
   private async handleDup(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const proc = this.processTable.requireProcess(state.context)
+    const proc = this.processTable.requireProcess(state.activeContextKey)
     const cloexec = (req.flags & 1) !== 0
     const hasAttenuate = (req.flags & 2) !== 0
     const expectedSrcIncarnation = req.arg1 !== 0n ? Number(req.arg1) : undefined
@@ -1069,8 +1055,8 @@ export class VfsKernelDispatcher {
   }
 
   /**
-   * Multi-frame regular read / pread holding one OFD cursor lock and one captured revision
-   * across all frames (no interleaved offsets or torn revisions across lanes).
+   * Pin the description through the last reply. The open file owns cursor serialization
+   * and selects live ranges or a fixed revision or render for the transfer.
    */
   private async handleRead(
     state: AttachedLaneState,
@@ -1348,7 +1334,7 @@ export class VfsKernelDispatcher {
     req: RequestSnapshot,
     signal: AbortSignal,
   ): Promise<void> {
-    const fds = this.requireFds(state.context)
+    const fds = this.requireFds(state.activeContextKey)
     const entry = fds.require(Number(req.arg0), FD_RIGHT_LOCK, state.descriptors)
     if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
       throw new VfsErrnoError(Errno.EINVAL, "flock requires a VFS file descriptor")
@@ -1401,7 +1387,7 @@ export class VfsKernelDispatcher {
     this.scratchBudget.reserve(scratchCharge)
     try {
       const open = () =>
-        this.processTable.withCwdRef(state.context, (cwd) =>
+        this.processTable.withCwdRef(state.activeContextKey, (cwd) =>
           this.engine.openFusedReadStream(req.payload, maxBytes, { ...req.caller, signal }, cwd),
         )
       const opening = await openFusedFirstChunk(open)
@@ -1659,8 +1645,8 @@ export class VfsKernelDispatcher {
     return this.processTable.ensureProcess(cloneCaller(caller))
   }
 
-  private getProcessCaller(context: number, expectedGeneration: bigint): CallerContext {
-    const proc = this.processTable.requireProcess(context, expectedGeneration)
+  private getProcessCaller(contextKey: ContextKey, expectedGeneration: bigint): CallerContext {
+    const proc = this.processTable.requireProcess(contextKey, expectedGeneration)
     return cloneCaller(proc.caller)
   }
 
@@ -1673,8 +1659,8 @@ export class VfsKernelDispatcher {
     return this.requireFdEntry(state, Number(req.arg0), right)
   }
 
-  private requireFds(context: number): ProcessFdTable {
-    const proc = this.processTable.getProcess(context)
+  private requireFds(contextKey: ContextKey): ProcessFdTable {
+    const proc = this.processTable.getProcess(contextKey)
     if (!proc) throw new VfsErrnoError(Errno.EBADF, "Process has exited")
     return proc.fds
   }
@@ -1684,7 +1670,7 @@ export class VfsKernelDispatcher {
     fd: number,
     requiredRight?: bigint,
   ): ProcessFdEntry {
-    return this.requireFds(state.context).require(fd, requiredRight, state.descriptors)
+    return this.requireFds(state.activeContextKey).require(fd, requiredRight, state.descriptors)
   }
 
   private requireVfsEntry(

@@ -58,7 +58,7 @@ function process(pid: number, state: ProcfsProcessSnapshot["state"]): ProcfsProc
     zombie: state === "Z",
     uid: 0,
     gid: 0,
-    image: 1n,
+    image: 1,
     comm: new Uint8Array(0),
     cmdline: new Uint8Array(0),
     started: 0,
@@ -284,7 +284,7 @@ test("the kernel's /proc lists the machine-wide entries and counts time on the c
   const memoryBytes = 6 * 2 ** 30
   const { call, table } = await procfsKernelHost(cleanup, memoryBytes)
   table.createProcess({
-    context: 1,
+    contextKey: 1,
     task: { taskPid: 1 },
     caller: { ...ROOT_CALLER, contextKey: 1 },
     image: requestedImage("/bin/sh", ["sh"]),
@@ -655,7 +655,7 @@ test("reaping the highest pid leaves stat's processes and loadavg's last pid whe
   const { call, table } = await procfsKernelHost(cleanup)
   const stage = (pid: number) =>
     table.createProcess({
-      context: pid,
+      contextKey: pid,
       task: { taskPid: pid },
       caller: { ...ROOT_CALLER, contextKey: pid },
       image: requestedImage("/bin/sh", ["sh"]),
@@ -688,7 +688,7 @@ test("reaping the highest pid leaves stat's processes and loadavg's last pid whe
   const fork = table.enterForkChild(ROOT, incarnation, forkPid, forkPid, 0)
   await table.stageContext({
     parentContextKey: fork.childContextKey,
-    childContext: forkPid + 1,
+    childContextKey: forkPid + 1,
     sameTask: true,
     includeCwd: false,
     port: 0,

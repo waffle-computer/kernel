@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
+import type { openedDevice } from "./devfs-device.js"
 import { retryStaleRevision } from "./walk-retry.js"
 import { copyBytesFrom } from "./bytes.js"
 import { OpenAccess } from "../core/open-access.js"
@@ -6,6 +7,7 @@ import { SeekWhence } from "../core/seek-whence.js"
 import { absoluteLockRange, LockStyle, taskLessLockOwner, type VfsLockManager } from "./locks.js"
 import { assertUnsealedForContent, assertWritableMount } from "./permissions.js"
 import {
+  DriverKind,
   WatchChangeKind,
   MutationKind,
   BLOCK_SIZE,
@@ -60,6 +62,7 @@ export interface VfsOpenFile {
    * and the kernel's FIFO table owns it.
    */
   readonly fifo: boolean
+  readonly device: SharedOfdState["device"]
   /** A plain write can have an effect even when the guest supplies no bytes. */
   readonly control: boolean
   readonly append: boolean
@@ -75,8 +78,8 @@ export interface VfsOpenFile {
     },
   ): Promise<number>
   /**
-   * Multi-frame read holding one OFD cursor lock (for non-pread) and one captured revision
-   * across all frames so concurrent reads/writes never interleave offsets or split revisions.
+   * A sequential read holds the cursor across frames. Host files supply live ranges,
+   * while revision-backed reads hold one revision through the transfer.
    */
   readFramed(
     maxBytes: number,
@@ -158,6 +161,7 @@ export interface SharedOfdState {
   readonly description: DescriptionAccess | undefined
   readonly directory: boolean
   readonly fifo: boolean
+  readonly device: ReturnType<typeof openedDevice>
   append: boolean
   readonly syncOnWrite: boolean
   offset: bigint
@@ -314,6 +318,7 @@ export function createOpenFileHandle(
     access: shared.access,
     directory: shared.directory,
     fifo: shared.fifo,
+    device: shared.device,
     control: shared.mount.driver.writeControl !== undefined,
     get append(): boolean {
       return shared.append
@@ -614,6 +619,7 @@ async function seekTarget(
   offset: bigint,
   whence: Parameters<VfsOpenFile["seek"]>[1],
 ): Promise<bigint> {
+  if (shared.device?.zeroPosition) return 0n
   if (whence === SeekWhence.Current) return shared.offset + offset
   if (whence !== SeekWhence.End) return offset
   const { driver } = shared.mount
@@ -659,14 +665,15 @@ function renderedCopy(
 async function tryCaptureOfdRevision(
   shared: SharedOfdState,
   caller: CallerContext,
-): Promise<{ readonly rev: ContentRoot | undefined; readonly owned: boolean }> {
+): Promise<ContentRoot | undefined> {
+  const { driver } = shared.mount
+  // A host append invalidates the whole revision, even for bytes before the append.
+  // Ordinary descriptor reads use the open file's live ranges just as readFromOfd does.
+  if (driver.kind === DriverKind.HOST) return undefined
   try {
-    const rev = await shared.mount.driver.captureRevision(caller, shared.inode)
-    return { rev, owned: true }
+    return await driver.captureRevision(caller, shared.inode)
   } catch (err) {
-    if (isVfsErrnoError(err) && err.errno === Errno.ENOTSUP) {
-      return { rev: undefined, owned: false }
-    }
+    if (isVfsErrnoError(err) && err.errno === Errno.ENOTSUP) return undefined
     throw err
   }
 }
@@ -695,7 +702,7 @@ async function streamFromOfd(
 ): Promise<number> {
   if (signal?.aborted) throw new VfsErrnoError(Errno.EINTR, "Read interrupted")
   const attempt = async () => {
-    const { rev, owned } = await tryCaptureOfdRevision(shared, caller)
+    const rev = await tryCaptureOfdRevision(shared, caller)
     try {
       return await streamFromOfdLoop(
         shared,
@@ -709,7 +716,7 @@ async function streamFromOfd(
         advanceCursor,
       )
     } finally {
-      if (owned && rev) shared.mount.driver.releaseRevision(rev)
+      if (rev) shared.mount.driver.releaseRevision(rev)
     }
   }
   // A local read never fails ESTALE. A revision that changed before any byte was delivered is
@@ -775,8 +782,8 @@ async function streamFromOfdLoop(
 }
 
 /**
- * How one framed read fills its chunks. It is chosen once, so every chunk comes from the same
- * revision or the same render, even if a concurrent `pread` at 0 renders the file again.
+ * Choose once per read. Live files supply each range at its current offset. A revision or
+ * render stays fixed even if a concurrent `pread` at 0 renders the file again.
  */
 async function framedChunkReader(
   shared: SharedOfdState,
@@ -794,13 +801,13 @@ async function framedChunkReader(
   return (into, offset) => copyBytesFrom(bytes, offset, into)
 }
 
-/** Only a plain write delivers an empty first frame to the control file. */
-function controlFrames(
+/** Internal appends and positioned control writes cannot issue an empty command. */
+function writeFrames(
   pullFrame: () => Promise<Uint8Array | undefined>,
-  offset: bigint | undefined,
   forceAppend: boolean,
+  controlOffset?: bigint,
 ) {
-  if (offset === undefined && !forceAppend) return pullFrame
+  if (!forceAppend && controlOffset === undefined) return pullFrame
   return async () => {
     const frame = await pullFrame()
     return frame?.byteLength ? frame : undefined
@@ -816,15 +823,18 @@ async function streamWriteToOfd(
   stageBuffer: Uint8Array | undefined,
   forceAppend = false,
 ): Promise<number> {
-  if (shared.mount.driver.writeDevice) {
-    const rec = await shared.mount.driver.getattr(caller, shared.inode)
-    if (rec.kind === NodeKinds.DEVICE) {
-      return writeDeviceFramed(shared.mount.driver, caller, shared.inode, pullFrame)
-    }
+  if (shared.device && shared.mount.driver.writeDevice) {
+    return writeDeviceFramed(
+      shared.mount.driver,
+      caller,
+      shared.inode,
+      writeFrames(pullFrame, forceAppend),
+      shared.device.writeEmpty,
+    )
   }
   assertWritableMount(shared.mount.flags)
   if (shared.mount.driver.writeControl) {
-    const frames = controlFrames(pullFrame, explicitOffset, forceAppend)
+    const frames = writeFrames(pullFrame, forceAppend, explicitOffset)
     return shared.mount.driver.writeControl(caller, shared.inode, frames)
   }
   if (stageBuffer && stageBuffer.byteLength > 0) {
@@ -965,12 +975,14 @@ async function writeDeviceFramed(
   caller: CallerContext,
   inode: InodeId,
   pullFrame: () => Promise<Uint8Array | undefined>,
+  writeEmpty: boolean,
 ): Promise<number> {
+  let chunk = await pullFrame()
+  if (writeEmpty && chunk?.byteLength === 0) return driver.writeDevice!(caller, inode, chunk)
   let total = 0
-  while (true) {
-    const chunk = await pullFrame()
-    if (!chunk || chunk.byteLength === 0) break
+  while (chunk?.byteLength) {
     total += await driver.writeDevice!(caller, inode, chunk)
+    chunk = await pullFrame()
   }
   return total
 }
@@ -1051,12 +1063,8 @@ async function writeToOfd(
   explicitOffset: bigint | undefined,
   forceAppend = false,
 ): Promise<number> {
-  if (shared.mount.driver.writeDevice) {
-    const rec = await shared.mount.driver.getattr(caller, shared.inode)
-    if (rec.kind === NodeKinds.DEVICE) {
-      return shared.mount.driver.writeDevice(caller, shared.inode, bytes)
-    }
-  }
+  if (shared.device && shared.mount.driver.writeDevice)
+    return shared.mount.driver.writeDevice(caller, shared.inode, bytes)
   assertWritableMount(shared.mount.flags)
   if (shared.mount.driver.writeControl) {
     // The driver still validates the inode when there is no frame to apply.

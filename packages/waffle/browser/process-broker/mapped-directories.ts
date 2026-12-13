@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.ts"
 import type { PipePublicationRegistry, PipeSharedHandle } from "../../proc/pipes.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
@@ -181,15 +182,15 @@ type FifoPipes = Pick<WorkerPipeBroker, "createKernelPipe" | "releaseKernelPipe"
 
 /**
  * Serve the page's pipes to the fs kernel, which counts as a mapper of each pipe's root
- * directory in `ledger` until it lets the pipe go, and the synthetic-file cursors guests posted.
+ * directory in `ledger` until it lets the pipe go, and the description cells guests posted.
  * `rootOf` names the root of the live process with an fs context, for the kernel's FIFO pipes.
  * A terminal hold the kernel retires goes to `releaseTerminal`, which hands it to the process owner.
  */
 export function kernelEndpointServer(
-  { pipes, cursors }: Pick<ServedAttachments, "pipes" | "cursors">,
+  { pipes, cells }: Pick<ServedAttachments, "pipes" | "cells">,
   ledger: KernelMappedPipes,
   fifoPipes: FifoPipes,
-  rootOf: (context: number) => number | undefined,
+  rootOf: (contextKey: ContextKey) => number | undefined,
   releaseTerminal: (endpointId: number, installer: number) => void,
   report: (error: unknown) => void,
 ): KernelEndpointServer {
@@ -216,8 +217,8 @@ export function kernelEndpointServer(
       ledger.unmapped(pipeId)
     },
     fault: report,
-    cursor: (cursorId, installer) => cursors.cursor(cursorId, installer),
-    cursorReleased: (cursorId) => cursors.released(cursorId),
+    cell: (cellId, installer) => cells.cell(cellId, installer),
+    cellReleased: (cellId) => cells.released(cellId),
     terminalReleased: releaseTerminal,
   }
 }

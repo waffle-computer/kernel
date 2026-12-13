@@ -57,14 +57,18 @@ afterEach(async () => {
 /** A kernel whose `/proc` maps one root's rows, with contexts for the root and two images. */
 async function kernel() {
   const { host, call, table, engine } = await procfsKernelHost(cleanup)
-  table.createProcess({ context: ROOT, caller: CALLER, image: requestedImage("/bin/sh", ["sh"]) })
-  for (const [context, name] of [
+  table.createProcess({
+    contextKey: ROOT,
+    caller: CALLER,
+    image: requestedImage("/bin/sh", ["sh"]),
+  })
+  for (const [contextKey, name] of [
     [FIRST, "first"],
     [SECOND, "second"],
   ] as const) {
     table.createProcess({
-      context,
-      caller: { ...CALLER, contextKey: context },
+      contextKey,
+      caller: { ...CALLER, contextKey },
       image: requestedImage(`/bin/${name}`, [name, "--flag"]),
     })
   }
@@ -128,7 +132,7 @@ test("a fork zombie keeps its own identity when its parent replaces the image", 
   const k = await kernel()
   const fork = CHILD + 2
   const child = forkChild(k.table, ROOT, fork)
-  k.rows.forkExited(fork, 3, child.context.context)
+  k.rows.forkExited(fork, 3, child.context.contextKey)
   await child.exit()
   const status = () => k.text(`/proc/${fork}/status`)
   const zombie = await status()
@@ -169,8 +173,8 @@ test("a thread's row is not a process: /proc lists only its process's pid", asyn
   expect(names).not.toContain(String(tid))
   const lookup = () => k.errno({ type: "stat", path: `/proc/${tid}` })
   expect(await lookup()).toBe(Errno.ENOENT)
-  const member = k.table.createProcess({ context: 23, task: { taskPid: tid } })
-  k.rows.bindContext(thread, member.context)
+  const member = k.table.createProcess({ contextKey: 23, task: { taskPid: tid } })
+  k.rows.bindContext(thread, member.contextKey)
   expect(await lookup()).toBeUndefined()
   expect(await procListing(k)).not.toContain(String(tid))
 })
@@ -493,18 +497,18 @@ test("a row that changes while /proc renders it renders again from one capture",
   const contexts = k.table.getProcess.bind(k.table)
   let writes = 0
   // The owner commits an exec and stops the process while the first render reads the context.
-  k.table.getProcess = (context) => {
+  k.table.getProcess = (contextKey) => {
     if (writes++ === 0) {
       k.rows.bindContext(k.child, SECOND)
       k.rows.setRunState(k.child, RunState.STOPPED)
     }
-    return contexts(context)
+    return contexts(contextKey)
   }
   const snapshot = source.getProcess(CHILD)!
   expect(writes).toBe(2)
   expect(decoder.decode(snapshot.comm)).toBe("second")
   expect(snapshot.state).toBe("T")
-  expect(snapshot.image).toBe(BigInt(SECOND))
+  expect(snapshot.image).toBe(SECOND)
 })
 
 test("a row reaped while /proc renders it answers no process", async () => {
@@ -515,12 +519,12 @@ test("a row reaped while /proc renders it answers no process", async () => {
   k.rows.exit(k.child)
   const contexts = k.table.getProcess.bind(k.table)
   let reaped = false
-  k.table.getProcess = (context) => {
+  k.table.getProcess = (contextKey) => {
     if (!reaped) {
       reaped = true
       k.rows.reap(k.child)
     }
-    return contexts(context)
+    return contexts(contextKey)
   }
   expect(source.getProcess(CHILD)).toBeUndefined()
   expect(source.listPids()).toEqual([ROOT])
@@ -550,19 +554,19 @@ test("a reaped zombie's kept name goes with the next exit, so fork and exit cycl
   k.rows.reap(k.child)
   // The fixture directory holds 8 rows and the root and first child take two.
   for (let cycle = 0; cycle < 6; cycle++) {
-    const context = 100 + cycle
+    const contextKey = 100 + cycle
     k.table.createProcess({
-      context,
-      caller: { ...CALLER, contextKey: context },
+      contextKey,
+      caller: { ...CALLER, contextKey },
       image: requestedImage("/bin/true", ["true"]),
     })
-    const child = k.rows.add(200 + cycle, context)
-    await k.table.exitProcess(context)
+    const child = k.rows.add(200 + cycle, contextKey)
+    await k.table.exitProcess(contextKey)
     k.rows.exit(child)
     expect(decoder.decode(source.getProcess(200 + cycle)!.comm)).toBe("true")
     k.rows.reap(child)
     // Only the context that just left is kept; every earlier one went when no row named it.
-    expect(Array.from(left.keys())).toEqual([context])
+    expect(Array.from(left.keys())).toEqual([contextKey])
   }
 })
 
@@ -578,7 +582,7 @@ async function ownerForkReserve() {
   const sleep = 41
   const context = (key: number, argv: readonly string[], started?: number) =>
     table.createProcess({
-      context: key,
+      contextKey: key,
       caller: { ...CALLER, contextKey: key },
       image: requestedImage(`/bin/${argv[0]}`, argv),
       ...(started === undefined ? {} : { started }),
@@ -615,7 +619,8 @@ async function ownerForkReserve() {
   }
   const fork = await serveForkReserve(env.image, host)
   expect(fork).toBeGreaterThan(0)
-  const child = Number(env.image.forkReservation!.childContextKey)
+  const child = env.image.forkReservation?.childContextKey
+  if (child === undefined) throw new Error("Missing fork child key")
   expect(source.getProcess(fork)).toBeUndefined()
   return { table, env, sh, sleep, left, source, fork, child, exitAnother, launched, host }
 }
@@ -672,7 +677,7 @@ async function ownerForkExit() {
     started: record.started,
     uid: 123,
     gid: 456,
-    image: BigInt(child),
+    image: child,
     fds: [],
   })
   expect(source.getProcess(env.root.pid)?.uid).toBe(CALLER.uid)
@@ -805,7 +810,7 @@ function forkChild(table: FsContextTable, parent: number, child: number) {
   const { incarnation } = table.getProcess(parent)!
   const fork = table.enterForkChild(parent, incarnation, child, child, 0)
   return {
-    context: table.getProcess(fork.childContext)!,
+    context: table.getProcess(fork.childContextKey)!,
     exit: () => table.exitForkChild(fork.childContextKey, ForkExitMode.EXIT),
   }
 }

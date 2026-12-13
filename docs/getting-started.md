@@ -67,6 +67,34 @@ try {
 
 Each `nodeWorkers()` call owns its threads, and `exited()` settles once all of them have ended. Node has no browser Worker, so a runtime that leaves out one of these sources fails with a `TypeError` naming the missing `workers` key, and so does a source given as a URL rather than a Worker factory. Node 26 is the tested version.
 
+### Mount a directory on Linux
+
+With `nodeWorkers()`, add a directory to the default layout inside the `try` block above. Use an absolute host path. For example, to let a command read files from the current directory:
+
+```ts
+const mount = await runtime.mounts.mount({
+  type: "host",
+  at: "/work",
+  hostPath: process.cwd(),
+  readOnly: true,
+  noexec: true,
+});
+try {
+  const contents = await runtime.filesystem.readFile("/work/README.md");
+  if (contents) console.log(new TextDecoder().decode(contents));
+} finally {
+  await runtime.mounts.unmount(mount.id);
+}
+```
+
+**Choose a directory the guest may access.** By default, writes change real host files. `readOnly` blocks writes and `noexec` blocks execution from the mount. Host mount points are not crossed by default. `crossMounts: true` allows supported filesystems below the directory. `owner` maps the Node process's user and group IDs to guest IDs, both 1000 by default.
+
+Each filesystem kernel can hold one host directory. Mounting it at the guest root fails with `EINVAL`. A second directory, even a disjoint one, fails with `EBUSY` until the first driver's last reference closes. Use `runtime.mounts.bind` for another view of the same backing. Bind mounts inherit the original flags and can add read-only access. A lazy unmount can leave references alive.
+
+[Filesystem watches](filesystem-watch.md) report changes made through this Waffle runtime. After a host program edits a file directly, reread the file or list the directory again to refresh your view.
+
+Keep FIFOs and Unix socket paths on memory storage. Creating either on a host mount fails with `EPERM`. Host directory mounts require Linux with procfs and a supported filesystem. The generic filesystem worker and other platforms return `ENOTSUP`. The public worker entry points are unchanged.
+
 ## Next steps
 
 - [Run an installed Wasm command](guides/run-an-installed-command.md): stream stdin and stdout, send signals, and set deadlines.

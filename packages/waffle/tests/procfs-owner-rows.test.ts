@@ -162,6 +162,7 @@ test("the guest lane writes its own comm as bytes and refuses another process's"
   const other = await child.lane.open(`/proc/${parent.pid}/comm`, { access: "write" })
   const bytes = new TextEncoder().encode("0123456789abcdé")
   const empty = new Uint8Array()
+  expect(await child.lane.write(inherited.kernelFd, empty, 0n)).toBe(0)
   await expect(child.lane.write(inherited.kernelFd, empty)).rejects.toMatchObject({
     errno: Errno.EINVAL,
   })
@@ -177,6 +178,7 @@ test("the guest lane writes its own comm as bytes and refuses another process's"
   // The byte limit cuts the final UTF-8 character in half.
   expect(named.bytes.slice(0, -1)).toEqual(bytes.slice(0, 15))
   expect(named.bytes.at(-1)).toBe(10)
+  expect(await child.lane.write(own, empty, 0n)).toBe(0)
   expect(await child.lane.writev(own, [])).toBe(0)
   expect(await child.lane.writev(own, [empty, empty])).toBe(0)
   expect((await child.lane.readFile("/proc/self/comm")).bytes).toEqual(named.bytes)
@@ -207,7 +209,7 @@ test("interrupting a pinned empty comm write before its first frame preserves th
   const pending = lane.write(fd, new Uint8Array())
   try {
     await until(() => ofd.pinned, "comm write admission")
-    f.processTable.deliverSignal(proc.context, Signal.SIGUSR1)
+    f.processTable.deliverSignal(proc.contextKey, Signal.SIGUSR1)
   } finally {
     release.resolve(undefined)
     await blocker

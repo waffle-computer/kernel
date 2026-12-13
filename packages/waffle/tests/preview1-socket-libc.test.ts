@@ -5,16 +5,17 @@ import { existsSync, mkdtempSync } from "node:fs"
 import { join } from "node:path"
 import { socketGuest, scriptedSocket, bytes } from "./preview1-socket-support.js"
 import { SubprocessBudget } from "./owned-subprocess.ts"
+import { readWasiLibcPin, resolveWasiSdk } from "../../../tools/wasi-libc-install.ts"
 
-const sdk = process.env.WASI_SDK_PATH ?? "/work/cache/wasm-tools/wasi-sdk"
-const sysroot =
-  process.env.WASI_LIBC_SYSROOT_CACHE ?? "/work/cache/wasm-tools/bun-wasm-sysroot-patched"
+const sysroot = process.env.WASI_LIBC_SYSROOT_CACHE
 const cached =
   process.env.WAFFLE_LIBC_FIXTURES && join(process.env.WAFFLE_LIBC_FIXTURES, "socket.wasm")
 if (cached && !existsSync(cached)) throw Error("The libc fixture producer must build socket.wasm")
-const available =
-  Boolean(cached) ||
-  (existsSync(join(sdk, "bin/clang")) && existsSync(join(sysroot, "lib/wasm32-wasip1/libc.a")))
+const available = Boolean(cached) || Boolean(sysroot)
+if (!available)
+  console.warn(
+    "Skipping uncached socket compile. Set WASI_LIBC_SYSROOT_CACHE and WASI_SDK_PATH or supply WAFFLE_LIBC_FIXTURES.",
+  )
 let scratch: string | undefined
 let module: WebAssembly.Module
 // Only the uncached fixture compile spawns: 90 s inside the hook's 100 s share.
@@ -26,6 +27,10 @@ beforeAll(async () => {
   if (!available) return
   let fixture = cached
   if (!fixture) {
+    if (!sysroot || !existsSync(join(sysroot, "lib/wasm32-wasip1/libc.a"))) {
+      throw new Error("WASI_LIBC_SYSROOT_CACHE must name a wasm32-wasip1 sysroot with libc.a")
+    }
+    const { sdk } = resolveWasiSdk(readWasiLibcPin(join(import.meta.dir, "..")))
     scratch = mkdtempSync(join(process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir(), "waffle-n4-libc-"))
     fixture = join(scratch, "socket.wasm")
     const compiled = await budget
@@ -35,6 +40,7 @@ beforeAll(async () => {
           join(sdk, "bin/clang"),
           "--target=wasm32-wasip1",
           `--sysroot=${sysroot}`,
+          "--no-wasm-opt",
           "-O2",
           fileURLToPath(new URL("./fixtures/preview1-socket.c", import.meta.url)),
           "-o",

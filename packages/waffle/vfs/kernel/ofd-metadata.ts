@@ -1,3 +1,5 @@
+import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 import type { VfsOpenFile } from "../ofd.js"
@@ -18,8 +20,12 @@ function accessStatusBits(ofd: CanonicalOfd): number {
 }
 
 /** The access and mutable status flags returned by F_GETFL. */
-export function statusFlags(ofd: CanonicalOfd): number {
+export function statusFlags(ofd: CanonicalOfd, cell?: Int32Array): number {
   let flags = accessStatusBits(ofd)
+  if (ofd.resource.kind === OfdResourceKind.PIPE_END && ofd.resource.flags) {
+    if (!cell) throw new VfsErrnoError(Errno.EIO, "Pipe status cell is not mapped")
+    return flags | (Atomics.load(cell, 0) & FDFLAG_NONBLOCK ? STATUS_FLAG_NONBLOCK : 0)
+  }
   if (ofd.nonBlock) flags |= STATUS_FLAG_NONBLOCK
   if (ofd.resource.kind === OfdResourceKind.VFS) {
     if (ofd.resource.file.append) flags |= STATUS_FLAG_APPEND

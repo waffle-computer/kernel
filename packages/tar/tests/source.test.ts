@@ -17,7 +17,7 @@ import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-star
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 import lock from "../sources.lock.json" with { type: "json" }
 
@@ -96,6 +96,8 @@ test("WASI build passes shared exnref setjmp flags and command-cwd to zlib and l
   assert.ok(zlibConfigure && zlibConfigure.command === "cmake")
   const zlibCFlags = zlibConfigure.args.find((arg) => arg.startsWith("-DCMAKE_C_FLAGS="))
   assert.ok(zlibCFlags)
+  assert.ok(zlibConfigure.args.includes("-DCMAKE_BUILD_TYPE=MinSizeRel"))
+  assert.doesNotMatch(zlibCFlags, /[=\s]-O/)
   assert.ok(zlibCFlags.endsWith(` ${expectedSjljCompileFlags.join(" ")}`), zlibCFlags)
   assert.ok(zlibConfigure.args.includes(`-DCMAKE_C_COMPILER=${fixture.config.linker}`))
 
@@ -106,9 +108,11 @@ test("WASI build passes shared exnref setjmp flags and command-cwd to zlib and l
     arg.startsWith("-DCMAKE_EXE_LINKER_FLAGS="),
   )
   assert.ok(archiveCFlags)
+  assert.ok(libarchiveConfigure.args.includes("-DCMAKE_BUILD_TYPE=MinSizeRel"))
+  assert.doesNotMatch(archiveCFlags, /[=\s]-O/)
   assert.ok(archiveLdFlags)
   assert.ok(archiveCFlags.endsWith(` ${expectedSjljCompileFlags.join(" ")}`), archiveCFlags)
-  assert.ok(archiveLdFlags.includes(expectedSjljLinkFlags.join(" ")), archiveLdFlags)
+  assert.ok(archiveLdFlags.includes(expectedCLinkFlags.join(" ")), archiveLdFlags)
   assert.ok(archiveLdFlags.includes(fixture.config.commandCwdObject), archiveLdFlags)
   assert.match(archiveLdFlags, /-Wl,--max-memory=268435456/)
   assert.doesNotMatch(archiveLdFlags, /--wrap/)

@@ -39,14 +39,14 @@ export interface EndpointSlotRequest {
    */
   readonly terminal?: TerminalBinding
   /** A synthetic file's shared cursor, by the id its installing lane published it under. */
-  readonly cursor?: SharedCursorBinding
+  readonly cursor?: DescriptionCellBinding
 }
 
 /**
- * A synthetic file's shared cursor: the id its installing lane posted the cell under, and that
+ * A description's shared word: the id its installing lane posted the cell under, and that
  * lane's fs context. The page serves the cell for the root that context belongs to.
  */
-export interface SharedCursorBinding {
+export interface DescriptionCellBinding {
   readonly id: string
   readonly installer: number
 }
@@ -106,7 +106,7 @@ function deviceHasUnit(deviceKind: number, unit: number): boolean {
  */
 function deviceResource(
   endpointId: number,
-  cursor: SharedCursorBinding | undefined,
+  cursor: DescriptionCellBinding | undefined,
 ): CanonicalOfdResource {
   const deviceKind = deviceKindOf(endpointId)
   const unit = deviceUnitOf(endpointId)
@@ -120,10 +120,16 @@ function deviceResource(
   return { kind: OfdResourceKind.DEVICE, deviceKind, unit, cursor }
 }
 
-export function pipeEndResource(pipeId: number, direction: PipeDirection): CanonicalOfdResource {
+export function pipeEndResource(
+  pipeId: number,
+  direction: PipeDirection,
+  binding?: PipeRingBinding,
+): CanonicalOfdResource {
+  const id = binding?.ring.flagsId
   return {
     kind: OfdResourceKind.PIPE_END,
     endpointId: pipeEndpointId(pipeId, direction),
+    ...(binding && id !== undefined ? { flags: { id, installer: binding.installer } } : {}),
     direction,
   }
 }
@@ -145,6 +151,7 @@ export function endpointResource(request: EndpointSlotRequest): CanonicalOfdReso
       return pipeEndResource(
         allocatePipeId(),
         request.secondary ? PipeDirection.WRITE : PipeDirection.READ,
+        request.ring,
       )
     case SlotKind.TTY:
       return {

@@ -26,11 +26,13 @@ Approved (2026-12-05): [Git stash follow-ups](git-stash.md), one fix PR each, co
 
 Approved (2026-12-10, revised 2026-12-11): [FIFO and socket file types in uutils programs](uutils-fifo-filetype.md), so `ls -l`, `ls -F`, `find -type p` and `find -type s` see FIFOs and sockets.
 
-Approved (2026-12-10, revised 2026-12-11): [FIFO ends across processes](fifo-ends-across-processes.md): exec, spawn and fork carry a FIFO end; `addopen` close-first, real-program tests and the browser runs remain.
+[FIFO ends across processes](fifo-ends-across-processes.md) was approved on 2026-12-10.
+Inheritance and staged `addopen` are covered. Bash redirection and the `mkfifo` utility remain.
 
-Approved (2026-12-10): [Device mark on open descriptors](device-mark.md), so `fd_fdstat_get` reports devices as character devices from every thread and process, plus the `/dev/full` empty write and device `lseek`.
+[Device descriptors](device-mark.md) now retain their character type across threads and processes. The plan records the separate positional write gap.
 
-Approved (2026-12-11): [`/proc` entries that still differ from Linux](procfs-linux-gaps.md): `readlink` after the reap, `fd/N` mode and size, `exe` size, a zombie's `fd` listing, memory counters, writing `comm`, the controlling terminal, CPU times, thread counts, a fork child's start time, and the machine-wide files' memory, release, CPU count and CPU details.
+[Procfs follow-ups](procfs-linux-gaps.md) (approved 2026-12-11) track the unreleased libc
+thread-name wrappers, the limits of `cpuinfo` and upstream build blockers for `ps` and `pgrep`.
 
 [Shared libc follow-ups](shared-libc-followups.md): renaming the shared startup object (idea), and linking the process surface with the profile (approved 2026-12-11).
 
@@ -38,16 +40,12 @@ Approved, scheduled after the threads launcher: [Call-scoped description holds](
 
 Approved, scheduled after the threads launcher: [Thread image Worker prewarm and kill latency](thread-worker-prewarm.md), measuring a thread create in browsers, keeping one loaded Worker ready for thread images, and profiling kill-to-exit of a threaded process.
 
-Approved (2026-12-11): [Node host follow-ups](node-host.md), mounting a host directory into a Node runtime's filesystem as a kernel storage backend.
+Approved (2026-12-11): [Node host follow-ups](node-host.md), multiple host directories, external changes and workload qualification.
 
-Approved, scheduled later: [Endpoint slot follow-ups](endpoint-slot-followups.md), a `DUP2` move
-flag, a cheaper lane round trip and broker-registered pipe ids.
-
-Approved, scheduled later (2026-12-11): [Toolchain path defaults](toolchain-path-defaults.md), replacing
-the fixed wasi-sdk, wasmtime, wasm-opt and sccache paths with resolvers that name their variable.
+Approved [endpoint slot follow-ups](endpoint-slot-followups.md) cover remaining lane costs, endpoint
+transfer limits and delayed reports for missing notices. Exact spawn already batches file
+actions, and a sibling's attach wait handles fatal signals and job stops.
 
 Approved, scheduled later (owner, 2026-12-03): [Library adoption](library-adoption.md), terminal behavior from `line-discipline` and a disk image import and export tool. It also records the packet networking, Preview 2 and source-line ideas, and why `tcpip.js` was rejected.
 
 Idea: [UDP over WebTransport datagrams](udp-over-webtransport.md), deferred until a real-time UDP program needs it.
-
-Approved, scheduled later (2026-12-11): [Poll state follow-ups](poll-state-followups.md), taking a stdio pipe stream's ends from the stream rather than its rights.

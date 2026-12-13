@@ -95,6 +95,161 @@ describe("TTY termios & winsize wire codecs", () => {
   })
 })
 
+function expectAtomicEcho(d: TtyDiscipline, input: Uint8Array, echo: string, slave: string) {
+  const size = enc.encode(echo).length
+  expect(d.writeSlave(new Uint8Array(TTY_OUTPUT_CAP).fill(0x78))).toBe(TTY_OUTPUT_CAP)
+  expect(d.writeMaster(input).consumed).toBe(input.length)
+  for (let free = 0; free < size; free++) {
+    expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP - free)
+    expect(d.masterIngress.size).toBe(input.length)
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: enc.encode("x") })
+  }
+  expect(d.masterIngress.size).toBe(0)
+  expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(slave) })
+  expect(readAllMaster(d)).toBe("x".repeat(TTY_OUTPUT_CAP - size) + echo)
+}
+
+describe("PTY erase echo", () => {
+  const { ECHO, ECHOE, ECHOCTL } = TermiosLFlag
+  const visual = ECHO | ECHOE | ECHOCTL
+  const wipe = "\b \b"
+
+  function terminal(flags: number, erase = 0x7f) {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag = (t.lflag & ~visual) | flags
+    t.cc[TermiosCC.VERASE] = erase
+    t.oflag |= TermiosOFlag.ONOCR
+    d.setTermiosNow(t)
+    return d
+  }
+
+  // Linux openpty. With ONOCR the final slave CR reaches the master only off column zero.
+  test.each([
+    { flags: visual, input: "\x01\x7f", echo: "^A" + wipe.repeat(2), kept: "" },
+    { flags: visual, input: "é\x01\x7f", echo: "é^A" + wipe.repeat(2) + "\r", kept: "é" },
+    { flags: visual, input: "Aé\x7f", echo: "Aé" + wipe + "\r", kept: "A" },
+    { flags: visual, input: "é\x7f", echo: "é" + wipe, kept: "" },
+    { flags: ECHO | ECHOE, input: "A\x01\x7f", echo: "A\x01\r", kept: "A" },
+    { flags: ECHO | ECHOCTL, input: "Ax\x7f", echo: "Ax^?\r", kept: "A" },
+    { flags: ECHO, input: "Ax\x7f", echo: "Ax\x7f\r", kept: "A" },
+    { flags: ECHOE | ECHOCTL, input: "Ax\x7f", echo: "", kept: "A" },
+    { flags: ECHO | ECHOCTL, input: "\x7f", echo: "", kept: "" },
+  ])("erase echo and remaining columns %# (flags $flags)", ({ flags, input, echo, kept }) => {
+    const d = terminal(flags)
+    d.writeMaster(enc.encode(input + "\x04"))
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(kept) })
+    d.writeSlave(enc.encode("\r"))
+    expect(readAllMaster(d)).toBe(echo)
+  })
+
+  test("echoed and written UTF-8 use the same column count for ONOCR", () => {
+    const d = terminal(visual)
+    const t = d.getTermios()
+    d.writeSlave(enc.encode("é\b\r"))
+    expect(readAllMaster(d)).toBe("é\b")
+    t.iflag &= ~TermiosIFlag.IUTF8
+    d.setTermiosNow(t)
+    d.writeSlave(enc.encode("é\b\r"))
+    expect(readAllMaster(d)).toBe("é\b\r")
+    d.writeMaster(enc.encode("é\x7f\x04"))
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: Uint8Array.of(0xc3) })
+    d.writeSlave(enc.encode("\r"))
+    expect(readAllMaster(d)).toBe("é" + wipe + "\r")
+  })
+
+  test("noncanonical DEL keeps its value when echoed as ^?", () => {
+    const d = terminal(visual)
+    const t = d.getTermios()
+    t.lflag &= ~TermiosLFlag.ICANON
+    d.setTermiosNow(t)
+    d.writeMaster(Uint8Array.of(0x7f))
+    expect(readAllMaster(d)).toBe("^?")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: Uint8Array.of(0x7f) })
+  })
+
+  test("literal DEL echoes as ^? and Ctrl-H erases both columns", () => {
+    const d = terminal(visual, 0x08)
+    d.writeMaster(enc.encode("A\x7f\b\n"))
+    expect(readAllMaster(d)).toBe("A^?" + wipe.repeat(2) + "\r\n")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("A\n") })
+  })
+
+  test.each([
+    { flags: visual, erase: 0x7f, prefix: "A\x01", echo: wipe.repeat(2), kept: "A" },
+    { flags: ECHO | ECHOCTL, erase: 0x7f, prefix: "Ax", echo: "^?", kept: "A" },
+    { flags: visual, erase: 0x08, prefix: "A", echo: "^?", kept: "A\x7f" },
+  ])(
+    "wait for all echo bytes with flags $flags and VERASE $erase",
+    ({ flags, erase, prefix, echo, kept }) => {
+      const d = terminal(flags, erase)
+      d.writeMaster(enc.encode(prefix))
+      readAllMaster(d)
+      expectAtomicEcho(d, Uint8Array.of(0x7f, 0x04), echo, kept)
+    },
+  )
+})
+
+describe("PTY newline echo", () => {
+  const { ICRNL, IGNCR, INLCR, ISTRIP } = TermiosIFlag
+  const { ECHO, ECHOCTL, ECHONL } = TermiosLFlag
+  const { OPOST, ONLCR, OCRNL } = TermiosOFlag
+  const control = ECHO | ECHOCTL
+  const crlf = OPOST | ONLCR
+
+  function noncanonical(iflag: number, lflag: number, oflag: number) {
+    const d = openDiscipline()
+    d.setTermiosNow({ ...d.getTermios(), iflag, lflag, oflag })
+    return d
+  }
+
+  // Linux openpty: literal LF and CR mapped to LF reach the slave alike but echo differently.
+  test.each([
+    { iflag: ICRNL, lflag: control, oflag: crlf, slave: "\n\n", echo: "^J\r\n" },
+    { iflag: ICRNL, lflag: control, oflag: 0, slave: "\n\n", echo: "^J\n" },
+    { iflag: INLCR, lflag: control, oflag: crlf, slave: "\r\r", echo: "^M^M" },
+    { iflag: ICRNL | INLCR, lflag: control, oflag: crlf, slave: "\r\n", echo: "^M\r\n" },
+    { iflag: IGNCR | ICRNL, lflag: control, oflag: crlf, slave: "\n", echo: "^J" },
+    { iflag: 0, lflag: ECHO, oflag: crlf, slave: "\n\r", echo: "\r\n\r" },
+    { iflag: 0, lflag: ECHO, oflag: OPOST | OCRNL, slave: "\n\r", echo: "\n\n" },
+    { iflag: 0, lflag: ECHOCTL | ECHONL, oflag: crlf, slave: "\n\r", echo: "" },
+  ])("noncanonical input and output mapping %#", ({ iflag, lflag, oflag, slave, echo }) => {
+    const d = noncanonical(iflag, lflag, oflag)
+    d.writeMaster(enc.encode("\n\r"))
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(slave) })
+    expect(readAllMaster(d)).toBe(echo)
+  })
+
+  test("strip the high bit before distinguishing LF from a mapped CR", () => {
+    const d = noncanonical(ISTRIP | ICRNL, control, crlf)
+    d.writeMaster(Uint8Array.of(0x8a, 0x8d))
+    expect(readAllMaster(d)).toBe("^J\r\n")
+    expect(d.readSlave(2)).toEqual({ kind: "data", signals: [], bytes: enc.encode("\n\n") })
+  })
+
+  test.each([
+    { iflag: ICRNL, input: "\n", slave: "\n", echo: "^J" },
+    { iflag: INLCR, input: "\n", slave: "\r", echo: "^M" },
+    { iflag: ICRNL, input: "\r", slave: "\n", echo: "\r\n" },
+  ])("a two-byte newline echo waits for both slots %#", ({ iflag, input, slave, echo }) => {
+    const d = noncanonical(iflag, control, crlf)
+    expectAtomicEcho(d, enc.encode(input), echo, slave)
+  })
+
+  test("canonical LF and mapped CR still end separate records and honor ECHONL", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag = (t.lflag | ECHONL) & ~ECHO
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("a\nb\r"))
+    expect(readAllMaster(d)).toBe("\r\n\r\n")
+    for (const line of ["a\n", "b\n"]) {
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(line) })
+    }
+  })
+})
+
 describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () => {
   test("canonical line editing (VERASE, VKILL, ICRNL, ECHO, ONLCR)", () => {
     const d = openDiscipline()
@@ -112,6 +267,94 @@ describe("TTY line discipline — canonical mode, EOF, FIONREAD, and caps", () =
     const r2 = d.readSlave(64)
     expect(r2.kind).toBe("data")
     if (r2.kind === "data") expect(dec.decode(r2.bytes)).toBe("ok\n")
+  })
+
+  test.each([
+    { erase: 0x7f, line: "Aé\bC#D\0\n" },
+    { erase: 0x08, line: "AB\x7fC#D\0\n" },
+    { erase: 0x23, line: "Aé\bB\x7fD\0\n" },
+    { erase: POSIX_VDISABLE, line: "Aé\bB\x7fC#D\0\n" },
+  ])("only the configured VERASE edits a canonical line ($erase)", ({ erase, line }) => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.cc[TermiosCC.VERASE] = erase
+    t.lflag &= ~TermiosLFlag.ECHO
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("p\x04q\nAé\bB\x7fC#D\0\n"))
+    for (const record of ["p", "q\n", line]) {
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(record) })
+    }
+  })
+
+  // Linux openpty with ICANON and VERASE=DEL. Compare bytes even for malformed input.
+  const eraseCases = [
+    { label: "ASCII", utf8: true, bytes: [0x41, 0x78], kept: [0x41] },
+    { label: "UTF-8", utf8: true, bytes: [0x41, 0xc3, 0xa9], kept: [0x41] },
+    { label: "byte mode", utf8: false, bytes: [0x41, 0xc3, 0xa9], kept: [0x41, 0xc3] },
+    { label: "incomplete", utf8: true, bytes: [0x41, 0xe2, 0x82], kept: [0x41] },
+    { label: "orphan bytes", utf8: true, bytes: [0x80, 0xbf], kept: [0x80, 0xbf] },
+    { label: "invalid suffix", utf8: true, bytes: [0x41, 0x80, 0xbf], kept: [] },
+  ]
+  test.each(eraseCases)(
+    "VERASE respects the current line and IUTF8 ($label)",
+    ({ utf8, bytes, kept }) => {
+      const d = openDiscipline()
+      const t = d.getTermios()
+      if (utf8) t.iflag |= TermiosIFlag.IUTF8
+      else t.iflag &= ~TermiosIFlag.IUTF8
+      d.setTermiosNow(t)
+      d.writeMaster(Uint8Array.from(bytes.concat(0x7f, 0x0a)))
+      const erase = kept.length === bytes.length ? [] : [0x08, 0x20, 0x08]
+      expect(d.readMaster(32)).toEqual({
+        kind: "data",
+        signals: [],
+        bytes: Uint8Array.from(bytes.concat(erase, 13, 10)),
+      })
+      expect(d.readSlave(32)).toEqual({
+        kind: "data",
+        signals: [],
+        bytes: Uint8Array.from(kept.concat(0x0a)),
+      })
+    },
+  )
+
+  test("a split UTF-8 erase preserves nonempty VEOF and newline boundaries", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag &= ~TermiosLFlag.ECHO
+    d.setTermiosNow(t)
+    d.writeMaster(Uint8Array.of(0x61, 0x04, 0x62, 0x0a, 0x63, 0xe2))
+    d.writeMaster(Uint8Array.of(0x82, 0xac, 0x7f, 0x04, 0x64, 0x0a))
+    for (const line of ["a", "b\n", "c", "d\n"]) {
+      expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(line) })
+    }
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(32)).toEqual({ kind: "would-block" })
+  })
+
+  test("VERASE commits the edit only when the whole erase echo fits", () => {
+    const d = openDiscipline()
+    d.writeMaster(enc.encode("A😀"))
+    expect(readAllMaster(d)).toBe("A😀")
+    const fill = new Uint8Array(TTY_OUTPUT_CAP - 2).fill(0x78)
+    expect(d.writeSlave(fill)).toBe(fill.length)
+    expect(d.writeMaster(Uint8Array.of(0x7f, 0x04)).consumed).toBe(2)
+    expect(d.pendingOutputBytes).toBe(fill.length)
+    expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+    expect(d.readMaster(1)).toEqual({ kind: "data", signals: [], bytes: Uint8Array.of(0x78) })
+    expect(d.pendingOutputBytes).toBe(TTY_OUTPUT_CAP)
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("A") })
+    expect(readAllMaster(d)).toBe("x".repeat(fill.length - 1) + "\b \b")
+  })
+
+  test("noncanonical input keeps both the UTF-8 bytes and VERASE", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)
+    d.setTermiosNow(t)
+    const bytes = Uint8Array.of(0x41, 0xc3, 0xa9, 0x08, 0x7f, 0x0a)
+    d.writeMaster(bytes)
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes })
   })
 
   test("partial line reads by two readers stay within head record without crossing lines", () => {

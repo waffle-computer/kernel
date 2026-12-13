@@ -30,12 +30,11 @@ import type { WasiGuestVerification } from "../../../tools/program-build-tools.t
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
-  expectedSjljLinkFlags,
+  expectedCLinkFlags,
 } from "../../../tools/wasi-sjlj-flags-fixture.ts"
 
 function scratchBase(): string {
-  const configured =
-    process.env.CLEAR_SCRATCH_ROOT ?? process.env.RUNNER_TEMP ?? tmpdir()
+  const configured = process.env.CLEAR_SCRATCH_ROOT ?? process.env.RUNNER_TEMP ?? tmpdir()
   return existsSync(configured) ? configured : tmpdir()
 }
 
@@ -129,13 +128,14 @@ test("ncurses configure and make execution carries the shared exnref setjmp flag
   const configure = calls[1]
   assert.ok(configure)
   assert.ok(configure.command.endsWith("/configure"))
-  const expectedLdSuffix = ` ${[fixture.config.commandCwdObject].concat(expectedSjljLinkFlags).join(" ")}`
+  const expectedLdSuffix = ` ${[fixture.config.commandCwdObject].concat(expectedCLinkFlags).join(" ")}`
   for (const step of calls.slice(1)) {
     assert.equal(step.env?.CC, fixture.config.linker)
     assert.ok(step.env?.CFLAGS)
     assert.ok(step.env.CFLAGS.endsWith(` ${expectedSjljCompileFlags.join(" ")}`), step.env.CFLAGS)
     assert.ok(step.env?.LDFLAGS)
     assert.ok(step.env.LDFLAGS.endsWith(expectedLdSuffix), step.env.LDFLAGS)
+    assert.equal(step.env.LDFLAGS.split(" ").filter((flag) => flag === "--no-wasm-opt").length, 1)
   }
   assert.deepEqual(checks, [{ path: guest, options: { sdk: fixture.sdk, commandCwd: "shared" } }])
 })

@@ -6,7 +6,8 @@ import {
   objectFreeze,
 } from "../../proc/intrinsics/core.js"
 import { OpenAccess } from "../../core/open-access.js"
-import type { OpenOptions } from "../types.js"
+import { Errno, VfsErrnoError } from "../errno.js"
+import type { ContextKey, OpenOptions } from "../types.js"
 import {
   atomicsWaitAsync,
   atomicsWaitAsyncFor,
@@ -344,8 +345,8 @@ export const AuthorityOpcode = {
   EXIT_PROCESS: 0x101,
   /**
    * Authority lanes only: full context staging (snapshot all fds + ordered `posix_spawn` file
-   * actions + `FD_CLOEXEC` drop + implicit preopens). `arg0` is the parent context or contextKey
-   * (`StageContextFlagBit.BY_CONTEXT_KEY`), `arg1` is the child context, `arg2` packs its task
+   * actions + `FD_CLOEXEC` drop + implicit preopens). `arg0` is the parent key,
+   * `arg1` is the child key, `arg2` packs its task
    * binding as `SPAWN_FDS` does (0 for none), and `flags` holds `StageContextFlagBit`. A
    * `SAME_TASK` child keeps its parent's task and lock owner. Reply returns `childContextKey` in
    * `res` and `preopenFds` in payload.
@@ -353,7 +354,8 @@ export const AuthorityOpcode = {
   STAGE_CONTEXT: 0x102,
   /**
    * Authority lanes only: retire a context without releasing its task's inherited POSIX locks
-   * (I5). When `arg0 !== 0`, retires context `arg0`; otherwise retires by `contextKey` in `arg1`.
+   * (I5). `arg0` fences an allocated key, even before attachment. `arg1` retires or joins
+   * an acknowledged stage. Exactly one word carries a key.
    */
   RETIRE_CONTEXT: 0x103,
   /**
@@ -368,14 +370,36 @@ export const AuthorityOpcode = {
    * `slotTableSab` and rebinding `parentLaneId` iff still bound to `childContextKey`.
    */
   FORK_EXIT_CHILD: 0x105,
+  /** Ready child keys on this attachment as u64s. The result is the published wait sequence. */
+  STAGED_READY: 0x106,
+  /** Consume one completed spawn stage by child context key in arg0. */
+  COLLECT_STAGED: 0x107,
 } as const
 // Frozen in place for the same reason as VfsOpcode.
 objectFreeze(AuthorityOpcode)
 
+const MAX_CONTEXT_KEY = 0x7fff_ffff
+
+export function isContextKey(value: unknown): value is ContextKey {
+  return (
+    typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_CONTEXT_KEY
+  )
+}
+
+export function encodeContextKey(key: ContextKey): bigint {
+  if (!isContextKey(key)) throw new VfsErrnoError(Errno.EINVAL, "Invalid filesystem context key")
+  return BigInt(key)
+}
+
+export function decodeContextKey(word: bigint): ContextKey {
+  if (typeof word !== "bigint" || word <= 0n || word > BigInt(MAX_CONTEXT_KEY))
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid filesystem context word")
+  return Number(word)
+}
+
 export const StageContextFlagBit = objectFreeze({
   SAME_TASK: 1 << 0,
   DROP_CLOEXEC: 1 << 1,
-  BY_CONTEXT_KEY: 1 << 2,
   WITH_EXPECTED_GRANTS: 1 << 3,
   SELECTED_FDS: 1 << 4,
   /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
@@ -391,6 +415,8 @@ export const StageContextFlagBit = objectFreeze({
   WITH_IMAGE: 1 << 9,
   /** The payload lists the fds whose held pipe ends the child keeps by slot (`endpointFds`). */
   WITH_ENDPOINT_FDS: 1 << 10,
+  /** Only spawn can release its turn while an open waits for a FIFO partner. */
+  MAY_PEND: 1 << 11,
 } as const)
 
 export const SpawnFdsFlagBit = objectFreeze({
@@ -494,6 +520,9 @@ export const EndpointIoOp = objectFreeze({
   TELL: 4,
 } as const)
 export type EndpointIoOp = (typeof EndpointIoOp)[keyof typeof EndpointIoOp]
+
+/** Above arg2's slot incarnation: an explicit try operation never needs the status cell. */
+export const ENDPOINT_TRY = 1n << 32n
 
 /** `ENDPOINT_IO` `POLL` reply bits. */
 export const EndpointReadiness = objectFreeze({
@@ -609,6 +638,10 @@ export const ReplyFlagBit = objectFreeze({
    * verdict byte does, and the verdicts count only while the lane's claim succeeded.
    */
   RELEASE_HERE: 1 << 2,
+  /** STAGE_CONTEXT returned a child key to collect in a later authority turn. */
+  STAGE_PENDING: 1 << 3,
+  /** ENDPOINT_IO hit EAGAIN on a nonblocking anonymous pipe end. */
+  PIPE_NONBLOCK: 1 << 4,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

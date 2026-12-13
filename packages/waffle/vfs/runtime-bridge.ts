@@ -47,7 +47,7 @@ import {
   wakeWatchWaiters,
   IdentityCounter,
 } from "./transport/lane-layout.js"
-import { ROOT_CALLER, type CallerContext, StorageBackend } from "./types.js"
+import { type ContextKey, ROOT_CALLER, type CallerContext, StorageBackend } from "./types.js"
 import { VfsWasiFileSystem } from "./wasi/adapter.js"
 export { wasiErrnoFromError as fsErrno } from "./wasi/errno-map.js"
 import { UnsupportedFormatError } from "./worker/protocol.js"
@@ -168,7 +168,7 @@ export interface VfsIdentity {
    * The filesystem context key this identity's lanes attach to, drawn from `allocator`. It is
    * never a process id: the process owner issues those and binds one to the context at spawn.
    */
-  readonly contextKey: number
+  readonly contextKey: ContextKey
   readonly ownerEpoch: number
   readonly sab: SharedArrayBuffer
   readonly slotTable: SharedArrayBuffer
@@ -347,7 +347,7 @@ export function allocateVfsIdentity(options: {
   /** Supplies the lane, slot table and cells, e.g. from the runtime's shared-memory ledger. */
   readonly backings?: VfsIdentityBackings
   /** A context key already drawn from `allocator`, such as one the process owner drew. */
-  readonly context?: number
+  readonly contextKey?: ContextKey
 }): VfsIdentity {
   const { sections, ownRevocation, sab, slotTable } = allocateIdentityBuffers(
     options.backings ?? standaloneBackings,
@@ -355,7 +355,7 @@ export function allocateVfsIdentity(options: {
   )
   const counter = new Int32ArrayConstructor(options.allocator)
   const laneId = atomicsAdd(counter, IdentityCounter.NEXT_LANE_ID, 1)
-  const context = options.context ?? atomicsAdd(counter, IdentityCounter.NEXT_CONTEXT, 1)
+  const contextKey = options.contextKey ?? atomicsAdd(counter, IdentityCounter.NEXT_CONTEXT, 1)
   const owner = ((laneId - 1) % (VFS_OWNER_STATE_SLOTS - 1)) + 1
   const ownerStates = options.ownerStates ?? createOwnerStatesBuffer()
   atomicsStore(new Int32ArrayConstructor(ownerStates), owner, OwnerState.LIVE)
@@ -363,13 +363,13 @@ export function allocateVfsIdentity(options: {
     uid: options.caller?.uid ?? ROOT_CALLER.uid,
     gid: options.caller?.gid ?? ROOT_CALLER.gid,
     groups: options.caller?.groups ? Array.from(options.caller.groups) : [],
-    contextKey: context,
+    contextKey,
     umask: options.caller?.umask ?? ROOT_CALLER.umask,
   }
   return {
     owner,
     laneId,
-    contextKey: context,
+    contextKey,
     ownerEpoch: options.ownerEpoch,
     sab,
     slotTable,
@@ -407,7 +407,7 @@ export function createProcessVfsIdentity(
  */
 export function createSpawnedVfsIdentity(
   template: VfsIdentity,
-  context: number,
+  contextKey: ContextKey,
   caller: CallerContext,
   backings?: VfsIdentityBackings,
 ): VfsIdentity {
@@ -419,7 +419,7 @@ export function createSpawnedVfsIdentity(
     ownerStates: template.ownerStates,
     ...(template.machineId !== undefined ? { machineId: template.machineId } : {}),
     caller,
-    context,
+    contextKey,
   })
 }
 

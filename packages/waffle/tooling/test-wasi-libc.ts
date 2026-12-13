@@ -1,4 +1,16 @@
-import { buildThreadFixtures, runThreadFixtures, threadFixtures } from "./libc/threads.ts"
+import { buildThreadFixtures, runThreadFixtures } from "./libc/threads.ts"
+import {
+  cachedFixtureFiles,
+  nativeComparedFixtures,
+  nativeOracles,
+  rustSysrootBundle,
+  s1bSignalFixture,
+  s2aSignalFixture,
+  s2bSignalFixture,
+  s3TimersFixture,
+  sjljFixture,
+  sjljLegacyArtifact,
+} from "./libc/fixtures.ts"
 import { tmpdir } from "node:os"
 import { WasmImportModule } from "../memory/wasm-format.ts"
 import assert from "node:assert/strict"
@@ -16,8 +28,13 @@ import {
   wasiSjljLinkFlags,
   wasiSysrootCommand,
 } from "../../../tools/program-build-tools.ts"
-import { optimizeProgram } from "../../../tools/program-optimize.ts"
-import { NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
+import { readWasiLibcPin, resolveWasiSdk } from "../../../tools/wasi-libc-install.ts"
+import {
+  optimizeProgram,
+  programOptimizerPath,
+  verifyProgramOptimizer,
+} from "../../../tools/program-optimize.ts"
+import { anonymousPipeOutput, HostCwd, NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
 import {
   verifyLinkedInventoryArtifacts,
   verifyWasiCommandStartupInventory,
@@ -43,13 +60,11 @@ import { inPublicLoopback, publicLoopbackEnv } from "../tests/public-loopback.ts
 import {
   buildRustSysrootFixtures,
   RUST_CWD_COMMAND_WASM,
-  rustSysrootFixtureFiles,
   verifiedRustSysrootFixtures,
   type RustSysrootOptions,
 } from "../scripts/build-rust-sysroot-fixtures.ts"
 import {
   buildForkFixtures,
-  forkCachedArtifacts,
   forkProcFixtures,
   optimizeForkArtifact,
   verifyForkArtifactSet,
@@ -60,11 +75,14 @@ import {
 const selfPath = fileURLToPath(import.meta.url)
 const repo = dirname(dirname(selfPath))
 const monorepoRoot = resolve(repo, "../..")
-const sdk = process.env.WASI_SDK_PATH ?? "/work/cache/wasi-sdk-34.0-x86_64-linux"
-const defaultWasmOpt = resolve(monorepoRoot, ".build/binaryen-version_133/bin/wasm-opt")
-const wasmOptExecutable =
-  process.env.WASM_OPT ??
-  (existsSync(defaultWasmOpt) ? defaultWasmOpt : "/work/cache/wasm-tools/binaryen/bin/wasm-opt")
+// Imports of the phase helpers and --tool-op children do not need the full toolchain.
+let sdk: string
+let wasmOptExecutable: string
+let wasmtimeExecutable: string
+const wasmtimeVersion = "49.0.3"
+const wasmtimeHint = `Set WASMTIME to Wasmtime ${wasmtimeVersion} or put it on PATH.`
+// Clang would otherwise run an incidental wasm-opt before the scanner and explicit pass.
+const rawLink = "--no-wasm-opt"
 const scratch = process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir()
 let root = ""
 let temporary = ""
@@ -328,17 +346,6 @@ function assertCompleted(result: OwnedResult): void {
   assert.equal(result.stopped, false, `stopped before completion\n${result.stderr}`)
   assert.equal(result.exitCode, 0, result.stderr)
 }
-// C fixtures built natively and as Waffle commands; both must print fixtures/<name>.expected.
-const nativeComparedFixtures = [
-  "libc-posix-wiring",
-  "libc-proc",
-  "libc-pipe-fstat",
-  "libc-descriptor-io",
-  "libc-socket-poll",
-  "libc-socket-unconnected",
-  "libc-socket-refused-connect",
-  "libc-poll-fd-state",
-] as const
 // The native-compared fixtures that make pipes, spawn or wait, so their Waffle build links the
 // process object.
 const processComparedFixtures: ReadonlySet<string> = new Set([
@@ -355,23 +362,12 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-refused-connect",
   "libc-poll-fd-state",
 ])
-// Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.
-const sjljFixture = "libc-sjlj"
-const sjljLegacyArtifact = `${sjljFixture}-legacy.wasm`
-const s1bSignalFixture = "s1b-signal-dispatch"
-const s2aSignalFixture = "s2a-sigchld-waitid"
-const s2bSignalFixture = "s2b-sigpipe"
-const s3TimersFixture = "s3-timers-sleep"
-
 const preopenVariants = [
   ["patched", false],
   ["patched", true],
   ["stock", false],
   ["stock", true],
 ] as const
-
-/** The receipted Rust bundle's directory inside the fixture set, cached and verified whole. */
-const rustSysrootBundle = "rust-sysroot-fixtures"
 
 /** A development sysroot is linked by the Rust fixtures too, recorded as a local input. */
 function rustSysrootOptions(): RustSysrootOptions {
@@ -429,6 +425,7 @@ async function buildFixtures(): Promise<void> {
         const args = [
           join(sdk, "bin/clang"),
           "--target=wasm32-wasip1",
+          rawLink,
           "-O2",
           "-Wl,--initial-memory=262144",
           "-Wl,--max-memory=16777216",
@@ -450,6 +447,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wl,--max-memory=268435456",
@@ -462,6 +460,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         "-O2",
         join(repo, "tests/fixtures/wasi-command-guest.c"),
         "-o",
@@ -471,6 +470,7 @@ async function buildFixtures(): Promise<void> {
       await run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wl,--max-memory=268435456",
@@ -504,6 +504,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wall",
@@ -529,6 +530,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wall",
@@ -543,6 +545,7 @@ async function buildFixtures(): Promise<void> {
       run([
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-mexec-model=reactor",
         "-O2",
@@ -555,7 +558,15 @@ async function buildFixtures(): Promise<void> {
     () => buildForkFixtures(forkToolRunner(), sysroot, commandCwdObject),
     () => proveCommandStaging(sysroot, commandCwdObject),
     () => buildNativeComparedFixtures(sysroot, commandCwdObject),
-    () => buildThreadFixtures({ repo, root, sdk, run, signal: controller.signal }),
+    () =>
+      buildThreadFixtures({
+        repo,
+        root,
+        sdk,
+        run,
+        sysroot,
+        signal: controller.signal,
+      }),
     () => buildSplitLtoSjljFixtures(sysroot),
     () =>
       buildSignalFixtures(
@@ -610,6 +621,7 @@ async function buildProcessFixtures(sysroot: string, commandCwdObject: string): 
   const wasm = [
     join(sdk, "bin/clang"),
     "--target=wasm32-wasip1",
+    rawLink,
     `--sysroot=${sysroot}`,
     "-O2",
     "-Wall",
@@ -874,7 +886,7 @@ async function verifySysWaitHeaderAndKillLinks(
       "",
     ].join("\n"),
   )
-  const linkBase = [clang].concat(base, ["-Wl,--max-memory=268435456"])
+  const linkBase = [clang].concat(base, [rawLink, "-Wl,--max-memory=268435456"])
   await run(linkBase.concat([killOnly, processObject, "-o", join(root, "kill-only.wasm")]))
   await run(
     linkBase.concat([processObject, killOnly, "-o", join(root, "kill-only-reordered.wasm")]),
@@ -926,7 +938,7 @@ async function runProcessFixtures(): Promise<void> {
     [],
   )
   const buildersRun = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
+    wasmtimeExecutable,
     "run",
     join(fixtures, "spawn-builders-stock.wasm"),
   ])
@@ -936,7 +948,7 @@ async function runProcessFixtures(): Promise<void> {
     new Uint8Array(readFileSync(join(fixtures, "libc-spawn-startup-obs.wasm"))),
   )
   const control = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
+    wasmtimeExecutable,
     "run",
     "--dir",
     `${root}::/`,
@@ -1005,6 +1017,7 @@ async function buildNativeComparedFixtures(sysroot: string, commandCwdObject: st
       [
         join(sdk, "bin/clang"),
         "--target=wasm32-wasip1",
+        rawLink,
         `--sysroot=${sysroot}`,
         "-O2",
         "-Wall",
@@ -1057,7 +1070,12 @@ async function buildSplitLtoSjljFixtures(sysroot: string): Promise<void> {
     ]),
   )
   const link = (flags: readonly string[], output: string) =>
-    run([clang].concat(target, ["-Wl,--max-memory=268435456", object], flags, ["-o", output]))
+    run(
+      [clang].concat(target, [rawLink, "-Wl,--max-memory=268435456", object], flags, [
+        "-o",
+        output,
+      ]),
+    )
 
   await link(wasiSjljLinkFlags, join(root, `${sjljFixture}.wasm`))
   const withoutExnref = wasiSjljLinkFlags.filter(
@@ -1088,13 +1106,7 @@ async function verifySplitLtoSjljFixtures(): Promise<void> {
   assert.ok(await hasExceptionTag(guest, bytes), "the -flto setjmp guest has no exception tag")
   rewriteInterrupts(bytes)
   // A second engine runs the exnref longjmp round trip before the browser runs.
-  const wasmtime = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
-    "run",
-    "-W",
-    "exceptions=y",
-    guest,
-  ])
+  const wasmtime = await capture([wasmtimeExecutable, "run", "-W", "exceptions=y", guest])
   assertCompleted(wasmtime)
   assert.equal(
     wasmtime.stdout,
@@ -1108,18 +1120,20 @@ async function verifySplitLtoSjljFixtures(): Promise<void> {
 /** Native Linux is the oracle: real Waffle Workers in every engine must print the same bytes.
  * The process fixture's native run is checked by runProcessFixtures, which retires its forks. */
 async function runNativeComparedOracles(): Promise<void> {
-  const compared = (nativeComparedFixtures as readonly string[]).concat(
-    forkProcFixtures,
-    threadFixtures,
-    [sjljFixture, s1bSignalFixture, s2aSignalFixture, s2bSignalFixture, s3TimersFixture],
-  )
-  for (const name of compared) {
+  for (const name of nativeOracles) {
     const expected = readFileSync(join(repo, `tests/fixtures/${name}.expected`), "utf8")
     const cwd = mkdtempSync(join(root, `${name}-native-`))
     const native = await capture([join(fixtures, `${name}-native`)], cwd)
     assertCompleted(native)
     assert.equal(native.stderr, "")
     assert.equal(native.stdout, expected)
+    if (name !== "libc-pipe-fstat") continue
+    const extra = mkdtempSync(join(root, "host-pipe-native-"))
+    const pipe = await capture([join(fixtures, `${name}-native`), HostCwd.Pipe], extra)
+    assertCompleted(pipe)
+    assert.equal(pipe.stderr, "")
+    assert.equal(pipe.stdout, anonymousPipeOutput(expected))
+    assert.equal(readFileSync(join(extra, "opened-relative"), "utf8"), "child")
   }
 }
 
@@ -1192,11 +1206,7 @@ async function runSteppedResetHandler(path: string): Promise<void> {
 
 // Linked without waffle-command-cwd.o or a signal call, abort stays a trap on a stock WASI host.
 async function runAbortGuest(path: string): Promise<void> {
-  const result = await capture([
-    process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
-    "run",
-    path,
-  ])
+  const result = await capture([wasmtimeExecutable, "run", path])
   assert.equal(result.stopped, false, `abort guest stopped before completion\n${result.stderr}`)
   assert.notEqual(result.exitCode, 0, "abort returned")
   assert.match(result.stderr, /unreachable/, "abort did not trap")
@@ -1206,8 +1216,8 @@ async function proveCommandStaging(sysroot: string, commandCwdObject: string) {
   const common = [
     join(sdk, "bin/clang"),
     "--target=wasm32-wasip1",
+    rawLink,
     `--sysroot=${sysroot}`,
-    "--no-wasm-opt",
     "-O2",
     "-Wl,--max-memory=268435456",
     join(repo, "tests/fixtures/command-cwd-guest.c"),
@@ -1345,14 +1355,7 @@ async function runHostVerification(): Promise<void> {
     () => runNativeSignalCases(),
     () => runSteppedResetHandler(join(fixtures, "signal-guest.wasm")),
     () => runAbortGuest(join(fixtures, "abort-guest.wasm")),
-    () =>
-      run([
-        process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime",
-        "run",
-        "--dir",
-        `${root}::/`,
-        join(fixtures, "patched.wasm"),
-      ]),
+    () => run([wasmtimeExecutable, "run", "--dir", `${root}::/`, join(fixtures, "patched.wasm")]),
     () =>
       // A second stock host proves that the patch adds no Waffle-only import requirement.
       run([
@@ -1372,12 +1375,11 @@ async function runHostVerification(): Promise<void> {
       ]),
     () => runProcessFixtures(),
     async () => {
-      const wasmtime = process.env.WASMTIME ?? "/work/cache/wasm-tools/wasmtime/wasmtime"
       for (const [file, expectedOut] of [
         ["libc-sockets-stock.wasm", "libc-sockets-stock: ok\n"],
         ["libc-sockets-gc-unused.wasm", "libc-sockets-gc: ok\n"],
       ] as const) {
-        const res = await capture([wasmtime, "run", join(fixtures, file)])
+        const res = await capture([wasmtimeExecutable, "run", join(fixtures, file)])
         assertCompleted(res)
         assert.equal(res.stdout, expectedOut, file)
       }
@@ -1455,6 +1457,12 @@ async function runVerificationPhase(): Promise<void> {
 }
 
 async function runSetupPhase(): Promise<void> {
+  const version = await capture([wasmtimeExecutable, "--version"])
+  assert.ok(
+    version.exitCode === 0 &&
+      version.stdout.trim().split(/\s+/, 2).join(" ") === `wasmtime ${wasmtimeVersion}`,
+    wasmtimeHint,
+  )
   verifyWasiCommandStartupInventory(monorepoRoot)
   if (fixtures === root) await buildFixtures()
   else console.log(`Using cached wasi-libc fixtures: ${fixtures}`)
@@ -1539,6 +1547,12 @@ async function runSetupPhase(): Promise<void> {
 }
 
 async function runMain(): Promise<void> {
+  sdk = resolveWasiSdk(readWasiLibcPin(repo)).sdk
+  const wasmtime = Bun.which(process.env.WASMTIME ?? "wasmtime")
+  if (!wasmtime) throw new Error(wasmtimeHint)
+  wasmtimeExecutable = wasmtime
+  wasmOptExecutable = programOptimizerPath(monorepoRoot, process.env, { searchPath: true })
+  verifyProgramOptimizer(wasmOptExecutable)
   root = mkdtempSync(join(scratch, "waffle-preopen-test-"))
   temporary = join(root, "tmp")
   mkdirSync(temporary)
@@ -1551,58 +1565,6 @@ async function runMain(): Promise<void> {
   const devSysrootActive = Boolean(process.env.WAFFLE_DEV_SYSROOT)
   const cache = devSysrootActive ? undefined : process.env.WASI_LIBC_FIXTURE_CACHE
   fixtures = cache && existsSync(cache) ? cache : root
-  const fixtureNames = [
-    "patched.wasm",
-    "patched-start.wasm",
-    "stock.wasm",
-    "stock-start.wasm",
-    "socket.wasm",
-    "wasi-command-guest.wasm",
-    "command-cwd-c.wasm",
-    "command-cwd-c-opt.wasm",
-    "command-cwd-rust.wasm",
-    "command-cwd-rust-opt.wasm",
-    "reactor-cwd.wasm",
-    "posix-modes.wasm",
-    "posix-modes-native",
-    "posix-modes-plain.wasm",
-    "signal-guest.wasm",
-    "signal-members.wasm",
-    "signal-pthreads.wasm",
-    "abort-guest.wasm",
-    "abort-command.wasm",
-    "libc-process.wasm",
-    "libc-process-native",
-    "process-groups.wasm",
-    "tty-libc.wasm",
-    "job-control-shell.wasm",
-    "tty-rust-layout.wasm",
-    "libc-posix-spawn-exec.wasm",
-    "libc-posix-spawn-exec-native",
-    "libc-spawn-startup-obs.wasm",
-    "spawn-builders-stock.wasm",
-    "libc-cloexec-stock.wasm",
-    "libc-sockets.wasm",
-    "libc-udp.wasm",
-    "libc-udp-egress.wasm",
-    "libc-dns.wasm",
-    "libc-udp-relay.wasm",
-    "libc-egress-spawner.wasm",
-    "libc-sockets-stock.wasm",
-    "libc-sockets-gc-unused.wasm",
-    "libc-sockets-pair-only.wasm",
-    "kill-only.wasm",
-    "kill-only-reordered.wasm",
-    "kill-only-cwd.wasm",
-    sjljLegacyArtifact,
-  ].concat(
-    rustSysrootFixtureFiles().map((name) => join(rustSysrootBundle, name)),
-    forkCachedArtifacts,
-    [`${s2bSignalFixture}-native`, "s3-sleep-waffle.wasm", "s3-sleep-stock.wasm"],
-    (nativeComparedFixtures as readonly string[])
-      .concat([sjljFixture, s1bSignalFixture, s2aSignalFixture, s3TimersFixture], threadFixtures)
-      .flatMap((name) => [`${name}.wasm`, `${name}-native`]),
-  )
   try {
     await runLibcPhases({
       signal: controller.signal,
@@ -1613,7 +1575,7 @@ async function runMain(): Promise<void> {
         await publishFixtureCacheStaged({
           sourceDir: root,
           cacheDir: cache,
-          files: fixtureNames,
+          files: cachedFixtureFiles(),
           signal: controller.signal,
         })
       },

@@ -1,5 +1,5 @@
 import { EAGAIN, ECANCELED, EINVAL } from "../../core/control/errno.js"
-import type { ProcessContextRef } from "../../vfs/worker/protocol.js"
+import { readProcessContext, type ProcessContextRef } from "../../vfs/worker/protocol.js"
 import {
   NET_LANE_HEADER_BYTES,
   NET_LANE_HEADER_WORDS,
@@ -184,7 +184,8 @@ export class KernelSocketRouter {
     }
     let ctxRef: ProcessContextRef
     try {
-      ctxRef = await this.services.fs.getProcessContext(options.context)
+      const { contextKey } = options
+      ctxRef = readProcessContext(await this.services.fs.getProcessContext(contextKey), contextKey)
     } catch (error) {
       this.freePinIndices.push(pinIndex)
       options.port.close()
@@ -200,7 +201,6 @@ export class KernelSocketRouter {
     const parentContext: ActiveProcessContext = {
       contextKey: ctxRef.contextKey,
       contextIncarnation: ctxRef.contextIncarnation,
-      context: options.context,
       egress: options.egress,
     }
     const lanePark = new Int32Array(options.lane, netWordByteOffset(NET_WORD_PARK), 1)
@@ -322,20 +322,11 @@ export class KernelSocketRouter {
     if (!lanes || lanes.size === 0) return
     let child: Omit<ActiveProcessContext, "egress"> | undefined
     if (target.kind === "child") {
-      const ref = await this.services.fs.getProcessContext(target.context)
-      if (ref.contextKey !== target.contextKey) {
-        throw new Error(
-          `Fork context mismatch for context ${target.context}: expected ${target.contextKey}, got ${ref.contextKey}`,
-        )
-      }
-      child = {
-        contextKey: ref.contextKey,
-        contextIncarnation: ref.contextIncarnation,
-        context: target.context,
-      }
+      const { contextKey } = target
+      child = readProcessContext(await this.services.fs.getProcessContext(contextKey), contextKey)
     }
     for (const lane of Array.from(lanes)) {
-      if (lane.detached || this.disposed) continue
+      if (lane.detached || this.disposed || !lane.forkFenced) continue
       // A fork child runs with its parent's outbound authority.
       lane.activeContext = child
         ? { ...child, egress: lane.parentContext.egress }

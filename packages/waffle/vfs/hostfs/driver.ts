@@ -48,6 +48,8 @@ export interface HostDirectoryOptions extends TreeOptions {
   readonly readOnly?: boolean
   /** The host calls. Production uses `node:fs`; tests wrap it. */
   readonly calls?: HostCalls
+  /** The kernel reservation follows the driver's own final close, including detached mounts. */
+  readonly onRelease?: (closed: Promise<void>) => void
 }
 
 const NO_ENTRIES: Snapshot = { entries: [], charged: 0 }
@@ -132,10 +134,12 @@ export class HostDirectoryDriver implements FilesystemDriver {
   private readonly mutations: HostMutations
   private readonly cursors = new RetainedDirCursorTable()
   private readonly revisions = new Map<bigint, PinnedRevision>()
+  private readonly onRelease: HostDirectoryOptions["onRelease"]
   private releasing: Promise<void> | undefined
   private nextRevisionToken = 1n
 
   private constructor(calls: HostCalls, root: MountedRoot, options: HostDirectoryOptions) {
+    this.onRelease = options.onRelease
     this.tree = new HostTree(calls, root, options)
     this.mutations = new HostMutations(this.tree)
     this.volumeId = this.tree.volumeId
@@ -383,7 +387,10 @@ export class HostDirectoryDriver implements FilesystemDriver {
    * open while any call may still name it, so its number is never reused under a call.
    */
   release(): Promise<void> {
-    this.releasing ??= this.closeEverything()
+    if (!this.releasing) {
+      this.releasing = this.closeEverything()
+      this.onRelease?.(this.releasing)
+    }
     return this.releasing
   }
 

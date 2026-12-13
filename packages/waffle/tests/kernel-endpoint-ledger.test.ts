@@ -76,8 +76,8 @@ test("a map that the server answers after the kernel stopped gives the pipe stra
     create: () => undefined,
     unmap: (pipeId) => unmapped.push(pipeId),
     fault: () => {},
-    cursor: () => Promise.resolve(undefined),
-    cursorReleased: () => {},
+    cell: () => Promise.resolve(undefined),
+    cellReleased: () => {},
     terminalReleased: () => {},
   }
   const ledger = new KernelEndpointLedger(server)

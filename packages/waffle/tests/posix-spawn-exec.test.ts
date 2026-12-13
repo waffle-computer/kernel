@@ -1199,9 +1199,9 @@ describe("S1c Round 1 review coverage (root authority, stagedCwd, bootstrap fds,
             laneId,
             sab,
             doorbellPort: ch.port1,
-            context: payload.contextKey,
+            contextKey: payload.contextKey,
             mode: payload.cloned ? "adopt" : "create",
-            sourceContext: payload.parentContextKey,
+            sourceContextKey: payload.parentContextKey,
             parentCaller: payload.parentCaller,
             generation: 1,
             slotTable: slotSab,
@@ -1362,9 +1362,9 @@ describe("S1c Round 1 review coverage (root authority, stagedCwd, bootstrap fds,
           laneId: 40,
           sab,
           doorbellPort: ch.port1,
-          context: payload.contextKey,
+          contextKey: payload.contextKey,
           mode: "adopt",
-          sourceContext: payload.parentContextKey,
+          sourceContextKey: payload.parentContextKey,
           parentCaller: payload.parentCaller,
           generation: 1,
         },
@@ -1628,7 +1628,7 @@ describe("S1c Round 1 review coverage (root authority, stagedCwd, bootstrap fds,
     let reconcileErr: unknown
     try {
       finalizeExactStage(plan, [{ kind: "vfs", resource: "file", kernelFd: 7 }], {
-        childContextKey: 1n,
+        childContextKey: 1,
         preopenFds: [],
         vfsEntries: [],
       })
@@ -1798,9 +1798,9 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
           laneId: 51,
           sab: sab1,
           doorbellPort: ch1.port1,
-          context: 301,
+          contextKey: 301,
           mode: "adopt",
-          sourceContext: 100,
+          sourceContextKey: 100,
           parentCaller: { contextKey: 100, uid: 0, gid: 0, umask: 0o022 },
           generation: 1,
         },
@@ -1853,9 +1853,9 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
           laneId: 52,
           sab: sab2,
           doorbellPort: ch2.port1,
-          context: 302,
+          contextKey: 302,
           mode: "adopt",
-          sourceContext: 100,
+          sourceContextKey: 100,
           parentCaller: { contextKey: 100, uid: 0, gid: 0, umask: 0o022 },
           generation: 1,
         },
@@ -1980,9 +1980,9 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
           laneId: 60,
           sab,
           doorbellPort: ch.port1,
-          context: payload.contextKey,
+          contextKey: payload.contextKey,
           mode: "adopt",
-          sourceContext: payload.parentContextKey,
+          sourceContextKey: payload.parentContextKey,
           parentCaller: payload.parentCaller,
           generation: 1,
           cwd: payload.transport.cwd,
@@ -2029,7 +2029,7 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
     let extraErr: unknown
     try {
       finalizeExactStage(plan, [{ kind: "vfs", resource: "file", kernelFd: 7 }], {
-        childContextKey: 1n,
+        childContextKey: 1,
         preopenFds: [],
         vfsEntries: [
           { fd: 7, resource: "file", rights: 0xffn },
@@ -2801,7 +2801,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
       const payload = h.payloads.at(-1)!
       // The snapshot string still says "/dir", while cwdContext pins the child's retained /dir-moved inode.
       expect(payload.request.cwd).toBe("/dir")
-      expect(payload.request.cwdContext).toEqual({ context: payload.contextKey })
+      expect(payload.request.cwdContext).toEqual({ contextKey: payload.contextKey })
 
       // 1. Direct relative executable resolves from /dir-moved ("orig"), NEVER replacement /dir ("repl").
       const direct = await registry.resolve(
@@ -2854,9 +2854,9 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
           laneId: 71,
           sab,
           doorbellPort: ch.port1,
-          context: 311,
+          contextKey: 311,
           mode: "adopt",
-          sourceContext: 100,
+          sourceContextKey: 100,
           parentCaller: { contextKey: 100, uid: 0, gid: 0, umask: 0o022 },
           generation: 1,
         },
@@ -2886,7 +2886,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
         exactDescriptors: true,
       }
       const stagedExec = await execStaging.reserve(target, source, [], () => true)
-      expect(stagedExec.cwdContext).toEqual({ context: 311 })
+      expect(stagedExec.cwdContext).toEqual({ contextKey: 311 })
 
       // Rename /exec-dir -> /exec-dir-moved and create replacement /exec-dir after exec staging.
       await h.parentVfs.rename("/exec-dir", "/exec-dir-moved")
@@ -2916,7 +2916,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
             cwd: "/",
             job: 0,
             fds: [],
-            cwdContext: { context: 1 },
+            cwdContext: { contextKey: 1 },
           }),
         ),
       ).toBe(-ProcessErrno.INVAL)
@@ -3332,7 +3332,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
       expect(rawPayload.cwdStaged).toBe(true)
       expect(rawPayload.request.cwd).toBe("/")
       expect(rawPayload.request.unresolvedCwd).toBe(true)
-      expect(rawPayload.request.cwdContext).toEqual({ context: rawPayload.contextKey })
+      expect(rawPayload.request.cwdContext).toEqual({ contextKey: rawPayload.contextKey })
 
       const reg = createKernelBackedRegistry(h.engine, h.processTable)
       const registry = reg.registry
@@ -3372,9 +3372,9 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
           laneId: 75,
           sab,
           doorbellPort: ch.port1,
-          context: 315,
+          contextKey: 315,
           mode: "adopt",
-          sourceContext: 100,
+          sourceContextKey: 100,
           parentCaller: { contextKey: 100, uid: 0, gid: 0, umask: 0o022 },
           generation: 1,
         },
@@ -3388,7 +3388,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
         ["./run"],
         undefined,
         undefined,
-        { context: 315 },
+        { contextKey: 315 },
       )
       expect(execResolvedRel.kind === "module" && execResolvedRel.adapter).toBe("abs-ok")
 
@@ -4227,6 +4227,7 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
           directoryWake: false,
           viaCtty: false,
           kernelStatus: false,
+          characterDevice: false,
           directory: true,
           append: false,
         },

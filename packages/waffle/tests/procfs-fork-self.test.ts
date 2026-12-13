@@ -32,17 +32,19 @@ async function shell() {
   const { call, engine, table } = await procfsKernelHost(cleanup)
   const rows = await mapProcRows(call, PARENT)
   const parent = table.createProcess({
-    context: PARENT_CONTEXT,
+    contextKey: PARENT_CONTEXT,
     task: { taskPid: PARENT },
     image: requestedImage("/bin/sh", ["sh", "-c", "true"]),
   })
-  rows.bindContext(rows.root, parent.context)
+  rows.bindContext(rows.root, parent.contextKey)
   return { call, engine, table, rows, parent }
 }
 
 function subshell({ engine, table, rows, parent }: Awaited<ReturnType<typeof shell>>) {
   const { slot } = reserveDirectoryForkRow(rows.directory, CHILD)
-  const fork = table.enterForkChild(parent.context, parent.incarnation, CHILD_CONTEXT, CHILD, 0)
+  const fork = table.enterForkChild(parent.contextKey, parent.incarnation, CHILD_CONTEXT, CHILD, 0)
+  expect(fork.childContextKey).toBe(CHILD_CONTEXT)
+  expect(fork).not.toHaveProperty("childContext")
   const child = table.requireProcess(CHILD_CONTEXT)
   table.setCaller(CHILD_CONTEXT, { ...child.caller, uid: 123, gid: 456 })
   const cancel = async () => {
@@ -120,7 +122,9 @@ test("a fork child keeps the terminal but starts with its own CPU history across
   const env = await shell()
   const { call, table, rows, parent } = env
   const tty = allocateTtyTable()
-  expect((await call({ type: "setTtyTable", context: PARENT_CONTEXT, buffer: tty })).ok).toBe(true)
+  expect((await call({ type: "setTtyTable", contextKey: PARENT_CONTEXT, buffer: tty })).ok).toBe(
+    true,
+  )
   new TtyTableWriter(tty).publishForeground(0, PARENT, PARENT)
   const state = directoryState(rows.root)
   controlStore(state.controllingTty, 0, 1)
@@ -141,7 +145,7 @@ test("a fork child keeps the terminal but starts with its own CPU history across
 
   await table.stageContext({
     parentContextKey: fork.childContextKey,
-    childContext: EXEC_CONTEXT,
+    childContextKey: EXEC_CONTEXT,
     sameTask: true,
     includeCwd: false,
     port: 0,
@@ -225,10 +229,10 @@ test("a private fork child lists only its own task and validates the parent row"
   await source.setDirectory(PARENT, rows.directory)
   const get = table.getProcess.bind(table)
   let reads = 0
-  table.getProcess = (context) => {
+  table.getProcess = (contextKey) => {
     // The first child read resolves the active binding. The second reads its image.
-    if (context === CHILD_CONTEXT && ++reads === 2) rows.setMembership(rows.root, 6, 4)
-    return get(context)
+    if (contextKey === CHILD_CONTEXT && ++reads === 2) rows.setMembership(rows.root, 6, 4)
+    return get(contextKey)
   }
   expect(source.getProcess(CHILD, { caller: child.caller })).toMatchObject({
     pid: CHILD,

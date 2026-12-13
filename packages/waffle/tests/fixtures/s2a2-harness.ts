@@ -52,6 +52,7 @@ export function readAdmission(directory: SharedArrayBuffer) {
 
 export function makeS2a2OwnerEnv(
   options: {
+    readonly transport?: WorkerProcessTransport
     readonly capacity?: number
     readonly pidStart?: number
     readonly jobStart?: number
@@ -60,9 +61,11 @@ export function makeS2a2OwnerEnv(
     readonly commandTransfer?: SharedArrayBuffer
   } = {},
 ) {
-  const root: WorkerProcessTransport = createWorkerProcessTransport({
-    capacity: options.capacity ?? 8,
-  })
+  const root: WorkerProcessTransport =
+    options.transport ??
+    createWorkerProcessTransport({
+      capacity: options.capacity ?? 8,
+    })
   const identities = new ProcessIdentityAllocator(root.identity)
   if (options.pidStart !== undefined) identities.observePid(options.pidStart)
   if (options.jobStart !== undefined) identities.observeJob(options.jobStart)
@@ -105,7 +108,7 @@ export function makeS2a2OwnerEnv(
     generation: 1,
     contextKey,
     ...(options.vfsLaneId !== undefined ? { vfsLaneId: options.vfsLaneId } : {}),
-    caller: { contextKey: contextKey, uid: 0, gid: 0, umask: 0o022 },
+    caller: { contextKey, uid: 0, gid: 0, umask: 0o022 },
     ...(options.commandTransfer ? { commandTransfer: options.commandTransfer } : {}),
     lane: new OwnerLaneView(area),
     retired: false,

@@ -1,3 +1,4 @@
+import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
 import { controlLoad } from "../control.js"
 import {
@@ -45,6 +46,7 @@ import {
   kernelMayHoldClone,
   materializeStagedBindings,
   prepareSpawnResources,
+  ContextRelease,
   releasePreparedResources,
   resolveStagedCwd,
   runStagePhase,
@@ -77,7 +79,7 @@ export function bodyNeedsAttachment(request: unknown): boolean {
 
 /** Target context for resuming a Page socket lane after a Phase 1 fork rewrite. */
 export type ForkResumeTarget =
-  | { readonly kind: "child"; readonly context: number; readonly contextKey: bigint }
+  | { readonly kind: "child"; readonly contextKey: ContextKey }
   | { readonly kind: "parent" }
 
 /** Control messages from Page acknowledging fork socket-lane fence/resume. */
@@ -190,12 +192,17 @@ function releaseChildTtyHolds(image: OwnerImage, reservation: OwnerForkReservati
   reservation.childTtyHolds.clear()
 }
 
+function forkRelease(active: OwnerActiveChildContext | undefined, stage: PreparedStage) {
+  if (!active) return ContextRelease.EXIT
+  return stage.staged ? ContextRelease.STAGE : ContextRelease.FENCE
+}
+
 async function retireAbortedForkChild(
   image: OwnerImage,
-  childContextKey: bigint,
+  childContextKey: ContextKey | undefined,
   host: OwnerForkHost,
 ): Promise<void> {
-  if (!host.kernel) return
+  if (!host.kernel || childContextKey === undefined) return
   try {
     await host.kernel.forkExitChild(image.vfsLaneId!, childContextKey, ForkExitMode.EXIT)
   } catch (error) {
@@ -259,12 +266,11 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
   }
   const { pid: childPid, slot: reservedSlot } = child
 
-  let childContext = 0
-  let childContextKey = 0n
+  let childContextKey: ContextKey | undefined
   let fenced = false
   if (host.kernel) {
     // The child's filesystem context key, never a pid: the kernel binds task `childPid` to it.
-    childContext = Atomics.add(
+    childContextKey = Atomics.add(
       new Int32Array(image.root.vfsAllocator),
       IdentityCounter.NEXT_CONTEXT,
       1,
@@ -278,7 +284,7 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
         abortDirectoryFork(child)
         return -ProcessErrno.SRCH
       }
-      childContextKey = await host.kernel.forkEnterChild(image.vfsLaneId!, childContext, childPid)
+      await host.kernel.forkEnterChild(image.vfsLaneId!, childContextKey, childPid)
     } catch (error) {
       if (fenced && !image.retired) {
         await host.resumeForkContext?.(image, { kind: "parent" }).catch(() => {})
@@ -295,11 +301,10 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
     return -ProcessErrno.SRCH
   }
 
-  if (host.kernel && fenced && host.resumeForkContext) {
+  if (childContextKey !== undefined && fenced && host.resumeForkContext) {
     try {
       await host.resumeForkContext(image, {
         kind: "child",
-        context: childContext,
         contextKey: childContextKey,
       })
     } catch (error) {
@@ -319,7 +324,7 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
     childContextKey,
     childTtyHolds: new Map(),
   }
-  if (host.kernel) {
+  if (childContextKey !== undefined) {
     image.activeChildContext = {
       parentLaneId: image.vfsLaneId!,
       childContextKey,
@@ -424,7 +429,7 @@ export async function serveForkExit(
       { kind: RowPublishKind.PRESET_OUTCOME, outcome },
       {
         // The kernel retained the child's identity while this row was reserved.
-        contextKey: Number(reservation.childContextKey),
+        contextKey: reservation.childContextKey,
         armWitness: false,
         checkParent: (liveParent) => checkLiveParent(image, liveParent, false, false),
       },
@@ -494,7 +499,7 @@ function prepareForkExec(image: OwnerImage, reservationPid: number, raw: unknown
 
 /**
  * Reversible `FORK_EXEC`: acquires an unreserved stamp (never touching `reserved` before
- * publication), stages a separate `staged: true` successor from `childContext`, commits in turn C
+ * publication), stages a separate `staged: true` successor from `childContextKey`, commits in turn C
  * via `publishReservedDirectoryRow` + `initializeForkExecSignals`, releases the unused terminal
  * credit, posts `OwnerSpawnLaunchPayload` with `retiresChildContextKey`, and awaits idempotent
  * `FORK_EXIT_CHILD` before `DONE`. On any pre-commit failure, settles `STAMP_WITNESS` before
@@ -540,13 +545,7 @@ export async function serveForkExec(
     const mayHold =
       stage.cloned !== undefined || stage.staged !== undefined || kernelMayHoldClone(error)
     try {
-      await releasePreparedResources(
-        prepared,
-        mayHold,
-        stage.staged?.childContextKey,
-        active !== undefined,
-        host,
-      )
+      await releasePreparedResources(prepared, mayHold, forkRelease(active, stage), host)
     } finally {
       releaseDirectoryStampUnit(witness)
     }
@@ -576,8 +575,7 @@ export async function serveForkExec(
       await releasePreparedResources(
         prepared,
         stage.cloned !== undefined || stage.staged !== undefined,
-        stage.staged?.childContextKey,
-        active !== undefined,
+        forkRelease(active, stage),
         host,
       )
     } finally {
