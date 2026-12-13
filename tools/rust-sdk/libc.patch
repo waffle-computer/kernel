@@ -992,10 +992,10 @@ index 0000000..f746abd
 +}
 diff --git a/src/new/waffle/identity.rs b/src/new/waffle/identity.rs
 new file mode 100644
-index 0000000..4ae8a14
+index 0000000..7587ad1
 --- /dev/null
 +++ b/src/new/waffle/identity.rs
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,71 @@
 +use crate::prelude::*;
 +use crate::{gid_t, size_t, uid_t};
 +
@@ -1063,8 +1063,6 @@ index 0000000..4ae8a14
 +        groups: *mut gid_t,
 +        count: *mut c_int,
 +    ) -> c_int;
-+
-+    // waffle-v0.4.17 lacks these three symbols. Its unistd.h also guards getgroups.
 +    pub fn getgroups(size: c_int, groups: *mut gid_t) -> c_int;
 +    pub fn getlogin() -> *mut c_char;
 +    pub fn getlogin_r(buf: *mut c_char, len: size_t) -> c_int;

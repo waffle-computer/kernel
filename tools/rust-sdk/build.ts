@@ -6,10 +6,13 @@ import {
   localFixtureSysroot,
   pinnedFixtureSysroot,
 } from "../../packages/waffle/scripts/fixture-sysroot.ts"
+import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import {
   cargoCommandEnvironment,
   rustProcessLink,
+  VerificationMode,
+  verifyWasiGuest,
   wasiBuildConfiguration,
 } from "../program-build-tools.ts"
 import { WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
@@ -90,7 +93,21 @@ export async function buildMixed(directory: string, target: WasiTarget, cwd: str
   )
   const symbols = await verifyLink(map, lib)
   assert.ok(symbols.includes(":(check_command)"))
-  return new Uint8Array(await readFile(join(directory, "target", stem, "debug/mixed-command.wasm")))
+  return readCommand(join(directory, "target", stem, "debug/mixed-command.wasm"), target)
+}
+
+export async function readCommand(
+  path: string,
+  target: WasiTarget,
+  requiredImports?: readonly string[],
+) {
+  verifyWasiGuest(path, {
+    target,
+    profile: VerificationMode.Shared,
+    threadMaximumPages: target === WASI_THREADS_TARGET ? THREAD_MAX_MEMORY_PAGES : undefined,
+    requiredImports,
+  })
+  return new Uint8Array(await readFile(path))
 }
 
 export async function verifyLink(map: string, lib: string) {

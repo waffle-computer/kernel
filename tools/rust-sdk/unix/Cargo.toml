@@ -16,3 +16,7 @@ strip = "debuginfo"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+[[bin]]
+name = "command-cwd"
+path = "../../../packages/waffle/tests/fixtures/command-cwd-rust.rs"
