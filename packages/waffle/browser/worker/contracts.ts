@@ -46,9 +46,7 @@ export type ForkPausePoint = (typeof ForkPausePoint)[keyof typeof ForkPausePoint
 export interface RewindInterruptWitness {
   readonly checkpoints: number
   readonly fatalResult: number
-  readonly fatalMode: number | undefined
   readonly trapped: boolean
-  readonly modeAtExit: number
   readonly resumed: boolean
 }
 

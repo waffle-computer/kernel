@@ -34,6 +34,7 @@ type Barrier = (attempt: ContinuationAttempt) => Promise<void> | void
 export interface ContinuationHooks {
   diagnostic?(event: import("../../../proc/owner/service-messages.js").RestoreDiagnostic): void
   readonly reserveSignal?: number
+  readonly stopUnwindMs?: number
   begin?(attempt: ContinuationAttempt): void
   readonly failParentRewind?: boolean
   readonly exitParent?: PublicationProbe

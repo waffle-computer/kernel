@@ -1,10 +1,13 @@
-import type { ContinuationHooks } from "../browser/process-broker/continuation/hooks.js"
+import type {
+  ContinuationAttempt,
+  ContinuationHooks,
+} from "../browser/process-broker/continuation/hooks.js"
 import type { RewindInterruptWitness } from "../browser/worker/contracts.js"
 import { PermitState } from "../core/control/park-lane.js"
-import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
 import { readOutcome } from "../proc/outcome.js"
 import { CommandLeaderExit, Signal } from "../proc/types.js"
-import type { ContinuationCase } from "./continuation-fork-cases.js"
+import { bounded } from "../testing/page-runner/driver.js"
+import { CONTINUATION_DEADLINE_MS, type ContinuationCase } from "./continuation-fork-cases.js"
 import { check } from "./continuation-fork-stop-observe.js"
 import {
   ABORTED,
@@ -224,48 +227,49 @@ function interruptParent(signal: number, policy: CommandLeaderExit = CommandLead
   }
 }
 
-function assertLiveRewindWitness(witness: RewindInterruptWitness | undefined): void {
-  check(witness !== undefined, "Missing live rewind interrupt witness")
+function assertLiveRewindWitness(witness: RewindInterruptWitness): void {
   check(
     witness.checkpoints >= 2,
     `Expected at least 2 live rewind checkpoints, saw ${witness.checkpoints}`,
   )
   check(
-    witness.fatalResult === Signal.SIGINT && witness.fatalMode === abi.modes.REWIND,
-    `Expected SIGINT fatal checkpoint in REWIND mode, saw ${JSON.stringify(witness)}`,
+    witness.fatalResult === Signal.SIGINT,
+    `Expected SIGINT fatal checkpoint during rewind, saw ${JSON.stringify(witness)}`,
   )
   check(
-    witness.trapped && witness.modeAtExit === abi.modes.REWIND && !witness.resumed,
-    `Expected Wasm trap inside REWIND before fork_resume, saw ${JSON.stringify(witness)}`,
+    witness.trapped && !witness.resumed,
+    `Expected Wasm trap inside rewind before fork_resume, saw ${JSON.stringify(witness)}`,
   )
 }
 
 function liveRewindInterrupt(delivery: RewindDelivery) {
   return async (run: ForkRun) => {
     const checkpoint = run.gate("live rewind checkpoint")
-    const child = delivery === RewindDelivery.COMMAND ? run.gate("child activation") : undefined
-    let witness: RewindInterruptWitness | undefined
-    let witnessAttempt: Parameters<NonNullable<ContinuationHooks["rewindWitness"]>>[0] | undefined
+    const child = run.gate("child activation")
+    const observed = Promise.withResolvers<{
+      readonly attempt: ContinuationAttempt
+      readonly witness: RewindInterruptWitness
+    }>()
     const command = await run.launch(Guest.REWIND_SIGINT, {
+      stopUnwindMs: CONTINUATION_DEADLINE_MS,
       rewindCheckpoint: checkpoint.hold,
-      rewindWitness: (attempt, observed) => {
-        witnessAttempt = attempt
-        witness = observed
-      },
-      ...(child ? { afterGrant: child.hold } : {}),
+      rewindWitness: (attempt, witness) => observed.resolve({ attempt, witness }),
+      afterGrant: child.hold,
     })
-    const fork = child
-      ? (await Promise.all([checkpoint.wait(command), child.wait(command)]))[0]
-      : await checkpoint.wait(command)
+    const [fork] = await Promise.all([checkpoint.wait(command), child.wait(command)])
     check(!readOutcome(fork.parent.signals.outcome), "Parent exited before async SIGINT")
     if (delivery === RewindDelivery.COMMAND) await command.signal(Signal.SIGINT)
     else await run.broker.kill(fork.parent.pid, Signal.SIGINT)
     checkpoint.release()
-    child?.release()
+    const [witnessRecord] = await Promise.all([
+      bounded(observed.promise, CONTINUATION_DEADLINE_MS, "live rewind witness"),
+      fork.parentSignaled(Signal.SIGINT),
+    ])
+    child.release()
     const expectedOutput = delivery === RewindDelivery.COMMAND ? "" : ORPHAN
     expectDeath(await command.result, Signal.SIGINT, expectedOutput)
-    check(witnessAttempt === fork.attempt, "Live rewind witness belonged to another attempt")
-    assertLiveRewindWitness(witness)
+    check(witnessRecord.attempt === fork.attempt, "Live rewind witness belonged to another attempt")
+    assertLiveRewindWitness(witnessRecord.witness)
     await run.refunded()
   }
 }

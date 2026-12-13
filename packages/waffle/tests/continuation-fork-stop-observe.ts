@@ -23,7 +23,14 @@ import { atomicsWaitAsyncFor } from "../proc/intrinsics/host.js"
 import { hasWaitStopEvent, readOutcome } from "../proc/outcome.js"
 import { attachPipePublicationRegistry } from "../proc/pipes.js"
 import { SignalClaim } from "../proc/signals.js"
-import { ProcessErrno, ProcessError, Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
+import {
+  ProcessErrno,
+  ProcessError,
+  ProcessExitKind,
+  Signal,
+  WaitIdOptions,
+  WaitIdType,
+} from "../proc/types.js"
 import { WorkerProcessClient, workerProcessPipeRegistry } from "../proc/worker-client.js"
 import type { Runtime } from "../runtime.js"
 import { CONTINUATION_DEADLINE_MS } from "./continuation-fork-cases.js"
@@ -81,6 +88,13 @@ export class ForkObservation {
   checkParentStopped() {
     check(controlLoad(this.parent.runState) === RunState.STOPPED, "Parent resumed without SIGCONT")
     check(!readOutcome(this.parent.signals.outcome), "Stopped parent already exited")
+  }
+
+  async parentSignaled(signal: number) {
+    await this.until(() => {
+      const outcome = readOutcome(this.parent.signals.outcome)
+      return outcome?.kind === ProcessExitKind.SIGNALED && outcome.code === signal
+    }, `parent signal ${signal} outcome`)
   }
 
   private peekExit() {

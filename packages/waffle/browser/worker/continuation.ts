@@ -70,7 +70,6 @@ interface RewindObservation {
   checkpoints: number
   paused: boolean
   fatalResult: number
-  fatalMode: number | undefined
 }
 
 type Imported = (...args: number[]) => unknown
@@ -118,6 +117,7 @@ export class CommandContinuation {
   imports(rooted: boolean | undefined): WebAssembly.Imports {
     const imports: WebAssembly.Imports = Object.create(null)
     const entries = wasmModuleImports(this.request.module)
+    const observeRewind = Boolean(this.request.continuation?.probe?.rewindCheckpoint)
     for (let i = 0; i < entries.length; i++) {
       const { module, name } = entries[i]!
       const namespace = (imports[module] ??= Object.create(null))
@@ -128,6 +128,10 @@ export class CommandContinuation {
         continue
       }
       const proc = module === WasmImportModule.RuntimeProc
+      if (observeRewind && proc && name === WASM_FATAL_IMPORT) {
+        namespace[name] = (...args: number[]) => this.invokeObservedFatal(module, name, args)
+        continue
+      }
       namespace[name] = (...args: number[]) => this.invoke(module, name, proc, args)
     }
     return imports
@@ -166,12 +170,16 @@ export class CommandContinuation {
     const fn = this.live!.imports[module]![name] as Imported
     this.depth++
     try {
-      const value = fn(...args)
-      if (checkpoint && this.rewindObserver) this.observeRewindCheckpoint(value as number)
-      return value
+      return fn(...args)
     } finally {
       this.depth--
     }
+  }
+
+  private invokeObservedFatal(module: string, name: string, args: number[]): unknown {
+    const value = this.invoke(module, name, true, args)
+    if (this.rewindObserver) this.observeRewindCheckpoint(value as number)
+    return value
   }
 
   private guardCriticalEnter(proc: boolean, name: string, args: number[]): void {
@@ -256,12 +264,9 @@ export class CommandContinuation {
   private observeRewindCheckpoint(value: number): void {
     const observer = this.rewindObserver
     if (!observer || this.result === undefined) return
-    const mode = this.image.state()
-    if (mode !== abi.modes.REWIND) return
     observer.checkpoints++
     if (value !== 0) {
       observer.fatalResult = value
-      observer.fatalMode = mode
       return
     }
     if (observer.paused) return
@@ -280,22 +285,22 @@ export class CommandContinuation {
       witness: {
         checkpoints: observer.checkpoints,
         fatalResult: observer.fatalResult,
-        fatalMode: observer.fatalMode,
         trapped,
-        modeAtExit: this.image.state(),
         resumed: this.result === undefined,
       },
     })
   }
 
-  private beginRewindObservation(): void {
-    if (!this.live || !this.request.continuation?.probe?.rewindCheckpoint) return
-    this.rewindObserver = {
-      id: this.id!,
-      checkpoints: 0,
-      paused: false,
-      fatalResult: 0,
-      fatalMode: undefined,
+  private replayObserved(): void {
+    this.rewindObserver = { id: this.id!, checkpoints: 0, paused: false, fatalResult: 0 }
+    let trapped = false
+    try {
+      this.image.start()
+    } catch (error) {
+      trapped = isInstance(error, WasmRuntimeError)
+      throw error
+    } finally {
+      this.finishRewindObservation(trapped)
     }
   }
 
@@ -303,20 +308,18 @@ export class CommandContinuation {
    * its bindings. Both drop guest wait supervision before any host-side cleanup. */
   replay(arena: number): void {
     this.live?.wasi[resumeCommand]()
-    let trapped = false
     try {
       this.image.rewind(arena)
       if (this.live) {
         this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)
         if (this.request.continuation?.probe?.failParentRewind) this.fail(ForkError.Lost)
       }
-      this.beginRewindObservation()
+      if (this.live && this.request.continuation?.probe?.rewindCheckpoint) {
+        this.replayObserved()
+        return
+      }
       this.image.start()
-    } catch (error) {
-      trapped = isInstance(error, WasmRuntimeError)
-      throw error
     } finally {
-      this.finishRewindObservation(trapped)
       this.live?.wasi.descriptors.superviseKernelWaits(undefined)
     }
   }

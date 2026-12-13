@@ -78,7 +78,9 @@ export class MainImageLauncher {
     const filesystem = filesystemIdentity(transport)
     const { ticket, sharedGuest, buffers } = admission
     const { memory, claim, threadPark } = buffers
+    const stopUnwindMs = this.host.continuationHooks?.()?.stopUnwindMs
     const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
+      ...(stopUnwindMs !== undefined ? { stopUnwindMs } : {}),
       releasesLost: () => {
         if (liveImage(child)) return lostImageReleases(this.host, child, MAIN_THREAD_ID)
         this.host.report(
