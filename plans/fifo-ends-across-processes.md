@@ -1,6 +1,6 @@
 # FIFO ends across processes
 
-Status: Approved. Sections 1 and 2 are covered. Sections 3 and 4 remain.
+Approved. Only the Bash cases in §3 and the utility check in §4 remain.
 
 FIFO open serves every FIFO end through the fs kernel. Exec, spawn and fork carry a FIFO end by its
 kernel slot, as they carry a relayed plain-pipe end, so the end works in a child, an exec successor
@@ -26,43 +26,50 @@ endpoint token.
 
 ## 2. `addopen` closes first
 
-The staged child drops the target guest number before path lookup. Opening `/dev/fd/9` into fd 9
-fails with `ENOENT` even after `dup2(9, 8)`. Opening `/dev/fd/8` into fd 9 still succeeds. The parent
-keeps its descriptors.
+For an exact spawn the staged child drops the target guest number before path lookup.
+Opening `/dev/fd/9` into fd 9 fails with `ENOENT` even after `dup2(9, 8)`. Opening
+`/dev/fd/8` into fd 9 still succeeds.
 
 A shared kernel slot stays open for the other bindings. A sole binding releases its description
 before lookup and reuses the same slot even when the table is full. The kernel checks the root preopen
 before releasing the old slot, even when replacing that preopen. Later path actions still need
 a live root preopen.
 
-`tests/spawn-addopen.test.ts` checks the plan and submits actions through the process owner.
+With explicit bindings and `exactDescriptors` omitted or false, the target is a staged kernel
+slot. The kernel closes that slot before lookup and preserves a different source mapped to the
+same guest number. Both paths leave the parent intact (#1566, #1568).
+
+`tests/spawn-addopen.test.ts` checks both paths through the process owner.
 `tests/fixtures/libc-posix-spawn-exec.c` compares the pipe cases with Linux `posix_spawn` and
 checks that both child writers reach the parent before end of file.
 
 ## 3. Tests through real programs
 
-The default launcher case is covered in `tests/wasi-libc.test.ts`. The parent opens both FIFO
-ends, unlinks the path and spawns a child with the reader as stdin. After closing its own reader,
-the parent writes the payload and closes the last writer. The child checks the bytes and EOF.
-The page records the endpoint passively and the child’s filesystem lane serves it. The same
-`libc-pipe-fstat.c` fixture runs on Linux, Node and the three browser engines.
+The C fixture `tests/fixtures/libc-pipe-fstat.c` covers two ways to supply stdin.
 
-The same fixture also spawns a child with an `addopen` action for FIFO stdin. A writer starts
-opening the FIFO only after the first file action creates a marker. It checks that the action
-after the FIFO open has not run yet. The child reads the payload and EOF. Neither end was open
-before the spawn began.
+In the inheritance case (#1569), the parent opens both FIFO ends, unlinks the path and
+spawns a child with the reader as stdin. After closing its own reader, the parent writes
+the payload and closes the last writer. The child checks the bytes and EOF.
+The page records the endpoint passively and the child's filesystem lane serves it.
 
-Still open:
+In the `addopen` case (#1574), the child starts with neither end open. A separate writer
+waits for the first file action to create a marker. It checks that the action after the FIFO
+open has yet to run, then opens the write end. The child reads the payload and EOF on stdin.
 
-- `cat < fifo` in bash reads a writer's bytes, and `exec 3<fifo; child` reads through fd 3.
+Bun runs both cases through the default launcher in `tests/wasi-libc.test.ts`. Node, Chromium,
+Firefox and WebKit run the same fixture through the libc test adapters against native Linux
+output. `tests/staged-fifo.test.ts` and `tests/staged-fifo-owner.test.ts` cover progress on the
+same lane, cancellation, ordered errors and resuming without replaying earlier actions.
+
+The Bash checks remain open. Verify that `cat < fifo` reads the writer's bytes and that
+`exec 3<fifo; child` lets the child read through fd 3.
 
 ## 4. Tests deferred from FIFO open
 
 The paths, rendezvous, abandoned `CREATE`, holder pid, cross-root and owner-fault tests landed in
 `tests/fifo-open-paths.test.ts`, `tests/fifo-cross-root.test.ts`, `tests/fifo-owner-fault.test.ts`
-and the process-groups libc guest. One remains:
+and the process-groups libc guest.
 
-- A `mkfifo` utility row. No program package ships a `mkfifo` utility yet, and the `posix-modes`
-  `fifo` case covers `mkfifo(3)`. The row lands with the package that adds the utility.
-
-Done when every test above passes on Bun and in Chromium, Firefox and WebKit Workers.
+The `posix-modes` FIFO case calls `mkfifo(3)`. No program package ships a `mkfifo` command yet.
+Add the command check when the utility ships. Run it and the Bash cases on Bun and in Chromium,
+Firefox and WebKit Workers before closing this plan.
