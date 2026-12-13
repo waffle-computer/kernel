@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
+import { attachOpfsIoWorkerPort } from "../vfs/diskfs/opfs-io-worker.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsMessage, OPFS_QUEUE_WAIT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { Errno } from "../vfs/errno.js"
@@ -231,4 +232,153 @@ test("an active close whose final answer disappears expires after its last progr
   jest.advanceTimersByTime(1)
   expect(await closing).toMatchObject({ message: expect.stringContaining("close timed out") })
   expect(disk.handlesClosed).toBe(false)
+})
+
+test("an owner with a smaller limit trims its own grant before borrowing again", async () => {
+  const host = new OpfsIoHost(12)
+  const peer = borrower(host)
+  await peer.open(8)
+  const owner = host.owner({ opfsIo: testOpfsWorker, limit: 4 })
+  cleanup.push(() => owner.stop(false))
+  expect((await owner.open()).maxHandles).toBe(4)
+  expect((await owner.open()).maxHandles).toBe(2)
+  expect(owner.reservedHandles).toBe(4)
+  expect(peer.reservedHandles).toBe(8)
+  expect(await rejection(owner.open())).toMatchObject({ errno: Errno.EMFILE })
+  expect(peer.reservedHandles).toBe(8)
+})
+
+test("an invalid trim is answered and a valid trim can precede OPEN", async () => {
+  const io = new MessageChannel()
+  const trims = new MessageChannel()
+  cleanup.push(() => {
+    for (const channel of [io, trims]) {
+      channel.port1.close()
+      channel.port2.close()
+    }
+  })
+  attachOpfsIoWorkerPort(io.port2, trims.port2)
+  const trim = (newCap: number) => {
+    const reply = Promise.withResolvers<boolean>()
+    trims.port1.onmessage = ({ data }: MessageEvent<boolean>) => reply.resolve(data)
+    trims.port1.postMessage({ type: OpfsMessage.TRIM_HANDLES, newCap })
+    return reply.promise
+  }
+  expect(await trim(1)).toBe(false)
+  expect(await trim(65)).toBe(false)
+  expect(await trim(2)).toBe(true)
+})
+
+test.each(["faulted", "closed", "uncertain close"])(
+  "trim returns without a fault receipt or the queue deadline for a volume in state %s",
+  async (state) => {
+    const { disk, worker, owner, host, lease } = await volume(4, {
+      flush() {
+        if (state === "faulted") throw new Error("failed to flush")
+      },
+      close() {
+        if (state === "uncertain close") throw new Error("failed to close")
+      },
+    })
+    if (state === "faulted") {
+      expect(await rejection(disk.provisionExtent(0))).toMatchObject({ errno: Errno.EIO })
+      expect(disk.faulted).toBe(true)
+    }
+    if (state === "closed") await disk.close()
+    if (state === "uncertain close")
+      expect(await rejection(disk.close())).toMatchObject({ errno: Errno.EIO })
+    const notices: unknown[] = []
+    lease.opfsPort.onmessage = (event) => notices.push(event.data)
+    // No receipt and no timer advancement. Both queued requests must still settle.
+    jest.useFakeTimers()
+    const peer = borrower(host)
+    const grant = rejection(peer.open())
+    const catalog = rejection(host.withCatalogHandle(async () => {}))
+    expect(await grant).toMatchObject({ errno: Errno.EMFILE })
+    expect(await catalog).toMatchObject({ errno: Errno.EMFILE })
+    expect(notices).toEqual([])
+    expect(worker.terminated).toBe(false)
+    await owner.stop(false)
+    expect((await peer.open()).maxHandles).toBe(4)
+  },
+)
+
+test("disconnect refuses a queued trim even when earlier I/O is stalled", async () => {
+  const { disk, lease, host, worker } = await volume(4)
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const engine = worker.engine!
+  const original = engine.handle.bind(engine)
+  engine.handle = async (request) => {
+    entered.resolve()
+    await resume.promise
+    return original(request)
+  }
+  const read = rejection(disk.readMeta(0, new Uint8Array(BLOCK_SIZE)))
+  try {
+    await entered.promise
+    jest.useFakeTimers()
+    const queued = nextMessage(worker.trims!)
+    const grant = rejection(borrower(host).open())
+    await queued
+    lease.opfsPort.close()
+    expect(await grant).toMatchObject({ errno: Errno.EMFILE })
+    expect(host.reservedHandles).toBe(4)
+  } finally {
+    disk.fail(new Error("disconnected"))
+    resume.resolve()
+    await read
+  }
+})
+
+test("a disconnected disk cannot leave a dirty trim waiting for a fault receipt", async () => {
+  let dirty = false
+  const { disk, host, lease, worker } = await volume(4, {
+    flush() {
+      if (dirty) throw new Error("failed to flush")
+    },
+  })
+  await disk.provisionExtent(0)
+  await disk.write({ extent: 0, block: 0 }, new Uint8Array(BLOCK_SIZE))
+  await disk.provisionExtent(1)
+  dirty = true
+  const notified = nextMessage(lease.opfsPort)
+  lease.opfsPort.onmessage = null
+  lease.opfsPort.start()
+  jest.useFakeTimers()
+  const grant = rejection(borrower(host).open())
+  await notified
+  lease.opfsPort.close()
+  expect(await grant).toMatchObject({ errno: Errno.EMFILE })
+  expect(worker.terminated).toBe(false)
+  expect(host.reservedHandles).toBe(4)
+})
+
+test("a failed retirement retry still tries its peers and observes late shutdown failure", async () => {
+  const host = new OpfsIoHost(4)
+  class RefusingWorker extends TestOpfsWorker {
+    attempts = 0
+    constructor(private readonly failures: number) {
+      super()
+    }
+    override terminate(): void {
+      if (++this.attempts <= this.failures) throw new Error("stop failed")
+      super.terminate()
+    }
+  }
+  const first = new RefusingWorker(2)
+  const second = new RefusingWorker(1)
+  const workers = [first, second]
+  const owner = borrower(host, () => workers.shift()!.asWorker())
+  const one = await owner.open()
+  const two = await owner.open()
+  owner.reject(one.leaseId)
+  owner.reject(two.leaseId)
+  const shutdown = Promise.withResolvers<void>()
+  expect(await rejection(owner.join(shutdown.promise))).toMatchObject({ message: "stop failed" })
+  expect([first.attempts, second.attempts]).toEqual([2, 2])
+  shutdown.reject(new Error("kernel stopped after join failed"))
+  await owner.join(first.stopping.promise)
+  expect([first.attempts, second.attempts]).toEqual([3, 2])
+  expect(host.reservedHandles).toBe(0)
 })

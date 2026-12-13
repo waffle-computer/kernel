@@ -61,6 +61,11 @@ export const OpfsLeaseEvent = {
   REJECT: "reject-opfs-lease",
 } as const
 
+interface WireVfsError {
+  readonly code: VfsErrorCode
+  readonly vfs: string
+}
+
 export type PageAnswer =
   | { readonly ok: true; readonly value: unknown; readonly transfer?: never }
   | { readonly ok: true; readonly value: OpfsLease; readonly transfer: [MessagePort, MessagePort] }
@@ -69,7 +74,7 @@ export type PageAnswer =
       readonly error: {
         readonly message: string
         readonly errno?: ErrnoCode
-        readonly code?: VfsErrorCode
+        readonly vfsError?: WireVfsError
       }
     }
 
@@ -1044,7 +1049,7 @@ export type KernelWorkerResponse =
       readonly ok: false
       readonly errno?: number
       readonly code?: string
-      readonly vfsCode?: VfsErrorCode
+      readonly vfsError?: WireVfsError
       /** The requested unmount removed a mount before reporting its error. */
       readonly mountTableChanged?: true
       /** With `REPLY_SEND_FAILED`: the request succeeded, and only its reply was lost. */

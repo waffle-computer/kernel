@@ -115,7 +115,8 @@ export function formatErrorResponse(
   ) {
     return { id, ok: false, code: err.code, message: err.message }
   }
-  if (err instanceof VfsError) return { id, ok: false, vfsCode: err.code, message: err.message }
+  if (err instanceof VfsError)
+    return { id, ok: false, vfsError: { code: err.code, vfs: err.vfs }, message: err.message }
   if (isVfsErrnoError(err)) {
     return { id, ok: false, errno: err.errno, message: err.message }
   }

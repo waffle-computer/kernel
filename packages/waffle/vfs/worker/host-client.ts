@@ -1,6 +1,5 @@
 import { runtimeOpfsIoHost, type OpfsOwner } from "./opfs-io-host.js"
 import { VfsError } from "../runtime-error.js"
-import { StorageBackend } from "../types.js"
 import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -566,7 +565,7 @@ export class VfsWorkerHostClient {
     let offered: OpfsLease | undefined
     try {
       const value = await build()
-      if (typeof value !== "object" || !("opfsPort" in value)) {
+      if (value === null || typeof value !== "object" || !("opfsPort" in value)) {
         await post({ ok: true, value })
         return
       }
@@ -576,9 +575,9 @@ export class VfsWorkerHostClient {
       if (offered) this.opfs.reject(offered.leaseId)
       const message = error instanceof Error ? error.message : String(error)
       const errno = error instanceof VfsErrnoError ? error.errno : undefined
-      const code = error instanceof VfsError ? error.code : undefined
+      const vfsError = error instanceof VfsError ? { code: error.code, vfs: error.vfs } : undefined
       isolate(() => {
-        void post({ ok: false, error: { message, errno, code } }).catch(() => {})
+        void post({ ok: false, error: { message, errno, vfsError } }).catch(() => {})
       })
     }
   }
@@ -1737,7 +1736,7 @@ function isolate(callback: () => void): void {
 }
 
 function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: false }>): Error {
-  if (msg.vfsCode) return new VfsError(msg.vfsCode, StorageBackend.OPFS, msg.message)
+  if (msg.vfsError) return new VfsError(msg.vfsError.code, msg.vfsError.vfs, msg.message)
   if (msg.code === "UNSUPPORTED_FORMAT") return new UnsupportedFormatError(msg.message)
   if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
   if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)

@@ -5,7 +5,9 @@ import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { Errno } from "../vfs/errno.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
-import { runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
+import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
+import { VfsError } from "../vfs/runtime-error.js"
+import { OpfsIoHost, runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
 import {
   KernelRequestType,
   OpfsLeaseEvent,
@@ -14,7 +16,7 @@ import {
 } from "../vfs/worker/protocol.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
-import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
+import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
 const { cleanup, releases, withBrowserStorage } = catalogMountHarness(afterEach)
@@ -204,4 +206,49 @@ test("a throwing close and a failed termination keep the Web Lock until retry pr
   expect(worker.attempts).toBe(2)
   expect(locks.held("waffle-diskfs-lock-retry")).toBe(false)
   expect(runtimeOpfsIoHost.reservedHandles).toBe(0)
+})
+
+test("failed eligibility discards both the current offer and later staged ports", async () => {
+  const host = new OpfsIoHost()
+  const owner = host.owner({ opfsIo: testOpfsWorker })
+  cleanup.push(() => owner.stop(false))
+  const mounts = owner.prepare(
+    ["/", "/next"].map((at) => ({ type: "diskfs", backend: "opfs", at, workspace: at })),
+  )
+  const rejected: number[] = []
+  const kernel = new VfsKernelWorkerHost(
+    (event) => {
+      if (event.type === OpfsLeaseEvent.REJECT) rejected.push(event.leaseId)
+    },
+    {
+      lockDisk: async () => {
+        throw new Error("lock refused")
+      },
+    },
+  )
+  cleanup.push(() => kernel.dispose())
+  const { response } = await kernel.handleRequest({
+    id: 1,
+    type: KernelRequestType.INIT,
+    config: { mounts, ownerRuntimeId: owner.id },
+  })
+  expect(response).toMatchObject({ ok: false, message: "lock refused" })
+  expect(rejected).toEqual(mounts.map((mount) => mount.opfs!.leaseId))
+  for (const { opfs } of mounts) {
+    for (const port of [opfs!.opfsPort, opfs!.opfsControl])
+      expect(() => structuredClone(port, { transfer: [port] }).close()).toThrow(DOMException)
+  }
+})
+
+test("a VFS error keeps its source across both directions of the lease handshake", async () => {
+  setup()
+  const fs = filesystem(new Kernel(), () => {
+    throw new VfsError("STORAGE_UNAVAILABLE", "fixture", "factory refused")
+  })
+  await fs.ready()
+  expect(await rejection(fs.mounts.mount(diskMount("source")))).toMatchObject({
+    code: "STORAGE_UNAVAILABLE",
+    vfs: "fixture",
+    message: "factory refused",
+  })
 })

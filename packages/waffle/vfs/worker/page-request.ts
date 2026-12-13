@@ -1,10 +1,10 @@
-import { StorageBackend } from "../types.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { VfsError } from "../runtime-error.js"
 import {
   OpfsLeaseEvent,
   type KernelEventSink,
   type KernelWorkerNotification,
+  type KernelWorkerMountConfig,
   type PageAnswer,
   type OpfsLease,
   type OpfsOffer,
@@ -15,13 +15,19 @@ import {
  * one-shot port its sender closes in the same task.
  */
 export class PageRequests {
+  private readonly staged = new Set<OpfsOffer>()
   private next = 0
   private stopped = false
   private readonly waiting = new Map<number, (answer: PageAnswer) => void>()
 
   constructor(private readonly emit: () => KernelEventSink | undefined) {}
 
-  ask<T>(
+  /** Pipe, FIFO and cell relays use undefined for a refusal. Only lease requests propagate errors. */
+  ask<T>(message: (request: number) => KernelWorkerNotification): Promise<T | undefined> {
+    return this.request<T>(message).catch(() => undefined)
+  }
+
+  private request<T>(
     message: (request: number) => KernelWorkerNotification,
     signal?: AbortSignal,
   ): Promise<T | undefined> {
@@ -33,8 +39,8 @@ export class PageRequests {
     this.waiting.set(request, (answer) => {
       signal?.removeEventListener("abort", cancel)
       if (answer.ok) return result.resolve(answer.value as T)
-      const { message, code, errno } = answer.error
-      if (code) return result.reject(new VfsError(code, StorageBackend.OPFS, message))
+      const { message, vfsError, errno } = answer.error
+      if (vfsError) return result.reject(new VfsError(vfsError.code, vfsError.vfs, message))
       result.reject(new VfsErrnoError(errno ?? Errno.EIO, message))
     })
     signal?.addEventListener("abort", cancel, { once: true })
@@ -58,17 +64,27 @@ export class PageRequests {
     receive(answer)
   }
 
+  /** INIT owns all transferred endpoints, even those whose mount is never reached. */
+  stage(mounts: readonly KernelWorkerMountConfig[]): void {
+    for (const mount of mounts) if (mount.opfs) this.staged.add(mount.opfs)
+  }
+
+  discardStaged(): void {
+    for (const offer of this.staged) this.discard(offer)
+  }
+
   async volume(offer: OpfsOffer | undefined, signal: AbortSignal): Promise<OpfsLease> {
     if (!offer) {
-      const lease = await this.ask<OpfsLease>(
+      const lease = await this.request<OpfsLease>(
         (request) => ({ type: OpfsLeaseEvent.REQUEST, request }),
         signal,
       )
       if (lease) return lease
       throw new VfsErrnoError(Errno.ECANCELED, "OPFS lease cancelled")
     }
+    this.staged.delete(offer)
     try {
-      const maxHandles = await this.ask<number>(
+      const maxHandles = await this.request<number>(
         (request) => ({ type: OpfsLeaseEvent.GRANT, request, leaseId: offer.leaseId }),
         signal,
       )
@@ -81,6 +97,7 @@ export class PageRequests {
   }
 
   discard(lease: OpfsOffer): void {
+    this.staged.delete(lease)
     lease.opfsPort.close()
     lease.opfsControl.close()
     this.emit()?.({ type: OpfsLeaseEvent.REJECT, leaseId: lease.leaseId })

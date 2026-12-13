@@ -444,8 +444,13 @@ export class VfsKernelWorkerHost {
 
   private async dispatchRequest(req: KernelWorkerRequest): Promise<HandledRequest> {
     if (req.type === KernelRequestType.INIT) {
+      this.page.stage(req.config.mounts)
       this.initPromise = this.init(req.config)
-      await this.initPromise
+      try {
+        await this.initPromise
+      } finally {
+        this.page.discardStaged()
+      }
       const result: KernelWorkerInitResult = {
         value: this.rootBackend ? { rootBackend: this.rootBackend } : {},
         mounts: this.engine.listMounts(),

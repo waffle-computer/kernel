@@ -225,17 +225,23 @@ export class OpfsIoWorkerEngine {
   constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
 
   /** The ceiling survives OPEN, including a trim delivered before the first OPEN. */
-  trim(newCap: number): boolean {
-    if (!Number.isInteger(newCap) || newCap < MIN_RUNTIME_OPFS_HANDLES) return false
+  trim(newCap: number): boolean | typeof OpfsMessage.FAULTED {
+    if (
+      !Number.isInteger(newCap) ||
+      newCap < MIN_RUNTIME_OPFS_HANDLES ||
+      newCap > MAX_RUNTIME_OPFS_HANDLES
+    )
+      return false
+    if (this.faulted || this.uncertainClose) return false
     try {
-      if (this.faulted || this.uncertainClose) throw new Error("OPFS volume faulted")
       while (this.extentHandles.size >= newCap) this.evictOldest()
       this.cap = Math.min(this.cap, newCap)
       return true
     } catch (error) {
       this.faulted = true
       this.notify?.({ type: OpfsMessage.FAULTED, message: String(error) })
-      return false
+      // Only a newly failed flush needs the disk's receipt before admission can fail.
+      return this.dirHandle && !this.uncertainClose ? OpfsMessage.FAULTED : false
     }
   }
 
@@ -669,11 +675,28 @@ const CLOSE_PROGRESS_INTERVAL = 8
 export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
   const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice))
   let queue: Promise<void> = Promise.resolve()
+  let closed = false
+  // The page serializes trims. Disconnect may interrupt either the FIFO wait or the fault receipt.
+  let pendingTrim = false
+  const finishTrim = (ok: boolean) => {
+    if (!pendingTrim) return
+    pendingTrim = false
+    trims?.postMessage(ok)
+  }
+  const endVolume = () => {
+    closed = true
+    finishTrim(false)
+  }
   if (trims) {
+    port.addEventListener("close", endVolume)
     trims.onmessage = ({ data }: MessageEvent<OpfsTrim>) => {
       if (data.type !== OpfsMessage.TRIM_HANDLES) return
+      if (closed) return trims.postMessage(false)
+      pendingTrim = true
       queue = queue.then(() => {
-        if (engine.trim(data.newCap)) trims.postMessage(true)
+        if (closed) return
+        const result = engine.trim(data.newCap)
+        if (result !== OpfsMessage.FAULTED) finishTrim(result)
       })
     }
   }
@@ -681,12 +704,14 @@ export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): 
     data,
   }: MessageEvent<OpfsIoRequest | { type: typeof OpfsMessage.FAULT_OBSERVED }>) => {
     if ("type" in data) {
-      if (data.type === OpfsMessage.FAULT_OBSERVED) trims?.postMessage(false)
+      if (data.type === OpfsMessage.FAULT_OBSERVED) finishTrim(false)
       return
     }
     queue = queue.then(async () => {
-      if (data.kind === OpfsIoKind.CLOSE)
+      if (data.kind === OpfsIoKind.CLOSE) {
+        endVolume()
         port.postMessage({ type: OpfsMessage.STARTED, id: data.id })
+      }
       const { response, transfer } = await engine.handle(data)
       port.postMessage(response, transfer)
     })

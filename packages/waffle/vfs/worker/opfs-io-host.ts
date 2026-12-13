@@ -357,6 +357,7 @@ function checkLimit(limit: number): void {
 }
 
 interface Volume {
+  readonly owner: OpfsOwner
   readonly io: PageOpfsIo
   cap: number
   pinned: boolean
@@ -434,7 +435,7 @@ export class OpfsIoHost {
       })
     }
     const io = new PageOpfsWorker(launch(source), source.locks, exited)
-    const volume: Volume = { io, cap: 0, pinned: false, accepted: false }
+    const volume: Volume = { owner, io, cap: 0, pinned: false, accepted: false }
     owner.track(leaseId, volume)
     return { ...io.mount, ownerRuntimeId: owner.id, leaseId }
   }
@@ -445,13 +446,15 @@ export class OpfsIoHost {
       if (volume.cap || volume.io.stopping)
         throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
       const needed = requested ?? MIN_RUNTIME_OPFS_HANDLES
-      const remaining = limit === undefined ? this.limit : limit - owner.reservedHandles
-      if (remaining < needed) throw this.exhausted()
-      await this.makeRoom(needed, requested === undefined)
+      const elastic = requested === undefined
+      if (limit !== undefined && elastic) await this.makeRoom(needed, elastic, limit, owner)
+      if (limit !== undefined && limit - owner.reservedHandles < needed) throw this.exhausted()
+      await this.makeRoom(needed, elastic)
       if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
       if (volume.io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker retired")
       const free = this.limit - this.reservedHandles
       if (free < needed) throw this.exhausted()
+      const remaining = limit === undefined ? free : limit - owner.reservedHandles
       volume.cap = requested ?? Math.min(remaining, free)
       this.volumes.add(volume)
       return volume.cap
@@ -462,30 +465,34 @@ export class OpfsIoHost {
     return new VfsErrnoError(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
   }
 
-  private async makeRoom(needed: number, elastic = false): Promise<void> {
-    if (this.limit - this.reservedHandles >= needed) return
-    const candidates = Array.from(this.volumes).filter(
+  private async makeRoom(
+    needed: number,
+    elastic = false,
+    limit = this.limit,
+    owner?: OpfsOwner,
+  ): Promise<void> {
+    const available = () => limit - (owner ?? this).reservedHandles
+    if (available() >= needed) return
+    const volumes = Array.from(this.volumes).filter((v) => !owner || v.owner === owner)
+    const candidates = volumes.filter(
       (v) => !v.pinned && !v.io.stopping && v.cap > MIN_RUNTIME_OPFS_HANDLES,
     )
     const reclaimable = candidates.reduce(
       (sum, volume) => sum + volume.cap - MIN_RUNTIME_OPFS_HANDLES,
       0,
     )
-    if (this.limit - this.reservedHandles + reclaimable < needed) throw this.exhausted()
+    if (available() + reclaimable < needed) throw this.exhausted()
     candidates.sort((a, b) => b.cap - a.cap)
-    const fair = Math.max(
-      MIN_RUNTIME_OPFS_HANDLES,
-      Math.floor(this.limit / (this.volumes.size + 1)),
-    )
+    const fair = Math.max(MIN_RUNTIME_OPFS_HANDLES, Math.floor(limit / (volumes.length + 1)))
     for (const volume of candidates) {
-      const missing = needed - (this.limit - this.reservedHandles)
+      const missing = needed - available()
       if (missing <= 0) return
       const target = elastic ? Math.min(fair, volume.cap - missing) : volume.cap - missing
       const cap = Math.max(MIN_RUNTIME_OPFS_HANDLES, target)
       if ((await volume.io.trim(cap, this.trimTimeout)) && !volume.io.stopping) volume.cap = cap
       else volume.pinned = true
     }
-    if (this.limit - this.reservedHandles < needed) throw this.exhausted()
+    if (available() < needed) throw this.exhausted()
   }
 }
 
@@ -574,14 +581,30 @@ export class OpfsOwner {
     }
   }
 
+  private retryFailed(): void {
+    this.failure = Promise.withResolvers<void>()
+    const failures: unknown[] = []
+    for (const io of this.failed) {
+      try {
+        void io.stop()?.catch(() => {})
+        this.failed.delete(io)
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    if (!failures.length) return
+    this.failure.resolve()
+    throw failures[0]
+  }
+
   async join<T>(pending: Promise<T>): Promise<T> {
     const result = pending.then((value) => ({ value }))
+    // A synchronous retry failure can end the join before the kernel rejects its shutdown.
+    void result.catch(() => {})
     while (true) {
       const answer = await Promise.race([result, this.failure.promise])
       if (answer) return answer.value
-      this.failure = Promise.withResolvers<void>()
-      for (const io of this.failed) void io.stop()?.catch(() => {})
-      this.failed.clear()
+      this.retryFailed()
     }
   }
 
