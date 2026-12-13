@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
+import {
+  RestoreLauncher,
+  type RestoreLaunch,
+} from "../browser/process-broker/continuation/launch.js"
+import type { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
+import { defaultSharedMemoryPlatform } from "../memory/platform.js"
+import { SharedMemoryLedger } from "../memory/reservations.js"
+import { RestoreStep } from "../proc/owner/message-types.js"
+import type { RestorePayload } from "../proc/owner/service-messages.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { loadContinuationHost } from "./continuation-fork-assets.js"
@@ -99,4 +108,50 @@ describe.skipIf(!directory)("restore errno at the failing operation", () => {
       },
       testCap(2, CONTINUATION_DEADLINE_MS),
     )
+})
+
+test("refused restore releases its control before rollback", async () => {
+  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+  const reservations = ledger.openRuntime(defaultSharedMemoryPlatform)
+  const failed = Promise.withResolvers<void>()
+  let control: SharedArrayBuffer | undefined
+  const launcher = new RestoreLauncher({
+    reservations,
+    images: {
+      restoreParent: () => ({}) as RestoreLaunch["parent"],
+      prepareRestore({ registration }) {
+        control = registration.control
+        throw new Error("admission refused")
+      },
+    },
+    receipts: {
+      prepareRestore: async () =>
+        ({ rollback: async () => {} }) as Awaited<ReturnType<SpawnReceipts["prepareRestore"]>>,
+    },
+    send(event) {
+      if (event.kind === RestoreStep.FAILED) failed.resolve()
+    },
+    report: failed.reject,
+  })
+  const attempt = {
+    root: 1,
+    rootPid: 1,
+    parentPid: 1,
+    pid: 2,
+    sourceImage: 1,
+    generation: 1,
+    id: 1,
+    contextKey: 2,
+    attachment: false,
+  }
+  try {
+    await launcher.receive({ kind: RestoreStep.BEGIN, attempt })
+    await launcher.receive({ kind: RestoreStep.PREPARE, attempt, payload: {} as RestorePayload })
+    await failed.promise
+    expect(control).toBeDefined()
+    expect(reservations.charge("control", control!)?.charged).toBe(false)
+  } finally {
+    await launcher.dispose()
+    reservations.dispose()
+  }
 })

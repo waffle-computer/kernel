@@ -53,8 +53,8 @@ export interface RestoringWorker {
 }
 
 interface LaunchHost {
-  readonly images: ProcessImages
-  readonly receipts: SpawnReceipts
+  readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore">
+  readonly receipts: Pick<SpawnReceipts, "prepareRestore">
   readonly reservations: RuntimeReservations
   readonly hooks?: ContinuationHooks
   send(event: RestoreControlMessage): void
@@ -166,13 +166,20 @@ class PendingRestore {
       kind: "fixed-buffer",
       length: bytes(Int32Array.BYTES_PER_ELEMENT),
     })
-    this.control = new Int32Array(control)
-    const { exitParent } = this.host.hooks ?? {}
-    this.worker = this.host.images.prepareRestore({
-      parent: this.parent,
-      ...this.prepared,
-      registration: { attempt: this.key, control, exitParent },
-    })
+    try {
+      const view = new Int32Array(control)
+      const { exitParent } = this.host.hooks ?? {}
+      this.worker = this.host.images.prepareRestore({
+        parent: this.parent,
+        ...this.prepared,
+        registration: { attempt: this.key, control, exitParent },
+      })
+      this.control = view
+    } catch (error) {
+      // Admission can fail before the park takes ownership. Its own abort may already have refunded it.
+      this.host.reservations.release("control", control)
+      throw error
+    }
   }
 
   async captured(snapshot: CapturedImage) {

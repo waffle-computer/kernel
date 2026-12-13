@@ -71,29 +71,26 @@ export async function restoreCommand(
       message: describeFailures([error]),
     })
   }
+  function gate(resume: boolean, instance: WebAssembly.Instance, memory: WebAssembly.Memory) {
+    if (stopped()) return command.fail(ForkError.Lost)
+    if (!resume) return 0
+    readArena(memory, arena, source.snapshot.generation)
+    post({ type: WorkerMessageType.RESTORE_READY, id })
+    if (!awaitStartPermit(park, stopped, () => true)) return command.fail(ForkError.Lost)
+    granted = true
+    try {
+      activate(instance)
+    } catch {
+      return command.activationFailed()
+    }
+    activated = true
+    return 0
+  }
   try {
     const instance = new WebAssembly.Instance(request.module, command.imports())
     const image = runner(instance)
     install(image.memory, source, poison)
-    command.restore(
-      instance,
-      (resume) => {
-        if (stopped()) return command.fail(ForkError.Lost)
-        if (!resume) return 0
-        readArena(image.memory, arena, source.snapshot.generation)
-        post({ type: WorkerMessageType.RESTORE_READY, id })
-        if (!awaitStartPermit(park, stopped, () => true)) return command.fail(ForkError.Lost)
-        granted = true
-        try {
-          activate(instance)
-        } catch {
-          return command.activationFailed()
-        }
-        activated = true
-        return 0
-      },
-      poison,
-    )
+    command.restore(instance, (resume) => gate(resume, instance, image.memory), poison)
     command.replay(arena)
     if (!activated) command.fail(ForkError.Lost)
     return await command.complete(null)
