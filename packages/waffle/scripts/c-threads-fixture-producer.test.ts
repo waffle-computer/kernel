@@ -21,8 +21,7 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
     let output: string
     let second: string
     let native: string
-    let tools: string
-    let admitted = false
+    let scratch: string
     // Opt-in, outside the Core job. Each build makes four 120 s compiler launches and the toolchain
     // check four more; the shares below cover them, and each Bun cap adds headroom on top.
     const budget = new SubprocessBudget("c-threads-fixture-producer.test.ts", 1_800_000)
@@ -30,18 +29,15 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
       const root = process.env.C_THREADS_FIXTURE_TEST_ROOT
       if (!root) throw new Error("C_THREADS_FIXTURE_TEST_ROOT must name task-owned scratch")
       if (!process.env.WASI_SDK_PATH) throw new Error("WASI_SDK_PATH must name the pinned SDK")
-      output = join(root, "artifact")
-      second = join(root, "artifact-second")
-      native = join(root, "native-threads")
-      for (const path of [output, second, native])
-        if (existsSync(path)) throw new Error(`test output already exists: ${path}`)
       mkdirSync(root, { recursive: true })
-      tools = mkdtempSync(join(root, "implicit-optimizer-"))
-      admitted = true
+      // The producer stages beside its destination. Own that parent even if the CLI is stopped.
+      scratch = mkdtempSync(join(root, "c-thread-producer-"))
+      output = join(scratch, "artifact")
+      second = join(scratch, "artifact-second")
+      native = join(scratch, "native-threads")
     })
     afterAll(async () => {
-      if (!admitted) return
-      for (const path of [output, second, native, tools]) await budget.removeScratch(path)
+      await budget.removeScratch(scratch)
     }, 60_000)
 
     test("the raw C thread link and receipt are independent of wasm-opt on PATH", async () => {
@@ -50,10 +46,10 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
         await buildCThreadFixtureForTest(output, signal)
       })
       // Any implicit second optimization must fail, even if it would happen to keep the imports.
-      const trap = join(tools, "wasm-opt")
+      const trap = join(scratch, "wasm-opt")
       writeFileSync(trap, "#!/bin/sh\necho unexpected wasm-opt >&2\nexit 1\n", { mode: 0o755 })
       const builder = fileURLToPath(new URL("./build-c-thread-fixture.ts", import.meta.url))
-      const path = [tools, process.env.PATH].join(delimiter)
+      const path = [scratch, process.env.PATH].join(delimiter)
       const result = await run.run([process.execPath, builder, second], {
         env: { ...process.env, PATH: path },
         limitMs: 1_080_000,
