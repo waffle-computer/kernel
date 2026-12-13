@@ -1,3 +1,4 @@
+import type { TtySourceImage } from "./exec-staging.js"
 import { bytes } from "../../memory/reservations.js"
 import { controlLoad } from "../../proc/control.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.ts"
@@ -864,16 +865,12 @@ export class OwnerRoots {
   /** Build exec TTY transfer hooks bound to `images` for `ExecStaging`. */
   execTtyHooks(images: () => { ownerImageKey(pid: number): number | undefined }) {
     return {
-      retainTransfer: (source: WorkerProcessTransport, endpointId: number) => {
-        const state = workerProcessState(source)
-        const imageKey = images().ownerImageKey(source.pid) ?? this.imageKey(source.pid)
-        if (imageKey === undefined) {
-          return Promise.reject(
-            new ProcessError(ProcessErrno.SRCH, "exec source image is not registered"),
-          )
-        }
-        return this.retainTtyTransfer(state.rootPid, imageKey, endpointId)
+      sourceImage: (source: WorkerProcessTransport) => {
+        const key = images().ownerImageKey(source.pid) ?? this.imageKey(source.pid)
+        return key === undefined ? undefined : { rootPid: workerProcessState(source).rootPid, key }
       },
+      retainTransfer: (image: TtySourceImage, endpointId: number) =>
+        this.retainTtyTransfer(image.rootPid, image.key, endpointId),
       releaseTransfer: (transferId: number) => this.releaseTtyTransfer(transferId),
     }
   }

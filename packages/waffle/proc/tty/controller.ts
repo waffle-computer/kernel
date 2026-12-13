@@ -562,19 +562,28 @@ export class TtyController {
 
   /**
    * Cancel the parked waiters of `imageKey` on image retirement, and release the holds it keeps
-   * when it is a holder: an epoch's main image, whose retirement ends the epoch. A thread image
-   * holds nothing under its own key.
+   * when it is a holder. A thread image holds nothing under its own key.
    */
   retireImage(imageKey: number): void {
+    this.cancelImageWaiters(imageKey)
+    this.releaseHolds(imageKey)
+  }
+
+  /** Cancel the parked waiters of a retiring image. */
+  cancelImageWaiters(imageKey: number): void {
     this.clearStoppedTtyWaiter(imageKey)
     for (let i = 0; i < MAX_PTYS; i++) {
       const pair = this.slots[i]
       if (!pair) continue
       this.cancelWaitersForImage(pair, imageKey)
     }
-    const holds = this.holds.get(imageKey)
+  }
+
+  /** Release every hold of `holder` once its epoch ended. */
+  releaseHolds(holder: number): void {
+    const holds = this.holds.get(holder)
     if (!holds) return
-    this.holds.delete(imageKey)
+    this.holds.delete(holder)
     for (const [endpointId, count] of Array.from(holds.entries())) {
       const entry = this.endpoints.get(endpointId)
       if (!entry) continue

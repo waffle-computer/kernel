@@ -733,8 +733,8 @@ export class ProcessOwnerService {
     message: Extract<OwnerControlMessage, { type: typeof OwnerControlType.TTY_RETAIN_TRANSFER }>,
   ): void {
     const root = this.roots.get(message.root)
-    const image = this.images.get(message.imageKey)
-    if (!root || !image) {
+    const holder = root && this.epochHolder(root, message.imageKey)
+    if (!root || holder === undefined) {
       this.postPageMessage({
         type: OwnerPageType.TTY_TRANSFER_RETAINED,
         id: message.id,
@@ -744,7 +744,7 @@ export class ProcessOwnerService {
       return
     }
     try {
-      const transfer = root.ttys.retainTransfer(image.holder, message.endpointId)
+      const transfer = root.ttys.retainTransfer(holder, message.endpointId)
       this.postPageMessage({
         type: OwnerPageType.TTY_TRANSFER_RETAINED,
         id: message.id,
@@ -759,6 +759,18 @@ export class ProcessOwnerService {
         errno: spawnError(error).errno,
       })
     }
+  }
+
+  /**
+   * The terminal holder of the epoch that image `key` belonged to, while an unretired image of
+   * `root` still shares it. A retired main's key names its epoch until the last image retires.
+   */
+  private epochHolder(root: OwnerRoot, key: number): number | undefined {
+    const holder = this.images.get(key)?.holder ?? key
+    for (const image of this.images.values()) {
+      if (image.root === root && !image.retired && image.holder === holder) return holder
+    }
+    return undefined
   }
 
   /** One claimed request from the doorbell's scan, served as its own task. */
@@ -921,7 +933,11 @@ export class ProcessOwnerService {
     this.received.delete(key)
     this.fence.changed()
     if (image) {
-      image.root.ttys.retireImage(key)
+      // The epoch's terminal holds outlive its main image while another of its images runs, as a
+      // secondary thread's exec does until its snapshot transfers them.
+      image.root.ttys.cancelImageWaiters(key)
+      if (this.epochHolder(image.root, image.holder) === undefined)
+        image.root.ttys.releaseHolds(image.holder)
       this.reconcileRootLifecycles(image.root)
     }
     const requests = Array.from(this.inflight.get(key) ?? [])

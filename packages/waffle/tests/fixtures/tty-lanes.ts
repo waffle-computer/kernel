@@ -16,6 +16,7 @@ import {
   wakeParkWord,
 } from "../../proc/signals.js"
 import { workerProcessState } from "../../proc/owner/worker-transport.js"
+import type { TtyTransferRecord } from "../../proc/tty/controller.js"
 import type { OwnerTtyTransport } from "../../proc/tty/endpoint.js"
 import { allocateTtyTable, TtyTableView } from "../../proc/tty/table.js"
 import { createWorkerProcessTransport } from "../../proc/worker-client.js"
@@ -73,7 +74,7 @@ class TtyOwner {
       if (data.type === OwnerPageType.THREAD_LAUNCH) this.#launches.shift()?.(data.payload)
       if (data.type !== OwnerPageType.TTY_TRANSFER_RETAINED) return
       const retained: RetainedTransfer = data.transfer
-        ? { transferId: data.transfer.transferId }
+        ? { transferId: data.transfer.transferId, record: data.transfer }
         : { errno: data.errno }
       this.#transfers.get(data.id)?.(retained)
       this.#transfers.delete(data.id)
@@ -140,6 +141,8 @@ class TtyOwner {
 /** What the owner answered a transfer retention: the transfer, or why it refused. */
 interface RetainedTransfer {
   readonly transferId?: number
+  /** The owner's record of the transfer, which the page's exec staging receives. */
+  readonly record?: TtyTransferRecord
   readonly errno?: number | undefined
 }
 
@@ -178,12 +181,19 @@ export interface TtyLanes extends RelayLanes {
   /** Retire lane B's thread image alone, as its thread's return does; the epoch goes on. */
   retireThread(): Promise<void>
   /**
+   * Retire lane A's main image alone, as a secondary thread's exec does when it stops its siblings
+   * before the snapshot. The thread image goes on.
+   */
+  retireMain(): Promise<void>
+  /**
    * End the epoch, as the process's exit does: its lanes see the exit, and both images retire. The
    * kernel still has the process's descriptors until the test reaps it.
    */
   endEpoch(): Promise<void>
   /** A transfer hold of `endpointId` that lane A's exec carries to its successor. */
   retainForExec(endpointId: number): Promise<number | undefined>
+  /** The same hold as the owner reports it to the page's exec staging. */
+  retainRecordForExec(endpointId: number): Promise<TtyTransferRecord | undefined>
   /**
    * Register the exec successor's image, which adopts `transfers`, once the epoch ended: its
    * owner terminal transport and its fs context.
@@ -387,9 +397,15 @@ export async function withTtyLanes(
             owner.send({ type: OwnerControlType.RETIRE_IMAGE, key: THREAD_IMAGE })
             return owner.settled()
           },
+          retireMain: () => {
+            owner.send({ type: OwnerControlType.RETIRE_IMAGE, key: MAIN_IMAGE })
+            return owner.settled()
+          },
           endEpoch,
           retainForExec: async (endpointId) =>
             (await owner.retainTransfer(MAIN_IMAGE, endpointId)).transferId,
+          retainRecordForExec: async (endpointId) =>
+            (await owner.retainTransfer(MAIN_IMAGE, endpointId)).record,
           admitSuccessor,
         })
       },

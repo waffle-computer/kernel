@@ -34,8 +34,25 @@ import type { ImageRecord } from "../../vfs/kernel/image-record.js"
  * commit these are the only holds an exec takes, and a failed exec releases exactly these.
  */
 export interface ExecTtyStaging {
-  retainTransfer(source: WorkerProcessTransport, endpointId: number): Promise<TtyTransferRecord>
+  /**
+   * The owner image whose epoch holds the source's terminals. Reservation resolves it while that
+   * image is current: a secondary's exec retires the former main before its snapshot.
+   */
+  sourceImage(source: WorkerProcessTransport): TtySourceImage | undefined
+  retainTransfer(sourceImage: TtySourceImage, endpointId: number): Promise<TtyTransferRecord>
   releaseTransfer(transferId: number): void
+}
+
+/** An owner image by its process's root and its own key. */
+export interface TtySourceImage {
+  readonly rootPid: number
+  readonly key: number
+}
+
+/** What a successor's own references need of the source: its filesystem and terminal holder. */
+interface StagingSource {
+  readonly transport: WorkerProcessTransport
+  readonly ttyImage: TtySourceImage | undefined
 }
 
 export class ExecStaging {
@@ -87,6 +104,7 @@ export class ExecStaging {
         )
       : undefined
     const identity = filesystemIdentity(source)
+    const origin: StagingSource = { transport: source, ttyImage: this.tty?.sourceImage(source) }
     const park = this.parks?.allocate(transport.pid)
     const staged = await this.filesystem
       .reserveSuccessor(
@@ -112,7 +130,7 @@ export class ExecStaging {
       }
       const clones = staged.kernelFds.values()
       for (const token of described) {
-        const next = await this.successorToken(token, source, clones, transport.pid)
+        const next = await this.successorToken(token, origin, clones, transport.pid)
         tokens.push(next)
         if (isWorkerTtyDescriptorToken(next) && next.transferId !== undefined)
           retainedTransfers.add(next.transferId)
@@ -139,7 +157,7 @@ export class ExecStaging {
             : error
         })
         if (!snapshot) return
-        await this.applySnapshot(transport, source, tokens, keptReferences, snapshot)
+        await this.applySnapshot(transport, origin, tokens, keptReferences, snapshot)
         if (snapshot.stagedCwd !== null) transport.cwd = snapshot.stagedCwd
         return snapshot.stagedCwd
       },
@@ -159,7 +177,7 @@ export class ExecStaging {
    */
   private async applySnapshot(
     transport: WorkerProcessTransport,
-    source: WorkerProcessTransport,
+    source: StagingSource,
     tokens: unknown[],
     keptReferences: readonly number[],
     snapshot: ExecSnapshot,
@@ -204,14 +222,12 @@ export class ExecStaging {
   /** The successor's own reference to an end the source holds but no page stream described. */
   private async endpointToken(
     transport: WorkerProcessTransport,
-    source: WorkerProcessTransport,
+    source: StagingSource,
     endpoint: ExecEndpoint,
     fdflags: number,
   ): Promise<unknown> {
     if (endpoint.kind === OfdResourceKind.TTY) {
-      if (!this.tty)
-        throw new ProcessError(ProcessErrno.NOTSUP, "exec cannot stage TTY descriptors")
-      const transfer = await this.tty.retainTransfer(source, endpoint.endpointId)
+      const transfer = await this.retainTransfer(source, endpoint.endpointId)
       const transfers = this.ttyTransfers.get(transport) ?? new Set<number>()
       this.ttyTransfers.set(transport, transfers.add(transfer.transferId))
       return {
@@ -229,7 +245,7 @@ export class ExecStaging {
     const offset = cursor && (await this.cells?.cell(cursor.id, cursor.installer))
     return deviceEndpointToken(
       { deviceKind: endpoint.deviceKind, unit: endpoint.unit, fdflags },
-      { offset, machineId: filesystemIdentity(source).machineId },
+      { offset, machineId: filesystemIdentity(source.transport).machineId },
     )
   }
 
@@ -240,7 +256,7 @@ export class ExecStaging {
    */
   private async successorToken(
     token: unknown,
-    source: WorkerProcessTransport,
+    source: StagingSource,
     clones: ArrayIterator<number>,
     pid: number,
   ): Promise<unknown> {
@@ -257,12 +273,17 @@ export class ExecStaging {
       return { kind: token.kind, kernelFd: clones.next().value }
     }
     if (isWorkerTtyDescriptorToken(token)) {
-      if (!this.tty)
-        throw new ProcessError(ProcessErrno.NOTSUP, "exec cannot stage TTY descriptors")
-      const transfer = await this.tty.retainTransfer(source, token.endpointId)
+      const transfer = await this.retainTransfer(source, token.endpointId)
       return { ...token, transferId: transfer.transferId }
     }
     return this.pipes.retainSuccessor(token, pid) ?? token
+  }
+
+  private retainTransfer(source: StagingSource, endpointId: number): Promise<TtyTransferRecord> {
+    if (!this.tty) throw new ProcessError(ProcessErrno.NOTSUP, "exec cannot stage TTY descriptors")
+    if (source.ttyImage === undefined)
+      throw new ProcessError(ProcessErrno.SRCH, "exec source image is not registered")
+    return this.tty.retainTransfer(source.ttyImage, endpointId)
   }
 
   async publish(transport: WorkerProcessTransport): Promise<void> {

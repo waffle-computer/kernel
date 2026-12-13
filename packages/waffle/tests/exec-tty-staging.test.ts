@@ -35,13 +35,13 @@ function execStaging(lanes: TtyLanes, refused: () => number | undefined = () => 
     pipes,
     { discard: () => codec },
     {
+      sourceImage: (source) => ({ rootPid: source.pid, key: 0 }),
       async retainTransfer(_source, endpointId) {
         if (endpointId === refused()) throw new Error("owner refused terminal transfer")
-        const endpoint = lanes.tty.describe(endpointId)
-        const transferId = await lanes.retainForExec(endpointId)
-        if (transferId === undefined) throw new Error("owner refused terminal transfer")
-        retained.set(endpointId, transferId)
-        return { ...endpoint, transferId }
+        const record = await lanes.retainRecordForExec(endpointId)
+        if (record === undefined) throw new Error("owner refused terminal transfer")
+        retained.set(endpointId, record.transferId)
+        return record
       },
       releaseTransfer(transferId) {
         released.push(transferId)
@@ -153,6 +153,60 @@ async function exerciseLateEnds(lanes: TtyLanes) {
   }
 }
 
+/**
+ * A secondary thread's exec: stopping its siblings retires the former main's owner image before the
+ * snapshot. The epoch's terminal holds outlive it until the caller's own image retires, so a
+ * terminal opened while the executable resolved still transfers, and every hold ends once.
+ */
+async function exerciseFormerMainRetired(lanes: TtyLanes, commits: boolean) {
+  for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+  const { source, target, retained, released, pipes, staging } = execStaging(lanes)
+  try {
+    const reservation = await staging.reserve(target, source, [], () => true)
+    const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+    await lanes.retireMain()
+    expect(lanes.terminals.readSlot(slot).live).toBe(true)
+    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
+    await reservation.populate()
+    const masterToken = resourceAt(target, master)
+    const slaveToken = resourceAt(target, slave)
+    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
+      throw new Error("lost a terminal end")
+    expect(masterToken.transferId).toBe(retained.get(masterId))
+    expect(slaveToken.transferId).toBe(retained.get(slaveId))
+    // The predecessor's context retirement closes its slots; the caller's image ends the epoch.
+    for (const fd of [master, slave])
+      expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
+    await eventually(() => lanes.releasedTerminals.length, 2)
+    if (!commits) await staging.discard(target)
+    await lanes.endEpoch()
+    expect(lanes.terminals.readSlot(slot).live).toBe(commits)
+    if (commits) {
+      const successor = await lanes.admitSuccessor([
+        masterToken.transferId!,
+        slaveToken.transferId!,
+      ])
+      expect(successor.tty.describe(slaveId).endpointId).toBe(slaveId)
+      expect(successor.tty.describe(masterId).endpointId).toBe(masterId)
+      expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
+      successor.tty.close(slaveId)
+      successor.tty.close(masterId)
+      await staging.discard(target)
+    }
+    await staging.discard(target)
+    expect(released.toSorted((x, y) => x - y)).toEqual(
+      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
+    )
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+    expect(lanes.owner.faults).toEqual([])
+  } finally {
+    await staging.discard(target)
+    await lanes.endEpoch()
+    pipes.dispose()
+  }
+}
+
 async function exerciseRefusedTransfer(lanes: TtyLanes) {
   for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
   let refuse: number | undefined
@@ -214,6 +268,7 @@ async function exerciseTransfer(lanes: TtyLanes) {
     pipes,
     { discard: () => codec },
     {
+      sourceImage: (source) => ({ rootPid: source.pid, key: 0 }),
       async retainTransfer(_source, endpointId) {
         const endpoint = lanes.tty.describe(endpointId)
         const transferId = await lanes.retainForExec(endpointId)
@@ -278,5 +333,17 @@ test(
 test(
   "a refused late terminal transfer at populate releases each earlier transfer once",
   () => withTtyLanes(exerciseRefusedTransfer),
+  TEST_CAP_MS,
+)
+
+test(
+  "a secondary's exec transfers a terminal opened during lookup after the former main retires",
+  () => withTtyLanes((lanes) => exerciseFormerMainRetired(lanes, true)),
+  TEST_CAP_MS,
+)
+
+test(
+  "a failed secondary exec releases the epoch's terminal holds and transfers once",
+  () => withTtyLanes((lanes) => exerciseFormerMainRetired(lanes, false)),
   TEST_CAP_MS,
 )
