@@ -1,11 +1,6 @@
 import type { ContextKey } from "../../vfs/types.js"
 import { controlLoad, type ControlCells } from "../control.js"
-import {
-  type findDirectoryJob,
-  collectDirectoryJob,
-  isCollectedProcess,
-  type DirectoryHandle,
-} from "../directory.js"
+import { type findDirectoryJob, isCollectedProcess, type DirectoryHandle } from "../directory.js"
 import { readOutcome } from "../outcome.js"
 import type { ProcessAdmissionEvent } from "../admission.js"
 import type { SignalTransport } from "../signals.js"
@@ -127,18 +122,6 @@ export function sharedJobConsumed(
 ): boolean {
   const pending = loadUnlessCollected(group.pending)
   return pending === undefined || pending < 0
-}
-
-/** CHILD here means another worker's wait won the collection, which finishes this job too. */
-export function collectUnlessCollected(
-  directory: SharedArrayBuffer,
-  group: NonNullable<ReturnType<typeof findDirectoryJob>>,
-): void {
-  try {
-    collectDirectoryJob(directory, group.slot, group.id)
-  } catch (error) {
-    if (!isCollectedProcess(error)) throw error
-  }
 }
 
 export function sharedLifetimeState(value: number): JobLifetimeState {
