@@ -4,7 +4,7 @@ import { sha256Hex } from "../interrupt/admitted-store.js"
 import { ContinuationAbi } from "../interrupt/continuation-abi.js"
 import { CommandPrograms, ProcessExitKind, ProgramLoadKind } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
-import { programLauncher } from "../programs/preview1.js"
+import { preview1Launch, programLauncher } from "../programs/preview1.js"
 import type { ProgramLoadState, Runtime } from "../runtime.js"
 import {
   assertContinuationSuccess,
@@ -59,10 +59,9 @@ async function rejectPrepared(label: string, host: ContinuationHost) {
 
 async function receipt(host: ContinuationHost) {
   // Warm the module cache before either mismatch.
-  const result = await withContinuation(host, async (runtime) => {
-    const uninstall = await installContinuationHooks(runtime, {})
-    return runtime.run(CONTINUATION_PATH, ["pipe-compute"], options).finally(uninstall)
-  })
+  const result = await withContinuation(host, (runtime) =>
+    runtime.run(CONTINUATION_PATH, ["pipe-compute"], options),
+  )
   await rejectPrepared("changed bytes", { ...host, source: host.fixtures["arena-refused"]!.bytes })
   await rejectPrepared("changed revision", {
     ...host,
@@ -122,36 +121,71 @@ async function runProbe(runtime: Runtime, name: string) {
     )
 }
 
-async function unqualified(host: ContinuationHost) {
-  await withContinuation(host, async (runtime) => {
-    await installRaw(runtime, host, ["baseline", "raw", "lookalike"])
+const Launch = {
+  PRECOMPILED: "precompiled",
+  CUSTOM: "custom",
+  GRAPHICS: "graphics",
+  NON_INTERRUPTIBLE: "non-interruptible",
+} as const
+type Launch = (typeof Launch)[keyof typeof Launch]
+
+async function registerRefusal(runtime: Runtime, host: ContinuationHost, adapter: Launch) {
+  const path = `/bin/${adapter}`
+  await runtime.filesystem.writeFile(path, host.source, { mode: 0o755 })
+  if (adapter === Launch.PRECOMPILED) {
     // A module-only registration cannot carry a receipt, even for the same prepared guest.
-    const adapter = "precompiled"
-    const path = "/bin/precompiled"
     runtime.registerAdapter(adapter, programLauncher(runtime))
-    await runtime.filesystem.writeFile(path, host.source, { mode: 0o755 })
     runtime.registerProgram(path, {
       adapter,
       module: new WebAssembly.Module(host.source),
       cooperative: true,
     })
+    return path
+  }
+  runtime.registerAdapter(adapter, async (context, service) => {
+    const display = adapter === Launch.GRAPHICS ? await runtime.display() : undefined
+    return service.launchWorker(context, {
+      [preview1Launch]: adapter === Launch.CUSTOM ? undefined : true,
+      worker: host.workers.preview1,
+      graphics: display?.grant({ gpu: false, surfaces: [] }),
+      request: {
+        module: context.module,
+        args: context.request.argv,
+        env: context.request.env,
+        interruptible: adapter !== Launch.NON_INTERRUPTIBLE && context.interruptible,
+      },
+    })
+  })
+  runtime.registerProgram(path, { adapter, source: host.source, prepared: host.prepared })
+  return path
+}
+
+async function unqualified(host: ContinuationHost) {
+  await withContinuation(host, async (runtime) => {
+    const probes = ["raw", "lookalike", "threaded"]
+    await installRaw(runtime, host, probes.concat("baseline"))
     const start = runtime.identities.pid()
     await runProbe(runtime, "baseline")
     let previous = runtime.identities.pid()
     const perCommand = previous - start
-    for (const name of ["raw", "lookalike"]) {
-      await runProbe(runtime, name)
+    function checkPids(name: string) {
       const next = runtime.identities.pid()
       if (next - previous !== perCommand) throw new Error(`${name} reserved a PID`)
       previous = next
     }
-    const result = await runtime.run(path, ["hooks", "ENOSYS"], {
-      ...options,
-      programs: CommandPrograms.GUEST,
-    })
-    assertContinuationSuccess("hooks", result)
-    if (runtime.identities.pid() - previous !== perCommand)
-      throw new Error("Precompiled program reserved a PID")
+    for (const name of probes) {
+      await runProbe(runtime, name)
+      checkPids(name)
+    }
+    for (const adapter of Object.values(Launch)) {
+      const path = await registerRefusal(runtime, host, adapter)
+      const result = await runtime.run(path, ["hooks", "ENOSYS"], {
+        ...options,
+        programs: CommandPrograms.GUEST,
+      })
+      assertContinuationSuccess("hooks", result)
+      checkPids(adapter)
+    }
   })
 }
 

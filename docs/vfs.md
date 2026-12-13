@@ -175,8 +175,8 @@ Exec and spawn carry a relayed end by its kernel slot, and fork copies it with t
 table. The kernel clones the slot into the child or exec successor and reserves a ring reference
 of the end for that process through the page's map of the pipe, which the new table holds as its
 own: the end stays open until every process that holds it has closed it, and the parent's close
-never unmaps the child's end. A fork child exits with its parent, so it uses the parent's reference
-and its close releases nothing; its exec successor reserves its own for the ends it keeps by slot.
+never unmaps the child's end. A borrowed [Phase 1 child](host-abi.md#fork-phase-1) uses the parent's reference
+and its close releases nothing. Its exec successor reserves its own for the ends it keeps by slot.
 The child's lanes reach the end through the relay. A successor whose exec rolls back releases its
 references. The child's reads and writes each take an `ENDPOINT_IO` round trip, which a ring-mapped
 end does not. Pipes a guest creates inside its own realm, which no page serves, hand the kernel no
@@ -304,8 +304,11 @@ known, `exe`. `/proc` reads
 the process owner's rows directly, so a process appears as soon as its row is live and leaves when
 its parent reaps it.
 
-Between `fork()` and `exec` or exit, a child can read `/proc/self` and its own `/proc/<pid>`
-files. The child inherits its parent's process group and session. Other processes cannot look
+A [continuation fork](host-abi.md#continuation-fork) publishes the child in the process
+directory before either process returns from `fork()`. Both processes have their own image.
+
+A borrowed Phase 1 child can read `/proc/self` and its own `/proc/<pid>` files between
+`fork()` and `exec` or exit. It inherits its parent's process group and session. Other processes cannot look
 up the reserved pid. Until `exec` or exit, the child runs in the parent's execution image.
 That image's clock still charges the parent for unparked time. The child's `utime` and
 `cutime` read zero during this interval. The child joins the directory listing at `exec` or

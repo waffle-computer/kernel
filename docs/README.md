@@ -8,7 +8,7 @@ Start with [Getting started](getting-started.md) to run your first WASI program 
 
 - [Getting started](getting-started.md): install `@waffle-os/runtime` and `@waffle-os/base`, add the Vite plugin, write a file, and run a WASI command.
 - [How Waffle works](concepts.md): why Waffle targets native WebAssembly instead of CPU emulation, ownership rules, spawn lifecycle, and two-step process kills.
-- [Status and roadmap](status.md): what ships today, measured footprint and latency numbers, browser test matrix, known limits, and planned work (Wafflify `fork()`, JSPI).
+- [Status and roadmap](status.md): what ships today, measured footprint and latency numbers, browser test matrix, known limits, and planned work such as JSPI.
 - [Troubleshooting](troubleshooting.md): exact error messages and their fixes.
 
 ## Core subsystems

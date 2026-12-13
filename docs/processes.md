@@ -79,10 +79,12 @@ Host applications open an interactive PTY master with `const tty = runtime.openT
 ## WASI threads, shared-memory groups, and dynamic linking
 
 - **WASI threads:** Waffle implements a bounded `wasi_threads` host (thread spawn, join, TLS, shared progress, and aggregate stop over one declared backing). All nine thread conformance cases pass on Chromium, Firefox, WebKit, desktop Safari 26.4, and iPhone Simulator Safari 26.5.
-- Any WASI thread can [replace the process with `exec`](host-abi.md#process-image-replacement). The new program keeps the PID and starts with a single main thread. `fork` still requires a process with no live siblings.
+- Any WASI thread can [replace the process with `exec`](host-abi.md#process-image-replacement). The new program keeps the PID and starts with a single main thread. Threaded commands cannot call `fork()`, even before they start a second thread.
 - **Shared-memory groups:** Multiple position-independent (PIE) guest processes can share one `shared: true` `WebAssembly.Memory`, keeping independent stacks, statics, heaps, and descriptors while communicating via native `memory.atomic.wait32` / `notify`. See [Memory groups](memory-groups.md).
 - **Dynamic linking:** Optional `prepareLinkPlan` and `linkedWorkerHooks` (from `@waffle-os/runtime/adapter/host`) link a shared core with explicit PIC libraries on demand. See [Dynamic linking](linking.md).
 
-## Planned: POSIX `fork()` via Wafflify
+## Fork via Wafflify
 
-Waffle today uses spawn-based process creation (`runtime.spawn`, `runtime_proc.spawn`). For unmodified C programs that depend on `fork()` (such as GNU Bash 5.2/5.3, upstream C Git, and CPython `os.fork()`), the planned **Wafflify** compiler pass adds cloneable WebAssembly continuations on top of stock Clang and standard Wasm Exception Handling, paired with a `posix_spawn()` fast path that avoids copying guest linear memory. See [Status and roadmap](status.md#planned-and-upcoming).
+To use `fork()` in a single-threaded Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and register the output bytes and receipt together with `installPrograms()`. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
+
+The parent and child resume at the same call site with separate copies of linear memory. The parent receives the child PID and the child receives zero. If the child will immediately run another executable, `posix_spawn()` avoids copying the parent's memory.

@@ -1,4 +1,3 @@
-import { installContinuationHooks } from "../browser/process-broker/continuation/hooks.js"
 import {
   assertContinuationSuccess,
   CONTINUATION_DEADLINE_MS,
@@ -39,15 +38,12 @@ export const portableCases: readonly ContinuationCase[] = portableNames.map((nam
   name,
   async run(host) {
     const input = portableInput(name)
-    const result = await withContinuation(host, async (runtime) => {
-      const uninstall = await installContinuationHooks(runtime, {})
-      return runtime
-        .run(CONTINUATION_PATH, [name], {
-          deadlineMs: CONTINUATION_DEADLINE_MS,
-          stdin: input === undefined ? undefined : new TextEncoder().encode(input),
-        })
-        .finally(uninstall)
-    })
+    const result = await withContinuation(host, (runtime) =>
+      runtime.run(CONTINUATION_PATH, [name], {
+        deadlineMs: CONTINUATION_DEADLINE_MS,
+        stdin: input === undefined ? undefined : new TextEncoder().encode(input),
+      }),
+    )
     assertContinuationSuccess(name, result)
   },
 }))

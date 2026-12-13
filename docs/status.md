@@ -1,6 +1,6 @@
 # Status and roadmap
 
-Updated: 2026-12-02.
+Updated: 2026-12-13.
 
 Waffle is pre-1.0 and ships on npm as `@waffle-os/runtime` (`0.0.x` patch releases). Feature changes land on `main` without breaking version-skew shims; consumers track `@waffle-os/runtime` releases or exact commits.
 
@@ -19,6 +19,7 @@ Everything listed below is implemented in this repository and covered by unit, c
 ### Processes, IPC, networking, and display
 
 - **Process supervisor:** Real PIDs (1,024-entry default process-directory capacity, configurable up to 65,536), jobs, process groups, Linux signal numbers 1 to 31 and 34 to 64 (including POSIX job-control stop/continue with `WUNTRACED`/`WCONTINUED`), two-step fenced kills, `runtime.run()` and `runtime.spawn()` command helpers, and binary interrupt rewriting (including Wasm SIMD).
+- [**Continuation fork**](host-abi.md#continuation-fork) lets single-threaded Preview 1 commands prepared by Wafflify call `fork()` and continue in both processes. Threaded commands, memory groups and graphics launches remain unsupported.
 - **IPC and terminals:** 64 KiB shared-memory pipe rings, pathname and Linux abstract `AF_UNIX` stream sockets, process-owner POSIX PTYs (`/dev/ptmx`, `/dev/pts/N`, `/dev/tty`, `<termios.h>`, `TIOCGWINSZ`/`SIGWINCH`), and `runtime.openTerminal()` / `spawn(..., { terminal })`.
 - **Networking and previews:** Lazy Rust `wasm32-unknown-unknown` network module (`runtime.network()`), virtual `127.0.0.1` loopback TCP, runtime-owned listener snapshots, `@waffle-os/runtime/preview` + `@waffle-os/runtime/preview/sw` Service Worker preview routing, and optional host-injected TCP through the native relay server and `@waffle-os/relay` client.
 - **Threads, memory groups, and linking:** Experimental WASI threads (9/9 conformance cases passing in desktop Safari 26.4 and iPhone Simulator Safari 26.5), shared-memory groups for multi-process PIE images, dynamic linking (`prepareLinkPlan`), and page-wide shared-memory reservation accounting.
@@ -35,7 +36,6 @@ Everything listed below is implemented in this repository and covered by unit, c
 
 These capabilities are designed or in progress and are **not** shipped in `@waffle-os/runtime` yet:
 
-- **Wafflify (POSIX `fork()` via cloneable Wasm continuations):** A standalone Rust WebAssembly pass (`wasmparser` / `wasm-encoder`) targeting stock Clang with standard Wasm Exception Handling and `-fsanitize-coverage=bb,no-prune,trace-pc` (zero LLVM fork). It will enable two-tier process creation (`posix_spawn()` fast path for spawn+exec programs with zero heap copy, plus cloneable continuations for programs importing `fork()`), unlocking unmodified GNU Bash 5.2/5.3, upstream C Git, and CPython `os.fork()`.
 - **JSPI suspension paths:** `probeRuntimeSupport({ jspi: true })` from `@waffle-os/runtime` already probes `WebAssembly.Suspending`, and future runtime paths will use JSPI where browsers support it alongside the universal `Atomics.wait` worker path.
 - **Full `winit` / `wgpu` guest graphics crates:** Guest-side Rust windowing and GPU bindings built on top of `runtime.display()`.
 

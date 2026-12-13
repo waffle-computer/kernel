@@ -52,7 +52,7 @@ export function capture(
   id: number,
   live: LiveBindings,
   post: RuntimeWorkerHost["postMessage"],
-  beforeFinish: () => void,
+  beforeFinish?: () => void,
 ) {
   live.checkActive()
   const address = image.arena() >>> 0
@@ -72,7 +72,7 @@ export function capture(
   } catch (error) {
     errno = !allocated && error instanceof RangeError ? ENOMEM : EAGAIN
   }
-  if (!errno) beforeFinish()
+  if (!errno) beforeFinish?.()
   const result = live.client.continuationFinish(id, errno)
   live.checkActive()
   readArena(image.memory, address, cursor.generation)

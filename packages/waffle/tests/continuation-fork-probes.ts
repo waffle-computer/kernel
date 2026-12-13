@@ -55,6 +55,15 @@ export async function buildRawProbes(prepared: Uint8Array) {
     abi: wrongAbi(prepared),
     baseline: await probe(),
     raw: await probe(calls, refused),
+    threaded: await compileWat(
+      "threaded-fork.wat",
+      `(module
+        ${calls}
+        (import "wasi" "thread-spawn" (func (param i32) (result i32)))
+        (import "env" "memory" (memory 2 512 shared))
+        (func (export "wasi_thread_start") (param i32 i32))
+        (func (export "${runner.root}") ${refused}))`,
+    ),
     lookalike: await probe(calls + lookalike, refused),
     badSignature: await probe(
       `(import "${imports.host_module}" "${imports.fork_reserve}" (func (param i32) (result i32)))`,

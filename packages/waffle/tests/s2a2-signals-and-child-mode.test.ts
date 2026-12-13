@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { forkImportSignatures } from "../../../tools/program-fork-wasm.ts"
 import { createWorkerMemorySampler } from "../browser/worker/memory.js"
+import { WasmForkImport } from "../memory/wasm-format.js"
 import { WorkerForkController, createWorkerSignalView } from "../browser/worker/fork-controller.js"
 import { createStandaloneProcImports } from "../browser/worker/standalone-proc-imports.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
@@ -667,7 +668,12 @@ test("Gate 6: memory snapshot, memory.grow zeroing, landing restore, observation
       setSnapshotBytes: () => {},
       ...override,
     })
+    const before = reservedPid
     expect(refused.forkBegin()).toBe(-WASI_ENOSYS)
+    const imports = refused.buildForkImports(() => 0)
+    expect(imports[WasmForkImport.Reserve]()).toBe(-WASI_ENOSYS)
+    expect(imports[WasmForkImport.Resume]()).toBe(-WASI_ENOSYS)
+    expect(reservedPid).toBe(before)
   }
 })
 

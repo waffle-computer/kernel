@@ -340,17 +340,13 @@ const shippedItems = [
   "Kernel-owned VFS with memory, IndexedDB, and OPFS volumes and exclusive workspace leases",
   "Rooted atomic edits, durable write receipts, recursive watches, POSIX modes, lossless byte filenames, and flock/fcntl locks",
   "Processes, jobs, signals, Wasm interrupt rewriting, 64 KiB pipes, AF_UNIX sockets, and guest PTYs",
+  "POSIX fork() for single-threaded Preview 1 commands prepared by Wafflify",
   "Lazy Rust wasm32 loopback TCP, Service Worker previews, @waffle-os/relay, and WebGPU display bridge",
   "Experimental WASI threads (9/9 passing on desktop Safari and iPhone Simulator Safari), memory groups, and dynamic linking",
   "16 verified packages with automated SPDX license closure and source-first release gates",
 ]
 
 const plannedItems = [
-  {
-    title: "Wafflify (POSIX fork() via cloneable Wasm continuations)",
-    detail:
-      "A standalone Rust Wasm pass on stock Clang and standard Wasm Exception Handling, paired with a zero-copy posix_spawn() fast path, to run unmodified GNU Bash 5.2/5.3, upstream C Git, and CPython os.fork().",
-  },
   {
     title: "JSPI suspension paths",
     detail:

@@ -228,7 +228,7 @@ export class BrowserProcessBroker {
         new RestoreLauncher({
           images: this.images,
           receipts: this.owners.receipts,
-          hooks: continuationHooks(this),
+          hooks: () => continuationHooks(this),
           send: (event) => this.owners.host.restoreEvent(event),
           report: (error) => this.report(error),
         }),

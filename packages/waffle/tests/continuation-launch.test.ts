@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { CommandScopes } from "../browser/process-broker/command-scopes.js"
+import { installContinuationHooks } from "../browser/process-broker/continuation/hooks.js"
 import {
   RestoreLauncher,
   type RestoreLaunch,
@@ -13,6 +14,7 @@ import type { SenderAdmission } from "../browser/process-broker/sender-admission
 import type { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
 import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
+import { supportsContinuation } from "../browser/process-broker/threads/main-launch.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
 import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
@@ -34,7 +36,13 @@ import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import { createWorkerProcessTransport } from "../proc/worker-client.js"
 import { preview1Launch } from "../programs/preview1.js"
 import { loadContinuationHost } from "./continuation-fork-assets.js"
-import { CONTINUATION_DEADLINE_MS, type ContinuationHost } from "./continuation-fork-cases.js"
+import {
+  assertContinuationSuccess,
+  CONTINUATION_DEADLINE_MS,
+  CONTINUATION_PATH,
+  type ContinuationHost,
+  withContinuation,
+} from "./continuation-fork-cases.js"
 import { ABORTED, Guest, stopCase } from "./continuation-fork-stop-run.js"
 import {
   InProcessOwnerWorker,
@@ -124,19 +132,58 @@ async function verify(point: Fault, host: ContinuationHost) {
   await check.run(source)
 }
 
+function loadHost() {
+  return loadContinuationHost(
+    workers,
+    async (file) => new Uint8Array(await Bun.file(join(directory!, file)).arrayBuffer()),
+  )
+}
+
+function recordingWorker(probes: boolean[]) {
+  return class extends Worker {
+    override postMessage(
+      request: RuntimeWorkerRequest,
+      transfer?: Transferable[] | StructuredSerializeOptions,
+    ) {
+      if (request.continuation) probes.push(Boolean(request.continuation.probe))
+      if (Array.isArray(transfer)) return super.postMessage(request, transfer)
+      super.postMessage(request, transfer)
+    }
+  }
+}
+
+test.skipIf(!directory)(
+  "installing and removing probes affects only the observed fork on one runtime",
+  async () => {
+    const probes: boolean[] = []
+    const PreviewWorker = recordingWorker(probes)
+    const preview1 = () => new PreviewWorker(workers.preview1, { type: "module" })
+    let observed = 0
+    const capture = () => {
+      observed++
+    }
+    await withContinuation(
+      await loadHost(),
+      async (runtime) => {
+        const run = () =>
+          runtime.run(CONTINUATION_PATH, [Guest.HOOKS], { deadlineMs: CONTINUATION_DEADLINE_MS })
+        assertContinuationSuccess(Guest.HOOKS, await run())
+        const uninstall = await installContinuationHooks(runtime, { capture })
+        assertContinuationSuccess(Guest.HOOKS, await run().finally(uninstall))
+        assertContinuationSuccess(Guest.HOOKS, await run())
+      },
+      { workers: { ...workers, preview1 } },
+    )
+    expect(observed).toBe(1)
+    // Each command posts once for the parent and once for the restored child.
+    expect(probes).toEqual([false, false, true, true, false, false])
+  },
+  testCap(3, CONTINUATION_DEADLINE_MS),
+)
+
 describe.skipIf(!directory)("restore errno at the failing operation", () => {
   for (const point of Object.values(Fault))
-    test(
-      point,
-      async () => {
-        const host = await loadContinuationHost(
-          workers,
-          async (file) => new Uint8Array(await Bun.file(join(directory!, file)).arrayBuffer()),
-        )
-        await verify(point, host)
-      },
-      testCap(2, CONTINUATION_DEADLINE_MS),
-    )
+    test(point, async () => verify(point, await loadHost()), testCap(2, CONTINUATION_DEADLINE_MS))
 })
 
 const ControlFault = {
@@ -151,6 +198,25 @@ type ControlFault = (typeof ControlFault)[keyof typeof ControlFault]
 const onePageModule = new WebAssembly.Module(
   new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 5, 4, 1, 1, 1, 1]),
 )
+
+// The loader rejects shared memory and group launches require a link plan. Exercise the
+// launcher's independent checks with an otherwise eligible module, including on restore.
+test("only a private Preview 1 launch can use the prepared module's continuation", () => {
+  preparedContinuations.add(onePageModule)
+  const context = { module: onePageModule, interruptible: true }
+  const options = {
+    [preview1Launch]: true as const,
+    worker: workers.preview1,
+    request: { ...context, args: [], env: {} },
+  }
+  expect(supportsContinuation(options, false, context)).toBe(true)
+  expect(supportsContinuation(options, false)).toBe(true)
+  expect(supportsContinuation(options, true, context)).toBe(false)
+  expect(supportsContinuation({ ...options, memoryGroup: "new" }, false, context)).toBe(false)
+  expect(supportsContinuation(options, false, { ...context, interruptible: false })).toBe(false)
+  const other = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
+  expect(supportsContinuation(options, false, { ...context, module: other })).toBe(false)
+})
 
 function buildRestoreOwnerWorker(mode: ControlFault) {
   const inner = new InProcessOwnerWorker()
@@ -288,7 +354,6 @@ async function runRestoreControlCase(mode: ControlFault) {
   })
   const imageHost: Partial<ImageHost> = {
     suspended: () => false,
-    continuationHooks: () => ({}),
     processOwnerImage: (t, fs, extra) =>
       ownerHost.registerImage(rootKey, t, fs, undefined, undefined, extra),
     retireProcessOwnerImage: (key) => ownerHost.retireImage(key),

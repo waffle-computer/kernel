@@ -55,7 +55,7 @@ export interface RestoringWorker {
 interface LaunchHost {
   readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore">
   readonly receipts: Pick<SpawnReceipts, "prepareRestore">
-  readonly hooks?: ContinuationHooks
+  hooks?(): ContinuationHooks | undefined
   send(event: RestoreControlMessage): void
   report(error: unknown): void
 }
@@ -67,7 +67,6 @@ function alreadyPublished(): never {
 }
 
 class PendingRestore {
-  readonly abort = new AbortController()
   private parent?: RuntimeChild
   private prepared?: Prepared
   private preparing?: Promise<void>
@@ -81,20 +80,27 @@ class PendingRestore {
   private releasing?: Promise<void>
   private readonly held: RuntimeWorkerMessage[] = []
   private events?: Events
-  readonly attempt: ContinuationAttempt
+  private readonly probe?: {
+    readonly hooks: ContinuationHooks
+    readonly abort: AbortController
+    readonly attempt: ContinuationAttempt
+  }
 
   constructor(
     readonly host: LaunchHost,
     readonly key: Reservation,
     readonly forget: () => void,
   ) {
-    this.attempt = {
+    const hooks = host.hooks?.()
+    if (!hooks) return
+    const abort = new AbortController()
+    const attempt: ContinuationAttempt = {
       ...key,
-      signal: this.abort.signal,
+      signal: abort.signal,
       fail: (error) => this.fail(error),
       wakeParent: () => this.parent?.threadPark?.wake(),
       expire: () => host.send({ kind: RestoreStep.EXPIRE, attempt: key }),
-      forwardReady: () => host.send({ kind: RestoreStep.READY, attempt: key }),
+      forwardReady: () => this.forwardReady(),
       permit: () => {
         const lane = this.worker?.main.threadPark
         return lane && Atomics.load(new Int32Array(lane.sab), ParkLaneWord.PERMIT)
@@ -105,17 +111,23 @@ class PendingRestore {
         parent.context.fail(new Error("fork: parent worker lost"))
       },
     }
+    this.probe = { hooks, abort, attempt }
+  }
+
+  private forwardReady() {
+    this.host.send({ kind: RestoreStep.READY, attempt: this.key })
   }
 
   begin() {
     const { parentPid, sourceImage, generation } = this.key
     this.parent = this.host.images.restoreParent(parentPid, sourceImage, generation)
-    if (this.host.hooks) watchFork(this.parent.workerImage!, this.attempt)
-    this.host.hooks?.begin?.(this.attempt)
+    if (!this.probe) return
+    watchFork(this.parent.workerImage!, this.probe.attempt)
+    this.probe.hooks.begin?.(this.probe.attempt)
   }
 
   receive(event: RestoreLaunchMessage) {
-    const { hooks } = this.host
+    const { probe } = this
     switch (event.kind) {
       case RestoreStep.BEGIN:
         return this.begin()
@@ -128,7 +140,7 @@ class PendingRestore {
         this.tryLaunch()
         return
       case RestoreStep.ACCEPTED:
-        hooks?.accepted?.(this.attempt)
+        probe?.hooks.accepted?.(probe.attempt)
         return
       case RestoreStep.ADOPT:
         this.adopt(event.stamp)
@@ -152,16 +164,17 @@ class PendingRestore {
   }
 
   private async prepare(payload: RestorePayload) {
-    if (this.host.hooks?.prepare) {
+    const { probe } = this
+    if (probe?.hooks.prepare) {
       const cancelled = new Promise<void>((resolve) =>
-        this.abort.signal.addEventListener("abort", () => resolve(), { once: true }),
+        probe.abort.signal.addEventListener("abort", () => resolve(), { once: true }),
       )
-      await Promise.race([this.host.hooks.prepare(this.attempt), cancelled])
+      await Promise.race([probe.hooks.prepare(probe.attempt), cancelled])
     }
     if (this.closed || !this.parent) return
     this.prepared = await this.host.receipts.prepareRestore(payload)
     if (this.closed) return
-    const { exitParent } = this.host.hooks ?? {}
+    const exitParent = probe?.hooks.exitParent
     const worker = this.host.images.prepareRestore({
       parent: this.parent,
       ...this.prepared,
@@ -173,10 +186,9 @@ class PendingRestore {
 
   async captured(snapshot: CapturedImage) {
     if (this.snapshot || this.closed) return
-    await this.host.hooks?.snapshot?.(this.attempt, {
-      ...snapshot,
-      bytes: snapshot.memory.byteLength,
-    })
+    const { probe } = this
+    if (probe?.hooks.snapshot)
+      await probe.hooks.snapshot(probe.attempt, { ...snapshot, bytes: snapshot.memory.byteLength })
     if (this.closed) return
     this.snapshot = snapshot
     this.tryLaunch()
@@ -192,11 +204,12 @@ class PendingRestore {
 
   private async launch(snapshot: CapturedImage) {
     const worker = this.worker!
-    await this.host.hooks?.construct?.(this.attempt)
+    const { probe } = this
+    if (probe?.hooks.construct) await probe.hooks.construct(probe.attempt)
     if (this.closed) return
     worker.construct()
-    if (this.host.hooks) watchFork(worker.main.workerImage!, this.attempt)
-    await this.host.hooks?.post?.(this.attempt)
+    if (probe) watchFork(worker.main.workerImage!, probe.attempt)
+    if (probe?.hooks.post) await probe.hooks.post(probe.attempt)
     if (this.closed) return
     this.events = {
       message: (data) => this.receiveWorker(data),
@@ -213,8 +226,10 @@ class PendingRestore {
     if (this.closed) return
     if (data.type === WorkerMessageType.RESTORE_READY) {
       if (data.id !== this.key.id) return
-      const ready = this.host.hooks?.ready?.(this.attempt)
-      void Promise.resolve(ready).then(this.attempt.forwardReady, (error) => this.fail(error))
+      const { probe } = this
+      if (!probe?.hooks.ready) return this.forwardReady()
+      const ready = probe.hooks.ready(probe.attempt)
+      void Promise.resolve(ready).then(probe.attempt.forwardReady, (error) => this.fail(error))
       return
     }
     if (data.type === WorkerMessageType.RESTORE_FAILED) {
@@ -264,7 +279,7 @@ class PendingRestore {
    * callbacks for the lifetime of the child, so none may keep the parent alive. */
   private handoff(context: ProcessContext, message: Events["message"], error: Events["error"]) {
     const events = this.events!
-    this.host.hooks?.adopt?.(this.attempt)
+    this.probe?.hooks.adopt?.(this.probe.attempt)
     events.message = message
     events.error = error
     events.publicationFailed = alreadyPublished
@@ -283,7 +298,7 @@ class PendingRestore {
   private async release(reason: Error) {
     if (this.closed) return
     this.closed = true
-    this.abort.abort()
+    this.probe?.abort.abort()
     if (this.control) Atomics.compareExchange(this.control, 0, NO_FAILURE, ProcessErrno.AGAIN)
     this.worker?.main.threadPark?.wake()
     this.snapshot = undefined
@@ -296,7 +311,8 @@ class PendingRestore {
         failures.push(error)
       }
     }
-    await join(() => host.hooks?.rollback?.(this.attempt, reason))
+    const { probe } = this
+    if (probe?.hooks.rollback) await join(() => probe.hooks.rollback?.(probe.attempt, reason))
     await this.preparing?.catch(() => {})
     if (this.rollbackFailure) failures.push(this.rollbackFailure.cleanup)
     await join(() => this.worker?.abort())
@@ -315,7 +331,7 @@ class PendingRestore {
 
   private settle(committed: boolean) {
     this.closed = true
-    this.host.hooks?.settled?.(this.attempt, committed)
+    this.probe?.hooks.settled?.(this.probe.attempt, committed)
   }
 }
 

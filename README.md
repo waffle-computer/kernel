@@ -36,7 +36,7 @@ Shells ([Bash Web](https://github.com/waffle-computer/bash-web)), languages (CPy
 | Whole-machine emulators (v86, QEMU) | Linux, emulated | Unmodified x86/ARM, emulated | 10+ MB | Emulated kernel and user CPU | Slow syscalls and compute |
 | Linux-in-Wasm + CPU emulator (unkernel) | Linux, native Wasm | Unmodified ARM64, emulated + JIT | ~10 MB (kernel + Alpine) | Fast syscalls, emulated user code | CPU-heavy userland lags native |
 | Per-tool WASI shims | None | Rebuilt for Wasm | Per-tool shim only | Native Wasm | No shared PIDs, pipes, signals, or VFS |
-| **Waffle** | **Native browser OS kernel** | **Native Wasm / WASI** | **[Standalone bundle sizes](#performance-and-footprint)** | **Native Wasm speed, zero CPU emulation** | **Programs target WASI; `fork()` is upcoming** |
+| **Waffle** | **Native browser OS kernel** | **Native Wasm / WASI** | **[Standalone bundle sizes](#performance-and-footprint)** | **Native Wasm speed, zero CPU emulation** | **Continuation `fork()` requires a prepared single-threaded WASI command** |
 
 Waffle skips hardware emulation completely. Guest code executes directly on V8, SpiderMonkey, or JavaScriptCore. Blocking POSIX and WASI calls stay synchronous inside guest workers via `Atomics.wait` on shared memory, so unmodified WASI Preview 1 binaries using supported imports run without Asyncify or JSPI today.
 
@@ -180,11 +180,10 @@ Read [Programs and userland](docs/programs.md).
 
 Waffle is pre-1.0 and ships on npm as `@waffle-os/runtime` (`0.0.x` patch releases). CI runs browser suites in Chromium, Firefox, and WebKit on Linux, plus separate macOS runs for desktop Safari and iPhone Simulator Safari.
 
-**Shipped today:** Kernel-owned VFS (memory, IndexedDB, OPFS) with exclusive workspace leases and `WAFDA001` export and import, durable write receipts, recursive watches, POSIX modes/umask/permissions, lossless byte filenames, `flock`/`fcntl` advisory and OFD locks, processes, jobs, signals, cooperative interrupt rewriting, pipes, `AF_UNIX` sockets, guest PTYs, loopback TCP, Service Worker previews, `@waffle-os/relay`, WASI threads, memory groups, dynamic linking, display/GPU bridge, and the 15 packages above.
+**Shipped today:** Kernel-owned VFS (memory, IndexedDB, OPFS) with exclusive workspace leases and `WAFDA001` export and import, durable write receipts, recursive watches, POSIX modes/umask/permissions, lossless byte filenames, `flock`/`fcntl` advisory and OFD locks, processes, jobs, signals, [continuation fork](docs/host-abi.md#continuation-fork) for prepared single-threaded Preview 1 commands, cooperative interrupt rewriting, pipes, `AF_UNIX` sockets, guest PTYs, loopback TCP, Service Worker previews, `@waffle-os/relay`, WASI threads, memory groups, dynamic linking, display/GPU bridge, and the 15 packages above.
 
 **Planned and upcoming:**
 
-- **Wafflify (`fork()` via cloneable Wasm continuations):** A standalone Rust Wasm pass (`wasmparser` / `wasm-encoder`) targeting stock Clang with standard Wasm Exception Handling, enabling POSIX `fork()` for unmodified GNU Bash 5.2/5.3, upstream C Git, and CPython `os.fork()`.
 - **JSPI integration:** Optional suspension paths where browsers ship `WebAssembly.Suspending`, alongside the existing `Atomics.wait` worker path that works across all current browsers.
 
 See [Status and roadmap](docs/status.md) for the complete compatibility table and known limits.
