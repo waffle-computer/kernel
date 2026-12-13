@@ -271,6 +271,9 @@ function wasiCMakeConfiguration(options: {
     "-DHAVE_FSTATFS=FALSE",
     "-DHAVE_TCGETATTR=FALSE",
     "-DHAVE_TCSETATTR=FALSE",
+    "-DHAVE_PIPE=FALSE",
+    "-DHAVE_POSIX_SPAWNP=FALSE",
+    "-DHAVE_WAITPID=FALSE",
   ].concat(libarchiveCommonCMakeFlags(options.zlibIncludeDir, options.zlibLibrary))
   return { cFlags, linkerFlags, cmakeArgs }
 }

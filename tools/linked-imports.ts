@@ -561,10 +561,9 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     {
       runtime_fs:
         "chdir cwd_route fchdir fd_filestat_ext fd_filestat_set_mode getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode umask uname_release",
-      runtime_proc:
-        "claim_signal fd_cloexec fd_dup job_of pipe2 poll release_start_status signal signal_mask spawn start_status waitid",
+      runtime_proc: "claim_signal fd_cloexec fd_dup signal signal_mask",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_filestat_set_times fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_tell fd_write path_create_directory path_filestat_get path_filestat_set_times path_link path_open path_readlink path_remove_directory path_rename path_symlink path_unlink_file poll_oneoff proc_exit random_get",
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_filestat_set_times fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_tell fd_write path_create_directory path_filestat_get path_filestat_set_times path_link path_open path_readlink path_remove_directory path_rename path_symlink path_unlink_file proc_exit random_get",
     },
   ],
   [
