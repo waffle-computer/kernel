@@ -36,7 +36,7 @@ test(
       .filter(([, target]) => target.node === undefined)
       .map(([key]) => key)
     expect(browserOnly).toEqual([
-      "./workers/gpu",
+      "./workers/display",
       "./testing/page-runner",
       "./testing/page-runner/page",
       "./testing/page-runner/playwright",

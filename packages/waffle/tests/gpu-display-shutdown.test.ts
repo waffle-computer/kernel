@@ -3,11 +3,12 @@ import { createDisplayOwner } from "../browser/display/owner.js"
 import { attachServiceAccess } from "../browser/display/service-readers.js"
 import type { GraphicsOpen } from "../browser/display/protocol.js"
 import type {
-  GpuServiceRequest,
-  GpuServiceReply,
+  DisplayServiceRequest,
+  DisplayServiceReply,
   ServiceBootstrap,
 } from "../browser/display/service-protocol.js"
-import { GpuService } from "../browser/gpu/service.js"
+import { DisplayService } from "../browser/display/service.js"
+import * as gpuServiceModule from "../browser/gpu/service.js"
 import { GpuScheduler, type GpuConnection } from "../browser/gpu/scheduler.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
 import { enrollGraphics } from "./fixtures/gpu/service-access.js"
@@ -22,7 +23,7 @@ const task = () => new Promise<void>((resolve) => setImmediate(resolve))
 function bridge() {
   const tasks: (() => void)[] = []
   const connections: GpuConnection[] = []
-  const replies: GpuServiceReply[] = []
+  const replies: DisplayServiceReply[] = []
   const late = deferred<void>()
   const native = deferred<number>()
   const state = {
@@ -31,7 +32,7 @@ function bridge() {
     stops: 0,
     abandoned: 0,
   }
-  let service: GpuService | undefined
+  let service: DisplayService | undefined
   const Channel = globalThis.MessageChannel
   class Tasks extends Channel {
     constructor() {
@@ -51,16 +52,17 @@ function bridge() {
   cleanups.push(() => observer.mockRestore())
   const value = {
     onerror: null as (() => void) | null,
-    onmessage: null as ((event: MessageEvent<GpuServiceReply>) => void) | null,
+    onmessage: null as ((event: MessageEvent<DisplayServiceReply>) => void) | null,
     onmessageerror: null,
-    postMessage(message: GpuServiceRequest | ServiceBootstrap) {
+    postMessage(message: DisplayServiceRequest | ServiceBootstrap) {
       if (message.type === "bootstrap") {
         state.gate = message.readers
         globalThis.MessageChannel = Tasks
         try {
-          service = new GpuService((reply) => replies.push(reply), {
+          service = new DisplayService((reply) => replies.push(reply), {
             access: attachServiceAccess(message.readers),
             root: {},
+            gpu: gpuServiceModule,
           })
         } finally {
           globalThis.MessageChannel = Channel
@@ -167,6 +169,12 @@ for (const mode of ["suspend", "dispose", "already-revoking"] as const)
       expect(rig.state.abandoned).toBe(1)
       expect(rig.replies.filter((reply) => reply.type === "retired")).toHaveLength(1)
       expect(rig.state.stops).toBe(0)
+      await rig.deliver()
+      await settle()
+      // Healthy display cleanup runs on the worker while reader admission stays open.
+      expect(Atomics.load(new Int32Array(rig.state.gate!), 0)).toBeGreaterThanOrEqual(0)
+      expect(rig.state.stops).toBe(0)
+      for (let n = 0; n < 4; n++) await rig.turn()
       await rig.deliver()
       await disposal
       expect(disposed).toBe(true)

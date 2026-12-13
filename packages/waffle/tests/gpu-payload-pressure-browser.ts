@@ -900,8 +900,8 @@ export function validatePayloadPressureResult(value: unknown) {
   proof(
     workers.length >= 5 &&
       workers.every((worker) => worker.stopped === true) &&
-      workers.filter((worker) => String(worker.url).includes("/gpu/service-worker.ts")).length ===
-        1 &&
+      workers.filter((worker) => String(worker.url).includes("/display/service-worker.ts"))
+        .length === 1 &&
       workers.filter((worker) => worker.url === "/fs-worker.js").length === 1 &&
       workers.filter((worker) => worker.url === "/gpu-guest.js").length >= 3,
     "full physical worker teardown or single service missing",

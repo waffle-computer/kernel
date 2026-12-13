@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { SUCCESS } from "../core/control/errno.js"
+import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
+import { Fdstat } from "../core/wasi/layout.js"
+import {
+  EventRecord,
+  SubscriptionFdReadwrite,
+  SubscriptionRecord,
+} from "../core/wasi/poll-layout.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { openInode } from "../core/fd-reopen.js"
@@ -93,6 +101,7 @@ const grantGuestModule = guestModule("wasi_snapshot_preview1", [
     name: "path_open",
     parameters: ["i32", "i32", "i32", "i32", "i32", "i64", "i64", "i32", "i32"],
   },
+  { name: "poll_oneoff", parameters: ["i32", "i32", "i32", "i32"] },
   { name: "fd_close", parameters: ["i32"] },
   { name: "fd_fdstat_set_flags", parameters: ["i32", "i32"] },
   { name: "fd_seek", parameters: ["i32", "i64", "i32", "i32"] },
@@ -486,6 +495,63 @@ test("a narrowing that lands the slot generation on B's dup fd number still reac
     expect(b.call("fd_filestat_get", duplicate, FILESTAT_OUT)).toBe(WASI_ENOTCAPABLE)
   })
 })
+
+function replaceDuringFdstat(shared: boolean): void {
+  withSiblingLanes((a, b) => {
+    const original = a.pathOpen(3, "file", RIGHT_FD_READ, 0n)
+    const next = a.pathOpen(3, "file", RIGHT_FD_FDSTAT_SET_FLAGS, 0n)
+    if (typeof original === "number" || typeof next === "number") throw new Error("open failed")
+    expect(a.call("fd_fdstat_set_flags", next.fd, FDFLAG_NONBLOCK)).toBe(SUCCESS)
+    expect(a.call("fd_fdstat_set_rights", next.fd, 0n, 0n)).toBe(SUCCESS)
+    const fd = warmInB(a, b, original.fd)
+    const client = b.fs.client
+    const read = client.readSlot.bind(client)
+    client.readSlot = (slot) => {
+      client.readSlot = read
+      expect(a.wasi.descriptors.renumber(next.fd, fd)).toBe(true)
+      return shared ? read(slot) : undefined
+    }
+    expect(b.fdstat(fd)).toEqual({ errno: SUCCESS, base: 0n, inheriting: 0n })
+    const view = new DataView(b.memory.buffer)
+    expect(view.getUint16(FDSTAT_OUT + Fdstat.Flags, true)).toBe(FDFLAG_NONBLOCK)
+  })
+}
+
+test("fdstat reads flags and rights from the same shared slot", () => replaceDuringFdstat(true))
+test("fdstat reselects a slot replaced before F_GETFL", () => replaceDuringFdstat(false))
+
+function pollAcrossRenumber(beforeSeek: boolean): void {
+  withSiblingLanes((a, b) => {
+    a.fs.writeFile("/empty", new Uint8Array())
+    const original = a.pathOpen(3, "file", RIGHTS_ALL, 0n)
+    const next = a.pathOpen(3, "empty", RIGHTS_ALL, 0n)
+    if (typeof original === "number" || typeof next === "number") throw new Error("open failed")
+    const fd = warmInB(a, b, original.fd)
+    const size = BigInt(utf8.encode("two lanes").length)
+    if (beforeSeek) expect(b.call("fd_filestat_get", fd, FILESTAT_OUT)).toBe(SUCCESS)
+    const seek = b.fs.seek.bind(b.fs)
+    const replace = () => expect(a.wasi.descriptors.renumber(next.fd, fd)).toBe(true)
+    b.fs.seek = (...args) => {
+      b.fs.seek = seek
+      if (beforeSeek) replace()
+      const offset = seek(...args)
+      if (!beforeSeek) replace()
+      return offset
+    }
+    const view = new DataView(b.memory.buffer)
+    view.setUint8(PATH_PTR + SubscriptionRecord.Type, EVENTTYPE_FD_READ)
+    view.setUint32(PATH_PTR + SubscriptionFdReadwrite.Fd, fd, true)
+    expect(b.call("poll_oneoff", PATH_PTR, FILESTAT_OUT, 1, FD_OUT)).toBe(SUCCESS)
+    expect(view.getUint32(FD_OUT, true)).toBe(1)
+    expect(view.getBigUint64(FILESTAT_OUT + EventRecord.Nbytes, true)).toBe(beforeSeek ? 0n : size)
+    expect(b.call("poll_oneoff", PATH_PTR, FILESTAT_OUT, 1, FD_OUT)).toBe(SUCCESS)
+    expect(view.getBigUint64(FILESTAT_OUT + EventRecord.Nbytes, true)).toBe(0n)
+  })
+}
+
+test("poll keeps the file it queried for the cursor", () => pollAcrossRenumber(false))
+test("poll ignores a cached size when a replacement wins before seek", () =>
+  pollAcrossRenumber(true))
 
 const FLAG_RIGHTS = RIGHT_FD_READ | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS
 

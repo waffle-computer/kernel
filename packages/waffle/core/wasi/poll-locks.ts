@@ -11,6 +11,7 @@ import {
   typedArrayByteOffset,
   typedArrayLength,
 } from "../../proc/intrinsics/core.js"
+import { withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
@@ -426,20 +427,31 @@ export function isInterruptPending(opts: WasiOptions): boolean {
 }
 
 function fileReadableBytes(state: WasiState, handle: number): number {
-  const size = BigInt(state.opts.fs.stat(handle).size)
+  // SEEK always reaches the kernel and binds the description, even when stat is cached.
   const offset = state.opts.fs.seek(handle, 0n, SeekWhence.Current)
+  const size = BigInt(state.opts.fs.stat(handle).size)
   return offset >= size ? 0 : Number(size - offset)
 }
 
 function pollFdEvent(
   state: WasiState,
-  sub: { userdata: bigint; type: number; fd: number },
+  sub: PollSub,
   watched: Stream[],
   watchedMap: Map<Stream, true>,
 ) {
-  const entry = state.descriptors.get(sub.fd)
-  if (!entry) return failedPollEvent(sub, EBADF)
-  if (!(entry.rightsBase & RIGHT_POLL_FD_READWRITE)) return failedPollEvent(sub, ENOTCAPABLE)
+  const event = withDescriptor(state.descriptors, sub.fd, RIGHT_POLL_FD_READWRITE, (entry) =>
+    pollEntry(state, sub, entry, watched, watchedMap),
+  )
+  return typeof event === "number" ? failedPollEvent(sub, event) : event
+}
+
+function pollEntry(
+  state: WasiState,
+  sub: PollSub,
+  entry: Descriptor,
+  watched: Stream[],
+  watchedMap: Map<Stream, true>,
+) {
   const resource = entry.resource
   let readiness: Readiness
   if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
@@ -472,7 +484,7 @@ function pollFdEvent(
   }
 }
 
-function failedPollEvent(sub: { userdata: bigint; type: number; fd: number }, error: number) {
+function failedPollEvent(sub: PollSub, error: number) {
   return { ...sub, error, nbytes: 0n, flags: pollEventFlags(false, pollErrorState(error)) }
 }
 

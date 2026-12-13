@@ -1,9 +1,10 @@
-import { EBADF, EINTR, EINVAL, EIO, EMSGSIZE, EPIPE } from "../../core/control/errno.js"
+import { EBADF, EINTR, EINVAL, EIO, EMSGSIZE, EPIPE, ESTALE } from "../../core/control/errno.js"
 import { socketPollState } from "../../core/wasi/poll-state.js"
 import { FT_SOCKET, FT_SOCKET_DGRAM } from "../../core/wasi/constants.js"
 import type { Readiness, Stream } from "../../core/descriptors.js"
 import { Riflags, type StreamReceive } from "../../core/sock-flags.js"
 import {
+  FilesystemError,
   resolveSocketDatagram,
   type DescriptorControl,
   type FileHandle,
@@ -1084,7 +1085,14 @@ export class KernelSocketStream implements Stream {
   }
 
   get fdflags(): number {
-    return this.host.getFileFlags(this.kernelHandle) ?? 0
+    try {
+      return this.host.getFileFlags(this.kernelHandle) ?? 0
+    } catch (error) {
+      // The transfer checks the bound grant and reports EBADF for a closed or replaced slot.
+      if (error instanceof FilesystemError && (error.errno === ESTALE || error.errno === EBADF))
+        return 0
+      throw error
+    }
   }
 
   set fdflags(_value: number) {

@@ -86,7 +86,6 @@ function truncateAlias(state: WasiState, alias: DescriptorPath, size: bigint): n
   if (resource.kind === NodeKinds.DIRECTORY) return EISDIR
   if (resource.kind === NodeKinds.DEVICE && resource.virtualFile) return EACCES
   if (resource.kind !== NodeKinds.FILE) return EINVAL
-  const fs = state.opts.fs
-  if (fs.stat(resource.handle).kind !== NodeKinds.FILE) return EINVAL
-  return fs.truncateInode(resource.handle, size)
+  // The kernel checks the inode type under the same pin as the truncate.
+  return state.opts.fs.truncateInode(resource.handle, size)
 }

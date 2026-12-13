@@ -351,7 +351,7 @@ function fixture() {
       snapshot: ledger(0, 3),
       workers: [
         "/fs-worker.js",
-        "/gpu/service-worker.ts/ownership",
+        "/display/service-worker.ts/ownership",
         "/gpu-guest.js",
         "/gpu-guest.js",
         "/gpu-guest.js",

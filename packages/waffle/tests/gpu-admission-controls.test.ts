@@ -242,7 +242,7 @@ function proof() {
     phases,
     final: snapshot(6, 15, true),
     runtimeStop: {
-      workers: [{ url: "/gpu/service-worker.ts/ownership", stopped: true }],
+      workers: [{ url: "/display/service-worker.ts/ownership", stopped: true }],
       errors: [] as string[],
       snapshot: ledger(0, 11),
     },

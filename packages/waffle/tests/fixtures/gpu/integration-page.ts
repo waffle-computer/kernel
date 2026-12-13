@@ -113,11 +113,11 @@ export async function openIntegration(
   serviceJoins.length = 0
   globalThis.Worker = class extends nativeWorker {
     constructor(url: string | URL, options?: WorkerOptions) {
-      const path = String(url).includes("/gpu/service-worker.ts")
-        ? `${holdMode === "ownership" ? "/gpu/service-worker.ts/ownership" : url}?suppress=${suppress ? "1" : "0"}&hold=${holdMode}`
+      const path = String(url).includes("/display/service-worker.ts")
+        ? `${holdMode === "ownership" ? "/display/service-worker.ts/ownership" : url}?suppress=${suppress ? "1" : "0"}&hold=${holdMode}`
         : url
       super(path, options)
-      if (String(path).includes("/gpu/service-worker.ts")) observeFailureSelection(this)
+      if (String(path).includes("/display/service-worker.ts")) observeFailureSelection(this)
       workers.push({
         url: String(path),
         worker: this,
@@ -414,7 +414,7 @@ export async function serviceCommand(
   },
 ) {
   const worker = workers.find(
-    (entry) => entry.url.includes("/gpu/service-worker.ts") && !entry.stopped,
+    (entry) => entry.url.includes("/display/service-worker.ts") && !entry.stopped,
   )?.worker
   if (!worker) return undefined
   const id = crypto.randomUUID()
@@ -719,7 +719,9 @@ export function serviceFailureState() {
 }
 /** @browserEntry */
 export async function failGpuService() {
-  const entry = workers.find((item) => item.url.includes("/gpu/service-worker.ts") && !item.stopped)
+  const entry = workers.find(
+    (item) => item.url.includes("/display/service-worker.ts") && !item.stopped,
+  )
   if (!entry || !runtime || runtime.disposed) throw new Error("Missing live service failure target")
   const before = serviceFailureState(),
     id = crypto.randomUUID()

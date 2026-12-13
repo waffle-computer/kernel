@@ -1,5 +1,6 @@
 import type { ObjectKind } from "../../../browser/gpu/handles.js"
 import { nativeCall, nativeObject } from "../../../browser/gpu/lowering.js"
+import { DisplaySurfaces } from "../../../browser/display/surfaces.js"
 import { GpuSurfaces } from "../../../browser/gpu/surfaces.js"
 import type { Handle } from "../../../browser/gpu/protocol.js"
 import type { GpuConnection } from "../../../browser/gpu/scheduler.js"
@@ -196,13 +197,14 @@ async function invalidIdentities(
   return { invalidNative: true, exceptionPlaceholder: true, exceptions }
 }
 function virtualSurface(connection: GpuConnection, device: object) {
-  const surfaces = new GpuSurfaces()
+  const displaySurfaces = new DisplaySurfaces()
+  const surfaces = new GpuSurfaces(displaySurfaces.presentationTarget())
   const canvas = new OffscreenCanvas(4, 4)
-  surfaces.register(7)
-  surfaces.attach([{ id: 7, canvas }])
+  displaySurfaces.register(7)
+  displaySurfaces.attach([{ id: 7, canvas }])
   const owner = surfaces.connection([7], connection.completions)
   const reference = owner.create(7, "initial", h(50))
-  const snapshot = JSON.stringify(surfaces.snapshot())
+  const snapshot = JSON.stringify({ ...displaySurfaces.snapshot(), ...surfaces.snapshot() })
   const deviceLabel = Reflect.get(device, "label")
   try {
     bind(connection, "surface", reference, 50)
@@ -212,7 +214,7 @@ function virtualSurface(connection: GpuConnection, device: object) {
       canvas.width !== 4 ||
       canvas.height !== 4 ||
       Reflect.get(device, "label") !== deviceLabel ||
-      JSON.stringify(surfaces.snapshot()) !== snapshot ||
+      JSON.stringify({ ...displaySurfaces.snapshot(), ...surfaces.snapshot() }) !== snapshot ||
       Object.hasOwn(canvas, "label")
     )
       throw new Error("Virtual surface label mutated native authority")
@@ -224,7 +226,7 @@ function virtualSurface(connection: GpuConnection, device: object) {
     }
   } finally {
     owner.dispose()
-    surfaces.dispose(7)
+    displaySurfaces.dispose(7)
   }
 }
 

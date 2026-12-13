@@ -4,22 +4,23 @@ import {
 } from "../../../browser/display/service-readers.js"
 import { gpuPayloadLayout } from "../../../browser/display/generated/graphics-layout.js"
 import { CompletionOwner } from "../../../browser/gpu/completions.js"
-import { GpuService } from "../../../browser/gpu/service.js"
+import { DisplayService } from "../../../browser/display/service.js"
+import * as gpuServiceModule from "../../../browser/gpu/service.js"
 import { GpuReplay } from "../../../browser/gpu/replay.js"
 import { GpuConnection, GpuScheduler } from "../../../browser/gpu/scheduler.js"
 import { LogicalReader } from "../../../browser/gpu/transport.js"
 import { FencedCommandReader } from "../../../browser/gpu/command-reader.js"
 import { SurfaceConnection } from "../../../browser/gpu/surfaces.js"
 import type {
-  GpuServiceRequest,
-  GpuServiceReply,
+  DisplayServiceRequest,
+  DisplayServiceReply,
   ServiceBootstrap,
 } from "../../../browser/display/service-protocol.js"
 import { disposalRetirementReady } from "./disposal-retirement.js"
 import { installFairnessObserver } from "./fairness-observer.js"
 import { ringSnapshot, captureRingSnapshots } from "./ring-snapshot.js"
 
-type Open = Extract<GpuServiceRequest, { type: "open" }>
+type Open = Extract<DisplayServiceRequest, { type: "open" }>
 type Mode =
   | "append"
   | "completions"
@@ -59,7 +60,7 @@ interface Command {
 }
 const host = globalThis as unknown as {
   postMessage(message: unknown): void
-  onmessage: (event: MessageEvent<GpuServiceRequest | ServiceBootstrap | Command>) => void
+  onmessage: (event: MessageEvent<DisplayServiceRequest | ServiceBootstrap | Command>) => void
 }
 const fairness = installFairnessObserver()
 const realm = crypto.randomUUID()
@@ -524,20 +525,18 @@ SurfaceConnection.prototype.configure = function (surface, descriptor) {
   const owner = owners.find((entry) => entry.connection.completions === this.completions)
   if (!owner) throw new Error("Ownership surface observer missing")
   owner.surfaces = this
-  life(
-    "configure",
-    owner,
-    presenterId(this.surfaceOwner.resource(owner.open.surfaces[0]!.id)?.presenter),
-  )
+  life("configure", owner, presenterId(this.surfaceOwner.presenter(owner.open.surfaces[0]!.id)))
   return result
 }
 function releasedPresenter(connection: SurfaceConnection, release: () => void) {
   const owner = owners.find((entry) => entry.connection.completions === connection.completions)
-  const visible = owner ? connection.surfaceOwner.resource(owner.open.surfaces[0]!.id) : undefined
-  const presenter = visible?.presenter
+  const surfaceId = owner?.open.surfaces[0]!.id
+  const presenter =
+    surfaceId !== undefined ? connection.surfaceOwner.presenter(surfaceId) : undefined
   const result = release()
   if (!owner || !presenter || presenter.owner !== connection) return result
-  if (visible?.presenter === presenter) throw new Error("Ownership presenter release did not occur")
+  if (surfaceId !== undefined && connection.surfaceOwner.presenter(surfaceId) === presenter)
+    throw new Error("Ownership presenter release did not occur")
   life("release", owner, presenterId(presenter))
   return result
 }
@@ -629,9 +628,9 @@ if (destroy) {
     return result
   }
 }
-let service: GpuService
+let service: DisplayService
 function createService(access: ServiceAccess) {
-  return new GpuService(
+  return new DisplayService(
     (message) => {
       if (message.type === "retired") {
         for (const owner of owners)
@@ -653,14 +652,14 @@ function createService(access: ServiceAccess) {
       }
       host.postMessage(message)
     },
-    { access: access },
+    { access: access, gpu: gpuServiceModule },
   )
 }
 
 function ownerSnapshot(owner: Owner, capture: typeof ringSnapshot) {
   const connection = owner.connection
-  const visible = owner.surfaces?.surfaceOwner.resource(owner.open.surfaces[0]!.id)
-  const presenter = visible?.presenter?.owner === owner.surfaces ? visible?.presenter : undefined
+  const candidate = owner.surfaces?.surfaceOwner.presenter(owner.open.surfaces[0]!.id)
+  const presenter = candidate?.owner === owner.surfaces ? candidate : undefined
   return {
     id: owner.id,
     grant: owner.open.grant,
@@ -927,7 +926,7 @@ function writeDisposalAudit(slot: number, name: string) {
   Atomics.store(new Int32Array(disposalAudit, slot * 1048576, 1), 0, bytes.length)
 }
 
-function observeDisposalRetirement(message: GpuServiceRequest | GpuServiceReply) {
+function observeDisposalRetirement(message: DisplayServiceRequest | DisplayServiceReply) {
   if (selection?.mode !== "disposal" || released) return
   if (!disposalRetirementReady(message, owners, owners.find(selected)?.open.grant)) return
   writeDisposalAudit(0, "retired")

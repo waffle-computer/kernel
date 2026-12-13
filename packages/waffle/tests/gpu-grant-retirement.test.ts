@@ -1,9 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { GpuService } from "../browser/gpu/service.js"
+import { DisplayService } from "../browser/display/service.js"
+import * as gpuServiceModule from "../browser/gpu/service.js"
 import { GpuScheduler, type GpuConnection } from "../browser/gpu/scheduler.js"
 import { RecordRing, RingResultKind } from "../browser/gpu/ring.js"
 import type { GraphicsOpen } from "../browser/display/protocol.js"
-import type { GpuServiceReply } from "../browser/display/service-protocol.js"
+import type { DisplayServiceReply } from "../browser/display/service-protocol.js"
 import {
   command,
   deferred,
@@ -49,7 +50,7 @@ async function turnUntil(rig: ReturnType<typeof taskService>, done: () => boolea
 }
 function taskService(root: object, access: ServiceAccess = serviceAccess()) {
   const tasks: (() => void)[] = []
-  const replies: GpuServiceReply[] = []
+  const replies: DisplayServiceReply[] = []
   const connections: GpuConnection[] = []
   const original = globalThis.MessageChannel
   class Tasks extends original {
@@ -69,10 +70,14 @@ function taskService(root: object, access: ServiceAccess = serviceAccess()) {
     return add.call(this, connection)
   })
   cleanups.push(() => observer.mockRestore())
-  let service: GpuService
+  let service: DisplayService
   globalThis.MessageChannel = Tasks
   try {
-    service = new GpuService((message) => replies.push(message), { root, access })
+    service = new DisplayService((message) => replies.push(message), {
+      root,
+      access,
+      gpu: gpuServiceModule,
+    })
   } finally {
     globalThis.MessageChannel = original
   }

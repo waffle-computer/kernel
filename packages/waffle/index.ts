@@ -101,6 +101,7 @@ export type {
   RuntimeNetworkListenerRoute,
   RuntimeNetworkProcessOwner,
 } from "./browser/net/listeners.js"
+export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol.js"
 export type {
   RuntimeLocalListener,
   LocalSocketRequest,
@@ -112,6 +113,13 @@ export type {
   OpenTerminalOptions,
   RuntimeDisplay,
   DisplaySurface,
+  DisplaySurfaceOptions,
+  DisplayGroupSurfaceUpdate,
+  DisplayRevisionCommit,
+  DisplayPixelFormat,
+  DisplayShmFrame,
+  DisplayRect,
+  DisplayPackedRect,
   RuntimeOptions,
   RuntimeNetwork,
   RuntimeNetworkHelper,

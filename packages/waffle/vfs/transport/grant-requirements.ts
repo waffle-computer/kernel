@@ -3,6 +3,7 @@ import {
   GRANT_REQUIREMENT_SLOTS,
   GRANT_RIGHT_ANY_OF,
   GRANT_RIGHT_NONE,
+  GRANT_RIGHT_HOLD,
   GrantRequirementWord,
   VfsOpcode,
   WORD_GRANT_REQUIREMENTS,
@@ -60,6 +61,7 @@ export function storeGrantRequirements(
 }
 
 function encodedRights(requirement: GrantRequirement): bigint {
+  if (requirement.right === 0n && !requirement.anyOf) return GRANT_RIGHT_HOLD
   return requirement.anyOf ? requirement.right | GRANT_RIGHT_ANY_OF : requirement.right
 }
 
@@ -75,7 +77,7 @@ export function loadGrantRequirements(ctrl: Int32Array): readonly GrantRequireme
     if (rights === GRANT_RIGHT_NONE) continue
     requirements = requirements.concat({
       fd: atomicsLoad(ctrl, requirementWord(slot, GrantRequirementWord.FD)),
-      right: rights & ~GRANT_RIGHT_ANY_OF,
+      right: rights === GRANT_RIGHT_HOLD ? 0n : rights & ~GRANT_RIGHT_ANY_OF,
       anyOf: (rights & GRANT_RIGHT_ANY_OF) !== 0n,
     })
   }

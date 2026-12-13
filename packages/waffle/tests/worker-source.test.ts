@@ -27,16 +27,16 @@ test("a host with a DOM Worker falls back to one shared default per service", ()
 test("without a DOM Worker, a missing source names the key and the remedy that supplies it", () => {
   const lines = withoutDomWorker(`
     console.log(message(() => serviceWorkerSource(RuntimeService.Filesystem, undefined)));
-    console.log(message(() => serviceWorkerSource(RuntimeService.Gpu, undefined)));
+    console.log(message(() => serviceWorkerSource(RuntimeService.Display, undefined)));
   `).split("\n")
   expect(lines[0]).toBe(
     "TypeError: This host has no DOM Worker to start the fs service: pass workers.fs " +
       "(on Node, workers: nodeWorkers() from @waffle-os/runtime/adapter/node)",
   )
-  // nodeWorkers() has no GPU entry, so the GPU error does not send the reader there.
+  // nodeWorkers() has no display entry, so the display error does not send the reader there.
   expect(lines[1]).toBe(
-    "TypeError: This host has no DOM Worker to start the gpu service: the GPU service is " +
-      "browser-only, so pass workers.gpu as a Worker factory",
+    "TypeError: This host has no DOM Worker to start the display service: the display service is " +
+      "browser-only, so pass workers.display as a Worker factory",
   )
 })
 
