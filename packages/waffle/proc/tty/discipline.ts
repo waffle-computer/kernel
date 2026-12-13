@@ -468,7 +468,7 @@ export class TtyDiscipline {
   }
 
   private consumeFlowKey(input: number, mark: OutputMark): boolean {
-    if (!(this.termios.iflag & TermiosIFlag.IXON) || input === POSIX_VDISABLE) return false
+    if (input === POSIX_VDISABLE) return false
     if (input === this.termios.cc[TermiosCC.VSTART]) {
       this.restartOutput(mark)
       return true
@@ -496,27 +496,27 @@ export class TtyDiscipline {
       if (committed) this.literalNext = false
       return { committed, signal: NO_SIGNAL }
     }
-    if (this.consumeFlowKey(input, mark)) return { committed: true, signal: NO_SIGNAL }
-    const ignored = input === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0
-    const b = this.mapInput(input)
+    if ((iflag & TermiosIFlag.IXON) !== 0 && this.consumeFlowKey(input, mark))
+      return { committed: true, signal: NO_SIGNAL }
+
+    let b = input
+    if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0) {
+      if ((iflag & TermiosIFlag.IXANY) !== 0) this.restartOutput(mark)
+      return { committed: true, signal: NO_SIGNAL }
+    }
+    if (b === Ascii.CR && (iflag & TermiosIFlag.ICRNL) !== 0) b = Ascii.LF
+    else if (b === Ascii.LF && (iflag & TermiosIFlag.INLCR) !== 0) b = Ascii.CR
+
     // Resolve mapped signals before IXANY can protect the held echo.
-    if (!ignored && (this.termios.lflag & TermiosLFlag.ISIG) !== 0) {
+    if ((this.termios.lflag & TermiosLFlag.ISIG) !== 0) {
       const sig = this.matchSignalByte(b)
       if (sig !== NO_SIGNAL) return this.tryCommitSignalByte(b, sig, mark)
     }
-    if (iflag & TermiosIFlag.IXANY) this.restartOutput(mark)
-    if (ignored) return { committed: true, signal: NO_SIGNAL }
+    if ((iflag & TermiosIFlag.IXANY) !== 0) this.restartOutput(mark)
     if (this.isCanonical) {
       return { committed: this.tryCommitCanonByte(b, mark), signal: NO_SIGNAL }
     }
     return { committed: this.tryCommitRawByte(b, input), signal: NO_SIGNAL }
-  }
-
-  private mapInput(input: number): number {
-    const flags = this.termios.iflag
-    if (input === Ascii.CR && flags & TermiosIFlag.ICRNL) return Ascii.LF
-    if (input === Ascii.LF && flags & TermiosIFlag.INLCR) return Ascii.CR
-    return input
   }
 
   private matchSignalByte(b: number): number {
