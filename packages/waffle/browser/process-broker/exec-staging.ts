@@ -1,4 +1,12 @@
-import type { ExecSlot, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
+import type {
+  ExecEndpoint,
+  ExecSelection,
+  ExecSlot,
+  ExecSnapshot,
+  ExecStream,
+} from "../../vfs/kernel/exec-successor.js"
+import { OfdResourceKind } from "../../vfs/kernel/ofd-resource-kind.js"
+import { FilesystemError } from "../../core/filesystem.js"
 import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../proc/types.js"
 import type { ReservedExec } from "../../proc/worker-broker.js"
 import {
@@ -8,14 +16,21 @@ import {
 } from "../../proc/filesystem-codec.js"
 import { ResourceKind } from "../../proc/owner/resource-kind.js"
 import type { TtyTransferRecord } from "../../proc/tty/controller.js"
-import type { WorkerProcessTransport } from "../../proc/worker-client.js"
-import { isWorkerTtyDescriptorToken, type WorkerPipeBroker } from "../../proc/worker-pipes.js"
+import { allocateTtyFdflags } from "../../proc/tty/endpoint.js"
+import type { WorkerDescriptorBinding, WorkerProcessTransport } from "../../proc/worker-client.js"
+import {
+  isWorkerTtyDescriptorToken,
+  type WorkerPipeBroker,
+  type WorkerTtyDescriptorToken,
+} from "../../proc/worker-pipes.js"
+import { deviceEndpointToken } from "../runtime-terminals.js"
 import { RollbackError } from "../rollback-error.js"
-import type { ProcessFilesystem, StagedSuccessor } from "./contracts.js"
+import type { ProcessFilesystem, ReservedSuccessor } from "./contracts.js"
+import type { ServedCells } from "./served-cells.js"
 import { filesystemIdentity, type DescriptorTransport } from "./descriptor-transport.js"
 import type { ThreadParkManager } from "./threads/park.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { slotTargets } from "../../core/fd-numbering.js"
+import { slotTargets, type SourceSlot } from "../../core/fd-numbering.js"
 import type { ImageRecord } from "../../vfs/kernel/image-record.js"
 
 /**
@@ -25,13 +40,30 @@ import type { ImageRecord } from "../../vfs/kernel/image-record.js"
  * commit these are the only holds an exec takes, and a failed exec releases exactly these.
  */
 export interface ExecTtyStaging {
-  retainTransfer(source: WorkerProcessTransport, endpointId: number): Promise<TtyTransferRecord>
+  /**
+   * The owner image whose epoch holds the source's terminals. Reservation resolves it while that
+   * image is current: a secondary's exec retires the former main before its snapshot.
+   */
+  sourceImage(source: WorkerProcessTransport): TtySourceImage | undefined
+  retainTransfer(sourceImage: TtySourceImage, endpointId: number): Promise<TtyTransferRecord>
   releaseTransfer(transferId: number): void
 }
 
+/** An owner image by its process's root and its own key. */
+export interface TtySourceImage {
+  readonly rootPid: number
+  readonly key: number
+}
+
+/** What a successor's own references need of the source: its filesystem and terminal holder. */
+interface StagingSource {
+  readonly transport: WorkerProcessTransport
+  readonly ttyImage: TtySourceImage | undefined
+}
+
 export class ExecStaging {
-  private readonly successors = new WeakMap<WorkerProcessTransport, StagedSuccessor>()
-  private readonly ttyTransfers = new WeakMap<WorkerProcessTransport, number[]>()
+  private readonly successors = new WeakMap<WorkerProcessTransport, ReservedSuccessor>()
+  private readonly ttyTransfers = new WeakMap<WorkerProcessTransport, Set<number>>()
   /** Rollbacks that failed during staging, rethrown to the exec's cleanup joins by `discard`. */
   private readonly failedRollbacks = new WeakMap<WorkerProcessTransport, unknown>()
 
@@ -44,6 +76,8 @@ export class ExecStaging {
       ThreadParkManager,
       "allocate" | "stageForLane" | "forgetStagedLane"
     >,
+    /** The shared offsets of synthetic files that lanes of the source posted. */
+    private readonly cells?: Pick<ServedCells, "cell">,
   ) {}
 
   /** Acquire every fallible transfer before waiting for the final kernel snapshot. */
@@ -56,31 +90,14 @@ export class ExecStaging {
   ): Promise<ReservedExec> {
     if (!this.filesystem.reserveSuccessor)
       throw new ProcessError(ProcessErrno.NOTSUP, "filesystem cannot stage an exec successor")
-    const kept: number[] = []
-    const keptIncarnations: number[] = []
-    const keptReferences: number[] = []
-    for (let reference = 0; reference < described.length; reference++) {
-      const token = described[reference]
-      if (isKeptKernelSlot(token)) {
-        kept.push(token.kernelFd)
-        keptIncarnations.push(token.slotIncarnation ?? 0)
-        keptReferences.push(reference)
-      } else if (claimsKernelSlot(token)) {
-        throw new ProcessError(ProcessErrno.INVAL, "exec kernel descriptor is malformed")
-      }
-    }
-    const targets = slotTargets(transport.bindings, keptReferences)
-    const streams = transport.exactDescriptors
-      ? transport.bindings.flatMap(({ fd, reference }) =>
-          isKeptKernelSlot(described[reference]) ? [] : [{ fd, reference }],
-        )
-      : undefined
+    const { selection, keptReferences, bindsBeforeSeal } = execSelection(transport, described)
     const identity = filesystemIdentity(source)
+    const origin: StagingSource = { transport: source, ttyImage: this.tty?.sourceImage(source) }
     const park = this.parks?.allocate(transport.pid)
     const staged = await this.filesystem
       .reserveSuccessor(
         identity,
-        { fds: kept, expectedIncarnations: keptIncarnations, targets, streams },
+        selection,
         transport.exactDescriptors ? undefined : transport.cwd,
         park?.vfsHold(),
         image,
@@ -93,7 +110,7 @@ export class ExecStaging {
     if (park) this.parks?.stageForLane(staged.identity.laneId, park)
     const tokens: unknown[] = []
     let stagedCwd: string | null | undefined
-    const retainedTransfers: number[] = []
+    const retainedTransfers = new Set<number>()
     try {
       if (!active()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")
       if (transport.exactDescriptors && staged.stagedCwd !== undefined) {
@@ -101,14 +118,14 @@ export class ExecStaging {
       }
       const clones = staged.kernelFds.values()
       for (const token of described) {
-        const next = await this.successorToken(token, source, clones, transport.pid)
+        const next = await this.successorToken(token, origin, clones, transport)
         tokens.push(next)
         if (isWorkerTtyDescriptorToken(next) && next.transferId !== undefined)
-          retainedTransfers.push(next.transferId)
+          retainedTransfers.add(next.transferId)
       }
       if (!active()) throw new ProcessError(ProcessErrno.SRCH, "exec sender has exited")
     } catch (error) {
-      this.release(tokens)
+      this.release(tokens, retainedTransfers)
       this.parks?.forgetStagedLane(staged.identity.laneId)
       await staged.rollback().catch((cleanup: unknown) => {
         this.failedRollbacks.set(transport, cleanup)
@@ -119,15 +136,20 @@ export class ExecStaging {
     transport.data = { ...(transport.data as object | undefined), filesystem: staged.identity }
     transport.resources = tokens
     this.successors.set(transport, staged)
-    if (retainedTransfers.length) this.ttyTransfers.set(transport, retainedTransfers)
+    if (retainedTransfers.size) this.ttyTransfers.set(transport, retainedTransfers)
     return {
       populate: async () => {
-        const snapshot = await staged.populate()
+        const snapshot = await staged.populate().catch((error: unknown) => {
+          throw error instanceof FilesystemError
+            ? new ProcessError(error.errno, error.message)
+            : error
+        })
         if (!snapshot) return
-        this.applySnapshot(transport, tokens, keptReferences, snapshot)
+        await this.applySnapshot(transport, origin, tokens, keptReferences, snapshot)
         if (snapshot.stagedCwd !== null) transport.cwd = snapshot.stagedCwd
         return snapshot.stagedCwd
       },
+      ...(bindsBeforeSeal ? { bindsBeforeSeal } : {}),
       ...(stagedCwd !== undefined ? { stagedCwd } : {}),
       ...(transport.exactDescriptors
         ? { cwdContext: { contextKey: staged.identity.contextKey } }
@@ -135,50 +157,114 @@ export class ExecStaging {
     }
   }
 
-  /** The snapshot decides membership and rights. Only stream lifetimes and cursor data
-   * come from the sender. A stream closed by a sibling no longer needs its transfer. */
-  private applySnapshot(
+  /**
+   * The snapshot decides membership and rights. Only stream lifetimes and cursor data come from
+   * the sender. A stream closed by a sibling no longer needs its transfer, and a terminal end the
+   * snapshot keeps, described or opened by a sibling meanwhile, gets the successor's own transfer
+   * here. A transfer taken before a failure stays recorded, so `discard` releases it once.
+   */
+  private async applySnapshot(
     transport: WorkerProcessTransport,
+    source: StagingSource,
     tokens: unknown[],
     keptReferences: readonly number[],
     snapshot: ExecSnapshot,
-  ): void {
+  ): Promise<void> {
     const retained = new Map<number, number>()
+    const minted = new Map<number, number>()
     const resources: unknown[] = []
-    transport.bindings = snapshot.slots.map((slot) => {
+    const bindings: WorkerDescriptorBinding[] = []
+    for (const slot of snapshot.slots) {
       const { fd, grant, resource } = slot
       let reference = resources.length
       if (typeof resource === "number") {
         reference = retained.get(resource) ?? reference
-        if (!retained.has(resource)) resources.push(tokens[resource])
+        if (!retained.has(resource))
+          resources.push(await this.keptStream(transport, source, tokens[resource]))
         retained.set(resource, reference)
+      } else if (typeof resource === "object") {
+        reference = minted.get(resource.description) ?? reference
+        if (!minted.has(resource.description))
+          resources.push(await this.endpointToken(transport, source, resource, slot.fdflags ?? 0))
+        minted.set(resource.description, reference)
       } else {
         const prior =
           slot.described === undefined ? undefined : tokens[keptReferences[slot.described]!]
         resources.push(snapshotToken(slot, resource, prior))
       }
-      return {
+      bindings.push({
         fd,
         reference,
         rightsBase: grant.base,
         rightsInheriting: grant.inheriting,
         ...(grant.preopen === undefined ? {} : { preopen: grant.preopen }),
-      }
-    })
-    this.release(tokens.filter((token, index) => !isKeptKernelSlot(token) && !retained.has(index)))
+      })
+    }
+    transport.bindings = bindings
+    this.release(
+      tokens.filter((token, index) => !isKeptKernelSlot(token) && !retained.has(index)),
+      this.ttyTransfers.get(transport),
+    )
     transport.resources = resources
+  }
+
+  /** A described stream the snapshot keeps. A terminal end takes its transfer only now. */
+  private async keptStream(
+    transport: WorkerProcessTransport,
+    source: StagingSource,
+    token: unknown,
+  ): Promise<unknown> {
+    if (!isWorkerTtyDescriptorToken(token)) return token
+    const transfer = await this.retainTransfer(source, token.endpointId)
+    this.recordTransfer(transport, transfer.transferId)
+    return { ...token, transferId: transfer.transferId }
+  }
+
+  private recordTransfer(transport: WorkerProcessTransport, transferId: number): void {
+    const transfers = this.ttyTransfers.get(transport) ?? new Set<number>()
+    this.ttyTransfers.set(transport, transfers.add(transferId))
+  }
+
+  /** The successor's own reference to an end the source holds but no page stream described. */
+  private async endpointToken(
+    transport: WorkerProcessTransport,
+    source: StagingSource,
+    endpoint: ExecEndpoint,
+    fdflags: number,
+  ): Promise<unknown> {
+    if (endpoint.kind === OfdResourceKind.TTY) {
+      const transfer = await this.retainTransfer(source, endpoint.endpointId)
+      this.recordTransfer(transport, transfer.transferId)
+      return {
+        kind: ResourceKind.TTY,
+        slot: transfer.slot,
+        generation: transfer.generation,
+        endpointId: transfer.endpointId,
+        role: transfer.role,
+        ...(endpoint.viaCtty ? { viaCtty: true } : {}),
+        fdflags: allocateTtyFdflags(fdflags),
+        transferId: transfer.transferId,
+      } satisfies WorkerTtyDescriptorToken
+    }
+    const cursor = endpoint.cursor
+    const offset = cursor && (await this.cells?.cell(cursor.id, cursor.installer))
+    return deviceEndpointToken(
+      { deviceKind: endpoint.deviceKind, unit: endpoint.unit, fdflags },
+      { offset, machineId: filesystemIdentity(source.transport).machineId },
+    )
   }
 
   /**
    * A kept kernel fd takes the next clone, and a kernel-backed endpoint's clone carries the
-   * successor's own ring reference the kernel took as it staged it. A pipe or TTY end the page
-   * owns gets the successor's own hold here.
+   * successor's own ring reference the kernel took as it staged it. A pipe end the page owns gets
+   * the successor's own hold here, as does an explicit exec's TTY end. An exact exec's snapshot
+   * decides which TTY ends the successor keeps, so `applySnapshot` transfers those.
    */
   private async successorToken(
     token: unknown,
-    source: WorkerProcessTransport,
+    source: StagingSource,
     clones: ArrayIterator<number>,
-    pid: number,
+    transport: WorkerProcessTransport,
   ): Promise<unknown> {
     if (isFilesystemKernelFdToken(token)) {
       return {
@@ -193,16 +279,24 @@ export class ExecStaging {
       return { kind: token.kind, kernelFd: clones.next().value }
     }
     if (isWorkerTtyDescriptorToken(token)) {
-      if (!this.tty)
-        throw new ProcessError(ProcessErrno.NOTSUP, "exec cannot stage TTY descriptors")
-      const transfer = await this.tty.retainTransfer(source, token.endpointId)
+      if (transport.exactDescriptors) return untransferredTerminal(token)
+      const transfer = await this.retainTransfer(source, token.endpointId)
       return { ...token, transferId: transfer.transferId }
     }
-    return this.pipes.retainSuccessor(token, pid) ?? token
+    return this.pipes.retainSuccessor(token, transport.pid) ?? token
   }
 
-  publish(transport: WorkerProcessTransport): void {
-    this.successors.get(transport)?.publish()
+  private retainTransfer(source: StagingSource, endpointId: number): Promise<TtyTransferRecord> {
+    if (!this.tty) throw new ProcessError(ProcessErrno.NOTSUP, "exec cannot stage TTY descriptors")
+    if (source.ttyImage === undefined)
+      throw new ProcessError(ProcessErrno.SRCH, "exec source image is not registered")
+    return this.tty.retainTransfer(source.ttyImage, endpointId)
+  }
+
+  async publish(transport: WorkerProcessTransport): Promise<void> {
+    const successor = this.successors.get(transport)
+    if (!successor) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
+    await successor.publish()
   }
 
   /**
@@ -225,15 +319,101 @@ export class ExecStaging {
   }
 
   /** Close the successor references already retained; borrowed tokens discard as no-ops. */
-  private release(tokens: readonly unknown[]): void {
+  private release(tokens: readonly unknown[], transfers: Set<number> | undefined): void {
     const codec = this.descriptors.discard()
     for (const token of tokens) {
+      if (isWorkerTtyDescriptorToken(token) && token.transferId !== undefined) {
+        if (transfers?.delete(token.transferId)) this.tty?.releaseTransfer(token.transferId)
+        continue
+      }
       try {
         codec.discard(token)
       } catch {
         // A token this page cannot discard holds nothing the successor retained.
       }
     }
+  }
+}
+
+/**
+ * What the kernel checks at admission: the descriptions the successor keeps as kernel slots, and
+ * the kernel slot each page stream came from.
+ */
+function execSelection(
+  transport: WorkerProcessTransport,
+  described: readonly unknown[],
+): { selection: ExecSelection; keptReferences: number[]; bindsBeforeSeal: boolean } {
+  const fds: number[] = []
+  const expectedIncarnations: number[] = []
+  const keptReferences: number[] = []
+  for (let reference = 0; reference < described.length; reference++) {
+    const token = described[reference]
+    if (isKeptKernelSlot(token)) {
+      fds.push(token.kernelFd)
+      expectedIncarnations.push(token.slotIncarnation ?? 0)
+      keptReferences.push(reference)
+    } else if (claimsKernelSlot(token)) {
+      throw new ProcessError(ProcessErrno.INVAL, "exec kernel descriptor is malformed")
+    }
+  }
+  const targets = slotTargets(transport.bindings, keptReferences)
+  const streams = streamSources(transport.bindings, described)
+  if (transport.exactDescriptors) {
+    const selection = { fds, expectedIncarnations, targets, streams }
+    return { selection, keptReferences, bindsBeforeSeal: false }
+  }
+  const sources = streams.map(({ fd, incarnation }) => ({ fd, incarnation }))
+  return {
+    selection: {
+      fds,
+      expectedIncarnations,
+      targets,
+      ...(sources.length > 0 ? { streamSources: sources } : {}),
+    },
+    keptReferences,
+    // An explicit exec checks its sources once while a refusal can still reach the caller.
+    bindsBeforeSeal: fds.length + sources.length > 0,
+  }
+}
+
+/**
+ * The page streams the sender exported from a kernel slot, each with that slot's identity. A
+ * stream with no kernel slot names nothing the kernel could check, so it is left out.
+ */
+function streamSources(
+  bindings: readonly WorkerDescriptorBinding[],
+  described: readonly unknown[],
+): ExecStream[] {
+  return bindings.flatMap(({ reference, sourceSlot }) => {
+    if (sourceSlot === undefined || isKeptKernelSlot(described[reference])) return []
+    const { fd, incarnation } = checkedSourceSlot(sourceSlot)
+    return [{ fd, incarnation, reference }]
+  })
+}
+
+/** The sender wrote it: a page check refuses a malformed one before the kernel sees it. */
+function checkedSourceSlot(slot: SourceSlot): SourceSlot {
+  if (typeof slot !== "object" || slot === null)
+    throw new ProcessError(ProcessErrno.INVAL, "exec stream source is malformed")
+  if (!isSlotNumber(slot.fd) || !isSlotNumber(slot.incarnation))
+    throw new ProcessError(ProcessErrno.INVAL, "exec stream source is malformed")
+  return { fd: slot.fd, incarnation: slot.incarnation }
+}
+
+function isSlotNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff
+}
+
+/** A described terminal end with no transfer yet: only the page names the one it retains. */
+function untransferredTerminal(token: WorkerTtyDescriptorToken): WorkerTtyDescriptorToken {
+  return {
+    kind: token.kind,
+    slot: token.slot,
+    generation: token.generation,
+    endpointId: token.endpointId,
+    role: token.role,
+    ...(token.viaCtty ? { viaCtty: true } : {}),
+    fdflags: token.fdflags,
   }
 }
 
@@ -260,7 +440,7 @@ function claimsKernelSlot(token: unknown): boolean {
 
 function snapshotToken(
   slot: ExecSlot,
-  resource: Exclude<ExecSlot["resource"], number>,
+  resource: Exclude<ExecSlot["resource"], number | ExecEndpoint>,
   prior: unknown,
 ): unknown {
   if (resource === NodeKinds.SOCKET || resource === ResourceKind.ENDPOINT)

@@ -224,6 +224,7 @@ export const KernelRequestType = objectFreeze({
   SET_TTY_TABLE: "setTtyTable",
   SET_PROCESS_DIRECTORY: "setProcessDirectory",
   EXIT_PROCESS: "exitProcess",
+  RETIRE_CONTEXT: "retireContext",
   RESERVE_EXEC: "reserveExec",
   POPULATE_EXEC: "populateExec",
   ATTACH_SPAWNED_LANE: "attachSpawnedLane",
@@ -365,6 +366,12 @@ export type KernelWorkerRequest =
       readonly type: typeof KernelRequestType.SET_TTY_TABLE
       readonly contextKey: ContextKey
       readonly buffer: SharedArrayBuffer | null
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.RETIRE_CONTEXT
+      readonly contextKey: ContextKey
+      readonly successor: ContextKey
     }
   | {
       readonly id: number

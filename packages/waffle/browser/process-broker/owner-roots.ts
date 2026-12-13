@@ -1,3 +1,4 @@
+import type { TtySourceImage } from "./exec-staging.js"
 import { bytes } from "../../memory/reservations.js"
 import { controlLoad } from "../../proc/control.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.ts"
@@ -370,17 +371,34 @@ export class OwnerRoots {
     }
   }
 
-  async commitExec(pid: number, generation: number): Promise<number> {
+  private execSource(pid: number) {
     const transport = this.broker.transportFor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec process is gone")
     const root = this.roots.get(workerProcessState(transport).rootPid)
     if (!root) throw new ProcessError(ProcessErrno.SRCH, "process owner root is retired")
+    return { root, transport }
+  }
+
+  sealExec(pid: number, generation: number, key: number): Promise<void> {
+    const { root, transport } = this.execSource(pid)
+    return this.host.sealExec(root.key, transport.slot, pid, generation, key)
+  }
+
+  async commitExec(pid: number, generation: number, guest: boolean): Promise<number> {
+    const { root, transport } = this.execSource(pid)
     // The bound transport is still the source's until the successor installs after this commit;
     // the exec staged the successor's identity into its own transport.
     const staged = this.broker.execSuccessorFor(pid)
     if (!staged) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
     const successor = filesystemIdentity(staged).contextKey
-    const fatal = await this.host.commitExec(root.key, transport.slot, pid, generation, successor)
+    const fatal = await this.host.commitExec(
+      root.key,
+      transport.slot,
+      pid,
+      generation,
+      successor,
+      guest,
+    )
     if (fatal) this.broker.revokeFatal(pid, workerProcessDirectoryId(transport))
     return fatal
   }
@@ -847,16 +865,12 @@ export class OwnerRoots {
   /** Build exec TTY transfer hooks bound to `images` for `ExecStaging`. */
   execTtyHooks(images: () => { ownerImageKey(pid: number): number | undefined }) {
     return {
-      retainTransfer: (source: WorkerProcessTransport, endpointId: number) => {
-        const state = workerProcessState(source)
-        const imageKey = images().ownerImageKey(source.pid) ?? this.imageKey(source.pid)
-        if (imageKey === undefined) {
-          return Promise.reject(
-            new ProcessError(ProcessErrno.SRCH, "exec source image is not registered"),
-          )
-        }
-        return this.retainTtyTransfer(state.rootPid, imageKey, endpointId)
+      sourceImage: (source: WorkerProcessTransport) => {
+        const key = images().ownerImageKey(source.pid) ?? this.imageKey(source.pid)
+        return key === undefined ? undefined : { rootPid: workerProcessState(source).rootPid, key }
       },
+      retainTransfer: (image: TtySourceImage, endpointId: number) =>
+        this.retainTtyTransfer(image.rootPid, image.key, endpointId),
       releaseTransfer: (transferId: number) => this.releaseTtyTransfer(transferId),
     }
   }

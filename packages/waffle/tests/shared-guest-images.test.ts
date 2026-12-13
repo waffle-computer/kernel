@@ -21,7 +21,6 @@ import { SharedGuestFenceOrderError } from "../memory/shared-guest.js"
 // T-I5, ledger half: a threaded process's shared backing retires on its images' witnesses only.
 
 const owner = { directory: "images-test-directory", pid: 4, generation: 1 }
-const exit = { kind: "exited", code: 0, status: 0 } as const
 const shape = {
   initialPages: pages(17),
   actualMaximumPages: pages(512),
@@ -159,7 +158,7 @@ test("an images fence before every image began stopping is refused and changes n
   const sibling = launchImage(runtime, backing, 2)
   const unposted = backing.alias(3)
   const unpostedTicket = runtime.admit(imagePlan(unposted))
-  backing.seal(exit)
+  backing.seal()
   await main.alias.stop(stopsAtOnce)
   const fence = () => backing.fence({ kind: "images", revoked: Promise.resolve() })
   // The sibling is still mapped and nothing has asked it to stop.
@@ -181,7 +180,7 @@ test("one disposal deadline covers all outstanding retirements and never proves 
   const runtime = open(ledger)
   const backing = runtime.sharedGuests.create({ owner, ...shape })
   const main = launchImage(runtime, backing, 1)
-  backing.seal(exit)
+  backing.seal()
   const close = Promise.withResolvers<void>()
   const stopping = main.alias.stop({ ...stopsAtOnce, terminate: () => close.promise })
   const fence = backing.fence({ kind: "images", revoked: Promise.resolve() })
@@ -226,7 +225,7 @@ test("an image stop that fails under the fence keeps the whole backing as debt",
   const backing = runtime.sharedGuests.create({ owner, ...shape })
   const main = launchImage(runtime, backing, 1)
   const sibling = launchImage(runtime, backing, 2)
-  backing.seal(exit)
+  backing.seal()
   await main.alias.stop(stopsAtOnce)
   const idle = Promise.withResolvers<void>()
   const stuck: SharedGuestStop = {
@@ -265,7 +264,7 @@ test("a filesystem revocation that fails to settle keeps the backing as debt", a
   const runtime = open(ledger)
   const backing = runtime.sharedGuests.create({ owner, ...shape })
   const main = launchImage(runtime, backing, 1)
-  backing.seal(exit)
+  backing.seal()
   await main.alias.stop(stopsAtOnce)
   // An external filesystem may still complete a claimed request into guest memory.
   const revoked = Promise.reject(new Error("filesystem lane did not settle"))
@@ -285,7 +284,7 @@ test("the fence joins the revoke settlement and in-flight stops, then retires to
   const sibling = launchImage(runtime, backing, 2)
   const unposted = backing.alias(3)
   runtime.admit(imagePlan(unposted)).abort()
-  backing.seal(exit)
+  backing.seal()
   const revoke = Promise.withResolvers<void>()
   const idle = Promise.withResolvers<void>()
   await main.alias.stop(stopsAtOnce)

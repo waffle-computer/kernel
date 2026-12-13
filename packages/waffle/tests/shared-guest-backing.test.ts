@@ -29,7 +29,6 @@ const WORKER_REPLIES = 6
 setDefaultTimeout(testCap(WORKER_REPLIES))
 
 const owner = { directory: "ledger-test-directory", pid: 1, generation: 1 }
-const exit = { kind: "exited", code: 0, status: 0 } as const
 const heapBytes = 512 * PAGE_BYTES
 const workerBytes = CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES
 const platform = declareSharedMemoryPlatform({
@@ -160,7 +159,7 @@ test("L1 native initial 17 grows to 512 under one 32 MiB charge and initial-firs
   // Its control grant state went only to the stopped Worker, so the stop returns it too.
   expect(runtime.snapshot().reservedBytes).toBe(heapBytes + 2 * workerBytes)
   expect(runtime.snapshot().sharedGuests[0]?.aliases.transferred).toBe(2)
-  backing.seal(exit)
+  backing.seal()
   await first.stop(firstWorker.lifecycle)
   await second.stop(secondWorker.lifecycle)
   await imagesFence(backing)
@@ -174,7 +173,7 @@ test("L3 kill before transfer cancels reserved admission, never a launched possi
   const initial = backing.alias(1)
   const ticket = runtime.admit(plan(initial))
   expect(() => runtime.admit(plan(initial))).toThrow("already admitted")
-  backing.seal(exit)
+  backing.seal()
   expect(() => initial.transfer()).toThrow("sealed")
   ticket.abort()
   initial.abortBeforeTransfer()
@@ -222,7 +221,7 @@ test("L4 a failed stop retains the heap once plus independent Worker-control deb
     siblingWorker.running.controlAllocated,
   )
   allocate(16)
-  backing.seal(exit)
+  backing.seal()
   const stopped = initial.stop({
     ...initialWorker.lifecycle,
     async terminate() {
@@ -418,7 +417,7 @@ test("a failed image and unfinished runtime disposal never become release", asyn
   const { ledger, runtime, backing } = setup()
   const initial = backing.alias(1)
   const worker = await launched(runtime, initial)
-  backing.seal(exit)
+  backing.seal()
   initial.failed(new Error("transfer outcome unknown"))
   expect(runtime.snapshot().sharedGuests[0]?.aliases).toMatchObject({ retained: 1 })
   expect(backing.retire().kind).toBe("debt")
@@ -445,7 +444,7 @@ test("successful stop is cached before reentrant hooks and no-entry Workers can 
   const worker = new Worker(workerSource, { eval: true })
   workers.add(worker)
   ticket.launched()
-  backing.seal(exit)
+  backing.seal()
   let stops = 0
   const lifecycle: SharedGuestStop = {
     async idle() {
@@ -519,7 +518,7 @@ async function retireWithCapturedBuffers(
   const worker = await launched(runtime, initial)
   const siblingWorker = await launched(runtime, sibling)
   worker.memory.grow(1)
-  backing.seal(exit)
+  backing.seal()
   await initial.stop(worker.lifecycle)
   await sibling.stop(siblingWorker.lifecycle)
   await imagesFence(backing)
@@ -539,7 +538,7 @@ test("failure recording the final grown buffer retains the same heap debt withou
   const initialWorker = await launched(runtime, initial)
   const siblingWorker = await launched(runtime, sibling)
   siblingWorker.memory.grow(1)
-  backing.seal(exit)
+  backing.seal()
   await initial.stop(initialWorker.lifecycle)
   await sibling.stop(siblingWorker.lifecycle)
   await imagesFence(backing)
@@ -603,7 +602,7 @@ test("an unposted exec backing retires its identity independently of its collect
   const retry = () => runtime.sharedGuests.create({ owner, ...shape })
   expect(retry).toThrow("incarnation already owns")
   ticket.abort()
-  backing.seal(exit)
+  backing.seal()
   await backing.fence({ kind: "no-agent" })
   expect(retry).toThrow("incarnation already owns")
   expect(backing.retire().kind).toBe("awaiting-collection")

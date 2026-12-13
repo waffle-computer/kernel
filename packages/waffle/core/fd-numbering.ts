@@ -25,6 +25,12 @@ export interface SlotTargetBinding {
   readonly reference: number
 }
 
+/** A kernel slot by number and incarnation, so a slot replaced since never stands in for it. */
+export interface SourceSlot {
+  readonly fd: number
+  readonly incarnation: number
+}
+
 /**
  * The fd each cloned kernel description lands at in a new process: the first binding that names
  * it, so its kernel slot number is already its descriptor number. Every clone must be named: a

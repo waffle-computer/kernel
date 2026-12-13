@@ -1,6 +1,6 @@
 import { selectForClone } from "./fd-selection.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK, FDFLAG_SYNC } from "../../core/fd-flags.js"
-import { FIRST_PREOPEN_FD, type SlotTargetBinding } from "../../core/fd-numbering.js"
+import { FIRST_PREOPEN_FD, type SourceSlot } from "../../core/fd-numbering.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -8,6 +8,7 @@ import type { SlotGrant } from "./grant.js"
 import {
   MAX_OPEN_FDS_PER_PROCESS,
   OfdResourceKind,
+  type CanonicalOfdResource,
   type ProcessFdEntry,
   type ProcessFdTable,
 } from "./ofd.js"
@@ -19,16 +20,39 @@ export interface ExecSelection {
   readonly expectedIncarnations?: readonly number[]
   readonly targets?: readonly number[]
   /** Present for exact exec, even with no streams. Explicit exec instead uses the listed targets. */
-  readonly streams?: readonly SlotTargetBinding[]
+  readonly streams?: readonly ExecStream[]
+  /**
+   * The kernel slots an explicit exec's page streams came from. The bind checks each is still
+   * the slot the sender exported, as it checks the descriptions it clones.
+   */
+  readonly streamSources?: readonly SourceSlot[]
+}
+
+/** A page stream the sender exported from one kernel slot, by the index of its token. */
+export interface ExecStream extends SourceSlot {
+  readonly reference: number
 }
 
 type SlotResource = "file" | "directory" | "socket" | typeof ENDPOINT_RESOURCE
 
+/**
+ * A terminal or device end no page stream described, such as one a sibling opened while the
+ * executable resolved. The page gives the successor its own reference to it. Slots that share
+ * one description carry the same `description` index.
+ */
+export type ExecEndpoint = Extract<
+  CanonicalOfdResource,
+  { readonly kind: typeof OfdResourceKind.TTY | typeof OfdResourceKind.DEVICE }
+> & { readonly description: number }
+
 export interface ExecSlot {
   readonly fd: number
   readonly grant: SlotGrant
-  /** A page-held stream's reference, or the kind of the slot the kernel cloned. */
-  readonly resource: SlotResource | number
+  /**
+   * A page-held stream's reference, the kind of the slot the kernel cloned, or an undescribed
+   * terminal or device end.
+   */
+  readonly resource: SlotResource | number | ExecEndpoint
   /** Index of a still-current description, for optional directory cursor metadata. */
   readonly described?: number
   readonly fdflags?: number
@@ -44,6 +68,7 @@ export class ExecReservation {
   private readonly streams = new Map<bigint, number>()
   private readonly described = new Map<bigint, number>()
   private readonly selected: readonly ProcessFdEntry[]
+  private readonly streamSources: readonly ProcessFdEntry[]
   private readonly exact: boolean
   private consumed = false
   readonly targets: readonly number[]
@@ -56,12 +81,16 @@ export class ExecReservation {
     this.selected = entries
     this.targets = targets
     this.exact = selection.streams !== undefined
+    this.streamSources = (selection.streamSources ?? []).map((slot) => currentSlot(source, slot))
     this.checkCapacity(MAX_OPEN_FDS_PER_PROCESS)
     if (!selection.streams) return
     for (const [index, entry] of entries.entries()) this.described.set(entry.ofd.id, index)
-    for (const { fd, reference } of selection.streams) {
-      const entry = source.fds.require(fd)
-      this.streams.set(entry.ofd.id, reference)
+    // A slot closed or replaced since the export no longer holds the stream; the snapshot
+    // describes whatever it holds now.
+    for (const stream of selection.streams) {
+      const entry = source.fds.get(stream.fd)
+      if (entry?.slotIncarnation === stream.incarnation)
+        this.streams.set(entry.ofd.id, stream.reference)
     }
   }
 
@@ -78,7 +107,7 @@ export class ExecReservation {
   /** Only the pipe reservations are needed now. No descriptor or cwd is frozen here. */
   reserve(child: FsContext): Promise<void> {
     const entries = this.exact
-      ? this.exactEntries().filter((entry) => typeof this.resource(entry) !== "number")
+      ? this.exactEntries().filter((entry) => clonesSlot(this.resource(entry)))
       : this.selected
     return this.source.fds.inheritHolds(child.fds, child.taskPid, undefined, entries)
   }
@@ -88,18 +117,27 @@ export class ExecReservation {
     if (this.consumed) throw new VfsErrnoError(Errno.ESRCH, "Exec reservation already consumed")
     this.consumed = true
     if (this.exact) return this.populateExact(child)
-    for (const [index, entry] of this.selected.entries()) {
+    for (const entry of this.selected.concat(this.streamSources)) {
       if (this.source.fds.get(entry.fd) !== entry)
         throw new VfsErrnoError(Errno.EBADF, "Explicit exec source was replaced")
-      cloneSlot(child, entry, this.targets[index]!)
     }
+    for (const [index, entry] of this.selected.entries())
+      cloneSlot(child, entry, this.targets[index]!)
+  }
+
+  /** Keep the explicit source slots by identity until the predecessor releases its locks. */
+  explicitEntries(): ReadonlySet<ProcessFdEntry> {
+    return new Set(this.selected)
   }
 
   private exactEntries(): ProcessFdEntry[] {
     return this.source.fds.listEntries().filter((entry) => !entry.cloexec)
   }
 
-  private resource(entry: ProcessFdEntry): SlotResource | number {
+  private resource(
+    entry: ProcessFdEntry,
+    endpoints?: Map<bigint, ExecEndpoint>,
+  ): SlotResource | number | ExecEndpoint {
     const resource = entry.ofd.resource
     if (resource.kind === OfdResourceKind.VFS)
       return resource.file.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
@@ -107,31 +145,24 @@ export class ExecReservation {
     const reference = this.streams.get(entry.ofd.id)
     if (reference !== undefined) return reference
     if (this.source.fds.relaysBySlot(entry.ofd)) return ENDPOINT_RESOURCE
-    throw new VfsErrnoError(Errno.ENOTSUP, "Exec cannot inherit this endpoint")
+    return undescribedEndpoint(entry, resource, endpoints)
   }
 
   private populateExact(child: ProcessFdTable): ExecSlot[] {
     const entries = this.exactEntries()
-    const occupied = new Set(entries.map((entry) => entry.fd))
-    let free = FIRST_PREOPEN_FD
+    const place = preopenPlacement(entries)
+    const endpoints = new Map<bigint, ExecEndpoint>()
     const slots: ExecSlot[] = []
     for (const entry of entries) {
-      let fd = entry.fd
-      if (entry.grant.preopen !== undefined) {
-        while (free < fd && occupied.has(free)) free++
-        if (free < fd) {
-          occupied.delete(fd)
-          fd = free++
-        }
-      }
-      const resource = this.resource(entry)
-      if (typeof resource !== "number") cloneSlot(child, entry, fd)
+      const fd = entry.grant.preopen === undefined ? entry.fd : place(entry.fd)
+      const resource = this.resource(entry, endpoints)
+      if (clonesSlot(resource)) cloneSlot(child, entry, fd)
       slots.push({
         fd,
         grant: entry.grant,
         resource,
         described: this.described.get(entry.ofd.id),
-        fdflags: fileFlags(entry),
+        fdflags: typeof resource === "object" ? endpointFlags(entry) : fileFlags(entry),
       })
     }
     slots.sort((a, b) => a.fd - b.fd)
@@ -139,8 +170,53 @@ export class ExecReservation {
   }
 }
 
+/** The slot the sender exported a stream from, while it is still that slot. */
+function currentSlot(source: FsContext, slot: SourceSlot): ProcessFdEntry {
+  const entry = source.fds.get(slot.fd)
+  if (entry?.slotIncarnation !== slot.incarnation)
+    throw new VfsErrnoError(Errno.EBADF, `Descriptor ${slot.fd} slot incarnation mismatch`)
+  return entry
+}
+
+/** Compact surviving preopens in descriptor order without moving ordinary descriptors. */
+function preopenPlacement(entries: readonly ProcessFdEntry[]) {
+  const occupied = new Set(entries.map((entry) => entry.fd))
+  let free = FIRST_PREOPEN_FD
+  return (fd: number) => {
+    while (free < fd && occupied.has(free)) free++
+    if (free >= fd) return fd
+    occupied.delete(fd)
+    return free++
+  }
+}
+
+/** Whether the successor's table takes the kernel's own clone of the source slot. */
+function clonesSlot(resource: SlotResource | number | ExecEndpoint): resource is SlotResource {
+  return typeof resource === "string"
+}
+
+/** One identity per description, so aliases opened during the window stay aliases. */
+function undescribedEndpoint(
+  entry: ProcessFdEntry,
+  resource: CanonicalOfdResource,
+  endpoints: Map<bigint, ExecEndpoint> | undefined,
+): ExecEndpoint {
+  if (resource.kind !== OfdResourceKind.TTY && resource.kind !== OfdResourceKind.DEVICE)
+    throw new VfsErrnoError(Errno.ENOTSUP, "Exec cannot inherit this endpoint")
+  const known = endpoints?.get(entry.ofd.id)
+  if (known) return known
+  const endpoint = { ...resource, description: endpoints?.size ?? 0 }
+  endpoints?.set(entry.ofd.id, endpoint)
+  return endpoint
+}
+
 function cloneSlot(child: ProcessFdTable, entry: ProcessFdEntry, fd: number): void {
   child.installAt(fd, entry.ofd, { retain: true, rights: entry.rights, grant: entry.grant })
+}
+
+/** The description's status flags as the kernel records them. */
+function endpointFlags(entry: ProcessFdEntry): number {
+  return entry.ofd.nonBlock ? FDFLAG_NONBLOCK : 0
 }
 
 /** The guest may never have described this file, or changed its flags since then. */

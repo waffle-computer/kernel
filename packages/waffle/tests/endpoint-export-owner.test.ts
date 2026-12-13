@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
 import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { SUCCESS } from "../core/control/errno.js"
 import { RIGHT_FD_READ } from "../core/rights.js"
+import { SyntheticKind } from "../core/synthetic-names.js"
 import { FT_CHAR } from "../core/wasi/preview1-flags.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import {
@@ -9,10 +11,16 @@ import {
   isEndpointKernelFdToken,
 } from "../proc/filesystem-codec.js"
 import { joinSpawnResources, type CommittedResource } from "../proc/owner/attachment.js"
+import { exportLegacyBindings } from "../proc/owner/exact-bindings.js"
 import { LaneKernel } from "../proc/owner/kernel-lane.js"
 import type { OwnerSpawnPlan } from "../proc/owner/worker-transport.js"
-import { createWorkerProcessTransport, type WorkerDescriptorCodec } from "../proc/worker-client.js"
-import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import {
+  createWorkerProcessTransport,
+  type WorkerDescriptorCodec,
+  type WorkerProcessTransport,
+} from "../proc/worker-client.js"
+import { ProcessErrno } from "../proc/types.js"
+import { createWorkerPipeCodec, WorkerPipeBroker } from "../proc/worker-pipes.js"
 import type { VfsIdentity } from "../vfs/runtime-bridge.js"
 import { createTestOwnerHarness } from "./fixtures/owner-spawn-harness.js"
 import {
@@ -217,7 +225,7 @@ test(
           () => true,
         )
         await staged.populate()
-        staging.publish(successor)
+        await staging.publish(successor)
         const image = await launchedLane(
           lanes,
           (successor.data as { readonly filesystem: VfsIdentity }).filesystem,
@@ -262,7 +270,7 @@ async function execDevice(lanes: RelayLanes, exactDescriptors: boolean) {
       () => true,
     )
     await stage.populate()
-    staging.publish(successor)
+    await staging.publish(successor)
     expect(successor.bindings.map(({ fd }) => fd)).toContain(target)
     const image = await launchedLane(
       lanes,
@@ -286,6 +294,89 @@ for (const exact of [true, false]) {
     async () => {
       await withRelayLanes(async (lanes) => {
         expect(await execDevice(lanes, exact)).toMatchObject({ errno: SUCCESS, filetype: FT_CHAR })
+      })
+    },
+    TEST_CAP_MS,
+  )
+}
+
+const SourceChange = {
+  KEPT: "kept",
+  DURING_LOOKUP: "during lookup",
+  BEFORE_RESERVE: "before reserve",
+} as const
+type SourceChange = (typeof SourceChange)[keyof typeof SourceChange]
+
+/**
+ * Lane A maps /dev/null to another fd in an explicit exec, and another thread may move /dev/zero
+ * over the source. The page carries /dev/null as a stream, not a kernel clone, so the bind before
+ * the seal checks the source is still the slot lane A exported: a replaced one fails EBADF while
+ * the caller can still take the error.
+ */
+async function execMappedDevice(lanes: RelayLanes, change: SourceChange) {
+  const { a, sharedFs, identity } = lanes
+  for (const fd of [0, 1, 2]) expect(a.call("fd_close", fd)).toBe(SUCCESS)
+  const codec = createRuntimeTerminalCodec({
+    descriptors: a.wasi.descriptors,
+    fallback: createWorkerPipeCodec({ fallback: createFilesystemDescriptorCodec(a.fs) }),
+  })
+  const source = createWorkerProcessTransport({ pid: SOURCE_PID, job: 1, cwd: "/" })
+  const successor: WorkerProcessTransport = {
+    ...source,
+    generation: source.generation + 1,
+    bindings: [],
+    resources: [],
+  }
+  const device = openLane(a, "dev/null", { rights: RIGHT_FD_READ })
+  expect(device.errno).toBe(SUCCESS)
+  const fds = [{ parent: device.fd, child: SINK_FD }]
+  exportLegacyBindings(successor, { fds }, [a.wasi.descriptors.get(device.fd)!], new Map(), codec)
+  const described = successor.resources
+  expect(described).toEqual([{ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 }])
+  const replace = () => {
+    const fresh = openLane(a, "dev/zero", { rights: RIGHT_FD_READ })
+    expect(a.wasi.descriptors.renumber(fresh.fd, device.fd)).toBe(true)
+  }
+  const pipes = new WorkerPipeBroker()
+  const staging = new ExecStaging(sharedFs, pipes, { discard: () => codec })
+  try {
+    if (change === SourceChange.BEFORE_RESERVE) replace()
+    const stage = await staging.reserve(
+      successor,
+      { ...source, data: { filesystem: identity } },
+      described,
+      () => true,
+    )
+    expect(stage.bindsBeforeSeal).toBe(true)
+    if (change === SourceChange.DURING_LOOKUP) replace()
+    await stage.populate()
+    return successor.bindings.map(({ fd }) => fd)
+  } finally {
+    await staging.discard(successor)
+    pipes.dispose()
+  }
+}
+
+test(
+  "explicit exec binds a mapped device whose source slot is unchanged",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      expect(await execMappedDevice(lanes, SourceChange.KEPT)).toEqual([SINK_FD])
+    })
+  },
+  TEST_CAP_MS,
+)
+
+for (const change of [SourceChange.DURING_LOOKUP, SourceChange.BEFORE_RESERVE]) {
+  test(
+    `explicit exec refuses a mapped device whose source slot was replaced ${change} with EBADF`,
+    async () => {
+      await withRelayLanes(async (lanes) => {
+        const refusal = await execMappedDevice(lanes, change).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        expect(refusal).toMatchObject({ errno: ProcessErrno.BADF })
       })
     },
     TEST_CAP_MS,

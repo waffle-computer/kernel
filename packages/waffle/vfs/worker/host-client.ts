@@ -758,6 +758,14 @@ export class VfsWorkerHostClient {
     return this.call({ type: KernelRequestType.ROLLBACK_PROCESS_CWD, txId }) as Promise<void>
   }
 
+  retireContext(contextKey: ContextKey, successor: ContextKey): Promise<void> {
+    return this.call({
+      type: KernelRequestType.RETIRE_CONTEXT,
+      contextKey,
+      successor,
+    }) as Promise<void>
+  }
+
   exitProcess(contextKey: ContextKey, retiresChildContextKey?: ContextKey): Promise<void> {
     return this.call({
       type: KernelRequestType.EXIT_PROCESS,

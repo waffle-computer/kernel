@@ -2,7 +2,7 @@
 // (core/synthetic-files.ts), so this realm builds it locally; only the open description's offset
 // is shared, and the kernel serves it from the opener's cell (`ENDPOINT_IO`).
 import { EBADF } from "../control/errno.js"
-import { markUnmappableEndpoint } from "../descriptor-adopt.js"
+import { markUnmappableEndpoint, UnmappableEndpoint } from "../descriptor-adopt.js"
 import type { DescriptorTable, Stream } from "../descriptors.js"
 import { createSyntheticFile } from "../devices.js"
 import type { AdoptedSlot, FileHandle } from "../filesystem.js"
@@ -51,7 +51,8 @@ class RelayedCursor implements VirtualCursor {
 /**
  * One binding's view of the synthetic file: its own slot names the description to the kernel, so
  * every operation is authorized against the grant of the descriptor the guest named, a dup's
- * included (`withHandle`). Only the kernel reaches the offset, so exec and spawn cannot carry it.
+ * included (`withHandle`). Only the kernel reaches the offset, so spawn and an explicit exec cannot
+ * carry it; an exact exec's snapshot does.
  */
 function relayedSyntheticFile(
   file: SyntheticFileName,
@@ -64,7 +65,7 @@ function relayedSyntheticFile(
     kernelHandle: handle,
     withHandle: (next) => relayedSyntheticFile(file, text, next, relay),
   }
-  return markUnmappableEndpoint(stream)
+  return markUnmappableEndpoint(stream, UnmappableEndpoint.SNAPSHOT)
 }
 
 /**

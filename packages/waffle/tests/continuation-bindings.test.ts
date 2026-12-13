@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
 import { SUCCESS } from "../core/control/errno.js"
-import { DescriptorTable, type Stream } from "../core/descriptors.js"
+import { DescriptorTable, descriptorSlotIncarnation, type Stream } from "../core/descriptors.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE, RIGHT_PATH_OPEN } from "../core/rights.js"
 import {
   RowPublishKind,
@@ -169,9 +169,13 @@ function checkInstalled(parent: DescriptorTable, child: DescriptorTable, chunks:
 
 async function checkNextExec(lanes: RelayLanes, identity: VfsIdentity, child: DescriptorTable) {
   const { entries } = prepareExactExec(child)
-  const streams = entries.flatMap(({ fd, descriptor }, reference) =>
-    descriptor.resource.kind === "terminal" ? [{ fd, reference }] : [],
-  )
+  const streams = entries.flatMap(({ fd, descriptor }, reference) => {
+    const incarnation = descriptorSlotIncarnation(descriptor)
+    return descriptor.resource.kind === "terminal" && incarnation
+      ? [{ fd, reference, incarnation }]
+      : []
+  })
+  expect(streams.length).toBeGreaterThan(0)
   const successor = await lanes.sharedFs.reserveSuccessor(identity, { fds: [], streams })
   try {
     const snapshot = await successor.populate()

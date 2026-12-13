@@ -1,4 +1,4 @@
-import { markUnmappableEndpoint } from "../../core/descriptor-adopt.js"
+import { markUnmappableEndpoint, UnmappableEndpoint } from "../../core/descriptor-adopt.js"
 import type { DescriptorTable, Stream } from "../../core/descriptors.js"
 import type { AdoptedSlot } from "../../core/filesystem.js"
 import { SlotKind } from "../../core/slot-kind.js"
@@ -40,9 +40,10 @@ function relayedTerminal(slot: AdoptedSlot, tty: RelayedTerminalTransport): Stre
 }
 
 /**
- * Its fdflags are this lane's own, as a relayed pipe end's are, and exec and spawn cannot carry it
- * yet: only the owner reaches the endpoint by the process's hold.
+ * Its fdflags are this lane's own, as a relayed pipe end's are. Only the owner reaches the endpoint
+ * by the process's hold, so spawn and an explicit exec cannot carry it; an exact exec's snapshot
+ * does.
  */
 function endpoint(view: TtyEndpoint): TtyEndpoint {
-  return markUnmappableEndpoint(view)
+  return markUnmappableEndpoint(view, UnmappableEndpoint.SNAPSHOT)
 }

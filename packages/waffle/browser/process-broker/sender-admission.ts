@@ -21,7 +21,7 @@ import {
   type ExecAccessBroker,
 } from "../../proc/exec-access.js"
 import type { ExecutableRegistry } from "../../proc/registry.js"
-import type { ProcessTable } from "../../proc/table.js"
+import type { ExecCaller, ProcessTable } from "../../proc/table.js"
 import type { WorkerProcessBroker } from "../../proc/worker-broker.js"
 import {
   workerProcessDirectoryId,
@@ -101,7 +101,14 @@ export class SenderAdmission {
   authorize(
     message: WorkerProcessMessage,
     senderPid: number,
-  ): { transport: WorkerProcessTransport | undefined; result: ProcessExit | null } | undefined {
+    caller?: ExecCaller,
+  ):
+    | {
+        caller?: ExecCaller
+        transport: WorkerProcessTransport | undefined
+        result: ProcessExit | null
+      }
+    | undefined {
     const sender = this.transport.getIdentity(senderPid)
     const consumingReceipt =
       message.operation === ProcOperation.REAP_JOB ||
@@ -131,7 +138,11 @@ export class SenderAdmission {
       this.rejectMessage(message, senderPid)
       return
     }
-    return { transport: sender, result }
+    if (caller && sender?.generation !== caller.generation) {
+      this.rejectMessage(message, senderPid)
+      return
+    }
+    return { transport: sender, result, caller }
   }
 
   private retainedSenderNotice(message: WorkerProcessMessage, senderPid: number): boolean {

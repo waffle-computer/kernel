@@ -66,7 +66,7 @@ function replaceAtRead(lanes: RelayLanes, source: number, target: number): ReadR
     client.invokeSync = invoke
     Atomics.store(control, RelayControl.INTERRUPT, 0)
     sibling.dispose()
-    sharedFs.detachSibling(sibling.connection)
+    void sharedFs.detachLane(sibling.connection)
   }
 }
 

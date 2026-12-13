@@ -143,7 +143,6 @@ import {
   fdLock,
   pollOneoff,
   releasePosixHandle,
-  releaseUninheritedPosixLocks,
   watchNext,
   watchOpen,
   watchRead,
@@ -859,11 +858,6 @@ export class Wasi {
   /** Forget guest watch ids at exit. The filesystem session's close releases subscriptions. */
   dropWatches(): void {
     this.state.watches?.drop()
-  }
-
-  /** Release POSIX locks only for descriptors not inherited across a successful execve. */
-  releaseUninheritedPosixLocks(keptFds: ReadonlySet<number>): void {
-    releaseUninheritedPosixLocks(this.state, keptFds)
   }
 
   /** Write `record` for a descriptor (docs/host-abi.md). */

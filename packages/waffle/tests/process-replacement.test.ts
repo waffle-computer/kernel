@@ -1,3 +1,5 @@
+import { ParkLaneWord, PermitState } from "../core/control/park-lane.js"
+import { GuestClose } from "./fixtures/guest-close.js"
 import { withFifoAdmission } from "./fixtures/staged-fifo.js"
 import { afterEach, expect, test, spyOn } from "bun:test"
 import {
@@ -210,7 +212,7 @@ async function fixture(
   const reaped: number[] = []
   const successors: StagedFixture[] = []
   const owners: Worker[] = []
-  class FakeWorker {
+  class FakeWorker extends GuestClose {
     onmessage: ((event: MessageEvent) => void) | null = null
     onerror: ((event: ErrorEvent) => void) | null = null
     request!: RuntimeWorkerRequest
@@ -218,6 +220,7 @@ async function fixture(
     outcome?: OutcomeWord
     stops = 0
     constructor() {
+      super()
       options.construct?.()
       workers.push(this)
     }
@@ -230,7 +233,9 @@ async function fixture(
     }
     terminate() {
       this.stops++
-      return options.stop?.()
+      const pending = options.stop?.()
+      if (pending) return pending.then(() => this.deliverClose())
+      this.deliverClose()
     }
     emit(data: unknown) {
       this.onmessage?.({ data } as MessageEvent)
@@ -301,6 +306,13 @@ async function fixture(
         async quiesce(identity) {
           await options.quiesce?.(identity)
         },
+        async revokeLane(identity) {
+          await options.quiesce?.(identity)
+        },
+        async retirePredecessor(identity) {
+          reaped.push(identity.owner)
+          reapVfsIdentity(identity)
+        },
         async reserveSuccessor(_source, { fds: keptFds }) {
           const successor: StagedFixture = {
             identity: createFilesystemIdentity(),
@@ -321,7 +333,13 @@ async function fixture(
           }
           return {
             identity: successor.identity,
-            populate: async () => undefined,
+            populate: async () => {
+              if (snapshot) {
+                snapshot.entered = true
+                await snapshot.release.promise
+              }
+              return undefined
+            },
             kernelFds: Array.from(keptFds, (_fd, index) => 100 + index),
             publish: () => {
               successor.published++
@@ -427,7 +445,11 @@ async function fixture(
     return { service, fds, host }
   }
   async function flush(sender: number) {
-    for (const message of notices.splice(0)) await broker.runtimeMessage(message, sender)
+    for (const message of notices.splice(0)) {
+      const worker = workers.findLast((entry) => entry.request.runtimeProcess?.pid === sender)
+      if (message.operation === "exec" && worker) worker.emit(message)
+      else await broker.runtimeMessage(message, sender)
+    }
     // A held launch may still be in flight; `deliverLaunch` settles it instead.
     const settling = spawned.splice(0)
     if (launches.holding) return
@@ -462,21 +484,35 @@ async function fixture(
   await supervisor.start(pid)
   supervisor.started(pid)
   let caller = client(broker.transportFor(pid)!)
+  let snapshot: { entered: boolean; release: ReturnType<typeof deferred> } | undefined
   async function stage(spec = request()) {
-    const completion = caller.service.exec(pid, spec)
-    await flush(pid)
-    await until(() => readExecCompletion(completion) !== null)
-    return readExecCompletion(completion)!
+    const barrier = { entered: false, release: deferred() }
+    snapshot = barrier
+    const record = table.require(pid)
+    try {
+      const completion = caller.service.exec(pid, spec)
+      await flush(pid)
+      await until(
+        () => readExecCompletion(completion) !== null || barrier.entered || record.revoked,
+      )
+      return readExecCompletion(completion)
+    } finally {
+      snapshot = undefined
+      barrier.release.resolve()
+    }
+  }
+  async function successorReady(count: number) {
+    await until(() => workers.length === count)
+    const park = new Int32Array(workers[count - 1]!.request.parkLane!)
+    // A Worker receives its bootstrap before its owner necessarily processed
+    // registration. A real guest waits for its new permit before issuing calls.
+    await until(() => Atomics.load(park, ParkLaneWord.PERMIT) === PermitState.GRANTED)
   }
   async function replace(spec = request()) {
     const previousCount = workers.length
-    const retiring = workers.find(
-      (worker) => worker.request.runtimeProcess?.pid === pid && worker.stops === 0,
-    )!
-    expect((await stage(spec)).result).toBe(0)
+    expect(await stage(spec)).toBeNull()
     caller.fds.dispose()
-    retiring.emit({ type: "replaced" })
-    await until(() => workers.length === previousCount + 1)
+    await successorReady(previousCount + 1)
     await supervisor.start(pid)
     // The successor's own transport claims its bootstrap, as its guest would; a successor
     // modelled as never claiming is driven through the broker's transport instead.
@@ -506,6 +542,7 @@ async function fixture(
     parent,
     contexts,
     workers,
+    successorReady,
     diagnostics,
     notices,
     groups() {
@@ -905,8 +942,7 @@ for (const completion of ["revocation", "controller-stop", "physical-stop"] as c
       if (completion === "revocation") oldContext.registerRevocation?.(completeOldImage)
       if (completion === "controller-stop")
         f.broker.registerController(f.pid, { stop: completeOldImage })
-      expect((await f.stage()).result).toBe(0)
-      f.workers[0]!.emit({ type: "replaced" })
+      expect(await f.stage()).toBeNull()
       await until(() => record.result !== null || f.workers.length === 2)
       expect(record.result).toBeNull()
       expect(f.workers).toHaveLength(2)
@@ -942,8 +978,8 @@ test("lookup failure discards staged aliases and keeps caller pipes usable", asy
         ],
       }),
     )
-    expect(failed.result).toBe(-44)
-    expect(failed.diagnostic).toContain("missing")
+    expect(failed?.result).toBe(-44)
+    expect(failed?.diagnostic).toContain("missing")
     expect(f.table.require(f.pid).image.generation).toBe(1)
     expect(writer.tryWrite([new TextEncoder().encode("live")])).toBe(4)
     const bytes = new Uint8Array(4)
@@ -1056,10 +1092,15 @@ for (const failure of ["refused", "killed", "lookup"] as const)
         waiting.resolve()
       }
       await flushing
-      await until(() => readExecCompletion(completion) !== null)
+      await until(
+        () =>
+          f.successors[0]?.rolledBack === 1 &&
+          (failure === "killed" || readExecCompletion(completion) !== null),
+      )
       // ENOENT (44) for the unregistered target.
       const errno = { refused: ProcessErrno.NOMEM, killed: ProcessErrno.SRCH, lookup: 44 }
-      expect(readExecCompletion(completion)!.result).toBe(-errno[failure])
+      if (failure === "killed") expect(readExecCompletion(completion)).toBeNull()
+      else expect(readExecCompletion(completion)!.result).toBe(-errno[failure])
       // Exactly the staged successor was released, and it never became visible.
       expect(f.successors.map((s) => [s.rolledBack, s.published])).toEqual([[1, 0]])
       expect(f.workers).toHaveLength(1)
@@ -1089,8 +1130,7 @@ test("replacement waits for captured physical stop before launching", async () =
   const stopping = deferred()
   const f = await fixture({ stop: () => stopping.promise })
   try {
-    expect((await f.stage()).result).toBe(0)
-    f.workers[0]!.emit({ type: "replaced" })
+    expect(await f.stage()).toBeNull()
     await until(() => f.workers[0]!.stops === 1)
     expect(f.workers.length).toBe(1)
     stopping.resolve()
@@ -1108,8 +1148,7 @@ for (const cancellation of ["kill", "dispose"] as const)
     const f = await fixture({ stop: () => stopping.promise })
     let disposal: Promise<void> | undefined
     try {
-      expect((await f.stage()).result).toBe(0)
-      f.workers[0]!.emit({ type: "replaced" })
+      expect(await f.stage()).toBeNull()
       await until(() => f.workers[0]!.stops === 1)
       const record = f.table.require(f.pid)
       if (cancellation === "kill") f.supervisor.kill(f.pid, 9)
@@ -1392,10 +1431,10 @@ test("a retired successor's filesystem identity is reaped without joining its se
 })
 
 for (const failure of ["worker-error", "cleanup-error"] as const)
-  test(`${failure} before replaced selects 126 and settles native return`, async () => {
+  test(`${failure} during predecessor teardown selects SIGKILL and settles native return`, async () => {
     const f = await fixture()
     try {
-      expect((await f.stage()).result).toBe(0)
+      expect(await f.stage()).toBeNull()
       const record = f.table.require(f.pid)
       if (failure === "worker-error") f.workers[0]!.error()
       else
@@ -1407,7 +1446,7 @@ for (const failure of ["worker-error", "cleanup-error"] as const)
         })
       await until(() => record.result !== null)
       await record.stopping?.complete
-      expect(record.result).toMatchObject({ kind: "exited", code: 126 })
+      expect(record.result).toMatchObject({ kind: "signaled", code: 9 })
       expect(f.workers.length).toBe(1)
       expect(f.workers[0]!.stops).toBe(1)
       expect(observeRecord(record.observation).read()).toEqual({ kind: "terminated" })
@@ -1514,16 +1553,15 @@ for (const failure of ["admission", "construction"] as const)
     const owner = (Reflect.get(f.broker, "observationOwners") as Map<number, object>).get(f.pid)!
     let admission: ReturnType<typeof spyOn> | undefined
     try {
-      expect((await f.stage()).result).toBe(0)
+      expect(await f.stage()).toBeNull()
       rejectConstruction = failure === "construction"
       if (failure === "admission")
         admission = spyOn(f.reservations, "admit").mockImplementationOnce(() => {
           throw new RangeError("successor admission refused")
         })
-      f.workers[0]!.emit({ type: "replaced" })
       await until(() => record.result !== null)
       await record.stopping?.complete
-      expect(record.result).toMatchObject({ kind: "exited", code: 126 })
+      expect(record.result).toMatchObject({ kind: "signaled", code: 9 })
       expect(f.workers.length).toBe(1)
       expect(f.workers[0]!.stops).toBe(1)
       expect(Reflect.get(owner, "consumers")).toBe(0)
@@ -1591,9 +1629,9 @@ for (const phase of ["in-flight", "resolving"] as const)
       }
       f.supervisor.kill(f.pid, 9)
       if (phase === "in-flight") await f.flush(f.pid)
-      await until(() => readExecCompletion(completion) !== null && record.result !== null)
+      await until(() => record.result !== null)
       await record.stopping?.complete
-      expect(readExecCompletion(completion)!.result).toBe(-ProcessErrno.SRCH)
+      expect(readExecCompletion(completion)).toBeNull()
       expect(record.result).toMatchObject({ kind: "signaled", code: 9 })
       // Cancelled before the page took the request, nothing was staged; cancelled while the
       // target resolved, the staged successor rolls back once and is never published.
@@ -1653,8 +1691,7 @@ test("fatal cancellation at successor launch prevents admission and construction
   const record = f.table.require(f.pid)
   try {
     cancel = () => f.supervisor.kill(f.pid, 9)
-    expect((await f.stage()).result).toBe(0)
-    f.workers[0]!.emit({ type: "replaced" })
+    expect(await f.stage()).toBeNull()
     await until(() => record.result !== null)
     await record.stopping?.complete
     expect(record.result).toMatchObject({ kind: "signaled", code: 9 })
@@ -1676,11 +1713,10 @@ test("a pre-existing physical receipt cannot certify an unproved successor launc
   const record = f.table.require(f.pid)
   const owner = (Reflect.get(f.broker, "observationOwners") as Map<number, object>).get(f.pid)!
   try {
-    expect((await f.stage()).result).toBe(0)
-    f.workers[0]!.emit({ type: "replaced" })
+    expect(await f.stage()).toBeNull()
     await until(() => record.result !== null)
     await expect(record.stopping!.complete).rejects.toBe(failure)
-    expect(record.result).toMatchObject({ kind: "exited", code: 126 })
+    expect(record.result).toMatchObject({ kind: "signaled", code: 9 })
     expect(Reflect.get(owner, "consumers")).toBe(1)
     expect(observeRecord(record.observation).read().kind).toBe("selected")
     await expect(f.broker.dispose()).rejects.toBeInstanceOf(AggregateError)
@@ -1692,7 +1728,7 @@ test("a pre-existing physical receipt cannot certify an unproved successor launc
 test("root and non-Worker callers receive ENOTSUP without changing their process", async () => {
   const f = await fixture({ hostOnly: true })
   try {
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     const completion = f.parent.service.exec(f.root.pid, request())
     await f.flush(f.root.pid)
     expect(readExecCompletion(completion)!.result).toBe(-ProcessErrno.NOTSUP)
@@ -1711,12 +1747,11 @@ test("a failed captured image stop remains charged and is never retried by final
   const owner = (Reflect.get(f.broker, "observationOwners") as Map<number, object>).get(f.pid)!
   const charged = f.reservations.snapshot().reservedBytes
   try {
-    expect((await f.stage()).result).toBe(0)
-    f.workers[0]!.emit({ type: "replaced" })
+    expect(await f.stage()).toBeNull()
     await until(() => record.result !== null)
     await expect(record.stopping!.complete).rejects.toBeInstanceOf(AggregateError)
     f.supervisor.kill(f.pid, 9)
-    expect(record.result).toMatchObject({ kind: "exited", code: 126 })
+    expect(record.result).toMatchObject({ kind: "signaled", code: 9 })
     expect(f.workers).toHaveLength(1)
     expect(f.workers[0]!.stops).toBe(1)
     expect(Reflect.get(owner, "consumers")).toBe(1)
@@ -1743,7 +1778,9 @@ test("an unclassified shared target is rejected after full module resolution", a
   try {
     // Not a member of any group the broker classified.
     child.group = {} as NonNullable<RuntimeChild["group"]>
-    expect((await f.stage(request({ executable: "unresolved" }))).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage(request({ executable: "unresolved" })))?.result).toBe(
+      -ProcessErrno.NOTSUP,
+    )
     expect(loaded).toBe(true)
     expect(f.table.require(f.pid).image.generation).toBe(1)
   } finally {
@@ -1771,9 +1808,8 @@ test("a fatal shared outcome during image stop settles without a signal notifica
   const f = await fixture({ stop: () => stopping.promise, pumpClock })
   const record = f.table.require(f.pid)
   try {
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
     pumpClock.stop()
-    f.workers[0]!.emit({ type: "replaced" })
     await until(() => f.workers[0]!.stops === 1)
     requestSignal(record, 9)
     stopping.resolve()
@@ -1803,10 +1839,10 @@ test("shared source closes joins only after target resolution and retains its na
     const earlier = f.groups().admit(90, workerProcessDirectoryId(f.root), group)
     const counters = f.broker.memoryGroups()
     loading.resolve(module)
-    expect((await attempt).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await attempt)?.result).toBe(-ProcessErrno.NOTSUP)
     expect(f.broker.memoryGroups()).toEqual(counters)
     earlier.abort()
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
+    expect(await f.stage(request({ executable: "host" }))).toBeNull()
     expect(() => f.groups().admit(91, workerProcessDirectoryId(f.root), group)).toThrow(
       ProcessError,
     )
@@ -1820,7 +1856,6 @@ test("shared source closes joins only after target resolution and retains its na
         group,
       ),
     ).toThrow(ProcessError)
-    f.workers[0]!.emit({ type: "replaced" })
     await until(() => f.workers[0]!.stops === 1)
     expect(f.broker.memoryGroupOf(f.pid)).toBe(group)
     expect(f.contexts).toHaveLength(1)
@@ -1855,7 +1890,7 @@ for (const phase of ["reserved", "retained", "launched"] as const)
     try {
       const before = f.broker.memoryGroups()
       expect(before[0]).toMatchObject({ pins: 1, published: 1 })
-      expect((await f.stage(request({ executable: "host" }))).result).toBe(-ProcessErrno.NOTSUP)
+      expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
       expect(f.broker.memoryGroups()).toEqual(before)
       expect(f.table.require(f.pid).image.generation).toBe(1)
     } finally {
@@ -1895,7 +1930,7 @@ for (const phase of ["queued", "reserved", "pending-adapter"] as const)
         starting = f.supervisor.start(sibling)
         await until(() => f.contexts.length === 2)
       }
-      expect((await f.stage(request({ executable: "host" }))).result).toBe(-ProcessErrno.NOTSUP)
+      expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
       expect(f.table.require(f.pid).image.generation).toBe(1)
       if (phase === "queued")
         for (const notice of notices) await f.broker.runtimeMessage(notice, f.root.pid)
@@ -1918,8 +1953,7 @@ test("an independently grouped live child survives shared-source exec and legacy
     expect(group).toBeDefined()
     expect(group).not.toBe(f.broker.memoryGroupOf(f.pid))
     const before = f.table.require(child)
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
-    f.workers[0]!.emit({ type: "replaced" })
+    expect(await f.stage(request({ executable: "host" }))).toBeNull()
     await until(() => f.contexts.length === 3)
     expect(f.table.require(child)).toBe(before)
     expect(f.broker.memoryGroupOf(child)).toBe(group)
@@ -1957,11 +1991,10 @@ for (const phase of ["lookup", "source-stop", "target-acquisition"] as const)
         await until(() => record.replacement?.state.phase === "resolving")
         f.supervisor.kill(f.pid, 9)
         loading.resolve(module)
-        await until(() => readExecCompletion(completion) !== null)
-        expect(readExecCompletion(completion)!.result).toBe(-ProcessErrno.SRCH)
+        await until(() => record.result !== null)
+        expect(readExecCompletion(completion)).toBeNull()
       } else {
-        expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
-        f.workers[0]!.emit({ type: "replaced" })
+        expect(await f.stage(request({ executable: "host" }))).toBeNull()
         await until(() =>
           phase === "source-stop" ? f.workers[0]!.stops === 1 : f.contexts.length === 2,
         )
@@ -1999,7 +2032,7 @@ test("typed shared callers remain unsupported and rejected targets preserve sign
     setSignalDisposition(record.signalState, 10, SignalDisposition.HANDLE, record.interrupt)
     setSignalDisposition(record.signalState, 12, SignalDisposition.IGNORE, record.interrupt)
     const before = f.broker.memoryGroups()
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
     expect(signalDisposition(record.signalState, 10)).toBe(SignalDisposition.HANDLE)
     expect(signalDisposition(record.signalState, 12)).toBe(SignalDisposition.IGNORE)
     expect(f.broker.memoryGroups()).toEqual(before)
@@ -2024,11 +2057,11 @@ test("an opaque sibling acquisition stays visible after it constructs an indepen
     await f.flush(f.root.pid)
     await until(() => f.workers.length === 2)
     const groups = f.broker.memoryGroups()
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
     expect(f.broker.memoryGroups()).toEqual(groups)
     acquired.resolve()
     await f.supervisor.start(pid)
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
+    expect(await f.stage(request({ executable: "host" }))).toBeNull()
   } finally {
     acquired.resolve()
     await f.close()
@@ -2066,8 +2099,7 @@ async function spawnThroughHostImage(
 test("the classified host successor can spawn ordinary phase children in fresh groups", async () => {
   const f = await fixture({ shared: true })
   try {
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
-    f.workers[0]!.emit({ type: "replaced" })
+    expect(await f.stage(request({ executable: "host" }))).toBeNull()
     await until(() => f.contexts.length === 2)
     // A host successor has no guest image; the page spawns for it through the owner.
     const host = f.client(f.broker.transportFor(f.pid)!, undefined)
@@ -2104,7 +2136,7 @@ test("a direct broker joins its exact accepted wrapper once through fatal pre-ac
   let disposing: Promise<void> | undefined
   const record = f.table.require(f.pid)
   try {
-    expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
+    expect(await f.stage(request({ executable: "host" }))).toBeNull()
     f.supervisor.kill(f.pid, 9)
     await entered.promise
     expect(f.workers[0]!.stops).toBe(1)
@@ -2157,7 +2189,7 @@ test("an undelivered logical thread blocks exec until owned no-consumer rollback
       ;(payload.request as { processKind: string }).processKind = "process"
     })
     expect(f.table.get(tid)).toBeUndefined()
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
   } finally {
     await f.close()
   }
@@ -2175,14 +2207,14 @@ test("collected logical siblings block exec through adapter stop and release unc
     await f.flush(f.pid)
     await f.supervisor.start(tid)
     const threadJob = f.supervisor.jobOf(tid)
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     const worker = f.workers.find((w) => w.request.runtimeProcess?.pid === tid)!
     worker.emit({ type: "exit", code: 0 })
     await until(() => f.supervisor.childExited(f.pid, tid))
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     expect(f.supervisor.wait(f.pid, tid)?.code).toBe(0)
     expect(f.table.get(tid)).toBeUndefined()
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     stopping.resolve()
     await until(() => f.supervisor.jobRetired(threadJob))
     const completed = f.caller.service.spawn(f.pid, {
@@ -2198,7 +2230,7 @@ test("collected logical siblings block exec through adapter stop and release unc
       .emit({ type: "exit", code: 0 })
     await until(() => f.supervisor.jobRetired(completedJob))
     expect(f.table.get(completed)!.result?.code).toBe(0)
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
   } finally {
     stopping.resolve()
     await f.close()
@@ -2225,15 +2257,15 @@ test("pending thread acquisition and cancellation retain exec blockers until nat
     starting = f.supervisor.start(tid)
     const threadJob = f.supervisor.jobOf(tid)
     await until(() => f.table.require(tid).image.nativeAcquisition.kind === "invoked")
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     f.supervisor.kill(tid, 9)
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     acquiring.resolve({ terminate: () => stopped.promise })
     await starting
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     stopped.resolve()
     await until(() => f.supervisor.jobRetired(threadJob))
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
   } finally {
     acquiring.resolve({ terminate() {} })
     stopped.resolve()
@@ -2246,13 +2278,12 @@ test("postcommit old-image threads are rejected and successor admission reopens"
   const f = await fixture()
   try {
     const old = f.caller.service
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
     // The signal reset commits the exec and drops the precommit rollback with it.
     expect(f.table.require(f.pid).replacement!.admission).toBeUndefined()
     expect(controlLoad(workerProcessState(f.broker.transportFor(f.pid)!).imageAdmission)).toBe(-1)
     expectStaleImage(() => old.requestSpawn(f.pid, threadRequest()))
-    f.workers[0]!.emit({ type: "replaced" })
-    await until(() => f.workers.length === 2)
+    await f.successorReady(2)
     const successor = f.client(f.workers[1]!.request.runtimeProcess!)
     expect(
       controlLoad(workerProcessState(f.workers[1]!.request.runtimeProcess!).imageAdmission),
@@ -2298,10 +2329,10 @@ for (const generation of [1, 2]) {
           processKind: "thread",
         })
         const closed = commit(...args)
-        expect(controlLoad(admission)).toBe(-generation)
+        expect(controlLoad(admission)).toBe(generation)
         return closed
       }
-      expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+      expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
       expect(sibling).toBeGreaterThan(f.pid)
       expect(f.table.require(f.pid).image.phase).toBe("current")
       expect(controlLoad(admission)).toBe(generation)
@@ -2313,7 +2344,7 @@ for (const generation of [1, 2]) {
       })
       await rollbackThreadNotice(f, sibling)
       await rollbackThreadNotice(f, admittedAfterRollback)
-      expect((await f.stage()).result).toBe(0)
+      expect(await f.stage()).toBeNull()
       expect(controlLoad(admission)).toBe(-generation)
     } finally {
       await f.close()
@@ -2338,10 +2369,10 @@ test("post-fence exec rollback in generation 1 reopens admission so parent setpg
         processKind: "thread",
       })
       const closed = commit(...args)
-      expect(controlLoad(childState.imageAdmission)).toBe(-1)
+      expect(controlLoad(childState.imageAdmission)).toBe(1)
       return closed
     }
-    expect((await f.stage()).result).toBe(-ProcessErrno.NOTSUP)
+    expect((await f.stage())?.result).toBe(-ProcessErrno.NOTSUP)
     expect(controlLoad(childState.imageAdmission)).toBe(1)
     expect(controlLoad(childState.execCommitted)).toBe(0)
     await rollbackThreadNotice(f, sibling)
@@ -2813,7 +2844,7 @@ test("plain singleton exec ignores an unrelated pending directory admission", as
   const f = await fixture()
   const release = beginDirectoryAdmission(f.root.directory)
   try {
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
     expect(f.table.require(f.pid).image.phase).toBe("retiring")
   } finally {
     release()
@@ -2826,12 +2857,12 @@ test("shared caller exec preserves its directory-wide admission guard and rollba
   const admission = workerProcessState(f.broker.transportFor(f.pid)!).imageAdmission
   try {
     await withFifoAdmission(f.root, async (release) => {
-      expect((await f.stage(request({ executable: "host" }))).result).toBe(-ProcessErrno.NOTSUP)
+      expect((await f.stage(request({ executable: "host" })))?.result).toBe(-ProcessErrno.NOTSUP)
       expect(controlLoad(admission)).toBe(1)
       expect(f.table.require(f.pid).image.phase).toBe("current")
       expect(f.caller.service.cwd(f.pid)).toBe("/")
       await release()
-      expect((await f.stage(request({ executable: "host" }))).result).toBe(0)
+      expect(await f.stage(request({ executable: "host" }))).toBeNull()
     })
   } finally {
     await f.close()
@@ -2857,11 +2888,14 @@ function spawnAfterExecCommit(f: Awaited<ReturnType<typeof fixture>>, refused: n
     options.commitReplacement = commit
     expect(controlLoad(admission)).toBe(1)
     const closed = commit(...args)
-    expect(controlLoad(admission)).toBe(-1)
-    // The commit retired the image's owner port, so the thread request publishes nothing.
-    expectStaleImage(() => f.caller.service.requestSpawn(f.pid, threadRequest()))
-    refused.push(f.pid)
-    expect(f.notices).toHaveLength(0)
+    const seal = closed.seal
+    closed.seal = async () => {
+      await seal()
+      expect(controlLoad(admission)).toBe(-1)
+      expectStaleImage(() => f.caller.service.requestSpawn(f.pid, threadRequest()))
+      refused.push(f.pid)
+      expect(f.notices).toHaveLength(0)
+    }
     return closed
   }
 }
@@ -2872,11 +2906,10 @@ test("exec closes thread admission before publication and admits only the succes
     const refused: number[] = []
     spawnAfterExecCommit(f, refused)
     const admission = workerProcessState(f.broker.transportFor(f.pid)!).imageAdmission
-    expect((await f.stage()).result).toBe(0)
+    expect(await f.stage()).toBeNull()
     expect(controlLoad(admission)).toBe(-1)
     const old = f.caller.service
-    f.workers[0]!.emit({ type: "replaced" })
-    await until(() => f.workers.length === 2)
+    await f.successorReady(2)
     const transport = f.workers[1]!.request.runtimeProcess!
     expect(transport.generation).toBe(2)
     expect(controlLoad(admission)).toBe(2)

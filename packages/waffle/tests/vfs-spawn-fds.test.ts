@@ -1,4 +1,8 @@
 import { FD_FLAG_CLOEXEC } from "../vfs/fcntl-fd-flags.js"
+import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
+import { DeviceEndpoint } from "../core/slot-kind.js"
+import { SyntheticFile, syntheticFileCode } from "../core/synthetic-files.js"
+import type { ExecSnapshot } from "../vfs/kernel/exec-successor.js"
 import { RIGHT_FD_READ, RIGHT_PATH_OPEN } from "../core/rights.js"
 import { afterEach, expect, test } from "bun:test"
 import { encodeBytePath } from "../vfs/bytes.js"
@@ -160,6 +164,55 @@ test("exact exec compacts the live preopen, preserves its grant and consumes the
   expect(child.fds.require(4).ofd).toBe(parent.fds.require(file).ofd)
   expect(child.fds.get(5)).toBeUndefined()
   expect(errno(await k.call({ type: "populateExec", contextKey: CHILD }))).toBe(Errno.ESRCH)
+})
+
+test("exact exec snapshots terminal and device ends opened after its reservation by description", async () => {
+  const k = await kernel()
+  const parent = k.table.requireProcess(PARENT)
+  const reserved = await k.call({
+    type: "reserveExec",
+    sourceContextKey: PARENT,
+    childContextKey: CHILD,
+    fds: [],
+    streams: [],
+  })
+  expect(reserved.ok).toBe(true)
+  // Another thread opens these while the executable resolves. No page stream describes them.
+  const terminal = { kind: "tty", endpointId: 7, role: "slave", viaCtty: true } as const
+  const slave = parent.fds.install(new CanonicalOfd(terminal, { nonBlock: true }))
+  const alias = parent.fds.dup(slave)
+  const nullDevice = { kind: "device", deviceKind: DeviceEndpoint.NULL, unit: 0 } as const
+  const opened = parent.fds.install(new CanonicalOfd(nullDevice))
+  const hosts = {
+    kind: "device",
+    deviceKind: DeviceEndpoint.SYNTHETIC_FILE,
+    unit: syntheticFileCode(SyntheticFile.HOSTS),
+    cursor: { id: "hosts-offset", installer: PARENT },
+  } as const
+  const file = parent.fds.install(new CanonicalOfd(hosts))
+  const closing = parent.fds.install(new CanonicalOfd(nullDevice))
+  parent.fds.setFdFlags(closing, FD_FLAG_CLOEXEC)
+  const attached = await k.call({
+    type: "attachSpawnedLane",
+    ...lane(46),
+    contextKey: CHILD,
+    mode: "adopt",
+    sourceContextKey: PARENT,
+    parentCaller: CALLER,
+  })
+  expect(attached.ok).toBe(true)
+  const populated = await k.call({ type: "populateExec", contextKey: CHILD })
+  if (!populated.ok) throw new Error(populated.message)
+  const slots = (populated.result as ExecSnapshot).slots
+  expect(slots.map(({ fd }) => fd)).toEqual([slave, alias, opened, file])
+  const [first, second, third, fourth] = slots.map(({ resource }) => resource)
+  expect(first).toEqual({ ...terminal, description: 0 })
+  expect(second).toEqual(first)
+  expect(third).toEqual({ ...nullDevice, description: 1 })
+  expect(fourth).toEqual({ ...hosts, description: 2 })
+  expect(slots.map(({ fdflags }) => fdflags)).toEqual([FDFLAG_NONBLOCK, FDFLAG_NONBLOCK, 0, 0])
+  // The page gives the successor its own reference to each, so the kernel clones none of them.
+  expect(k.table.requireProcess(CHILD).fds.listEntries()).toHaveLength(0)
 })
 
 test("exec copies the kernel entry's rights and ignores any rights the request names", async () => {

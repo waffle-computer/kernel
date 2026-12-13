@@ -7,6 +7,7 @@ import {
   descriptorSlotIncarnation,
   type Descriptor,
 } from "../../core/descriptors.js"
+import type { SourceSlot } from "../../core/fd-numbering.js"
 import type { StageContextRequest, StageFileAction } from "../../vfs/kernel/process-table.js"
 import {
   MapConstructor,
@@ -38,7 +39,11 @@ import type {
 import { UntransferableReason, createUntransferableToken } from "./attachment.js"
 import type { OwnerWireBinding } from "./request-codec.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { isSlotRelayedEndpoint, refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
+import {
+  isSlotRelayedEndpoint,
+  isSnapshotEndpoint,
+  refuseUnmappableEndpoint,
+} from "../../core/descriptor-adopt.js"
 import { ResourceKind } from "./resource-kind.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 
@@ -86,7 +91,6 @@ export interface ExactExecEntry {
 
 export interface ExactExecPlan {
   readonly entries: readonly ExactExecEntry[]
-  readonly keptFds: number[]
 }
 
 interface SimulatedSlot {
@@ -234,11 +238,12 @@ function exportDescriptorRef(
 /** Export explicit `{ child, parent }` bindings for legacy spawn and exec requests. */
 export function exportLegacyBindings(
   transport: WorkerProcessTransport,
-  request: SpawnRequest,
+  request: Pick<SpawnRequest, "fds">,
   sources: readonly Descriptor[],
   references: Map<OpenDescription, Map<number | undefined, number>>,
   codec: WorkerDescriptorCodec,
 ): void {
+  const exec = transport.generation > 1
   for (let index = 0; index < sources.length; index++) {
     const source = sources[index]!
     // Deduplicate by (OpenDescription, kernel slot access) so siblings with distinct kernel
@@ -261,9 +266,8 @@ export function exportLegacyBindings(
       reference,
       rightsBase: source.rightsBase,
       rightsInheriting: source.rightsInheriting,
-      ...(transport.generation > 1 && source.preopen !== undefined
-        ? { preopen: source.preopen }
-        : {}),
+      ...(exec && source.preopen !== undefined ? { preopen: source.preopen } : {}),
+      ...(exec ? sourceSlot(source) : {}),
     })
   }
 }
@@ -343,18 +347,18 @@ export function exportExactSpawnBindings(
 export function prepareExactExec(descriptors: DescriptorTable): ExactExecPlan {
   const snapshot = descriptors.snapshotAll()
   const entries: ExactExecEntry[] = []
-  const keptFds: number[] = []
   for (let index = 0; index < snapshot.length; index++) {
     const entry = snapshot[index]!
     if (entry.cloexec) continue
     if (entry.descriptor.resource.kind === NodeKinds.SOCKET && !isKernelSocket(entry.descriptor)) {
       throw new ProcessError(ProcessErrno.NOTSUP, "socket inheritance is unsupported")
     }
+    // The kernel's snapshot carries an end the process holds that this lane reaches by relay.
+    if (isSnapshotEndpoint(entry.descriptor.resource)) continue
     refuseUnmappable(entry.descriptor)
     arrayAppend(entries, { fd: entry.fd, descriptor: entry.descriptor })
-    arrayAppend(keptFds, entry.fd)
   }
-  return { entries, keptFds }
+  return { entries }
 }
 
 /** Export proposed `execve` descriptor entries into the successor transport. */
@@ -375,6 +379,14 @@ export function exportExactExecBindings(
       rightsBase: entry.descriptor.rightsBase,
       rightsInheriting: entry.descriptor.rightsInheriting,
       ...(entry.descriptor.preopen === undefined ? {} : { preopen: entry.descriptor.preopen }),
+      ...sourceSlot(entry.descriptor),
     })
   }
+}
+
+/** The kernel slot an exec exports `descriptor` from, when this lane knows which one it is. */
+function sourceSlot(descriptor: Descriptor): { sourceSlot?: SourceSlot } {
+  const fd = descriptorKernelFd(descriptor)
+  const incarnation = descriptorSlotIncarnation(descriptor)
+  return fd === undefined || !incarnation ? {} : { sourceSlot: { fd, incarnation } }
 }

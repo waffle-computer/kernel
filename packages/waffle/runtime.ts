@@ -601,7 +601,10 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           connect: (identity, park) => filesystem.connect(identity, park),
           connectSibling: (identity, park, creator) =>
             filesystem.connectSibling(identity, park, creator),
-          detachSibling: (sibling) => filesystem.detachSibling(sibling),
+          revokeLane: (identity) => filesystem.revokeLane(identity),
+          retirePredecessor: (identity, successor) =>
+            filesystem.retirePredecessor(identity, successor),
+          detachLane: (sibling) => filesystem.detachLane(sibling),
           revoke: (identity) => filesystem.revoke(identity),
           reap: (identity) => filesystem.reapProcess(identity),
           quiesce: (identity) => filesystem.quiesce(identity),

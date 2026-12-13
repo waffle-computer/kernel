@@ -18,6 +18,8 @@ import { adoptPipeRuntimeRoot } from "../threads-runtime-host.js"
 import { onAbandonedTest, realGlobalWorker, swapGlobalWorker } from "../helpers/global-worker.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../vfs/runtime-bridge.js"
 import { publishHostSpawn } from "../../proc/owner/host-spawn.js"
+import { ArbiterState, readArbiter } from "../../proc/directory/arbiter.js"
+import { ImagePhase } from "../../proc/table.js"
 
 export type SharedExecMode =
   | "replace"
@@ -41,7 +43,7 @@ export type SharedExecMode =
   | "adapter-handle-failure"
   | "adapter-before-worker-failure"
   | "adapter-handle-kill"
-  | "adapter-kill-before-ack"
+  | "adapter-kill-before-stop"
   | "adapter-handle-dispose"
   | "late-adapter-dispose"
 
@@ -75,13 +77,13 @@ export async function sharedCallerExec(mode: SharedExecMode) {
   const controllerStopEntered = Promise.withResolvers<void>()
   const controllerStopGate = Promise.withResolvers<void>()
   const handleGate = Promise.withResolvers<void>()
-  const replaced = Promise.withResolvers<void>()
+  const snapshot = Promise.withResolvers<void>()
   const adapterEntered = Promise.withResolvers<void>()
   const adapterGate = Promise.withResolvers<void>()
   let adapterHandleStops = 0
   let adapterCleanupComplete = false
   let processOwner: BrowserProcessBroker | undefined
-  let beforeAcknowledge: (() => void) | undefined
+  let beforeStop: (() => void) | undefined
   let sourceFilesystem: FilesystemIdentity | undefined
   let heldSection: FilesystemSection | undefined
   let sectionActive = false
@@ -120,10 +122,6 @@ export async function sharedCallerExec(mode: SharedExecMode) {
         workers.push(this)
         if (String(url).endsWith("shared-caller-exec-worker.ts")) sourceWorker = workers.at(-1)
         this.addEventListener("message", ({ data }) => {
-          if (data?.type === "replaced") {
-            beforeAcknowledge?.()
-            replaced.resolve()
-          }
           if (data?.type !== "error") return
           rejected.reject(new Error(data.message))
           sourceReady.reject(new Error(data.message))
@@ -162,11 +160,23 @@ export async function sharedCallerExec(mode: SharedExecMode) {
           onError: () => {},
           filesystem: {
             ...options.filesystem,
-            quiesce: async (identity) => {
+            async reserveSuccessor(...args) {
+              const reserved = await options.filesystem.reserveSuccessor!(...args)
+              return {
+                ...reserved,
+                populate() {
+                  snapshot.resolve()
+                  return reserved.populate()
+                },
+              }
+            },
+            revokeLane: async (identity) => {
+              // The page revokes the source's lane only after the seal, before its native stop.
+              if (identity.sections === sourceFilesystem?.sections) beforeStop?.()
               if (mode === "filesystem-fence" && identity.sections === sourceFilesystem?.sections) {
                 fenceEntered.resolve()
               }
-              await options.filesystem.quiesce(identity)
+              await options.filesystem.revokeLane!(identity)
               if (mode === "filesystem-failure" && identity.sections === sourceFilesystem?.sections)
                 failStop()
             },
@@ -343,7 +353,10 @@ export async function sharedCallerExec(mode: SharedExecMode) {
     const admittedWorker = sourceWorker
     const admittedSource = source
     const admittedRuntime = runtime
-    const originalRootPid = workerProcessState(service.transportFor(pid)!).rootPid
+    const sourceState = workerProcessState(service.transportFor(pid)!)
+    const originalRootPid = sourceState.rootPid
+    // The supervisor retires the image only once the page has finished the owner's seal.
+    const sealed = () => supervisor.get(pid)?.image.phase === ImagePhase.RETIRING
     const observer = captureProcessObserver(source.observation)
     const group = service.memoryGroupOf(pid)
     assert(group)
@@ -365,7 +378,7 @@ export async function sharedCallerExec(mode: SharedExecMode) {
         void disposing.catch(() => {})
       } else supervisor.kill(pid, 9)
     }
-    if (mode === "adapter-kill-before-ack") beforeAcknowledge = cancelSource
+    if (mode === "adapter-kill-before-stop") beforeStop = cancelSource
     if (mode === "filesystem-fence") {
       assert(sourceFilesystem)
       heldSection = new FilesystemSection(sourceFilesystem)
@@ -386,7 +399,10 @@ export async function sharedCallerExec(mode: SharedExecMode) {
         controllerStopGate.resolve()
       }
       if (lateSource) {
-        await replaced.promise
+        // Explicit sources bind before the seal; the acquisition held here outlasts both.
+        await snapshot.promise
+        await settled(sealed)
+        assert.equal(readArbiter(sourceState.signals.arbiter).kind, ArbiterState.EXECING)
         assert.equal(targetEntries, 0)
         assert.equal(stopped.has(admittedWorker), false)
         assert.equal(service.memoryGroupOf(pid), group)
@@ -416,8 +432,8 @@ export async function sharedCallerExec(mode: SharedExecMode) {
       )
       const exit = readOutcome(outcome)
       assert(exit)
-      assert.equal(exit.kind, "exited")
-      assert.equal(exit.code, 126)
+      assert.equal(exit.kind, "signaled")
+      assert.equal(exit.code, 9)
       assert.equal(service.memoryGroups()[0]?.committedBytes, charge)
       assert.equal(targetEntries, 0)
       assert.notEqual(observer.read().kind, "terminated")

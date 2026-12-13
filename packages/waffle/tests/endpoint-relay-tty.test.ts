@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { ENOTSUP, ESRCH } from "../core/control/errno.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { Signal } from "../proc/types.js"
 import { TtyIoctl } from "../proc/tty/table.js"
 import {
@@ -220,7 +221,7 @@ test(
 )
 
 test(
-  "exec and spawn from lane B refuse a relayed terminal with ENOTSUP",
+  "spawn and explicit exec from lane B refuse a relayed terminal, which an exact exec leaves to the kernel",
   async () => {
     await withTtyLanes(async ({ b, openPty }) => {
       // The process's stdio is a host stream another realm serves, which exec and spawn refuse
@@ -233,9 +234,16 @@ test(
       }
       const { slave } = openPty()
       expect(await b.run<FdstatResult>(RelayLaneOp.FDSTAT, slave)).toMatchObject({ errno: 0 })
-      for (const op of PROCESS_OPS) {
-        expect(await b.run<ProcessAttempt>(op, slave)).toEqual({ errno: ENOTSUP, posted: 0 })
-      }
+      const refused = { errno: ENOTSUP, posted: 0 }
+      expect(await b.run<ProcessAttempt>(RelayLaneOp.SPAWN, slave)).toEqual(refused)
+      expect(await b.run<ProcessAttempt>(RelayLaneOp.EXEC, slave, { legacy: true })).toEqual(
+        refused,
+      )
+      // Only the process's hold reaches the terminal, so lane B exports no token for it: the
+      // kernel's exact snapshot carries it, and the page gives the successor its own transfer.
+      const exact = await b.run<ProcessAttempt>(RelayLaneOp.EXEC, slave)
+      expect(exact).toMatchObject({ errno: 0, posted: 1 })
+      expect(exact.resources).not.toContain(ResourceKind.TTY)
     })
   },
   TEST_CAP_MS,
