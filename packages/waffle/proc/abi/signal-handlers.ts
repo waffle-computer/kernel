@@ -10,6 +10,7 @@ import {
 import { type ControlCells, controlLoad, controlWait } from "../control.js"
 import { unpackSigchldInfo } from "../directory/admission.js"
 import {
+  BigIntConstructor,
   dataViewGetBigUint64,
   dataViewSetBigUint64,
   dataViewSetInt32,
@@ -64,6 +65,8 @@ const SIGNAL_IMPORT_NAMES = objectFreeze([
 export type SignalImportName = (typeof SIGNAL_IMPORT_NAMES)[number]
 
 const SI_USER = 0
+const OWNER_BLOCK_SIGNALS_MASK =
+  JOB_CONTROL_SIGNALS_MASK | (1n << BigIntConstructor(Signal.SIGCHLD - 1))
 
 export interface SignalHandlerBackend {
   readonly dispatcher?: SignalDispatcher
@@ -252,7 +255,7 @@ function applyManagedMaskSet(
     host.service.signalMask &&
     (baseHow === SignalMaskHow.SETMASK ||
       baseHow === SignalMaskHow.UNBLOCK ||
-      (set & JOB_CONTROL_SIGNALS_MASK) !== 0n)
+      (set & OWNER_BLOCK_SIGNALS_MASK) !== 0n)
   ) {
     let previous: bigint
     try {

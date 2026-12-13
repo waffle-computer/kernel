@@ -166,6 +166,7 @@ export function publishSigchld(
   root: OwnerRoot,
   target: DirectoryProcess,
   info: SigchldInfo,
+  onPending?: () => void,
 ): SignalRequestResult | undefined {
   let cell: number
   try {
@@ -188,6 +189,9 @@ export function publishSigchld(
   atomicsStore(target.sigchldInfo, 0, packSigchldInfo(info))
   try {
     const result = requestSignal(target.signals, Signal.SIGCHLD)
+    if (result.action === SignalAction.HANDLED || result.action === SignalAction.BLOCKED) {
+      onPending?.()
+    }
     if (result.action === SignalAction.HANDLED) {
       wakeDirectory(root.directory)
       wakeOwnerProcessParks(root, target.pid)
@@ -298,6 +302,7 @@ export function serveChildConfirmed(
   slot: number,
   pid: number,
   retire = false,
+  onSigchldPending?: () => void,
 ): ChildConfirmOutcome {
   const handle = { directory: root.directory, slot, pid }
   let state: DirectoryProcess
@@ -327,7 +332,7 @@ export function serveChildConfirmed(
   let sigchldPublished = false
   function emitSigchld(exit: ProcessExit): void {
     const info = exitSigchldInfo(state.processIdentity.pid, exit)
-    if (parent && info) publishSigchld(root, parent, info)
+    if (parent && info) publishSigchld(root, parent, info, onSigchldPending)
     sigchldPublished = true
   }
 
