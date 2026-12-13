@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { TtyDiscipline } from "../proc/tty/discipline.js"
+import { TtyDiscipline, type TtyReadOutcome } from "../proc/tty/discipline.js"
 import {
   POSIX_VDISABLE,
   TermiosCC,
@@ -16,7 +16,7 @@ const quote = "\x16"
 const { ICANON, IEXTEN, ECHO, ECHOCTL } = TermiosLFlag
 const { TCIFLUSH, TCOFLUSH, TCIOFLUSH } = TtyFlushSelector
 
-function data(text: string) {
+function data(text: string): TtyReadOutcome {
   return { kind: "data", bytes: enc.encode(text), signals: [] }
 }
 
