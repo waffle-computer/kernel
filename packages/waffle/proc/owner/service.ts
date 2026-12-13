@@ -10,7 +10,7 @@ import {
 import { bindRootContext, imageUsage, publishControllingTty } from "./procfs.js"
 import { controlLoad } from "../control.js"
 import { directoryState, isCollectedProcess, wakeDirectory } from "../directory.js"
-import { MAIN_THREAD_ID, THREAD_ID_LIMIT } from "../directory/arbiter.js"
+import { epochAdmits, MAIN_THREAD_ID, THREAD_ID_LIMIT } from "../directory/arbiter.js"
 import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
 import { readOutcome } from "../outcome.js"
@@ -1322,7 +1322,9 @@ export class ProcessOwnerService {
   }
 
   private failedContinuationCleanup(parent: OwnerImage, error: Error): void {
-    if (this.isImageCurrent(parent)) {
+    // A selected exit can still be draining output. Leave publication to its writer.
+    const row = this.images.get(parent.key) === parent && this.resolveLiveImageRow(parent.key)
+    if (row && epochAdmits(row.signals.arbiter, row.imageAdmission, parent.generation)) {
       const outcome = servePageSignalPid(parent.root, parent.handle.pid, Signal.SIGKILL)
       this.postSignalNotice(parent.root.key, { ...outcome, signal: Signal.SIGKILL })
       this.reconcileRootLifecycles(parent.root)

@@ -1,0 +1,413 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { EAGAIN } from "../core/control/errno.js"
+import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
+import { RuntimeSignalMode } from "../core/control/signal-restart.js"
+import { controlLoad } from "../proc/control.js"
+import { directoryState } from "../proc/directory.js"
+import { phaseToken, RowPhase, STAMP_WITNESS } from "../proc/directory/admission.js"
+import { ArbiterState, MAIN_THREAD_ID, readArbiter } from "../proc/directory/arbiter.js"
+import { slotTable, slotToken, slotWord } from "../proc/directory/state.js"
+import { claimOutcome, publishSelected, readOutcome, selectOutcome } from "../proc/outcome.js"
+import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
+import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
+import { encodeOwnerSignalDisposition } from "../proc/owner/request-codec.js"
+import { signalDisposition } from "../proc/signals.js"
+import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.js"
+import { ROOT_CALLER } from "../vfs/types.js"
+import { continuationOwner, permit, reserve, result } from "./fixtures/continuation-owner.js"
+import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { readAdmission } from "./fixtures/s2a2-harness.js"
+
+setDefaultTimeout(TEST_CAP_MS)
+const cleanup: (() => Promise<void>)[] = []
+afterEach(async () => {
+  while (cleanup.length) await cleanup.pop()!()
+})
+
+type Fixture = Awaited<ReturnType<typeof continuationOwner>>
+type Restoring = Awaited<ReturnType<Fixture["restoring"]>>
+const OTHER_ROOT = { key: 12, contextKey: 12 }
+const OTHER_IMAGE = 13
+const SUCCESSOR_IMAGE = 14
+const SUCCESSOR_CONTEXT = 15
+const ARMED = 1
+const EXIT = { kind: ProcessExitKind.EXITED, code: 23 } as const
+const KILLED = { kind: ProcessExitKind.SIGNALED, code: Signal.SIGKILL } as const
+const FAILURE = new Error("restore refused")
+const UNPROVED = new Error("page release unproved")
+const DIAGNOSIS = "fork: abort cleanup failed"
+
+function reserved(f: Fixture, attempt: Restoring["attempt"]) {
+  const { pid } = attempt.reservation
+  const { directory } = f.leader
+  const slot = attempt.transport!.slot
+  const table = slotTable(directory, false)
+  expect(slotToken(table, slot)).toBe(phaseToken(pid, RowPhase.RESERVED))
+  expect(f.lookup(pid)).toBeUndefined()
+  expect(f.procfs.getProcess(pid)).toBeUndefined()
+  return slotWord(table, slot, STAMP_WITNESS, pid)
+}
+
+async function atRestore(f: Fixture) {
+  const pending = controlLoad(f.main.row.jobPending)
+  const request = await f.restoring()
+  const { attempt } = request
+  expect(permit(attempt.child)).toBe(PermitState.PENDING)
+  expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 1n })
+  expect(reserved(f, attempt)).not.toBe(ARMED)
+  return { ...request, pending }
+}
+
+function unproved(f: Fixture) {
+  f.hooks.rollback = async () => {
+    throw UNPROVED
+  }
+}
+
+async function failedJoin(f: Fixture, attempt: Restoring["attempt"], id: number) {
+  await eventually(() => f.errors.length, 1)
+  // The fixture injects an error sink. This observes the owner decision, not Worker survival.
+  expect(f.errors[0]).toBeInstanceOf(AggregateError)
+  expect(f.errors[0]).toMatchObject({ message: DIAGNOSIS })
+  expect((f.errors[0] as AggregateError).errors).toEqual([UNPROVED])
+  expect(f.main.lane.nextId).toBe(id + 1)
+  expect(f.main.lane.result(id)).toBeUndefined()
+  expect(attempt.rollbacks).toHaveLength(1)
+  expect(attempt.adoptions).toEqual([])
+  expect(f.pages.some((m) => m.type === OwnerPageType.FAULT)).toBe(false)
+}
+
+async function pinned(
+  f: Fixture,
+  request: Awaited<ReturnType<typeof atRestore>>,
+  converted = false,
+) {
+  const { attempt, id, pending } = request
+  await failedJoin(f, attempt, id)
+  expect(permit(attempt.child)).toBe(PermitState.REVOKED)
+  expect(controlLoad(f.main.row.jobPending)).toBe(pending)
+  // armedDirectoryStampUnits only includes LIVE rows. Read this RESERVED slot by PID.
+  const witness = reserved(f, attempt)
+  if (converted) {
+    expect(witness).toBe(ARMED)
+    expect(readAdmission(f.leader.directory)).toMatchObject({ active: 1n, reserved: 0n })
+    return
+  }
+  expect(witness).not.toBe(ARMED)
+  expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 1n })
+}
+
+function sealRequest(f: Fixture) {
+  const { registration, transport } = f.main
+  const id = f.pages.length + 1
+  return {
+    type: OwnerControlType.EXEC_SEAL,
+    root: f.rootKey,
+    id,
+    key: registration.key,
+    slot: transport.slot,
+    pid: transport.pid,
+    generation: transport.generation,
+  } as const
+}
+
+function seal(f: Fixture, request = sealRequest(f)) {
+  const { id } = request
+  f.service.handle(request)
+  const message = f.pages.at(-1)
+  if (message?.type !== OwnerPageType.EXEC_SEALED || message.id !== id)
+    throw Error("missing seal decision")
+  return message
+}
+
+// A posted page request is a separate turn. Sample the row at delivery, before dispatch.
+function queueSeal(f: Fixture, expected: typeof KILLED | null) {
+  const { port1: page, port2: owner } = new MessageChannel()
+  const request = sealRequest(f)
+  const reply = Promise.withResolvers<ReturnType<typeof seal>>()
+  cleanup.push(async () => {
+    owner.close()
+    page.close()
+  })
+  owner.onmessage = (event: MessageEvent<typeof request>) => {
+    try {
+      expect(event.data).toEqual(request)
+      const prior = readOutcome(f.main.row.signals.outcome)
+      if (expected) expect(prior).toMatchObject(expected)
+      else expect(prior).toBeNull()
+      reply.resolve(seal(f, event.data))
+    } catch (error) {
+      reply.reject(error)
+    }
+  }
+  page.postMessage(request)
+  return reply.promise
+}
+
+function killNotices(f: Fixture) {
+  return f.pages.filter(
+    (m) => m.type === OwnerPageType.SIGNAL_NOTICE && m.signal === Signal.SIGKILL,
+  )
+}
+
+async function disposition(lane: OwnerRequestLane, state: Fixture["main"]["row"], mode: number) {
+  const id = lane.publish(encodeOwnerSignalDisposition(Signal.SIGUSR1, mode))
+  expect(await result(lane, id)).toBe(0)
+  expect(signalDisposition(state.signals.signalState, Signal.SIGUSR1)).toBe(mode)
+  expect(readOutcome(state.signals.outcome)).toBeNull()
+}
+
+for (const proved of [true, false]) {
+  test(`independent root remains serviceable after ${proved ? "proved" : "unproved"} rollback`, async () => {
+    const f = await continuationOwner(cleanup)
+    const sibling = f.anotherRoot(OTHER_ROOT)
+    const row = directoryState(sibling.leader)
+    expect(row.rootPid).not.toBe(f.main.row.rootPid)
+    expect(sibling.leader.directory).not.toBe(f.leader.directory)
+    const caller = { ...ROOT_CALLER, contextKey: OTHER_ROOT.contextKey }
+    f.env.attachGuest(caller)
+    const lane = sibling.register(OTHER_IMAGE, sibling.leader, caller)
+    await disposition(lane, row, RuntimeSignalMode.IGNORE)
+    const request = await atRestore(f)
+    if (!proved) unproved(f)
+    request.attempt.fail(FAILURE)
+    if (proved) {
+      expect(await result(f.main.lane, request.id)).toBe(-EAGAIN)
+      expect(f.errors).toEqual([])
+      expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 0n })
+      expect(readOutcome(f.main.row.signals.outcome)).toBeNull()
+    } else {
+      await pinned(f, request)
+      expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
+    }
+    await disposition(lane, row, RuntimeSignalMode.DEFAULT)
+    expect(readAdmission(sibling.leader.directory)).toMatchObject({ active: 0n, reserved: 0n })
+  })
+}
+
+test("cleanup selects the parent exit before a later exec seal", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  unproved(f)
+  request.attempt.fail(FAILURE)
+  await pinned(f, request)
+  expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
+  expect(seal(f)).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
+  expect(readArbiter(f.main.row.signals.arbiter).kind).toBe(ArbiterState.EXITING)
+  expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
+})
+
+test("a queued page seal loses to cleanup in the kernel stop turn", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  unproved(f)
+  request.attempt.fail(FAILURE)
+  // Hold the release fence until the kernel has stopped. Releasing it schedules cleanup
+  // in this turn, before the next page message, without a hook inside the guard.
+  f.service.handle({ type: OwnerControlType.VFS_OWNER_LOST })
+  await f.env.processTable.exitAll()
+  f.service.handle({ type: OwnerControlType.KERNEL_STOPPED })
+  const { signals, imageAdmission, execCommitted } = f.main.row
+  const reply = queueSeal(f, KILLED)
+  expect(readArbiter(signals.arbiter).kind).toBe(ArbiterState.RUNNING)
+  expect(readOutcome(signals.outcome)).toBeNull()
+  expect(controlLoad(imageAdmission)).toBe(f.main.transport.generation)
+  expect(f.errors).toEqual([])
+  expect(await reply).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
+  expect(readOutcome(signals.outcome)).toMatchObject(KILLED)
+  expect(readArbiter(signals.arbiter).kind).toBe(ArbiterState.EXITING)
+  expect(controlLoad(imageAdmission)).toBe(f.main.transport.generation)
+  expect(controlLoad(execCommitted)).toBe(0)
+  expect(killNotices(f)).toHaveLength(1)
+  await pinned(f, request)
+})
+
+test("exec seals the source while rollback is joining the page", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  const join = Promise.withResolvers<void>()
+  f.hooks.rollback = () => join.promise
+  request.attempt.fail(FAILURE)
+  try {
+    expect(request.attempt.rollbacks).toEqual([FAILURE])
+    expect((await queueSeal(f, null)).ok).toBe(true)
+  } finally {
+    join.reject(UNPROVED)
+  }
+  await pinned(f, request)
+  expect(readArbiter(f.main.row.signals.arbiter)).toEqual({
+    kind: ArbiterState.EXECING,
+    tid: MAIN_THREAD_ID,
+  })
+  expect(controlLoad(f.main.row.imageAdmission)).toBe(-f.main.transport.generation)
+  expect(readOutcome(f.main.row.signals.outcome)).toBeNull()
+  expect(killNotices(f)).toEqual([])
+})
+
+test("a retired source cannot kill the replacement registered before rollback settles", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  const join = Promise.withResolvers<void>()
+  f.hooks.rollback = () => join.promise
+  request.attempt.fail(FAILURE)
+  const { registration, transport } = f.main
+  const { pid, slot, directory, generation } = transport
+  const root = f.rootKey
+  const key = registration.key
+  const successor = {
+    ...allocateOwnerRequestArea(),
+    key: SUCCESSOR_IMAGE,
+    parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+    vfsLaneId: SUCCESSOR_IMAGE,
+  }
+  const caller = { ...ROOT_CALLER, contextKey: SUCCESSOR_CONTEXT }
+  try {
+    expect(seal(f).ok).toBe(true)
+    f.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key })
+    f.service.handle({
+      type: OwnerControlType.IMAGE_STOPPED,
+      root,
+      pid,
+      logicalPid: pid,
+      generation,
+      key,
+    })
+    f.env.attachGuest(caller)
+    const id = f.pages.length + 1
+    f.service.handle({
+      type: OwnerControlType.EXEC_COMMIT,
+      root,
+      pid,
+      slot,
+      generation,
+      id,
+      guest: true,
+      contextKey: caller.contextKey,
+    })
+    expect(f.pages.at(-1)).toMatchObject({
+      type: OwnerPageType.EXEC_COMMITTED,
+      id,
+      ok: true,
+      fatal: 0,
+    })
+    expect(controlLoad(f.main.row.imageAdmission)).toBe(-generation)
+    f.service.handle({
+      type: OwnerControlType.IMAGE,
+      root,
+      pid,
+      slot,
+      directory,
+      generation: generation + 1,
+      ...successor,
+      caller,
+      contextKey: caller.contextKey,
+    })
+    expect(permit(successor)).toBe(PermitState.GRANTED)
+  } finally {
+    join.reject(UNPROVED)
+  }
+  await pinned(f, request)
+  expect(killNotices(f)).toEqual([])
+  expect(controlLoad(f.main.row.imageAdmission)).toBe(generation + 1)
+  expect(readArbiter(f.main.row.signals.arbiter).kind).toBe(ArbiterState.RUNNING)
+  await disposition(
+    new OwnerRequestLane(successor, f.doorbell),
+    f.main.row,
+    RuntimeSignalMode.IGNORE,
+  )
+})
+
+test("cleanup leaves a published terminal result alone", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  unproved(f)
+  const word = f.main.row.signals.outcome
+  claimOutcome(word, EXIT)
+  request.attempt.fail(FAILURE)
+  await pinned(f, request)
+  expect(readOutcome(word)).toMatchObject(EXIT)
+  expect(killNotices(f)).toEqual([])
+})
+
+// A second claimant could publish the winning status without changing it.
+// Cleanup must skip this parent entirely while its original writer drains.
+test("a prior terminal selection still draining output is left to its original publisher", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  unproved(f)
+  const word = f.main.row.signals.outcome
+  expect(selectOutcome(word, EXIT)).toMatchObject(EXIT)
+  expect(readOutcome(word)).toBeNull()
+  request.attempt.fail(FAILURE)
+  await pinned(f, request)
+  const beforePublication = readOutcome(word)
+  expect(publishSelected(word)).toBe(true)
+  expect(readOutcome(word)).toMatchObject(EXIT)
+  expect({
+    beforePublication,
+    killNotices: killNotices(f),
+  }).toEqual({ beforePublication: null, killNotices: [] })
+})
+
+test("the original writer publishes an exit selected during the rollback join", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  const join = Promise.withResolvers<void>()
+  f.hooks.rollback = () => join.promise
+  request.attempt.fail(FAILURE)
+
+  const { outcome, arbiter } = f.main.row.signals
+  try {
+    expect(request.attempt.rollbacks).toEqual([FAILURE])
+    expect(selectOutcome(outcome, EXIT)).toMatchObject(EXIT)
+    expect(readArbiter(arbiter).kind).toBe(ArbiterState.EXITING)
+    expect(readOutcome(outcome)).toBeNull()
+  } finally {
+    join.reject(UNPROVED)
+  }
+
+  await pinned(f, request)
+  expect(readOutcome(outcome)).toBeNull()
+  expect(killNotices(f)).toEqual([])
+  expect(claimOutcome(outcome, EXIT)).toMatchObject(EXIT)
+  expect(readOutcome(outcome)).toMatchObject(EXIT)
+})
+
+test("failed cleanup at the last publication check retains one converted stamp and undoes the job increment", async () => {
+  const f = await continuationOwner(cleanup)
+  const request = await atRestore(f)
+  const samples: number[] = []
+  unproved(f)
+  f.hooks.onFailureCheck = () => {
+    if (!readAdmission(f.leader.directory).active) return
+    samples.push(controlLoad(f.main.row.jobPending))
+    request.attempt.failed = true
+  }
+  request.ready()
+  await pinned(f, request, true)
+  expect(samples).toEqual([request.pending + 1])
+  expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
+})
+
+test("unproved preparation cleanup preserves the initiating value and withholds the reserve reply", async () => {
+  const f = await continuationOwner(cleanup)
+  const cause = {
+    toString(): never {
+      throw new Error("cannot stringify")
+    },
+  }
+  f.hooks.prepare = async () => {
+    throw cause
+  }
+  unproved(f)
+  const pending = controlLoad(f.main.row.jobPending)
+  const id = reserve(f.main.lane)
+  await eventually(() => f.tickets.length, 1)
+  const attempt = f.tickets[0]!
+  await failedJoin(f, attempt, id)
+  expect(attempt.rollbacks[0]).toBe(cause)
+  expect(readOutcome(f.main.row.signals.outcome)).toMatchObject(KILLED)
+  expect(controlLoad(f.main.row.jobPending)).toBe(pending)
+  expect(reserved(f, attempt)).not.toBe(ARMED)
+  expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 1n })
+})
