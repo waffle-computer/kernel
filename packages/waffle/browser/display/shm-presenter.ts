@@ -1,6 +1,8 @@
 import {
   DISPLAY_MAX_SURFACE_DIM,
   DisplayPixelFormat,
+  DisplayShmError,
+  DisplayShmErrorCode,
   type DisplayPackedRect,
   type DisplayRect,
   type DisplayShmFrame,
@@ -56,7 +58,9 @@ interface RetainedTexture {
   readonly texture: WebGLTexture
   width: number
   height: number
+  format: DisplayPixelFormat
   bytes: number
+  validBase: boolean
 }
 
 interface GlState {
@@ -129,11 +133,41 @@ export class ShmPresenter {
   render(surfaceId: number, frame: DisplayShmFrame): ImageBitmap {
     validateDimensions(frame.width, frame.height)
     validateFormat(frame.format)
+    validateFrameData(frame)
+    if (this.#gl && this.#gl.gl.isContextLost()) this.#resetLostContext()
+    const hasValidBase = this.#hasValidBase(surfaceId, frame)
+    if (!hasValidBase && !isCompleteFrame(frame)) {
+      throw new DisplayShmError(
+        DisplayShmErrorCode.fullRefreshRequired,
+        "Full frame upload required: missing or invalidated retained base",
+      )
+    }
     const state = this.#ensureGl(frame.width, frame.height, surfaceId)
-    const entry = this.#prepareTexture(state, surfaceId, frame)
-    this.#touchLru(surfaceId, entry)
     this.#resizeScratch(state, frame.width, frame.height, surfaceId)
-    return this.#drawToBitmap(state, entry, frame.format)
+    const entry = this.#prepareTexture(state, surfaceId, frame, hasValidBase)
+    this.#touchLru(surfaceId, entry)
+    try {
+      return this.#drawToBitmap(state, entry, frame.format)
+    } catch (error) {
+      this.invalidateSurface(surfaceId)
+      throw error
+    }
+  }
+
+  /** Drop any retained texture so rejected or canceled pixels cannot leak into later partial updates. */
+  invalidateSurface(surfaceId: number): void {
+    this.releaseSurface(surfaceId)
+  }
+
+  #hasValidBase(surfaceId: number, frame: DisplayShmFrame): boolean {
+    const existing = this.#textures.get(surfaceId)
+    return (
+      existing !== undefined &&
+      existing.validBase &&
+      existing.width === frame.width &&
+      existing.height === frame.height &&
+      existing.format === frame.format
+    )
   }
 
   /** Reclaim retained GPU textures from LRU surfaces other than `protectedSurfaceId`. */
@@ -244,14 +278,18 @@ export class ShmPresenter {
     state.scratchBytes = nextBytes
   }
 
-  #prepareTexture(state: GlState, surfaceId: number, frame: DisplayShmFrame): RetainedTexture {
+  #prepareTexture(
+    state: GlState,
+    surfaceId: number,
+    frame: DisplayShmFrame,
+    hasValidBase: boolean,
+  ): RetainedTexture {
     const gl = state.gl
     const existing = this.#textures.get(surfaceId)
     const sizeChanged =
       !existing || existing.width !== frame.width || existing.height !== frame.height
-    const prevWidth = existing?.width ?? 0
-    const prevHeight = existing?.height ?? 0
-    const entry = existing ?? this.#createTextureEntry(gl, surfaceId, frame.width, frame.height)
+    const entry =
+      existing ?? this.#createTextureEntry(gl, surfaceId, frame.width, frame.height, frame.format)
     if (sizeChanged && existing) {
       this.#resizeTextureAccount(entry, frame.width, frame.height, surfaceId)
     }
@@ -260,10 +298,11 @@ export class ShmPresenter {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, BYTES_PER_PIXEL)
     try {
-      this.#uploadPixels(gl, frame, sizeChanged)
+      this.#uploadPixels(gl, frame, !hasValidBase)
+      entry.format = frame.format
+      entry.validBase = true
     } catch (error) {
-      if (!existing) this.#deleteTextureEntry(surfaceId, entry)
-      else if (sizeChanged) this.#resizeTextureAccount(entry, prevWidth, prevHeight, surfaceId)
+      this.#deleteTextureEntry(surfaceId, entry)
       throw error
     } finally {
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
@@ -277,6 +316,7 @@ export class ShmPresenter {
     surfaceId: number,
     width: number,
     height: number,
+    format: DisplayPixelFormat,
   ): RetainedTexture {
     const bytes = width * height * BYTES_PER_PIXEL
     this.#memory.reserve(bytes, surfaceId)
@@ -291,7 +331,7 @@ export class ShmPresenter {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.bindTexture(gl.TEXTURE_2D, null)
-    const entry: RetainedTexture = { texture, width, height, bytes }
+    const entry: RetainedTexture = { texture, width, height, format, bytes, validBase: false }
     this.#textures.set(surfaceId, entry)
     return entry
   }
@@ -363,25 +403,22 @@ export class ShmPresenter {
     damage: readonly DisplayRect[],
   ): void {
     for (const rect of damage) {
-      const clipped = clipRect(rect, width, height)
-      if (!clipped) continue
-      const startByte = clipped.y * stride + clipped.x * BYTES_PER_PIXEL
-      const neededBytes = (clipped.height - 1) * stride + clipped.width * BYTES_PER_PIXEL
-      validateBufferSpan(pixels.byteLength, startByte, neededBytes)
+      const span = resolveDamageRect(width, height, stride, pixels.byteLength, rect)
+      if (!span) continue
       gl.pixelStorei(
         gl.UNPACK_ROW_LENGTH,
-        stride === clipped.width * BYTES_PER_PIXEL ? 0 : stride / BYTES_PER_PIXEL,
+        stride === span.clipped.width * BYTES_PER_PIXEL ? 0 : stride / BYTES_PER_PIXEL,
       )
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
-        clipped.x,
-        clipped.y,
-        clipped.width,
-        clipped.height,
+        span.clipped.x,
+        span.clipped.y,
+        span.clipped.width,
+        span.clipped.height,
         gl.RGBA,
         gl.UNSIGNED_BYTE,
-        new Uint8Array(pixels, startByte, neededBytes),
+        new Uint8Array(pixels, span.startByte, span.neededBytes),
       )
       this.#partialUploads++
     }
@@ -499,31 +536,22 @@ function uploadPackedRect(
   pixels: ArrayBuffer,
   rect: DisplayPackedRect,
 ): void {
-  if (!Number.isInteger(rect.width) || !Number.isInteger(rect.height))
-    throw new RangeError("Invalid packed rect dimensions")
-  if (rect.width <= 0 || rect.height <= 0) return
-  validateStride(rect.stride, rect.width)
-  if (!Number.isSafeInteger(rect.byteOffset) || rect.byteOffset < 0)
-    throw new RangeError("Invalid packed rect byteOffset")
-  const clipped = clipRect(rect, surfaceWidth, surfaceHeight)
-  if (!clipped) return
-  const startByte = rect.byteOffset + clipped.dy * rect.stride + clipped.dx * BYTES_PER_PIXEL
-  const neededBytes = (clipped.height - 1) * rect.stride + clipped.width * BYTES_PER_PIXEL
-  validateBufferSpan(pixels.byteLength, startByte, neededBytes)
+  const span = resolvePackedRect(surfaceWidth, surfaceHeight, pixels.byteLength, rect)
+  if (!span) return
   gl.pixelStorei(
     gl.UNPACK_ROW_LENGTH,
-    rect.stride === clipped.width * BYTES_PER_PIXEL ? 0 : rect.stride / BYTES_PER_PIXEL,
+    rect.stride === span.clipped.width * BYTES_PER_PIXEL ? 0 : rect.stride / BYTES_PER_PIXEL,
   )
   gl.texSubImage2D(
     gl.TEXTURE_2D,
     0,
-    clipped.x,
-    clipped.y,
-    clipped.width,
-    clipped.height,
+    span.clipped.x,
+    span.clipped.y,
+    span.clipped.width,
+    span.clipped.height,
     gl.RGBA,
     gl.UNSIGNED_BYTE,
-    new Uint8Array(pixels, startByte, neededBytes),
+    new Uint8Array(pixels, span.startByte, span.neededBytes),
   )
 }
 
@@ -591,4 +619,86 @@ function validateBufferSpan(byteLength: number, offset: number, length: number):
     length > byteLength - offset
   )
     throw new RangeError("SHM pixel buffer too small for frame geometry")
+}
+
+interface RectSpan {
+  readonly clipped: ClippedRect
+  readonly startByte: number
+  readonly neededBytes: number
+}
+
+function validateFrameData(frame: DisplayShmFrame): void {
+  if (frame.packedRects !== undefined) {
+    for (const rect of frame.packedRects) {
+      resolvePackedRect(frame.width, frame.height, frame.pixels.byteLength, rect)
+    }
+    return
+  }
+  const stride = frame.stride ?? frame.width * BYTES_PER_PIXEL
+  validateStride(stride, frame.width)
+  if (!frame.damage) {
+    const neededBytes = (frame.height - 1) * stride + frame.width * BYTES_PER_PIXEL
+    validateBufferSpan(frame.pixels.byteLength, 0, neededBytes)
+    return
+  }
+  for (const rect of frame.damage) {
+    resolveDamageRect(frame.width, frame.height, stride, frame.pixels.byteLength, rect)
+  }
+}
+
+function resolveDamageRect(
+  surfaceWidth: number,
+  surfaceHeight: number,
+  stride: number,
+  byteLength: number,
+  rect: DisplayRect,
+): RectSpan | undefined {
+  const clipped = clipRect(rect, surfaceWidth, surfaceHeight)
+  if (!clipped) return undefined
+  const startByte = clipped.y * stride + clipped.x * BYTES_PER_PIXEL
+  const neededBytes = (clipped.height - 1) * stride + clipped.width * BYTES_PER_PIXEL
+  validateBufferSpan(byteLength, startByte, neededBytes)
+  return { clipped, startByte, neededBytes }
+}
+
+function resolvePackedRect(
+  surfaceWidth: number,
+  surfaceHeight: number,
+  byteLength: number,
+  rect: DisplayPackedRect,
+): RectSpan | undefined {
+  if (!Number.isInteger(rect.width) || !Number.isInteger(rect.height))
+    throw new RangeError("Invalid packed rect dimensions")
+  if (rect.width <= 0 || rect.height <= 0) return undefined
+  validateStride(rect.stride, rect.width)
+  if (!Number.isSafeInteger(rect.byteOffset) || rect.byteOffset < 0)
+    throw new RangeError("Invalid packed rect byteOffset")
+  const clipped = clipRect(rect, surfaceWidth, surfaceHeight)
+  if (!clipped) return undefined
+  const startByte = rect.byteOffset + clipped.dy * rect.stride + clipped.dx * BYTES_PER_PIXEL
+  const neededBytes = (clipped.height - 1) * rect.stride + clipped.width * BYTES_PER_PIXEL
+  validateBufferSpan(byteLength, startByte, neededBytes)
+  return { clipped, startByte, neededBytes }
+}
+
+function isCompleteFrame(frame: DisplayShmFrame): boolean {
+  if (frame.packedRects !== undefined) {
+    return coversSurface(frame.packedRects, frame.width, frame.height)
+  }
+  if (frame.damage === undefined) return true
+  return coversSurface(frame.damage, frame.width, frame.height)
+}
+
+function coversSurface(rects: readonly DisplayRect[], width: number, height: number): boolean {
+  for (const rect of rects) {
+    if (rect.width <= 0 || rect.height <= 0) continue
+    if (
+      rect.x <= 0 &&
+      rect.y <= 0 &&
+      rect.x + rect.width >= width &&
+      rect.y + rect.height >= height
+    )
+      return true
+  }
+  return false
 }

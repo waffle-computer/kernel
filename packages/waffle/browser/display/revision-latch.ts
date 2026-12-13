@@ -1,3 +1,5 @@
+import { DisplayShmError, type DisplayShmErrorCode } from "./protocol.js"
+
 export interface DisplayRevisionCommit {
   readonly group: number
   readonly revision: number
@@ -14,6 +16,7 @@ type RevisionState = (typeof RevisionState)[keyof typeof RevisionState]
 
 interface PendingRevision {
   readonly revision: number
+  readonly surfaceIds: ReadonlySet<number>
   state: RevisionState
   readonly resolve: (commit: DisplayRevisionCommit) => void
   readonly reject: (error: Error) => void
@@ -39,7 +42,11 @@ export interface LatchRequest {
 export class RevisionLatchController {
   readonly #groups = new Map<number, GroupRevisionState>()
 
-  stage(group: number, revision: number): Promise<DisplayRevisionCommit> {
+  stage(
+    group: number,
+    revision: number,
+    surfaceIds: readonly number[] = [],
+  ): Promise<DisplayRevisionCommit> {
     if (!Number.isSafeInteger(group) || group < 1) throw new RangeError("Invalid revision group")
     if (!Number.isSafeInteger(revision) || revision < 1) throw new RangeError("Invalid revision")
     let state = this.#groups.get(group)
@@ -50,9 +57,11 @@ export class RevisionLatchController {
     if (revision <= state.highestStaged)
       throw new RangeError("Revision must increase monotonically within a group")
     state.highestStaged = revision
+    const members = new Set(surfaceIds)
     return new Promise<DisplayRevisionCommit>((resolve, reject) => {
       state.pending.set(revision, {
         revision,
+        surfaceIds: members,
         state: RevisionState.preparing,
         resolve,
         reject,
@@ -66,14 +75,26 @@ export class RevisionLatchController {
     entry.state = RevisionState.ready
   }
 
-  markFailed(group: number, revision: number, message: string): void {
+  markFailed(group: number, revision: number, message: string, code?: DisplayShmErrorCode): void {
     const state = this.#groups.get(group)
     if (!state) return
     const entry = state.pending.get(revision)
     if (!entry) return
     state.pending.delete(revision)
     if (state.latching === revision) state.latching = undefined
-    entry.reject(new Error(message))
+    entry.reject(code ? new DisplayShmError(code, message) : new Error(message))
+  }
+
+  /** Cancel every unlatched revision touching `surfaceId` immediately without waiting for rAF. */
+  cancelSurface(surfaceId: number, reason: string): void {
+    for (const state of this.#groups.values()) {
+      for (const [revision, entry] of Array.from(state.pending)) {
+        if (entry.state === RevisionState.latching) continue
+        if (!entry.surfaceIds.has(surfaceId)) continue
+        state.pending.delete(revision)
+        entry.reject(new Error(reason))
+      }
+    }
   }
 
   /** Select at most one ready revision per group during `requestAnimationFrame`. */

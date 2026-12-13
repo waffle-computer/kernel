@@ -1,5 +1,15 @@
-import { createDisplayOwner, type DisplayShmFrame } from "../../../browser/display/owner.js"
-import { DisplayPixelFormat } from "../../../browser/display/protocol.js"
+import {
+  createDisplayOwner,
+  DisplayShmError,
+  DisplayShmErrorCode,
+  type DisplayShmFrame,
+  type DisplaySurface,
+} from "../../../browser/display/owner.js"
+import {
+  DISPLAY_IMAGE_SURFACE_LIMIT,
+  DISPLAY_MAX_SURFACE_DIM,
+  DisplayPixelFormat,
+} from "../../../browser/display/protocol.js"
 
 function fillBgra(
   width: number,
@@ -44,18 +54,336 @@ function makeCanvas(width = 8, height = 8): HTMLCanvasElement {
   return element
 }
 
-function assertApprox(actual: number[], expected: number[], tolerance: number, label: string) {
+function pixelMatches(actual: number[], expected: number[], tolerance: number): boolean {
   for (let i = 0; i < 4; i++) {
-    if (Math.abs((actual[i] ?? 0) - (expected[i] ?? 0)) > tolerance) {
-      throw new Error(
-        `${label} pixel mismatch: got [${actual.join(",")}] expected [${expected.join(",")}] (tol ${tolerance})`,
-      )
+    if (Math.abs((actual[i] ?? 0) - (expected[i] ?? 0)) > tolerance) return false
+  }
+  return true
+}
+
+function assertApprox(actual: number[], expected: number[], tolerance: number, label: string) {
+  if (pixelMatches(actual, expected, tolerance)) return
+  throw new Error(
+    `${label} pixel mismatch: got [${actual.join(",")}] expected [${expected.join(",")}] (tol ${tolerance})`,
+  )
+}
+
+async function waitForPixel(
+  canvas: HTMLCanvasElement,
+  x: number,
+  y: number,
+  expected: number[],
+  tolerance: number,
+  label: string,
+): Promise<number[]> {
+  let latest = readPixel(canvas, x, y)
+  for (let frame = 0; frame < 10; frame++) {
+    if (pixelMatches(latest, expected, tolerance)) return latest
+    await nextFrame()
+    latest = readPixel(canvas, x, y)
+  }
+  assertApprox(latest, expected, tolerance, label)
+  return latest
+}
+
+async function expectRejected(
+  promise: Promise<unknown>,
+  label: string,
+  expectedCode?: DisplayShmErrorCode,
+): Promise<void> {
+  try {
+    await promise
+  } catch (error) {
+    if (!expectedCode) return
+    if (!(error instanceof DisplayShmError) || error.code !== expectedCode) {
+      throw new Error(`${label}: expected DisplayShmError(${expectedCode}), got ${String(error)}`)
     }
+    return
+  }
+  throw new Error(`${label}: expected rejection but resolved`)
+}
+
+async function verifyUnmapCancelsStagedRevision(
+  owner: ReturnType<typeof createDisplayOwner>,
+  elements: HTMLCanvasElement[],
+) {
+  const cA = makeCanvas(8, 8)
+  const cB = makeCanvas(8, 8)
+  elements.push(cA, cB)
+  const sA = owner.display.createSurface(cA)
+  const sB = owner.display.createSurface(cB)
+  const pending = owner.display.stageRevision(10, 1, [
+    {
+      surface: sA,
+      frame: {
+        width: 8,
+        height: 8,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(8, 8, [0x00, 0x00, 0xff, 0x00]),
+      },
+    },
+    {
+      surface: sB,
+      frame: {
+        width: 8,
+        height: 8,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(8, 8, [0x00, 0xff, 0x00, 0x00]),
+      },
+    },
+  ])
+  sA.unmap()
+  await expectRejected(pending, "unmap-staged-revision")
+  await nextFrame()
+  await nextFrame()
+  assertApprox(readPixel(cA, 4, 4), [0, 0, 0, 0], 0, "unmap-a-transparent")
+  assertApprox(readPixel(cB, 4, 4), [0, 0, 0, 0], 0, "unmap-b-not-latched")
+  sA.dispose()
+  sB.dispose()
+}
+
+async function verifyReplaceAtQuota(
+  owner: ReturnType<typeof createDisplayOwner>,
+  elements: HTMLCanvasElement[],
+) {
+  const imageId = 42
+  const quotaSurfaces: DisplaySurface[] = []
+  const quotaCanvases: HTMLCanvasElement[] = []
+  for (let i = 0; i < DISPLAY_IMAGE_SURFACE_LIMIT; i++) {
+    const el = makeCanvas(4, 4)
+    elements.push(el)
+    quotaCanvases.push(el)
+    quotaSurfaces.push(owner.display.createSurface(el, { imageId }))
+  }
+  await owner.display.stageRevision(
+    11,
+    1,
+    quotaSurfaces.map((surface) => ({
+      surface,
+      frame: {
+        width: 4,
+        height: 4,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(4, 4, [0x20, 0x40, 0x60, 0x00]),
+      },
+    })),
+  )
+  quotaSurfaces.pop()!.dispose()
+  const cReplacement = makeCanvas(4, 4)
+  elements.push(cReplacement)
+  const sReplacement = owner.display.createSurface(cReplacement, { imageId })
+  const commit = await owner.display.stageRevision(11, 2, [
+    {
+      surface: sReplacement,
+      frame: {
+        width: 4,
+        height: 4,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(4, 4, [0xee, 0xdd, 0x11, 0x00]),
+      },
+    },
+  ])
+  if (!commit.applied) throw new Error("Quota replacement revision not applied")
+  const replacedPixel = await waitForPixel(
+    cReplacement,
+    2,
+    2,
+    [0x11, 0xdd, 0xee, 255],
+    1,
+    "quota-replacement",
+  )
+  for (const surf of quotaSurfaces) surf.dispose()
+  sReplacement.dispose()
+  return replacedPixel
+}
+
+async function verifyRejectedDirectFrameAndSibling(
+  owner: ReturnType<typeof createDisplayOwner>,
+  elements: HTMLCanvasElement[],
+) {
+  const cBad = makeCanvas(8, 8)
+  const cGood = makeCanvas(8, 8)
+  elements.push(cBad, cGood)
+  const sBad = owner.display.createSurface(cBad)
+  const sGood = owner.display.createSurface(cGood)
+  await sGood.presentShm({
+    width: 8,
+    height: 8,
+    format: DisplayPixelFormat.Xrgb8888,
+    pixels: fillBgra(8, 8, [0x00, 0xcc, 0x00, 0x00]),
+  })
+  await expectRejected(
+    sBad.presentShm({
+      width: DISPLAY_MAX_SURFACE_DIM + 1,
+      height: 1,
+      format: DisplayPixelFormat.Xrgb8888,
+      pixels: new ArrayBuffer((DISPLAY_MAX_SURFACE_DIM + 1) * 4),
+    }),
+    "oversized-direct-frame",
+    DisplayShmErrorCode.invalidFrame,
+  )
+  const siblingCommit = await owner.display.stageRevision(12, 1, [
+    {
+      surface: sGood,
+      frame: {
+        width: 8,
+        height: 8,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(8, 8, [0xee, 0x33, 0x22, 0x00]),
+      },
+    },
+  ])
+  if (!siblingCommit.applied) throw new Error("Sibling revision failed after bad direct frame")
+  const siblingPixel = await waitForPixel(
+    cGood,
+    4,
+    4,
+    [0x22, 0x33, 0xee, 255],
+    1,
+    "sibling-after-rejected-direct",
+  )
+  sBad.dispose()
+  sGood.dispose()
+  return siblingPixel
+}
+
+async function verifyFailedBatchInvalidation(
+  owner: ReturnType<typeof createDisplayOwner>,
+  elements: HTMLCanvasElement[],
+) {
+  const cBatch1 = makeCanvas(8, 8)
+  const cBatch2 = makeCanvas(8, 8)
+  elements.push(cBatch1, cBatch2)
+  const sBatch1 = owner.display.createSurface(cBatch1)
+  const sBatch2 = owner.display.createSurface(cBatch2)
+  await owner.display.stageRevision(13, 1, [
+    {
+      surface: sBatch1,
+      frame: {
+        width: 8,
+        height: 8,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(8, 8, [128, 128, 128, 255]),
+      },
+    },
+  ])
+  await waitForPixel(cBatch1, 7, 7, [128, 128, 128, 255], 1, "batch-initial-gray")
+  await expectRejected(
+    owner.display.stageRevision(13, 2, [
+      {
+        surface: sBatch1,
+        frame: {
+          width: 8,
+          height: 8,
+          format: DisplayPixelFormat.Xrgb8888,
+          pixels: fillBgra(8, 8, [42, 42, 42, 255]),
+        },
+      },
+      {
+        surface: sBatch2,
+        frame: {
+          width: DISPLAY_MAX_SURFACE_DIM + 1,
+          height: 1,
+          format: DisplayPixelFormat.Xrgb8888,
+          pixels: new ArrayBuffer((DISPLAY_MAX_SURFACE_DIM + 1) * 4),
+        },
+      },
+    ]),
+    "failed-batch-stage",
+    DisplayShmErrorCode.invalidFrame,
+  )
+  await expectRejected(
+    owner.display.stageRevision(13, 3, [
+      {
+        surface: sBatch1,
+        frame: {
+          width: 8,
+          height: 8,
+          format: DisplayPixelFormat.Xrgb8888,
+          pixels: fillBgra(8, 8, [255, 255, 255, 255]),
+          damage: [{ x: 0, y: 0, width: 1, height: 1 }],
+        },
+      },
+    ]),
+    "partial-after-failed-batch",
+    DisplayShmErrorCode.fullRefreshRequired,
+  )
+  await nextFrame()
+  assertApprox(readPixel(cBatch1, 7, 7), [128, 128, 128, 255], 1, "batch-rejected-no-leak")
+  sBatch1.dispose()
+  sBatch2.dispose()
+}
+
+async function verifyLruEvictionPartialRejection(
+  tightWorkerUrl: string,
+  elements: HTMLCanvasElement[],
+) {
+  const tightOwner = createDisplayOwner(() => {}, { worker: `${tightWorkerUrl}?limit=1100` })
+  try {
+    const c1 = makeCanvas(8, 8)
+    const c2 = makeCanvas(8, 8)
+    elements.push(c1, c2)
+    const s1 = tightOwner.display.createSurface(c1)
+    const s2 = tightOwner.display.createSurface(c2)
+    await s1.presentShm({
+      width: 8,
+      height: 8,
+      format: DisplayPixelFormat.Xrgb8888,
+      pixels: fillBgra(8, 8, [128, 128, 128, 255]),
+    })
+    await waitForPixel(c1, 7, 7, [128, 128, 128, 255], 1, "lru-initial-gray")
+    await s2.presentShm({
+      width: 8,
+      height: 8,
+      format: DisplayPixelFormat.Xrgb8888,
+      pixels: fillBgra(8, 8, [200, 100, 50, 255]),
+    })
+    await expectRejected(
+      s1.presentShm({
+        width: 8,
+        height: 8,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: new Uint8Array([255, 255, 255, 255]).buffer,
+        packedRects: [{ x: 0, y: 0, width: 1, height: 1, byteOffset: 0, stride: 4 }],
+      }),
+      "packed-after-lru-eviction",
+      DisplayShmErrorCode.fullRefreshRequired,
+    )
+    await nextFrame()
+    const cornerAfterEvict = readPixel(c1, 7, 7)
+    assertApprox(cornerAfterEvict, [128, 128, 128, 255], 1, "lru-evicted-corner-not-black")
+    return cornerAfterEvict
+  } finally {
+    await tightOwner.dispose()
   }
 }
 
+async function verifyHealthyShutdownClearsCanvas(workerUrl: string, elements: HTMLCanvasElement[]) {
+  const shutdownOwner = createDisplayOwner(() => {}, { worker: workerUrl })
+  const cShutdown = makeCanvas(8, 8)
+  elements.push(cShutdown)
+  const sShutdown = shutdownOwner.display.createSurface(cShutdown)
+  await shutdownOwner.display.stageRevision(1, 1, [
+    {
+      surface: sShutdown,
+      frame: {
+        width: 8,
+        height: 8,
+        format: DisplayPixelFormat.Xrgb8888,
+        pixels: fillBgra(8, 8, [128, 128, 128, 255]),
+      },
+    },
+  ])
+  await waitForPixel(cShutdown, 4, 4, [128, 128, 128, 255], 1, "shutdown-before-dispose")
+  await shutdownOwner.dispose()
+  for (let i = 0; i < 5; i++) await nextFrame()
+  const afterShutdown = readPixel(cShutdown, 4, 4)
+  assertApprox(afterShutdown, [0, 0, 0, 0], 0, "shutdown-cleared-canvas")
+  return afterShutdown
+}
+
 /** @browserEntry */
-export async function runDisplayShmBrowserTest(workerUrl: string) {
+export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl: string) {
   const owner = createDisplayOwner(() => {}, { worker: workerUrl })
   const elements: HTMLCanvasElement[] = []
   try {
@@ -155,6 +483,15 @@ export async function runDisplayShmBrowserTest(workerUrl: string) {
     assertApprox(clearedPixel, [0, 0, 0, 0], 0, "disposed-clear")
 
     for (const surf of extraSurfaces.slice(1)) surf.dispose()
+
+    // 7. Regression coverage for all R1 P1 display scenarios in real Chromium.
+    await verifyUnmapCancelsStagedRevision(owner, elements)
+    const replacedPixel = await verifyReplaceAtQuota(owner, elements)
+    const siblingPixel = await verifyRejectedDirectFrameAndSibling(owner, elements)
+    await verifyFailedBatchInvalidation(owner, elements)
+    const cornerAfterEvict = await verifyLruEvictionPartialRejection(tightWorkerUrl, elements)
+    const afterShutdown = await verifyHealthyShutdownClearsCanvas(workerUrl, elements)
+
     return {
       status: "passed",
       surfaceCount: extraSurfaces.length,
@@ -166,6 +503,10 @@ export async function runDisplayShmBrowserTest(workerUrl: string) {
       resizedPixel,
       twentiethPixel,
       clearedPixel,
+      replacedPixel,
+      siblingPixel,
+      cornerAfterEvict,
+      afterShutdown,
     }
   } finally {
     await owner.dispose()

@@ -1,4 +1,4 @@
-import type { DisplayShmFrame, GraphicsOpen } from "./protocol.js"
+import type { DisplayShmErrorCode, DisplayShmFrame, GraphicsOpen } from "./protocol.js"
 
 /** `type` discriminator of every message between the page owner and the display service Worker. */
 export const ServiceMessageType = {
@@ -7,11 +7,16 @@ export const ServiceMessageType = {
   close: "close",
   revoke: "revoke",
   tick: "tick",
+  dispose: "dispose",
+  disposed: "disposed",
   surfaceRegister: "surface-register",
   surfaceAttach: "surface-attach",
   surfaceUnmap: "surface-unmap",
   surfaceDispose: "surface-dispose",
+  surfaceRetained: "surface-retained",
   shmPresent: "shm-present",
+  shmPresented: "shm-presented",
+  shmPresentFailed: "shm-present-failed",
   shmStage: "shm-stage",
   latch: "latch",
   retirementFailed: "retirement-failed",
@@ -55,6 +60,7 @@ export type DisplayServiceRequest =
   | { readonly type: MessageType["close"]; readonly grant: number; readonly id: number }
   | { readonly type: MessageType["revoke"]; readonly grant: number }
   | { readonly type: MessageType["tick"] }
+  | { readonly type: MessageType["dispose"] }
   | {
       readonly type: MessageType["surfaceRegister"]
       readonly id: number
@@ -70,6 +76,7 @@ export type DisplayServiceRequest =
       readonly type: MessageType["shmPresent"]
       readonly id: number
       readonly frame: DisplayShmFrame
+      readonly requestId?: number
     }
   | {
       readonly type: MessageType["shmStage"]
@@ -83,6 +90,24 @@ export type DisplayServiceReply =
   | { readonly type: MessageType["retirementFailed"]; readonly grant: number }
   | { readonly type: MessageType["retired"]; readonly grant: number }
   | { readonly type: MessageType["closed"]; readonly grant: number; readonly id: number }
+  | { readonly type: MessageType["disposed"]; readonly failed?: boolean }
+  | {
+      readonly type: MessageType["surfaceRetained"]
+      readonly id: number
+      readonly imageId?: number
+    }
+  | {
+      readonly type: MessageType["shmPresented"]
+      readonly id: number
+      readonly requestId: number
+    }
+  | {
+      readonly type: MessageType["shmPresentFailed"]
+      readonly id: number
+      readonly requestId?: number
+      readonly code: DisplayShmErrorCode
+      readonly message: string
+    }
   | {
       readonly type: MessageType["revisionReady"]
       readonly group: number
@@ -93,6 +118,7 @@ export type DisplayServiceReply =
       readonly group: number
       readonly revision: number
       readonly message: string
+      readonly code?: DisplayShmErrorCode
     }
   | {
       readonly type: MessageType["revisionLatched"]

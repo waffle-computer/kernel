@@ -539,6 +539,10 @@ function pageRig(
             new MessageEvent("message", { data: { type: "retired", grant: message.grant } }),
           ),
         )
+      if (message.type === "dispose")
+        queueMicrotask(() =>
+          worker.onmessage?.(new MessageEvent("message", { data: { type: "disposed" } })),
+        )
     },
     terminate() {},
   }

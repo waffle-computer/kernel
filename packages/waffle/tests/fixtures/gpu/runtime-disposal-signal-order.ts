@@ -48,6 +48,10 @@ const serviceWorker = {
       Atomics.notify(new Int32Array(message.open.control), 0)
       opened()
     }
+    if (message.type === "dispose") {
+      serviceReply?.(new MessageEvent("message", { data: { type: "disposed" } }))
+      return
+    }
     if (message.type !== "revoke") return
     displaySignal = Atomics.load(signal, 0)
     completion?.finishRetirement(4)

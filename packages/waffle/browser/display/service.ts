@@ -1,13 +1,22 @@
 import { settleGraphicsOpen, validGraphicsOpen } from "./open.js"
-import { GPU_ERRNO, GPU_TERMINAL, RECORD_RING_HEADER_BYTES, type GraphicsOpen } from "./protocol.js"
+import {
+  DisplayShmError,
+  DisplayShmErrorCode,
+  GPU_ERRNO,
+  GPU_TERMINAL,
+  RECORD_RING_HEADER_BYTES,
+  type DisplayShmFrame,
+  type GraphicsOpen,
+} from "./protocol.js"
 import {
   ServiceMessageType,
   type DisplayPresentationTarget,
   type DisplayServiceReply,
   type DisplayServiceRequest,
+  type ServiceSurface,
 } from "./service-protocol.js"
 import { ServiceRun, type ServiceAccess } from "./service-readers.js"
-import { DisplaySurfaces, type DisplaySurfacesOptions } from "./surfaces.js"
+import { DisplaySurfaces, type CanceledRevision, type DisplaySurfacesOptions } from "./surfaces.js"
 
 const GrantPhase = {
   live: "live",
@@ -45,7 +54,6 @@ export interface DisplayGpuBackend {
   wake(): void
   invalidateSurface(surfaceId: number): readonly number[]
   isGrantActive(grantId: number): boolean
-  hasGrant(grantId: number): boolean
   markGrantRetained(grantId: number): void
   snapshot(): DisplayGpuSnapshot
   dispose(): Promise<void>
@@ -110,6 +118,7 @@ export class DisplayService {
   readonly #presentation: DisplayPresentationTarget
   readonly #grants = new Map<number, DisplayGrant>()
   readonly #surfaceDisposals = new Map<number, readonly number[]>()
+  readonly #registerErrors = new Map<number, unknown>()
   readonly #pendingGpu: PendingGpuAction[] = []
   readonly #channelConstructor: typeof MessageChannel
   readonly #tasks: MessageChannel
@@ -162,19 +171,19 @@ export class DisplayService {
     if (!this.#live || this.#disposing) return
     switch (message.type) {
       case ServiceMessageType.surfaceRegister:
-        this.#surfaces.register(message.id, message.imageId)
+        this.#registerSurface(message.id, message.imageId)
         return
       case ServiceMessageType.surfaceAttach:
-        this.#surfaces.attach(message.surfaces)
+        this.#attachSurfaces(message.surfaces)
         return
       case ServiceMessageType.surfaceUnmap:
-        this.#surfaces.unmap(message.id)
+        this.#unmapSurface(message.id)
         return
       case ServiceMessageType.surfaceDispose:
         this.#disposeSurface(message.id)
         return
       case ServiceMessageType.shmPresent:
-        this.#surfaces.presentShm(message.id, message.frame)
+        this.#presentShm(message.id, message.frame, message.requestId)
         return
       case ServiceMessageType.shmStage:
         this.#stageShm(message.group, message.revision, message.updates)
@@ -186,6 +195,9 @@ export class DisplayService {
         this.#surfaces.tick()
         this.#gpu?.wake()
         this.#schedule()
+        return
+      case ServiceMessageType.dispose:
+        this.#disposeFromHost()
         return
       case ServiceMessageType.open:
         this.#admitOpen(message)
@@ -203,6 +215,48 @@ export class DisplayService {
     }
   }
 
+  #registerSurface(id: number, imageId: number | undefined): void {
+    this.#disposeQueuedSurfaces()
+    this.#registerErrors.delete(id)
+    try {
+      this.#surfaces.register(id, imageId)
+    } catch (error) {
+      this.#registerErrors.set(id, error)
+    }
+  }
+
+  #attachSurfaces(surfaces: readonly ServiceSurface[]): void {
+    try {
+      this.#surfaces.attach(surfaces)
+    } catch {
+      // Isolated attachment failures must not retire unrelated surfaces sharing this worker.
+    }
+  }
+
+  #unmapSurface(id: number): void {
+    const canceled = this.#surfaces.unmap(id)
+    this.#notifyCanceledRevisions(canceled, "Surface unmapped before revision latch")
+  }
+
+  #presentShm(id: number, frame: DisplayShmFrame, requestId?: number): void {
+    try {
+      const registerError = this.#registerErrors.get(id)
+      if (registerError !== undefined) throw registerError
+      this.#surfaces.presentShm(id, frame)
+      if (requestId !== undefined) {
+        this.send({ type: ServiceMessageType.shmPresented, id, requestId })
+      }
+    } catch (error) {
+      this.send({
+        type: ServiceMessageType.shmPresentFailed,
+        id,
+        ...(requestId !== undefined ? { requestId } : {}),
+        code: classifyShmError(error),
+        message: errorMessage(error),
+      })
+    }
+  }
+
   #stageShm(
     group: number,
     revision: number,
@@ -212,6 +266,10 @@ export class DisplayService {
     >["updates"],
   ): void {
     try {
+      for (const update of updates) {
+        const registerError = this.#registerErrors.get(update.id)
+        if (registerError !== undefined) throw registerError
+      }
       this.#surfaces.stageShmRevision(group, revision, updates)
       this.send({ type: ServiceMessageType.revisionReady, group, revision })
     } catch (error) {
@@ -219,14 +277,47 @@ export class DisplayService {
         type: ServiceMessageType.revisionFailed,
         group,
         revision,
-        message: error instanceof Error ? error.message : String(error),
+        code: classifyShmError(error),
+        message: errorMessage(error),
       })
     }
   }
 
   #latch(group: number, revision: number): void {
-    this.#surfaces.latchRevision(group, revision)
-    this.send({ type: ServiceMessageType.revisionLatched, group, revision })
+    try {
+      this.#surfaces.latchRevision(group, revision)
+      this.send({ type: ServiceMessageType.revisionLatched, group, revision })
+    } catch (error) {
+      this.send({
+        type: ServiceMessageType.revisionFailed,
+        group,
+        revision,
+        code: classifyShmError(error),
+        message: errorMessage(error),
+      })
+    }
+  }
+
+  #notifyCanceledRevisions(canceled: readonly CanceledRevision[], message: string): void {
+    for (const item of canceled) {
+      this.send({
+        type: ServiceMessageType.revisionFailed,
+        group: item.group,
+        revision: item.revision,
+        code: DisplayShmErrorCode.surfaceUnavailable,
+        message,
+      })
+    }
+  }
+
+  #disposeFromHost(): void {
+    void this.dispose().then(
+      async () => {
+        if (this.#surfaces.consumeVisibleClear()) await flushWorkerPresentation()
+        this.send({ type: ServiceMessageType.disposed })
+      },
+      () => this.send({ type: ServiceMessageType.disposed, failed: true }),
+    )
   }
 
   #grant(id: number): DisplayGrant {
@@ -340,11 +431,11 @@ export class DisplayService {
 
   #replayQueuedGpu(action: PendingGpuAction): void {
     if (!this.#gpu) return
+    const grant = this.#grants.get(action.grant)
     if (action.kind === "close") {
-      this.#gpu.closeConnection(action.grant, action.id)
+      if (grant?.handedToGpu) this.#gpu.closeConnection(action.grant, action.id)
       return
     }
-    const grant = this.#grants.get(action.grant)
     if (!grant || grant.phase !== GrantPhase.live || !grant.opening.has(action.open)) return
     grant.opening.delete(action.open)
     grant.handedToGpu = true
@@ -363,9 +454,18 @@ export class DisplayService {
     for (const action of queued) {
       if (action.kind !== "open") continue
       const grant = this.#grants.get(action.grant)
-      grant?.opening.delete(action.open)
+      if (!grant || grant.phase !== GrantPhase.live || !grant.opening.delete(action.open)) continue
       settleGraphicsOpen(action.open, GPU_ERRNO.terminal, reason, true)
     }
+  }
+
+  #dropPendingGpuForGrant(grantId: number): void {
+    let write = 0
+    for (const action of this.#pendingGpu) {
+      if (action.grant === grantId) continue
+      this.#pendingGpu[write++] = action
+    }
+    this.#pendingGpu.length = write
   }
 
   #createGpuBackend(module: DisplayGpuModule): DisplayGpuBackend {
@@ -383,7 +483,9 @@ export class DisplayService {
       this.#gpu.closeConnection(grantId, id)
       return
     }
-    if (this.#gpuLoading) this.#pendingGpu.push({ kind: "close", grant: grantId, id })
+    if (this.#gpuLoading && this.#grants.get(grantId)?.phase === GrantPhase.live) {
+      this.#pendingGpu.push({ kind: "close", grant: grantId, id })
+    }
   }
 
   #revoke(grantId: number): void {
@@ -398,26 +500,36 @@ export class DisplayService {
   }
 
   #disposeSurface(id: number): void {
+    this.#registerErrors.delete(id)
+    const canceled = this.#surfaces.cancelStagedForSurface(id)
+    this.#notifyCanceledRevisions(canceled, "Surface disposed before revision latch")
     if (!this.#surfaces.invalidate(id) || this.#surfaceDisposals.has(id)) return
     const gpuGrants = this.#gpu ? this.#gpu.invalidateSurface(id) : []
     for (const grantId of gpuGrants) this.#revoke(grantId)
     this.#surfaceDisposals.set(id, gpuGrants)
-    this.#schedule()
+    this.#disposeQueuedSurface(id, gpuGrants)
+    if (this.#surfaceDisposals.has(id)) this.#schedule()
   }
 
   #disposeQueuedSurfaces(): void {
-    for (const [id, grantIds] of this.#surfaceDisposals) {
+    for (const [id, grantIds] of Array.from(this.#surfaceDisposals)) {
       this.#disposeQueuedSurface(id, grantIds)
     }
   }
 
   #disposeQueuedSurface(id: number, grantIds: readonly number[]): void {
     if (grantIds.some((grantId) => this.#isGrantBusy(grantId))) return
+    const imageId = this.#surfaces.imageIdOf(id)
     try {
       if (this.#surfaces.dispose(id)) this.#surfaceDisposals.delete(id)
     } catch {
       this.#surfaceDisposals.delete(id)
       for (const grantId of grantIds) this.#retainGrant(grantId)
+      this.send({
+        type: ServiceMessageType.surfaceRetained,
+        id,
+        ...(imageId !== undefined ? { imageId } : {}),
+      })
     }
   }
 
@@ -487,8 +599,9 @@ export class DisplayService {
     }
   }
 
-  #readyDisplayGrant(_id: number, grant: DisplayGrant): void {
+  #readyDisplayGrant(id: number, grant: DisplayGrant): void {
     if (grant.handedToGpu || grant.phase !== GrantPhase.sealed || grant.active > 0) return
+    this.#dropPendingGpuForGrant(id)
     for (const open of grant.opening)
       settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked, true)
     grant.opening.clear()
@@ -564,6 +677,7 @@ export class DisplayService {
     if (this.#surfaces.active || !this.#gpuDisposalDone) return
     this.#surfaces.disposeAll()
     if (this.#surfaces.active) return
+    this.#registerErrors.clear()
     this.#live = false
     this.#tasks.port1.close()
     this.#tasks.port2.close()
@@ -572,4 +686,43 @@ export class DisplayService {
       this.#rejectDispose?.(new AggregateError(failures, "Display service cleanup retained"))
     else this.#disposed?.()
   }
+}
+
+function classifyShmError(error: unknown): DisplayShmErrorCode {
+  if (error instanceof DisplayShmError) return error.code
+  if (error instanceof RangeError) {
+    if (error.message === "Display pixel memory limit") return DisplayShmErrorCode.pixelMemoryLimit
+    return DisplayShmErrorCode.invalidFrame
+  }
+  if (error instanceof Error && error.message.includes("unavailable")) {
+    return DisplayShmErrorCode.surfaceUnavailable
+  }
+  return DisplayShmErrorCode.internal
+}
+
+const WORKER_CLEAR_FLUSH_TIMEOUT_MS = 50
+
+function flushWorkerPresentation(): Promise<void> {
+  if (
+    typeof globalThis.document !== "undefined" ||
+    typeof globalThis.requestAnimationFrame !== "function"
+  ) {
+    return Promise.resolve()
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      cancelAnimationFrame(frame)
+      resolve()
+    }
+    const frame = globalThis.requestAnimationFrame(finish)
+    const timer = setTimeout(finish, WORKER_CLEAR_FLUSH_TIMEOUT_MS)
+  })
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }

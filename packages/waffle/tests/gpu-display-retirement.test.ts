@@ -39,6 +39,10 @@ function worker() {
             new MessageEvent("message", { data: { type: "retired", grant: message.grant } }),
           ),
         )
+      if (message.type === "dispose")
+        setImmediate(() =>
+          value.onmessage?.(new MessageEvent("message", { data: { type: "disposed" } })),
+        )
       if (message.type === "open") {
         expect(state.gate).toBeDefined()
         state.opens++

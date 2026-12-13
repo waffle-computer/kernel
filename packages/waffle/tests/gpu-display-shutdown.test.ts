@@ -170,6 +170,12 @@ for (const mode of ["suspend", "dispose", "already-revoking"] as const)
       expect(rig.replies.filter((reply) => reply.type === "retired")).toHaveLength(1)
       expect(rig.state.stops).toBe(0)
       await rig.deliver()
+      await settle()
+      // Healthy display cleanup runs on the worker while reader admission stays open.
+      expect(Atomics.load(new Int32Array(rig.state.gate!), 0)).toBeGreaterThanOrEqual(0)
+      expect(rig.state.stops).toBe(0)
+      for (let n = 0; n < 4; n++) await rig.turn()
+      await rig.deliver()
       await disposal
       expect(disposed).toBe(true)
       expect(retired).toBe(true)

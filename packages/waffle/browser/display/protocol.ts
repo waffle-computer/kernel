@@ -66,6 +66,25 @@ export const DisplayPixelFormat = objectFreeze({
 } as const)
 export type DisplayPixelFormat = (typeof DisplayPixelFormat)[keyof typeof DisplayPixelFormat]
 
+/** Structured error codes reported for software SHM presentation and revision failures. */
+export const DisplayShmErrorCode = objectFreeze({
+  fullRefreshRequired: "full-refresh-required",
+  invalidFrame: "invalid-frame",
+  pixelMemoryLimit: "pixel-memory-limit",
+  surfaceUnavailable: "surface-unavailable",
+  internal: "internal",
+} as const)
+export type DisplayShmErrorCode = (typeof DisplayShmErrorCode)[keyof typeof DisplayShmErrorCode]
+
+export class DisplayShmError extends Error {
+  readonly code: DisplayShmErrorCode
+  constructor(code: DisplayShmErrorCode, message: string) {
+    super(message)
+    this.name = "DisplayShmError"
+    this.code = code
+  }
+}
+
 export interface DisplayRect {
   readonly x: number
   readonly y: number

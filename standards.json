@@ -249,6 +249,7 @@
           "tests/fixtures/wait-async-{waiter,notifier}.ts",
           "tests/fixtures/size-flows/entry.ts",
           "tests/fixtures/display/shm-browser-page.ts",
+          "tests/fixtures/display/shm-tight-worker.ts",
           "tests/fixtures/gpu/{async-native,integration-guest,measurement-runtime,measurement-desktop}.ts",
           "tests/{c-threads-packet-runner,gpu-browser-qualification,spawn-latency-benchmark}.ts",
           "tests/endpoint-relay-benchmark.ts",

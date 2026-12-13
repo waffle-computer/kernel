@@ -225,7 +225,7 @@ within the supplied connection, not a global provenance domain. No payload excep
 
 The display service-reader fence, grant frame lease, physical command adapter and launch receipt
 retention modules are trusted page/service implementations. Guest bundle checks reject every
-path to them. Bootstrap carries the private exact-service fence only to the dedicated GPU Worker.
+path to them. Bootstrap carries the private exact-service fence only to the dedicated display service Worker.
 The join proof is an allocation-local object identity, with no exported constructor. The signed
 admission word uses captured atomics and constructors. [GPU service reader lifetime](architecture.md#gpu-service-reader-lifetime)
 describes the separate reader, normal grant acknowledgement and retained allocation obligations.

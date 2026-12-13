@@ -19,9 +19,10 @@ import {
   DISPLAY_IMAGE_SURFACE_LIMIT,
   DISPLAY_SURFACE_LIMIT,
   DisplayPixelFormat,
+  DisplayShmError,
+  DisplayShmErrorCode,
   GPU_CONNECTION_LIMIT,
   GPU_ERRNO,
-  GPU_SURFACE_LIMIT,
   GPU_TERMINAL,
   GrantRevocation,
   GraphicsMessage,
@@ -43,6 +44,8 @@ import {
 export type { DisplayRevisionCommit } from "./revision-latch.js"
 export {
   DisplayPixelFormat,
+  DisplayShmError,
+  DisplayShmErrorCode,
   type DisplayPackedRect,
   type DisplayRect,
   type DisplayShmFrame,
@@ -61,7 +64,7 @@ export interface DisplayGroupSurfaceUpdate {
 export interface DisplaySurface {
   readonly id: number
   /** Present a software SHM frame directly onto this surface (transfers `frame.pixels`). */
-  presentShm(frame: DisplayShmFrame): void
+  presentShm(frame: DisplayShmFrame): Promise<void>
   /** Clear retained visible pixels and reclaim retained software texture backing. */
   unmap(): void
   dispose(): void
@@ -69,6 +72,7 @@ export interface DisplaySurface {
 
 export interface RuntimeDisplay {
   readonly formats: typeof DisplayPixelFormat
+  readonly errorCodes: typeof DisplayShmErrorCode
   createSurface(canvas: HTMLCanvasElement, options?: DisplaySurfaceOptions): DisplaySurface
   /**
    * Stage a synchronized revision of software updates for `group`. The display worker prepares
@@ -125,12 +129,24 @@ interface ServiceRetirement {
   readonly settled: Promise<void>
 }
 
+interface ServiceCleanup {
+  readonly resolve: () => void
+  readonly reject: (error: Error) => void
+}
+
+interface PendingPresent {
+  readonly surfaceId: number
+  readonly resolve: () => void
+  readonly reject: (error: Error) => void
+}
+
 interface ServiceOwner {
   worker: Worker | undefined
   readonly constructed: Promise<Worker | undefined>
   readonly incarnation: ServiceIncarnation
   readonly readers: ServiceReaderFence
   readonly exposed: Map<GrantOwner, Set<GraphicsOpen>>
+  cleanup: ServiceCleanup | undefined
   retirement: ServiceRetirement | undefined
   readonly retirementStarted: Promise<ServiceRetirement>
   readonly beginRetirement: (retirement: ServiceRetirement) => void
@@ -154,16 +170,34 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   const completionBytes = ringSize(options.completionBytes ?? 256 * 1024)
   const surfaces = new Map<number, SurfaceOwner>()
   const imageSurfaceCounts = new Map<number, number>()
+  const retainedImageSurfaceCounts = new Map<number, number>()
   const grants = new Map<number, GrantOwner>()
+  const pendingPresents = new Map<number, PendingPresent>()
   const revisions = new RevisionLatchController()
   let nextSurface = 1,
     nextGrant = 1,
-    incarnation = 0
+    nextPresent = 1,
+    incarnation = 0,
+    retainedSurfaceCount = 0
   let service: ServiceOwner | undefined
   let disposed = false
   let frame: number | undefined
   let disposal: Promise<void> | undefined
   let retained = false
+
+  const rejectPresentsForSurface = (surfaceId: number, reason: string) => {
+    const error = new Error(reason)
+    for (const [requestId, entry] of Array.from(pendingPresents)) {
+      if (entry.surfaceId !== surfaceId) continue
+      pendingPresents.delete(requestId)
+      entry.reject(error)
+    }
+  }
+  const rejectAllPresents = (reason: string) => {
+    const error = new Error(reason)
+    for (const entry of pendingPresents.values()) entry.reject(error)
+    pendingPresents.clear()
+  }
 
   const assertLive = () => {
     checkLive()
@@ -204,7 +238,11 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         const worker = await owner.constructed
         await worker?.terminate()
         if (!worker) retainedServices.delete(owner)
-        if (service === owner) service = undefined
+        if (service === owner) {
+          service = undefined
+          retainedSurfaceCount = 0
+          retainedImageSurfaceCounts.clear()
+        }
       })
       .catch((error: unknown) => {
         owner.phase = "retained"
@@ -217,7 +255,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     try {
       if (frame !== undefined) cancelAnimationFrame(frame)
       frame = undefined
+      owner.cleanup = undefined
       revisions.failAll("Display service retired")
+      rejectAllPresents("Display service retired")
       for (const surface of surfaces.values()) {
         if (
           surface.state === SurfaceState.transferred ||
@@ -237,23 +277,59 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   }
   const handleReply = (owner: ServiceOwner, data: DisplayServiceReply) => {
     if (service !== owner || owner.phase !== "live") return
-    if (data.type === ServiceMessageType.revisionReady) {
-      revisions.markReady(data.group, data.revision)
-      return
+    switch (data.type) {
+      case ServiceMessageType.revisionReady:
+        revisions.markReady(data.group, data.revision)
+        return
+      case ServiceMessageType.revisionFailed:
+        revisions.markFailed(data.group, data.revision, data.message, data.code)
+        return
+      case ServiceMessageType.revisionLatched:
+        revisions.markLatched(data.group, data.revision)
+        return
+      case ServiceMessageType.shmPresented: {
+        const pending = pendingPresents.get(data.requestId)
+        if (!pending) return
+        pendingPresents.delete(data.requestId)
+        pending.resolve()
+        return
+      }
+      case ServiceMessageType.shmPresentFailed: {
+        if (data.requestId === undefined) return
+        const pending = pendingPresents.get(data.requestId)
+        if (!pending) return
+        pendingPresents.delete(data.requestId)
+        pending.reject(new DisplayShmError(data.code, data.message))
+        return
+      }
+      case ServiceMessageType.surfaceRetained:
+        retainedSurfaceCount++
+        if (data.imageId !== undefined) {
+          retainedImageSurfaceCounts.set(
+            data.imageId,
+            (retainedImageSurfaceCounts.get(data.imageId) ?? 0) + 1,
+          )
+        }
+        return
+      case ServiceMessageType.disposed: {
+        const cleanup = owner.cleanup
+        owner.cleanup = undefined
+        if (data.failed) cleanup?.reject(new Error("Display service cleanup retained"))
+        else cleanup?.resolve()
+        return
+      }
+      case ServiceMessageType.retirementFailed:
+      case ServiceMessageType.retired:
+      case ServiceMessageType.closed: {
+        const grant = grants.get(data.grant)
+        if (!grant || grant.binding !== owner) return
+        if (data.type === ServiceMessageType.retirementFailed) failService(owner)
+        else if (data.type === ServiceMessageType.retired && grant.state === "revoking")
+          finish(grant)
+        else if (data.type === ServiceMessageType.closed) grant.opens.delete(data.id)
+        return
+      }
     }
-    if (data.type === ServiceMessageType.revisionFailed) {
-      revisions.markFailed(data.group, data.revision, data.message)
-      return
-    }
-    if (data.type === ServiceMessageType.revisionLatched) {
-      revisions.markLatched(data.group, data.revision)
-      return
-    }
-    const grant = grants.get(data.grant)
-    if (!grant || grant.binding !== owner) return
-    if (data.type === ServiceMessageType.retirementFailed) failService(owner)
-    else if (data.type === ServiceMessageType.retired && grant.state === "revoking") finish(grant)
-    else if (data.type === ServiceMessageType.closed) grant.opens.delete(data.id)
   }
   const tick = () => {
     frame = undefined
@@ -286,6 +362,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       readers,
       incarnation: serviceIncarnation(++incarnation),
       exposed: new Map(),
+      cleanup: undefined,
       phase: "starting",
       retirement: undefined,
       retirementStarted,
@@ -443,18 +520,21 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
 
   const display: RuntimeDisplay = Object.freeze({
     formats: DisplayPixelFormat,
+    errorCodes: DisplayShmErrorCode,
     createSurface(
       element: HTMLCanvasElement,
       surfaceOptions: DisplaySurfaceOptions = {},
     ): DisplaySurface {
       assertLive()
-      if (surfaces.size >= DISPLAY_SURFACE_LIMIT) throw new RangeError("Display surface limit")
+      if (surfaces.size + retainedSurfaceCount >= DISPLAY_SURFACE_LIMIT)
+        throw new RangeError("Display surface limit")
       const imageId = surfaceOptions.imageId
       if (imageId !== undefined) {
         if (!Number.isSafeInteger(imageId) || imageId < 1)
           throw new RangeError("Invalid surface image identity")
-        if ((imageSurfaceCounts.get(imageId) ?? 0) >= DISPLAY_IMAGE_SURFACE_LIMIT)
-          throw new RangeError("Image display surface limit")
+        const used =
+          (imageSurfaceCounts.get(imageId) ?? 0) + (retainedImageSurfaceCounts.get(imageId) ?? 0)
+        if (used >= DISPLAY_IMAGE_SURFACE_LIMIT) throw new RangeError("Image display surface limit")
       }
       for (const owned of surfaces.values()) {
         if (owned.element === element) throw new Error("Canvas already owned")
@@ -463,14 +543,27 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       const id = nextSurface++
       const surface: DisplaySurface = Object.freeze({
         id,
-        presentShm(frame: DisplayShmFrame) {
+        presentShm(frame: DisplayShmFrame): Promise<void> {
           assertLive()
           activate()
           ensureAttachedForDisplay([owned])
-          post({ type: ServiceMessageType.shmPresent, id, frame }, [frame.pixels])
+          const requestId = nextPresent++
+          const { promise, resolve, reject } = Promise.withResolvers<void>()
+          pendingPresents.set(requestId, { surfaceId: id, resolve, reject })
+          try {
+            post({ type: ServiceMessageType.shmPresent, id, frame, requestId }, [frame.pixels])
+          } catch (error) {
+            pendingPresents.delete(requestId)
+            reject(error instanceof Error ? error : new Error(String(error)))
+            if (service && !(error instanceof DOMException && error.name === "DataCloneError")) {
+              failService(service)
+            }
+          }
+          return promise
         },
         unmap() {
           if (owned.state === SurfaceState.disposed) return
+          revisions.cancelSurface(id, "Surface unmapped")
           if (owned.state !== SurfaceState.transferred || !service || service.phase !== "live")
             return
           try {
@@ -481,6 +574,8 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         },
         dispose() {
           if (owned.state === SurfaceState.disposed) return
+          revisions.cancelSurface(id, "Surface disposed")
+          rejectPresentsForSurface(id, "Surface disposed")
           if (owned.holder !== undefined) {
             const grant = grants.get(owned.holder)
             if (grant) revoke(grant)
@@ -521,7 +616,11 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       const owners = resolveUpdateOwners(surfaces, updates)
       activate()
       ensureAttachedForDisplay(owners)
-      const pending = revisions.stage(group, revision)
+      const pending = revisions.stage(
+        group,
+        revision,
+        owners.map((owner) => owner.surface.id),
+      )
       const serviceUpdates: ServiceShmUpdate[] = updates.map((update) => ({
         id: update.surface.id,
         frame: update.frame,
@@ -538,7 +637,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           revision,
           error instanceof Error ? error.message : String(error),
         )
-        if (service) failService(service)
+        if (service && !(error instanceof DOMException && error.name === "DataCloneError")) {
+          failService(service)
+        }
       }
       return pending
     },
@@ -546,9 +647,8 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       assertLive()
       const gpu = configuration.gpu
       if (typeof gpu !== "boolean") throw new TypeError("GPU grant must be explicit")
-      const limit = gpu ? GPU_SURFACE_LIMIT : DISPLAY_IMAGE_SURFACE_LIMIT
-      if (configuration.surfaces.length > limit)
-        throw new RangeError(gpu ? "GPU surface limit" : "Image display surface limit")
+      if (configuration.surfaces.length > DISPLAY_IMAGE_SURFACE_LIMIT)
+        throw new RangeError("Image display surface limit")
       const selected = configuration.surfaces.map((surface) => {
         const owner = surfaces.get(surface.id)
         if (
@@ -612,11 +712,34 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       return publicGrant
     },
   })
+  const requestServiceCleanup = (owner: ServiceOwner & { worker: Worker }): Promise<void> => {
+    const { promise, resolve, reject } = Promise.withResolvers<void>()
+    owner.cleanup = { resolve, reject }
+    try {
+      owner.worker.postMessage({ type: ServiceMessageType.dispose })
+    } catch {
+      owner.cleanup = undefined
+      failService(owner)
+      return owner.retirement!.settled
+    }
+    return Promise.race([promise, owner.retirementStarted.then((failure) => failure.settled)])
+  }
+  const runHealthyCleanup = async (owner: ServiceOwner | undefined): Promise<unknown> => {
+    if (!owner || owner.retirement || owner.phase !== "live" || !boundService(owner))
+      return undefined
+    try {
+      await requestServiceCleanup(owner)
+      return undefined
+    } catch (error) {
+      return error
+    }
+  }
   const suspend = () => {
     disposed = true
     if (frame !== undefined) cancelAnimationFrame(frame)
     frame = undefined
     revisions.failAll("Display disposed")
+    rejectAllPresents("Display disposed")
     for (const grant of Array.from(grants.values())) revoke(grant)
   }
   return {
@@ -629,10 +752,11 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       const owner = service
       disposal = Promise.resolve()
         .then(async () => {
-          // Healthy grant cleanup needs the service reader gate until its actual acknowledgement.
+          // Healthy grant and display cleanup need the service reader gate until acknowledged.
           await (owner
             ? Promise.race([retiring, owner.retirementStarted.then((failure) => failure.settled)])
             : retiring)
+          const cleanupError = await runHealthyCleanup(owner)
           await (owner ? retireService(owner).settled : undefined)
           observer?.disconnect()
           globalThis.removeEventListener?.("resize", visibility)
@@ -641,6 +765,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           globalThis.document?.removeEventListener("visibilitychange", visibility)
           surfaces.clear()
           imageSurfaceCounts.clear()
+          retainedImageSurfaceCounts.clear()
+          retainedSurfaceCount = 0
+          if (cleanupError !== undefined) throw cleanupError
         })
         .catch((error: unknown) => {
           retained = true

@@ -164,10 +164,6 @@ export class GpuService {
     return false
   }
 
-  hasGrant(grantId: number): boolean {
-    return this.#grants.has(grantId)
-  }
-
   markGrantRetained(grantId: number): void {
     this.#grant(grantId).phase = "retained"
     this.send({ type: ServiceMessageType.retirementFailed, grant: grantId })

@@ -5,313 +5,33 @@ import {
   DISPLAY_SURFACE_LIMIT,
   DisplayPixelFormat,
   GPU_SURFACE_LIMIT,
-  type DisplayShmFrame,
   type GraphicsOpen,
 } from "../browser/display/protocol.js"
-import type {
-  DisplayServiceReply,
-  DisplayServiceRequest,
-  ServiceBootstrap,
-} from "../browser/display/service-protocol.js"
 import { DisplayService, type DisplayGpuModule } from "../browser/display/service.js"
-import { attachServiceAccess } from "../browser/display/service-readers.js"
 import { DisplaySurfaces } from "../browser/display/surfaces.js"
 import { GpuSurfaces } from "../browser/gpu/surfaces.js"
 import * as gpuServiceModule from "../browser/gpu/service.js"
 import { graphicsOpen, rig as coreRig } from "./fixtures/gpu/core-fixture.js"
 import { serviceAccess } from "./fixtures/gpu/service-access.js"
+import {
+  createInProcessDisplayWorker,
+  createMockWebGl2Factory,
+  createVisibleOffscreen,
+  makeShmFrame,
+  mockDomEnvironment,
+  mockHtmlCanvas,
+  replaceGlobal,
+} from "./fixtures/display/mock-display.js"
 
 const cleanups: (() => unknown)[] = []
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-function replaceGlobal(name: string, value: unknown): void {
-  const original = Object.getOwnPropertyDescriptor(globalThis, name)
-  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value })
-  cleanups.push(() => {
-    if (original) Object.defineProperty(globalThis, name, original)
-    else Reflect.deleteProperty(globalThis, name)
-  })
-}
-
-interface MockGlCall {
-  readonly op: string
-  readonly args: readonly unknown[]
-}
-
-interface MockBitmap {
-  readonly id: number
-  readonly width: number
-  readonly height: number
-  closed: boolean
-  close(): void
-}
-
-function createMockWebGl2Factory() {
-  const calls: MockGlCall[] = []
-  const deletedTextures: object[] = []
-  const bitmaps: MockBitmap[] = []
-  let canvasesCreated = 0
-  let nextTexture = 1
-  let nextBitmap = 1
-  const uniformValues = new Map<string, number>()
-
-  const createCanvas = (width: number, height: number): OffscreenCanvas => {
-    canvasesCreated++
-    const canvasState = { width, height }
-    const gl = {
-      VERTEX_SHADER: 0x8b31,
-      FRAGMENT_SHADER: 0x8b30,
-      COMPILE_STATUS: 0x8b81,
-      LINK_STATUS: 0x8b82,
-      BLEND: 0x0be2,
-      DEPTH_TEST: 0x0b71,
-      CULL_FACE: 0x0b44,
-      SCISSOR_TEST: 0x0c11,
-      TEXTURE_2D: 0x0de1,
-      TEXTURE0: 0x84c0,
-      TEXTURE_MIN_FILTER: 0x2801,
-      TEXTURE_MAG_FILTER: 0x2800,
-      TEXTURE_WRAP_S: 0x2802,
-      TEXTURE_WRAP_T: 0x2803,
-      NEAREST: 0x2600,
-      CLAMP_TO_EDGE: 0x812f,
-      UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
-      UNPACK_FLIP_Y_WEBGL: 0x9240,
-      UNPACK_ALIGNMENT: 0x0cf5,
-      UNPACK_ROW_LENGTH: 0x0cf2,
-      RGBA8: 0x8058,
-      RGBA: 0x1908,
-      UNSIGNED_BYTE: 0x1401,
-      TRIANGLES: 0x0004,
-      isContextLost: () => false,
-      disable(cap: number) {
-        calls.push({ op: "disable", args: [cap] })
-      },
-      createShader: (type: number) => ({ type }),
-      shaderSource() {},
-      compileShader() {},
-      getShaderParameter: () => true,
-      getShaderInfoLog: () => "",
-      deleteShader() {},
-      createProgram: () => ({ program: true }),
-      attachShader() {},
-      linkProgram() {},
-      getProgramParameter: () => true,
-      getProgramInfoLog: () => "",
-      deleteProgram(program: object) {
-        calls.push({ op: "deleteProgram", args: [program] })
-      },
-      createVertexArray: () => ({ vao: true }),
-      bindVertexArray() {},
-      deleteVertexArray(vao: object) {
-        calls.push({ op: "deleteVertexArray", args: [vao] })
-      },
-      getUniformLocation: (_program: object, name: string) => name,
-      createTexture() {
-        const tex = { textureId: nextTexture++ }
-        calls.push({ op: "createTexture", args: [tex.textureId] })
-        return tex
-      },
-      deleteTexture(tex: object) {
-        deletedTextures.push(tex)
-        calls.push({ op: "deleteTexture", args: [tex] })
-      },
-      bindTexture(target: number, tex: object | null) {
-        calls.push({ op: "bindTexture", args: [target, tex] })
-      },
-      texParameteri() {},
-      pixelStorei(pname: number, param: number) {
-        calls.push({ op: "pixelStorei", args: [pname, param] })
-      },
-      texImage2D(
-        target: number,
-        level: number,
-        internalFormat: number,
-        w: number,
-        h: number,
-        border: number,
-        format: number,
-        type: number,
-        data: Uint8Array | null,
-      ) {
-        calls.push({
-          op: "texImage2D",
-          args: [target, level, internalFormat, w, h, border, format, type, data?.byteLength ?? 0],
-        })
-      },
-      texSubImage2D(
-        target: number,
-        level: number,
-        x: number,
-        y: number,
-        w: number,
-        h: number,
-        format: number,
-        type: number,
-        data: Uint8Array,
-      ) {
-        calls.push({
-          op: "texSubImage2D",
-          args: [target, level, x, y, w, h, format, type, data.byteLength, Array.from(data)],
-        })
-      },
-      viewport(x: number, y: number, w: number, h: number) {
-        calls.push({ op: "viewport", args: [x, y, w, h] })
-      },
-      useProgram() {},
-      activeTexture() {},
-      uniform1i(location: string, value: number) {
-        uniformValues.set(location, value)
-        calls.push({ op: "uniform1i", args: [location, value] })
-      },
-      drawArrays(mode: number, first: number, count: number) {
-        calls.push({ op: "drawArrays", args: [mode, first, count] })
-      },
-    }
-    return {
-      get width() {
-        return canvasState.width
-      },
-      set width(value: number) {
-        canvasState.width = value
-      },
-      get height() {
-        return canvasState.height
-      },
-      set height(value: number) {
-        canvasState.height = value
-      },
-      getContext(kind: string, options?: unknown) {
-        calls.push({ op: "getContext", args: [kind, options] })
-        return kind === "webgl2" ? gl : null
-      },
-      transferToImageBitmap() {
-        const bitmap: MockBitmap = {
-          id: nextBitmap++,
-          width: canvasState.width,
-          height: canvasState.height,
-          closed: false,
-          close() {
-            bitmap.closed = true
-          },
-        }
-        bitmaps.push(bitmap)
-        calls.push({ op: "transferToImageBitmap", args: [bitmap.id, bitmap.width, bitmap.height] })
-        return bitmap as unknown as ImageBitmap
-      },
-    } as unknown as OffscreenCanvas
-  }
-
-  return {
-    createCanvas,
-    calls,
-    deletedTextures,
-    bitmaps,
-    uniformValues,
-    canvasesCreated: () => canvasesCreated,
-  }
-}
-
-function createVisibleOffscreen(
-  id: number,
-  events?: string[],
-): {
-  readonly canvas: OffscreenCanvas
-  readonly transfers: (ImageBitmap | null)[]
-  readonly dimensions: () => { width: number; height: number }
-} {
-  let width = 1
-  let height = 1
-  const transfers: (ImageBitmap | null)[] = []
-  const canvas = {
-    get width() {
-      return width
-    },
-    set width(value: number) {
-      width = value
-      events?.push(`resize-w:${id}:${value}`)
-    },
-    get height() {
-      return height
-    },
-    set height(value: number) {
-      height = value
-      events?.push(`resize-h:${id}:${value}`)
-    },
-    getContext(kind: string) {
-      if (kind !== "bitmaprenderer") return null
-      return {
-        transferFromImageBitmap(bitmap: ImageBitmap | null) {
-          transfers.push(bitmap)
-          events?.push(bitmap === null ? `clear:${id}` : `install:${id}`)
-        },
-      }
-    },
-  } as unknown as OffscreenCanvas
-  return { canvas, transfers, dimensions: () => ({ width, height }) }
-}
-
-function makeShmFrame(
-  width: number,
-  height: number,
-  format: DisplayShmFrame["format"],
-  fill: readonly [number, number, number, number] = [0x11, 0x22, 0x33, 0xff],
-  extra: Partial<DisplayShmFrame> = {},
-): DisplayShmFrame {
-  const stride = extra.stride ?? width * 4
-  const buffer = new ArrayBuffer(stride * height)
-  const bytes = new Uint8Array(buffer)
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const offset = y * stride + x * 4
-      bytes[offset] = fill[0]
-      bytes[offset + 1] = fill[1]
-      bytes[offset + 2] = fill[2]
-      bytes[offset + 3] = fill[3]
-    }
-  }
-  return { width, height, format, stride, pixels: buffer, ...extra }
-}
-
-function mockDomEnvironment() {
-  replaceGlobal("document", {
-    visibilityState: "visible",
-    hasFocus: () => true,
-    addEventListener() {},
-    removeEventListener() {},
-  })
-  replaceGlobal("ResizeObserver", undefined)
-  const rafCallbacks: (() => void)[] = []
-  let nextFrame = 1
-  replaceGlobal("requestAnimationFrame", (callback: () => void) => {
-    rafCallbacks.push(callback)
-    return nextFrame++
-  })
-  replaceGlobal("cancelAnimationFrame", () => {
-    rafCallbacks.length = 0
-  })
-  const flushRaf = () => {
-    const batch = rafCallbacks.splice(0)
-    for (const callback of batch) callback()
-  }
-  return { rafCallbacks, flushRaf }
-}
-
-function mockHtmlCanvas(offscreen: OffscreenCanvas): HTMLCanvasElement {
-  return {
-    width: 1,
-    height: 1,
-    transferControlToOffscreen: () => offscreen,
-  } as unknown as HTMLCanvasElement
-}
-
 test("DisplayService never loads GPU replay on SHM-only presentation, unmap, tick, or disposal", async () => {
   const glMock = createMockWebGl2Factory()
   let gpuLoads = 0
-  const replies: DisplayServiceReply[] = []
-  const service = new DisplayService((reply) => replies.push(reply), {
+  const service = new DisplayService(() => {}, {
     access: serviceAccess(),
     createScratchCanvas: glMock.createCanvas,
     loadGpu: async () => {
@@ -340,10 +60,12 @@ test("DisplayService never loads GPU replay on SHM-only presentation, unmap, tic
     connections: 0,
     shmDraws: 1,
     shmTexturesLive: 0,
+    registeredSurfaces: 0,
   })
-  expect(visible.transfers).toHaveLength(2)
+  expect(visible.transfers).toHaveLength(3)
   expect(visible.transfers[0]).not.toBeNull()
   expect(visible.transfers[1]).toBeNull()
+  expect(visible.transfers[2]).toBeNull()
 })
 
 test("DisplayService lazily loads GPU module only on GPU open and settles opens if load fails", async () => {
@@ -386,7 +108,7 @@ test("DisplayService lazily loads GPU module only on GPU open and settles opens 
 })
 
 test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GPU bindings cap at 16", () => {
-  mockDomEnvironment()
+  mockDomEnvironment(cleanups)
   const owner = createDisplayOwner(() => {})
   cleanups.push(() => owner.dispose())
 
@@ -418,10 +140,14 @@ test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GP
     }),
   ).toThrow("Display surface limit")
 
-  // Software-only grant accepts up to 32 surfaces; GPU grant caps at 16.
-  expect(() => owner.display.grant({ gpu: true, surfaces: image1.slice(0, 17) })).toThrow(
-    "GPU surface limit",
-  )
+  // Both GPU and software grants allow up to 32 listed surfaces (image ceiling); GPU bindings cap at 16 at configure time.
+  const gpuGrant = owner.display.grant({ gpu: true, surfaces: image1 })
+  expect(gpuGrant.connection.surfaces).toHaveLength(32)
+  gpuGrant.dispose()
+  gpuGrant.connection.port.close()
+  expect(() =>
+    owner.display.grant({ gpu: true, surfaces: image1.concat(image2.slice(0, 1)) }),
+  ).toThrow("Image display surface limit")
   const swGrant = owner.display.grant({ gpu: false, surfaces: image1 })
   expect(swGrant.connection.surfaces).toHaveLength(32)
   swGrant.dispose()
@@ -454,9 +180,9 @@ test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GP
       return new NativeContext()
     }
   }
-  replaceGlobal("GPUDevice", NativeDevice)
-  replaceGlobal("GPUCanvasContext", NativeContext)
-  replaceGlobal("OffscreenCanvas", NativeCanvas)
+  replaceGlobal(cleanups, "GPUDevice", NativeDevice)
+  replaceGlobal(cleanups, "GPUCanvasContext", NativeContext)
+  replaceGlobal(cleanups, "OffscreenCanvas", NativeCanvas)
 
   const displaySurfaces = new DisplaySurfaces()
   const gpuSurfaces = new GpuSurfaces(displaySurfaces.presentationTarget())
@@ -545,7 +271,8 @@ test("ShmPresenter uses one WebGL2 context, disables blend/premultiply, handles 
   expect(glMock.calls.some((c) => c.op === "disable" && c.args[0] === 0x0be2)).toBe(true)
   expect(v1.dimensions()).toEqual({ width: 8, height: 8 })
 
-  // 2. Partial damage ARGB8888 upload -> texSubImage2D clipped to surface bounds, u_forceOpaque = 0.
+  // 2. Full ARGB8888 frame establishes a compatible base, then partial damage uses texSubImage2D clipped to bounds.
+  surfaces.presentShm(1, makeShmFrame(8, 8, DisplayPixelFormat.Argb8888, [10, 20, 30, 255]))
   glMock.calls.length = 0
   surfaces.presentShm(
     1,
@@ -608,49 +335,18 @@ test("ShmPresenter uses one WebGL2 context, disables blend/premultiply, handles 
 })
 
 test("rAF revision latch waits for requestAnimationFrame before resizing/installing and acks after install", async () => {
-  const { flushRaf } = mockDomEnvironment()
+  const { flushRaf } = mockDomEnvironment(cleanups)
   const glMock = createMockWebGl2Factory()
   const events: string[] = []
-  let service: DisplayService | undefined
-  const workerRef: {
-    onerror: (() => void) | null
-    onmessageerror: (() => void) | null
-    onmessage: ((event: MessageEvent<DisplayServiceReply>) => void) | null
-    postMessage(message: DisplayServiceRequest | ServiceBootstrap): void
-    terminate(): void
-  } = {
-    onerror: null,
-    onmessageerror: null,
-    onmessage: null,
-    postMessage(message) {
-      if (message.type === "bootstrap") {
-        service = new DisplayService(
-          (reply) => {
-            events.push(`reply:${reply.type}`)
-            workerRef.onmessage?.(new MessageEvent("message", { data: reply }))
-          },
-          {
-            access: attachServiceAccess(message.readers),
-            createScratchCanvas: glMock.createCanvas,
-          },
-        )
-        return
-      }
-      events.push(`req:${message.type}`)
-      service!.receive(message)
-    },
-    terminate() {
-      void service?.dispose()
-    },
-  }
+  const bridge = createInProcessDisplayWorker({ createScratchCanvas: glMock.createCanvas }, events)
 
   const owner = createDisplayOwner(() => {}, {
-    worker: () => workerRef as unknown as Worker,
+    worker: () => bridge.worker,
   })
   cleanups.push(() => owner.dispose())
 
-  const v1 = createVisibleOffscreen(1, events)
-  const v2 = createVisibleOffscreen(2, events)
+  const v1 = createVisibleOffscreen(1, { events })
+  const v2 = createVisibleOffscreen(2, { events })
   const s1 = owner.display.createSurface(mockHtmlCanvas(v1.canvas))
   const s2 = owner.display.createSurface(mockHtmlCanvas(v2.canvas))
 
@@ -674,7 +370,7 @@ test("rAF revision latch waits for requestAnimationFrame before resizing/install
   expect(v1.transfers).toHaveLength(0)
   expect(v2.transfers).toHaveLength(0)
   expect(committed).toBe(false)
-  expect(service!.snapshot()).toMatchObject({ gpuLoaded: false, stagedRevisions: 1 })
+  expect(bridge.service()!.snapshot()).toMatchObject({ gpuLoaded: false, stagedRevisions: 1 })
 
   // Trigger page rAF: page sends latch -> worker resizes + installs bitmaps -> worker acks -> commit resolves.
   events.push("raf")
@@ -685,8 +381,8 @@ test("rAF revision latch waits for requestAnimationFrame before resizing/install
   expect(v2.dimensions()).toEqual({ width: 8, height: 4 })
   expect(v1.transfers).toHaveLength(1)
   expect(v2.transfers).toHaveLength(1)
-  expect(service!.snapshot().stagedRevisions).toBe(0)
-  expect(service!.snapshot().stagedPixelBytes).toBe(0)
+  expect(bridge.service()!.snapshot().stagedRevisions).toBe(0)
+  expect(bridge.service()!.snapshot().stagedPixelBytes).toBe(0)
 
   const rafIndex = events.indexOf("raf")
   const latchReqIndex = events.indexOf("req:latch")
@@ -716,6 +412,6 @@ test("rAF revision latch waits for requestAnimationFrame before resizing/install
   expect(v1.dimensions()).toEqual({ width: 14, height: 8 })
   // Superseded bitmap (id 3) was closed without installation.
   expect(glMock.bitmaps[2]?.closed).toBe(true)
-  expect(service!.snapshot().stagedRevisions).toBe(0)
-  expect(service!.snapshot().stagedPixelBytes).toBe(0)
+  expect(bridge.service()!.snapshot().stagedRevisions).toBe(0)
+  expect(bridge.service()!.snapshot().stagedPixelBytes).toBe(0)
 })

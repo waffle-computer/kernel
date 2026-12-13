@@ -52,6 +52,11 @@ interface SurfaceEntry {
   attachment: Attachment
 }
 
+export interface CanceledRevision {
+  readonly group: number
+  readonly revision: number
+}
+
 interface StagedSurfaceFrame {
   readonly id: number
   readonly bitmap: ImageBitmap
@@ -86,6 +91,7 @@ export class DisplaySurfaces {
   #visibleBytes = 0
   #stagedBytes = 0
   #latches = 0
+  #clearedVisible = false
 
   constructor(options: DisplaySurfacesOptions = {}) {
     this.#suppressTransfer = options.suppressTransfer ?? false
@@ -140,6 +146,10 @@ export class DisplaySurfaces {
     const attachment = this.#entries.get(id)?.attachment
     if (!attachment || !("visible" in attachment)) return undefined
     return attachment.visible
+  }
+
+  imageIdOf(id: number): number | undefined {
+    return this.#entries.get(id)?.imageId
   }
 
   attach(surfaces: readonly ServiceSurface[]): void {
@@ -260,7 +270,7 @@ export class DisplaySurfaces {
     try {
       this.#installBitmap(visible, bitmap, frame.width, frame.height)
     } catch (error) {
-      bitmap.close()
+      this.#presenter.invalidateSurface(id)
       throw error
     }
   }
@@ -274,12 +284,17 @@ export class DisplaySurfaces {
     try {
       for (const update of updates) staged.push(this.#renderStagedUpdate(update))
     } catch (error) {
+      for (const item of staged) this.#presenter.invalidateSurface(item.id)
       this.#discardStagedList(staged)
       throw error
     }
     const revisions = this.#ensureGroupRevisions(group)
     const prior = revisions.get(revision)
-    if (prior) this.#discardStagedList(prior)
+    if (prior) {
+      const activeIds = new Set(staged.map((item) => item.id))
+      this.#invalidateUnselected(prior, activeIds)
+      this.#discardStagedList(prior)
+    }
     revisions.set(revision, staged)
   }
 
@@ -290,6 +305,7 @@ export class DisplaySurfaces {
       this.#reserveMemory(bytes, update.id)
     } catch (error) {
       bitmap.close()
+      this.#presenter.invalidateSurface(update.id)
       throw error
     }
     this.#stagedBytes += bytes
@@ -311,88 +327,90 @@ export class DisplaySurfaces {
     return revisions
   }
 
-  stageBitmap(
-    group: number,
-    revision: number,
-    id: number,
-    bitmap: ImageBitmap,
-    width: number,
-    height: number,
-  ): void {
-    validateGroupRevision(group, revision)
-    if (!this.get(id)) {
-      bitmap.close()
-      throw new Error(`Surface ${id} unavailable for staging`)
-    }
-    const bytes = width * height * BYTES_PER_PIXEL
-    try {
-      this.#reserveMemory(bytes, id)
-    } catch (error) {
-      bitmap.close()
-      throw error
-    }
-    this.#stagedBytes += bytes
-    const revisions = this.#ensureGroupRevisions(group)
-    let list = revisions.get(revision)
-    if (!list) {
-      list = []
-      revisions.set(revision, list)
-    }
-    const existingIndex = list.findIndex((item) => item.id === id)
-    if (existingIndex >= 0) {
-      const previous = list[existingIndex]!
-      this.#discardStagedItem(previous)
-      list[existingIndex] = { id, bitmap, width, height, bytes }
-      return
-    }
-    list.push({ id, bitmap, width, height, bytes })
-  }
-
   /**
    * Latch a page-selected ready revision for `group`. Resizes visible backing and installs
    * staged bitmaps ONLY here, discarding any superseded older staged revisions for `group`.
    */
-  latchRevision(group: number, revision: number): boolean {
+  latchRevision(group: number, revision: number): void {
     const revisions = this.#staged.get(group)
-    if (!revisions) return false
-    const selected = revisions.get(revision)
+    const selected = revisions?.get(revision)
+    if (!revisions || !selected) throw new Error("Staged revision unavailable for latch")
+    revisions.delete(revision)
+    const selectedIds = new Set(selected.map((item) => item.id))
     for (const [candidate, list] of Array.from(revisions)) {
       if (candidate >= revision) continue
       revisions.delete(candidate)
+      this.#invalidateUnselected(list, selectedIds)
       this.#discardStagedList(list)
     }
-    if (!selected) {
-      if (revisions.size === 0) this.#staged.delete(group)
-      return false
-    }
-    revisions.delete(revision)
     if (revisions.size === 0) this.#staged.delete(group)
-    for (const item of selected) {
+    this.#installSelectedRevision(selected)
+    this.#latches++
+  }
+
+  #installSelectedRevision(selected: readonly StagedSurfaceFrame[]): void {
+    if (selected.some((item) => !this.get(item.id))) {
+      for (const item of selected) this.#presenter.invalidateSurface(item.id)
+      this.#discardStagedList(selected)
+      throw new Error("Surface unavailable for revision latch")
+    }
+    for (let index = 0; index < selected.length; index++) {
+      const item = selected[index]!
       this.#stagedBytes -= item.bytes
       this.#releaseMemory(item.bytes)
       const visible = this.get(item.id)
-      if (!visible || this.#suppressTransfer) {
+      if (!visible) {
+        item.bitmap.close()
+        this.#abortRemainingLatch(selected, index + 1)
+        throw new Error(`Surface ${item.id} unavailable for revision latch`)
+      }
+      if (this.#suppressTransfer) {
         item.bitmap.close()
         continue
       }
       try {
         this.#installBitmap(visible, item.bitmap, item.width, item.height)
-      } catch {
-        item.bitmap.close()
+      } catch (error) {
+        this.#presenter.invalidateSurface(item.id)
+        this.#abortRemainingLatch(selected, index + 1)
+        throw error
       }
     }
-    this.#latches++
-    return true
   }
 
-  unmap(id: number): void {
+  #abortRemainingLatch(selected: readonly StagedSurfaceFrame[], startIndex: number): void {
+    for (let index = startIndex; index < selected.length; index++) {
+      const item = selected[index]!
+      this.#presenter.invalidateSurface(item.id)
+      this.#discardStagedItem(item)
+    }
+  }
+
+  unmap(id: number): CanceledRevision[] {
+    const canceled = this.cancelStagedForSurface(id)
     const visible = this.get(id)
-    if (!visible) return
-    this.#discardStagedForSurface(id)
+    if (!visible) return canceled
     this.#presenter.releaseSurface(id)
     visible.context.transferFromImageBitmap(null)
+    this.#clearedVisible = true
     visible.retained = false
     this.#releaseVisibleBytes(visible)
+    return canceled
+  }
+
+  consumeVisibleClear(): boolean {
+    const cleared = this.#clearedVisible
+    this.#clearedVisible = false
+    return cleared
+  }
+
+  cancelStagedForSurface(surfaceId: number): CanceledRevision[] {
+    const canceled: CanceledRevision[] = []
+    for (const [group, revisions] of Array.from(this.#staged)) {
+      this.#cancelGroupRevisionsForSurface(group, revisions, surfaceId, canceled)
+      if (revisions.size === 0) this.#staged.delete(group)
+    }
+    return canceled
   }
 
   tick(): void {
@@ -407,7 +425,7 @@ export class DisplaySurfaces {
     const entry = this.#entries.get(id)
     if (!entry) return false
     entry.phase = "disposing"
-    this.#discardStagedForSurface(id)
+    this.cancelStagedForSurface(id)
     if (
       entry.attachment.kind === SurfaceAttachmentKind.PENDING ||
       entry.attachment.kind === SurfaceAttachmentKind.UNAVAILABLE
@@ -426,7 +444,7 @@ export class DisplaySurfaces {
     const entry = this.#entries.get(id)
     if (!entry) return true
     entry.phase = "disposing"
-    this.#discardStagedForSurface(id)
+    this.cancelStagedForSurface(id)
     if (!this.#cleanup(id, entry)) return false
     this.#deleteEntry(id, entry)
     return true
@@ -448,6 +466,7 @@ export class DisplaySurfaces {
       visible.frameListeners.clear()
       this.#presenter.releaseSurface(id)
       visible.context.transferFromImageBitmap(null)
+      this.#clearedVisible = true
       visible.retained = false
       this.#releaseVisibleBytes(visible)
       entry.attachment = { kind: SurfaceAttachmentKind.PENDING }
@@ -520,19 +539,23 @@ export class DisplaySurfaces {
     height: number,
   ): void {
     const nextBytes = width * height * BYTES_PER_PIXEL
-    if (nextBytes > visible.visibleBytes) {
-      this.#reserveMemory(nextBytes - visible.visibleBytes, visible.id)
-    }
-    if (visible.canvas.width !== width) visible.canvas.width = width
-    if (visible.canvas.height !== height) visible.canvas.height = height
+    const delta = nextBytes - visible.visibleBytes
+    let reserved = false
     try {
+      if (delta > 0) {
+        this.#reserveMemory(delta, visible.id)
+        reserved = true
+      }
+      if (visible.canvas.width !== width) visible.canvas.width = width
+      if (visible.canvas.height !== height) visible.canvas.height = height
       visible.context.transferFromImageBitmap(bitmap)
     } catch (error) {
-      if (nextBytes > visible.visibleBytes) this.#releaseMemory(nextBytes - visible.visibleBytes)
+      if (reserved) this.#releaseMemory(delta)
+      bitmap.close()
       throw error
     }
-    if (nextBytes < visible.visibleBytes) this.#releaseMemory(visible.visibleBytes - nextBytes)
-    this.#visibleBytes += nextBytes - visible.visibleBytes
+    if (delta < 0) this.#releaseMemory(-delta)
+    this.#visibleBytes += delta
     visible.visibleBytes = nextBytes
     visible.retained = true
   }
@@ -578,31 +601,29 @@ export class DisplaySurfaces {
     for (const item of list) this.#discardStagedItem(item)
   }
 
-  #discardStagedForSurface(surfaceId: number): void {
-    for (const [group, revisions] of Array.from(this.#staged)) {
-      this.#pruneGroupRevisions(revisions, surfaceId)
-      if (revisions.size === 0) this.#staged.delete(group)
-    }
-  }
-
-  #pruneGroupRevisions(revisions: Map<number, StagedSurfaceFrame[]>, surfaceId: number): void {
-    for (const [revision, list] of Array.from(revisions)) {
-      const kept = this.#filterSurfaceFrames(list, surfaceId)
-      if (kept.length === 0) revisions.delete(revision)
-      else revisions.set(revision, kept)
-    }
-  }
-
-  #filterSurfaceFrames(
+  #invalidateUnselected(
     list: readonly StagedSurfaceFrame[],
-    surfaceId: number,
-  ): StagedSurfaceFrame[] {
-    const kept: StagedSurfaceFrame[] = []
+    selectedIds: ReadonlySet<number>,
+  ): void {
     for (const item of list) {
-      if (item.id === surfaceId) this.#discardStagedItem(item)
-      else kept.push(item)
+      if (selectedIds.has(item.id)) continue
+      this.#presenter.invalidateSurface(item.id)
     }
-    return kept
+  }
+
+  #cancelGroupRevisionsForSurface(
+    group: number,
+    revisions: Map<number, StagedSurfaceFrame[]>,
+    surfaceId: number,
+    canceled: CanceledRevision[],
+  ): void {
+    for (const [revision, list] of Array.from(revisions)) {
+      if (!list.some((item) => item.id === surfaceId)) continue
+      revisions.delete(revision)
+      for (const item of list) this.#presenter.invalidateSurface(item.id)
+      this.#discardStagedList(list)
+      canceled.push({ group, revision })
+    }
   }
 }
 

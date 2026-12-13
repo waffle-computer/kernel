@@ -8,6 +8,7 @@ interface SplitBundle {
   readonly routes: Record<string, Blob>
   readonly outputInputs: Record<string, string[]>
   readonly workerEntry: string
+  readonly tightWorkerEntry: string
 }
 
 async function buildDisplayShmRoutes(): Promise<SplitBundle> {
@@ -15,6 +16,7 @@ async function buildDisplayShmRoutes(): Promise<SplitBundle> {
     entrypoints: [
       fileURLToPath(new URL("./fixtures/display/shm-browser-page.ts", import.meta.url)),
       fileURLToPath(new URL("../browser/display/service-worker.ts", import.meta.url)),
+      fileURLToPath(new URL("./fixtures/display/shm-tight-worker.ts", import.meta.url)),
     ],
     target: "browser",
     format: "esm",
@@ -32,7 +34,12 @@ async function buildDisplayShmRoutes(): Promise<SplitBundle> {
       Object.keys(output.inputs),
     ]),
   )
-  return { routes, outputInputs, workerEntry: "/service-worker.js" }
+  return {
+    routes,
+    outputInputs,
+    workerEntry: "/service-worker.js",
+    tightWorkerEntry: "/shm-tight-worker.js",
+  }
 }
 
 const pageHtml = `<!doctype html>
@@ -63,11 +70,17 @@ async function runEngine(
   page.on("pageerror", (error) => errors.push(String(error)))
   try {
     await navigateTestPage(page, url)
-    const result = await page.evaluate(async (workerEntry) => {
-      const fn = (window as unknown as { __runDisplayShm: (worker: string) => Promise<unknown> })
-        .__runDisplayShm
-      return fn(workerEntry)
-    }, bundle.workerEntry)
+    const result = await page.evaluate(
+      async ({ workerEntry, tightWorkerEntry }) => {
+        const fn = (
+          window as unknown as {
+            __runDisplayShm: (worker: string, tightWorker: string) => Promise<unknown>
+          }
+        ).__runDisplayShm
+        return fn(workerEntry, tightWorkerEntry)
+      },
+      { workerEntry: bundle.workerEntry, tightWorkerEntry: bundle.tightWorkerEntry },
+    )
     const fetchedInputs = requestedPaths.flatMap((path) => bundle.outputInputs[path] ?? [])
     const gpuInputs = fetchedInputs.filter((path) => /browser\/gpu\//.test(path))
     if (gpuInputs.length > 0)

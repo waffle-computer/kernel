@@ -101,6 +101,7 @@ export type {
   RuntimeNetworkListenerRoute,
   RuntimeNetworkProcessOwner,
 } from "./browser/net/listeners.js"
+export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol.js"
 export type {
   Runtime,
   RuntimeTerminal,
