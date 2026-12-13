@@ -28,6 +28,7 @@ describe("bounded completion and async ownership", () => {
   test("emits independent completion golden bytes from generated layouts", () => {
     for (const entry of expected.completions) {
       const value: WireObject = { status: entry.input.status }
+      if (entry.input.ticket !== undefined) value.ticket = entry.input.ticket
       if (entry.input.texture) value.texture = entry.input.texture
       if (entry.input.type) value.type = entry.input.type
       if (typeof entry.input.message === "string") value.message = entry.input.message

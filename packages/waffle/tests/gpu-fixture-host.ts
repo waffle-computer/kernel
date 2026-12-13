@@ -104,7 +104,10 @@ export class FixtureProtocolHost {
     this.credit = true
     for (const id of this.acquired) this.presented.add(id)
     this.acquired.clear()
-    this.reply("present", view.getUint32(8, true), { status: this.fault === "present" ? 2 : 1 })
+    this.reply("present", view.getUint32(8, true), {
+      status: this.fault === "present" ? 2 : 1,
+      ticket: 0,
+    })
   }
   lateView(): void {
     // Deliberate reply injection, not a WebGPU validation implementation.

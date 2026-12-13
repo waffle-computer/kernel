@@ -21,6 +21,9 @@ export type ConnectionState =
       readonly reason: number
     }
 
+export const NO_PRESENT_TICKET = 0
+export const FAILED_PRESENT = Object.freeze({ status: 2, ticket: NO_PRESENT_TICKET })
+
 export class GpuProtocolError extends Error {}
 export class GpuResourceError extends Error {}
 export class GpuCallError extends Error {}

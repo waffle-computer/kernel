@@ -20,6 +20,8 @@ export interface CommandOptions {
    * scripts, and non-Wasm files are refused either way.
    */
   readonly programs?: CommandPrograms
+  /** The command and its descendants may open a private WebGPU connection while this session lives. */
+  readonly graphics?: import("../runtime.js").GraphicsSession
   /**
    * `"join"`, the default, lets descendants that outlive the first process finish. `"stop"`
    * stops them as `kill()` would once the first process has its outcome, which the result keeps.

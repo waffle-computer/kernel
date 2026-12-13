@@ -4,12 +4,15 @@ import {
   DisplayShmErrorCode,
   GPU_ERRNO,
   GPU_TERMINAL,
+  OpenControl,
+  OpenStatus,
   RECORD_RING_HEADER_BYTES,
   type DisplayShmFrame,
   type GraphicsOpen,
 } from "./protocol.js"
 import {
   ServiceMessageType,
+  type GpuBindingRequest,
   type DisplayPresentationTarget,
   type DisplayServiceReply,
   type DisplayServiceRequest,
@@ -31,6 +34,7 @@ interface DisplayGrant {
   readonly opening: Set<GraphicsOpen>
   phase: GrantPhase
   active: number
+  primary?: number
   handedToGpu: boolean
 }
 
@@ -51,7 +55,7 @@ export interface DisplayGpuBackend {
   admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void
   closeConnection(grantId: number, id: number): void
   revokeGrant(grantId: number): void
-  wake(): void
+  binding(request: GpuBindingRequest, reply: (ok: boolean) => void): void
   invalidateSurface(surfaceId: number): readonly number[]
   isGrantActive(grantId: number): boolean
   markGrantRetained(grantId: number): void
@@ -193,8 +197,12 @@ export class DisplayService {
         return
       case ServiceMessageType.tick:
         this.#surfaces.tick()
-        this.#gpu?.wake()
-        this.#schedule()
+        return
+      case ServiceMessageType.gpuBind:
+      case ServiceMessageType.gpuUnbind:
+      case ServiceMessageType.gpuCommit:
+      case ServiceMessageType.gpuAbandon:
+        this.#binding(message)
         return
       case ServiceMessageType.dispose:
         this.#disposeFromHost()
@@ -213,6 +221,14 @@ export class DisplayService {
         throw new Error(String(exhaustive))
       }
     }
+  }
+
+  #binding(request: GpuBindingRequest): void {
+    const grant = this.#grants.get(request.grant)
+    const reply = (ok: boolean) =>
+      this.send({ type: ServiceMessageType.gpuResult, requestId: request.requestId, ok })
+    if (!this.#gpu || grant?.phase !== GrantPhase.live || !grant.handedToGpu) return reply(false)
+    this.#gpu.binding(request, reply)
   }
 
   #registerSurface(id: number, imageId: number | undefined): void {
@@ -379,6 +395,7 @@ export class DisplayService {
       settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service, true)
       return
     }
+    if (message.primary) grant.primary = open.id
     const surfaceIds = message.surfaces.map((surface) => surface.id)
     this.#forwardGpuOpen(message.grant, grant, open, surfaceIds)
   }
@@ -396,6 +413,7 @@ export class DisplayService {
       grant.opening.delete(open)
       grant.handedToGpu = true
       this.#gpu.admitOpen(grantId, open, surfaceIds)
+      this.#notifyPrimary(grantId, grant, open)
       return
     }
     this.#pendingGpu.push({ kind: "open", grant: grantId, open, surfaceIds })
@@ -440,6 +458,13 @@ export class DisplayService {
     grant.opening.delete(action.open)
     grant.handedToGpu = true
     this.#gpu.admitOpen(action.grant, action.open, action.surfaceIds)
+    this.#notifyPrimary(action.grant, grant, action.open)
+  }
+
+  #notifyPrimary(id: number, grant: DisplayGrant, open: GraphicsOpen): void {
+    if (grant.primary !== open.id || grant.phase !== GrantPhase.live) return
+    if (Atomics.load(new Int32Array(open.control), OpenControl.status) === OpenStatus.open)
+      this.send({ type: ServiceMessageType.gpuOpened, grant: id, id: open.id })
   }
 
   #onGpuLoadFailed(): void {
@@ -505,7 +530,6 @@ export class DisplayService {
     this.#notifyCanceledRevisions(canceled, "Surface disposed before revision latch")
     if (!this.#surfaces.invalidate(id) || this.#surfaceDisposals.has(id)) return
     const gpuGrants = this.#gpu ? this.#gpu.invalidateSurface(id) : []
-    for (const grantId of gpuGrants) this.#revoke(grantId)
     this.#surfaceDisposals.set(id, gpuGrants)
     this.#disposeQueuedSurface(id, gpuGrants)
     if (this.#surfaceDisposals.has(id)) this.#schedule()

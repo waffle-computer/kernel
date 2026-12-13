@@ -360,6 +360,12 @@ export function checkedRequest(raw: unknown): OwnerSpawnRequest {
     request.hostTerminalMaster === undefined
       ? undefined
       : checkedHostTerminalMaster(request.hostTerminalMaster)
+  const hostGraphics = request.hostGraphics
+  if (
+    hostGraphics !== undefined &&
+    (!Number.isInteger(hostGraphics) || hostGraphics <= 0 || hostGraphics > 0xffffffff)
+  )
+    throw malformed()
   const hostPrograms =
     request.hostPrograms === undefined ? undefined : checkedHostPrograms(request.hostPrograms)
   return {
@@ -385,6 +391,7 @@ export function checkedRequest(raw: unknown): OwnerSpawnRequest {
     ...(stagePreopens === undefined ? {} : { stagePreopens }),
     ...(searchPath === undefined ? {} : { searchPath }),
     ...(hostTerminalMaster === undefined ? {} : { hostTerminalMaster }),
+    ...(hostGraphics === undefined ? {} : { hostGraphics }),
     ...(hostPrograms === undefined ? {} : { hostPrograms }),
     ...attributes,
   }

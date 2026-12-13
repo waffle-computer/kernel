@@ -16,6 +16,40 @@ Every Waffle import a guest can call, by module. The sections below specify them
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`
 
+- `runtime_gpu`: `open`, `append`, `completions`, `payload`, `close`
+- `runtime_window`: `surfaces`, `surface_info`
+
+## WebGPU presentation
+
+Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to
+`runtime.spawn` or `startCommand`. A PTY command has its own policy even when the terminal
+outlives the command. An eligible single-threaded Preview 1 image that imports `runtime_gpu`
+gets a private open port. Its first `open(0, out)` writes a connection ID to guest memory.
+The display admits one primary connection at a time for that image. The page receives
+`onOpen({ pid, generation, bind })` after admission. Spawn passes eligibility to children.
+Exec retires the old connection and rechecks eligibility. Session revocation closes all of
+its images' ports, including pending opens.
+
+The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
+the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
+connection. Dispose it before rebinding a resized window. A direct grant lists its initial
+surfaces through `runtime_window`. It can also add a commit-aligned window with
+`grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
+
+Each binding starts with one frame credit. While its last frame is pending,
+`surface.get_current_texture` completes with status `timeout` (3). Release the unusable
+result handle and retry that surface on `frame-credit`. Other commands keep running.
+The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
+at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
+presentation. A positive ticket identifies one staged image and never repeats on that binding.
+
+The page calls `binding.commit(ticket)` once. Its promise resolves after publication.
+The worker keeps the previous visible size and image until a page frame tick finds both
+the ready image and its matching commit. Direct frames carry page authorization already.
+Publication restores credit. Use `binding.abandon(ticket)` to discard a frame without
+publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
+binding leaves sibling windows and compute work running.
+
 ## Host filesystem writes
 
 `SharedFilesystem.writeFile` accepts options `{ mode?, exclusive?, durable?, ifContent? }`.

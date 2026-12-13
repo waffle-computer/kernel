@@ -220,6 +220,8 @@ export interface SpawnRequest {
   setsid?: boolean
   /** Host-only: attach this host-held PTY master as the child session's controlling terminal. */
   hostTerminalMaster?: number
+  /** Host command selector. The page checks the actual root and live session. */
+  hostGraphics?: number
   /** Host-only: per-command program policy inherited by the child and its descendants. */
   hostPrograms?: CommandPrograms
 }

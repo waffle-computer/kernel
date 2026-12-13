@@ -733,6 +733,8 @@ export function prepareSpawnResources(
   request: OwnerSpawnRequest,
 ): PreparedSpawn {
   const root = image.root
+  if (request.hostGraphics !== undefined && !image.hostCommand)
+    throw fail(ProcessErrno.PERM, "only command roots may select graphics eligibility")
   const hostPrograms = resolveHostPrograms(image, request)
   const snapshot = snapshotRequest(request, processKind, cwd, cgroup, hostPrograms)
   if (
@@ -1500,6 +1502,7 @@ function snapshotRequest(
     ...(request.searchPath === undefined ? {} : { searchPath: request.searchPath }),
     ...snapshotSpawnWorker(request.worker),
     ...(cgroup === undefined ? {} : { cgroup }),
+    ...(request.hostGraphics === undefined ? {} : { hostGraphics: request.hostGraphics }),
     ...(hostPrograms === undefined ? {} : { hostPrograms }),
     ...(request.pgroup === undefined ? {} : { pgroup: request.pgroup }),
     ...(request.setsid ? { setsid: true } : {}),

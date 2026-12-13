@@ -98,16 +98,17 @@ export class GpuConnection {
     while (bytes < budget.bytes && budget.now() - start < budget.milliseconds) {
       const next = this.#step()
       bytes += next.bytes
+      if (next.kind === "presented") return { kind: "yield", bytes }
       if (next.kind !== "yield") return { kind: next.kind, bytes }
     }
     return { kind: "yield", bytes }
   }
-  #step(): SliceResult {
+  #step(): SliceResult | { kind: "presented"; bytes: number } {
     if (this.replay.busy) {
       const step = this.replay.step()
       if (step.kind !== "progress")
         return { kind: step.kind === "idle" ? "yield" : step.kind, bytes: 0 }
-      return { kind: step.presented ? "await" : "yield", bytes: step.bytes }
+      return { kind: step.presented ? "presented" : "yield", bytes: step.bytes }
     }
     const read = this.#reader.read()
     if (read.kind === RingResultKind.readerClosed) return { kind: "terminal", bytes: 0 }

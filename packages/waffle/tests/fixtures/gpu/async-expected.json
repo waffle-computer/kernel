@@ -304,7 +304,7 @@
   },
   "baseline": {
     "calls": "ef67696fa8f3a131f3d8c0805973bfaf766ff5c7966d23e6371a9d5b7ad7f918",
-    "completions": "4ee04f4ab266d38462fd6dbc38d24f5119314a19e76f88e95dd4df375130acdc",
+    "completions": "51ff7399f2091b553431c05c20fc75e641f9bc207046b5e268c062ed5a7bca5f",
     "structs": {
       "request_adapter_options": "ba69cdbd2337fd5835b837a25a8841147232117f8f8190094912acf156dec17b",
       "device_descriptor": "5ec923ed44757f88a2278a5e704696969582bf90467ab23cd502eaf6ebeee7d0",

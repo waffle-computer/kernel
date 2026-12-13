@@ -24,6 +24,7 @@ import {
 } from "./lowering.js"
 import {
   GPU_TERMINAL,
+  FAILED_PRESENT,
   ServiceCredit,
   GpuCallError,
   GpuProtocolError,
@@ -38,10 +39,8 @@ export interface SurfaceTarget {
   /** The trusted display implementation must reject ids outside this connection's grant. */
   create(id: number, label: string, result: Handle): object
   configure(surface: object, descriptor: Dictionary): void
-  acquire(
-    surface: object,
-  ): { kind: "await" } | { kind: "ready"; texture: object | null; status: number }
-  present(surface: object): { kind: "await" } | { kind: "ready"; status: number }
+  acquire(surface: object): { kind: "ready"; texture: object | null; status: number }
+  present(surface: object): { status: number; ticket: number }
   unconfigure(surface: object): void
   release(surface: object): void
   /** Frame-owning targets forget storage after native destruction, independently of handles. */
@@ -75,21 +74,15 @@ interface Cursor {
   offset: number
   blob: Blob | undefined
 }
-interface WaitingSurface {
-  readonly call: DecodedCall
-  readonly receiver: object
-  readonly result: Handle | undefined
-}
 export type ReplayStep =
   | { readonly kind: "progress"; readonly bytes: number; readonly presented: boolean }
-  | { readonly kind: "idle" | "await" | "terminal" }
+  | { readonly kind: "idle" | "terminal" }
 
 /** Service-only resumable decoder. Target methods are real object calls, not wire round trips. */
 export class GpuReplay {
   readonly handles: HandleTable
   readonly #lower: DescriptorLowering
   #cursor: Cursor | undefined
-  #waiting: WaitingSurface | undefined
   readonly #devices = new Map<object, DeviceObservation>()
   readonly #buffers = new BufferMaps()
   readonly #metadata = new NativeMetadata()
@@ -165,7 +158,6 @@ export class GpuReplay {
     this.#live = false
     this.#cursor?.record.release()
     this.#cursor = undefined
-    this.#waiting = undefined
     const failures: unknown[] = []
     for (const device of this.#devices.values()) {
       try {
@@ -187,7 +179,6 @@ export class GpuReplay {
   #step(): ReplayStep {
     const cursor = this.#cursor
     if (!cursor) return { kind: "idle" }
-    if (this.#waiting) return this.#resumeSurface()
     if (cursor.blob) return this.#nested(cursor, cursor.blob)
     const bytes = cursor.record.bytes
     const header = recordHeader(bytes, cursor.offset)
@@ -209,9 +200,8 @@ export class GpuReplay {
     const call = decodeCall(record)
     if (call.layout.context !== GpuCallContext.top)
       throw new GpuProtocolError("Nested command outside encode")
-    const waiting = this.#execute(call)
+    this.#execute(call)
     if (!this.#live) return { kind: "terminal" }
-    if (waiting) return { kind: "await" }
     this.#advance(cursor, header.length)
     return {
       kind: "progress",
@@ -296,7 +286,7 @@ export class GpuReplay {
     this.#advance(cursor, bytes.byteLength)
     return { kind: "progress", bytes: bytes.byteLength, presented: false }
   }
-  #execute(call: DecodedCall, nested?: Handle): boolean {
+  #execute(call: DecodedCall, nested?: Handle): void {
     const { layout, fields } = call
     const result = layout.result.kind === "handle" ? wireHandle(fields.result) : undefined
     if (result && layout.result.kind === "handle")
@@ -319,11 +309,14 @@ export class GpuReplay {
     } catch (error) {
       if (error instanceof GpuProtocolError || error instanceof GpuResourceError) throw error
       this.#exception(call, result, error)
-      return false
+      return
     }
   }
   #exception(call: DecodedCall, result: Handle | undefined, error: unknown): void {
-    this.#waiting = undefined
+    if (call.layout.lowering.kind === GpuLoweringKind.surfacePresent) {
+      this.completions.publish("present", wireNumber(call.fields.token), 0, FAILED_PRESENT)
+      return
+    }
     const message = errorMessage(error)
     const requestKind = failedRequestKind(call.layout)
     if (requestKind && result) {
@@ -363,23 +356,23 @@ export class GpuReplay {
       { opcode: call.layout.opcode, message },
     )
   }
-  #lowerCall(call: DecodedCall, receiver: object, result: Handle | undefined): boolean {
+  #lowerCall(call: DecodedCall, receiver: object, result: Handle | undefined): void {
     const { fields, layout } = call
     switch (layout.lowering.kind) {
       case GpuLoweringKind.query:
         this.#metadata.query(layout, receiver, fields, this.completions)
-        return false
+        return
       case GpuLoweringKind.async:
         this.#async(call, receiver)
-        return false
+        return
       case GpuLoweringKind.label:
         if (layout.lowering.target === GpuLabelTarget.surfaceReference)
           surfaceLabel(receiver, fields.label)
         else nativeLabel(receiver, fields.label)
-        return false
+        return
       case GpuLoweringKind.requestAdapter:
         this.#request(call, receiver, result, "adapter", this.#lower.adapterOptions(fields.options))
-        return false
+        return
       case GpuLoweringKind.requestDevice:
         this.#request(
           call,
@@ -388,42 +381,55 @@ export class GpuReplay {
           "device",
           this.#lower.deviceDescriptor(fields.descriptor),
         )
-        return false
+        return
       case GpuLoweringKind.surfaceCreate: {
         const source = this.#lower.surfaceSource(fields.descriptor)
         if (!result) throw new GpuProtocolError("Missing surface result handle")
         const surface = this.#surfaces().create(source.id, source.label, result)
         surfaceLabel(surface, source.label)
         this.#bind(call, result, surface)
-        return false
+        return
       }
       case GpuLoweringKind.surfaceConfigure:
         this.#surfaces().configure(receiver, this.#lower.frameConfiguration(fields.config))
-        return false
-      case GpuLoweringKind.surfaceAcquire:
+        return
+      case GpuLoweringKind.surfaceAcquire: {
+        const acquired = this.#surfaces().acquire(receiver)
+        this.#bindSurfaceTexture(call, result, acquired.texture)
+        this.completions.publish("surface-texture", wireNumber(fields.token), 0, {
+          texture: { ...result },
+          status: acquired.status,
+        })
+        return
+      }
       case GpuLoweringKind.surfacePresent:
-        this.#waiting = { call, receiver, result }
-        return !this.#surfaceResult(this.#waiting)
+        this.completions.publish(
+          "present",
+          wireNumber(fields.token),
+          0,
+          this.#surfaces().present(receiver),
+        )
+        return
       case GpuLoweringKind.property:
         this.#bind(call, result, Reflect.get(receiver, layout.lowering.member))
-        return false
+        return
       case GpuLoweringKind.shaderModule:
         this.#bind(
           call,
           result,
           this.#sources.create(receiver, this.#lower.wgsl(fields.descriptor)),
         )
-        return false
+        return
       case GpuLoweringKind.renderPipeline:
         this.#bind(
           call,
           result,
           nativeCall(receiver, "createRenderPipeline", [this.#lower.pipeline(fields.descriptor)]),
         )
-        return false
+        return
       case GpuLoweringKind.errorScope:
         this.#errorScope(call, receiver)
-        return false
+        return
       case GpuLoweringKind.descriptorMethod: {
         const native = nativeCall(receiver, layout.lowering.member, [
           this.#lower.dictionary(layout.lowering.descriptor, fields.descriptor),
@@ -431,18 +437,18 @@ export class GpuReplay {
         this.#bind(call, result, native)
         if (layout.name === "device.create_buffer")
           this.#buffers.register(nativeObject(native), receiver, wireObject(fields.descriptor))
-        return false
+        return
       }
       case GpuLoweringKind.setImmediates:
         nativeCall(receiver, layout.lowering.member, [fields.offset, wireBytes(fields.data)])
-        return false
+        return
       case GpuLoweringKind.writeBuffer:
         nativeCall(receiver, layout.lowering.member, [
           this.#lower.value("object.buffer", fields.buffer ?? null),
           this.#lower.value(GpuWireType.uint64, fields.buffer_offset ?? null),
           wireBytes(fields.data),
         ])
-        return false
+        return
       case GpuLoweringKind.writeTexture:
         nativeCall(receiver, layout.lowering.member, [
           this.#lower.dictionary("texel_copy_texture_info", fields.destination),
@@ -450,10 +456,10 @@ export class GpuReplay {
           this.#lower.dictionary("texel_copy_buffer_layout", fields.data_layout),
           this.#lower.dictionary("extent_3D", fields.write_size),
         ])
-        return false
+        return
       case GpuLoweringKind.method:
         this.#method(call, receiver, result)
-        return false
+        return
       default: {
         const exhaustive: never = layout.lowering
         throw new Error(String(exhaustive))
@@ -887,25 +893,6 @@ export class GpuReplay {
     if (!this.target.surfaces) throw new GpuCallError("No granted surface target")
     return this.target.surfaces
   }
-  #surfaceResult(waiting: WaitingSurface): boolean {
-    const { call, receiver, result } = waiting
-    const token = wireNumber(call.fields.token)
-    if (call.layout.lowering.kind === GpuLoweringKind.surfaceAcquire) {
-      const acquired = this.#surfaces().acquire(receiver)
-      if (acquired.kind === "await") return false
-      this.#bindSurfaceTexture(call, result, acquired.texture)
-      this.completions.publish("surface-texture", token, 0, {
-        texture: { ...result },
-        status: acquired.status,
-      })
-    } else {
-      const present = this.#surfaces().present(receiver)
-      if (present.kind === "await") return false
-      this.completions.publish("present", token, 0, { status: present.status })
-    }
-    this.#waiting = undefined
-    return true
-  }
   #bindSurfaceTexture(call: DecodedCall, result: Handle | undefined, texture: object | null): void {
     if (texture) {
       this.#frameTextures.add(texture)
@@ -917,25 +904,6 @@ export class GpuReplay {
         kind: SlotKind.exception,
         message: "Surface acquire failed",
       })
-  }
-  #resumeSurface(): ReplayStep {
-    const waiting = this.#waiting
-    const cursor = this.#cursor
-    if (!waiting || !cursor) throw new GpuProtocolError("Missing suspended call")
-    try {
-      if (!this.#surfaceResult(waiting)) return { kind: "await" }
-    } catch (error) {
-      if (error instanceof GpuProtocolError || error instanceof GpuResourceError) throw error
-      this.#waiting = undefined
-      this.#exception(waiting.call, waiting.result, error)
-    }
-    const length = recordHeader(cursor.record.bytes, cursor.offset).length
-    this.#advance(cursor, length)
-    return {
-      kind: "progress",
-      bytes: length,
-      presented: waiting.call.layout.lowering.kind === GpuLoweringKind.surfacePresent,
-    }
   }
   #disposeObject(kind: ObjectKind, value: object): void {
     if (kind === "surface") {

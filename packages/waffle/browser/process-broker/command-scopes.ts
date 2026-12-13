@@ -1,3 +1,4 @@
+import { revokeRootGraphics } from "./graphics-launch.js"
 import { requestSignalIfPresent } from "./signal-dispatch.js"
 import { bytes, type RuntimeReservations } from "../../memory/reservations.js"
 import {
@@ -100,10 +101,13 @@ export class CommandScopes {
 
   /** Whether `pid` was a live command root. */
   delete(pid: number): boolean {
+    const root = this.rootFor(pid)
+    if (root) revokeRootGraphics(root)
     return this.#roots.delete(pid)
   }
 
   clear(): void {
+    for (const { root } of this.#roots.values()) revokeRootGraphics(root)
     this.#roots.clear()
   }
 
@@ -211,6 +215,7 @@ export class CommandScopes {
     const scope = this.#roots.get(root.pid)
     if (!scope || scope.stopped) return
     scope.stopped = true
+    revokeRootGraphics(root)
     this.stopCommandMembers(root, revoke)
     wakeWorkerProcess(root)
   }

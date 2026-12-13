@@ -16,7 +16,7 @@ import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import { WorkerStartError } from "../../proc/start-diagnostic.ts"
 import { requireGroupPlan } from "../../link/issuance.js"
-import { rememberOriginalGraphicsGrant } from "./graphics-launch.js"
+import { commandImageGraphics, rememberOriginalGraphicsGrant } from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
 import { WorkerAdmissions } from "./worker-plan.js"
@@ -660,7 +660,11 @@ export class ProcessImages {
     context: ProcessContext,
     options: WorkerLaunchOptions<T>,
   ): ProcessHandle {
-    const graphicsOwner = options.graphics
+    const graphicsOwner =
+      options.graphics ??
+      (options[preview1Launch]
+        ? commandImageGraphics(context, this.options.table, this.owners.commands)
+        : undefined)
     let graphicsReleased = false
     const graphics: GraphicsGrant | undefined = graphicsOwner && {
       connection: graphicsOwner.connection,

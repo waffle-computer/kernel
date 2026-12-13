@@ -1,8 +1,19 @@
 import type { Dictionary } from "./lowering.js"
 import type { SurfaceTarget } from "./replay.js"
 import type { CompletionOwner } from "./completions.js"
-import type { DisplayPresentationTarget } from "../display/service-protocol.js"
-import { GPU_SURFACE_LIMIT, GpuCallError, GpuResourceError, type Handle } from "./protocol.js"
+import { FrameSlot } from "./frame-slot.js"
+import {
+  ServiceMessageType,
+  type GpuBindingRequest,
+  type DisplayPresentationTarget,
+} from "../display/service-protocol.js"
+import {
+  NO_PRESENT_TICKET,
+  GPU_SURFACE_LIMIT,
+  GpuCallError,
+  GpuResourceError,
+  type Handle,
+} from "./protocol.js"
 import { EINVAL } from "../../core/control/errno.js"
 
 const MAX_GPU_SURFACE_DIM = 4096
@@ -10,7 +21,15 @@ const MAX_GPU_SURFACE_IMAGE_BYTES = 256 * 1024 * 1024
 const GPU_SURFACE_USAGE_COPY_DST = 2
 const GPU_SURFACE_USAGE_COPY_SRC = 1
 const SURFACE_STATUS_SUCCESS = 1
-const SURFACE_STATUS_LOST = 6
+const SURFACE_STATUS_LOST = 5
+const SURFACE_STATUS_TIMEOUT = 3
+const MAX_TICKET = 0xffffffff
+
+interface Binding {
+  readonly id: number
+  readonly resizeGeneration?: number
+  lastTicket: number
+}
 
 interface Frame {
   readonly texture: GPUTexture
@@ -18,6 +37,8 @@ interface Frame {
 
 export interface SurfaceReference {
   readonly id: number
+  readonly key: number
+  readonly binding: Binding
   readonly handle: Handle
 }
 
@@ -33,7 +54,7 @@ export interface Presenter {
   readonly detachFrame: () => void
   readonly detachCleanup: () => void
   frame: Frame | undefined
-  credit: boolean
+  readonly slot: FrameSlot
   readonly loss: { lost: boolean }
   cleanup: { readonly kind: "live" } | { readonly kind: "failed"; readonly error: unknown }
 }
@@ -44,12 +65,30 @@ export interface Presenter {
  */
 export class GpuSurfaces {
   readonly #presenters = new Map<number, Presenter>()
+  readonly #reserved = new Set<number>()
   readonly #counts = { frameTexturesCreated: 0, presents: 0 }
 
   constructor(readonly presentation: DisplayPresentationTarget) {}
 
+  reserve(id: number): boolean {
+    if (this.#reserved.has(id) || this.#presenters.has(id) || !this.available(id)) return false
+    this.#reserved.add(id)
+    return true
+  }
+
+  release(id: number): void {
+    this.#reserved.delete(id)
+  }
+
+  available(id: number): boolean {
+    if (this.#reserved.has(id) || this.#presenters.has(id)) return true
+    return this.bindingCount < GPU_SURFACE_LIMIT
+  }
+
   get bindingCount(): number {
-    return this.#presenters.size
+    let count = this.#reserved.size
+    for (const id of this.#presenters.keys()) if (!this.#reserved.has(id)) count++
+    return count
   }
 
   presenter(id: number): Presenter | undefined {
@@ -57,8 +96,7 @@ export class GpuSurfaces {
   }
 
   setPresenter(id: number, presenter: Presenter): void {
-    if (!this.#presenters.has(id) && this.#presenters.size >= GPU_SURFACE_LIMIT)
-      throw new GpuResourceError("GPU surface binding limit")
+    if (!this.available(id)) throw new GpuResourceError("GPU surface binding limit")
     this.#presenters.set(id, presenter)
   }
 
@@ -68,6 +106,7 @@ export class GpuSurfaces {
     if (expected && presenter !== expected) return
     if (presenter.cleanup.kind === "failed") throw presenter.cleanup.error
     try {
+      presenter.slot.drop()
       presenter.frame?.texture.destroy()
       presenter.frame = undefined
       presenter.context.unconfigure()
@@ -91,7 +130,7 @@ export class GpuSurfaces {
     }
     return {
       ...this.#counts,
-      gpuBindings: this.#presenters.size,
+      gpuBindings: this.bindingCount,
       presentCanvasesLive: this.#presenters.size,
       frameTexturesLive,
     }
@@ -100,7 +139,7 @@ export class GpuSurfaces {
 
 export class SurfaceConnection implements SurfaceTarget {
   readonly #references = new Set<SurfaceReference>()
-  readonly #allowed: Set<number>
+  readonly #allowed = new Map<number, Binding>()
   #live = true
   readonly #sink: { owner: CompletionOwner | undefined }
 
@@ -110,14 +149,53 @@ export class SurfaceConnection implements SurfaceTarget {
     readonly completions: CompletionOwner,
     readonly counts: { frameTexturesCreated: number; presents: number },
   ) {
-    this.#allowed = new Set(ids)
+    for (const id of ids) this.#allowed.set(id, { id, lastTicket: NO_PRESENT_TICKET })
     this.#sink = { owner: completions }
   }
 
-  create(id: number, _label: string, result: Handle): object {
-    if (!this.#live || !this.#allowed.has(id) || !this.surfaceOwner.presentation.isLive(id))
+  binding(request: GpuBindingRequest, reply: (ok: boolean) => void): void {
+    const { binding, id, resizeGeneration } = request
+    const current = this.#allowed.get(binding)
+    if (!this.#live || !this.surfaceOwner.presentation.isLive(id)) return reply(false)
+    if (request.type === ServiceMessageType.gpuBind) {
+      if (current || !this.surfaceOwner.reserve(id)) return reply(false)
+      this.#allowed.set(binding, { id, resizeGeneration, lastTicket: NO_PRESENT_TICKET })
+      return reply(true)
+    }
+    if (!current || current.id !== id || current.resizeGeneration !== resizeGeneration)
+      return reply(false)
+    if (request.type === ServiceMessageType.gpuUnbind) return reply(this.remove(id))
+    const presenter = this.surfaceOwner.presenter(id)
+    if (!presenter || presenter.reference.binding !== current) return reply(false)
+    if (request.type === ServiceMessageType.gpuAbandon)
+      return reply(presenter.slot.abandon(request.ticket))
+    if (request.type === ServiceMessageType.gpuCommit)
+      return presenter.slot.commit(request.ticket, reply)
+    reply(false)
+  }
+
+  remove(id: number): boolean {
+    for (const [key, binding] of this.#allowed) {
+      if (binding.id !== id) continue
+      this.#allowed.delete(key)
+      const presenter = this.surfaceOwner.presenter(id)
+      if (presenter?.owner === this) {
+        this.surfaceOwner.dropPresenter(id, presenter)
+        this.completions.publish("surface-lost", 0, 0, {
+          surface: { ...presenter.reference.handle },
+        })
+      }
+      if (binding.resizeGeneration !== undefined) this.surfaceOwner.release(id)
+      return true
+    }
+    return false
+  }
+
+  create(key: number, _label: string, result: Handle): object {
+    const binding = this.#allowed.get(key)
+    if (!this.#live || !binding || !this.surfaceOwner.presentation.isLive(binding.id))
       throw new GpuCallError("Surface outside grant")
-    const reference: SurfaceReference = { id, handle: result }
+    const reference: SurfaceReference = { key, id: binding.id, binding, handle: result }
     this.#references.add(reference)
     return reference
   }
@@ -125,16 +203,19 @@ export class SurfaceConnection implements SurfaceTarget {
   configure(surface: object, descriptor: Dictionary): void {
     const reference = this.#reference(surface)
     const config = configuration(descriptor)
+    if (
+      this.#allowed.get(reference.key) !== reference.binding ||
+      !this.surfaceOwner.presentation.isLive(reference.id)
+    )
+      throw new GpuCallError("Revoked surface binding")
     const previous = this.surfaceOwner.presenter(reference.id)
     if (previous && previous.reference !== reference)
       previous.owner.completions.publish("surface-lost", 0, 0, {
         surface: { ...previous.reference.handle },
       })
+    if (previous?.reference === reference) previous.slot.cancel()
     if (previous) this.surfaceOwner.dropPresenter(reference.id)
-    if (
-      !this.surfaceOwner.presenter(reference.id) &&
-      this.surfaceOwner.bindingCount >= GPU_SURFACE_LIMIT
-    )
+    if (!this.surfaceOwner.available(reference.id))
       throw new GpuResourceError("GPU surface binding limit")
     const canvas = new OffscreenCanvas(config.width, config.height)
     const context = canvas.getContext("webgpu")
@@ -156,9 +237,16 @@ export class SurfaceConnection implements SurfaceTarget {
     config.device.createTexture(texture).destroy()
     const loss = { lost: false }
     let presenter!: Presenter
-    const detachFrame = this.surfaceOwner.presentation.registerFrameListener(reference.id, {
-      onFrameTick: () => grantFrameCredit(presenter),
-    })
+    const slot = new FrameSlot(
+      () => this.completions.state.kind === "ready",
+      () => grantFrameCredit(presenter),
+      (message) =>
+        this.#sink.owner?.publish("present-failed", 0, -EINVAL, {
+          surface: { ...reference.handle },
+          message,
+        }),
+    )
+    const detachFrame = this.surfaceOwner.presentation.registerFrameListener(reference.id, slot)
     let detachCleanup: () => void
     try {
       detachCleanup = this.surfaceOwner.presentation.registerCleanupHook(reference.id, () =>
@@ -181,20 +269,20 @@ export class SurfaceConnection implements SurfaceTarget {
       detachFrame,
       detachCleanup,
       frame: undefined,
-      credit: true,
+      slot,
       loss,
       cleanup: { kind: "live" },
     }
     this.surfaceOwner.setPresenter(reference.id, presenter)
-    void config.device.lost.then(() => {
-      loss.lost = true
-    })
+    const weak = new WeakRef(presenter)
+    void config.device.lost.then(() => losePresenter(weak.deref()))
   }
 
   acquire(surface: object): ReturnType<SurfaceTarget["acquire"]> {
     const presenter = this.#presenter(surface)
     if (presenter.loss.lost) return { kind: "ready", texture: null, status: SURFACE_STATUS_LOST }
-    if (!presenter.credit) return { kind: "await" }
+    if (!presenter.slot.available)
+      return { kind: "ready", texture: null, status: SURFACE_STATUS_TIMEOUT }
     if (!presenter.frame) {
       const texture = presenter.device.createTexture(presenter.configuration)
       this.counts.frameTexturesCreated++
@@ -214,16 +302,19 @@ export class SurfaceConnection implements SurfaceTarget {
   present(surface: object): ReturnType<SurfaceTarget["present"]> {
     const reference = this.#reference(surface)
     const presenter = this.#presenter(surface)
-    if (!presenter.credit) return { kind: "await" }
-    if (!presenter.frame || presenter.loss.lost) throw new GpuCallError("No live frame")
+    if (!presenter.slot.available || !presenter.frame || presenter.loss.lost)
+      throw new GpuCallError("No live frame")
+    const binding = reference.binding
+    if (binding.lastTicket === MAX_TICKET) throw new GpuCallError("Surface tickets exhausted")
+    const ticket = binding.resizeGeneration === undefined ? NO_PRESENT_TICKET : ++binding.lastTicket
     const frame = presenter.frame
     presenter.frame = undefined
-    presenter.credit = false
-    this.counts.presents++
     const device = presenter.device
     device.pushErrorScope("validation")
     device.pushErrorScope("out-of-memory")
     device.pushErrorScope("internal")
+    let bitmap
+    let validation
     try {
       const encoder = device.createCommandEncoder()
       encoder.copyTextureToTexture(
@@ -232,23 +323,24 @@ export class SurfaceConnection implements SurfaceTarget {
         presenter.configuration.size,
       )
       device.queue.submit([encoder.finish()])
-      frame.texture.destroy()
-      const bitmap = presenter.canvas.transferToImageBitmap()
-      this.surfaceOwner.presentation.present(
+      bitmap = this.surfaceOwner.presentation.stage(
         reference.id,
-        bitmap,
+        presenter.canvas.transferToImageBitmap(),
         presenter.width,
         presenter.height,
       )
     } finally {
+      // Pop synchronously before another record can change the device's error scopes.
+      validation = Promise.all([
+        device.popErrorScope(),
+        device.popErrorScope(),
+        device.popErrorScope(),
+      ])
       frame.texture.destroy()
-      // Pop synchronously, before the next guest record can manipulate its own scopes.
-      const errors = [device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]
-      const sink = this.#sink,
-        handle = reference.handle
-      void Promise.all(errors).then((errors) => presentErrors(sink.owner, handle, errors))
     }
-    return { kind: "ready", status: SURFACE_STATUS_SUCCESS }
+    presenter.slot.stage(ticket, bitmap, validation)
+    this.counts.presents++
+    return { status: SURFACE_STATUS_SUCCESS, ticket }
   }
 
   unconfigure(surface: object): void {
@@ -279,6 +371,10 @@ export class SurfaceConnection implements SurfaceTarget {
         failures.push(error)
       }
     }
+    for (const binding of this.#allowed.values()) {
+      if (binding.resizeGeneration !== undefined) this.surfaceOwner.release(binding.id)
+    }
+    this.#allowed.clear()
     this.#references.clear()
     if (failures.length) throw new AggregateError(failures, "GPU presenter cleanup failed")
   }
@@ -300,9 +396,8 @@ export class SurfaceConnection implements SurfaceTarget {
 }
 
 function grantFrameCredit(presenter: Presenter): void {
-  if (presenter.credit) return
+  if (presenter.owner.surfaceOwner.presenter(presenter.reference.id) !== presenter) return
   presenter.owner.completions.run(() => {
-    presenter.credit = true
     presenter.owner.completions.publish("frame-credit", 0, 0, {
       surface: { ...presenter.reference.handle },
     })
@@ -345,16 +440,12 @@ function configuration(descriptor: Dictionary) {
   }
 }
 
-function presentErrors(
-  owner: CompletionOwner | undefined,
-  handle: Handle,
-  errors: readonly (GPUError | null)[],
-): void {
-  for (const error of errors) {
-    if (error)
-      owner?.publish("present-failed", 0, -EINVAL, {
-        surface: { ...handle },
-        message: error.message,
-      })
-  }
+function losePresenter(presenter: Presenter | undefined): void {
+  if (!presenter || presenter.owner.surfaceOwner.presenter(presenter.reference.id) !== presenter)
+    return
+  presenter.loss.lost = true
+  presenter.slot.drop()
+  presenter.owner.completions.publish("surface-lost", 0, 0, {
+    surface: { ...presenter.reference.handle },
+  })
 }

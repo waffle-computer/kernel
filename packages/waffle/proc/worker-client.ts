@@ -625,6 +625,7 @@ export class WorkerProcessClient {
         ...(request.hostTerminalMaster === undefined
           ? {}
           : { hostTerminalMaster: request.hostTerminalMaster }),
+        ...(request.hostGraphics === undefined ? {} : { hostGraphics: request.hostGraphics }),
         ...(request.hostPrograms === undefined ? {} : { hostPrograms: request.hostPrograms }),
       },
       ...(split.attachment ? { attachment: split.attachment } : {}),
