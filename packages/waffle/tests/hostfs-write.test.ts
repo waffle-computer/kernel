@@ -23,12 +23,14 @@ import { linksKeepInodeNumber } from "../vfs/hostfs/fs-types.js"
 import type { HostCalls } from "../vfs/hostfs/host-calls.js"
 import {
   HOST_MOUNT,
+  inHost,
   hostCallsWith,
   mountHost,
   rejectsWith,
   reportingInode,
   type MountedHost,
 } from "./support/hostfs-harness.js"
+import { createS2a2KernelEnv } from "./fixtures/s2a2-harness.js"
 import { makeHostScratch } from "./support/host-tree.js"
 
 const enc = new TextEncoder()
@@ -457,6 +459,53 @@ hostTest("replacing a symlink leaves no other name behind", async (path) => {
   })
   expect(readdirSync(path).toSorted()).toEqual(["dir", "link"])
   expect(readlinkSync(join(path, "link"))).toBe("new")
+})
+
+hostTest("a refused guest append open keeps the new file and releases its slot", async (path) => {
+  // Room for the mount root, a held file and the creating handle. Only an append
+  // description needs another handle, after creating the owner-writable file.
+  const driver = await HostDirectoryDriver.open(path, { maxHostDescriptors: 3 })
+  try {
+    const env = await createS2a2KernelEnv()
+    try {
+      const mount = await env.engine.mount({ at: HOST_MOUNT, driver, createMountPoint: true })
+      const { client } = env.attachGuest(ROOT_CALLER)
+      const create = { access: "write", create: true, exclusive: true, mode: 0o600 } as const
+      const held = await client.open(inHost("held"), create)
+      const { fds } = env.processTable.requireProcess(ROOT_CALLER.contextKey)
+      const before = await driver.hostDescriptorCount()
+      const slot = await client.open(inHost("plain"), create)
+      await client.closeFd(slot)
+
+      const log = inHost("log")
+      const hostLog = join(path, "log")
+      await rejectsWith(client.open(log, { ...create, append: true }), Errno.ENFILE)
+      const retained = statSync(hostLog, { bigint: true })
+      expect(retained.size).toBe(0n)
+      expect(hostMode(hostLog)).toBe(create.mode)
+      expect(fds.size).toBe(1)
+      await rejectsWith(client.fstat(slot), Errno.EBADF)
+      expect(await driver.hostDescriptorCount()).toBe(before)
+      const next = await client.open(inHost("more"), create)
+      expect(next).toBe(slot)
+      await client.closeFd(next)
+      await client.closeFd(held)
+
+      const reopened = await client.open(log, { access: "write", append: true })
+      expect(await client.write(reopened, enc.encode("ok"))).toBe(2)
+      await client.closeFd(reopened)
+      expect(statSync(hostLog, { bigint: true }).ino).toBe(retained.ino)
+      expect(readFileSync(hostLog, "utf8")).toBe("ok")
+      expect(fds.size).toBe(0)
+      expect(await driver.hostDescriptorCount()).toBe(1)
+      await env.engine.unmount(mount.id)
+    } finally {
+      await env.dispose()
+    }
+  } finally {
+    await driver.release()
+  }
+  expect(await driver.hostDescriptorCount()).toBe(0)
 })
 
 hostTest("creates no description takes keep a bounded number of handles", async (path) => {
