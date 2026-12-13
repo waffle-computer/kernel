@@ -11,7 +11,7 @@ await python.dispose();
 
 `installPython` is the production composition with Waffle's generic installer. It uses
 `createPythonPackage` with no per-program launcher override; the interpreter links
-Waffle's shared Preview 1 command-cwd startup object (`waffle-command-cwd.o`) so the
+Waffle's shared Preview 1 cwd routing object (`waffle-process.o`) so the
 kernel's requested cwd establishes libc cwd before `main` while ordinary `env.PWD`
 passes through unchanged. Lower-level `createPythonProgram` remains the payload/source
 implementation.

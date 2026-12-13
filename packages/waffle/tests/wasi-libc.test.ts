@@ -4,8 +4,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { createRuntime } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
+import { EBADF, EINVAL } from "../core/control/errno.ts"
 import { Wasi } from "../core/wasi.ts"
-import { installLibcProfile } from "../core/wasi/libc-profile.ts"
 import { RIGHTS_SET_MODE } from "../core/rights.ts"
 import { DescriptorTable, type Stream } from "../core/descriptors.ts"
 import {
@@ -209,7 +209,17 @@ describe.skipIf(!fixtures)("real wasi-sdk 34 libc preopen discovery (bun run tes
         wasi.descriptors.inherit(3, parents.get(writer)!)
         parents.close(writer)
         const module = await guest("patched", start)
-        const instance = new WebAssembly.Instance(module, wasi.imports(module))
+        const imports = wasi.imports(module)
+        if (start) {
+          // Node returns INVAL for an open non-preopen, Waffle returns BADF.
+          const preview = imports.wasi_snapshot_preview1!
+          const original = preview.fd_prestat_get as (fd: number, ptr: number) => number
+          preview.fd_prestat_get = (fd: number, ptr: number) => {
+            const status = original(fd, ptr)
+            return fd === 3 && status === EBADF ? EINVAL : status
+          }
+        }
+        const instance = new WebAssembly.Instance(module, imports)
         expect(wasi.start(instance)).toBe(0)
         expect(wasi.descriptors.get(3)!.rightsBase).toBe(pipeWriteRights)
         expect(wasi.descriptors.get(3)!.rightsInheriting).toBe(0n)
@@ -293,8 +303,13 @@ describe.skipIf(!fixtures)("real wasi-sdk 34 libc preopen discovery (bun run tes
           setup({ fs: client }) {
             // The grafted calls run on this MemFS; no kernel serves the connection's own lane.
             detachKernelDescriptors(client)
-            for (const name of ["preopen", "resolve", "stat", "read", "write", "resize"] as const)
-              Object.assign(client, { [name]: fs[name].bind(fs) })
+            client.preopen = fs.preopen.bind(fs)
+            client.resolve = fs.resolve.bind(fs)
+            client.stat = fs.stat.bind(fs)
+            client.read = fs.read.bind(fs)
+            client.write = fs.write.bind(fs)
+            client.resize = fs.resize.bind(fs)
+            client.isRootDirectory = fs.isRootDirectory.bind(fs)
             const origRetain = fs.retain.bind(fs)
             const origRelease = fs.release.bind(fs)
             client.retain = (handle, intent) => {
@@ -387,14 +402,14 @@ interface CommandCwdMatrixRow extends CommandCwdGuestSpec {
   readonly expectedPwd: string
 }
 
-const commandCwdGuests: readonly CommandCwdGuestSpec[] = [
+const cwdGuests: readonly CommandCwdGuestSpec[] = [
   { label: "C", file: "command-cwd-c.wasm" },
   { label: "C (optimized)", file: "command-cwd-c-opt.wasm" },
   { label: "Rust", file: "command-cwd-rust.wasm" },
   { label: "Rust (optimized)", file: "command-cwd-rust-opt.wasm" },
 ]
 
-const commandCwdPwdVariants: readonly {
+const profilePwdVariants: readonly {
   readonly pwdName: string
   readonly env: Readonly<Record<string, string>>
   readonly expectedPwd: string
@@ -403,32 +418,9 @@ const commandCwdPwdVariants: readonly {
   { pwdName: "forged PWD", env: { PWD: "/forged" }, expectedPwd: "/forged" },
 ]
 
-const commandCwdMatrix: readonly CommandCwdMatrixRow[] = commandCwdGuests.flatMap((guestSpec) =>
-  commandCwdPwdVariants.map((variant) => ({ ...guestSpec, ...variant })),
+const profileMatrix: readonly CommandCwdMatrixRow[] = cwdGuests.flatMap((guestSpec) =>
+  profilePwdVariants.map((variant) => ({ ...guestSpec, ...variant })),
 )
-
-const invalidCwdResponses: readonly {
-  readonly label: string
-  readonly handler: (mem: WebAssembly.Memory, ptr: number, cap: number) => number
-}[] = [
-  { label: "negative errno", handler: () => -71 },
-  {
-    label: "relative path",
-    handler: (mem, ptr, cap) => {
-      const payload = new TextEncoder().encode("relative")
-      if (cap >= payload.length) new Uint8Array(mem.buffer, ptr, payload.length).set(payload)
-      return payload.length
-    },
-  },
-  {
-    label: "invalid UTF-8",
-    handler: (mem, ptr, cap) => {
-      const payload = Uint8Array.of(0x2f, 0xff, 0xfe)
-      if (cap >= payload.length) new Uint8Array(mem.buffer, ptr, payload.length).set(payload)
-      return payload.length
-    },
-  },
-]
 
 async function loadLibcFixtureBytes(file: string): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await Bun.file(join(fixtures!, file)).arrayBuffer())
@@ -459,45 +451,6 @@ test.skipIf(!fixtures)(
   },
   60_000,
 )
-
-function unexpectedSignalCall(): never {
-  throw new Error("startup reached a signal call")
-}
-
-function runBadCwdStartupCase(
-  module: WebAssembly.Module,
-  handler: (mem: WebAssembly.Memory, ptr: number, cap: number) => number,
-): { exit: number; stdout: string } {
-  const stdout: string[] = []
-  let instanceMemory: WebAssembly.Memory | undefined
-  const wasi = new Wasi({
-    args: ["command-cwd"],
-    env: {},
-    fs: new MemFS(),
-    preopens: { "/": "/" },
-    namespaces: {
-      runtime_proc: {
-        cwd: (ptr: number, cap: number) => handler(instanceMemory!, ptr >>> 0, cap >>> 0),
-        // A Waffle command links abort's signal calls; startup exits before any can run.
-        signal: unexpectedSignalCall,
-        signal_mask: unexpectedSignalCall,
-      },
-    },
-    stdout(chunk) {
-      stdout.push(decoder.decode(chunk))
-    },
-    stderr() {},
-    sleep() {},
-  })
-  try {
-    if (wasi.needsFilesystemExtension(module)) installLibcProfile(wasi)
-    const instance = new WebAssembly.Instance(module, wasi.imports(module))
-    instanceMemory = instance.exports.memory as WebAssembly.Memory
-    return { exit: wasi.start(instance), stdout: stdout.join("") }
-  } finally {
-    wasi.descriptors.dispose()
-  }
-}
 
 /** Files a run renames relative to its working directory, seeded as `<step>-from.txt`. */
 const renameSteps = ["ctor", "main"] as const
@@ -643,77 +596,71 @@ async function assertSpawnAfterOutsideRename(entry: CommandCwdGuestSpec): Promis
   expect(run.files).toEqual(renamedIn("/work/moved"))
 }
 
-async function assertInvalidCwdExitsBeforeConstructors(entry: CommandCwdGuestSpec): Promise<void> {
-  const module = new WebAssembly.Module(await loadLibcFixtureBytes(entry.file))
-  for (const bad of invalidCwdResponses) {
-    const result = runBadCwdStartupCase(module, bad.handler)
-    expect(result.exit, `${entry.label}: ${bad.label}`).toBe(71)
-    expect(result.stdout, `${entry.label}: ${bad.label}`).toBe("")
+describe.skipIf(!fixtures)("shared wasi-libc Preview 1 cwd routing (bun run test:libc)", () => {
+  for (const row of profileMatrix) {
+    test.each(["change", "open"])(
+      row.label + " first cwd operation %s " + row.pwdName,
+      async (first) => {
+        await assertSpawnCwdCase({ ...row, env: { ...row.env, CWD_FIRST: first } })
+      },
+      60_000,
+    )
+    test(
+      `${row.label} spawn initializes libc cwd before constructors with ${row.pwdName}`,
+      () => assertSpawnCwdCase(row),
+      20_000,
+    )
+
+    test(
+      `${row.label} exec initializes libc cwd before constructors with ${row.pwdName}`,
+      () => assertExecCwdCase(row),
+      20_000,
+    )
+
+    test(
+      `${row.label} stdout-only exec reads kernel cwd without filesystem capability (${row.pwdName})`,
+      () => assertStdoutOnlyExecCwdCase(row),
+      20_000,
+    )
   }
-}
 
-describe.skipIf(!fixtures)(
-  "shared wasi-libc Preview 1 command-cwd startup (bun run test:libc)",
-  () => {
-    for (const row of commandCwdMatrix) {
-      test(
-        `${row.label} spawn initializes libc cwd before constructors with ${row.pwdName}`,
-        () => assertSpawnCwdCase(row),
-        20_000,
-      )
+  for (const entry of cwdGuests) {
+    test(
+      `${entry.label} renames its cwd, then opens and renames through it`,
+      () => assertExecRenamesItsCwd(entry),
+      20_000,
+    )
 
-      test(
-        `${row.label} exec initializes libc cwd before constructors with ${row.pwdName}`,
-        () => assertExecCwdCase(row),
-        20_000,
-      )
+    test(
+      `${entry.label} constructors resolve through a cwd renamed before start`,
+      () => assertSpawnAfterOutsideRename(entry),
+      20_000,
+    )
+  }
 
-      test(
-        `${row.label} stdout-only exec reads kernel cwd without filesystem capability (${row.pwdName})`,
-        () => assertStdoutOnlyExecCwdCase(row),
-        20_000,
-      )
-    }
-
-    for (const entry of commandCwdGuests) {
-      test(`${entry.label} startup exits EX_OSERR before constructors on invalid runtime_proc.cwd`, () =>
-        assertInvalidCwdExitsBeforeConstructors(entry))
-
-      test(
-        `${entry.label} renames its cwd, then opens and renames through it`,
-        () => assertExecRenamesItsCwd(entry),
-        20_000,
-      )
-
-      test(
-        `${entry.label} constructors resolve through a cwd renamed before start`,
-        () => assertSpawnAfterOutsideRename(entry),
-        20_000,
-      )
-    }
-
-    test("patched reactor does not import runtime_proc.cwd", async () => {
-      const module = new WebAssembly.Module(await loadLibcFixtureBytes("reactor-cwd.wasm"))
-      const imports = WebAssembly.Module.imports(module)
-      expect(imports.some((item) => item.module === "runtime_proc")).toBe(false)
-      const wasi = new Wasi({
-        args: [],
-        env: {},
-        fs: new MemFS(),
-        preopens: {},
-        stdout() {},
-        stderr() {},
-        sleep() {},
-      })
-      try {
-        const instance = new WebAssembly.Instance(module, wasi.imports(module))
-        const initialize = instance.exports._initialize as () => void
-        const ping = instance.exports.reactor_ping as () => number
-        initialize()
-        expect(ping()).toBe(42)
-      } finally {
-        wasi.descriptors.dispose()
-      }
+  test("patched reactor has no process or filesystem profile imports", async () => {
+    const module = new WebAssembly.Module(await loadLibcFixtureBytes("reactor-cwd.wasm"))
+    const imports = WebAssembly.Module.imports(module)
+    expect(
+      imports.some((item) => item.module === "runtime_proc" || item.module === "runtime_fs"),
+    ).toBe(false)
+    const wasi = new Wasi({
+      args: [],
+      env: {},
+      fs: new MemFS(),
+      preopens: {},
+      stdout() {},
+      stderr() {},
+      sleep() {},
     })
-  },
-)
+    try {
+      const instance = new WebAssembly.Instance(module, wasi.imports(module))
+      const initialize = instance.exports._initialize as () => void
+      const ping = instance.exports.reactor_ping as () => number
+      initialize()
+      expect(ping()).toBe(42)
+    } finally {
+      wasi.descriptors.dispose()
+    }
+  })
+})

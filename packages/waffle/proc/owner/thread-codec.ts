@@ -9,9 +9,12 @@ import {
 } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
 
+import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
+
 const REQUEST_VERSION = 1
-/** Every thread frame is the version, the kind and one u32 scalar. */
+/** Spawn adds the image route after the common scalar. */
 const SCALAR_FRAME_BYTES = 6
+const SPAWN_BYTES = SCALAR_FRAME_BYTES + 1
 const SCALAR_OFFSET = 2
 
 export const ThreadOwnerRequestKind = objectFreeze({
@@ -24,6 +27,7 @@ export type DecodedThreadOwnerRequest =
       readonly kind: typeof ThreadOwnerRequestKind.THREAD_SPAWN
       /** The guest's `wasi_thread_start` argument, passed through unread. */
       readonly startArg: number
+      readonly rooted: boolean
     }
   | {
       readonly kind: typeof ThreadOwnerRequestKind.THREAD_ID_OF
@@ -35,9 +39,13 @@ type ThreadOwnerRequestKind = (typeof ThreadOwnerRequestKind)[keyof typeof Threa
 
 const malformed = () => new ProcessError(ProcessErrno.INVAL, "malformed thread owner frame")
 
-function encodeScalar(kind: ThreadOwnerRequestKind, value: number): Uint8Array {
-  const bytes = new Uint8ArrayConstructor(SCALAR_FRAME_BYTES)
-  const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, SCALAR_FRAME_BYTES)
+function encodeScalar(
+  kind: ThreadOwnerRequestKind,
+  value: number,
+  length = SCALAR_FRAME_BYTES,
+): Uint8Array {
+  const bytes = new Uint8ArrayConstructor(length)
+  const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, length)
   bytes[0] = REQUEST_VERSION
   bytes[1] = kind
   dataViewSetUint32(view, SCALAR_OFFSET, value >>> 0, true)
@@ -45,8 +53,10 @@ function encodeScalar(kind: ThreadOwnerRequestKind, value: number): Uint8Array {
 }
 
 /** `thread-spawn` from a threaded image: reserve a thread id and launch an image for it. */
-export function encodeOwnerThreadSpawn(startArg: number): Uint8Array {
-  return encodeScalar(ThreadOwnerRequestKind.THREAD_SPAWN, startArg)
+export function encodeOwnerThreadSpawn(startArg: number, rooted: boolean): Uint8Array {
+  const frame = encodeScalar(ThreadOwnerRequestKind.THREAD_SPAWN, startArg, SPAWN_BYTES)
+  frame[SCALAR_FRAME_BYTES] = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
+  return frame
 }
 
 /** `thread_id_of`: the public task ID of a local thread in the caller's current thread set. */
@@ -66,7 +76,8 @@ export function decodeThreadOwnerRequestFrame(
   bytes: Uint8Array,
   frameLength: number,
 ): DecodedThreadOwnerRequest {
-  if (frameLength !== SCALAR_FRAME_BYTES) throw malformed()
+  const expected = kind === ThreadOwnerRequestKind.THREAD_SPAWN ? SPAWN_BYTES : SCALAR_FRAME_BYTES
+  if (frameLength !== expected) throw malformed()
   const view = new DataViewConstructor(
     typedArrayBuffer(bytes),
     typedArrayByteOffset(bytes),
@@ -74,5 +85,7 @@ export function decodeThreadOwnerRequestFrame(
   )
   const value = dataViewGetUint32(view, SCALAR_OFFSET, true)
   if (kind === ThreadOwnerRequestKind.THREAD_ID_OF) return { kind, selector: value }
-  return { kind, startArg: value }
+  const route = bytes[SCALAR_FRAME_BYTES]
+  if (route !== CwdRoute.KERNEL && route !== CwdRoute.PREOPENS) throw malformed()
+  return { kind, startArg: value, rooted: route === CwdRoute.KERNEL }
 }

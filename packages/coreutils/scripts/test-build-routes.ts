@@ -32,7 +32,7 @@ function environment(recipe: WasiBuildRecipe, target: string, options?: WasiBuil
   assert.equal(recipe.root, workspaceRoot)
   assert.equal(recipe.waffle, resolve(workspaceRoot, "packages/waffle"))
   assert.equal(target, ".build/coreutils")
-  assert.deepEqual(options, { commandCwd: true })
+  assert.deepEqual(options, { profile: true })
   return { CARGO_ENCODED_RUSTFLAGS: "fixture-flags" }
 }
 
@@ -98,14 +98,14 @@ test("coreutils Cargo route uses the singular recipe and verifies every bin", ()
   )
   for (const check of checks) {
     assert.equal(check.options.filesystemAdapter, undefined)
-    assert.equal(check.options.commandCwd, "shared")
+    assert.equal(check.options.profile, "shared")
   }
   for (const name of utilityNames.filter((utility) => utility !== "dd")) {
-    assert.deepEqual(verificationOptions(name), { commandCwd: "shared" })
+    assert.deepEqual(verificationOptions(name), { profile: "shared" })
   }
   // dd reports progress from a worker thread, so it alone links the threads sysroot.
   assert.deepEqual(verificationOptions("dd"), {
-    commandCwd: "shared",
+    profile: "shared",
     target: "wasm32-wasip1-threads",
   })
 })

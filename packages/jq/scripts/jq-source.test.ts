@@ -76,7 +76,7 @@ test("catalog stays separately selectable and lazy", () => {
   assert.equal(jq.pick("/bin/jq").programs[0], jq.programs[0])
 })
 
-test("build recipe compiles upstream jq with shared K2 command-cwd startup and bounded WASI flags", async (context) => {
+test("build recipe compiles upstream jq with shared K2 cwd routing and bounded WASI flags", async (context) => {
   const fixture = createReceiptedWasiRecipe({ env: { INHERITED: "yes" } })
   context.after(fixture.cleanup)
   const invocations: Array<{
@@ -121,7 +121,7 @@ test("build recipe compiles upstream jq with shared K2 command-cwd startup and b
   assert.ok(ldflags.includes(`-Wl,--max-memory=${jqWasiMaxMemoryBytes}`))
   assert.ok(ldflags.includes(`-Wl,-z,stack-size=${jqWasiStackSizeBytes}`))
   assert.ok(ldflags.includes("-lwasi-emulated-signal"))
-  assert.ok(ldflags.includes(`-Wl,${fixture.config.commandCwdObject}`))
+  assert.ok(ldflags.includes(`-Wl,${fixture.config.processObject}`))
   assert.ok(cflags.includes(expectedSjljCompileFlags.join(" ")))
   assert.ok(ldflags.includes(expectedCLinkFlags.join(" ")))
   const make = invocations[1]
@@ -130,7 +130,7 @@ test("build recipe compiles upstream jq with shared K2 command-cwd startup and b
   assert.equal(make.args[0], "-C")
   assert.equal(verified.length, 1)
   assert.equal(verified[0]?.path, resolve(buildDir, "jq"))
-  assert.deepEqual(verified[0]?.options, { sdk: fixture.sdk, commandCwd: "shared" })
+  assert.deepEqual(verified[0]?.options, { sdk: fixture.sdk, profile: "shared" })
   assert.ok(canonicalConfigOptionsLine.includes("--with-oniguruma=builtin"))
   assert.ok(!canonicalConfigOptionsLine.includes(fixture.config.sysroot))
 })

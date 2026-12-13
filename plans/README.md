@@ -34,7 +34,7 @@ Inheritance and staged `addopen` are covered. Bash redirection and the `mkfifo` 
 [Procfs follow-ups](procfs-linux-gaps.md) (approved 2026-12-11) track the unreleased libc
 thread-name wrappers, the limits of `cpuinfo` and upstream build blockers for `ps` and `pgrep`.
 
-[Shared libc follow-ups](shared-libc-followups.md): renaming the shared startup object (idea), and linking the process surface with the profile (approved 2026-12-11).
+[Shared libc follow-ups](shared-libc-followups.md) covers the process object and the stock host contract.
 
 Approved, scheduled after the threads launcher: [Call-scoped description holds](call-scoped-description-holds.md), so a call keeps the description its descriptor named when another thread replaces it mid-call.
 

@@ -64,7 +64,7 @@ async function runGuest(path: string, args: string[]) {
   const runtimeProc = commandProcessImports(() => {
     assert.ok(memory)
     return memory
-  }, "/")
+  })
   const module = await WebAssembly.compile(readFileSync(path))
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: imports,

@@ -1,5 +1,10 @@
 import { writeFdstat } from "./wasi/fdstat.js"
-import { WasmForkImport, WasmImportModule, WasmJsKind } from "../memory/wasm-format.js"
+import {
+  CWD_ROUTE_IMPORT,
+  WasmForkImport,
+  WasmImportModule,
+  WasmJsKind,
+} from "../memory/wasm-format.js"
 import { isCharacterDevice } from "./descriptor-binding.js"
 import { SeekWhence } from "./seek-whence.js"
 import { RelaySlotChanged } from "./relay/endpoint.js"
@@ -130,7 +135,6 @@ import {
   requestedTimes,
   wasiMachineId,
   wasiReadPathname,
-  wasiRootNamespace,
   wasiRooted,
   wasiWriteResult,
   FinalLookup,
@@ -443,7 +447,7 @@ export class Wasi {
       throw new TypeError("cannot replace bound WASI memory")
     this.state.memory = memoryViews(memory)
     // The final startup layout: exec has installed its bindings and closed unlisted preopens.
-    this.state.rootedSnapshot = wasiRootNamespace(this.state)
+    wasiRooted(this.state)
     return this.enter(() => start(), beforeStart)
   }
 
@@ -455,9 +459,7 @@ export class Wasi {
     const entry = instance.exports.wasi_thread_start
     if (typeof entry !== "function") throw new TypeError("guest has no wasi_thread_start entry")
     if (!this.boundMemory) throw new TypeError("thread entry has no bound memory")
-    // The process's layout as this thread starts: its table adopts the process's slots on demand,
-    // so the snapshot looks the root preopen up here rather than trusting an earlier one.
-    this.state.rootedSnapshot = wasiRootNamespace(this.state)
+    wasiRooted(this.state)
     return this.enter(() => entry(tid, startArg), undefined)
   }
 
@@ -492,7 +494,7 @@ export class Wasi {
       throw new TypeError("cannot replace bound WASI memory")
     this.boundMemory = memory
     this.state.memory = memoryViews(memory)
-    this.state.rootedSnapshot ??= wasiRootNamespace(this.state)
+    wasiRooted(this.state)
   }
 
   /** Preview1 `fd_write` over the bound memory, for a host program that owns no instance. */
@@ -549,6 +551,8 @@ export class Wasi {
     const resolveImport = (imp: WebAssembly.ModuleImportDescriptor) => {
       if (imp.module === WasmImportModule.RuntimeFs && imp.kind === "function") {
         if (Object.hasOwn(filesystem, imp.name)) return this.wrap(imp.name, filesystem[imp.name]!)
+        if (imp.name === CWD_ROUTE_IMPORT && extension && Object.hasOwn(extension, imp.name))
+          return extension[imp.name]
         return extension && Object.hasOwn(extension, imp.name)
           ? this.wrap(imp.name, extension[imp.name]!)
           : undefined
@@ -853,6 +857,7 @@ export class Wasi {
       path,
       followsFinal(operand.final, path),
       wasiRooted(this.state),
+      true,
     )
     if (operand.final !== FinalLookup.CREATE) return resolved
     return createTarget(this.state, target.handle, path, resolved)

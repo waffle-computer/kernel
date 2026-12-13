@@ -39,15 +39,13 @@ type RandomGet = (bytes: Uint8Array) => number
 
 const ENOSYS = 52
 
-/**
- * The fixture's `runtime_proc` imports on a host with no process service: the cwd, and `ENOSYS`
- * from the spawn and exec its spawn cases use, which these runs never reach.
- */
-function runtimeProc(
-  module: WebAssembly.Module,
-  cwd: Uint8Array,
-  memory: () => WebAssembly.Memory,
-): Record<string, (...args: number[]) => number> {
+function disableOptionalImports(imports: WebAssembly.ModuleImports) {
+  for (const name in imports) {
+    if (name !== "cwd_route" && name !== "getcwd") imports[name] = () => ENOSYS
+  }
+}
+
+function runtimeProc(module: WebAssembly.Module) {
   const unsupported = (..._args: number[]) => -ENOSYS
   const names = WebAssembly.Module.imports(module).filter(
     (entry) => entry.module === WasmImportModule.RuntimeProc,
@@ -55,10 +53,6 @@ function runtimeProc(
   const imports: Record<string, (...args: number[]) => number> = Object.fromEntries(
     names.map((entry) => [entry.name, unsupported]),
   )
-  imports.cwd = (ptr: number, capacity: number) => {
-    if (capacity >= cwd.length) new Uint8Array(memory().buffer, ptr >>> 0).set(cwd)
-    return cwd.length
-  }
   return imports
 }
 
@@ -76,14 +70,14 @@ function runPreview1(
 ): { exit: number; lines: string[] } {
   const stdout: string[] = []
   let memory: WebAssembly.Memory | undefined
-  const cwd = new TextEncoder().encode(options?.cwd ?? "/")
+  if (options?.cwd) expect(fs.chdir(options.cwd)).toBe(0)
   const wasi = new Wasi({
     args: ["posix-modes"].concat(args),
     env: {},
     fs,
     preopens: options?.preopens ?? { "/": "/" },
     namespaces: {
-      [WasmImportModule.RuntimeProc]: runtimeProc(module, cwd, () => memory!),
+      [WasmImportModule.RuntimeProc]: runtimeProc(module),
       [WasmImportModule.RuntimeNet]: runtimeNet(module),
     },
     stdout: (chunk) => stdout.push(decoder.decode(chunk)),
@@ -96,7 +90,7 @@ function runPreview1(
     const imports = wasi.imports(module)
     // A host without the profile answers each of its imports with ENOSYS.
     if (profile === false) {
-      for (const name in imports.runtime_fs) imports.runtime_fs[name] = () => ENOSYS
+      disableOptionalImports(imports.runtime_fs!)
     } else if (typeof profile === "object") {
       Object.assign(imports.runtime_fs!, profile)
     }

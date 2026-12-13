@@ -8,7 +8,11 @@ import {
   RIGHTS_TTY,
   SUCCESS,
 } from "../core/wasi/constants.js"
-import { EventRecord, SubscriptionFdReadwrite, SubscriptionRecord } from "../core/wasi/layout.js"
+import {
+  EventRecord,
+  SubscriptionFdReadwrite,
+  SubscriptionRecord,
+} from "../core/wasi/poll-layout.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { pollEventFlags } from "../core/wasi/poll-state.js"
 import { PipeController } from "../proc/pipes.js"

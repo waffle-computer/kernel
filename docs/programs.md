@@ -55,7 +55,7 @@ Exact SPDX closures and third-party license texts live in each package's `source
 Every program package in this monorepo declares its exact pinned upstream archive URL, SHA-256 hash, patches, and license files in `sources.lock.json` and `package-artifacts.json`. Before packing or releasing any program package, `tools/program-package.ts` and `tools/program-spdx.ts` enforce:
 
 - **SPDX license closure:** `@waffle-os/base` accepts only permissive licenses; copyleft packages, `@waffle-os/git` (GPL-2.0-only) and `@waffle-os/diffutils` (GPL-3.0-or-later), stay strictly opt-in and emit verified notice and corresponding-source metadata.
-- **Shared command-cwd startup:** C and Rust WASI binaries link Waffle's patched `wasi-libc` startup object (`__waffle_init_command_cwd`) so `_start` initializes `cwd` from `runtime_proc.cwd` before constructors and `main`. See [Guest libc](wasi-libc.md).
+- **Working directory.** C and Rust commands link `waffle-process.o`. The host selects kernel or preopen resolution before constructors run. `PWD` stays ordinary environment data.
 - **WASI guest verification and stripping:** `verifyWasiGuest` from `@waffle-os/runtime/tooling` verifies imports, memory bounds, and function names, and `stripWasmNames` performs the separate name-section stripping step before packaging.
 
 ## Packaging your own WASI program

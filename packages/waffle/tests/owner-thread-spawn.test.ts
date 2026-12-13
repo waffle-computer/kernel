@@ -84,7 +84,7 @@ function mountOwner(
   /** Publish `thread-spawn` on `lane` and wait for the page's launch request. */
   const spawn = async (lane: OwnerRequestLane) => {
     const before = launches().length
-    const id = lane.publish(encodeOwnerThreadSpawn(START_ARG))
+    const id = lane.publish(encodeOwnerThreadSpawn(START_ARG, true))
     await waitUntil(() => launches().length > before || lane.result(id) !== undefined)
     return { id, payload: launches()[before] }
   }
@@ -179,7 +179,7 @@ describe("a refused image's bootstrap kick port", () => {
     const { kickPort, reachesPeer } = kickPair()
     const message = threadRegistration(kickPort)
     const writer = new OwnerRequestLane(message, doorbell)
-    const id = writer.publish(encodeOwnerThreadSpawn(START_ARG))
+    const id = writer.publish(encodeOwnerThreadSpawn(START_ARG, true))
     service.handle(message)
     expect(new Int32Array(message.parkLane)[ParkLaneWord.PERMIT]).toBe(PermitState.REVOKED)
     expect(new OwnerLaneView(message).pending()).toBe(id)
@@ -254,12 +254,16 @@ describe("a refused image's bootstrap kick port", () => {
 
 describe("thread-spawn frame", () => {
   test("carries the start argument as an unsigned 32-bit value", () => {
-    const frame = decodeOwnerRequestFrame(encodeOwnerThreadSpawn(0xffff_ffff))
-    expect(frame).toEqual({ kind: OwnerRequestKind.THREAD_SPAWN, startArg: 0xffff_ffff })
+    const frame = decodeOwnerRequestFrame(encodeOwnerThreadSpawn(0xffff_ffff, true))
+    expect(frame).toEqual({
+      kind: OwnerRequestKind.THREAD_SPAWN,
+      startArg: 0xffff_ffff,
+      rooted: true,
+    })
   })
 
   test("a frame of any other length is EINVAL", () => {
-    const frame = encodeOwnerThreadSpawn(1)
+    const frame = encodeOwnerThreadSpawn(1, true)
     const long = new Uint8Array(frame.length + 1)
     long.set(frame)
     for (const bytes of [frame.subarray(0, frame.length - 1), long]) {
@@ -285,6 +289,7 @@ describe("owner thread-spawn", () => {
       pid: owner.child.pid,
       tid: 2,
       startArg: START_ARG,
+      rooted: true,
     })
     const image = owner.admit(payload!, THREAD_IMAGE)
     expect(image.permit()).toBe(PermitState.GRANTED)
@@ -712,14 +717,14 @@ async function answer(lane: OwnerRequestLane, id: number) {
 describe("page thread-spawn replies", () => {
   test("a page that launches no threads fails the spawn with EAGAIN", async () => {
     const { lane } = await pageOwner()
-    const id = lane.publish(encodeOwnerThreadSpawn(START_ARG))
+    const id = lane.publish(encodeOwnerThreadSpawn(START_ARG, true))
     expect(await answer(lane, id)).toBe(-ProcessErrno.AGAIN)
   })
 
   test("the page's start report answers the caller with the thread id", async () => {
     const launched: ThreadLaunchPayload[] = []
     const { worker, host, lane } = await pageOwner((payload) => launched.push(payload))
-    const id = lane.publish(encodeOwnerThreadSpawn(START_ARG))
+    const id = lane.publish(encodeOwnerThreadSpawn(START_ARG, true))
     await waitUntil(() => launched.length > 0)
     const area = allocateOwnerRequestArea()
     worker.handle({

@@ -232,7 +232,7 @@ test("a capture allocation failure uses finish and preserves its errno", async (
 test("a retired sibling blocks admission until its physical stop witness", async () => {
   const f = await continuationOwner(cleanup)
   const { lane } = f.main
-  const request = lane.publish(encodeOwnerThreadSpawn(0))
+  const request = lane.publish(encodeOwnerThreadSpawn(0, true))
   await eventually(() => f.pages.some((m) => m.type === OwnerPageType.THREAD_LAUNCH), true)
   const message = f.pages.find((m) => m.type === OwnerPageType.THREAD_LAUNCH)!
   const key = 9

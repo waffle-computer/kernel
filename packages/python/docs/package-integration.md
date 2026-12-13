@@ -11,9 +11,7 @@ const python = await installPython(runtime, { launcher });
 await python.dispose();
 ```
 
-Unmodified CPython links Waffle's shared Preview 1 command-cwd startup object
-(`waffle-command-cwd.o`), so startup reads `runtime_proc.cwd` directly into libc before
-constructors and `main`. `createPythonPackage` installs no launcher override: ordinary
+Unmodified CPython links the Waffle libc profile for relative paths and process calls. `createPythonPackage` installs no launcher override: ordinary
 `env.PWD`, other environment entries, argv, and descriptor bindings pass through unchanged
 to the caller's generic preview1 launcher (which sets only the interpreter's required
 argv0).
@@ -25,7 +23,7 @@ lazy `source`, canonical `/usr/bin/python`, interpreter `argv0`, and payload dis
 
 The producer's output directory is an intermediate artifact. The staging helper verifies
 the externally accepted producer receipt SHA-256, pinned unmodified CPython identity,
-shared command-cwd startup admission (`python-cpython-c` / `waffle-command-cwd.o`),
+libc profile admission (`python-cpython-c` / `waffle-process.o`),
 all 2,650 payload entries, interpreter admission and memory cap, and the receipt's asset
 hashes before copying anything. The original `python-build.json` remains byte-identical;
 consumer qualification records the current Waffle source separately. Staging optimizes a

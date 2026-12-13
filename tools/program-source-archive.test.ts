@@ -2565,9 +2565,9 @@ describe("content-addressed corresponding source archive", () => {
           root: repository,
           waffle: resolve(repository, "packages/waffle"),
           sysroot: sysrootDir,
-          env,
+          env: { ...env, WAFFLE_DEV_SYSROOT: undefined },
         },
-        { commandCwd: true },
+        { profile: true },
       )
       execFileSync(
         config.linker,

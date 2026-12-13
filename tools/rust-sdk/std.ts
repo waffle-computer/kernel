@@ -44,7 +44,7 @@ export async function stdCommands(directory: string, target: WasiTarget) {
     if (target === WASI_THREADS_TARGET) {
       verifyWasiGuest(path, {
         target,
-        commandCwd: VerificationMode.Shared,
+        profile: VerificationMode.Shared,
         threadMaximumPages: THREAD_MAX_MEMORY_PAGES,
       })
     }

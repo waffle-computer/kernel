@@ -1,3 +1,4 @@
+import { stockPoll, type StockClock } from "./program-wasi-clock.ts"
 import { readFileSync } from "node:fs"
 import { parseArgs } from "node:util"
 import { WASI } from "node:wasi"
@@ -24,10 +25,21 @@ import {
 import { ProcessError, Signal } from "../packages/waffle/proc/types.ts"
 import { RIGHT_FD_FILESTAT_SET_SIZE, RIGHT_FD_WRITE } from "../packages/waffle/core/rights.ts"
 import {
+  CwdRoute,
   LOOKUP_SYMLINK_FOLLOW,
   PREVIEW1_OFLAGS,
 } from "../packages/waffle/core/wasi/preview1-flags.ts"
-import { EFAULT, EINTR, EINVAL, ENOSYS, ENOTTY } from "../packages/waffle/core/control/errno.ts"
+import { inspectDefaultLauncherAbi } from "../packages/waffle/core/preview1-abi.ts"
+import { memoryViews } from "../packages/waffle/core/memory-views.ts"
+import { writeCwd } from "../packages/waffle/core/wasi/cwd-writer.ts"
+import {
+  ENOTSUP,
+  EFAULT,
+  EINTR,
+  EINVAL,
+  ENOSYS,
+  ENOTTY,
+} from "../packages/waffle/core/control/errno.ts"
 import { WASM_FATAL_IMPORT } from "../packages/waffle/memory/wasm-format.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
 
@@ -54,14 +66,20 @@ export interface StockPreview1 {
 const FD_BYTES = 4
 
 /**
- * The `runtime_fs` imports of Waffle's libc profile (`waffle-command-cwd.o`) for a stock host,
+ * The `runtime_fs` imports of Waffle's libc profile (`waffle-process.o`) for a stock host,
  * which keeps no modes, owners or umask. The open and truncate hooks' answers are final, so the
  * host serves them through its own Preview 1: `path_open_mode` drops the mode and the profile's
  * private flag bits, and `path_truncate` opens the file for writing and sets its size, as libc
- * does without the profile. Every other import reports `ENOSYS`, and libc falls back to plain
- * Preview 1: the host's default creation modes, no ownership, and a fixed `022` umask.
+ * does without the profile. The name comes from the guest cwd. Libc resolves it through real
+ * preopens. Optional metadata calls report ENOSYS for the stock defaults.
  */
-export function stockRuntimeFs(preview1: () => StockPreview1, memory: () => WebAssembly.Memory) {
+export function stockRuntimeFs(
+  preview1: () => StockPreview1,
+  memory: () => WebAssembly.Memory,
+  cwd = "/",
+) {
+  if (!cwd.startsWith("/") || cwd.includes("\0") || !cwd.isWellFormed())
+    throw new Error("Expected an absolute, well-formed guest cwd without NUL bytes")
   return {
     nprocessors: unsupported,
     uname_release: unsupported,
@@ -100,7 +118,9 @@ export function stockRuntimeFs(preview1: () => StockPreview1, memory: () => WebA
     path_filestat_set_mode: unsupported,
     chdir: unsupported,
     fchdir: unsupported,
-    getcwd: unsupported,
+    cwd_route: () => CwdRoute.PREOPENS,
+    getcwd: (buf: number, capacity: number, used: number) =>
+      writeCwd(memoryViews(memory(), "forbidden"), () => cwd, buf, capacity, used),
   }
 }
 
@@ -164,20 +184,6 @@ export const stockRuntimeNet = Object.fromEntries(
     "shutdown",
   ].map((name) => [name, unsupported]),
 )
-
-export function commandCwdImport(memory: () => WebAssembly.Memory, cwd: string) {
-  if (!cwd.startsWith("/") || cwd.includes("\0") || !cwd.isWellFormed())
-    throw new Error("Expected an absolute, well-formed guest cwd without NUL bytes")
-  const bytes = new TextEncoder().encode(cwd)
-  return (ptr: number, capacity: number): number => {
-    ptr >>>= 0
-    capacity >>>= 0
-    const buffer = memory().buffer
-    if (ptr + capacity > buffer.byteLength) return -EFAULT
-    if (capacity >= bytes.length) new Uint8Array(buffer, ptr, bytes.length).set(bytes)
-    return bytes.length
-  }
-}
 
 /** A command ended by a signal's default action. Its shell status is `128 + signal`. */
 export class CommandSignalExit extends Error {
@@ -340,6 +346,10 @@ export function commandSignalImports(
   }
 }
 
+const CLOEXEC_QUERY = 2
+const FD_CLOEXEC = 1
+const EMULATED_PID = 42
+const noSupport = () => -ENOTSUP
 const noSystem = () => -ENOSYS
 
 /**
@@ -357,16 +367,36 @@ const unsupportedTimers = {
 }
 
 /**
- * The `runtime_proc` namespace a Waffle command needs outside Waffle: its cwd, signals, the
+ * The `runtime_proc` namespace a Waffle command needs outside Waffle: its process calls, signals, the
  * prepared program's interrupt checkpoint, and TTY and timer stubs.
  */
 export function commandProcessImports(
   memory: () => WebAssembly.Memory,
-  cwd: string,
   getDispatch?: () => unknown,
 ) {
   return {
-    cwd: commandCwdImport(memory, cwd),
+    fd_cloexec: (_fd: number, mode: number) => (mode === CLOEXEC_QUERY ? FD_CLOEXEC : 0),
+    fd_dup: noSupport,
+    pipe2: noSupport,
+    clock_nanosleep: noSystem,
+    process_id: () => EMULATED_PID,
+    parent_process_id: noSystem,
+    thread_id: noSystem,
+    kill: noSystem,
+    kill_group: noSystem,
+    probe_process: noSystem,
+    waitid: noSystem,
+    job_of: noSystem,
+    spawn: noSystem,
+    exec: noSystem,
+    start_status: noSystem,
+    release_start_status: noSystem,
+    poll: noSystem,
+    setsid: noSystem,
+    setpgid: noSystem,
+    getpgid: noSystem,
+    getsid: noSystem,
+    fill_stdio: noSystem,
     ...commandSignalImports(memory, getDispatch),
     // Nothing outside Waffle can end the command between calls. A raised signal dispatches at
     // once, or stays pending while the guest is in a critical section or blocks it and dispatches
@@ -381,7 +411,7 @@ export function commandProcessImports(
 }
 
 interface WasiCommandOptions {
-  readonly cwd: string
+  readonly cwd?: string
   readonly args: string[]
   readonly env: Readonly<Record<string, string>>
   readonly preopens: Readonly<Record<string, string>>
@@ -389,7 +419,35 @@ interface WasiCommandOptions {
   readonly locks: StockLocks
 }
 
-export function runWasiCommand(module: WebAssembly.Module, options: WasiCommandOptions): number {
+function instantiateCommand(
+  module: WebAssembly.Module,
+  imports: WebAssembly.Imports,
+  route: () => number,
+) {
+  let ready = false
+  let violation: Error | undefined
+  for (const [namespace, bindings] of Object.entries(imports)) {
+    for (const [name, fn] of Object.entries(bindings)) {
+      if (typeof fn !== "function" || fn === route) continue
+      bindings[name] = (...args: unknown[]) => {
+        if (ready) return fn(...args)
+        violation ??= new Error(
+          `Wasm start section called ${namespace}.${name} before command entry`,
+        )
+        throw violation
+      }
+    }
+  }
+  const instance = new WebAssembly.Instance(module, imports)
+  if (violation) throw violation
+  ready = true
+  return instance
+}
+
+export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): number {
+  const abi = inspectDefaultLauncherAbi(bytes, { rewritten: true, privateCommand: true })
+  if (!abi.valid) throw new TypeError(abi.reason)
+  const module = new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>)
   const { args, env, preopens, cwd } = options
   const wasi = new WASI({ version: "preview1", args, env, preopens, returnOnExit: true })
   // A Wasm start section can call an import before the instance exposes its exports.
@@ -398,14 +456,23 @@ export function runWasiCommand(module: WebAssembly.Module, options: WasiCommandO
     if (!guest.memory) throw new Error("WASI command memory is required before a Waffle import")
     return guest.memory
   }
-  const preview1 = wasi.wasiImport as unknown as StockPreview1 & StockLockPreview1
+  const preview1 = wasi.wasiImport as unknown as StockPreview1 & StockLockPreview1 & StockClock
   const locks = options.locks(() => preview1, guestMemory)
-  const instance = new WebAssembly.Instance(module, {
-    wasi_snapshot_preview1: { ...wasi.wasiImport, ...locks.preview1 },
-    runtime_proc: commandProcessImports(guestMemory, cwd, () => guest.dispatch),
-    runtime_fs: { ...stockRuntimeFs(() => preview1, guestMemory), ...locks.runtimeFs },
-    runtime_net: stockRuntimeNet,
-  })
+  const fs = stockRuntimeFs(() => preview1, guestMemory, cwd)
+  const instance = instantiateCommand(
+    module,
+    {
+      wasi_snapshot_preview1: {
+        ...wasi.wasiImport,
+        ...locks.preview1,
+        poll_oneoff: stockPoll(preview1, guestMemory),
+      },
+      runtime_proc: commandProcessImports(guestMemory, () => guest.dispatch),
+      runtime_fs: { ...fs, ...locks.runtimeFs },
+      runtime_net: { ...stockRuntimeNet },
+    },
+    fs.cwd_route,
+  )
   if (!(instance.exports.memory instanceof WebAssembly.Memory))
     throw new Error("Expected a WASI command exporting memory")
   guest.memory = instance.exports.memory
@@ -440,8 +507,7 @@ if (import.meta.main) {
   })
   const [path, ...args] = positionals
   if (!path) throw new Error("Pass -- COMMAND.wasm [ARG ...]")
-  const module = new WebAssembly.Module(readFileSync(path))
-  process.exitCode = runWasiCommand(module, {
+  process.exitCode = runWasiCommand(readFileSync(path), {
     cwd: values.cwd,
     args: [values.argv0 ?? path].concat(args),
     env: assignments(values.env, "--env"),

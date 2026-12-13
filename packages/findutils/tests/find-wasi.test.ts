@@ -41,7 +41,7 @@ async function runFind(
   const runtimeProc = commandProcessImports(() => {
     assert.ok(state.memory, "WASI command memory is required before cwd")
     return state.memory
-  }, options.cwd ?? "/")
+  })
   const instance = await WebAssembly.instantiate(module, {
     ...wasi.getImportObject(),
     runtime_proc: runtimeProc,
@@ -51,6 +51,7 @@ async function runFind(
         assert.ok(state.memory, "WASI command memory is required before runtime_fs")
         return state.memory
       },
+      options.cwd,
     ),
   })
   assert.ok(instance.exports.memory instanceof WebAssembly.Memory)
@@ -91,7 +92,7 @@ test("WASI find rejects unsupported metadata predicates before traversal", async
   })
 })
 
-test("WASI find resolves relative traversal and -files0-from from runtime_proc.cwd regardless of PWD", async (context) => {
+test("WASI find resolves relative traversal and -files0-from from runtime_fs.getcwd regardless of PWD", async (context) => {
   const scratch = await mkdtemp(join(tmpdir(), "waffle-find-cwd-"))
   context.after(() => rm(scratch, { recursive: true, force: true }))
   const workdir = join(scratch, "root", "workspace", "café")

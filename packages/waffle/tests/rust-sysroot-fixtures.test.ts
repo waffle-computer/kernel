@@ -51,7 +51,7 @@ function fakeSysroot(): string {
   roots.push(root)
   const lib = join(root, "sysroot/lib/wasm32-wasip1")
   mkdirSync(lib, { recursive: true })
-  for (const name of ["crt1-command.o", "waffle-command-cwd.o", "libc.a"])
+  for (const name of ["crt1-command.o", "waffle-process.o", "libc.a"])
     writeFileSync(join(lib, name), name)
   return join(root, "sysroot")
 }
@@ -76,7 +76,7 @@ test("sysroot link inputs keep sysroot objects and resolve -l archives through s
     "rust-lld",
     "/toolchain/lib/rustlib/wasm32-wasip1/lib/libstd.rlib",
     `${lib}/crt1-command.o`,
-    `${lib}/waffle-command-cwd.o`,
+    `${lib}/waffle-process.o`,
     `-L${lib}`,
     "-L/toolchain/lib/rustlib/wasm32-wasip1/lib/self-contained",
     "-l",
@@ -84,7 +84,7 @@ test("sysroot link inputs keep sysroot objects and resolve -l archives through s
   ]
   expect(sysrootLinkInputs(args, sysroot)).toEqual([
     `${lib}/crt1-command.o`,
-    `${lib}/waffle-command-cwd.o`,
+    `${lib}/waffle-process.o`,
     `${lib}/libc.a`,
   ])
 })

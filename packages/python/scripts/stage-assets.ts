@@ -23,7 +23,7 @@ export function verifyPythonReceipt(source: string, expectedSha256: string) {
   assert.equal(receipt.cpython, pythonSource.revision)
   assert.deepEqual(receipt.source, pythonSource, "Pinned CPython source identity")
   assert.equal(receipt.startupRouteId, pythonStartupRouteId, "Pinned CPython startup route")
-  assert.equal(receipt.commandCwd, "shared", "Pinned CPython shared command-cwd startup")
+  assert.equal(receipt.profile, "shared", "Pinned CPython libc profile")
   assert.deepEqual(receipt.appliedPatches, [], "Pinned unmodified CPython source")
   assert.equal(receipt.sourcePatch, undefined, "Legacy CPython PWD startup patch must be absent")
   assert.equal(receipt.payloadFiles, 2650, "Full unpruned CPython payload")

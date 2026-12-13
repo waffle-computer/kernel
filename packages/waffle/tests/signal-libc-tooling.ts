@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { wasiSjljCompileFlags, wasiSjljLinkFlags } from "../../../tools/program-build-tools.ts"
-import { pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
+import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
 import type { OwnedResult } from "../scripts/owned-command.ts"
 
 export interface SignalFixtureBuildContext {
@@ -26,7 +26,7 @@ export interface SignalFixtureBuildContext {
 export async function buildSignalFixtures(
   ctx: SignalFixtureBuildContext,
   sysroot: string,
-  commandCwdObject: string,
+  processObject: string,
 ): Promise<void> {
   const { repo, root, sdk, run, capture, assertCompleted } = ctx
   const clang = [
@@ -47,7 +47,7 @@ export async function buildSignalFixtures(
     ]),
   )
   const target = "wasm32-wasip1-threads"
-  const threads = await pinnedFixtureSysroot(target, ctx.signal)
+  const threads = developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, ctx.signal))
   await run([
     join(sdk, "bin/clang"),
     "--no-wasm-opt",
@@ -91,19 +91,18 @@ export async function buildSignalFixtures(
   await run(
     clang.concat([
       join(repo, "tests/fixtures/abort-guest.c"),
-      commandCwdObject,
+      processObject,
       "-o",
       join(root, "abort-command.wasm"),
     ]),
   )
-  const processObject = join(sysroot, "lib/wasm32-wasip1/waffle-process.o")
   const socketsObject = join(sysroot, "lib/wasm32-wasip1/waffle-sockets.o")
   const s1bSource = join(repo, `tests/fixtures/${ctx.s1bSignalFixture}.c`)
   await run(
     clang.concat(
       ["-Wall", "-Werror"],
       wasiSjljCompileFlags,
-      [s1bSource, commandCwdObject, processObject, socketsObject],
+      [s1bSource, processObject, socketsObject],
       wasiSjljLinkFlags,
       ["-o", join(root, `${ctx.s1bSignalFixture}.wasm`)],
     ),
@@ -121,7 +120,7 @@ export async function buildSignalFixtures(
   await run(
     clang.concat(
       ["-Wall", "-Werror"],
-      [s2aSource, commandCwdObject, processObject],
+      [s2aSource, processObject],
       ["-o", join(root, `${ctx.s2aSignalFixture}.wasm`)],
     ),
   )
@@ -148,7 +147,7 @@ export async function buildSignalFixtures(
   await run(
     clang.concat(
       ["-Wall", "-Werror", "-ffunction-sections", "-Wl,--gc-sections"],
-      [s3Source, commandCwdObject, processObject],
+      [s3Source, processObject],
       ["-o", join(root, `${ctx.s3TimersFixture}.wasm`)],
     ),
   )

@@ -22,7 +22,7 @@ test("staging requires an accepted receipt and exact shared command-cwd provenan
       source: pythonSource,
       appliedPatches: [],
       startupRouteId: pythonStartupRouteId,
-      commandCwd: "shared",
+      profile: "shared",
       payloadFiles: 2650,
       waffle: "original-producer-runtime",
     }
@@ -39,8 +39,8 @@ test("staging requires an accepted receipt and exact shared command-cwd provenan
       appliedPatches: [{ path: "patches/extra.patch" }],
     })
     assert.throws(() => verifyPythonReceipt(root, modifiedSource), /unmodified CPython source/)
-    const wrongCwd = put({ ...receipt, commandCwd: "none" })
-    assert.throws(() => verifyPythonReceipt(root, wrongCwd), /shared command-cwd startup/)
+    const wrongCwd = put({ ...receipt, profile: "none" })
+    assert.throws(() => verifyPythonReceipt(root, wrongCwd), /libc profile/)
     const pruned = put({ ...receipt, payloadFiles: 2649 })
     assert.throws(() => verifyPythonReceipt(root, pruned), /unpruned/)
   } finally {

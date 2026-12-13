@@ -134,8 +134,11 @@ async function withOpenParentRoot<T>(
   cwd: RetainedDirRef | undefined,
   rooted: boolean,
   fn: (parent: ParentAt) => Promise<T>,
+  followSource = false,
 ): Promise<T> {
-  const parent = await host.engine.wasiOpsHost().openParentRoot(path, req.caller, cwd, rooted)
+  const parent = await host.engine
+    .wasiOpsHost()
+    .openParentRoot(path, req.caller, cwd, rooted, followSource)
   try {
     return await fn(parent)
   } finally {
@@ -183,6 +186,7 @@ function withParentPair<T>(
 ): Promise<T> {
   const [fromPath, toPath] = decodeTwoPaths(req.payload)
   const rooted = (req.flags & RenameFlagBit.ROOTED) !== 0
+  const follow = checkFrom !== undefined && (req.flags & RenameFlagBit.FOLLOW) !== 0
   const fromDirFd = Number(req.arg0)
   const toDirFd = Number(req.arg1)
   const runPair = (from: ParentAt, to: ParentAt): Promise<T> => {
@@ -196,25 +200,33 @@ function withParentPair<T>(
     from: ParentAt,
     openTo: (next: (to: ParentAt) => Promise<T>) => Promise<T>,
   ): Promise<T> => {
-    await checkFrom?.(from)
+    if (!follow) await checkFrom?.(from)
     return openTo((to) => runPair(from, to))
   }
   if (fromDirFd < 0 && toDirFd < 0) {
     return host.processTable.withCwdRef(contextKey, (cwd) =>
-      withOpenParentRoot(host, req, fromPath, cwd, rooted, (from) =>
-        runFrom(from, (next) => withOpenParentRoot(host, req, toPath, cwd, rooted, next)),
+      withOpenParentRoot(
+        host,
+        req,
+        fromPath,
+        cwd,
+        rooted,
+        (from) => runFrom(from, (next) => withOpenParentRoot(host, req, toPath, cwd, rooted, next)),
+        follow,
       ),
     )
   }
-  return withParentAt(
-    host,
-    contextKey,
-    req,
-    fromPath,
-    (from) =>
-      runFrom(from, (next) => withParentAt(host, contextKey, req, toPath, next, toDirFd, rooted)),
-    fromDirFd,
-    rooted,
+  return withDirFd(host, contextKey, fromDirFd, (cwd) =>
+    withOpenParentRoot(
+      host,
+      req,
+      fromPath,
+      cwd,
+      rooted,
+      (from) =>
+        runFrom(from, (next) => withParentAt(host, contextKey, req, toPath, next, toDirFd, rooted)),
+      follow,
+    ),
   )
 }
 

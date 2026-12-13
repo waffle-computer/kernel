@@ -66,15 +66,14 @@ export function optimizeForkArtifact(
     {
       source,
       destination,
-      verify: (path) =>
-        verifyWasiGuest(path, { sdk, commandCwd: "shared", forkProfile: "required" }),
+      verify: (path) => verifyWasiGuest(path, { sdk, profile: "shared", forkProfile: "required" }),
     },
     { executable },
   )
 }
 
 export function verifyForkArtifactSet(root: string, sdk: string): void {
-  const forkContract = { sdk, commandCwd: "shared", forkProfile: "required" } as const
+  const forkContract = { sdk, profile: "shared", forkProfile: "required" } as const
   for (const file of forkVerifiedArtifacts) {
     verifyWasiGuest(join(root, file), forkContract)
   }
@@ -84,7 +83,7 @@ export function verifyForkArtifactSet(root: string, sdk: string): void {
   )
   assert.throws(
     () => verifyWasiGuest(join(root, "libc-fork-wrapper-Oz-lto-opt.wasm"), forkContract),
-    /allocates a post-snapshot stack frame|disconnected from any standard EH try_table caller/,
+    /fork landing helper _start must not be exported or address-taken/,
   )
   assert.throws(
     () => verifyWasiGuest(join(root, "libc-fork-legacy.wasm"), forkContract),
@@ -117,9 +116,8 @@ export function verifyForkArtifactSet(root: string, sdk: string): void {
 export async function buildForkFixtures(
   ctx: ForkToolRunner,
   sysroot: string,
-  commandCwdObject: string,
+  processObject: string,
 ): Promise<void> {
-  const processObject = join(sysroot, "lib/wasm32-wasip1/waffle-process.o")
   const locksObject = join(sysroot, "lib/wasm32-wasip1/waffle-locks.o")
   const forkObject = join(sysroot, "lib/wasm32-wasip1/waffle-fork.o")
   assert.ok(existsSync(forkObject), `Missing fork profile object: ${forkObject}`)
@@ -134,7 +132,7 @@ export async function buildForkFixtures(
     "-Werror",
   ]
   const s2qSource = join(ctx.repo, "tests/fixtures/libc-fork-s2q.c")
-  const s2qObjects = [commandCwdObject, processObject, forkObject]
+  const s2qObjects = [processObject, forkObject]
   const linkFlags = ["--no-wasm-opt", "-Wl,--max-memory=268435456"]
 
   const buildS2qVariant = async (name: string, optFlags: readonly string[]) => {
@@ -167,7 +165,7 @@ export async function buildForkFixtures(
         strictFork,
         wasiSjljCompileFlags,
         ["-O2", join(ctx.repo, `tests/fixtures/${fixture}.c`)],
-        [commandCwdObject, processObject, locksObject, forkObject],
+        [processObject, locksObject, forkObject],
         wasiSjljLinkFlags,
         linkFlags,
         ["-o", join(ctx.root, `${fixture}.wasm`)],
@@ -196,7 +194,7 @@ export async function buildForkFixtures(
       target,
       ["-D_WAFFLE_FORK_PROFILE", "-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-O2"],
       wasiSjljCompileFlags,
-      [singleSource, commandCwdObject, processObject, forkObject],
+      [singleSource, processObject, forkObject],
       wasiSjljLinkFlags,
       linkFlags,
       ["-o", singleWasm],
@@ -295,7 +293,7 @@ export async function buildForkFixtures(
     {
       source: wrapperLto,
       destination: join(ctx.root, "libc-fork-wrapper-Oz-lto-opt.wasm"),
-      verify: (path) => verifyWasiGuest(path, { sdk: ctx.sdk, commandCwd: "shared" }),
+      verify: (path) => verifyWasiGuest(path, { sdk: ctx.sdk, profile: "shared" }),
     },
     { executable: ctx.wasmOptExecutable },
   )
@@ -305,7 +303,7 @@ export async function buildForkFixtures(
     [clang].concat(
       target,
       ["-D_WAFFLE_FORK_PROFILE", "-O2", "-mllvm", "-wasm-enable-sjlj"],
-      [singleSource, commandCwdObject, processObject, forkObject],
+      [singleSource, processObject, forkObject],
       ["-Wl,-mllvm,-wasm-enable-sjlj", "-lsetjmp"],
       linkFlags,
       ["-o", join(ctx.root, "libc-fork-legacy.wasm")],
@@ -344,7 +342,7 @@ export async function buildForkFixtures(
       target,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
-      [badJoinSource, commandCwdObject, processObject],
+      [badJoinSource, processObject],
       wasiSjljLinkFlags,
       linkFlags,
       ["-o", join(ctx.root, "libc-fork-bad-join.wasm")],
@@ -385,7 +383,7 @@ export async function buildForkFixtures(
       target,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
-      [badHelperSource, commandCwdObject, processObject],
+      [badHelperSource, processObject],
       wasiSjljLinkFlags,
       linkFlags,
       ["-o", join(ctx.root, "libc-fork-bad-helper-boundary.wasm")],
@@ -418,22 +416,14 @@ export async function buildForkFixtures(
       target,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
-      [badEhAllocaSource, commandCwdObject, processObject, forkObject],
+      [badEhAllocaSource, processObject, forkObject],
       wasiSjljLinkFlags,
       linkFlags,
       ["-o", join(ctx.root, "libc-fork-bad-eh-alloca.wasm")],
     ),
   )
 
-  await verifyForkCompileAndLinkGuards(
-    ctx,
-    clang,
-    target,
-    singleSource,
-    commandCwdObject,
-    processObject,
-    forkObject,
-  )
+  await verifyForkCompileAndLinkGuards(ctx, clang, target, singleSource, processObject, forkObject)
 }
 
 /** Proves Layer 1 (header guard) and Layer 2 (link guard) refuse builds without exnref SjLj + waffle-fork.o. */
@@ -442,7 +432,6 @@ async function verifyForkCompileAndLinkGuards(
   clang: string,
   target: readonly string[],
   source: string,
-  commandCwdObject: string,
   processObject: string,
   forkObject: string,
 ): Promise<void> {
@@ -482,7 +471,7 @@ async function verifyForkCompileAndLinkGuards(
       linkTarget,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
-      [source, commandCwdObject, processObject],
+      [source, processObject],
       wasiSjljLinkFlags,
       ["-o", join(ctx.root, "l2a.wasm")],
     ),
@@ -496,7 +485,7 @@ async function verifyForkCompileAndLinkGuards(
       linkTarget,
       ["-D_WAFFLE_FORK_PROFILE", "-O2"],
       wasiSjljCompileFlags,
-      [source, commandCwdObject, processObject, forkObject],
+      [source, processObject, forkObject],
       ["-o", join(ctx.root, "l2b.wasm")],
     ),
   )
@@ -508,7 +497,7 @@ async function verifyForkCompileAndLinkGuards(
     [clang].concat(
       linkTarget,
       ["-D_WAFFLE_FORK_PROFILE", "-fwasm-exceptions", "-O2"],
-      [source, commandCwdObject, processObject, forkObject, "-lsetjmp"],
+      [source, processObject, forkObject, "-lsetjmp"],
       ["-o", join(ctx.root, "l2c.wasm")],
     ),
   )
@@ -529,7 +518,6 @@ async function verifyForkCompileAndLinkGuards(
       "-Oz",
       "-flto",
       ltoObj,
-      commandCwdObject,
       processObject,
       forkObject,
       "-lsetjmp",

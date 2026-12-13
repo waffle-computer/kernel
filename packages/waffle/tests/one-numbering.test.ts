@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { EBADF, EINVAL } from "../core/control/errno.js"
 import { bindingTargets } from "../browser/worker/process-bindings.js"
+import { WASI_AT_FDCWD } from "../core/wasi/constants.ts"
+import { CwdRoute } from "../core/wasi/preview1-flags.ts"
 import { describeResource, descriptorKernelFd } from "../core/descriptors.js"
 import { FilesystemError } from "../core/filesystem.js"
 import { F_SETLK, F_WRLCK } from "../core/wasi/lock-commands.js"
@@ -84,6 +86,7 @@ const preview1 = guestModule("wasi_snapshot_preview1", [
 ])
 
 const profile = guestModule("runtime_fs", [
+  { name: "cwd_route", parameters: [] },
   {
     name: "path_open_mode",
     parameters: ["i32", "i32", "i32", "i32", "i32", "i64", "i64", "i32", "i32", "i32"],
@@ -455,6 +458,27 @@ test("the kernel refuses watch_open when A drops fd_readdir just before B's WATC
       const restore = dropBeforeRequest(a, b, VfsOpcode.WATCH_OPEN, 3, RIGHT_FD_READDIR)
       expect(b.profileCall("watch_open", 3, 0, WATCH_OUT)).toBe(WASI_ENOTCAPABLE)
       expect(restore()).toBe(true)
+    },
+    { b: { profile } },
+  )
+})
+
+test("a fresh sibling adopts the root, follows renumber and never downgrades after close", () => {
+  withSiblingLanes(
+    (a, b) => {
+      expect(b.profileCall("cwd_route")).toBe(CwdRoute.KERNEL)
+      const open = () => pathOpen(b, WASI_AT_FDCWD, "file", RIGHT_FD_READ)
+      const change = () => b.profileCall("chdir", PATH_PTR, putPath(b, "/"))
+      const target = open()
+      expect(target).toBeGreaterThan(0)
+      expect(change()).toBe(0)
+      expect(a.call("fd_renumber", 3, target)).toBe(0)
+      expect(open()).toBeGreaterThan(0)
+      expect(change()).toBe(0)
+      expect(a.call("fd_close", target)).toBe(0)
+      expect(b.profileCall("cwd_route")).toBe(CwdRoute.KERNEL)
+      expect(open()).toBe(-WASI_EBADF)
+      expect(change()).toBe(WASI_ENOTCAPABLE)
     },
     { b: { profile } },
   )

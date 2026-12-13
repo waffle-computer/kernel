@@ -2196,7 +2196,7 @@ async function threadedSource(f: Fixture, siblings: number) {
   const owner = main.worker.request.processOwner!
   const lane = new OwnerRequestLane(owner, owner.doorbell, owner.kick)
   for (let index = 0; index < siblings; index++) {
-    const id = lane.publish(encodeOwnerThreadSpawn(index))
+    const id = lane.publish(encodeOwnerThreadSpawn(index, true))
     await until(() => f.workers.length === index + 2, "secondary Worker construction")
     const worker = f.workers[index + 1]!
     claimBootstrap(worker.request.runtimeProcess)

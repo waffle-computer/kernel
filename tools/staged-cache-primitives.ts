@@ -439,7 +439,7 @@ export function measureNodeToolchain(
 export function measureWasiSdk(root: string, env: NodeJS.ProcessEnv): WasiSdkFingerprint {
   const wasiConfig = wasiBuildConfiguration(
     { root, waffle: resolve(root, "packages/waffle"), env },
-    { commandCwd: true },
+    { profile: true },
   )
   return {
     identity: wasiConfig.identity,

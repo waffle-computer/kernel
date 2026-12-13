@@ -22,7 +22,7 @@ import {
   wasiTarget,
   type WasiBuildRecipe,
 } from "../../../tools/program-build-tools.ts"
-import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.ts"
 import lock from "../sources.lock.json" with { type: "json" }
 import { generateNotices, writeSourceMarker } from "./notices.ts"
 import { wafflifyPreparation } from "../../../tools/program-wafflify.ts"
@@ -232,8 +232,8 @@ function wasiCMakeConfiguration(options: {
   readonly zlibSource: string
 }): { readonly cFlags: string; readonly linkerFlags: string; readonly cmakeArgs: string[] } {
   assert.ok(
-    options.cLinkFlags.some((flag) => flag.endsWith("waffle-command-cwd.o")),
-    "tar WASI build must link shared waffle-command-cwd.o",
+    options.cLinkFlags.some((flag) => flag.endsWith("waffle-process.o")),
+    "tar WASI build must link shared waffle-process.o",
   )
   // Let MinSizeRel optimize both builds without enabling wasm-opt on CMake probes.
   const cFlags = [
@@ -408,7 +408,7 @@ export async function buildWasi(options: TarWasiBuildOptions = {}): Promise<{
   readonly sdk: string
   readonly identity: string
   readonly sysroot: string
-  readonly commandCwdObject: string
+  readonly processObject: string
   readonly linker: string
 }> {
   await (options.prepare ?? prepareSource)()
@@ -417,7 +417,7 @@ export async function buildWasi(options: TarWasiBuildOptions = {}): Promise<{
   const verify = options.verify ?? verifyLinkedInventoryArtifacts
   const zlibSource = options.zlibSourceRoot ?? zlibSourceRoot
   const libarchiveSource = options.libarchiveSourceRoot ?? libarchiveSourceRoot
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const [sysrootCmd, sysrootArgs] = wasiSysrootCommand(recipe)
   execute(sysrootCmd, sysrootArgs, recipe.root)
 
@@ -458,7 +458,7 @@ export async function buildWasi(options: TarWasiBuildOptions = {}): Promise<{
       sdk: config.sdk,
       identity: config.identity,
       sysroot: config.sysroot,
-      commandCwdObject: config.commandCwdObject,
+      processObject: config.processObject,
       linker: config.linker,
     }
   } finally {
@@ -473,7 +473,7 @@ export function stageTar(built: Awaited<ReturnType<typeof buildWasi>>) {
   const derivation = stageProgram(
     built.guest,
     destination,
-    { sdk: built.sdk, commandCwd: "shared" },
+    { sdk: built.sdk, profile: "shared" },
     undefined,
     { prepare: wafflifyPreparation },
   )
@@ -490,7 +490,7 @@ export function stageTar(built: Awaited<ReturnType<typeof buildWasi>>) {
     patchSha256: lock.patch.sha256,
     libcRecipeIdentity: built.identity,
     libcSha256: sha256(readFileSync(resolve(built.sysroot, "lib", wasiTarget, "libc.a"))),
-    commandCwdObjectSha256: sha256(readFileSync(built.commandCwdObject)),
+    processObjectSha256: sha256(readFileSync(built.processObject)),
     raw: { bytes: raw.length, sha256: sha256(raw) },
     final: { bytes: final.length, sha256: sha256(final) },
     brotli: { bytes: brotli.length, sha256: sha256(brotli) },

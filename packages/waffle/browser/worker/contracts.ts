@@ -45,6 +45,7 @@ export interface ContinuationProbe {
 }
 
 export interface CapturedImage {
+  readonly rooted: boolean
   readonly id: number
   readonly arena: number
   readonly generation: number
@@ -181,6 +182,7 @@ export interface WorkerTerminalEvent {
 }
 /** A secondary thread image's entry: its thread id and the guest's start argument, unread. */
 export interface ThreadEntry {
+  readonly rooted: boolean
   readonly tid: number
   readonly startArg: number
 }

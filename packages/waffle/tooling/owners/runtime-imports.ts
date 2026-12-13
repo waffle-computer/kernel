@@ -34,6 +34,8 @@ export interface ProcBootstrapSnapshot {
 
 const stubFs = {
   preopen: () => 0,
+  getcwd: () => "/",
+  isRootDirectory: () => false,
   retain: () => {},
 } as unknown as FileSystem
 

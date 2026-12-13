@@ -56,6 +56,12 @@ export function localSysrootIdentity(target: WasiTarget, path: string): LocalSys
   return { source: SYSROOT_SOURCE.local, target, path: realpathSync(path) }
 }
 
+export function developmentSysroot(target: WasiTarget): FixtureSysroot | undefined {
+  const root = process.env.WAFFLE_DEV_SYSROOT
+  if (!root) return undefined
+  return localFixtureSysroot(target, resolve(root, target))
+}
+
 /** A local development sysroot for `target`, checked against the target's required outputs. */
 export function localFixtureSysroot(target: WasiTarget, path: string): FixtureSysroot {
   const identity = localSysrootIdentity(target, path)
@@ -72,6 +78,7 @@ export async function pinnedFixtureSysroot(
   target: WasiTarget,
   signal: AbortSignal | undefined,
 ): Promise<FixtureSysroot> {
+  if (process.env.WAFFLE_DEV_SYSROOT) throw new Error("development build cannot use pinned sysroot")
   const recipe = { root, waffle: packageRoot, env: process.env, target }
   const [command, args] = wasiSysrootCommand(recipe)
   const child = await startOwned([command].concat(args), {

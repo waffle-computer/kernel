@@ -22,7 +22,7 @@ import {
   wasiTarget,
   type WasiBuildRecipe,
 } from "../../../tools/program-build-tools.ts"
-import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.ts"
 import {
   buildDirectory,
   familyRecipe,
@@ -178,8 +178,8 @@ export async function buildJq(options: JqBuildOptions = {}): Promise<string> {
   const jobs = options.jobs ?? 4
 
   await prepare(sourceDir)
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
-  const inherited = wasiBuildEnvironment(recipe, targetDirectory, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
+  const inherited = wasiBuildEnvironment(recipe, targetDirectory, { profile: true })
   const { cflags, ldflags } = jqCompilerFlags(
     sourceDir,
     buildDir,
@@ -229,7 +229,7 @@ export async function buildJq(options: JqBuildOptions = {}): Promise<string> {
   })
 
   const guest = resolve(buildDir, "jq")
-  verifier(guest, { sdk: config.sdk, commandCwd: "shared" })
+  verifier(guest, { sdk: config.sdk, profile: "shared" })
   if (options.verifier === undefined) {
     verifyLinkedInventoryArtifacts([{ routeId: jqStartupRouteId, wasmPath: guest }], {
       sdk: config.sdk,
@@ -240,12 +240,12 @@ export async function buildJq(options: JqBuildOptions = {}): Promise<string> {
 
 export function stageJq(guest = guestBinary, distDirectory = resolve(packageRoot, "dist")) {
   mkdirSync(distDirectory, { recursive: true })
-  const config = wasiBuildConfiguration(familyRecipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(familyRecipe, { profile: true })
   const destination = resolve(distDirectory, "jq.wasm")
   const derivation = stageProgram(
     guest,
     destination,
-    { sdk: config.sdk, commandCwd: "shared" },
+    { sdk: config.sdk, profile: "shared" },
     undefined,
     { prepare: wafflifyPreparation },
   )
@@ -256,10 +256,10 @@ export function stageJq(guest = guestBinary, distDirectory = resolve(packageRoot
     archiveSha256: sourceLock.upstream.archiveSha256,
     wasiDepthLimit: jqWasiDepthLimit,
     startupRouteId: jqStartupRouteId,
-    commandCwd: "shared",
+    profile: "shared",
     libcRecipeIdentity: config.identity,
     libcSha256: sha256(readFileSync(resolve(config.sysroot, "lib", wasiTarget, "libc.a"))),
-    commandCwdObjectSha256: sha256(readFileSync(config.commandCwdObject)),
+    processObjectSha256: sha256(readFileSync(config.processObject)),
     rawBytes: derivation.input.bytes,
     strippedBytes: derivation.output.bytes,
     brotliBytes: statSync(`${destination}.br`).size,

@@ -55,7 +55,7 @@ async function buildDash(work: string, output: string) {
   execFileSync("make", ["-j2"], { cwd: native, stdio: "inherit" })
   copyFileSync(resolve(native, "src/dash"), resolve(output, program.Dash))
 
-  const config = wasiBuildConfiguration(familyRecipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(familyRecipe, { profile: true })
   const emulated = ["signal", "process-clocks", "getpid", "mman"]
   const flags = config.cFlags.concat(
     programCOptimizationFlags,
@@ -68,7 +68,6 @@ async function buildDash(work: string, output: string) {
     CFLAGS: flags.join(" "),
     LDFLAGS: config.cLinkFlags
       .concat(
-        config.processObject,
         forkObject(),
         "-Wl,--export=__waffle_fork_arena",
         "-Wl,--max-memory=268435456",

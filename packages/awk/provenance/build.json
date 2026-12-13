@@ -8,6 +8,6 @@
   "wasiLibc": "2e6fb9d8ee0c",
   "maxMemoryBytes": 268435456,
   "exceptionHandling": "standard Wasm EH from wasi-sdk sjlj and exact-input libsetjmp.a",
-  "compiler": "wasi-sdk clang with the shared Waffle patched wasi-libc sysroot and waffle-command-cwd.o",
+  "compiler": "wasi-sdk clang with the shared Waffle patched wasi-libc sysroot and waffle-process.o",
   "oracle": "native cc build from the same source archive and patch"
 }

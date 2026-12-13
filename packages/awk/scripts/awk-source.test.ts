@@ -44,10 +44,10 @@ test("WASI adaptation is an explicit patch", () => {
 
 test("WASI build retains real setjmp and uses the shared verifier before name stripping", () => {
   const build = readFileSync(resolve(root, "scripts/build-awk.ts"), "utf8")
-  assert.ok(build.includes("wasiBuildConfiguration(familyRecipe, { commandCwd: true })"))
+  assert.ok(build.includes("wasiBuildConfiguration(familyRecipe, { profile: true })"))
   assert.ok(
     build.includes(
-      '{ sdk: config.sdk, commandCwd: "shared" },\n    undefined,\n    { prepare: wafflifyPreparation },',
+      '{ sdk: config.sdk, profile: "shared" },\n    undefined,\n    { prepare: wafflifyPreparation },',
     ),
   )
 })
@@ -87,6 +87,6 @@ test("WASI compile and link execution carries the shared exnref setjmp flags", (
     compileCall.args.slice(-expectedCLinkFlags.length - 1),
     Array.from<string>(expectedCLinkFlags).concat(["-lm"]),
   )
-  assert.ok(compileCall.args.includes(fixture.config.commandCwdObject))
-  assert.deepEqual(checks, [{ path: guest, options: { sdk: fixture.sdk, commandCwd: "shared" } }])
+  assert.ok(compileCall.args.includes(fixture.config.processObject))
+  assert.deepEqual(checks, [{ path: guest, options: { sdk: fixture.sdk, profile: "shared" } }])
 })

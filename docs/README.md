@@ -44,7 +44,7 @@ Start with [Getting started](getting-started.md) to run your first WASI program 
 - [Process identity](process-context.md) and [Process observation](process-observation.md): `hostIdentity`, start-state diagnostics, and operation observation.
 - [Runtime startup](runtime-startup.md): `onStartupStage` milestones and timestamps.
 - [Browser TCP addresses](browser-network-addresses.md), [Loopback fetch](loopback-fetch.md), [Network lookup](network-lookup.md), and [Network module ABI](network-module.md).
-- [Guest libc](wasi-libc.md): patched `wasi-libc` preopen scanning and `runtime_proc.cwd` startup.
+- [Guest libc](wasi-libc.md): patched `wasi-libc` preopen scanning and working-directory routing.
 
 ## Decisions
 

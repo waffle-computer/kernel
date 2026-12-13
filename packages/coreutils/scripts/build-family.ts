@@ -43,7 +43,7 @@ export function cargoJobs(): string {
 export function buildFamilyPackages(args: readonly string[], options: BuildOptions = {}) {
   const execute = options.execute ?? execFileSync
   const environment = options.environment ?? wasiBuildEnvironment
-  const env = environment(familyRecipe, targetDirectory, { commandCwd: true })
+  const env = environment(familyRecipe, targetDirectory, { profile: true })
   const flags = env.CARGO_ENCODED_RUSTFLAGS
   if (!flags) throw new Error("The WASI build must supply encoded Rust flags")
   const encoded = [flags].concat(options.rustflags ?? [])

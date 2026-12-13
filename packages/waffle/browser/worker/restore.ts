@@ -87,7 +87,9 @@ export async function restoreCommand(
     return 0
   }
   try {
-    const instance = new WebAssembly.Instance(request.module, command.imports())
+    const { rooted } = source.snapshot
+    if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
+    const instance = new WebAssembly.Instance(request.module, command.imports(rooted))
     const image = runner(instance)
     install(image.memory, source, poison)
     command.restore(instance, (resume) => gate(resume, instance, image.memory), poison)

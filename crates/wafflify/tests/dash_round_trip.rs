@@ -244,12 +244,13 @@ fn compile(input: &[u8], capture: Capture) -> Program {
 const SMOKE: &str = r#"(module
     (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
     (import "runtime_proc" "fork_resume" (func (result i32)))
-    (import "runtime_proc" "cwd" (func $cwd (param i32 i32) (result i32)))
+    (import "runtime_fs" "getcwd" (func $getcwd (param i32 i32 i32) (result i32)))
     (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
     (memory (export "memory") 2)
     (global (export "__waffle_fork_arena") i32 (i32.const 1024))
     (func (export "_start")
-        i32.const 16 i32.const 1 call $cwd
+        i32.const 16 i32.const 1 i32.const 20 call $getcwd
+        i32.const 20 i32.load i32.add
         i32.const 16 i32.load8_u i32.add call $exit))"#;
 
 #[test]

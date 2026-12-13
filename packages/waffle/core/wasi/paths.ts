@@ -73,7 +73,7 @@ import {
   wasiMachineId,
   wasiReadPathname,
   wasiRooted,
-  wasiRootNamespace,
+  liveRoot,
   wasiWriteResult,
   type WasiState,
 } from "./constants.js"
@@ -97,8 +97,8 @@ export function resolvePathDir(
   if (ufd === WASI_AT_FDCWD) {
     const cwdHandle = state.opts.fs.cwdHandle
     if (cwdHandle === undefined) return EBADF
-    const root = state.descriptors.rootPreopen()
-    if (!root || root.resource.kind !== NodeKinds.DIRECTORY || !wasiRooted(state)) return EBADF
+    const root = liveRoot(state)
+    if (!root) return EBADF
     return { entry: root, handle: cwdHandle }
   }
   const entry = state.descriptors.get(ufd)
@@ -202,10 +202,7 @@ function relativeSyntheticPath(
   const fromRoot = `${SyntheticDirectory.NAME}/${file}`
   if (handle === state.literalRoot) return fromRoot
   const fs = state.opts.fs
-  if (fs.isRootDirectory) return fs.isRootDirectory(handle) ? fromRoot : file
-  const rootHandle = fs.preopen("/")
-  if (handle === rootHandle || fs.stat(handle).ino === fs.stat(rootHandle).ino) return fromRoot
-  return file
+  return fs.isRootDirectory?.(handle) ? fromRoot : file
 }
 
 const TTY_OPEN_NONBLOCK = 2
@@ -357,8 +354,8 @@ export function reopenAlias(
   base: bigint,
   out: number,
 ): number {
-  const root = state.descriptors.rootPreopen()
-  if (!root || !wasiRootNamespace(state) || !(root.rightsBase & RIGHT_PATH_OPEN)) return ENOTCAPABLE
+  const root = liveRoot(state)
+  if (!root || !(root.rightsBase & RIGHT_PATH_OPEN)) return ENOTCAPABLE
   if (oflags & (O_CREAT | O_EXCL)) return EINVAL
   base = BigInt.asUintN(64, base)
   if ((base & root.rightsInheriting) !== base) return ENOTCAPABLE

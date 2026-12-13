@@ -275,9 +275,10 @@ describe("thread_id_of frames", () => {
     expect(() => decodeOwnerRequestFrame(frame, frame.length - 1)).toThrow("malformed")
     expect(() => decodeOwnerRequestFrame(Uint8Array.of(...frame, 0))).toThrow("malformed")
     expect(() => decodeOwnerRequestFrame(Uint8Array.of(2, ...frame.slice(1)))).toThrow("malformed")
-    expect(decodeOwnerRequestFrame(encodeOwnerThreadSpawn(7))).toEqual({
+    expect(decodeOwnerRequestFrame(encodeOwnerThreadSpawn(7, true))).toEqual({
       kind: OwnerRequestKind.THREAD_SPAWN,
       startArg: 7,
+      rooted: true,
     })
   })
 })
@@ -300,7 +301,7 @@ async function ownerWithThread() {
     await eventually(() => lane.result(id) !== undefined, true)
     return lane.result(id)
   }
-  const spawn = main.publish(encodeOwnerThreadSpawn(0))
+  const spawn = main.publish(encodeOwnerThreadSpawn(0, true))
   await eventually(() => pages.some((m) => m.type === OwnerPageType.THREAD_LAUNCH), true)
   const launch = pages.find((m) => m.type === OwnerPageType.THREAD_LAUNCH)!
   const area = allocateOwnerRequestArea()

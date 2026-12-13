@@ -279,6 +279,10 @@ export class VfsWasiFileSystem implements FileSystem {
     })
     const handle = this.registerOpen(opened, "directory", 0)
     if (!cacheLive) this.preopens.set(key, handle)
+    // A distinct runtime preopen can already occupy the cache. The kernel opened this
+    // description at the root too. Renumber preserves it and eviction drops the record.
+    const record = this.handles.get(handle)
+    if (key === "/" && record?.kind === "open") record.openedRoot = true
     return handle
   }
 
@@ -287,6 +291,8 @@ export class VfsWasiFileSystem implements FileSystem {
    * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor.
    */
   isRootDirectory(handle: FileHandle): boolean {
+    const record = this.handles.get(handle)
+    if (record?.kind === "open" && record.openedRoot) return true
     const cachedRoot = this.preopens.get("/")
     if (cachedRoot !== undefined && this.handles.has(cachedRoot) && handle === cachedRoot) {
       return true
@@ -612,11 +618,19 @@ export class VfsWasiFileSystem implements FileSystem {
     path: string,
     followFinal = true,
     rooted = false,
+    paired = false,
   ): ResolvedPath | number {
     if (path.startsWith("/")) return 63
     if (!canonical(path)) return 28
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return 8
+    // A preliminary lookup can reject a pair, but the kernel must walk the original names
+    // together under a single retained cwd, including any final link chain.
+    if (paired) {
+      const checked = this.statAtCached(dirFd, path, followFinal, rooted)
+      if (typeof checked === "number") return checked
+      return this.resolvedAt(dirFd, path, followFinal, rooted, checked)
+    }
     // lstat first: a final link must report where it lands (ResolvedPath names that entry), and
     // anything else answers a followed lookup in the same single round trip.
     const res = this.statAtCached(dirFd, path, false, rooted)
@@ -1266,21 +1280,15 @@ export class VfsWasiFileSystem implements FileSystem {
     const src = this.resolveTargetLocation(from)
     const dst = this.resolveTargetLocation(to)
     if (!src || !dst) return 8
-    // LINK_AT links the named entry itself; a source resolved with SYMLINK_FOLLOW links the
-    // entry its final symlink chain names instead (linkat AT_SYMLINK_FOLLOW).
     const node = from.node === undefined ? undefined : this.handles.get(from.node)
-    const srcPath =
-      node?.kind === "transient" && node.follow
-        ? this.followFinalSymlinks(src.dirFd, src.relPath, src.rooted)
-        : src.relPath
-    if (typeof srcPath === "number") return srcPath
+    const follow = node?.kind === "transient" && node.follow
     const reply = this.client.invokeSync(
       VfsOpcode.LINK_AT,
-      src.rooted || dst.rooted ? RenameFlagBit.ROOTED : 0,
+      (src.rooted || dst.rooted ? RenameFlagBit.ROOTED : 0) | (follow ? RenameFlagBit.FOLLOW : 0),
       BigInt(src.dirFd),
       BigInt(dst.dirFd),
       0n,
-      encodeTwoPaths(encodePathBytes(srcPath), encodePathBytes(dst.relPath)),
+      encodeTwoPaths(encodePathBytes(src.relPath), encodePathBytes(dst.relPath)),
     )
     return posixToWasiErrno(reply.errno)
   }

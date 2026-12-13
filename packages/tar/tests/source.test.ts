@@ -13,7 +13,7 @@ import {
 } from "../scripts/build-tar.ts"
 import { waffleLibcProfileImports } from "../../../tools/program-build-tools.ts"
 import { preparedImportsOf } from "../../../tools/program-wafflify.ts"
-import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.ts"
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
@@ -113,7 +113,7 @@ test("WASI build passes shared exnref setjmp flags and command-cwd to zlib and l
   assert.ok(archiveLdFlags)
   assert.ok(archiveCFlags.endsWith(` ${expectedSjljCompileFlags.join(" ")}`), archiveCFlags)
   assert.ok(archiveLdFlags.includes(expectedCLinkFlags.join(" ")), archiveLdFlags)
-  assert.ok(archiveLdFlags.includes(fixture.config.commandCwdObject), archiveLdFlags)
+  assert.ok(archiveLdFlags.includes(fixture.config.processObject), archiveLdFlags)
   assert.match(archiveLdFlags, /-Wl,--max-memory=268435456/)
   assert.doesNotMatch(archiveLdFlags, /--wrap/)
   for (const required of [
@@ -168,9 +168,9 @@ test(
         receipt.zlibArchiveSha256 === lock.upstream.zlib.archiveSha256,
     )
     assert.ok(
-      "commandCwdObjectSha256" in receipt &&
-        typeof receipt.commandCwdObjectSha256 === "string" &&
-        /^[0-9a-f]{64}$/.test(receipt.commandCwdObjectSha256),
+      "processObjectSha256" in receipt &&
+        typeof receipt.processObjectSha256 === "string" &&
+        /^[0-9a-f]{64}$/.test(receipt.processObjectSha256),
     )
     const derivation: unknown = JSON.parse(read("dist/tar-program.json"))
     assert.ok(derivation && typeof derivation === "object" && "input" in derivation)
@@ -200,7 +200,7 @@ test(
       ["claim_signal", "cwd", "signal", "signal_mask"]
         .concat(preparedImportsOf(derivation))
         .toSorted(),
-      "tar must import only the shared waffle-command-cwd.o startup, libc signal/abort paths and the interrupt instrumentation from runtime_proc",
+      "tar must import only the waffle-process.o profile, libc signal/abort paths and the interrupt instrumentation from runtime_proc",
     )
     const runtimeFsImports = imports
       .filter((entry) => entry.module === "runtime_fs")

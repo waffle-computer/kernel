@@ -1,8 +1,14 @@
+import { CwdRoute } from "../../core/wasi/preview1-flags.ts"
 import { ENOMEM, ENOSYS } from "../../core/control/errno.js"
 import { RuntimeSignalMode } from "../../core/control/signal-restart.js"
 import { resumeCommand, type Wasi } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
-import { WASM_FATAL_IMPORT, WasmForkImport, WasmImportModule } from "../../memory/wasm-format.js"
+import {
+  CWD_ROUTE_IMPORT,
+  WASM_FATAL_IMPORT,
+  WasmForkImport,
+  WasmImportModule,
+} from "../../memory/wasm-format.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import { WorkerMessageType } from "./message-types.js"
 import {
@@ -102,12 +108,18 @@ export class CommandContinuation {
     return this.id !== undefined
   }
 
-  imports(): WebAssembly.Imports {
+  imports(rooted: boolean | undefined): WebAssembly.Imports {
     const imports: WebAssembly.Imports = Object.create(null)
     const entries = wasmModuleImports(this.request.module)
     for (let i = 0; i < entries.length; i++) {
       const { module, name } = entries[i]!
       const namespace = (imports[module] ??= Object.create(null))
+      if (module === WasmImportModule.RuntimeFs && name === CWD_ROUTE_IMPORT) {
+        if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
+        const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
+        namespace[name] = () => route
+        continue
+      }
       const proc = module === WasmImportModule.RuntimeProc
       namespace[name] = (...args: number[]) => this.invoke(module, name, proc, args)
     }

@@ -15,7 +15,7 @@ the extended filestat's `FILESTAT_EXT_FIFO` flag (wasi-libc `waffle-v0.4.9`) and
 - `find` (`packages/findutils`, vendored `uutils-find`, `src/find/matchers/entry.rs`): `find -type p`
   and `-type s` match nothing, because `FileType::from` checks those types only under `cfg(unix)`.
 
-Both programs link Waffle's libc and the shared `waffle-command-cwd.o` startup object, so the
+Both programs link Waffle's libc and the `waffle-process.o` profile, so the
 `st_mode` libc returns already carries `S_IFIFO` and `S_IFSOCK`. Only the programs' file-type
 checks fail.
 

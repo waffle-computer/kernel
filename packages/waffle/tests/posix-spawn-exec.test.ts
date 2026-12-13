@@ -4251,6 +4251,9 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
     const adoptedRoot = adapter.adoptKernelFd(4, "directory")
     // Exact cached "/" preopen matches without calling FSTAT.
     expect(adapter.isRootDirectory(rootPreopen)).toBe(true)
+    const guestRoot = adapter.preopen("/", 3)
+    expect(guestRoot).not.toBe(rootPreopen)
+    expect(adapter.isRootDirectory(guestRoot)).toBe(true)
     expect(fstatCalls).toBe(0)
     // Confirm the fixture actually produces a FilesystemError(EACCES) through stat().
     let statError: unknown

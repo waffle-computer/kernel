@@ -61,7 +61,7 @@ const builderLines = ['set -eu', '[ "$1" = --target ] && [ "$2" = wasm32-wasip1 
 );
 writeFileSync(resolve(waffle, "scripts/build-wasi-libc.sh"), builderLines.join("\\n") + "\\n");
 const recipe: WasiBuildRecipe = {
-  root, waffle, env: { ...process.env, WASI_SDK_PATH: sdk, RUSTFLAGS: "discard" },
+  root, waffle, env: { ...process.env, WAFFLE_DEV_SYSROOT: undefined, WASI_SDK_PATH: sdk, RUSTFLAGS: "discard" },
 };
 assert.equal(wasiTarget, "wasm32-wasip1");
 const config = wasiBuildConfiguration(recipe);

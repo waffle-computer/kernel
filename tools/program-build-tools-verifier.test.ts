@@ -253,8 +253,7 @@ test("direct Rust adapter imports prove scanner omission without hiding libc", (
   })
 })
 
-function commandCwdModuleBytes(options: {
-  readonly includeRuntimeCwd: boolean
+function profileModuleBytes(options: {
   readonly exportStart?: boolean
   readonly definedNames?: readonly string[]
   readonly uncappedMemory?: boolean
@@ -262,19 +261,12 @@ function commandCwdModuleBytes(options: {
   readonly runtimeImports?: readonly string[]
 }) {
   const {
-    includeRuntimeCwd,
     runtimeImports = [],
     exportStart = true,
-    definedNames = [
-      "_start",
-      "__waffle_init_command_cwd",
-      "__wasm_call_ctors",
-      "__wasilibc_set_initial_cwd",
-      "__main_void",
-    ],
+    definedNames = ["_start"],
     uncappedMemory = false,
   } = options
-  const importNames = (includeRuntimeCwd ? ["cwd"] : []).concat(runtimeImports)
+  const importNames = runtimeImports
   const imports = integer(importNames.length).concat(
     importNames.flatMap((name) => text("runtime_proc").concat(text(name), [0, 0])),
   )
@@ -303,206 +295,13 @@ function commandCwdModuleBytes(options: {
   )
 }
 
-test("verifier enforces shared command-cwd startup ordering and rejects stock/legacy/discard patterns", () => {
+test("standalone controls refuse process imports", () => {
   fixture((path, sdk) => {
-    const tool = resolve(sdk, "bin/llvm-objdump")
-    const setBySymbol = (map: Record<string, string>) => {
-      const cases = Object.entries(map)
-        .map(([symbol, body]) => `  --disassemble-symbols=${symbol}) printf '%s\\n' '${body}' ;;`)
-        .join("\n")
-      writeFileSync(tool, `#!/bin/bash\ncase "$1" in\n${cases}\nesac\n`)
-      chmodSync(tool, 0o755)
-    }
-
-    // Stock binary with no runtime_proc.cwd import and no shared setter passes "none" and fails "shared".
-    writeFileSync(
-      path,
-      commandCwdModuleBytes({
-        includeRuntimeCwd: false,
-        definedNames: ["_start", "__wasm_call_ctors", "__main_void"],
-      }),
-    )
-    verifyWasiGuest(path, { sdk, commandCwd: "none" })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /missing runtime_proc\.cwd import/,
-    )
-
-    // Binary with runtime_proc.cwd fails "none".
-    writeFileSync(path, commandCwdModuleBytes({ includeRuntimeCwd: true }))
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "none" }),
-      /must not import runtime_proc\.cwd/,
-    )
-
-    // Valid shared startup: _start (1) calls __waffle_init_command_cwd (2) before
-    // __wasm_call_ctors (3) and __main_void (5), and __waffle_init_command_cwd calls
-    // runtime_proc.cwd (0) before __wasilibc_set_initial_cwd (4).
-    setBySymbol({
-      _start: "  call 2\n  call 3\n  call 5",
-      __waffle_init_command_cwd: "  call 0\n  call 4",
-    })
-    verifyWasiGuest(path, { sdk, commandCwd: "shared" })
-
-    // A Waffle command that links abort must resolve its SIGABRT hook and import its calls.
-    const startup = ["_start", "__waffle_init_command_cwd", "__wasm_call_ctors"]
-    const commandNames = startup.concat(["__wasilibc_set_initial_cwd", "__main_void", "abort"])
-    const abortCommand = (definedNames: readonly string[], runtimeImports: readonly string[]) =>
-      writeFileSync(
-        path,
-        commandCwdModuleBytes({ includeRuntimeCwd: true, definedNames, runtimeImports }),
-      )
-    // Imports cwd (0), signal (1) and signal_mask (2) shift every defined function by two.
-    setBySymbol({
-      _start: "  call 4\n  call 5\n  call 7",
-      __waffle_init_command_cwd: "  call 0\n  call 6",
-    })
-    abortCommand(commandNames.concat(["__waffle_abort"]), ["signal", "signal_mask"])
-    verifyWasiGuest(path, { sdk, commandCwd: "shared" })
-    abortCommand(commandNames, ["signal", "signal_mask"])
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /did not resolve abort's __waffle_abort hook/,
-    )
-    setBySymbol({
-      _start: "  call 2\n  call 3\n  call 5",
-      __waffle_init_command_cwd: "  call 0\n  call 4",
-    })
-    abortCommand(commandNames.concat(["__waffle_abort"]), [])
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /missing runtime_proc\.signal/,
-    )
-    writeFileSync(path, commandCwdModuleBytes({ includeRuntimeCwd: true }))
-
-    // Reversed order (constructors before cwd init) is rejected.
-    setBySymbol({
-      _start: "  call 3\n  call 2\n  call 5",
-      __waffle_init_command_cwd: "  call 0\n  call 4",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /must run before __wasm_call_ctors/,
-    )
-
-    // Reversed order (__main_void before cwd init) is rejected.
-    setBySymbol({
-      _start: "  call 5\n  call 2",
-      __waffle_init_command_cwd: "  call 0\n  call 4",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /must run before __main_void/,
-    )
-
-    // Weak no-op hook (does not call runtime_proc.cwd) is rejected.
-    setBySymbol({
-      _start: "  call 2\n  call 3",
-      __waffle_init_command_cwd: "  nop",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /does not call runtime_proc\.cwd/,
-    )
-
-    // Hook calling runtime_proc.cwd and discarding it without calling __wasilibc_set_initial_cwd is rejected.
-    setBySymbol({
-      _start: "  call 2\n  call 3",
-      __waffle_init_command_cwd: "  call 0\n  drop",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /does not call __wasilibc_set_initial_cwd/,
-    )
-
-    // Hook calling __wasilibc_set_initial_cwd before runtime_proc.cwd is rejected.
-    setBySymbol({
-      _start: "  call 2\n  call 3",
-      __waffle_init_command_cwd: "  call 4\n  call 0",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /must read runtime_proc\.cwd before calling __wasilibc_set_initial_cwd/,
-    )
-
-    // Hook calling runtime_proc.cwd with no __wasilibc_set_initial_cwd linked at all is rejected.
-    writeFileSync(
-      path,
-      commandCwdModuleBytes({
-        includeRuntimeCwd: true,
-        definedNames: ["_start", "__waffle_init_command_cwd", "__wasm_call_ctors"],
-      }),
-    )
-    setBySymbol({
-      _start: "  call 2\n  call 3",
-      __waffle_init_command_cwd: "  call 0\n  drop",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /missing __wasilibc_set_initial_cwd/,
-    )
-
-    // Direct _start call to runtime_proc.cwd without __waffle_init_command_cwd is rejected (no inlined-discard bypass).
-    writeFileSync(
-      path,
-      commandCwdModuleBytes({
-        includeRuntimeCwd: true,
-        definedNames: ["_start", "__wasm_call_ctors"],
-      }),
-    )
-    setBySymbol({
-      _start: "  call 0\n  drop\n  call 2",
-    })
-    assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "shared" }),
-      /missing __waffle_init_command_cwd/,
-    )
-  })
-})
-
-test("standalone stock-WASI verifier accepts uncapped raw Wasm without runtime_proc.cwd and rejects probes", () => {
-  fixture((path) => {
-    // Raw stock-WASI artifact with uncapped memory and no name section passes stock route.
-    writeFileSync(
-      path,
-      commandCwdModuleBytes({
-        includeRuntimeCwd: false,
-        exportStart: false,
-        definedNames: [],
-        uncappedMemory: true,
-      }),
-    )
+    writeFileSync(path, profileModuleBytes({ runtimeImports: ["cwd"] }))
+    assert.throws(() => verifyWasiGuest(path, { sdk }), /retired process cwd/)
+    assert.throws(() => verifyStandaloneWasiModule(path), /must not import runtime_proc/)
+    writeFileSync(path, profileModuleBytes({ uncappedMemory: true }))
     verifyStandaloneWasiModule(path)
-    assert.throws(
-      () => verifyStandaloneWasiModule(path, { allowDirectAbiProbe: true }),
-      /missing expected runtime_proc\.cwd import/,
-    )
-
-    // Raw artifact importing runtime_proc.cwd is rejected on stock route but accepted as direct ABI probe.
-    writeFileSync(
-      path,
-      commandCwdModuleBytes({
-        includeRuntimeCwd: true,
-        definedNames: ["_start"],
-        uncappedMemory: true,
-      }),
-    )
-    assert.throws(() => verifyStandaloneWasiModule(path), /must not import runtime_proc\.cwd/)
-    verifyStandaloneWasiModule(path, { allowDirectAbiProbe: true })
-
-    // Any standalone artifact linking __wasilibc_set_initial_cwd is rejected.
-    writeFileSync(
-      path,
-      commandCwdModuleBytes({
-        includeRuntimeCwd: true,
-        definedNames: ["_start", "__wasilibc_set_initial_cwd"],
-        uncappedMemory: true,
-      }),
-    )
-    assert.throws(
-      () => verifyStandaloneWasiModule(path, { allowDirectAbiProbe: true }),
-      /must not link shared __wasilibc_set_initial_cwd/,
-    )
   })
 })
 
@@ -512,18 +311,15 @@ test("runtime_proc verification keeps stock guests import-free and requires the 
     const signalNames = stockNames.concat(["__waffle_abort"])
     const signalImports = ["signal"]
     const guest = (definedNames: readonly string[], runtimeImports: readonly string[] = []) =>
-      writeFileSync(
-        path,
-        commandCwdModuleBytes({ includeRuntimeCwd: false, definedNames, runtimeImports }),
-      )
+      writeFileSync(path, profileModuleBytes({ definedNames, runtimeImports }))
 
     // close() keeps libc's weak no-op scanner without the real one or any prestat import.
     guest(stockNames.concat(["__wasilibc_populate_preopens"]))
-    verifyWasiGuest(path, { sdk, commandCwd: "none", runtimeProc: "none" })
+    verifyWasiGuest(path, { sdk, profile: "none", runtimeProc: "none" })
 
     // abort without a signal call: no runtime_proc import and no hook.
     guest(stockNames)
-    verifyWasiGuest(path, { sdk, commandCwd: "none", runtimeProc: "none" })
+    verifyWasiGuest(path, { sdk, profile: "none", runtimeProc: "none" })
     verifyStandaloneWasiModule(path)
     assert.throws(
       () => verifyWasiGuest(path, { sdk, runtimeProc: "signals" }),
@@ -533,7 +329,7 @@ test("runtime_proc verification keeps stock guests import-free and requires the 
     // Any runtime_proc import fails a stock guest, not just cwd.
     guest(stockNames, ["signal"])
     assert.throws(
-      () => verifyWasiGuest(path, { sdk, commandCwd: "none", runtimeProc: "none" }),
+      () => verifyWasiGuest(path, { sdk, profile: "none", runtimeProc: "none" }),
       /stock guest must not import runtime_proc/,
     )
     assert.throws(
@@ -551,9 +347,9 @@ test("runtime_proc verification keeps stock guests import-free and requires the 
     // Signal guests need abort's signal import and the resolved hook. The mask and sigpending
     // imports are optional: abort() is RAISE then ABORT and never touches the mask.
     guest(signalNames, signalImports)
-    verifyWasiGuest(path, { sdk, commandCwd: "none", runtimeProc: "signals" })
+    verifyWasiGuest(path, { sdk, profile: "none", runtimeProc: "signals" })
     guest(signalNames, signalImports.concat(["signal_mask", "signal_pending"]))
-    verifyWasiGuest(path, { sdk, commandCwd: "none", runtimeProc: "signals" })
+    verifyWasiGuest(path, { sdk, profile: "none", runtimeProc: "signals" })
     guest(stockNames, signalImports)
     assert.throws(
       () => verifyWasiGuest(path, { sdk, runtimeProc: "signals" }),
@@ -582,7 +378,7 @@ for (const retiredName of ["fd_filestat_get_ext", "path_filestat_get_ext"] as co
       const pattern = new RegExp(`retired runtime_fs\\.${retiredName}`)
       assert.throws(() => verifyWasiGuest(path, { sdk }), pattern)
       assert.throws(
-        () => verifyWasiGuest(path, { sdk, commandCwd: "none", runtimeProc: "none" }),
+        () => verifyWasiGuest(path, { sdk, profile: "none", runtimeProc: "none" }),
         pattern,
       )
       assert.throws(() => verifyStandaloneWasiModule(path), pattern)

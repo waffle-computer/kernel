@@ -31,33 +31,41 @@ const TIMER_IMPORTS = [
   "timer_delete",
 ]
 
-test("the command harness answers every runtime_proc import libc.a and waffle-command-cwd.o can link", () => {
+test("the command harness answers every runtime_proc import libc.a and waffle-process.o can link", () => {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-imports-"))
   try {
     const main = resolve(scratch, "main.c")
     const output = resolve(scratch, "all.wasm")
     writeFileSync(main, "int main(void) { return 0; }\n")
-    // The whole archive without --gc-sections keeps every import any libc.a member declares.
-    execFileSync(config.linker, [
-      `--target=${config.target}`,
-      `--sysroot=${config.sysroot}`,
-      "-Wl,--no-gc-sections",
-      main,
-      config.commandCwdObject,
-      "-Wl,--whole-archive",
-      resolve(config.sysroot, "lib", config.target, "libc.a"),
-      "-Wl,--no-whole-archive",
-      "-o",
-      output,
-    ])
-    const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(output)))
-      .filter((entry) => entry.module === RUNTIME_PROC)
-      .map((entry) => entry.name)
+    // Link separately: libc.a includes alternative stock definitions of dup and pipe.
+    const archive = resolve(config.sysroot, "lib", config.target, "libc.a")
+    const groups = [
+      [config.processObject],
+      ["-Wl,--whole-archive", archive, "-Wl,--no-whole-archive"],
+    ]
+    const imports = Array.from(
+      new Set(
+        groups.flatMap((objects) => {
+          execFileSync(
+            config.linker,
+            [
+              `--target=${config.target}`,
+              `--sysroot=${config.sysroot}`,
+              "-Wl,--no-gc-sections",
+              main,
+            ].concat(objects, "-o", output),
+          )
+          return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(output)))
+            .filter((entry) => entry.module === RUNTIME_PROC)
+            .map((entry) => entry.name)
+        }),
+      ),
+    )
     assert.ok(imports.length > 0, "expected libc.a to link runtime_proc imports")
-    const answered = commandProcessImports(() => new WebAssembly.Memory({ initial: 1 }), "/")
+    const answered = commandProcessImports(() => new WebAssembly.Memory({ initial: 1 }))
     assert.deepEqual(
       imports.filter((name) => !Object.hasOwn(answered, name)),
       [],
@@ -81,7 +89,7 @@ test("the command harness answers every runtime_proc import libc.a and waffle-co
 test("the command harness answers every runtime_net import of waffle-sockets.o with ENOSYS", () => {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true, sockets: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true, sockets: true })
   const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-net-imports-"))
   try {
     const main = resolve(scratch, "main.c")
@@ -93,7 +101,7 @@ test("the command harness answers every runtime_net import of waffle-sockets.o w
       `--sysroot=${config.sysroot}`,
       "-Wl,--no-gc-sections",
       main,
-      config.commandCwdObject,
+      config.processObject,
       config.socketsObject,
       "-o",
       output,
@@ -117,7 +125,7 @@ test("the command harness answers every runtime_net import of waffle-sockets.o w
 test("the command harness serves the profile's opens and truncates through Preview 1", () => {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-fs-"))
   try {
     const main = resolve(scratch, "main.c")
@@ -147,7 +155,7 @@ int main(void) {
       `--sysroot=${config.sysroot}`,
       "-Wl,--no-gc-sections",
       main,
-      config.commandCwdObject,
+      config.processObject,
       "-o",
       all,
     ])
@@ -169,7 +177,7 @@ int main(void) {
       `--target=${config.target}`,
       `--sysroot=${config.sysroot}`,
       main,
-      config.commandCwdObject,
+      config.processObject,
       "-o",
       program,
     ])
@@ -234,7 +242,7 @@ const LINUX_LOCK_LINES = [
 test("the command harness serves waffle-locks.o's flock and fcntl locks as Linux does", () => {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const locksObject = resolve(config.sysroot, "lib", config.target, "waffle-locks.o")
   const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-locks-"))
   try {
@@ -243,7 +251,7 @@ test("the command harness serves waffle-locks.o's flock and fcntl locks as Linux
       `--target=${config.target}`,
       `--sysroot=${config.sysroot}`,
       resolve(import.meta.dirname, "fixtures/stock-locks.c"),
-      config.commandCwdObject,
+      config.processObject,
       locksObject,
       "-o",
       program,
@@ -279,6 +287,27 @@ test("the command harness serves waffle-locks.o's flock and fcntl locks as Linux
     assert.equal(blocking[2], "flock b ex Resource deadlock would occur")
     assert.equal(blocking[12], "ofd setlkw r read Resource deadlock would occur")
     assert.deepEqual(blocking.toSpliced(12, 1).toSpliced(2, 1), LINUX_LOCK_LINES)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test("the stock process profile preserves descriptor errors and sleep fallback", () => {
+  const [command, args] = wasiSysrootCommand(recipe)
+  execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
+  const scratch = mkdtempSync(resolve(repoRoot, ".build/stock-process-"))
+  try {
+    const path = resolve(scratch, "process.wasm")
+    execFileSync(
+      config.linker,
+      [
+        "--target=" + config.target,
+        "--sysroot=" + config.sysroot,
+        resolve(import.meta.dirname, "fixtures/stock-process.c"),
+      ].concat(config.cLinkFlags, "-o", path),
+    )
+    execFileSync("node", [harness, "--", path], { timeout: 30000 })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

@@ -1,10 +1,17 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { resolve } from "node:path"
-import { commandCwdImport } from "../../../../tools/program-wasi-command.ts"
+import { stockRuntimeFs } from "../../../../tools/program-wasi-command.ts"
 
 assert.throws(
-  () => commandCwdImport(() => new WebAssembly.Memory({ initial: 1 }), "/\ud800"),
+  () =>
+    stockRuntimeFs(
+      () => {
+        throw new Error("unexpected I/O")
+      },
+      () => new WebAssembly.Memory({ initial: 1 }),
+      "/\ud800",
+    ),
   /well-formed guest cwd/,
 )
 

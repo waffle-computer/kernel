@@ -2,11 +2,16 @@ import assert from "node:assert/strict"
 import { basename, dirname, join, resolve } from "node:path"
 import { readFile, realpath } from "node:fs/promises"
 import {
+  developmentSysroot,
   localFixtureSysroot,
   pinnedFixtureSysroot,
 } from "../../packages/waffle/scripts/fixture-sysroot.ts"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
-import { cargoCommandEnvironment, wasiBuildConfiguration } from "../program-build-tools.ts"
+import {
+  cargoCommandEnvironment,
+  rustProcessLink,
+  wasiBuildConfiguration,
+} from "../program-build-tools.ts"
 import { WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
 import { RUST_NIGHTLY, writeWaffleTarget } from "./target.ts"
 
@@ -14,20 +19,18 @@ const root = resolve(import.meta.dir, "../..")
 const waffle = join(root, "packages/waffle")
 
 export function commandToolchain(directory: string, target: WasiTarget) {
-  const local =
-    target === WASI_THREADS_TARGET
-      ? process.env.WAFFLE_DEV_THREADS_SYSROOT
-      : process.env.WAFFLE_DEV_SYSROOT
+  const local = developmentSysroot(target)?.path
   return configureToolchain(directory, target, local)
 }
 
 async function configureToolchain(directory: string, target: WasiTarget, local?: string) {
+  local ??= developmentSysroot(target)?.path
   const installed = local
     ? localFixtureSysroot(target, local)
     : await pinnedFixtureSysroot(target, undefined)
   const config = wasiBuildConfiguration(
     { root, waffle, target, sysroot: local },
-    { commandCwd: true, sockets: true },
+    { profile: true, sockets: true },
   )
   assert.equal(installed.path, await realpath(config.sysroot))
   const spec = await writeWaffleTarget(directory, target)
@@ -36,12 +39,9 @@ async function configureToolchain(directory: string, target: WasiTarget, local?:
   const threaded = target === WASI_THREADS_TARGET
   const sysroot = `--sysroot=${installed.path}`
   const cFlags = threaded ? config.cFlags.concat("-pthread") : config.cFlags
-  const link = [
-    sysroot,
-    "-Wl,--fatal-warnings",
-    config.processObject,
-    join(lib, "waffle-locks.o"),
-  ].concat(config.cLinkFlags)
+  const link = [sysroot, "-Wl,--fatal-warnings", join(lib, "waffle-locks.o")].concat(
+    config.cLinkFlags,
+  )
   if (threaded) {
     // --undefined extracts archive members, but section GC drops an unused spawn import.
     link.push("-pthread", "-Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start")
@@ -56,7 +56,9 @@ async function configureToolchain(directory: string, target: WasiTarget, local?:
     TMPDIR: directory,
     WAFFLE_C_SYSROOT: installed.path,
   }
-  const rustflags = link.map((arg) => `-Clink-arg=${arg}`)
+  const rustflags = link.map(
+    (arg) => `-Clink-arg=${arg === config.processObject ? rustProcessLink : arg}`,
+  )
   const env = cargoCommandEnvironment(
     host,
     join(directory, "target"),

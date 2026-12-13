@@ -17,6 +17,7 @@ import type { ThreadEntry, WorkerResult } from "./contracts.js"
 export function threadSpawnNamespace(
   module: WebAssembly.Module,
   client: () => WorkerProcessClient | null,
+  image: () => Wasi,
 ): WebAssembly.Imports | undefined {
   const spawns = WebAssembly.Module.imports(module).some(
     (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
@@ -25,7 +26,9 @@ export function threadSpawnNamespace(
   const spawn = (startArg: number): number => {
     const process = client()
     if (!process) throw new TypeError("thread-spawn requires a runtime process")
-    return process.threadSpawn(startArg)
+    const rooted = image().state.rootedSnapshot
+    if (rooted === undefined) throw new TypeError("missing thread creator namespace")
+    return process.threadSpawn(startArg, rooted)
   }
   return { [WasiThreads.Module]: { [WasiThreads.Spawn]: spawn } }
 }

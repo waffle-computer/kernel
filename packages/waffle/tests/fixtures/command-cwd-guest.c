@@ -1,5 +1,5 @@
-// Final-link C proof for Waffle's shared Preview 1 command-cwd CRT startup.
-// Intentionally declares no runtime_proc.cwd import, calls no chdir(), and
+// Final-link C proof for Waffle's shared Preview 1 cwd routing.
+// Exercise each first operation through libc. The program
 // never reads PWD to set the working directory. A constructor and main each run
 // a relative open and a relative rename; `--rename-cwd FROM TO` then renames
 // the working directory and repeats both through it. Its Rust twin is
@@ -40,7 +40,19 @@ static int read_relative_file(char *out, size_t capacity, int *err_out) {
   return 1;
 }
 
+static void first_lookup(void) {
+  const char *first = getenv("CWD_FIRST");
+  if (!first) return;
+  if (strcmp(first, "change") == 0) {
+    if (chdir(".") != 0) _exit(41);
+    return;
+  }
+  int fd = open("rel.txt", O_RDONLY);
+  if (fd < 0 || close(fd) != 0) _exit(42);
+}
+
 __attribute__((constructor)) static void record_startup_cwd(void) {
+  first_lookup();
   if (getcwd(ctor_cwd, sizeof(ctor_cwd)) != NULL) {
     ctor_cwd_ok = 1;
   }
@@ -57,6 +69,7 @@ int main(void) {
 }
 #else
 int main(int argc, char **argv) {
+  first_lookup();
   if (!ctor_cwd_ok) {
     return 20;
   }
@@ -128,15 +141,4 @@ int main(int argc, char **argv) {
   return 0;
 }
 
-#endif
-
-#ifdef WAFFLE_TEST_EARLY_MAIN
-extern int __main_void(void);
-extern void __waffle_init_command_cwd(void);
-
-__attribute__((export_name("_start"))) void _start(void) {
-  int status = __main_void();
-  __waffle_init_command_cwd();
-  exit(status);
-}
 #endif

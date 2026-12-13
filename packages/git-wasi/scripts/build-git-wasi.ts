@@ -24,7 +24,7 @@ import {
   wasiTarget,
   type WasiBuildRecipe,
 } from "../../../tools/program-build-tools.ts"
-import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.ts"
 import lock from "../sources.lock.json" with { type: "json" }
 import { emitGitWasiNotices, emitSourceLockCopy } from "./notices.ts"
 import { wafflifyPreparation } from "../../../tools/program-wafflify.ts"
@@ -283,10 +283,6 @@ export function formatWasiConfigMak(options: {
     "git-wasi must compile with -D_WAFFLE_FORK_PROFILE",
   )
   assert.ok(
-    options.cLinkFlags.some((flag) => flag.endsWith("waffle-command-cwd.o")),
-    "git-wasi must link waffle-command-cwd.o",
-  )
-  assert.ok(
     options.cLinkFlags.some((flag) => flag.endsWith("waffle-process.o")),
     "git-wasi must link waffle-process.o",
   )
@@ -325,7 +321,7 @@ function defaultVerifyWasiGit(wasmPath: string, sdk: string): void {
   verifyLinkedInventoryArtifacts([{ routeId: gitStartupRouteId, wasmPath }], { sdk })
   verifyWasiGuest(wasmPath, {
     sdk,
-    commandCwd: "shared",
+    profile: "shared",
     forkProfile: "required",
   })
 }
@@ -392,7 +388,6 @@ export async function buildWasiGit(options: GitWasiBuildOptions = {}): Promise<{
   readonly sdk: string
   readonly identity: string
   readonly sysroot: string
-  readonly commandCwdObject: string
   readonly processObject: string
   readonly forkObject: string
   readonly linker: string
@@ -403,7 +398,7 @@ export async function buildWasiGit(options: GitWasiBuildOptions = {}): Promise<{
   const verify = options.verify ?? defaultVerifyWasiGit
   const gitSource = options.gitSourceDir ?? gitUpstreamDir
   const zlibSource = options.zlibSourceDir ?? zlibUpstreamDir
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true, forkProfile: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true, forkProfile: true })
   const [sysrootCmd, sysrootArgs] = wasiSysrootCommand(recipe)
   execute(sysrootCmd, sysrootArgs, recipe.root)
 
@@ -468,7 +463,6 @@ export async function buildWasiGit(options: GitWasiBuildOptions = {}): Promise<{
       sdk: config.sdk,
       identity: config.identity,
       sysroot: config.sysroot,
-      commandCwdObject: config.commandCwdObject,
       processObject: config.processObject,
       forkObject: config.forkObject,
       linker: config.linker,
@@ -487,7 +481,7 @@ export function stageGitWasi(built: Awaited<ReturnType<typeof buildWasiGit>>) {
     destination,
     {
       sdk: built.sdk,
-      commandCwd: "shared",
+      profile: "shared",
       forkProfile: "required",
     },
     undefined,
@@ -510,7 +504,6 @@ export function stageGitWasi(built: Awaited<ReturnType<typeof buildWasiGit>>) {
     patches: lock.patches,
     libcRecipeIdentity: built.identity,
     libcSha256: sha256Hex(readFileSync(resolve(built.sysroot, "lib", wasiTarget, "libc.a"))),
-    commandCwdObjectSha256: sha256Hex(readFileSync(built.commandCwdObject)),
     processObjectSha256: sha256Hex(readFileSync(built.processObject)),
     forkObjectSha256: sha256Hex(readFileSync(built.forkObject)),
     raw: { bytes: raw.length, sha256: sha256Hex(raw) },
