@@ -33,7 +33,7 @@ async function configureToolchain(directory: string, target: WasiTarget, local?:
     : await pinnedFixtureSysroot(target, undefined)
   const config = wasiBuildConfiguration(
     { root, waffle, target, sysroot: local },
-    { profile: true, sockets: true },
+    { profile: true, sockets: true, locks: true },
   )
   assert.equal(installed.path, await realpath(config.sysroot))
   const spec = await writeWaffleTarget(directory, target)
@@ -41,14 +41,8 @@ async function configureToolchain(directory: string, target: WasiTarget, local?:
   const lib = dirname(config.processObject)
   const threaded = target === WASI_THREADS_TARGET
   const sysroot = `--sysroot=${installed.path}`
-  const cFlags = threaded ? config.cFlags.concat("-pthread") : config.cFlags
-  const link = [sysroot, "-Wl,--fatal-warnings", join(lib, "waffle-locks.o")].concat(
-    config.cLinkFlags,
-  )
-  if (threaded) {
-    // --undefined extracts archive members, but section GC drops an unused spawn import.
-    link.push("-pthread", "-Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start")
-  } else {
+  const link = [sysroot, "-Wl,--fatal-warnings"].concat(config.cLinkFlags)
+  if (!threaded) {
     // Section GC discards the continuation imports and arena unless the command calls fork.
     link.push(join(lib, "waffle-continuation-fork.o"))
   }
@@ -68,7 +62,7 @@ async function configureToolchain(directory: string, target: WasiTarget, local?:
   const env = cargoCommandEnvironment(
     host,
     join(directory, "target"),
-    { ...config, cFlags, rustflags },
+    { ...config, rustflags },
     stem,
   )
   return { spec, stem, env, map, lib }

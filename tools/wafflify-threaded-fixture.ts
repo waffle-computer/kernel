@@ -195,7 +195,7 @@ async function build(output: string) {
     [realpathSync(root), Placeholder.Root],
   ])
   const clang = join(sdk, "bin/clang")
-  const target = [`--target=${WASI_THREADS_TARGET}`, `--sysroot=${sysroot.path}`, "-pthread"]
+  const target = [`--target=${WASI_THREADS_TARGET}`, `--sysroot=${sysroot.path}`]
   const compileFlags = config.cFlags.concat(programCOptimizationFlags, continuationFlag)
   const object = join(output, Output.Object)
   run(clang, target.concat(compileFlags, ["-c", source, "-o", object]))

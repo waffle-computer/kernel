@@ -8,7 +8,7 @@ Waffle preserves child binding numbers exactly. Before worker instantiation it r
 
 Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat_get`. An inherited fd 3 therefore prevents it from discovering root at fd 4. Waffle cannot fix a precompiled third-party scanner without lying about descriptors or translating guest fd numbers. Ordinary unmodified binaries still work when their preopens precede every non-preopen; fd-3 inheritance requires rebuilding the guest scanner.
 
-The shared sysroot is built from the `waffle` branch of `waffle-computer/wasi-libc` (forked from upstream `WebAssembly/wasi-libc` revision `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, shipped by wasi-sdk 34.0) and pinned by `packages/waffle/scripts/wasi-libc.json`. The pin is tag `waffle-v0.4.18`. The fork carries these changes on top of upstream.
+The shared sysroot is built from the `waffle` branch of `waffle-computer/wasi-libc` (forked from upstream `WebAssembly/wasi-libc` revision `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, shipped by wasi-sdk 34.0) and pinned by `packages/waffle/scripts/wasi-libc.json`. The pin is [`waffle-v0.4.19`](https://github.com/waffle-computer/wasi-libc/tree/744c784bed604fd0c38787f7f4dc8c7e7d79ad03). The fork carries these changes on top of upstream.
 
 1. `preopen-scan`: after a prestat `BADF` or `INVAL` it probes `fd_fdstat_get`. Success skips the open non-preopen, `BADF` ends the scan, and other errors take libc's existing fatal error path. Lowest-free placement guarantees all preopens precede the first empty slot. Discovery cost depends on that occupied prefix, never on a sparse high target.
 2. `cwd-routing`: The command profile asks `runtime_fs.cwd_route` once per decision. Constructors can read the host cwd or open a relative path immediately. Plain commands and reactors use upstream entry points.
@@ -88,9 +88,13 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
 
 ## Build and link
 
-Pin Waffle to an exact merged Git commit in each consumer, keep `waffle` in Bun's `trustedDependencies`, and install with the consumer's lockfile. Invoke `scripts/build-wasi-libc.sh` from that pinned Waffle package or checkout; the prebuilt sysroot pin lives in `packages/waffle/scripts/wasi-libc.json`. One release tag publishes two sysroots, and the pin names both with their SHA-256 digests: `wasm32-wasip1` for single-threaded commands and `wasm32-wasip1-threads` for shared-memory programs built with `-pthread` or Rust `std::thread`.
+Pin Waffle to an exact merged Git commit in each consumer, keep `waffle` in Bun's `trustedDependencies`, and install with the consumer's lockfile. Invoke `scripts/build-wasi-libc.sh` from that pinned Waffle package or checkout; the prebuilt sysroot pin lives in `packages/waffle/scripts/wasi-libc.json`. Choose `wasm32-wasip1` for single-threaded commands or `wasm32-wasip1-threads` for shared-memory programs built with `-pthread` or Rust `std::thread`.
 
-`scripts/build-wasi-libc.sh` needs wasi-sdk **34.0**, Node.js, Python 3, Linux `setsid`, and GNU `timeout` (no CMake, Ninja, `patch`, or `curl`). Set `WASI_SDK_PATH` to the SDK directory or put its `bin` directory on `PATH`. An explicit path takes precedence. The installer verifies the SDK and libc versions against the pin, downloads the immutable `waffle-computer/wasi-libc` release tarball through Waffle's shared `ci-release-download` transport (or reads `WAFFLE_WASI_LIBC_ARCHIVE` for offline builds), checks its SHA-256 digest and `share/<target>/sysroot-outputs.txt` against Waffle's required output list for that target, stages in an exclusively created sibling directory owned by the script, and publishes into the target directory via `renameat2(RENAME_NOREPLACE)` with no fallback. In GitHub Actions (`GITHUB_ACTIONS=true`), `GITHUB_TOKEN` is required on a cold `CI_RELEASE_CACHE`.
+`scripts/build-wasi-libc.sh` needs wasi-sdk **34.0**, Node.js, Python 3, Linux `setsid` and GNU `timeout`. Set `WASI_SDK_PATH` to the SDK directory or put its `bin` directory on `PATH`. An explicit path takes precedence. The installer verifies the SDK and libc versions against the pin. In GitHub Actions (`GITHUB_ACTIONS=true`), a cold `CI_RELEASE_CACHE` requires `GITHUB_TOKEN`.
+
+By default the installer downloads only the C archive. Pass `--cpp` to add the matching libc++ headers and static libraries, built from LLVM `895aa2c896ada719451be2e3673c83da8ddf1141` against Waffle's C headers. This keeps `O_CLOEXEC` consistent across C and C++. With the process profile, `opendir` now opens directory streams close-on-exec, including those used by `std::filesystem::directory_iterator`.
+
+For offline builds set `WAFFLE_WASI_LIBC_ARCHIVE` to the C tarball and, with `--cpp`, `WAFFLE_WASI_CXX_ARCHIVE` to the C++ tarball. The installer checks each SHA-256 digest, rejects overlapping files and verifies the files listed in `share/<target>/sysroot-outputs.txt` and, for C++, `cxx-sysroot-outputs.txt`. It stages all files in one sibling directory and publishes a single sysroot with `renameat2(RENAME_NOREPLACE)`.
 
 Each command runs in its own process group with a 600-second timeout (override `WASI_LIBC_COMMAND_TIMEOUT_SECONDS`). Scratch defaults to `${TMPDIR:-/tmp}` (override `WASI_LIBC_SCRATCH_ROOT`), confines `TMPDIR`/`TMP`/`TEMP` inside the owned scratch directory, and removes scratch after descendants stop. The output path must not already exist; the script never deletes an existing output directory.
 
@@ -101,6 +105,8 @@ Set `WASI_SDK_PATH` to the wasi-sdk 34.0 directory and run:
 bash "$WAFFLE_CHECKOUT/scripts/build-wasi-libc.sh" "$PATCHED_SYSROOT"
 # The threads sysroot (lib/wasm32-wasip1-threads, same output list):
 bash "$WAFFLE_CHECKOUT/scripts/build-wasi-libc.sh" --target wasm32-wasip1-threads "$THREADS_SYSROOT"
+# C and C++ together, with both exception variants:
+bash "$WAFFLE_CHECKOUT/scripts/build-wasi-libc.sh" --cpp "$CPP_SYSROOT"
 # Stock-WASI link (no process imports):
 "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip1 \
   --sysroot="$PATCHED_SYSROOT" guest.c -o guest.wasm

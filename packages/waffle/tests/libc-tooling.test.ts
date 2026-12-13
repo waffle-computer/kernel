@@ -18,12 +18,16 @@ import { join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { createDeterministicTarGz, readDeterministicTarGzEntries } from "../../../tools/tar-gz.ts"
 import {
+  hasCxxProducerOutputContract,
+  hasCxxSysrootOutputs,
   hasSysrootOutputs,
   installWasiLibcSysroot,
   parseWasiLibcPin,
   wasiSysrootOutputs,
   type WasiTarget,
 } from "../../../tools/wasi-libc-install.ts"
+import { fixtureArchives, makeFakeSysrootTarGz } from "../../../tools/wasi-sysroot-fixture.ts"
+import { localFixtureSysroot, pinnedSysrootIdentity } from "../scripts/fixture-sysroot.ts"
 import { runOwned } from "../scripts/owned-command.ts"
 
 const repo = resolve(import.meta.dir, "..")
@@ -510,21 +514,6 @@ function makeRawTarHeader(
   return header
 }
 
-function makeFakeSysrootTarGz(target: WasiTarget = "wasm32-wasip1"): Buffer {
-  const entries = wasiSysrootOutputs(target)
-    .map((rel) => ({
-      path: `sysroot/${rel}`,
-      bytes: Buffer.from(`fake-${rel}`),
-      mode: 0o644,
-    }))
-    .concat({
-      path: `sysroot/share/${target}/sysroot-outputs.txt`,
-      bytes: Buffer.from(`${wasiSysrootOutputs(target).join("\n")}\n`),
-      mode: 0o644,
-    })
-  return createDeterministicTarGz(entries)
-}
-
 toolingTest(
   "the installer installs the requested target's sysroot and checks its contract",
   async () => {
@@ -577,6 +566,21 @@ toolingTest(
     }
   },
 )
+
+test("C++ fixtures record both release assets while C receipts retain only the C pin", () => {
+  for (const target of ["wasm32-wasip1", "wasm32-wasip1-threads"] as const) {
+    const c = pinnedSysrootIdentity(target)
+    const companion = pin.cxxSysroots[target]
+    expect(c).not.toHaveProperty("cxxAsset")
+    expect(c).not.toHaveProperty("cxxSha256")
+    expect(companion.asset).toBe(`waffle-cxx-sysroot-${pin.tag}-${target}.tar.gz`)
+    expect(pinnedSysrootIdentity(target, repo, true)).toEqual({
+      ...c,
+      cxxAsset: companion.asset,
+      cxxSha256: companion.sha256,
+    })
+  }
+})
 
 test("the pin names both sysroots of one tag", () => {
   expect(Object.keys(pin.sysroots).toSorted()).toEqual(["wasm32-wasip1", "wasm32-wasip1-threads"])
@@ -831,3 +835,102 @@ test("strict tar reader enforces complete framing, octal sizes, PAX consumption,
     f.cleanup()
   }
 })
+
+toolingTest("C++ uses one publication and independent C and C++ archive overrides", async () => {
+  const f = fixture()
+  try {
+    const target = "wasm32-wasip1"
+    const overrides = fixtureArchives(f.root, target)
+    const output = join(f.root, "unified")
+    const env = { WASI_SDK_PATH: f.env.WASI_SDK_PATH, PATH: f.env.PATH }
+    const requests: string[] = []
+    const fetch = async (url: string) => {
+      requests.push(url)
+      expect(existsSync(output)).toBe(false)
+      return new Response(new Uint8Array(readFileSync(overrides.WAFFLE_WASI_CXX_ARCHIVE)))
+    }
+    const cOnly = join(f.root, "c-only")
+    await installWasiLibcSysroot(
+      f.root,
+      cOnly,
+      {
+        ...env,
+        ...overrides,
+        WAFFLE_WASI_CXX_ARCHIVE: join(f.root, "missing"),
+      },
+      { fetch },
+    )
+    expect(requests).toEqual([])
+    expect(hasSysrootOutputs(cOnly)).toBe(true)
+    expect(hasCxxSysrootOutputs(cOnly)).toBe(false)
+    expect(() => localFixtureSysroot(target, cOnly, true)).toThrow(/missing required/)
+    await installWasiLibcSysroot(
+      f.root,
+      output,
+      {
+        ...env,
+        WAFFLE_WASI_LIBC_ARCHIVE: overrides.WAFFLE_WASI_LIBC_ARCHIVE,
+      },
+      { cpp: true, fetch },
+    )
+    expect(requests).toEqual([pin.cxxSysroots[target].url])
+    expect(hasSysrootOutputs(output)).toBe(true)
+    expect(hasCxxSysrootOutputs(output)).toBe(true)
+    expect(localFixtureSysroot(target, output, true).path).toBe(output)
+    const manifest = join(output, "share", target, "cxx-sysroot-outputs.txt")
+    writeFileSync(manifest, "include/c++/v1/vector\n")
+    expect(hasCxxProducerOutputContract(output)).toBe(false)
+    expect(hasCxxSysrootOutputs(output)).toBe(false)
+    const bad = join(f.root, "bad")
+    await expect(
+      installWasiLibcSysroot(
+        f.root,
+        bad,
+        {
+          ...env,
+          ...overrides,
+          WAFFLE_WASI_CXX_ARCHIVE: overrides.WAFFLE_WASI_LIBC_ARCHIVE,
+        },
+        { cpp: true, fetch },
+      ),
+    ).rejects.toThrow(/SHA-256 mismatch for waffle-cxx-sysroot/)
+    expect(existsSync(bad)).toBe(false)
+  } finally {
+    f.cleanup()
+  }
+})
+
+toolingTest(
+  "overlap or an incomplete companion leaves no C tree or staging directory",
+  async () => {
+    const f = fixture()
+    try {
+      const target = "wasm32-wasip1"
+      const output = join(f.root, "unified")
+      const install = (overrides: ReturnType<typeof fixtureArchives>) =>
+        installWasiLibcSysroot(f.root, output, { ...f.env, ...overrides }, { cpp: true })
+      const overlap = fixtureArchives(f.root, target, (files) => {
+        files.push({
+          path: `sysroot/lib/${target}/libc.a`,
+          bytes: Buffer.from("duplicate"),
+          mode: 0o644,
+        })
+      })
+      await expect(install(overlap)).rejects.toThrow(/archives overlap.*libc\.a/)
+      const missing = fixtureArchives(f.root, target, (files) => {
+        files.pop()
+      })
+      await expect(install(missing)).rejects.toThrow(
+        /Missing producer output contract.*cxx-sysroot-outputs.txt/,
+      )
+      const incomplete = fixtureArchives(f.root, target, (files) => {
+        files.shift()
+      })
+      await expect(install(incomplete)).rejects.toThrow(/missing required outputs/)
+      expect(existsSync(output)).toBe(false)
+      expect(readdirSync(f.root).filter((entry) => entry.includes("install-stage"))).toEqual([])
+    } finally {
+      f.cleanup()
+    }
+  },
+)

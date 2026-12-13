@@ -117,7 +117,7 @@ The SDK stages [rust-lang/libc 0.2.191](https://github.com/rust-lang/libc/tree/c
 
 `tools/rust-sdk/libc.patch` factors common declarations from `src/wasi/mod.rs` and `src/wasi/p2.rs` into `src/new/common`. Waffle-specific declarations in `src/new/waffle` follow the installed C headers, including the signal handler constants, open flags, variadic calls and opaque spawn storage. The C implementation still owns all host calls.
 
-The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.18](https://github.com/waffle-computer/wasi-libc/tree/37326133f294e28e99945ead83b30f93dea9fc5e), it also compares C and Rust function addresses for `getgroups`, `getlogin` and `getlogin_r`. Both profiles report one group with ID 1000 and the login name `user`. Both `statvfs` calls link and return `ENOSYS`.
+The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.19](https://github.com/waffle-computer/wasi-libc/tree/744c784bed604fd0c38787f7f4dc8c7e7d79ad03), it also compares C and Rust function addresses for `getgroups`, `getlogin` and `getlogin_r`. Both profiles report one group with ID 1000 and the login name `user`. Both `statvfs` calls link and return `ENOSYS`.
 
 The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/tree/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl). Its types and constants follow `include/termios.h` and `arch/generic/bits/termios.h`. The terminal name, foreground process group and pseudoterminal calls follow `include/unistd.h` and `include/pty.h`. The ABI probe checks both installed profiles and sends a carriage return through a pseudoterminal in raw mode.
 
@@ -225,7 +225,7 @@ See [network.md](network.md) for the consumer launcher contract and browser test
 `browser/net/lookup/name-lookup.ts` gives `RuntimeNetwork.lookup` and `NetHost.lookupStart` the result a
 guest's `getaddrinfo` gets: the same addresses, scope IDs, order and error for the same name,
 flags, egress record and `/etc/hosts` bytes. It ports musl 1.2.6 as the pinned wasi-libc builds it
-(upstream `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, fork tag `waffle-v0.4.18`):
+(upstream `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, fork tag `waffle-v0.4.19`):
 
 - `src/network/lookup_name.c`: the backend order (literal, `/etc/hosts`, DNS); `name_from_hosts`
   with its `fgets` into a 512-byte line, the `#` cut, the `strstr` match that needs whitespace on
@@ -1006,6 +1006,7 @@ duplication without opting into fork.
 `waffle-computer/wasi-libc` (`waffle` branch, `process-descriptors`, pinned by `packages/waffle/scripts/wasi-libc.json`) adapts these upstream files from [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13) at revision `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13` (for wasi-sdk 34.0; wasi-libc is Apache-2.0 with LLVM Exception / MIT, cloudlibc is BSD-2-Clause, musl is MIT):
 
 - `libc-bottom-half/headers/public/__header_fcntl.h`: `O_CLOEXEC` becomes `0x20000000`, a bit that `openat` passes to neither `path_open` fdflags nor oflags.
+- `libc-bottom-half/cloudlibc/src/libc/dirent/opendirat.c`: starting in `waffle-v0.4.19`, directory streams request `O_CLOEXEC` at open time. With the process profile, a concurrent spawn cannot inherit the descriptor.
 - `libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c`: through `waffle-v0.4.16`, `open(O_CLOEXEC)` calls `__waffle_fd_cloexec` after the open. This leaves two separate operations on a shared descriptor table. The [open profile](host-abi.md#libc-profile-imports) accepts close-on-exec at descriptor installation.
 - `libc-bottom-half/cloudlibc/src/libc/fcntl/fcntl.c`: on Preview 1, `F_GETFD` and `F_SETFD` call `__waffle_fd_cloexec`, and `F_DUPFD` and `F_DUPFD_CLOEXEC` call `__waffle_fd_dupfd` after rejecting a negative minimum. Preview 2 and 3 keep upstream's code.
 - `libc-bottom-half/CMakeLists.txt`: compiles the weak defaults into Preview 1 `libc.a` and builds the opt-in object `lib/wasm32-wasip1/waffle-process.o` with `_WASI_EMULATED_SIGNAL`.
