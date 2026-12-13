@@ -23,6 +23,7 @@ export interface PreparationRuntime {
   }
   readonly declarations: {
     inspectThreadSource(bytes: Uint8Array): unknown
+    inspectSharedMemorySource?(bytes: Uint8Array): unknown
   }
   readonly prepared: {
     readonly WAFFLIFY_REVISION: number
@@ -82,9 +83,10 @@ export function preparationContract(
   /** The interrupt profile the runtime's loader infers for the program's bytes. */
   function programProfile(bytes: Uint8Array): InterruptRewriteProfile {
     const { declarations, profiles } = preparingRuntime()
-    return declarations.inspectThreadSource(bytes)
-      ? profiles.InterruptProfile.Supervised
-      : profiles.InterruptProfile.Ordinary
+    const shared = declarations.inspectSharedMemorySource
+      ? declarations.inspectSharedMemorySource(bytes)
+      : declarations.inspectThreadSource(bytes)
+    return shared ? profiles.InterruptProfile.Supervised : profiles.InterruptProfile.Ordinary
   }
 
   function processProgram(stripped: Uint8Array): {

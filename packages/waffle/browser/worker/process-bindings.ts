@@ -1,4 +1,5 @@
 import { Wasi, type Stream } from "../../core/index.js"
+import { isThreadedWorkerRequest } from "./dependencies.js"
 import type { TtyDeviceOpener } from "../../core/wasi/constants.js"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
@@ -558,7 +559,7 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
     },
     sleep: (ms) => parkWorkerSleep(ms, options.sleepCell, options.perfNow, checkActive),
     ...(options.runtimeState ? { exiting: selectRowExit(options.runtimeState) } : {}),
-    threaded: req.sharedMemory !== undefined,
+    threaded: isThreadedWorkerRequest(req),
     checkActive,
     checkFatal: options.checkFatal,
     isJobStopped: options.isJobStopped,

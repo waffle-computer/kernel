@@ -12,7 +12,7 @@ Every Waffle import a guest can call, by module. The sections below specify them
 `bun run check:owners` fails when this index and the host's import tables differ.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
+- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`
 
@@ -2406,6 +2406,11 @@ runtime_fs.chdir(path_ptr: u32, path_len: u32) -> errno
 runtime_fs.fchdir(fd: u32) -> errno
 runtime_fs.cwd_route() -> i32
 runtime_fs.getcwd(buf_ptr: u32, capacity: u32, used_ptr: u32) -> errno
+runtime_fs.memfd_create(name_ptr: u32, name_len: u32, flags: u32, out_fd_ptr: u32) -> errno
+runtime_fs.fd_get_seals(fd: u32, out_seals_ptr: u32) -> errno
+runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
+runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_id_ptr: u32) -> errno
+runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
 ```
 
 `nprocessors` writes the kernel's CPU count as a little-endian u32. Both
@@ -2624,6 +2629,40 @@ that many bytes with no terminator, including when memory grew since the last ca
 On Waffle, `chdir` and `fchdir` require kernel routing and a live root with
 `RIGHT_PATH_FILESTAT_GET` or return `ENOTCAPABLE`. First `fchdir` checks the supplied fd
 for `EBADF` or `ENOTDIR`. The stock host returns `ENOSYS` for host cwd changes.
+
+### Anonymous memory files, seals and shared `MAP_SHARED` extents
+
+- `runtime_fs.memfd_create(name_ptr, name_len, flags, out_fd_ptr) -> errno` creates an anonymous,
+  unlinked tmpfs file charged to the filesystem's tmpfs budget and installs a fresh writable
+  descriptor in the caller's table. `flags` accepts `MFD_CLOEXEC` (`0x0001`) and
+  `MFD_ALLOW_SEALING` (`0x0002`); unknown bits or `name_len > 249` return `EINVAL`, and spans
+  outside guest memory return `EFAULT`. Without `MFD_ALLOW_SEALING`, the file starts with
+  `F_SEAL_SEAL` set.
+- `runtime_fs.fd_get_seals(fd, out_seals_ptr) -> errno` writes the file's `F_SEAL_*` bitmask as a
+  little-endian u32, or returns `EINVAL` for non-sealable files and `EFAULT` for invalid spans.
+- `runtime_fs.fd_add_seals(fd, seals) -> errno` adds `F_SEAL_SEAL` (`1`), `F_SEAL_SHRINK` (`2`),
+  `F_SEAL_GROW` (`4`), `F_SEAL_WRITE` (`8`) or `F_SEAL_FUTURE_WRITE` (`16`). It returns `EINVAL`
+  for non-sealable files or unknown bits, `EPERM` when the descriptor is not writable or
+  `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` while a writable
+  `MAP_SHARED` mapping is active. `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks
+  writes and truncates that increase file size, `F_SEAL_WRITE` blocks writes, truncates and new
+  writable `MAP_SHARED` mappings, and `F_SEAL_FUTURE_WRITE` blocks writes, truncates and new
+  writable `MAP_SHARED` mappings while allowing already-active writable mappings to keep writing
+  until detached.
+- `runtime_fs.mmap_shared_attach(fd, addr, length, offset, out_id_ptr) -> errno` attaches a single
+  active writable `MAP_SHARED` extent inside a shared-memory guest's linear memory (`env.memory`)
+  to a writable regular tmpfs or memfd inode. `offset` must be `0`, `length > 0`, and both `addr`
+  and `length` must be 65,536-byte aligned within guest linear memory. It reserves tmpfs copy-out
+  space before switching authority, copies existing file bytes into `addr` and zeroes any tail.
+  Re-attaching from the same producer with `length >= old_length` performs atomic copy-on-grow
+  (draining active pins, reserving old and new ranges concurrently, copying the live prefix and
+  any tmpfs tail, marking the old id superseded, and leaving the old mapping untouched on failure).
+  Concurrent independent aliases from another producer fail with `ENOTSUP`.
+- `runtime_fs.mmap_shared_detach(mapping_id) -> errno` retires a superseded handle without writing
+  back, or fences new reads, drains pins, copies live bytes (`min(file_size, mapped_length)`) back
+  into ordinary tmpfs and detaches the active extent. On the producer's last active unmap, or on
+  producer retirement after its Workers stop, `waffle-fs` drops its `WebAssembly.Memory` reference
+  and acknowledges detach to the page's shared-memory ledger.
 
 ## Threaded program imports
 

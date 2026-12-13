@@ -35,6 +35,7 @@ const INO_PTS_DIR = 6n
 const INO_TTY = 7n
 const INO_FULL = 8n
 const INO_RANDOM = 9n
+const INO_SHM_DIR = 10n
 
 /** The byte devices' names, which are also their device ids. */
 const ByteDevice = {
@@ -117,6 +118,14 @@ const STATIC_ROOT_ENTRIES: readonly StaticDevEntry[] = [
     versionTag: "dev:random",
   },
   {
+    nameBytes: utf8Encoder.encode("shm"),
+    ino: INO_SHM_DIR,
+    kind: NodeKinds.DIRECTORY,
+    mode: 0o1777,
+    nlink: 2n,
+    versionTag: "dev:shm",
+  },
+  {
     nameBytes: utf8Encoder.encode("tty"),
     ino: INO_TTY,
     kind: NodeKinds.DEVICE,
@@ -159,6 +168,7 @@ const STATIC_BY_INO = new Map<InodeId, StaticDevEntry>(
 )
 
 const PTS_NAME_BYTES = utf8Encoder.encode("pts")
+const SHM_NAME_BYTES = utf8Encoder.encode("shm")
 
 interface PtsBinding {
   readonly ptsId: number
@@ -253,11 +263,12 @@ export class DevfsDriver implements FilesystemDriver {
   ): Promise<LookupResult | undefined> {
     if (directory === INO_ROOT) return this.lookupRoot(name)
     if (directory === INO_PTS_DIR) return this.lookupPts(context, name)
+    if (directory === INO_SHM_DIR) return undefined
     throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
   }
 
   async getattr(context: CallerContext, inode: InodeId): Promise<InodeRecord> {
-    if (inode === INO_ROOT) return this.makeRecord(INO_ROOT, DIRECTORY_NODE, 0o755, 0, 0, 3n, 1n)
+    if (inode === INO_ROOT) return this.makeRecord(INO_ROOT, DIRECTORY_NODE, 0o755, 0, 0, 4n, 1n)
     const def = STATIC_BY_INO.get(inode)
     if (def) return this.staticRecord(def)
     const pts = decodePtsIno(inode)
@@ -361,7 +372,7 @@ export class DevfsDriver implements FilesystemDriver {
         entries: STATIC_ROOT_DIR_ENTRIES,
       }))
     }
-    if (inode === INO_PTS_DIR) {
+    if (inode === INO_PTS_DIR || inode === INO_SHM_DIR) {
       return this.dirCursors.readPage(inode, cursor, limit, () => ({
         entries: [],
       }))
@@ -391,6 +402,7 @@ export class DevfsDriver implements FilesystemDriver {
 
   async getDirectoryParent(inode: InodeId): Promise<ParentLink | undefined> {
     if (inode === INO_PTS_DIR) return { parent: INO_ROOT, name: new Uint8Array(PTS_NAME_BYTES) }
+    if (inode === INO_SHM_DIR) return { parent: INO_ROOT, name: new Uint8Array(SHM_NAME_BYTES) }
     return undefined
   }
 

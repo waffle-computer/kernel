@@ -87,6 +87,7 @@ import {
 } from "./page-replies.js"
 import {
   KernelRequestType,
+  ProducerMemoryEventType,
   kernelRequestGuard,
   type KernelRequestOf,
   type KernelWorkerInitConfig,
@@ -97,6 +98,7 @@ import {
   type KernelWorkerResponse,
   type RemoteValue,
 } from "./protocol.js"
+import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-ops.js"
 import { RemoteObjectTable } from "./remote-objects.js"
 import { SocketDropSequence } from "./socket-drop-sequence.js"
 import {
@@ -227,6 +229,7 @@ export class VfsKernelWorkerHost {
   >()
   private nextHostWatchId = 1
   private readonly executableLeases: ExecutableLeaseTable
+  private readonly sharedOps: KernelSharedOps
   private readonly emitEvent: KernelEventSink | undefined
   private readonly unsubAutoSync: () => void
   private readonly ownerId = Symbol("waffle-kernel-worker")
@@ -332,7 +335,19 @@ export class VfsKernelWorkerHost {
         if (!this.disposed) this.emitEvent?.({ type: "watch-wake", laneId })
       },
       relayEndpoints: () => Promise.resolve(this.endpointRelay),
+      sharedMappingHost: createKernelSharedMappingHost({
+        isDisposed: () => this.disposed || !this.emitEvent,
+        askPage: (build) => this.page.ask(build),
+        emitDetached: (contextKey, attachSeq) =>
+          this.emitEvent?.({ type: ProducerMemoryEventType.DETACHED, contextKey, attachSeq }),
+      }),
     })
+    this.sharedOps = new KernelSharedOps(
+      this.engine,
+      this.processTable,
+      this.dispatcher.sharedMappings,
+      (contextKey) => this.dispatcher.detachProducerMemory(contextKey),
+    )
     this.procfs = new ProcfsSource(
       this.processTable,
       undefined,
@@ -573,10 +588,20 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true } }
       case KernelRequestType.RETIRE_CONTEXT:
       case KernelRequestType.EXIT_PROCESS:
+        if (req.type === KernelRequestType.EXIT_PROCESS && req.keepProducerMemory) {
+          this.dispatcher.deferProducerRetire(req.contextKey)
+        }
         await this.spawns.handle(req, 0)
         // The acknowledgement proves no request of the process can still write its lanes.
         await this.dispatcher.processExitSettled(req.contextKey)
         return { response: { id: req.id, ok: true } }
+      case KernelRequestType.DETACH_PRODUCER_MEMORY:
+      case KernelRequestType.OPEN_READ_FILE_HANDLE:
+      case KernelRequestType.RETAIN_READ_FILE_HANDLE:
+      case KernelRequestType.CLOSE_READ_FILE_HANDLE:
+      case KernelRequestType.READ_RECTS:
+      case KernelRequestType.OPEN_READ_RECTS_PORT:
+        return this.sharedOps.handle(req)
       case KernelRequestType.ATTACH_AUTHORITY_LANE:
         await this.spawns.handle(req, 0)
         return ok(req.id, undefined, async () => {
@@ -1639,6 +1664,7 @@ export class VfsKernelWorkerHost {
     this.dispatcher.interruptActiveRequests()
     await attempt(() => this.joinAdmitted())
     await this.executableLeases.releaseAll(attempt)
+    await this.sharedOps.dispose(attempt)
     await this.remote.closeAll()
     await attempt(() => this.viewHost.revokeAll())
     await attempt(() => this.socketScopes.closeAll())

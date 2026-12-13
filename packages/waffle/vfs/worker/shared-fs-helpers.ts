@@ -15,6 +15,7 @@ import {
   type VfsIdentity,
 } from "../runtime-bridge.js"
 import {
+  type ContextKey,
   type ExecutableCwdContext,
   type PathStat as VfsPathStat,
   DriverKind,
@@ -30,6 +31,7 @@ import type {
   HostWatchNotification,
   KernelWorkerMountConfig,
 } from "./protocol.js"
+import type { ReadRectsRequest } from "../read-rects.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 
@@ -68,6 +70,7 @@ const DEFAULT_SUPPORT_MOUNTS: readonly KernelWorkerMountConfig[] = [
   { at: "/run", type: DriverKind.TMPFS, rootMode: 0o755, createMountPoint: true },
   { at: "/proc", type: DriverKind.PROCFS, createMountPoint: true },
   { at: "/dev", type: DriverKind.DEVFS, createMountPoint: true },
+  { at: "/dev/shm", type: DriverKind.TMPFS, rootMode: 0o1777, createMountPoint: false },
 ]
 
 function kernelMount(spec: MountSpec): KernelWorkerMountConfig {
@@ -579,6 +582,74 @@ export async function mkdirpOnHost(
 ): Promise<void> {
   await readyPromise
   await host.mkdir(absolutePath(path), { recursive: true, mode: 0o755 })
+}
+
+async function openReadFileHandleOnHost(
+  host: VfsWorkerHostClient,
+  readyPromise: Promise<void>,
+  path: string,
+): Promise<number> {
+  await readyPromise
+  return host.openReadFileHandle(absolutePath(path))
+}
+
+async function retainReadFileHandleOnHost(
+  host: VfsWorkerHostClient,
+  readyPromise: Promise<void>,
+  contextKey: ContextKey,
+  fd: number,
+): Promise<number> {
+  await readyPromise
+  return host.retainReadFileHandle(contextKey, fd)
+}
+
+async function closeReadFileHandleOnHost(
+  host: VfsWorkerHostClient,
+  readyPromise: Promise<void>,
+  handle: number,
+): Promise<void> {
+  await readyPromise
+  await host.closeReadFileHandle(handle)
+}
+
+async function readRectsOnHost(
+  host: VfsWorkerHostClient,
+  readyPromise: Promise<void>,
+  request: ReadRectsRequest,
+): Promise<ArrayBuffer> {
+  await readyPromise
+  return host.readRects(request)
+}
+
+export interface ReadFilesSurface {
+  open(path: string): Promise<number>
+  retain(identity: Pick<VfsIdentity, "contextKey">, fd: number): Promise<number>
+  close(handle: number): Promise<void>
+  readRects(request: ReadRectsRequest): Promise<ArrayBuffer>
+  createPort(): Promise<MessagePort>
+}
+
+export function createReadFilesSurface(
+  host: VfsWorkerHostClient,
+  readyPromise: Promise<void>,
+  admit: <T>(op: () => Promise<T>) => Promise<T>,
+): ReadFilesSurface {
+  return {
+    open: (path) => admit(() => openReadFileHandleOnHost(host, readyPromise, path)),
+    retain: (identity, fd) =>
+      admit(() => retainReadFileHandleOnHost(host, readyPromise, identity.contextKey, fd)),
+    close: (handle) => admit(() => closeReadFileHandleOnHost(host, readyPromise, handle)),
+    readRects: (request) => admit(() => readRectsOnHost(host, readyPromise, request)),
+    createPort: () => admit(() => openReadRectsPortOnHost(host, readyPromise)),
+  }
+}
+
+async function openReadRectsPortOnHost(
+  host: VfsWorkerHostClient,
+  readyPromise: Promise<void>,
+): Promise<MessagePort> {
+  await readyPromise
+  return host.openReadRectsPort()
 }
 
 export async function initProcessCwdOnHost(

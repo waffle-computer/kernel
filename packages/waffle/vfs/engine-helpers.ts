@@ -26,6 +26,7 @@ import {
   type VfsRootedFilesystem,
 } from "./rooted.js"
 import {
+  DriverKind,
   WatchChangeKind,
   MutationKind,
   SYMLOOP_MAX,
@@ -41,6 +42,7 @@ import {
   type RootSymlinkPolicy,
   RootBinding,
 } from "./types.js"
+import { TmpfsDriver, type TmpfsBudget } from "./tmpfs.js"
 import type { MutationWatchEvent, VfsWatchManager } from "./watch.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
@@ -313,7 +315,7 @@ export type SpecialNodeKind = typeof NodeKinds.SOCKET | typeof NodeKinds.FIFO
  * a trailing slash on the missing leaf, a read-only mount, then no write permission. A socket
  * reports an existing entry as `EADDRINUSE`, as `bind()` does.
  */
-export async function createSpecialInodeInParent(
+async function createSpecialInodeInParent(
   kind: SpecialNodeKind,
   mount: {
     readonly id: MountId
@@ -914,7 +916,7 @@ export function incrementCoveredCount(map: Map<InodeId, number>, ino: InodeId): 
   map.set(ino, (map.get(ino) ?? 0) + 1)
 }
 
-export function decrementCoveredCount(map: Map<InodeId, number>, ino: InodeId): void {
+function decrementCoveredCount(map: Map<InodeId, number>, ino: InodeId): void {
   const next = (map.get(ino) ?? 1) - 1
   if (next <= 0) map.delete(ino)
   else map.set(ino, next)
@@ -1008,6 +1010,161 @@ export function walkVirtualDirectory(component: Uint8Array, depth: number): numb
 export async function refuseSlashedNewName(parent: ParentLeafTarget): Promise<never> {
   await parent.parentRoot.stat(parent.leaf, { follow: false })
   throw new VfsErrnoError(Errno.EEXIST, "File exists")
+}
+
+export function createMemfdMountNode(
+  budget: TmpfsBudget,
+  retainDriver: (driver: FilesystemDriver) => DriverAttachment,
+): MountNode {
+  const driver = new TmpfsDriver({ volumeId: "memfd-internal", budget })
+  const driverRef = retainDriver(driver)
+  return {
+    id: "mnt-memfd",
+    mountKey: 0,
+    type: DriverKind.TMPFS,
+    driverRef,
+    driver,
+    rootInode: driver.rootInode,
+    retainsRootInode: false,
+    flags: {
+      readOnly: false,
+      noexec: false,
+      nodev: true,
+    },
+    mountPath: new Uint8Array(0),
+    parentMount: undefined,
+    coveredInode: undefined,
+    children: new Map(),
+    detached: false,
+    unmounting: false,
+    refCount: 0,
+  }
+}
+
+export function buildMemfdOfdState(
+  ofdId: bigint,
+  mount: MountNode,
+  caller: CallerContext,
+  allowSealing: boolean,
+): SharedOfdState {
+  const driver = mount.driver as TmpfsDriver
+  const inode = driver.createAnonymousFile(caller, allowSealing)
+  mount.refCount++
+  driver.retainOpen(inode.ino)
+  return buildSharedOfdState(ofdId, mount, inode, { access: OpenAccess.READWRITE }, undefined)
+}
+
+export function getTmpfsFileSeals(driver: TmpfsDriver | undefined, inode: InodeId): number {
+  if (!driver) throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
+  return driver.getSeals(inode)
+}
+
+export function addTmpfsFileSeals(
+  driver: TmpfsDriver | undefined,
+  inode: InodeId,
+  seals: number,
+): void {
+  if (!driver) throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
+  driver.addSeals(inode, seals)
+}
+
+export async function createSpecialNodeOnEngine(params: {
+  readonly kind: SpecialNodeKind
+  readonly rawPath: Uint8Array
+  readonly policy: ResolvePolicy
+  readonly caller: CallerContext
+  readonly requestedMode: number
+  readonly runSerialized: <T>(op: () => Promise<T>) => Promise<T>
+  readonly resolveParentAndLeaf: (
+    rawPath: Uint8Array,
+    policy: ResolvePolicy,
+  ) => Promise<{
+    readonly mount: MountNode
+    readonly parent: InodeRecord
+    readonly leaf: Uint8Array
+    readonly trailingSlash: boolean
+  }>
+  readonly emitMutation: (ev: MutationWatchEvent) => Promise<void>
+}): Promise<SocketNodeIdentity> {
+  return params.runSerialized(async () => {
+    const res = await params.resolveParentAndLeaf(params.rawPath, params.policy)
+    return createSpecialInodeInParent(
+      params.kind,
+      res.mount,
+      res.parent,
+      res.leaf,
+      res.trailingSlash,
+      params.caller,
+      params.emitMutation,
+      params.requestedMode,
+    )
+  })
+}
+
+export function unlinkMountNode(
+  node: MountNode,
+  mounts: Map<MountId, MountNode>,
+  clearRootIfMatch: (node: MountNode) => void,
+): void {
+  node.detached = true
+  if (node.parentMount && node.coveredInode !== undefined) {
+    node.parentMount.children.delete(node.coveredInode)
+    node.parentMount.refCount = Math.max(0, node.parentMount.refCount - 1)
+    decrementCoveredCount(node.parentMount.driverRef.coveredInodes, node.coveredInode)
+  }
+  clearRootIfMatch(node)
+  mounts.delete(node.id)
+}
+
+export async function retireHostMountNodes(
+  mounts: Map<MountId, MountNode>,
+  detachedMounts: Map<MountId, MountNode>,
+  unlink: (node: MountNode) => void,
+  finalize: (node: MountNode) => Promise<void>,
+): Promise<void> {
+  for (const table of [mounts, detachedMounts]) {
+    for (const node of table.values()) {
+      if (node.driver.kind !== DriverKind.HOST) continue
+      if (node.detached) table.delete(node.id)
+      else unlink(node)
+      await finalize(node)
+    }
+  }
+}
+
+export function retainDirectoryTarget(
+  target: ExistingTarget,
+  caller: CallerContext,
+  retainMountRef: (mountId: MountId) => void,
+): RetainedDirRef {
+  if (target.inode.kind !== NodeKinds.DIRECTORY) {
+    throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
+  }
+  checkInodeAccess(caller, target.inode, ACCESS_EXEC, target.mount.flags)
+  retainMountRef(target.mount.id)
+  target.mount.driver.retainOpen(target.inode.ino, target.inode)
+  return { mountId: target.mount.id, dirIno: target.inode.ino }
+}
+
+export function cloneDirectoryRef(
+  mount: MountNode | undefined,
+  ref: RetainedDirRef,
+  retainMountRef: (mountId: MountId) => void,
+): RetainedDirRef {
+  if (!mount) throw new VfsErrnoError(Errno.ENOENT, "Directory mount released")
+  retainMountRef(mount.id)
+  mount.driver.retainOpen(ref.dirIno)
+  return { mountId: ref.mountId, dirIno: ref.dirIno }
+}
+
+export async function releaseDirectoryRef(
+  mount: MountNode | undefined,
+  ref: RetainedDirRef,
+  releaseMountRef: (mountId: MountId) => Promise<void>,
+): Promise<void> {
+  if (!mount) return
+  mount.driver.releaseOpen(ref.dirIno)
+  await releaseMountRef(ref.mountId)
 }
 
 /** Enforce POSIX trailing-slash directory requirements on rename operands before mutation. */

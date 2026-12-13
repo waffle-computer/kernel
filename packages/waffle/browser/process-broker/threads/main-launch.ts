@@ -215,11 +215,22 @@ export class MainImageLauncher {
       socketLane: this.images.socketLanes.connectionOf(child.socketLane),
       parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
       graphics: options.graphics?.connection,
-      ...(sharedGuest ? { sharedMemory: transferSharedGuest(sharedGuest) } : {}),
+      ...(sharedGuest
+        ? { sharedMemory: transferSharedGuest(sharedGuest), threaded: sharedGuest.threaded }
+        : {}),
     }
     const group = child.group?.launch()
     if (group) Object.assign(request, { memoryGroup: group.request })
     child.workerImage!.publish(request, group, operations, events)
+    if (sharedGuest?.memory) {
+      this.options.filesystem.registerSharedGuestMemory?.(
+        filesystem.contextKey,
+        sharedGuest.memory,
+        sharedGuest.backing,
+      )
+      sharedGuest.vfsDetach = () =>
+        this.options.filesystem.detachProducerMemory?.(filesystem.contextKey) ?? Promise.resolve()
+    }
     this.images.socketLanes.publish(
       child.socketLane,
       child.failed,

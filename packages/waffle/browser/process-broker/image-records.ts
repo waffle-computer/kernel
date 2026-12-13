@@ -105,11 +105,15 @@ export interface RuntimeChild {
  */
 export interface SharedGuestImages {
   rooted?: boolean
+  /** True only when the module imports `wasi.thread-spawn` and exports `wasi_thread_start`. */
+  readonly threaded: boolean
   readonly backing: SharedGuestBacking
   /** The main image's alias. */
   readonly alias: SharedGuestAlias
   /** The memory the aliases map, once the main image's alias transferred it. */
   memory?: WebAssembly.Memory
+  /** Detaches `waffle-fs`'s mapper reference and copies out active `MAP_SHARED` bytes. */
+  vfsDetach?: () => Promise<void>
   /** The main image's launch; every thread image's start request is built from it. */
   launch?: WorkerLaunchOptions
   /** The main image's connection, captured before its Worker receives the port. */

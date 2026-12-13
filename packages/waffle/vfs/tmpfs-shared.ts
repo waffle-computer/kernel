@@ -1,0 +1,497 @@
+import { FILE_SEAL_ALL, FileSeal } from "../core/wasi/memfd-seals.js"
+import { Errno, VfsErrnoError } from "./errno.js"
+import {
+  BLOCK_SIZE,
+  type ContextKey,
+  type EntryVersion,
+  type InodeId,
+  type InodeRecord,
+  type NodeKind,
+} from "./types.js"
+import { NodeKinds } from "../core/node-kinds.js"
+import { readSparsePages, type CowPage, type TmpfsBudget } from "./tmpfs-budget.js"
+
+const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
+
+/** Active shared-memory mapping authoritative for `[0, length)` of a tmpfs regular file. */
+export interface TmpfsActiveMapping {
+  readonly id: number
+  readonly producer: ContextKey
+  readonly addr: number
+  readonly length: number
+  readonly generation: number
+  readonly pinned: boolean
+  readBytes(offset: number, into: Uint8Array, length: number): void
+  writeBytes(offset: number, src: Uint8Array): void
+  zeroRange(offset: number, length: number): void
+  waitUnpinned(): Promise<void>
+}
+
+export interface TmpfsSharedNode {
+  size: bigint
+  readonly sealable: boolean
+  fileSeals: number
+  activeMapping: TmpfsActiveMapping | undefined
+  readonly pages: Map<number, CowPage>
+}
+
+export function getNodeSeals(node: TmpfsSharedNode): number {
+  if (!node.sealable) throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
+  return node.fileSeals
+}
+
+export function applyNodeSeals(node: TmpfsSharedNode, seals: number): void {
+  if (!node.sealable) throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
+  if ((seals & ~FILE_SEAL_ALL) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Unknown file seal bit")
+  }
+  if ((node.fileSeals & FileSeal.SEAL) !== 0) {
+    throw new VfsErrnoError(Errno.EPERM, "File seals are locked by F_SEAL_SEAL")
+  }
+  if ((seals & FileSeal.WRITE) !== 0 && node.activeMapping !== undefined) {
+    throw new VfsErrnoError(
+      Errno.EBUSY,
+      "Cannot apply F_SEAL_WRITE while a writable shared mapping is active",
+    )
+  }
+  node.fileSeals |= seals
+}
+
+export function assertWriteAllowedBySeals(node: TmpfsSharedNode): void {
+  if ((node.fileSeals & (FileSeal.WRITE | FileSeal.FUTURE_WRITE)) !== 0) {
+    throw new VfsErrnoError(Errno.EPERM, "File is sealed against writes")
+  }
+}
+
+export function assertTruncateAllowedBySeals(node: TmpfsSharedNode, nextSize: bigint): void {
+  if (nextSize < node.size && (node.fileSeals & FileSeal.SHRINK) !== 0) {
+    throw new VfsErrnoError(Errno.EPERM, "File is sealed against shrinking")
+  }
+  if (nextSize > node.size && (node.fileSeals & FileSeal.GROW) !== 0) {
+    throw new VfsErrnoError(Errno.EPERM, "File is sealed against growing")
+  }
+}
+
+function mappedBlockCount(node: TmpfsSharedNode): bigint {
+  const mapping = node.activeMapping
+  if (!mapping) return 0n
+  const limit = BigInt(mapping.length)
+  const live = node.size < limit ? node.size : limit
+  return (live + 511n) / 512n
+}
+
+export function readNodeBytesWithMapping(
+  node: TmpfsSharedNode,
+  offset: bigint,
+  into: Uint8Array,
+  toRead: number,
+): void {
+  const mapping = node.activeMapping
+  if (!mapping) {
+    readSparsePages(node.pages, offset, into, toRead)
+    return
+  }
+  const mappedLen = BigInt(mapping.length)
+  let copied = 0
+  if (offset < mappedLen) {
+    const availMapped = mappedLen - offset
+    copied = availMapped < BigInt(toRead) ? Number(availMapped) : toRead
+    mapping.readBytes(Number(offset), into, copied)
+  }
+  if (copied < toRead) {
+    readSparsePages(node.pages, offset + BigInt(copied), into.subarray(copied), toRead - copied)
+  }
+}
+
+export function writeNodeBytesWithMapping(
+  node: TmpfsSharedNode,
+  budget: TmpfsBudget,
+  startOffset: bigint,
+  endOffset: bigint,
+  bytes: Uint8Array,
+  writeSparse: (pages: Map<number, CowPage>, offset: bigint, src: Uint8Array) => void,
+): void {
+  const mapping = node.activeMapping
+  if (!mapping) {
+    reserveSparsePages(node.pages, budget, startOffset, endOffset)
+    writeSparse(node.pages, startOffset, bytes)
+    return
+  }
+  const mappedLen = BigInt(mapping.length)
+  const tailStart = startOffset > mappedLen ? startOffset : mappedLen
+  if (endOffset > mappedLen) reserveSparsePages(node.pages, budget, tailStart, endOffset)
+  if (startOffset < mappedLen) {
+    const mappedEnd = endOffset < mappedLen ? endOffset : mappedLen
+    mapping.writeBytes(Number(startOffset), bytes.subarray(0, Number(mappedEnd - startOffset)))
+  }
+  if (endOffset > mappedLen) {
+    writeSparse(node.pages, tailStart, bytes.subarray(Number(tailStart - startOffset)))
+  }
+}
+
+export function zeroShrunkMappedRange(node: TmpfsSharedNode, nextSize: bigint): void {
+  const mapping = node.activeMapping
+  if (!mapping) return
+  const mappedEnd = BigInt(mapping.length)
+  if (nextSize >= mappedEnd) return
+  const oldEnd = node.size < mappedEnd ? node.size : mappedEnd
+  if (oldEnd <= nextSize) return
+  mapping.zeroRange(Number(nextSize), Number(oldEnd - nextSize))
+}
+
+export function copyPagesRangeToMapping(
+  node: TmpfsSharedNode,
+  startOffset: bigint,
+  length: number,
+  writeDest: (destOffset: number, src: Uint8Array) => void,
+): void {
+  if (length <= 0) return
+  const scratch = new Uint8Array(Math.min(BLOCK_SIZE, length))
+  let done = 0
+  while (done < length) {
+    const chunk = Math.min(scratch.byteLength, length - done)
+    const slice = chunk === scratch.byteLength ? scratch : scratch.subarray(0, chunk)
+    readSparsePages(node.pages, startOffset + BigInt(done), slice, chunk)
+    writeDest(done, slice)
+    done += chunk
+  }
+}
+
+export function dropNodeMappedPages(
+  node: TmpfsSharedNode,
+  mappedLen: number,
+  releaseCowPage: (cow: CowPage) => void,
+): void {
+  const limitPage = Math.floor(mappedLen / BLOCK_SIZE)
+  for (const [pageIdx, cow] of Array.from(node.pages.entries())) {
+    if (pageIdx >= limitPage) continue
+    node.pages.delete(pageIdx)
+    releaseCowPage(cow)
+  }
+}
+
+export function copyInNodeFromMapping(
+  node: TmpfsSharedNode,
+  budget: TmpfsBudget,
+  liveLen: number,
+  readSrc: (offset: number, into: Uint8Array, length: number) => void,
+  preReservedBytes: number,
+  releaseCowPage: (cow: CowPage) => void,
+): void {
+  const pageCount = liveLen === 0 ? 0 : Math.ceil(liveLen / BLOCK_SIZE)
+  let consumed = 0
+  const scratch = new Uint8Array(BLOCK_SIZE)
+  for (let p = 0; p < pageCount; p++) {
+    const byteOffset = p * BLOCK_SIZE
+    const chunkLen = Math.min(BLOCK_SIZE, liveLen - byteOffset)
+    scratch.fill(0)
+    readSrc(byteOffset, scratch, chunkLen)
+    const existing = node.pages.get(p)
+    if (existing) {
+      node.pages.delete(p)
+      releaseCowPage(existing)
+    }
+    if (isAllZero(scratch, chunkLen)) continue
+    consumed += BLOCK_SIZE
+    node.pages.set(p, { bytes: new Uint8Array(scratch), refs: 1 })
+  }
+  const leftover = preReservedBytes - consumed
+  if (leftover > 0) budget.release(leftover)
+  else if (leftover < 0) budget.reserve(-leftover)
+}
+
+function reserveSparsePages(
+  pages: Map<number, CowPage>,
+  budget: TmpfsBudget,
+  startOffset: bigint,
+  endOffset: bigint,
+): void {
+  const firstPage = Number(startOffset / BLOCK_SIZE_BIG)
+  const lastPage = Number((endOffset - 1n) / BLOCK_SIZE_BIG)
+  let pagesNeeded = 0
+  for (let p = firstPage; p <= lastPage; p++) {
+    const existing = pages.get(p)
+    if (!existing || existing.refs > 1) pagesNeeded++
+  }
+  if (pagesNeeded > 0) budget.reserve(pagesNeeded * BLOCK_SIZE)
+}
+
+export function writeSparsePages(
+  pages: Map<number, CowPage>,
+  offset: bigint,
+  src: Uint8Array,
+  releaseCowPage: (cow: CowPage) => void,
+): void {
+  let readPos = 0
+  let pos = offset
+  while (readPos < src.byteLength) {
+    const pageIdx = Number(pos / BLOCK_SIZE_BIG)
+    const pageOff = Number(pos % BLOCK_SIZE_BIG)
+    const chunk = Math.min(src.byteLength - readPos, BLOCK_SIZE - pageOff)
+    const target = makeWritableCowPage(pages, pageIdx, pages.get(pageIdx), releaseCowPage)
+    target.bytes.set(src.subarray(readPos, readPos + chunk), pageOff)
+    readPos += chunk
+    pos += BigInt(chunk)
+  }
+}
+
+function makeWritableCowPage(
+  pages: Map<number, CowPage>,
+  pageIdx: number,
+  existing: CowPage | undefined,
+  releaseCowPage: (cow: CowPage) => void,
+): CowPage {
+  if (!existing) {
+    const fresh: CowPage = { bytes: new Uint8Array(BLOCK_SIZE), refs: 1 }
+    pages.set(pageIdx, fresh)
+    return fresh
+  }
+  if (existing.refs === 1) return existing
+  const copy: CowPage = { bytes: new Uint8Array(existing.bytes), refs: 1 }
+  pages.set(pageIdx, copy)
+  releaseCowPage(existing)
+  return copy
+}
+
+export function shrinkNodeSparsePages(
+  pages: Map<number, CowPage>,
+  budget: TmpfsBudget,
+  nextSize: bigint,
+  releaseCowPage: (cow: CowPage) => void,
+): void {
+  const keepPages = nextSize === 0n ? 0 : Number((nextSize - 1n) / BLOCK_SIZE_BIG) + 1
+  const tailOffset = Number(nextSize % BLOCK_SIZE_BIG)
+  const lastPageCow = tailOffset > 0 ? pages.get(keepPages - 1) : undefined
+  if (lastPageCow && lastPageCow.refs > 1) budget.reserve(BLOCK_SIZE)
+  for (const [pageIdx, cow] of Array.from(pages.entries())) {
+    if (pageIdx < keepPages) continue
+    pages.delete(pageIdx)
+    releaseCowPage(cow)
+  }
+  if (tailOffset > 0 && lastPageCow) {
+    makeWritableCowPage(pages, keepPages - 1, lastPageCow, releaseCowPage).bytes.fill(0, tailOffset)
+  }
+}
+
+export function buildFreshCowPages(
+  bytes: Uint8Array,
+  budget: TmpfsBudget,
+  releaseCowPage: (cow: CowPage) => void,
+): Map<number, CowPage> {
+  const pages = new Map<number, CowPage>()
+  const totalPages = Math.ceil(bytes.byteLength / BLOCK_SIZE)
+  try {
+    for (let p = 0; p < totalPages; p++) {
+      budget.reserve(BLOCK_SIZE)
+      const pageBytes = new Uint8Array(BLOCK_SIZE)
+      const start = p * BLOCK_SIZE
+      pageBytes.set(bytes.subarray(start, Math.min(bytes.byteLength, start + BLOCK_SIZE)), 0)
+      pages.set(p, { bytes: pageBytes, refs: 1 })
+    }
+    return pages
+  } catch (err) {
+    for (const cow of pages.values()) releaseCowPage(cow)
+    throw err
+  }
+}
+
+export function releaseTmpfsNodeStorage(
+  node: {
+    readonly pages: Map<number, CowPage>
+    readonly symlinkTarget: Uint8Array | undefined
+    readonly entries: Map<string, { readonly name: Uint8Array }>
+    readonly sortedEntries: unknown[]
+  },
+  budget: TmpfsBudget,
+  inodeOverhead: number,
+  entryOverhead: number,
+  releaseCowPage: (cow: CowPage) => void,
+): void {
+  for (const cow of node.pages.values()) releaseCowPage(cow)
+  node.pages.clear()
+  const linkBytes = node.symlinkTarget ? node.symlinkTarget.byteLength : 0
+  let entryBytes = 0
+  for (const entry of node.entries.values()) entryBytes += entryOverhead + entry.name.byteLength
+  node.entries.clear()
+  node.sortedEntries.length = 0
+  budget.release(inodeOverhead + linkBytes + entryBytes)
+}
+
+export function createFreshTmpInodeFields(params: {
+  readonly ino: InodeId
+  readonly volumeId: string
+  readonly incarnationPrefix: string
+  readonly kind: NodeKind
+  readonly mode: number
+  readonly uid: number
+  readonly gid: number
+  readonly now: bigint
+  readonly sealable: boolean
+  readonly fileSeals: number
+}) {
+  return {
+    ino: params.ino,
+    kind: params.kind,
+    fileIdentity: `${params.volumeId}:${params.incarnationPrefix}:${params.ino.toString(16)}`,
+    mode: params.mode & 0o7777,
+    uid: params.uid,
+    gid: params.gid,
+    nlink: params.kind === NodeKinds.DIRECTORY ? 1n : 0n,
+    size: 0n,
+    atimeNs: params.now,
+    mtimeNs: params.now,
+    ctimeNs: params.now,
+    contentSeq: 1n,
+    metadataSeq: 1n,
+    dirRevision: 1n,
+    inodeSealed: false,
+    treeSealed: false,
+    sealable: params.sealable,
+    fileSeals: params.fileSeals,
+    activeMapping: undefined,
+    openRefs: 0,
+    revisionRefs: 0,
+    pages: new Map<number, CowPage>(),
+    sharedRevisionPages: undefined,
+    entries: new Map(),
+    sortedEntries: [],
+    sharedSnapshot: undefined,
+    dirParent: undefined,
+    parentLinks: new Map(),
+    symlinkTarget: undefined,
+  }
+}
+
+export function buildTmpInodeRecord(
+  node: TmpfsSharedNode & {
+    readonly ino: InodeId
+    readonly kind: NodeKind
+    readonly mode: number
+    readonly uid: number
+    readonly gid: number
+    readonly nlink: bigint
+    readonly atimeNs: bigint
+    readonly mtimeNs: bigint
+    readonly ctimeNs: bigint
+    readonly fileIdentity: string
+    readonly contentSeq: bigint
+    readonly metadataSeq: bigint
+    readonly dirRevision: bigint
+    readonly inodeSealed: boolean
+    readonly treeSealed: boolean
+  },
+  devId: bigint,
+  incarnationPrefix: string,
+): InodeRecord {
+  return {
+    ino: node.ino,
+    dev: devId,
+    kind: node.kind,
+    mode: node.mode,
+    uid: node.uid,
+    gid: node.gid,
+    nlink: node.nlink,
+    size: node.size,
+    blocks: BigInt(node.pages.size * (BLOCK_SIZE / 512)) + mappedBlockCount(node),
+    atimeNs: node.atimeNs,
+    mtimeNs: node.mtimeNs,
+    ctimeNs: node.ctimeNs,
+    fileIdentity: node.fileIdentity,
+    contentVersion: `${incarnationPrefix}:c:${node.contentSeq.toString(16)}`,
+    metadataVersion: `${incarnationPrefix}:m:${node.metadataSeq.toString(16)}`,
+    dirRevision: node.dirRevision,
+    inodeSealed: node.inodeSealed,
+    treeSealed: node.treeSealed,
+  }
+}
+
+export function assertTmpfsPublishPreconditions(
+  existing: { readonly inode: { readonly size: bigint; readonly nlink: bigint } } | undefined,
+  options: {
+    readonly exclusive?: boolean
+    readonly expectEntry?: EntryVersion
+    readonly ifSize?: bigint
+    readonly ifSingleLink?: boolean
+  },
+  assertFullEntryVersion: (expected: EntryVersion) => void,
+): void {
+  if (options.exclusive && existing) {
+    throw new VfsErrnoError(Errno.EEXIST, "Target already exists (exclusive: true)")
+  }
+  if (options.expectEntry) assertFullEntryVersion(options.expectEntry)
+  if (options.ifSize !== undefined && (!existing || existing.inode.size !== options.ifSize)) {
+    throw new VfsErrnoError(Errno.EAGAIN, "Target file size mismatch (ifSize)")
+  }
+  if (options.ifSingleLink && existing && existing.inode.nlink > 1n) {
+    throw new VfsErrnoError(Errno.EAGAIN, "Target has multiple hardlinks (ifSingleLink)")
+  }
+}
+
+export function bumpTmpfsDirectoryMeta(
+  dir: {
+    dirRevision: bigint
+    metadataSeq: bigint
+    mtimeNs: bigint
+    ctimeNs: bigint
+    sharedSnapshot: { readonly refs: number; chargedBytes: number } | undefined
+  },
+  budget: TmpfsBudget,
+  now: bigint,
+): void {
+  dir.dirRevision++
+  dir.metadataSeq++
+  dir.mtimeNs = now
+  dir.ctimeNs = now
+  if (!dir.sharedSnapshot) return
+  if (dir.sharedSnapshot.refs === 0 && dir.sharedSnapshot.chargedBytes > 0) {
+    budget.release(dir.sharedSnapshot.chargedBytes)
+    dir.sharedSnapshot.chargedBytes = 0
+  }
+  dir.sharedSnapshot = undefined
+}
+
+export function applyTmpfsSetTimes(
+  node: { atimeNs: bigint; mtimeNs: bigint; ctimeNs: bigint; metadataSeq: bigint },
+  atimeNs: bigint | undefined,
+  mtimeNs: bigint | undefined,
+  now: bigint,
+): void {
+  if (atimeNs !== undefined) node.atimeNs = atimeNs
+  if (mtimeNs !== undefined) node.mtimeNs = mtimeNs
+  node.ctimeNs = now
+  node.metadataSeq++
+}
+
+export function applyTmpfsChmod(
+  node: {
+    mode: number
+    ctimeNs: bigint
+    contentSeq: bigint
+    metadataSeq: bigint
+  },
+  mode: number,
+  expectMetadata: string | undefined,
+  expectContent: string | undefined,
+  incarnationPrefix: string,
+  now: bigint,
+): void {
+  if (
+    expectMetadata &&
+    `${incarnationPrefix}:m:${node.metadataSeq.toString(16)}` !== expectMetadata
+  ) {
+    throw new VfsErrnoError(Errno.ESTALE, "Metadata version mismatch")
+  }
+  if (expectContent && `${incarnationPrefix}:c:${node.contentSeq.toString(16)}` !== expectContent) {
+    throw new VfsErrnoError(Errno.ESTALE, "Content version mismatch")
+  }
+  node.mode = mode & 0o7777
+  node.ctimeNs = now
+  node.metadataSeq++
+}
+
+function isAllZero(bytes: Uint8Array, length: number): boolean {
+  for (let i = 0; i < length; i++) {
+    if (bytes[i] !== 0) return false
+  }
+  return true
+}

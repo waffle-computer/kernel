@@ -1668,6 +1668,17 @@ export class VfsGuestClient {
     return this.calls.scoped
   }
 
+  invokeAsync(
+    opcode: number,
+    flags: number,
+    arg0: bigint,
+    arg1: bigint,
+    arg2: bigint,
+    payload: Uint8Array = EMPTY,
+  ): Promise<TerminalReply> {
+    return this.runSimpleAsync(opcode, flags, arg0, arg1, arg2, payload)
+  }
+
   invokeSync(
     opcode: number,
     flags: number,

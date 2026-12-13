@@ -121,6 +121,7 @@ import { ExecutableFormatError } from "../proc/start-failure.js"
 
 import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
+  isThreadedWorkerRequest,
   loadProcessModulesFor,
   loadSupervisedWaits,
   installSupervisedWaits,
@@ -410,8 +411,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     loadRelay: loads.loadRelay,
     loadSyntheticRelay: loads.loadSyntheticRelay,
   })
+  const threaded = isThreadedWorkerRequest(req)
   // The relays load beside the rest of bootstrap and install before the first adoption.
-  const relays = loadRelays(fs, req.sharedMemory !== undefined)
+  const relays = loadRelays(fs, threaded)
   relays.catch(() => {})
   const { cancellation, notifications, startupCancelled, cancelStartup } = startupControl(
     req.notifications,
@@ -636,7 +638,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
   }
   const processTeardown = (): PosixTeardownMode => {
-    if (req.sharedMemory || terminated) return { kind: PosixTeardownKind.THREADED_PROCESS }
+    if (threaded || terminated) return { kind: PosixTeardownKind.THREADED_PROCESS }
     if (isThreadMember || hasSpawnedThread) return { kind: PosixTeardownKind.THREAD_MEMBER }
     return { kind: PosixTeardownKind.PROCESS_EXIT }
   }
@@ -1315,7 +1317,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           { ProcessABI, ProcessSignalExit, SecondaryTask },
           { createRuntimeTerminalCodec, installRuntimeTerminals },
         ] = hostModules!
-        if (req.sharedMemory) installRuntimeTerminals(wasi.descriptors, hostOutput, checkIoActive)
+        if (threaded) installRuntimeTerminals(wasi.descriptors, hostOutput, checkIoActive)
         startStep(memorySampler, "modules-loaded")
         processSignalExit = ProcessSignalExit
         const clientOptions = processBindingOptions(

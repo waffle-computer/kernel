@@ -1,6 +1,7 @@
 import type { CreatorLane } from "../vfs/transport/lane-layout.js"
 import type { ExecSelection } from "../vfs/kernel/exec-successor.js"
 import { KernelEndpointLedger } from "../vfs/worker/kernel-endpoint-ledger.js"
+import { ProducerMemoryRegistry } from "../vfs/worker/producer-memory-host.js"
 import { MessageChannelConstructor } from "../proc/intrinsics/host.js"
 import {
   type DirectoryHandleLease,
@@ -128,6 +129,7 @@ import {
   abandonedStartupError,
   attachSocketScopeOnHost,
   attemptStop,
+  createReadFilesSurface,
   createWatchHandle,
   initProcessCwdOnHost,
   kernelMounts,
@@ -135,6 +137,7 @@ import {
   lookupPathOnHost,
   mkdirpOnHost,
   movePathOnHost,
+  type ReadFilesSurface,
   normalizeError,
   openDirectoryHandleOnHost,
   readFileOnHost,
@@ -274,6 +277,8 @@ export class SharedFilesystem {
   }
   private descriptor: VfsDescriptor
   readonly host: VfsWorkerHostClient
+  readonly readFiles: ReadFilesSurface
+  readonly producerMemories = new ProducerMemoryRegistry()
   readonly rootIdentity: VfsIdentity
   readonly machineId: string | undefined
   /** Spec §12 mount manager over the kernel Worker's namespace. */
@@ -488,6 +493,12 @@ export class SharedFilesystem {
       }
     }
     client.onFatal = (error) => this.failOwner(error)
+    client.setProducerMemoryHandler(
+      this.producerMemories.bindHost(
+        (contextKey) => client.detachProducerMemory(contextKey),
+        () => this.kernelStopped,
+      ),
+    )
     this.mounts = {
       list: () => client.mounts.list(),
       mount: (spec) => this.admit(() => client.mounts.mount(spec)),
@@ -534,6 +545,7 @@ export class SharedFilesystem {
       onStartupStage?.(RuntimeStartupStage.Ready)
     }, failed)
     this.readyPromise.catch(() => {})
+    this.readFiles = createReadFilesSurface(client, this.readyPromise, (op) => this.admit(op))
     // Only `ready()` rejects with the signal's own reason, whatever value it is. Everything inside
     // the filesystem awaits `readyPromise`, whose rejection is always the startup's Error.
     this.publicReady = this.readyPromise.catch((err: unknown) => {
@@ -1300,7 +1312,9 @@ export class SharedFilesystem {
     this.dropStagedPort(identity.laneId)
     const exit = this.kernelReleasing(
       identity.contextKey,
-      this.host.exitProcess(identity.contextKey),
+      this.host.exitProcess(identity.contextKey, undefined, {
+        keepProducerMemory: this.producerMemories.has(identity.contextKey),
+      }),
     )
     const tracked = this.track(exit)
     void tracked.catch(() => {})
@@ -1330,7 +1344,9 @@ export class SharedFilesystem {
         ),
       )
       await this.host.detachGuestLane(identity.laneId, { releasePin: true })
-      await this.host.exitProcess(identity.contextKey)
+      await this.host.exitProcess(identity.contextKey, undefined, {
+        keepProducerMemory: this.producerMemories.has(identity.contextKey),
+      })
     }
     await this.released(this.kernelReleasing(identity.contextKey, detach()))
   }
@@ -1593,6 +1609,7 @@ export class SharedFilesystem {
     this.parks.releaseAll()
     // The stopped kernel maps nothing: each pipe it still mapped returns to its server.
     this.kernelEndpoints?.stop()
+    this.producerMemories.kernelEnded(true)
     unprovenKernelStops.delete(this)
     this.kernelExited()
     this.exitDeadline.settled()

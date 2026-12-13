@@ -117,7 +117,7 @@ export function createProgramDefinitions({
         // reserves active budget and takes its private snapshot with no intervening await.
         const [
           { compileInterruptibleOwned, programStage },
-          { inspectThreadSource, declareThreadModule },
+          { inspectSharedMemorySource, declareSharedMemoryModule },
         ] = await Promise.all([
           import("../interrupt/loader-internal.js"),
           import("../memory/declarations.js"),
@@ -130,17 +130,17 @@ export function createProgramDefinitions({
           throw new TypeError("Program source loader must return Wasm bytes")
         if (sourceStart !== undefined && sourceEnd !== undefined)
           programStage("source", sourceStart, { bytes: bytes.byteLength }, sourceEnd)
-        let threaded: ReturnType<typeof inspectThreadSource> | undefined
+        let sharedMemory: ReturnType<typeof inspectSharedMemorySource> | undefined
         const compiled = await compileInterruptibleOwned(
           bytes,
           (snapshot) => {
-            threaded = inspectThreadSource(snapshot)
-            return threaded ? InterruptProfile.Supervised : InterruptProfile.Ordinary
+            sharedMemory = inspectSharedMemorySource(snapshot)
+            return sharedMemory ? InterruptProfile.Supervised : InterruptProfile.Ordinary
           },
           { alreadyOwned: typeof ownedSource !== "function", prepared },
           compiler,
         )
-        if (threaded) declareThreadModule(compiled, threaded)
+        if (sharedMemory) declareSharedMemoryModule(compiled, sharedMemory)
         assertLive()
         onLoad?.({ kind: "loaded" })
         sourceOrModule = compiled
@@ -268,12 +268,12 @@ export async function compileLeasedWasm(
   try {
     const [
       { compileInterruptibleRevision, MAX_ACTIVE_REWRITE_BYTES },
-      { inspectThreadSource, declareThreadModule },
+      { inspectSharedMemorySource, declareSharedMemoryModule },
     ] = await Promise.all([
       import("../interrupt/loader-internal.js"),
       import("../memory/declarations.js"),
     ])
-    let threadDecl: ReturnType<typeof inspectThreadSource> | undefined
+    let sharedDecl: ReturnType<typeof inspectSharedMemorySource> | undefined
     const compiled = await compileInterruptibleRevision(
       `${lease.fileIdentity}\0${lease.contentVersion}`,
       lease.size,
@@ -287,13 +287,13 @@ export async function compileLeasedWasm(
         }
       },
       (bytes) => {
-        threadDecl = inspectThreadSource(bytes)
-        return threadDecl ? InterruptProfile.Supervised : InterruptProfile.Ordinary
+        sharedDecl = inspectSharedMemorySource(bytes)
+        return sharedDecl ? InterruptProfile.Supervised : InterruptProfile.Ordinary
       },
       { reusable: lease.reusable !== false },
       compiler,
     )
-    if (threadDecl) declareThreadModule(compiled, threadDecl)
+    if (sharedDecl) declareSharedMemoryModule(compiled, sharedDecl)
     assertLive()
     return compiled
   } finally {

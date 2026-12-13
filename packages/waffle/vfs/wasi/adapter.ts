@@ -1,4 +1,12 @@
 import { SlotKind } from "../../core/slot-kind.js"
+import {
+  fdAddSealsViaClient,
+  fdGetSealsViaClient,
+  memfdCreateViaClient,
+  mmapSharedAttachViaClient,
+  mmapSharedDetachViaClient,
+  statAtCachedViaClient,
+} from "./adapter-shared.js"
 import type { CellPublisher } from "../../core/relay/description-cell.js"
 import {
   FilesystemError,
@@ -42,7 +50,6 @@ import {
   ProbeFlagBit,
   ProbeStatus,
   RenameFlagBit,
-  ReplyFlagBit,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -249,6 +256,32 @@ export class VfsWasiFileSystem implements FileSystem {
     } catch (err) {
       return mapErrno(err)
     }
+  }
+
+  memfdCreate(name: Uint8Array, flags: number, rightsBase: bigint) {
+    return memfdCreateViaClient(
+      this.client,
+      (fd, kind, links, inc, desc) => this.registerOpen(fd, kind, links, inc, desc),
+      name,
+      flags,
+      rightsBase,
+    )
+  }
+
+  fdGetSeals(handle: FileHandle) {
+    return fdGetSealsViaClient(this.client, this.requireOpenFd(handle))
+  }
+
+  fdAddSeals(handle: FileHandle, seals: number) {
+    return fdAddSealsViaClient(this.client, this.requireOpenFd(handle), seals)
+  }
+
+  mmapSharedAttach(handle: FileHandle, addr: number, length: number, offset: bigint) {
+    return mmapSharedAttachViaClient(this.client, this.requireOpenFd(handle), addr, length, offset)
+  }
+
+  mmapSharedDetach(mappingId: number) {
+    return mmapSharedDetachViaClient(this.client, mappingId)
   }
 
   preopen(path: string, fd?: number): FileHandle {
@@ -1665,33 +1698,14 @@ export class VfsWasiFileSystem implements FileSystem {
     follow: boolean,
     rooted: boolean,
   ): CachedStatAt | number {
-    const epoch = this.lookups.sync()
-    const scope = this.incarnations.get(dirFd)
-    const key = `${follow ? 1 : 0}:${rooted ? 1 : 0}:${path}`
-    const hit = this.lookups.hit(this.lookups.stat, scope, key, epoch)
-    if (hit) return hit
-    const flags = (follow ? StatFlagBit.FOLLOW : 0) | (rooted ? StatFlagBit.ROOTED : 0)
-    const reply = this.client.invokeSync(
-      VfsOpcode.STAT_AT,
-      flags,
-      BigInt(dirFd),
-      0n,
-      0n,
-      encodePathBytes(path),
+    return statAtCachedViaClient(
+      this.client,
+      this.lookups,
+      this.incarnations.get(dirFd),
+      dirFd,
+      path,
+      follow,
+      rooted,
     )
-    const cacheable = this.lookups.cacheable(reply)
-    if (reply.errno === Errno.ENOENT) {
-      const entry: CachedStatAt = {
-        kind: CachedStatKind.ENOENT,
-        parentExists: (reply.replyFlags & ReplyFlagBit.PARENT_EXISTS) !== 0,
-      }
-      if (cacheable) this.lookups.putStat(scope, key, entry, reply.replyEpoch)
-      return entry
-    }
-    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-    const stat = decodePathStat(reply.payload)
-    const entry: CachedStatAt = { kind: CachedStatKind.STAT, stat }
-    if (cacheable) this.lookups.putStat(scope, key, entry, reply.replyEpoch)
-    return entry
   }
 }

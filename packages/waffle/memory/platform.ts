@@ -16,6 +16,8 @@ export function pages(value: number): WasmPages {
 }
 /** Maximum memory admitted for one supervised threaded command, including its stacks. */
 export const THREAD_MAX_MEMORY_PAGES = pages(512)
+/** Maximum memory admitted for a non-threaded shared-memory command (256 MiB). */
+export const PROGRAM_MAX_MEMORY_PAGES = pages(4096)
 
 export interface CountedKinds {
   readonly fixedBuffer: boolean

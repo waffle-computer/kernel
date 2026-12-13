@@ -1,0 +1,338 @@
+import { afterEach, describe, expect, test } from "bun:test"
+import { MemfdFlag, MMAP_SHARED_PAGE_BYTES } from "../core/wasi/memfd-seals.js"
+import { OpenAccess } from "../core/open-access.js"
+import { Errno } from "../vfs/errno.js"
+import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
+import { VfsEngine } from "../vfs/engine.js"
+import { ROOT_CALLER, type ContextKey } from "../vfs/types.js"
+import { LaneSupervisor, VfsGuestClient, VfsKernelDispatcher } from "../vfs/transport/index.js"
+import {
+  guestMemfdCreate,
+  guestMmapSharedAttach,
+  guestMmapSharedDetach,
+} from "../vfs/transport/guest-client-shared.js"
+import {
+  bytes,
+  declareSharedMemoryPlatform,
+  pages,
+  SharedMemoryLedger,
+  type ProcessPlan,
+} from "../memory/reservations.js"
+import { ProducerMemoryRegistry } from "../vfs/worker/producer-memory-host.js"
+import { expectVfsErrno } from "./fixtures/shared-mmap-harness.js"
+
+const enc = new TextEncoder()
+const dec = new TextDecoder()
+
+async function preadBytes(
+  guest: VfsGuestClient,
+  fd: number,
+  offset: bigint,
+  len: number,
+): Promise<Uint8Array> {
+  const buf = new Uint8Array(len)
+  const n = await guest.read(fd, buf, offset)
+  return buf.subarray(0, n)
+}
+
+const cleanups: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()
+    if (fn) await fn().catch(() => {})
+  }
+})
+
+async function createShmFixture(
+  options: {
+    readonly tmpfsBudgetBytes?: number
+    readonly producerPages?: number
+  } = {},
+) {
+  const budget = new TmpfsBudget(options.tmpfsBudgetBytes ?? 2 * 1024 * 1024)
+  const rootTmpfs = new TmpfsDriver({ volumeId: "shm-root", budget })
+  const engine = new VfsEngine({ tmpfsBudget: budget })
+  await engine.mount({ at: "/", driver: rootTmpfs, type: "tmpfs" })
+
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(512 * 1024 ** 2),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+  })
+  const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+  const registry = new ProducerMemoryRegistry()
+  const detachEvents: Array<{ readonly contextKey: ContextKey; readonly attachSeq: number }> = []
+
+  const supervisor = new LaneSupervisor()
+  const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
+    sharedMappingHost: {
+      requestProducerMemory: async (contextKey) => registry.handleRequest(contextKey),
+      notifyProducerMemoryDetached: (contextKey, attachSeq) => {
+        detachEvents.push({ contextKey, attachSeq })
+        registry.handleDetached(contextKey, attachSeq)
+      },
+    },
+  })
+
+  const ports: MessagePort[] = []
+  const guests: VfsGuestClient[] = []
+  let nextContext = 1
+
+  const addProducer = (maxPages = options.producerPages ?? 8) => {
+    const contextKey = nextContext++ as ContextKey
+    const owner = { directory: "mmap-test", pid: contextKey, generation: 1 }
+    const backing = reservations.sharedGuests.create({
+      owner,
+      initialPages: pages(maxPages),
+      actualMaximumPages: pages(maxPages),
+      sourceMaximumPages: pages(maxPages),
+    })
+    const alias = backing.alias(1)
+    const plan: ProcessPlan = {
+      pid: contextKey,
+      executable: "mmap-shared-test",
+      guest: { kind: "shared-alias", alias, owner },
+      group: "none",
+      controls: true,
+      connection: true,
+    }
+    const ticket = reservations.admit(plan)
+    ticket.launched()
+    const { memory } = alias.transfer()
+    registry.register(contextKey, memory, backing)
+
+    const lane = supervisor.admitLane()
+    const ch = new MessageChannel()
+    ports.push(ch.port1, ch.port2)
+    const caller = { ...ROOT_CALLER, contextKey }
+    dispatcher.attachLane(lane.view, ch.port1, { caller })
+    const guest = new VfsGuestClient({
+      laneId: lane.view.laneId,
+      sab: lane.view.sab,
+      doorbellPort: ch.port2,
+      ownerEpoch: lane.ownerEpoch,
+      caller,
+    })
+    guests.push(guest)
+    return {
+      contextKey,
+      backing,
+      alias,
+      memory,
+      bytes: new Uint8Array(memory.buffer),
+      guest,
+    }
+  }
+
+  cleanups.push(async () => {
+    for (const g of guests) g.close()
+    await dispatcher.close()
+    for (const p of ports) p.close()
+    reservations.dispose()
+  })
+
+  return { engine, budget, dispatcher, reservations, registry, detachEvents, addProducer }
+}
+
+describe("MAP_SHARED single-active-mapping copy-on-grow and retirement", () => {
+  test("direct linear-memory stores are visible to VFS reads even after sender closes fd", async () => {
+    const { addProducer } = await createShmFixture()
+    const p1 = addProducer()
+    const p2 = addProducer()
+
+    const fd1 = await p1.guest.open("/shared-frame.bin", {
+      access: OpenAccess.READWRITE,
+      create: true,
+    })
+    await p1.guest.ftruncate(fd1, 4096n)
+    const mapId = await guestMmapSharedAttach(p1.guest, fd1, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+
+    // Sender closes its FD while mapping stays live.
+    await p1.guest.closeFd(fd1)
+
+    // Direct stores into producer linear memory are immediately visible to another reader.
+    const msg = enc.encode("direct-store-visible-after-close")
+    p1.bytes.set(msg, 128)
+
+    const fd2 = await p2.guest.open("/shared-frame.bin", { access: OpenAccess.READ })
+    const observed = await preadBytes(p2.guest, fd2, 128n, msg.byteLength)
+    expect(dec.decode(observed)).toBe("direct-store-visible-after-close")
+
+    // Detach copies live bytes back into ordinary tmpfs; reader still sees them!
+    await guestMmapSharedDetach(p1.guest, mapId)
+    p1.bytes.fill(0, 0, MMAP_SHARED_PAGE_BYTES)
+    const afterDetach = await preadBytes(p2.guest, fd2, 128n, msg.byteLength)
+    expect(dec.decode(afterDetach)).toBe("direct-store-visible-after-close")
+    await p2.guest.closeFd(fd2)
+  })
+
+  test("copy-on-grow works in both orders (truncate-then-remap and remap-larger-than-file) and supersedes old id", async () => {
+    const { addProducer } = await createShmFixture({ producerPages: 8 })
+    const p1 = addProducer(8)
+
+    const fd = await guestMemfdCreate(p1.guest, "grow-both", MemfdFlag.ALLOW_SEALING)
+    await p1.guest.ftruncate(fd, 4096n)
+    const map1 = await guestMmapSharedAttach(p1.guest, fd, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+    p1.bytes.set(enc.encode("prefix-v1"), 0)
+
+    // Order A: truncate larger (70 KiB > 64 KiB) then remap to 128 KiB at addr 64 KiB.
+    await p1.guest.ftruncate(fd, 70n * 1024n)
+    await p1.guest.write(fd, enc.encode("tail-beyond-64k"), 66n * 1024n)
+
+    const addr2 = MMAP_SHARED_PAGE_BYTES
+    const len2 = 2 * MMAP_SHARED_PAGE_BYTES
+    const map2 = await guestMmapSharedAttach(p1.guest, fd, addr2, len2, 0n)
+    expect(map2).not.toBe(map1)
+
+    // New mapping contains BOTH the live mapped prefix AND the extended tmpfs tail!
+    expect(dec.decode(p1.bytes.subarray(addr2, addr2 + 9))).toBe("prefix-v1")
+    expect(dec.decode(p1.bytes.subarray(addr2 + 66 * 1024, addr2 + 66 * 1024 + 15))).toBe(
+      "tail-beyond-64k",
+    )
+
+    // Old mapping is superseded: mutating old region + detaching old ID does NOT overwrite new!
+    p1.bytes.set(enc.encode("STALE-OLD"), 0)
+    await guestMmapSharedDetach(p1.guest, map1)
+    expect(dec.decode(await preadBytes(p1.guest, fd, 0n, 9))).toBe("prefix-v1")
+
+    // Order B: remap larger than current file size (192 KiB > 70 KiB), then write into grown bytes.
+    const addr3 = 3 * MMAP_SHARED_PAGE_BYTES
+    const len3 = 3 * MMAP_SHARED_PAGE_BYTES
+    const map3 = await guestMmapSharedAttach(p1.guest, fd, addr3, len3, 0n)
+    expect(dec.decode(p1.bytes.subarray(addr3, addr3 + 9))).toBe("prefix-v1")
+    // Remainder beyond 70 KiB is zero-filled.
+    expect(p1.bytes[addr3 + 128 * 1024]).toBe(0)
+
+    await p1.guest.ftruncate(fd, 150n * 1024n)
+    p1.bytes.set(enc.encode("grown-in-order-b"), addr3 + 140 * 1024)
+    expect(dec.decode(await preadBytes(p1.guest, fd, 140n * 1024n, 16))).toBe("grown-in-order-b")
+
+    await guestMmapSharedDetach(p1.guest, map2)
+    await guestMmapSharedDetach(p1.guest, map3)
+    await p1.guest.closeFd(fd)
+  })
+
+  test("failed growth rollback leaves old mapping intact under ENOSPC and OOB addr", async () => {
+    // Tight budget: 192 KiB fits initial 64 KiB + inode overhead, NOT concurrent 64 KiB + 192 KiB.
+    const { addProducer } = await createShmFixture({
+      tmpfsBudgetBytes: 192 * 1024,
+      producerPages: 8,
+    })
+    const p1 = addProducer(8)
+
+    const fd = await guestMemfdCreate(p1.guest, "rollback", MemfdFlag.ALLOW_SEALING)
+    await p1.guest.ftruncate(fd, 4096n)
+    const map1 = await guestMmapSharedAttach(p1.guest, fd, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+    p1.bytes.set(enc.encode("intact-v1"), 0)
+
+    // Attempt copy-on-grow that exceeds tmpfs budget when old + new are charged concurrently -> ENOSPC.
+    await expectVfsErrno(
+      guestMmapSharedAttach(p1.guest, fd, MMAP_SHARED_PAGE_BYTES, 3 * MMAP_SHARED_PAGE_BYTES, 0n),
+      Errno.ENOSPC,
+    )
+
+    // Attempt copy-on-grow past producer linear memory -> EINVAL.
+    await expectVfsErrno(
+      guestMmapSharedAttach(
+        p1.guest,
+        fd,
+        7 * MMAP_SHARED_PAGE_BYTES,
+        2 * MMAP_SHARED_PAGE_BYTES,
+        0n,
+      ),
+      Errno.EINVAL,
+    )
+
+    // Old mapping is completely intact and still authoritative!
+    expect(dec.decode(await preadBytes(p1.guest, fd, 0n, 9))).toBe("intact-v1")
+    p1.bytes.set(enc.encode("still-live"), 16)
+    expect(dec.decode(await preadBytes(p1.guest, fd, 16n, 10))).toBe("still-live")
+
+    await guestMmapSharedDetach(p1.guest, map1)
+    await p1.guest.closeFd(fd)
+  })
+
+  test("rejects overlapping heap ranges, independent cross-producer aliases, and zeroes shrunk ranges", async () => {
+    const { addProducer } = await createShmFixture()
+    const p1 = addProducer()
+    const p2 = addProducer()
+
+    const fdA = await p1.guest.open("/file-a", { access: OpenAccess.READWRITE, create: true })
+    const fdB = await p1.guest.open("/file-b", { access: OpenAccess.READWRITE, create: true })
+    await p1.guest.ftruncate(fdA, 4096n)
+    await p1.guest.ftruncate(fdB, 4096n)
+
+    const mapA = await guestMmapSharedAttach(p1.guest, fdA, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+
+    // Overlapping heap range for another inode -> EINVAL.
+    await expectVfsErrno(
+      guestMmapSharedAttach(p1.guest, fdB, 0, MMAP_SHARED_PAGE_BYTES, 0n),
+      Errno.EINVAL,
+    )
+
+    // Independent alias from a second producer on the same inode -> ENOTSUP.
+    const fdA2 = await p2.guest.open("/file-a", { access: OpenAccess.READWRITE })
+    await expectVfsErrno(
+      guestMmapSharedAttach(p2.guest, fdA2, 0, MMAP_SHARED_PAGE_BYTES, 0n),
+      Errno.ENOTSUP,
+    )
+    await p2.guest.closeFd(fdA2)
+
+    // Truncate shrink zeroes the shrunk region in the active mapping!
+    p1.bytes.fill(0xab, 0, 4096)
+    await p1.guest.ftruncate(fdA, 1024n)
+    expect(p1.bytes[1023]).toBe(0xab)
+    expect(p1.bytes[1024]).toBe(0)
+    expect(p1.bytes[4095]).toBe(0)
+
+    await guestMmapSharedDetach(p1.guest, mapA)
+    await p1.guest.closeFd(fdA)
+    await p1.guest.closeFd(fdB)
+  })
+
+  test("producer death or exec copies live bytes into tmpfs for surviving FD, drops SAB ref, and retires ledger", async () => {
+    const { dispatcher, reservations, detachEvents, addProducer } = await createShmFixture()
+    const p1 = addProducer(4)
+    const p2 = addProducer(4)
+
+    const fd1 = await p1.guest.open("/surviving-frame", {
+      access: OpenAccess.READWRITE,
+      create: true,
+    })
+    await p1.guest.ftruncate(fd1, 2048n)
+    await guestMmapSharedAttach(p1.guest, fd1, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+    p1.bytes.set(enc.encode("survives-producer-death"), 64)
+
+    // Consumer retains open FD before producer dies/execs.
+    const fd2 = await p2.guest.open("/surviving-frame", { access: OpenAccess.READ })
+
+    // Simulate producer exec/death: seal backing, physically stop Worker, then detach VFS producer memory.
+    p1.backing.seal("exec")
+    await p1.alias.stop({ idle: () => {}, terminate: () => {}, cleanup: () => {} })
+    // Backing still has waffle-fs mapped before detachProducerMemory!
+    expect(p1.backing.retire()).toEqual({ kind: "pending" })
+
+    const fenceP1 = p1.backing.fence({ kind: "images", revoked: Promise.resolve() })
+    await dispatcher.detachProducerMemory(p1.contextKey)
+    expect(detachEvents.some((ev) => ev.contextKey === p1.contextKey)).toBe(true)
+
+    // Backing now passes the fence and retires cleanly!
+    await fenceP1
+    expect(p1.backing.retire()).toEqual({ kind: "awaiting-collection" })
+
+    // Even after zeroing p1's former buffer, surviving FD still reads the copied-out bytes!
+    p1.bytes.fill(0)
+    const read = await preadBytes(p2.guest, fd2, 64n, 23)
+    expect(dec.decode(read)).toBe("survives-producer-death")
+    await p2.guest.closeFd(fd2)
+
+    // Retire p2 cleanly too.
+    p2.backing.seal("exit")
+    await p2.alias.stop({ idle: () => {}, terminate: () => {}, cleanup: () => {} })
+    await dispatcher.detachProducerMemory(p2.contextKey)
+    await p2.backing.fence({ kind: "images", revoked: Promise.resolve() })
+    expect(p2.backing.retire()).toEqual({ kind: "awaiting-collection" })
+    expect(reservations.snapshot().sharedGuests.every((g) => g.mappers.active === 0)).toBe(true)
+  })
+})

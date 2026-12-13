@@ -427,6 +427,25 @@ export interface FileSystem {
   readonly descriptorControl?: DescriptorControl
   /** Stable 32-char lowercase hex machine identifier served as synthetic `/etc/machine-id`. */
   readonly machineId?: string
+  /** Create an anonymous sealable tmpfs file (`runtime_fs.memfd_create`). Returns handle or `{ error: wasiErrno }`. */
+  memfdCreate?(
+    name: Uint8Array,
+    flags: number,
+    rightsBase: bigint,
+  ): FileHandle | { readonly error: number }
+  /** Read Linux `F_SEAL_*` bitmask for an open file handle, or `{ error: wasiErrno }`. */
+  fdGetSeals?(handle: FileHandle): number | { readonly error: number }
+  /** Add Linux `F_SEAL_*` bits to an open file handle. Returns WASI errno (`0` on success). */
+  fdAddSeals?(handle: FileHandle, seals: number): number
+  /** Attach or copy-on-grow a writable `MAP_SHARED` mapping. Returns mapping id or `{ error: wasiErrno }`. */
+  mmapSharedAttach?(
+    handle: FileHandle,
+    addr: number,
+    length: number,
+    offset: bigint,
+  ): number | { readonly error: number }
+  /** Detach a `MAP_SHARED` mapping id. Returns WASI errno (`0` on success). */
+  mmapSharedDetach?(mappingId: number): number
 }
 
 /** Lock-free kernel slot snapshot used by `DescriptorTable` to validate cached bindings. */

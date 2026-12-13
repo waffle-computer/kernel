@@ -322,6 +322,23 @@ export const VfsOpcode = {
   MKFIFO_AT: 80,
   /** No arguments. The online CPU count in `res` and the UTF-8 kernel release in the payload. */
   SYSTEM_INFO: 81,
+  /**
+   * Create an anonymous unlinked sealable tmpfs file (`memfd_create`): `flags` is `MemfdFlag`
+   * bitmask, `arg0` is requested WASI rights base, `payload` is UTF-8 name (`<= 249` bytes).
+   * Replies with new fd in `res` and `encodeSlotDescription` in payload.
+   */
+  MEMFD_CREATE: 82,
+  /** Read Linux `F_SEAL_*` bitmask for descriptor `arg0` into `res`. */
+  FD_GET_SEALS: 83,
+  /** Add Linux `F_SEAL_*` bits `arg1` to writable sealable descriptor `arg0`. */
+  FD_ADD_SEALS: 84,
+  /**
+   * Attach or copy-on-grow a writable `MAP_SHARED` extent on descriptor `arg0`: `arg1` packs
+   * `(length << 32) | addr`, `arg2` is `offset` (`0n`). Replies with `mappingId` in `res`.
+   */
+  MMAP_SHARED_ATTACH: 85,
+  /** Detach `MAP_SHARED` handle `arg0` (retiring superseded handle or copying out active bytes). */
+  MMAP_SHARED_DETACH: 86,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.

@@ -6,7 +6,7 @@
 import type { Holder } from "./charges.js"
 import { PAGE_BYTES } from "./wasm-pages.js"
 import { pages } from "./platform.js"
-import { AliasAdmission, AliasPhase } from "./shared-guest-phases.js"
+import { AliasAdmission, AliasPhase, MapperPhase } from "./shared-guest-phases.js"
 import {
   ChargeState,
   backingOwner,
@@ -17,6 +17,7 @@ import {
   type SharedGuestBacking,
   type SharedGuestFence,
   SharedGuestFenceOrderError,
+  type SharedGuestMapper,
   type SharedGuestMemoryPlan,
   type SharedGuestMemoryShape,
   type SharedGuestSafetyReceipt,
@@ -47,6 +48,13 @@ interface AliasTicket {
   stopped(): void
   failed(errors: readonly unknown[]): void
 }
+interface SharedGuestMapperRecord {
+  readonly id: symbol
+  readonly name: string
+  readonly backing: SharedGuestRecord
+  phase: MapperPhase
+  readonly settled: ReturnType<typeof Promise.withResolvers<void>>
+}
 interface SharedGuestRecord {
   readonly id: symbol
   readonly runtime: symbol
@@ -55,6 +63,8 @@ interface SharedGuestRecord {
   readonly holder: Holder
   /** Each image's alias, keyed by its tid. */
   readonly aliases: Map<number, SharedGuestAliasRecord>
+  /** Non-guest service mappers (such as `waffle-fs`) that mapped this backing. */
+  readonly mappers: Map<symbol, SharedGuestMapperRecord>
   readonly buffers: WeakSet<SharedArrayBuffer>
   memory: WebAssembly.Memory | undefined
   phase: SharedGuestSnapshot["phase"]
@@ -110,6 +120,7 @@ export class SharedGuestBackings {
       plan,
       holder,
       aliases: new Map(),
+      mappers: new Map(),
       buffers: new WeakSet(),
       memory,
       phase: ChargeState.Live,
@@ -162,11 +173,58 @@ export class SharedGuestBackings {
       id: record.id,
       owner: record.owner,
       alias: (tid: number) => this.sharedGuestAlias(record, tid),
+      mapper: (name: string) => this.sharedGuestMapper(record, name),
       seal: () => sealSharedGuest(record),
       fence: (input: SharedGuestFence) => this.sharedGuestFence(record, input),
       fail: (_cause: unknown) => this.failSharedGuest(record),
       retire: () => this.retireSharedGuest(record),
     })
+  }
+  private sharedGuestMapper(record: SharedGuestRecord, name: string): SharedGuestMapper {
+    this.assertSharedGuestAdmission(record)
+    if (typeof name !== "string" || !name) throw new TypeError("Invalid shared guest mapper name")
+    const id = Symbol(`waffle.shared-guest.mapper.${name}`)
+    const item: SharedGuestMapperRecord = {
+      id,
+      name,
+      backing: record,
+      phase: MapperPhase.Reserved,
+      settled: Promise.withResolvers<void>(),
+    }
+    record.mappers.set(id, item)
+    return Object.freeze({
+      id,
+      transfer: () => this.transferSharedGuestMapper(item),
+      detached: () => this.detachSharedGuestMapper(item),
+      failed: (_cause: unknown) => this.failSharedGuestMapper(item),
+    })
+  }
+  private transferSharedGuestMapper(
+    mapper: SharedGuestMapperRecord,
+  ): Readonly<{ memory: WebAssembly.Memory; mapper: symbol }> {
+    this.assertSharedGuestAdmission(mapper.backing)
+    if (mapper.phase !== MapperPhase.Reserved)
+      throw new Error("Shared guest mapper already transferred or settled")
+    const memory = mapper.backing.memory
+    if (!memory) throw new Error("Shared guest backing is retired")
+    this.trackSharedGuestBuffer(mapper.backing, memory.buffer)
+    mapper.phase = MapperPhase.Attached
+    return Object.freeze({ memory, mapper: mapper.id })
+  }
+  private detachSharedGuestMapper(mapper: SharedGuestMapperRecord): void {
+    if (mapper.phase === MapperPhase.Detached || mapper.phase === MapperPhase.Retained) return
+    const memory = mapper.backing.memory
+    if (memory && mapper.phase === MapperPhase.Attached) {
+      this.trackSharedGuestBuffer(mapper.backing, memory.buffer)
+    }
+    mapper.phase = MapperPhase.Detached
+    mapper.settled.resolve()
+  }
+  private failSharedGuestMapper(mapper: SharedGuestMapperRecord): void {
+    if (mapper.phase === MapperPhase.Detached) return
+    mapper.phase = MapperPhase.Retained
+    this.failSharedGuest(mapper.backing)
+    mapper.settled.resolve()
   }
   private assertSharedGuestAdmission(record: SharedGuestRecord): void {
     if (!this.ledger.isOpen(record.runtime) || record.phase !== ChargeState.Live)
@@ -327,12 +385,14 @@ export class SharedGuestBackings {
         (alias.phase !== AliasPhase.Aborted && alias.phase !== AliasPhase.Stopped)
       )
         throw new Error("Shared guest rollback has possible agents")
+    for (const mapper of record.mappers.values())
+      if (mapper.phase !== MapperPhase.Reserved && mapper.phase !== MapperPhase.Detached)
+        throw new Error("Shared guest rollback has active mappers")
   }
   /**
-   * The images fence: join the caller's revoke settlement and every image's stop, which
-   * `assertSharedGuestImagesStopping` required to be under way. Each joined stop either proves its
-   * Worker gone or retains the backing as debt, which the caller's debt check then reports, so a
-   * Worker stop alone never releases the backing while another alias may still map it.
+   * The images fence: join the caller's revoke settlement, every image's stop, and every attached
+   * service mapper's detach receipt. A Worker stop alone never releases the backing while another
+   * alias or service mapper (such as `waffle-fs`) may still map it.
    */
   private async settleSharedGuestImages(
     record: SharedGuestRecord,
@@ -340,11 +400,21 @@ export class SharedGuestBackings {
   ): Promise<void> {
     await input.revoked
     await Promise.allSettled(Array.from(record.aliases.values(), (alias) => alias.stop))
+    const attachedMappers = Array.from(record.mappers.values())
+      .filter((mapper) => mapper.phase === MapperPhase.Attached)
+      .map((mapper) => mapper.settled.promise)
+    if (attachedMappers.length) await Promise.allSettled(attachedMappers)
   }
   private failSharedGuest(record: SharedGuestRecord): void {
     if (record.phase === ChargeState.AwaitingCollection || record.phase === ChargeState.Debt) return
     record.phase = ChargeState.Debt
     record.holder.state = ChargeState.Debt
+    for (const mapper of record.mappers.values()) {
+      if (mapper.phase === MapperPhase.Attached) {
+        mapper.phase = MapperPhase.Retained
+        mapper.settled.resolve()
+      }
+    }
   }
   private retireSharedGuest(record: SharedGuestRecord): Readonly<{ kind: BackingRetirement }> {
     if (record.phase === ChargeState.Debt || record.phase === ChargeState.AwaitingCollection)
@@ -353,6 +423,9 @@ export class SharedGuestBackings {
       return { kind: "pending" }
     for (const alias of record.aliases.values())
       if (alias.phase !== AliasPhase.Stopped && alias.phase !== AliasPhase.Aborted)
+        return { kind: "pending" }
+    for (const mapper of record.mappers.values())
+      if (mapper.phase !== MapperPhase.Detached && mapper.phase !== MapperPhase.Reserved)
         return { kind: "pending" }
     if (record.memory) this.trackSharedGuestBuffer(record, record.memory.buffer)
     record.memory = undefined
@@ -369,12 +442,18 @@ export class SharedGuestBackings {
         alias.phase === AliasPhase.Retained
       )
         aliases[alias.phase]++
+    const mappers = { active: 0, retained: 0 }
+    for (const mapper of record.mappers.values()) {
+      if (mapper.phase === MapperPhase.Attached) mappers.active++
+      else if (mapper.phase === MapperPhase.Retained) mappers.retained++
+    }
     return {
       id: record.id,
       owner: record.owner,
       ...record.plan,
       phase: record.phase,
       aliases,
+      mappers,
       fence: record.fence,
       chargedBytes: record.holder.chargedBytes,
     }
@@ -408,6 +487,9 @@ function unlaunchedRollback(record: SharedGuestRecord): boolean {
   if (record.phase !== ChargeState.AwaitingCollection) return false
   for (const alias of record.aliases.values()) {
     if (alias.phase !== AliasPhase.Aborted) return false
+  }
+  for (const mapper of record.mappers.values()) {
+    if (mapper.phase !== MapperPhase.Reserved) return false
   }
   return true
 }

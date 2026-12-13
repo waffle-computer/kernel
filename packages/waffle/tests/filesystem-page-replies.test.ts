@@ -365,6 +365,7 @@ test("kernel init rejects empty mount lists and SharedFilesystem owns default su
       { at: "/run", type: "tmpfs" },
       { at: "/proc", type: "procfs" },
       { at: "/dev", type: "devfs" },
+      { at: "/dev/shm", type: "tmpfs" },
     ])
     expect(((await fs.stat("/tmp"))?.mode ?? 0) & 0o7777).toBe(0o1777)
     expect(((await fs.stat("/run"))?.mode ?? 0) & 0o7777).toBe(0o755)

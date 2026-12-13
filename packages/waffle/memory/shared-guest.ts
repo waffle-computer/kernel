@@ -31,6 +31,7 @@ export interface SharedGuestSnapshot extends SharedGuestMemoryPlan {
   readonly owner: BackingOwner
   readonly phase: BackingPhase
   readonly aliases: Readonly<{ reserved: number; transferred: number; retained: number }>
+  readonly mappers: Readonly<{ active: number; retained: number }>
   readonly fence: "pending" | "passed" | "failed"
   readonly chargedBytes: number
 }
@@ -80,6 +81,16 @@ export interface SharedGuestSource {
   create(input: SharedGuestMemoryPlan & Readonly<{ owner: BackingOwner }>): SharedGuestBacking
 }
 
+export interface SharedGuestMapper {
+  readonly id: symbol
+  /** Hands the backing's shared memory to a service mapper (e.g. `waffle-fs`), tracking its SAB. */
+  transfer(): Readonly<{ memory: WebAssembly.Memory; mapper: symbol }>
+  /** Confirms the mapper dropped every reference to the memory and SAB, or proved its Worker exited. */
+  detached(): void
+  /** Records an unproven mapper detach so the backing stays charged as debt. */
+  failed(cause: unknown): void
+}
+
 export interface SharedGuestBacking {
   readonly id: symbol
   readonly owner: BackingOwner
@@ -88,8 +99,13 @@ export interface SharedGuestBacking {
    * filesystem connection and controls.
    */
   alias(tid: number): SharedGuestAlias
-  /** Closes admission to new images: a selected outcome, or an exec sealing its generation. */
-  seal(): void
+  /**
+   * Accounts for a non-guest service mapper (such as `waffle-fs`) that borrows the backing's
+   * `WebAssembly.Memory`. The backing cannot retire until every attached mapper acknowledges detach.
+   */
+  mapper(name: string): SharedGuestMapper
+  /** Closes admission to new images and mappers: a selected outcome, or an exec sealing its generation. */
+  seal(reason?: "exit" | "exec"): void
   fence(input: SharedGuestFence): Promise<SharedGuestSafetyReceipt>
   fail(cause: unknown): void
   retire(): Readonly<{ kind: BackingRetirement }>

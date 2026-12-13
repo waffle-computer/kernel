@@ -11,7 +11,6 @@ import {
   insertSortedEntry,
   nowNs,
   parentLinkKey,
-  readSparsePages,
   removeSortedEntry,
   type CowPage,
 } from "./tmpfs-budget.js"
@@ -39,7 +38,32 @@ import {
   DriverKind,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { FileSeal } from "../core/wasi/memfd-seals.js"
 import { allocateDeviceId } from "./device-ids.js"
+import {
+  applyNodeSeals,
+  applyTmpfsChmod,
+  applyTmpfsSetTimes,
+  assertTmpfsPublishPreconditions,
+  assertTruncateAllowedBySeals,
+  assertWriteAllowedBySeals,
+  buildFreshCowPages,
+  buildTmpInodeRecord,
+  bumpTmpfsDirectoryMeta,
+  copyInNodeFromMapping,
+  copyPagesRangeToMapping,
+  createFreshTmpInodeFields,
+  dropNodeMappedPages,
+  getNodeSeals,
+  readNodeBytesWithMapping,
+  releaseTmpfsNodeStorage,
+  shrinkNodeSparsePages,
+  type TmpfsActiveMapping,
+  writeNodeBytesWithMapping,
+  writeSparsePages,
+  zeroShrunkMappedRange,
+} from "./tmpfs-shared.js"
+export type { TmpfsActiveMapping } from "./tmpfs-shared.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const INODE_OVERHEAD_BYTES = 128
@@ -83,6 +107,9 @@ interface TmpInode {
   dirRevision: bigint
   inodeSealed: boolean
   treeSealed: boolean
+  readonly sealable: boolean
+  fileSeals: number
+  activeMapping: TmpfsActiveMapping | undefined
   openRefs: number
   revisionRefs: number
   pages: Map<number, CowPage>
@@ -162,6 +189,9 @@ export class TmpfsDriver implements FilesystemDriver {
       dirRevision: 1n,
       inodeSealed: false,
       treeSealed: false,
+      sealable: false,
+      fileSeals: 0,
+      activeMapping: undefined,
       openRefs: 0,
       revisionRefs: 0,
       pages: new Map(),
@@ -240,7 +270,7 @@ export class TmpfsDriver implements FilesystemDriver {
     const available = node.size - offset
     const toRead = available < BigInt(into.byteLength) ? Number(available) : into.byteLength
     assertValidRange(offset, BigInt(toRead))
-    readSparsePages(node.pages, offset, into, toRead)
+    readNodeBytesWithMapping(node, offset, into, toRead)
     return toRead
   }
 
@@ -339,6 +369,9 @@ export class TmpfsDriver implements FilesystemDriver {
   async captureRevision(_context: CallerContext, inode: InodeId): Promise<ContentRoot> {
     const node = this.requireInode(inode)
     if (node.kind !== NodeKinds.FILE) throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
+    if (node.activeMapping) {
+      throw new VfsErrnoError(Errno.ENOTSUP, "Active shared mapping cannot use revision reads")
+    }
     let shared = node.sharedRevisionPages
     if (!shared) {
       const pages = new Map<number, CowPage>()
@@ -434,6 +467,106 @@ export class TmpfsDriver implements FilesystemDriver {
       links.push({ parent: link.parent, name: new Uint8Array(link.name) })
     }
     return { links, truncated: false }
+  }
+
+  createAnonymousFile(caller: CallerContext, allowSealing: boolean): InodeRecord {
+    this.budget.reserve(INODE_OVERHEAD_BYTES)
+    const node = this.createInode(
+      NodeKinds.FILE,
+      0o600,
+      caller.uid,
+      caller.gid,
+      true,
+      allowSealing ? 0 : FileSeal.SEAL,
+    )
+    this.mutationSeq++
+    return this.toRecord(node)
+  }
+
+  getSeals(inode: InodeId): number {
+    return getNodeSeals(this.requireInode(inode))
+  }
+
+  addSeals(inode: InodeId, seals: number): void {
+    const node = this.requireInode(inode)
+    applyNodeSeals(node, seals)
+    node.ctimeNs = nowNs()
+    node.metadataSeq++
+    this.mutationSeq++
+  }
+
+  assertWriteUnsealed(inode: InodeId): void {
+    const node = this.inodes.get(inode)
+    if (node) assertWriteAllowedBySeals(node)
+  }
+
+  getBudget(): TmpfsBudget {
+    return this.budget
+  }
+
+  inspectSharedMapping(inode: InodeId) {
+    const node = this.requireInode(inode)
+    return {
+      record: this.toRecord(node),
+      fileSeals: node.fileSeals,
+      activeMapping: node.activeMapping,
+    }
+  }
+
+  copyInitialToMapping(
+    inode: InodeId,
+    length: number,
+    writeDest: (offset: number, src: Uint8Array) => void,
+    zeroDest: (offset: number, len: number) => void,
+  ): bigint {
+    const node = this.requireInode(inode)
+    const copyLen = node.size < BigInt(length) ? Number(node.size) : length
+    if (copyLen > 0) copyPagesRangeToMapping(node, 0n, copyLen, writeDest)
+    if (copyLen < length) zeroDest(copyLen, length - copyLen)
+    return node.size
+  }
+
+  copyRangeFromPages(
+    inode: InodeId,
+    startOffset: bigint,
+    length: number,
+    writeDest: (destOffset: number, src: Uint8Array) => void,
+  ): void {
+    copyPagesRangeToMapping(this.requireInode(inode), startOffset, length, writeDest)
+  }
+
+  setActiveMapping(inode: InodeId, mapping: TmpfsActiveMapping | undefined): void {
+    const node = this.inodes.get(inode)
+    if (!node) return
+    this.invalidateSharedRevisionPages(node)
+    node.activeMapping = mapping
+    node.contentSeq++
+    this.mutationSeq++
+    if (!mapping) this.reclaimIfOrphanUnreferenced(node)
+  }
+
+  dropMappedPages(inode: InodeId, mappedLen: number): void {
+    const node = this.inodes.get(inode)
+    if (node) dropNodeMappedPages(node, mappedLen, (cow) => this.releaseCowPage(cow))
+  }
+
+  copyInFromMapping(
+    inode: InodeId,
+    liveLen: number,
+    readSrc: (offset: number, into: Uint8Array, length: number) => void,
+    preReservedBytes: number,
+  ): void {
+    const node = this.inodes.get(inode)
+    if (!node) {
+      if (preReservedBytes > 0) this.budget.release(preReservedBytes)
+      return
+    }
+    this.invalidateSharedRevisionPages(node)
+    copyInNodeFromMapping(node, this.budget, liveLen, readSrc, preReservedBytes, (cow) =>
+      this.releaseCowPage(cow),
+    )
+    node.contentSeq++
+    this.mutationSeq++
   }
 
   /** Seal an inode against payload, size, mode, uid/gid, and mtime mutations (Spec Section 11.1). */
@@ -563,6 +696,13 @@ export class TmpfsDriver implements FilesystemDriver {
     }
     this.assertPublishPreconditions(parentIno, existing, options)
     assertUnsealedForContent(this.toRecord(existing.inode))
+    assertWriteAllowedBySeals(existing.inode)
+    if (existing.inode.activeMapping) {
+      throw new VfsErrnoError(
+        Errno.EBUSY,
+        "Cannot replace content while a shared mapping is active",
+      )
+    }
 
     const freshPages = this.buildFreshPages(bytes)
     const target = existing.inode
@@ -681,36 +821,13 @@ export class TmpfsDriver implements FilesystemDriver {
       readonly ifSingleLink?: boolean
     },
   ): void {
-    if (options.exclusive && existing) {
-      throw new VfsErrnoError(Errno.EEXIST, "Target already exists (exclusive: true)")
-    }
-    if (options.expectEntry) {
-      this.assertFullEntryVersion(parentIno, existing, options.expectEntry)
-    }
-    if (options.ifSize !== undefined && (!existing || existing.inode.size !== options.ifSize)) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Target file size mismatch (ifSize)")
-    }
-    if (options.ifSingleLink && existing && existing.inode.nlink > 1n) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Target has multiple hardlinks (ifSingleLink)")
-    }
+    assertTmpfsPublishPreconditions(existing, options, (expected) =>
+      this.assertFullEntryVersion(parentIno, existing, expected),
+    )
   }
 
   private buildFreshPages(bytes: Uint8Array): Map<number, CowPage> {
-    const pages = new Map<number, CowPage>()
-    const totalPages = Math.ceil(bytes.byteLength / BLOCK_SIZE)
-    try {
-      for (let p = 0; p < totalPages; p++) {
-        this.budget.reserve(BLOCK_SIZE)
-        const pageBytes = new Uint8Array(BLOCK_SIZE)
-        const start = p * BLOCK_SIZE
-        pageBytes.set(bytes.subarray(start, Math.min(bytes.byteLength, start + BLOCK_SIZE)), 0)
-        pages.set(p, { bytes: pageBytes, refs: 1 })
-      }
-      return pages
-    } catch (err) {
-      for (const cow of pages.values()) this.releaseCowPage(cow)
-      throw err
-    }
+    return buildFreshCowPages(bytes, this.budget, (cow) => this.releaseCowPage(cow))
   }
 
   private cloneSealedSubtreeFrom(
@@ -1289,9 +1406,13 @@ export class TmpfsDriver implements FilesystemDriver {
     const node = this.requireInode(tx.inode)
     if (node.kind === NodeKinds.DIRECTORY) throw new VfsErrnoError(Errno.EISDIR, "Is a directory")
     assertUnsealedForContent(this.toRecord(node))
+    assertWriteAllowedBySeals(node)
     const startOffset = tx.append ? node.size : tx.offset
     const len = tx.bytes.byteLength
     const endOffset = assertValidRange(startOffset, BigInt(len))
+    if (endOffset > node.size && (node.fileSeals & FileSeal.GROW) !== 0) {
+      throw new VfsErrnoError(Errno.EPERM, "File is sealed against growing")
+    }
     if (len === 0) {
       return {
         mutationSeq: this.mutationSeq,
@@ -1302,15 +1423,14 @@ export class TmpfsDriver implements FilesystemDriver {
       }
     }
     this.invalidateSharedRevisionPages(node)
-    const firstPage = Number(startOffset / BLOCK_SIZE_BIG)
-    const lastPage = Number((endOffset - 1n) / BLOCK_SIZE_BIG)
-    let pagesNeeded = 0
-    for (let p = firstPage; p <= lastPage; p++) {
-      const existing = node.pages.get(p)
-      if (!existing || existing.refs > 1) pagesNeeded++
-    }
-    this.budget.reserve(pagesNeeded * BLOCK_SIZE)
-    this.writeSparseCowPages(node.pages, startOffset, tx.bytes)
+    writeNodeBytesWithMapping(
+      node,
+      this.budget,
+      startOffset,
+      endOffset,
+      tx.bytes,
+      (pages, offset, src) => this.writeSparseCowPages(pages, offset, src),
+    )
     if (endOffset > node.size) node.size = endOffset
     const now = nowNs()
     node.mtimeNs = now
@@ -1326,15 +1446,26 @@ export class TmpfsDriver implements FilesystemDriver {
     }
   }
 
-  private applyTruncate(
+  private async applyTruncate(
     tx: Extract<PreparedMutation, { kind: typeof MutationKind.TRUNCATE }>,
-  ): AppliedMutation {
+  ): Promise<AppliedMutation> {
     const node = this.requireInode(tx.inode)
     if (node.kind !== NodeKinds.FILE) throw new VfsErrnoError(Errno.EINVAL, "Not a regular file")
     assertUnsealedForContent(this.toRecord(node))
+    assertWriteAllowedBySeals(node)
     assertValidRange(tx.size, 0n)
+    assertTruncateAllowedBySeals(node, tx.size)
+    while (tx.size < node.size && node.activeMapping?.pinned) {
+      await node.activeMapping.waitUnpinned()
+    }
+    assertUnsealedForContent(this.toRecord(node))
+    assertWriteAllowedBySeals(node)
+    assertTruncateAllowedBySeals(node, tx.size)
     this.invalidateSharedRevisionPages(node)
-    if (tx.size < node.size) this.shrinkSparsePages(node, tx.size)
+    if (tx.size < node.size) {
+      zeroShrunkMappedRange(node, tx.size)
+      this.shrinkSparsePages(node, tx.size)
+    }
     node.size = tx.size
     const now = nowNs()
     node.mtimeNs = now
@@ -1350,15 +1481,14 @@ export class TmpfsDriver implements FilesystemDriver {
   ): AppliedMutation {
     const node = this.requireInode(tx.inode)
     assertUnsealedForContent(this.toRecord(node))
-    if (tx.expectMetadata && this.formatMetadataVersion(node.metadataSeq) !== tx.expectMetadata) {
-      throw new VfsErrnoError(Errno.ESTALE, "Metadata version mismatch")
-    }
-    if (tx.expectContent && this.formatContentVersion(node.contentSeq) !== tx.expectContent) {
-      throw new VfsErrnoError(Errno.ESTALE, "Content version mismatch")
-    }
-    node.mode = tx.mode & 0o7777
-    node.ctimeNs = nowNs()
-    node.metadataSeq++
+    applyTmpfsChmod(
+      node,
+      tx.mode,
+      tx.expectMetadata,
+      tx.expectContent,
+      this.incarnationPrefix,
+      nowNs(),
+    )
     this.mutationSeq++
     return { mutationSeq: this.mutationSeq, inode: this.toRecord(node) }
   }
@@ -1368,44 +1498,13 @@ export class TmpfsDriver implements FilesystemDriver {
   ): AppliedMutation {
     const node = this.requireInode(tx.inode)
     assertUnsealedForContent(this.toRecord(node))
-    if (tx.atimeNs !== undefined) node.atimeNs = tx.atimeNs
-    if (tx.mtimeNs !== undefined) node.mtimeNs = tx.mtimeNs
-    node.ctimeNs = nowNs()
-    node.metadataSeq++
+    applyTmpfsSetTimes(node, tx.atimeNs, tx.mtimeNs, nowNs())
     this.mutationSeq++
     return { mutationSeq: this.mutationSeq, inode: this.toRecord(node) }
   }
 
   private writeSparseCowPages(pages: Map<number, CowPage>, offset: bigint, src: Uint8Array): void {
-    let readPos = 0
-    let pos = offset
-    while (readPos < src.byteLength) {
-      const pageIdx = Number(pos / BLOCK_SIZE_BIG)
-      const pageOff = Number(pos % BLOCK_SIZE_BIG)
-      const chunk = Math.min(src.byteLength - readPos, BLOCK_SIZE - pageOff)
-      const existing = pages.get(pageIdx)
-      const target = this.makeWritablePage(pages, pageIdx, existing)
-      target.bytes.set(src.subarray(readPos, readPos + chunk), pageOff)
-      readPos += chunk
-      pos += BigInt(chunk)
-    }
-  }
-
-  private makeWritablePage(
-    pages: Map<number, CowPage>,
-    pageIdx: number,
-    existing: CowPage | undefined,
-  ): CowPage {
-    if (!existing) {
-      const fresh: CowPage = { bytes: new Uint8Array(BLOCK_SIZE), refs: 1 }
-      pages.set(pageIdx, fresh)
-      return fresh
-    }
-    if (existing.refs === 1) return existing
-    const copy: CowPage = { bytes: new Uint8Array(existing.bytes), refs: 1 }
-    pages.set(pageIdx, copy)
-    this.releaseCowPage(existing)
-    return copy
+    writeSparsePages(pages, offset, src, (cow) => this.releaseCowPage(cow))
   }
 
   private releaseCowPage(cow: CowPage): void {
@@ -1414,52 +1513,30 @@ export class TmpfsDriver implements FilesystemDriver {
   }
 
   private bumpDirectoryMeta(dir: TmpInode, now: bigint): void {
-    dir.dirRevision++
-    dir.metadataSeq++
-    dir.mtimeNs = now
-    dir.ctimeNs = now
-    // Detach cached directory snapshot so active cursors keep their immutable view while
-    // new cursors observe the updated directory without cloning per cursor.
-    if (dir.sharedSnapshot) {
-      if (dir.sharedSnapshot.refs === 0 && dir.sharedSnapshot.chargedBytes > 0) {
-        this.budget.release(dir.sharedSnapshot.chargedBytes)
-        dir.sharedSnapshot.chargedBytes = 0
-      }
-      dir.sharedSnapshot = undefined
-    }
+    bumpTmpfsDirectoryMeta(dir, this.budget, now)
   }
 
-  private createInode(kind: NodeKind, mode: number, uid: number, gid: number): TmpInode {
+  private createInode(
+    kind: NodeKind,
+    mode: number,
+    uid: number,
+    gid: number,
+    sealable = false,
+    fileSeals = 0,
+  ): TmpInode {
     const ino = this.nextIno++
-    const now = nowNs()
-    const node: TmpInode = {
+    const node: TmpInode = createFreshTmpInodeFields({
       ino,
+      volumeId: this.volumeId,
+      incarnationPrefix: this.incarnationPrefix,
       kind,
-      fileIdentity: `${this.volumeId}:${this.incarnationPrefix}:${ino.toString(16)}`,
-      mode: mode & 0o7777,
+      mode,
       uid,
       gid,
-      nlink: kind === NodeKinds.DIRECTORY ? 1n : 0n,
-      size: 0n,
-      atimeNs: now,
-      mtimeNs: now,
-      ctimeNs: now,
-      contentSeq: 1n,
-      metadataSeq: 1n,
-      dirRevision: 1n,
-      inodeSealed: false,
-      treeSealed: false,
-      openRefs: 0,
-      revisionRefs: 0,
-      pages: new Map(),
-      sharedRevisionPages: undefined,
-      entries: new Map(),
-      sortedEntries: [],
-      sharedSnapshot: undefined,
-      dirParent: undefined,
-      parentLinks: new Map(),
-      symlinkTarget: undefined,
-    }
+      now: nowNs(),
+      sealable,
+      fileSeals,
+    })
     this.inodes.set(ino, node)
     return node
   }
@@ -1503,43 +1580,20 @@ export class TmpfsDriver implements FilesystemDriver {
 
   private reclaimIfOrphanUnreferenced(node: TmpInode): void {
     if (node.ino === this.rootInode) return
-    if (node.nlink > 0n || node.openRefs > 0 || node.revisionRefs > 0) return
+    if (node.nlink > 0n || node.openRefs > 0 || node.revisionRefs > 0 || node.activeMapping) return
     this.inodes.delete(node.ino)
     this.releaseNodeMemory(node)
   }
 
   private shrinkSparsePages(node: TmpInode, nextSize: bigint): void {
-    const keepPages = nextSize === 0n ? 0 : Number((nextSize - 1n) / BLOCK_SIZE_BIG) + 1
-    const tailOffset = Number(nextSize % BLOCK_SIZE_BIG)
-    const lastPageCow = tailOffset > 0 ? node.pages.get(keepPages - 1) : undefined
-    if (lastPageCow && lastPageCow.refs > 1) {
-      this.budget.reserve(BLOCK_SIZE)
-    }
-    for (const [pageIdx, cow] of Array.from(node.pages.entries())) {
-      if (pageIdx < keepPages) continue
-      node.pages.delete(pageIdx)
-      this.releaseCowPage(cow)
-    }
-    if (tailOffset > 0 && lastPageCow) {
-      const writable = this.makeWritablePage(node.pages, keepPages - 1, lastPageCow)
-      writable.bytes.fill(0, tailOffset)
-    }
+    shrinkNodeSparsePages(node.pages, this.budget, nextSize, (cow) => this.releaseCowPage(cow))
   }
 
   private releaseNodeMemory(node: TmpInode): void {
     this.invalidateSharedRevisionPages(node)
-    for (const cow of node.pages.values()) {
-      this.releaseCowPage(cow)
-    }
-    node.pages.clear()
-    const linkBytes = node.symlinkTarget ? node.symlinkTarget.byteLength : 0
-    let entryBytes = 0
-    for (const entry of node.entries.values()) {
-      entryBytes += ENTRY_OVERHEAD_BYTES + entry.name.byteLength
-    }
-    node.entries.clear()
-    node.sortedEntries.length = 0
-    this.budget.release(INODE_OVERHEAD_BYTES + linkBytes + entryBytes)
+    releaseTmpfsNodeStorage(node, this.budget, INODE_OVERHEAD_BYTES, ENTRY_OVERHEAD_BYTES, (cow) =>
+      this.releaseCowPage(cow),
+    )
   }
 
   private requireInode(inode: InodeId): TmpInode {
@@ -1567,25 +1621,6 @@ export class TmpfsDriver implements FilesystemDriver {
   }
 
   private toRecord(node: TmpInode): InodeRecord {
-    return {
-      ino: node.ino,
-      dev: this.devId,
-      kind: node.kind,
-      mode: node.mode,
-      uid: node.uid,
-      gid: node.gid,
-      nlink: node.nlink,
-      size: node.size,
-      blocks: BigInt(node.pages.size * (BLOCK_SIZE / 512)),
-      atimeNs: node.atimeNs,
-      mtimeNs: node.mtimeNs,
-      ctimeNs: node.ctimeNs,
-      fileIdentity: node.fileIdentity,
-      contentVersion: this.formatContentVersion(node.contentSeq),
-      metadataVersion: this.formatMetadataVersion(node.metadataSeq),
-      dirRevision: node.dirRevision,
-      inodeSealed: node.inodeSealed,
-      treeSealed: node.treeSealed,
-    }
+    return buildTmpInodeRecord(node, this.devId, this.incarnationPrefix)
   }
 }

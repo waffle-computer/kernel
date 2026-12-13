@@ -500,6 +500,7 @@ test("a database listing that rejects still mounts a published workspace", async
     "/run",
     "/proc",
     "/dev",
+    "/dev/shm",
   ])
   expect(await named.readText("/kept.txt")).toBe("kept")
 })

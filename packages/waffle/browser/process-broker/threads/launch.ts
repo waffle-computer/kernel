@@ -298,6 +298,7 @@ function publishThreadImage(
     socketLane: host.socketLanes.connectionOf(record.socketLane),
     parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
     sharedMemory: record.alias.transfer().memory,
+    threaded: true,
     threadEntry: { tid: record.tid, startArg, rooted },
   }
   const operations = host.enrollOperations(main, record.tid)

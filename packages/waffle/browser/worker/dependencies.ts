@@ -1,8 +1,21 @@
 import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
-import { WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
+import { WasiThreads, WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import type { RuntimeWorkerRequest } from "./contracts.js"
 import type { SupervisedWaitImage } from "./supervised-waits.js"
+
+/**
+ * Whether this Worker runs a threaded process image (as opposed to an ordinary process or a
+ * non-threaded shared-memory image). Prefer the broker's explicit flag when present.
+ */
+export function isThreadedWorkerRequest(req: RuntimeWorkerRequest): boolean {
+  if (req.threaded !== undefined) return req.threaded
+  if (req.threadEntry !== undefined) return true
+  if (req.sharedMemory === undefined) return false
+  return WebAssembly.Module.imports(req.module).some(
+    (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
+  )
+}
 
 /** Lifetime handshake and process modules started during `preloadThread` and consumed by bootstrap. */
 let preloadedLifetime: Promise<void> | undefined
@@ -39,7 +52,7 @@ export function requestedProcessModules(
   const preloaded = preloadedModules
   preloadedModules = undefined
   if (!req.runtimeProcess) return null
-  if (preloaded && req.sharedMemory !== undefined && !loadClient) return preloaded
+  if (preloaded && isThreadedWorkerRequest(req) && !loadClient) return preloaded
   return loadProcessModules(req, loadClient)
 }
 /**
@@ -69,7 +82,7 @@ function loadProcessModules(
   loadClient = () => import("../../proc/worker-client.js"),
 ) {
   if (!req.runtimeProcess) return null
-  return loadProcessModulesFor(req.sharedMemory !== undefined, loadClient)
+  return loadProcessModulesFor(isThreadedWorkerRequest(req), loadClient)
 }
 
 /**

@@ -7,7 +7,12 @@ import {
   WasmSection,
 } from "./wasm-format.ts"
 import { decodeWasmLimits, type WasmLimits } from "./limits.ts"
-import { pages, THREAD_MAX_MEMORY_PAGES, type WasmPages } from "./platform.js"
+import {
+  pages,
+  PROGRAM_MAX_MEMORY_PAGES,
+  THREAD_MAX_MEMORY_PAGES,
+  type WasmPages,
+} from "./platform.js"
 import { SharedMemoryAdmissionError, SharedMemoryRefusalKind } from "./shared-memory-refusal.js"
 
 export { decodeWasmLimits, type WasmLimits }
@@ -158,17 +163,43 @@ export interface ThreadModuleDeclaration {
   readonly actualMaximumPages: WasmPages
   readonly sourceMaximumPages: WasmPages
 }
+export interface SharedMemoryModuleDeclaration extends ThreadModuleDeclaration {
+  readonly threaded: boolean
+}
 const threadDeclarations = new WeakMap<WebAssembly.Module, ThreadModuleDeclaration>()
+const sharedMemoryDeclarations = new WeakMap<WebAssembly.Module, SharedMemoryModuleDeclaration>()
 export function declareThreadModule(
   module: WebAssembly.Module,
   declaration: ThreadModuleDeclaration,
 ): void {
   threadDeclarations.set(module, declaration)
+  sharedMemoryDeclarations.set(module, Object.freeze({ ...declaration, threaded: true }))
 }
 export function threadModuleDeclaration(
   module: WebAssembly.Module,
 ): ThreadModuleDeclaration | undefined {
   return threadDeclarations.get(module)
+}
+export function declareSharedMemoryModule(
+  module: WebAssembly.Module,
+  declaration: SharedMemoryModuleDeclaration,
+): void {
+  sharedMemoryDeclarations.set(module, declaration)
+  if (declaration.threaded) {
+    threadDeclarations.set(
+      module,
+      Object.freeze({
+        initialPages: declaration.initialPages,
+        actualMaximumPages: declaration.actualMaximumPages,
+        sourceMaximumPages: declaration.sourceMaximumPages,
+      }),
+    )
+  }
+}
+export function sharedMemoryModuleDeclaration(
+  module: WebAssembly.Module,
+): SharedMemoryModuleDeclaration | undefined {
+  return sharedMemoryDeclarations.get(module)
 }
 type Signature = { parameters: number[]; results: number[] }
 type ThreadFunctionImport = { module: string; name: string; type: number }
@@ -266,6 +297,64 @@ export function inspectThreadSource(data: Uint8Array): ThreadModuleDeclaration |
     initialPages: declaration.initialPages,
     actualMaximumPages: maximum,
     sourceMaximumPages: declaration.maximumPages,
+  })
+}
+
+/**
+ * Source-only admission for any module that imports one bounded shared `env.memory`:
+ * - Threaded images (`wasi.thread-spawn` + `wasi_thread_start`) remain capped at 512 pages (32 MiB).
+ * - Non-threaded shared-memory images (without `wasi.thread-spawn` or `wasi_thread_start`) are
+ *   capped at `PROGRAM_MAX_MEMORY_PAGES` (256 MiB) or their smaller declared maximum.
+ */
+export function inspectSharedMemorySource(
+  data: Uint8Array,
+): SharedMemoryModuleDeclaration | undefined {
+  const sections = threadSections(data)
+  if (!sections) return undefined
+  const imported = threadImports(sections.get(WasmSection.Import))
+  if (!imported) return undefined
+  const { functions, memories } = imported
+  if (functions.some(isThreadSpawn)) {
+    const threaded = inspectThreadSource(data)
+    return threaded ? Object.freeze({ ...threaded, threaded: true }) : undefined
+  }
+  if (!memories.some((entry) => entry.declaration.kind === "shared")) return undefined
+  return inspectNonThreadedSharedMemory(sections, functions, memories)
+}
+
+function inspectNonThreadedSharedMemory(
+  sections: Map<number, Uint8Array>,
+  functions: readonly ThreadFunctionImport[],
+  memories: readonly { module: string; name: string; declaration: MemoryDeclaration }[],
+): SharedMemoryModuleDeclaration {
+  const fail = (): never => {
+    throw new WebAssembly.CompileError(
+      "Unsupported non-threaded shared-memory Preview 1 source shape or signature",
+    )
+  }
+  const importedMemory = memories[0]
+  if (
+    memories.length !== 1 ||
+    !importedMemory ||
+    importedMemory.module !== WasmImportModule.Env ||
+    importedMemory.name !== WASM_MEMORY_NAME ||
+    importedMemory.declaration.kind !== "shared" ||
+    sections.has(WasmSection.Memory)
+  ) {
+    fail()
+  }
+  const { exported } = commandSignatures(sections, functions)
+  if (!matchesSignature(exported.get("_start"), [], [])) fail()
+  if (exported.has("wasi_thread_start")) fail()
+  const declaration = importedMemory!.declaration
+  if (declaration.kind !== "shared") return fail()
+  const maximum = pages(Math.min(PROGRAM_MAX_MEMORY_PAGES, declaration.maximumPages))
+  if (declaration.initialPages > maximum) fail()
+  return Object.freeze({
+    initialPages: declaration.initialPages,
+    actualMaximumPages: maximum,
+    sourceMaximumPages: declaration.maximumPages,
+    threaded: false,
   })
 }
 

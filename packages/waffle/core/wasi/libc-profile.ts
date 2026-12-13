@@ -6,6 +6,14 @@ import type { FileStat } from "../filesystem.js"
 import type { Descriptor } from "../descriptors.js"
 import { pathByteLength, writePathBytes } from "../path-bytes.js"
 import {
+  MEMFD_KNOWN_FLAGS,
+  MEMFD_NAME_MAX,
+  MEMFD_WASI_RIGHTS,
+  MemfdFlag,
+  MMAP_SHARED_PAGE_MASK,
+} from "./memfd-seals.js"
+import { ENODEV } from "../control/errno.js"
+import {
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_READ,
   RIGHT_FD_READDIR,
@@ -193,6 +201,98 @@ function cwdGetcwd(state: WasiState, buf: number, capacity: number, used: number
   return writeCwd(state.memory, () => getcwd.call(state.opts.fs), buf, capacity, used)
 }
 
+function runtimeMemfdCreate(
+  state: WasiState,
+  namePtr: number,
+  nameLen: number,
+  flags: number,
+  outFdPtr: number,
+): number {
+  const memfdCreate = state.opts.fs.memfdCreate
+  if (!memfdCreate) return ENOSYS
+  namePtr >>>= 0
+  nameLen >>>= 0
+  flags >>>= 0
+  outFdPtr >>>= 0
+  if ((flags & ~MEMFD_KNOWN_FLAGS) !== 0 || nameLen > MEMFD_NAME_MAX) return EINVAL
+  const mem = state.memory.bytes()
+  if (namePtr + nameLen > mem.length || outFdPtr + Uint32Array.BYTES_PER_ELEMENT > mem.length) {
+    return EFAULT
+  }
+  const nameCopy = new Uint8Array(mem.subarray(namePtr, namePtr + nameLen))
+  const handle = memfdCreate.call(state.opts.fs, nameCopy, flags, MEMFD_WASI_RIGHTS)
+  if (typeof handle === "object") return handle.error
+  const cloexec = (flags & MemfdFlag.CLOEXEC) !== 0
+  const fd = state.descriptors.openGranted(
+    { kind: NodeKinds.FILE, handle, append: false, fdflags: 0 },
+    { base: MEMFD_WASI_RIGHTS, inheriting: 0n, cloexec },
+    () => state.opts.fs.release(handle),
+  )
+  if (fd < 0) {
+    state.opts.fs.release(handle)
+    return -fd
+  }
+  state.memory.view().setUint32(outFdPtr, fd >>> 0, true)
+  return SUCCESS
+}
+
+function runtimeFdGetSeals(state: WasiState, fd: number, outSealsPtr: number): number {
+  const fdGetSeals = state.opts.fs.fdGetSeals
+  if (!fdGetSeals) return ENOSYS
+  outSealsPtr >>>= 0
+  if (outSealsPtr + Uint32Array.BYTES_PER_ELEMENT > state.memory.bytes().length) return EFAULT
+  const entry = state.descriptors.get(fd >>> 0)
+  if (!entry) return EBADF
+  if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
+  const result = fdGetSeals.call(state.opts.fs, entry.resource.handle)
+  if (typeof result === "object") return result.error
+  state.memory.view().setUint32(outSealsPtr, result >>> 0, true)
+  return SUCCESS
+}
+
+function runtimeFdAddSeals(state: WasiState, fd: number, seals: number): number {
+  const fdAddSeals = state.opts.fs.fdAddSeals
+  if (!fdAddSeals) return ENOSYS
+  const entry = state.descriptors.get(fd >>> 0)
+  if (!entry) return EBADF
+  if (entry.resource.kind !== NodeKinds.FILE) return EINVAL
+  return fdAddSeals.call(state.opts.fs, entry.resource.handle, seals >>> 0)
+}
+
+function runtimeMmapSharedAttach(
+  state: WasiState,
+  fd: number,
+  addr: number,
+  length: number,
+  offset: bigint,
+  outIdPtr: number,
+): number {
+  const attach = state.opts.fs.mmapSharedAttach
+  if (!attach) return ENOSYS
+  addr >>>= 0
+  length >>>= 0
+  outIdPtr >>>= 0
+  const memLen = state.memory.bytes().length
+  if (outIdPtr + Uint32Array.BYTES_PER_ELEMENT > memLen) return EFAULT
+  if (offset !== 0n || length === 0) return EINVAL
+  if ((addr & MMAP_SHARED_PAGE_MASK) !== 0 || (length & MMAP_SHARED_PAGE_MASK) !== 0) return EINVAL
+  if (addr + length > memLen) return EINVAL
+  const entry = state.descriptors.get(fd >>> 0)
+  if (!entry) return EBADF
+  if (entry.resource.kind !== NodeKinds.FILE) return ENODEV
+  if ((entry.rightsBase & RIGHT_FD_WRITE) === 0n) return EACCES
+  const result = attach.call(state.opts.fs, entry.resource.handle, addr, length, offset)
+  if (typeof result === "object") return result.error
+  state.memory.view().setUint32(outIdPtr, result >>> 0, true)
+  return SUCCESS
+}
+
+function runtimeMmapSharedDetach(state: WasiState, mappingId: number): number {
+  const detach = state.opts.fs.mmapSharedDetach
+  if (!detach) return ENOSYS
+  return detach.call(state.opts.fs, mappingId >>> 0)
+}
+
 /** Serve the libc profile's imports from `wasi`. */
 export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
   const state = wasi.state
@@ -290,5 +390,10 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
     chdir: cwdChdir.bind(null, state),
     fchdir: cwdFchdir.bind(null, state),
     getcwd: cwdGetcwd.bind(null, state),
+    memfd_create: runtimeMemfdCreate.bind(null, state),
+    fd_get_seals: runtimeFdGetSeals.bind(null, state),
+    fd_add_seals: runtimeFdAddSeals.bind(null, state),
+    mmap_shared_attach: runtimeMmapSharedAttach.bind(null, state),
+    mmap_shared_detach: runtimeMmapSharedDetach.bind(null, state),
   })
 }

@@ -596,6 +596,7 @@ async function isAlreadyAtLeastSize(
     throw new VfsErrnoError(Errno.EINVAL, "Not a regular file")
   }
   assertUnsealedForContent(current)
+  shared.mount.driver.assertWriteUnsealed?.(shared.inode)
   if (size < 0n) throw new VfsErrnoError(Errno.EINVAL, "Negative file size")
   if (size > MAX_FILE_SIZE) throw new VfsErrnoError(Errno.EFBIG, "File size exceeds maximum")
   return size <= current.size

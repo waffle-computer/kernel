@@ -14,7 +14,9 @@ Safari, especially on iOS, reserves the whole `maxByteLength` of a growable `Sha
 
 On WebKit a terminated Worker still parked in an untimed native wait can keep shared backing reserved. [Memory groups](memory-groups.md#lifetime-and-physical-stop) describes the provider futex teardown boundary and its limits.
 
-The filesystem follows it and has no growable shared backing. Each guest process or thread talks to the VFS kernel worker through one fixed 69,632-byte lane: 4 KiB of control words and a 64 KiB payload area. File data stays in the kernel worker's own memory or in browser storage. The exception is a `/run` file that a guest maps with `MAP_SHARED`, which the kernel moves into a shared region of the file's current size.
+The filesystem follows it and has no growable shared backing. Each guest process or thread talks to the VFS kernel worker through one fixed 69,632-byte lane: 4 KiB of control words and a 64 KiB payload area. File data stays in the kernel worker's own memory or in browser storage.
+
+A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memory` (capped at `PROGRAM_MAX_MEMORY_BYTES`, 256 MiB, or its smaller declared maximum; threaded images keep their 32 MiB ceiling). Its full declared maximum is charged before construction. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
 
 ## Explicit bounded declarations
 

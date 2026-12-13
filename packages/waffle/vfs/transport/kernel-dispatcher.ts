@@ -99,6 +99,7 @@ import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover } from "./release-handover.js"
+import { SharedMappingManager, type SharedMappingHost } from "../shared-mappings.js"
 
 export interface KernelDispatcherOptions {
   readonly maxFusedReadBytes?: number
@@ -118,6 +119,8 @@ export interface KernelDispatcherOptions {
   readonly onWatchWake?: (laneId: number) => void
   /** The endpoint relay `ENDPOINT_IO` uses, loaded on first use; without it the opcode is refused. */
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
+  /** Host bridge for acquiring and detaching guest shared `WebAssembly.Memory` for `MAP_SHARED`. */
+  readonly sharedMappingHost?: SharedMappingHost
 }
 
 export interface AttachLaneOptions {
@@ -148,6 +151,8 @@ type FrameSendOutcome = "acked_continue" | "acked_stop" | "retracted"
  */
 export class VfsKernelDispatcher {
   readonly processTable: FsContextTable
+  readonly sharedMappings: SharedMappingManager
+  private readonly deferredProducerRetire = new Set<ContextKey>()
   private readonly attached = new Map<number, AttachedLaneState>()
   /** Replacement attachments waiting for an earlier attachment's task on the same lane to settle. */
   private readonly pendingAttach = new Map<number, AttachedLaneState>()
@@ -196,6 +201,7 @@ export class VfsKernelDispatcher {
         options.doorbellRecheckMs === undefined ? DOORBELL_RECHECK_MS : options.doorbellRecheckMs,
       )
     this.wasiExt = new WasiExtRegistry((ctrl) => this.handleWatchNotify(ctrl))
+    this.sharedMappings = new SharedMappingManager(engine, options.sharedMappingHost)
     this.processTable =
       options.processTable ??
       new FsContextTable(engine, this.pinRegistry ? { pinRegistry: this.pinRegistry } : undefined)
@@ -221,6 +227,9 @@ export class VfsKernelDispatcher {
     this.unsubProcessExit = this.processTable.onProcessExit((contextKey, generation) => {
       this.wasiExt.closeProcessWatches(contextKey)
       this.releaseRetainedPinsForProcess(contextKey, generation)
+      if (!this.deferredProducerRetire.has(contextKey)) {
+        void this.sharedMappings.retireProducer(contextKey).catch(() => {})
+      }
       const lanes = Array.from(this.attached.values()).concat(
         Array.from(this.pendingAttach.values()),
       )
@@ -632,10 +641,22 @@ export class VfsKernelDispatcher {
     return this.terminated
   }
 
+  /** Defer `MAP_SHARED` copy-out on exit until `detachProducerMemory` runs after physical Worker stop. */
+  deferProducerRetire(contextKey: ContextKey): void {
+    this.deferredProducerRetire.add(contextKey)
+  }
+
+  /** Retire `contextKey`'s `MAP_SHARED` mappings and drop its `WebAssembly.Memory` reference. */
+  async detachProducerMemory(contextKey: ContextKey): Promise<void> {
+    this.deferredProducerRetire.delete(contextKey)
+    await this.sharedMappings.retireProducer(contextKey)
+  }
+
   private async exitAndDrain(): Promise<void> {
     // Wake guests and close descriptors first so parked PTY reads can finish.
     this.retireAllLanes(true)
     await this.wasiExt.closeAll().catch(() => {})
+    await this.sharedMappings.disposeAll().catch(() => {})
     try {
       await this.processTable.exitAll()
     } finally {
@@ -968,6 +989,7 @@ export class VfsKernelDispatcher {
           () => this.supervisor.bumpNamespaceEpoch(),
           state.descriptors,
           this.relayEndpoints,
+          this.sharedMappings,
         )
         const handled =
           (await dispatchPhase2Op(host, state.activeContextKey, req, signal)) ||

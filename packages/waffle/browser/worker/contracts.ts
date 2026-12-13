@@ -111,10 +111,12 @@ export interface RuntimeWorkerRequest {
   /** Broker-owned memory group membership. Its PIE image links into the shared group memory. */
   memoryGroup?: MemoryGroupMemberRequest
   /**
-   * A threaded process's shared memory, this image's alias of the process backing. The module
-   * imports it as `env.memory`; every image of the process maps the same one.
+   * A process's shared memory, this image's alias of the process backing (for either a threaded
+   * image or a non-threaded shared-memory image). The module imports it as `env.memory`.
    */
   sharedMemory?: WebAssembly.Memory
+  /** True only for a threaded process image (`wasi.thread-spawn` / `wasi_thread_start`). */
+  readonly threaded?: boolean
   /**
    * Present for a secondary thread image: it enters `wasi_thread_start(tid, startArg)` instead of
    * `_start`, once the owner answered its spawn.

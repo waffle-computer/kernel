@@ -625,6 +625,9 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           onWatchWake: (listener) => filesystem.onWatchWake(listener),
           onOwnerLost: (listener) => filesystem.onOwnerLost(listener),
           contextForLane: (laneId) => filesystem.contextForLane(laneId),
+          registerSharedGuestMemory: (contextKey, memory, backing) =>
+            filesystem.producerMemories.register(contextKey, memory, backing),
+          detachProducerMemory: (contextKey) => filesystem.producerMemories.detach(contextKey),
           serveKernelEndpoints: (server) => filesystem.serveKernelEndpoints(server),
         },
         identities,

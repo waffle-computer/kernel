@@ -51,6 +51,7 @@ import {
   type InstalledSocketFd,
   isCellEvent,
   isPipeRingEvent,
+  isProducerMemoryEvent,
   isTerminalEvent,
   type KernelWorkerInitConfig,
   type KernelWorkerInitResult,
@@ -77,6 +78,12 @@ import {
 } from "./protocol.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { postSendsOrThrows } from "../../core/worker-post.js"
+import type { ReadRectsRequest } from "../read-rects.js"
+import {
+  handleProducerMemoryEvent,
+  openReadRectsChannel,
+  type ProducerMemoryHandler,
+} from "./host-client-shared.js"
 
 type MountMutation = DistributiveOmit<
   Extract<
@@ -157,6 +164,7 @@ export class VfsWorkerHostClient {
   private readonly lastFdClosedListeners = new Set<SocketDropListener>()
   private readonly lastRefDropListeners = new Set<SocketDropListener>()
   private endpointServer: KernelEndpointServer | undefined
+  private producerMemoryHandler: ProducerMemoryHandler | undefined
   /** Each pipe's last event still being served (`inPipeOrder`). */
   private readonly pipeEvents = new Map<string, Promise<void>>()
   private readonly watchWakeListeners = new Set<(laneId: number) => void>()
@@ -350,6 +358,17 @@ export class VfsWorkerHostClient {
     if (isTerminalEvent(data)) {
       const server = this.endpointServer
       if (server) isolate(() => server.terminalReleased(data.endpointId, data.installer))
+      return
+    }
+    if (isProducerMemoryEvent(data)) {
+      handleProducerMemoryEvent(
+        data,
+        this.producerMemoryHandler,
+        () => !this.disposed && !this.fatal,
+        (request, value) =>
+          this.call({ type: KernelRequestType.ANSWER_PAGE_REQUEST, request, value }),
+        isolate,
+      )
       return
     }
     if (data.type === "watch-wake") {
@@ -766,12 +785,54 @@ export class VfsWorkerHostClient {
     }) as Promise<void>
   }
 
-  exitProcess(contextKey: ContextKey, retiresChildContextKey?: ContextKey): Promise<void> {
+  setProducerMemoryHandler(handler: ProducerMemoryHandler): void {
+    this.producerMemoryHandler = handler
+  }
+
+  exitProcess(
+    contextKey: ContextKey,
+    retiresChildContextKey?: ContextKey,
+    options?: { readonly keepProducerMemory?: boolean },
+  ): Promise<void> {
     return this.call({
       type: KernelRequestType.EXIT_PROCESS,
       contextKey,
       ...(retiresChildContextKey !== undefined ? { retiresChildContextKey } : {}),
+      ...(options?.keepProducerMemory ? { keepProducerMemory: true } : {}),
     }) as Promise<void>
+  }
+
+  detachProducerMemory(contextKey: ContextKey): Promise<void> {
+    return this.call({
+      type: KernelRequestType.DETACH_PRODUCER_MEMORY,
+      contextKey,
+    }) as Promise<void>
+  }
+
+  openReadFileHandle(path: string): Promise<number> {
+    return this.call({ type: KernelRequestType.OPEN_READ_FILE_HANDLE, path }) as Promise<number>
+  }
+
+  retainReadFileHandle(contextKey: ContextKey, fd: number): Promise<number> {
+    return this.call({
+      type: KernelRequestType.RETAIN_READ_FILE_HANDLE,
+      contextKey,
+      fd,
+    }) as Promise<number>
+  }
+
+  closeReadFileHandle(handle: number): Promise<void> {
+    return this.call({ type: KernelRequestType.CLOSE_READ_FILE_HANDLE, handle }) as Promise<void>
+  }
+
+  readRects(request: ReadRectsRequest): Promise<ArrayBuffer> {
+    return this.call({ type: KernelRequestType.READ_RECTS, request }) as Promise<ArrayBuffer>
+  }
+
+  openReadRectsPort(): Promise<MessagePort> {
+    return openReadRectsChannel((port) =>
+      this.call({ type: KernelRequestType.OPEN_READ_RECTS_PORT, port }, [port]),
+    )
   }
 
   reserveExec(

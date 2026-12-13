@@ -126,12 +126,18 @@ export interface WasiGuestVerification {
   readonly profile?: ProfileVerification
   /**
    * The triple the guest was linked for; defaults to {@link wasiTarget}. A `wasm32-wasip1` guest
-   * defines its one unshared capped memory. A `wasm32-wasip1-threads` guest imports one shared
-   * capped `env.memory`, defines none, imports `wasi.thread-spawn` and exports `wasi_thread_start`.
+   * defines its one unshared capped memory, unless `sharedMemory: true`, in which case it imports
+   * one shared capped `env.memory`, defines none, and neither imports `wasi.thread-spawn` nor
+   * exports `wasi_thread_start`. A `wasm32-wasip1-threads` guest imports one shared capped
+   * `env.memory`, defines none, imports `wasi.thread-spawn` and exports `wasi_thread_start`.
    */
   readonly target?: WasiTarget
   /** Exact maximum on imported shared memory, in Wasm pages. Defaults to the program ceiling. */
   readonly threadMaximumPages?: number
+  /** Verify the non-threaded shared-memory `wasm32-wasip1` profile (imported shared `env.memory`). */
+  readonly sharedMemory?: boolean
+  /** Exact maximum on non-threaded imported shared memory, in Wasm pages. Defaults to the program ceiling. */
+  readonly sharedMemoryMaximumPages?: number
   /**
    * Function imports, as `module.name`, that the artifact's contract needs in the final link.
    * The linker strips hooks a program never calls, so only the artifact can say which must stay.
@@ -1039,28 +1045,80 @@ function verifyThreadedMemory(
   )
 }
 
+/** The non-threaded shared-memory shape: one imported shared `env.memory`, no thread imports/exports. */
+function verifySharedMemory(
+  path: string,
+  bytes: Uint8Array,
+  module: WebAssembly.Module,
+  maximum: number,
+) {
+  const { imported, defined } = memoryLimits(bytes)
+  assert.equal(defined.length, 0, `${path}: shared-memory guest must not define a memory`)
+  const memories = WebAssembly.Module.imports(module).filter(
+    (entry) => entry.kind === WasmJsKind.Memory,
+  )
+  assert.deepEqual(
+    memories.map((entry) => `${entry.module}.${entry.name}`),
+    [`${WasmImportModule.Env}.${WASM_MEMORY_NAME}`],
+    `${path}: shared-memory guest must import one env.memory`,
+  )
+  const [memory] = imported
+  assert.ok(memory, `${path}: shared-memory guest must import one env.memory`)
+  assert.equal(
+    memory.flags,
+    MemoryLimitsFlag.HasMaximum | MemoryLimitsFlag.Shared,
+    `${path}: shared-memory guest memory must be shared with a maximum`,
+  )
+  assert.equal(memory.maximum, maximum, `${path}: guest memory cap changed`)
+  assert.ok(
+    !WebAssembly.Module.imports(module).some(
+      (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
+    ),
+    `${path}: non-threaded shared-memory guest must not import ${WasiThreads.Module}.${WasiThreads.Spawn}`,
+  )
+  assert.ok(
+    !WebAssembly.Module.exports(module).some(
+      (entry) => entry.kind === WasmJsKind.Function && entry.name === WasiThreads.Start,
+    ),
+    `${path}: non-threaded shared-memory guest must not export ${WasiThreads.Start}`,
+  )
+}
+
 function verifyProgramMemory(
   path: string,
   bytes: Uint8Array,
   module: WebAssembly.Module,
   options: WasiGuestVerification,
 ) {
-  if (options.target !== WASI_THREADS_TARGET) {
-    assert.equal(
-      options.threadMaximumPages,
-      undefined,
-      "threadMaximumPages requires a threads target",
+  if (options.target === WASI_THREADS_TARGET) {
+    assert.ok(
+      !options.sharedMemory && options.sharedMemoryMaximumPages === undefined,
+      "sharedMemory options apply only to non-threaded wasm32-wasip1 guests",
     )
-    verifyCappedMemory(path, bytes)
-    return "256 MiB cap"
+    const maximum = options.threadMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
+    assert.ok(
+      Number.isSafeInteger(maximum) && maximum > 0 && maximum <= PROGRAM_MAX_MEMORY_PAGES,
+      `${path}: invalid threaded cap ${maximum}`,
+    )
+    verifyThreadedMemory(path, bytes, module, maximum)
+    return `shared ${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
   }
-  const maximum = options.threadMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
-  assert.ok(
-    Number.isSafeInteger(maximum) && maximum > 0 && maximum <= PROGRAM_MAX_MEMORY_PAGES,
-    `${path}: invalid threaded cap ${maximum}`,
+  assert.equal(
+    options.threadMaximumPages,
+    undefined,
+    "threadMaximumPages requires a threads target",
   )
-  verifyThreadedMemory(path, bytes, module, maximum)
-  return `shared ${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
+  if (options.sharedMemory || options.sharedMemoryMaximumPages !== undefined) {
+    const maximum = options.sharedMemoryMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
+    assert.ok(
+      Number.isSafeInteger(maximum) && maximum > 0 && maximum <= PROGRAM_MAX_MEMORY_PAGES,
+      `${path}: invalid shared-memory cap ${maximum}`,
+    )
+    verifySharedMemory(path, bytes, module, maximum)
+    return `shared ${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
+  }
+  verifyCappedMemory(path, bytes)
+  return "256 MiB cap"
 }
 
 // Source tools live in tools/, packaged tools in [dist/]tooling/program/.
@@ -1115,6 +1173,11 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "fchdir",
   CWD_ROUTE_IMPORT,
   "getcwd",
+  "memfd_create",
+  "fd_get_seals",
+  "fd_add_seals",
+  "mmap_shared_attach",
+  "mmap_shared_detach",
 ])
 
 const retiredRuntimeFsImports: ReadonlySet<string> = new Set([
