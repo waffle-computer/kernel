@@ -87,14 +87,15 @@ async function runHostInteractiveScenario(options: TtyRunOptions): Promise<numbe
     // 1. Canonical input, echo, raw mode switch, resize + SIGWINCH, raw byte read
     const cmd1 = runtime.spawn(TTY.hostInteractive, [], { terminal: tty })
     await readUntilText(reader, acc, "READY\r\n")
+    expectPositive(tty.write(enc.encode("discard\x15")), "kill edit")
     expectPositive(tty.write(enc.encode("ab_2. \x12")), "reprint word prefix")
     expectPositive(tty.write(enc.encode("\x17hi\x7f\x01\x7f\t\x7fo\n")), "canonical input")
     await readUntilText(reader, acc, "MAPPED\r\n")
     if (
-      !acc.text.includes("ab_2. ^R\r\nab_2. " + "\b \b".repeat(6)) ||
+      !acc.text.includes("discard^U\r\nab_2. ^R\r\nab_2. " + "\b \b".repeat(6)) ||
       !acc.text.includes("ECHO:ho\r\n")
     ) {
-      throw new Error("Incorrect reprint or word erase: " + JSON.stringify(acc.text))
+      throw new Error("Incorrect kill, reprint or word erase: " + JSON.stringify(acc.text))
     }
     expectPositive(tty.write(enc.encode("\n\x7f\n\r")), "canonical data CR")
     await readUntilText(reader, acc, "BYTES\r\n")

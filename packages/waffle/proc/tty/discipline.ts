@@ -524,7 +524,7 @@ export class TtyDiscipline {
       return this.tryCanonErase(b, echo, true)
     }
     if (kill) {
-      return this.tryCanonKill(echo, (lflag & TermiosLFlag.ECHOK) !== 0)
+      return this.tryCanonKill(b, echo)
     }
     if (extended && b === this.termios.cc[TermiosCC.VLNEXT]) {
       return this.tryCanonQuote(echo && (lflag & TermiosLFlag.ECHOCTL) !== 0)
@@ -669,11 +669,14 @@ export class TtyDiscipline {
     return this.isContinuation(b) ? 0 : 1
   }
 
-  private tryCanonKill(echo: boolean, echok: boolean): boolean {
+  private tryCanonKill(key: number, echo: boolean): boolean {
     if (this.canonLine.length === 0) return true
-    if (echo && echok) {
-      if (this.outputExpandedLength(Ascii.LF) > this.outputQueue.space) return false
-      this.emitOutputByteUnchecked(Ascii.LF)
+    if (echo) {
+      // LF expansion is independent of the column after the key.
+      const newline = (this.termios.lflag & TermiosLFlag.ECHOK) !== 0
+      const reserve = newline ? this.outputExpandedLength(Ascii.LF) : 0
+      if (!this.tryEchoByte(key, key === Ascii.LF, false, reserve)) return false
+      if (newline) this.emitOutputByteUnchecked(Ascii.LF)
     }
     this.truncateEdit(0)
     return true
@@ -799,11 +802,11 @@ export class TtyDiscipline {
     this.crEnds.length = kept
   }
 
-  private tryEchoByte(b: number, literalLf = false, startsLine = false): boolean {
+  private tryEchoByte(b: number, literalLf = false, startsLine = false, reserve = 0): boolean {
     const caret =
       (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))
     const needed = caret ? 2 : this.outputExpandedLength(b)
-    if (this.outputQueue.space < needed) return false
+    if (this.outputQueue.space < needed + reserve) return false
     // Capture only on commit, before the first echo can move the cursor.
     if (startsLine) this.canonStartCol = this.outputCol
     if (caret) {
