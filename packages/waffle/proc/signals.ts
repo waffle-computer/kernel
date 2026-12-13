@@ -21,6 +21,7 @@ import {
   type ControlCells,
   TaggedCells,
   controlLoad,
+  packedControl,
   controlStore,
   controlCas,
   controlCasCommitted,
@@ -755,8 +756,10 @@ export function mayHoldPendingSignal(state: ControlCells): boolean {
 }
 function mayHoldTaggedPendingSignal(state: TaggedCells): boolean {
   state.check()
+  const empty = packedControl(state.id, 0)
   for (let signal = 1; signal <= 64; signal++) {
     const word = state.peek(signal)
+    if (word === empty) continue
     if (
       (word & TAGGED_DELIVERABLE_STATE_MASK) === TAGGED_HANDLE &&
       (word & TAGGED_ANY_PENDING) !== 0n

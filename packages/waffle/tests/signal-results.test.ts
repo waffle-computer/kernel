@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { Signal } from "../proc/types.js"
-import { createWorkerProcessTransport, workerProcessDirectoryId } from "../proc/worker-client.js"
+import { claimOutcome } from "../proc/outcome.js"
+import { ProcessExitKind, Signal } from "../proc/types.js"
+import {
+  createWorkerProcessTransport,
+  workerProcessDirectoryId,
+  workerProcessState,
+} from "../proc/worker-client.js"
 import { signalResults } from "./fixtures/signal-results.js"
 
 const pid = 11
@@ -15,7 +20,8 @@ beforeEach(() => {
   const root = createWorkerProcessTransport({ pid, capacity: 4 })
   directoryId = workerProcessDirectoryId(root)
   fixture = signalResults(root)
-  fixture.supervisor.createRoot({ pid })
+  const { signals, job } = workerProcessState(root)
+  fixture.supervisor.createRoot({ pid, job, observation: root, ...signals })
 })
 afterEach(() => fixture.dispose())
 
@@ -114,3 +120,40 @@ test("a rejected root does not release the job hold or lose a sibling's committe
   expect(observations).toEqual([pid])
   expect(wakes).toEqual([[pid, directory]])
 })
+
+for (const removed of [false, true]) {
+  test(`only guest acknowledgement forwards a retirement hook failure (removed=${removed})`, async () => {
+    const { dispatch, supervisor, hooks, job, failures, wakes } = fixture
+    const record = supervisor.get(pid)!
+    const hookError = new Error("retirement hook failed")
+    supervisor.registerRevocation(pid, () => {
+      throw hookError
+    })
+    claimOutcome(record.outcome, { kind: ProcessExitKind.SIGNALED, code: signal })
+    supervisor.observeSignal(pid, signal)
+    expect(failures).toEqual([hookError])
+    if (removed) supervisor.table.remove(pid)
+
+    hooks.publish = async () => ({
+      found: true,
+      delivered: true,
+      pids: [pid, other],
+      fatalPids: [pid],
+    })
+    const publications = await Promise.allSettled([
+      dispatch.kill(pid, signal),
+      dispatch.killJob(job, signal),
+      dispatch.publishProcessSignal(pid, signal, record),
+    ])
+    expect(publications).toEqual([
+      { status: "fulfilled", value: undefined },
+      { status: "fulfilled", value: undefined },
+      { status: "fulfilled", value: true },
+    ])
+    expect(() => dispatch.handleOwnerNotice(directoryId, [pid, other], [pid], signal)).toThrow(
+      hookError,
+    )
+    expect(wakes.filter(([id]) => id === other)).toHaveLength(4)
+    expect(failures).toEqual([hookError])
+  })
+}

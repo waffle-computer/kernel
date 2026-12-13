@@ -2,20 +2,20 @@ import { SignalDispatch } from "../../browser/process-broker/signal-dispatch.js"
 import type { OwnerSignalResult } from "../../browser/process-broker/process-owner.js"
 import { ExecutableRegistry } from "../../proc/registry.js"
 import { ProcessSupervisor } from "../../proc/supervisor.js"
-import { ProcessTable } from "../../proc/table.js"
 import { type WorkerProcessTransport, workerProcessState } from "../../proc/worker-client.js"
 
 /** Hold publication and inject failures through the broker's normal owner and host contracts. */
 export function signalResults(root: WorkerProcessTransport) {
   const roots = new Map([[root.pid, root]])
   const job = workerProcessState(root).job
+  const failures: unknown[] = []
   const supervisor = new ProcessSupervisor({
+    onError: (error) => failures.push(error),
     registry: new ExecutableRegistry(),
     launch() {
       throw new Error("unexpected launch")
     },
   })
-  const failures: unknown[] = []
   const attempted: number[] = []
   const wakes: [number, string][] = []
   const observations: number[] = []
@@ -37,12 +37,13 @@ export function signalResults(root: WorkerProcessTransport) {
     kill: () => {
       throw new Error("unexpected direct delivery")
     },
-    observeSignal: (pid: number) => {
+    observeSignal: (pid: number, signal: number, onFailure?: (error: unknown) => void) => {
       observations.push(pid)
+      supervisor.observeSignal(pid, signal, onFailure)
     },
   }
   const dispatch = new SignalDispatch(
-    { table: new ProcessTable() },
+    { table: supervisor.table },
     {
       entries: () => roots.entries(),
       transports: () => roots.values(),

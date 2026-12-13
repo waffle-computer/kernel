@@ -347,7 +347,9 @@ export class SignalDispatch {
     const delivery = { directoryId, pids, fatalPids }
     this.revokeDelivery(delivery, failures)
     const supervisor = this.host.suspended() ? undefined : this.host.supervisor()
-    if (supervisor) this.observeTargetsSafely(supervisor, pids, signal, failures)
+    // Only the guest acknowledgement also reports failures already recorded during retirement.
+    if (supervisor)
+      this.observeTargetsSafely(supervisor, pids, signal, failures, (error) => failures.push(error))
     this.runOptional(() => this.host.wake())
     if (!this.host.suspended()) this.runOptional(() => this.host.pumpAndWatch())
     this.wakeDelivery(delivery)
@@ -382,25 +384,25 @@ export class SignalDispatch {
     pids: Iterable<number>,
     signal: number,
     failures: unknown[],
+    onRevocationFailure?: (error: unknown) => void,
   ): void {
-    const recordFailure = (error: unknown) => failures.push(error)
-    for (const pid of pids) {
+    for (const pid of pids)
       this.runRequired(
-        () => this.observeTargetSafely(supervisor, pid, signal, recordFailure),
+        () => this.observeTarget(supervisor, pid, signal, onRevocationFailure),
         failures,
       )
-    }
   }
-  private observeTargetSafely(
+  private observeTarget(
     supervisor: SignalSupervisor,
     pid: number,
     signal: number,
-    onFailure: (error: unknown) => void,
+    onFailure?: (error: unknown) => void,
   ): void {
     if (supervisor.get(pid)) {
       supervisor.observeSignal(pid, signal, onFailure)
       return
     }
+    if (!onFailure) return
     const removed = this.removedRevocationFailures.get(pid)
     if (removed) onFailure(removed.error)
   }
