@@ -88,6 +88,8 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "runtime_proc.signal:function",
 ] as const
 const linkFlags = [
+  // Keep the raw link identical even when Clang can find Binaryen on PATH.
+  "--no-wasm-opt",
   "-Wl,--import-memory",
   "-Wl,--shared-memory",
   `-Wl,--initial-memory=${initialPages * 65536}`,

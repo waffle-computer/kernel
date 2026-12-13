@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { delimiter, join } from "node:path"
+import { functionNames } from "../../../tools/program-build-tools.ts"
 import {
   C_THREAD_FIXTURE_RECEIPT,
   C_THREAD_FIXTURE_WASM,
@@ -20,6 +21,7 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
     let output: string
     let second: string
     let native: string
+    let tools: string
     let admitted = false
     // Opt-in, outside the Core job. Each build makes four 120 s compiler launches and the toolchain
     // check four more; the shares below cover them, and each Bun cap adds headroom on top.
@@ -33,19 +35,30 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
       native = join(root, "native-threads")
       for (const path of [output, second, native])
         if (existsSync(path)) throw new Error(`test output already exists: ${path}`)
+      mkdirSync(root, { recursive: true })
+      tools = mkdtempSync(join(root, "implicit-optimizer-"))
       admitted = true
     })
     afterAll(async () => {
       if (!admitted) return
-      for (const path of [output, second, native]) await budget.removeScratch(path)
+      for (const path of [output, second, native, tools]) await budget.removeScratch(path)
     }, 60_000)
 
-    test("the Waffle threads sysroot builds deterministic C thread bytes and receipt", async () => {
+    test("the raw C thread link and receipt are independent of wasm-opt on PATH", async () => {
       const run = budget.child("deterministic builds", 1_080_000)
       await run.operation(1_080_000, async (signal) => {
         await buildCThreadFixtureForTest(output, signal)
-        await buildCThreadFixtureForTest(second, signal)
       })
+      // Any implicit second optimization must fail, even if it would happen to keep the imports.
+      const trap = join(tools, "wasm-opt")
+      writeFileSync(trap, "#!/bin/sh\necho unexpected wasm-opt >&2\nexit 1\n", { mode: 0o755 })
+      const builder = fileURLToPath(new URL("./build-c-thread-fixture.ts", import.meta.url))
+      const path = [tools, process.env.PATH].join(delimiter)
+      const result = await run.run([process.execPath, builder, second], {
+        env: { ...process.env, PATH: path },
+        limitMs: 1_080_000,
+      })
+      expect(result.exitCode, result.stderr).toBe(0)
       const firstWasm = readFileSync(join(output, C_THREAD_FIXTURE_WASM))
       const firstReceipt = readFileSync(join(output, C_THREAD_FIXTURE_RECEIPT))
       expect(readFileSync(join(second, C_THREAD_FIXTURE_WASM))).toEqual(firstWasm)
@@ -54,15 +67,24 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
       expect(inspected.sharedMemory).toEqual({ minimum: 17, maximum: 16384, shared: true })
       expect(inspected.hasThreadSpawn).toBe(true)
       expect(inspected.hasThreadStart).toBe(true)
+      expect(
+        functionNames(new WebAssembly.Module(new Uint8Array(firstWasm))).has("wasi_thread_start"),
+      ).toBe(true)
       expect(inspected.fixed32MiBImportCompatible).toBe(true)
       expect(
         inspected.imports.map((entry) => `${entry.module}.${entry.name}:${entry.kind}`),
       ).toEqual(Array.from(C_THREAD_FIXTURE_IMPORTS))
       const receipt = JSON.parse(firstReceipt.toString()) as {
-        contract: { sysroot: { tag: string; target: string } }
+        contract: {
+          sysroot: { tag: string; target: string }
+          linkFlags: string[]
+          compileFlags: string[]
+        }
         sysroot: { files: { path: string }[] }
       }
       expect(receipt.contract.sysroot.target).toBe("wasm32-wasip1-threads")
+      expect(receipt.contract.linkFlags).toContain("--no-wasm-opt")
+      expect(receipt.contract.compileFlags).not.toContain("--no-wasm-opt")
       const linked = receipt.sysroot.files.map((file) => file.path)
       for (const name of [
         "crt1-command.o",
