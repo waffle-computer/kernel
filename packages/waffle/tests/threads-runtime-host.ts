@@ -15,7 +15,12 @@ import { runtimeHostEntries } from "./runtime-host-entries.js"
 const NativeWorker = globalThis.Worker
 
 /** A runtime for a threaded-program page; local runs load the Worker sources directly. */
-export function createThreadRuntime(local: boolean, errors: string[], beforeQuiesce?: () => void) {
+export function createThreadRuntime(
+  local: boolean,
+  errors: string[],
+  beforeQuiesce?: () => void,
+  preview1?: URL,
+) {
   return createRuntime({
     sharedMemory: declareSharedMemoryPlatform({
       kind: "bounded",
@@ -24,9 +29,11 @@ export function createThreadRuntime(local: boolean, errors: string[], beforeQuie
     }),
     workers: {
       fs: local ? new URL("../browser/fs-worker.ts", import.meta.url) : `/${runtimeHostEntries.fs}`,
-      preview1: local
-        ? new URL("../browser/preview1-worker.ts", import.meta.url)
-        : `/${runtimeHostEntries.preview1}`,
+      preview1:
+        preview1 ??
+        (local
+          ? new URL("../browser/preview1-worker.ts", import.meta.url)
+          : `/${runtimeHostEntries.preview1}`),
       // Every Preview 1 image, a threaded process's included, relays its notifications.
       notification: local
         ? new URL("../browser/notification-worker.ts", import.meta.url)

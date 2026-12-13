@@ -1,20 +1,59 @@
+import { startWorkerLifetime, type WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import { WasmImportModule, WasmWaitImport } from "../../memory/wasm-format.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import type { RuntimeWorkerRequest } from "./contracts.js"
 import type { SupervisedWaitImage } from "./supervised-waits.js"
+
+/** Lifetime handshake and process modules started during `preloadThread` and consumed by bootstrap. */
+let preloadedLifetime: Promise<void> | undefined
+let preloadedModules: ReturnType<typeof loadProcessModulesFor> | undefined
+
+/**
+ * Start a spare Worker's lifetime handshake and process-module fetches without awaiting them here
+ * so a failed speculative fetch reaches the accepted bootstrap's own startup error path.
+ */
+export function startPreloadedThread(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  send: (reply: WorkerLifetimeReply) => void,
+  loadModules: (
+    shared: boolean,
+  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+): void {
+  preloadedLifetime = startWorkerLifetime(lifetime, send)
+  preloadedModules = loadModules(true)
+}
+
+export function takeLifetimeReady(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  send: (reply: WorkerLifetimeReply) => void,
+): Promise<void> | undefined {
+  const inherited = preloadedLifetime
+  preloadedLifetime = undefined
+  return startWorkerLifetime(lifetime, send) ?? inherited
+}
+
+export function requestedProcessModules(
+  req: RuntimeWorkerRequest,
+  loadClient?: () => Promise<typeof import("../../proc/worker-client.js")>,
+) {
+  const preloaded = preloadedModules
+  preloadedModules = undefined
+  if (!req.runtimeProcess) return null
+  if (preloaded && req.sharedMemory !== undefined && !loadClient) return preloaded
+  return loadProcessModules(req, loadClient)
+}
 /**
  * The modules a runtime process needs, all requested at once: awaiting them one by one costs a
  * fetch round trip each. All resolve before the synchronous binding step. A restore can then
  * bind the live image inside fork_resume without yielding or re-entering the command.
  */
-export function loadProcessModules(
-  req: RuntimeWorkerRequest,
+export function loadProcessModulesFor(
+  shared: boolean,
   loadClient = () => import("../../proc/worker-client.js"),
 ) {
-  if (!req.runtimeProcess) return null
   const client = loadClient()
   const host = Promise.all([
-    req.sharedMemory ? import("../../proc/tty/relayed.js") : undefined,
+    shared ? import("../../proc/tty/relayed.js") : undefined,
     import("../../proc/filesystem-codec.js"),
     import("../../proc/worker-pipes.js"),
     import("../../proc/abi.js"),
@@ -23,6 +62,14 @@ export function loadProcessModules(
   client.catch(() => {})
   host.catch(() => {})
   return { client, host }
+}
+
+function loadProcessModules(
+  req: RuntimeWorkerRequest,
+  loadClient = () => import("../../proc/worker-client.js"),
+) {
+  if (!req.runtimeProcess) return null
+  return loadProcessModulesFor(req.sharedMemory !== undefined, loadClient)
 }
 
 /**
