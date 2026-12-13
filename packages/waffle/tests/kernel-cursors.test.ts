@@ -39,7 +39,7 @@ function harness(silent = false): Harness {
     events.push(event)
     if (silent || event.type !== CellEventType.REQUEST) return
     const { request, cellId } = event
-    queueMicrotask(() => page.answered(request, cells.get(cellId)))
+    queueMicrotask(() => page.answered(request, { ok: true, value: cells.get(cellId) }))
   }
   const page = new PageRequests(() => emit)
   const cursors = new KernelCells(() => emit, page)

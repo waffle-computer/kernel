@@ -1,3 +1,4 @@
+import { runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { crc32 } from "../vfs/diskfs/crc32.js"
 import type { ExtentDisk } from "../vfs/diskfs/disk.js"
@@ -11,14 +12,19 @@ import {
   unpackPbn,
 } from "../vfs/diskfs/format.js"
 import { IndexedDbExtentDisk } from "../vfs/diskfs/idb-disk.js"
+import { DEFAULT_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
-import { WORKSPACE_CATALOG_NAME, WORKSPACE_CATALOG_STORE } from "../vfs/diskfs/workspace-catalog.js"
+import {
+  type CatalogRow,
+  WORKSPACE_CATALOG_NAME,
+  WORKSPACE_CATALOG_STORE,
+} from "../vfs/diskfs/workspace-catalog.js"
 import { IdbTxMode, workspaceDatabaseName } from "../vfs/diskfs/workspace-database.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
 import { VfsError } from "../vfs/runtime-bridge.js"
-import { BLOCK_SIZE } from "../vfs/types.js"
+import { BLOCK_SIZE, DEFAULT_GUEST_UID, DEFAULT_GUEST_GID } from "../vfs/types.js"
 import { legacyOpfsDirectoryName } from "../vfs/worker/legacy-format.js"
 import { applyDiskRecords, type DiskRecord } from "./indexeddb-disk-records.js"
 import {
@@ -231,17 +237,19 @@ async function withFixtureDisk(
     await use(await IndexedDbExtentDisk.open({ workspaceId: workspace }))
     return
   }
-  const url = new URL(filesystemWorkerURL, location.href)
-  url.hash = "#opfs-io"
-  const worker = new Worker(url, { type: "module" })
-  const { port1, port2 } = new MessageChannel()
+  const owner = runtimeOpfsIoHost.owner({ worker: filesystemWorkerURL })
   try {
-    worker.postMessage({ type: "attach-port", port: port2 }, [port2])
-    await use(await OpfsExtentDisk.open({ port: port1, dirName: workspace, incarnation: 1 }))
+    const lease = await owner.open()
+    await use(
+      await OpfsExtentDisk.open({
+        port: lease.opfsPort,
+        maxHandles: lease.maxHandles,
+        dirName: workspace,
+        incarnation: 1,
+      }),
+    )
   } finally {
-    port1.close()
-    port2.close()
-    worker.terminate()
+    await owner.stop(false)
   }
 }
 
@@ -254,7 +262,13 @@ async function seedSuperblock(
   edit: (view: DataView) => void,
 ): Promise<void> {
   await withFixtureDisk(fixture, async (disk) => {
-    await (await DiskfsDriver.open(disk, { formatIfEmpty: true })).release()
+    await (
+      await DiskfsDriver.open(disk, {
+        formatIfEmpty: true,
+        uid: DEFAULT_GUEST_UID,
+        gid: DEFAULT_GUEST_GID,
+      })
+    ).release()
   })
   await withFixtureDisk(fixture, async (disk) => {
     try {
@@ -960,7 +974,98 @@ function legacyProbeDamageCases(): readonly WorkspaceCase[] {
   }))
 }
 
+/** Mount typed OPFS rows while the public catalog still issues IndexedDB workspaces. */
+async function withOpfsRows(ids: readonly string[], run: () => Promise<void>): Promise<void> {
+  const rows = ids.map((id): CatalogRow => ({
+    state: "active",
+    info: { id, name: id, backend: "opfs", format: "waffle-diskfs-v1", retention: "unknown" },
+  }))
+  await withCatalogStore(IdbTxMode.READWRITE, (store) =>
+    Promise.all(rows.map((row) => idbRequest(store.add(row, row.info.id)))),
+  )
+  try {
+    await run()
+  } finally {
+    await withCatalogStore(IdbTxMode.READWRITE, (store) =>
+      Promise.all(ids.map((id) => idbRequest(store.delete(id)))),
+    )
+  }
+}
+
+const PEER_COUNT = 8
+
+async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Promise<void> {
+  let launches = 0
+  const fs = new SharedFilesystem({
+    worker: () => new Worker(worker, { type: "module" }),
+    opfsIo: () => {
+      launches++
+      return new Worker(new URL("#opfs-io", new URL(worker, location.href)), { type: "module" })
+    },
+  })
+  try {
+    await fs.ready()
+    const mount = (workspace: string) =>
+      fs.mounts.mount({ type: "diskfs", at: `/${workspace}`, workspace, createMountPoint: true })
+    const pair = await Promise.all(ids.slice(0, 2).map(mount))
+    await Promise.all(ids.slice(0, 2).map((id) => fs.writeFileDurable(`/${id}/peer`, "initial")))
+    check(launches === pair.length, "Both mounts must request page workers")
+    await Promise.all(ids.slice(2).map(mount))
+    check(launches === ids.length, "Expected one page worker per OPFS mount")
+    await Promise.all(
+      ids.map((id) => fs.host.writeFile(`/${id}/peer`, textEncoder.encode(id), { durable: false })),
+    )
+    await fs.mounts.unmount(pair[0]!.id)
+    await fs.sync()
+    await mount(ids[0]!)
+    for (const id of ids) check((await fs.readText(`/${id}/peer`)) === id, "A peer write was lost")
+  } finally {
+    await fs.dispose()
+  }
+}
+
 const workspaceCases: readonly WorkspaceCase[] = [
+  {
+    label: "racing catalog mounts with two then eight isolated volumes",
+    workspaces: PEER_COUNT,
+    backends: ["opfs"],
+    async run(_open, _measure, workspace, fixture) {
+      const ids = Array.from({ length: PEER_COUNT }, (_, i) => workspace(i))
+      for (const [i] of ids.entries()) {
+        await withFixtureDisk(fixture(i), async (disk) => {
+          await (
+            await DiskfsDriver.open(disk, {
+              formatIfEmpty: true,
+              uid: DEFAULT_GUEST_UID,
+              gid: DEFAULT_GUEST_GID,
+            })
+          ).release()
+        })
+      }
+      await withOpfsRows(ids, () => mountOpfsPeers(fixture(0).filesystemWorkerURL, ids))
+    },
+  },
+  {
+    label: "full handle pool closes while a peer has a volatile write",
+    workspaces: 2,
+    backends: ["opfs"],
+    async run(open, _measure, _workspace, fixture) {
+      await withFixtureDisk(fixture(0), async (disk) => {
+        for (let extent = 0; extent < DEFAULT_RUNTIME_OPFS_HANDLES - 1; extent++)
+          await disk.provisionExtent(extent)
+        const peer = await open(1)
+        await peer.host.writeFile("/pending", textEncoder.encode("kept"), { durable: false })
+        await disk.close()
+        await peer.sync()
+        await peer.dispose()
+      })
+      const reopened = await open(1)
+      check(
+        (await reopened.readText("/pending")) === "kept",
+        "Closing the full pool lost the peer write",
+      )
+    },
+  },
   ...legacyProbeDamageCases(),
   {
     label: "reports UNSUPPORTED_FORMAT when opening a future diskfs format",

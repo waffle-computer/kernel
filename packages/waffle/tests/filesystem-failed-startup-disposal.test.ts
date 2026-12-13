@@ -116,7 +116,7 @@ function lostReadyKernel(terminate: () => void = () => {}) {
         return
       }
       if (message.type !== "init") return this.reply({ id: message.id, ok: true })
-      this.opfsControl = message.config.mounts.find((mount) => mount.opfsControl)?.opfsControl
+      this.opfsControl = message.config.mounts.find((mount) => mount.opfs)?.opfs?.opfsControl
       this.reply({
         id: message.id,
         ok: false,

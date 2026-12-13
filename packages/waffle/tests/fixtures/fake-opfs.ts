@@ -14,7 +14,12 @@ function notFound(name: string): DOMException {
   return new DOMException(`${name} not found`, "NotFoundError")
 }
 
-function syncAccessHandle(file: FakeFile) {
+interface HandleHooks {
+  flush?(name: string): void
+  close?(name: string): void
+}
+
+function syncAccessHandle(file: FakeFile, name: string, hooks: HandleHooks) {
   return {
     getSize: (): number => file.bytes.byteLength,
     read(into: Uint8Array, options?: { readonly at?: number }): number {
@@ -37,12 +42,13 @@ function syncAccessHandle(file: FakeFile) {
       next.set(file.bytes.subarray(0, Math.min(size, file.bytes.byteLength)))
       file.bytes = next
     },
-    flush(): void {},
-    close(): void {},
+    flush: () => hooks.flush?.(name),
+    close: () => hooks.close?.(name),
   }
 }
 
 export class FakeOpfsDirectory {
+  constructor(private readonly hooks: HandleHooks = {}) {}
   readonly kind = "directory"
   private readonly directories = new Map<string, FakeOpfsDirectory>()
   private readonly files = new Map<string, FakeFile>()
@@ -51,7 +57,7 @@ export class FakeOpfsDirectory {
     const found = this.directories.get(name)
     if (found) return found
     if (!options?.create) throw notFound(name)
-    const created = new FakeOpfsDirectory()
+    const created = new FakeOpfsDirectory(this.hooks)
     this.directories.set(name, created)
     return created
   }
@@ -64,7 +70,10 @@ export class FakeOpfsDirectory {
       this.files.set(name, file)
     }
     const opened = file
-    return { kind: "file", createSyncAccessHandle: async () => syncAccessHandle(opened) }
+    return {
+      kind: "file",
+      createSyncAccessHandle: async () => syncAccessHandle(opened, name, this.hooks),
+    }
   }
 
   async removeEntry(name: string): Promise<void> {

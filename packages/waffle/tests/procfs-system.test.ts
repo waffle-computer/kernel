@@ -529,8 +529,12 @@ for (const method of ["create", "open"] as const) {
           type: "diskfs",
           backend: "opfs",
           workspace: "unsent",
-          opfsPort: io.port1,
-          opfsControl: control.port1,
+          opfs: {
+            opfsPort: io.port1,
+            opfsControl: control.port1,
+            ownerRuntimeId: 1,
+            leaseId: 1,
+          },
         },
       ] as const,
       get memoryBytes(): number {

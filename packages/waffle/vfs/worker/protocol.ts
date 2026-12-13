@@ -1,3 +1,4 @@
+import type { VfsErrorCode } from "../runtime-error.js"
 import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
@@ -15,7 +16,7 @@ import type {
 } from "../types.js"
 import type { MountSpec } from "../public/types.js"
 import type { WorkspaceBusy } from "../diskfs/workspace-lock.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import { type WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { ImageRecord } from "../kernel/image-record.js"
@@ -42,6 +43,41 @@ export class UnsupportedFormatError extends Error {
   }
 }
 
+export interface OpfsOffer {
+  readonly ownerRuntimeId: number
+  readonly leaseId: number
+  readonly opfsPort: MessagePort
+  readonly opfsControl: MessagePort
+}
+
+export interface OpfsLease extends OpfsOffer {
+  readonly maxHandles: number
+}
+
+export const OpfsLeaseEvent = {
+  REQUEST: "request-opfs-lease",
+  GRANT: "grant-opfs-lease",
+  ACCEPT: "accept-opfs-lease",
+  REJECT: "reject-opfs-lease",
+} as const
+
+interface WireVfsError {
+  readonly code: VfsErrorCode
+  readonly vfs: string
+}
+
+export type PageAnswer =
+  | { readonly ok: true; readonly value: unknown; readonly transfer?: never }
+  | { readonly ok: true; readonly value: OpfsLease; readonly transfer: [MessagePort, MessagePort] }
+  | {
+      readonly ok: false
+      readonly error: {
+        readonly message: string
+        readonly errno?: ErrnoCode
+        readonly vfsError?: WireVfsError
+      }
+    }
+
 export interface KernelWorkerMountConfig {
   readonly at: string
   readonly type: MountSpec["type"]
@@ -59,16 +95,12 @@ export interface KernelWorkerMountConfig {
   readonly createMountPoint?: boolean
   readonly noexec?: boolean
   readonly nodev?: boolean
-  readonly opfsPort?: MessagePort
-  /**
-   * Loss reports from the page and retirement requests for the Worker behind `opfsPort`.
-   * Only a disk opened over `opfsPort` uses it.
-   */
-  readonly opfsControl?: MessagePort
+  readonly opfs?: OpfsOffer
 }
 
 export interface KernelWorkerInitConfig {
   readonly mounts: readonly KernelWorkerMountConfig[]
+  readonly ownerRuntimeId?: number
   /** Shared devfs mount boot timestamp (ns) so page-stamped TTY tables match devfs. */
   readonly devfsBootTimeNs?: bigint
   readonly onBusy?: WorkspaceBusy
@@ -301,7 +333,7 @@ export type KernelWorkerRequest =
     }
   | {
       /**
-       * The page's one answer to the kernel's request `request` (a pipe ring's `REQUEST` or
+       * The page's one answer to the kernel's request `request` (an OPFS lease, a pipe ring's `REQUEST` or
        * `CREATE`, or a cell's `REQUEST`). It comes as a request of its own, not on a one-shot
        * reply port: Firefox fails to deliver a `SharedArrayBuffer` posted on a port its sender
        * closes in the same task.
@@ -309,7 +341,7 @@ export type KernelWorkerRequest =
       readonly id: number
       readonly type: typeof KernelRequestType.ANSWER_PAGE_REQUEST
       readonly request: number
-      readonly value: unknown
+      readonly answer: PageAnswer
     }
   | {
       readonly id: number
@@ -788,8 +820,7 @@ export function kernelRequestGuard<T extends KernelWorkerRequest["type"]>(
 
 /**
  * `init`'s answer. `rootBackend`: where the diskfs root at `/` is stored, which the catalog may
- * choose over the requested storage; absent without a diskfs root. Unless it is `"opfs"`, the
- * kernel closed the page's OPFS port, and the page retires its OPFS I/O Worker.
+ * choose over the requested storage; absent without a diskfs root.
  */
 export interface KernelWorkerInitResult {
   readonly value: { readonly rootBackend?: "opfs" | "indexeddb" }
@@ -951,6 +982,14 @@ interface HostWatchWakeNotification {
 
 /** Unsolicited kernel-to-page messages. */
 export type KernelWorkerNotification =
+  | {
+      readonly type: typeof OpfsLeaseEvent.GRANT
+      readonly request: number
+      readonly leaseId: number
+    }
+  | { readonly type: typeof OpfsLeaseEvent.REQUEST; readonly request: number }
+  | { readonly type: typeof OpfsLeaseEvent.ACCEPT; readonly leaseId: number }
+  | { readonly type: typeof OpfsLeaseEvent.REJECT; readonly leaseId: number }
   | WorkerLifetimeReply
   | HostWatchNotification
   | HostOwnerLostNotification
@@ -1010,6 +1049,7 @@ export type KernelWorkerResponse =
       readonly ok: false
       readonly errno?: number
       readonly code?: string
+      readonly vfsError?: WireVfsError
       /** The requested unmount removed a mount before reporting its error. */
       readonly mountTableChanged?: true
       /** With `REPLY_SEND_FAILED`: the request succeeded, and only its reply was lost. */

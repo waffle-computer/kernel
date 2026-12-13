@@ -35,8 +35,7 @@ export interface KernelWorkerFake {
 }
 
 /**
- * Give this realm the `location` of the filesystem Worker script, as a kernel Worker has: the
- * kernel starts its own OPFS I/O Worker from that URL with `#opfs-io`. Returns the restore.
+ * Provide a base URL for relative filesystem Worker sources in this realm.
  */
 export function useKernelWorkerLocation(): () => void {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location")
