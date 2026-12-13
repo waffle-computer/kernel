@@ -1,7 +1,8 @@
 {
   "files": [
     "assets/python.wasm",
-    "assets/python-stdlib.json",
+    "assets/python-stdlib.tgz",
+    "assets/python-stdlib.ts",
     "assets/python.NOTICES.txt",
     "assets/wasi-libc.NOTICES.txt",
     "assets/python-licenses.json",
@@ -9,10 +10,9 @@
     "assets/python-program.json",
     "assets/python-prepared.ts"
   ],
-  "payloadManifest": "assets/python-stdlib.json",
   "scriptTemplates": [
     {
-      "path": "assets/python-files/Lib/profiling/sampling/_flamegraph_assets/flamegraph.js",
+      "path": "assets/python-stdlib.tgz!/Lib/profiling/sampling/_flamegraph_assets/flamegraph.js",
       "sha256": "9b39e61bfeadb6e4f9132c6dedb3b6f62f421821dc98261079ca6942f7649995",
       "substitutions": [
         {

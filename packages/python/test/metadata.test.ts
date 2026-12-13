@@ -15,7 +15,7 @@ test("optional Python metadata never prepares payloads or loads its interpreter"
         counts.source++
         return wasiCat()
       },
-      payload: () => {
+      archive: () => {
         counts.prepare++
         throw new Error("payload must stay lazy")
       },

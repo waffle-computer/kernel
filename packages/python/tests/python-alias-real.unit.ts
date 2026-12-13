@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { test } from "node:test"
 import type { GuestLauncher } from "@waffle-os/runtime/programs"
@@ -67,7 +66,7 @@ test(
   async (context) => {
     assert.ok(artifact)
     const { createRuntime } = await import("@waffle-os/runtime")
-    const { createPythonPackage } = await import("../src/index.ts")
+    const { createPythonPackage, PYTHON_PREPARED } = await import("../src/index.ts")
     const { createProgramTestRoot } = await import("../../../tools/program-test-root.ts")
     const server = await serveTestFiles(resolve(artifact))
     const roots: Awaited<ReturnType<typeof createProgramTestRoot>>[] = []
@@ -109,8 +108,9 @@ test(
     })
     await owner.programs.onDemand(
       createPythonPackage(owner, {
+        prepared: PYTHON_PREPARED,
         wasmUrl: `${server.origin}/python.wasm`,
-        payloadUrl: `${server.origin}/python-stdlib.json`,
+        archiveUrl: `${server.origin}/python-stdlib.tgz`,
       }),
     )
     assert.equal(owner.programs.status().length, 1)
@@ -139,23 +139,15 @@ test(
     }
     for (const result of await execute(["--version"]))
       assert.deepEqual(result, { status: 0, stdout: "Python 3.15.2\n", stderr: "" })
-    const metadata: unknown = JSON.parse(
-      await readFile(resolve(artifact, "python-stdlib.json"), "utf8"),
-    )
-    assert.ok(
-      metadata &&
-        typeof metadata === "object" &&
-        "files" in metadata &&
-        Array.isArray(metadata.files),
-    )
-    assert.equal(metadata.files.length, 2650)
-    assert.equal(requests.length, metadata.files.length + 2)
-    assert.equal(new Set(requests).size, requests.length)
+    assert.deepEqual(requests.toSorted(), [
+      `${server.origin}/python-stdlib.tgz`,
+      `${server.origin}/python.wasm`,
+    ])
     for (const example of cases) {
       const results = await execute(example.args, example.input)
       for (const result of results) assert.deepEqual(result, example.expected)
     }
-    assert.equal(requests.length, metadata.files.length + 2)
+    assert.equal(requests.length, 2)
     for (const launched of launches) {
       assert.equal(launched.module, launches[0]?.module)
       assert.equal(launched.request.argv[0], PYTHON_ARGV0)

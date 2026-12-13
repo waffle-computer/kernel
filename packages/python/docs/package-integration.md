@@ -5,10 +5,10 @@
 preview1 launcher. The family creates no runtime, worker or process service.
 
 ```ts
-import { installPython } from "@waffle-os/python/install";
-const python = await installPython(runtime, { launcher });
+import { installPython } from "@waffle-os/python/install"
+const python = await installPython(runtime, { launcher })
 // Spawn /usr/bin/python through the caller's existing process controller.
-await python.dispose();
+await python.dispose()
 ```
 
 Unmodified CPython links the Waffle libc profile for relative paths and process calls. `createPythonPackage` installs no launcher override: ordinary
@@ -36,7 +36,7 @@ not identify the staging runtime as a new producer.
 bun run --cwd packages/python prepare:package --receipt-sha256 HEX /path/to/accepted-artifact
 ```
 
-The public defaults read `assets/python.wasm` and `assets/python-stdlib.json`. Packing
-checks the staged interpreter, payload files, notices, licenses, original receipt and final-program derivation receipt.
+The public defaults read `assets/python.wasm` and `assets/python-stdlib.tgz`. Packing
+checks the staged interpreter, archive and its generated descriptor, notices, licenses, original receipt and final-program derivation receipt.
 It does not rebuild CPython. Disposal waits for admitted processes, removes only owned
 unchanged payload files, and preserves borrowed identical files and caller data.

@@ -4,5 +4,9 @@
     "paths": {}
   },
   "files": [],
-  "include": ["../packages/*/dist/*-prepared.ts", "../packages/python/assets/*-prepared.ts"]
+  "include": [
+    "../packages/*/dist/*-prepared.ts",
+    "../packages/python/assets/*-prepared.ts",
+    "../packages/python/assets/python-stdlib.ts"
+  ]
 }

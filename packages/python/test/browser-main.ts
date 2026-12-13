@@ -18,7 +18,7 @@ Reflect.set(
       return await qualifyPython(runtime, {
         workerUrl: new URL("/waffle-dist/browser/preview1-worker.js", location.href),
         wasmUrl: new URL("/assets/python.wasm", location.href),
-        payloadUrl: new URL("/assets/python-stdlib.json", location.href),
+        archiveUrl: new URL("/assets/python-stdlib.tgz", location.href),
         publicUsageCases: browserUsageCases,
       })
     } finally {

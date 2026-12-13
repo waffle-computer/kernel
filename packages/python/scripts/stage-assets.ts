@@ -1,47 +1,32 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { sha256 } from "./python-source.ts"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { pythonStartupRouteId, stagePythonArtifact } from "./build-python.ts"
-import { pythonSource } from "./python-source.ts"
+import { stagePythonArtifact } from "./build-python.ts"
+import { assertPythonProducerReceipt } from "./stdlib.ts"
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
+function acceptedReceipt(source: string, expectedSha256: string) {
+  assert.match(expectedSha256, /^[a-f0-9]{64}$/, "Provide the accepted producer receipt SHA-256")
+  const bytes = readFileSync(resolve(source, "python-build.json"))
+  assert.equal(sha256(bytes), expectedSha256, "Producer receipt SHA-256")
+  return bytes
 }
 
 export function verifyPythonReceipt(source: string, expectedSha256: string) {
-  assert.match(expectedSha256, /^[a-f0-9]{64}$/, "Provide the accepted producer receipt SHA-256")
-  const bytes = readFileSync(resolve(source, "python-build.json"))
-  assert.equal(
-    createHash("sha256").update(bytes).digest("hex"),
-    expectedSha256,
-    "Producer receipt SHA-256",
-  )
-  const receipt: unknown = JSON.parse(bytes.toString())
-  assert.ok(record(receipt))
-  assert.equal(receipt.cpython, pythonSource.revision)
-  assert.deepEqual(receipt.source, pythonSource, "Pinned CPython source identity")
-  assert.equal(receipt.startupRouteId, pythonStartupRouteId, "Pinned CPython startup route")
-  assert.equal(receipt.profile, "shared", "Pinned CPython libc profile")
-  assert.deepEqual(receipt.appliedPatches, [], "Pinned unmodified CPython source")
-  assert.equal(receipt.sourcePatch, undefined, "Legacy CPython PWD startup patch must be absent")
-  assert.equal(receipt.payloadFiles, 2650, "Full unpruned CPython payload")
-  return receipt
+  return assertPythonProducerReceipt(source, acceptedReceipt(source, expectedSha256)).receipt
 }
 
 /** Stage an externally accepted artifact; retain its original producer receipt verbatim. */
 export function stagePythonAssets(source: string, output: string, receiptSha256: string) {
   assert.ok(!existsSync(output), `Asset output already exists: ${output}`)
-  verifyPythonReceipt(source, receiptSha256)
-  const original = readFileSync(resolve(source, "python-build.json"))
-  const manifest = stagePythonArtifact(source, output)
-  assert.equal(manifest.files.length, 2650)
+  const original = acceptedReceipt(source, receiptSha256)
+  const descriptor = stagePythonArtifact(source, output)
   assert.deepEqual(readFileSync(resolve(output, "python-build.json")), original)
   assert.deepEqual(readFileSync(resolve(source, "python-build.json")), original)
   return {
-    files: manifest.files.length,
-    bytes: manifest.files.reduce((sum, file) => sum + file.bytes, 0),
+    files: descriptor.payloadFiles,
+    bytes: descriptor.payloadBytes,
     output,
     producerReceiptSha256: receiptSha256,
   }

@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,15 +16,7 @@ import { pathToFileURL } from "node:url"
 import { build, type BuildOptions } from "esbuild"
 import { gzipSync } from "node:zlib"
 import { auditWaffleSource } from "./waffle-source.ts"
-import {
-  preparePythonSource,
-  pythonNotices,
-  pythonSource,
-  regularFiles,
-  sha256,
-  type PythonPayloadFile,
-  type PythonPayloadManifest,
-} from "./python-source.ts"
+import { preparePythonSource, pythonNotices, pythonSource, sha256 } from "./python-source.ts"
 import {
   hasSysrootOutputs,
   stageProgram,
@@ -39,18 +30,31 @@ import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.
 import { wasiLibcNotices } from "../../../tools/program-notices.ts"
 import { wafflifyPreparation } from "../../../tools/program-wafflify.ts"
 
+import { BUILD_PREFIX as buildPrefix } from "../src/stdlib-tar.ts"
+import {
+  assertPythonProducerReceipt,
+  archiveName,
+  moduleName,
+  producerAssets,
+  pythonStartupRouteId,
+  stagePythonPayload,
+  validatePythonPayload,
+  materializePythonPayload,
+  stdlibModule,
+} from "./stdlib.ts"
+
 const root = resolve(import.meta.dirname, "..")
 export const repositoryRoot = resolve(root, "../..")
 export const familyTargetRoot = resolve(root, ".build/python")
 const waffleSourceRoot = resolve(repositoryRoot, "packages/waffle")
-export const pythonStartupRouteId = "python-cpython-c" as const
+export { pythonStartupRouteId, stagePythonPayload, validatePythonPayload }
 export const commandHarness = resolve(repositoryRoot, "tools/program-wasi-command.ts")
 export const nodeWorkerHost = resolve(root, "test/node-worker-host.ts")
 export const familyRecipe: WasiBuildRecipe = {
   root: repositoryRoot,
   waffle: waffleSourceRoot,
 }
-const buildPrefix = "cross-build/wasm32-wasip1"
+
 /**
  * The interpreter links libc profile and Waffle's sockets object, whose musl
  * resolver and `runtime_net` sockets replace libc.a's failing socket and netdb stubs.
@@ -121,145 +125,9 @@ function pythonBuildRecipe(
   ]
 }
 
-function payloadEntry(path: string, bytes: Uint8Array): PythonPayloadFile {
-  return {
-    path: `/${path}`,
-    url: `python-files/${path}`,
-    bytes: bytes.byteLength,
-    sha256: sha256(bytes),
-  }
-}
-
-export function stagePythonPayload(
-  initialLib: string,
-  host: string,
-  output: string,
-): PythonPayloadManifest {
-  const marker = readFileSync(resolve(host, "pybuilddir.txt"), "utf8")
-  assert.equal(marker.trim(), "build/lib.wasi-wasm32-3.15", "Unexpected pybuilddir.txt")
-  const generated = resolve(host, marker.trim())
-  const generatedFiles = regularFiles(generated)
-  assert.ok(
-    generatedFiles.some((name) => /^_sysconfigdata_.*\.py$/.test(name)),
-    "Missing generated sysconfig module",
-  )
-  assert.ok(
-    generatedFiles.some((name) => /^_sysconfig_vars_.*\.json$/.test(name)),
-    "Missing generated sysconfig JSON",
-  )
-  const files: PythonPayloadFile[] = []
-  const trees = [
-    { source: initialLib, target: "Lib" },
-    { source: generated, target: `${buildPrefix}/${marker.trim()}` },
-  ]
-  for (const tree of trees) {
-    for (const name of regularFiles(tree.source)) {
-      const path = `${tree.target}/${name}`
-      const destination = resolve(output, "python-files", path)
-      mkdirSync(dirname(destination), { recursive: true })
-      copyFileSync(resolve(tree.source, name), destination)
-      files.push(payloadEntry(path, readFileSync(destination)))
-    }
-  }
-  const markerPath = `${buildPrefix}/pybuilddir.txt`
-  const markerDestination = resolve(output, "python-files", markerPath)
-  mkdirSync(dirname(markerDestination), { recursive: true })
-  copyFileSync(resolve(host, "pybuilddir.txt"), markerDestination)
-  files.push(payloadEntry(markerPath, readFileSync(markerDestination)))
-  files.sort((a, b) => a.path.localeCompare(b.path, "en"))
-  assert.ok(
-    files.some((file) => file.path === "/Lib/os.py"),
-    "Missing source stdlib",
-  )
-  const manifest: PythonPayloadManifest = {
-    format: 1,
-    cpython: pythonSource.revision,
-    argv0: pythonSource.argv0,
-    files,
-  }
-  writeFileSync(resolve(output, "python-stdlib.json"), `${JSON.stringify(manifest, null, 2)}\n`)
-  return manifest
-}
-
 function object(value: unknown): Record<string, unknown> {
   assert.ok(value && typeof value === "object" && !Array.isArray(value), "Expected an object")
   return Object.fromEntries(Object.entries(value))
-}
-
-export function validatePythonPayload(directory: string): PythonPayloadManifest {
-  const manifest = object(
-    JSON.parse(readFileSync(resolve(directory, "python-stdlib.json"), "utf8")),
-  )
-  assert.equal(manifest.format, 1)
-  assert.equal(manifest.cpython, pythonSource.revision)
-  assert.equal(manifest.argv0, pythonSource.argv0)
-  assert.ok(Array.isArray(manifest.files))
-  const files = manifest.files.map((value: unknown): PythonPayloadFile => {
-    const file = object(value)
-    assert.equal(typeof file.path, "string")
-    assert.ok(
-      typeof file.path === "string" &&
-        /^\/(Lib\/|cross-build\/wasm32-wasip1\/(pybuilddir\.txt$|build\/lib\.wasi-wasm32-3\.15\/))/.test(
-          file.path,
-        ),
-    )
-    assert.ok(
-      file.path
-        .split("/")
-        .every((part, index) => index === 0 || (part !== "" && part !== "." && part !== "..")),
-    )
-    assert.ok(!/[\\\0?#%]/.test(file.path), "Payload paths must be URL-safe")
-    assert.equal(file.url, `python-files${file.path}`)
-    assert.ok(typeof file.bytes === "number" && Number.isSafeInteger(file.bytes) && file.bytes >= 0)
-    assert.ok(typeof file.sha256 === "string" && /^[a-f0-9]{64}$/.test(file.sha256))
-    const bytes = readFileSync(resolve(directory, `python-files${file.path}`))
-    assert.equal(bytes.length, file.bytes, file.path)
-    assert.equal(sha256(bytes), file.sha256, file.path)
-    return {
-      path: file.path,
-      url: `python-files${file.path}`,
-      bytes: file.bytes,
-      sha256: file.sha256,
-    }
-  })
-  assert.equal(
-    new Set(files.map((file) => file.path)).size,
-    files.length,
-    "Duplicate payload paths",
-  )
-  const actual = regularFiles(resolve(directory, "python-files")).map((name) => `/${name}`)
-  assert.deepEqual(
-    actual,
-    files.map((file) => file.path).sort(),
-    "Payload tree differs from manifest",
-  )
-  assert.ok(actual.includes("/Lib/os.py"))
-  const marker = readFileSync(
-    resolve(directory, `python-files/${buildPrefix}/pybuilddir.txt`),
-    "utf8",
-  ).trim()
-  assert.equal(marker, "build/lib.wasi-wasm32-3.15")
-  assert.ok(
-    actual.some(
-      (name) =>
-        name.startsWith(`/${buildPrefix}/${marker}/_sysconfigdata_`) && name.endsWith(".py"),
-    ),
-  )
-  assert.ok(
-    actual.some(
-      (name) =>
-        name.startsWith(`/${buildPrefix}/${marker}/_sysconfig_vars_`) && name.endsWith(".json"),
-    ),
-  )
-  return { format: 1, cpython: pythonSource.revision, argv0: pythonSource.argv0, files }
-}
-
-function assertPythonProducerReceipt(receipt: Record<string, unknown>) {
-  assert.equal(receipt.cpython, pythonSource.revision)
-  assert.equal(receipt.startupRouteId, pythonStartupRouteId, "Python startup route identity")
-  assert.equal(receipt.profile, "shared", "Python libc profile provenance")
-  assert.deepEqual(receipt.appliedPatches, [], "Python upstream source patch provenance")
-  assert.equal(receipt.sourcePatch, undefined, "Legacy Python PWD startup patch must be absent")
 }
 
 /**
@@ -275,28 +143,21 @@ export function pythonGuestVerification(sdk?: string): WasiGuestVerification {
 export const pythonStagingOptions = { prepare: wafflifyPreparation } as const
 
 export function stagePythonArtifact(source: string, output: string, sdk?: string) {
-  const manifest = validatePythonPayload(source)
+  const { descriptor } = assertPythonProducerReceipt(
+    source,
+    readFileSync(resolve(source, "python-build.json")),
+  )
   const wasmPath = resolve(source, "python.wasm")
   const verification = pythonGuestVerification(sdk)
   verifyWasiGuest(wasmPath, verification)
   verifyLinkedInventoryArtifacts([{ routeId: pythonStartupRouteId, wasmPath }], sdk ? { sdk } : {})
-  const receipt = object(JSON.parse(readFileSync(resolve(source, "python-build.json"), "utf8")))
-  assertPythonProducerReceipt(receipt)
-  const assets = object(receipt.assets)
-  assert.deepEqual(Object.keys(assets).sort(), [
-    "python-licenses.json",
-    "python-stdlib.json",
-    "python.NOTICES.txt",
-    "python.wasm",
-  ])
-  for (const [name, expected] of Object.entries(assets)) {
-    assert.equal(sha256(readFileSync(resolve(source, name))), expected, name)
-  }
   assert.notEqual(resolve(source), resolve(output), "Stage source and output must differ")
-  const tree = resolve(output, "python-files")
-  assert.ok(!existsSync(tree), `Refusing to replace an existing payload tree: ${tree}`)
+  assert.ok(
+    !existsSync(output) || !readdirSync(output).length,
+    "Use a fresh Python staging directory",
+  )
   mkdirSync(output, { recursive: true })
-  for (const name of Object.keys(assets)
+  for (const name of producerAssets
     .filter((name) => name !== "python.wasm")
     .concat(["python-build.json"]))
     copyFileSync(resolve(source, name), resolve(output, name))
@@ -307,14 +168,10 @@ export function stagePythonArtifact(source: string, output: string, sdk?: string
     resolve(source, "python-build.json"),
     pythonStagingOptions,
   )
-  cpSync(resolve(source, "python-files"), tree, {
-    recursive: true,
-    force: false,
-    errorOnExist: true,
-  })
+  writeFileSync(resolve(output, moduleName), stdlibModule(descriptor))
   // The producer's python.NOTICES.txt covers CPython and its payload; the libc it links is ours.
   writeFileSync(resolve(output, "wasi-libc.NOTICES.txt"), wasiLibcNotices())
-  return manifest
+  return descriptor
 }
 
 export interface PythonAuditBundle {
@@ -343,9 +200,8 @@ const host=new SharedFilesystem({storage:"memory",worker:new URL(${JSON.stringif
 let fs;
 try {
 await host.ready();
-for(const file of JSON.parse(readFileSync(resolve(output,"python-stdlib.json"))).files) {
-  await host.writeFile(file.path,readFileSync(resolve(output,file.url)));
-}
+const {validatePythonPayload}=await import(${JSON.stringify(new URL("./stdlib.ts", import.meta.url).href)});
+for(const [path,bytes] of validatePythonPayload(output).files) await host.writeFile("/"+path,bytes);
 for(const [path,text] of Object.entries(${JSON.stringify(pythonGuestFiles)})) {
   await host.writeFile(path,text);
 }
@@ -527,7 +383,7 @@ function qualifyPythonCommand(output: string) {
   mkdirSync(scratchParent, { recursive: true })
   const scratch = mkdtempSync(resolve(scratchParent, "python-qualification-"))
   try {
-    cpSync(resolve(output, "python-files"), scratch, { recursive: true })
+    materializePythonPayload(output, scratch)
     for (const [path, text] of Object.entries(pythonGuestFiles)) {
       const destination = resolve(scratch, `.${path}`)
       mkdirSync(dirname(destination), { recursive: true })
@@ -683,7 +539,7 @@ export async function compilePythonWasi(work: string, options: PythonCompileOpti
 async function runPythonBuild(output: string, work: string) {
   auditWaffleSource(repositoryRoot)
   assert.ok(
-    !existsSync(resolve(output, "python-stdlib.json")),
+    !existsSync(output) || !readdirSync(output).length,
     "Use a fresh output directory or --stage an artifact",
   )
   const { source, initialLib, host, guest } = await compilePythonWasi(work)
@@ -693,7 +549,9 @@ async function runPythonBuild(output: string, work: string) {
   pythonNotices(source, output)
   const nativeOracle = qualifyNativePython(source, work)
   const receipt = await qualifyPythonArtifact(output, work, nativeOracle)
-  writeFileSync(resolve(output, "python-build.json"), `${JSON.stringify(receipt, null, 2)}\n`)
+  const bytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`)
+  writeFileSync(resolve(output, "python-build.json"), bytes)
+  assertPythonProducerReceipt(output, bytes)
 }
 
 async function qualifyPythonArtifact(output: string, work: string, nativeOracle: unknown = null) {
@@ -705,13 +563,11 @@ async function qualifyPythonArtifact(output: string, work: string, nativeOracle:
   verifyLinkedInventoryArtifacts([{ routeId: pythonStartupRouteId, wasmPath }], {
     sdk: config.sdk,
   })
-  const manifest = validatePythonPayload(output)
+  const { descriptor } = validatePythonPayload(output)
   const audit = await auditWaffle(work, output)
   const qualification = qualifyPythonCommand(output)
   const assets = Object.fromEntries(
-    ["python.wasm", "python-stdlib.json", "python.NOTICES.txt", "python-licenses.json"].map(
-      (name) => [name, sha256(readFileSync(resolve(output, name)))],
-    ),
+    producerAssets.map((name) => [name, sha256(readFileSync(resolve(output, name)))]),
   )
   const receipt = {
     cpython: pythonSource.revision,
@@ -730,8 +586,10 @@ async function qualifyPythonArtifact(output: string, work: string, nativeOracle:
     })),
     assets,
     interpreterBytes: readFileSync(resolve(output, "python.wasm")).length,
-    payloadFiles: manifest.files.length,
-    payloadBytes: manifest.files.reduce((sum, file) => sum + file.bytes, 0),
+    archiveBytes: descriptor.compressedBytes,
+    tarBytes: descriptor.tarBytes,
+    payloadFiles: descriptor.payloadFiles,
+    payloadBytes: descriptor.payloadBytes,
     audit,
     qualification,
     memoryMaximumBytes: 268435456,
@@ -742,18 +600,10 @@ async function qualifyPythonArtifact(output: string, work: string, nativeOracle:
       buildDriverPython: execFileSync("python3", ["--version"], { encoding: "utf8" }).trim(),
     },
     transfer: {
-      encoding:
-        "gzip, one independent response per manifest entry; illustrative compression only, not a server configuration",
       interpreterGzipBytes: gzipSync(readFileSync(resolve(output, "python.wasm"))).length,
-      manifestBytes: readFileSync(resolve(output, "python-stdlib.json")).length,
-      manifestGzipBytes: gzipSync(readFileSync(resolve(output, "python-stdlib.json"))).length,
-      payloadGzipBytes: manifest.files.reduce(
-        (sum, file) => sum + gzipSync(readFileSync(resolve(output, file.url))).length,
-        0,
-      ),
     },
   }
-  validatePythonPayload(output)
+  assert.equal(assets[archiveName], descriptor.sha256)
   console.log(`Qualified CPython artifact: ${output}`)
   return receipt
 }
@@ -765,10 +615,7 @@ export async function qualifyExistingPythonArtifact(options: {
   nativeOracle?: unknown
 }) {
   const original = readFileSync(resolve(options.artifact, "python-build.json"))
-  const producer = object(JSON.parse(original.toString()))
-  assertPythonProducerReceipt(producer)
-  for (const [name, hash] of Object.entries(object(producer.assets)))
-    assert.equal(sha256(readFileSync(resolve(options.artifact, name))), hash, name)
+  const { receipt: producer } = assertPythonProducerReceipt(options.artifact, original)
   const qualification = await qualifyPythonArtifact(
     options.artifact,
     options.work,

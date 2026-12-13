@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { requestedEngines, runBrowserPage } from "./browser-page.ts"
 
 for (const engine of requestedEngines(process.argv.slice(2))) {
-  const { result, disposed, diagnostics } = await runBrowserPage(
+  const { result, disposed, diagnostics, expectedDiagnostics } = await runBrowserPage(
     engine,
     "browser-main.ts",
     "pythonPackageResult",
@@ -15,5 +15,5 @@ for (const engine of requestedEngines(process.argv.slice(2))) {
   assert.equal(results.results.length, 5, engine)
   assert.equal(results.publicUsage.length, 3, engine)
   assert.equal(disposed, "true", engine)
-  assert.deepEqual(diagnostics, [], engine)
+  assert.deepEqual(diagnostics, expectedDiagnostics, engine)
 }

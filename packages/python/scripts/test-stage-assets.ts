@@ -1,13 +1,13 @@
+import { producerFixture } from "../tests/stdlib-fixture.ts"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
-import { pythonStartupRouteId } from "./build-python.ts"
-import { pythonSource } from "./python-source.ts"
+import { qualifyExistingPythonArtifact } from "./build-python.ts"
 import { verifyPythonReceipt } from "./stage-assets.ts"
 
-test("staging requires an accepted receipt and exact shared command-cwd provenance", () => {
+test("staging requires an accepted receipt and exact shared command-cwd provenance", async () => {
   const parent = resolve(import.meta.dirname, "../.build")
   mkdirSync(parent, { recursive: true })
   const root = mkdtempSync(resolve(parent, "receipt-test-"))
@@ -18,12 +18,7 @@ test("staging requires an accepted receipt and exact shared command-cwd provenan
   }
   try {
     const receipt = {
-      cpython: pythonSource.revision,
-      source: pythonSource,
-      appliedPatches: [],
-      startupRouteId: pythonStartupRouteId,
-      profile: "shared",
-      payloadFiles: 2650,
+      ...producerFixture(root, Uint8Array.of(1)),
       waffle: "original-producer-runtime",
     }
     const accepted = put(receipt)
@@ -41,6 +36,21 @@ test("staging requires an accepted receipt and exact shared command-cwd provenan
     assert.throws(() => verifyPythonReceipt(root, modifiedSource), /unmodified CPython source/)
     const wrongCwd = put({ ...receipt, profile: "none" })
     assert.throws(() => verifyPythonReceipt(root, wrongCwd), /libc profile/)
+    for (const assets of [
+      { ...receipt.assets, extra: "invalid" },
+      { "python.wasm": receipt.assets["python.wasm"] },
+    ]) {
+      const hash = put({ ...receipt, assets })
+      assert.throws(() => verifyPythonReceipt(root, hash), /asset set/)
+      await assert.rejects(
+        qualifyExistingPythonArtifact({
+          artifact: root,
+          work: root,
+          evidence: resolve(root, "evidence.json"),
+        }),
+        /asset set/,
+      )
+    }
     const pruned = put({ ...receipt, payloadFiles: 2649 })
     assert.throws(() => verifyPythonReceipt(root, pruned), /unpruned/)
   } finally {

@@ -94,7 +94,7 @@ The command:
    `.cjs` and `.cts` as CommonJS and the rest as modules, so a classic script's HTML-like `<!--`
    comments are not read; a script that does not parse is refused. A package can pin a template that
    only parses once filled, such as CPython's
-   `Lib/profiling/sampling/_flamegraph_assets/flamegraph.js`, in the `scriptTemplates` list of its
+   `assets/python-stdlib.tgz!/Lib/profiling/sampling/_flamegraph_assets/flamegraph.js`, in the `scriptTemplates` list of its
    `package-artifacts.json` as `{ "path", "sha256", "substitutions" }`: the packed path, the SHA-256
    of its reviewed bytes, and each `{{NAME}}` placeholder with the replacement `null`. The gate
    refuses a pinned file whose bytes differ, a placeholder the file lacks or that sits inside a
@@ -161,8 +161,7 @@ never stored) and cache bypass outside the release prefix.
 
 The publisher also downloads the catalog's runtime from its npm URL and requires the recorded size and digest before the first upload. The consumer install uses a fresh Bun cache, and it runs only after the HTTP checks have read every archive URL directly (no redirect).
 
-`--probe-publish` publishes a probe under a fresh `qualification-*` release id after reading its
-404. It checks that the key is readable at once and that a different second upload is refused,
+`--probe-publish` publishes a probe under a fresh `qualification-*` release id after reading its 404. It checks that the key is readable at once and that a different second upload is refused,
 then deletes the probe and purges its URL. `--consumer ENGINE` installs every catalog family from
 the registry with `bun install`. It requires each family and the runtime to resolve to their exact
 catalog URLs, with no GitHub release asset. It then runs `probeRuntimeSupport()` and a CORS-mode
@@ -224,7 +223,8 @@ pinned optimizer policy, transformation sources and actual final hash/size. Rele
 and archive hashes identify those final bytes. Base has no binary and Git builds
 already-minified JavaScript.
 
-Python retains its original producer receipt and payload byte-for-byte. Its separate
+The license check scans every script inside `python-stdlib.tgz`, including unpinned vendor files.
+The template substitution affects parsing only. Python retains the original receipt and archive byte for byte. Its separate
 `python-program.json` binds the producer receipt and original interpreter identity to
 the optimization, name stripping and final interpreter. It does not claim a new
 producer or retroactively apply new C compiler flags to an accepted archive.
