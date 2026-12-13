@@ -237,6 +237,35 @@ describe("PTY newline echo", () => {
     expectAtomicEcho(d, enc.encode(input), echo, slave)
   })
 
+  test.each([
+    { iflag: 0, input: "\r" },
+    { iflag: INLCR, input: "\n" },
+  ])("CR as canonical data echoes and erases without ending the record %#", ({ iflag, input }) => {
+    for (const caret of [true, false]) {
+      const d = openDiscipline()
+      const t = d.getTermios()
+      if (!caret) t.lflag &= ~ECHOCTL
+      d.setTermiosNow({ ...t, iflag })
+      d.writeMaster(enc.encode("A" + input))
+      expect(d.readSlave(32)).toEqual({ kind: "would-block" })
+      expect(readAllMaster(d)).toBe(caret ? "A^M" : "A\r")
+      d.writeMaster(enc.encode("\x7fB\x04C" + input + "D\x04"))
+      expect(readAllMaster(d)).toBe(caret ? "\b \b\b \bBC^MD" : "BC\rD")
+      for (const line of ["AB", "C\rD"]) {
+        expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode(line) })
+      }
+    }
+  })
+
+  test("a retained CR and its two-column erase each wait for their entire echo", () => {
+    const d = openDiscipline()
+    d.setTermiosNow({ ...d.getTermios(), iflag: INLCR })
+    expectAtomicEcho(d, enc.encode("\r\x04"), "^M", "\r")
+    d.writeMaster(enc.encode("A\n"))
+    expect(readAllMaster(d)).toBe("A^M")
+    expectAtomicEcho(d, enc.encode("\x7f\x04"), "\b \b\b \b", "A")
+  })
+
   test("canonical LF and mapped CR still end separate records and honor ECHONL", () => {
     const d = openDiscipline()
     const t = d.getTermios()
