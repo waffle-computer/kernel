@@ -298,6 +298,8 @@ test("the browser runtime and kernel bundles exclude the test filesystem and Nod
     const inputs = Object.keys(result.metafile!.inputs)
     expect(inputs.length).toBeGreaterThan(10)
     expect(inputs.filter((path) => path.includes("testing/filesystem"))).toEqual([])
-    expect(inputs.filter((path) => path.includes("vfs/hostfs/"))).toEqual([])
+    for (const nodeOnly of ["vfs/hostfs/", "adapter/node-fs-worker", "adapter/node-host-mounts"]) {
+      expect(inputs.filter((path) => path.includes(nodeOnly))).toEqual([])
+    }
   }
 })

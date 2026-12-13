@@ -152,12 +152,14 @@ linux("disposal joins the last host watch release after a lazy detach", async ()
   const closing = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const joining = Promise.withResolvers<void>()
+  let closed = false
   releases.push(resume.resolve)
   const calls = hostCallsWith(({ base }) => ({
     async close(handle) {
       closing.resolve()
       await resume.promise
       await base.close(handle)
+      closed = true
     },
   }))
   let driver!: HostDirectoryDriver
@@ -187,13 +189,19 @@ linux("disposal joins the last host watch release after a lazy detach", async ()
   })
   expect(detached.response.ok).toBe(true)
   await closing.promise
-  const dispose = k.host.handleRequest({ id: 4, type: Op.DISPOSE })
+  expect(await k.add(spec)).toMatchObject({ errno: Errno.EBUSY })
+  const dispose = k.host.handleRequest({ id: 4, type: Op.DISPOSE }).then(({ response }) => ({
+    response,
+    closedAtReply: closed,
+  }))
   try {
     expect(await Promise.race([joining.promise, dispose])).toBeUndefined()
+    expect(await k.add(spec)).toMatchObject({ errno: Errno.EBADF })
+    expect(closed).toBe(false)
   } finally {
     resume.resolve()
   }
-  expect((await dispose).response.ok).toBe(true)
+  expect(await dispose).toMatchObject({ response: { ok: true }, closedAtReply: true })
   expect(await driver.hostDescriptorCount()).toBe(0)
 })
 
