@@ -352,12 +352,13 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     if (typeof resolved === "number") return resolved
     // An oversized datagram fails before any of it is copied.
     if (bLen > NET_DATAGRAM_MAX && isDatagram(resolved.entry)) return EMSGSIZE
-    const slots = control ? collectSlots(initial.view, control.ptr, control.count) : undefined
+    const hasRights = control !== undefined && control.count > 0
+    const slots = hasRights ? collectSlots(initial.view, control.ptr, control.count) : undefined
     if (typeof slots === "number") return slots
     const data = copyGuestBytes(
       initial.bytes,
       bPtr,
-      control ? Math.min(bLen, NET_LANE_PAYLOAD_BYTES) : bLen,
+      hasRights ? Math.min(bLen, NET_LANE_PAYLOAD_BYTES) : bLen,
     )
     const to = aLen > 0 ? copyGuestBytes(initial.bytes, aPtr, aLen) : undefined
     const res = client.send(resolved.grant, data, flags >>> 0, false, to, slots)

@@ -19,6 +19,8 @@ import {
 } from "../core/control/errno.js"
 import {
   NET_WORD_CANCEL,
+  NET_WORD_STATE,
+  NET_STATE_PENDING,
   NET_CANCEL_SET,
   NET_MSG_WAITALL,
   NET_MSG_PEEK,
@@ -342,6 +344,41 @@ test("cancellation before installation restarts the reserved read while a siblin
     expect(attempts).toBe(2)
   } finally {
     canceled.resolve()
+    await h.dispose()
+  }
+}, 30000)
+
+test("interrupted blocking MSG_WAITALL while a sibling holds rights reservation returns EINTR, not EAGAIN", async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const h = await createNetHarness({
+    wrapBridge: (base) => ({
+      ...base,
+      async installReceivedFds(params) {
+        entered.resolve()
+        await release.promise
+        return base.installReceivedFds(params)
+      },
+    }),
+  })
+  try {
+    const w = await h.spawnWorker()
+    const other = await h.spawnWorker({ siblingOf: w.identity, withSignals: true })
+    const [tx, rx] = await pair(w)
+    await send(w, tx, [await file(w)])
+    const first = recv(w, rx)
+    await entered.promise
+    const blocked = recv(other, rx, 1, NET_MSG_WAITALL, 128)
+    const otherHeader = new Int32Array(other.laneSab)
+    while (Atomics.load(otherHeader, NET_WORD_STATE) !== NET_STATE_PENDING) await Bun.sleep(1)
+    interrupt(other)
+    expect((await blocked).errno).toBe(EINTR)
+    release.resolve()
+    const got = await first
+    expect(got).toMatchObject({ errno: 0, data: bytes("ab") })
+    expect(got.fds).toHaveLength(1)
+  } finally {
+    release.resolve()
     await h.dispose()
   }
 }, 30000)

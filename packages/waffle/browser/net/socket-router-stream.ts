@@ -364,6 +364,14 @@ async function recvConsume(
   }
 }
 
+function partialCommitEligible(
+  ep: KernelSocketEndpoint,
+  tracker: Pick<WaitAllTracker, "eligible">,
+): number {
+  if (ep.rights?.reserved || ep.queuedBytes === 0) return 0
+  return tracker.eligible()
+}
+
 async function runRecvLoop(
   lane: AttachedLane,
   control: ActiveOpControl,
@@ -391,15 +399,13 @@ async function runRecvLoop(
   for (;;) {
     const abort = parkedOpGuard(lane, control, ep, timed)
     if (abort) {
-      const eligible = tracker.eligible()
-      if (abort.kind !== NET_REPLY_DONE && eligible > 0 && ep.queuedBytes > 0) {
-        return commit(eligible, true, false)
-      }
+      const eligible = partialCommitEligible(ep, tracker)
+      if (abort.kind !== NET_REPLY_DONE && eligible > 0) return commit(eligible, true, false)
       return abort
     }
     if (timed && performance.now() >= deadline) {
-      const eligible = tracker.eligible()
-      if (eligible > 0 && ep.queuedBytes > 0) return commit(eligible, true, false)
+      const eligible = partialCommitEligible(ep, tracker)
+      if (eligible > 0) return commit(eligible, true, false)
       return doneReply(EAGAIN)
     }
     const terminal = isEndpointTerminal(ep)
@@ -418,8 +424,8 @@ async function runRecvLoop(
     if (waitRes === EndpointWake.Changed) continue
     const closed = recvWaitClosedReply(lane, ep)
     if (closed) return closed
-    const eligible = tracker.eligible()
-    if (eligible > 0 && ep.queuedBytes > 0) return commit(eligible, true, false)
+    const eligible = partialCommitEligible(ep, tracker)
+    if (eligible > 0) return commit(eligible, true, false)
     return waitRes
   }
 }

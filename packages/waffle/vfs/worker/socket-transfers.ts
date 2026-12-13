@@ -134,8 +134,8 @@ export class SocketTransfers {
     return { ...source, holdId, kernelOwned: true, ring: { ...ring, directoryWake: false } }
   }
 
-  private retire(ring: HeldPipeRing) {
-    return this.hooks.retire({ ...ring, unpinned: Promise.resolve() })
+  private retire(ring: HeldPipeRing, unpinned: Promise<void> = Promise.resolve()) {
+    return this.hooks.retire({ ...ring, unpinned })
   }
 
   /** Validate the whole vector before the first retain. Pin the source rings until the
@@ -172,7 +172,7 @@ export class SocketTransfers {
   private async drop(entries: readonly Held[]) {
     const releases: Promise<void>[] = []
     for (const entry of entries) {
-      if (entry.ring) releases.push(this.retire(entry.ring))
+      if (entry.ring) releases.push(this.retire(entry.ring, entry.ofd.whenUnpinned()))
       releases.push(entry.ofd.drop())
     }
     await Promise.all(releases)

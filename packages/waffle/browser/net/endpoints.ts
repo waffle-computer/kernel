@@ -263,6 +263,8 @@ const I64_BYTES = BigInt64Array.BYTES_PER_ELEMENT
 const Linger = { OnOff: 0, Seconds: INT_BYTES, Bytes: 2 * INT_BYTES } as const
 /** `struct timeval { time_t tv_sec; suseconds_t tv_usec; }`, both 64-bit. */
 const Timeval = { Sec: 0, Usec: I64_BYTES, Bytes: 2 * I64_BYTES } as const
+/** `struct ucred { pid_t pid; uid_t uid; gid_t gid; }`. */
+const Ucred = { Pid: 0, Uid: INT_BYTES, Gid: 2 * INT_BYTES, Bytes: 3 * INT_BYTES } as const
 
 function encodeOptionInt32(value: number): Uint8Array {
   const out = new Uint8Array(INT_BYTES)
@@ -573,11 +575,11 @@ export class KernelSocketEndpoint {
         const credentials = this.peerCredentials
         if (!credentials || this.domain !== NetDomain.UNIX || this.state !== SocketState.Connected)
           return undefined
-        const bytes = new Uint8Array(12)
+        const bytes = new Uint8Array(Ucred.Bytes)
         const view = new DataView(bytes.buffer)
-        view.setInt32(0, credentials.pid, true)
-        view.setUint32(4, credentials.uid, true)
-        view.setUint32(8, credentials.gid, true)
+        view.setInt32(Ucred.Pid, credentials.pid, true)
+        view.setUint32(Ucred.Uid, credentials.uid, true)
+        view.setUint32(Ucred.Gid, credentials.gid, true)
         return bytes
       }
       case NET_SO_BROADCAST:

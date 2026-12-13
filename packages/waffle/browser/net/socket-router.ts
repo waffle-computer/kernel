@@ -449,10 +449,12 @@ export class KernelSocketRouter {
         (reply) => {
           if (!lane.detached) return writeReply(lane, reply, useLanePark)
           if (reply.slots?.length)
-            return this.services.fs.cancelReceivedFds({
-              context: contextRef(lane),
-              slots: reply.slots,
-            })
+            return this.services.fs
+              .cancelReceivedFds({
+                context: contextRef(lane),
+                slots: reply.slots,
+              })
+              .catch(() => {})
         },
         (error) => {
           if (!lane.detached) writeReply(lane, doneReply(mapFsError(error)), useLanePark)

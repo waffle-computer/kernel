@@ -161,7 +161,7 @@ export function opListen(
         ? await services.fs.socketCredentials(contextRef(lane))
         : undefined
     const errno = services.sockets.listen(ep, backlog)
-    if (!errno) ep.localCredentials = credentials
+    if (!errno && !ep.localCredentials) ep.localCredentials = credentials
     return doneReply(errno)
   })
 }
