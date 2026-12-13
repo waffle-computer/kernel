@@ -173,7 +173,11 @@ import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operati
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 import { parkLaneStopAck } from "../core/control/park-lane.ts"
 
-import { awaitWorkerLifetime, startWorkerLifetime } from "../core/worker-exit-lock.js"
+import {
+  awaitWorkerLifetime,
+  startWorkerLifetime,
+  type WorkerLifetimeReply,
+} from "../core/worker-exit-lock.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
@@ -283,16 +287,20 @@ function startupControl(connection: NotificationConnection | undefined, fs: File
   return { cancellation, notifications, startupCancelled, cancelStartup }
 }
 
+function requestedProcessModules(req: RuntimeWorkerRequest) {
+  if (!req.runtimeProcess) return null
+  return loadProcessModules(req.sharedMemory !== undefined)
+}
+
 /**
  * The modules a runtime process needs, all requested at once: awaiting them one by one costs a
  * fetch round trip each. Each group is still awaited where it is first used, so a failure keeps
  * its original place in startup, and never surfaces as an unhandled rejection in the meantime.
  */
-function loadProcessModules(req: RuntimeWorkerRequest) {
-  if (!req.runtimeProcess) return null
+function loadProcessModules(shared: boolean) {
   const client = import("../proc/worker-client.js")
   const host = Promise.all([
-    req.sharedMemory ? import("../proc/tty/relayed.js") : undefined,
+    shared ? import("../proc/tty/relayed.js") : undefined,
     import("../proc/filesystem-codec.js"),
     import("../proc/worker-pipes.js"),
     import("../proc/abi.js"),
@@ -400,6 +408,26 @@ export function bootstrap<R extends RuntimeWorkerRequest>(
   return bootstrapWorker(req, executor, host, undefined, loads)
 }
 
+/** Lifetime handshake started during `preloadThread` and consumed by the subsequent bootstrap. */
+let preloadedLifetime: Promise<void> | undefined
+
+function takeLifetimeReady(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  postToHost: (reply: WorkerLifetimeReply) => void,
+): Promise<void> | undefined {
+  const inherited = preloadedLifetime
+  preloadedLifetime = undefined
+  return startWorkerLifetime(lifetime, postToHost) ?? inherited
+}
+
+/** The entry has no process or allocation grant until its bootstrap arrives. */
+export async function preloadThread(lifetime: RuntimeWorkerRequest["lifetime"]): Promise<void> {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  preloadedLifetime = startWorkerLifetime(lifetime, postToHost)
+  const modules = loadProcessModules(true)
+  await Promise.all([modules.client, modules.host])
+}
+
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
   return bootstrap(request, await preview1BootstrapExecutor(request))
 }
@@ -460,7 +488,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   loads: WorkerBootstrapLoads,
 ): Promise<void> {
   postToHost({ type: WorkerMessageType.PHASE, name: "worker-start", duration: 0 })
-  const lifetimeReady = startWorkerLifetime(req.lifetime, postToHost)
+  const lifetimeReady = takeLifetimeReady(req.lifetime, postToHost)
   let started = false
   let siblingGranted = false
   const recording = operations ? await captureOperations(operations) : undefined
@@ -1063,7 +1091,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   try {
     initializeObservation()
     graphics = await prepareGraphics(req.graphics, () => boundMemory, checkActive)
-    const processModules = loadProcessModules(req)
+    const processModules = requestedProcessModules(req)
     const supervisedWaits = loadSupervisedWaits(req)
     const runtime = processModules ? await processModules.client : null
     startStep(memorySampler, "runtime-loaded")

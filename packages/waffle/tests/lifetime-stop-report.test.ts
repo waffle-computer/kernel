@@ -146,3 +146,39 @@ test("a browser lock manager next to Node's process globals still proves by the 
     expect(outcome.value).toBe("exited")
   })
 })
+
+test("an agent reaching holdLifetimeArm after awaitExit never queues anchors or waits for recheck", async () => {
+  const anchors = new LifetimeAnchors(locks, "preempted-arm")
+  waits.push(anchors)
+  const outcome = awaitOutcome(anchors)
+  anchors.expectExit()
+  const late = locks.as("late-worker", () => holdLifetimeArm(anchors.arm, () => false))
+  await settle()
+  expect(await late).toBeUndefined()
+  expect(locks.entries("late-worker")).toBe(0)
+  expect(outcome.value).toBe("exited")
+})
+
+test("an anchor granted after the exit lock triggers an immediate proof check without recheck", async () => {
+  const originalRequest = locks.request.bind(locks)
+  const deferredAnchors: (() => void)[] = []
+  locks.request = (name, options, callback) => {
+    if (name.includes("-anchor-")) {
+      return new Promise((resolve, reject) => {
+        deferredAnchors.push(() => {
+          void originalRequest(name, options, callback).then(resolve, reject)
+        })
+      })
+    }
+    return originalRequest(name, options, callback)
+  }
+  const anchors = new LifetimeAnchors(locks, "delayed-anchor")
+  waits.push(anchors)
+  const outcome = awaitOutcome(anchors)
+  anchors.expectExit()
+  await settle()
+  expect(outcome.value).toBe("pending")
+  for (const grant of deferredAnchors) grant()
+  await settle()
+  expect(outcome.value).toBe("exited")
+})

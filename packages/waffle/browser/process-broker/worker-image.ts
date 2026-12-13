@@ -109,6 +109,10 @@ export class WorkerExitObserver {
     worker.addEventListener("close", onClose)
   }
 
+  get armed(): boolean {
+    return this.watch !== undefined
+  }
+
   armLifetime(locks: LockManager): LifetimeArm {
     const lifetime = new LifetimeAnchors(locks, "waffle-guest")
     this.watch = { lifetime, ready: false }
@@ -144,6 +148,20 @@ export class WorkerExitObserver {
     const cap = setTimeout(wait.resolve, boundMs)
     void wait.promise.then(() => clearTimeout(cap))
     return wait.promise
+  }
+
+  /**
+   * An unused spare cannot enter a guest. If it never identified itself, count every
+   * client queued on its private anchors, as for a cancelled lifetime before entry.
+   */
+  expectIdleExit(stopped: unknown): void {
+    const watch = this.watch
+    if (!watch || watch.ready) return this.expectExit(true, false, stopped)
+    watch.lifetime.awaitExit(
+      () => this.settle(true),
+      () => this.settle(false),
+    )
+    watch.lifetime.expectExit(stopped)
   }
 
   /** `stopped` is what the Worker's `terminate()` returned; see `LifetimeAnchors.expectExit`. */
@@ -245,9 +263,11 @@ export class WorkerImage {
   #launched?: LaunchedTicket
   #guestEnded = false
   #posted = false
+  /** A preload already owns its exit proof, even if the later guest post fails. */
+  #preloaded = false
   #retiredUnstarted = false
   #grouped = false
-  readonly #exit = new WorkerExitObserver()
+  #exit = new WorkerExitObserver()
   readonly #reservationOwner: number
   /** The one native terminate() of this Worker, started early or by the stop path. */
   #ended?: Promise<void>
@@ -281,9 +301,13 @@ export class WorkerImage {
     commit: () => LaunchedTicket,
     graphics: GraphicsGrant | undefined,
     report: (error: unknown) => void,
+    prepared?: { readonly worker: Worker; readonly exit: WorkerExitObserver },
   ): void {
-    const worker = (this.#worker = pool.take(source))
-    this.#exit.watchClose(worker)
+    const worker = (this.#worker = prepared?.worker ?? pool.take(source))
+    if (prepared) {
+      this.#preloaded = true
+      this.#exit = prepared.exit
+    } else this.#exit.watchClose(worker)
     if (this.#start) markStart(this.#start, "worker-constructed")
     const launched = (this.#launched = commit())
     if (graphics)
@@ -336,7 +360,7 @@ export class WorkerImage {
       this.#posted = true
       markStart(start, "start-posted")
     } catch (error) {
-      this.#exit.releaseWatch()
+      if (!this.#preloaded) this.#exit.releaseWatch()
       events.publicationFailed()
       throw error
     }
@@ -435,9 +459,10 @@ export class WorkerImage {
       if (unwinding) await unwinding
     }
     // Ended before it reports its lifetime, a posted Worker's exit stays unproven for good.
-    const identifying = this.#retiredUnstarted
-      ? undefined
-      : this.#exit.awaitIdentified(this.#stopUnwindMs)
+    const identifying =
+      this.#retiredUnstarted || (!this.#posted && this.#preloaded)
+        ? undefined
+        : this.#exit.awaitIdentified(this.#stopUnwindMs)
     if (identifying) await identifying
     try {
       // A Worker inside neither section is ended in this same turn.
@@ -457,7 +482,8 @@ export class WorkerImage {
     this.#worker = undefined
     // A lost release is reported on its own; the Worker's exit proof still frees its memory.
     if (releasesClaimed(claim)) this.#releasesLost?.()
-    this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
+    if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
+    else this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
     this.clearLiveState()
   }
 
@@ -465,7 +491,7 @@ export class WorkerImage {
     request: RuntimeWorkerRequest,
     group: ReturnType<MemberLease["launch"]> | undefined,
   ): RuntimeWorkerRequest {
-    if (group || bunWorkers) return request
+    if (group || bunWorkers || this.#exit.armed) return request
     const locks = lifetimeLocks()
     if (!locks) return request
     return { ...request, lifetime: this.#exit.armLifetime(locks) }

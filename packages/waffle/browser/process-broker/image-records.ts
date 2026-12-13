@@ -120,6 +120,8 @@ export interface SharedGuestImages {
    * it loads; the epoch's attachments ask it for every tid but the main image's.
    */
   threadAttachment?: (name: string, thread: AttachedThread) => ThreadAttachmentProvider
+  /** Joined only after this epoch first started a secondary image. */
+  releaseSpare?: () => Promise<void>
   /** The backing's retirement, once every image's stop started. */
   retiring?: Promise<void>
   /** The process exited or exec closed this epoch to new aliases. */
