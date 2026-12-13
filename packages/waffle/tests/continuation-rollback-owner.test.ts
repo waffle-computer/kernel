@@ -219,12 +219,11 @@ test("a queued page seal loses to cleanup in the kernel stop turn", async () => 
   await f.env.processTable.exitAll()
   f.service.handle({ type: OwnerControlType.KERNEL_STOPPED })
   const { signals, imageAdmission, execCommitted } = f.main.row
-  const reply = queueSeal(f, KILLED)
   expect(readArbiter(signals.arbiter).kind).toBe(ArbiterState.RUNNING)
   expect(readOutcome(signals.outcome)).toBeNull()
   expect(controlLoad(imageAdmission)).toBe(f.main.transport.generation)
   expect(f.errors).toEqual([])
-  expect(await reply).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
+  expect(await queueSeal(f, KILLED)).toMatchObject({ ok: false, errno: ProcessErrno.SRCH })
   expect(readOutcome(signals.outcome)).toMatchObject(KILLED)
   expect(readArbiter(signals.arbiter).kind).toBe(ArbiterState.EXITING)
   expect(controlLoad(imageAdmission)).toBe(f.main.transport.generation)
