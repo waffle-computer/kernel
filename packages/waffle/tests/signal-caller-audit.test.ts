@@ -72,7 +72,7 @@ const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
     category: "owner-worker",
   },
   {
-    file: "proc/directory.ts",
+    file: "proc/directory/job-lifetime.ts",
     callee: "requestSignal",
     enclosure: "signalDirectoryMember",
     category: "direct-SIGKILL",

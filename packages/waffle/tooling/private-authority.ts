@@ -232,6 +232,7 @@ export const enforcedModules = [
   "proc/directory/reserved-row.ts",
   "proc/directory/state.ts",
   "proc/directory/arbiter.ts",
+  "proc/directory/job-lifetime.ts",
   "proc/directory/procfs-rows.ts",
   "proc/filesystem-codec.ts",
   "proc/identity.ts",
