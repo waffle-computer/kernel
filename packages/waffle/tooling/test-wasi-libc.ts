@@ -34,7 +34,7 @@ import {
   programOptimizerPath,
   verifyProgramOptimizer,
 } from "../../../tools/program-optimize.ts"
-import { NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
+import { anonymousPipeOutput, HostCwd, NODE_HOST_LIBC_OPTION } from "../tests/node-host/cases.ts"
 import {
   verifyLinkedInventoryArtifacts,
   verifyWasiCommandStartupInventory,
@@ -1127,6 +1127,13 @@ async function runNativeComparedOracles(): Promise<void> {
     assertCompleted(native)
     assert.equal(native.stderr, "")
     assert.equal(native.stdout, expected)
+    if (name !== "libc-pipe-fstat") continue
+    const extra = mkdtempSync(join(root, "host-pipe-native-"))
+    const pipe = await capture([join(fixtures, `${name}-native`), HostCwd.Pipe], extra)
+    assertCompleted(pipe)
+    assert.equal(pipe.stderr, "")
+    assert.equal(pipe.stdout, anonymousPipeOutput(expected))
+    assert.equal(readFileSync(join(extra, "opened-relative"), "utf8"), "child")
   }
 }
 

@@ -284,7 +284,7 @@ test(
   testCap(1, 60_000),
 )
 
-test("the runtime and kernel Worker bundles never include the test filesystem", async () => {
+test("the browser runtime and kernel bundles exclude the test filesystem and Node host driver", async () => {
   const root = resolve(import.meta.dir, "..")
   for (const entry of ["index.ts", "runtime.ts", "browser/fs-worker.ts", "workspaces.ts"]) {
     const result = await Bun.build({
@@ -298,5 +298,6 @@ test("the runtime and kernel Worker bundles never include the test filesystem", 
     const inputs = Object.keys(result.metafile!.inputs)
     expect(inputs.length).toBeGreaterThan(10)
     expect(inputs.filter((path) => path.includes("testing/filesystem"))).toEqual([])
+    expect(inputs.filter((path) => path.includes("vfs/hostfs/"))).toEqual([])
   }
 })
