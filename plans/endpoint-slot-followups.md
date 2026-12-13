@@ -1,41 +1,53 @@
 # Endpoint slot follow-ups
 
-Status: Approved, scheduled later. Item 3 is required before threads run on their own lanes.
+Approved follow-ups remain for lane costs and endpoint handling. Threads already
+run on their own lanes. Exact spawn staging and the killable attach wait are implemented.
 
 Every pipe end, terminal endpoint, device and host stream a kernel-attached descriptor table binds
-now holds a kernel slot with its exact grant. A process makes one lane request per slot it creates
-or closes. `INSTALL_PIPE` installs both ends of a pipe in one request, and `CLOSE_MANY` closes a
+now holds a kernel slot with its exact grant. Direct slot operations usually take one lane request.
+`INSTALL_PIPE` installs both ends of a pipe in one request, and `CLOSE_MANY` closes a
 batch (exit, the exec sweep), so the remaining per-descriptor cost falls on single `dup`, `dup2`
 and `close` calls and on device opens. Guest descriptor numbers are the kernel's slot numbers. A lane adopts a slot
 another lane of its process created on first use, and its exec or spawn exports every slot the
 process holds, adopting the ones it never used.
 
-## 1. A move flag for `DUP2`
+## 1. Redirection and descriptor moves
 
-Shells and `posix_spawn` redirect with `dup2(fd, target)` followed by `close(fd)`. That is two lane
-requests where one would do. The kernel side exists: `Dup2Flag.MOVE` replaces the target slot and
-closes the source in one turn, and `fd_renumber` already uses it. What remains is the hint from
-libc: the guest cannot tell from a `dup2` call alone that a `close` follows, so wasi-libc's spawn
-file actions and the shell's redirection path need a Waffle `dup2`-and-close entry point that maps
-to the move.
+Exact `posix_spawn` needs no move hint. The [process owner](../packages/waffle/proc/owner/spawn.ts)
+[plans the file actions in order](../packages/waffle/proc/owner/exact-stage.ts) and sends the
+kernel work in one [`STAGE_CONTEXT` request](../packages/waffle/proc/owner/kernel-lane.ts)
+for an ordinary spawn. Adding `dup2(source, target)` followed by `close(source)` costs no
+extra staging request. The [kernel](../packages/waffle/vfs/kernel/process-table.ts) works
+on a copy of the parent's table. Installing child bindings and collecting a suspended FIFO
+open are separate operations.
 
-Done when spawn file actions and shell redirection make one lane request per redirection, with a
-conformance test that the source fd is closed and the target holds the source's description.
+The [libc fixture](../packages/waffle/tests/fixtures/libc-posix-spawn-exec.c) checks redirected
+output, source closure and self-duplication. A spawn `dup2` can target a free slot and clears
+`FD_CLOEXEC` even when both numbers are equal. A later close then removes that descriptor.
+Intervening actions can still use the source before the close. Preserve
+[error order and the parent's descriptors](../packages/waffle/tests/posix-spawn-exec.test.ts)
+on failure.
+
+On the live table, a successful `dup2` to a different slot and a separate `close` of the
+source still take two requests. [`fd_renumber`](../packages/waffle/core/descriptors.ts)
+requires both descriptors to be open. Moving a descriptor to itself does nothing. For
+distinct slots it uses
+[`Dup2Flag.MOVE`](../packages/waffle/vfs/transport/slot-description.ts),
+[freeing the source](../packages/waffle/tests/one-numbering.test.ts) in the same request
+while [preserving its close-on-exec flag](../packages/waffle/vfs/kernel/ofd.ts).
+Shell redirection remains unexamined. Check its actual call sequence before proposing a change.
 
 ## 2. A cheaper lane round trip
 
-Each lane request costs a few microseconds on Bun, mostly the `Atomics.wait` park and wake and the
-kernel's asynchronous dispatch. Two directions to measure:
+The [dispatcher](../packages/waffle/vfs/transport/kernel-dispatcher.ts) already replies to
+successful `DUP` and `CLOSE` requests before asynchronous cleanup. The
+[slot handlers](../packages/waffle/vfs/transport/kernel-ops-p2.ts) for `INSTALL_ENDPOINT`,
+`INSTALL_PIPE`, `NARROW_GRANT` and `DESCRIBE_SLOT` also reply inline. Keep the current dispatch.
 
-- A bounded spin on the reply word before parking, for the slot bookkeeping requests (`DUP`,
-  `CLOSE`, `INSTALL_ENDPOINT`, `INSTALL_PIPE`, `NARROW_GRANT`, `DESCRIBE_SLOT`) the kernel answers
-  without I/O.
-- A synchronous dispatch path in the kernel for those same requests, so they skip the promise hops
-  the I/O requests need.
-
-Measure both with the endpoint microbenchmarks (pipe create and close, pipe-end dup and close,
-`/dev/null` open and close) and the spawn latency benchmark, on Bun and in Chromium, Firefox and
-WebKit Workers. Keep either only if it pays without costing idle CPU.
+A bounded spin on the guest's reply word before parking remains untested. Measure it with the
+endpoint microbenchmarks (pipe create and close, pipe-end dup and close, `/dev/null` open and
+close) and the spawn latency benchmark on Bun and in Chromium, Firefox and WebKit Workers.
+Keep it only if it pays without costing idle CPU.
 
 ## 3. Endpoints another realm holds
 
@@ -91,8 +103,8 @@ The child and parent share the file offset. A threaded process still refuses exe
   keeps its reservation on the description, so a child, successor or fork child shares it and takes
   none. A page root's kernel context runs for no task (only a spawned child is bound to one, in
   `browser/process-broker/spawn-receipts.ts`), so a root's exec successor has no pid to reserve for
-  and a root exec that carries a relayed end fails `ENOTSUP`. No root holds one until the thread
-  launch below, which must bind each root's context to its task first.
+  and a root exec that carries a relayed end fails `ENOTSUP`. Supporting that case would first
+  require binding the root's context to its task.
 - A child's relayed end pays an `ENDPOINT_IO` round trip per read or write. On Bun, a 1-byte or
   64-byte write followed by a read takes 24 to 25 µs relayed against 2.2 to 2.9 µs on a ring the
   lane maps itself (`tests/endpoint-relay-benchmark.ts`, 7 runs of 5000 rounds). That bounds a
@@ -113,27 +125,43 @@ The child and parent share the file offset. A threaded process still refuses exe
   `SignalClaim.PROCESS_WIDE`; the owner treats every image admitted by
   `ADMIT_THREAD` the same way, so a catchable signal stays pending for the main thread. A relayed end of a pipe from another root rechecks every 10 ms, since its
   ring notifies a word the lane cannot map.
-- A lane releases a held endpoint itself after it claims the `RELEASE_HERE` reply of its close: a
-  pipe end's ring reference or a terminal's hold. A thread Worker terminated between that claim and
-  the release leaks a ring reference until its pid is revoked, which for a threaded exec is the
-  successor's lifetime, and a terminal hold until the epoch ends. The thread launch's teardown
-  must account for it, for example by terminating a thread only while it is outside a lane
-  request and its reply handling.
-- A retired thread image stays known to the owner until its requests settle, and in that window
-  an exec transfer request naming it is still served. Threaded exec must refuse it, for example by
-  checking `image.retired` in `handleTtyRetainTransfer`.
-- A kernel request for a pipe or description cell whose installer process is gone waits until no image of
-  any root has a notice in flight, since the installer's root is no longer known. A root that keeps
-  notices in flight then delays the answer, and the leak report of a retirement map with it.
-  Remembering the root of each held endpoint's installer would bound the wait to that root.
+- A lane that claims a `RELEASE_HERE` reply owes the pipe ring or terminal release.
+  [Worker shutdown](../packages/waffle/browser/process-broker/worker-image.ts) gives the
+  lane a bounded wait to finish. If the Worker stops inside the release, the
+  [launcher reports it](../packages/waffle/tests/default-launcher-thread-images.test.ts).
+  The ring reference then waits for process revocation and a terminal hold can last
+  until its owner epoch ends. A future threaded exec must account for these holds
+  because the successor keeps the same pid.
+- [Threaded callers cannot exec today](../packages/waffle/browser/process-broker/process-images.ts).
+  The [process owner](../packages/waffle/proc/owner/service.ts) keeps a retired image
+  until its requests settle. Before enabling threaded exec, ensure
+  `handleTtyRetainTransfer` refuses a retired image even while it remains in the table.
+- A [child that inherits a relayed end](../packages/waffle/tests/endpoint-export.test.ts)
+  keeps its own hold on the pipe mapping after the installer exits.
+  [Posted cells](../packages/waffle/browser/process-broker/served-cells.ts) and
+  [known pipes](../packages/waffle/browser/process-broker/served-pipes.ts) can be served
+  while unrelated notices are in flight. Only a missing id enters
+  [`NoticeWaits`](../packages/waffle/browser/process-broker/notice-waits.ts). Its own notice
+  wakes the request, as does [release of the requested cell](../packages/waffle/tests/pipe-status-lifetime.test.ts).
+  To decide that a notice is lost, the page checks the installer's root if known, or
+  [all roots if unknown](../packages/waffle/tests/served-cursors.test.ts). In the latter case
+  unrelated notices can delay a negative answer and the
+  [fault report for a missing pipe mapping](../packages/waffle/vfs/worker/pipe-ring-relay.ts).
+  Only revisit root attribution if that reporting delay needs a bound.
 
 Done when a lane in one Worker can read and write a pipe end, terminal or host stream whose stream
 another Worker holds, and exec or spawn from that lane carries it, with a test that drives I/O both
 ways. Pipe ends and FIFO ends meet this (`tests/endpoint-relay-waits.test.ts`,
 `tests/endpoint-export.test.ts`, `tests/fifo-ends-across-processes.test.ts`).
 
-## 4. An interruptible attach wait
+## 4. Killable attach wait
 
-A lane whose attach the kernel has not yet acknowledged waits for the acknowledgement on its first
-slot read (`settleAttachSync`), and a signal cannot interrupt that wait. A thread lane attaches
-while its process runs, so the thread launch makes the wait interruptible as other lane waits are.
+Implemented. A [granted sibling](../packages/waffle/browser/worker.ts) waits for filesystem
+attachment before guest entry. [`settleAttachSync`](../packages/waffle/vfs/transport/guest-client.ts)
+uses the [killable wait rules](../docs/host-abi.md#kernel-internal-waits-are-killable-only).
+A fatal signal unwinds the wait. A caught signal stays pending without causing `EINTR`.
+A job stop parks the lane until `SIGCONT`, after which it still needs the acknowledgement.
+The [attach controls](../packages/waffle/tests/attach-wait-killable.test.ts) cover these
+signal cases. The [launch tests](../packages/waffle/tests/thread-launch-order.test.ts)
+hold the acknowledgement through stop and continue, and verify that a kill can end the
+stopped sibling before guest entry.
