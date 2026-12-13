@@ -1119,35 +1119,34 @@ test("a signal-only Worker offers no thread identity", async () => {
   )
 })
 
-function cwdSource(): Uint8Array<ArrayBuffer> {
-  const text = (value: string) => [value.length].concat(Array.from(new TextEncoder().encode(value)))
-  const section = (id: number, bytes: number[]) => [id, bytes.length].concat(bytes)
-  return Uint8Array.from(
-    [0, 97, 115, 109, 1, 0, 0, 0].concat(
-      section(1, [2, 96, 2, 127, 127, 1, 127, 96, 0, 0]),
-      section(2, [1].concat(text("runtime_proc"), text("cwd"), [0, 0])),
-      section(3, [2, 1, 0]),
-      section(5, [1, 0, 1]),
-      section(7, [3].concat(text("memory"), [2, 0], text("_start"), [0, 1], text("query"), [0, 2])),
-      section(10, [2, 2, 0, 11, 8, 0, 32, 0, 32, 1, 16, 0, 11]),
-    ),
-  )
-}
 const cwdEnvironments: Record<string, string>[] = [{}, { PWD: "/different" }]
 for (const env of cwdEnvironments)
   test(`raw-source cwd import reads root request independently of env ${JSON.stringify(env)}`, async () => {
     const cwd = "/tmp/spec/🧇"
     const bytes = new TextEncoder().encode(cwd)
-    const guest = await compileInterruptible(cwdSource())
+    const guest = await compileInterruptible(
+      await compileWat(
+        "cwd",
+        `(module
+        (import "runtime_fs" "getcwd" (func $getcwd (param i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "_start"))
+        (func (export "query") (param i32 i32) (result i32)
+          local.get 0 local.get 1 i32.const 8 call $getcwd))`,
+      ),
+    )
     let observed = ""
     const result = await fixture(
       {
+        setup({ fs }) {
+          fs.getcwd = () => cwd
+        },
         run({ instance, request }) {
           const query = instance.exports.query as (ptr: number, capacity: number) => number
           const memory = instance.exports.memory
           if (!(memory instanceof WebAssembly.Memory)) throw new Error("missing memory")
-          expect(query(0, 0)).toBe(bytes.length)
-          expect(query(16, bytes.length)).toBe(bytes.length)
+          expect(query(16, bytes.length)).toBe(0)
+          expect(new DataView(memory.buffer).getUint32(8, true)).toBe(bytes.length)
           observed = new TextDecoder().decode(new Uint8Array(memory.buffer, 16, bytes.length))
           expect(request.env).toEqual(env)
           return 0

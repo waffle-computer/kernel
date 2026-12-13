@@ -181,7 +181,7 @@ function buildWasi(
   execute: Execute,
   verifier: typeof verifyWasiGuest,
 ): { guest: string; sdk: string; identity: string; sysroot: string; linker: string } {
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const [command, args] = wasiSysrootCommand(recipe)
   execute(command, args, { cwd: recipe.root })
   const guest = resolve(releaseDir, "grep.wasm")
@@ -200,7 +200,7 @@ function buildWasi(
     ].concat(config.cFlags, sourceFiles, config.cLinkFlags),
     { cwd: source },
   )
-  verifier(guest, { sdk: config.sdk, commandCwd: "shared" })
+  verifier(guest, { sdk: config.sdk, profile: "shared" })
   return {
     guest,
     sdk: config.sdk,
@@ -219,7 +219,7 @@ export function stageGrep(sdk?: string) {
   return stageProgram(
     guest,
     destinations,
-    sdk ? { sdk, commandCwd: "shared" } : { commandCwd: "shared" },
+    sdk ? { sdk, profile: "shared" } : { profile: "shared" },
     undefined,
     { prepare: wafflifyPreparation },
   )

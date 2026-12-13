@@ -49,7 +49,6 @@ export function execute(
   const preview = () => wasi.wasiImport as unknown as StockPreview1
   const processImports = commandProcessImports(
     memory,
-    "/",
     () => instance.exports.__waffle_signal_dispatch,
   )
   // Dash links the process object. It reads its process IDs at startup, but

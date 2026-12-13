@@ -91,7 +91,7 @@ import {
   SubscriptionRecord,
   SubscriptionClock,
   SubscriptionFdReadwrite,
-} from "./layout.js"
+} from "./poll-layout.js"
 
 export function watchTable(state: WasiState): GuestWatchTable | undefined {
   const source = state.opts.fs.watches

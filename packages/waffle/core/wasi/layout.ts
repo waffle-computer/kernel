@@ -33,31 +33,6 @@ export enum Prestat {
   Bytes = 8,
 }
 
-/** `__wasi_subscription_t`: `userdata` at 0, the tag, then a union of clock and fd requests. */
-export enum SubscriptionRecord {
-  Type = 8,
-  Bytes = 48,
-}
-/** The clock arm of a `__wasi_subscription_t`, as offsets in the whole record. */
-export enum SubscriptionClock {
-  Id = 16,
-  Timeout = 24,
-  Flags = 40,
-}
-/** The fd arm of a `__wasi_subscription_t`, as offsets in the whole record. */
-export enum SubscriptionFdReadwrite {
-  Fd = 16,
-}
-
-/** `__wasi_event_t`: `userdata` at 0, errno, type, then the fd readiness fields. */
-export enum EventRecord {
-  Error = 8,
-  Type = 10,
-  Nbytes = 16,
-  Flags = 24,
-  Bytes = 32,
-}
-
 /** `runtime_fs.path_permissions_get` result: four u32s, `mode` at 0 (docs/host-abi.md). */
 export enum PathPermissionsRecord {
   ModeSupported = 4,

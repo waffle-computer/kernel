@@ -77,7 +77,7 @@ function compileTestFixture(
   execFileSync(config.linker, wasmArgs, { stdio: "inherit" })
 
   if (spec.id === FixtureName.CWD_SUCCESSOR) {
-    verifyWasiGuest(wasmOut, { sdk: config.sdk, commandCwd: "shared" })
+    verifyWasiGuest(wasmOut, { sdk: config.sdk, profile: "shared" })
   }
 
   execFileSync("cc", ["-O2", sourcePath, "-o", nativeOut], { stdio: "inherit" })
@@ -86,7 +86,7 @@ function compileTestFixture(
 }
 
 export function buildTestFixtures(): BuiltFixtures {
-  const config = wasiBuildConfiguration(gitWasiRecipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(gitWasiRecipe, { profile: true })
   const [sysrootCmd, sysrootArgs] = wasiSysrootCommand(gitWasiRecipe)
   execFileSync(sysrootCmd, sysrootArgs, { cwd: gitWasiRecipe.root, stdio: "inherit" })
 

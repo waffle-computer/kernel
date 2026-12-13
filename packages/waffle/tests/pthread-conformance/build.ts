@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { functionNames, wasiBuildConfiguration } from "../../../../tools/program-build-tools.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
-import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
+import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 
 const cases = {
@@ -37,7 +37,8 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
 async function compile(directory: string, signal: AbortSignal) {
   const target = "wasm32-wasip1-threads"
   const waffle = resolve(import.meta.dir, "../..")
-  const { path: sysroot } = await pinnedFixtureSysroot(target, signal)
+  const { path: sysroot } =
+    developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, signal))
   const config = wasiBuildConfiguration({ root: resolve(waffle, "../.."), waffle, target, sysroot })
   const fixtures: Fixture[] = []
   for (const [program, modes] of Object.entries(cases)) {
@@ -52,7 +53,6 @@ async function compile(directory: string, signal: AbortSignal) {
         "-Wl,--import-memory",
         "-Wl,--shared-memory",
         "-Wl,--max-memory=1073741824",
-        config.commandCwdObject,
         config.processObject,
         "-o",
         wasmPath,

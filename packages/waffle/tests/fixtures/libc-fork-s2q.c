@@ -1,7 +1,7 @@
 // Full S2q matrix fixture for Waffle's opt-in single-call fork() macro.
 // Built across -O0, -O2, -Oz -flto, each with and without wasm-opt, against
 // Waffle's patched wasi-libc sysroot with -D_WAFFLE_FORK_PROFILE,
-// waffle-command-cwd.o, waffle-process.o, waffle-fork.o and -lsetjmp.
+// waffle-process.o, waffle-fork.o and -lsetjmp.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <setjmp.h>

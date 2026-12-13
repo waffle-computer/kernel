@@ -1,6 +1,6 @@
 // S2a SIGCHLD, zero-window auto-reap, startup receipt, and canonical waitid conformance fixture.
 // Built identically natively on Linux (the oracle) and for Waffle against pinned wasi-libc
-// (waffle-v0.3.0) with waffle-command-cwd.o and waffle-process.o.
+// (waffle-v0.3.0) with waffle-process.o.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

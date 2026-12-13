@@ -29,6 +29,8 @@ const STDERR: i32 = 2;
 const FDSTAT_BYTES: usize = 24;
 const WORD: usize = size_of::<i32>();
 
+const PREOPENS: i32 = 0;
+
 fn cwd(memory: &mut [u8], address: i32, capacity: i32) -> i32 {
     let start = address as usize;
     if capacity >= ROOT_PATH.len() as i32 {
@@ -252,7 +254,7 @@ impl Host {
                 assert_eq!(b, SET_CLOEXEC);
                 assert!(self.process.fds.contains_key(&a));
             }
-            (abi::HOST_MODULE, "cwd") => return cwd(memory, a, b),
+            (FS, "cwd_route") => return PREOPENS,
             (abi::HOST_MODULE, "parent_process_id") => return self.process.parent,
             (abi::HOST_MODULE, "process_id") => return self.process.pid,
             (abi::HOST_MODULE, "pipe2") => self.pipe(memory, a as usize),

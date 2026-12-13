@@ -82,6 +82,7 @@ const READONLY_DIR_RIGHTS =
   RIGHT_PATH_OPEN
 
 const profileModule = guestModule("runtime_fs", [
+  { name: "cwd_route", parameters: [] },
   { name: "chdir", parameters: ["i32", "i32"] },
   { name: "fchdir", parameters: ["i32"] },
   { name: "getcwd", parameters: ["i32", "i32", "i32"] },
@@ -259,6 +260,52 @@ describe("D1a-4 kernel cwd, FCHDIR, AT_FDCWD, and WASI I9 invariants", () => {
     )
     expect(connReply.errno).toBe(0)
     expect(connReply.res).toBe(bindReply.res)
+  })
+
+  test("a second uncached slash rejects admission, and replacing the root never grants kernel access", () => {
+    const fs = new TestVfs()
+    cleanups.push(() => fs.close())
+    fs.mkdirp("/scope")
+    const image = (path: string) => {
+      const wasi = new Wasi({
+        fs,
+        args: [],
+        env: {},
+        preopens: { "/": path },
+        namespaces: { env: { memory: new WebAssembly.Memory({ initial: 4 }) } },
+        stdout() {},
+        stderr() {},
+        sleep() {},
+      })
+      cleanups.push(() => wasi.descriptors.dispose())
+      return wasi
+    }
+    const first = image("/")
+    const other = image("/scope")
+    expect(() => installLibcProfile(first)).toThrow("ambiguous root preopens")
+    expect(other.descriptors.close(4)).toBe(true)
+    installLibcProfile(first)
+    const profile = new WebAssembly.Instance(profileModule, first.imports(profileModule))
+    expect(first.descriptors.close(3)).toBe(true)
+    image("/scope")
+    expect(first.descriptors.rootPreopen()?.preopen).toBe("/")
+    expect(guestFunction(profile, "cwd_route")()).toBe(1)
+    expect(guestFunction(profile, "chdir")(PATH_PTR, 0)).toBe(76)
+  })
+
+  test("losing the root before first use leaves kernel routing and denies operations", () => {
+    const h = createWasiCwdHarness()
+    expect(h.p1Call("fd_close")(3)).toBe(0)
+    expect(h.fsCall("cwd_route")()).toBe(1)
+    expect(h.chdir("/")).toBe(76)
+    expect(h.getcwd().value).toBe("/")
+  })
+  test("a directory below root mounted as slash remains scoped", () => {
+    const h = createWasiCwdHarness({ preopens: { "/": "/sub" } })
+    expect(h.fsCall("cwd_route")()).toBe(0)
+    expect(h.chdir("/")).toBe(76)
+    expect(h.fchdir(900)).toBe(8)
+    expect(h.fchdir(1)).toBe(54)
   })
 
   test("I9: WASI runtime_fs chdir/fchdir/getcwd stay inode-pinned across directory rename", () => {
@@ -1200,59 +1247,65 @@ describe("D1a-4 kernel cwd, FCHDIR, AT_FDCWD, and WASI I9 invariants", () => {
     await child.lane.closeFd(leafFd)
   })
 
-  test("R1-F7: RENAME_AT with two AT_FDCWD operands takes one cwd snapshot across concurrent sibling chdir", async () => {
-    const { engine, attachGuest } = await createKernelHarness()
-    const lane1 = attachGuest(1, 500)
-    const lane2 = attachGuest(2, 500)
-    await lane1.mkdir("/before", 0o755)
-    await lane1.mkdir("/after", 0o755)
-    const fd = await lane1.open("/before/note.txt", {
-      access: "write",
-      create: true,
-      mode: 0o644,
-    })
-    await lane1.write(fd, encoder.encode("one-snapshot"))
-    await lane1.closeFd(fd)
-    await lane1.chdir("/before")
+  test.each([false, true])(
+    "two AT_FDCWD operands share one cwd across sibling chdir, followed link=%s",
+    async (followLink) => {
+      const { engine, attachGuest } = await createKernelHarness()
+      const lane1 = attachGuest(1, 500)
+      const lane2 = attachGuest(2, 500)
+      await lane1.mkdir("/before", 0o755)
+      await lane1.mkdir("/after", 0o755)
+      const fd = await lane1.open("/before/note.txt", {
+        access: "write",
+        create: true,
+        mode: 0o644,
+      })
+      await lane1.write(fd, encoder.encode("one-snapshot"))
+      await lane1.closeFd(fd)
+      await lane1.symlink("note.txt", "/before/source")
+      await lane1.chdir("/before")
 
-    // Pause after the first openParentRoot call while lane2 changes the process's cwd to /after.
-    const origWasiOpsHost = engine.wasiOpsHost.bind(engine)
-    const firstLookupDone = Promise.withResolvers<void>()
-    const releaseSecondLookup = Promise.withResolvers<void>()
-    let openCalls = 0
-    let intercepted = true
-    engine.wasiOpsHost = () => {
-      const host = origWasiOpsHost()
-      const origOpenParentRoot = host.openParentRoot.bind(host)
-      return {
-        ...host,
-        openParentRoot: async (...args) => {
-          const result = await origOpenParentRoot(...args)
-          if (intercepted && ++openCalls === 1) {
-            firstLookupDone.resolve()
-            await releaseSecondLookup.promise
-          }
-          return result
-        },
+      // Pause after the first openParentRoot call while lane2 changes the process's cwd to /after.
+      const origWasiOpsHost = engine.wasiOpsHost.bind(engine)
+      const firstLookupDone = Promise.withResolvers<void>()
+      const releaseSecondLookup = Promise.withResolvers<void>()
+      let openCalls = 0
+      let intercepted = true
+      engine.wasiOpsHost = () => {
+        const host = origWasiOpsHost()
+        const origOpenParentRoot = host.openParentRoot.bind(host)
+        return {
+          ...host,
+          openParentRoot: async (...args) => {
+            const result = await origOpenParentRoot(...args)
+            if (intercepted && ++openCalls === 1) {
+              firstLookupDone.resolve()
+              await releaseSecondLookup.promise
+            }
+            return result
+          },
+        }
       }
-    }
 
-    try {
-      const renamePending = lane1.rename("note.txt", "renamed.txt")
-      await firstLookupDone.promise
-      await lane2.chdir("/after")
-      releaseSecondLookup.resolve()
-      await renamePending
-    } finally {
-      intercepted = false
-      engine.wasiOpsHost = origWasiOpsHost
-    }
+      try {
+        const renamePending = followLink
+          ? lane1.link("source", "renamed.txt", true)
+          : lane1.rename("note.txt", "renamed.txt")
+        await firstLookupDone.promise
+        await lane2.chdir("/after")
+        releaseSecondLookup.resolve()
+        await renamePending
+      } finally {
+        intercepted = false
+        engine.wasiOpsHost = origWasiOpsHost
+      }
 
-    // Both source and destination resolved under /before, not split across /before and /after.
-    const moved = await engine.statPath(encoder.encode("/before/renamed.txt"))
-    expect(moved.size).toBe(12n)
-    await expect(engine.statPath(encoder.encode("/after/renamed.txt"))).rejects.toThrow()
-  })
+      // Both source and destination resolved under /before, not split across /before and /after.
+      const moved = await engine.statPath(encoder.encode("/before/renamed.txt"))
+      expect(moved.size).toBe(12n)
+      await expect(engine.statPath(encoder.encode("/after/renamed.txt"))).rejects.toThrow()
+    },
+  )
 
   test("R1-F8: setTimes preserves signed pre-epoch i64 timestamps and WASI unsigned u64 timestamps", async () => {
     const { engine, attachGuest } = await createKernelHarness()

@@ -66,7 +66,9 @@ export function capture(
       new Uint8ArrayConstructor(memory),
       new Uint8ArrayConstructor(wasmMemoryBuffer(image.memory)),
     )
-    post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory, id } }, [memory])
+    const rooted = live.wasi.state.rootedSnapshot
+    if (rooted === undefined) throw new TypeError("missing fork namespace")
+    post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory, id, rooted } }, [memory])
   } catch (error) {
     errno = !allocated && error instanceof RangeError ? ENOMEM : EAGAIN
   }

@@ -78,7 +78,7 @@ try {
     const actual = executeWasm(scratch, fixture)
     assert.deepEqual(actual, expected, fixture.name)
   }
-  // Decoy files at / with identical names prove non-root relative lookup uses runtime_proc.cwd.
+  // Decoy files at / with identical names prove non-root relative lookup uses runtime_fs.getcwd.
   writeFileSync(resolve(scratch, "a.txt"), "wrong-root-a\n")
   writeFileSync(resolve(scratch, "b.txt"), "wrong-root-a\n")
   for (const relativeDir of ["nested/sub", "nested/café"]) {

@@ -100,7 +100,7 @@ async function mountOwner() {
   const leaderLane = register(LEADER_IMAGE, leader)
   const main = register(MAIN_IMAGE, child, new SharedArrayBuffer(PARK_LANE_BYTES))
   const launch = () => pages.find((message) => message.type === OwnerPageType.THREAD_LAUNCH)
-  const spawn = main.publish(encodeOwnerThreadSpawn(0))
+  const spawn = main.publish(encodeOwnerThreadSpawn(0, true))
   await waitUntil(() => launch() !== undefined)
   const launched = launch()
   if (launched?.type !== OwnerPageType.THREAD_LAUNCH)

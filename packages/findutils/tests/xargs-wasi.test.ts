@@ -262,7 +262,7 @@ test("actual xargs WASI executes through the singular generic runtime and retire
   try {
     const config = wasiBuildConfiguration(
       { root, waffle: resolve(root, "packages/waffle") },
-      { commandCwd: true },
+      { profile: true },
     )
     const fixture = resolve(scratch, "child.wasm")
     execFileSync(
@@ -276,7 +276,7 @@ test("actual xargs WASI executes through the singular generic runtime and retire
         fixture,
       ].concat(config.cFlags, config.cLinkFlags),
     )
-    verifyWasiGuest(fixture, { commandCwd: "shared" })
+    verifyWasiGuest(fixture, { profile: "shared" })
     const xargs = readFileSync(resolve(root, ".build/findutils/wasm32-wasip1/release/xargs.wasm"))
     const child = readFileSync(fixture)
     const empty: ProgramPackage = { name: "empty", programs: [] }

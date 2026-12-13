@@ -100,7 +100,7 @@ test("the xargs and echo artifact checks verify the exact same-run inputs", () =
     "GITHUB_RUN_ATTEMPT",
     "dirty producer inputs",
     "assert.deepEqual(actual, expected",
-    'verifyWasiGuest(path, { commandCwd: "shared" })',
+    'verifyWasiGuest(path, { profile: "shared" })',
     "wasiLibcBuildInputs",
   ])
     assert.ok(source.includes(check), check)

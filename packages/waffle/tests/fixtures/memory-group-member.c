@@ -24,7 +24,7 @@ IMPORT("runtime_shm", "futex_watch") int32_t futex_watch(uint32_t addr, int32_t 
 IMPORT("runtime_shm", "futex_unwatch") int32_t futex_unwatch(uint32_t id);
 IMPORT("runtime_proc", "poll") int32_t process_poll(uint32_t subscriptions, uint32_t count, int32_t timeout, uint32_t out);
 IMPORT("runtime_proc", "getpid") int32_t getpid(void);
-IMPORT("runtime_proc", "cwd") int32_t process_cwd(char *buffer, uint32_t capacity);
+IMPORT("runtime_fs", "getcwd") int32_t process_cwd(char *buffer, uint32_t capacity, uint32_t *used);
 IMPORT("wasi_snapshot_preview1", "proc_exit") _Noreturn void proc_exit(int32_t code);
 IMPORT("wasi_snapshot_preview1", "fd_prestat_get") int32_t fd_prestat_get(int32_t fd, uint32_t *out);
 IMPORT("wasi_snapshot_preview1", "fd_prestat_dir_name") int32_t fd_prestat_dir_name(int32_t fd, char *path, uint32_t len);
@@ -178,7 +178,7 @@ static void run(void) {
     }
     case 20: r[0] = shared_file(a[0], 1, 0); break;  // WRITE(value)
     case 21: r[0] = shared_file(0, 0, &r[1]); break;  // READ
-    case 22: r[0] = process_cwd(cwd_buffer, sizeof cwd_buffer); r[1] = (int32_t)(uintptr_t)cwd_buffer; break;
+    case 22: if (process_cwd(cwd_buffer, sizeof cwd_buffer, (uint32_t *)r)) r[0] = 0; r[1] = (int32_t)(uintptr_t)cwd_buffer; break;
     // Raw output pointers for negative ABI tests: nothing may change when the span is invalid.
     case 23: r[0] = shm_create((uint32_t)a[0], (uint32_t)a[1], (uint32_t *)(uintptr_t)(uint32_t)a[2]); break;
     case 24: r[0] = shm_accept((uint32_t)a[0], (uint32_t *)(uintptr_t)(uint32_t)a[1]); break;

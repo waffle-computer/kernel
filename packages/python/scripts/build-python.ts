@@ -35,7 +35,7 @@ import {
   type WasiBuildRecipe,
   type WasiGuestVerification,
 } from "../../../tools/program-build-tools.ts"
-import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.ts"
 import { wasiLibcNotices } from "../../../tools/program-notices.ts"
 import { wafflifyPreparation } from "../../../tools/program-wafflify.ts"
 
@@ -52,12 +52,17 @@ export const familyRecipe: WasiBuildRecipe = {
 }
 const buildPrefix = "cross-build/wasm32-wasip1"
 /**
- * The interpreter links shared command-cwd startup and Waffle's sockets object, whose musl
+ * The interpreter links libc profile and Waffle's sockets object, whose musl
  * resolver and `runtime_net` sockets replace libc.a's failing socket and netdb stubs.
  */
-const pythonLinkOptions = { commandCwd: true, sockets: true } as const
+const pythonLinkOptions = { profile: true, sockets: true } as const
 /** Only `waffle-sockets.o` imports `runtime_net`; a link that fell back to the stubs has none. */
-const pythonRequiredImports = ["runtime_net.socket", "runtime_net.sendto"] as const
+const pythonRequiredImports = [
+  "runtime_proc.process_id",
+  "runtime_fs.cwd_route",
+  "runtime_net.socket",
+  "runtime_net.sendto",
+] as const
 
 export function pythonHostRunnerTemplate(
   nodeExecutable = process.execPath,
@@ -252,7 +257,7 @@ export function validatePythonPayload(directory: string): PythonPayloadManifest 
 function assertPythonProducerReceipt(receipt: Record<string, unknown>) {
   assert.equal(receipt.cpython, pythonSource.revision)
   assert.equal(receipt.startupRouteId, pythonStartupRouteId, "Python startup route identity")
-  assert.equal(receipt.commandCwd, "shared", "Python shared command-cwd startup provenance")
+  assert.equal(receipt.profile, "shared", "Python libc profile provenance")
   assert.deepEqual(receipt.appliedPatches, [], "Python upstream source patch provenance")
   assert.equal(receipt.sourcePatch, undefined, "Legacy Python PWD startup patch must be absent")
 }
@@ -262,7 +267,7 @@ function assertPythonProducerReceipt(receipt: Record<string, unknown>) {
  * The required imports reject an interpreter linked against the libc socket stubs.
  */
 export function pythonGuestVerification(sdk?: string): WasiGuestVerification {
-  const checks = { commandCwd: "shared", requiredImports: pythonRequiredImports } as const
+  const checks = { profile: "shared", requiredImports: pythonRequiredImports } as const
   return sdk === undefined ? checks : { sdk, ...checks }
 }
 
@@ -325,10 +330,13 @@ export function pythonAuditScript(
 import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {readFileSync} from "node:fs";
-import {Wasi,installLibcProfile,SharedFilesystem,VfsRuntimeClient} from ${JSON.stringify(pathToFileURL(bundle.api).href)};
+import {Wasi,installLibcProfile,SharedFilesystem,VfsRuntimeClient,allocateSharedControl} from ${JSON.stringify(pathToFileURL(bundle.api).href)};
 import {installNodeWorkers,liveNodeWorkers,stopNodeWorkers} from ${JSON.stringify(pathToFileURL(nodeWorkerHost).href)};
 import {commandProcessImports,stockRuntimeNet} from ${JSON.stringify(pathToFileURL(commandHarness).href)};
 const output=process.argv[1];
+const clockWait=new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT));
+const WAITING=0;
+function sleep(ms){Atomics.wait(clockWait,0,WAITING,ms);}
 const module=new WebAssembly.Module(readFileSync(resolve(output,"python.wasm")));
 installNodeWorkers();
 const host=new SharedFilesystem({storage:"memory",worker:new URL(${JSON.stringify(pathToFileURL(bundle.filesystemWorker).href)})});
@@ -348,9 +356,8 @@ function run(fixture) {
   let memory;
   const cwd=fixture.cwd??"/";
   const env={PYTHONDONTWRITEBYTECODE:"1",...(fixture.env??{})};
-  // The kernel cwd feeds both runtime_proc.cwd and libc's runtime_fs cwd calls.
   assert.equal(fs.chdir(cwd),0,cwd);
-  const wasi=new Wasi({args:[${JSON.stringify(pythonSource.argv0)}].concat(fixture.args),env,fs,preopens:{"/":"/"},namespaces:{runtime_proc:commandProcessImports(()=>{if(!memory)throw new Error("Python memory is required before runtime_proc");return memory;},cwd),runtime_net:stockRuntimeNet},stdout:bytes=>out.push(Buffer.from(bytes)),stderr:bytes=>err.push(Buffer.from(bytes)),stdin:cap=>{const chunk=input.subarray(0,cap);input=input.subarray(chunk.length);return chunk;},sleep(){throw Error("Unexpected blocking Python call");}});
+  const wasi=new Wasi({args:[${JSON.stringify(pythonSource.argv0)}].concat(fixture.args),env,fs,preopens:{"/":"/"},namespaces:{runtime_proc:commandProcessImports(()=>{if(!memory)throw new Error("Python memory is required before runtime_proc");return memory;}),runtime_net:stockRuntimeNet},stdout:bytes=>out.push(Buffer.from(bytes)),stderr:bytes=>err.push(Buffer.from(bytes)),stdin:cap=>{const chunk=input.subarray(0,cap);input=input.subarray(chunk.length);return chunk;},sleep});
   try {
     if(wasi.needsFilesystemExtension(module))installLibcProfile(wasi);
     const imports=wasi.imports(module);
@@ -400,6 +407,7 @@ export async function bundlePythonAudit(work: string): Promise<PythonAuditBundle
     ...options,
     stdin: {
       contents: [
+        `export { allocateSharedControl } from ${JSON.stringify(resolve(waffleSourceRoot, "memory/allocator.ts"))};`,
         `export { Wasi } from ${JSON.stringify(resolve(waffleSourceRoot, "core/wasi.ts"))};`,
         `export { installLibcProfile } from ${JSON.stringify(resolve(waffleSourceRoot, "core/wasi/libc-profile.ts"))};`,
         `export { SharedFilesystem } from ${JSON.stringify(resolve(waffleSourceRoot, "browser/shared-fs.ts"))};`,
@@ -456,6 +464,11 @@ const pythonGuestFiles = {
 function pythonUsageCases(): readonly PythonUsageCase[] {
   return [
     { args: ["--version"], status: 0, stdout: "Python 3.15.2\n" },
+    {
+      args: ["-c", "import os,time; time.sleep(0.001); print(os.getpid())"],
+      status: 0,
+      stdout: "42\n",
+    },
     {
       args: [
         "-c",
@@ -536,6 +549,7 @@ function qualifyPythonCommand(output: string) {
       ].concat(envArgs, ["--", resolve(output, "python.wasm")], fixture.args)
       const result = spawnSync(process.execPath, args, {
         input: fixture.input,
+        timeout: 60_000,
         encoding: "utf8",
       })
       if (result.error) throw result.error
@@ -704,7 +718,7 @@ async function qualifyPythonArtifact(output: string, work: string, nativeOracle:
     source: pythonSource,
     appliedPatches: [],
     startupRouteId: pythonStartupRouteId,
-    commandCwd: "shared",
+    profile: "shared",
     waffle: audit.waffle,
     sdk: readFileSync(resolve(config.sdk, "VERSION"), "utf8"),
     sysrootRecipe: config.identity,

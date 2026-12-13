@@ -150,6 +150,12 @@ async function buildThreadImage(
   const shared = main?.sharedGuest
   if (!main || !shared?.launch || !main.attachments || main.stopping || shared.sealed)
     throw new ProcessError(ProcessErrno.AGAIN, "the thread's process image is gone")
+  if (
+    typeof payload.rooted !== "boolean" ||
+    (shared.rooted !== undefined && shared.rooted !== payload.rooted)
+  )
+    throw new ProcessError(ProcessErrno.INVAL, "missing or conflicting thread namespace")
+  shared.rooted = payload.rooted
   const source = shared.launch.worker
   const pool = shared.launch[preview1Launch]
     ? (host.workers.threads ??= new ThreadWorkerPool((error) => host.images.report(error), images))
@@ -208,7 +214,7 @@ async function buildThreadImage(
   return {
     key,
     admit: () => {
-      publishThreadImage(host, main, record, posted, payload.startArg)
+      publishThreadImage(host, main, record, posted, payload)
       if (!pool) return
       shared.releaseSpare ??= joinPool(main, shared, pool)
       pool.fill(source)
@@ -269,7 +275,7 @@ function publishThreadImage(
   main: RuntimeChild,
   record: ThreadImageRecord,
   posted: PostedAttachments,
-  startArg: number,
+  { startArg, rooted }: ThreadLaunchPayload,
 ): void {
   const shared = main.sharedGuest!
   const owner = posted[AttachmentName.OWNER] as
@@ -292,7 +298,7 @@ function publishThreadImage(
     socketLane: host.socketLanes.connectionOf(record.socketLane),
     parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
     sharedMemory: record.alias.transfer().memory,
-    threadEntry: { tid: record.tid, startArg },
+    threadEntry: { tid: record.tid, startArg, rooted },
   }
   const operations = host.enrollOperations(main, record.tid)
   if (operations) record.operationCapture = operations.captureId

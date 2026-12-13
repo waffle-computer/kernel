@@ -33,5 +33,5 @@
     "spdx": "Apache-2.0 WITH LLVM-exception AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause"
   },
   "spdxClosure": "GPL-2.0-only AND Zlib AND Apache-2.0 WITH LLVM-exception AND Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause",
-  "adaptation": "Unmodified upstream Git 2.56.0 (NO_PTHREADS) statically linked with pinned zlib 1.4 against Waffle's patched wasi-libc sysroot using the opt-in Phase 1 C fork-to-exec profile (waffle-command-cwd.o, waffle-process.o, waffle-fork.o, and exnref SjLj flags) with zero Git source patches."
+  "adaptation": "Unmodified upstream Git 2.56.0 (NO_PTHREADS) statically linked with pinned zlib 1.4 against Waffle's patched wasi-libc sysroot using the opt-in Phase 1 C fork-to-exec profile (waffle-process.o, waffle-fork.o, and exnref SjLj flags) with zero Git source patches."
 }

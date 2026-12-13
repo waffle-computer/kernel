@@ -27,7 +27,6 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("thread_id", &[]),
     import("thread_id_of", &[I32]),
     import("parent_process_id", &[]),
-    import("cwd", &[I32, I32]),
     import("exec_access", &[I32, I32, I32, I32]),
     import("spawn", &[I32, I32]),
     import("exec", &[I32, I32]),

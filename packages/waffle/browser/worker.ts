@@ -39,6 +39,7 @@ import {
   detachTerminalListeners,
   disposeKernelSockets,
   installProcessImports,
+  inheritNamespace,
   installWorkerLibcProfile,
   prepareKernelSockets,
   processBindingOptions,
@@ -61,9 +62,9 @@ import { NotificationWaitScope } from "./notification-wait.js"
 import type { NotificationConnection } from "./notification-relay.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
-import { ArbiterState, isArbiterExiting, readArbiter } from "../proc/directory/arbiter.js"
+import { ArbiterState, readArbiter } from "../proc/directory/arbiter.js"
 import { directoryState, isCollectedProcess, wakeDirectory } from "../proc/directory.js"
-import { awaitImageStart } from "./worker/start-permit.js"
+import { startPermitted } from "./worker/start-permit.js"
 import {
   attachGroupMember,
   createJobStopController,
@@ -220,36 +221,6 @@ export {
   type WorkerSetupContext,
 } from "./worker/contracts.js"
 
-/**
- * An image registered with a process owner runs no guest code before the owner grants its start
- * permit and the image's own read of its epoch confirms the grant. A refusal while the process
- * exits leaves the outcome to the exit's claimant.
- */
-function startPermitted(
-  req: RuntimeWorkerRequest,
-  runtimeState: RuntimeWorkerState | null,
-  checkFatal: () => void,
-  secondaryTask: SecondaryTask | undefined,
-): boolean {
-  if (req.threadEntry && (!req.runtimeProcess || !req.parkLane || !req.processOwner))
-    throw new Error("secondary thread requires a process and an owner start permit")
-  if (!req.parkLane || !req.processOwner) return true
-  const stopped = () => {
-    checkFatal()
-    return false
-  }
-  const epoch =
-    runtimeState && req.runtimeProcess
-      ? { row: runtimeState, generation: req.runtimeProcess.generation }
-      : undefined
-  if (awaitImageStart(req.parkLane, epoch, stopped)) {
-    secondaryTask?.bind(req.parkLane)
-    return true
-  }
-  checkFatal()
-  if (runtimeState && isArbiterExiting(runtimeState.signals.arbiter)) return false
-  throw new Error("the process owner refused this image's start")
-}
 function logicalProcessIdentity(state: RuntimeWorkerState | null) {
   return state?.processIdentity ?? null
 }
@@ -1291,7 +1262,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         forkController,
         namespaces: withThreadSpawn(
           namespaces,
-          threadSpawnNamespace(req.module, () => runtimeProcess),
+          threadSpawnNamespace(
+            req.module,
+            () => runtimeProcess,
+            () => wasi!,
+          ),
         ),
         groupMember,
         graphics,
@@ -1389,6 +1364,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // and installing them again would replace the descriptors its siblings hold.
         if (req.threadEntry) secondaryTask = new SecondaryTask(runtimeProcess.pid)
         else runtimeProcess.installBindings()
+        const inherited = req.threadEntry ?? restore?.snapshot
+        if (inherited) inheritNamespace(wasi, inherited.rooted)
         startStep(memorySampler, "bindings-installed")
         const { observedPoll, wait } = processPollWait(recording, {
           entered: () => started,
@@ -1467,7 +1444,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         checkActive()
         const binding = bind(state)
         if (!binding) return command.activationFailed()
-        if (wasi!.needsFilesystemExtension(req.module)) installLibcProfile(wasi!)
+        if (wasi!.needsFilesystemExtension(req.module))
+          installLibcProfile(wasi!, restore.snapshot.rooted)
         binding.snapshotInherited()
         const imports = prepareGuestImports(
           preview1Executor,
@@ -1504,7 +1482,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         finish({ code: await executor.run(hostProgramContext(bindingsContext, bindMemory, enter)) })
         return
       }
-      await installWorkerLibcProfile(activeWasi, req.module, checkActive)
+      await installWorkerLibcProfile(activeWasi, req.module, checkActive, req.threadEntry?.rooted)
       snapshotInherited()
       // The last step before guest code: bootstrap above overlaps the owner's permit decision.
       if (!startPermitted(req, runtimeState, checkActive, binding.secondaryTask)) return
@@ -1550,7 +1528,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       if (instanceImports === undefined) return
       const instance = await instantiateGuestModule(
         req.module,
-        continuation?.imports() ?? instanceImports,
+        continuation?.imports(activeWasi.state.rootedSnapshot) ?? instanceImports,
         executor,
         bindingsContext,
         groupMember.memory,

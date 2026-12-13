@@ -33,7 +33,7 @@ export function buildUtilities() {
   for (const name of utilityNames) {
     const target = programTarget(name)
     const env = {
-      ...wasiBuildEnvironment({ ...familyRecipe, target }, cargoTarget, { commandCwd: true }),
+      ...wasiBuildEnvironment({ ...familyRecipe, target }, cargoTarget, { profile: true }),
       ...programReleaseEnvironment,
     }
     const buildEnv = prepareProgramLocales({

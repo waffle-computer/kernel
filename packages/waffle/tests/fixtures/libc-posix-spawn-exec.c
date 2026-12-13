@@ -1,6 +1,6 @@
 // End-to-end POSIX spawn & exec suite for Waffle's shared libc.
 // Built both natively on Linux (oracle) and against the patched wasi-libc
-// sysroot with waffle-command-cwd.o, waffle-process.o and waffle-locks.o;
+// sysroot with waffle-process.o and waffle-locks.o;
 // both builds must print identical output (libc-posix-spawn-exec.expected).
 #define _GNU_SOURCE
 #include <errno.h>

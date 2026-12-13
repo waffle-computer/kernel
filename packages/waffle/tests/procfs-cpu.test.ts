@@ -68,7 +68,7 @@ test(
     })
     cleanup.push(() => service.stop())
     const launch = () => messages.find((message) => message.type === OwnerPageType.THREAD_LAUNCH)
-    const spawn = env.guestLane.publish(encodeOwnerThreadSpawn(0))
+    const spawn = env.guestLane.publish(encodeOwnerThreadSpawn(0, true))
     await eventually(
       () => launch() !== undefined || env.guestLane.result(spawn) !== undefined,
       true,

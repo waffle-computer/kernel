@@ -82,13 +82,7 @@ describe.skipIf(process.env.C_THREADS_FIXTURE_PRODUCER_TESTS !== "1")(
       expect(receipt.contract.linkFlags).toContain("--no-wasm-opt")
       expect(receipt.contract.compileFlags).not.toContain("--no-wasm-opt")
       const linked = receipt.sysroot.files.map((file) => file.path)
-      for (const name of [
-        "crt1-command.o",
-        "waffle-command-cwd.o",
-        "waffle-process.o",
-        "libc.a",
-        "libpthread.a",
-      ])
+      for (const name of ["crt1-command.o", "waffle-process.o", "libc.a", "libpthread.a"])
         expect(linked).toContain(`lib/wasm32-wasip1-threads/${name}`)
     }, 1_200_000)
 

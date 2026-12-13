@@ -1094,7 +1094,7 @@ export class ProcessOwnerService {
         }
         case OwnerRequestKind.THREAD_SPAWN:
           emitRefused = false
-          result = await this.threadSpawn(image, frame.startArg)
+          result = await this.threadSpawn(image, frame.startArg, frame.rooted)
           break
         case OwnerRequestKind.THREAD_ID_OF:
           emitRefused = false
@@ -1382,7 +1382,7 @@ export class ProcessOwnerService {
    * `thread-spawn`: reserve a thread id in the caller's epoch and ask the page for its image. The
    * caller's reply waits for the image's start report (`THREAD_READY`) or its failure.
    */
-  private async threadSpawn(image: OwnerImage, startArg: number): Promise<number> {
+  private async threadSpawn(image: OwnerImage, startArg: number, rooted: boolean): Promise<number> {
     const threads = image.root.threads
     if (!threads) throw new ProcessError(ProcessErrno.NOTSUP, "the process runs no thread set")
     if (!this.threadSpawns) {
@@ -1392,7 +1392,7 @@ export class ProcessOwnerService {
       if (!this.isImageCurrent(image)) return -ProcessErrno.SRCH
     }
     checkSignalCaller(image)
-    const { payload, result } = this.threadSpawns.begin(threads, image, startArg)
+    const { payload, result } = this.threadSpawns.begin(threads, image, startArg, rooted)
     if (!this.postPageMessage({ type: OwnerPageType.THREAD_LAUNCH, payload }))
       throw new OwnerFaulted()
     return result

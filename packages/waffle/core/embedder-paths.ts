@@ -34,8 +34,9 @@ export function resolvePath(
   path: string,
   followFinal?: boolean,
   rooted?: boolean,
+  paired?: boolean,
 ): ResolvedPath | number {
-  const result: unknown = fs.resolve(directory, path, followFinal, rooted)
+  const result: unknown = fs.resolve(directory, path, followFinal, rooted, paired)
   if (typeof result === "number") return result
   const captured = capturedResolvedPath(result)
   if (captured === undefined) throw new FilesystemError(EINVAL, RESOLVE_CONTRACT)

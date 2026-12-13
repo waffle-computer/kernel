@@ -15,6 +15,7 @@ import type { WasiTarget } from "../../../tools/wasi-libc-install.ts"
 import {
   assertExactImports,
   digest,
+  developmentSysroot,
   localFixtureSysroot,
   localSysrootIdentity,
   pinnedFixtureSysroot,
@@ -29,7 +30,7 @@ import { CommandCleanupError, startOwned } from "./owned-command.ts"
 /**
  * Pinned Rust 1.98.1 fixtures linked against the Waffle sysroots instead of Rust's bundled
  * wasi-libc (`-Clink-self-contained=no` plus the sysroot's `crt1-command.o` and
- * `waffle-command-cwd.o`), so Rust std's libc path calls take Waffle's cwd route.
+ * `waffle-process.o`), so Rust std's libc path calls take Waffle's cwd route.
  */
 const root = resolve(import.meta.dir, "../../..")
 const packageRoot = resolve(import.meta.dir, "..")
@@ -67,7 +68,7 @@ function sysrootLinkFlags(target: WasiTarget): string[] {
   return [
     `-Clink-arg=-L${lib}`,
     `-Clink-arg=${lib}/crt1-command.o`,
-    `-Clink-arg=${lib}/waffle-command-cwd.o`,
+    `-Clink-arg=${lib}/waffle-process.o`,
   ]
 }
 
@@ -93,14 +94,17 @@ const cwdCommand: FixtureSpec = {
     "wasi_snapshot_preview1.fd_prestat_dir_name:function",
     "wasi_snapshot_preview1.fd_read:function",
     "wasi_snapshot_preview1.fd_write:function",
+    "wasi_snapshot_preview1.path_filestat_get:function",
     "wasi_snapshot_preview1.path_open:function",
     "wasi_snapshot_preview1.path_rename:function",
     "wasi_snapshot_preview1.proc_exit:function",
-    "runtime_fs.path_open_mode:function",
-    "runtime_proc.cwd:function",
-    "runtime_fs.fd_filestat_ext:function",
-    "runtime_fs.getcwd:function",
     "runtime_proc.signal:function",
+    "runtime_fs.path_open_mode:function",
+    "runtime_fs.fd_filestat_ext:function",
+    "runtime_fs.path_filestat_ext:function",
+    "runtime_fs.cwd_route:function",
+    "runtime_fs.chdir:function",
+    "runtime_fs.getcwd:function",
   ],
 }
 
@@ -136,14 +140,14 @@ const threadsFixture: FixtureSpec = {
     "wasi_snapshot_preview1.proc_exit:function",
     "wasi_snapshot_preview1.sched_yield:function",
     "wasi.thread-spawn:function",
-    "runtime_fs.path_open_mode:function",
-    "runtime_proc.cwd:function",
+    "runtime_proc.signal:function",
     "runtime_fs.nprocessors:function",
+    "runtime_fs.path_open_mode:function",
     "runtime_fs.fd_filestat_ext:function",
     "runtime_fs.path_filestat_ext:function",
+    "runtime_fs.cwd_route:function",
     "runtime_fs.chdir:function",
     "runtime_fs.getcwd:function",
-    "runtime_proc.signal:function",
   ],
 }
 
@@ -158,6 +162,14 @@ type ArtifactContract = FixtureSpec & Readonly<{ sysroot: SysrootIdentity }>
 
 /** Local development sysroots by target. A build given any links only those targets' fixtures. */
 type LocalSysroots = Readonly<Partial<Record<WasiTarget, string>>>
+
+export function rustSysrootOptions(): RustSysrootOptions {
+  const plain = developmentSysroot("wasm32-wasip1")
+  if (!plain) return {}
+  const threads = developmentSysroot("wasm32-wasip1-threads")
+  if (!threads) throw new Error("missing development threads sysroot")
+  return { local: { "wasm32-wasip1": plain.path, "wasm32-wasip1-threads": threads.path } }
+}
 
 export type RustSysrootOptions = Readonly<{
   local?: LocalSysroots
@@ -478,10 +490,10 @@ export function verifiedRustSysrootFixtures(
 
 /** Rebuilds beside the artifact and requires a byte-identical receipt: toolchain, sysroots, bytes. */
 async function verifyRustSysrootToolchain(directory: string, signal?: AbortSignal): Promise<void> {
-  verifiedRustSysrootFixtures(directory)
+  verifiedRustSysrootFixtures(directory, rustSysrootOptions())
   const expected = readFileSync(join(directory, RUST_SYSROOT_FIXTURE_RECEIPT), "utf8")
   const rebuilt = await staged(resolve(directory), ".rust-sysroot-verify-", (scratch) =>
-    build(scratch, {}, signal),
+    build(scratch, rustSysrootOptions(), signal),
   )
   const actual = readFileSync(join(rebuilt.directory, RUST_SYSROOT_FIXTURE_RECEIPT), "utf8")
   rmSync(rebuilt.directory, { recursive: true, force: true })
@@ -493,9 +505,10 @@ if (import.meta.main) {
   const usage = "usage: build-rust-sysroot-fixtures.ts OUTDIR [--verify | --verify-toolchain]"
   const [directory, flag, extra] = process.argv.slice(2)
   if (!directory || extra !== undefined) throw new Error(usage)
-  if (flag === undefined) console.log(json(await buildRustSysrootFixtures(directory)))
+  if (flag === undefined)
+    console.log(json(await buildRustSysrootFixtures(directory, rustSysrootOptions())))
   else if (flag === "--verify") {
-    const verified = verifiedRustSysrootFixtures(directory)
+    const verified = verifiedRustSysrootFixtures(directory, rustSysrootOptions())
     const sizes = Array.from(verified, ([path, wasm]) => ({ path, size: wasm.length }))
     console.log(json({ verified: true, artifacts: sizes }))
   } else if (flag === "--verify-toolchain") {

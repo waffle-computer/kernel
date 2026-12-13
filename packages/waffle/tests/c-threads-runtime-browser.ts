@@ -8,9 +8,9 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 
 export type CThreadsRuntimeMode = "pair" | "repeat" | "nested"
 export const cThreadArtifactSha256 =
-  "c0a5dbd7500b3374a21281121567c8e34b36f22c75e7a57e6ff631a3089d93c1"
+  "792b8215a6b075933657c4696f8ce9ac485d61bd996ceeb0e9c21eebc5c69f52"
 export const cThreadReceiptSha256 =
-  "ccb359b348223d6de047b51716036a9ad566564343e13f85ac987078caa3e94c"
+  "b9133b92259e2835e73b23b4be8eaf76349c622cd375393f655914b5166e1970"
 const EXECUTABLE = "/bin/c-threads"
 const PAGE = 65_536
 const BACKING = {
@@ -178,7 +178,7 @@ export async function runCThreadsRuntime(
     const sharedGuests = backings()
     await bounded(runtime.dispose(), "C Runtime disposal deadline")
     const snapshot = runtime.sharedMemory.snapshot()
-    const expectedChildren = selected === "repeat" ? 16 : 2
+    const expectedChildren = { pair: 4, repeat: 16, nested: 2 }[selected]
     const debt = controlDebt(before, snapshot)
     const workers = {
       workers: images.created.length,

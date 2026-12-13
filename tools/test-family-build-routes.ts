@@ -60,7 +60,7 @@ test("sed uses its own Cargo route and the singular patched-sysroot recipe", () 
       assert.equal(recipe.root, workspaceRoot)
       assert.equal(recipe.waffle, resolve(workspaceRoot, "packages/waffle"))
       assert.equal(target, sedTarget)
-      assert.deepEqual(options, { commandCwd: true })
+      assert.deepEqual(options, { profile: true })
       return { CARGO_ENCODED_RUSTFLAGS: "fixture-flags" }
     },
     verifier(path, options = {}) {
@@ -86,7 +86,7 @@ test("sed uses its own Cargo route and the singular patched-sysroot recipe", () 
   ])
   assert.equal(call.env.CARGO_ENCODED_RUSTFLAGS, "fixture-flags")
   assert.deepEqual(checks, [
-    { path: resolve(sedRelease, "sed.wasm"), options: { commandCwd: "shared" } },
+    { path: resolve(sedRelease, "sed.wasm"), options: { profile: "shared" } },
   ])
 })
 
@@ -106,7 +106,7 @@ async function checkRipgrep(targetTriple?: WasiTarget) {
       assert.equal(recipe.root, workspaceRoot)
       assert.equal(recipe.waffle, resolve(workspaceRoot, "packages/waffle"))
       assert.equal(target, ripgrepTarget)
-      assert.deepEqual(options, { commandCwd: true })
+      assert.deepEqual(options, { profile: true })
       return { CARGO_ENCODED_RUSTFLAGS: "fixture-flags" }
     },
     verifier(path, options = {}) {
@@ -142,7 +142,7 @@ async function checkRipgrep(targetTriple?: WasiTarget) {
   assert.deepEqual(checks, [
     {
       path: resolve(ripgrepTargetRoot, expected, "release/rg.wasm"),
-      options: { commandCwd: "shared", target: expected },
+      options: { profile: "shared", target: expected },
     },
   ])
 }

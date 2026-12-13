@@ -427,12 +427,7 @@ function clearWasiEnvironment(
   paths: ClearBuildPaths,
 ): NodeJS.ProcessEnv {
   const targetFlags = `--target=${wasiTarget} --sysroot=${config.sysroot}`
-  const ldflags = [
-    targetFlags,
-    "-Wl,--max-memory=268435456",
-    "-lwasi-emulated-signal",
-    "-lwasi-emulated-getpid",
-  ]
+  const ldflags = [targetFlags, "-Wl,--max-memory=268435456", "-lwasi-emulated-signal"]
     .concat(config.cLinkFlags)
     .join(" ")
   return {
@@ -498,7 +493,7 @@ export async function buildClear(options: ClearBuildOptions = {}): Promise<strin
   const execute = options.execute ?? runCommand
   const verifier = options.verifier ?? verifyWasiGuest
   const oracleBinDir = options.oracleBinDir ?? (await ensureNativeClearOracle()).binDir
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   const [command, args] = wasiSysrootCommand(recipe)
   execute(command, args, { cwd: recipe.root, inherit: true })
 
@@ -553,7 +548,7 @@ export async function buildClear(options: ClearBuildOptions = {}): Promise<strin
     const guest = resolve(options.releaseDir ?? releaseDirectory, "clear.wasm")
     mkdirSync(dirname(guest), { recursive: true })
     copyFileSync(resolve(build, "progs/clear"), guest)
-    verifier(guest, { sdk: config.sdk, commandCwd: "shared" })
+    verifier(guest, { sdk: config.sdk, profile: "shared" })
     return guest
   } finally {
     rmSync(work, { recursive: true, force: true })

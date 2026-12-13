@@ -443,7 +443,6 @@ test.skipIf(!fixtures)(
     const bound: { memory?: WebAssembly.Memory; dispatch?: unknown } = {}
     const procBase = commandProcessImports(
       () => bound.memory!,
-      "/",
       () => bound.dispatch,
     )
     expect(procBase.signal(SIGTERM, MODE_IGNORE)).toBe(0)
@@ -491,7 +490,6 @@ test.skipIf(!fixtures)(
     const bound: { memory?: WebAssembly.Memory; dispatch?: unknown } = {}
     const procBase = commandProcessImports(
       () => bound.memory!,
-      "/",
       () => bound.dispatch,
     )
     let connClosed = false

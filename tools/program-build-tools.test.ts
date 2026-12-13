@@ -13,6 +13,7 @@ import {
 import { dirname, resolve } from "node:path"
 import { test } from "node:test"
 import {
+  rustProcessLink,
   verifyStandaloneWasiModule,
   verifyWasiGuest,
   waffleLibcProfileImports,
@@ -68,7 +69,7 @@ function fixture(run: (root: string, recipe: WasiBuildRecipe) => void) {
     run(root, {
       root,
       waffle: resolve(root, "waffle"),
-      env: { ...process.env, WASI_SDK_PATH: resolve(root, "sdk") },
+      env: { ...process.env, WAFFLE_DEV_SYSROOT: undefined, WASI_SDK_PATH: resolve(root, "sdk") },
     })
   } finally {
     rmSync(root, { recursive: true, force: true })
@@ -145,11 +146,11 @@ test("a threads recipe installs the pinned threads sysroot into its own cache en
   fixture((root, recipe) => {
     const single = wasiBuildConfiguration(recipe)
     const threadsRecipe: WasiBuildRecipe = { ...recipe, target: "wasm32-wasip1-threads" }
-    const threads = wasiBuildConfiguration(threadsRecipe, { commandCwd: true })
+    const threads = wasiBuildConfiguration(threadsRecipe, { profile: true })
     assert.notEqual(threads.identity, single.identity)
     assert.equal(
-      threads.commandCwdObject,
-      resolve(threads.sysroot, "lib/wasm32-wasip1-threads/waffle-command-cwd.o"),
+      threads.processObject,
+      resolve(threads.sysroot, "lib/wasm32-wasip1-threads/waffle-process.o"),
     )
     const [command, args] = wasiSysrootCommand(threadsRecipe)
     execFileSync(command, args, { cwd: root, env: recipe.env, stdio: "pipe" })
@@ -175,30 +176,30 @@ test("a threads recipe installs the pinned threads sysroot into its own cache en
   })
 })
 
-test("opting into shared command-cwd startup appends waffle-command-cwd.o to C and Rust link args", () => {
+test("opting into libc profile appends waffle-process.o to C and Rust link args", () => {
   fixture((_root, recipe) => {
     const stock = wasiBuildConfiguration(recipe)
-    const shared = wasiBuildConfiguration(recipe, { commandCwd: true })
+    const shared = wasiBuildConfiguration(recipe, { profile: true })
     assert.equal(stock.sysroot, shared.sysroot)
     assert.deepEqual(stock.cLinkFlags, expectedCLinkFlags)
     assert.ok(!stock.cFlags.includes("--no-wasm-opt"))
     assert.ok(!stock.rustflags.includes("link-arg=--no-wasm-opt"))
-    assert.deepEqual(shared.cLinkFlags, [shared.commandCwdObject].concat(expectedCLinkFlags))
-    assert.ok(!stock.rustflags.includes(`link-arg=${stock.commandCwdObject}`))
-    assert.ok(shared.rustflags.includes(`link-arg=${shared.commandCwdObject}`))
+    assert.deepEqual(shared.cLinkFlags, [shared.processObject].concat(expectedCLinkFlags))
+    assert.ok(!stock.rustflags.includes(`link-arg=${rustProcessLink}`))
+    assert.ok(shared.rustflags.includes(`link-arg=${rustProcessLink}`))
     // Cargo's final link runs LTO code generation and pulls libsetjmp.
     for (const flag of expectedSjljLinkFlags) {
       assert.ok(stock.rustflags.includes(`link-arg=${flag}`), flag)
     }
-    const env = wasiBuildEnvironment(recipe, ".build/guest", { commandCwd: true })
-    assert.ok(env.CARGO_ENCODED_RUSTFLAGS?.includes(`link-arg=${shared.commandCwdObject}`))
+    const env = wasiBuildEnvironment(recipe, ".build/guest", { profile: true })
+    assert.ok(env.CARGO_ENCODED_RUSTFLAGS?.includes(`link-arg=${rustProcessLink}`))
   })
 })
 
 test("opting into fork profile appends -D_WAFFLE_FORK_PROFILE, waffle-process.o and waffle-fork.o", () => {
   fixture((_root, recipe) => {
     const stock = wasiBuildConfiguration(recipe)
-    const forked = wasiBuildConfiguration(recipe, { commandCwd: true, forkProfile: true })
+    const forked = wasiBuildConfiguration(recipe, { profile: true, forkProfile: true })
     assert.equal(stock.sysroot, forked.sysroot)
     assert.deepEqual(
       forked.cFlags,
@@ -206,7 +207,7 @@ test("opting into fork profile appends -D_WAFFLE_FORK_PROFILE, waffle-process.o 
     )
     assert.deepEqual(
       forked.cLinkFlags,
-      [forked.commandCwdObject, forked.processObject, forked.forkObject].concat(expectedCLinkFlags),
+      [forked.processObject, forked.forkObject].concat(expectedCLinkFlags),
     )
   })
 })
@@ -214,12 +215,12 @@ test("opting into fork profile appends -D_WAFFLE_FORK_PROFILE, waffle-process.o 
 test("opting into sockets appends waffle-sockets.o to cLinkFlags and rustflags", () => {
   fixture((_root, recipe) => {
     const stock = wasiBuildConfiguration(recipe)
-    const withSockets = wasiBuildConfiguration(recipe, { commandCwd: true, sockets: true })
+    const withSockets = wasiBuildConfiguration(recipe, { profile: true, sockets: true })
     assert.equal(stock.sysroot, withSockets.sysroot)
     assert.ok(!stock.cLinkFlags.includes(stock.socketsObject))
     assert.deepEqual(
       withSockets.cLinkFlags,
-      [withSockets.commandCwdObject, withSockets.socketsObject].concat(expectedCLinkFlags),
+      [withSockets.processObject, withSockets.socketsObject].concat(expectedCLinkFlags),
     )
     assert.ok(withSockets.rustflags.includes(`link-arg=${withSockets.socketsObject}`))
   })
@@ -269,7 +270,7 @@ test("an interrupted cold sysroot build publishes nothing and the next build rec
     const recipe: WasiBuildRecipe = {
       root,
       waffle: resolve(root, "waffle"),
-      env: { ...process.env, WASI_SDK_PATH: resolve(root, "sdk") },
+      env: { ...process.env, WAFFLE_DEV_SYSROOT: undefined, WASI_SDK_PATH: resolve(root, "sdk") },
     }
     const config = wasiBuildConfiguration(recipe)
     const [command, args] = wasiSysrootCommand(recipe)
@@ -364,7 +365,7 @@ test("killing only the JS helper preserves a live Bash writer's staging dir unti
     const recipe: WasiBuildRecipe = {
       root,
       waffle: resolve(root, "waffle"),
-      env: { ...process.env, WASI_SDK_PATH: resolve(root, "sdk") },
+      env: { ...process.env, WAFFLE_DEV_SYSROOT: undefined, WASI_SDK_PATH: resolve(root, "sdk") },
     }
     const config = wasiBuildConfiguration(recipe)
     const [command, args] = wasiSysrootCommand(recipe)
@@ -648,52 +649,15 @@ test("a stock link may import no runtime_fs import of Waffle's libc profile", ()
     verifyStandaloneWasiModule(other)
 
     // runtime_net is rejected on standalone/stock checks, but allowed on sockets-only
-    // links verified with commandCwd: "none" (without runtimeNet: "none").
+    // links verified with profile: "none" (without runtimeNet: "none").
     const netOnly = resolve(root, "sockets-only.wasm")
     writeFileSync(netOnly, importingModuleWithMemory("runtime_net", "socket"))
     assert.throws(() => verifyStandaloneWasiModule(netOnly), /must not import runtime_net\.socket;/)
-    // A direct ABI probe that imports both runtime_proc.cwd and runtime_net.socket must also fail.
-    const text = new TextEncoder()
-    const enc = (value: string) => [value.length].concat(Array.from(text.encode(value)))
-    const probeImports = [2]
-      .concat(enc("runtime_proc"), enc("cwd"), [0, 0])
-      .concat(enc("runtime_net"), enc("socket"), [0, 0])
-    const directProbeWithNet = resolve(root, "direct-probe-net.wasm")
-    writeFileSync(
-      directProbeWithNet,
-      new Uint8Array(
-        [
-          0,
-          0x61,
-          0x73,
-          0x6d,
-          1,
-          0,
-          0,
-          0,
-          1,
-          7,
-          1,
-          0x60,
-          2,
-          0x7f,
-          0x7f,
-          1,
-          0x7f,
-          2,
-          probeImports.length,
-        ].concat(probeImports),
-      ),
-    )
     assert.throws(
-      () => verifyStandaloneWasiModule(directProbeWithNet, { allowDirectAbiProbe: true }),
+      () => verifyWasiGuest(netOnly, { profile: "none", runtimeNet: "none" }),
       /must not import runtime_net\.socket;/,
     )
-    assert.throws(
-      () => verifyWasiGuest(netOnly, { commandCwd: "none", runtimeNet: "none" }),
-      /must not import runtime_net\.socket;/,
-    )
-    verifyWasiGuest(netOnly, { commandCwd: "none", runtimeProc: "none" })
+    verifyWasiGuest(netOnly, { profile: "none", runtimeProc: "none" })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

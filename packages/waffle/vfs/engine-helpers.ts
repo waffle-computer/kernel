@@ -1,4 +1,11 @@
-import { isDot, isDotDot, joinPathComponents, parseBytePath, validateEntryName } from "./bytes.js"
+import {
+  encodeBytePath,
+  isDot,
+  isDotDot,
+  joinPathComponents,
+  parseBytePath,
+  validateEntryName,
+} from "./bytes.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { type OpenIntent, refusesDirectoryOpen } from "../core/control/open-rules.js"
 import { openedDevice } from "./devfs-device.js"
@@ -157,6 +164,7 @@ export interface WasiEngineHost {
     caller: CallerContext,
     cwd?: RetainedDirRef,
     rooted?: boolean,
+    followSource?: boolean,
   ): Promise<{
     readonly mountId: MountId
     readonly parentRoot: VfsRootedFilesystem
@@ -638,7 +646,48 @@ export async function computeEntryVersionForDir<
 }
 
 /** Resolve `(parent directory, leaf name)` for creation/mutation operations. */
-export async function resolveParentAndLeafTarget<
+export function resolveMutationParent(
+  rawPath: Uint8Array,
+  policy: ResolvePolicy,
+  followSource: boolean,
+  resolveExisting: (path: Uint8Array, policy: ResolvePolicy) => Promise<ExistingTarget>,
+) {
+  if (followSource) return resolveLinkSource(rawPath, policy, resolveExisting)
+  return resolveParentAndLeafTarget({
+    rawPath,
+    rootMount: policy.rootMount,
+    rootDir: policy.rootDir,
+    startMount: policy.startMount,
+    startDir: policy.startDir,
+    caller: policy.caller,
+    resolveExistingParent: (parent) => resolveExisting(parent, { ...policy, followFinal: true }),
+  })
+}
+
+/** Retain the final parent reported by the same walk that checks confinement and the link budget. */
+async function resolveLinkSource(
+  path: Uint8Array,
+  policy: ResolvePolicy,
+  resolveExisting: (path: Uint8Array, policy: ResolvePolicy) => Promise<ExistingTarget>,
+) {
+  let location: { ino: InodeId; leaf: Uint8Array } | undefined
+  const target = await resolveExisting(path, {
+    ...policy,
+    onFinalParent: (_mount, ino, leaf) => {
+      location = { ino, leaf }
+    },
+  })
+  const { mount, inode, linkChainTag } = target
+  // A directory, including a mount root, survives the mount comparison. The destination's
+  // existence must be checked before reporting EPERM.
+  if (inode.kind === NodeKinds.DIRECTORY)
+    return { mount, parent: inode, leaf: encodeBytePath("."), trailingSlash: true, linkChainTag }
+  if (!location) throw new VfsErrnoError(Errno.ENOENT, "Link source has no parent")
+  const parent = await mount.driver.getattr(policy.caller, location.ino)
+  return { mount, parent, leaf: location.leaf, trailingSlash: false, linkChainTag }
+}
+
+async function resolveParentAndLeafTarget<
   M extends WalkableMountNode & { readonly flags: MountFlags },
 >(params: {
   readonly rawPath: Uint8Array

@@ -1,13 +1,13 @@
 import { testReservations } from "./fixtures/shared-memory-platform.js"
 import { afterEach, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
-import { TestVfs, createTestVfsIdentity as createFilesystemIdentity } from "./vfs-test-fs.js"
-import { ProcessABI } from "../proc/abi.js"
+import { createTestVfsIdentity as createFilesystemIdentity } from "./vfs-test-fs.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessSupervisor } from "../proc/supervisor.js"
 import { checkedProcessCwd, ProcessErrno, type SpawnRequest } from "../proc/types.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
+import { noDescriptors as codec } from "./owner-page-helpers.js"
 import { createOwnerHarness } from "./owner-harness.js"
 import { revokeVfsIdentity as revokeFilesystem } from "../vfs/runtime-bridge.js"
 import {
@@ -25,17 +25,7 @@ const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
-const encoder = new TextEncoder()
 const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
-const codec = {
-  export(): never {
-    throw new Error("unexpected descriptor export")
-  },
-  import(): never {
-    throw new Error("unexpected descriptor import")
-  },
-  discard() {},
-}
 function fixture(cwd = "/tmp/spec") {
   const registry = new ExecutableRegistry()
   registry.register("fixture", { module, adapter: "fixture" })
@@ -43,65 +33,15 @@ function fixture(cwd = "/tmp/spec") {
   cleanups.push(() => supervisor.dispose())
   const options = { cwd }
   const pid = supervisor.createRoot(options)
-  const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })
-  function abi(caller = pid, getMemory: WebAssembly.Memory | (() => WebAssembly.Memory) = memory) {
-    return new ProcessABI({
-      processIdentity: supervisor.get(caller)!.processIdentity,
-      memory: getMemory,
-      fs: testFilesystem(),
-      descriptors: supervisor.get(caller)!.image.descriptors,
-      service: supervisor,
-      pid: caller,
-      signals: supervisor.get(caller)!,
-    })
-  }
-  return { supervisor, options, pid, memory, abi }
+  return { supervisor, options, pid }
 }
 function request(cwd: string): SpawnRequest {
   return { executable: "fixture", argv: [], env: { PWD: "/different" }, cwd, job: 0, fds: [] }
 }
 test("cwd reports the exact UTF-8 root snapshot without reading PWD", () => {
   const f = fixture("/tmp/日本/🧇//./spec")
-  const expected = encoder.encode(f.options.cwd)
   f.options.cwd = "/changed"
-  const root = f.abi()
-  const bytes = new Uint8Array(f.memory.buffer).fill(0xa5)
-  expect(root.imports.cwd!(0, 0)).toBe(expected.length)
-  expect(root.imports.cwd!(16, expected.length - 1)).toBe(expected.length)
-  expect(bytes.slice(0, 64)).toEqual(new Uint8Array(64).fill(0xa5))
-  expect(root.imports.cwd!(16, expected.length)).toBe(expected.length)
-  expect(bytes.slice(16, 16 + expected.length)).toEqual(expected)
-  expect(bytes[16 + expected.length]).toBe(0xa5)
   expect(f.supervisor.cwd(f.pid)).toBe("/tmp/日本/🧇//./spec")
-})
-test("cwd validates the whole output span on query, short-buffer and write paths", () => {
-  const f = fixture()
-  const query = f.abi().imports.cwd!
-  expect(query(65536, 0)).toBe(9)
-  expect(query(65537, 0)).toBe(-21)
-  expect(query(65536, 1)).toBe(-21)
-  expect(query(65530, 20)).toBe(-21)
-  expect(query(-1, 0)).toBe(-21)
-  expect(query(0, -1)).toBe(-21)
-  expect(query(0.5, 0)).toBe(-28)
-  expect(query(0, NaN)).toBe(-28)
-  expect(query(0x100000000, 0)).toBe(-28)
-})
-test("cwd acquires current memory after growth and rechecks caller liveness before copying", () => {
-  const f = fixture()
-  const query = f.abi(f.pid, () => {
-    if (f.memory.buffer.byteLength === 65536) f.memory.grow(1)
-    return f.memory
-  }).imports.cwd!
-  expect(query(65536, 9)).toBe(9)
-  expect(new TextDecoder().decode(new Uint8Array(f.memory.buffer, 65536, 9))).toBe("/tmp/spec")
-  const dying = f.abi(f.pid, () => {
-    f.supervisor.dispose()
-    return f.memory
-  }).imports.cwd!
-  expect(dying(0, 32)).toBe(-71)
-  expect(new Uint8Array(f.memory.buffer, 0, 32)).toEqual(new Uint8Array(32))
-  expect(query(0, 0)).toBe(-71)
 })
 for (const cwd of ["", "relative", "/bad\0path", "/bad\ud800", "/bad\udc00", null])
   test(`invalid process cwd is rejected before root/child admission: ${JSON.stringify(cwd)}`, async () => {
@@ -169,30 +109,7 @@ test("shared worker root and spawned child retain their own cwd through broker a
   })
   expect(child.cwd(pid)).toBe("/worker/child")
   expect(f.supervisor.cwd(pid)).toBe("/worker/child")
-  // The page's own service answers the child's cwd from the admitted record, not from PWD.
-  expect(f.abi(pid).imports.cwd!(128, 32)).toBe(13)
-  expect(new TextDecoder().decode(new Uint8Array(f.memory.buffer, 128, 13))).toBe("/worker/child")
-  const childABI = new ProcessABI({
-    processIdentity: child.processIdentity,
-    memory: f.memory,
-    fs: testFilesystem(),
-    descriptors,
-    service: child,
-    pid,
-    signals: child.signals,
-  })
-  expect(childABI.imports.cwd!(0, 32)).toBe(13)
-  expect(new TextDecoder().decode(new Uint8Array(f.memory.buffer, 0, 13))).toBe("/worker/child")
-  const foreignABI = new ProcessABI({
-    processIdentity: child.processIdentity,
-    memory: f.memory,
-    fs: testFilesystem(),
-    descriptors,
-    service: child,
-    pid: client.pid,
-    signals: child.signals,
-  })
-  expect(foreignABI.imports.cwd!(0, 0)).toBe(-71)
+  expect(() => child.cwd(client.pid)).toThrow(/querying process/)
   f.supervisor.exit(pid, 0)
   await f.supervisor.waitForExit(client.pid, pid)
   f.supervisor.reap(client.pid, pid)
@@ -208,7 +125,7 @@ test("shared worker root and spawned child retain their own cwd through broker a
     postMessage() {},
   })
   expect(replacement.cwd(next)).toBe("/replacement")
-  expect(childABI.imports.cwd!(0, 0)).toBe(-71)
+  expect(() => child.cwd(pid)).toThrow()
   client.exit({ kind: "exited", code: 0 })
   expect(() => client.cwd(client.pid)).toThrow(/exited/)
   expect(replacement.cwd(next)).toBe("/replacement")
@@ -250,9 +167,3 @@ test("browser root adoption preserves explicit cwd across lazy activation", asyn
   nativeRoot.cwd = "/changed"
   expect(supervisor.cwd(pid)).toBe("/external/root")
 })
-
-function testFilesystem(): TestVfs {
-  const fs = new TestVfs()
-  cleanups.push(() => fs.close())
-  return fs
-}

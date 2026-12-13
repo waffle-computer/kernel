@@ -49,7 +49,7 @@ export function buildFindutils(options: FindutilsBuildOptions = {}) {
     const env = (options.locales ?? prepareProgramLocales)({
       root: workspaceRoot,
       program: name,
-      env: wasiBuildEnvironment(recipe, targetDirectory, { commandCwd: true }),
+      env: wasiBuildEnvironment(recipe, targetDirectory, { profile: true }),
     })
     const buildArgs = [
       "build",
@@ -74,7 +74,7 @@ export function buildFindutils(options: FindutilsBuildOptions = {}) {
     execute(command, args, { cwd: workspaceRoot, env, stdio: "inherit" })
   }
   for (const name of programs)
-    verifier(resolve(releaseDirectory, `${name}.wasm`), { commandCwd: "shared" })
+    verifier(resolve(releaseDirectory, `${name}.wasm`), { profile: "shared" })
 }
 
 export function stageFindutils() {
@@ -86,7 +86,7 @@ export function stageFindutils() {
     stageProgram(
       resolve(releaseDirectory, `${name}.wasm`),
       destinations,
-      { commandCwd: "shared" },
+      { profile: "shared" },
       undefined,
       { prepare: wafflifyPreparation },
     )

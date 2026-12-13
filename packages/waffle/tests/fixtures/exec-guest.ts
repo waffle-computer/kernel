@@ -211,7 +211,8 @@ export function execTargetGuest(
     equals(load(0), Object.keys(request.env).length),
     equals(integer(16).concat(integer(256), call(5)), 0),
     equalText(256, env),
-    equals(integer(512).concat(integer(128), call(1)), encoder.encode(request.cwd).length),
+    equals(integer(512).concat(integer(128), integer(640), call(1)), 0),
+    equals(load(640), encoder.encode(request.cwd).length),
     equalText(512, request.cwd),
     store(768, integer(4096)),
     store(772, integer(output.length)),
@@ -270,7 +271,7 @@ export function execTargetGuest(
   return program(
     [
       ["runtime_proc", "getpid", 0],
-      ["runtime_proc", "cwd", 2],
+      ["runtime_fs", "getcwd", 3],
       ["runtime_proc", "fd_kind", 1],
       ["wasi_snapshot_preview1", "args_get", 2],
       ["wasi_snapshot_preview1", "args_sizes_get", 2],

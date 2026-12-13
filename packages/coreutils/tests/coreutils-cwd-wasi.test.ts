@@ -26,10 +26,10 @@ import {
 import { stripWasmNames } from "../../../tools/program-build-tools.ts"
 import { validateProgramDerivation } from "../../../tools/program-derivation.ts"
 import {
-  WASI_COMMAND_STARTUP_INVENTORY,
+  LINKED_ARTIFACTS,
   verifyLinkedInventoryArtifacts,
   type LinkedInventoryArtifact,
-} from "../../../tools/wasi-command-startup-inventory.ts"
+} from "../../../tools/linked-artifacts.ts"
 import {
   packageRoot,
   programReleaseDirectory,
@@ -57,8 +57,8 @@ function scratchBase(): string {
 
 function routeIdByCommand(): Map<string, string> {
   const map = new Map<string, string>()
-  for (const route of WASI_COMMAND_STARTUP_INVENTORY) {
-    if (route.packageName !== "coreutils" || route.status !== "shared-crt") continue
+  for (const route of LINKED_ARTIFACTS) {
+    if (route.packageName !== "coreutils") continue
     for (const command of route.commands) map.set(command, route.id)
   }
   return map
@@ -69,7 +69,7 @@ function verifyReleaseArtifactsAgainstInventory(): void {
   const artifacts: LinkedInventoryArtifact[] = []
   for (const name of coreutilsNames) {
     const routeId = byCommand.get(name)
-    assert.ok(routeId, `Missing shared-crt startup inventory route for ${name}`)
+    assert.ok(routeId, `Missing linked artifact contract for ${name}`)
     const wasmPath = resolve(programReleaseDirectory(name), `${name}.wasm`)
     assert.ok(existsSync(wasmPath), `Missing built release guest: ${wasmPath}`)
     artifacts.push({ routeId, wasmPath })
@@ -89,12 +89,13 @@ function verifyPackedAssets(installedRoot: string, expectedRoot: string): void {
       `Packed ${name}.wasm retains name section`,
     )
     const imports = WebAssembly.Module.imports(new WebAssembly.Module(packedBytes))
+    const routed = imports.some(
+      (entry) => entry.module === "runtime_fs" && entry.name === "cwd_route",
+    )
+    assert.ok(routed, name + " lost its cwd route")
     assert.ok(
-      imports.some(
-        (entry) =>
-          entry.kind === "function" && entry.module === "runtime_proc" && entry.name === "cwd",
-      ),
-      `Packed ${name}.wasm must import runtime_proc.cwd`,
+      imports.some((entry) => entry.module === "runtime_fs" && entry.name === "getcwd"),
+      name,
     )
     const receipt: unknown = JSON.parse(
       readFileSync(resolve(installedRoot, "dist", `${name}-program.json`), "utf8"),
@@ -441,7 +442,7 @@ async function qualifyEnv(session: FamilyAcceptanceSession, mode: PwdMode): Prom
   assert.ok(chdirNoCmd.stderr.length > 0)
 }
 
-test("all packed coreutils link shared waffle-command-cwd.o and honor launch cwd under absent and forged PWD", async () => {
+test("all packed coreutils link shared waffle-process.o and honor launch cwd under absent and forged PWD", async () => {
   if (!process.env.COREUTILS_PACKAGE_ARCHIVE || existsSync(releaseDirectory)) {
     verifyReleaseArtifactsAgainstInventory()
   }

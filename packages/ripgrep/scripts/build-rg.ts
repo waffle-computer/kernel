@@ -97,7 +97,7 @@ export async function buildRipgrep(options: RipgrepBuildOptions = {}) {
   const threaded = target === WASI_THREADS_TARGET
   const recipe = { ...familyRecipe, target }
   const guest = resolve(targetRoot, target, "release/rg.wasm")
-  const verification = { commandCwd: "shared", target } as const
+  const verification = { profile: "shared", target } as const
   await prepare()
   execute(
     "cargo",
@@ -115,7 +115,7 @@ export async function buildRipgrep(options: RipgrepBuildOptions = {}) {
     {
       cwd: source,
       env: {
-        ...environment(recipe, targetDirectory, { commandCwd: true }),
+        ...environment(recipe, targetDirectory, { profile: true }),
         ...programReleaseEnvironment,
         GIT_CEILING_DIRECTORIES: resolve(packageRoot, ".sources"),
       },

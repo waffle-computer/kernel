@@ -1,5 +1,5 @@
 // Mini POSIX job-control shell conformance fixture over Waffle's patched wasi-libc.
-// Built by tooling/test-wasi-libc.ts with -D_GNU_SOURCE, waffle-command-cwd.o and waffle-process.o,
+// Built by tooling/test-wasi-libc.ts with -D_GNU_SOURCE, waffle-process.o,
 // and run by tests/tty-libc.test.ts through the real runtime, broker, and Workers.
 #include <errno.h>
 #include <fcntl.h>

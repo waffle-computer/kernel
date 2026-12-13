@@ -18,8 +18,8 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import {
+  developmentSysroot,
   pinnedFixtureSysroot,
-  pinnedSysrootIdentity,
 } from "../packages/waffle/scripts/fixture-sysroot.ts"
 import {
   PROGRAM_MAX_MEMORY_BYTES,
@@ -82,7 +82,7 @@ const tracedSymbols = [
   "__locale_lock",
   "__funcs_on_exit",
   "__funcs_on_quick_exit",
-  "__waffle_init_command_cwd",
+  "__waffle_cwd_route_hook",
   "__waffle_getcwd_hook",
   "__waffle_chdir_hook",
   "__waffle_fchdir_hook",
@@ -179,10 +179,12 @@ function link(command: string, args: readonly string[]) {
 
 async function build(output: string) {
   const executable = programOptimizerPath(root, process.env, { searchPath: true })
-  const sysroot = await pinnedFixtureSysroot(WASI_THREADS_TARGET, undefined)
+  const sysroot =
+    developmentSysroot(WASI_THREADS_TARGET) ??
+    (await pinnedFixtureSysroot(WASI_THREADS_TARGET, undefined))
   const config = wasiBuildConfiguration(
     { root, waffle, target: WASI_THREADS_TARGET },
-    { commandCwd: true },
+    { profile: true },
   )
   const sdk = realpathSync(config.sdk)
   assert.equal(realpathSync(config.sysroot), sysroot.path, "sysroot path changed")
@@ -197,10 +199,7 @@ async function build(output: string) {
   const compileFlags = config.cFlags.concat(programCOptimizationFlags, continuationFlag)
   const object = join(output, Output.Object)
   run(clang, target.concat(compileFlags, ["-c", source, "-o", object]))
-  const objects = [
-    config.processObject,
-    join(dirname(config.processObject), "waffle-continuation-fork.o"),
-  ]
+  const objects = [join(dirname(config.processObject), "waffle-continuation-fork.o")]
   const linkFlags = config.cLinkFlags.concat(
     "-Wl,--import-memory",
     "-Wl,--shared-memory",
@@ -252,7 +251,7 @@ async function build(output: string) {
     sdk: readFileSync(join(sdk, "VERSION"), "utf8"),
     clang: version("clang"),
     linker: version("wasm-ld"),
-    sysroot: pinnedSysrootIdentity(WASI_THREADS_TARGET),
+    sysroot: sysroot.identity,
     compile: target.concat(compileFlags).map((flag) => relativize(flag, paths)),
     link: linkArgs.map((flag) => relativize(flag, paths)),
     inputs: traceInputs(stdout, paths),
@@ -269,7 +268,7 @@ async function build(output: string) {
 function verifyFixture(path: string) {
   verifyWasiGuest(path, {
     target: WASI_THREADS_TARGET,
-    commandCwd: VerificationMode.Shared,
+    profile: VerificationMode.Shared,
     requiredImports,
   })
   const exports = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(path)))

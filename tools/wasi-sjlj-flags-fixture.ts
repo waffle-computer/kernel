@@ -51,9 +51,9 @@ export function createReceiptedWasiRecipe(options: ReceiptedWasiRecipeOptions = 
   const recipe: WasiBuildRecipe = {
     root,
     waffle: resolve(workspaceRoot, "packages/waffle"),
-    env: { ...process.env, ...options.env, WASI_SDK_PATH: sdk },
+    env: { ...process.env, WAFFLE_DEV_SYSROOT: undefined, ...options.env, WASI_SDK_PATH: sdk },
   }
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
   for (const rel of wasiSysrootOutputs(wasiTarget)) {
     const target = resolve(config.sysroot, rel)
     mkdirSync(dirname(target), { recursive: true })

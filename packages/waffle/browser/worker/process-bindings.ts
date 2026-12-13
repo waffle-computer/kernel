@@ -418,15 +418,23 @@ export async function attachWorkerSockets(
   return attached
 }
 
+export function inheritNamespace(wasi: Wasi, rooted: boolean): void {
+  const existing = wasi.state.rootedSnapshot
+  if (typeof rooted !== "boolean" || (existing !== undefined && existing !== rooted))
+    throw new ExecutableFormatError("missing or conflicting inherited cwd route")
+  wasi.state.rootedSnapshot = rooted
+}
+
 export async function installWorkerLibcProfile(
   wasi: Wasi,
   module: WebAssembly.Module,
   checkActive: () => void,
+  inherited?: boolean,
 ): Promise<void> {
   if (!wasi.needsFilesystemExtension(module)) return
   const { installLibcProfile } = await import("../../core/wasi/libc-profile.js")
   checkActive()
-  installLibcProfile(wasi)
+  installLibcProfile(wasi, inherited)
 }
 
 export interface CapturedOperations {

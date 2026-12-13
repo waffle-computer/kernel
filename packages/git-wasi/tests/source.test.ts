@@ -13,7 +13,7 @@ import {
 } from "../scripts/build-git-wasi.ts"
 import { gitWasi } from "../src/index.ts"
 import { verifyWasiGuest } from "../../../tools/program-build-tools.ts"
-import { verifyLinkedInventoryArtifacts } from "../../../tools/wasi-command-startup-inventory.ts"
+import { verifyLinkedInventoryArtifacts } from "../../../tools/linked-artifacts.ts"
 import {
   createReceiptedWasiRecipe,
   expectedSjljCompileFlags,
@@ -105,7 +105,7 @@ test("WASI Git build wires fork profile, command-cwd, exnref SjLj flags, and zer
   assert.ok(capturedConfigMak.includes("-D_WAFFLE_FORK_PROFILE"), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(expectedSjljCompileFlags.join(" ")), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(expectedCLinkFlags.join(" ")), capturedConfigMak)
-  assert.ok(capturedConfigMak.includes(fixture.config.commandCwdObject), capturedConfigMak)
+  assert.ok(capturedConfigMak.includes(fixture.config.processObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.processObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes(fixture.config.forkObject), capturedConfigMak)
   assert.ok(capturedConfigMak.includes("NO_PTHREADS = YesPlease"), capturedConfigMak)
@@ -138,18 +138,25 @@ test(
     assert.match(notices, /wasi-libc/)
     const releaseWasm = resolve(gitReleaseDir, "git.wasm")
     verifyLinkedInventoryArtifacts([{ routeId: gitStartupRouteId, wasmPath: releaseWasm }])
-    verifyWasiGuest(releaseWasm, { commandCwd: "shared", forkProfile: "required" })
+    verifyWasiGuest(releaseWasm, { profile: "shared", forkProfile: "required" })
     const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
     const procImports = imports
       .filter((entry) => entry.module === "runtime_proc")
       .map((entry) => entry.name)
-    for (const required of ["cwd", "fork_begin", "fork_exit", "fork_restore", "exec", "waitid"]) {
+    for (const required of ["fork_begin", "fork_exit", "fork_restore", "exec", "waitid"]) {
       assert.ok(procImports.includes(required), `git.wasm missing runtime_proc.${required}`)
     }
+    assert.ok(!procImports.includes("cwd"), "git.wasm still imports retired runtime_proc.cwd")
     assert.ok(!procImports.includes("wait"), "git.wasm still imports retired runtime_proc.wait")
     assert.ok(
       !procImports.includes("wait_pid"),
       "git.wasm still imports retired runtime_proc.wait_pid",
     )
+    const fsImports = imports
+      .filter((entry) => entry.module === "runtime_fs")
+      .map((entry) => entry.name)
+    for (const required of ["cwd_route", "getcwd"]) {
+      assert.ok(fsImports.includes(required), `git.wasm missing runtime_fs.${required}`)
+    }
   },
 )

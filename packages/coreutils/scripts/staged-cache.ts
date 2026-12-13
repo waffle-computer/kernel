@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname, relative, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
+import { verifyProgramImports } from "../../../tools/linked-artifacts.ts"
 import { verifyWasiGuest } from "../../../tools/program-build-tools.ts"
 import { programBytesIdentity } from "../../../tools/program-derivation.ts"
 import { sha256 } from "../../../tools/program-locales/patch.ts"
@@ -210,7 +211,10 @@ function verifyRawGuest(
   const usesLocales = options.usesLocales ?? usesProgramCatalogs
   const rawPath = resolve(snapshotDir, "raw", `${name}.wasm`)
   const rawBytes = assertRegularFile(rawPath, `Raw Coreutils guest ${name}`)
-  verifier(rawPath, verificationOptions(name))
+  const checks = verificationOptions(name)
+  verifier(rawPath, checks)
+  if (!options.verifier)
+    verifyProgramImports("coreutils", name, rawPath, "target" in checks ? checks.target : undefined)
   if (usesLocales(name)) {
     const localePath = `${rawPath}.locales.json`
     assertRegularFile(localePath, `Coreutils locale proof ${name}`)

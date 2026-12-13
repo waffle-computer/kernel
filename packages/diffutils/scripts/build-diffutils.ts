@@ -105,8 +105,8 @@ export async function buildDiffutils(options: DiffutilsBuildOptions = {}) {
   const execute = options.execute ?? execFileSync
   const verifier = options.verifier ?? verifyWasiGuest
   await prepare()
-  const config = wasiBuildConfiguration(recipe, { commandCwd: true })
-  const inherited = wasiBuildEnvironment(recipe, ".build/diffutils", { commandCwd: true })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
+  const inherited = wasiBuildEnvironment(recipe, ".build/diffutils", { profile: true })
   const targetFlags = `--target=${wasiTarget} --sysroot=${config.sysroot}`
   const ldFlags = [targetFlags, "-Wl,--max-memory=268435456"]
     .concat(config.cLinkFlags, [
@@ -157,8 +157,8 @@ export async function buildDiffutils(options: DiffutilsBuildOptions = {}) {
     env,
     stdio: "inherit",
   })
-  verifier(resolve(activeReleaseDir, "diff"), { sdk: config.sdk, commandCwd: "shared" })
-  verifier(resolve(activeReleaseDir, "cmp"), { sdk: config.sdk, commandCwd: "shared" })
+  verifier(resolve(activeReleaseDir, "diff"), { sdk: config.sdk, profile: "shared" })
+  verifier(resolve(activeReleaseDir, "cmp"), { sdk: config.sdk, profile: "shared" })
 }
 
 interface ProgramSize {
@@ -171,7 +171,7 @@ interface ProgramSize {
 function stageGuest(program: "diff" | "cmp", sdk: string): ProgramSize {
   const guest = resolve(releaseDirectory, program)
   const destination = resolve(packageRoot, `dist/${program}.wasm`)
-  const derivation = stageProgram(guest, destination, { sdk, commandCwd: "shared" }, undefined, {
+  const derivation = stageProgram(guest, destination, { sdk, profile: "shared" }, undefined, {
     prepare: wafflifyPreparation,
   })
   return {
@@ -184,7 +184,7 @@ function stageGuest(program: "diff" | "cmp", sdk: string): ProgramSize {
 
 export function stageDiffutils() {
   mkdirSync(resolve(packageRoot, "dist"), { recursive: true })
-  const config = wasiBuildConfiguration(familyRecipe, { commandCwd: true })
+  const config = wasiBuildConfiguration(familyRecipe, { profile: true })
   const sizes = {
     schemaVersion: 1,
     upstreamVersion: sourceLock.upstream.version,

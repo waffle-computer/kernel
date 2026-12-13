@@ -1019,15 +1019,30 @@ export class DescriptorTable {
   }
   /** The caller's live root capability, including any guest rights reductions. */
   rootPreopen(): Descriptor | undefined {
+    return this.cachedRoot() ?? this.#findRoot(this.#processDescriptors(), false)
+  }
+  cachedRoot(): Descriptor | undefined {
     const candidates: number[] = []
     mapForEach(this.entries, (entry, fd) => {
       if (entry.preopen === "/" && entry.resource.kind === NodeKinds.DIRECTORY)
         arrayAppend(candidates, fd)
     })
+    return this.#findRoot(candidates, false)
+  }
+
+  /** Placement must see the entire kernel table, including slots this image has never used. */
+  placementRoot(): Descriptor | undefined {
+    return this.#findRoot(this.#processDescriptors(), true)
+  }
+
+  #findRoot(candidates: readonly number[], admission: boolean): Descriptor | undefined {
     let root: Descriptor | undefined
     for (let index = 0; index < candidates.length; index++) {
       const live = this.#validate(candidates[index]!)
-      if (live && live.preopen === "/" && live.resource.kind === NodeKinds.DIRECTORY) root = live
+      if (live?.preopen !== "/" || live.resource.kind !== NodeKinds.DIRECTORY) continue
+      if (root && admission) throw new TypeError("ambiguous root preopens")
+      if (root) return undefined
+      root = live
     }
     return root
   }

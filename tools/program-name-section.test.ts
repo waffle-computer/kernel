@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process"
 import assert from "node:assert/strict"
 import {
-  chmodSync,
   constants,
   copyFileSync,
   existsSync,
@@ -103,29 +102,14 @@ function encodeStoreBody(address: number, value: number): number[] {
   return encodeU32(body.length).concat(body)
 }
 
-function sharedCommandCwdGuest(): Uint8Array {
-  const names = [
-    "_start",
-    "__waffle_init_command_cwd",
-    "__wasm_call_ctors",
-    "__wasilibc_set_initial_cwd",
-    "__main_void",
-  ]
-  // runtime_proc.cwd has its real (i32, i32) -> i32 type, which the preparing step checks.
-  const imports = [1].concat(encodeText("runtime_proc"), encodeText("cwd"), [0, 1])
-  const startBody = [0, 0x10, 2, 0x10, 3, 0x10, 5, 0x0b]
-  const hookBody = [0, 0x41, 0, 0x41, 0, 0x10, 0, 0x1a, 0x10, 4, 0x0b]
-  const bodies = [
-    encodeU32(startBody.length).concat(startBody),
-    encodeU32(hookBody.length).concat(hookBody),
-    encodeStoreBody(0, 1),
-    encodeStoreBody(4, 2),
-    encodeStoreBody(8, 3),
-  ]
+function profileGuest(): Uint8Array {
+  const names = ["_start", "record_route"]
+  const imports = [1].concat(encodeText("runtime_fs"), encodeText("cwd_route"), [0, 1])
+  const bodies = [[6, 0, 0x10, 0, 0x1a, 0x01, 0x0b], encodeStoreBody(0, 1)]
   const nameEntries = names.flatMap((name, index) => encodeU32(index + 1).concat(encodeText(name)))
   return Uint8Array.from(
     header.concat(
-      encodeSection(1, [2, 0x60, 0, 0, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]),
+      encodeSection(1, [2, 0x60, 0, 0, 0x60, 0, 1, 0x7f]),
       encodeSection(2, imports),
       encodeSection(3, encodeU32(names.length).concat(names.map(() => 0))),
       encodeSection(5, [1, 1, 1].concat(encodeU32(4096))),
@@ -145,17 +129,6 @@ function createDisassemblerStub(context: TestContext): string {
   const sdk = mkdtempSync(resolve(parent, "name-section-sdk-"))
   context.after(() => rmSync(sdk, { recursive: true, force: true }))
   writeFixtureSdk(sdk)
-  const objdump = resolve(sdk, "bin/llvm-objdump")
-  writeFileSync(
-    objdump,
-    `#!/bin/bash
-case "$1" in
-  --disassemble-symbols=_start) printf '  call 2\\n  call 3\\n  call 5\\n' ;;
-  --disassemble-symbols=__waffle_init_command_cwd) printf '  call 0\\n  call 4\\n' ;;
-esac
-`,
-  )
-  chmodSync(objdump, 0o755)
   return sdk
 }
 
@@ -182,7 +155,7 @@ test("program staging removes the name custom section from final bytes", async (
   for (const path of paths) assert.equal(existsSync(path), false, `fixture would replace ${path}`)
   context.after(() => paths.forEach((path) => rmSync(path, { force: true })))
   mkdirSync(dirname(paths[0]!), { recursive: true })
-  const guest = sharedCommandCwdGuest()
+  const guest = profileGuest()
   writeFileSync(paths[0]!, guest)
   stageGrep(sdk)
   for (const path of paths.slice(1))
@@ -340,7 +313,7 @@ test("coreutils staging finalizes ls and echo after retaining their compiler pro
     config.packageRoot,
     names,
     ["echo"],
-    sharedCommandCwdGuest(),
+    profileGuest(),
   )
   stageFamilyPrograms(names, { sdk })
   check()
@@ -356,7 +329,7 @@ test("findutils staging finalizes both find and xargs", async (context) => {
     config.packageRoot,
     config.programNames,
     [],
-    sharedCommandCwdGuest(),
+    profileGuest(),
   )
   config.stageFindutils()
   check()
@@ -373,7 +346,7 @@ test("sed staging finalizes the same bytes for package and direct URL consumers"
     config.packageRoot,
     ["sed"],
     [],
-    sharedCommandCwdGuest(),
+    profileGuest(),
   )
   stageSed()
   check()

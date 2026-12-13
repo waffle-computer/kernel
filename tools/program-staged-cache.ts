@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { verifyProgramImports } from "./linked-artifacts.ts"
 import { verifyWasiGuest } from "./program-build-tools.ts"
 import { programBytesIdentity } from "./program-derivation.ts"
 import { programLocaleImplementation, readProgramLocaleProof } from "./program-locales/prepare.ts"
@@ -272,9 +273,10 @@ function verifyRawProgram(
   const rawPath = resolve(snapshotDir, "raw", program.rawFile)
   const rawBytes = assertRegularFile(rawPath, `Raw ${spec.family} guest ${program.name}`)
   verifier(rawPath, {
-    commandCwd: "shared",
+    profile: "shared",
     ...(spec.forkProfile ? { forkProfile: spec.forkProfile } : {}),
   })
+  if (!options.verifier) verifyProgramImports(spec.family, program.name, rawPath)
   if (spec.usesLocales) {
     assertRegularFile(`${rawPath}.locales.json`, `${spec.family} locale proof ${program.name}`)
     if (options.localeProof) options.localeProof(rawPath, program.name)

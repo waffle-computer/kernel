@@ -76,7 +76,6 @@ export function cachedFixtureFiles(): string[] {
     "libc-sockets-pair-only.wasm",
     "kill-only.wasm",
     "kill-only-reordered.wasm",
-    "kill-only-cwd.wasm",
     sjljLegacyArtifact,
   ].concat(
     rustSysrootFixtureFiles().map((name) => join(rustSysrootBundle, name)),

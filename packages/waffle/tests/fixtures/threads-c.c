@@ -28,7 +28,7 @@ static _Atomic uintptr_t stack_addresses[2];
 static _Atomic uintptr_t tls_addresses[2];
 
 #ifdef __wasi__
-// fchdir itself rejects negative fds before calling the linked startup object's hook.
+// fchdir itself rejects negative fds before calling the linked profile's hook.
 extern __wasi_errno_t __waffle_fchdir_hook(__wasi_fd_t fd);
 
 static const int root_fd = 3;
@@ -107,6 +107,22 @@ static void check_system_info(void) {
   struct utsname info;
   assert(uname(&info) == 0);
   assert(strcmp(info.release, release) == 0);
+}
+
+extern int __waffle_cwd_route_hook(void);
+enum { KERNEL_ROUTE = 1 };
+
+static void *late_thread(void *nested) {
+  assert(__waffle_cwd_route_hook() == KERNEL_ROUTE);
+  expect_cwd("/");
+  assert(open("after/read", O_RDONLY) == -1 && errno == EBADF);
+  assert(chdir(".") == -1 && errno == ENOTCAPABLE);
+  if (nested) {
+    pthread_t child;
+    assert(pthread_create(&child, NULL, late_thread, NULL) == 0);
+    assert(pthread_join(child, NULL) == 0);
+  }
+  return NULL;
 }
 
 static void follow_cwd(void) {
@@ -237,6 +253,10 @@ static int run_mode(const char *mode) {
     pair();
 #ifdef __wasi__
     expect_cwd("/");
+    pthread_t late;
+    assert(pthread_create(&late, NULL, late_thread, &late) == 0);
+    assert(pthread_join(late, NULL) == 0);
+    assert(__waffle_cwd_route_hook() == KERNEL_ROUTE);
 #endif
   } else if (mode[0] == 'r' && mode[1] == 'e' && mode[2] == 'p' && mode[3] == 'e' && mode[4] == 'a' && mode[5] == 't' && mode[6] == '\0') {
     for (int i = 0; i < 8; i++) pair();

@@ -65,7 +65,7 @@ export function programTarget(name: string): WasiTarget {
 }
 
 export function verificationOptions(name?: string) {
-  const shared = { commandCwd: "shared" as const }
+  const shared = { profile: "shared" as const }
   if (name === undefined || !threadedPrograms.has(name)) return shared
   return { ...shared, target: programTarget(name) }
 }

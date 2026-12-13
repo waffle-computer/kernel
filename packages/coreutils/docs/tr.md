@@ -26,8 +26,7 @@ The frozen GNU cases cover character ranges and classes, translation, deletion, 
 The current entry is [crates/tr/src/main.rs](../crates/tr/src/main.rs). Prepare this family once with
 `bun run --cwd packages/coreutils prepare:package`. The root `programs:integration`
 command checks the actual public family exports on Waffle after the required assets exist.
-Shared `waffle-command-cwd.o` startup initializes libc cwd from the process launch cwd
-(`runtime_proc.cwd`) before `main`, leaving caller `PWD` preserved as ordinary environment. Env's
+Libc resolves relative paths from the host cwd and leaves `PWD` unchanged. Env's
 child request inherits the resolved launch cwd (or `-C DIR`) without rewriting `PWD`.
 
 [The original transfer guide](../provenance/history/docs/tr.md) is frozen historical

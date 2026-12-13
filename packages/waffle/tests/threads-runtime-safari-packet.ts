@@ -6,6 +6,7 @@ import {
   RUST_SYSROOT_FIXTURE_RECEIPT,
   RUST_THREADS_WASM,
   rustSysrootFixtureFiles,
+  rustSysrootOptions,
   verifiedRustSysrootFixtures,
 } from "../scripts/build-rust-sysroot-fixtures.js"
 import { runtimeHostRoutes } from "./runtime-host-sources.js"
@@ -84,7 +85,7 @@ async function buildBrowserAsset(source: string): Promise<Uint8Array> {
 /** The thread fixture's bytes from a verified Rust sysroot bundle, with the bundle receipt's digest. */
 export async function runtimeFixture(directory: string) {
   const bundle = resolve(directory)
-  const wasm = verifiedRustSysrootFixtures(bundle).get(RUST_THREADS_WASM)
+  const wasm = verifiedRustSysrootFixtures(bundle, rustSysrootOptions()).get(RUST_THREADS_WASM)
   if (!wasm) throw new Error(`the Rust sysroot bundle lacks ${RUST_THREADS_WASM}`)
   const receipt = new Uint8Array(
     await Bun.file(join(bundle, RUST_SYSROOT_FIXTURE_RECEIPT)).arrayBuffer(),

@@ -252,7 +252,7 @@ async function admitImages(
   owner.send({ ...imageMessage(process, contextKey, main), parkLane: main.park })
   const spawner = new OwnerRequestLane({ lane: main.lane, body: main.body }, main.doorbell)
   const launched = owner.nextThreadLaunch()
-  const spawn = spawner.publish(encodeOwnerThreadSpawn(0))
+  const spawn = spawner.publish(encodeOwnerThreadSpawn(0, true))
   const { ticket } = await launched
   owner.send({
     type: OwnerControlType.ADMIT_THREAD,

@@ -65,7 +65,6 @@ self.onmessage = (ev: MessageEvent) => {
     stderr: () => {},
     sleep: () => {},
   })
-  installLibcProfile(wasi)
   const vfsCodec: WorkerDescriptorCodec = {
     export: () => {
       throw new Error("unused")
@@ -94,6 +93,7 @@ self.onmessage = (ev: MessageEvent) => {
     data.transport.bindings,
   )
   installWorkerBindings({ ...data.transport, resources: joined }, wasi.descriptors, vfsCodec)
+  installLibcProfile(wasi)
   const instance = new WebAssembly.Instance(minimalWasm)
   wasi.launch(instance)
   activeWasi = wasi

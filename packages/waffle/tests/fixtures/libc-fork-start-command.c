@@ -1,6 +1,6 @@
 // Real-Worker E2E C guest shaped like Git's start_command() (run-command.c).
 // Exercises Waffle's opt-in fork() profile: child routine swaps, descriptor
-// closing/dup2/FD_CLOEXEC notify pipe, chdir + waffle-command-cwd.o successor,
+// closing/dup2/FD_CLOEXEC notify pipe, chdir + waffle-process.o successor,
 // signal resets & mask restoration, execve/execvp ENOEXEC/ENOENT retries,
 // error-struct pipe + _exit(1), parent state/spawn_error/lock preservation,
 // exact descriptor table (missing fd 0), abort() -> SIGABRT, run_handler
@@ -24,7 +24,7 @@
 __attribute__((import_module("runtime_proc"), import_name("spawn_error")))
 extern int32_t __waffle_test_spawn_error(int32_t pid, char *buf, uint32_t cap);
 
-// Record initial cwd before main() to prove waffle-command-cwd.o ran before ctors.
+// Record initial cwd before main() to prove the host cwd is available to constructors.
 static char ctor_cwd_buf[256];
 
 __attribute__((constructor)) static void capture_ctor_cwd(void) {
@@ -243,7 +243,7 @@ int main(int argc, char **argv) {
 
   // 2. Git start_command happy path: routine swap, cwd inheritance + child chdir,
   //    dup2 + FD_CLOEXEC notify pipe, signal reset/mask restore, ENOEXEC retry
-  //    (+ optional no-_start target), execvp successor with waffle-command-cwd.o.
+  //    (+ optional no-_start target), execvp successor with waffle-process.o.
   check(chdir(parent_dir) == 0, "parent chdir");
   {
     sigset_t blk;

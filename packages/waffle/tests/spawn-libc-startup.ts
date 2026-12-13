@@ -1,3 +1,4 @@
+import { ENOSYS, ENOTSUP } from "../core/control/errno.ts"
 import assert from "node:assert/strict"
 import { Wasi } from "../core/wasi.ts"
 import { installLibcProfile } from "../core/wasi/libc-profile.ts"
@@ -25,7 +26,6 @@ function runScriptedStartupObs(
   const stderrChunks: Uint8Array[] = []
   const memoryRef: { current?: WebAssembly.Memory; dispatch?: () => number } = {}
   const dec = new TextDecoder()
-  const enc = new TextEncoder()
   const dispositions = new Map<number, number>()
   const pending = hooks.pendingSignals ?? []
   const dispatchPending = () => {
@@ -43,14 +43,8 @@ function runScriptedStartupObs(
     process_id: () => 10,
     parent_process_id: () => 1,
     job_of: () => 1,
-    cwd: (ptr, cap) => {
-      const bytes = enc.encode("/")
-      if (cap >>> 0 >= bytes.length)
-        new Uint8Array(memoryRef.current!.buffer, ptr >>> 0, bytes.length).set(bytes)
-      return bytes.length
-    },
     spawn: (ptr, len) => hooks.spawn(readStr(ptr!, len!)),
-    exec: () => -38,
+    exec: () => -ENOSYS,
     start_status: (pid) => hooks.startStatus?.(pid!) ?? 0,
     release_start_status: (pid) => hooks.releaseStartStatus?.(pid!) ?? 0,
     waitid: (_idtype, pid, _options, ptr) => {
@@ -117,26 +111,26 @@ function runScriptedStartupObs(
     kill: () => 0,
     kill_job: () => 0,
     kill_group: () => 0,
-    setsid: () => -38,
-    setpgid: () => -38,
+    setsid: () => -ENOSYS,
+    setpgid: () => -ENOSYS,
     getpgid: () => 1,
     getsid: () => 1,
     probe_process: () => 0,
-    pipe: () => -38,
-    pipe2: () => -38,
-    dup: () => -38,
-    fd_dup: () => -38,
-    fd_cloexec: () => -38,
+    pipe: () => -ENOSYS,
+    pipe2: () => -ENOSYS,
+    dup: () => -ENOSYS,
+    fd_dup: () => -ENOTSUP,
+    fd_cloexec: () => -ENOSYS,
     fd_kind: () => -8,
-    fd_reopen: () => 38,
+    fd_reopen: () => ENOSYS,
     default_signal: () => 0,
     interrupted: () => 0,
-    read: () => -38,
-    write: () => -38,
-    wait_job: () => -38,
-    pty_open: () => -38,
-    pty_resize: () => -38,
-    pty_size: () => -38,
+    read: () => -ENOSYS,
+    write: () => -ENOSYS,
+    wait_job: () => -ENOSYS,
+    pty_open: () => -ENOSYS,
+    pty_resize: () => -ENOSYS,
+    pty_size: () => -ENOSYS,
     spawn_error: () => 0,
   }
   const wasi = new Wasi({
