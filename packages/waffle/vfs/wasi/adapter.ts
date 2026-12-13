@@ -28,7 +28,7 @@ import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EINVAL, EROFS } from "../../core/control/errno.js"
+import { EACCES, EBADF, EINVAL, EROFS, ESTALE } from "../../core/control/errno.js"
 import { STATUS_FLAG_APPEND, STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
 import { decodePathStat, encodeTwoPaths } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
@@ -808,7 +808,15 @@ export class VfsWasiFileSystem implements FileSystem {
       return pathStatToFileStat(res.stat)
     }
     const epoch = this.client.currentNamespaceEpoch
-    if (rec.cachedStat && epoch !== NAMESPACE_EPOCH_DISABLED && rec.cachedEpoch === epoch) {
+    // A preceding request (poll's SEEK) can bind a replacement without a namespace change.
+    // On a mismatch let FSTAT consult the description the kernel held for this call.
+    if (
+      rec.cachedStat &&
+      epoch !== NAMESPACE_EPOCH_DISABLED &&
+      rec.cachedEpoch === epoch &&
+      (!this.client.holdsDescriptor(rec.fd) ||
+        this.slotIncarnationFor(rec.fd) === rec.slotIncarnation)
+    ) {
       return pathStatToFileStat(rec.cachedStat)
     }
     const reply = this.client.invokeSync(VfsOpcode.FSTAT, 0, BigInt(rec.fd), 0n, 0n)
@@ -966,6 +974,9 @@ export class VfsWasiFileSystem implements FileSystem {
     // holder changes its shared word without republishing the slot table.
     const slot = open?.description?.kind === SlotKind.PIPE ? undefined : this.client.readSlot(fd)
     if (slot !== undefined) {
+      // Match F_GETFL: never combine a replacement's flags with the previous binding's grant.
+      if (open?.slotIncarnation && slot.slotIncarnation !== open.slotIncarnation)
+        throw new FilesystemError(ESTALE)
       return (slot.append ? FDFLAG_APPEND : 0) | (slot.nonBlock ? FDFLAG_NONBLOCK : 0)
     }
     try {
