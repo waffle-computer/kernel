@@ -21,6 +21,8 @@ const MAX_CAPTURE_ATTEMPTS = 8
 
 /** What `status` names a process by: kept past its context's exit for as long as it is a zombie. */
 export interface ProcIdentity {
+  readonly contextKey: ContextKey
+  readonly incarnation: bigint
   readonly taskPid: number
   readonly comm: Uint8Array
   readonly uid: number
@@ -76,7 +78,7 @@ export class ProcfsSource implements ProcfsHooks {
     >,
   ) {
     this.load = new ProcLoad(clock, () => this.taskCounts().running)
-    contexts.onContextLeaving((proc) => this.keepLeaving(proc))
+    contexts.onContextLeaving((key, image) => this.keepLeaving(key, image))
   }
 
   /** Map `root`'s process directory, or drop it with `null`. */
@@ -354,17 +356,17 @@ export class ProcfsSource implements ProcfsHooks {
   ): RowView | undefined {
     const own = this.contextOf(rows, row.contextKey)
     if (own)
-      return { context: own, identity: identityOf(own), version: row.contextKey, borrowed: false }
+      return { context: own, identity: identityOf(own), version: own.contextKey, borrowed: false }
     // A context that already left still names its zombie; its descriptors are gone.
     const kept = this.left.get(row.contextKey)
-    if (kept) return { identity: kept, version: row.contextKey, borrowed: false }
+    if (kept) return { identity: kept, version: kept.contextKey, borrowed: false }
     const parentRow = rowOf(row.ppid)
     const parent = parentRow ? this.contextOf(rows, parentRow.contextKey) : undefined
     if (!parentRow || !parent) return undefined
     return {
       context: parent,
       identity: identityOf(parent),
-      version: parentRow.contextKey,
+      version: parent.contextKey,
       borrowed: true,
     }
   }
@@ -390,7 +392,15 @@ export class ProcfsSource implements ProcfsHooks {
   }
 
   private contextOf(rows: ProcRows, contextKey: ContextKey): FsContext | undefined {
-    return contextKey === rows.NO_CONTEXT ? undefined : this.contexts.getProcess(contextKey)
+    if (contextKey === rows.NO_CONTEXT) return undefined
+    const live = this.contexts.getProcess(contextKey)
+    if (live) return live
+    // The directory can still name the predecessor while exec commits its signal state.
+    // Follow only the exact image that replaced it at retirement.
+    const kept = this.left.get(contextKey)
+    if (!kept || kept.contextKey === contextKey) return undefined
+    const successor = this.contexts.getProcess(kept.contextKey)
+    return successor?.incarnation === kept.incarnation ? successor : undefined
   }
 
   /**
@@ -398,10 +408,10 @@ export class ProcfsSource implements ProcfsHooks {
    * pid. The kernel sees neither the reap nor the reservation release. The next context exit
    * sweeps both, so the map stays bounded by the directory rows.
    */
-  private keepLeaving(proc: Readonly<FsContext>): void {
+  private keepLeaving(key: ContextKey, image: Readonly<FsContext>): void {
     const rows = this.rows
     if (!rows) return
-    this.left.set(proc.contextKey, identityOf(proc))
+    this.left.set(key, identityOf(image))
     const named = new Set<ContextKey>()
     const reserved = new Set<number>()
     for (const directory of this.directories.values())
@@ -414,6 +424,8 @@ export class ProcfsSource implements ProcfsHooks {
 
 function identityOf(proc: Readonly<FsContext>): ProcIdentity {
   return {
+    contextKey: proc.contextKey,
+    incarnation: proc.incarnation,
     taskPid: proc.taskPid,
     comm: proc.image?.comm ?? EMPTY_BYTES,
     uid: proc.caller.uid,
