@@ -406,8 +406,10 @@ START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
 `EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
 Master reads, `FIONREAD`, poll and output drains count only visible bytes. A drain can finish
-while echo is held. Closing the last slave preserves the stop across reopen. Closing the last
-master discards held echo and wakes blocked writers with the usual hangup behavior.
+while echo is held. `TCOFLUSH` discards visible output and keeps held echo for restart.
+`TCIOFLUSH` also clears input. Closing the last slave preserves the stop across reopen.
+Closing the last master discards held echo and wakes blocked writers with the usual hangup
+behavior.
 
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
 ordinary unquoted input also resumes output, including an ignored CR. Waffle still checks

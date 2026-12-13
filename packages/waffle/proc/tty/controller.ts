@@ -670,8 +670,11 @@ export class TtyController {
       const pair = this.slots[i]
       if (!pair || pair.waiters.length === 0) continue
       if (!this.latchContinuedWaiters(pair, logicalPid, interruptedImageKeys)) continue
-      // A writer released by START may have waited for SIGCONT to transfer bytes.
-      if (!pair.wakingWaiters) this.afterIoProgress(pair, [])
+      if (pair.wakingWaiters) continue
+      this.wakeWaiters(pair)
+      // Last master close sends SIGCONT before discarding unread input.
+      // That close publishes the final hangup state after the discard.
+      if (pair.discipline.masterOpen) this.publish(pair)
     }
   }
 

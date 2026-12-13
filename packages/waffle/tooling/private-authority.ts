@@ -97,6 +97,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker thread membership and start permits; guests never import it.",
   "proc/owner/thread-spawns.ts":
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
+  "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",
   "proc/tty/discipline.ts": "Process-owner Worker TTY line discipline; guests never import it.",
   "proc/tty/controller.ts":
     "Process-owner Worker TTY controller and slot authority; guests never import it.",

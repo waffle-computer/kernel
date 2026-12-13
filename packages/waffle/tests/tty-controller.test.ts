@@ -108,7 +108,11 @@ function makeCaller(overrides: Partial<TtyCaller> = {}): TtyCaller {
   }
 }
 
-function makeController(isCallerStopped: (caller: TtyCaller) => boolean = () => false) {
+type ControllerHooks = Partial<
+  Pick<TtyControllerHost, "isCallerStopped" | "signalSessionLeader" | "onSlotNotify">
+>
+
+function makeController(hooks: ControllerHooks = {}) {
   const tableBuf = allocateTtyTable()
   const table = new TtyTableView(tableBuf)
   const signals: { kind: "group" | "leader"; sid: number; pgid?: number; signal: number }[] = []
@@ -121,7 +125,6 @@ function makeController(isCallerStopped: (caller: TtyCaller) => boolean = () => 
   const timers = new Map<number, { cb: () => void; ms: number }>()
 
   const controller = new TtyController(tableBuf, {
-    isCallerStopped,
     signalGroup(sessionId, pgid, signal) {
       signals.push({ kind: "group", sid: sessionId, pgid, signal })
       return {
@@ -144,6 +147,7 @@ function makeController(isCallerStopped: (caller: TtyCaller) => boolean = () => 
     clearTimeout: ((handle: ReturnType<typeof setTimeout>) => {
       timers.delete(handle as unknown as number)
     }) as typeof clearTimeout,
+    ...hooks,
   })
 
   const fireNextTimer = () => {
@@ -306,8 +310,8 @@ function createDirectAbi(
   return { abi, memory, descriptors, localTransport }
 }
 
-function flowPair(isCallerStopped?: (caller: TtyCaller) => boolean) {
-  const { controller, table } = makeController(isCallerStopped)
+function flowPair(hooks?: ControllerHooks) {
+  const { controller, table } = makeController(hooks)
   const c = makeCaller()
   const m = controller.openPtmx(c, 0)
   const empty = new Uint8Array(0)
@@ -441,9 +445,9 @@ describe("IXON writer admission and master visibility", () => {
   test("continuing a writer after START publishes its newly readable output", () => {
     let stopped = false
     const child = makeCaller({ imageKey: 2, pid: 101, logicalPid: 101 })
-    const { controller, table, c, m, input } = flowPair(
-      (caller) => stopped && caller.logicalPid === child.logicalPid,
-    )
+    const { controller, table, c, m, input } = flowPair({
+      isCallerStopped: (caller) => stopped && caller.logicalPid === child.logicalPid,
+    })
     const s = controller.openSlaveBySlot(child, m.slot, m.generation, TtyOpenFlag.NOCTTY)
     input("\x13")
     const writer = makeParkHarness()
@@ -462,6 +466,34 @@ describe("IXON writer admission and master visibility", () => {
       nbytes: 1,
     })
     expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ payload: enc.encode("W") })
+    controller.dispose()
+  })
+
+  test("close-induced SIGCONT publishes hangup only after unread input is discarded", () => {
+    const snapshots: number[] = []
+    let closing = false
+    let continued = false
+    const { controller, table, c, m, s, input, parkWrite } = flowPair({
+      signalSessionLeader(sid, signal) {
+        if (signal !== Signal.SIGCONT) return
+        continued = true
+        controller.onProcessContinued(sid, new Set())
+      },
+      onSlotNotify() {
+        if (!closing) return
+        const state = table.readiness(s.slot, s.generation, s.role)
+        if (state.hangup) snapshots.push(state.nbytes!)
+      },
+    })
+    input("\x13a\n")
+    expect(table.readiness(s.slot, s.generation, s.role).nbytes).toBe(2)
+    const writer = parkWrite("W")
+    closing = true
+    controller.closeHold(c.holder, m.endpointId)
+    expect(continued).toBe(true)
+    expect(writer.completed?.result).toBe(-EIO)
+    expect(snapshots).toEqual([0])
+    expect(controller.read(c, s.endpointId, 8, true)).toMatchObject({ result: 0 })
     controller.dispose()
   })
 
