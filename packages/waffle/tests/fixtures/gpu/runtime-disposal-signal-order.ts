@@ -4,8 +4,8 @@ import { BrowserProcessBroker } from "../../../browser/process-broker.js"
 import { FilesystemSection } from "../../../core/filesystem-section.js"
 import { attachServiceAccess } from "../../../browser/display/service-readers.js"
 import type {
-  GpuServiceReply,
-  GpuServiceRequest,
+  DisplayServiceReply,
+  DisplayServiceRequest,
   ServiceBootstrap,
 } from "../../../browser/display/service-protocol.js"
 import { CompletionOwner } from "../../../browser/gpu/completions.js"
@@ -26,15 +26,15 @@ let physicalStops = 0
 let workerJoined = false
 let broker!: BrowserProcessBroker
 let opened!: () => void
-let serviceReply: ((event: MessageEvent<GpuServiceReply>) => void) | undefined
+let serviceReply: ((event: MessageEvent<DisplayServiceReply>) => void) | undefined
 const opening = new Promise<void>((resolve) => {
   opened = resolve
 })
 const serviceWorker = {
-  set onmessage(value: (event: MessageEvent<GpuServiceReply>) => void) {
+  set onmessage(value: (event: MessageEvent<DisplayServiceReply>) => void) {
     serviceReply = value
   },
-  postMessage(message: GpuServiceRequest | ServiceBootstrap) {
+  postMessage(message: DisplayServiceRequest | ServiceBootstrap) {
     if (message.type === "bootstrap") readers = message.readers
     if (message.type === "open") {
       assert.ok(readers)
@@ -74,7 +74,7 @@ globalThis.requestAnimationFrame = () => 1
 globalThis.cancelAnimationFrame = () => {}
 globalThis.Worker = new Proxy(NativeWorker, {
   construct(target, args) {
-    if (String(args[0]).includes("gpu/service-worker")) return serviceWorker
+    if (String(args[0]).includes("display/service-worker")) return serviceWorker
     return Reflect.construct(target, args)
   },
 })

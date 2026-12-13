@@ -64,7 +64,7 @@
     "./browser/notification-worker.ts",
     "./browser/process-owner-worker.ts",
     "./browser/worker/support.ts",
-    "./browser/gpu/service-worker.ts",
+    "./browser/display/service-worker.ts",
     "./testing/page-runner/framework-bootstrap-main.ts",
     "./testing/storage-browser-runner.ts",
     "./tests/**",
@@ -80,7 +80,7 @@
     "./dist/browser/notification-worker.js",
     "./dist/browser/process-owner-worker.js",
     "./dist/browser/worker/support.js",
-    "./dist/browser/gpu/service-worker.js",
+    "./dist/browser/display/service-worker.js",
     "./dist/testing/page-runner/framework-bootstrap.js",
     "./dist/tooling/program/program-build-tools.js",
     "./dist/tooling/program/program-build-tools.ts",
@@ -189,10 +189,10 @@
       "node": "./dist/browser/process-owner-worker.js",
       "browser": "./browser/process-owner-worker.ts"
     },
-    "./workers/gpu": {
-      "types": "./browser/gpu/service-worker.ts",
-      "bun": "./browser/gpu/service-worker.ts",
-      "browser": "./browser/gpu/service-worker.ts"
+    "./workers/display": {
+      "types": "./browser/display/service-worker.ts",
+      "bun": "./browser/display/service-worker.ts",
+      "browser": "./browser/display/service-worker.ts"
     },
     "./tooling": {
       "types": "./tooling/program/program-build-tools.ts",

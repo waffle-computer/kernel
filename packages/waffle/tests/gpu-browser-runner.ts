@@ -74,7 +74,7 @@ async function guestCase(page: Page, suppress = false) {
     if (
       before.errors.length ||
       before.workers.filter((worker: { url: string }) =>
-        worker.url.includes("/gpu/service-worker.ts"),
+        worker.url.includes("/display/service-worker.ts"),
       ).length !== 1
     )
       throw new Error("GPU activation/lifecycle isolation failed")
@@ -432,10 +432,10 @@ async function main() {
     routes["/gpu-guest.js"] = await browserBundle(
       fileURLToPath(new URL("./fixtures/gpu/integration-guest.ts", import.meta.url)),
     )
-    routes["/gpu/service-worker.ts"] = await browserBundle(
+    routes["/display/service-worker.ts"] = await browserBundle(
       fileURLToPath(new URL("./fixtures/gpu/integration-service-worker.ts", import.meta.url)),
     )
-    routes["/gpu/service-worker.ts/ownership"] = await browserBundle(
+    routes["/display/service-worker.ts/ownership"] = await browserBundle(
       fileURLToPath(new URL("./fixtures/gpu/ownership-service-worker.ts", import.meta.url)),
     )
     routes["/fs-worker.js"] = await browserBundle(

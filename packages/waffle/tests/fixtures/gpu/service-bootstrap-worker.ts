@@ -1,4 +1,4 @@
-import "../../../browser/gpu/service-worker.js"
+import "../../../browser/display/service-worker.js"
 const host = globalThis as unknown as {
   onmessage: (event: MessageEvent) => void
   postMessage(value: unknown): void

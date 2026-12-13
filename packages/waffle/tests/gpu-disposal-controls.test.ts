@@ -183,7 +183,7 @@ function fixture() {
     "/fs-worker.js",
     "/gpu-guest.js",
     "/gpu-guest.js",
-    "/gpu/service-worker.ts/ownership",
+    "/display/service-worker.ts/ownership",
   ].map((url, index) => ({
     id: index + 1,
     url,

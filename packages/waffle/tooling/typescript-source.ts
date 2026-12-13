@@ -16,6 +16,7 @@ const runtimeSource =
   /^packages\/waffle\/(?!(?:scripts|testing|tests|tooling)\/)(?!.*\.(?:test|spec)\.tsx?$).*\.tsx?$/
 // These constructors run in dedicated service realms that never execute guest code.
 const dedicatedTransports = new Set([
+  "packages/waffle/browser/display/service.ts",
   "packages/waffle/browser/gpu/service.ts",
   "packages/waffle/browser/service-worker.ts",
   "packages/waffle/vfs/ownership/runtime-view.ts",

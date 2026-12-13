@@ -92,7 +92,7 @@ launcher runs in the trusted embedding realm and uses that realm's constructor.
 
 The TypeScript source check also rejects direct construction through the live
 `MessageChannel` and `BroadcastChannel` globals in runtime code. The dedicated
-VFS, GPU and preview service workers run in their own realms and are exempt.
+VFS, display/GPU and preview service workers run in their own realms and are exempt.
 
 | Enforced module              | Authority role                                                                                                                                                  |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -211,10 +211,11 @@ through physical process cleanup and follows the existing conservative ledger li
 collection access and waits use the existing reviewed intrinsic captures. No payload exception
 is added for GPU control buffers.
 
-The display owner runs only on the page. GPU service, scheduler, replay, object table, completion
-owner, descriptor lowering and native presenters run only in the dedicated responsive service
-Worker. Guest bundle-graph tests reject paths to those implementations, including dynamic paths.
-The visible canvas and bitmaprenderer context stay strongly owned by that service after guest
+The display owner runs only on the page. Display surface ownership, the shared WebGL2 software
+presenter, and lazy-loaded GPU replay (service, scheduler, replay, object table, completion
+owner, descriptor lowering and native presenters) run only in the dedicated responsive display
+service Worker. Guest bundle-graph tests reject paths to those implementations, including dynamic paths.
+The visible canvas and bitmaprenderer context stay strongly owned by the display service after guest
 exit. Device-backed frame textures and private presentation canvases do not.
 
 The fixed GPU payload directory is guest-reachable checked code. Its full-width slot atomics,

@@ -237,7 +237,7 @@ function result() {
     final,
     runtimeStop: {
       errors: new Array<string>(),
-      workers: [{ url: "/gpu/service-worker.ts/ownership", stopped: true }],
+      workers: [{ url: "/display/service-worker.ts/ownership", stopped: true }],
       snapshot: ledger(0, true, true),
     },
   }

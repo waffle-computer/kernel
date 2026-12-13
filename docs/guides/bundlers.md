@@ -46,7 +46,7 @@ When your bundler does not rewrite internal `new Worker(new URL(..., import.meta
 | `fs` | `@waffle-os/runtime/workers/fs` | Always. Owns the shared-memory filesystem. |
 | `preview1` | `@waffle-os/runtime/workers/preview1` | Whenever calling `runtime.run()` or `runtime.spawn()` for WASI commands. |
 | `notification` | `@waffle-os/runtime/workers/notification` | Required alongside `preview1` for every built-in Preview 1 launch. Relays readiness wakeups such as `poll_oneoff`. |
-| `gpu` | `@waffle-os/runtime/workers/gpu` | When calling `runtime.display()` for WebGPU surfaces. |
+| `display` | `@waffle-os/runtime/workers/display` | When calling `runtime.display()` for display or WebGPU surfaces. |
 
 Each `workers` field accepts a URL string, a `URL`, or a `() => Worker` factory.
 

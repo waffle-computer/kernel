@@ -1,0 +1,575 @@
+import { settleGraphicsOpen, validGraphicsOpen } from "./open.js"
+import { GPU_ERRNO, GPU_TERMINAL, RECORD_RING_HEADER_BYTES, type GraphicsOpen } from "./protocol.js"
+import {
+  ServiceMessageType,
+  type DisplayPresentationTarget,
+  type DisplayServiceReply,
+  type DisplayServiceRequest,
+} from "./service-protocol.js"
+import { ServiceRun, type ServiceAccess } from "./service-readers.js"
+import { DisplaySurfaces, type DisplaySurfacesOptions } from "./surfaces.js"
+
+const GrantPhase = {
+  live: "live",
+  sealed: "sealed",
+  readyToAck: "ready-to-ack",
+  retired: "retired",
+  retained: "retained",
+} as const
+type GrantPhase = (typeof GrantPhase)[keyof typeof GrantPhase]
+
+interface DisplayGrant {
+  readonly opening: Set<GraphicsOpen>
+  phase: GrantPhase
+  active: number
+  handedToGpu: boolean
+}
+
+interface DisplayGpuSnapshot {
+  readonly connections: number
+  readonly devicesLive: number
+  readonly slices: number
+  readonly cleanupFailures: number
+  readonly heapBytes: number
+  readonly frameTexturesCreated: number
+  readonly presents: number
+  readonly gpuBindings: number
+  readonly presentCanvasesLive: number
+  readonly frameTexturesLive: number
+}
+
+export interface DisplayGpuBackend {
+  admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void
+  closeConnection(grantId: number, id: number): void
+  revokeGrant(grantId: number): void
+  wake(): void
+  invalidateSurface(surfaceId: number): readonly number[]
+  isGrantActive(grantId: number): boolean
+  hasGrant(grantId: number): boolean
+  markGrantRetained(grantId: number): void
+  snapshot(): DisplayGpuSnapshot
+  dispose(): Promise<void>
+}
+
+export interface DisplayGpuModule {
+  createGpuService(
+    send: (message: DisplayServiceReply) => void,
+    options: {
+      readonly access: ServiceAccess
+      readonly presentation: DisplayPresentationTarget
+      readonly root?: object
+      readonly createTaskChannel?: () => MessageChannel
+    },
+  ): DisplayGpuBackend
+}
+
+type PendingGpuAction =
+  | {
+      readonly kind: "open"
+      readonly grant: number
+      readonly open: GraphicsOpen
+      readonly surfaceIds: readonly number[]
+    }
+  | { readonly kind: "close"; readonly grant: number; readonly id: number }
+
+export interface DisplayServiceOptions extends Pick<
+  DisplaySurfacesOptions,
+  "suppressTransfer" | "pixelMemoryLimit" | "createScratchCanvas"
+> {
+  readonly access: ServiceAccess
+  readonly root?: object
+  /** Optional synchronous GPU module for tests or instrumented fixtures; production loads lazily. */
+  readonly gpu?: DisplayGpuModule
+  /** Optional lazy GPU loader override (defaults to dynamic import of `../gpu/service.js`). */
+  readonly loadGpu?: () => Promise<DisplayGpuModule>
+}
+
+const emptyGpuSnapshot: DisplayGpuSnapshot = Object.freeze({
+  connections: 0,
+  devicesLive: 0,
+  slices: 0,
+  cleanupFailures: 0,
+  heapBytes: 0,
+  frameTexturesCreated: 0,
+  presents: 0,
+  gpuBindings: 0,
+  presentCanvasesLive: 0,
+  frameTexturesLive: 0,
+})
+
+async function defaultLoadGpu(): Promise<DisplayGpuModule> {
+  return import("../gpu/service.js")
+}
+
+/**
+ * Single dedicated display worker service. Owns visible canvases, WebGL2 SHM presentation,
+ * rAF revision staging/latching, and frame ticks. Loads WebGPU replay lazily only on GPU open.
+ */
+export class DisplayService {
+  readonly #surfaces: DisplaySurfaces
+  readonly #presentation: DisplayPresentationTarget
+  readonly #grants = new Map<number, DisplayGrant>()
+  readonly #surfaceDisposals = new Map<number, readonly number[]>()
+  readonly #pendingGpu: PendingGpuAction[] = []
+  readonly #channelConstructor: typeof MessageChannel
+  readonly #tasks: MessageChannel
+  readonly #loadGpu: () => Promise<DisplayGpuModule>
+  readonly #failures: unknown[] = []
+  #gpu: DisplayGpuBackend | undefined
+  #gpuLoading: Promise<void> | undefined
+  #gpuDisposalDone = true
+  #scheduled = false
+  #live = true
+  #disposing = false
+  #disposal: Promise<void> | undefined
+  #disposed: (() => void) | undefined
+  #rejectDispose: ((error: unknown) => void) | undefined
+
+  constructor(
+    readonly send: (message: DisplayServiceReply) => void,
+    private readonly options: DisplayServiceOptions,
+  ) {
+    this.#channelConstructor = MessageChannel
+    this.#tasks = new this.#channelConstructor()
+    this.#loadGpu = options.loadGpu ?? defaultLoadGpu
+    this.#surfaces = new DisplaySurfaces({
+      suppressTransfer: options.suppressTransfer,
+      pixelMemoryLimit: options.pixelMemoryLimit,
+      createScratchCanvas: options.createScratchCanvas,
+      accepting: () => this.#acceptingSurfaces(),
+      wake: () => this.#surfaceIdle(),
+    })
+    this.#presentation = this.#surfaces.presentationTarget()
+    this.#tasks.port1.onmessage = () => this.#turn()
+  }
+
+  get surfaces(): DisplaySurfaces {
+    return this.#surfaces
+  }
+
+  get gpuLoaded(): boolean {
+    return this.#gpu !== undefined
+  }
+
+  receive(message: DisplayServiceRequest): void {
+    this.options.access.run(() => {
+      this.#receive(message)
+      return undefined
+    })
+  }
+
+  #receive(message: DisplayServiceRequest): void {
+    if (!this.#live || this.#disposing) return
+    switch (message.type) {
+      case ServiceMessageType.surfaceRegister:
+        this.#surfaces.register(message.id, message.imageId)
+        return
+      case ServiceMessageType.surfaceAttach:
+        this.#surfaces.attach(message.surfaces)
+        return
+      case ServiceMessageType.surfaceUnmap:
+        this.#surfaces.unmap(message.id)
+        return
+      case ServiceMessageType.surfaceDispose:
+        this.#disposeSurface(message.id)
+        return
+      case ServiceMessageType.shmPresent:
+        this.#surfaces.presentShm(message.id, message.frame)
+        return
+      case ServiceMessageType.shmStage:
+        this.#stageShm(message.group, message.revision, message.updates)
+        return
+      case ServiceMessageType.latch:
+        this.#latch(message.group, message.revision)
+        return
+      case ServiceMessageType.tick:
+        this.#surfaces.tick()
+        this.#gpu?.wake()
+        this.#schedule()
+        return
+      case ServiceMessageType.open:
+        this.#admitOpen(message)
+        return
+      case ServiceMessageType.close:
+        this.#closeGpu(message.grant, message.id)
+        return
+      case ServiceMessageType.revoke:
+        this.#revoke(message.grant)
+        return
+      default: {
+        const exhaustive: never = message
+        throw new Error(String(exhaustive))
+      }
+    }
+  }
+
+  #stageShm(
+    group: number,
+    revision: number,
+    updates: Extract<
+      DisplayServiceRequest,
+      { type: typeof ServiceMessageType.shmStage }
+    >["updates"],
+  ): void {
+    try {
+      this.#surfaces.stageShmRevision(group, revision, updates)
+      this.send({ type: ServiceMessageType.revisionReady, group, revision })
+    } catch (error) {
+      this.send({
+        type: ServiceMessageType.revisionFailed,
+        group,
+        revision,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  #latch(group: number, revision: number): void {
+    this.#surfaces.latchRevision(group, revision)
+    this.send({ type: ServiceMessageType.revisionLatched, group, revision })
+  }
+
+  #grant(id: number): DisplayGrant {
+    let grant = this.#grants.get(id)
+    if (!grant) {
+      grant = {
+        opening: new Set(),
+        phase: GrantPhase.live,
+        active: 0,
+        handedToGpu: false,
+      }
+      this.#grants.set(id, grant)
+    }
+    return grant
+  }
+
+  #admitOpen(
+    message: Extract<DisplayServiceRequest, { type: typeof ServiceMessageType.open }>,
+  ): void {
+    const grant = this.#grant(message.grant)
+    if (grant.phase !== GrantPhase.live) {
+      try {
+        this.#surfaces.attach(message.surfaces.filter((surface) => surface.canvas !== undefined))
+      } catch {
+        // Ownership failures never authorize access to the retired command envelope.
+      }
+      return
+    }
+    grant.active++
+    try {
+      this.#openInFrame(message, grant)
+    } finally {
+      grant.active--
+      if (grant.phase !== GrantPhase.live && grant.active === 0) this.#schedule()
+    }
+  }
+
+  #openInFrame(
+    message: Extract<DisplayServiceRequest, { type: typeof ServiceMessageType.open }>,
+    grant: DisplayGrant,
+  ): void {
+    const open = message.open
+    const valid = validGraphicsOpen(
+      open,
+      open.commands.byteLength - RECORD_RING_HEADER_BYTES,
+      open.replies.byteLength - RECORD_RING_HEADER_BYTES,
+    )
+    if (valid) grant.opening.add(open)
+    let attached = true
+    try {
+      this.#surfaces.attach(message.surfaces)
+    } catch {
+      attached = false
+    }
+    if (grant.phase !== GrantPhase.live || !this.#acceptingSurfaces()) return
+    if (!valid) return
+    if (!attached) {
+      grant.opening.delete(open)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service, true)
+      return
+    }
+    const surfaceIds = message.surfaces.map((surface) => surface.id)
+    this.#forwardGpuOpen(message.grant, grant, open, surfaceIds)
+  }
+
+  #forwardGpuOpen(
+    grantId: number,
+    grant: DisplayGrant,
+    open: GraphicsOpen,
+    surfaceIds: readonly number[],
+  ): void {
+    if (!this.#gpu && this.options.gpu) {
+      this.#gpu = this.#createGpuBackend(this.options.gpu)
+    }
+    if (this.#gpu) {
+      grant.opening.delete(open)
+      grant.handedToGpu = true
+      this.#gpu.admitOpen(grantId, open, surfaceIds)
+      return
+    }
+    this.#pendingGpu.push({ kind: "open", grant: grantId, open, surfaceIds })
+    this.#ensureGpuLoaded()
+  }
+
+  #ensureGpuLoaded(): void {
+    if (this.#gpu || this.#gpuLoading) return
+    this.#gpuLoading = this.#loadGpu().then(
+      (module) => {
+        this.#gpuLoading = undefined
+        this.#onGpuLoaded(module)
+      },
+      () => {
+        this.#gpuLoading = undefined
+        this.#onGpuLoadFailed()
+      },
+    )
+  }
+
+  #onGpuLoaded(module: DisplayGpuModule): void {
+    this.options.access.run(() => {
+      if (!this.#live || this.#disposing) {
+        this.#failPendingGpu(GPU_TERMINAL.service)
+        return undefined
+      }
+      this.#gpu = this.#createGpuBackend(module)
+      const queued = this.#pendingGpu.splice(0)
+      for (const action of queued) this.#replayQueuedGpu(action)
+      return undefined
+    })
+  }
+
+  #replayQueuedGpu(action: PendingGpuAction): void {
+    if (!this.#gpu) return
+    if (action.kind === "close") {
+      this.#gpu.closeConnection(action.grant, action.id)
+      return
+    }
+    const grant = this.#grants.get(action.grant)
+    if (!grant || grant.phase !== GrantPhase.live || !grant.opening.has(action.open)) return
+    grant.opening.delete(action.open)
+    grant.handedToGpu = true
+    this.#gpu.admitOpen(action.grant, action.open, action.surfaceIds)
+  }
+
+  #onGpuLoadFailed(): void {
+    this.options.access.run(() => {
+      this.#failPendingGpu(GPU_TERMINAL.service)
+      return undefined
+    })
+  }
+
+  #failPendingGpu(reason: number): void {
+    const queued = this.#pendingGpu.splice(0)
+    for (const action of queued) {
+      if (action.kind !== "open") continue
+      const grant = this.#grants.get(action.grant)
+      grant?.opening.delete(action.open)
+      settleGraphicsOpen(action.open, GPU_ERRNO.terminal, reason, true)
+    }
+  }
+
+  #createGpuBackend(module: DisplayGpuModule): DisplayGpuBackend {
+    const Channel = this.#channelConstructor
+    return module.createGpuService((reply) => this.send(reply), {
+      access: this.options.access,
+      presentation: this.#presentation,
+      root: this.options.root,
+      createTaskChannel: () => new Channel(),
+    })
+  }
+
+  #closeGpu(grantId: number, id: number): void {
+    if (this.#gpu) {
+      this.#gpu.closeConnection(grantId, id)
+      return
+    }
+    if (this.#gpuLoading) this.#pendingGpu.push({ kind: "close", grant: grantId, id })
+  }
+
+  #revoke(grantId: number): void {
+    const grant = this.#grant(grantId)
+    if (grant.phase !== GrantPhase.live) return
+    grant.phase = GrantPhase.sealed
+    if (grant.handedToGpu && this.#gpu) {
+      this.#gpu.revokeGrant(grantId)
+      return
+    }
+    this.#schedule()
+  }
+
+  #disposeSurface(id: number): void {
+    if (!this.#surfaces.invalidate(id) || this.#surfaceDisposals.has(id)) return
+    const gpuGrants = this.#gpu ? this.#gpu.invalidateSurface(id) : []
+    for (const grantId of gpuGrants) this.#revoke(grantId)
+    this.#surfaceDisposals.set(id, gpuGrants)
+    this.#schedule()
+  }
+
+  #disposeQueuedSurfaces(): void {
+    for (const [id, grantIds] of this.#surfaceDisposals) {
+      this.#disposeQueuedSurface(id, grantIds)
+    }
+  }
+
+  #disposeQueuedSurface(id: number, grantIds: readonly number[]): void {
+    if (grantIds.some((grantId) => this.#isGrantBusy(grantId))) return
+    try {
+      if (this.#surfaces.dispose(id)) this.#surfaceDisposals.delete(id)
+    } catch {
+      this.#surfaceDisposals.delete(id)
+      for (const grantId of grantIds) this.#retainGrant(grantId)
+    }
+  }
+
+  #isGrantBusy(grantId: number): boolean {
+    const grant = this.#grants.get(grantId)
+    if (grant && grant.active > 0) return true
+    return this.#gpu?.isGrantActive(grantId) ?? false
+  }
+
+  #retainGrant(grantId: number): void {
+    const grant = this.#grant(grantId)
+    grant.phase = GrantPhase.retained
+    if (grant.handedToGpu && this.#gpu) {
+      this.#gpu.markGrantRetained(grantId)
+      return
+    }
+    this.send({ type: ServiceMessageType.retirementFailed, grant: grantId })
+  }
+
+  #acceptingSurfaces(): boolean {
+    return (
+      this.#live && !this.#disposing && this.options.access.run(() => undefined) === ServiceRun.ran
+    )
+  }
+
+  #surfaceIdle(): void {
+    if (this.#disposing && this.options.access.run(() => undefined) === ServiceRun.closed) {
+      this.#finishDispose()
+      return
+    }
+    this.#schedule()
+  }
+
+  #schedule(): void {
+    if (this.#scheduled || !this.#live) return
+    this.#scheduled = true
+    this.#tasks.port2.postMessage(null)
+  }
+
+  #turn(): void {
+    this.#scheduled = false
+    this.options.access.run(() => {
+      this.#admittedTurn()
+      return undefined
+    })
+  }
+
+  #admittedTurn(): void {
+    if (!this.#live) return
+    this.#retireQueued()
+  }
+
+  #retireQueued(): void {
+    const acknowledgements = Array.from(this.#grants).filter(
+      ([, grant]) => !grant.handedToGpu && grant.phase === GrantPhase.readyToAck,
+    )
+    this.#disposeQueuedSurfaces()
+    for (const [id, grant] of this.#grants) this.#readyDisplayGrant(id, grant)
+    for (const [id, grant] of acknowledgements) {
+      if (grant.phase !== GrantPhase.readyToAck || grant.active > 0 || grant.opening.size > 0)
+        continue
+      grant.phase = GrantPhase.retired
+      this.send({ type: ServiceMessageType.retired, grant: id })
+    }
+    if (this.#disposing && !this.#surfaceDisposals.size && this.#gpuDisposalDone) {
+      this.#finishDispose()
+    }
+  }
+
+  #readyDisplayGrant(_id: number, grant: DisplayGrant): void {
+    if (grant.handedToGpu || grant.phase !== GrantPhase.sealed || grant.active > 0) return
+    for (const open of grant.opening)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked, true)
+    grant.opening.clear()
+    grant.phase = GrantPhase.readyToAck
+    this.#schedule()
+  }
+
+  snapshot() {
+    const gpu = this.#gpu ? this.#gpu.snapshot() : emptyGpuSnapshot
+    const surfaces = this.#surfaces.snapshot()
+    return {
+      ...gpu,
+      ...surfaces,
+      cleanupFailures: this.#failures.length + gpu.cleanupFailures + this.#surfaces.failures.length,
+      gpuLoaded: this.#gpu !== undefined,
+    }
+  }
+
+  dispose(): Promise<void> {
+    if (this.#disposal) return this.#disposal
+    this.#disposal = new Promise<void>((resolve, reject) => {
+      this.#disposed = resolve
+      this.#rejectDispose = reject
+    })
+    void this.#disposal.catch(() => {})
+    this.#disposing = true
+    this.#surfaces.invalidateAll()
+    const admitted = this.options.access.run(() => {
+      this.#failPendingGpu(GPU_TERMINAL.service)
+      for (const id of this.#grants.keys()) this.#revoke(id)
+      this.#startGpuDispose()
+      this.#schedule()
+      return undefined
+    })
+    if (admitted === ServiceRun.closed) {
+      this.#pendingGpu.length = 0
+      this.#startGpuDispose()
+      this.#finishDispose()
+    }
+    return this.#disposal
+  }
+
+  #startGpuDispose(): void {
+    if (!this.#gpu) return
+    this.#gpuDisposalDone = false
+    const disposal = this.#gpu.dispose()
+    void disposal.then(
+      () => {
+        this.#gpuDisposalDone = true
+        this.#afterGpuDispose()
+      },
+      (error: unknown) => {
+        this.#failures.push(error)
+        this.#gpuDisposalDone = true
+        this.#afterGpuDispose()
+      },
+    )
+  }
+
+  #afterGpuDispose(): void {
+    if (
+      this.options.access.run(() => undefined) === ServiceRun.closed ||
+      !this.#surfaceDisposals.size
+    ) {
+      this.#finishDispose()
+      return
+    }
+    this.#schedule()
+  }
+
+  #finishDispose(): void {
+    if (!this.#live) return
+    if (this.#surfaces.active || !this.#gpuDisposalDone) return
+    this.#surfaces.disposeAll()
+    if (this.#surfaces.active) return
+    this.#live = false
+    this.#tasks.port1.close()
+    this.#tasks.port2.close()
+    const failures = this.#failures.concat(this.#surfaces.failures)
+    if (failures.length)
+      this.#rejectDispose?.(new AggregateError(failures, "Display service cleanup retained"))
+    else this.#disposed?.()
+  }
+}

@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
 import { createDisplayOwner, type DisplaySurface } from "../browser/display/owner.js"
+import { DisplaySurfaces } from "../browser/display/surfaces.js"
+import { DisplayService } from "../browser/display/service.js"
 import { GpuSurfaces } from "../browser/gpu/surfaces.js"
-import { GpuService } from "../browser/gpu/service.js"
+import * as gpuServiceModule from "../browser/gpu/service.js"
 import type { GraphicsOpen } from "../browser/display/protocol.js"
 import type {
-  GpuServiceRequest,
-  GpuServiceReply,
+  DisplayServiceRequest,
+  DisplayServiceReply,
   ServiceBootstrap,
 } from "../browser/display/service-protocol.js"
 import { graphicsOpen as open, rig as coreRig } from "./fixtures/gpu/core-fixture.js"
@@ -27,7 +29,7 @@ function canvas(context: () => object | null) {
 function rig() {
   const readers = serviceReaderOwner()
   const tasks: (() => void)[] = []
-  const replies: GpuServiceReply[] = []
+  const replies: DisplayServiceReply[] = []
   const NativeChannel = globalThis.MessageChannel
   class Tasks extends NativeChannel {
     constructor() {
@@ -37,10 +39,14 @@ function rig() {
       }
     }
   }
-  let service: GpuService
+  let service: DisplayService
   globalThis.MessageChannel = Tasks
   try {
-    service = new GpuService((reply) => replies.push(reply), { access: readers.access, root: {} })
+    service = new DisplayService((reply) => replies.push(reply), {
+      access: readers.access,
+      root: {},
+      gpu: gpuServiceModule,
+    })
   } finally {
     globalThis.MessageChannel = NativeChannel
   }
@@ -263,7 +269,7 @@ test("disposal reentered from getContext invalidates immediately and cleans its 
 })
 
 test("native owner reserves a pending identity before reentrant duplicate attachment", () => {
-  const owner = new GpuSurfaces()
+  const owner = new DisplaySurfaces()
   owner.register(1)
   let duplicateCalls = 0
   const duplicate = canvas(() => {
@@ -282,7 +288,7 @@ test("native owner reserves a pending identity before reentrant duplicate attach
 })
 
 test("disposing lookup denies use but still exposes the actual resource until cleanup succeeds", () => {
-  const owner = new GpuSurfaces()
+  const owner = new DisplaySurfaces()
   owner.register(1)
   let clears = 0
   owner.attach([
@@ -377,12 +383,12 @@ test("malformed command envelope does not discard an independently valid surface
 })
 
 test("registration capacity includes pending identities without accumulating disposal history", () => {
-  const owner = new GpuSurfaces()
+  const owner = new DisplaySurfaces()
   owner.register(1)
-  for (let id = 2; id <= 16; id++) owner.register(id)
-  expect(() => owner.register(17)).toThrow()
-  for (let id = 2; id <= 16; id++) owner.dispose(id)
-  for (let id = 17; id <= 128; id++) {
+  for (let id = 2; id <= 64; id++) owner.register(id)
+  expect(() => owner.register(65)).toThrow()
+  for (let id = 2; id <= 64; id++) owner.dispose(id)
+  for (let id = 65; id <= 192; id++) {
     owner.register(id)
     expect(owner.snapshot().registeredSurfaces).toBe(2)
     expect(owner.dispose(id)).toBe(true)
@@ -396,7 +402,7 @@ test("registration capacity includes pending identities without accumulating dis
 
 for (const id of [0, -1, 0x100000000, 1.5, NaN, Infinity]) {
   test(`invalid registration ${String(id)} consumes no ownership capacity`, () => {
-    const owner = new GpuSurfaces()
+    const owner = new DisplaySurfaces()
     expect(() => owner.register(id)).toThrow()
     expect(owner.snapshot().registeredSurfaces).toBe(0)
   })
@@ -468,7 +474,7 @@ for (const reason of [undefined, null, false, 0, "", new Error("bitmap clear fai
     })
     const result = current.service.dispose()
     current.drain()
-    await expect(result).rejects.toThrow("GPU service cleanup retained")
+    await expect(result).rejects.toThrow("Display service cleanup retained")
     expect(current.service.snapshot().surfaces).toBe(1)
     expect(attempts).toBe(1)
     expect(original.reads()).toBe(0)
@@ -476,7 +482,7 @@ for (const reason of [undefined, null, false, 0, "", new Error("bitmap clear fai
 }
 
 test("reentrant disposal remains incomplete while native cleanup owns the resource", () => {
-  const owner = new GpuSurfaces()
+  const owner = new DisplaySurfaces()
   owner.register(1)
   owner.attach([
     {
@@ -515,15 +521,15 @@ function pageRig(
   replaceGlobal("requestAnimationFrame", () => 1)
   replaceGlobal("cancelAnimationFrame", () => {})
   replaceGlobal("ResizeObserver", undefined)
-  const messages: (GpuServiceRequest | ServiceBootstrap)[] = []
+  const messages: (DisplayServiceRequest | ServiceBootstrap)[] = []
   const history: string[] = []
   let workers = 0,
     transfers = 0
   const worker = {
     onerror: null,
     onmessageerror: null,
-    onmessage: null as ((event: MessageEvent<GpuServiceReply>) => void) | null,
-    postMessage(message: GpuServiceRequest | ServiceBootstrap) {
+    onmessage: null as ((event: MessageEvent<DisplayServiceReply>) => void) | null,
+    postMessage(message: DisplayServiceRequest | ServiceBootstrap) {
       messages.push(message)
       history.push(message.type)
       if (message.type === "surface-register") reenter("register", surface)
@@ -650,13 +656,14 @@ for (const failureAt of ["frame", "context"] as const) {
     replaceGlobal("GPUDevice", NativeDevice)
     replaceGlobal("GPUCanvasContext", NativeContext)
     replaceGlobal("OffscreenCanvas", NativeCanvas)
-    const owner = new GpuSurfaces()
+    const owner = new DisplaySurfaces()
+    const gpu = new GpuSurfaces(owner.presentationTarget())
     owner.register(1)
     const visibleCanvas = canvas(() => ({ transferFromImageBitmap() {} }))
     owner.attach([{ id: 1, canvas: visibleCanvas }])
     // Only native WebGPU objects are fixtures; the presenter and completion owner are real.
     const { connection } = coreRig({ root: {} })
-    const surfaces = owner.connection([1], connection.completions)
+    const surfaces = gpu.connection([1], connection.completions)
     const reference = surfaces.create(1, "", { id: 1, generation: 1 })
     surfaces.configure(reference, {
       device: new NativeDevice(),
@@ -669,15 +676,15 @@ for (const failureAt of ["frame", "context"] as const) {
     })
     expect(surfaces.acquire(reference).kind).toBe("ready")
     const visible = owner.get(1),
-      presenter = visible?.presenter,
+      presenter = gpu.presenter(1),
       frame = presenter?.frame
     fail = true
     expect(() => owner.dispose(1)).toThrow(failure)
     expect(owner.get(1)).toBeUndefined()
     expect(owner.resource(1)).toBe(visible)
-    expect(owner.resource(1)?.presenter).toBe(presenter)
-    expect(owner.resource(1)?.presenter?.frame).toBe(failureAt === "frame" ? frame : undefined)
-    expect(owner.snapshot()).toMatchObject({
+    expect(gpu.presenter(1)).toBe(presenter)
+    expect(gpu.presenter(1)?.frame).toBe(failureAt === "frame" ? frame : undefined)
+    expect({ ...owner.snapshot(), ...gpu.snapshot() }).toMatchObject({
       surfaces: 1,
       presentCanvasesLive: 1,
       frameTexturesLive: failureAt === "frame" ? 1 : 0,
@@ -819,7 +826,7 @@ test("cleanup failure while service disposal reenters attachment rejects with na
     }),
   )
   if (!disposal) throw new Error("No reentrant disposal")
-  await expect(disposal).rejects.toThrow("GPU service cleanup retained")
+  await expect(disposal).rejects.toThrow("Display service cleanup retained")
   expect(current.service.snapshot()).toMatchObject({
     connections: 0,
     surfaces: 1,
@@ -832,7 +839,7 @@ test("cleanup failure while service disposal reenters attachment rejects with na
 
 for (const result of ["context", "throw", "null"] as const) {
   test(`direct reentrant disposal leaves no cancelled-attachment history after ${result}`, () => {
-    const owner = new GpuSurfaces()
+    const owner = new DisplaySurfaces()
     owner.register(1)
     let clears = 0
     const native = canvas(() => {

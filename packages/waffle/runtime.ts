@@ -39,7 +39,17 @@ import {
   type RuntimePrograms,
 } from "./programs/collection.js"
 import type { RuntimeDisplay } from "./browser/display/owner.js"
-export type { RuntimeDisplay, DisplaySurface } from "./browser/display/owner.js"
+export type {
+  RuntimeDisplay,
+  DisplaySurface,
+  DisplaySurfaceOptions,
+  DisplayGroupSurfaceUpdate,
+  DisplayRevisionCommit,
+  DisplayPixelFormat,
+  DisplayShmFrame,
+  DisplayRect,
+  DisplayPackedRect,
+} from "./browser/display/owner.js"
 type RuntimeDisplayOwner = ReturnType<
   (typeof import("./browser/display/owner.js"))["createDisplayOwner"]
 >
@@ -192,7 +202,7 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
     readonly preview1?: WorkerSource
     readonly notification?: WorkerSource
     readonly processOwner?: WorkerSource
-    readonly gpu?: WorkerSource
+    readonly display?: WorkerSource
   }
   /** Inject a host, not a second runtime. The factory receives this runtime's exact owners. */
   processHost?: (
@@ -843,7 +853,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       if (disposed) return Promise.reject(new Error("Runtime is disposed"))
       ownedDisplay ??= import("./browser/display/owner.js").then(({ createDisplayOwner }) => {
         if (disposed) return undefined
-        displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.gpu })
+        displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
         return displayOwner
       })
       token.display = ownedDisplay

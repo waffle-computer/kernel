@@ -38,7 +38,7 @@ const serviceWorker = {
 }
 globalThis.Worker = new Proxy(NativeWorker, {
   construct(target, args) {
-    if (String(args[0]).includes("gpu/service-worker")) return serviceWorker
+    if (String(args[0]).includes("display/service-worker")) return serviceWorker
     return Reflect.construct(target, args)
   },
 })
