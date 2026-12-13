@@ -622,9 +622,12 @@ test.skipIf(process.platform !== "linux")(
       })
       await runtime.filesystem.mkdirp("/alias")
       const source = await runtime.filesystem.root("/work")
-      const bind = await runtime.mounts
-        .bind(source, "/alias", { readOnly: false })
-        .finally(() => source.close())
+      let bind
+      try {
+        bind = await runtime.mounts.bind(source, "/alias", { readOnly: false })
+      } finally {
+        await source.close()
+      }
 
       const owner = await launchLockWorker(runtime.filesystem.fork())
       guests.push(owner)
