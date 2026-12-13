@@ -442,8 +442,9 @@ the profile yet.
 A pid is never reused, so each `/proc/<pid>` entry belongs to one process for its whole life,
 across `exec`. A file opened before the process is reaped fails a new render with `ESRCH`; looking
 up the path of a reaped pid, or listing a directory already open, fails with `ENOENT`. Across an
-`exec`, `/proc` keeps showing the old program until the new image binds its context. A render
-captures the leader and its threads together. If the leader, membership or selected image changes
+`exec`, `/proc` shows the old program until its filesystem context retires. It then shows the
+new program's requested name and arguments, even before launch. A render captures the leader
+and its threads together. If the leader, membership or selected image changes
 during a render, the kernel takes a fresh snapshot. A change in the sampled wait state
 also restarts a `stat` or `status` render.
 If all eight attempts race a change, the call returns `EAGAIN` so other filesystem requests

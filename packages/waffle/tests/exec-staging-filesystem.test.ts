@@ -572,23 +572,64 @@ test("an exec successor's launch publishes its resolved image on the successor's
   }
 })
 
+/** Hold the retirement reply so the process directory still names the predecessor. */
+function holdExecHandover(f: Fixture) {
+  const retired = Promise.withResolvers<number>()
+  const resume = Promise.withResolvers<void>()
+  cleanup.push(() => resume.resolve())
+  const retire = f.fs.retirePredecessor.bind(f.fs)
+  f.fs.retirePredecessor = async (identity, successor) => {
+    await retire(identity, successor)
+    retired.resolve(successor)
+    await resume.promise
+  }
+  return { retired: retired.promise, resume: resume.resolve }
+}
+
 test("after an exec, /proc shows the successor once the predecessor's context is gone", async () => {
   const f = await fixture()
   const image = await f.source()
-  const argv = ["next", "--after-exec"]
-  const { completion, admitted } = f.exec(image, new DescriptorTable(), {
+  const handover = holdExecHandover(f)
+  const checkSuccessor = async () => {
+    const cmdline = await f.readFile(`/proc/${image.pid}/cmdline`)
+    const status = await f.readFile(`/proc/${image.pid}/status`)
+    expect({ cmdline, status }).toEqual({
+      cmdline: "next\0--after-exec\0",
+      status: expect.stringMatching(/^Name:\tnext\nState:\tR /),
+    })
+  }
+  const { completion } = f.exec(image, new DescriptorTable(), {
     ...request("next"),
-    argv,
+    argv: ["next", "--after-exec"],
   })
-  await admitted
-  await until(() => image.worker.terminated, "predecessor stop")
+  const successor = await handover.retired
+  expect(image.worker.terminated).toBe(true)
+  expect(f.alive(image.identity.contextKey)).toBe(false)
+  expect(f.processTable.requireProcess(successor).staged).toBe(true)
   expect(readExecCompletion(completion)).toBeNull()
-  // The predecessor's filesystem context exits once its successor runs; the row must name the
-  // successor's, or /proc would keep the predecessor's name with no argv or descriptors.
-  await until(() => !f.alive(image.identity.contextKey), "predecessor context exit")
+  await checkSuccessor()
+  handover.resume()
+  await until(() => f.workers.length > 0, "successor launch")
   await f.fs.drain()
-  expect(await f.readFile(`/proc/${image.pid}/cmdline`)).toBe("next\0--after-exec\0")
-  expect(await f.readFile(`/proc/${image.pid}/status`)).toStartWith("Name:\tnext\n")
+  await checkSuccessor()
+})
+
+test("SIGKILL during exec handover leaves the successor's name on the zombie", async () => {
+  const f = await fixture()
+  const reap = Promise.withResolvers<void>()
+  cleanup.push(() => reap.resolve())
+  const image = await f.source(reap.promise)
+  const handover = holdExecHandover(f)
+  const { completion } = f.exec(image, new DescriptorTable(), request("next"))
+  const successor = await handover.retired
+  f.supervisor.kill(image.pid, 9)
+  handover.resume()
+  await until(() => !f.alive(successor), "discarded successor")
+  expect(f.workers).toHaveLength(0)
+  expect(readExecCompletion(completion)).toBeNull()
+  expect(await f.readFile(`/proc/${image.pid}/status`)).toStartWith("Name:\tnext\nState:\tZ ")
+  reap.resolve()
+  expect(await image.exit).toMatchObject({ kind: "signaled", code: 9 })
 })
 
 /** A bounded ledger whose finalization callbacks never run, as ECMAScript allows. */
@@ -849,7 +890,7 @@ test("a failed exec reports its result only after the successor's kernel exit se
   await admitted
   await until(() => exitHeld, "successor exit")
   // A later page request is answered while the exec result still waits for the exit.
-  await f.readFile("/kept")
+  expect(await f.readFile(`/proc/${image.pid}/cmdline`)).toBe("source\0")
   expect(readExecCompletion(completion)).toBeNull()
   held.resolve()
   await until(() => readExecCompletion(completion) !== null, "exec completion")
