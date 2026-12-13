@@ -32,6 +32,16 @@ void rethrow() {
     raise_error();
   } catch (const std::runtime_error &error) {
     assert(std::string_view(error.what()) == "cross-TU");
+    bool inner_caught = false;
+    try {
+      throw std::logic_error("inner");
+    } catch (const std::logic_error &inner) {
+      assert(std::string_view(inner.what()) == "inner");
+      assert(std::string_view(error.what()) == "cross-TU");
+      inner_caught = true;
+    }
+    assert(inner_caught);
+    assert(std::string_view(error.what()) == "cross-TU");
     throw;
   }
 }

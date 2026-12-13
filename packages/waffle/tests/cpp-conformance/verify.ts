@@ -58,7 +58,7 @@ export async function verifyFixtures(
   if (target === WASI_THREADS_TARGET) flags.push("--enable-threads")
   for (const file of exceptionFixtures(target).concat(Program.NoExceptions, Program.Parse)) {
     const raw = join(output, file)
-    const optimized = join(directory, file)
+    const optimized = join(directory, `${target}-${file}`)
     verify(raw, target, file)
     await run(flags.concat(raw, "-o", optimized), directory)
     fixtures.set(`${target}/${file}`, verify(optimized, target, file))
