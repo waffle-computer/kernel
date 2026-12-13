@@ -95,8 +95,8 @@ import {
   type LaneWordWait,
 } from "./lane-layout.js"
 import type { LaneSupervisor } from "./supervisor.js"
-import { NodeKinds } from "../../core/node-kinds.js"
-import { OfdResourceKind, type CanonicalOfdResource } from "../kernel/ofd.js"
+import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
+import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover } from "./release-handover.js"
 
@@ -138,13 +138,6 @@ const AUTHORITY_CONTEXT = -1
 export const DOORBELL_RECHECK_MS = 250
 
 type FrameSendOutcome = "acked_continue" | "acked_stop" | "retracted"
-
-/** The inode a description stats as: its file, or a FIFO end's FIFO, which its node retains. */
-function statedFile(resource: CanonicalOfdResource): VfsOpenFile | undefined {
-  if (resource.kind === OfdResourceKind.VFS) return resource.file
-  if (resource.kind === OfdResourceKind.PIPE_END) return resource.fifo?.node.inode
-  return undefined
-}
 
 /**
  * Event-driven kernel-side syscall dispatcher (Spec Section 10).
@@ -694,6 +687,7 @@ export class VfsKernelDispatcher {
       this.trackRetiringTask(state.view.laneId, state.activeTask)
     }
     state.detached = true
+    if (!state.active) state.descriptors.release()
     state.stages?.close()
     if (this.attached.get(state.view.laneId) === state) this.attached.delete(state.view.laneId)
     if (this.pendingAttach.get(state.view.laneId) === state) {
@@ -859,6 +853,7 @@ export class VfsKernelDispatcher {
       LaneState.REQUEST_READY,
       LaneState.IN_PROGRESS,
     )
+    state.descriptors.collect()
     if (claimed !== LaneState.REQUEST_READY) return
     // The lane ran the releases it claimed from its last reply before it published this request;
     // any it declined are the kernel's.
@@ -906,6 +901,8 @@ export class VfsKernelDispatcher {
     state.cancelController = undefined
     state.frameWaiter = undefined
     state.active = false
+    if (state.detached) state.descriptors.release()
+    else state.descriptors.collect()
     if (!this.canAdmit(state)) return
     if (Atomics.load(state.view.ctrl, WORD_STATE) === LaneState.REQUEST_READY) {
       queueMicrotask(() => this.onDoorbell(state))
@@ -927,9 +924,7 @@ export class VfsKernelDispatcher {
     }
     if (req.grantRequirements.length > 0) {
       const fds = this.processTable.requireProcess(state.activeContextKey).fds
-      for (const { fd, incarnation, right, anyOf } of req.grantRequirements) {
-        fds.requireWasiRight(fd, incarnation, right, anyOf)
-      }
+      state.descriptors.authorize(fds, req.grantRequirements)
     }
     switch (req.opcode) {
       case VfsOpcode.FSTAT:
@@ -971,6 +966,7 @@ export class VfsKernelDispatcher {
           (errno, replyFlags, replyEpoch) => this.finishError(state, errno, replyFlags, replyEpoch),
           () => this.supervisor.currentNamespaceEpoch,
           () => this.supervisor.bumpNamespaceEpoch(),
+          state.descriptors,
           this.relayEndpoints,
         )
         const handled =
@@ -992,28 +988,10 @@ export class VfsKernelDispatcher {
   }
 
   private async handleFstat(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const entry = this.requireFdEntry(state.activeContextKey, Number(req.arg0), FD_RIGHT_STAT)
+    const entry = this.requireFdEntry(state, Number(req.arg0), FD_RIGHT_STAT)
     const file = statedFile(entry.ofd.resource)
     if (file === undefined) {
-      const kind: PathStat["kind"] =
-        entry.ofd.resource.kind === OfdResourceKind.SOCKET_END ? NodeKinds.SOCKET : NodeKinds.FIFO
-      const mode = 0o600
-      const now = BigInt(Date.now()) * 1_000_000n
-      const synth: PathStat = {
-        ino: entry.ofd.id,
-        dev: 0n,
-        kind,
-        mode,
-        uid: req.caller.uid,
-        gid: req.caller.gid,
-        nlink: 1n,
-        size: 0n,
-        blocks: 0n,
-        atimeNs: now,
-        mtimeNs: now,
-        ctimeNs: now,
-        version: { file: entry.ofd.label, entry: "", content: "0", metadata: "0" },
-      }
+      const synth = endpointStat(entry.ofd, req.caller)
       this.finishOk(state, 0n, encodePathStat(synth, state.view.payload))
       return
     }
@@ -1046,6 +1024,7 @@ export class VfsKernelDispatcher {
       req,
       req.payload,
       state.view.payload,
+      state.descriptors,
     )
     this.finishOk(state, reply.res, reply.replyBytes, reply.replyFlags)
   }
@@ -1056,12 +1035,17 @@ export class VfsKernelDispatcher {
     const hasAttenuate = (req.flags & 2) !== 0
     const expectedSrcIncarnation = req.arg1 !== 0n ? Number(req.arg1) : undefined
     const attenuateWasiBase = hasAttenuate ? req.arg2 : undefined
-    const newFd = proc.fds.dup(Number(BigInt.asUintN(32, req.arg0)), {
-      minFd: Number(BigInt.asUintN(32, req.arg0 >> 32n)),
-      cloexec,
-      expectedSrcIncarnation,
-      attenuateWasiBase,
-    })
+    const newFd = proc.fds.dup(
+      Number(BigInt.asUintN(32, req.arg0)),
+      {
+        minFd: Number(BigInt.asUintN(32, req.arg0 >> 32n)),
+        cloexec,
+        expectedSrcIncarnation,
+        attenuateWasiBase,
+      },
+      state.descriptors,
+    )
+    state.descriptors.opened(newFd)
     // The reply carries the new slot's exact grant, so the guest binds it without a second call.
     this.finishOk(
       state,
@@ -1293,7 +1277,7 @@ export class VfsKernelDispatcher {
   }
 
   private async handleSeek(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const entry = this.requireFdEntry(state.activeContextKey, Number(req.arg0), FD_RIGHT_SEEK)
+    const entry = this.requireFdEntry(state, Number(req.arg0), FD_RIGHT_SEEK)
     const whence = (["start", "current", "end"] as const)[req.flags]
     if (!whence) throw new VfsErrnoError(Errno.EINVAL, "Invalid seek whence")
     if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
@@ -1310,7 +1294,7 @@ export class VfsKernelDispatcher {
   }
 
   private async handleFtruncate(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const entry = this.requireFdEntry(state.activeContextKey, Number(req.arg0), FD_RIGHT_WRITE)
+    const entry = this.requireFdEntry(state, Number(req.arg0), FD_RIGHT_WRITE)
     if ((req.flags & ~FtruncateFlagBit.GROW_ONLY) !== 0) {
       throw new VfsErrnoError(Errno.EINVAL, "Invalid ftruncate flags")
     }
@@ -1332,7 +1316,7 @@ export class VfsKernelDispatcher {
   private async handleSync(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
     const fd = Number(req.arg0)
     if (fd >= 0) {
-      const { ofd, file } = this.requireVfsEntry(state.activeContextKey, fd, FD_RIGHT_SYNC)
+      const { ofd, file } = this.requireVfsEntry(state, fd, FD_RIGHT_SYNC)
       ofd.pinIo()
       try {
         await file.sync()
@@ -1351,7 +1335,7 @@ export class VfsKernelDispatcher {
     signal: AbortSignal,
   ): Promise<void> {
     const fds = this.requireFds(state.activeContextKey)
-    const entry = fds.require(Number(req.arg0), FD_RIGHT_LOCK)
+    const entry = fds.require(Number(req.arg0), FD_RIGHT_LOCK, state.descriptors)
     if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
       throw new VfsErrnoError(Errno.EINVAL, "flock requires a VFS file descriptor")
     }
@@ -1672,7 +1656,7 @@ export class VfsKernelDispatcher {
     req: RequestSnapshot,
     right: bigint,
   ): ProcessFdEntry {
-    return this.requireFdEntry(state.activeContextKey, Number(req.arg0), right)
+    return this.requireFdEntry(state, Number(req.arg0), right)
   }
 
   private requireFds(contextKey: ContextKey): ProcessFdTable {
@@ -1682,19 +1666,19 @@ export class VfsKernelDispatcher {
   }
 
   private requireFdEntry(
-    contextKey: ContextKey,
+    state: AttachedLaneState,
     fd: number,
     requiredRight?: bigint,
   ): ProcessFdEntry {
-    return this.requireFds(contextKey).require(fd, requiredRight)
+    return this.requireFds(state.activeContextKey).require(fd, requiredRight, state.descriptors)
   }
 
   private requireVfsEntry(
-    contextKey: ContextKey,
+    state: AttachedLaneState,
     fd: number,
     requiredRight?: bigint,
   ): { readonly ofd: CanonicalOfd; readonly file: VfsOpenFile } {
-    const entry = this.requireFdEntry(contextKey, fd, requiredRight)
+    const entry = this.requireFdEntry(state, fd, requiredRight)
     if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
       throw new VfsErrnoError(Errno.EINVAL, `Descriptor ${fd} is not a VFS file`)
     }

@@ -262,7 +262,7 @@ async function execDevice(lanes: RelayLanes, exactDescriptors: boolean) {
       () => true,
     )
     await stage.populate()
-    staging.publish(successor)
+    await staging.publish(successor)
     expect(successor.bindings.map(({ fd }) => fd)).toContain(target)
     const image = await launchedLane(
       lanes,

@@ -36,7 +36,7 @@ const CARET_TOGGLE = 0x40
 const ERASE_COLUMN = new Uint8Array([Ascii.BS, Ascii.SPACE, Ascii.BS])
 
 function isEchoControl(b: number): boolean {
-  return b === Ascii.DEL || (b < Ascii.SPACE && b !== Ascii.TAB && b !== Ascii.LF && b !== Ascii.CR)
+  return b === Ascii.DEL || (b < Ascii.SPACE && b !== Ascii.TAB && b !== Ascii.LF)
 }
 
 /** Fixed-capacity ring buffer for bounded TTY ingress and output queues. */
@@ -561,10 +561,8 @@ export class TtyDiscipline {
     const canAppendTail = this.canAppendRawTail()
     if (!canAppendTail && this.readableCount >= TTY_MAX_CANON_RECORDS) return false
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
-    // Linux echoes an LF produced by ICRNL as a line break. Literal LF
-    // and any resulting CR instead use caret notation when ECHOCTL is set.
-    const caretNewline = input === Ascii.LF || b === Ascii.CR
-    if (echo && !this.tryEchoData(b, caretNewline)) return false
+    // Linux echoes a literal LF as ^J under ECHOCTL, but ICRNL produces a line break.
+    if (echo && !this.tryEchoData(b, input === Ascii.LF)) return false
     this.appendRawByte(b)
     return true
   }
@@ -633,8 +631,8 @@ export class TtyDiscipline {
     return new Uint8Array([b, Ascii.LF])
   }
 
-  private tryEchoData(b: number, caretNewline = false): boolean {
-    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (caretNewline || isEchoControl(b))) {
+  private tryEchoData(b: number, literalLf = false): boolean {
+    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))) {
       if (this.outputQueue.space < 2) return false
       this.emitOutputByteUnchecked(Ascii.CARET)
       this.emitOutputByteUnchecked(b ^ CARET_TOGGLE)

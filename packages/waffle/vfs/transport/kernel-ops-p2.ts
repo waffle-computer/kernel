@@ -40,6 +40,7 @@ import {
 } from "./slot-description.js"
 import { decodePathBytes, writePathBytes } from "../../core/path-bytes.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
+import type { LaneDescriptors } from "./lane-descriptors.js"
 import type { EndpointRelease, PipeRingBinding, TerminalBinding } from "../kernel/endpoint-holds.js"
 
 export interface Phase2OpRequest {
@@ -53,6 +54,7 @@ export interface Phase2OpRequest {
 }
 
 export interface Phase2DispatchHost {
+  readonly descriptors?: LaneDescriptors | undefined
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   readonly engine: VfsEngine
   readonly processTable: FsContextTable
@@ -237,6 +239,7 @@ function handleInstallEndpoint(
     },
     target,
   )
+  host.descriptors?.opened(fd)
   host.finishOk(BigInt(fd), encodeSlotDescription(proc.fds.describe(fd), host.getPayloadView()))
 }
 
@@ -343,11 +346,17 @@ async function handleFcntlFd(
   const cmd = req.flags
   const expectedIncarnation = req.arg2 !== 0n ? Number(req.arg2) : undefined
   if (cmd === FcntlFdCmd.F_DUPFD || cmd === FcntlFdCmd.F_DUPFD_CLOEXEC) {
-    const res = proc.fds.dup(fd, {
-      minFd: Number(req.arg1),
-      cloexec: cmd === FcntlFdCmd.F_DUPFD_CLOEXEC,
-      ...(expectedIncarnation !== undefined ? { expectedSrcIncarnation: expectedIncarnation } : {}),
-    })
+    const res = proc.fds.dup(
+      fd,
+      {
+        minFd: Number(req.arg1),
+        cloexec: cmd === FcntlFdCmd.F_DUPFD_CLOEXEC,
+        ...(expectedIncarnation !== undefined
+          ? { expectedSrcIncarnation: expectedIncarnation }
+          : {}),
+      },
+      host.descriptors,
+    )
     host.finishOk(BigInt(res), 0)
     return
   }
@@ -361,22 +370,36 @@ async function handleFcntlFd(
     return
   }
   if (cmd === FcntlFdCmd.F_GETFL || cmd === FcntlFdCmd.F_SETFL) {
-    const entry = proc.fds.require(fd)
+    const entry = proc.fds.require(fd, undefined, host.descriptors)
     const { ofd, slotIncarnation } = entry
     const resource = ofd.resource
     let cell: Int32Array | undefined
     if (resource.kind === OfdResourceKind.PIPE_END && resource.flags) {
       const right = cmd === FcntlFdCmd.F_SETFL ? RIGHT_FD_FDSTAT_SET_FLAGS : 0n
-      proc.fds.requireWasiRight(fd, expectedIncarnation ?? slotIncarnation, right)
+      proc.fds.requireWasiRight(entry, right, false, expectedIncarnation)
       if (!host.relayEndpoints) throw new VfsErrnoError(Errno.EIO, "No pipe status relay")
       cell = await pipeFlags(await host.relayEndpoints(), ofd, resource.flags)
-      proc.fds.requireWasiRight(fd, slotIncarnation, right)
+      proc.fds.requireWasiRight(
+        proc.fds.require(fd, undefined, host.descriptors),
+        right,
+        false,
+        slotIncarnation,
+      )
     }
     if (cmd === FcntlFdCmd.F_GETFL) {
-      host.finishOk(BigInt(proc.fds.getStatusFlags(fd, expectedIncarnation, cell)), 0)
+      host.finishOk(
+        BigInt(proc.fds.getStatusFlags(fd, expectedIncarnation, cell, host.descriptors)),
+        0,
+      )
       return
     }
-    const step = proc.fds.setStatusFlags(fd, Number(req.arg1), expectedIncarnation, cell)
+    const step = proc.fds.setStatusFlags(
+      fd,
+      Number(req.arg1),
+      expectedIncarnation,
+      cell,
+      host.descriptors,
+    )
     host.finishOk(packGenerationStep(step), 0)
     return
   }
@@ -390,7 +413,7 @@ async function handleFcntlLock(
   signal: AbortSignal,
 ): Promise<void> {
   const proc = host.processTable.requireProcess(contextKey)
-  const entry = proc.fds.require(Number(req.arg0), FD_RIGHT_LOCK)
+  const entry = proc.fds.require(Number(req.arg0), FD_RIGHT_LOCK, host.descriptors)
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
     throw new VfsErrnoError(Errno.EINVAL, "fcntl record locks require a VFS file descriptor")
   }
@@ -490,7 +513,7 @@ async function handleFchdir(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
-  await host.processTable.fchdir(contextKey, Number(req.arg0))
+  await host.processTable.fchdir(contextKey, Number(req.arg0), host.descriptors)
   host.bumpNamespaceEpoch()
   host.finishOk(0n, 0)
 }
@@ -528,7 +551,7 @@ async function handlePoll(
       const fd = srcView.getInt32(i * POLL_RECORD_BYTES, true)
       const events = srcView.getInt32(i * POLL_RECORD_BYTES + POLL_EVENTS_OFFSET, true)
       if (fd < 0) continue
-      const entry = proc.fds.get(fd)
+      const entry = proc.fds.get(fd, host.descriptors)
       if (!entry || entry.ofd.isClosed || (entry.rights & FD_RIGHT_POLL) === 0n) {
         targets.push({
           fd,
@@ -577,9 +600,11 @@ export function createPhase2HostAdapter(
   finishError: (errno: number, replyFlags?: number, replyEpoch?: number) => void,
   currentNamespaceEpoch: () => number,
   bumpNamespaceEpoch: () => void,
+  descriptors?: LaneDescriptors,
   relayEndpoints?: Phase2DispatchHost["relayEndpoints"],
 ): Phase2DispatchHost {
   return {
+    descriptors,
     engine,
     processTable,
     relayEndpoints,

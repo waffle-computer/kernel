@@ -89,7 +89,12 @@ async function runHostInteractiveScenario(options: TtyRunOptions): Promise<numbe
     await readUntilText(reader, acc, "READY\r\n")
     expectPositive(tty.write(enc.encode("hi\x7f\x01\x7fo\n")), "canonical input")
     await readUntilText(reader, acc, "ECHO:ho\r\n")
+    await readUntilText(reader, acc, "MAPPED\r\n")
+    expectPositive(tty.write(enc.encode("\n\x7f\n\r")), "canonical data CR")
     await readUntilText(reader, acc, "BYTES\r\n")
+    if (!acc.text.includes("MAPPED\r\n^M\b \b\b \b^M\r\nBYTES\r\n")) {
+      throw new Error("Incorrect canonical CR echo: " + JSON.stringify(acc.text))
+    }
     expectPositive(tty.write(enc.encode("\n\r")), "noncanonical LF and CR")
     await readUntilText(reader, acc, "RAW\r\n")
     if (!acc.text.includes("BYTES\r\n^J\r\nRAW\r\n")) {

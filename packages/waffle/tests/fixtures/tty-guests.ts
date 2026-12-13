@@ -1,5 +1,5 @@
 import wabt from "wabt"
-import { TermiosLFlag, TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
+import { TermiosIFlag, TermiosLFlag, TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
 import type { TtyGuests } from "./tty-e2e.js"
 import { TTY } from "./tty-paths.js"
 
@@ -573,12 +573,13 @@ function buildHostInteractive(): Record<string, string> {
   const strings = new StringTable()
     .add("ready", "READY\n")
     .add("echo", "ECHO:")
+    .add("mapped", "MAPPED\n")
     .add("noncanonical", "BYTES\n")
     .add("raw", "RAW\n")
     .add("ok", "OK\n")
   const interactive = moduleWat(
     strings,
-    "(local $pid i32) (local $lflag i32) (local $n i32) (local $sig i32)",
+    "(local $pid i32) (local $iflag i32) (local $lflag i32) (local $n i32) (local $sig i32)",
     `
     ;; Verify fds 0, 1, 2 are TTYs (fd_kind === 2)
     (if (i32.ne (call $fd_kind (i32.const 0)) (i32.const 2)) (then unreachable))
@@ -604,9 +605,19 @@ function buildHostInteractive(): Record<string, string> {
     (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 3))
     (call $write_all (i32.const 1) ${strings.ref("echo")})
     (call $write_all (i32.const 1) (i32.const 16416) (i32.const 3))
-    ;; Clear ICANON but keep ECHO and ECHOCTL for one noncanonical read.
+    ;; Map LF to a data CR and keep ICRNL so a typed CR ends the record.
     (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCGETS}) (i32.const 16448))
       (then unreachable))
+    (local.set $iflag (i32.load (i32.const 16448)))
+    (i32.store (i32.const 16448) (i32.or (local.get $iflag) (i32.const ${TermiosIFlag.INLCR})))
+    (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCSETS}) (i32.const 16448))
+      (then unreachable))
+    (call $write_all (i32.const 1) ${strings.ref("mapped")})
+    (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 2))
+    (if (i32.ne (i32.load8_u (i32.const 16416)) (i32.const 13)) (then unreachable))
+    (if (i32.ne (i32.load8_u (i32.const 16417)) (i32.const 10)) (then unreachable))
+    ;; Restore the input flags and clear ICANON for one noncanonical read.
+    (i32.store (i32.const 16448) (local.get $iflag))
     (local.set $lflag (i32.load (i32.const 16460)))
     (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const ${~TermiosLFlag.ICANON})))
     (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCSETS}) (i32.const 16448))

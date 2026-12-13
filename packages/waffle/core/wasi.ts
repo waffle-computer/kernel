@@ -1,6 +1,8 @@
+import { writeFdstat } from "./wasi/fdstat.js"
 import { WasmForkImport, WasmImportModule, WasmJsKind } from "../memory/wasm-format.js"
 import { isCharacterDevice } from "./descriptor-binding.js"
 import { SeekWhence } from "./seek-whence.js"
+import { RelaySlotChanged } from "./relay/endpoint.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
@@ -62,6 +64,7 @@ import {
   DescriptorTable,
   OpenDescription,
   MAX_DESCRIPTOR,
+  type Descriptor,
   type Resource,
   type Stream,
 } from "./descriptors.js"
@@ -209,6 +212,7 @@ export class Wasi {
   readonly descriptors = new DescriptorTable()
   readonly state: WasiState
   private readonly filesystem: Readonly<FilesystemImports>
+  private inImport = false
   /** How the guest's kernel waits end; the descriptor table takes it once the guest starts. */
   private readonly guestWait: LockWaitControl | undefined
   private importedMemory?: WebAssembly.Memory
@@ -600,6 +604,8 @@ export class Wasi {
   private wrap(name: string, fn: (...args: never[]) => number | void) {
     const trace = this.opts.trace
     const call = (args: never[]) => {
+      const outer = this.inImport
+      this.inImport = true
       try {
         const result = fn(...args)
         if (trace) trace(`${name}(${args.join(", ")}) = ${result}`)
@@ -611,6 +617,8 @@ export class Wasi {
           encoder.encode(`[wasi] ${name} failed: ${String(err)}\n`),
         )
         return EIO
+      } finally {
+        this.inImport = outer
       }
     }
     return (...args: never[]) => {
@@ -618,9 +626,12 @@ export class Wasi {
       if (name === "proc_exit" && this.descriptors.inForkChild) {
         throw new Error("wasi_snapshot_preview1.proc_exit is forbidden in fork child mode")
       }
-      // One guest call, run again while another thread replaced a descriptor it named before it
-      // changed state (`CallScope`): a refusal must reach the rerun as the errno it answers.
-      return this.descriptors.rerunReplaced(call, args)
+      // A signal handler can enter another import before its caller returns. In particular
+      // an import with no descriptor must never inherit the interrupted operation's grants.
+      if (this.inImport && this.opts.fs.descriptorControl) {
+        return this.opts.fs.descriptorControl.withGrantRights([], () => call(args))
+      }
+      return call(args)
     }
   }
 
@@ -1027,6 +1038,9 @@ export class Wasi {
       if (!isCharacterDevice(file)) return 0
     }
     if (at !== null) return this.opts.fs.write(file.handle, chunks, at)
+    // The kernel chooses append or cursor placement under the acquired description's lock.
+    // A guest-side flag read could belong to a slot replaced before WRITE arrives.
+    if (this.opts.fs.descriptorControl) return this.opts.fs.write(file.handle, chunks)
     const liveFlags = this.opts.fs.getFileFlags?.(file.handle)
     const isAppend = liveFlags !== undefined ? (liveFlags & FDFLAG_APPEND) !== 0 : file.append
     if (isAppend) {
@@ -1049,11 +1063,30 @@ export class Wasi {
     right: bigint,
     operation: (resource: Resource, ...args: Args) => number,
   ): (fd: number, ...args: Args) => number {
-    return (fd, ...args) => {
+    return (fd, ...args) => this.runDescriptorCall(fd, right, operation, args)
+  }
+
+  private runDescriptorCall<Args extends unknown[]>(
+    fd: number,
+    right: bigint,
+    operation: (resource: Resource, ...args: Args) => number,
+    args: Args,
+  ): number {
+    let stale: Descriptor | undefined
+    for (;;) {
       const entry = this.descriptors.get(fd)
-      if (!entry) return EBADF
+      if (!entry || entry === stale) return EBADF
       if ((entry.rightsBase & right) !== right) return ENOTCAPABLE
-      return this.descriptors.withGrantRight(entry, right, () => operation(entry.resource, ...args))
+      try {
+        return this.descriptors.withGrantRight(entry, right, () =>
+          operation(entry.resource, ...args),
+        )
+      } catch (error) {
+        // Only a refused relay acquisition needs a new view. After admission even a
+        // blocked transfer keeps its original description until it completes.
+        if (!(error instanceof RelaySlotChanged)) throw error
+        stale = entry
+      }
     }
   }
 
@@ -1138,42 +1171,7 @@ export class Wasi {
         const entry = this.descriptors.get(fd)
         if (!entry) return EBADF
         const view = this.view()
-        const resource = entry.resource
-        let filetype = FT_FILE
-        if (resource.kind === NodeKinds.TERMINAL) filetype = FT_CHAR
-        else if (resource.kind === NodeKinds.DEVICE)
-          filetype = resource.virtualFile ? FT_FILE : FT_CHAR
-        else if (resource.kind === NodeKinds.DIRECTORY) filetype = FT_DIR
-        else if (resource.kind === NodeKinds.SOCKET) filetype = resource.filetype?.() ?? FT_SOCKET
-        else if (resource.kind === NodeKinds.PIPE) filetype = FT_UNKNOWN
-        let fdflags = 0
-        if (resource.kind === NodeKinds.FILE) {
-          if (isCharacterDevice(resource)) filetype = FT_CHAR
-          const live = this.opts.fs.getFileFlags?.(resource.handle)
-          const base = resource.fdflags ?? 0
-          fdflags =
-            live !== undefined
-              ? (base & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) | live
-              : (base & ~FDFLAG_APPEND) | (resource.append ? FDFLAG_APPEND : 0)
-        } else if (
-          resource.kind === NodeKinds.PIPE &&
-          !resource.fifo &&
-          resource.kernelHandle !== undefined
-        ) {
-          const live = this.opts.fs.getFileFlags?.(resource.kernelHandle)
-          if (live === undefined) return EBADF
-          fdflags = live & FDFLAG_NONBLOCK
-        } else if (resource.kind === NodeKinds.SOCKET && resource.kernelHandle !== undefined) {
-          const live = this.opts.fs.getFileFlags?.(resource.kernelHandle)
-          fdflags = live !== undefined ? live & FDFLAG_NONBLOCK : (resource.fdflags ?? 0)
-        } else if (resource.kind !== NodeKinds.DIRECTORY) {
-          fdflags = resource.fdflags ?? 0
-        }
-        view.setUint8(ptr + Fdstat.Filetype, filetype)
-        view.setUint16(ptr + Fdstat.Flags, fdflags, true)
-        view.setBigUint64(ptr + Fdstat.RightsBase, entry.rightsBase, true)
-        view.setBigUint64(ptr + Fdstat.RightsInheriting, entry.rightsInheriting, true)
-        return SUCCESS
+        return writeFdstat(entry, this.opts.fs, view, ptr)
       },
       fd_fdstat_set_flags: this.descriptorCall(
         RIGHT_FD_FDSTAT_SET_FLAGS,
