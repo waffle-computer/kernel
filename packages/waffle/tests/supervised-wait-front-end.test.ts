@@ -13,7 +13,16 @@ import {
 } from "../core/control/park-lane.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
 import { claimOutcome, outcomeWord } from "../proc/outcome.js"
-import { encodeJobStop, JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
+import { controlStore } from "../proc/control.js"
+import { Delivery, type WaitDelivery } from "./fixtures/wait-delivery.js"
+import {
+  createSignalState,
+  requestSignal,
+  setSignalDisposition,
+  SignalDisposition,
+  encodeJobStop,
+  JOB_STOP_ACK_FUTEX,
+} from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
 import type {
   FrontEndWaitInput,
@@ -52,14 +61,42 @@ interface Waiter {
   readonly cells: Int32Array
 }
 
-function startWaiter(width: 4 | 8, options: { window?: boolean; stopped?: boolean } = {}): Waiter {
+interface WaitOptions {
+  window?: boolean
+  stopped?: boolean
+  delivery?: WaitDelivery["kind"]
+}
+
+function publish(delivery: WaitDelivery) {
+  requestSignal(delivery.signals, Signal.SIGWINCH)
+  controlStore(delivery.signals.interrupt, 0, 0)
+}
+
+function prepareDelivery(kind: WaitDelivery["kind"], lane: SharedArrayBuffer): WaitDelivery {
+  const cell = () => new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const signals = {
+    signalState: createSignalState(),
+    interrupt: cell(),
+    requestedSignal: cell(),
+    outcome: outcomeWord(),
+    park: new Int32Array(lane, 0, 1),
+  }
+  setSignalDisposition(signals.signalState, Signal.SIGWINCH, SignalDisposition.HANDLE)
+  const delivery = { kind, signals, receipts: cell(), attempts: cell() }
+  if (kind !== Delivery.WINDOW) publish(delivery)
+  return delivery
+}
+
+function startWaiter(width: 4 | 8, options: WaitOptions = {}): Waiter {
+  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
   const input: FrontEndWaitInput = {
     bytes: rewriteInterrupts(interruptWaitFixture({ width }), {
       profile: InterruptProfile.Supervised,
       interval: 1,
     }),
     memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
-    parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+    parkLane,
+    ...(options.delivery ? { delivery: prepareDelivery(options.delivery, parkLane) } : {}),
     jobStop: new SharedArrayBuffer(4),
     outcome: outcomeWord(),
     gate: new Int32Array(new SharedArrayBuffer(8)),
@@ -129,7 +166,7 @@ async function applicationWake(waiter: Waiter, width: 4 | 8): Promise<void> {
 }
 
 /** Revocation's waker over the image's shared memory, as the process broker attaches it. */
-function revokeWaits(waiter: Waiter): void {
+function attachWaits(waiter: Waiter) {
   const provider = waitAttachment(
     waiter.input.parkLane,
     () => sharedBuffer(waiter.input.memory),
@@ -138,6 +175,11 @@ function revokeWaits(waiter: Waiter): void {
   const thread = { tid: 1 }
   provider.attach(thread, { noMoreAccess() {} })
   waiter.worker.once("exit", () => provider.detach(thread, "stopped"))
+  return { provider, thread }
+}
+
+function revokeWaits(waiter: Waiter) {
+  const { provider, thread } = attachWaits(waiter)
   void provider.revoke(thread)
 }
 
@@ -157,7 +199,7 @@ async function until(ready: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function enterWait(width: 4 | 8, options: { window?: boolean } = {}): Promise<Waiter> {
+async function enterWait(width: 4 | 8, options: WaitOptions = {}): Promise<Waiter> {
   const waiter = startWaiter(width, options)
   // The futex ack precedes the stop reread. Only the subsequent terminal check proves
   // that publishing STOP now cannot cancel entry into the native wait.
@@ -256,3 +298,45 @@ describe("T-I7: supervised waits on the process front-end", () => {
     })
   }
 })
+
+for (const width of [4, 8] as const) {
+  test(`a signal after the final check wakes wait${width * 8} with the interrupt hint held at zero`, async () => {
+    const waiter = await enterWait(width, { window: true, delivery: Delivery.WINDOW })
+    const delivery = waiter.input.delivery!
+    const { provider } = attachWaits(waiter)
+    publish(delivery)
+    provider.wakeSignal()
+    releaseWindow(waiter.input)
+    expect(await waiter.reply).toMatchObject({ kind: "returned", result: 0 })
+    expect(Atomics.load(delivery.receipts, 0)).toBe(1)
+    expect(memoryValue(waiter, width)).toBe(waiter.input.expected)
+  })
+}
+
+for (const kind of [Delivery.REPUBLISHED, Delivery.UNCHANGED]) {
+  test(`after an empty thunk, the next wait sees the signal ${kind}`, async () => {
+    const waiter = startWaiter(4, { window: true, delivery: kind })
+    const delivery = waiter.input.delivery!
+    await until(() => Atomics.load(waiter.input.gate, 0) === 1, "the gap between waits")
+    expect(Atomics.load(delivery.attempts, 0)).toBeGreaterThan(1)
+    expect(readWaitRegistration(waiter.cells)).toBeNull()
+    expect(Atomics.load(waiter.ack, 0)).toBe(0)
+    if (kind === Delivery.REPUBLISHED) {
+      const { provider } = attachWaits(waiter)
+      const state = delivery.signals.signalState
+      setSignalDisposition(state, Signal.SIGWINCH, SignalDisposition.IGNORE)
+      setSignalDisposition(state, Signal.SIGWINCH, SignalDisposition.HANDLE)
+      publish(delivery)
+      provider.wakeSignal()
+      expect(readWaitRegistration(waiter.cells)).toBeNull()
+    }
+    releaseWindow(waiter.input)
+    if (kind === Delivery.UNCHANGED) {
+      await until(() => readWaitRegistration(waiter.cells) !== null, "a fresh native wait")
+      await applicationWake(waiter, 4)
+    }
+    expect(await waiter.reply).toMatchObject({ kind: "returned", result: 0 })
+    expect(Atomics.load(delivery.receipts, 0)).toBe(kind === Delivery.REPUBLISHED ? 1 : 0)
+    expect(memoryValue(waiter, 4)).toBe(0)
+  })
+}

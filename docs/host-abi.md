@@ -1452,7 +1452,7 @@ and returns `-27` (`EINTR`).
 ### Host-driven signal dispatch and syscall restart
 
 If a guest exports `__waffle_signal_dispatch() -> i32`, the worker bootstrap captures it once
-after instantiation before `_start()` runs. The host invokes it iteratively across four
+after instantiation before `_start()` runs. The host invokes it iteratively across five
 delivery points:
 
 1. Interrupted blocking imports (`Wasi` `fd_read`/`fd_write`/`fd_pread`/`fd_pwrite`/`poll_oneoff`,
@@ -1465,6 +1465,18 @@ delivery points:
 3. Synchronous unmasking via `signal_mask` (without `NO_DISPATCH`) and self-targeting
    `signal(..., RAISE)`, `kill`, `kill_job`, and `kill_group`.
 4. `runtime_proc.sigsuspend` / `pause`.
+5. Return from a supervised `memory.atomic.wait32` or `memory.atomic.wait64` on a
+   [threaded program](#threaded-program-imports)'s main image, including waits in `pthread_join`.
+   A process or job signal sent through the process owner, including one from a sibling or
+   the foreground terminal, can wake that wait. The main image runs eligible handlers after
+   clearing its wait registration. Critical sections and the handler nesting limit still
+   defer dispatch.
+
+A supervised memory wait can return a spurious success. The guest rechecks its condition and
+any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
+timeout, including a zero timeout. A stop that interrupts wait entry or resume returns a
+spurious success after continue. A later stop inside a handler preserves the wait result.
+Memory waits never return `EINTR` or a signal number.
 
 `__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
 (`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS` — including

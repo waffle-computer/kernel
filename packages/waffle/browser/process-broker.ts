@@ -368,6 +368,7 @@ export class BrowserProcessBroker {
       ready: () => this.ready(),
       supervisor: () => this.supervisor,
       holdJobObservation: (job) => this.transport.holdJobObservation(job),
+      wakeSignalWait: (pid, directoryId) => this.images.wakeSignalWait(pid, directoryId),
       revoke: (pid, directoryId) => this.revokeRuntimeProcess(pid, directoryId),
       wake: () => this.wake(),
       pumpAndWatch: () => this.retireAndWatch(),

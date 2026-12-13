@@ -371,6 +371,7 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
       ready: async () => standaloneSupervisor,
       supervisor: () => standaloneSupervisor,
       holdJobObservation: () => () => {},
+      wakeSignalWait: () => {},
       revoke: () => {},
       wake: () => {},
       pumpAndWatch: () => {},

@@ -39,6 +39,7 @@ import { PipePublicationRegistry } from "../proc/pipe/registry.ts"
 import {
   awaitStartPermit,
   PARK_LANE_BYTES,
+  readWaitRegistration,
   ParkLaneWord,
   PermitState,
   WAIT_REGISTRATION_WORDS,
@@ -859,9 +860,10 @@ describe("T-I7: supervised wait wake", () => {
       // The guest published its registration and sits between its last check and the native wait.
       await until(() => Atomics.load(config.gate, 0) === 1, "the check-to-sleep window")
       let stopped = false
+      const first = readWaitRegistration(config.registration)!
       const shared = config.memory.buffer
       if (!(shared instanceof SharedArrayBuffer)) throw new Error("guest memory is not shared")
-      const loop = notifySupervisedWait(config.registration, shared, () => stopped)
+      const loop = notifySupervisedWait(config.registration, first, shared, () => stopped)
       Atomics.store(config.gate, 1, 1)
       Atomics.notify(config.gate, 1)
       // Stop then continue: the waiter returns as a spurious wake; nothing wrote its value.

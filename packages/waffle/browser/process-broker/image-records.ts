@@ -112,6 +112,8 @@ export interface SharedGuestImages {
   launch?: WorkerLaunchOptions
   /** The main image's connection, captured before its Worker receives the port. */
   mainAttachGeneration?: number
+  /** Main wait attachment only, never inherited by a secondary or an exec successor. */
+  wakeSignalWait?: () => void
   readonly threads: Map<number, ThreadImageRecord>
   /**
    * The providers of a secondary thread's attachments, installed by the thread component when

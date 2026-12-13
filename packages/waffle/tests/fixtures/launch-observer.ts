@@ -11,6 +11,7 @@ import { PipeState, type PipeSharedHandle } from "../../proc/pipes.js"
 import { beginLaneAttach } from "../../vfs/runtime-bridge.js"
 import { KernelRequestType } from "../../vfs/worker/protocol.js"
 import { ThreadImageWorkers } from "../threads-runtime-images.js"
+import type { PackageProgram } from "../../programs/index.js"
 import { ThreadedProgram } from "./threaded-program.js"
 import { eventually } from "./relay-lanes.js"
 
@@ -33,7 +34,11 @@ export class LaunchObserver {
   #restore?: () => void
   #attachment?: { generation: number; creator?: { generation: number } }
 
-  async start(source: Uint8Array<ArrayBuffer>, gate?: Gate) {
+  async start(
+    source: Uint8Array<ArrayBuffer>,
+    gate?: Gate,
+    programs: readonly PackageProgram[] = [],
+  ) {
     this.images.intercept = (message, send) => {
       const at = this.#observe(message)
       if (gate !== undefined && at === gate) {
@@ -45,7 +50,11 @@ export class LaunchObserver {
       send()
     }
     this.#restore = this.images.install()
-    const command = await this.program.start(source, { filesystem: { storage: "memory" } })
+    const command = await this.program.start(
+      source,
+      { filesystem: { storage: "memory" } },
+      programs,
+    )
     await eventually(() => this.sibling !== undefined, true)
     return command
   }

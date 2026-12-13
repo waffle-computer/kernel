@@ -3,6 +3,7 @@ import {
   readWaitRegistration,
   WAIT32_BYTES,
   WAIT64_BYTES,
+  type WaitRegistration,
   type WaitWidth,
 } from "../../../core/control/park-lane.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
@@ -275,18 +276,24 @@ export function perThreadAttachment<Posted>(
  */
 export async function notifySupervisedWait(
   registration: Int32Array,
+  first: WaitRegistration,
   memory: ArrayBufferLike,
   stopped: () => boolean,
+  nextTurn = yieldTurn,
 ): Promise<void> {
-  const first = readWaitRegistration(registration)
-  if (!first) return
   const notify = waiterNotifier(memory, first.address, first.width)
-  for (;;) {
-    const current = readWaitRegistration(registration)
-    if (current?.generation !== first.generation || stopped()) return
+  while (!stopped() && sameWait(first, readWaitRegistration(registration))) {
     notify()
-    await yieldTurn()
+    await nextTurn()
   }
+}
+
+function sameWait(first: WaitRegistration, current: WaitRegistration | null): boolean {
+  return (
+    first.generation === current?.generation &&
+    first.address === current.address &&
+    first.width === current.width
+  )
 }
 
 function waiterNotifier(memory: ArrayBufferLike, address: number, width: WaitWidth): () => void {
@@ -337,26 +344,59 @@ export function parkAttachment(
   }
 }
 
-/**
- * The supervised-wait registration in the park lane. Revocation starts the notify loop over the
- * thread's shared memory, when it has one, and never waits for it.
- */
+/** The wait belongs to this image alone. Neither wake joins the revocation settlement. */
 export function waitAttachment(
   lane: SharedArrayBuffer,
   memory: () => ArrayBufferLike | undefined,
   report: (error: unknown) => void,
-): ThreadAttachmentProvider<Int32Array> {
+  nextTurn = yieldTurn,
+): ThreadAttachmentProvider<Int32Array> & { wakeSignal(): void } {
   const cells = parkLaneWaitCells(lane)
-  let stopped = false
+  let attached = false
+  let revoked = false
+  let active: WaitRegistration | undefined
+
+  // Resolve memory only after capture: the waiter may have grown it to reach this address.
+  const wake = (first: WaitRegistration, stopped: () => boolean) => {
+    const shared = memory()
+    if (shared) return notifySupervisedWait(cells, first, shared, stopped, nextTurn)
+  }
+  const signal = async (first: WaitRegistration) => {
+    active = first
+    try {
+      await wake(first, () => active !== first)
+    } finally {
+      if (active === first) active = undefined
+    }
+  }
+  const reportWake = (error: unknown) => {
+    try {
+      report(error)
+    } catch {
+      // Neither optional wake nor diagnostics may reject a signal acknowledgement.
+    }
+  }
   return {
     name: AttachmentName.WAIT,
-    attach: () => cells,
+    attach: () => {
+      attached = true
+      return cells
+    },
+    wakeSignal: () => {
+      if (!attached || revoked) return
+      const first = readWaitRegistration(cells)
+      if (!first || (active && sameWait(active, first))) return
+      void signal(first).catch(reportWake)
+    },
     revoke: () => {
-      const shared = memory()
-      if (shared) void notifySupervisedWait(cells, shared, () => stopped).catch(report)
+      revoked = true
+      active = undefined
+      const first = readWaitRegistration(cells)
+      if (attached && first) void wake(first, () => !attached)?.catch(reportWake)
     },
     detach: () => {
-      stopped = true
+      attached = false
+      active = undefined
     },
   }
 }

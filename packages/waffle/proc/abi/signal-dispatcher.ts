@@ -8,9 +8,20 @@ import {
   type SignalDispatchResult,
 } from "../../core/control/signal-restart.js"
 import { controlLoad } from "../control.js"
-import { SignalClaim, signalPending, type SignalView } from "../signals.js"
+import {
+  deliverableSignalSet,
+  mayHoldPendingSignal,
+  SignalClaim,
+  signalPending,
+  type SignalView,
+} from "../signals.js"
 
 const MAX_EMPTY_DISPATCH_ITERATIONS = 64
+
+interface WaitAttempt {
+  readonly sequence: number
+  readonly pending: bigint
+}
 
 export interface SignalDispatcherOptions {
   readonly signalView: () => SignalView | undefined
@@ -28,6 +39,7 @@ export interface SignalDispatcherOptions {
  */
 export class SignalDispatcher implements SignalDispatcherHandle {
   private guestDispatch: (() => number) | undefined
+  private emptyWait: WaitAttempt | undefined
   private criticalDepth = 0
   private hostDispatchDepth = 0
   private deferredRestartClass: RestartClassValue | undefined
@@ -92,11 +104,38 @@ export class SignalDispatcher implements SignalDispatcherHandle {
    * interrupt hint indicates a signal may be deliverable.
    */
   canDispatchAtCheckpoint(): boolean {
-    if (!this.guestDispatch || this.criticalDepth > 0) return false
-    if (this.options.hasPendingLanding?.()) return false
-    const view = this.options.signalView()
+    const view = this.checkpointView()
     if (!view) return false
     return controlLoad(view.signals.interrupt, 0) !== 0 && signalPending(view.signals)
+  }
+
+  private checkpointView(): SignalView | undefined {
+    if (!this.guestDispatch || this.criticalDepth > 0) return
+    if (this.hostDispatchDepth >= MAX_SIGNAL_NESTING || this.options.hasPendingLanding?.()) return
+    return this.options.signalView()
+  }
+
+  /** A wake hint may already have been cleared. Only the cells can justify skipping sleep. */
+  shouldInterruptWait(park: Int32Array): boolean {
+    const previous = this.emptyWait
+    this.emptyWait = undefined
+    const view = this.checkpointView()
+    if (!view) return false
+    const state = view.signals.signalState
+    if (!previous) return mayHoldPendingSignal(state)
+    const pending = deliverableSignalSet(state)
+    return (
+      pending !== 0n && (pending !== previous.pending || controlLoad(park, 0) !== previous.sequence)
+    )
+  }
+
+  /** Sample before invoking the thunk. Even the same pending bit may be a fresh delivery. */
+  dispatchAfterWait(park: Int32Array): void {
+    const view = this.checkpointView()
+    if (!view || !mayHoldPendingSignal(view.signals.signalState)) return
+    const sequence = controlLoad(park, 0)
+    const pending = deliverableSignalSet(view.signals.signalState)
+    if (pending !== 0n) this.drain({ sequence, pending })
   }
 
   /**
@@ -120,6 +159,10 @@ export class SignalDispatcher implements SignalDispatcherHandle {
    * pending fork landing, or unclaimable pending signal), and `{ kind: "dispatched", ... }`.
    */
   dispatchPendingSignals(): SignalDispatchResult {
+    return this.drain()
+  }
+
+  private drain(attempt?: WaitAttempt): SignalDispatchResult {
     this.options.checkFatal()
     if (this.options.hasPendingLanding?.()) return { kind: SignalDispatchKind.capped }
     const dispatch = this.guestDispatch
@@ -152,6 +195,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       if (!view || !signalPending(view.signals)) break
       const flags = this.invokeOnce(dispatch)
       if ((flags & DispatchFlags.RAN) !== 0) {
+        this.emptyWait = undefined
         handlersRun++
         if ((flags & DispatchFlags.SA_RESTART) === 0) allRestart = false
         emptyIterations = 0
@@ -159,6 +203,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
       }
       emptyIterations++
       if (emptyIterations >= MAX_EMPTY_DISPATCH_ITERATIONS) {
+        if (attempt && handlersRun === 0) this.emptyWait = attempt
         return handlersRun > 0
           ? { kind: SignalDispatchKind.dispatched, handlersRun, allRestart }
           : { kind: SignalDispatchKind.capped }
