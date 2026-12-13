@@ -15,6 +15,7 @@ export const portableNames = [
   "jump-both",
   "jump-then-fork",
   "arena-growth",
+  "deep-replay",
   "exec-and-exit",
   "activate-once",
   "hooks",

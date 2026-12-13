@@ -717,6 +717,37 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   }
 })
 
+test("continuation preparation and matrix inputs select the libc gate and its relay", () => {
+  const inputs = [
+    "crates/Cargo.lock",
+    "crates/Cargo.toml",
+    "crates/wafflify/src/lib.rs",
+    "crates/wafflify-wasm/src/lib.rs",
+    ".github/actions/wafflify-wasm/action.yml",
+    "packages/waffle/scripts/build-wafflify.ts",
+    "packages/waffle/tooling/libc/continuation.ts",
+    "packages/waffle/tests/continuation-fork-tooling.ts",
+    "packages/waffle/tests/continuation-fork-browser.ts",
+    "packages/waffle/tests/continuation-fork-matrix.ts",
+    "packages/waffle/tests/continuation-fork.test.ts",
+    "packages/waffle/tests/continuation-launch.test.ts",
+    "packages/waffle/tests/continuation-release.test.ts",
+    "packages/waffle/tests/runtime-host-sources.ts",
+    "packages/waffle/memory/reservations.ts",
+  ]
+  for (const path of inputs) {
+    expect(selected("libc", path), path).toBe(true)
+    expect(selected("relay", path), path).toBe(true)
+  }
+  const install = browserWebkitSteps.findIndex(
+    (step) => step.uses === "./.github/actions/wafflify-wasm",
+  )
+  const gate = browserWebkitSteps.findIndex((step) => step.run === "bun run test:libc")
+  expect(install).toBeGreaterThanOrEqual(0)
+  expect(gate).toBeGreaterThan(install)
+  expect(browserWebkitSteps[gate]?.if).toBe("needs.artifacts.outputs.libc == 'true'")
+})
+
 test("the native WASI command harness and libc profile inputs select libc qualification", () => {
   expect(selected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
   expect(selected("libc", "tools/rust-sdk/target.ts")).toBe(true)
@@ -825,6 +856,9 @@ test("the native WASI command harness and libc profile inputs select libc qualif
     "packages/waffle/tests/fixtures/libc-fork-wrapper.c",
     "packages/waffle/tests/fixtures/libc-fork-start-command.c",
     "packages/waffle/tests/fork-libc-tooling.ts",
+    "packages/waffle/tests/continuation-fork-tooling.ts",
+    "packages/waffle/tests/fixtures/continuation-fork.c",
+    "packages/waffle/tests/fixtures/continuation-fork-memory.h",
     "packages/waffle/tests/fixtures/libc-sockets.c",
     "packages/waffle/tests/fixtures/libc-sockets-stock.c",
     "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",

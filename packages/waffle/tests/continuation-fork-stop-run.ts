@@ -5,6 +5,7 @@ import {
   type ContinuationAttempt,
   type ContinuationHooks,
 } from "../browser/process-broker/continuation/hooks.js"
+import type { SharedMemorySnapshot } from "../memory/reservations.js"
 import { CommandLeaderExit, ProcessExitKind } from "../proc/types.js"
 import type { CommandResult, RunningCommand, Runtime, RuntimeOptions } from "../runtime.js"
 import { bounded } from "../testing/page-runner/driver.js"
@@ -30,6 +31,7 @@ export const Guest = {
   ESCAPE: "atfork-escape",
   RESTART: "restart",
   ARENA: "arena-growth",
+  CAPACITY: "capacity",
   UNSUPPORTED: "unsupported",
   /** Hand-written runners ignore their arguments. */
   RUNNER: "runner",
@@ -224,24 +226,27 @@ export class ForkRun {
     check(retained === pinned, `Expected ${pinned} pinned reservations, saw ${retained}`)
   }
 
-  private released() {
+  private released(baseline?: SharedMemorySnapshot) {
     const after = this.runtime.sharedMemory.snapshot()
-    const tickets = (s: typeof after) =>
+    const tickets = (s: SharedMemorySnapshot) =>
       s.holders.filter(({ shape }) => shape.kind === "guest").length
     return {
-      tickets: tickets(after) <= tickets(this.baseline),
-      debt: after.debtBytes <= this.baseline.debtBytes,
+      after,
+      tickets: tickets(after) <= (baseline ? tickets(baseline) : 0),
+      debt: after.debtBytes <= (baseline?.debtBytes ?? 0),
     }
   }
 
   verifyTeardown({ retainedControl }: Pick<Expected, "retainedControl"> = {}) {
-    const { tickets, debt } = this.released()
+    // A bounded case owns a fresh page. After disposal even the owner's
+    // zero-byte guest ticket must be gone, along with any unproved debt.
+    const baseline = this.baseline.platform.kind === "bounded" ? undefined : this.baseline
+    const { after, tickets, debt } = this.released(baseline)
     check(tickets, "Guest ticket remained after disposal")
     if (!retainedControl) {
       check(debt, "Worker stop left memory debt")
       return
     }
-    const after = this.runtime.sharedMemory.snapshot()
     const mismatch = retentionMismatch(this.baseline, after, retainedControl)
     check(mismatch === undefined, mismatch ?? "")
   }
@@ -250,7 +255,7 @@ export class ForkRun {
   async refunded() {
     const deadline = performance.now() + CONTINUATION_DEADLINE_MS
     for (;;) {
-      const { tickets, debt } = this.released()
+      const { tickets, debt } = this.released(this.baseline)
       check(debt, "Worker stop left memory debt")
       if (tickets) return
       check(performance.now() < deadline, "Guest ticket was not refunded after the command")

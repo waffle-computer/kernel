@@ -4,6 +4,8 @@ import { copyFile, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { CommandCleanupError, startOwned } from "../scripts/owned-command.ts"
+import { forkVerification } from "../tooling/libc/continuation.ts"
+import { cachedFixtureFiles } from "../tooling/libc/fixtures.ts"
 import { publishFixtureCacheStaged, runBounded, runLibcPhases } from "../tooling/test-wasi-libc.ts"
 
 const libcRunnerModule = resolve(import.meta.dir, "../tooling/test-wasi-libc.ts")
@@ -209,4 +211,41 @@ test("runBounded rethrows CommandCleanupError ahead of ordinary task failures", 
   )
 
   expect(caught).toBe(cleanupError)
+})
+
+test("the libc cache includes only raw continuation links", () => {
+  expect(cachedFixtureFiles().filter((file) => file.startsWith("continuation"))).toEqual([
+    "continuation-fork.wasm",
+    "continuation-fork-fixed.wasm",
+    "continuation-fork-native",
+  ])
+})
+
+test("Bun and all fork browser engines share fresh continuation fixtures", async () => {
+  const commands: string[][] = []
+  const fork = forkVerification(
+    {
+      fixtures: "/raw",
+      async run(command, env) {
+        expect(env?.WAFFLE_LIBC_FIXTURES).toBe("/raw")
+        expect(env?.WAFFLE_CONTINUATION_FIXTURES).toBe("/scratch/prepared")
+        expect(env?.WASI_LIBC_SCRATCH_ROOT).toBe("/scratch")
+        commands.push(command)
+      },
+    },
+    "/scratch",
+    "/scratch/prepared",
+  )
+  await fork.host()
+  await fork.browsers()
+  expect(commands).toEqual([
+    [
+      "bun",
+      "test",
+      "./tests/continuation-fork.test.ts",
+      "./tests/continuation-launch.test.ts",
+      "./tests/continuation-release.test.ts",
+    ],
+    ["bun", "tests/fork-libc-browser-runner.ts", "chromium", "firefox", "webkit"],
+  ])
 })

@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Page } from "playwright"
-import { engines, runIsolatedPages } from "./isolated-page-runner.js"
+import { bounded } from "../testing/page-runner/driver.js"
+import { assetName, CONTINUATION_MANIFEST } from "./continuation-fork-assets.js"
+import { continuationCases } from "./continuation-fork-matrix.js"
+import { runtimeHostRoutes } from "./runtime-host-sources.js"
+import { engines, type IsolatedPageContext, runIsolatedPages } from "./isolated-page-runner.js"
 import type { LibcFixturePhaseState, LibcFixtureReport } from "./libc-fixture-browser.js"
 
 // Generous per-case hang guard: twice the 60 s guest deadlineMs, well under the 600 s runner cap.
@@ -186,6 +190,49 @@ for (const entry of cases) {
   binaries.set(entry.file, new Uint8Array(readFileSync(resolve(directory, entry.file))))
 }
 
+const continuationDir = process.env.WAFFLE_CONTINUATION_FIXTURES
+const continuationPath = "/continuations.js"
+if (continuationDir) {
+  const manifest = readFileSync(resolve(continuationDir, CONTINUATION_MANIFEST))
+  binaries.set(CONTINUATION_MANIFEST, new Uint8Array(manifest))
+  const assets: unknown[] = JSON.parse(manifest.toString())
+  for (const index of assets.keys()) {
+    const file = assetName(index)
+    binaries.set(file, new Uint8Array(readFileSync(resolve(continuationDir, file))))
+  }
+}
+
+async function evaluateContinuation(page: Page, name: string) {
+  await page.evaluate(
+    async ({ path, name }) => {
+      const module: typeof import("./continuation-fork-browser.js") = await import(path)
+      await module.runContinuation(name)
+    },
+    { path: continuationPath, name },
+  )
+  const errors = await page.pageErrors()
+  if (errors.length) throw new Error(`Uncaught page errors: ${errors.join("\n")}`)
+}
+
+async function runContinuations(page: Page, context: IsolatedPageContext) {
+  const { engine, inFreshBrowser } = context
+  // Each bundle owns its own declaration issuer. Start a new document so
+  // the Phase 1 page ledger cannot see declarations from the second bundle.
+  await page.reload()
+  for (const { name, freshPage } of continuationCases) {
+    const label = `${engine}: ${name}`
+    const run = (target: Page) =>
+      bounded(evaluateContinuation(target, name), CASE_HANG_CAP_MS, label)
+    try {
+      if (freshPage) await inFreshBrowser(run)
+      else await run(page)
+    } catch (error) {
+      throw new Error(`${label}: ${error}`, { cause: error })
+    }
+    console.log(JSON.stringify({ engine, continuation: name, ok: true }))
+  }
+}
+
 const requestedEngines = process.argv.slice(2)
 
 await runIsolatedPages({
@@ -194,22 +241,23 @@ await runIsolatedPages({
   port: 0,
   sources: {
     "/tests.js": "libc-fixture-browser.ts",
-    "/fs-worker.js": "../browser/fs-worker.ts",
-    "/preview1-worker.js": "../browser/preview1-worker.ts",
-    "/notification-worker.js": "../browser/notification-worker.ts",
-    "/process-owner-worker.js": "../browser/process-owner-worker.ts",
+    ...runtimeHostRoutes,
+    ...(continuationDir ? { [continuationPath]: "continuation-fork-browser.ts" } : {}),
   },
   route: (path, headers) => {
     const file = path.startsWith("/") ? path.slice(1) : path
-    const wasm = binaries.get(file)
-    if (!wasm) return undefined
-    return new Response(wasm, {
-      headers: { ...headers, "content-type": "application/wasm" },
+    const asset = binaries.get(file)
+    if (!asset) return undefined
+    return new Response(asset, {
+      headers: {
+        ...headers,
+        "content-type": file === CONTINUATION_MANIFEST ? "application/json" : "application/wasm",
+      },
     })
   },
   names: requestedEngines.length > 0 ? requestedEngines : Object.keys(engines),
   parallelEngines: true,
-  async evaluate(page) {
+  async evaluate(page, context) {
     const engine = page.context().browser()?.browserType().name()
     const pageErrors: string[] = []
     const recordError = (entry: string) => {
@@ -233,6 +281,7 @@ await runIsolatedPages({
         assertCaseReport(engine, entry, report)
         results.push({ file: entry.file, args: entry.args, ok: true })
       }
+      if (continuationDir) await runContinuations(page, context)
       return { engine, results }
     } finally {
       page.off("pageerror", onPageError)

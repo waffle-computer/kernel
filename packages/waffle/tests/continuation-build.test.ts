@@ -28,7 +28,7 @@ test.skipIf(!output)(
     try {
       await buildContinuationFixtures({ run, sdk, repo, root }, sysroot)
       verifyLibcFixtureImports(root, continuationCachedArtifacts)
-      await verifyNativeContinuations({ root })
+      await verifyNativeContinuations({ root, fixtures: root })
       mkdirSync(output!)
       await prepareContinuations(root, output!)
     } finally {

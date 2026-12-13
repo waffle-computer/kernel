@@ -118,6 +118,30 @@ static void jump_then_fork(void) {
   expect_exit(child, 46);
 }
 
+// A pipe or shared directory description would consume lifetime control
+// quota. Stop both children instead, so exit proof must leave zero debt.
+static void capacity(void) {
+  enum { root_preopen = 3, first_status = 21, count = 2 };
+  check(close(root_preopen) == 0, "close root preopen");
+  pid_t children[count];
+  for (int i = 0; i < count; ++i) {
+    children[i] = start_child();
+    if (!children[i]) {
+      check(raise(SIGSTOP) == 0, "stop live child");
+      _exit(first_status + i);
+    }
+    int status;
+    check(waitpid(children[i], &status, WUNTRACED) == children[i] && WIFSTOPPED(status) &&
+              WSTOPSIG(status) == SIGSTOP, "child did not stop");
+  }
+  errno = 0;
+  check(fork() == -1 && errno == ENOMEM, "expected exhausted guest budget");
+  for (int i = 0; i < count; ++i) {
+    check(kill(children[i], SIGCONT) == 0, "resume live child");
+    expect_exit(children[i], first_status + i);
+  }
+}
+
 // Eight independent 64-bit loads stay live across every recursive call.
 // Together with the frame trailers they exceed the shipped 64 KiB arena.
 static volatile uint64_t words[] = {11, 13, 17, 19, 23, 29, 31, 37};
@@ -157,5 +181,61 @@ static void arena_growth(void) {
     if (!pid)
       _exit(0);
     expect_exit(pid, 0);
+  }
+}
+
+// Clang's Wasm address space 1 places this i64 in the instance's mutable
+// globals. global_value lives in linear memory. Linux checks both as C globals.
+#ifdef __wasm__
+__attribute__((address_space(1)))
+#endif
+static volatile uint64_t replay_bits;
+static const uint64_t replay_seed = UINT64_C(0xfedcba9876543210);
+enum { replay_depth = 1024, replay_base = 137 };
+
+__attribute__((noinline)) static pid_t replay_frames(unsigned depth, int warmup) {
+  if (!depth) {
+    pid_t pid = warmup ? getpid() : start_child();
+    check(global_value == replay_base && replay_bits == replay_seed, "restored leaf globals");
+    return pid;
+  }
+  // Six additional live i64s plus the two saved globals and the depth
+  // account for 64 bytes per frame, even without the frame trailer.
+  uint64_t a = words[0], b = words[1], c = words[2];
+  uint64_t d = words[3], e = words[4], f = words[5];
+  int saved = global_value--;
+  uint64_t bits = replay_bits--;
+  pid_t pid = replay_frames(depth - 1, warmup);
+  check(a == 11 && b == 13 && c == 17 && d == 19 && e == 23 && f == 29, "replay words");
+  check(saved == replay_base + (int)depth && bits == replay_seed + depth, "saved frame");
+  int step = pid ? 3 : 7;
+  check(global_value == replay_base + step * ((int)depth - 1), "replayed C global");
+  check(replay_bits == replay_seed + step * (depth - 1), "replayed Wasm global");
+  global_value += step;
+  replay_bits += step;
+  return pid;
+}
+
+static void deep_replay(void) {
+  // Exercise the parent's descent and return path before the cold child
+  // rewinds it. The first capture must cross the static 64 KiB arena.
+  for (int warmup = 1; warmup >= 0; --warmup) {
+    global_value = replay_base + replay_depth;
+    replay_bits = replay_seed + replay_depth;
+    void *before = sbrk(0);
+    check(before != (void *)-1, "read replay break");
+    pid_t pid = replay_frames(replay_depth, warmup);
+    if (warmup)
+      continue;
+#ifdef __wasm__
+    void *after = sbrk(0);
+    check(after != (void *)-1 && (uintptr_t)after > (uintptr_t)before, "replay arena did not grow");
+#endif
+    if (pid)
+      expect_exit(pid, 47);
+    int delta = (pid ? 3 : 7) * replay_depth;
+    check(global_value == replay_base + delta && replay_bits == replay_seed + delta, "final globals");
+    if (!pid)
+      _exit(47);
   }
 }
