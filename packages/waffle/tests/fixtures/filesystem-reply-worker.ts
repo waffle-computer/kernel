@@ -1,5 +1,5 @@
-import { installVfsKernelWorker, VfsKernelWorkerHost } from "../../vfs/worker/kernel-worker.js"
-import { FaultingMemoryDisk } from "../../vfs/diskfs/disk.js"
+import { installVfsKernelWorker } from "../../vfs/worker/kernel-worker.js"
+import { memoryDisks } from "../../testing/memory-disks.js"
 import { VfsEngine } from "../../vfs/engine.js"
 import type { MountInfo, SyncResult } from "../../vfs/types.js"
 import type {
@@ -11,16 +11,6 @@ import type {
 
 const scope = self as unknown as Parameters<typeof installVfsKernelWorker>[0]
 const failures = new Map<number, "final" | "all" | "first">()
-
-// Run the real diskfs mount and reply path without a browser storage dependency.
-Object.defineProperty(VfsKernelWorkerHost.prototype, "openIndexedDbDisk", {
-  value: async (workspace: string) => {
-    if (workspace === "must-not-open" || new TextEncoder().encode(workspace).length > 1024) {
-      throw new Error("An invalid startup or mount reached disk open")
-    }
-    return { disk: new FaultingMemoryDisk(), close: async () => {} }
-  },
-})
 
 const worker = {
   onmessage: null as typeof scope.onmessage,
@@ -59,7 +49,13 @@ function replyArrayBytes(result: unknown): number {
     return sum + pathBytes + volumeBytes
   }, 0)
 }
-const host = installVfsKernelWorker(worker)
+const host = installVfsKernelWorker(
+  worker,
+  memoryDisks(undefined, (workspace) => {
+    if (workspace === "must-not-open" || new TextEncoder().encode(workspace).length > 1024)
+      throw new Error("An invalid startup or mount reached disk open")
+  }),
+)
 const createSocketNode = VfsEngine.prototype.createSocketNode
 VfsEngine.prototype.createSocketNode = async function (...args) {
   const created = await createSocketNode.apply(this, args)

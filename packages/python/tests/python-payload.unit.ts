@@ -1,34 +1,22 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { sampleArchive } from "./stdlib-fixture.ts"
+import { sha256 } from "../scripts/python-source.ts"
+import { randomBytes } from "node:crypto"
 import { test, type TestContext } from "node:test"
 type Entry =
   | { kind: "file" | "symlink"; ino: number; mtime: number; target?: string }
   | { kind: "dir"; ino: number; mtime: number; children: Map<string, Entry> }
 type WriteFileMode = boolean | { exclusive?: boolean }
-import {
-  createPythonPayload,
-  PYTHON_ARGV0,
-  type PythonPayloadManifest,
-} from "../src/python-payload.ts"
+import { createPythonPayload, type PythonStdlib } from "../src/python-payload.ts"
 
 const wasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
 const encode = (text: string) => new TextEncoder().encode(text)
-const data = new Map([
-  ["/Lib/os.py", encode("# os\n")],
-  ["/Lib/empty.py", encode("")],
-  ["/cross-build/wasm32-wasip1/pybuilddir.txt", encode("build/lib.wasi-wasm32-3.15")],
-])
-const metadata: PythonPayloadManifest = {
-  format: 1,
-  cpython: "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
-  argv0: PYTHON_ARGV0,
-  files: Array.from(data, ([path, bytes]) => ({
-    path,
-    url: `https://assets.test/files${path}`,
-    bytes: bytes.length,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  })),
-}
+const { archive, descriptor, files: members } = sampleArchive()
+const data = new Map(
+  Array.from(members, (file) => ["/" + file.path, new Uint8Array(file.bytes)] as const),
+)
+const directory = (): Entry => ({ kind: "dir", ino: 1, mtime: 0, children: new Map() })
+const regular: Entry = { kind: "file", ino: 1, mtime: 0 }
 
 function deferred() {
   let resolve = () => {}
@@ -49,7 +37,10 @@ function fixture(context: TestContext) {
   const fetched: string[] = []
   const calls: string[] = []
   const removed: string[] = []
-  let fetchedManifest: unknown = metadata
+  entries.set("/Lib", directory())
+  entries.set("/cross-build", directory())
+  let removeError = false
+  let lookupError = false
   let fetchHook: (url: string, init?: RequestInit) => Promise<Response | void> = async () => {}
   let writeHook: (path: string) => Promise<void> = async () => {}
   let drainHook = async () => {}
@@ -58,34 +49,44 @@ function fixture(context: TestContext) {
     filesystem: {
       async lookup(path: string): Promise<Entry | undefined> {
         calls.push(`lookup:${path}`)
-        if (files.has(path)) return { kind: "file", ino: 1, mtime: 0 }
-        return entries.get(path)
+        if (lookupError && path === "/Lib") throw new Error("lookup unavailable")
+        if (files.has(path)) return regular
+        const entry = entries.get(path)
+        if (entry?.kind !== "dir") return entry
+        const children = new Map<string, Entry>()
+        for (const [key, value] of entries)
+          if (key.slice(0, key.lastIndexOf("/")) === path)
+            children.set(key.slice(path.length + 1), value)
+        for (const key of files.keys())
+          if (key.slice(0, key.lastIndexOf("/")) === path)
+            children.set(key.slice(path.length + 1), regular)
+        return { ...entry, children }
       },
-      async readFile(path: string) {
-        calls.push(`read:${path}`)
-        return files.get(path)
+      async readFile(path: string, options: { maxBytes?: number; signal?: AbortSignal }) {
+        calls.push("read:" + path)
+        options.signal?.throwIfAborted()
+        const file = files.get(path)
+        if (file && file.length > (options.maxBytes ?? 0))
+          throw Object.assign(new Error("large"), { name: "FileSizeLimitError" })
+        return file
       },
       async mkdirp(path: string) {
-        calls.push(`mkdir:${path}`)
-        const parts = path.slice(1).split("/")
-        parts.forEach((_, index) =>
-          entries.set("/" + parts.slice(0, index + 1).join("/"), {
-            kind: "dir",
-            ino: 1,
-            mtime: 0,
-            children: new Map(),
-          }),
-        )
+        calls.push("mkdir:" + path)
+        entries.set(path, directory())
       },
       async writeFile(path: string, bytes: string | Uint8Array, mode: WriteFileMode = false) {
         calls.push(`write:${path}`)
         assert.ok(typeof mode === "object" && mode.exclusive)
+        assert.ok(bytes instanceof Uint8Array && bytes.length === bytes.buffer.byteLength)
         await writeHook(path)
         if (files.has(path) || entries.has(path)) throw new Error(`EEXIST: ${path}`)
         files.set(path, typeof bytes === "string" ? encode(bytes) : bytes.slice())
       },
-      async remove(path: string) {
+      async remove(path: string, { ifContent }: { ifContent: Uint8Array }) {
         calls.push(`remove:${path}`)
+        if (removeError && path === "/Lib/os.py") throw new Error("remove unavailable")
+        const current = files.get(path)
+        if (!current || !Buffer.from(current).equals(ifContent)) return false
         removed.push(path)
         return files.delete(path)
       },
@@ -102,15 +103,14 @@ function fixture(context: TestContext) {
       fetched.push(url)
       const response = await fetchHook(url, init)
       if (response) return response
-      if (url.endsWith("manifest.json")) return Response.json(fetchedManifest)
-      const path = new URL(url).pathname.replace(/^\/files/, "")
-      const bytes = data.get(path)
-      return bytes ? new Response(bytes) : new Response(null, { status: 404 })
+      return new Response(new Uint8Array(archive))
     },
     { preconnect() {} },
   )
   globalThis.fetch = fetchMock
-  const payload = createPythonPayload(runtime, { payloadUrl: "https://assets.test/manifest.json" })
+  const payload = createPythonPayload(runtime, descriptor, {
+    archiveUrl: "https://assets.test/python-stdlib.tgz",
+  })
   context.after(async () => {
     try {
       await payload.dispose()
@@ -126,8 +126,9 @@ function fixture(context: TestContext) {
     calls,
     removed,
     payload,
-    manifest(value: unknown) {
-      fetchedManifest = value
+    failCleanup(lookup: boolean, remove: boolean) {
+      lookupError = lookup
+      removeError = remove
     },
     fetch(hook: typeof fetchHook) {
       fetchHook = hook
@@ -167,7 +168,7 @@ test("Python payload is quiet until use, shares first use, and drains before ret
   draining.resolve()
   assert.equal(await first, wasm)
   assert.equal(loads, 1)
-  assert.equal(state.fetched.length, data.size + 1)
+  assert.equal(state.fetched.length, 1)
   assert.equal(state.files.get("/Lib/empty.py")?.length, 0)
 })
 
@@ -185,7 +186,7 @@ test("identical borrowed files and modified files survive disposal, created unch
     "/Lib/empty.py",
     "/Lib/os.py",
   ])
-  assert.deepEqual(state.removed, ["/cross-build/wasm32-wasip1/pybuilddir.txt"])
+  assert.equal(state.removed.length, data.size - 2)
   assert.ok(state.entries.has("/Lib"))
   await assert.rejects(
     state.payload.load(async () => wasm),
@@ -214,110 +215,138 @@ for (const kind of ["foreign file", "directory", "symlink", "parent file", "pare
   })
 }
 
-const invalidManifests: Array<[string, unknown]> = [
-  [
-    "symlink metadata",
-    {
-      ...metadata,
-      files: metadata.files.map((file) => ({ ...file, kind: "symlink", target: "/foreign" })),
-    },
-  ],
-  ["source identity", { ...metadata, cpython: "foreign" }],
-  ["argv0", { ...metadata, argv0: "python" }],
-  ["format", { ...metadata, format: 2 }],
-  ["missing required marker", { ...metadata, files: metadata.files.slice(0, 1) }],
-  ["duplicate", { ...metadata, files: metadata.files.concat(metadata.files[0]!) }],
-  [
-    "traversal",
-    {
-      ...metadata,
-      files: metadata.files.concat({ ...metadata.files[0]!, path: "/Lib/../foreign" }),
-    },
-  ],
-  [
-    "unexpected root",
-    { ...metadata, files: metadata.files.concat({ ...metadata.files[0]!, path: "/bin/foreign" }) },
-  ],
-  [
-    "noncanonical",
-    { ...metadata, files: metadata.files.concat({ ...metadata.files[0]!, path: "/Lib//foreign" }) },
-  ],
-  [
-    "directory entry",
-    { ...metadata, files: metadata.files.concat({ ...metadata.files[0]!, path: "/Lib/dir/" }) },
-  ],
-  [
-    "bad hash",
-    {
-      ...metadata,
-      files: metadata.files.concat({ ...metadata.files[0]!, path: "/Lib/new.py", sha256: "123" }),
-    },
-  ],
-  [
-    "unsafe size",
-    {
-      ...metadata,
-      files: metadata.files.concat({ ...metadata.files[0]!, path: "/Lib/new.py", bytes: -1 }),
-    },
-  ],
-  [
-    "file as directory",
-    {
-      ...metadata,
-      files: metadata.files.concat({ ...metadata.files[0]!, path: "/Lib/os.py/child" }),
-    },
-  ],
-]
-for (const [name, value] of invalidManifests) {
-  test(`invalid manifest ${name} fails before any filesystem operation`, async (context) => {
-    const state = fixture(context)
-    state.manifest(value)
-    await assert.rejects(
-      state.payload.load(async () => wasm),
-      TypeError,
-    )
-    assert.equal(state.calls.length, 0)
-  })
-}
+test("only the two mount roots need lookup on an empty tree", async (context) => {
+  const state = fixture(context)
+  await state.payload.load(async () => wasm)
+  assert.deepEqual(
+    state.calls.filter((key) => key.startsWith("lookup:")),
+    ["lookup:/Lib", "lookup:/cross-build"],
+  )
+  assert.equal(state.calls.length, 2 + 3 + data.size + 1)
+})
 
-for (const mismatch of ["byte count", "hash"]) {
-  test(`${mismatch} mismatch fails before writes and a later attempt retries`, async (context) => {
-    const state = fixture(context)
-    state.manifest({
-      ...metadata,
-      files: metadata.files.map((file) => ({
-        ...file,
-        ...(mismatch === "hash" ? { sha256: "0".repeat(64) } : { bytes: file.bytes + 1 }),
-      })),
-    })
-    await assert.rejects(
-      state.payload.load(async () => wasm),
-      (error) => message(error).includes(`${mismatch} mismatch`),
-    )
-    assert.equal(state.calls.length, 0)
-    state.manifest(metadata)
-    await state.payload.load(async () => wasm)
-    assert.equal(state.files.size, data.size)
-  })
-}
+test("unsafe descriptor counts or identity are rejected before I/O", (context) => {
+  const state = fixture(context)
+  for (const override of [
+    { cpython: "bad" },
+    { argv0: "python" },
+    { compressedBytes: Infinity },
+    { payloadFiles: -1 },
+    { tarBytes: Number.MAX_SAFE_INTEGER + 1 },
+    { payloadBytes: 1.5 },
+  ])
+    assert.throws(() => createPythonPayload(state.runtime, { ...descriptor, ...override }))
+  assert.deepEqual(state.calls, [])
+})
 
-for (const failed of ["manifest", "file"]) {
-  test(`${failed} fetch failure is retryable and joined`, async (context) => {
-    const state = fixture(context)
-    state.fetch(async (url) => {
-      if (url.includes(failed === "manifest" ? "manifest.json" : "os.py"))
-        throw new Error("offline")
-    })
-    await assert.rejects(
-      state.payload.load(async () => wasm),
-      (error) => message(error).includes("offline"),
-    )
+test("archive response failures, truncation and digest mismatch abort the interpreter before mutation", async (context) => {
+  const state = fixture(context)
+  for (const response of [
+    new Response(null, { status: 404 }),
+    new Response(new Uint8Array(archive.subarray(1))),
+    new Response(new Uint8Array(archive.length)),
+  ]) {
+    state.fetch(async () => response)
+    const pending = Promise.withResolvers<Uint8Array>()
+    const signals: AbortSignal[] = []
+    const source = (signal: AbortSignal) => {
+      signals.push(signal)
+      signal.addEventListener("abort", () => pending.reject(signal.reason))
+      return pending.promise
+    }
+    await assert.rejects(state.payload.load(source), /fetch failed|byte count mismatch|SHA-256/)
+    assert.ok(signals[0]?.aborted)
     assert.equal(state.calls.length, 0)
-    state.fetch(async () => {})
-    await state.payload.load(async () => wasm)
-    assert.equal(state.files.size, data.size)
+  }
+  state.fetch(async () => {})
+  await state.payload.load(async () => wasm)
+})
+
+test("supplied shared views are snapshotted before hashing and inflation", async (context) => {
+  const state = fixture(context)
+  const bytes = new Uint8Array(new SharedArrayBuffer(archive.length + 10), 5, archive.length)
+  bytes.set(archive)
+  const payload = createPythonPayload(state.runtime, descriptor, { archive: bytes })
+  const loading = payload.load(async () => wasm)
+  bytes.fill(0)
+  await loading
+  assert.equal(state.files.size, data.size)
+  await payload.dispose()
+  const short = createPythonPayload(state.runtime, descriptor, {
+    archive: async () => bytes.subarray(1),
   })
-}
+  await assert.rejects(
+    short.load(async () => wasm),
+    /byte count/,
+  )
+})
+
+test("gzip completion, trailer and exact counts precede every filesystem call", async (context) => {
+  const state = fixture(context)
+  const broken = Buffer.from(archive)
+  broken[broken.length - 8] = broken[broken.length - 8]! ^ 1
+  const invalid: [Uint8Array, Partial<PythonStdlib>][] = [
+    [archive, { tarBytes: descriptor.tarBytes - 1 }],
+    [archive, { tarBytes: descriptor.tarBytes + 1 }],
+    [archive, { payloadFiles: descriptor.payloadFiles - 1 }],
+    [archive, { payloadBytes: descriptor.payloadBytes + 1 }],
+    [broken, {}],
+    [archive.subarray(0, -4), {}],
+  ]
+  for (const [bytes, override] of invalid) {
+    const payload = createPythonPayload(
+      state.runtime,
+      { ...descriptor, ...override, sha256: sha256(bytes), compressedBytes: bytes.length },
+      { archive: bytes },
+    )
+    await assert.rejects(payload.load(async () => wasm))
+    assert.deepEqual(state.calls, [])
+  }
+})
+
+test("large writes respect backpressure and settle on early tar errors", async (context) => {
+  const state = fixture(context)
+  const large = sampleArchive({ "Lib/data": randomBytes(1024 * 1024) })
+  const bad = createPythonPayload(
+    state.runtime,
+    { ...large.descriptor, payloadBytes: 1 },
+    { archive: large.archive },
+  )
+  await assert.rejects(
+    bad.load(async () => wasm),
+    /Excess Python payload/,
+  )
+  assert.deepEqual(state.calls, [])
+  const valid = createPythonPayload(state.runtime, large.descriptor, {
+    archive: async () => large.archive,
+  })
+  await valid.load(async () => wasm)
+  assert.equal(state.files.get("/Lib/data")?.length, 1024 * 1024)
+  await valid.dispose()
+})
+
+test("replacing an ancestor prevents even conditional removal through it", async (context) => {
+  const state = fixture(context)
+  await state.payload.load(async () => wasm)
+  state.entries.set("/Lib", { kind: "symlink", ino: 2, mtime: 0 })
+  await state.payload.dispose()
+  assert.ok(state.files.has("/Lib/os.py"))
+  assert.ok(!state.calls.some((call) => call.startsWith("remove:/Lib/")))
+})
+
+test("transient cleanup errors retain only unresolved files for retry", async (context) => {
+  const state = fixture(context)
+  await state.payload.load(async () => wasm)
+  state.failCleanup(true, false)
+  await assert.rejects(state.payload.dispose(), /cleanup/)
+  assert.equal(state.files.size, 2)
+  state.failCleanup(false, true)
+  await assert.rejects(state.payload.dispose(), /cleanup/)
+  assert.deepEqual(Array.from(state.files.keys()), ["/Lib/os.py"])
+  state.failCleanup(false, false)
+  await state.payload.dispose()
+  assert.equal(state.files.size, 0)
+})
 
 test("exclusive-create race preserves the winner and rolls back earlier created files", async (context) => {
   const state = fixture(context)
@@ -333,7 +362,7 @@ test("exclusive-create race preserves the winner and rolls back earlier created 
     /EEXIST/,
   )
   assert.deepEqual(Array.from(state.files), [[winner, encode("concurrent owner")]])
-  assert.equal(state.removed.length, 1)
+  assert.equal(state.removed.length, data.size - 1)
 })
 
 test("drain failure rolls back only unchanged attempt files and retries", async (context) => {
@@ -365,20 +394,17 @@ test("interpreter failure joins payload loading and rolls back its files", async
   await state.payload.load(async () => wasm)
 })
 
-test("declared file bytes stop an oversized stream before its remaining body", async (context) => {
+test("declared archive bytes stop an oversized stream before its remaining body", async (context) => {
   const state = fixture(context)
   let pulls = 0
   let cancelled = 0
-  state.fetch(async (url) => {
-    if (!url.endsWith("/os.py")) return
+  state.fetch(async () => {
     return new Response(
       new ReadableStream<Uint8Array>(
         {
           pull(controller) {
             pulls++
-            controller.enqueue(
-              new Uint8Array(pulls === 1 ? data.get("/Lib/os.py")!.length + 1 : 4096),
-            )
+            controller.enqueue(new Uint8Array(pulls === 1 ? archive.length + 1 : 4096))
             if (pulls === 2) controller.close()
           },
           cancel() {
@@ -401,129 +427,13 @@ test("declared file bytes stop an oversized stream before its remaining body", a
   assert.equal(state.files.size, data.size)
 })
 
-test("a failed file aborts its peers and leaves later manifest entries unfetched", async (context) => {
-  const state = fixture(context)
-  const allStarted = deferred()
-  const failed = deferred()
-  const primary = new Error("first download failed")
-  const extra = Array.from({ length: 9 }, (_, index) => ({
-    ...metadata.files[0]!,
-    path: `/Lib/extra-${index}.py`,
-    url: `https://assets.test/files/Lib/extra-${index}.py`,
-  }))
-  state.manifest({ ...metadata, files: metadata.files.concat(extra) })
-  let started = 0
-  const signals: AbortSignal[] = []
-  state.fetch(async (url, init) => {
-    if (url.endsWith("manifest.json")) return
-    if (++started === 8) allStarted.resolve()
-    if (init?.signal) signals.push(init.signal)
-    if (url.endsWith("/os.py")) {
-      await allStarted.promise
-      failed.resolve()
-      throw primary
-    }
-    const path = new URL(url).pathname.replace(/^\/files/, "")
-    const bytes = data.get(path) ?? data.get("/Lib/os.py")!
-    return new Response(
-      new ReadableStream<Uint8Array>(
-        {
-          async pull(controller) {
-            await failed.promise
-            await new Promise<void>((resolve) => setImmediate(resolve))
-            controller.enqueue(bytes)
-            controller.close()
-          },
-        },
-        { highWaterMark: 0 },
-      ),
-    )
-  })
-  let rejection: unknown
-  await assert.rejects(
-    state.payload.load(async () => wasm),
-    (error) => {
-      rejection = error
-      return message(error).includes(primary.message)
-    },
-  )
-  assert.equal(started, 8)
-  assert.equal(rejection, primary)
-  assert.equal(signals.length, 8)
-  assert.equal(
-    signals.every((signal) => signal.aborted && signal.reason === primary),
-    true,
-  )
-  assert.equal(state.calls.length, 0)
-})
-
-test("an unsafe declared aggregate fails before any payload download", async (context) => {
-  const state = fixture(context)
-  state.manifest({
-    ...metadata,
-    files: metadata.files.map((file) => ({ ...file, bytes: Number.MAX_SAFE_INTEGER })),
-  })
-  await assert.rejects(
-    state.payload.load(async () => wasm),
-    /aggregate byte count/,
-  )
-  assert.deepEqual(state.fetched, ["https://assets.test/manifest.json"])
-  assert.equal(state.calls.length, 0)
-})
-
-test("a same-turn hash mismatch stops peers before a ninth download", async (context) => {
-  const state = fixture(context)
-  const hash = await crypto.subtle.digest("SHA-256", new Uint8Array())
-  const emptyHash = createHash("sha256").update(new Uint8Array()).digest("hex")
-  const files = Array.from({ length: 12 }, (_, index) => ({
-    path: metadata.files[index]?.path ?? `/Lib/extra-${index}.py`,
-    url: `https://assets.test/files/empty-${index}`,
-    bytes: 0,
-    sha256: index === 0 ? "1".repeat(64) : emptyHash,
-  }))
-  state.manifest({ ...metadata, files })
-  state.fetch(async (url) => {
-    if (!url.endsWith("manifest.json")) return new Response(null)
-  })
-  const pending: PromiseWithResolvers<ArrayBuffer>[] = []
-  const release = () => {
-    for (const gate of pending) gate.resolve(hash)
-  }
-  context.mock.method(crypto.subtle, "digest", () => {
-    const gate = Promise.withResolvers<ArrayBuffer>()
-    pending.push(gate)
-    if (pending.length === 8) release()
-    if (pending.length > 8) gate.resolve(hash)
-    return gate.promise
-  })
-  await assert.rejects(
-    state.payload.load(async () => wasm),
-    /hash mismatch/,
-  )
-  assert.equal(state.fetched.length, 9)
-  assert.equal(state.calls.length, 0)
-})
-
 test("valid binary chunks use only their views and never collect a whole response", async (context) => {
   const state = fixture(context)
-  const expected = Uint8Array.of(0, 255, 128, 13, 10)
+  const expected = archive
   const backing = new Uint8Array(1024 * 1024).fill(99)
   const view = backing.subarray(100, 103)
   let offset = 0
-  state.manifest({
-    ...metadata,
-    files: metadata.files.map((file) =>
-      file.path === "/Lib/os.py"
-        ? {
-            ...file,
-            bytes: expected.length,
-            sha256: createHash("sha256").update(expected).digest("hex"),
-          }
-        : file,
-    ),
-  })
-  state.fetch(async (url) => {
-    if (!url.endsWith("/os.py")) return
+  state.fetch(async () => {
     const response = new Response(
       new ReadableStream<Uint8Array>(
         {
@@ -545,8 +455,8 @@ test("valid binary chunks use only their views and never collect a whole respons
   })
   await state.payload.load(async () => wasm)
   backing.fill(0)
-  assert.deepEqual(state.files.get("/Lib/os.py"), expected)
-  assert.equal(state.files.get("/Lib/os.py")?.buffer.byteLength, expected.length)
+  assert.deepEqual(state.files.get("/Lib/os.py"), data.get("/Lib/os.py"))
+  assert.equal(state.files.get("/Lib/os.py")?.buffer.byteLength, data.get("/Lib/os.py")!.length)
 })
 
 test("disposal aborts a pending body and joins its cancellation cleanup", async (context) => {
@@ -554,8 +464,7 @@ test("disposal aborts a pending body and joins its cancellation cleanup", async 
   const reading = deferred()
   const cancelling = deferred()
   const release = deferred()
-  state.fetch(async (url) => {
-    if (!url.endsWith("/os.py")) return
+  state.fetch(async () => {
     return new Response(
       new ReadableStream<Uint8Array>(
         {
@@ -593,13 +502,12 @@ test("disposal aborts a pending body and joins its cancellation cleanup", async 
 test("a body cleanup failure retains the primary mismatch before retry", async (context) => {
   const state = fixture(context)
   const cleanup = new Error("body cleanup failed")
-  state.fetch(async (url) => {
-    if (!url.endsWith("/os.py")) return
+  state.fetch(async () => {
     return new Response(
       new ReadableStream<Uint8Array>(
         {
           pull(controller) {
-            controller.enqueue(new Uint8Array(data.get("/Lib/os.py")!.length + 1))
+            controller.enqueue(new Uint8Array(archive.length + 1))
           },
           cancel() {
             throw cleanup
@@ -641,8 +549,7 @@ test("an asynchronous interpreter failure cancels a pending payload body", async
   const reading = deferred()
   const primary = new Error("interpreter failed during payload fetch")
   let cancelled = 0
-  state.fetch(async (url) => {
-    if (!url.endsWith("/os.py")) return
+  state.fetch(async () => {
     return new Response(
       new ReadableStream<Uint8Array>(
         {
@@ -672,14 +579,13 @@ test("cumulative streamed length is checked before copying an excess chunk", asy
   const state = fixture(context)
   let pulls = 0
   let cancelled = 0
-  state.fetch(async (url) => {
-    if (!url.endsWith("/os.py")) return
+  state.fetch(async () => {
     return new Response(
       new ReadableStream<Uint8Array>(
         {
           pull(controller) {
             pulls++
-            controller.enqueue(pulls === 1 ? data.get("/Lib/os.py")! : Uint8Array.of(1))
+            controller.enqueue(pulls === 1 ? archive : Uint8Array.of(1))
           },
           cancel() {
             cancelled++
@@ -762,7 +668,7 @@ test("disposal joins an admitted write and removes it before resolving", async (
   resume()
   await Promise.all([disposal, rejected])
   assert.equal(state.files.size, 0)
-  assert.equal(state.calls.filter((call) => call.startsWith("write:")).length, 1)
+  assert.equal(state.calls.filter((call) => call.startsWith("write:")).length, data.size)
 })
 
 test("runtime disposal stops pending preparation and prevents cleanup filesystem calls", async (context) => {
@@ -820,3 +726,46 @@ for (const kind of ["dir", "symlink"]) {
     assert.equal(state.removed.includes("/Lib/os.py"), false)
   })
 }
+
+test("aborting a pending gzip write settles both pumps and releases both locks", async () => {
+  const { inflate } = await import("../src/archive.ts")
+  const { Preparation } = await import("../src/preparation.ts")
+  const attempt = new Preparation()
+  const stream = new DecompressionStream("gzip")
+  const large = sampleArchive({ "Lib/data": randomBytes(1024 * 1024) })
+  const running = inflate(new Uint8Array(large.archive), large.descriptor, attempt, stream)
+  assert.ok(stream.writable.locked && stream.readable.locked)
+  attempt.stop(new Error("interrupted"))
+  await assert.rejects(running, /interrupted/)
+  assert.ok(!stream.writable.locked && !stream.readable.locked)
+})
+
+test("a larger existing file at an empty member is a collision", async (context) => {
+  const state = fixture(context)
+  state.files.set("/Lib/empty.py", encode("existing"))
+  await assert.rejects(
+    state.payload.load(async () => wasm),
+    /collision/,
+  )
+  assert.equal(state.files.size, 1)
+})
+
+test("a sibling failure joins late exclusive writes before rollback", async (context) => {
+  const state = fixture(context)
+  const release = deferred()
+  const stopped = deferred()
+  state.write(async (path) => {
+    if (path === "/Lib/os.py") throw new Error("write refused")
+    await release.promise
+  })
+  const loading = state.payload.load(async (signal) => {
+    signal.addEventListener("abort", stopped.resolve)
+    return wasm
+  })
+  await stopped.promise
+  assert.deepEqual(state.removed, [])
+  release.resolve()
+  await assert.rejects(loading, /write refused/)
+  assert.equal(state.removed.length, data.size - 1)
+  assert.equal(state.files.size, 0)
+})

@@ -1,3 +1,4 @@
+import { stagePythonPayload } from "../../packages/python/scripts/stdlib.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -6,13 +7,15 @@ import { dirname, resolve } from "node:path"
 import {
   compilePythonWasi,
   familyRecipe,
-  stagePythonPayload,
+  pythonStartupRouteId,
   withPythonWorkspace,
   type PythonExecute,
 } from "../../packages/python/scripts/build-python.ts"
 import { wasiBuildConfiguration, wasiSysrootCommand } from "../program-build-tools.ts"
 import { optimizeProgram, programCOptimizationFlags } from "../program-optimize.ts"
 
+import { linkedImports } from "../linked-imports.ts"
+import { verifyRouteType } from "../program-fork-wasm.ts"
 import { intrinsic, suspend } from "./guest.ts"
 
 export const program = { Dash: "dash", Python: "python" } as const
@@ -85,13 +88,38 @@ async function buildDash(work: string, output: string) {
   return resolve(cwd, "src/dash")
 }
 
+// Only this fixture links the continuation object. Keep the production contract exact.
+function verifyPythonFork(artifacts: readonly { wasmPath: string; routeId: string }[]) {
+  assert.equal(artifacts.length, 1)
+  const { wasmPath, routeId } = artifacts[0]!
+  assert.equal(routeId, pythonStartupRouteId)
+  const expected = linkedImports.get(`${routeId}/${program.Python}`)
+  assert.ok(expected)
+  const bytes = readFileSync(wasmPath)
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
+  const actual = imports.map((entry) => {
+    assert.equal(entry.kind, "function")
+    return entry.module + "." + entry.name
+  })
+  assert.deepEqual(
+    actual.sort(),
+    expected
+      .concat(["runtime_proc.fork_reserve", "runtime_proc.fork_resume", intrinsic + "." + suspend])
+      .sort(),
+  )
+  verifyRouteType(wasmPath, bytes)
+}
+
 async function compile(work: string, output: string, name: Program) {
   if (name === program.Dash) {
     const [command, args] = wasiSysrootCommand(familyRecipe)
     execFileSync(command, args, { stdio: "inherit" })
     return buildDash(work, output)
   }
-  const { guest, initialLib, host } = await compilePythonWasi(work, { execute: buildPython })
+  const { guest, initialLib, host } = await compilePythonWasi(work, {
+    execute: buildPython,
+    verifyInventory: verifyPythonFork,
+  })
   stagePythonPayload(initialLib, host, output)
   return guest
 }

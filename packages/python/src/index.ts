@@ -1,3 +1,4 @@
+import { stdlib } from "#stdlib"
 import {
   createPythonPayload,
   PYTHON_ARGV0,
@@ -43,29 +44,20 @@ export interface PythonProgram {
   dispose(): Promise<void>
 }
 
-async function interpreter(options: PythonOptions): Promise<Uint8Array> {
+async function interpreter(options: PythonOptions, signal: AbortSignal): Promise<Uint8Array> {
   if (options.source instanceof Uint8Array) return options.source
   if (options.source) return options.source()
   const url = new URL(
     options.wasmUrl ?? new URL("../assets/python.wasm", import.meta.url),
     globalThis.document?.baseURI ?? import.meta.url,
   )
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`Python interpreter fetch failed: ${url} (${response.status})`)
-  return new Uint8Array(await response.arrayBuffer())
-}
-
-function cachedLoad(load: () => Promise<Uint8Array>): () => Promise<Uint8Array> {
-  let pending: Promise<Uint8Array> | undefined
-  return () => {
-    if (pending) return pending
-    const attempt = load()
-    pending = attempt
-    void attempt.catch(() => {
-      if (pending === attempt) pending = undefined
-    })
-    return attempt
+  const response = await fetch(url, { signal })
+  if (!response.ok) {
+    const error = new Error(`Python interpreter fetch failed: ${url} (${response.status})`)
+    await response.body?.cancel(error).catch(() => {})
+    throw error
   }
+  return new Uint8Array(await response.arrayBuffer())
 }
 
 function preparedFor(options: PythonOptions): { readonly prepared?: PreparedReceipt } {
@@ -79,12 +71,12 @@ export function createPythonProgram(
   runtime: PythonRuntime,
   options: PythonOptions = {},
 ): PythonProgram {
-  const payload = createPythonPayload(runtime, options)
+  const payload = createPythonPayload(runtime, stdlib, options)
   return {
     name: "python",
     path: PYTHON_PATH,
     argv0: PYTHON_ARGV0,
-    source: cachedLoad(() => payload.load(() => interpreter(options))),
+    source: () => payload.load((signal) => interpreter(options, signal)),
     ...preparedFor(options),
     dispose: () => payload.dispose(),
   }

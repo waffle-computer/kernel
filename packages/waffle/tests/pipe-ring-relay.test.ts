@@ -1,3 +1,6 @@
+import { CellEventType, PipeRingEventType, type KernelEventSink } from "../vfs/worker/protocol.js"
+import { KernelEndpointHolds } from "../vfs/worker/kernel-endpoint-holds.js"
+import { PageRequests } from "../vfs/worker/page-request.js"
 import { expect, test } from "bun:test"
 import { PipeDirection } from "../core/slot-kind.js"
 import { PipeController, type PipeSharedHandle } from "../proc/pipes.js"
@@ -102,5 +105,52 @@ test("descriptions that name a mapped pipe share its mapping without another map
     expect(page.unmaps).toEqual([controller.sharedHandle().id])
   } finally {
     controller.dispose()
+  }
+})
+
+test("failed page answers refuse FIFO creation and let a later hold remap the same pipe", async () => {
+  const pipe = new PipeController({ capacity: 8 })
+  const unmapped: string[] = []
+  let maps = 0
+  const emit: KernelEventSink = (event) => {
+    if (event.type === PipeRingEventType.RELEASED) unmapped.push(event.pipeId)
+    if (event.type === PipeRingEventType.REQUEST && ++maps > 1) {
+      page.answered(event.request, { ok: true, value: pipe.sharedHandle() })
+      return
+    }
+    if ("request" in event)
+      page.answered(event.request, { ok: false, error: { message: "page refused" } })
+  }
+  const page = new PageRequests(() => emit)
+  const holds = new KernelEndpointHolds(
+    () => emit,
+    () => true,
+    page,
+  )
+  holds.serve()
+  try {
+    expect(await holds.fifoPipes()!.create(PID, 1n)).toBeUndefined()
+    expect(
+      await page.ask((request) => ({
+        type: CellEventType.REQUEST,
+        cellId: "lost",
+        installer: PID,
+        request,
+      })),
+    ).toBeUndefined()
+    const relay = await holds.server()
+    await expect(poll(relay, writerTarget(pipe, 2n, OWN_INSTALLER))).rejects.toMatchObject({
+      errno: Errno.ENOTSUP,
+    })
+    expect(relay.mapped).toBe(0)
+    holds.ended(2n)
+    expect(unmapped).toEqual([])
+    await poll(relay, writerTarget(pipe, 3n, OWN_INSTALLER))
+    expect(maps).toBe(2)
+    holds.ended(3n)
+    expect(unmapped).toEqual([pipe.sharedHandle().id])
+  } finally {
+    page.stop()
+    pipe.dispose()
   }
 })

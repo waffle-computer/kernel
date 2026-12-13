@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createRequire } from "node:module"
 import {
   mkdirSync,
   readdirSync,
@@ -46,23 +46,33 @@ function requiredFile(root: string, name: string, allowEmpty = false) {
   return bytes
 }
 
-function payloadFiles(root: string, path: string): string[] {
-  const manifest = record(JSON.parse(requiredFile(root, path).toString()))
-  assert.ok(Array.isArray(manifest.files))
-  return manifest.files.map((input: unknown) => {
-    const file = record(input)
-    assert.ok(typeof file.url === "string" && typeof file.sha256 === "string")
-    assert.equal(typeof file.bytes, "number")
-    const name = `${dirname(path)}/${file.url}`
-    const bytes = requiredFile(root, name, true)
-    assert.equal(bytes.length, file.bytes, `Payload size: ${name}`)
-    assert.equal(
-      createHash("sha256").update(bytes).digest("hex"),
-      file.sha256,
-      `Payload hash: ${name}`,
-    )
-    return name
-  })
+const pythonWasm = "assets/python.wasm"
+const retiredPayload = /^assets\/python-(?:files(?:\/|$)|stdlib\.json$)/
+
+function rejectRetiredPayload(paths: readonly string[]) {
+  for (const path of paths) assert.ok(!retiredPayload.test(path), `Retired Python payload: ${path}`)
+}
+
+function admitPython(root: string, files: readonly string[]) {
+  const python: typeof import("../packages/python/scripts/stdlib.ts") = createRequire(
+    import.meta.url,
+  )("../packages/python/scripts/stdlib.ts")
+  const directory = resolve(root, "assets")
+  rejectRetiredPayload(readdirSync(directory).map((name) => "assets/" + name))
+  for (const name of python.producerAssets.concat([
+    "python-build.json",
+    "python-program.json",
+    python.moduleName,
+  ]))
+    assert.ok(files.includes("assets/" + name), `Missing declared Python asset: ${name}`)
+  const producer = requiredFile(root, "assets/python-build.json")
+  const { descriptor } = python.assertPythonProducerReceipt(directory, producer, true)
+  assert.equal(
+    requiredFile(root, "assets/" + python.moduleName).toString(),
+    python.stdlibModule(descriptor),
+    "Python stdlib descriptor differs",
+  )
+  return producer
 }
 
 function isMissing(error: unknown) {
@@ -244,9 +254,13 @@ function admitProgram(
   const recipe = options.files
     ? undefined
     : record(JSON.parse(readFileSync(resolve(root, "package-artifacts.json"), "utf8")))
+  assert.ok(!recipe || !("payloadManifest" in recipe), "Retired payloadManifest field")
   const rawFiles = options.files ?? recipe?.files
   assert.ok(Array.isArray(rawFiles) && rawFiles.every((name) => typeof name === "string"))
   const files: string[] = Array.from(rawFiles)
+  const python =
+    files.some((name) => name.startsWith("assets/python")) || basename(root) === "python"
+  const original = python ? admitPython(root, files) : undefined
   const companions: string[] = []
   const boundSymbols = new Set<string>()
   for (const name of files) {
@@ -256,8 +270,7 @@ function admitProgram(
     assertNoRetiredRuntimeFsImports(name, new WebAssembly.Module(bytes))
     const sidecar = name.replace(/\.wasm$/, "-program.json")
     assert.ok(files.includes(sidecar), `Missing declared program derivation: ${sidecar}`)
-    const producer =
-      name === "assets/python.wasm" ? requiredFile(root, "assets/python-build.json") : undefined
+    const producer = name === pythonWasm ? original : undefined
     const receipt = record(JSON.parse(requiredFile(root, sidecar).toString()))
     const symbols = admitProgramSymbols(root, files, name, receipt, (symbolBytes) =>
       validateProgramDerivation(receipt, bytes, producer, symbolBytes, wafflifyPreparation),
@@ -277,19 +290,14 @@ function admitProgram(
       admitProgramPackage(resolve(root, "..", name), { requireCompanions })
     }
   }
-  const admitted = files.concat(companions)
-  if (recipe?.payloadManifest === undefined) return { files: admitted, symbols: boundSymbols }
-  assert.ok(typeof recipe.payloadManifest === "string")
-  // A payload hash is not a symbol derivation; only a receipt binds a sidecar.
-  const payload = payloadFiles(root, recipe.payloadManifest)
-  assertSymbolsBound(payload, boundSymbols)
-  return { files: admitted.concat(payload), symbols: boundSymbols }
+  return { files: files.concat(companions), symbols: boundSymbols }
 }
 
 /** Check the actual archive, including files removed by package files/ignore rules. */
 export function verifyProgramTarball(root: string, archive: string): void {
   const { files, symbols } = admitProgram(root)
   const members = packedMembers(archive)
+  rejectRetiredPayload(members)
   assertPackedSymbols(archive, symbols, members)
   assertPackedWasiLibcNotice(archive, members)
   if (!files.length) return
@@ -299,7 +307,6 @@ export function verifyProgramTarball(root: string, archive: string): void {
   try {
     const list = resolve(scratch, "members")
     writeFileSync(list, files.map((name) => `package/${name}`).join("\0") + "\0")
-    // Extract requested files once; Python has thousands of payload entries.
     execFileSync("tar", ["-xf", archive, "-C", scratch, "--null", "-T", list], { stdio: "pipe" })
     for (const name of files) {
       const packed = localPath(resolve(scratch, "package"), name)

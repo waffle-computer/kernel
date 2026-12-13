@@ -8,7 +8,10 @@
  */
 import { SharedFilesystem } from "../../browser/shared-fs.js"
 import type { ExtentDisk } from "../../vfs/diskfs/disk.js"
-import { configureRuntimeOpfsHandleBudget } from "../../vfs/diskfs/opfs-disk.js"
+import {
+  configureRuntimeOpfsHandleBudget,
+  runtimeOpfsIoHost,
+} from "../../vfs/worker/opfs-io-host.js"
 import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
 import {
@@ -70,9 +73,13 @@ class PageWorker {
   removeEventListener(type: string, listener: (event: Event) => void): void {
     this.listeners.get(type)?.delete(listener)
   }
-  postMessage(message: { readonly type?: string; readonly port?: MessagePort }): void {
+  postMessage(message: {
+    readonly type?: string
+    readonly port?: MessagePort
+    readonly trims?: MessagePort
+  }): void {
     if (message.type !== "attach-port" || !message.port) return
-    const engine = attachOpfsIoWorkerPort(message.port)
+    const engine = attachOpfsIoWorkerPort(message.port, message.trims)
     const handle = engine.handle.bind(engine)
     engine.handle = (request) => {
       if (request.kind === "publish-root") this.commits++
@@ -169,10 +176,8 @@ async function probeLostWhileStartupWaits() {
     () => new Promise<void>((resolve) => (letGo = resolve)),
   )
   const kernel = new Kernel()
-  const init = kernel.kernel.handleRequest({
-    id: 1,
-    type: "init",
-    config: {
+  const { client, ready } = VfsWorkerHostClient.create(
+    {
       onBusy: "wait",
       mounts: [
         { at: "/", type: "diskfs", workspace: "startup-root-ws", backend: "opfs" },
@@ -185,22 +190,20 @@ async function probeLostWhileStartupWaits() {
         },
       ],
     },
-  })
+    { worker: kernel as unknown as Worker },
+  )
   const deadline = Date.now() + 2_000
   const waiting = () => locks.requested.filter((name) => name.endsWith(busy)).length >= 2
   while (!waiting() && Date.now() < deadline) await Bun.sleep(5)
   PageWorker.io.at(-1)!.fail()
-  const settled = await Promise.race([
-    init.then(({ response }) => (response.ok ? "ok" : (response.errno ?? response.message))),
-    Bun.sleep(1_000).then(() => "pending"),
-  ])
+  const settled = await Promise.race([outcome(ready), Bun.sleep(1_000).then(() => "pending")])
   const released = Date.now() + 1_000
   while (locks.held("waffle-diskfs-lock-startup-root-ws") && Date.now() < released) {
     await Bun.sleep(5)
   }
   const seen = { settled, rootLeaseHeld: locks.held("waffle-diskfs-lock-startup-root-ws") }
   letGo()
-  await kernel.kernel.handleRequest({ id: 2, type: "dispose" }).catch(() => {})
+  await client.dispose().catch(() => {})
   return seen
 }
 
@@ -229,7 +232,10 @@ async function probeUnmountCloseError() {
       throw new VfsErrnoError(Errno.EIO, "OPFS disk close failed")
     }
     const heldBefore = locks.held(lock)
+    const stopped = Promise.withResolvers<void>()
+    PageWorker.io[0]!.onTerminate = stopped.resolve
     const result = await outcome(client.mounts.unmount(mount.id))
+    await stopped.promise
     return {
       heldBefore,
       result,
@@ -455,6 +461,7 @@ async function probeDetachedClose() {
     storage: "opfs",
     name: healthy,
     worker: () => kernel as unknown as Worker,
+    opfsIo: () => new PageWorker("fixture", { name: "waffle-opfs-io" }) as unknown as Worker,
   })
   await fs.ready()
   // Leave the acknowledged write pending until the test explicitly flushes it.
@@ -661,34 +668,43 @@ async function probeLossWhileRetiring(mode: "after-deadline" | "mid-close" | "la
 }
 
 /**
- * With a 16-handle runtime budget that the page-owned root fills, unmount the root while its I/O
+ * With a 2-handle runtime budget that the page-owned root fills, unmount the root while its I/O
  * Worker never answers close, and hold the kernel's "retire" request. Either the close times out
  * (the Worker may still hold every handle) or the Worker is lost (the page stops it and confirms).
  * A second OPFS workspace may spend the root's reservation only once the old Worker is retired.
  */
 async function probeCloseHandleBudget(mode: "timeout" | "lost") {
-  configureRuntimeOpfsHandleBudget(16)
+  configureRuntimeOpfsHandleBudget(2)
   const name = `opfs-close-budget-${mode}`
-  const fs = new SharedFilesystem({ storage: "opfs", name, worker: "./kernel-worker.js" })
+  const CatalogKernel = kernelWorkerClass({
+    host: {
+      lockDisk: async (workspace, spec, config, signal) => {
+        const { lockEligibleDisk } = await import("../../vfs/worker/disk-open.js")
+        return lockEligibleDisk(
+          workspace,
+          { ...spec, catalog: false, backend: "opfs" },
+          config,
+          signal,
+        )
+      },
+    },
+  })
+  const fs = new SharedFilesystem({
+    storage: "opfs",
+    name,
+    worker: () => new CatalogKernel() as unknown as Worker,
+    opfsIo: () => new PageWorker("fixture", { name: "waffle-opfs-io" }) as unknown as Worker,
+  })
   await fs.ready()
-  const kernel = (Reflect.get(fs, "kernelWorker") as InstanceType<typeof Kernel>).kernel
-  const [mounted] = Reflect.get(kernel, "mountedDisks") as { driver: object }[]
-  const budget = Reflect.get(Reflect.get(mounted!.driver, "disk"), "runtimeHandleBudget") as {
-    readonly reservedHandles: number
-  }
-  // Workspaces the catalog issues are IndexedDB; the kernel mounts an uncatalogued OPFS one.
+  const budget = runtimeOpfsIoHost
   const mountSecond = (at: string) =>
     outcome(
-      Reflect.apply(Reflect.get(kernel, "mountDiskfs"), kernel, [
-        {
-          at,
-          type: "diskfs",
-          workspace: `${name}-second`,
-          backend: "opfs",
-          createMountPoint: true,
-        },
-        Reflect.get(kernel, "config"),
-      ]),
+      fs.mounts.mount({
+        at,
+        type: "diskfs",
+        workspace: `${name}-second`,
+        createMountPoint: true,
+      }),
     )
   const [root, ...support] = fs.mounts.list()
   for (const mount of support.toReversed()) await fs.mounts.unmount(mount.id)

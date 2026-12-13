@@ -1,3 +1,4 @@
+import { producerFixture } from "../tests/stdlib-fixture.ts"
 import { linkedImports } from "../../../tools/linked-imports.ts"
 import {
   RUNTIME_PROC_SIGNATURES,
@@ -155,6 +156,7 @@ function fixture(context: TestContext) {
   put("host/build/lib.wasi-wasm32-3.15/_sysconfig_vars__wasi_wasm32.json", '{"MACHDEP":"wasi"}')
   put("host/build/lib.wasi-wasm32-3.15/build-details.json", '{"source":"actual-generated-file"}')
   const output = resolve(directory, "artifact")
+  mkdirSync(output)
   stagePythonPayload(resolve(directory, "initial-Lib"), resolve(directory, "host"), output)
   return { directory, output, put }
 }
@@ -278,31 +280,20 @@ test("official build stages link shared waffle-process.o and waffle-sockets.o, u
   ])
 })
 
-test("full initial Lib and actual generated tree are staged with relocatable URLs and byte hashes", (context) => {
+test("archive includes empty files and the original library, wheel, marker and generated tree", (context) => {
   const { directory, output } = fixture(context)
-  const manifest = validatePythonPayload(output)
-  assert.equal(manifest.cpython, pythonSource.revision)
-  assert.equal(manifest.argv0, pythonSource.argv0)
-  assert.equal(manifest.files.length, 7)
-  const empty = manifest.files.find((file) => file.path === "/Lib/empty.py")
-  assert.deepEqual(empty, {
-    path: "/Lib/empty.py",
-    url: "python-files/Lib/empty.py",
-    bytes: 0,
-    sha256: sha256(""),
-  })
-  for (const file of manifest.files) {
-    const bytes = readFileSync(resolve(output, file.url))
-    assert.equal(file.bytes, bytes.length)
-    assert.equal(file.sha256, sha256(bytes))
+  const { files, descriptor } = validatePythonPayload(output)
+  assert.equal(descriptor.payloadFiles, 7)
+  assert.equal(files.get("Lib/empty.py")?.length, 0)
+  for (const [path, bytes] of files) {
+    const original = path
+      .replace(/^Lib\//, "initial-Lib/")
+      .replace(/^cross-build\/wasm32-wasip1\//, "host/")
+    assert.equal(sha256(bytes), sha256(readFileSync(resolve(directory, original))))
   }
-  assert.equal(
-    readFileSync(resolve(output, "python-files/cross-build/wasm32-wasip1/pybuilddir.txt"), "utf8"),
-    readFileSync(resolve(directory, "host/pybuilddir.txt"), "utf8"),
-  )
 })
 
-test("missing or redirected generated sysconfig files fail before a manifest can be published", (context) => {
+test("missing or redirected generated sysconfig files fail before an archive can be published", (context) => {
   const { directory, put } = fixture(context)
   put("host/pybuilddir.txt", "../../outside")
   assert.throws(
@@ -327,36 +318,14 @@ test("missing or redirected generated sysconfig files fail before a manifest can
   )
 })
 
-test("payload validation rejects changed bytes, extra files, traversal and symbolic links", (context) => {
-  const { directory, output, put } = fixture(context)
-  put("artifact/python-files/Lib/os.py", "foreign bytes")
-  assert.throws(() => validatePythonPayload(output), /\/Lib\/os.py/)
-  put("artifact/python-files/Lib/os.py", "# source os\n")
-  put("artifact/python-files/Lib/extra.py", "unexpected")
-  assert.throws(() => validatePythonPayload(output), /tree differs/)
-  rmSync(resolve(output, "python-files/Lib/extra.py"))
-  symlinkSync(
-    resolve(directory, "initial-Lib/os.py"),
-    resolve(output, "python-files/Lib/linked.py"),
+test("the producer refuses symbolic links in the initial library", (context) => {
+  const { directory } = fixture(context)
+  const lib = resolve(directory, "initial-Lib")
+  symlinkSync(resolve(lib, "os.py"), resolve(lib, "linked.py"))
+  assert.throws(
+    () => stagePythonPayload(lib, resolve(directory, "host"), resolve(directory, "bad")),
+    /Not a regular file/,
   )
-  assert.throws(() => validatePythonPayload(output), /Not a regular file/)
-  rmSync(resolve(output, "python-files/Lib/linked.py"))
-  const manifest = validatePythonPayload(output)
-  put(
-    "artifact/python-stdlib.json",
-    JSON.stringify({
-      ...manifest,
-      files: manifest.files.concat([
-        {
-          path: "/Lib/../outside",
-          url: "python-files/Lib/../outside",
-          bytes: 0,
-          sha256: sha256(""),
-        },
-      ]),
-    }),
-  )
-  assert.throws(() => validatePythonPayload(output))
 })
 
 function createDisassemblerStub(context: TestContext): string {
@@ -395,22 +364,8 @@ test("a validated artifact stages without building and rejects legacy or altered
   const { directory, output, put } = fixture(context)
   const sdk = resolveTestSdk(context)
   const interpreter = profileFixture()
-  put("artifact/python.wasm", interpreter)
-  put("artifact/python.NOTICES.txt", "license text")
-  put("artifact/python-licenses.json", "{}")
-  const assets = Object.fromEntries(
-    ["python.wasm", "python-stdlib.json", "python.NOTICES.txt", "python-licenses.json"].map(
-      (name) => [name, sha256(readFileSync(resolve(output, name)))],
-    ),
-  )
-  const receipt = {
-    cpython: pythonSource.revision,
-    waffle: "d0c5f8a1a9a6723c2f9fccf5df8544b8aad84a00",
-    appliedPatches: [],
-    startupRouteId: pythonStartupRouteId,
-    profile: "shared",
-    assets,
-  }
+  const receipt = producerFixture(output, interpreter)
+  const { assets } = receipt
   put("artifact/python-build.json", JSON.stringify(receipt))
   const staged = resolve(directory, "staged")
   stagePythonArtifact(output, staged, sdk)
@@ -418,7 +373,11 @@ test("a validated artifact stages without building and rejects legacy or altered
   const published = stagedProgramFiles("python", pythonStagingOptions)
   assert.deepEqual(
     regularFiles(staged),
-    Array.from(new Set(regularFiles(output).concat(published, ["wasi-libc.NOTICES.txt"]))).sort(),
+    Array.from(
+      new Set(
+        regularFiles(output).concat(published, ["wasi-libc.NOTICES.txt", "python-stdlib.ts"]),
+      ),
+    ).sort(),
   )
   const finalBytes = readFileSync(resolve(staged, "python.wasm"))
   assert.ok(WebAssembly.validate(finalBytes))
@@ -446,7 +405,11 @@ test("a validated artifact stages without building and rejects legacy or altered
   put("artifact/python.wasm", preNetwork)
   put(
     "artifact/python-build.json",
-    JSON.stringify({ ...receipt, assets: { ...assets, "python.wasm": sha256(preNetwork) } }),
+    JSON.stringify({
+      ...receipt,
+      interpreterBytes: preNetwork.length,
+      assets: { ...assets, "python.wasm": sha256(preNetwork) },
+    }),
   )
   assert.throws(
     () => stagePythonArtifact(output, resolve(directory, "pre-network"), sdk),
@@ -462,9 +425,9 @@ test("a validated artifact stages without building and rejects legacy or altered
   )
   assert.throws(
     () => stagePythonArtifact(output, resolve(directory, "stale-startup"), sdk),
-    /Legacy Python PWD startup patch/,
+    /Legacy CPython PWD startup patch/,
   )
-  put("artifact/python.wasm", cappedWasiFixture)
+  put("artifact/python-build.json", JSON.stringify(producerFixture(output, cappedWasiFixture)))
   assert.throws(
     () => stagePythonArtifact(output, resolve(directory, "missing-shared-cwd"), sdk),
     /missing required import runtime_proc\.process_id/,

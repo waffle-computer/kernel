@@ -35,7 +35,10 @@ try {
       2,
     ),
   )
-  execFileSync("bun", ["install", "--ignore-scripts"], { cwd: consumer, stdio: "inherit" })
+  execFileSync("bun", ["install", "--linker=hoisted", "--ignore-scripts"], {
+    cwd: consumer,
+    stdio: "inherit",
+  })
   const built = await Bun.build({
     entrypoints: [resolve(root, "tools/optional-packed-app.ts")],
     target: "bun",

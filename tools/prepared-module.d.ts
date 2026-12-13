@@ -3,3 +3,6 @@
 declare module "#prepared/*" {
   export const prepared: import("@waffle-os/runtime/programs").PreparedReceipt
 }
+declare module "#stdlib" {
+  export const stdlib: import("../packages/python/src/stdlib-tar.ts").PythonStdlib
+}

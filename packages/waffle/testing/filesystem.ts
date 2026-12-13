@@ -5,9 +5,9 @@
  * the runtime or the kernel Worker imports this module.
  */
 import type { SharedFilesystem } from "../browser/shared-fs.js"
-import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
+import { memoryDisks } from "./memory-disks.js"
 import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
-import { VfsKernelWorkerHost, type OpenedDisk } from "../vfs/worker/kernel-worker.js"
+import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import type { KernelWorkerMountConfig, KernelWorkerRequest } from "../vfs/worker/protocol.js"
 
 export interface TestFilesystemOptions {
@@ -33,13 +33,6 @@ export interface TestFilesystem extends Pick<SharedFilesystem, "root" | "sync" |
 
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 
-/** The production kernel host, with each diskfs volume on an in-memory disk instead of IndexedDB. */
-class InMemoryDiskKernelHost extends VfsKernelWorkerHost {
-  protected override async openIndexedDbDisk(): Promise<OpenedDisk> {
-    return { disk: new FaultingMemoryDisk(), close: async () => {} }
-  }
-}
-
 function rootMount(options: TestFilesystemOptions): KernelWorkerMountConfig {
   if (options.storage !== "disk") return { at: "/", type: "tmpfs", rootMode: 0o755 }
   // A unique workspace keeps concurrent fixtures out of each other's takeover channel.
@@ -51,7 +44,7 @@ function rootMount(options: TestFilesystemOptions): KernelWorkerMountConfig {
  * port's listener is cleared nothing reaches it, even while the caller still holds the fixture.
  */
 function serveKernel(port: MessagePort): void {
-  const kernel = new InMemoryDiskKernelHost((event) => port.postMessage(event))
+  const kernel = new VfsKernelWorkerHost((event) => port.postMessage(event), memoryDisks())
   port.onmessage = (event: MessageEvent) => {
     void kernel.handleRequest(event.data as KernelWorkerRequest).then(({ response, transfer }) => {
       port.postMessage(response, transfer ?? [])

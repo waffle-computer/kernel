@@ -3802,6 +3802,8 @@ test("Python's browser gates run in browser-webkit on every CPython build or net
     "tools/program-wasi-command.ts",
   ])
   expect(closure).toContain("packages/python/scripts/build-python.ts")
+  expect(closure).toContain("packages/python/scripts/stdlib.ts")
+  expect(closure).toContain("packages/python/src/stdlib-tar.ts")
   expect(closure).toContain("tools/program-preparation.ts")
   expect(closure).toContain("packages/waffle/memory/wasm-format.ts")
   expect(closure).toContain("packages/waffle/proc/control.ts")
@@ -3824,7 +3826,7 @@ test("Python's browser gates run in browser-webkit on every CPython build or net
   const env = record(workflow.env)
   for (const name of workflowPins) expect(typeof env[name], name).toBe("string")
   expect(key).toStartWith(
-    "python-test-assets-v2-${{ runner.os }}-${{ runner.arch }}-sdk-${{ env.WASI_SDK_SHA256 }}-node-${{ env.NODE_VERSION }}-driver-${{ env.PYTHON_DRIVER_SHA256 }}-${{ hashFiles(",
+    "python-test-assets-v3-${{ runner.os }}-${{ runner.arch }}-sdk-${{ env.WASI_SDK_SHA256 }}-node-${{ env.NODE_VERSION }}-driver-${{ env.PYTHON_DRIVER_SHA256 }}-${{ hashFiles(",
   )
   const rawCi = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8")
   for (const name of workflowPins) expect(rawCi.split(String(env[name])).length - 1, name).toBe(1)

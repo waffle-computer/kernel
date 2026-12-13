@@ -22,7 +22,7 @@ try {
   const python = await qualifyPython(runtime, {
     workerUrl: new URL(import.meta.resolve("@waffle-os/runtime/workers/preview1")),
     wasmUrl: new URL("../assets/python.wasm", pythonEntry),
-    payloadUrl: new URL("../assets/python-stdlib.json", pythonEntry),
+    archiveUrl: new URL("../assets/python-stdlib.tgz", pythonEntry),
   })
   const git = await installGit(runtime)
   try {

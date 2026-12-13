@@ -11,7 +11,7 @@ const outcome = await runNetworkCases(
   {
     workerUrl: preview1WorkerUrl,
     wasmUrl: new URL("/assets/python.wasm", gate.server.origin),
-    payloadUrl: new URL("/assets/python-stdlib.json", gate.server.origin),
+    archiveUrl: new URL("/assets/python-stdlib.tgz", gate.server.origin),
   },
   gate.dns,
   gate.udp,

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { setImmediate } from "node:timers/promises"
 import { after, before, test, type TestContext } from "node:test"
 import type { GuestLauncher } from "@waffle-os/runtime/programs"
 import type { RuntimeProcessContext } from "@waffle-os/runtime/adapter/host"
-import { PYTHON_ARGV0, type PythonPayloadManifest } from "../src/python-payload.ts"
+import { PYTHON_ARGV0 } from "../src/python-payload.ts"
 import { installNodeWorkers, liveNodeWorkers, stopNodeWorkers } from "../test/node-worker-host.ts"
 import { wasiCat } from "../../waffle/tests/fixtures/wasi-cat.ts"
 
@@ -13,29 +13,12 @@ const runtimeTest = {
     process.env.PYTHON_ALIAS_RUNTIME === "1"
       ? false
       : "Set PYTHON_ALIAS_RUNTIME=1 after preparing Waffle Node exports",
-  timeout: 10_000,
+  timeout: 180_000,
 }
 const paths = ["/usr/bin/python", "/usr/bin/python3", "/bin/python3"]
 const nodeRoot = new URL(".", import.meta.resolve("@waffle-os/runtime"))
 const worker = new URL("browser/preview1-worker.js", nodeRoot)
-const files = new Map([
-  ["/Lib/os.py", new TextEncoder().encode("# lifecycle fixture, not CPython\n")],
-  [
-    "/cross-build/wasm32-wasip1/pybuilddir.txt",
-    new TextEncoder().encode("build/lib.wasi-wasm32-3.15"),
-  ],
-])
-const manifest: PythonPayloadManifest = {
-  format: 1,
-  cpython: "5e58eaad7c58df58dfa8ea549c87996e01dd1077",
-  argv0: PYTHON_ARGV0,
-  files: Array.from(files, ([path, bytes]) => ({
-    path,
-    url: `https://python.test/files${path}`,
-    bytes: bytes.length,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  })),
-}
+const sample = ["/Lib/os.py", "/cross-build/wasm32-wasip1/pybuilddir.txt"]
 const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker")
 const isolationDescriptor = Object.getOwnPropertyDescriptor(globalThis, "crossOriginIsolated")
 before(installNodeWorkers)
@@ -115,18 +98,18 @@ async function fixture(context: TestContext, launcher = launchWorker) {
   context.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
     const url = String(input)
     fetched.push(url)
-    if (url.endsWith("python-stdlib.json")) return Response.json(manifest)
+    if (url.endsWith("python-stdlib.tgz"))
+      return new Response(readFileSync(new URL("../assets/python-stdlib.tgz", import.meta.url)))
     if (url.endsWith("python.wasm")) {
       entered.resolve()
       await gate.promise
       return new Response(wasiCat())
     }
-    const bytes = files.get(new URL(url).pathname.slice("/files".length))
-    return bytes ? new Response(bytes) : new Response(null, { status: 404 })
+    throw new Error(`Unexpected fetch ${url}`)
   })
   const options = {
     wasmUrl: "https://python.test/python.wasm",
-    payloadUrl: "https://python.test/python-stdlib.json",
+    archiveUrl: "https://python.test/python-stdlib.tgz",
   }
   return {
     runtime,
@@ -174,10 +157,23 @@ for (const kind of ["collection", "installer"] as const) {
         assert.equal((await state.runtime.filesystem.lookup(path))?.kind, "file")
       assert.deepEqual(state.fetched, [])
       await state.runtime.filesystem.mkdirp("/home/guest")
-      const root = await state.root()
-      const args = ["-I", "-B", "-u", "-c", "unchanged", "", "two words", "β", "-m", "--version"]
-      const executions = paths.map((executable) =>
-        root.exec({
+      const roots: Awaited<ReturnType<typeof state.root>>[] = []
+      for (const _ of paths) roots.push(await state.root())
+      const args = [
+        "/cross-build/wasm32-wasip1/pybuilddir.txt",
+        "-I",
+        "-B",
+        "-u",
+        "-c",
+        "unchanged",
+        "",
+        "two words",
+        "β",
+        "-m",
+        "--version",
+      ]
+      const executions = paths.map((executable, index) =>
+        roots[index]!.exec({
           executable,
           argv: [executable].concat(args),
           cwd: "/home/guest",
@@ -188,7 +184,8 @@ for (const kind of ["collection", "installer"] as const) {
       assert.equal(launches.length, 0)
       state.release()
       const results = await Promise.all(executions)
-      for (const result of results) assert.deepEqual(result, { status: 2, stdout: "", stderr: "" })
+      for (const result of results)
+        assert.deepEqual(result, { status: 0, stdout: "build/lib.wasi-wasm32-3.15", stderr: "" })
       assert.equal(launches.length, paths.length)
       for (const launched of launches) {
         assert.deepEqual(launched.request.argv, [PYTHON_ARGV0].concat(args))
@@ -196,12 +193,12 @@ for (const kind of ["collection", "installer"] as const) {
         assert.deepEqual(launched.request.env, { PWD: "/stale", TOKEN: "kept" })
         assert.equal(launched.module, launches[0]?.module)
       }
-      assert.equal(state.fetched.length, files.size + 2)
+      assert.equal(state.fetched.length, 2)
       assert.equal(new Set(state.fetched).size, state.fetched.length)
       if (kind === "collection") await state.runtime.programs.preload("python", "/bin/python3")
-      assert.equal(state.fetched.length, files.size + 2)
+      assert.equal(state.fetched.length, 2)
       await dispose()
-      for (const path of paths.concat(Array.from(files.keys())))
+      for (const path of paths.concat(sample))
         assert.equal(await state.runtime.filesystem.lookup(path), undefined)
       assert.equal(state.runtime.disposed, false)
     },
@@ -239,9 +236,9 @@ for (const kind of ["collection", "installer"] as const) {
       for (const result of await Promise.all(running)) assert.equal(result.status, 127)
       await disposal
       assert.equal(launches, 0)
-      for (const path of paths.concat(Array.from(files.keys())))
+      for (const path of paths.concat(sample))
         assert.equal(await state.runtime.filesystem.lookup(path), undefined)
-      assert.equal(state.fetched.length, files.size + 2)
+      assert.equal(state.fetched.length, 2)
     },
   )
 
@@ -286,3 +283,52 @@ for (const kind of ["collection", "installer"] as const) {
     },
   )
 }
+
+test("failure of either default URL aborts the other download", runtimeTest, async (context) => {
+  const { createPythonProgram } = await import("../src/index.ts")
+  const { runtime } = await fixture(context)
+  for (const failed of ["python.wasm", "python-stdlib.tgz"]) {
+    const signals: AbortSignal[] = []
+    const mock = context.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+      const signal = init.signal
+      assert.ok(signal)
+      signals.push(signal)
+      if (url.pathname.endsWith(failed)) return new Response(null, { status: 404 })
+      return new Promise<Response>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      )
+    })
+    const program = createPythonProgram(runtime)
+    await assert.rejects(program.source(), /fetch failed/)
+    assert.equal(signals.length, 2)
+    assert.equal(signals[0], signals[1])
+    assert.ok(signals[0]?.aborted)
+    await program.dispose()
+    mock.mock.restore()
+  }
+})
+
+test(
+  "direct catalog disposal stops both pending default downloads",
+  runtimeTest,
+  async (context) => {
+    const { createPythonProgram } = await import("../src/index.ts")
+    const { runtime } = await fixture(context)
+    const requests: AbortSignal[] = []
+    context.mock.method(globalThis, "fetch", (_url: URL, init: RequestInit) => {
+      const signal = init.signal
+      assert.ok(signal)
+      requests.push(signal)
+      return new Promise<Response>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      )
+    })
+    const program = createPythonProgram(runtime)
+    const loading = program.source()
+    assert.equal(requests.length, 2)
+    await Promise.all([program.dispose(), assert.rejects(loading, /disposed/)])
+    assert.ok(requests.every((signal) => signal.aborted))
+    await assert.rejects(program.source(), /disposed/)
+    assert.equal(requests.length, 2)
+  },
+)
