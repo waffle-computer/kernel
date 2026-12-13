@@ -6,6 +6,10 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { BrowserProcessBroker } from "../../packages/waffle/browser/process-broker.ts"
 import { ErrnoName } from "../../packages/waffle/core/control/errno-name.ts"
+import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
+import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
+import { loadWafflify } from "../../packages/waffle/interrupt/wafflify.ts"
+import { WasmForkImport } from "../../packages/waffle/memory/wasm-format.ts"
 import { Signal } from "../../packages/waffle/proc/types.ts"
 import { runCommandCwdIntegration } from "../../packages/waffle/tests/fixtures/command-cwd-integration.ts"
 import { loadWafflifyPreparation, stripWasmNames } from "../program-build-tools.ts"
@@ -17,6 +21,7 @@ const args = ["", "café"]
 const options = { cwd: "/work", env: { PWD: "/forged" } }
 const command = "/bin/unix"
 const ok = { kind: "exited", code: 0 }
+const forkImports = new Set<string>(Object.values(WasmForkImport))
 
 async function testPrivateCommand(guestBytes: Uint8Array<ArrayBuffer>) {
   await withCommand(command, guestBytes, async (runtime) => {
@@ -59,6 +64,8 @@ async function testStartup(guestBytes: Uint8Array<ArrayBuffer>) {
 function verifyPrivateImports(bytes: Uint8Array<ArrayBuffer>) {
   for (const entry of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
     assert.ok(!["runtime_net", "env", "wasi"].includes(entry.module), entry.name)
+    assert.notEqual(entry.module, ContinuationAbi.imports.intrinsic_module)
+    assert.ok(!forkImports.has(entry.name), entry.name)
     assert.doesNotMatch(entry.name, /_Unwind_|__wbindgen/)
   }
 }
@@ -103,6 +110,24 @@ async function testProcesses(bytes: Uint8Array<ArrayBuffer>) {
   ])
 }
 
+async function testFork(raw: Uint8Array<ArrayBuffer>) {
+  const transform = await loadWafflify()
+  const { bytes, receipt } = transform(stripWasmNames(raw), InterruptProfile.Ordinary)
+  expect(receipt.fork).toBe(ContinuationAbi.fork_profile)
+  const path = "/bin/fork"
+  await withCommand(
+    path,
+    bytes,
+    async (runtime) => {
+      const result = await runtime.run(path, [], { deadlineMs: 60_000 })
+      expect(new TextDecoder().decode(result.stderr.bytes)).toBe("")
+      expect(result.exit).toMatchObject(ok)
+      expect(new TextDecoder().decode(result.stdout.bytes)).toBe("fork refused\n")
+    },
+    { prepared: receipt },
+  )
+}
+
 async function verifyPrivateStd(directory: string) {
   const build = await stdCommands(directory, DEFAULT_WASI_TARGET)
   for (const profile of profiles) {
@@ -113,6 +138,7 @@ async function verifyPrivateStd(directory: string) {
     const processBytes = await build({ project: "process", bin: "process", profile, libc: true })
     verifyPrivateImports(processBytes)
     await testProcesses(processBytes)
+    await testFork(await build({ project: "process", bin: "fork", profile, libc: true }))
     await testSockets(await build({ project: "unix", bin: "sockets", profile }))
     if (profile !== "release") continue
     const preparation = await loadWafflifyPreparation()
@@ -123,7 +149,7 @@ async function verifyPrivateStd(directory: string) {
   }
 }
 
-test("private Unix std runs locked same-file, walkdir, subprocesses and sockets in debug and fat LTO", async () => {
+test("private Unix std runs locked same-file, walkdir, subprocesses, fork refusal and sockets in debug and fat LTO", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "waffle-std-"))
   try {
     await verifyPrivateStd(scratch)

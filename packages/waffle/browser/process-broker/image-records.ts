@@ -121,6 +121,8 @@ export interface SharedGuestImages {
    * it loads; the epoch's attachments ask it for every tid but the main image's.
    */
   threadAttachment?: (name: string, thread: AttachedThread) => ThreadAttachmentProvider
+  /** Joined only after this epoch first started a secondary image. */
+  releaseSpare?: () => Promise<void>
   /** The backing's retirement, once every image's stop started. */
   retiring?: Promise<void>
   /** The process exited or exec closed this epoch to new aliases. */
@@ -149,6 +151,8 @@ export interface ThreadImageRecord {
   ownerImage?: number
   output?: TerminalOutputReader
   posted: boolean
+  /** True once the image posted `THREAD_STARTED`, before guest code enters. */
+  entered: boolean
   /** The image's operation diagnostics row, while it has one. */
   operationCapture?: number
   revocation?: Promise<void>

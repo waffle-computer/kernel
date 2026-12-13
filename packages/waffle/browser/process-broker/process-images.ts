@@ -46,7 +46,6 @@ import {
 import type { TerminalOutputs } from "./terminal-outputs.js"
 import type { CommandScopes } from "./command-scopes.js"
 import type { RootDirectories } from "./root-directories.js"
-import type { StopDrain } from "./worker-image.js"
 import type { ReadyWorkerPool } from "./worker-pool.js"
 import {
   observeStart,
@@ -61,12 +60,13 @@ import {
   commitDirectoryAdmission,
   isCollectedProcess,
 } from "../../proc/directory.js"
-import { controlLoad } from "../../proc/control.js"
 import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import {
   MAIN_THREAD,
+  hasThreadStops,
+  mainAttachmentDrain,
   revokeMainAttachments,
   revokeMainAttachmentsNow,
 } from "./threads/main-revocation.js"
@@ -1425,7 +1425,7 @@ export class ProcessImages {
       Boolean(child.replacing),
       child.group,
       () => this.host.signalStop(child.context.pid),
-      this.attachmentDrain(child),
+      mainAttachmentDrain(this.host, child),
     ))
   }
   private closeReplacementGroup(
@@ -1598,7 +1598,7 @@ export class ProcessImages {
     const errors: unknown[] = []
     // A threaded process's other images stop beside its main image. A process with none takes no
     // extra turn before its own stop.
-    const threadStops = child.sharedGuest?.threads.size ? await this.stopThreadImages(child) : []
+    const threadStops = hasThreadStops(child.sharedGuest) ? await this.stopThreadImages(child) : []
     this.disposeNetwork(child)
     // Socket detach, filesystem quiescence and the owner's acknowledgement, before terminate's
     // counted-message drain. The image fence usually joined them already.
@@ -1623,23 +1623,6 @@ export class ProcessImages {
     if (!this.#threadComponent) return []
     const component = await this.#threadComponent
     return component.stop(this.threadLaunchHost(), child)
-  }
-  /**
-   * The owner refuses the image's requests once its outcome is published, its admission is
-   * closed, or its incarnation is collected.
-   */
-  private attachmentDrain(child: RuntimeChild): StopDrain | undefined {
-    if (child.ownerImage === undefined) return undefined
-    const fenced = () => {
-      try {
-        const admission = workerProcessState(child.transport).imageAdmission
-        if (controlLoad(admission) !== child.generation) return true
-        return readOutcome(child.context.outcome) !== null
-      } catch {
-        return true // collected
-      }
-    }
-    return this.host.processOwnerImageDrain(child.ownerImage, fenced)
   }
   private stopSafely(child: RuntimeChild): void {
     try {

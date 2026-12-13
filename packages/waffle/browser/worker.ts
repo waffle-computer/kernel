@@ -120,9 +120,12 @@ import { ExecutableFormatError } from "../proc/start-failure.js"
 
 import type { WorkerProcessClient } from "../proc/worker-client.js"
 import {
-  loadProcessModules,
+  loadProcessModulesFor,
   loadSupervisedWaits,
   installSupervisedWaits,
+  requestedProcessModules,
+  startPreloadedThread,
+  takeLifetimeReady,
 } from "./worker/dependencies.js"
 
 function pollWasmFatal(
@@ -178,7 +181,7 @@ import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operati
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 import { parkLaneStopAck } from "../core/control/park-lane.ts"
 
-import { awaitWorkerLifetime, startWorkerLifetime } from "../core/worker-exit-lock.js"
+import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
@@ -342,6 +345,17 @@ export function bootstrap<R extends RuntimeWorkerRequest>(
   return bootstrapWorker(req, executor, host, undefined, loads)
 }
 
+/** The entry has no process or allocation grant until its bootstrap arrives. */
+export function preloadThread(
+  lifetime: RuntimeWorkerRequest["lifetime"],
+  loadModules: (
+    shared: boolean,
+  ) => ReturnType<typeof loadProcessModulesFor> = loadProcessModulesFor,
+): void {
+  const { postToHost } = captureWorkerHost(globalThis as unknown as RuntimeWorkerHost)
+  startPreloadedThread(lifetime, postToHost, loadModules)
+}
+
 export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
   return bootstrap(request, await preview1BootstrapExecutor(request))
 }
@@ -415,7 +429,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const workerStarted = () =>
     postToHost({ type: WorkerMessageType.PHASE, name: "worker-start", duration: 0 })
   if (!restore) workerStarted()
-  const lifetimeReady = startWorkerLifetime(req.lifetime, postToHost)
+  const lifetimeReady = takeLifetimeReady(req.lifetime, postToHost)
   let started = false
   let granted = false
   const recording = operations ? await captureOperations(operations) : undefined
@@ -1019,7 +1033,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   try {
     if (!restore) initializeObservation()
     graphics = await prepareGraphics(req.graphics, () => boundMemory, checkActive)
-    const processModules = loadProcessModules(req, loads.loadProcessClient)
+    const processModules = requestedProcessModules(req, loads.loadProcessClient)
     const supervisedWaits = loadSupervisedWaits(req)
     const runtime = processModules ? await processModules.client : null
     const setup = () => {

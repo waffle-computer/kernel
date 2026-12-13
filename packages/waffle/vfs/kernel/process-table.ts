@@ -80,7 +80,7 @@ export interface FsContext {
   readonly fds: ProcessFdTable
   readonly threadCancels: Map<number, Set<() => void>>
   alive: boolean
-  /** Hidden from procfs until `publishProcess`: a spawn or exec successor that can still fail. */
+  /** Descriptor holds remain provisional until `publishProcess`, even after exec handover. */
   staged?: boolean
   /** The action loop continues outside its authority turn. Cleared only on collection. */
   continuation?: StageContinuation
@@ -251,7 +251,10 @@ interface ExecOrigin {
   readonly explicitEntries?: ReadonlySet<ProcessFdEntry>
 }
 
+type ContextLeaving = (contextKey: ContextKey, image: Readonly<FsContext>) => void
+
 interface ContextRetirement {
+  readonly successor?: FsContext
   readonly releaseCloexecLocks?: boolean
   readonly explicitEntries?: ReadonlySet<ProcessFdEntry>
 }
@@ -287,7 +290,7 @@ export class FsContextTable {
   private readonly signalListeners = new Set<(contextKey: ContextKey, signal: number) => void>()
   private readonly exitListeners = new Set<(contextKey: ContextKey, incarnation: bigint) => void>()
   private readonly contextReleaseListeners = new Set<(contextKey: ContextKey) => void>()
-  private readonly leavingListeners = new Set<(proc: Readonly<FsContext>) => void>()
+  private readonly leavingListeners = new Set<ContextLeaving>()
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
   private readonly onLastRef: ((drop: LastRefDrop) => void) | undefined
@@ -345,8 +348,8 @@ export class FsContextTable {
     }
   }
 
-  /** Called as a context exits or retires, while its image and credentials are still on it. */
-  onContextLeaving(listener: (proc: Readonly<FsContext>) => void): () => void {
+  /** Report the image to show as a context leaves, including its successor on committed exec. */
+  onContextLeaving(listener: ContextLeaving): () => void {
     this.leavingListeners.add(listener)
     return () => {
       this.leavingListeners.delete(listener)
@@ -413,7 +416,7 @@ export class FsContextTable {
     return proc
   }
 
-  /** Admit an exec without copying slots. The attached successor stays private until publish. */
+  /** Admit an exec without copying slots. The successor stays private until its predecessor retires. */
   async reserveExec(
     sourceContextKey: ContextKey,
     childContextKey: ContextKey,
@@ -1135,7 +1138,7 @@ export class FsContextTable {
     return this.highestTaskPid
   }
 
-  /** Make a live staged record visible. A record that already exited stays gone. */
+  /** Commit a staged record and its descriptor holds. A record that already exited stays gone. */
   publishProcess(contextKey: ContextKey): void {
     const proc = this.processes.get(contextKey)
     if (!proc?.alive || !proc.staged || proc.exec instanceof ExecReservation || proc.continuation)
@@ -1461,7 +1464,8 @@ export class FsContextTable {
    * inherited locks (I5).
    */
   retireContext(contextKey: ContextKey, successor?: ContextKey): Promise<void> {
-    const exec = successor === undefined ? undefined : this.requireProcess(successor).exec
+    const next = successor === undefined ? undefined : this.requireProcess(successor)
+    const exec = next?.exec
     if (
       exec instanceof ExecReservation ||
       (successor !== undefined && (!exec || exec.source !== this.processes.get(contextKey)))
@@ -1474,7 +1478,10 @@ export class FsContextTable {
       this.onContextRetired?.(contextKey)
       return Promise.resolve()
     }
-    return this.startRelease(proc, "retire", { explicitEntries: exec?.explicitEntries })
+    return this.startRelease(proc, "retire", {
+      successor: next,
+      explicitEntries: exec?.explicitEntries,
+    })
   }
 
   /** Retire an acknowledged stage or join its cleanup, including a failed release. */
@@ -1596,7 +1603,8 @@ export class FsContextTable {
     options?: ContextRetirement,
   ): Promise<void> {
     const { contextKey } = proc
-    for (const listener of Array.from(this.leavingListeners)) listener(proc)
+    for (const listener of Array.from(this.leavingListeners))
+      listener(contextKey, options?.successor ?? proc)
     proc.alive = false
     if (proc.continuation) {
       proc.continuation.cancel.abort()
