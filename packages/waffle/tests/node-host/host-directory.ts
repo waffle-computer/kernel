@@ -60,14 +60,52 @@ async function withDirectory(
   }
 }
 
+/** Require a second commit after delivery on the same watch, then let normal unmount prove release. */
+async function watchHostWrites(runtime: Runtime, dir: string): Promise<void> {
+  const fs = runtime.filesystem
+  const changed = Promise.withResolvers<bigint>()
+  const renamed = Promise.withResolvers<bigint>()
+  const failure = Promise.withResolvers<Error>()
+  const delivered = async (pending: Promise<bigint>) => {
+    const result = await Promise.race([pending, failure.promise])
+    if (result instanceof Error) throw result
+    return result
+  }
+  const watch = fs.watch(cwd, {
+    onBatch(batch) {
+      if (batch.kind !== "events") return failure.resolve(new Error(`Unexpected ${batch.kind}`))
+      for (const event of batch.events) {
+        if (event.type === "change" && event.name === "visible") changed.resolve(event.id)
+        if (event.type === "rename" && event.name === "moved") renamed.resolve(event.id)
+      }
+    },
+    onError: failure.resolve,
+    onClose: () => failure.resolve(new Error("Watch closed before delivery")),
+  })
+  const timeout = setTimeout(() => failure.resolve(new Error("Host watch did not deliver")), 20_000)
+  try {
+    // The watch request enters the worker before this drain on the same connection.
+    await fs.drain()
+    await fs.writeFile(cwd + "/visible", "from the kernel")
+    const first = await delivered(changed.promise)
+    assert.equal(await readFile(join(dir, "visible"), "utf8"), "from the kernel")
+    await fs.move(cwd + "/visible", cwd + "/moved")
+    assert.ok((await delivered(renamed.promise)) > first)
+    assert.equal(await readFile(join(dir, "moved"), "utf8"), "from the kernel")
+  } finally {
+    clearTimeout(timeout)
+    watch.close()
+    await watch.closed
+  }
+}
+
 export async function hostMount(runtime: Runtime, program: Uint8Array): Promise<string[]> {
   await withDirectory(
     runtime,
     async (dir) => {
       await writeFile(join(dir, "raw"), program, { mode: 0o755 })
       assert.deepEqual(await runtime.filesystem.readFile(cwd + "/raw"), program)
-      await runtime.filesystem.writeFile(cwd + "/visible", "from the kernel")
-      assert.equal(await readFile(join(dir, "visible"), "utf8"), "from the kernel")
+      await watchHostWrites(runtime, dir)
       const result = await runtime.run(cwd + "/raw", [], { cwd })
       assert.equal(result.exit?.code, 130)
       assert.equal(result.stderr.bytes.length, 0)
