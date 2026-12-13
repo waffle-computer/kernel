@@ -26,11 +26,13 @@ Approved (2026-12-05): [Git stash follow-ups](git-stash.md), one fix PR each, co
 
 Approved (2026-12-10, revised 2026-12-11): [FIFO and socket file types in uutils programs](uutils-fifo-filetype.md), so `ls -l`, `ls -F`, `find -type p` and `find -type s` see FIFOs and sockets.
 
-Approved (2026-12-10, revised 2026-12-11): [FIFO ends across processes](fifo-ends-across-processes.md): exec, spawn and fork carry a FIFO end; `addopen` close-first, real-program tests and the browser runs remain.
+[FIFO ends across processes](fifo-ends-across-processes.md) was approved on 2026-12-10.
+Inheritance and staged `addopen` are covered. Bash redirection and the `mkfifo` utility remain.
 
 [Device descriptors](device-mark.md) now retain their character type across threads and processes. The plan records the separate positional write gap.
 
-Approved (2026-12-11): [`/proc` entries that still differ from Linux](procfs-linux-gaps.md): `readlink` after the reap, `fd/N` mode and size, `exe` size, a zombie's `fd` listing, memory counters, writing `comm`, the controlling terminal, CPU times, thread counts, a fork child's start time, and the machine-wide files' memory, release, CPU count and CPU details.
+[Procfs follow-ups](procfs-linux-gaps.md) (approved 2026-12-11) track the unreleased libc
+thread-name wrappers, the limits of `cpuinfo` and upstream build blockers for `ps` and `pgrep`.
 
 [Shared libc follow-ups](shared-libc-followups.md): renaming the shared startup object (idea), and linking the process surface with the profile (approved 2026-12-11).
 
@@ -47,5 +49,3 @@ actions, and a sibling's attach wait handles fatal signals and job stops.
 Approved, scheduled later (owner, 2026-12-03): [Library adoption](library-adoption.md), terminal behavior from `line-discipline` and a disk image import and export tool. It also records the packet networking, Preview 2 and source-line ideas, and why `tcpip.js` was rejected.
 
 Idea: [UDP over WebTransport datagrams](udp-over-webtransport.md), deferred until a real-time UDP program needs it.
-
-Approved, scheduled later (2026-12-11): [Poll state follow-ups](poll-state-followups.md), taking a stdio pipe stream's ends from the stream rather than its rights.
