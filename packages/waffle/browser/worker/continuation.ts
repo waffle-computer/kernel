@@ -61,6 +61,7 @@ export interface LiveBindings {
 }
 
 const WAITING_FOR_RELEASE = 0
+const NO_FATAL_SIGNAL = 0
 const BARRIER_CAP_MS = 60_000
 const WasmRuntimeError = WebAssembly.RuntimeError
 const noop = () => {}
@@ -69,6 +70,7 @@ interface RewindObservation {
   readonly id: number
   checkpoints: number
   paused: boolean
+  resumed: boolean
   fatalResult: number
 }
 
@@ -132,6 +134,10 @@ export class CommandContinuation {
         namespace[name] = (...args: number[]) => this.invokeObservedFatal(module, name, args)
         continue
       }
+      if (observeRewind && proc && name === WasmForkImport.Resume) {
+        namespace[name] = (...args: number[]) => this.invokeObservedResume(module, name, args)
+        continue
+      }
       namespace[name] = (...args: number[]) => this.invoke(module, name, proc, args)
     }
     return imports
@@ -180,6 +186,11 @@ export class CommandContinuation {
     const value = this.invoke(module, name, true, args)
     if (this.rewindObserver) this.observeRewindCheckpoint(value as number)
     return value
+  }
+
+  private invokeObservedResume(module: string, name: string, args: number[]): unknown {
+    if (this.rewindObserver) this.rewindObserver.resumed = true
+    return this.invoke(module, name, true, args)
   }
 
   private guardCriticalEnter(proc: boolean, name: string, args: number[]): void {
@@ -263,9 +274,9 @@ export class CommandContinuation {
 
   private observeRewindCheckpoint(value: number): void {
     const observer = this.rewindObserver
-    if (!observer || this.result === undefined) return
+    if (!observer || observer.resumed || this.result === undefined) return
     observer.checkpoints++
-    if (value !== 0) {
+    if (value !== NO_FATAL_SIGNAL) {
       observer.fatalResult = value
       return
     }
@@ -286,13 +297,19 @@ export class CommandContinuation {
         checkpoints: observer.checkpoints,
         fatalResult: observer.fatalResult,
         trapped,
-        resumed: this.result === undefined,
+        resumed: observer.resumed || this.result === undefined,
       },
     })
   }
 
   private replayObserved(): void {
-    this.rewindObserver = { id: this.id!, checkpoints: 0, paused: false, fatalResult: 0 }
+    this.rewindObserver = {
+      id: this.id!,
+      checkpoints: 0,
+      paused: false,
+      resumed: false,
+      fatalResult: NO_FATAL_SIGNAL,
+    }
     let trapped = false
     try {
       this.image.start()
