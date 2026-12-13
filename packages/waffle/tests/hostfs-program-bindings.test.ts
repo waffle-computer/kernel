@@ -1,15 +1,20 @@
 import { afterEach, expect, test } from "bun:test"
-import { linkSync, readdirSync, symlinkSync, writeFileSync } from "node:fs"
+import { linkSync, readdirSync, statfsSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { EACCES } from "../core/control/errno.js"
 import type { DescriptorTable } from "../core/descriptors.js"
 import { createRuntime, Errno } from "../index.js"
 import { installPrograms, type ProgramPackage } from "../programs/index.js"
+import { untilObserved } from "../testing/page-wait.js"
+import type { VfsExecutableLease } from "../vfs/types.js"
+import { hasCleanCtime } from "../vfs/hostfs/fs-types.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { HostDirectoryDriver, type HostDirectoryOptions } from "../vfs/hostfs/driver.js"
 import { preview1CommandBytes } from "./fixtures/preview1-command.js"
 import { createProgramShell } from "./fixtures/program-shell.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { greetingWasm } from "./interrupt-admitted-fixture.js"
+import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import { makeHostScratch } from "./support/host-tree.js"
 import { HOST_MOUNT, hostCallsWith, inHost, rejectsWith } from "./support/hostfs-harness.js"
 
@@ -26,7 +31,7 @@ const pkg = (path: string, aliases?: string[]): ProgramPackage => ({
   programs: [{ path, aliases, source: async () => preview1CommandBytes() }],
 })
 
-async function setup() {
+async function setup(Engine = VfsEngine) {
   const scratch = makeHostScratch()
   cleanup.push(scratch.remove)
   const tables: DescriptorTable[] = []
@@ -36,7 +41,7 @@ async function setup() {
   let engine!: VfsEngine
   const Kernel = kernelWorkerClass({
     host: {
-      createEngine: (tmpfsBudget) => (engine = new VfsEngine({ tmpfsBudget })),
+      createEngine: (tmpfsBudget) => (engine = new Engine({ tmpfsBudget })),
     },
   })
   const runtime = createRuntime({ workers: { fs: () => new Kernel() as unknown as Worker } })
@@ -142,3 +147,123 @@ hostTest("a direct registration cannot run a host revision through another hard 
   expect(access).toBe(-EACCES)
   unregister()
 })
+
+const LAUNCHES = 4
+const PAST_RACY_WINDOW_NS = 10_000_000_000n
+
+/** Hold full reads after the driver has acquired each lease and read its prefix. */
+function holdExecutableReads() {
+  const leases: VfsExecutableLease[] = []
+  const reads: VfsExecutableLease[] = []
+  const gate = Promise.withResolvers<void>()
+  const read = async (lease: VfsExecutableLease, maxBytes: number) => {
+    reads.push(lease)
+    await gate.promise
+    return lease.readAll(maxBytes)
+  }
+  class Engine extends VfsEngine {
+    override async acquireExecutableLease(
+      ...args: Parameters<VfsEngine["acquireExecutableLease"]>
+    ) {
+      const lease = await super.acquireExecutableLease(...args)
+      if (!lease) return undefined
+      leases.push(lease)
+      return { ...lease, readAll: (maxBytes: number) => read(lease, maxBytes) }
+    }
+  }
+  return { Engine, leases, reads, release: gate.resolve }
+}
+
+/** Count only diagnostics emitted during this launch group, without clearing other tests' entries. */
+function newMeasures(name: string) {
+  const before = performance.getEntriesByName(name).length
+  return () => performance.getEntriesByName(name).slice(before)
+}
+
+hostTest(
+  "concurrent host executables share a full read while their revision is too new to reuse",
+  async () => {
+    const { Engine, leases, reads, release } = holdExecutableReads()
+    const { runtime, dir, mount, shell } = await setup(Engine)
+    const path = join(dir, "tool")
+    // Distinct bytes keep the realm's content cache cold even on a repeated test run.
+    const greeting = crypto.randomUUID() + "\n"
+    const bytes = greetingWasm(greeting, { fixedMemory: true })
+    writeFileSync(path, bytes, executable)
+    let now = statSync(path, { bigint: true }).ctimeNs
+    const unmount = await mount({ calls: hostCallsWith(() => ({ now: () => now })) })
+    cleanup.push(release)
+    const roots = []
+    for (let i = 0; i < LAUNCHES; i++) roots.push(await shell())
+
+    const cache = newMeasures("waffle:program:cache")
+    const digests = newMeasures("waffle:program:digest")
+    const compiles = newMeasures("waffle:program:compile")
+    const joins = () =>
+      cache().filter(
+        (entry) => entry instanceof PerformanceMeasure && entry.detail.result === "join",
+      )
+    const launches = roots.map(async (root) => {
+      const child = await root.spawn(tool, [tool])
+      return { pid: child.pid, exit: await child.exit, output: root.output.splice(0).join("") }
+    })
+    const settled = Promise.allSettled(launches)
+    try {
+      await untilObserved(
+        async () => joins().length === LAUNCHES - 1,
+        "host executable joins",
+        CHILD_LIMIT_MS,
+      )
+      expect(leases).toHaveLength(LAUNCHES)
+      expect(new Set(leases).size).toBe(LAUNCHES)
+      for (const lease of leases) {
+        expect(lease).toMatchObject({ hostMount: true, reusable: false, prefix: bytes })
+      }
+      for (const join of joins()) {
+        expect(join).toMatchObject({
+          detail: { activeEntries: 1, activeSourceBytes: bytes.length },
+        })
+      }
+      expect(reads).toHaveLength(1)
+    } finally {
+      release()
+      await settled
+    }
+
+    const results = await Promise.all(launches)
+    expect(new Set(results.map((result) => result.pid)).size).toBe(LAUNCHES)
+    for (const result of results) {
+      expect(result).toMatchObject({ exit: { kind: "exited", code: 0 }, output: greeting })
+    }
+    expect(reads).toHaveLength(1)
+    expect(digests()).toHaveLength(1)
+    expect(compiles()).toHaveLength(1)
+
+    // A new capture must read again. On a clean-ctime filesystem the first stable
+    // capture can populate the revision index, so only the next one skips the read.
+    const root = roots[0]!
+    const run = async (reusable: boolean) => {
+      const before = leases.length
+      expect(await root.exec(tool, [tool])).toMatchObject({ kind: "exited", code: 0 })
+      expect(root.output.splice(0).join("")).toBe(greeting)
+      expect(leases).toHaveLength(before + 1)
+      expect(leases[before]!.reusable !== false).toBe(reusable)
+    }
+    await run(false)
+    expect(reads).toHaveLength(2)
+    if (hasCleanCtime(statfsSync(path, { bigint: true }).type)) {
+      now += PAST_RACY_WINDOW_NS
+      await run(true)
+      expect(reads).toHaveLength(3)
+      await run(true)
+      expect(reads).toHaveLength(3)
+    }
+    expect(new Set(leases.map((lease) => lease.fileIdentity)).size).toBe(1)
+    expect(new Set(leases.map((lease) => lease.contentVersion)).size).toBe(1)
+    expect(digests()).toHaveLength(reads.length)
+    expect(compiles()).toHaveLength(1)
+    await runtime.filesystem.drain()
+    await unmount()
+  },
+  SUBPROCESS_TEST_MS,
+)
