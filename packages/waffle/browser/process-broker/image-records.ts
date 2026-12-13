@@ -151,6 +151,8 @@ export interface ThreadImageRecord {
   ownerImage?: number
   output?: TerminalOutputReader
   posted: boolean
+  /** True once the image posted `THREAD_STARTED`, before guest code enters. */
+  entered: boolean
   /** The image's operation diagnostics row, while it has one. */
   operationCapture?: number
   revocation?: Promise<void>

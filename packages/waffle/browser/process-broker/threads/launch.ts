@@ -179,6 +179,7 @@ async function buildThreadImage(
     memory,
     claim,
     posted: false,
+    entered: false,
     started: Promise.withResolvers<boolean>(),
     stopped: Promise.withResolvers<void>(),
   }
@@ -299,7 +300,15 @@ function publishThreadImage(
     message: (data) => threadMessage(host, main, record, data),
     error: (event) => {
       event.preventDefault()
-      host.processFailed(main, event.error ?? new Error(event.message))
+      const error = event.error ?? new Error(event.message)
+      if (!record.entered) {
+        if (record.stopping) return
+        const detail = error instanceof Error ? error.message : String(error)
+        host.images.report(new Error(`thread ${record.tid}: ${detail}`))
+        void stopThreadImage(host, main, record).catch((stopError) => host.images.report(stopError))
+        return
+      }
+      host.processFailed(main, error)
     },
     publicationFailed: () => abortThreadImage(host, main, record),
   })
@@ -322,6 +331,7 @@ function threadMessage(
 ): void {
   switch (data.type) {
     case WorkerMessageType.THREAD_STARTED:
+      record.entered = true
       record.started.resolve(true)
       return
     case WorkerMessageType.THREAD_RETURNED:

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { existsSync, statSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -21,6 +22,7 @@ useGlobalWorkerRestore(afterEach)
 
 const FIRST = 0
 const SECOND = 4
+const THIRD = 8
 const FINISH = 12
 const HOLD = 16
 const DROP = 0x1a
@@ -229,6 +231,89 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+test(
+  "a failed speculative worker implementation import after claim refuses only the new thread and keeps main alive",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "waffle-preload-impl-fail-"))
+    try {
+      const realEntry = await Bun.file(
+        new URL("../browser/preview1-worker.ts", import.meta.url),
+      ).text()
+      const realPreload = await Bun.file(
+        new URL("../browser/worker/preload.ts", import.meta.url),
+      ).text()
+      const realWorkerHref = new URL("../browser/worker.ts", import.meta.url).href
+      const loadedLog = join(directory, "loaded.log")
+      const failNextMarker = join(directory, "fail-next")
+      const loadingMarker = join(directory, "spare-loading")
+      const failMarker = join(directory, "release-fail")
+      await mkdir(join(directory, "worker"))
+      await writeFile(join(directory, "worker/preload.ts"), realPreload)
+      await writeFile(join(directory, "preview1-worker.ts"), realEntry)
+      await writeFile(
+        join(directory, "worker.ts"),
+        [
+          `import { appendFileSync, existsSync, writeFileSync } from "node:fs"`,
+          `if (existsSync(${JSON.stringify(failNextMarker)})) {`,
+          `  writeFileSync(${JSON.stringify(loadingMarker)}, "")`,
+          `  while (!existsSync(${JSON.stringify(failMarker)})) await new Promise((resolve) => setTimeout(resolve, 5))`,
+          `  throw new Error("speculative implementation import failed")`,
+          `}`,
+          `const real = await import(${JSON.stringify(realWorkerHref)})`,
+          `appendFileSync(${JSON.stringify(loadedLog)}, "x")`,
+          `export const bootstrapObservedPreview1 = real.bootstrapObservedPreview1`,
+          `export const bootstrapPreview1 = real.bootstrapPreview1`,
+          `export const preloadThread = real.preloadThread`,
+        ].join("\n"),
+      )
+      const entryUrl = pathToFileURL(join(directory, "preview1-worker.ts"))
+      const threeSequentialSource = guestModule({
+        imports: [spawnImport],
+        initial: wait32(FIRST).concat(
+          spawn,
+          wait32(SECOND),
+          spawn,
+          wait32(THIRD),
+          spawn,
+          wait32(FINISH),
+        ),
+      })
+      await withThreadProgram(
+        threeSequentialSource,
+        async (images, runtime) => {
+          const command = runtime.spawn("/bin/spare")
+          void command.result.catch(() => {})
+          await until(() => images.images.size === 1)
+          images.signal(FIRST)
+          await until(() => images.retired(2))
+          await until(() => existsSync(loadedLog) && statSync(loadedLog).size === 3)
+          await writeFile(failNextMarker, "")
+          images.signal(SECOND)
+          await until(() => images.retired(3))
+          await until(() => existsSync(loadingMarker))
+          const spare = Array.from(images.preloads.keys())[1]!
+          images.signal(THIRD)
+          await until(() => images.tids.get(spare) === 4)
+          await writeFile(failMarker, "")
+          await until(() => images.stopped.has(spare) && images.closed.has(spare))
+          expect(images.started.has(4)).toBe(false)
+          images.signal(FINISH)
+          expect((await command.result).exit?.code).toBe(0)
+        },
+        (errors) => {
+          expect(errors).toHaveLength(1)
+          expect(errors[0]).toStartWith("Error: thread 4: ")
+          expect(errors[0]).toContain("speculative implementation import failed")
+        },
+        entryUrl,
+      )
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
 const entry = new URL("../browser/preview1-worker.ts", import.meta.url)
 
 test(
@@ -321,19 +406,38 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+async function withSparePool(
+  run: (context: {
+    readonly errors: unknown[]
+    readonly pool: ThreadWorkerPool
+    readonly leave: () => Promise<void>
+    readonly images: ThreadImageWorkers
+    readonly spare: Worker
+    readonly realTerminate: () => void
+  }) => Promise<void>,
+) {
+  const errors: unknown[] = []
+  const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
+  const leave = pool.join(() => true)
+  const images = new ThreadImageWorkers()
+  const restore = images.install()
+  let realTerminate: (() => void) | undefined
+  try {
+    pool.fill(entry)
+    const spare = images.created[0]!
+    realTerminate = spare.terminate.bind(spare)
+    await run({ errors, pool, leave, images, spare, realTerminate })
+  } finally {
+    realTerminate?.()
+    for (const worker of images.created.slice(1)) worker.terminate()
+    restore()
+  }
+}
+
 test(
   "persistent idle spare stop failure does not reject epoch release but surfaces at pool disposal",
   async () => {
-    const errors: unknown[] = []
-    const pool = new ThreadWorkerPool((error) => errors.push(error), { running: 1 })
-    const leave = pool.join(() => true)
-    const images = new ThreadImageWorkers()
-    const restore = images.install()
-    let realTerminate: (() => void) | undefined
-    try {
-      pool.fill(entry)
-      const spare = images.created[0]!
-      realTerminate = spare.terminate.bind(spare)
+    await withSparePool(async ({ errors, pool, leave, images, spare }) => {
       let terminateCalls = 0
       spare.terminate = () => {
         terminateCalls++
@@ -343,16 +447,71 @@ test(
       expect(terminateCalls).toBe(1)
       const leaveLater = pool.join(() => true)
       pool.fill(entry)
-      expect(images.created.length).toBe(1)
+      expect(images.created).toHaveLength(1)
       await leaveLater()
       expect(terminateCalls).toBeGreaterThanOrEqual(2)
       pool.dispose()
       await expect(pool.settled()).rejects.toThrow("permanent terminate refusal")
       expect(errors.length).toBeGreaterThanOrEqual(3)
-    } finally {
-      realTerminate?.()
-      restore()
-    }
+    })
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "an in-flight async stop retry blocks further spare allocation until termination settles",
+  async () => {
+    await withSparePool(async ({ errors, pool, leave, images, spare, realTerminate }) => {
+      let terminateCalls = 0
+      const retryStop = Promise.withResolvers<void>()
+      spare.terminate = (() => {
+        terminateCalls++
+        if (terminateCalls === 1) return Promise.reject(new Error("async terminate refusal"))
+        return retryStop.promise
+      }) as unknown as () => void
+      expect(pool.discard()).toBe(true)
+      await until(() => errors.length === 1)
+      // First fill triggers retry attempt 2 (still pending); second fill must not create another spare.
+      pool.fill(entry)
+      pool.fill(entry)
+      expect(terminateCalls).toBe(2)
+      expect(images.created).toHaveLength(1)
+      realTerminate()
+      retryStop.resolve()
+      await pool.settled()
+      pool.fill(entry)
+      expect(images.created).toHaveLength(2)
+      await leave()
+      pool.dispose()
+      await pool.settled()
+    })
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "a reasonless stop rejection still rejects pool disposal and retains the unstopped Worker",
+  async () => {
+    await withSparePool(async ({ errors, pool, leave, images, spare }) => {
+      let terminateCalls = 0
+      spare.terminate = (() => {
+        terminateCalls++
+        return Promise.reject(undefined)
+      }) as unknown as () => void
+      await leave()
+      expect(terminateCalls).toBe(1)
+      const leaveLater = pool.join(() => true)
+      pool.fill(entry)
+      expect(images.created).toHaveLength(1)
+      await leaveLater()
+      pool.dispose()
+      const outcome = await pool.settled().then(
+        () => ({ rejected: false as const }),
+        (reason: unknown) => ({ rejected: true as const, reason }),
+      )
+      expect(outcome).toEqual({ rejected: true, reason: undefined })
+      expect(errors.length).toBeGreaterThanOrEqual(2)
+    })
   },
   SUBPROCESS_TEST_MS,
 )
