@@ -123,9 +123,9 @@ Rows with more than one owner split the concept today:
 - Command startup: the Worker installs exact bindings before loading the profile and binding
   imports. Thread launch and continuation restore carry the creator's choice with the image.
   The stock command host supplies the guest name and guards imports until memory is available.
-- `waffle-computer/wasi-libc` builds the C sysroot and its C++ companion from the same release.
-  `scripts/wasi-libc.json` pins both archives for each target. `scripts/build-wasi-libc.sh` installs
-  the C sysroot and the requested C++ libraries together.
+- C/C++ sysroot and libc profile: `waffle-computer/wasi-libc` builds the C sysroot and its C++
+  companion from the same release. `scripts/wasi-libc.json` pins both archives for each target.
+  `scripts/build-wasi-libc.sh` installs the C sysroot and the requested C++ libraries together.
 - Lexical path normalization: `core/path.ts` owns lexical path normalization inside
   `packages/waffle` (excluding kernel symlink-aware path resolution in `vfs/`); sibling packages
   `packages/gh/src/filesystem.ts` and `packages/git/src/git-context.ts` still carry local copies of
