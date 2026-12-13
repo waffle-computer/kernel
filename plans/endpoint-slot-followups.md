@@ -125,15 +125,17 @@ The child and parent share the file offset. A threaded process still refuses exe
   `SignalClaim.PROCESS_WIDE`; the owner treats every image admitted by
   `ADMIT_THREAD` the same way, so a catchable signal stays pending for the main thread. A relayed end of a pipe from another root rechecks every 10 ms, since its
   ring notifies a word the lane cannot map.
-- A lane releases a held endpoint itself after it claims the `RELEASE_HERE` reply of its close: a
-  pipe end's ring reference or a terminal's hold. A thread Worker terminated between that claim and
-  the release leaks a ring reference until its pid is revoked, which for a threaded exec is the
-  successor's lifetime, and a terminal hold until the epoch ends. The thread launch's teardown
-  must account for it, for example by terminating a thread only while it is outside a lane
-  request and its reply handling.
-- A retired thread image stays known to the owner until its requests settle, and in that window
-  an exec transfer request naming it is still served. Threaded exec must refuse it, for example by
-  checking `image.retired` in `handleTtyRetainTransfer`.
+- A lane that claims a `RELEASE_HERE` reply owes the pipe ring or terminal release.
+  [Worker shutdown](../packages/waffle/browser/process-broker/worker-image.ts) gives the
+  lane a bounded wait to finish. If the Worker stops inside the release, the
+  [launcher reports it](../packages/waffle/tests/default-launcher-thread-images.test.ts).
+  The ring reference then waits for process revocation and a terminal hold can last
+  until its owner epoch ends. A future threaded exec must account for these holds
+  because the successor keeps the same pid.
+- [Threaded callers cannot exec today](../packages/waffle/browser/process-broker/process-images.ts).
+  The [process owner](../packages/waffle/proc/owner/service.ts) keeps a retired image
+  until its requests settle. Before enabling threaded exec, ensure
+  `handleTtyRetainTransfer` refuses a retired image even while it remains in the table.
 - A [child that inherits a relayed end](../packages/waffle/tests/endpoint-export.test.ts)
   keeps its own hold on the pipe mapping after the installer exits.
   [Posted cells](../packages/waffle/browser/process-broker/served-cells.ts) and

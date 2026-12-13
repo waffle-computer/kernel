@@ -40,7 +40,7 @@ Approved, scheduled after the threads launcher: [Thread image Worker prewarm and
 
 Approved (2026-12-11): [Node host follow-ups](node-host.md), multiple host directories, external changes and workload qualification.
 
-[Endpoint slot follow-ups](endpoint-slot-followups.md) cover remaining lane costs, endpoint
+Approved [endpoint slot follow-ups](endpoint-slot-followups.md) cover remaining lane costs, endpoint
 transfer limits and delayed reports for missing notices. Exact spawn already batches file
 actions, and a sibling's attach wait handles fatal signals and job stops.
 
