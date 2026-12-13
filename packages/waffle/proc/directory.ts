@@ -997,7 +997,7 @@ function finishCollectionStep(
     forwardProcessJobs(directory, pid, parent)
     if (forwarded) continue
     // Settle any phase-2 or phase-1 caller-fatal jobs owned by this frozen caller before freeing.
-    settleDirectoryJobLifetimes(directory)
+    settleDirectoryJobLifetimes(directory, undefined, deferWake)
     // No positive link or frozen forwarding dependency can now introduce a new link to pid.
     atomicsCompareExchange(raw, 0, retiring, phaseToken(pid, RowPhase.COLLECTED))
     freeReturnedProcess(raw, pid)
@@ -1160,7 +1160,7 @@ export function collectDirectoryProcess(handle: DirectoryHandle): ProcessExit {
   return collectRow(handle, false)
 }
 function collectRow(handle: DirectoryHandle, deferWake: boolean): ProcessExit {
-  settleDirectoryJobLifetimes(handle.directory)
+  settleDirectoryJobLifetimes(handle.directory, undefined, deferWake)
   // Individual collection can race an already-sealed job. Only this process's
   // captured identity and safety fences are needed; the job header may be retiring.
   const raw = row(handle.directory, handle.slot)

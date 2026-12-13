@@ -81,6 +81,7 @@ function settleJobLifetime(
   slot: number,
   job: number,
   signaled?: number[],
+  deferWake = false,
 ): boolean {
   try {
     const raw = row(directory, slot, true)
@@ -97,7 +98,8 @@ function settleJobLifetime(
     if (!owner.found) {
       const decision = missingOwnerDecision(raw, job, lifetimeCells)
       if (decision === MissingOwner.IGNORE) return false
-      if (decision === MissingOwner.RETRY) return settleJobLifetime(directory, slot, job, signaled)
+      if (decision === MissingOwner.RETRY)
+        return settleJobLifetime(directory, slot, job, signaled, deferWake)
       throw new Error("owned job lost its owner identity")
     }
     if (!owner.outcome) return false
@@ -111,7 +113,7 @@ function settleJobLifetime(
     )
       return false
     if (next === JobLifetimeWord.CLOSING) signalDirectoryJob(directory, job, signaled)
-    wakeDirectory(directory)
+    if (!deferWake) wakeDirectory(directory)
     return true
   } catch (error) {
     if (isCollectedProcess(error)) return false
@@ -163,6 +165,7 @@ function signalDirectoryMember(
 export function settleDirectoryJobLifetimes(
   directory: SharedArrayBuffer,
   signaled?: number[],
+  deferWake = false,
 ): void {
   let changed: boolean
   do {
@@ -170,7 +173,7 @@ export function settleDirectoryJobLifetimes(
     const table = slotTable(directory, true)
     for (let slot = 0; slot < table.used; slot++) {
       const id = settlingLifetimeId(table, slot)
-      if (id) changed = settleJobLifetime(directory, slot, id, signaled) || changed
+      if (id) changed = settleJobLifetime(directory, slot, id, signaled, deferWake) || changed
     }
   } while (changed)
 }

@@ -3,17 +3,20 @@ import { RuntimeSignalFlags } from "../core/control/signal-restart.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { TaggedCells, controlLoad } from "../proc/control.js"
 import {
+  type DirectoryHandle,
   confirmDirectoryProcess,
+  directoryJob,
   directoryState,
   directoryWake,
   reserveDirectorySpawn,
 } from "../proc/directory.js"
-import { SigchldCode, packSigchldInfo } from "../proc/directory/admission.js"
+import { JobLifetimeWord, SigchldCode, packSigchldInfo } from "../proc/directory/admission.js"
+import type { ProcessIdentityAllocator } from "../proc/identity.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { serveChildConfirmed } from "../proc/owner/sigchld.js"
 import { serveGuestSignalDisposition, serveGuestSignalMask } from "../proc/owner/stop.js"
 import { clearSignalPendingBit, SIGNAL_PENDING, SignalMaskHow } from "../proc/signals.js"
-import { Signal } from "../proc/types.js"
+import { JobLifetime, ProcessExitKind, Signal } from "../proc/types.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 
 // Observe the successful pending-bit CAS synchronously, before the owner can take another step.
@@ -39,7 +42,52 @@ function observePending(signalState: TaggedCells, observe: () => void): () => vo
   return () => spy.mockRestore()
 }
 
-function checkOrdering(blocked: boolean, autoReap: boolean, withConfirmedOrphan = false) {
+function spawnConfirmedOrphan(
+  parentHandle: DirectoryHandle,
+  identities: ProcessIdentityAllocator,
+): DirectoryHandle {
+  const parent = directoryState(parentHandle)
+  const orphanHandle = reserveDirectorySpawn(
+    parentHandle,
+    identities.pid(),
+    parent.job,
+    parent.pid,
+    parent.jobSlot,
+    false,
+    JobLifetime.INDEPENDENT,
+    "process",
+  )
+  const orphan = directoryState(orphanHandle)
+  claimOutcome(orphan.signals.outcome, { kind: ProcessExitKind.EXITED, code: 7 })
+  confirmDirectoryProcess(orphanHandle)
+  return orphanHandle
+}
+
+function spawnOwnedCallerFatalJob(
+  ownerHandle: DirectoryHandle,
+  identities: ProcessIdentityAllocator,
+): { readonly jobId: number; readonly jobSlot: number } {
+  const owner = directoryState(ownerHandle)
+  const jobId = identities.job()
+  const memberHandle = reserveDirectorySpawn(
+    ownerHandle,
+    identities.pid(),
+    jobId,
+    owner.pid,
+    undefined,
+    false,
+    JobLifetime.CALLER_FATAL,
+    "process",
+  )
+  return { jobId, jobSlot: directoryState(memberHandle).jobSlot }
+}
+
+interface OrderingOptions {
+  readonly withConfirmedOrphan?: boolean
+  readonly withCallerFatalJob?: boolean
+}
+
+function checkOrdering(blocked: boolean, autoReap: boolean, options: OrderingOptions = {}) {
   const { image, identities } = makeS2a2OwnerEnv()
   const parent = directoryState(image.handle)
   const mode = RuntimeSignalMode.HANDLE | (autoReap ? RuntimeSignalFlags.NOCLDWAIT : 0)
@@ -56,28 +104,17 @@ function checkOrdering(blocked: boolean, autoReap: boolean, withConfirmedOrphan 
     parent.pid,
     parent.jobSlot,
     false,
-    "independent",
+    JobLifetime.INDEPENDENT,
     "process",
   )
   const child = directoryState(handle)
-  let orphanHandle: ReturnType<typeof reserveDirectorySpawn> | undefined
-  if (withConfirmedOrphan) {
-    const orphanPid = identities.pid()
-    orphanHandle = reserveDirectorySpawn(
-      handle,
-      orphanPid,
-      child.job,
-      child.pid,
-      child.jobSlot,
-      false,
-      "independent",
-      "process",
-    )
-    const orphan = directoryState(orphanHandle)
-    claimOutcome(orphan.signals.outcome, { kind: "exited", code: 7 })
-    confirmDirectoryProcess(orphanHandle)
-  }
-  claimOutcome(child.signals.outcome, { kind: "exited", code: 33 })
+  const orphanHandle = options.withConfirmedOrphan
+    ? spawnConfirmedOrphan(handle, identities)
+    : undefined
+  const callerFatalJob = options.withCallerFatalJob
+    ? spawnOwnedCallerFatalJob(handle, identities)
+    : undefined
+  claimOutcome(child.signals.outcome, { kind: ProcessExitKind.EXITED, code: 33 })
   const wake = directoryWake(image.root.directory)
   const initialWake = Atomics.load(wake, 0)
   const pending = controlLoad(child.jobPending)
@@ -91,6 +128,9 @@ function checkOrdering(blocked: boolean, autoReap: boolean, withConfirmedOrphan 
     if (!blocked && autoReap) {
       expect(() => directoryState(handle)).toThrow()
       expect(controlLoad(parent.jobPending)).toBe(pending - 1)
+      if (!callerFatalJob) return
+      const job = directoryJob(image.root.directory, callerFatalJob.jobSlot, callerFatalJob.jobId)
+      expect(controlLoad(job.lifetime)).toBe(JobLifetimeWord.SETTLED)
       return
     }
     expect(controlLoad(child.confirmed)).toBe(blocked ? 0 : 1)
@@ -122,13 +162,15 @@ test("a SIGCHLD handler can reap the child before directory waiters wake", () =>
 test("unblocked SA_NOCLDWAIT retires the child and defers directory wake until SIGCHLD is pending", () =>
   checkOrdering(false, true))
 test("unblocked normal exit retiring a confirmed orphan defers directory wake until SIGCHLD is pending", () =>
-  checkOrdering(false, false, true))
+  checkOrdering(false, false, { withConfirmedOrphan: true }))
+test("unblocked SA_NOCLDWAIT settling a caller-fatal job defers directory wake until SIGCHLD is pending", () =>
+  checkOrdering(false, true, { withCallerFatalJob: true }))
 
 test("root confirmation wakes directory waiters without a parent", () => {
   const { image } = makeS2a2OwnerEnv()
   const root = directoryState(image.handle)
   expect(root.parentPid).toBe(0)
-  claimOutcome(root.signals.outcome, { kind: "exited", code: 0 })
+  claimOutcome(root.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
   const wake = directoryWake(image.root.directory)
   const before = Atomics.load(wake, 0)
   expect(serveChildConfirmed(image.root, image.handle.slot, root.pid).confirmed).toBe(true)
