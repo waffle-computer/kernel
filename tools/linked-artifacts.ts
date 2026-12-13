@@ -166,6 +166,7 @@ export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     id: "waffle-libc-plain-controls",
     packageName: "waffle",
     commands: ["posix-modes-plain", "spawn-builders-stock", "libc-sjlj", "libc-sjlj-legacy"],
+    admission: "patched-libc-capped",
   },
   { id: "tar-libarchive-c", packageName: "tar", commands: ["tar"] },
   { id: "git-wasi-upstream-c", packageName: "git-wasi", commands: ["git"] },

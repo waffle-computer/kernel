@@ -202,7 +202,11 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
   const devRoot = env.WAFFLE_DEV_SYSROOT
   const configured = recipe.sysroot ?? resolve(root, ".build/wasi-libc", identity, "sysroot")
   const sysroot = devRoot ? resolve(devRoot, target) : resolve(configured)
-  if (devRoot && recipe.sysroot && resolve(recipe.sysroot) !== sysroot)
+  if (
+    devRoot &&
+    recipe.sysroot &&
+    resolvePhysicalPath(recipe.sysroot) !== resolvePhysicalPath(sysroot)
+  )
     throw new Error("cannot substitute a pinned sysroot for a development target")
   if (devRoot && !hasSysrootOutputs(sysroot, target))
     throw new Error("incomplete development sysroot " + sysroot)
@@ -1146,6 +1150,8 @@ function verifyProfile(
   if (mode !== VerificationMode.Shared) return
   const resolver =
     names.has("__waffle_cwd_route_hook") ||
+    names.has("__wasilibc_resolve_paths") ||
+    names.has("__wasilibc_absolutize") ||
     names.has("chdir") ||
     names.has("fchdir") ||
     imports.some((entry) => entry.module === WasmImportModule.RuntimeFs && entry.name === "getcwd")
