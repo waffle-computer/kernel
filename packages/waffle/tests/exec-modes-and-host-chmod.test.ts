@@ -1,3 +1,4 @@
+import { memoryDisks } from "../testing/memory-disks.js"
 import { afterEach, expect, test } from "bun:test"
 import { createRuntime, DurableWriteError, Errno, type Runtime } from "../index.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
@@ -114,15 +115,9 @@ class InMemoryKernelWorker extends EventTarget {
 
   constructor(private readonly disk?: FaultingMemoryDisk) {
     super()
-    const sharedDisk = disk
-    class LocalKernel extends VfsKernelWorkerHost {
-      protected override async openIndexedDbDisk() {
-        return { disk: sharedDisk ?? new FaultingMemoryDisk(), close: async () => {} }
-      }
-    }
-    this.kernel = new LocalKernel((event) => {
+    this.kernel = new VfsKernelWorkerHost((event) => {
       queueMicrotask(() => this.onmessage?.(new MessageEvent("message", { data: event })))
-    })
+    }, memoryDisks(disk))
   }
 
   postMessage(message: KernelWorkerRequest): void {

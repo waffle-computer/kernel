@@ -298,7 +298,7 @@ test("unmet unchanged timing targets are reported, never converted into hardware
 test("the existing blocking runner always bundles and executes the ownership proof", () => {
   const source = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
   expect(source).toContain('import { ownershipCases } from "./gpu-ownership-browser.js"')
-  expect(source).toContain('routes["/gpu/service-worker.ts/ownership"] = await browserBundle(')
+  expect(source).toContain('routes["/display/service-worker.ts/ownership"] = await browserBundle(')
   expect(source).toContain("const ownership = await ownershipCases(page, url, available)")
   expect(source.indexOf("await ownershipCases(page")).toBeLessThan(
     source.indexOf("await fairnessCases(page"),

@@ -643,8 +643,8 @@ function finalProof(
       disposed.errors.length === 0 &&
       workers.length > 0 &&
       workers.every((worker) => worker.stopped === true) &&
-      workers.filter((worker) => String(worker.url).includes("/gpu/service-worker.ts")).length ===
-        1,
+      workers.filter((worker) => String(worker.url).includes("/display/service-worker.ts"))
+        .length === 1,
     "runtime retained workers or changed single-service topology",
   )
   accounting(disposed.snapshot, 0, 4)

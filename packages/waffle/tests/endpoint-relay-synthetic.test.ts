@@ -77,7 +77,7 @@ function beforeTransfer(reader: KernelLane, replace: () => void): void {
 }
 
 test(
-  "a replacement before a relayed read cannot mix one file's bytes with another's cursor",
+  "relayed reads and seeks reselect a descriptor replaced before transfer",
   async () => {
     await withRelayLanes(async ({ a, b, sharedFs, identity }) => {
       const first = openPath(a, etc(SyntheticFile.HOSTS), SYNTHETIC_RIGHTS)
@@ -98,6 +98,10 @@ test(
         expect(tellLane(a, first)).toEqual({ errno: 0, offset: 0n })
         expect(tellLane(a, next)).toEqual({ errno: 0, offset: 4n })
         expect(result).toEqual({ errno: 0, text: "name" })
+        beforeTransfer(reader, () => a.fs.client.dup2Sync(first, fd))
+        expect(seekLane(reader, fd, 1n, WHENCE_SET)).toEqual({ errno: 0, offset: 1n })
+        expect(tellLane(a, first)).toEqual({ errno: 0, offset: 1n })
+        expect(tellLane(a, next)).toEqual({ errno: 0, offset: 4n })
         // A raw request explicitly naming the displaced slot still fails.
         const stale = await b.run<RelayIoResult>(RelayLaneOp.RELAY, fd, { io: RelayIo.TELL, slot })
         expect(stale.result).toBe(-EBADF)

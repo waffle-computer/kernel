@@ -1,3 +1,5 @@
+import { runtimeOpfsIoHost, type OpfsOwner } from "./opfs-io-host.js"
+import { VfsError } from "../runtime-error.js"
 import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -37,6 +39,9 @@ import type {
 } from "../types.js"
 import {
   REPLY_SEND_FAILED,
+  OpfsLeaseEvent,
+  type PageAnswer,
+  type OpfsLease,
   ReplySendError,
   UnsupportedFormatError,
   type AdmittedGuestLane,
@@ -84,6 +89,8 @@ import {
   openReadRectsChannel,
   type ProducerMemoryHandler,
 } from "./host-client-shared.js"
+
+type PageValue = PipeSharedHandle | SharedArrayBuffer | OpfsLease | number | undefined
 
 type MountMutation = DistributiveOmit<
   Extract<
@@ -136,9 +143,11 @@ class MountTableChangedError extends Error {
 function publicKernelConfig(
   config: KernelWorkerInitConfig,
   mounts: KernelWorkerInitConfig["mounts"],
+  ownerRuntimeId: number,
 ): KernelWorkerInitConfig {
   return {
     mounts,
+    ownerRuntimeId,
     devfsBootTimeNs: config.devfsBootTimeNs,
     onBusy: config.onBusy,
     reloadGraceMs: config.reloadGraceMs,
@@ -210,6 +219,7 @@ export class VfsWorkerHostClient {
   private constructor(
     worker: Worker,
     private readonly ownsWorker: boolean,
+    private readonly opfs: OpfsOwner,
     locks: LockManager | undefined,
   ) {
     this.worker = worker
@@ -276,6 +286,10 @@ export class VfsWorkerHostClient {
     this.lifetimeWatch?.ready.reject(error)
     if (!this.ownsWorker) this.stopExitWatch()
     this.close(error)
+    if (!this.ownsWorker)
+      isolate(() => {
+        void this.opfs.stop()?.catch(() => {})
+      })
     this.onFatal?.(error)
   }
 
@@ -317,6 +331,16 @@ export class VfsWorkerHostClient {
   }
 
   private notify(data: KernelWorkerNotification): void {
+    if (data.type === OpfsLeaseEvent.GRANT) {
+      void this.answerPage(data.request, () => this.opfs.grant(data.leaseId))
+      return
+    }
+    if (data.type === OpfsLeaseEvent.REQUEST) {
+      void this.answerPage(data.request, () => this.opfs.open())
+      return
+    }
+    if (data.type === OpfsLeaseEvent.ACCEPT) return this.opfs.accept(data.leaseId)
+    if (data.type === OpfsLeaseEvent.REJECT) return this.opfs.reject(data.leaseId)
     if (data.type === WorkerLifetimeType.REPORT) {
       this.identifyLifetime(data)
       return
@@ -547,38 +571,33 @@ export class VfsWorkerHostClient {
     void this.answerPage(data.request, () => server?.cell(data.cellId, data.installer))
   }
 
-  /**
-   * Answer the kernel's request `request` exactly once with what `build` makes, or `undefined`
-   * when building throws: the server's owner reports its own failures, and the kernel still gets
-   * its answer. A kernel the page can no longer reach needs none.
-   */
-  private async answerPage(request: number, build: () => unknown): Promise<void> {
-    let value: unknown
-    try {
-      value = await build()
-    } catch {
-      // The answer stays `undefined`.
-    } finally {
-      this.answer(request, value)
-    }
-  }
-
-  /**
-   * Send `value` as the answer to `request`. An answer the channel cannot carry, such as one that
-   * does not clone, goes as `undefined` instead, so the kernel still hears; if the first send was
-   * delivered after all, the kernel drops the second by its id.
-   */
-  private answer(request: number, value: unknown): void {
-    const post = (answer: unknown): void => {
-      // Only a synchronous throw needs the fallback; a failed delivery has no one else to tell.
-      this.send({ type: KernelRequestType.ANSWER_PAGE_REQUEST, request, value: answer }).catch(
-        () => {},
+  /** A transfer stays revocable until the kernel acknowledges binding that exact lease. */
+  private async answerPage(
+    request: number,
+    build: () => PageValue | Promise<PageValue>,
+  ): Promise<void> {
+    const post = (answer: PageAnswer) =>
+      this.send(
+        { type: KernelRequestType.ANSWER_PAGE_REQUEST, request, answer },
+        answer.ok ? answer.transfer : undefined,
       )
-    }
+    let offered: OpfsLease | undefined
     try {
-      post(value)
-    } catch {
-      isolate(() => post(undefined))
+      const value = await build()
+      if (value === null || typeof value !== "object" || !("opfsPort" in value)) {
+        await post({ ok: true, value })
+        return
+      }
+      offered = value
+      await post({ ok: true, value, transfer: [value.opfsPort, value.opfsControl] })
+    } catch (error) {
+      if (offered) this.opfs.reject(offered.leaseId)
+      const message = error instanceof Error ? error.message : String(error)
+      const errno = error instanceof VfsErrnoError ? error.errno : undefined
+      const vfsError = error instanceof VfsError ? { code: error.code, vfs: error.vfs } : undefined
+      isolate(() => {
+        void post({ ok: false, error: { message, errno, vfsError } }).catch(() => {})
+      })
     }
   }
 
@@ -636,8 +655,9 @@ export class VfsWorkerHostClient {
     config: KernelWorkerInitConfig,
     worker: Worker,
     locks?: LockManager,
+    owner?: OpfsOwner,
   ): StartedKernelClient {
-    return VfsWorkerHostClient.start(config, worker, true, locks)
+    return VfsWorkerHostClient.start(config, worker, true, locks, owner)
   }
 
   private static start(
@@ -645,22 +665,22 @@ export class VfsWorkerHostClient {
     worker: Worker,
     retainExitWatch: boolean,
     locks: LockManager | undefined,
+    owner?: OpfsOwner,
   ): StartedKernelClient {
-    const client = new VfsWorkerHostClient(worker, retainExitWatch, locks)
+    const opfs = owner ?? runtimeOpfsIoHost.owner()
+    const client = new VfsWorkerHostClient(worker, retainExitWatch, opfs, locks)
     client.watchExit()
     const transfer: MessagePort[] = []
     const init = async () => {
       // Option getters may throw. Reject ready while the unsent ports still belong to us.
-      const mounts = config.mounts
-      for (const mount of mounts) {
-        const port = mount.opfsPort
-        if (port) transfer.push(port)
-        const control = mount.opfsControl
-        if (control) transfer.push(control)
-      }
-      const input = retainExitWatch ? config : publicKernelConfig(config, mounts)
-      // A browser facade that stops before the handshake has sent no backing to the kernel.
+      const mounts = owner ? config.mounts : opfs.prepare(config.mounts)
       client.admission = client.lifetimeWatch?.ready.promise
+      for (const { opfs: lease } of mounts) {
+        if (lease) transfer.push(lease.opfsPort, lease.opfsControl)
+      }
+      const input = retainExitWatch
+        ? { ...config, mounts, ownerRuntimeId: opfs.id }
+        : publicKernelConfig(config, mounts, opfs.id)
       if (client.admission) {
         await client.admission
         client.admission = undefined
@@ -681,7 +701,12 @@ export class VfsWorkerHostClient {
       (err: unknown) => {
         if (!client.initSent) for (const port of transfer) port.close()
         // A failed startup is not a loss to report; the Worker's owner stops it.
-        if (!retainExitWatch) client.stopExitWatch()
+        if (!retainExitWatch) {
+          client.stopExitWatch()
+          isolate(() => {
+            void opfs.stop(client.initSent)?.catch(() => {})
+          })
+        }
         throw err
       },
     )
@@ -1453,10 +1478,13 @@ export class VfsWorkerHostClient {
     const disposing = this.initSent ? this.call({ type: KernelRequestType.DISPOSE }) : undefined
     this.disposed = true
     try {
-      await disposing
+      if (disposing) await (this.ownsWorker ? disposing : this.opfs.join(disposing))
     } finally {
-      if (!this.ownsWorker) this.stopExitWatch()
       this.rejectPending(disposedError())
+      if (!this.ownsWorker) {
+        this.stopExitWatch()
+        await this.opfs.stop()
+      }
     }
   }
 
@@ -1769,6 +1797,7 @@ function isolate(callback: () => void): void {
 }
 
 function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: false }>): Error {
+  if (msg.vfsError) return new VfsError(msg.vfsError.code, msg.vfsError.vfs, msg.message)
   if (msg.code === "UNSUPPORTED_FORMAT") return new UnsupportedFormatError(msg.message)
   if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
   if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)

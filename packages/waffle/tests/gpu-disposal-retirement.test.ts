@@ -1,7 +1,10 @@
 import { expect, spyOn, test } from "bun:test"
 import { GpuService } from "../browser/gpu/service.js"
 import { GpuScheduler, type GpuConnection } from "../browser/gpu/scheduler.js"
-import type { GpuServiceRequest, GpuServiceReply } from "../browser/display/service-protocol.js"
+import type {
+  DisplayServiceRequest,
+  DisplayServiceReply,
+} from "../browser/display/service-protocol.js"
 import type { GraphicsOpen } from "../browser/display/protocol.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
 import { serviceAccess } from "./fixtures/gpu/service-access.js"
@@ -37,7 +40,7 @@ for (const order of [
       connections.set(receiving, connection)
       return add.call(this, connection)
     })
-    const audit = (message: GpuServiceRequest | GpuServiceReply) => {
+    const audit = (message: DisplayServiceRequest | DisplayServiceReply) => {
       if (!disposalRetirementReady(message, owners, 2)) return
       expect(service.snapshot()).toMatchObject({ connections: 0, devicesLive: 0, heapBytes: 0 })
       events.push("retired")

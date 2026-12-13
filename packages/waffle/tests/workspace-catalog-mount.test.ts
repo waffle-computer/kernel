@@ -1,3 +1,4 @@
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { fileURLToPath } from "node:url"
 import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
@@ -353,6 +354,7 @@ test("an IndexedDB workspace mounted at // is the root, and vfs.storage reports 
   const { id } = await createBrowserWorkspacesApi().create({ name: "slashes" })
   const fs = new SharedFilesystem({
     storage: "opfs",
+    opfsIo: testOpfsWorker,
     mounts: [{ at: "//", type: "diskfs", workspace: id }],
     worker: () => new (kernelWorkerClass())() as unknown as Worker,
   })
@@ -653,7 +655,7 @@ test.each([
   [
     "budget-timeout",
     // The timed-out Worker may still hold every handle until the page retires it.
-    { reserved: 16, mount: Errno.EMFILE },
+    { reserved: 2, mount: Errno.EMFILE },
     "ok",
   ],
   [
@@ -670,7 +672,7 @@ test.each([
       whileRetireHeld,
       unmounted: Errno.EIO,
       afterRetired,
-      reserved: 16,
+      reserved: 2,
       text: "fresh",
       ownerLost: false,
     })

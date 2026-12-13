@@ -6,7 +6,7 @@
  */
 import { SharedFilesystem } from "../../browser/shared-fs.js"
 import type { DiskfsDriver } from "../../vfs/diskfs/engine.js"
-import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
+import { TestOpfsWorker } from "./opfs-worker.js"
 import type { CommitReceipt } from "../../vfs/types.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
@@ -21,23 +21,7 @@ Object.defineProperty(globalThis, "navigator", {
   value: { locks, storage: { getDirectory: async () => opfsRoot } },
 })
 
-/** The kernel's OPFS I/O Worker, served in this realm. */
-class OpfsIoWorker {
-  static readonly spawned: OpfsIoWorker[] = []
-  terminated = false
-  constructor() {
-    OpfsIoWorker.spawned.push(this)
-  }
-  addEventListener(): void {}
-  removeEventListener(): void {}
-  postMessage(message: { readonly type?: string; readonly port?: MessagePort }): void {
-    if (message.type === "attach-port" && message.port) attachOpfsIoWorkerPort(message.port)
-  }
-  terminate(): void {
-    this.terminated = true
-  }
-}
-Object.defineProperty(globalThis, "Worker", { configurable: true, value: OpfsIoWorker })
+const spawned: TestOpfsWorker[] = []
 
 const workspaces = createBrowserWorkspacesApi()
 // An OPFS-only workspace: the catalog never issued it and no IndexedDB database backs it.
@@ -48,6 +32,11 @@ const fs = new SharedFilesystem({
   storage: "opfs",
   name: workspace,
   worker: () => fake as unknown as Worker,
+  opfsIo: () => {
+    const worker = new TestOpfsWorker()
+    spawned.push(worker)
+    return worker.asWorker()
+  },
 })
 await fs.ready()
 await fs.writeFileDurable("/kept.txt", "opfs")
@@ -55,7 +44,7 @@ const [mounted] = Reflect.get(fake.kernel, "mountedDisks") as { driver: DiskfsDr
 const ownerCommit = await mounted!.driver.sync(0n)
 const heldWhileMounted = locks.held(lockName)
 const takeover = await workspaces.requestTakeover(workspace)
-const [ioWorker] = OpfsIoWorker.spawned
+const [ioWorker] = spawned
 const wire = (receipt: CommitReceipt) => ({
   kind: receipt.kind,
   volume: receipt.volume,
@@ -68,7 +57,7 @@ const result = {
   lastCommit: takeover.status === "released" ? wire(takeover.lastCommit) : undefined,
   ownerCommit: wire(ownerCommit),
   ownershipLost: fs.ownershipLost,
-  ioWorkerStopped: OpfsIoWorker.spawned.length === 1 && (ioWorker?.terminated ?? false),
+  ioWorkerStopped: spawned.length === 1 && (ioWorker?.terminated ?? false),
   heldAfterTakeover: locks.held(lockName),
   // The kernel reads the catalog before mounting, but never opens an IndexedDB volume.
   indexedDbOpened: idb.opened.filter((name) => name.startsWith("waffle-diskfs-")),

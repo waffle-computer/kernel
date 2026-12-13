@@ -111,6 +111,8 @@ export const WORD_CALL_HOLD =
 export const CallHold = objectFreeze({ NONE: 0, BORROWED: 1, RETAINED: 2 } as const)
 /** The rights word of an unused requirement. */
 export const GRANT_RIGHT_NONE = 0n
+/** A live operand whose operation needs no WASI rights (for example, fd_fdstat_get). */
+export const GRANT_RIGHT_HOLD = 1n << 62n
 /** Rights-word flag: any one of the named rights authorizes the request (rights use bits 0-33). */
 export const GRANT_RIGHT_ANY_OF = 1n << 63n
 

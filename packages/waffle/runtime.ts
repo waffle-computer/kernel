@@ -39,7 +39,19 @@ import {
   type RuntimePrograms,
 } from "./programs/collection.js"
 import type { RuntimeDisplay } from "./browser/display/owner.js"
-export type { RuntimeDisplay, DisplaySurface } from "./browser/display/owner.js"
+export type {
+  RuntimeDisplay,
+  DisplaySurface,
+  DisplaySurfaceOptions,
+  DisplayGroupSurfaceUpdate,
+  DisplayRevisionCommit,
+  DisplayPixelFormat,
+  DisplayShmError,
+  DisplayShmErrorCode,
+  DisplayShmFrame,
+  DisplayRect,
+  DisplayPackedRect,
+} from "./browser/display/owner.js"
 type RuntimeDisplayOwner = ReturnType<
   (typeof import("./browser/display/owner.js"))["createDisplayOwner"]
 >
@@ -179,7 +191,7 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
   readonly programs?: ProgramsOptions
   /** Explicit runtime host identity. Omission leaves host identity unsupported. */
   hostIdentity?: RuntimeHostIdentity
-  filesystem?: Omit<SharedFilesystemOptions, "worker">
+  filesystem?: Omit<SharedFilesystemOptions, "worker" | "opfsIo">
   readonly workers?: {
     /**
      * The VFS kernel Worker. An embedder's own receives each spawned or exec'd process's
@@ -189,10 +201,12 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
      * and pipe registries. See docs/shared-memory.md.
      */
     readonly fs?: WorkerSource
+    /** Returns a fresh OPFS I/O Worker. Required for OPFS when fs is a factory. */
+    readonly opfsIo?: () => Worker
     readonly preview1?: WorkerSource
     readonly notification?: WorkerSource
     readonly processOwner?: WorkerSource
-    readonly gpu?: WorkerSource
+    readonly display?: WorkerSource
   }
   /** Inject a host, not a second runtime. The factory receives this runtime's exact owners. */
   processHost?: (
@@ -304,6 +318,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   const preview1Worker = options.workers?.preview1
   const processOwnerWorker = options.workers?.processOwner
   const filesystemWorker = options.workers?.fs
+  const opfsIo = options.workers?.opfsIo
   if (owners[ownerKey] !== undefined) throw new Error("A live page runtime already owns this page")
   const token: { display?: Promise<RuntimeDisplayOwner | undefined>; disposal?: Promise<void> } = {}
   owners[ownerKey] = token
@@ -337,6 +352,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       ...(options.filesystemBudget ? { filesystemBudget: options.filesystemBudget } : {}),
       ...(options.workspaceOwnership ? { workspaceOwnership: options.workspaceOwnership } : {}),
       worker: filesystemWorker,
+      opfsIo,
     }
     filesystem = new SharedFilesystem(
       settings,
@@ -846,7 +862,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
       if (disposed) return Promise.reject(new Error("Runtime is disposed"))
       ownedDisplay ??= import("./browser/display/owner.js").then(({ createDisplayOwner }) => {
         if (disposed) return undefined
-        displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.gpu })
+        displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
         return displayOwner
       })
       token.display = ownedDisplay

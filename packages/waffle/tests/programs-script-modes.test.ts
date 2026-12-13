@@ -1,3 +1,4 @@
+import { memoryDisks } from "../testing/memory-disks.js"
 import { afterEach, expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 import { installGitProgram } from "../../git/src/program.js"
@@ -49,12 +50,6 @@ function makeRuntime(
   const { intercept, disk } = options
   const useInRealm = intercept !== undefined || disk !== undefined
 
-  class InterceptKernel extends VfsKernelWorkerHost {
-    protected override async openIndexedDbDisk() {
-      return { disk: disk ?? new FaultingMemoryDisk(), close: async () => {} }
-    }
-  }
-
   class FakeWorker extends EventTarget {
     onmessage: ((event: MessageEvent) => void) | null = null
     onerror: ((event: ErrorEvent) => void) | null = null
@@ -62,9 +57,9 @@ function makeRuntime(
 
     constructor() {
       super()
-      this.kernel = new InterceptKernel((event) => {
+      this.kernel = new VfsKernelWorkerHost((event) => {
         queueMicrotask(() => this.onmessage?.(new MessageEvent("message", { data: event })))
-      })
+      }, memoryDisks(disk))
       kernelHost = this.kernel
     }
 

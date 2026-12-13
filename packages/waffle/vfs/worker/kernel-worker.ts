@@ -87,6 +87,7 @@ import {
 } from "./page-replies.js"
 import {
   KernelRequestType,
+  OpfsLeaseEvent,
   ProducerMemoryEventType,
   kernelRequestGuard,
   type KernelRequestOf,
@@ -178,6 +179,15 @@ function bytePathText(path: BytePath): string {
 
 /** Strategies a kernel host resolves once, at construction. */
 export interface KernelWorkerHostOptions {
+  /** Resolve catalog eligibility and acquire the workspace lock after mount validation. */
+  readonly lockDisk?: typeof lockEligibleDisk
+  readonly openDisk?: (
+    workspace: string,
+    create: boolean,
+    spec: KernelWorkerMountConfig,
+    signal: AbortSignal,
+    releaseLock: (() => void) | undefined,
+  ) => Promise<OpenedDisk>
   readonly hostDirectories?: () => HostMounts
   /** Construct the single engine that owns this host's mounts. */
   readonly createEngine?: (tmpfsBudget: TmpfsBudget) => VfsEngine
@@ -212,7 +222,8 @@ export class VfsKernelWorkerHost {
   private readonly mountedDisks: MountedDiskHandle[] = []
   /** Unmounted volumes a detached reference still holds, each with the retirement closing it. */
   private readonly retiringDisks = new Map<MountedDiskHandle, Promise<void>>()
-  private readonly ioWorkers: Worker[] = []
+  private readonly lockDisk: typeof lockEligibleDisk
+  private readonly openDisk: KernelWorkerHostOptions["openDisk"]
   /**
    * Aborted when the page starts disposing, before it drains: cancels every waiting workspace
    * lock, at startup or in a later `mounts.mount`, so disposal never joins one.
@@ -277,6 +288,8 @@ export class VfsKernelWorkerHost {
 
   constructor(emitEvent?: KernelEventSink, options: KernelWorkerHostOptions = {}) {
     this.emitEvent = emitEvent
+    this.lockDisk = options.lockDisk ?? lockEligibleDisk
+    this.openDisk = options.openDisk
     this.hostDirectories = options.hostDirectories?.()
     const join = () => this.joinAdmittedWork()
     const joinAdmitted = options.joinAdmitted
@@ -446,8 +459,13 @@ export class VfsKernelWorkerHost {
 
   private async dispatchRequest(req: KernelWorkerRequest): Promise<HandledRequest> {
     if (req.type === KernelRequestType.INIT) {
+      this.page.stage(req.config.mounts)
       this.initPromise = this.init(req.config)
-      await this.initPromise
+      try {
+        await this.initPromise
+      } finally {
+        this.page.discardStaged()
+      }
       const result: KernelWorkerInitResult = {
         value: this.rootBackend ? { rootBackend: this.rootBackend } : {},
         mounts: this.engine.listMounts(),
@@ -464,7 +482,7 @@ export class VfsKernelWorkerHost {
     }
     // An answer settles a request the kernel already made, whatever state it is in now.
     if (req.type === KernelRequestType.ANSWER_PAGE_REQUEST) {
-      this.page.answered(req.request, req.value)
+      this.page.answered(req.request, req.answer)
       return ok(req.id)
     }
     if (!this.initialized && this.initPromise) {
@@ -1001,7 +1019,7 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     if (this.mountsHeld) throw new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
     const openSignal = this.openCancelSignal()
-    const { target, releaseLock } = await lockEligibleDisk(workspace, spec, config, openSignal)
+    const { target, releaseLock } = await this.lockDisk(workspace, spec, config, openSignal)
     let opened: OpenedDisk | undefined
     let driver: DiskfsDriver | undefined
     let openingDriver: Promise<DiskfsDriver> | undefined
@@ -1010,15 +1028,12 @@ export class VfsKernelWorkerHost {
     }
     try {
       if (createMountPoint) await this.engine.createMountPoint(spec.at, parsed)
-      // The page's OPFS I/O Worker serves only a root whose storage resolved to OPFS.
-      if (target.backend !== StorageBackend.OPFS) {
-        spec.opfsPort?.close()
-        spec.opfsControl?.close()
-      }
-      opened =
-        target.backend === StorageBackend.INDEXEDDB
-          ? await this.openIndexedDbDisk(workspace, target.create, spec, openSignal, releaseLock)
-          : await this.openOpfsDisk(workspace, target.create, spec, openSignal, releaseLock)
+      if (spec.opfs && (this.openDisk || target.backend !== StorageBackend.OPFS))
+        this.page.discard(spec.opfs)
+      const open =
+        this.openDisk ??
+        (target.backend === StorageBackend.INDEXEDDB ? this.openIndexedDbDisk : this.openOpfsDisk)
+      opened = await open.call(this, workspace, target.create, spec, openSignal, releaseLock)
       const disk = opened.disk
       openSignal.addEventListener("abort", onBootstrapAbort, { once: true })
       try {
@@ -1068,11 +1083,7 @@ export class VfsKernelWorkerHost {
     return AbortSignal.any([this.lifetime.signal, this.takeoverLockWaits.signal])
   }
 
-  /**
-   * The disk takes over the workspace lock this kernel already holds. Protected so the in-process
-   * test filesystem can supply in-memory disks instead.
-   */
-  protected async openIndexedDbDisk(
+  private async openIndexedDbDisk(
     workspace: string,
     create: boolean,
     spec: KernelWorkerMountConfig,
@@ -1108,9 +1119,11 @@ export class VfsKernelWorkerHost {
     releaseLock: (() => void) | undefined,
   ): Promise<OpenedDisk> {
     if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
-    const io: { readonly port: MessagePort; readonly worker?: Worker } = spec.opfsPort
-      ? { port: spec.opfsPort }
-      : this.spawnOpfsWorker()
+    const io = await this.page.volume(spec.opfs, openSignal)
+    if (io.ownerRuntimeId !== this.config.ownerRuntimeId) {
+      this.page.discard(io)
+      throw new VfsErrnoError(Errno.EIO, "OPFS lease belongs to a different runtime")
+    }
     const lost = new AbortController()
     const signal = AbortSignal.any([openSignal, lost.signal])
     let disk: OpfsDisk | undefined
@@ -1121,8 +1134,12 @@ export class VfsKernelWorkerHost {
       const error = new VfsErrnoError(Errno.EIO, "OPFS I/O worker failed")
       lost.abort(error)
       disk?.fail(error)
-      this.retireIoWorker(io.worker)
-      if (retiring || disk?.closing) return
+      if (
+        retiring ||
+        disk?.closing ||
+        Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk)
+      )
+        return
       if (this.initialized) {
         this.reportOwnerLost(error.message)
         return
@@ -1131,27 +1148,28 @@ export class VfsKernelWorkerHost {
       this.startupLoss ??= error
       this.lifetime.abort(error)
     }
-    io.worker?.addEventListener("error", onLost)
-    io.worker?.addEventListener("messageerror", onLost)
-    const control = spec.opfsControl && pageOpfsControl(spec.opfsControl, onLost)
+    const control = pageOpfsControl(io.opfsControl, onLost)
     const close = async () => {
       retiring = true
+      let confirmed = false
       try {
         await disk?.close()
+        confirmed = disk?.handlesClosed === true
       } finally {
-        io.port.close()
-        // The next opener acquires the physical metadata lease before it can use the volume.
-        this.retireIoWorker(io.worker)
-        await control?.retire(disk?.handlesClosed === true)
-        disk?.releaseHandles()
+        io.opfsPort.close()
+        await control.retire(confirmed)
       }
     }
+    const closeDisk = () => close().finally(releaseLock)
     try {
+      this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId: io.leaseId })
+      if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
       await rejectLegacyOpfsWorkspace(workspace, undefined, signal)
       const { OpfsExtentDisk } = await import("../diskfs/opfs-disk.js")
       if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
       disk = await OpfsExtentDisk.open({
-        port: io.port,
+        port: io.opfsPort,
+        maxHandles: io.maxHandles,
         dirName: workspace,
         incarnation: 1,
         create,
@@ -1164,32 +1182,9 @@ export class VfsKernelWorkerHost {
     }
     return {
       disk,
-      close: () => close().finally(releaseLock),
+      close: closeDisk,
       abort: (error) => disk?.fail(error),
     }
-  }
-
-  private spawnOpfsWorker(): {
-    readonly port: MessagePort
-    readonly worker: Worker
-  } {
-    // The kernel's own script starts the OPFS I/O engine instead when its URL ends in `#opfs-io`.
-    const worker = new Worker(new URL("#opfs-io", globalThis.location.href), {
-      type: "module",
-      name: "waffle-opfs-io",
-    })
-    this.ioWorkers.push(worker)
-    const channel = new MessageChannel()
-    worker.postMessage({ type: "attach-port", port: channel.port2 }, [channel.port2])
-    return { port: channel.port1, worker }
-  }
-
-  private retireIoWorker(worker: Worker | undefined): void {
-    if (!worker) return
-    const index = this.ioWorkers.indexOf(worker)
-    if (index === -1) return
-    this.ioWorkers.splice(index, 1)
-    worker.terminate()
   }
 
   /** Tell the page its runtime lost authority; it fences calls, lanes and watches. */
@@ -1676,9 +1671,6 @@ export class VfsKernelWorkerHost {
     if (this.initialized && !this.takeover?.takenOver) await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
-    for (const worker of this.ioWorkers.splice(0)) {
-      worker.terminate()
-    }
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, "VFS kernel disposal failed")
   }

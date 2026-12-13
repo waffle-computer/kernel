@@ -1,12 +1,17 @@
 import assert from "node:assert/strict"
+import { MAX_RUNTIME_OPFS_HANDLES } from "../../vfs/diskfs/opfs-messages.js"
 import {
-  MAX_RUNTIME_OPFS_HANDLES,
-  OpfsExtentDisk,
-  OpfsHandleBudget,
   configureRuntimeOpfsHandleBudget,
-} from "../../vfs/diskfs/index.js"
-import type { OpfsIoRequest } from "../../vfs/diskfs/opfs-io-worker.js"
+  runtimeOpfsIoHost,
+} from "../../vfs/worker/opfs-io-host.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
+import { testOpfsWorker } from "./opfs-worker.js"
+
+for (const invalid of [1, 2.5, 65])
+  assert.throws(
+    () => configureRuntimeOpfsHandleBudget(invalid),
+    (error: unknown) => error instanceof VfsErrnoError && error.errno === Errno.EINVAL,
+  )
 
 configureRuntimeOpfsHandleBudget(MAX_RUNTIME_OPFS_HANDLES)
 assert.throws(
@@ -14,38 +19,18 @@ assert.throws(
   (error: unknown) => error instanceof VfsErrnoError && error.errno === Errno.EBUSY,
 )
 
-const first = new MessageChannel()
-const second = new MessageChannel()
-for (const { port2 } of [first, second]) {
-  port2.onmessage = ({ data }: MessageEvent<OpfsIoRequest>) => {
-    port2.postMessage({ id: data.id, ok: true })
-  }
-}
-
+const first = runtimeOpfsIoHost.owner({ opfsIo: testOpfsWorker })
+const second = runtimeOpfsIoHost.owner({ opfsIo: testOpfsWorker, limit: 32 })
 try {
-  const disk = await OpfsExtentDisk.open({
-    port: first.port1,
-    dirName: "first",
-    incarnation: 1,
-    maxHandles: 40,
-  })
-  try {
-    await assert.rejects(
-      OpfsExtentDisk.open({
-        port: second.port1,
-        dirName: "second",
-        incarnation: 1,
-        maxHandles: 26,
-        handleBudget: new OpfsHandleBudget(32),
-      }),
-      (error: unknown) => error instanceof VfsErrnoError && error.errno === Errno.EMFILE,
-    )
-  } finally {
-    await disk.close()
-  }
+  assert.equal((await first.open(40)).maxHandles, 40)
+  assert.equal((await second.open(26)).maxHandles, 26)
+  assert.equal(runtimeOpfsIoHost.reservedHandles, MAX_RUNTIME_OPFS_HANDLES)
+  assert.equal(first.reservedHandles, 38)
+  await assert.rejects(
+    second.open(7),
+    (error: unknown) => error instanceof VfsErrnoError && error.errno === Errno.EMFILE,
+  )
 } finally {
-  for (const { port1, port2 } of [first, second]) {
-    port1.close()
-    port2.close()
-  }
+  await first.stop(false)
+  await second.stop(false)
 }

@@ -34,9 +34,16 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/gpu/command-reader.ts":
     "Service-only physical reader admission, never imported by guests.",
   "browser/display/owner.ts": "Page-only display, grant and service lifecycle owner.",
-  "browser/gpu/service.ts": "Dedicated GPU service, never a guest implementation.",
-  "browser/gpu/service-worker.ts": "Dedicated GPU service entry, never a guest implementation.",
-  "browser/gpu/surfaces.ts": "Dedicated service-owned native canvases and devices.",
+  "browser/display/revision-latch.ts": "Page-only rAF revision latch coordinator.",
+  "browser/display/service-worker.ts":
+    "Dedicated display service entry, never a guest implementation.",
+  "browser/display/service.ts":
+    "Dedicated display service coordinator, never a guest implementation.",
+  "browser/display/surfaces.ts":
+    "Dedicated display-owned visible canvases, SHM staging and frame clock.",
+  "browser/display/shm-presenter.ts": "Dedicated display-worker shared WebGL2 SHM presenter.",
+  "browser/gpu/service.ts": "Dedicated GPU service loaded lazily by the display worker.",
+  "browser/gpu/surfaces.ts": "Dedicated GPU bindings, private WebGPU canvases and frame textures.",
   "browser/gpu/scheduler.ts": "Dedicated resumable service scheduler.",
   "browser/gpu/replay.ts": "Dedicated service replay and terminal native resource ownership.",
   "browser/gpu/completions.ts": "Dedicated service completion and pending operation ownership.",

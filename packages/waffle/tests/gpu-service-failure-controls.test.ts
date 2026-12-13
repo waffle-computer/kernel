@@ -177,7 +177,7 @@ function fixture() {
     { id: 1, url: "/fs-worker.js", stopped: false, createdAt: 1 },
     {
       id: 2,
-      url: "/gpu/service-worker.ts/ownership",
+      url: "/display/service-worker.ts/ownership",
       stopped: false,
       createdAt: 2,
       incarnation: 1,

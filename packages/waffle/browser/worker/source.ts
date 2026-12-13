@@ -24,7 +24,7 @@ export const RuntimeService = {
   ProcessOwner: "processOwner",
   Preview1: "preview1",
   Notification: "notification",
-  Gpu: "gpu",
+  Display: "display",
 } as const
 export type RuntimeService = (typeof RuntimeService)[keyof typeof RuntimeService]
 
@@ -50,17 +50,17 @@ const browserDefaults: Readonly<Record<RuntimeService, () => Worker>> = {
       type: "module",
       name: "waffle-notify",
     }),
-  gpu: () =>
-    new Worker(new URL("../gpu/service-worker.ts", import.meta.url), {
+  display: () =>
+    new Worker(new URL("../display/service-worker.ts", import.meta.url), {
       type: "module",
-      name: "waffle-gpu",
+      name: "waffle-display",
     }),
 }
 
 /**
  * The source a page starts `service` from: the embedder's, else the browser default. A host with
  * no DOM `Worker`, such as Node, has no default and passes each source it starts; `nodeWorkers()`
- * from `@waffle-os/runtime/adapter/node` supplies every service but the browser-only GPU.
+ * from `@waffle-os/runtime/adapter/node` supplies every service but the browser-only display.
  */
 export function serviceWorkerSource(
   service: RuntimeService,
@@ -68,10 +68,10 @@ export function serviceWorkerSource(
 ): WorkerSource {
   if (source !== undefined) return source
   if (hasDomWorker()) return browserDefaults[service]
-  // nodeWorkers() has no GPU entry: the GPU service runs only where the host provides WebGPU.
+  // nodeWorkers() has no display entry: the display service runs only in a browser host.
   const remedy =
-    service === RuntimeService.Gpu
-      ? "the GPU service is browser-only, so pass workers.gpu as a Worker factory"
+    service === RuntimeService.Display
+      ? "the display service is browser-only, so pass workers.display as a Worker factory"
       : `pass workers.${service} (${NODE_WORKERS_REMEDY})`
   throw new TypeError(`This host has no DOM Worker to start the ${service} service: ${remedy}`)
 }

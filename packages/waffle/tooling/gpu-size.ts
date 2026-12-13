@@ -1,5 +1,6 @@
 import { gzipSync } from "node:zlib"
 import { resolve } from "node:path"
+import { splitGraph } from "./runtime-size.js"
 
 async function measure(entry: string): Promise<number> {
   const result = await Bun.build({
@@ -8,18 +9,21 @@ async function measure(entry: string): Promise<number> {
     format: "esm",
     minify: true,
   })
-  if (!result.success || !result.outputs[0])
+  const output = result.outputs[0]
+  if (!result.success || !output)
     throw new AggregateError(result.logs, `GPU bundle failed: ${entry}`)
-  return gzipSync(Buffer.from(await result.outputs[0].arrayBuffer()), { level: 9 }).byteLength
+  return gzipSync(Buffer.from(await output.arrayBuffer()), { level: 9 }).byteLength
 }
 
 export async function gpuSize(root = resolve(import.meta.dir, "..")) {
-  const [display, guest, service] = await Promise.all([
+  const [display, displayServiceGraph, guest, service] = await Promise.all([
     measure(resolve(root, "browser/display/owner.ts")),
+    splitGraph(["browser/display/service-worker.ts"], root),
     measure(resolve(root, "browser/gpu/guest.ts")),
-    measure(resolve(root, "browser/gpu/service-worker.ts")),
+    measure(resolve(root, "browser/display/service-worker.ts")),
   ])
-  return { display, guest, service }
+  const displayService = displayServiceGraph.gzip(displayServiceGraph.flowChunks([]))
+  return { display, displayService, guest, service }
 }
 
 if (import.meta.main) console.log(JSON.stringify(await gpuSize()))

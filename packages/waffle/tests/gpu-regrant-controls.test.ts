@@ -286,7 +286,7 @@ function proof() {
     final: snapshot(6, 13),
     runtimeStop: {
       errors: [],
-      workers: [{ url: "/gpu/service-worker.ts/ownership", stopped: true }],
+      workers: [{ url: "/display/service-worker.ts/ownership", stopped: true }],
       snapshot: ledger(0, 4),
     },
   }
@@ -503,7 +503,7 @@ test("retired ownership, credit, rings, imports and physical stops remain strict
     v.runtimeStop.workers[0]!.stopped = false
   }, /retained workers/)
   rejects((v) => {
-    v.runtimeStop.workers.push({ url: "/gpu/service-worker.ts", stopped: true })
+    v.runtimeStop.workers.push({ url: "/display/service-worker.ts", stopped: true })
   }, /single-service topology/)
 })
 test("no new pending or rejected work may start after old retirement", () => {

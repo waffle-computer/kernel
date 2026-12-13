@@ -1,3 +1,4 @@
+import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { fileURLToPath } from "node:url"
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { SharedFilesystem, type SharedFilesystemOptions } from "../browser/shared-fs.js"
@@ -854,7 +855,7 @@ const { port1, port2 } = new MessageChannel();
 port2.onmessage = (event) => {
   if (event.data.kind === "open") port2.postMessage({ id: event.data.id, ok: true });
 };
-const disk = await OpfsExtentDisk.open({ port: port1, dirName: "lost", incarnation: 1 });
+const disk = await OpfsExtentDisk.open({ port: port1, dirName: "lost", incarnation: 1, maxHandles: 2 });
 const pending = settle(disk.read({ extent: 0, block: 0 }, new Uint8Array(4096)));
 port1.dispatchEvent(new MessageEvent("messageerror"));
 const results = [await pending];
@@ -2010,7 +2011,7 @@ Object.defineProperty(globalThis, "navigator", {
   value: { ...globalThis.navigator, storage: { getDirectory: async () => opfsRoot } },
 });
 const spawned = [];
-/** Kernel-created OPFS I/O Workers; one built with \`serve\` answers its port in this realm. */
+/** Page-created OPFS I/O Workers; one built with \`serve\` answers its port in this realm. */
 globalThis.Worker = class {
   static serve = false;
   listeners = new Map();
@@ -2018,8 +2019,8 @@ globalThis.Worker = class {
   constructor() { spawned.push(this); }
   addEventListener(type, listener) { this.listeners.set(type, (this.listeners.get(type) ?? []).concat(listener)); }
   removeEventListener() {}
-  postMessage(message) { if (globalThis.Worker.serve && message?.port) attachOpfsIoWorkerPort(message.port); }
-  terminate() { this.terminated = true; }
+  postMessage(message) { if (globalThis.Worker.serve && message?.port) attachOpfsIoWorkerPort(message.port, message.trims); }
+  terminate() { this.terminated = true; for (const listener of this.listeners.get("close") ?? []) listener({isTrusted:true}); }
   fail() { for (const listener of this.listeners.get("error") ?? []) listener(new Event("error")); }
 };
 const outcome = (error) => error.errno ?? error.constructor.name;
@@ -2027,7 +2028,7 @@ const Kernel = kernelWorkerClass();
 async function probe(name, afterReady) {
   globalThis.Worker.serve = afterReady;
   let lost = 0;
-  const fs = new SharedFilesystem({ storage: "opfs", name, worker: () => new Kernel() });
+  const fs = new SharedFilesystem({ storage: "opfs", name, worker: () => new Kernel(), opfsIo: () => new Worker() });
   fs.onOwnershipLost = () => lost++;
   const mounting = fs.ready().then(() => "mounted", outcome);
   while (spawned.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
@@ -2048,7 +2049,7 @@ console.log(JSON.stringify({ startup, running }));
 process.exit(0);
 `
 
-test("a lost kernel-created OPFS worker fails startup with EIO, and fences a running runtime", async () => {
+test("a lost page-created OPFS worker fails startup with EIO, and fences a running runtime", async () => {
   const sharedFs = fileURLToPath(new URL("../browser/shared-fs.ts", import.meta.url))
   const fixture = fileURLToPath(new URL("./fixtures/runtime-kernel-worker.ts", import.meta.url))
   const probe = Bun.spawn([process.execPath, "-e", KERNEL_OPFS_LOST_PROBE, sharedFs, fixture], {
@@ -3793,7 +3794,7 @@ test("OPFS disposal cancels hung legacy probe, hung bootstrap, and cancelled han
   // A named root outside the catalog reaches the OPFS legacy probe under its workspace lock.
   const probeStalled = createRuntime({
     filesystem: { storage: "opfs", name: "opfs-probe-hang" },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { opfsIo: testOpfsWorker, fs: () => new Kernel() as unknown as Worker },
   })
   cleanup.push(() => probeStalled.dispose())
   await until(() => probeEntered, "the OPFS legacy probe to call getDirectory()")
@@ -3810,6 +3811,7 @@ test("OPFS disposal cancels hung legacy probe, hung bootstrap, and cancelled han
     const pending = OpfsExtentDisk.open({
       port: ch.port1,
       dirName: `opfs-cancel-${i}`,
+      maxHandles: 2,
       incarnation: 1,
       signal: ac.signal,
     })
@@ -3828,6 +3830,7 @@ test("OPFS disposal cancels hung legacy probe, hung bootstrap, and cancelled han
   const disk = await OpfsExtentDisk.open({
     port: okChannel.port1,
     dirName: "opfs-healthy-after-cancels",
+    maxHandles: 2,
     incarnation: 1,
   })
   await disk.close()
@@ -3836,38 +3839,27 @@ test("OPFS disposal cancels hung legacy probe, hung bootstrap, and cancelled han
 
   // Hung OPFS bootstrap I/O after the handshake must settle on disposal without queueing close.
   const { locks } = withBrowserStorage()
-  const stalledIo = new MessageChannel()
-  let bootstrapReadSeen = false
-  stalledIo.port2.onmessage = (event: MessageEvent) => {
-    const req = event.data as { id: number; kind: string }
-    if (req.kind === "open") {
-      stalledIo.port2.postMessage({ id: req.id, ok: true })
-      return
+  const read = Promise.withResolvers<void>()
+  class StalledWorker extends TestOpfsWorker {
+    override postMessage(message: Parameters<TestOpfsWorker["postMessage"]>[0]): void {
+      super.postMessage(message)
+      message.port.onmessage = ({ data }: MessageEvent<{ kind: string; id: number }>) => {
+        if (data.kind === "open") message.port.postMessage({ id: data.id, ok: true })
+        else read.resolve()
+      }
     }
-    // Stall the first bootstrap metadata read (leaving any subsequent close queued behind it).
-    bootstrapReadSeen = true
   }
-  const opfsKernel = new Kernel()
-  const opfsInit = opfsKernel.request({
-    type: "init",
-    config: {
-      mounts: [
-        {
-          at: "/",
-          type: "diskfs",
-          workspace: "opfs-boot-io-hang",
-          backend: "opfs",
-          opfsPort: stalledIo.port1,
-        },
-      ],
-    },
+  const stalled = new SharedFilesystem({
+    storage: "opfs",
+    name: "opfs-boot-io-hang",
+    worker: () => new Kernel() as unknown as Worker,
+    opfsIo: () => new StalledWorker().asWorker(),
   })
-  opfsInit.catch(() => {})
-  await until(() => bootstrapReadSeen, "OPFS bootstrap I/O request to arrive")
+  cleanup.push(() => stalled.dispose())
+  await read.promise
   expect(locks.held("waffle-diskfs-lock-opfs-boot-io-hang")).toBe(true)
-  expect(await settlesWithin(opfsKernel.request({ type: "dispose" }))).toBe(true)
+  expect(await settlesWithin(stalled.dispose())).toBe(true)
   expect(locks.held("waffle-diskfs-lock-opfs-boot-io-hang")).toBe(false)
-  stalledIo.port2.close()
   // Confirm handle budget was released by opening a healthy OPFS disk afterwards.
   const verifyChannel = new MessageChannel()
   verifyChannel.port2.onmessage = (event: MessageEvent) => {
@@ -3877,6 +3869,7 @@ test("OPFS disposal cancels hung legacy probe, hung bootstrap, and cancelled han
   const healthyAfterBootCancel = await OpfsExtentDisk.open({
     port: verifyChannel.port1,
     dirName: "opfs-after-boot-io-cancel",
+    maxHandles: 2,
     incarnation: 1,
   })
   await healthyAfterBootCancel.close()

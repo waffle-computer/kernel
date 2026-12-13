@@ -22,7 +22,6 @@ import {
   StorageBackend,
 } from "../types.js"
 import type { VfsWorkerHostClient } from "./host-client.js"
-import type { PageOpfsIo } from "./opfs-io-host.js"
 import type {
   Entry,
   HostAcquiredExecutableLease,
@@ -86,13 +85,18 @@ export function kernelMounts(
   mounts: readonly MountSpec[] | undefined,
   storage: "opfs" | "indexeddb" | "memory",
   workspace: string,
-  opfsIo: PageOpfsIo["mount"] | undefined,
 ): readonly KernelWorkerMountConfig[] {
-  if (mounts) return mounts.map(kernelMount)
+  if (mounts)
+    return mounts.map((spec) => {
+      const mount = kernelMount(spec)
+      if (spec.type === DriverKind.DISKFS && storage === StorageBackend.OPFS)
+        return { ...mount, backend: storage }
+      return mount
+    })
   const root: KernelWorkerMountConfig =
     storage === StorageBackend.MEMORY
       ? { at: "/", type: DriverKind.TMPFS, rootMode: 0o755, maxBytes: 512 * 1024 * 1024 }
-      : { at: "/", type: DriverKind.DISKFS, workspace, backend: storage, ...opfsIo }
+      : { at: "/", type: DriverKind.DISKFS, workspace, backend: storage }
   return [root].concat(DEFAULT_SUPPORT_MOUNTS)
 }
 

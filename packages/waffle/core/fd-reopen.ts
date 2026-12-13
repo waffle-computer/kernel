@@ -1,4 +1,5 @@
 import {
+  RIGHTS_NONE,
   RIGHT_FD_READ as READ,
   RIGHT_FD_WRITE as WRITE,
   RIGHT_PATH_OPEN as PATH_OPEN,
@@ -156,7 +157,15 @@ export function reopenDescriptor(
   if (oflags & O_TRUNC && !(root.rightsBase & PATH_RESIZE)) return -ENOTCAPABLE
   const authority = root.resource.kind === NodeKinds.DIRECTORY ? root.resource.handle : undefined
   const grant = { base, inheriting, authority, cloexec }
-  return reopenInode(table, fs, source.resource.handle, oflags, fdflags, grant)
+  const handle = source.resource.handle
+  // Stat and reopen must name one file, authorized by the same root grant.
+  return table.withGrantRights(
+    [
+      { entry: root, right: PATH_OPEN },
+      { entry: source, right: RIGHTS_NONE },
+    ],
+    () => reopenInode(table, fs, handle, oflags, fdflags, grant),
+  )
 }
 
 /** Reopen an existing file handle as a fresh independent open file description. */

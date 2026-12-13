@@ -90,7 +90,7 @@ import {
 import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownership/takeover.js"
 import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
-import { createPageOpfsIo, type PageOpfsIo } from "../vfs/worker/opfs-io-host.js"
+import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/worker/opfs-io-host.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -180,6 +180,8 @@ export interface SharedFilesystemOptions {
   readonly workspaceOwnership?: FilesystemRuntimeOptions["workspaceOwnership"]
   /** Custom worker source (URL, string, or factory) for the VFS Kernel Worker. */
   readonly worker?: WorkerSource
+  /** Fresh dedicated OPFS Worker for a custom kernel factory. */
+  readonly opfsIo?: () => Worker
   /** Optional explicit 32-char lowercase hex machine-id(5) served via `/etc/machine-id`. */
   readonly machineId?: string
   /** Called whenever lifecycle state changes. */
@@ -241,31 +243,6 @@ export function isEmbedderKernel(source: WorkerSource | undefined): boolean {
 }
 
 /**
- * Start the OPFS I/O Worker that matches the filesystem Worker. The default is its own entry,
- * written as `new Worker(new URL(...))` so a bundler emits it as JavaScript; a bundler drops a
- * URL hash, and copies a bare `new URL` verbatim, so neither can name the default.
- */
-function startOpfsIoWorker(source: WorkerSource | undefined): Worker | undefined {
-  if (source === undefined)
-    return new Worker(new URL("./opfs-io-worker.ts", import.meta.url), {
-      type: "module",
-      name: "waffle-opfs-io",
-    })
-  if (typeof source === "function") return undefined
-  const url =
-    typeof source === "string"
-      ? new URL(source, globalThis.location?.href ?? import.meta.url)
-      : new URL(source.href)
-  url.hash = "#opfs-io"
-  return new Worker(url, { type: "module", name: "waffle-opfs-io" })
-}
-
-function deriveOpfsWorker(source: WorkerSource | undefined): PageOpfsIo | undefined {
-  const worker = startOpfsIoWorker(source)
-  return worker ? createPageOpfsIo(worker) : undefined
-}
-
-/**
  * Page-side async filesystem façade backed by the authoritative `VfsKernelWorker`.
  * Owns no filesystem tree on the main thread; every mutation and guest lane routes
  * through the single kernel owner worker.
@@ -302,8 +279,7 @@ export class SharedFilesystem {
   private readonly abandonStartup: (reason: unknown) => void
   /** Set only when the ownership signal itself abandoned the opening startup, with its reason. */
   private abandonment: { readonly reason: unknown } | undefined
-  /** The page's OPFS I/O Worker, kept only while the named root's disk uses it. */
-  private readonly opfsIo: PageOpfsIo | undefined
+  private readonly opfsIo: OpfsOwner
   private readonly kernelWorker: Worker
   private readonly activeWatches = new Set<() => void>()
   /** Primary lanes attached through `connect` or `reserveSuccessor`, keyed by lane id. */
@@ -426,7 +402,7 @@ export class SharedFilesystem {
     const workspace = options.name ?? "waffle-workspace"
     // Allocate every backing before any Worker exists, so a failed allocation owns no Worker,
     // and return what was charged: nothing received it.
-    let opfsIo: PageOpfsIo | undefined
+    const opfsIo = runtimeOpfsIoHost.owner({ worker: workerSource, opfsIo: options.opfsIo })
     let mounts: ReturnType<typeof kernelMounts>
     // The init view goes directly to this source, even for callers outside createRuntime
     // that never hand out process lanes. Classify the same source we actually start.
@@ -437,14 +413,10 @@ export class SharedFilesystem {
       this.ownerStates = createOwnerStatesBuffer(buffers.allocator("owner-states"))
       this.rootRevocation = buffers.allocator("control")(VFS_CELL_BYTES)
       this.rootIdentity = this.mintIdentity()
-      // Only a named OPFS root opens at startup; a catalog workspace's row names its backend.
-      opfsIo =
-        storage === StorageBackend.OPFS && !options.mounts
-          ? deriveOpfsWorker(workerSource)
-          : undefined
-      mounts = kernelMounts(options.mounts, storage, workspace, opfsIo?.mount)
+      mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
       buffers.releaseUnpublished()
+      stopAfterFailure(error, () => opfsIo.stop(false))
       throw error
     }
     this.opfsIo = opfsIo
@@ -452,11 +424,8 @@ export class SharedFilesystem {
     try {
       worker = createModuleWorker(serviceWorkerSource(RuntimeService.Filesystem, workerSource))
     } catch (error) {
-      // The kernel Worker would have owned the OPFS I/O Worker and its ports.
-      opfsIo?.mount.opfsPort.close()
-      opfsIo?.mount.opfsControl.close()
       buffers.releaseUnpublished()
-      stopAfterFailure(error, () => opfsIo?.stop(false))
+      stopAfterFailure(error, () => opfsIo.stop(false))
       throw error
     }
     this.kernelWorker = worker
@@ -476,6 +445,8 @@ export class SharedFilesystem {
           ...(releaseHandler ? { releaseTimeoutMs } : {}),
         },
         worker,
+        undefined,
+        opfsIo,
       ),
     )
     this.host = client
@@ -531,7 +502,6 @@ export class SharedFilesystem {
       throw mapped
     }
     this.readyPromise = Promise.race([ready, abandoned.promise]).then(({ rootBackend }) => {
-      if (opfsIo && rootBackend !== StorageBackend.OPFS) attemptStop(opfsIo.stop)
       if (rootBackend) this.descriptor = getVfsDescriptor(rootBackend)
       // An ownership signal that abandoned the startup just after the kernel answered still wins.
       if (this.abandonment) failed(this.abandonment.reason)
@@ -1436,7 +1406,7 @@ export class SharedFilesystem {
     this.beginShutdown()
     const shutdown = async () => {
       this.beginRuntimeDispose()
-      await this.kernelAnswer(this.disposeKernel())
+      await this.opfsIo.join(this.disposeKernel())
     }
     const outcome =
       this.disposalShutdown ??
@@ -1500,24 +1470,6 @@ export class SharedFilesystem {
     else if (!this.skipKernelShutdown && !this.ownershipLost) await this.host.dispose()
   }
 
-  /**
-   * Wait for the kernel, unless it waits on the page to confirm an OPFS Worker stop it asked
-   * for and that threw. Retry that stop once then: a retry that throws again ends the wait,
-   * because the kernel would never answer.
-   */
-  private async kernelAnswer(pending: Promise<void>): Promise<void> {
-    const io = this.opfsIo
-    if (!io) return pending
-    pending.catch(() => {})
-    const answered = await Promise.race([
-      pending.then(() => true),
-      io.retireFailed.then(() => false),
-    ])
-    if (answered) return
-    void io.stop()?.catch(() => {})
-    await pending
-  }
-
   private startupPending(): boolean {
     return (
       this.vfs.persistent &&
@@ -1537,7 +1489,13 @@ export class SharedFilesystem {
     this.cancelUnsentStartup()
     // A failed or unproven OPFS stop leaves the kernel, and the workspace lock it holds, alive
     // (#911): the I/O Worker may still hold the workspace's handles.
-    const opfsExit = this.opfsIo?.stop()
+    let opfsExit: void | Promise<void>
+    try {
+      opfsExit = this.opfsIo.stop(kernelInitSent(this.host))
+    } catch (error) {
+      this.kernelStopFailed = true
+      throw error
+    }
     if (opfsExit) return this.awaitOpfsThenStopKernel(opfsExit)
     return this.stopKernel()
   }

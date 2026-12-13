@@ -6,75 +6,13 @@ import { CorruptDiskError, type BlockAddress } from "./format.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import { readVolumeHeadInOrder } from "./volume-head.js"
-
-/**
- * Aggregate OPFS sync-handle budget shared across all open volumes in a runtime (§6.2).
- * Enforces total active handles across multiple OPFS I/O workers before any volume opens.
- */
-export class OpfsHandleBudget {
-  readonly maxTotalHandles: number
-  private reserved = 0
-
-  constructor(maxTotalHandles = 16) {
-    if (!Number.isInteger(maxTotalHandles) || maxTotalHandles < 2) {
-      throw new VfsErrnoError(Errno.EINVAL, "Aggregate OPFS handle budget must be >= 2")
-    }
-    this.maxTotalHandles = maxTotalHandles
-  }
-
-  get reservedHandles(): number {
-    return this.reserved
-  }
-
-  reserve(count: number): void {
-    if (!Number.isInteger(count) || count < 2) {
-      throw new VfsErrnoError(Errno.EINVAL, "Volume handle reservation must be >= 2")
-    }
-    if (this.reserved + count > this.maxTotalHandles) {
-      throw new VfsErrnoError(
-        Errno.EMFILE,
-        `Aggregate OPFS handle limit (${this.maxTotalHandles}) exceeded`,
-      )
-    }
-    this.reserved += count
-  }
-
-  release(count: number): void {
-    this.reserved = Math.max(0, this.reserved - count)
-  }
-}
-
-/** Default desktop runtime-wide OPFS handle budget (Spec §6.2: 32 default, configurable cap up to 64). */
-export const DEFAULT_RUNTIME_OPFS_HANDLES = 32
-export const MAX_RUNTIME_OPFS_HANDLES = 64
-
-let runtimeOpfsHandleBudget = new OpfsHandleBudget(DEFAULT_RUNTIME_OPFS_HANDLES)
-let runtimeOpfsBudgetLocked = false
-
-/**
- * Configure the single private runtime-wide OPFS sync-handle budget once before opening volumes (Spec §6.2).
- * Rejects invalid limits (< 2 or > 64) with EINVAL and refuses reconfiguration once configured or opened (EBUSY).
- */
-export function configureRuntimeOpfsHandleBudget(maxTotalHandles: number): void {
-  if (
-    !Number.isInteger(maxTotalHandles) ||
-    maxTotalHandles < 2 ||
-    maxTotalHandles > MAX_RUNTIME_OPFS_HANDLES
-  ) {
-    throw new VfsErrnoError(
-      Errno.EINVAL,
-      `Runtime OPFS handle budget must be an integer in [2, ${MAX_RUNTIME_OPFS_HANDLES}]`,
-    )
-  }
-  if (runtimeOpfsBudgetLocked || runtimeOpfsHandleBudget.reservedHandles > 0) {
-    throw new VfsErrnoError(
-      Errno.EBUSY,
-      "Runtime OPFS handle budget can only be configured once before opening volumes",
-    )
-  }
-  runtimeOpfsHandleBudget = new OpfsHandleBudget(maxTotalHandles)
-  runtimeOpfsBudgetLocked = true
-}
+import {
+  MIN_RUNTIME_OPFS_HANDLES,
+  MAX_RUNTIME_OPFS_HANDLES,
+  OPFS_QUEUE_WAIT_MS,
+  OpfsMessage,
+  type OpfsNotice,
+} from "./opfs-messages.js"
 
 export interface OpfsExtentDiskOptions {
   readonly port: MessagePort
@@ -82,9 +20,8 @@ export interface OpfsExtentDiskOptions {
   readonly incarnation: number
   readonly create?: boolean
   readonly readOnly?: boolean
-  readonly maxHandles?: number
-  readonly handleBudget?: OpfsHandleBudget
-  /** Cancels the OPFS open handshake and releases reserved handles cleanly. */
+  readonly maxHandles: number
+  /** Cancels the handshake. The page tracks the grant until worker exit. */
   readonly signal?: AbortSignal
 }
 
@@ -99,9 +36,8 @@ export class OpfsExtentDisk implements ExtentDisk {
 
   private readonly port: MessagePort
   private readonly incarnation: number
-  private readonly runtimeHandleBudget: OpfsHandleBudget
-  private readonly extraHandleBudget: OpfsHandleBudget | undefined
-  private readonly reservedHandles: number
+  private closeWatch: ReturnType<typeof setTimeout> | undefined
+  private closeId?: number
   private readonly pending = new Map<
     number,
     { resolve: (res: OpfsIoResponse) => void; reject: (err: Error) => void }
@@ -109,27 +45,20 @@ export class OpfsExtentDisk implements ExtentDisk {
   private nextId = 1
   private closed = false
   private _handlesClosed = false
-  private handlesReleased = false
   private _faulted = false
   /** Terminal I/O-worker loss: every pending and later request rejects with it. */
   private lost: Error | undefined
 
-  private constructor(
-    port: MessagePort,
-    incarnation: number,
-    readOnly: boolean,
-    runtimeHandleBudget: OpfsHandleBudget,
-    extraHandleBudget: OpfsHandleBudget | undefined,
-    reservedHandles: number,
-  ) {
+  private constructor(port: MessagePort, incarnation: number, readOnly: boolean) {
     this.port = port
     this.incarnation = incarnation
     this.readOnly = readOnly
-    this.runtimeHandleBudget = runtimeHandleBudget
-    this.extraHandleBudget = extraHandleBudget
-    this.reservedHandles = reservedHandles
-    this.port.onmessage = (event: MessageEvent) => {
-      const msg = event.data as OpfsIoResponse
+    this.port.onmessage = (event: MessageEvent<OpfsIoResponse | OpfsNotice>) => {
+      const msg = event.data
+      if ("type" in msg) {
+        this.notice(msg)
+        return
+      }
       const entry = this.pending.get(msg.id)
       if (!entry) return
       this.pending.delete(msg.id)
@@ -165,7 +94,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this.closed
   }
 
-  /** True once the I/O Worker answered close, so it holds no OPFS handle for this volume. */
+  /** True once the I/O Worker confirmed close, so it holds no OPFS handle for this volume. */
   get handlesClosed(): boolean {
     return this._handlesClosed
   }
@@ -181,32 +110,15 @@ export class OpfsExtentDisk implements ExtentDisk {
         ? options.signal.reason
         : new VfsErrnoError(Errno.ECANCELED, "OPFS open cancelled")
     }
-    const maxHandles = options.maxHandles ?? 16
-    if (!Number.isInteger(maxHandles) || maxHandles < 2) {
-      throw new VfsErrnoError(Errno.EINVAL, "OPFS maxHandles must be an integer >= 2")
+    const { maxHandles } = options
+    if (
+      !Number.isInteger(maxHandles) ||
+      maxHandles < MIN_RUNTIME_OPFS_HANDLES ||
+      maxHandles > MAX_RUNTIME_OPFS_HANDLES
+    ) {
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid OPFS handle grant")
     }
-    // Always reserve against the single private runtime-wide OPFS handle budget AND any narrower caller budget.
-    runtimeOpfsBudgetLocked = true
-    const runtimeBudget = runtimeOpfsHandleBudget
-    const extraBudget =
-      options.handleBudget && options.handleBudget !== runtimeBudget
-        ? options.handleBudget
-        : undefined
-    runtimeBudget.reserve(maxHandles)
-    try {
-      extraBudget?.reserve(maxHandles)
-    } catch (err) {
-      runtimeBudget.release(maxHandles)
-      throw err
-    }
-    const disk = new OpfsExtentDisk(
-      options.port,
-      options.incarnation,
-      readOnly,
-      runtimeBudget,
-      extraBudget,
-      maxHandles,
-    )
+    const disk = new OpfsExtentDisk(options.port, options.incarnation, readOnly)
     const onAbort = () => {
       const reason = options.signal?.reason
       disk.fail(
@@ -228,10 +140,6 @@ export class OpfsExtentDisk implements ExtentDisk {
         maxHandles,
       })
       return disk
-    } catch (err) {
-      extraBudget?.release(maxHandles)
-      runtimeBudget.release(maxHandles)
-      throw err
     } finally {
       options.signal?.removeEventListener("abort", onAbort)
     }
@@ -406,41 +314,41 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
   }
 
-  /**
-   * Close the volume. A failed close (or an earlier worker loss) rejects after cleanup and keeps
-   * the handle reservation for `releaseHandles()`.
-   */
+  private notice(msg: OpfsNotice): void {
+    if (msg.type === OpfsMessage.FAULTED) {
+      this._faulted = true
+      // Let the page finish the failed grant only after the driver can see the fault.
+      this.port.postMessage({ type: OpfsMessage.FAULT_OBSERVED })
+      return
+    }
+    if (msg.id === this.closeId) this.watchClose(DEFAULT_TAKEOVER_GRACE_MS)
+  }
+
+  private watchClose(delay: number): void {
+    clearTimeout(this.closeWatch)
+    this.closeWatch = setTimeout(
+      () => this.fail(new VfsErrnoError(Errno.EIO, "OPFS I/O worker close timed out")),
+      delay,
+    )
+  }
+
+  /** Only a successful final reply proves every handle closed. */
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    const timer = setTimeout(
-      () => this.fail(new VfsErrnoError(Errno.EIO, "OPFS I/O worker close timed out")),
-      DEFAULT_TAKEOVER_GRACE_MS,
-    )
+    this.closeId = this.nextId
+    this.watchClose(OPFS_QUEUE_WAIT_MS)
     try {
       await this.send({ id: 0, incarnation: this.incarnation, kind: OpfsIoKind.CLOSE })
       this._handlesClosed = true
-      this.releaseHandles()
     } finally {
-      clearTimeout(timer)
+      clearTimeout(this.closeWatch)
       for (const [id, entry] of this.pending) {
         this.pending.delete(id)
         entry.reject(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
       }
       this.port.close()
     }
-  }
-
-  /**
-   * Return this volume's handle reservation, once. A close the I/O Worker answered returns it; a
-   * Worker that never answered may still hold every handle, so its owner returns it only after
-   * that Worker is retired.
-   */
-  releaseHandles(): void {
-    if (this.handlesReleased) return
-    this.handlesReleased = true
-    this.extraHandleBudget?.release(this.reservedHandles)
-    this.runtimeHandleBudget.release(this.reservedHandles)
   }
 
   private assertOpen(): void {

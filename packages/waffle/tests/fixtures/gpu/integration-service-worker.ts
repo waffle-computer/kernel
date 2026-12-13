@@ -3,16 +3,17 @@ import {
   type ServiceAccess,
 } from "../../../browser/display/service-readers.js"
 import { installFairnessObserver } from "./fairness-observer.js"
-import { GpuService } from "../../../browser/gpu/service.js"
+import { DisplayService } from "../../../browser/display/service.js"
+import * as gpuServiceModule from "../../../browser/gpu/service.js"
 import type {
-  GpuServiceRequest,
+  DisplayServiceRequest,
   ServiceBootstrap,
 } from "../../../browser/display/service-protocol.js"
 import { pressureBurst } from "./qualification-contract.js"
 const host = globalThis as unknown as {
   postMessage(message: unknown): void
   onmessage: (
-    event: MessageEvent<GpuServiceRequest | ServiceBootstrap | { test: string; id: string }>,
+    event: MessageEvent<DisplayServiceRequest | ServiceBootstrap | { test: string; id: string }>,
   ) => void
 }
 const params = new URL(location.href).searchParams
@@ -28,7 +29,7 @@ function selectedDesktopCaps(hold: string | null) {
 }
 const gate = Promise.withResolvers<void>()
 let held: string | undefined
-let delayedOpen: Extract<GpuServiceRequest, { type: "open" }> | undefined
+let delayedOpen: Extract<DisplayServiceRequest, { type: "open" }> | undefined
 let lateCreated = 0,
   lateDestroyed = 0
 const nativeGpu = navigator.gpu
@@ -59,12 +60,13 @@ const root =
         },
       }
     : undefined
-let service: GpuService
+let service: DisplayService
 function createService(access: ServiceAccess) {
-  return new GpuService((message) => host.postMessage(message), {
+  return new DisplayService((message) => host.postMessage(message), {
     access: access,
     root,
     suppressTransfer: params.get("suppress") === "1",
+    gpu: gpuServiceModule,
   })
 }
 
