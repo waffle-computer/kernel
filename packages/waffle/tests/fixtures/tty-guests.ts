@@ -1,5 +1,5 @@
 import wabt from "wabt"
-import { TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
+import { TermiosLFlag, TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
 import type { TtyGuests } from "./tty-e2e.js"
 import { TTY } from "./tty-paths.js"
 
@@ -573,6 +573,7 @@ function buildHostInteractive(): Record<string, string> {
   const strings = new StringTable()
     .add("ready", "READY\n")
     .add("echo", "ECHO:")
+    .add("noncanonical", "BYTES\n")
     .add("raw", "RAW\n")
     .add("ok", "OK\n")
   const interactive = moduleWat(
@@ -603,11 +604,20 @@ function buildHostInteractive(): Record<string, string> {
     (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 3))
     (call $write_all (i32.const 1) ${strings.ref("echo")})
     (call $write_all (i32.const 1) (i32.const 16416) (i32.const 3))
-    ;; Switch to raw mode (clear ICANON=2 and ECHO=8, VMIN=1, VTIME=0)
+    ;; Clear ICANON but keep ECHO and ECHOCTL for one noncanonical read.
     (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCGETS}) (i32.const 16448))
       (then unreachable))
     (local.set $lflag (i32.load (i32.const 16460)))
-    (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const -11)))
+    (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const ${~TermiosLFlag.ICANON})))
+    (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCSETS}) (i32.const 16448))
+      (then unreachable))
+    (call $write_all (i32.const 1) ${strings.ref("noncanonical")})
+    (call $read_exact (i32.const 0) (i32.const 16416) (i32.const 2))
+    ;; Both LF and CR arrive as LF with the default ICRNL.
+    (if (i32.ne (i32.load8_u (i32.const 16416)) (i32.const 10)) (then unreachable))
+    (if (i32.ne (i32.load8_u (i32.const 16417)) (i32.const 10)) (then unreachable))
+    ;; Disable echo for the raw byte after resize.
+    (i32.store (i32.const 16460) (i32.and (local.get $lflag) (i32.const ${~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)})))
     (i32.store8 (i32.const 16471) (i32.const 1))
     (i32.store8 (i32.const 16470) (i32.const 0))
     (if (call $tty_ioctl (i32.const 0) (i32.const ${TtyIoctl.TCSETS}) (i32.const 16448))
