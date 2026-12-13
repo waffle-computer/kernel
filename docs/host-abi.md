@@ -398,9 +398,14 @@ and publish readiness and wake notifications in the root's shared `TtyTable`.
 
 Job control on controlling terminals follows POSIX semantics:
 
-- `VSUSP` defaults to `0x1a` (`^Z`) in `struct termios.c_cc`; with `ISIG` enabled, input matching
-  `VSUSP` (when not `_POSIX_VDISABLE` / `0`) echoes `^Z` (unless `NOFLSH` or `!ECHOCTL`) and
-  delivers `SIGTSTP` to the foreground process group.
+- With `ISIG` set, an enabled `VINTR`, `VQUIT` or `VSUSP` byte sends `SIGINT`, `SIGQUIT` or
+  `SIGTSTP` respectively to the foreground process group. A zero setting (`_POSIX_VDISABLE`)
+  disables that control. The signal byte stays out of the input record.
+- `ECHO` controls whether the terminal echoes the signal byte. With `ECHOCTL` set, the default
+  `VSUSP` byte (0x1a) echoes as `^Z`, and DEL configured as a signal byte echoes as `^?`.
+  With `ECHOCTL` clear, the terminal echoes the byte itself. It adds no newline.
+- `NOFLSH` preserves unread input and the line under edit when the signal fires. With `NOFLSH`
+  clear the terminal discards both. This flag does not suppress the echo.
 - Background reads on a process's controlling terminal return `-EIO` when `SIGTTIN` is ignored or
   blocked or the process group is orphaned, and otherwise deliver `SIGTTIN` to the caller's process
   group (pausing until resumed or failing with `-EINTR` if `SIGTTIN` is caught).

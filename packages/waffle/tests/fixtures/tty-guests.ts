@@ -338,7 +338,7 @@ function buildCtrlC(): Record<string, string> {
     .add("after", "ok\n")
   const parent = moduleWat(
     parentStrings,
-    "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32) (local $pid i32)",
+    "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32) (local $pid i32) (local $i i32)",
     `
     (drop (call $setsid))
     (if (call $pipe (i32.const 16384)) (then unreachable))
@@ -369,6 +369,13 @@ function buildCtrlC(): Record<string, string> {
     (call $rec (i32.load (i32.const 16452)))
     (call $rec (i32.load (i32.const 16456)))
     (call $rec (i32.load (i32.const 16460)))
+    ;; Report the master echo after the child has read the entire post-signal line.
+    (if (call $read_once (local.get $master) (i32.const 16600) (i32.const 16)) (then unreachable))
+    (block $done (loop $echo
+      (br_if $done (i32.ge_u (local.get $i) (i32.load (i32.const 24))))
+      (call $rec (i32.load8_u offset=16600 (local.get $i)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $echo)))
     (call $rec (call $wait_pid (local.get $pid)))
     (drop (call $signal (i32.const 1) (i32.const 1)))
     (drop (call $fd_close (local.get $slave)))
