@@ -13,7 +13,6 @@ struct Oracle {
     c: String,
     rust: String,
     prototypes: String,
-    guarded: String,
     count: usize,
 }
 
@@ -69,13 +68,9 @@ impl Oracle {
     fn function(&mut self, sig: syn::Signature) {
         let name = sig.ident.to_string();
         let check = format!("CHECK_TYPE(&{name}, {});\n", declarations::prototype(&sig));
-        // waffle-v0.4.17 lacks three definitions. Only getgroups needs the upstream
-        // view of unistd.h, isolated in guarded.c so other headers keep their WASI types.
         match name.as_str() {
             // Taking its address would turn the ABI probe into a continuation command.
             "fork" => writeln!(self.prototypes, "#ifndef RUST_ATOMICS\n{check}#endif").unwrap(),
-            "getgroups" => self.guarded.push_str(&check),
-            "getlogin" | "getlogin_r" => self.prototypes.push_str(&check),
             _ => {
                 self.prototypes.push_str(&check);
                 self.compare(&format!("&{name}"), &format!("libc::{name} as *const ()"));
@@ -181,10 +176,8 @@ fn main() {
         ),
     )
     .unwrap();
-    fs::write(out.join("guarded.h"), oracle.guarded).unwrap();
     println!("cargo:rerun-if-changed=check-type.h");
     println!("cargo:rerun-if-changed=sysmacros.h");
-    println!("cargo:rerun-if-changed=guarded.c");
     println!("cargo:rerun-if-changed=oracle.c");
     let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap();
     let mut cc = cc::Build::new();
@@ -195,7 +188,6 @@ fn main() {
     }
     cc.include(out)
         .file("oracle.c")
-        .file("guarded.c")
         .flag("-fno-builtin")
         .warnings_into_errors(true)
         .compile("oracle");

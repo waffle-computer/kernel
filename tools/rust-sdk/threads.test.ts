@@ -20,6 +20,7 @@ import { ThreadImageWorkers } from "../../packages/waffle/tests/threads-runtime-
 import { until } from "../../packages/waffle/tests/threads-runtime-regression-controls.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { withCommand } from "./command.ts"
+import { testCwd } from "./cwd.ts"
 import { profiles, stdCommands } from "./std.ts"
 
 useGlobalWorkerRestore(afterEach)
@@ -145,6 +146,7 @@ async function runCase(bytes: Uint8Array<ArrayBuffer>, mode: Case) {
 async function checkSharedStd(directory: string) {
   const build = await stdCommands(directory, WASI_THREADS_TARGET)
   for (const profile of profiles) {
+    await testCwd(build, profile)
     const bytes = await build({ project: "threads", bin: "waffle-threads", profile, libc: true })
     expect(inspectThreadSource(bytes)?.sourceMaximumPages).toBe(THREAD_MAX_MEMORY_PAGES)
     for (const mode of Object.values(Case)) await runCase(bytes, mode)

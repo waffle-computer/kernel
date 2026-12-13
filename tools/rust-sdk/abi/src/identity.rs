@@ -2,11 +2,6 @@ use core::ffi::CStr;
 use core::ptr;
 use libc::*;
 
-// These names must be usable for type checking without a relocation on waffle-v0.4.17.
-const _: unsafe extern "C" fn(c_int, *mut gid_t) -> c_int = getgroups;
-const _: unsafe extern "C" fn() -> *mut c_char = getlogin;
-const _: unsafe extern "C" fn(*mut c_char, size_t) -> c_int = getlogin_r;
-
 const USER: &CStr = c"user";
 
 pub fn round_trip() {
@@ -26,6 +21,8 @@ pub fn round_trip() {
         passwd_lookup(uid, gid);
         group_lookup(gid);
         membership(gid);
+        supplementary_groups();
+        login();
     }
 }
 
@@ -89,9 +86,40 @@ fn membership(gid: gid_t) {
         assert_eq!(count, 1);
         assert_eq!(getgrouplist(name, gid, &mut group, &mut count), 1);
         assert_eq!(group, gid);
+        *__errno_location() = EBUSY;
         assert_eq!(setgroups(1, &group), -1);
         assert_eq!(*__errno_location(), EPERM);
+        *__errno_location() = EBUSY;
         assert_eq!(initgroups(name, gid), -1);
         assert_eq!(*__errno_location(), EPERM);
+    }
+}
+
+fn supplementary_groups() {
+    unsafe {
+        assert_eq!(getgroups(0, ptr::null_mut()), 1);
+        let mut group = 0;
+        *__errno_location() = EBUSY;
+        assert_eq!(getgroups(-1, &mut group), -1);
+        assert_eq!(*__errno_location(), EINVAL);
+        for size in [1, 4] {
+            let mut groups = [0; 4];
+            assert_eq!(getgroups(size, groups.as_mut_ptr()), 1);
+            assert_eq!(groups[0], 1000);
+        }
+    }
+}
+
+fn login() {
+    unsafe {
+        let name = getlogin();
+        assert!(!name.is_null());
+        assert_eq!(CStr::from_ptr(name), USER);
+        assert_eq!(getlogin_r(ptr::null_mut(), 0), ERANGE);
+        let mut buf = [0xff_u8; 5];
+        assert_eq!(getlogin_r(buf.as_mut_ptr().cast(), 4), ERANGE);
+        buf.fill(0xff);
+        assert_eq!(getlogin_r(buf.as_mut_ptr().cast(), buf.len()), 0);
+        assert_eq!(&buf, USER.to_bytes_with_nul());
     }
 }

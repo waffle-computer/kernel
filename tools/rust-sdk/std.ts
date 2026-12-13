@@ -1,11 +1,8 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
-import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
-import { VerificationMode, verifyWasiGuest } from "../program-build-tools.ts"
-import { WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
-import { commandToolchain, verifyLink } from "./build.ts"
+import type { WasiTarget } from "../wasi-libc-install.ts"
+import { commandToolchain, readCommand, verifyLink } from "./build.ts"
 import { stageLibrary } from "./library.ts"
 
 export const profiles = ["debug", "release"] as const
@@ -16,6 +13,7 @@ interface Command {
   readonly profile: (typeof profiles)[number]
   /** Access the SDK binding directly for observations that std cannot express. */
   readonly libc?: boolean
+  readonly requiredImports?: readonly string[]
 }
 
 export async function stdCommands(directory: string, target: WasiTarget) {
@@ -41,13 +39,6 @@ export async function stdCommands(directory: string, target: WasiTarget) {
     const symbols = await verifyLink(map, lib)
     assert.ok(symbols.includes(`${lib}/waffle-process.o:(__waffle_fill_stdio)`))
     const path = join(directory, "target", stem, profile, `${bin}.wasm`)
-    if (target === WASI_THREADS_TARGET) {
-      verifyWasiGuest(path, {
-        target,
-        profile: VerificationMode.Shared,
-        threadMaximumPages: THREAD_MAX_MEMORY_PAGES,
-      })
-    }
-    return new Uint8Array(await readFile(path))
+    return readCommand(path, target, command.requiredImports)
   }
 }
