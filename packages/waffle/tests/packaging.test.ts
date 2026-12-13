@@ -52,6 +52,15 @@ const pattern = /import('keep')/;`
   }
 })
 
+test("Node loads the dedicated Preview 1 entry without resolving more modules or assets", async () => {
+  const entry = await Bun.file(
+    new URL("../dist/browser/preview1-worker.js", import.meta.url),
+  ).text()
+  expect(entry).toContain("onmessage")
+  expect(new Bun.Transpiler({ loader: "js" }).scanImports(entry)).toEqual([])
+  expect(entry).not.toContain("import.meta.url")
+})
+
 test("framework browser controls prepare only their bootstrap in a clean output", async () => {
   const root = await mkdtemp(join(tmpdir(), "framework-bootstrap-"))
   try {
