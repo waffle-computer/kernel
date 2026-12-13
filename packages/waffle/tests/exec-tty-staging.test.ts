@@ -166,7 +166,12 @@ async function exerciseRefusedTransfer(lanes: TtyLanes) {
     // Lane B, another thread, duplicates the slave in the same window.
     const alias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, pty.slave)
     expect(alias.fd).toBeGreaterThan(pty.slave)
-    await expect(reservation.populate()).rejects.toThrow("owner refused terminal transfer")
+    // A plain await: Bun's `expect().rejects` here can stall the kernel's populate reply.
+    const refusal = await reservation.populate().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(String(refusal)).toContain("owner refused terminal transfer")
     expect(target.bindings).toEqual([])
     await staging.discard(target)
     await staging.discard(target)
