@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  appendFileSync,
   chmodSync,
   linkSync,
   mkdirSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { Errno, ROOT_CALLER } from "../vfs/index.js"
+import type { VfsOpenFile } from "../vfs/ofd.js"
 import { MutationKind, type InodeId, type PreparedMutation } from "../vfs/types.js"
 import { HostDirectoryDriver } from "../vfs/hostfs/driver.js"
 import { FsMagic } from "../vfs/hostfs/fs-types.js"
@@ -149,6 +151,97 @@ hostTest(
     }
   },
 )
+
+function hostReadTest(
+  title: string,
+  body: (file: VfsOpenFile, log: string) => Promise<void>,
+): void {
+  hostTest(title, async (path) => {
+    const log = join(path, "log")
+    writeFileSync(log, "aaaabbbbcccc")
+    const host = await mountHost(path)
+    let file: VfsOpenFile | undefined
+    try {
+      file = await host.engine.openPath(inHost("log"), READ_OPEN)
+      await body(file, log)
+    } finally {
+      await file?.close()
+      await host.close()
+    }
+    expect(await host.driver.hostDescriptorCount()).toBe(0)
+  })
+}
+
+hostReadTest("later host frames see an overwrite and stop at the new EOF", async (file, log) => {
+  const frames: string[] = []
+  const count = await file.readFramed(12, 4, async (bytes) => {
+    frames.push(dec.decode(bytes))
+    if (frames.length === 1) writeFileSync(log, "xxxxnew")
+    return true
+  })
+  expect(frames).toEqual(["aaaa", "new"])
+  expect(count).toBe(7)
+  expect(await file.seek(0n, "current")).toBe(7n)
+})
+
+hostReadTest(
+  "interrupting a framed host read keeps only accepted bytes on the cursor",
+  async (file) => {
+    const stop = new AbortController()
+    const options = { signal: stop.signal }
+    const accept = async (bytes: Uint8Array) => {
+      expect(dec.decode(bytes)).toBe("aaaa")
+      stop.abort()
+      return true
+    }
+    expect(await file.readFramed(12, 4, accept, options)).toBe(4)
+    await rejectsWith(file.readFramed(8, 4, accept, options), Errno.EINTR)
+    expect(await file.readFramed(8, 4, async () => false)).toBe(0)
+    expect(await file.seek(0n, "current")).toBe(4n)
+    const rest = new Uint8Array(8)
+    expect(await file.read(rest)).toBe(rest.length)
+    expect(dec.decode(rest)).toBe("bbbbcccc")
+  },
+)
+
+hostReadTest(
+  "a host read holds its inode through last close and name replacement",
+  async (file, log) => {
+    const frames: string[] = []
+    const count = await file.readFramed(8, 4, async (bytes) => {
+      frames.push(dec.decode(bytes))
+      if (frames.length === 1) {
+        await file.close()
+        unlinkSync(log)
+        writeFileSync(log, "xxxxzzzz")
+      }
+      return true
+    })
+    expect(count).toBe(8)
+    expect(frames).toEqual(["aaaa", "bbbb"])
+    expect(() => file.read(new Uint8Array(1))).toThrow(
+      expect.objectContaining({ errno: Errno.EBADF }),
+    )
+  },
+)
+
+hostTest("a host append still invalidates an executable lease", async (path) => {
+  const tool = join(path, "tool")
+  writeFileSync(tool, "program", { mode: 0o755 })
+  const host = await mountHost(path)
+  try {
+    const lease = await host.engine.acquireExecutableLease(inHost("tool"))
+    if (!lease) throw new Error("Missing host executable")
+    try {
+      appendFileSync(tool, "more")
+      await rejectsWith(lease.readAll(16), Errno.ESTALE)
+    } finally {
+      await lease.release()
+    }
+  } finally {
+    await host.close()
+  }
+})
 
 hostTest("a host change fails a revision read with ESTALE", async (path) => {
   writeFileSync(join(path, "f.txt"), "captured")
