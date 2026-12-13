@@ -1,6 +1,5 @@
 import type { ContextKey } from "../../vfs/types.js"
 import { UnprovenWorkers } from "./worker-observation.js"
-import { EXEC_SEAL } from "../../memory/shared-guest.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
 import { commandRootReleased } from "../command-owner.js"
 import { checkGuestImage } from "./guest-admission.js"
@@ -1404,7 +1403,7 @@ export class ProcessImages {
         child.replacing = true
         const shared = child.sharedGuest
         if (!shared) return
-        shared.backing.seal(EXEC_SEAL)
+        shared.backing.seal()
         shared.sealed = true
       },
       stopSiblings: async () => {
@@ -1514,14 +1513,12 @@ export class ProcessImages {
         if (proven && ownerImage !== undefined) this.host.notifyExecutionStopped(ownerImage)
         exit?.resolve(proven)
       }
-      if (child.group) {
-        child.group.stopped(
-          () => proof(true),
-          () => {
-            if (exit) void child.workerImage!.exitProof().then(proof)
-          },
-        )
-      } else if (exit) void child.workerImage!.exitProof().then(exit.resolve)
+      // An unproven group stop leaves an exec to the Worker's own exit proof.
+      const proveByExit = () => {
+        if (exit) void child.workerImage!.exitProof().then(proof)
+      }
+      if (child.group) child.group.stopped(() => proof(true), proveByExit)
+      else if (exit) void child.workerImage!.exitProof().then(exit.resolve)
       if (ownerImage !== undefined) this.host.processOwnerImageStopSettled(ownerImage)
       const unmapped = this.settleUnmapping(child)
       if (unmapped) this.unproven.retain(child, unmapped)

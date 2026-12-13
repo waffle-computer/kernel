@@ -99,7 +99,7 @@ export function bindSharedGuest(
 function sealSharedGuest(context: ProcessContext, shared: SharedGuestImages): void {
   const winner = readOutcome(context.outcome)
   if (!winner) return
-  shared.backing.seal(winner)
+  shared.backing.seal()
   shared.sealed = true
 }
 

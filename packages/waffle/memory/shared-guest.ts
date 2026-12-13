@@ -1,4 +1,3 @@
-import type { ProcessExit } from "../proc/types.js"
 import type { WasmPages } from "./platform.js"
 
 /** Where a charge stands: `AwaitingCollection` and `Debt` are the two states of a stopped holder. */
@@ -17,8 +16,6 @@ export type BackingRetirement =
   | "pending"
   | typeof ChargeState.AwaitingCollection
   | typeof ChargeState.Debt
-
-export const EXEC_SEAL = "exec"
 
 export interface SharedGuestMemoryPlan {
   readonly initialPages: WasmPages
@@ -91,8 +88,8 @@ export interface SharedGuestBacking {
    * filesystem connection and controls.
    */
   alias(tid: number): SharedGuestAlias
-  /** An exec seals only the outgoing generation. */
-  seal(reason: ProcessExit | typeof EXEC_SEAL): void
+  /** Closes admission to new images: a selected outcome, or an exec sealing its generation. */
+  seal(): void
   fence(input: SharedGuestFence): Promise<SharedGuestSafetyReceipt>
   fail(cause: unknown): void
   retire(): Readonly<{ kind: BackingRetirement }>
