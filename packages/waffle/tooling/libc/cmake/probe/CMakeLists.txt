@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.15)
+project(probe LANGUAGES C CXX)
+add_executable(probe_c ../pure.c)
+add_executable(probe_cxx ../simple.cpp)
+target_compile_features(probe_cxx PRIVATE cxx_std_20)

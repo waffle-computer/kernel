@@ -88,6 +88,8 @@ The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sig
 
 ## Build and link
 
+For C++20 commands, see [Build with CMake or clang++](cpp.md).
+
 Pin Waffle to an exact merged Git commit in each consumer, keep `waffle` in Bun's `trustedDependencies`, and install with the consumer's lockfile. Invoke `scripts/build-wasi-libc.sh` from that pinned Waffle package or checkout; the prebuilt sysroot pin lives in `packages/waffle/scripts/wasi-libc.json`. Choose `wasm32-wasip1` for single-threaded commands or `wasm32-wasip1-threads` for shared-memory programs built with `-pthread` or Rust `std::thread`.
 
 `scripts/build-wasi-libc.sh` needs wasi-sdk **34.0**, Node.js, Python 3, Linux `setsid` and GNU `timeout`. Set `WASI_SDK_PATH` to the SDK directory or put its `bin` directory on `PATH`. An explicit path takes precedence. The installer verifies the SDK and libc versions against the pin. In GitHub Actions (`GITHUB_ACTIONS=true`), a cold `CI_RELEASE_CACHE` requires `GITHUB_TOKEN`.

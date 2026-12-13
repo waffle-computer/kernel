@@ -45,6 +45,7 @@ Start with [Getting started](getting-started.md) to run your first WASI program 
 - [Runtime startup](runtime-startup.md): `onStartupStage` milestones and timestamps.
 - [Browser TCP addresses](browser-network-addresses.md), [Loopback fetch](loopback-fetch.md), [Network lookup](network-lookup.md), and [Network module ABI](network-module.md).
 - [Guest libc](wasi-libc.md): patched `wasi-libc` preopen scanning and working-directory routing.
+- [Build a C++20 command](cpp.md) with CMake or clang++.
 
 ## Decisions
 

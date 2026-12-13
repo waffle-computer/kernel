@@ -1,4 +1,5 @@
 import {
+  WasmExceptionConstructor,
   reflectGet,
   isInstance,
   arrayAppend,
@@ -28,6 +29,11 @@ export function errorInstance<T>(
   } catch {
     return false
   }
+}
+export function wasmExceptionDiagnostic(error: unknown): string | undefined {
+  if (WasmExceptionConstructor && errorInstance(error, WasmExceptionConstructor))
+    return "Uncaught WebAssembly.Exception"
+  return undefined
 }
 export function startErrorMessage(error: unknown): string {
   const message = property(error, "message")
@@ -79,6 +85,8 @@ export class WorkerStartError extends Error {
 
 /** Bounded, non-coercing inspection also handles cycles and throwing accessors. */
 export function describeStartError(error: unknown, bounded = true): string {
+  const exception = wasmExceptionDiagnostic(error)
+  if (exception) return exception
   const forwarded = errorInstance(error, WorkerStartError)
     ? property(error, "diagnostic")
     : undefined
