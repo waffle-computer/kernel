@@ -40,7 +40,7 @@ import {
   type SlotGrantView,
   type WasiOpenRequest,
 } from "./filesystem.js"
-import { EBADF, EBUSY, EEXIST, EMFILE, ENOTSUP, ESTALE } from "./control/errno.js"
+import { EBADF, EBUSY, EEXIST, EMFILE, ENOTCAPABLE, ENOTSUP, ESTALE } from "./control/errno.js"
 import { NodeKinds } from "./node-kinds.js"
 import { SLOT_CLOSED } from "./slot-closed.js"
 import { isRuntimeFd, RUNTIME_FD_BASE } from "./fd-numbering.js"
@@ -52,6 +52,7 @@ import {
   grantWithinBinding,
   isPipeEnd,
   isCharacterDevice,
+  isStaleSnapshot,
   isStream,
   matchesForkParentGrant,
   pipeKernelEndpoints,
@@ -609,28 +610,6 @@ export class DescriptorTable {
     entry.slotGen = step.after
     return true
   }
-  #isStaleSnapshot(entry: Binding, status: SlotCacheSnapshot): boolean {
-    if (entry.slotDescId !== undefined && status.descId !== entry.slotDescId) return true
-    if (
-      entry.slotKind !== undefined &&
-      status.slotKind !== undefined &&
-      status.slotKind !== entry.slotKind
-    ) {
-      return true
-    }
-    if (
-      entry.endpointId !== undefined &&
-      status.endpointId !== undefined &&
-      status.endpointId !== entry.endpointId
-    ) {
-      return true
-    }
-    return (
-      entry.slotIncarnation !== undefined &&
-      entry.slotIncarnation !== 0 &&
-      status.slotIncarnation !== entry.slotIncarnation
-    )
-  }
   /**
    * The binding at `fd` once its slot cache is checked. A stale binding is evicted; with `adopt`,
    * a miss or an eviction then adopts the kernel slot at `fd` once.
@@ -655,7 +634,7 @@ export class DescriptorTable {
     if (status === undefined) return entry
     if (
       status === SLOT_CLOSED ||
-      this.#isStaleSnapshot(entry, status) ||
+      isStaleSnapshot(entry, status) ||
       !this.#applySlotSnapshot(entry, status)
     ) {
       this.#evictStale(fd, entry)
@@ -1539,13 +1518,23 @@ export class DescriptorTable {
    * writer of its grant, and caches the exact result. Returns WASI errno (0 on success).
    */
   setRights(fd: number, base: bigint, inheriting: bigint): number {
-    const entry = this.#validate(fd)
-    if (!entry) return EBADF
+    let stale: Binding | undefined
+    for (;;) {
+      const entry = this.#validate(fd)
+      if (!entry || entry === stale) return EBADF
+      const result = this.#narrowRights(entry, base, inheriting)
+      if (result === EBADF) this.#evictStale(fd, entry)
+      // The kernel checks the incarnation before narrowing. Check the new grant from scratch.
+      if (result !== ESTALE) return result
+      stale = entry
+    }
+  }
+  #narrowRights(entry: Binding, base: bigint, inheriting: bigint): number {
     if (
       (base & entry.rightsBase) !== base ||
       (inheriting & entry.rightsInheriting) !== inheriting
     ) {
-      return 76
+      return ENOTCAPABLE
     }
     const handle = bindingHandle(entry)
     if (!this.#control || entry.kernelFd === undefined || handle === undefined) {
@@ -1558,7 +1547,6 @@ export class DescriptorTable {
       this.#applyGrant(entry, grant)
       return 0
     }
-    if (grant === -EBADF || grant === -ESTALE) this.#evictStale(fd, entry)
     return -grant
   }
   /**

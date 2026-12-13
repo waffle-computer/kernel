@@ -1,4 +1,4 @@
-import { writeFdstat } from "./wasi/fdstat.js"
+import { fdstatGet } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
   WasmForkImport,
@@ -42,6 +42,7 @@ import {
   RIGHT_FD_FILESTAT_SET_MODE,
   RIGHTS_SET_MODE,
 } from "./rights.js"
+import { ESTALE } from "./control/errno.js"
 import { controlLoad } from "./control/cells.js"
 import {
   isGuestWasmThrow,
@@ -1091,15 +1092,15 @@ export class Wasi {
       if (!entry || entry === stale) return EBADF
       if ((entry.rightsBase & right) !== right) return ENOTCAPABLE
       try {
-        return this.descriptors.withGrantRight(entry, right, () =>
+        const result = this.descriptors.withGrantRight(entry, right, () =>
           operation(entry.resource, ...args),
         )
+        // F_SETFL checks the incarnation before changing any flags. Never replay admitted I/O.
+        if (result !== ESTALE || right !== RIGHT_FD_FDSTAT_SET_FLAGS) return result
       } catch (error) {
-        // Only a refused relay acquisition needs a new view. After admission even a
-        // blocked transfer keeps its original description until it completes.
         if (!(error instanceof RelaySlotChanged)) throw error
-        stale = entry
       }
+      stale = entry
     }
   }
 
@@ -1181,10 +1182,7 @@ export class Wasi {
           view.setBigUint64(ptr + Fdstat.RightsInheriting, target.entry.rightsInheriting, true)
           return SUCCESS
         }
-        const entry = this.descriptors.get(fd)
-        if (!entry) return EBADF
-        const view = this.view()
-        return writeFdstat(entry, this.opts.fs, view, ptr)
+        return fdstatGet(this.state, fd, ptr)
       },
       fd_fdstat_set_flags: this.descriptorCall(
         RIGHT_FD_FDSTAT_SET_FLAGS,

@@ -157,6 +157,30 @@ export function bindFailure(bound: number): Error {
   return new ErrorConstructor(`kernel descriptor bind failed (${bound})`)
 }
 
+/** Whether the slot now names a different binding. */
+export function isStaleSnapshot(entry: Binding, status: SlotCacheSnapshot): boolean {
+  if (entry.slotDescId !== undefined && status.descId !== entry.slotDescId) return true
+  if (
+    entry.slotKind !== undefined &&
+    status.slotKind !== undefined &&
+    status.slotKind !== entry.slotKind
+  ) {
+    return true
+  }
+  if (
+    entry.endpointId !== undefined &&
+    status.endpointId !== undefined &&
+    status.endpointId !== entry.endpointId
+  ) {
+    return true
+  }
+  return (
+    entry.slotIncarnation !== undefined &&
+    entry.slotIncarnation !== 0 &&
+    status.slotIncarnation !== entry.slotIncarnation
+  )
+}
+
 /** Record the slot identity a binding is bound to; its grant cache starts stale. */
 export function syncBindingSnapshot(
   binding: Binding,

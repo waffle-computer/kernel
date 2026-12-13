@@ -1,18 +1,38 @@
 import { isCharacterDevice } from "../descriptor-binding.js"
 import type { Descriptor } from "../descriptors.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../fd-flags.js"
-import type { FileSystem } from "../filesystem.js"
+import { ESTALE } from "../control/errno.js"
+import { FilesystemError, type FileSystem } from "../filesystem.js"
 import { NodeKinds } from "../node-kinds.js"
-import { EBADF, FT_CHAR, FT_DIR, FT_FILE, FT_SOCKET, FT_UNKNOWN, SUCCESS } from "./constants.js"
+import {
+  EBADF,
+  FT_CHAR,
+  FT_DIR,
+  FT_FILE,
+  FT_SOCKET,
+  FT_UNKNOWN,
+  SUCCESS,
+  type WasiState,
+} from "./constants.js"
 import { Fdstat } from "./layout.js"
 
+/** A refused flag lookup wrote nothing. Revalidate the slot and retry only a new binding. */
+export function fdstatGet(state: WasiState, fd: number, ptr: number): number {
+  let stale: Descriptor | undefined
+  for (;;) {
+    const entry = state.descriptors.get(fd)
+    if (!entry || entry === stale) return EBADF
+    try {
+      return writeFdstat(entry, state.opts.fs, state.memory.view(), ptr)
+    } catch (error) {
+      if (!(error instanceof FilesystemError) || error.errno !== ESTALE) throw error
+      stale = entry
+    }
+  }
+}
+
 /** Write a live descriptor's Preview 1 fdstat using the status flags of its open description. */
-export function writeFdstat(
-  entry: Descriptor,
-  fs: FileSystem,
-  view: DataView,
-  ptr: number,
-): number {
+function writeFdstat(entry: Descriptor, fs: FileSystem, view: DataView, ptr: number): number {
   const resource = entry.resource
   let filetype = FT_FILE
   if (resource.kind === NodeKinds.TERMINAL) filetype = FT_CHAR
