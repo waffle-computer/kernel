@@ -100,7 +100,7 @@ async function checkHostFile(id: HostCwdCase, dir: string) {
     return
   }
   if (id === HostCwd.Wiring) {
-    assert.equal(await readFile(join(dir, "posix-wiring.d/tree/a/one"), "utf8"), "one")
+    assert.equal(await readFile(join(dir, "posix-wiring.d/tree/a/one"), "utf8"), "one\n")
     return
   }
   assert.equal(await readFile(join(dir, "dir/file"), "utf8"), "nested")
