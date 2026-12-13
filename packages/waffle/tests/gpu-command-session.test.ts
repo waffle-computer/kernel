@@ -54,6 +54,8 @@ function guest(body: string, operation?: "spawn" | "exec") {
   const wat = compiler.parseWat(
     "gpu.wat",
     `(module ${imports}
+    (import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32)(result i32)))
+    (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32)(result i32)))
     (import "runtime_proc" "spawn" (func $spawn (param i32 i32)(result i32)))
     (import "runtime_proc" "job_of" (func $job (param i32)(result i32)))
     (import "runtime_proc" "wait_job" (func $wait_job (param i32 i32 i32)(result i32)))
@@ -162,13 +164,51 @@ test("exec enrols the pre-reserved successor, rejects a competing open and retir
 
 test("idle GPU importers outnumber the connection budget without starting a display worker", async () => {
   const { runtime, graphics, install, worker } = await setup()
-  await install(program, guest(""))
-  const idle = Array.from({ length: GPU_CONNECTION_LIMIT + 1 }, () =>
-    runtime.spawn(program, [], { graphics }),
+  await install(
+    program,
+    guest(`
+    (i32.store (i32.const 0) (i32.const 16))
+    (i32.store (i32.const 4) (i32.const 1))
+    (if (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)) (then unreachable))
+    (if (call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)) (then unreachable))`),
   )
-  const results = await Promise.all(idle.map((cmd) => cmd.result))
+  const idle = Array.from({ length: GPU_CONNECTION_LIMIT + 1 }, () => {
+    const ready = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const stdin = new ReadableStream<Uint8Array>({
+      start: (controller) => release.promise.then(() => controller.close()),
+    })
+    const command = runtime.spawn(program, [], {
+      graphics,
+      stdin,
+      stdout: {
+        onChunk: () => {
+          ready.resolve()
+          return undefined
+        },
+      },
+    })
+    const entered = Promise.race([
+      ready.promise,
+      command.result.then(() => {
+        throw new Error("early idle guest exit")
+      }),
+    ])
+    return { entered, release, command }
+  })
+  try {
+    await Promise.all(idle.map((item) => item.entered))
+    expect(worker.service()).toBeUndefined()
+    await install("/active", guest(open))
+    expect((await runtime.spawn("/active", [], { graphics }).result).exit).toMatchObject({
+      code: 0,
+    })
+  } finally {
+    for (const item of idle) item.release.resolve()
+  }
+  const results = await Promise.all(idle.map((item) => item.command.result))
   expect(results.every((result) => result.exit?.code === 0)).toBe(true)
-  expect(worker.service()).toBeUndefined()
+  expect(worker.service()!.snapshot().connections).toBe(0)
 })
 
 test("stopping a command revokes its live client without revoking the session", async () => {
