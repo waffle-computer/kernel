@@ -1,4 +1,9 @@
-import type { ExecEndpoint, ExecSlot, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
+import type {
+  ExecEndpoint,
+  ExecSlot,
+  ExecSnapshot,
+  ExecStream,
+} from "../../vfs/kernel/exec-successor.js"
 import { OfdResourceKind } from "../../vfs/kernel/ofd-resource-kind.js"
 import { FilesystemError } from "../../core/filesystem.js"
 import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../proc/types.js"
@@ -24,7 +29,7 @@ import type { ServedCells } from "./served-cells.js"
 import { filesystemIdentity, type DescriptorTransport } from "./descriptor-transport.js"
 import type { ThreadParkManager } from "./threads/park.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { slotTargets } from "../../core/fd-numbering.js"
+import { slotTargets, type SourceSlot } from "../../core/fd-numbering.js"
 import type { ImageRecord } from "../../vfs/kernel/image-record.js"
 
 /**
@@ -98,18 +103,24 @@ export class ExecStaging {
       }
     }
     const targets = slotTargets(transport.bindings, keptReferences)
-    const streams = transport.exactDescriptors
-      ? transport.bindings.flatMap(({ fd, reference }) =>
-          isKeptKernelSlot(described[reference]) ? [] : [{ fd, reference }],
-        )
-      : undefined
+    const sources = streamSources(transport.bindings, described)
+    const streams = transport.exactDescriptors ? sources : undefined
+    const explicitSources = transport.exactDescriptors
+      ? []
+      : sources.map(({ fd, incarnation }) => ({ fd, incarnation }))
     const identity = filesystemIdentity(source)
     const origin: StagingSource = { transport: source, ttyImage: this.tty?.sourceImage(source) }
     const park = this.parks?.allocate(transport.pid)
     const staged = await this.filesystem
       .reserveSuccessor(
         identity,
-        { fds: kept, expectedIncarnations: keptIncarnations, targets, streams },
+        {
+          fds: kept,
+          expectedIncarnations: keptIncarnations,
+          targets,
+          streams,
+          ...(explicitSources.length > 0 ? { streamSources: explicitSources } : {}),
+        },
         transport.exactDescriptors ? undefined : transport.cwd,
         park?.vfsHold(),
         image,
@@ -161,7 +172,9 @@ export class ExecStaging {
         if (snapshot.stagedCwd !== null) transport.cwd = snapshot.stagedCwd
         return snapshot.stagedCwd
       },
-      ...(!transport.exactDescriptors && kept.length > 0 ? { bindsBeforeSeal: true } : {}),
+      ...(!transport.exactDescriptors && kept.length + explicitSources.length > 0
+        ? { bindsBeforeSeal: true }
+        : {}),
       ...(stagedCwd !== undefined ? { stagedCwd } : {}),
       ...(transport.exactDescriptors
         ? { cwdContext: { contextKey: staged.identity.contextKey } }
@@ -326,6 +339,34 @@ export class ExecStaging {
       }
     }
   }
+}
+
+/**
+ * The page streams the sender exported from a kernel slot, each with that slot's identity. A
+ * stream with no kernel slot names nothing the kernel could check, so it is left out.
+ */
+function streamSources(
+  bindings: readonly WorkerDescriptorBinding[],
+  described: readonly unknown[],
+): ExecStream[] {
+  return bindings.flatMap(({ reference, sourceSlot }) => {
+    if (sourceSlot === undefined || isKeptKernelSlot(described[reference])) return []
+    const { fd, incarnation } = checkedSourceSlot(sourceSlot)
+    return [{ fd, incarnation, reference }]
+  })
+}
+
+/** The sender wrote it: a page check refuses a malformed one before the kernel sees it. */
+function checkedSourceSlot(slot: SourceSlot): SourceSlot {
+  if (typeof slot !== "object" || slot === null)
+    throw new ProcessError(ProcessErrno.INVAL, "exec stream source is malformed")
+  if (!isSlotNumber(slot.fd) || !isSlotNumber(slot.incarnation))
+    throw new ProcessError(ProcessErrno.INVAL, "exec stream source is malformed")
+  return { fd: slot.fd, incarnation: slot.incarnation }
+}
+
+function isSlotNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff
 }
 
 /** A description the successor keeps as a kernel slot the kernel clones for it. */

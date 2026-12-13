@@ -1,6 +1,6 @@
 import { selectForClone } from "./fd-selection.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK, FDFLAG_SYNC } from "../../core/fd-flags.js"
-import { FIRST_PREOPEN_FD, type SlotTargetBinding } from "../../core/fd-numbering.js"
+import { FIRST_PREOPEN_FD, type SourceSlot } from "../../core/fd-numbering.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -20,7 +20,17 @@ export interface ExecSelection {
   readonly expectedIncarnations?: readonly number[]
   readonly targets?: readonly number[]
   /** Present for exact exec, even with no streams. Explicit exec instead uses the listed targets. */
-  readonly streams?: readonly SlotTargetBinding[]
+  readonly streams?: readonly ExecStream[]
+  /**
+   * The kernel slots an explicit exec's page streams came from. The bind checks each is still
+   * the slot the sender exported, as it checks the descriptions it clones.
+   */
+  readonly streamSources?: readonly SourceSlot[]
+}
+
+/** A page stream the sender exported from one kernel slot, by the index of its token. */
+export interface ExecStream extends SourceSlot {
+  readonly reference: number
 }
 
 type SlotResource = "file" | "directory" | "socket" | typeof ENDPOINT_RESOURCE
@@ -58,6 +68,7 @@ export class ExecReservation {
   private readonly streams = new Map<bigint, number>()
   private readonly described = new Map<bigint, number>()
   private readonly selected: readonly ProcessFdEntry[]
+  private readonly streamSources: readonly ProcessFdEntry[]
   private readonly exact: boolean
   private consumed = false
   readonly targets: readonly number[]
@@ -70,12 +81,16 @@ export class ExecReservation {
     this.selected = entries
     this.targets = targets
     this.exact = selection.streams !== undefined
+    this.streamSources = (selection.streamSources ?? []).map((slot) => currentSlot(source, slot))
     this.checkCapacity(MAX_OPEN_FDS_PER_PROCESS)
     if (!selection.streams) return
     for (const [index, entry] of entries.entries()) this.described.set(entry.ofd.id, index)
-    for (const { fd, reference } of selection.streams) {
-      const entry = source.fds.require(fd)
-      this.streams.set(entry.ofd.id, reference)
+    // A slot closed or replaced since the export no longer holds the stream; the snapshot
+    // describes whatever it holds now.
+    for (const stream of selection.streams) {
+      const entry = source.fds.get(stream.fd)
+      if (entry?.slotIncarnation === stream.incarnation)
+        this.streams.set(entry.ofd.id, stream.reference)
     }
   }
 
@@ -102,11 +117,12 @@ export class ExecReservation {
     if (this.consumed) throw new VfsErrnoError(Errno.ESRCH, "Exec reservation already consumed")
     this.consumed = true
     if (this.exact) return this.populateExact(child)
-    for (const [index, entry] of this.selected.entries()) {
+    for (const entry of this.selected.concat(this.streamSources)) {
       if (this.source.fds.get(entry.fd) !== entry)
         throw new VfsErrnoError(Errno.EBADF, "Explicit exec source was replaced")
-      cloneSlot(child, entry, this.targets[index]!)
     }
+    for (const [index, entry] of this.selected.entries())
+      cloneSlot(child, entry, this.targets[index]!)
   }
 
   /** Keep the explicit source slots by identity until the predecessor releases its locks. */
@@ -152,6 +168,14 @@ export class ExecReservation {
     slots.sort((a, b) => a.fd - b.fd)
     return slots
   }
+}
+
+/** The slot the sender exported a stream from, while it is still that slot. */
+function currentSlot(source: FsContext, slot: SourceSlot): ProcessFdEntry {
+  const entry = source.fds.get(slot.fd)
+  if (entry?.slotIncarnation !== slot.incarnation)
+    throw new VfsErrnoError(Errno.EBADF, `Descriptor ${slot.fd} slot incarnation mismatch`)
+  return entry
 }
 
 /** Compact surviving preopens in descriptor order without moving ordinary descriptors. */

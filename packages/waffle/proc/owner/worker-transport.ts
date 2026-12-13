@@ -6,6 +6,7 @@ import type {
   Stream,
 } from "../../core/descriptors.js"
 import { requireBootstrapClaim } from "../../core/control/bootstrap-claim.ts"
+import type { SourceSlot } from "../../core/fd-numbering.js"
 import { Int32ArrayConstructor, isInstance, isSharedArrayBuffer } from "../intrinsics.ts"
 import { createInitialWorkerProcessTransport } from "../client-fork.js"
 import {
@@ -34,6 +35,11 @@ import {
 export interface WorkerDescriptorBinding extends DescriptorRights {
   fd: number
   reference: number
+  /**
+   * The kernel slot an exec's descriptor came from. The kernel gives the successor the exported
+   * stream only while that slot is unchanged.
+   */
+  sourceSlot?: SourceSlot
 }
 
 /** A token owns one retained process endpoint, not a second reference on deserialization.

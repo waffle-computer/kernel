@@ -7,6 +7,7 @@ import {
   descriptorSlotIncarnation,
   type Descriptor,
 } from "../../core/descriptors.js"
+import type { SourceSlot } from "../../core/fd-numbering.js"
 import type { StageContextRequest, StageFileAction } from "../../vfs/kernel/process-table.js"
 import {
   MapConstructor,
@@ -237,11 +238,12 @@ function exportDescriptorRef(
 /** Export explicit `{ child, parent }` bindings for legacy spawn and exec requests. */
 export function exportLegacyBindings(
   transport: WorkerProcessTransport,
-  request: SpawnRequest,
+  request: Pick<SpawnRequest, "fds">,
   sources: readonly Descriptor[],
   references: Map<OpenDescription, Map<number | undefined, number>>,
   codec: WorkerDescriptorCodec,
 ): void {
+  const exec = transport.generation > 1
   for (let index = 0; index < sources.length; index++) {
     const source = sources[index]!
     // Deduplicate by (OpenDescription, kernel slot access) so siblings with distinct kernel
@@ -264,9 +266,8 @@ export function exportLegacyBindings(
       reference,
       rightsBase: source.rightsBase,
       rightsInheriting: source.rightsInheriting,
-      ...(transport.generation > 1 && source.preopen !== undefined
-        ? { preopen: source.preopen }
-        : {}),
+      ...(exec && source.preopen !== undefined ? { preopen: source.preopen } : {}),
+      ...(exec ? sourceSlot(source) : {}),
     })
   }
 }
@@ -378,6 +379,14 @@ export function exportExactExecBindings(
       rightsBase: entry.descriptor.rightsBase,
       rightsInheriting: entry.descriptor.rightsInheriting,
       ...(entry.descriptor.preopen === undefined ? {} : { preopen: entry.descriptor.preopen }),
+      ...sourceSlot(entry.descriptor),
     })
   }
+}
+
+/** The kernel slot an exec exports `descriptor` from, when this lane knows which one it is. */
+function sourceSlot(descriptor: Descriptor): { sourceSlot?: SourceSlot } {
+  const fd = descriptorKernelFd(descriptor)
+  const incarnation = descriptorSlotIncarnation(descriptor)
+  return fd === undefined || !incarnation ? {} : { sourceSlot: { fd, incarnation } }
 }

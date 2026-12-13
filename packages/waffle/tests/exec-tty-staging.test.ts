@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { ExecStaging } from "../browser/process-broker/exec-staging.js"
+import { exportExactExecBindings } from "../proc/owner/exact-bindings.js"
 import { OwnerControlType } from "../proc/owner/message-types.js"
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "../proc/worker-client.js"
 import {
@@ -250,16 +251,12 @@ async function exerciseTransfer(lanes: TtyLanes) {
     resources: [],
   }
   const codec = createWorkerPipeCodec()
-  const described = [master, slave].map((fd, reference) => {
-    const descriptor = lanes.a.wasi.descriptors.get(fd)!
-    target.bindings.push({
-      fd,
-      reference,
-      rightsBase: descriptor.rightsBase,
-      rightsInheriting: descriptor.rightsInheriting,
-    })
-    return codec.export(descriptor, lanes.pid)
-  })
+  const described: unknown[] = []
+  const entries = [master, slave].map((fd) => ({
+    fd,
+    descriptor: lanes.a.wasi.descriptors.get(fd)!,
+  }))
+  exportExactExecBindings(entries, codec, lanes.pid, target.bindings, described)
   const retained = new Map<number, number>()
   const released: number[] = []
   const pipes = new WorkerPipeBroker()
@@ -345,6 +342,67 @@ test(
 test(
   "a failed secondary exec releases the epoch's terminal holds and transfers once",
   () => withTtyLanes((lanes) => exerciseFormerMainRetired(lanes, false)),
+  TEST_CAP_MS,
+)
+
+/**
+ * Lane A exported its descriptors, then another thread changed their slots before the reservation:
+ * a fresh /dev/null took the slave's first number and the master's alias became close-on-exec. An
+ * exported stream follows only the slot it came from, so the successor gets each slot's actual
+ * description, and the slave's surviving alias still carries the slave.
+ */
+async function exerciseReplacedStreams(lanes: TtyLanes) {
+  for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+  const { source, target, codec, retained, released, pipes, staging } = execStaging(lanes)
+  const table = lanes.a.wasi.descriptors
+  const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+  const slaveAlias = table.dup(slave)
+  const masterAlias = table.dup(master)
+  const exported = [master, masterAlias, slave, slaveAlias]
+  const described: unknown[] = []
+  const entries = exported.map((fd) => ({ fd, descriptor: table.get(fd)! }))
+  exportExactExecBindings(entries, codec, lanes.pid, target.bindings, described)
+  try {
+    const fresh = openPath(lanes.a, "/dev/null", NULL_RIGHTS)
+    expect(table.renumber(fresh, slave)).toBe(true)
+    expect(table.setCloexec(masterAlias, true)).toBe(0)
+    const reservation = await staging.reserve(target, source, described, () => true)
+    await reservation.populate()
+
+    const fds = target.bindings.map(({ fd }) => fd).toSorted((x, y) => x - y)
+    expect(fds).toEqual([ROOT_PREOPEN, master, slave, slaveAlias].toSorted((x, y) => x - y))
+    expect(resourceAt(target, slave)).toEqual({ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 })
+    const slaveToken = resourceAt(target, slaveAlias)
+    const masterToken = resourceAt(target, master)
+    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
+      throw new Error("lost a terminal end")
+    expect(slaveToken).toMatchObject({ endpointId: slaveId, transferId: retained.get(slaveId) })
+    expect(masterToken).toMatchObject({ endpointId: masterId, transferId: retained.get(masterId) })
+    expect(released).toEqual([])
+
+    for (const fd of [master, masterAlias, slave, slaveAlias])
+      expect(lanes.a.call("fd_close", fd)).toBe(0)
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
+    await lanes.endEpoch()
+    const successor = await lanes.admitSuccessor([masterToken.transferId!, slaveToken.transferId!])
+    successor.tty.close(slaveId)
+    successor.tty.close(masterId)
+    await staging.discard(target)
+    expect(released.toSorted((x, y) => x - y)).toEqual(
+      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
+    )
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+  } finally {
+    await staging.discard(target)
+    pipes.dispose()
+  }
+}
+
+test(
+  "exact exec gives a slot replaced before the reservation its actual description",
+  () => withTtyLanes(exerciseReplacedStreams),
   TEST_CAP_MS,
 )
 
