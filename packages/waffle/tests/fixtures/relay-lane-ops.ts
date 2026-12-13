@@ -39,6 +39,7 @@ export const RelayLaneOp = {
    * flags (`F_GETFL`).
    */
   FDSTAT: "fdstat",
+  SET_FLAGS: "set-flags",
   /** Set close-on-exec on `fd`, as `fcntl(F_SETFD, FD_CLOEXEC)` does: the errno. */
   CLOEXEC: "cloexec",
   /** A terminal ioctl `request` with `payload` as its input: the result and any output bytes. */

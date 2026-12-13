@@ -8,7 +8,7 @@ import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 
 const cases = {
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
-  io: { pipe: 0, replace: 0, offsets: 0, append: 0 },
+  io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
 } as const
 

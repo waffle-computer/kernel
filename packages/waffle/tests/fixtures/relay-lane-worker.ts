@@ -456,6 +456,8 @@ function run(target: KernelLane, request: RelayLaneRequest): unknown {
       return filestatLane(target, request.fd)
     case RelayLaneOp.FDSTAT:
       return fdstatLane(target, request.fd)
+    case RelayLaneOp.SET_FLAGS:
+      return target.call("fd_fdstat_set_flags", request.fd, request.fdflags!)
     case RelayLaneOp.CLOEXEC:
       return { errno: target.wasi.descriptors.setCloexec(request.fd, true) }
     case RelayLaneOp.IOCTL:
