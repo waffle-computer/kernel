@@ -875,6 +875,10 @@ function sealDirectorySignals(raw: BigInt64Array, pid: number): void {
 }
 export interface ConfirmDirectoryOptions {
   readonly autoReap?: boolean
+  /** The caller will wake directory waiters after completing its own publication. */
+  readonly deferWake?: boolean
+  /** Runs once before either job or process waiters can collect this exit. */
+  readonly beforePublish?: (outcome: ProcessExit) => void
 }
 export interface ConfirmDirectoryResult {
   readonly newlyConfirmed: boolean
@@ -898,30 +902,29 @@ export function confirmDirectoryProcessWithPolicy(
   if (state.pid === state.jobLeaderPid) claimOutcome(state.jobOutcome, outcome)
   const raw = row(handle.directory, handle.slot)
   sealDirectorySignals(raw, handle.pid)
-  if (
+  const autoReap =
     options?.autoReap &&
     outcome.kind !== ProcessExitKind.START_FAILED &&
     controlLoad(state.confirmed) === 0
-  ) {
-    const jobNewlyConfirmed = controlCasCommitted(state.jobConfirmed, 0, 0, 1)
-    if (jobNewlyConfirmed) releaseJobPending(state)
+  // Release the job unit before a process waiter can recycle the row. A job waiter
+  // can then collect it even before publishProcessConfirmed, so retain the CAS result.
+  const jobNewlyConfirmed = controlCasCommitted(state.jobConfirmed, 0, 0, 1)
+  if (jobNewlyConfirmed) {
+    options?.beforePublish?.(outcome)
+    releaseJobPending(state)
+  }
+  if (autoReap) {
     const live = phaseToken(handle.pid, RowPhase.LIVE)
     const retiredHere =
       atomicsCompareExchange(raw, 0, live, phaseToken(handle.pid, RowPhase.RETIRING)) === live
     if (retiredHere) finishCollection(handle.directory, handle.slot, handle.pid)
     retireOrphans(handle)
-    wakeDirectory(handle.directory)
+    if (!options?.deferWake) wakeDirectory(handle.directory)
     return { newlyConfirmed: retiredHere || jobNewlyConfirmed, autoReaped: true, outcome }
   }
-  // Decrement job pending before `confirmed` makes the row individually collectible,
-  // so a spinning waiter cannot collect it and skip `releaseJobPending` with SRCH.
-  // Keep `jobNewlyConfirmed` in `newlyConfirmed` so a racing `wait_job` collecting the row
-  // between `releaseJobPending` and `publishProcessConfirmed` never drops `SIGCHLD`.
-  const jobNewlyConfirmed = controlCasCommitted(state.jobConfirmed, 0, 0, 1)
-  if (jobNewlyConfirmed) releaseJobPending(state)
   const newlyConfirmed = publishProcessConfirmed(state) || jobNewlyConfirmed
   retireOrphans(handle)
-  wakeDirectory(handle.directory)
+  if (!options?.deferWake) wakeDirectory(handle.directory)
   return { newlyConfirmed, autoReaped: false, outcome }
 }
 export function confirmDirectoryProcess(handle: DirectoryHandle): void {

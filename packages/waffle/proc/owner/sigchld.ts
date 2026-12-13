@@ -22,7 +22,6 @@ import {
   SIGNAL_PENDING,
   SIGNAL_SEALED,
   SignalDisposition,
-  signalDisposition,
   wakeParkWord,
   type SignalRequestResult,
   SignalAction,
@@ -256,6 +255,24 @@ function hasOtherLiveLogicalMember(
   return false
 }
 
+function childExitPolicy(root: OwnerRoot, state: DirectoryProcess, outcome: ProcessExit) {
+  if (state.processKind === "thread" || outcome.kind === ProcessExitKind.START_FAILED) return
+  const parent = liveDirectoryRow(root, state.processIdentity.parentPid)
+  if (!parent) return
+  try {
+    const cell = controlLoad(parent.signals.signalState, Signal.SIGCHLD)
+    const flags = controlLoad(parent.sigchldFlags, 0)
+    const ignored = (cell & DISPOSITION_MASK) === SignalDisposition.IGNORE
+    return {
+      autoReap: ignored || (flags & SigchldFlags.NOCLDWAIT) !== 0,
+      blocked: (cell & SIGNAL_BLOCKED) !== 0,
+      target: ignored ? undefined : parent,
+    }
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
 /**
  * Single serialized ProcessOwner transaction for safe child exit confirmation (S-DESIGN §4.3.2):
  * atomically checks parent's live `SIGCHLD` disposition + `PROCESS_SIGCHLD_FLAGS`, performs
@@ -291,18 +308,13 @@ export function serveChildConfirmed(
     root.timers.cancelProcessTimers(state.processIdentity.pid)
   }
 
-  const parentRow = liveDirectoryRow(root, state.processIdentity.parentPid)
-  let autoReap = false
-  let suppressChildSigchld = false
-  if (
-    parentRow &&
-    outcome.kind !== ProcessExitKind.START_FAILED &&
-    state.processKind !== "thread"
-  ) {
-    const chldDisp = signalDisposition(parentRow.signals.signalState, Signal.SIGCHLD)
-    const chldFlags = controlLoad(parentRow.sigchldFlags, 0)
-    suppressChildSigchld = chldDisp === SignalDisposition.IGNORE
-    autoReap = suppressChildSigchld || (chldFlags & SigchldFlags.NOCLDWAIT) !== 0
+  const policy = childExitPolicy(root, state, outcome)
+  const parent = policy?.target
+  let sigchldPublished = false
+  function emitSigchld(exit: ProcessExit): void {
+    const info = exitSigchldInfo(state.processIdentity.pid, exit)
+    if (parent && info) publishSigchld(root, parent, info)
+    sigchldPublished = true
   }
 
   // Populate any admission-reserved startup receipt strictly before publishing `confirmed = 1`,
@@ -312,7 +324,13 @@ export function serveChildConfirmed(
 
   let result: ReturnType<typeof confirmDirectoryProcessWithPolicy>
   try {
-    result = confirmDirectoryProcessWithPolicy(handle, { autoReap })
+    // A blocked parent can poll waitid then sigpending without ever sleeping.
+    // An unblocked handler can call waitpid immediately, so it needs the opposite order.
+    result = confirmDirectoryProcessWithPolicy(handle, {
+      autoReap: policy?.autoReap ?? false,
+      deferWake: true,
+      beforePublish: parent && policy.blocked ? emitSigchld : undefined,
+    })
   } catch (error) {
     if (isCollectedProcess(error)) {
       return { confirmed: false, autoReaped: false, pid, job: state.job }
@@ -320,15 +338,7 @@ export function serveChildConfirmed(
     throw error
   }
 
-  if (
-    result.newlyConfirmed &&
-    parentRow &&
-    state.processKind !== "thread" &&
-    !suppressChildSigchld
-  ) {
-    const info = exitSigchldInfo(state.processIdentity.pid, result.outcome)
-    if (info) publishSigchld(root, parentRow, info)
-  }
+  if (result.newlyConfirmed && parent && !sigchldPublished) emitSigchld(result.outcome)
 
   if (retire && !result.autoReaped) {
     try {
@@ -338,10 +348,8 @@ export function serveChildConfirmed(
     }
   }
 
-  if (state.parentPid > 0) {
-    wakeDirectory(root.directory)
-    wakeOwnerProcessParks(root, state.parentPid)
-  }
+  wakeDirectory(root.directory)
+  if (state.parentPid > 0) wakeOwnerProcessParks(root, state.parentPid)
 
   return {
     confirmed: result.newlyConfirmed,
