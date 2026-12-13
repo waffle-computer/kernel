@@ -443,3 +443,28 @@ test("bootstrap exposes bunx and can provision the same Bun version twice", asyn
     }
   })
 })
+
+test("pinned GitHub tag archives reuse verified bytes without release API credentials", async () => {
+  await scratch(async (cache) => {
+    const tag = "https://codeload.github.com/owner/project/tar.gz/refs/tags/v1"
+    const expectedSha256 = createHash("sha256").update("archive").digest("hex")
+    let calls = 0
+    const fetch = async (input: string, init?: RequestInit) => {
+      expect(input).toBe(tag)
+      expect(new Headers(init?.headers).has("authorization")).toBe(false)
+      calls++
+      return new Response("archive")
+    }
+    const options = { expectedSha256, fetch, localCache: cache }
+    for (const token of ["fixture-token", "", ""]) {
+      const response = await downloadRelease(tag, {
+        ...options,
+        token,
+        env: { GITHUB_ACTIONS: "true" },
+      })
+      expect(await response.text()).toBe("archive")
+      if (token) await writeFile(join(cache, releaseCacheKey(tag)), "corrupt")
+    }
+    expect(calls).toBe(2)
+  })
+})

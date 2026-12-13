@@ -12,6 +12,7 @@ type Options = {
   timeoutMs?: number
   signal?: AbortSignal
   cache?: string
+  localCache?: string
   expectedSha256?: string
   fetch?: (url: string, init?: RequestInit) => Promise<Response>
   sleep?: (milliseconds: number) => Promise<void>
@@ -21,6 +22,8 @@ export const releaseCacheKey = (url: string): string =>
   createHash("sha256").update(url).digest("hex")
 const releasePattern =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\/download\/([^/?#]+)\/([^/?#]+)$/
+const tagArchivePattern =
+  /^https:\/\/codeload\.github\.com\/[\w.-]+\/[\w.-]+\/tar\.gz\/refs\/tags\/[\w.-]+$/
 const retryable = new Set([408, 429, 500, 502, 503, 504])
 
 async function request(url: string, accept: string, options: Options): Promise<Response> {
@@ -254,11 +257,13 @@ export async function releaseDownload(url: string, options: Options = {}): Promi
   const env = options.env ?? process.env
   const selected = {
     token: env.GITHUB_ACTIONS === "true" ? env.GITHUB_TOKEN : undefined,
-    cache: env.CI_RELEASE_CACHE,
+    cache: env.CI_RELEASE_CACHE ?? options.localCache,
     ...options,
     signal: options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 180_000),
   }
-  if (!releasePattern.test(url)) {
+  // A pinned GitHub tag archive can share the verified cache, without release API credentials.
+  const archive = selected.expectedSha256 && tagArchivePattern.test(url)
+  if (!releasePattern.test(url) && !archive) {
     const response = await (selected.fetch ?? fetch)(url, { signal: selected.signal })
     if (!response.ok || !selected.expectedSha256) return response
     return verifyStreamDigest(response, selected.expectedSha256, url)
@@ -267,16 +272,17 @@ export async function releaseDownload(url: string, options: Options = {}): Promi
   const path = selected.cache ? join(selected.cache, key) : undefined
   const cached = path ? await readCachedRelease(path, url, selected.expectedSha256) : undefined
   if (cached) return cached
-  if (env.GITHUB_ACTIONS === "true" && !selected.token)
+  if (!archive && env.GITHUB_ACTIONS === "true" && !selected.token)
     throw new Error("CI GitHub release downloads require GITHUB_TOKEN")
-  const response = await authenticatedRelease(url, selected)
+  const transport = archive ? { ...selected, token: undefined } : selected
+  const response = await authenticatedRelease(url, transport)
   if (!response.ok) return response
   if (!selected.cache || !path) {
     return selected.expectedSha256
       ? verifyStreamDigest(response, selected.expectedSha256, url)
       : response
   }
-  return stageAndPublishRelease(selected.cache, path, url, response, selected)
+  return stageAndPublishRelease(selected.cache, path, url, response, transport)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
