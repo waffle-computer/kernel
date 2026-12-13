@@ -19,6 +19,8 @@ import {
 } from "./table.js"
 
 const EMPTY_BYTES = new Uint8Array(0)
+const UTF8_CONTINUATION_MASK = 0xc0
+const UTF8_CONTINUATION_TAG = 0x80
 /** ASCII control bytes the line discipline treats specially. */
 const Ascii = {
   TAB: 0x09,
@@ -470,14 +472,24 @@ export class TtyDiscipline {
   }
 
   private tryCanonErase(echo: boolean, echoe: boolean): boolean {
-    if (this.canonLine.length === 0) return true
+    // Linux IUTF8 groups trailing continuation bytes with the preceding byte,
+    // even for incomplete input. A line of just continuation bytes stays intact.
+    let start = this.canonLine.length - 1
+    if ((this.termios.iflag & TermiosIFlag.IUTF8) !== 0) {
+      while (
+        start >= 0 &&
+        (this.canonLine[start]! & UTF8_CONTINUATION_MASK) === UTF8_CONTINUATION_TAG
+      )
+        start--
+    }
+    if (start < 0) return true
     if (echo && echoe) {
       if (this.outputQueue.space < 3) return false
       this.emitOutputByteUnchecked(0x08)
       this.emitOutputByteUnchecked(0x20)
       this.emitOutputByteUnchecked(0x08)
     }
-    this.canonLine.pop()
+    this.canonLine.length = start
     return true
   }
 
