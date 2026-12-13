@@ -22,14 +22,21 @@ const EMPTY_BYTES = new Uint8Array(0)
 const NO_SIGNAL = 0
 const UTF8_CONTINUATION_MASK = 0xc0
 const UTF8_CONTINUATION_TAG = 0x80
-/** ASCII control bytes the line discipline treats specially. */
+/** ASCII bytes the line discipline treats specially. */
 const Ascii = {
   BS: 0x08,
   TAB: 0x09,
   LF: 0x0a,
   CR: 0x0d,
   SPACE: 0x20,
+  ZERO: 0x30,
+  NINE: 0x39,
+  UPPER_A: 0x41,
+  UPPER_Z: 0x5a,
   CARET: 0x5e,
+  UNDERSCORE: 0x5f,
+  LOWER_A: 0x61,
+  LOWER_Z: 0x7a,
   DEL: 0x7f,
 } as const
 // Toggling bit 6 maps C0 bytes to @ through _, and DEL to ?.
@@ -44,6 +51,22 @@ function tabWidth(column: number): number {
 
 function isEchoControl(b: number): boolean {
   return b === Ascii.DEL || (b < Ascii.SPACE && b !== Ascii.TAB && b !== Ascii.LF)
+}
+
+// Linux classifies the first byte of each edit unit, even in UTF-8 mode.
+// The high-byte letter range is Latin-1 excluding multiplication and division.
+const LATIN1_FIRST_LETTER = 0xc0
+const LATIN1_MULTIPLY = 0xd7
+const LATIN1_DIVIDE = 0xf7
+
+function isWordByte(b: number): boolean {
+  return (
+    (b >= Ascii.ZERO && b <= Ascii.NINE) ||
+    (b >= Ascii.UPPER_A && b <= Ascii.UPPER_Z) ||
+    (b >= Ascii.LOWER_A && b <= Ascii.LOWER_Z) ||
+    b === Ascii.UNDERSCORE ||
+    (b >= LATIN1_FIRST_LETTER && b !== LATIN1_MULTIPLY && b !== LATIN1_DIVIDE)
+  )
 }
 
 /** Fixed-capacity ring buffer for bounded TTY ingress and output queues. */
@@ -479,6 +502,7 @@ export class TtyDiscipline {
   private tryCommitCanonByte(b: number): boolean {
     const lflag = this.termios.lflag
     const echo = (lflag & TermiosLFlag.ECHO) !== 0
+    const extended = b !== POSIX_VDISABLE && (lflag & TermiosLFlag.IEXTEN) !== 0
     const verase = this.termios.cc[TermiosCC.VERASE] ?? POSIX_VDISABLE
     const vkill = this.termios.cc[TermiosCC.VKILL] ?? POSIX_VDISABLE
     const veof = this.termios.cc[TermiosCC.VEOF] ?? POSIX_VDISABLE
@@ -487,14 +511,13 @@ export class TtyDiscipline {
     if (verase !== POSIX_VDISABLE && b === verase) {
       return this.tryCanonErase(verase, echo)
     }
+    if (extended && b === this.termios.cc[TermiosCC.VWERASE]) {
+      return this.tryCanonErase(b, echo, true)
+    }
     if (vkill !== POSIX_VDISABLE && b === vkill) {
       return this.tryCanonKill(echo, (lflag & TermiosLFlag.ECHOK) !== 0)
     }
-    if (
-      b !== POSIX_VDISABLE &&
-      b === this.termios.cc[TermiosCC.VLNEXT] &&
-      (lflag & TermiosLFlag.IEXTEN) !== 0
-    ) {
+    if (extended && b === this.termios.cc[TermiosCC.VLNEXT]) {
       return this.tryCanonQuote(echo && (lflag & TermiosLFlag.ECHOCTL) !== 0)
     }
     if (veof !== POSIX_VDISABLE && b === veof) {
@@ -517,31 +540,60 @@ export class TtyDiscipline {
     return true
   }
 
-  private tryCanonErase(verase: number, echo: boolean): boolean {
-    // Linux IUTF8 groups trailing continuation bytes with the preceding byte,
-    // even for incomplete input. A line of just continuation bytes stays intact.
-    let start = this.canonLine.length - 1
-    while (start >= 0 && this.isContinuation(this.canonLine[start]!)) start--
-    if (start < 0) return true
-    if (echo && !this.tryEchoErase(verase, start)) return false
+  private tryCanonErase(key: number, echo: boolean, word = false): boolean {
+    const start = this.eraseStart(word)
+    if (start === this.canonLine.length) return true
+    if (echo) {
+      // Linux visually erases words even with ECHOE clear.
+      const visual = word || (this.termios.lflag & TermiosLFlag.ECHOE) !== 0
+      const committed = visual ? this.tryVisualErase(start) : this.tryEchoByte(key)
+      if (!committed) return false
+    }
     this.canonLine.length = start
     return true
   }
 
-  private tryEchoErase(verase: number, start: number): boolean {
-    if ((this.termios.lflag & TermiosLFlag.ECHOE) === 0) return this.tryEchoByte(verase)
-    const erased = this.canonLine[start]!
-    if (erased === Ascii.TAB) {
-      const width = this.erasedTabWidth(start)
-      if (this.outputQueue.space < width) return false
-      for (let i = 0; i < width; i++) this.outputQueue.pushByte(Ascii.BS)
-      this.outputCol = Math.max(0, this.outputCol - width)
-      return true
+  private eraseStart(word: boolean): number {
+    let start = this.canonLine.length
+    let inWord = false
+    for (let i = start - 1; i >= 0; i--) {
+      const b = this.canonLine[i]!
+      // Leading continuation bytes without a preceding byte stay intact.
+      if (this.isContinuation(b)) continue
+      if (!word) return i
+      if (isWordByte(b)) inWord = true
+      else if (inWord) break
+      start = i
     }
-    const columns = this.echoColumns(erased)
-    if (this.outputQueue.space < columns * ERASE_COLUMN.length) return false
-    for (let i = 0; i < columns; i++) this.emitSequenceUnchecked(ERASE_COLUMN)
+    return start
+  }
+
+  private tryVisualErase(start: number): boolean {
+    // A tab needs at most eight bytes, a displayed control at most six.
+    // Only measure the exact cost when the queue cannot guarantee room.
+    let room = this.outputQueue.space
+    if (room < (this.canonLine.length - start) * TAB_STOP) {
+      for (let i = this.canonLine.length - 1; i >= start; i--) {
+        room -= this.eraseEchoBytes(i)
+        if (room < 0) return false
+      }
+    }
+    for (let i = this.canonLine.length - 1; i >= start; i--) {
+      const bytes = this.eraseEchoBytes(i)
+      if (this.canonLine[i] === Ascii.TAB) {
+        for (let n = 0; n < bytes; n++) this.outputQueue.pushByte(Ascii.BS)
+        this.outputCol = Math.max(0, this.outputCol - bytes)
+        continue
+      }
+      for (let n = 0; n < bytes; n += ERASE_COLUMN.length) this.emitSequenceUnchecked(ERASE_COLUMN)
+    }
     return true
+  }
+
+  private eraseEchoBytes(index: number): number {
+    const b = this.canonLine[index]!
+    if (b === Ascii.TAB) return this.erasedTabWidth(index)
+    return this.echoColumns(b) * ERASE_COLUMN.length
   }
 
   // A prior tab aligned the cursor. Only the first tab needs the prompt's column.
