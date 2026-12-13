@@ -1,4 +1,4 @@
-import type { PipeRing, WasiGrantRequest } from "../../core/filesystem.js"
+import type { WasiGrantRequest } from "../../core/filesystem.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { SlotGrant } from "../kernel/grant.js"
@@ -25,7 +25,7 @@ import {
   ReplyFlagBit,
   VfsOpcode,
 } from "./lane-layout.js"
-import { encodeCursorId, encodePipeRings } from "./pipe-ring-wire.js"
+import { encodeCursorId, encodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
 
 /**
  * Fixed head of a slot description, the payload of `DESCRIBE_SLOT`, `NARROW_GRANT`, `DUP` and
@@ -399,7 +399,7 @@ export interface EndpointInstallRequest {
   /** Refuse to replace a slot at targetFd. */
   readonly vacantOnly?: boolean
   /** A pipe end's ring, which the kernel then holds for the lane (`relay` in the reply). */
-  readonly ring?: PipeRing
+  readonly ring?: InstallRing
   /** A terminal endpoint whose hold the kernel then keeps for the lane (`relay` in the reply). */
   readonly held?: boolean
   /** A terminal opened through `/dev/tty` (`viaCtty` in the reply). */
@@ -447,7 +447,7 @@ export function installPipeSlots(
   readBase: bigint,
   writeBase: bigint,
   cloexec: boolean,
-  rings?: readonly [PipeRing, PipeRing],
+  rings?: readonly [InstallRing, InstallRing],
 ): readonly [SlotDescription, SlotDescription] {
   const reply = client.invokeSync(
     VfsOpcode.INSTALL_PIPE,

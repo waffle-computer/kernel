@@ -263,8 +263,8 @@ export class BrowserProcessBroker {
       releaseEgress: (imageKey) => this.images.egress.releaseImage(imageKey),
       executableName: (parentPid, executable) => this.images.executableName(parentPid, executable),
       attachPipe: (handle, rootPid) => this.served.attachPipe(handle, rootPid),
-      postCursor: (rootPid, cursorId, cell) => this.served.cursors.post(rootPid, cursorId, cell),
-      withdrawCursor: (cursorId) => this.served.cursors.withdrawn(cursorId),
+      postCell: (rootPid, cellId, cell) => this.served.cells.post(rootPid, cellId, cell),
+      withdrawCell: (cellId) => this.served.cells.withdrawn(cellId),
       attachmentsNoticed: (rootPid) => this.served.noticed(rootPid),
       bindPipe: (reservation, fdflags) => this.pipes.bind(reservation, fdflags),
       releasePipe: (reservation) => this.pipes.release(reservation),
@@ -626,7 +626,7 @@ export class BrowserProcessBroker {
       this.signals.clearRoot(pid)
       this.rootDirectories.forgetTransport(pid)
       this.terminalOutputs.retire(pid)
-      this.served.cursors.rootRetired(pid)
+      this.served.cells.rootRetired(pid)
       // Before the registry lookup ends: the holder row keeps the registry it was enrolled in.
       this.images.kernelPipes.rootRetired(pid)
       this.rootDirectories.forgetRegistry(pid)

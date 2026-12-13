@@ -1,3 +1,4 @@
+import type { PipeFlags } from "./relay/description-cell.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { NodeKinds } from "./node-kinds.js"
 import type { SeekWhence } from "./seek-whence.js"
@@ -501,6 +502,7 @@ export interface KernelEndpoint {
   readonly viaCtty?: boolean
   /** A pipe end's ring. */
   readonly ring?: PipeRing
+  readonly pipeFlags?: PipeFlags
   /**
    * The kernel holds this endpoint's reference for the process now (a pipe end's ring, or a
    * terminal endpoint's hold): the endpoint's own close no longer releases it, and the returned
@@ -509,21 +511,10 @@ export interface KernelEndpoint {
   hold?(): () => void
   /**
    * A synthetic file's cursor, moved to a shared cell `allocate` makes so the kernel can reach it
-   * for another lane of the process. A lane that publishes cursors (`CursorPublisher`) shares it
+   * for another lane of the process. A lane that publishes cursors (`CellPublisher`) shares it
    * on install.
    */
   shareCursor?(allocate: (bytes: number) => SharedArrayBuffer): SharedArrayBuffer
-}
-
-/**
- * Where a lane publishes synthetic files' shared cursors for the kernel to map. The page serves
- * published cursors to the kernel as it serves pipe rings.
- */
-export interface CursorPublisher {
-  /** Publish `cursor` before its slot is installed, and return the id it is published under. */
-  post(cursor: SharedArrayBuffer): string
-  /** The kernel refused the slot cursor `id` was posted for: nothing will relay it. */
-  withdraw(id: string): void
 }
 
 /** A slot a table adopts: its binding and what the kernel says the slot holds. */

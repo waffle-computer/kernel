@@ -14,7 +14,7 @@ export class PendingCursor {
   intercept = (port: MessagePort): MessagePort => {
     this.#destination = port
     this.#channel.port1.onmessage = ({ data }: MessageEvent<AttachmentPortMessage>) => {
-      if (data.type === AttachmentPortType.CURSOR) this.#notice = data
+      if (data.type === AttachmentPortType.CELL) this.#notice = data
       else port.postMessage(data)
     }
     return this.#channel.port2

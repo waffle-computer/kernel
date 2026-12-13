@@ -22,9 +22,9 @@ export class KernelEndpointLedger {
       create: (opener) => this.created(opener),
       unmap: (pipeId) => this.unmapped(pipeId),
       fault: (error) => server.fault(error),
-      cursor: (cursorId, installer) =>
-        this.stopped ? Promise.resolve(undefined) : server.cursor(cursorId, installer),
-      cursorReleased: (cursorId) => server.cursorReleased(cursorId),
+      cell: (cellId, installer) =>
+        this.stopped ? Promise.resolve(undefined) : server.cell(cellId, installer),
+      cellReleased: (cellId) => server.cellReleased(cellId),
       terminalReleased: (endpointId, installer) => server.terminalReleased(endpointId, installer),
     }
   }

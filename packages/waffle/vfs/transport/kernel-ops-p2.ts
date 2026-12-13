@@ -1,3 +1,5 @@
+import { pipeFlags, type EndpointRelayServer } from "./kernel-ops-relay.js"
+import { RIGHT_FD_FDSTAT_SET_FLAGS } from "../../core/rights.js"
 import type { VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
@@ -9,7 +11,7 @@ import {
   type FsContextTable,
   type PollTarget,
 } from "../kernel/index.js"
-import type { SharedCursorBinding } from "../kernel/endpoint-resource.js"
+import type { DescriptionCellBinding } from "../kernel/endpoint-resource.js"
 import type { SlotKindValue } from "../kernel/slot-table.js"
 import { LockStyle } from "../locks.js"
 import type { ContextKey, CallerContext } from "../types.js"
@@ -26,8 +28,8 @@ import {
   type LaneView,
 } from "./lane-layout.js"
 import { POLL_EVENTS_OFFSET, POLL_RECORD_BYTES } from "./codec.js"
-import { decodeCursorId, decodePipeRings } from "./pipe-ring-wire.js"
-import type { PipeRing } from "../../core/filesystem.js"
+import { decodeCellId, decodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
+
 import { SlotKind } from "../../core/slot-kind.js"
 import {
   assertDescriptionFits,
@@ -51,6 +53,7 @@ export interface Phase2OpRequest {
 }
 
 export interface Phase2DispatchHost {
+  readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   readonly engine: VfsEngine
   readonly processTable: FsContextTable
   canAdmit(): boolean
@@ -101,7 +104,7 @@ export async function dispatchPhase2Op(
       host.finishOk(0n, 0)
       return true
     case VfsOpcode.FCNTL_FD:
-      handleFcntlFd(host, contextKey, req)
+      await handleFcntlFd(host, contextKey, req)
       return true
     case VfsOpcode.FCNTL_LOCK:
       await handleFcntlLock(host, contextKey, req, signal)
@@ -251,7 +254,7 @@ function installPayload(
 ): {
   readonly ring?: PipeRingBinding
   readonly terminal?: TerminalBinding
-  readonly cursor?: SharedCursorBinding
+  readonly cursor?: DescriptionCellBinding
 } {
   if (kind === SlotKind.TTY) {
     if ((flags & EndpointInstallFlag.HELD) === 0) return {}
@@ -262,7 +265,7 @@ function installPayload(
     return { ring: ring && { ring, installer: contextKey } }
   }
   if (kind !== SlotKind.DEVICE) return {}
-  const id = decodeCursorId(payload)
+  const id = decodeCellId(payload)
   return id === undefined ? {} : { cursor: { id, installer: contextKey } }
 }
 
@@ -273,7 +276,7 @@ function handleInstallPipe(
 ): void {
   const proc = host.processTable.requireProcess(contextKey)
   const [read, write] = decodePipeRings(req.payload, 2)
-  const bound = (ring: PipeRing) => ({ ring, installer: contextKey })
+  const bound = (ring: InstallRing) => ({ ring, installer: contextKey })
   const [readFd, writeFd] = proc.fds.installPipe({
     cloexec: (req.flags & EndpointInstallFlag.CLOEXEC) !== 0,
     readBase: BigInt.asUintN(64, req.arg0),
@@ -330,11 +333,11 @@ function handleCloseMany(
   throw failure
 }
 
-function handleFcntlFd(
+async function handleFcntlFd(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
-): void {
+): Promise<void> {
   const proc = host.processTable.requireProcess(contextKey)
   const fd = Number(req.arg0)
   const cmd = req.flags
@@ -357,12 +360,23 @@ function handleFcntlFd(
     host.finishOk(packGenerationStep(step), 0)
     return
   }
-  if (cmd === FcntlFdCmd.F_GETFL) {
-    host.finishOk(BigInt(proc.fds.getStatusFlags(fd)), 0)
-    return
-  }
-  if (cmd === FcntlFdCmd.F_SETFL) {
-    const step = proc.fds.setStatusFlags(fd, Number(req.arg1), expectedIncarnation)
+  if (cmd === FcntlFdCmd.F_GETFL || cmd === FcntlFdCmd.F_SETFL) {
+    const entry = proc.fds.require(fd)
+    const { ofd, slotIncarnation } = entry
+    const resource = ofd.resource
+    let cell: Int32Array | undefined
+    if (resource.kind === OfdResourceKind.PIPE_END && resource.flags) {
+      const right = cmd === FcntlFdCmd.F_SETFL ? RIGHT_FD_FDSTAT_SET_FLAGS : 0n
+      proc.fds.requireWasiRight(fd, expectedIncarnation ?? slotIncarnation, right)
+      if (!host.relayEndpoints) throw new VfsErrnoError(Errno.EIO, "No pipe status relay")
+      cell = await pipeFlags(await host.relayEndpoints(), ofd, resource.flags)
+      proc.fds.requireWasiRight(fd, slotIncarnation, right)
+    }
+    if (cmd === FcntlFdCmd.F_GETFL) {
+      host.finishOk(BigInt(proc.fds.getStatusFlags(fd, expectedIncarnation, cell)), 0)
+      return
+    }
+    const step = proc.fds.setStatusFlags(fd, Number(req.arg1), expectedIncarnation, cell)
     host.finishOk(packGenerationStep(step), 0)
     return
   }
@@ -563,10 +577,12 @@ export function createPhase2HostAdapter(
   finishError: (errno: number, replyFlags?: number, replyEpoch?: number) => void,
   currentNamespaceEpoch: () => number,
   bumpNamespaceEpoch: () => void,
+  relayEndpoints?: Phase2DispatchHost["relayEndpoints"],
 ): Phase2DispatchHost {
   return {
     engine,
     processTable,
+    relayEndpoints,
     canAdmit,
     finishOk,
     finishReleasing,

@@ -3,7 +3,7 @@ import {
   kernelEndpointServer,
   MappedDirectories,
 } from "../../browser/process-broker/mapped-directories.js"
-import { ServedCursors } from "../../browser/process-broker/served-cursors.js"
+import { ServedCells } from "../../browser/process-broker/served-cells.js"
 import { ServedPipes } from "../../browser/process-broker/served-pipes.js"
 import { SharedFilesystem } from "../../browser/shared-fs.js"
 import {
@@ -39,7 +39,7 @@ import {
 
 /** The pid every relay test pipe's ends are retained for. */
 export const PIPE_PID = 4242
-/** The root of the lanes' process: lane A's pipes and cursor posts are kept under it. */
+/** The root of the lanes' process: lane A's pipes and cell posts are kept under it. */
 export const LANES_ROOT = 1
 /** The root's process directory, which the kernel's pipe mappings are charged to. */
 const ROOT_DIRECTORY = "root"
@@ -147,20 +147,20 @@ export interface RelayLanes {
   readonly unmapped: string[]
   /** Ring releases the kernel reported it could not make. */
   readonly faults: Error[]
-  /** The page's posted synthetic-file cursors, as the process broker keeps them. */
-  readonly cursors: ServedCursors
-  /** Cursors lane A posted, in order. */
-  readonly postedCursors: string[]
-  /** Cursors the kernel asked the page for, in order. */
-  readonly cursorRequests: string[]
+  /** The page's posted description cells, as the process broker keeps them. */
+  readonly cells: ServedCells
+  /** Cells lane A posted, in order. */
+  readonly postedCells: string[]
+  /** Cells the kernel asked the page for, in order. */
+  readonly cellRequests: string[]
   /** The fs context each request named as the description's installer, in order. */
-  readonly cursorInstallers: number[]
-  /** Cursors whose descriptions the kernel said are gone, in order. */
-  readonly releasedCursors: string[]
+  readonly cellInstallers: number[]
+  /** Cells whose descriptions the kernel said are gone, in order. */
+  readonly releasedCells: string[]
   /** Terminal holds the kernel retired, as `[endpointId, installer]`, in order. */
   readonly releasedTerminals: [number, number][]
   /**
-   * Hold lane A's pipe notices and cursor posts back from the page, as notices still in flight on
+   * Hold lane A's pipe notices and cell posts back from the page, as notices still in flight on
    * the image's attachment port are. `deliver` hands them to the page; `lose` drops them, as an
    * image whose join released before they arrived does.
    */
@@ -305,7 +305,7 @@ export async function withRelayLanes(
     rootOf: () => LANES_ROOT,
     noticesArrived: () => heldNotices === undefined,
   }
-  const cursors = new ServedCursors(roots)
+  const cells = new ServedCells(roots)
   // Pipes whose notices reached the page, as the process broker's pipe broker attaches them.
   const attached = new Map<string, PipeController>()
   const pipes = new ServedPipes(
@@ -316,10 +316,10 @@ export async function withRelayLanes(
     roots,
   )
   const pipeInstallers: number[] = []
-  const postedCursors: string[] = []
-  const cursorRequests: string[] = []
-  const cursorInstallers: number[] = []
-  const releasedCursors: string[] = []
+  const postedCells: string[] = []
+  const cellRequests: string[] = []
+  const cellInstallers: number[] = []
+  const releasedCells: string[] = []
   const releasedTerminals: [number, number][] = []
   let a: KernelLane | undefined
   const workers: Worker[] = []
@@ -344,7 +344,7 @@ export async function withRelayLanes(
     const bIdentity = options.foreignRoot ? sharedFs.createIdentity() : identity
     const rootOf = (contextKey: number) =>
       adopted(contextKey === bIdentity.contextKey && options.foreignRoot ? B_ROOT : LANES_ROOT)
-    // The page serves the pipes whose notices arrived, and the cursors lanes posted, to the kernel,
+    // The page serves the pipes whose notices arrived, and the cells lanes posted, to the kernel,
     // through the process broker's server.
     const ledger = new KernelMappedPipes(
       directories,
@@ -352,7 +352,7 @@ export async function withRelayLanes(
       (root) => (adopted(root) === undefined ? undefined : registries.get(root)),
     )
     const server = kernelEndpointServer(
-      { pipes, cursors },
+      { pipes, cells },
       ledger,
       fifoBroker,
       rootOf,
@@ -380,14 +380,14 @@ export async function withRelayLanes(
         server.unmap(id)
       },
       fault: (error) => server.fault(error),
-      cursor: (id, installer) => {
-        cursorRequests.push(id)
-        cursorInstallers.push(installer)
-        return server.cursor(id, installer)
+      cell: (id, installer) => {
+        cellRequests.push(id)
+        cellInstallers.push(installer)
+        return server.cell(id, installer)
       },
-      cursorReleased: (id) => {
-        releasedCursors.push(id)
-        server.cursorReleased(id)
+      cellReleased: (id) => {
+        releasedCells.push(id)
+        server.cellReleased(id)
       },
       terminalReleased: (endpointId, installer) => server.terminalReleased(endpointId, installer),
     })
@@ -412,15 +412,15 @@ export async function withRelayLanes(
       if (heldNotices) heldNotices.push(notice)
       else notice()
     }
-    // Lane A posts each synthetic file's cursor to the page, as its image's attachment port does.
-    a.fs.publishCursors({
+    // Lane A posts each description cell to the page, as its image's attachment port does.
+    a.fs.publishCells({
       post: (cell) => {
         const id = crypto.randomUUID()
-        postedCursors.push(id)
-        noticed(() => cursors.post(LANES_ROOT, id, cell))
+        postedCells.push(id)
+        noticed(() => cells.post(LANES_ROOT, id, cell))
         return id
       },
-      withdraw: (id) => cursors.withdrawn(id),
+      withdraw: (id) => cells.withdrawn(id),
     })
     const holdNotices = (): HeldNotices => {
       const held: (() => void)[] = []
@@ -428,7 +428,7 @@ export async function withRelayLanes(
       const end = (arrive: boolean) => {
         heldNotices = undefined
         if (arrive) for (const notice of held) notice()
-        cursors.noticed(LANES_ROOT)
+        cells.noticed(LANES_ROOT)
         pipes.noticed(LANES_ROOT)
       }
       return { deliver: () => end(true), lose: () => end(false) }
@@ -496,11 +496,11 @@ export async function withRelayLanes(
       pipeInstallers,
       unmapped,
       faults,
-      cursors,
-      postedCursors,
-      cursorRequests,
-      cursorInstallers,
-      releasedCursors,
+      cells,
+      postedCells,
+      cellRequests,
+      cellInstallers,
+      releasedCells,
       releasedTerminals,
       holdNotices,
       terminal,

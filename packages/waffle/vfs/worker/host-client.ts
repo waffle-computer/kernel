@@ -49,7 +49,7 @@ import {
   type HostWatchNotification,
   type HostWriteFileResult,
   type InstalledSocketFd,
-  isCursorEvent,
+  isCellEvent,
   isPipeRingEvent,
   isTerminalEvent,
   type KernelWorkerInitConfig,
@@ -61,8 +61,8 @@ import {
   type KernelWorkerRequest,
   type KernelWorkerResponse,
   type PipeRingEvent,
-  CursorEventType,
-  type CursorEvent,
+  CellEventType,
+  type CellEvent,
   PipeRingEventType,
   type PosixBoundSocketPath,
   type PosixSocketKey,
@@ -343,8 +343,8 @@ export class VfsWorkerHostClient {
       this.pipeRingEvent(data)
       return
     }
-    if (isCursorEvent(data)) {
-      this.cursorEvent(data)
+    if (isCellEvent(data)) {
+      this.cellEvent(data)
       return
     }
     if (isTerminalEvent(data)) {
@@ -516,16 +516,16 @@ export class VfsWorkerHostClient {
   }
 
   /**
-   * The kernel's requests for the synthetic-file cursors it relays. A request waits for the lane's
+   * The kernel's requests for the description cells it relays. A request waits for the lane's
    * post of the cell; a page that serves no pipes answers `undefined`.
    */
-  private cursorEvent(data: CursorEvent): void {
+  private cellEvent(data: CellEvent): void {
     const server = this.endpointServer
-    if (data.type === CursorEventType.RELEASED) {
-      if (server) isolate(() => server.cursorReleased(data.cursor))
+    if (data.type === CellEventType.RELEASED) {
+      if (server) isolate(() => server.cellReleased(data.cellId))
       return
     }
-    void this.answerPage(data.request, () => server?.cursor(data.cursor, data.installer))
+    void this.answerPage(data.request, () => server?.cell(data.cellId, data.installer))
   }
 
   /**
@@ -1659,7 +1659,7 @@ function disposedError(): VfsErrnoError {
   return new VfsErrnoError(Errno.EBADF, "VFS Kernel Worker is disposed")
 }
 
-/** What the page serves the kernel for the endpoints it relays: pipe rings and cursors. */
+/** What the page serves the kernel for the endpoints it relays: pipe rings and description cells. */
 export interface KernelEndpointServer {
   /**
    * Pipe `pipeId`'s shared state, once a lane of fs context `installer`, which installed an end of
@@ -1676,12 +1676,12 @@ export interface KernelEndpointServer {
   /** The kernel could not release a ring reference it held, so the reference leaked. */
   fault(error: Error): void
   /**
-   * Synthetic-file cursor `cursorId`'s cell, once a lane of fs context `installer` posted it;
-   * `undefined` once nothing will. The page keeps the cell for the kernel until `cursorReleased`.
+   * Description cell `cellId`, once a lane of fs context `installer` posted it;
+   * `undefined` once nothing will. The page keeps the cell for the kernel until `cellReleased`.
    */
-  cursor(cursorId: string, installer: number): Promise<SharedArrayBuffer | undefined>
-  /** The description that installed cursor `cursorId` is gone. */
-  cursorReleased(cursorId: string): void
+  cell(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined>
+  /** The description that installed `cellId` is gone. */
+  cellReleased(cellId: string): void
   /**
    * The process's last slot of terminal endpoint `endpointId` closed in a lane that did not release
    * its hold: the process owner releases the hold it keeps for the epoch of fs context `installer`,

@@ -73,10 +73,10 @@ export interface OwnerRootsHost {
   executableName(parentPid: number, executable: string): string
   /** The page's canonical pipe attach point, under the root `rootPid`. */
   attachPipe(handle: PipeEndpointHandle, rootPid: number): { readonly closed: boolean }
-  /** A synthetic file's offset cell a guest of root `rootPid` posted for the kernel to relay. */
-  postCursor(rootPid: number, cursorId: unknown, cell: unknown): void
-  /** The kernel refused the slot cursor `cursorId` was posted for. */
-  withdrawCursor(cursorId: unknown): void
+  /** A description cell a guest of root `rootPid` posted for the kernel to relay. */
+  postCell(rootPid: number, cellId: unknown, cell: unknown): void
+  /** The kernel refused the slot cell `cellId` was posted for. */
+  withdrawCell(cellId: unknown): void
   /** An image of root `rootPid` had a counted notice dispatched, or its join released. */
   attachmentsNoticed(rootPid: number): void
   /** The child's endpoint for an owner reservation; `release` drops an unbound one. */
@@ -289,8 +289,8 @@ export class OwnerRoots {
           : options.currentSocketRouter?.()?.resumeForkContext(imageKey, target),
       attachPipe: (handle, rootPid) => this.attachPipe(handle, rootPid),
       rootLive: (rootPid) => this.roots.has(rootPid),
-      postCursor: (rootPid, cursorId, cell) => this.broker.postCursor(rootPid, cursorId, cell),
-      withdrawCursor: (cursorId) => this.broker.withdrawCursor(cursorId),
+      postCell: (rootPid, cellId, cell) => this.broker.postCell(rootPid, cellId, cell),
+      withdrawCell: (cellId) => this.broker.withdrawCell(cellId),
       attachmentsNoticed: (rootPid) => this.broker.attachmentsNoticed(rootPid),
       settlePorts: (key) => broker.settlePorts(key),
       onRefused: (key, id) => broker.forkPrecommit?.evictOnRequest(key, id),

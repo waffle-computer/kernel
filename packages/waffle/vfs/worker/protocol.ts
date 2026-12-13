@@ -301,7 +301,7 @@ export type KernelWorkerRequest =
   | {
       /**
        * The page's one answer to the kernel's request `request` (a pipe ring's `REQUEST` or
-       * `CREATE`, or a cursor's `REQUEST`). It comes as a request of its own, not on a one-shot
+       * `CREATE`, or a cell's `REQUEST`). It comes as a request of its own, not on a one-shot
        * reply port: Firefox fails to deliver a `SharedArrayBuffer` posted on a port its sender
        * closes in the same task.
        */
@@ -893,30 +893,30 @@ interface HostPipeRingFaultNotification {
   readonly message: string
 }
 
-/** The notifications the kernel sends the page about the synthetic-file cursors it relays. */
-export const CursorEventType = objectFreeze({
-  REQUEST: "cursor-request",
-  RELEASED: "cursor-released",
+/** The notifications the kernel sends the page about the description cells it relays. */
+export const CellEventType = objectFreeze({
+  REQUEST: "cell-request",
+  RELEASED: "cell-released",
 } as const)
-type CursorEventType = (typeof CursorEventType)[keyof typeof CursorEventType]
+type CellEventType = (typeof CellEventType)[keyof typeof CellEventType]
 
 /**
- * The kernel needs cursor `cursor`'s cell to relay an operation on a synthetic file. The page
+ * The kernel needs cell `cellId` to relay an operation on a description. The page
  * answers the cell once a lane has posted it, or `undefined` once nothing will, as
  * `ANSWER_PAGE_REQUEST` for `request`.
  */
-interface HostCursorRequestNotification {
-  readonly type: typeof CursorEventType.REQUEST
-  readonly cursor: string
+interface HostCellRequestNotification {
+  readonly type: typeof CellEventType.REQUEST
+  readonly cellId: string
   /** The fs context that installed the description, whose lane posted the cell. */
   readonly installer: number
   readonly request: number
 }
 
-/** The description that installed cursor `cursor` is gone: the page drops the cell. */
-interface HostCursorReleasedNotification {
-  readonly type: typeof CursorEventType.RELEASED
-  readonly cursor: string
+/** The description that installed `cellId` is gone: the page drops the cell. */
+interface HostCellReleasedNotification {
+  readonly type: typeof CellEventType.RELEASED
+  readonly cellId: string
 }
 
 /** The notifications the kernel sends the page about the terminal endpoints it holds. */
@@ -955,8 +955,8 @@ export type KernelWorkerNotification =
   | HostPipeRingReleasedNotification
   | HostPipeRingFaultNotification
   | HostPipeRingCreateNotification
-  | HostCursorRequestNotification
-  | HostCursorReleasedNotification
+  | HostCellRequestNotification
+  | HostCellReleasedNotification
   | HostTerminalReleasedNotification
   | HostWatchWakeNotification
 
@@ -969,13 +969,13 @@ export function isPipeRingEvent(data: KernelWorkerNotification): data is PipeRin
   return PIPE_RING_EVENT_TYPES.has(data.type)
 }
 
-/** A notification about the synthetic-file cursors the kernel relays. */
-export type CursorEvent = Extract<KernelWorkerNotification, { readonly type: CursorEventType }>
+/** A notification about the description cells the kernel relays. */
+export type CellEvent = Extract<KernelWorkerNotification, { readonly type: CellEventType }>
 
-const CURSOR_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(CursorEventType))
+const CELL_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(CellEventType))
 
-export function isCursorEvent(data: KernelWorkerNotification): data is CursorEvent {
-  return CURSOR_EVENT_TYPES.has(data.type)
+export function isCellEvent(data: KernelWorkerNotification): data is CellEvent {
+  return CELL_EVENT_TYPES.has(data.type)
 }
 
 /** A notification about the terminal endpoints the kernel holds. */

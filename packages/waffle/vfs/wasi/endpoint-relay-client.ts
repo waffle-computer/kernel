@@ -1,3 +1,4 @@
+import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
 import type { EndpointRelay, RelaySlot } from "../../core/relay/endpoint.js"
@@ -6,6 +7,8 @@ import { Errno } from "../errno.js"
 import { STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
 import {
   ENDPOINT_POLL_NBYTES_SHIFT,
+  ENDPOINT_TRY,
+  ReplyFlagBit,
   EndpointIoOp,
   EndpointReadiness,
   FcntlFdCmd,
@@ -61,13 +64,14 @@ export function endpointRelayClient(
     slot: RelaySlot,
     count: number | bigint,
     payload?: Uint8Array,
+    immediate = false,
   ) =>
     client.invokeSync(
       VfsOpcode.ENDPOINT_IO,
       op,
       BigInt(slot.fd),
       BigInt.asUintN(64, BigInt(count)),
-      BigInt(slot.incarnation),
+      immediate ? BigInt(slot.incarnation) | ENDPOINT_TRY : BigInt(slot.incarnation),
       payload,
     )
   return {
@@ -77,16 +81,19 @@ export function endpointRelayClient(
       // A handle whose slot closed or was replaced names no slot: the transfer fails `EBADF`.
       return live && { fd: binding.kernelFd, incarnation: live.slotIncarnation }
     },
-    tryRead(slot, chunks) {
+    read(slot, chunks, immediate) {
       const count = Math.min(totalLength(chunks), LANE_PAYLOAD_BYTES)
-      const reply = invoke(EndpointIoOp.READ, slot, count)
-      if (reply.errno !== 0) return -posixToWasiErrno(reply.errno)
-      const result = Number(BigInt.asIntN(64, reply.res))
-      if (result > 0) scatter(reply.payload.subarray(0, result), chunks)
-      return result
+      const reply = invoke(EndpointIoOp.READ, slot, count, undefined, immediate)
+      const countRead = transferResult(reply, immediate)
+      if (countRead !== undefined && countRead > 0)
+        scatter(reply.payload.subarray(0, countRead), chunks)
+      return countRead
     },
-    tryWrite(slot, chunks) {
-      return result(invoke(EndpointIoOp.WRITE, slot, 0, gather(chunks)))
+    write(slot, chunks, immediate) {
+      return transferResult(
+        invoke(EndpointIoOp.WRITE, slot, 0, gather(chunks), immediate),
+        immediate,
+      )
     },
     readiness(slot): Readiness {
       const reply = invoke(EndpointIoOp.POLL, slot, 0)
@@ -139,4 +146,14 @@ export function endpointRelayClient(
 /** A reply's `res` as a count or offset that fits a number, or its negative WASI errno. */
 function result(reply: { readonly errno: number; readonly res: bigint }): number {
   return reply.errno === 0 ? Number(BigInt.asIntN(64, reply.res)) : -posixToWasiErrno(reply.errno)
+}
+
+function transferResult(
+  reply: { readonly errno: number; readonly res: bigint; readonly replyFlags: number },
+  immediate: boolean,
+) {
+  const count = result(reply)
+  if (count === -EAGAIN && !immediate && !(reply.replyFlags & ReplyFlagBit.PIPE_NONBLOCK))
+    return undefined
+  return count
 }

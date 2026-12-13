@@ -1,0 +1,44 @@
+import type { CellRelay } from "./cell-relay.js"
+import type { PageRequests } from "./page-request.js"
+import { CellEventType, type KernelEventSink } from "./protocol.js"
+
+/** Lazy relay for synthetic offsets and pipe status. The page retains each posted word
+ * until this kernel drops the last reference to its description. */
+export class KernelCells {
+  private relay: Promise<CellRelay> | undefined
+  private loaded: CellRelay | undefined
+
+  constructor(
+    private readonly emit: () => KernelEventSink | undefined,
+    private readonly page: PageRequests,
+  ) {}
+
+  /** The relay, loaded on first use. */
+  server(): Promise<CellRelay> {
+    this.relay ??= import("./cell-relay.js").then(({ CellRelay }) => {
+      this.loaded = new CellRelay({
+        map: (cellId, installer) => this.request(cellId, installer),
+      })
+      return this.loaded
+    })
+    return this.relay
+  }
+
+  /**
+   * The description that installed `cellId` is gone. A relay still loading needs no
+   * word of it: an operation checks that its description is open before it maps the cell.
+   */
+  ended(descriptionId: bigint, cellId: string): void {
+    this.loaded?.ended(descriptionId)
+    this.emit()?.({ type: CellEventType.RELEASED, cellId })
+  }
+
+  private request(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined> {
+    return this.page.ask<SharedArrayBuffer>((request) => ({
+      type: CellEventType.REQUEST,
+      cellId,
+      installer,
+      request,
+    }))
+  }
+}

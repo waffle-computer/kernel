@@ -1,10 +1,10 @@
+import { CellKind, type CellPublisher } from "../../core/relay/description-cell.js"
 import type {
   AdoptedSlot,
   DescriptorControl,
   FileHandle,
   FileStat,
   KernelBinding,
-  CursorPublisher,
   KernelEndpoint,
   SlotCacheSnapshot,
   SlotGrantView,
@@ -120,32 +120,45 @@ export interface VfsDescriptorControlHost {
   holdEndpoint(handle: FileHandle, release: () => void): void
   /** The endpoint release `handle` holds, if any. */
   endpointHold(handle: FileHandle): (() => void) | undefined
-  /** Where this lane publishes synthetic files' shared cursors, if anything serves them. */
-  cursorPublisher(): CursorPublisher | undefined
+  /** Where this lane publishes description cells, if anything serves them. */
+  cellPublisher(): CellPublisher | undefined
 }
 
-/** The id `endpoint`'s shared cursor is published under, when it has one and the lane publishes. */
-function publishedCursor(
-  host: VfsDescriptorControlHost,
-  endpoint: KernelEndpoint,
-): string | undefined {
-  const publisher = host.cursorPublisher()
-  if (!publisher || !endpoint.shareCursor) return undefined
-  return publisher.post(endpoint.shareCursor(allocateSharedControl))
+/** A pipe pair arrives on its own notice. A transferred end gets a fresh publication per install. */
+function publishCell(publisher: CellPublisher, endpoint: KernelEndpoint): string | undefined {
+  const flags = endpoint.pipeFlags
+  if (flags) {
+    const posted = flags.posted
+    flags.posted = undefined
+    return posted ?? publisher.post({ kind: CellKind.PIPE_FLAGS, buffer: flags.buffer })
+  }
+  if (!endpoint.shareCursor) return undefined
+  return publisher.post({
+    kind: CellKind.OFFSET,
+    buffer: endpoint.shareCursor(allocateSharedControl),
+  })
 }
 
-/** Install `endpoint`'s slot; a refused install withdraws the cursor posted for it. */
-function installWithCursor(
+/** A failed second post or a refused install leaves neither publication on the page. */
+function installWithCells<T>(
   host: VfsDescriptorControlHost,
-  endpoint: KernelEndpoint,
-  install: (cursor: string | undefined) => SlotDescription,
-): SlotDescription {
-  const cursor = publishedCursor(host, endpoint)
-  if (cursor === undefined) return install(undefined)
+  first: KernelEndpoint | undefined,
+  second: KernelEndpoint | undefined,
+  install: (firstId?: string, secondId?: string) => T,
+): T {
+  const publisher = host.cellPublisher()
+  if (!publisher || !first) return install()
+  const id = publishCell(publisher, first)
+  let other: string | undefined
   try {
-    return install(cursor)
+    if (second) other = publishCell(publisher, second)
+    return install(id, other)
   } catch (error) {
-    host.cursorPublisher()?.withdraw(cursor)
+    try {
+      if (id !== undefined) publisher.withdraw(id)
+    } finally {
+      if (other !== undefined) publisher.withdraw(other)
+    }
     throw error
   }
 }
@@ -279,7 +292,7 @@ export function createVfsDescriptorControl(
     },
     installEndpoint: (endpoint, grant, cloexec, targetFd, vacantOnly = false) =>
       slotCall(() => {
-        const description = installWithCursor(host, endpoint, (cursor) =>
+        const description = installWithCells(host, endpoint, undefined, (cellId) =>
           installEndpointSlot(client, {
             kind: endpoint.slotKind as SlotKindValue,
             endpointId: endpoint.endpointId,
@@ -288,10 +301,10 @@ export function createVfsDescriptorControl(
             grant,
             ...(targetFd === undefined ? {} : { targetFd }),
             vacantOnly,
-            ...(endpoint.ring === undefined ? {} : { ring: endpoint.ring }),
+            ...(endpoint.ring === undefined ? {} : { ring: { ...endpoint.ring, flagsId: cellId } }),
             ...(heldTerminal(endpoint) ? { held: true } : {}),
             ...(endpoint.viaCtty ? { viaCtty: true } : {}),
-            ...(cursor === undefined ? {} : { cursor }),
+            ...(endpoint.shareCursor && cellId !== undefined ? { cursor: cellId } : {}),
           }),
         )
         const binding = described(description, ENDPOINT_NODE_KIND)
@@ -301,8 +314,20 @@ export function createVfsDescriptorControl(
       slotCall(() => {
         const read = ends?.[0].ring
         const write = ends?.[1].ring
-        const rings = read && write ? ([read, write] as const) : undefined
-        const slots = installPipeSlots(client, readBase, writeBase, cloexec, rings)
+        const slots = installWithCells(host, ends?.[0], ends?.[1], (reader, writer) =>
+          installPipeSlots(
+            client,
+            readBase,
+            writeBase,
+            cloexec,
+            read && write
+              ? [
+                  { ...read, flagsId: reader },
+                  { ...write, flagsId: writer },
+                ]
+              : undefined,
+          ),
+        )
         return [
           holdInstalledEndpoint(host, ends?.[0], slots[0], described(slots[0], ENDPOINT_NODE_KIND)),
           holdInstalledEndpoint(host, ends?.[1], slots[1], described(slots[1], ENDPOINT_NODE_KIND)),

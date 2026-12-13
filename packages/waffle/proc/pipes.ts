@@ -1004,6 +1004,7 @@ export class PipeEndpoint implements Stream {
             incarnation,
             directoryWake: state.sharedDirectoryWake,
           },
+          pipeFlags: { buffer: fdflags as SharedArrayBuffer, posted: undefined },
           hold: () => this.holdRing(),
         }
     this.lifetime = new Int32ArrayConstructor(lifetime)

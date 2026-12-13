@@ -37,6 +37,48 @@ static void meet(void) {
   REQUIRE(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
 }
 
+static int flags(int fd) {
+  int result = fcntl(fd, F_GETFL);
+  REQUIRE(result >= 0);
+  return result;
+}
+
+static void *pipe_peer(void *unused) {
+  meet();
+  REQUIRE(!(flags(channel[0]) & O_NONBLOCK));
+  meet();
+  meet();
+  REQUIRE(flags(channel[0]) & O_NONBLOCK);
+  REQUIRE(!(flags(channel[1]) & O_NONBLOCK));
+  char byte;
+  REQUIRE(read(channel[0], &byte, 1) == -1 && errno == EAGAIN);
+  REQUIRE(fcntl(channel[0], F_SETFL, flags(channel[0]) & ~O_NONBLOCK) == 0);
+  REQUIRE(fcntl(channel[1], F_SETFL, flags(channel[1]) | O_NONBLOCK) == 0);
+  REQUIRE(write(channel[1], "x", 1) == 1);
+  return unused;
+}
+
+static void pipe_nonblock(void) {
+  REQUIRE(pthread_barrier_init(&barrier, NULL, 2) == 0);
+  pthread_t peer = start(pipe_peer, NULL);
+  REQUIRE(pipe(channel) == 0);
+  meet();
+  meet();
+  int alias = dup(channel[0]);
+  REQUIRE(alias >= 0);
+  REQUIRE(fcntl(alias, F_SETFL, flags(alias) | O_NONBLOCK) == 0);
+  meet();
+  join(peer);
+  REQUIRE(!(flags(alias) & O_NONBLOCK));
+  REQUIRE(flags(channel[1]) & O_NONBLOCK);
+  char byte;
+  REQUIRE(read(alias, &byte, 1) == 1 && byte == 'x');
+  REQUIRE(close(alias) == 0);
+  REQUIRE(close(channel[0]) == 0 && close(channel[1]) == 0);
+  REQUIRE(pthread_barrier_destroy(&barrier) == 0);
+  say("empty read EAGAIN, peer swapped flags and sent %c\n", byte);
+}
+
 static void *replace(void *unused) {
   meet();
   REQUIRE(dup2(replacement, shared) == shared);
@@ -149,6 +191,7 @@ static void concurrent_files(int appending) {
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   if (!strcmp(argv[1], "pipe")) pipeline();
+  else if (!strcmp(argv[1], "nonblock")) pipe_nonblock();
   else if (!strcmp(argv[1], "replace")) replace_during_reads();
   else if (!strcmp(argv[1], "offsets")) concurrent_files(0);
   else if (!strcmp(argv[1], "append")) concurrent_files(1);
