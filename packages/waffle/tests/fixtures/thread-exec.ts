@@ -1,4 +1,14 @@
-import { call, guestModule, i32, notify, store, wait32, wait64 } from "../threads-guest-module.js"
+import {
+  call,
+  guestModule,
+  i32,
+  i64,
+  notify,
+  store,
+  wait32,
+  wait64,
+  type GuestFunctionImport,
+} from "../threads-guest-module.js"
 
 const SPAWN = 0
 const EXIT = 1
@@ -7,7 +17,7 @@ const DROP = 0x1a
 const REQUEST = 512
 const READY = 32
 const PARKED = 64
-const imports = [
+const imports: GuestFunctionImport[] = [
   { module: "wasi", name: "thread-spawn", params: [0x7f] },
   { name: "proc_exit", params: [0x7f], result: false },
   { module: "runtime_proc", name: "exec", params: [0x7f, 0x7f] },
@@ -67,4 +77,85 @@ export function parkedExecSource() {
     initial: spawn(0).concat(spawn(1), spawn(2), write, wait32(execGate), invoke),
     secondary: wait64(PARKED),
   })
+}
+
+const PATH_OPEN = 3
+const FDSTAT = 4
+const TERMINAL_PATH = 1024
+const OPENED_FD = 256
+const OPEN_ERRNO = 260
+const FDSTAT_AT = 2048
+const FDSTAT_ERRNO = 2100
+/** The root preopen, where the main opens `/dev/ptmx`. */
+const ROOT_PREOPEN = 3
+/** The lowest free descriptor after the root preopen, which the opened master takes. */
+export const terminalFd = 4
+const CHARACTER_DEVICE = 2
+/** The successor's exit when the descriptor is not a terminal, or its fdstat errno past this. */
+export const notTerminalCode = 90
+export const fdstatFailedBase = 100
+const terminalImports = imports.concat(
+  {
+    name: "path_open",
+    params: [0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7e, 0x7e, 0x7f, 0x7f],
+  },
+  { name: "fd_fdstat_get", params: [0x7f, 0x7f] },
+)
+const I32_LOAD = [0x28, 2, 0]
+const I32_LOAD8_U = [0x2d, 0, 0]
+const I32_STORE = [0x36, 2, 0]
+const I32_EQ = 0x46
+const I32_EQZ = 0x45
+const I32_ADD = 0x6a
+const IF = [0x04, 0x40]
+const END = 0x0b
+
+/**
+ * The main opens a terminal its secondary never touches, then parks while the secondary replaces
+ * the process with an exact exec. Stopping the siblings retires the main's image before the
+ * snapshot; the successor checks it still has the terminal.
+ */
+export function threadExecWithTerminal(rightsBase: bigint) {
+  const { write, invoke } = replacement()
+  const path = new TextEncoder().encode("dev/ptmx")
+  const view = new DataView(path.buffer)
+  const writePath = [0, 4].flatMap((offset) =>
+    store(TERMINAL_PATH + offset, i32(view.getInt32(offset, true))),
+  )
+  const open = i32(OPEN_ERRNO).concat(
+    i32(ROOT_PREOPEN),
+    i32(0),
+    i32(TERMINAL_PATH),
+    i32(path.length),
+    i32(0),
+    i64(rightsBase),
+    i64(0n),
+    i32(0),
+    i32(OPENED_FD),
+    call(PATH_OPEN),
+    I32_STORE,
+  )
+  const spawn = i32(0).concat(call(SPAWN), [DROP])
+  const ready = store(READY, i32(1)).concat(notify(READY))
+  return guestModule({
+    imports: terminalImports,
+    initial: spawn.concat(writePath, open, ready, wait64(PARKED)),
+    secondary: wait32(READY).concat(write, invoke),
+  })
+}
+
+/** Exits `successorCode` when `terminalFd` is a character device, as an inherited terminal is. */
+export function terminalSuccessor() {
+  const fdstat = i32(FDSTAT_ERRNO).concat(i32(terminalFd), i32(FDSTAT_AT), call(FDSTAT), I32_STORE)
+  const isTerminal = i32(FDSTAT_AT).concat(I32_LOAD8_U, i32(CHARACTER_DEVICE), [I32_EQ], IF)
+  const ok = isTerminal.concat(
+    i32(successorCode),
+    call(EXIT),
+    [END],
+    i32(notTerminalCode),
+    call(EXIT),
+  )
+  const succeeded = i32(FDSTAT_ERRNO).concat(I32_LOAD, [I32_EQZ], IF, ok, [END])
+  const failed = i32(fdstatFailedBase).concat(i32(FDSTAT_ERRNO), I32_LOAD, [I32_ADD], call(EXIT))
+  return guestModule({ imports: terminalImports, initial: fdstat.concat(succeeded, failed) })
 }

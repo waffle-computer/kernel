@@ -16,6 +16,7 @@ import {
   syntheticFileText,
   type SyntheticFileName,
 } from "../core/synthetic-files.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { describeSlot, reserveSlot } from "../vfs/transport/slot-description.js"
 import { VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { createKernelLane, type KernelLane } from "./fixtures/kernel-lane.js"
@@ -279,7 +280,7 @@ test(
 )
 
 test(
-  "B's exact spawn and exec refuse a relayed synthetic file with NOTSUP until it closes",
+  "B's exact spawn and explicit exec refuse a relayed synthetic file with NOTSUP until it closes",
   async () => {
     await withRelayLanes(async ({ a, b }) => {
       for (const fd of [0, 1, 2]) expect(a.call("fd_close", fd)).toBe(0)
@@ -287,7 +288,11 @@ test(
       await b.run(RelayLaneOp.TELL, fd)
       const refused = { errno: ENOTSUP, posted: 0 } satisfies ProcessAttempt
       expect(await b.run<ProcessAttempt>(RelayLaneOp.SPAWN, fd)).toEqual(refused)
-      expect(await b.run<ProcessAttempt>(RelayLaneOp.EXEC, fd)).toEqual(refused)
+      expect(await b.run<ProcessAttempt>(RelayLaneOp.EXEC, fd, { legacy: true })).toEqual(refused)
+      // Lane B exports no token for it: the kernel's exact snapshot carries it with A's cursor.
+      const exact = await b.run<ProcessAttempt>(RelayLaneOp.EXEC, fd)
+      expect(exact).toMatchObject({ errno: 0, posted: 1 })
+      expect(exact.resources).not.toContain(ResourceKind.SYNTHETIC_FILE)
       expect(a.call("fd_close", fd)).toBe(0)
       expect((await b.run<ProcessAttempt>(RelayLaneOp.SPAWN, fd)).errno).toBe(0)
     })

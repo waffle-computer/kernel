@@ -38,7 +38,11 @@ import type {
 import { UntransferableReason, createUntransferableToken } from "./attachment.js"
 import type { OwnerWireBinding } from "./request-codec.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { isSlotRelayedEndpoint, refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
+import {
+  isSlotRelayedEndpoint,
+  isSnapshotEndpoint,
+  refuseUnmappableEndpoint,
+} from "../../core/descriptor-adopt.js"
 import { ResourceKind } from "./resource-kind.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 
@@ -348,6 +352,8 @@ export function prepareExactExec(descriptors: DescriptorTable): ExactExecPlan {
     if (entry.descriptor.resource.kind === NodeKinds.SOCKET && !isKernelSocket(entry.descriptor)) {
       throw new ProcessError(ProcessErrno.NOTSUP, "socket inheritance is unsupported")
     }
+    // The kernel's snapshot carries an end the process holds that this lane reaches by relay.
+    if (isSnapshotEndpoint(entry.descriptor.resource)) continue
     refuseUnmappable(entry.descriptor)
     arrayAppend(entries, { fd: entry.fd, descriptor: entry.descriptor })
   }

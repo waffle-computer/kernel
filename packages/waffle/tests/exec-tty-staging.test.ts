@@ -11,7 +11,7 @@ import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_TELL, RIGHT_FD_WRITE } from "../
 import { SyntheticFile, syntheticFileText } from "../core/synthetic-files.js"
 import { SyntheticKind } from "../core/synthetic-names.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
-import { RelayLaneOp, type OpenResult } from "./fixtures/relay-lane-ops.js"
+import { RelayLaneOp, type DescribedImage, type OpenResult } from "./fixtures/relay-lane-ops.js"
 import { eventually, LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 
@@ -345,5 +345,63 @@ test(
 test(
   "a failed secondary exec releases the epoch's terminal holds and transfers once",
   () => withTtyLanes((lanes) => exerciseFormerMainRetired(lanes, false)),
+  TEST_CAP_MS,
+)
+
+/**
+ * Lane B, another thread, reaches the terminal and /etc file lane A opened only by relay. Its exact
+ * exec exports no token for them: the kernel's snapshot carries both, through the owner's transfer
+ * and the cursor lane A posted, as it carries ends opened during lookup.
+ */
+async function exerciseRelayedExec(lanes: TtyLanes) {
+  for (const fd of [0, 1, 2])
+    expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
+  const { source, target, retained, released, pipes, staging } = execStaging(lanes)
+  const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+  const hosts = openPath(lanes.a, `/etc/${HOSTS}`, SYNTHETIC_RIGHTS)
+  expect(readText(lanes.a, hosts, 5).errno).toBe(0)
+  for (const fd of [slave, hosts])
+    expect(await lanes.b.run(RelayLaneOp.FDSTAT, fd)).toMatchObject({ errno: 0 })
+  const described = await lanes.b.run<DescribedImage>(RelayLaneOp.DESCRIBE_EXEC, 0)
+  target.bindings = described.bindings
+  try {
+    const reservation = await staging.reserve(target, source, described.resources, () => true)
+    await reservation.populate()
+
+    const fds = target.bindings.map(({ fd }) => fd).toSorted((x, y) => x - y)
+    expect(fds).toEqual([ROOT_PREOPEN, master, slave, hosts].toSorted((x, y) => x - y))
+    const [posted] = lanes.postedCells
+    const file = resourceAt(target, hosts) as { offset: SharedArrayBuffer }
+    expect(file).toMatchObject({ kind: ResourceKind.SYNTHETIC_FILE, file: HOSTS, fdflags: 0 })
+    expect(file.offset).toBe((await lanes.cells.cell(posted!, lanes.identity.contextKey))!)
+    const slaveToken = resourceAt(target, slave)
+    const masterToken = resourceAt(target, master)
+    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
+      throw new Error("lost a terminal end")
+    expect(slaveToken).toMatchObject({ endpointId: slaveId, transferId: retained.get(slaveId) })
+    expect(masterToken).toMatchObject({ endpointId: masterId, transferId: retained.get(masterId) })
+
+    for (const fd of [master, slave, hosts]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
+    await lanes.endEpoch()
+    const successor = await lanes.admitSuccessor([masterToken.transferId!, slaveToken.transferId!])
+    successor.tty.close(slaveId)
+    successor.tty.close(masterId)
+    await staging.discard(target)
+    expect(released.toSorted((x, y) => x - y)).toEqual(
+      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
+    )
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+  } finally {
+    await staging.discard(target)
+    pipes.dispose()
+  }
+}
+
+test(
+  "an exact exec from a thread that reaches a terminal and /etc file by relay carries both",
+  () => withTtyLanes(exerciseRelayedExec),
   TEST_CAP_MS,
 )

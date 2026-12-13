@@ -15,10 +15,24 @@ const UNMAPPABLE_STREAM_KIND = {
   [SlotKind.DEVICE]: "device",
 } as const satisfies Partial<Record<number, Stream["kind"]>>
 
+/**
+ * Why no spawn or exec carries an endpoint stream as a resource. An exact exec's kernel snapshot
+ * still carries one the process holds itself, such as a relayed terminal or synthetic file: the
+ * page gives the successor its own reference.
+ */
+export const UnmappableEndpoint = {
+  /** A host stream another realm serves, or an adopted slot no materializer serves here. */
+  OPAQUE: 1,
+  /** An end the process holds, which the kernel's exact snapshot carries. */
+  SNAPSHOT: 2,
+} as const
+export type UnmappableEndpoint = (typeof UnmappableEndpoint)[keyof typeof UnmappableEndpoint]
+
 const WeakMapConstructor = WeakMap
+const weakMapGet = WeakMap.prototype.get
 const weakMapHas = WeakMap.prototype.has
 const weakMapSet = WeakMap.prototype.set
-const unmappableStreams = new WeakMapConstructor<object, true>()
+const unmappableStreams = new WeakMapConstructor<object, UnmappableEndpoint>()
 const slotRelayedStreams = new WeakMapConstructor<object, true>()
 
 function unmappableKind(slotKind: number): Stream["kind"] {
@@ -47,11 +61,19 @@ export function unmappableEndpoint(slotKind: number): Stream {
 
 /**
  * Record `stream` as an endpoint this realm cannot map, though it may reach it some other way (the
- * kernel's relay), and that no spawn or exec can carry: one would fail `ENOTSUP`.
+ * kernel's relay), and that no spawn or exec carries as a resource: one would fail `ENOTSUP`.
  */
-export function markUnmappableEndpoint<T extends Stream>(stream: T): T {
-  reflectApply(weakMapSet, unmappableStreams, [stream, true])
+export function markUnmappableEndpoint<T extends Stream>(
+  stream: T,
+  kind: UnmappableEndpoint = UnmappableEndpoint.OPAQUE,
+): T {
+  reflectApply(weakMapSet, unmappableStreams, [stream, kind])
   return stream
+}
+
+/** Whether an exact exec leaves `resource` to the kernel's snapshot instead of refusing it. */
+export function isSnapshotEndpoint(resource: object): boolean {
+  return reflectApply(weakMapGet, unmappableStreams, [resource]) === UnmappableEndpoint.SNAPSHOT
 }
 
 /**
