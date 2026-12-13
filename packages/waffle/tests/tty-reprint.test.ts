@@ -7,6 +7,7 @@ import {
   TermiosOFlag,
   TTY_MAX_CANON_LINE,
   TTY_OUTPUT_CAP,
+  TTY_READABLE_CAP,
   TtyFlushSelector,
 } from "../proc/tty/table.js"
 
@@ -187,4 +188,78 @@ test("an abandoned redraw restores the cursor and the prompt column for tab eras
   expect(d.readMaster(TTY_OUTPUT_CAP)).toEqual(
     data("x".repeat(TTY_OUTPUT_CAP - 6) + "\b".repeat(6)),
   )
+})
+
+test.each([
+  { key: reprint, input: "a", output: "a^R\na", cr: "\r!" },
+  { key: "#", input: "a", output: "a#\na", cr: "!" },
+  { key: "#", input: "\x01", output: "^A#\n^A", cr: "\r!" },
+])("caret columns survive an OPOST switch %#", ({ key, input, output, cr }) => {
+  const d = new TtyDiscipline()
+  const t = d.getTermios()
+  t.oflag = 0
+  t.cc[TermiosCC.VREPRINT] = key.charCodeAt(0)
+  d.setTermiosNow(t)
+  d.writeMaster(enc.encode(input + key + eof))
+  expect(d.readSlave(32)).toEqual(data(input))
+  expect(d.readMaster(32)).toEqual(data(output))
+  t.oflag = TermiosOFlag.OPOST | TermiosOFlag.ONOCR
+  d.setTermiosNow(t)
+  d.writeSlave(enc.encode("\r!"))
+  expect(d.readMaster(2)).toEqual(data(cr))
+})
+
+test("each redraw of a maximum suppressed edit produces one LF and keeps every CR", () => {
+  const d = new TtyDiscipline()
+  const t = d.getTermios()
+  t.iflag = 0
+  t.oflag = TermiosOFlag.OPOST | TermiosOFlag.ONOCR
+  t.lflag &= ~ECHOCTL
+  d.setTermiosNow(t)
+  const edit = "\r".repeat(TTY_MAX_CANON_LINE - 1)
+  d.writeMaster(enc.encode(edit))
+  t.cc[TermiosCC.VREPRINT] = 0x0d
+  d.setTermiosNow(t)
+  const count = TTY_OUTPUT_CAP
+  expect(d.writeMaster(enc.encode("\r".repeat(count))).consumed).toBe(count)
+  expect(d.masterIngress.size).toBe(0)
+  expect(d.readMaster(count)).toEqual(data("\n".repeat(count)))
+  d.writeMaster(enc.encode(eof))
+  expect(d.readSlave(TTY_MAX_CANON_LINE)).toEqual(data(edit))
+})
+
+test("suppressed runs follow edits, including erase, append and the next record", () => {
+  const d = new TtyDiscipline()
+  const t = d.getTermios()
+  t.iflag = 0
+  t.oflag = TermiosOFlag.OPOST | TermiosOFlag.ONOCR | TermiosOFlag.ONLCR
+  t.lflag &= ~ECHOCTL
+  d.setTermiosNow(t)
+  d.writeMaster(enc.encode("\r\rab\r\rc\x7f\x7fX\r\r"))
+  d.readMaster(32)
+  d.writeMaster(enc.encode(reprint + eof + "\rY" + reprint + eof))
+  expect(d.readMaster(64)).toEqual(data(reprint + "\r\nab\rX\rY" + reprint + "\r\nY"))
+  expect(d.readSlave(32)).toEqual(data("\r\rab\rX\r\r"))
+  expect(d.readSlave(32)).toEqual(data("\rY"))
+})
+
+test("partial transfer to raw input leaves the remaining CR runs aligned", () => {
+  const d = new TtyDiscipline()
+  const t = d.getTermios()
+  t.iflag = 0
+  t.oflag = TermiosOFlag.OPOST | TermiosOFlag.ONOCR | TermiosOFlag.ONLCR
+  t.lflag &= ~(ECHOCTL | ECHO | ICANON)
+  d.setTermiosNow(t)
+  const fill = TTY_READABLE_CAP - 2
+  expect(d.writeMaster(new Uint8Array(fill)).consumed).toBe(fill)
+  t.lflag |= ICANON
+  d.setTermiosNow(t)
+  d.writeMaster(enc.encode("ab\r\rX\r\rY"))
+  t.lflag &= ~ICANON
+  d.setTermiosNow(t)
+  expect(d.fionreadBytes).toBe(TTY_READABLE_CAP)
+  t.lflag |= ICANON | ECHO
+  d.setTermiosNow(t)
+  d.writeMaster(enc.encode(reprint))
+  expect(d.readMaster(32)).toEqual(data(reprint + "\r\nX\rY"))
 })
