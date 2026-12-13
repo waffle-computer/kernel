@@ -94,6 +94,7 @@ export {
   wasmMemoryBuffer,
   wasmMemoryByteLength,
   wasmMemoryByteLengthReader,
+  WasmExceptionConstructor,
   wasmModuleImports,
   PromiseConstructor,
   abortSignalAborted,

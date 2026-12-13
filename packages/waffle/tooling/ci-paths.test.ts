@@ -748,6 +748,31 @@ test("continuation preparation and matrix inputs select the libc gate and its re
   expect(browserWebkitSteps[gate]?.if).toBe("needs.artifacts.outputs.libc == 'true'")
 })
 
+test("the packed CMake gate runs with libc and its sysroot cache inputs", () => {
+  const step = browserWebkitSteps.find(
+    (row) => row.run === "bun run --cwd packages/waffle test:cmake",
+  )
+  expect(step?.if).toBe("needs.artifacts.outputs.libc == 'true'")
+  expect(record(step?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  for (const path of [
+    "packages/waffle/cmake/waffle-toolchain.cmake",
+    "tools/wasi-cxx-sysroot-outputs.txt",
+    "packages/waffle/tooling/libc/test-cmake.ts",
+    "packages/waffle/tooling/libc/cmake/simple.cpp",
+  ]) {
+    expect(selected("libc", path), path).toBe(true)
+    expect(selected("relay", path), path).toBe(true)
+  }
+  for (const cache of ["libc-fixtures", "libc-sysroot"]) {
+    const row = browserWebkitSteps.find(
+      (item) => isRecord(item.with) && item.with.path === "${{ runner.temp }}/" + cache,
+    )
+    const key = String(record(row?.with).key)
+    expect(key).toContain("'packages/waffle/cmake/**'")
+    expect(key).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
+  }
+})
+
 test("the native WASI command harness and libc profile inputs select libc qualification", () => {
   expect(selected("libc", "tools/rust-sdk/mixed/src/main.rs")).toBe(true)
   expect(selected("libc", "tools/rust-sdk/target.ts")).toBe(true)
@@ -3880,6 +3905,8 @@ test("one composite action owns the patched libc cache for every job that restor
     "utf8",
   )
   expect(libcAction).toContain("key: wasi-libc-34.0-runner-temp-v1-")
+  expect(libcAction).toContain("'packages/waffle/cmake/**'")
+  expect(libcAction).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
   // Every filter that selects the programs job's libc restore, and the CPython compile's, selects
   // the action that defines it.
   const consumers = filtersBehind("need_wasi_libc")

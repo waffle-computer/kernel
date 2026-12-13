@@ -1,7 +1,7 @@
 import { drainDiagnostic } from "../diagnostic.js"
 import type { Wasi } from "../../core/index.js"
 import { waitStatus } from "../../proc/outcome.js"
-import { describeStartError } from "../../proc/start-diagnostic.ts"
+import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
 import { FIRST_IMAGE_GENERATION, ProcessExitKind, type ProcessExit } from "../../proc/types.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
@@ -94,6 +94,8 @@ function stripErrorHeader(stack: string, err: Error, head: string): string {
   return stack
 }
 function workerErrorText(err: unknown): string {
+  const exception = wasmExceptionDiagnostic(err)
+  if (exception) return exception
   if (!(err instanceof Error)) return String(err)
   const head = `${err.name}: ${err.message}`
   const body = stripErrorHeader(err.stack ?? "", err, head)

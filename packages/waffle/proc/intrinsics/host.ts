@@ -432,6 +432,10 @@ export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => nu
   }
 }
 
+// Build-tool consumers without DOM types have no declaration for the optional EH constructor.
+const wasm: typeof WebAssembly & { Exception?: abstract new (...args: never[]) => object } =
+  WebAssembly
+export const WasmExceptionConstructor = wasm.Exception
 export const wasmModuleImports = WebAssembly.Module.imports
 
 export const PromiseConstructor = Promise

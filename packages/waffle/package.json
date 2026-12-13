@@ -8,6 +8,7 @@
   },
   "files": [
     "dist",
+    "cmake",
     "scripts/build-wasi-libc.sh",
     "scripts/wasi-libc.json",
     "browser",
@@ -253,6 +254,7 @@
     "test": "bun scripts/test-unit.ts",
     "test:ci": "bun test ./tooling/ci-paths.test.ts",
     "test:node-host": "bun tests/node-host/conformance.ts",
+    "test:cmake": "bun tooling/libc/test-cmake.ts",
     "test:libc": "bun tooling/test-wasi-libc.ts",
     "test:browser": "bun scripts/test-browser.ts",
     "check": "tsc -p .",
