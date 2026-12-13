@@ -39,6 +39,9 @@ unsafe extern "C" fn __main_argc_argv(argc: c_int, argv: *mut *mut c_char) -> c_
     signals::round_trip(first, signals::with_info);
     macros::compare();
     files::round_trip();
+    identity::round_trip();
+    system::round_trip();
+    threads::semaphore();
     sockets::round_trip();
     terminal::round_trip();
     threads::creation(threads::entry);
@@ -47,9 +50,11 @@ unsafe extern "C" fn __main_argc_argv(argc: c_int, argv: *mut *mut c_char) -> c_
 }
 
 mod files;
+mod identity;
 mod macros;
 mod signals;
 mod sockets;
+mod system;
 mod terminal;
 mod threads;
 

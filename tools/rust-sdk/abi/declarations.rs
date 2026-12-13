@@ -97,10 +97,15 @@ pub fn prototype(sig: &Signature) -> String {
     if sig.variadic.is_some() {
         args.push("...".into());
     }
-    // Rust libc accepts immutable strings for execvp. C preserves its POSIX spelling.
-    if sig.ident == "execvp" {
-        assert_eq!(args[1], "char const * const *");
-        args[1] = "char * const *".into();
+    // Rust libc accepts immutable strings in argv and envp. C retains the POSIX spelling.
+    if matches!(
+        sig.ident.to_string().as_str(),
+        "execv" | "execve" | "execvp"
+    ) {
+        for arg in &mut args[1..] {
+            assert_eq!(arg, "char const * const *");
+            *arg = "char * const *".into();
+        }
     }
     function(&sig.output, args)
 }

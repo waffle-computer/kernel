@@ -14,6 +14,8 @@ const POSITION: off_t = (1 << 33) + 123;
 const AFTER_2038: time_t = 2_200_000_000;
 
 pub fn round_trip() {
+    temporary_file();
+    nodes();
     unsafe {
         let dir = open(c".".as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         assert!(dir >= 0 && check_fd(dir, FD_CLOEXEC));
@@ -99,7 +101,75 @@ fn descriptors(fd: c_int) {
         assert_eq!(read(reader, (&raw mut byte).cast(), 1), -1);
         assert_eq!(*__errno_location(), EAGAIN);
         assert_eq!(close(writer), 0);
+        let mut ready = core::mem::zeroed();
+        FD_SET(reader, &mut ready);
+        let now = timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        assert_eq!(
+            pselect(
+                reader + 1,
+                &mut ready,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &now,
+                ptr::null()
+            ),
+            1
+        );
+        assert!(FD_ISSET(reader, &ready));
         assert_eq!(read(reader, (&raw mut byte).cast(), 1), 0);
         assert_eq!(close(reader), 0);
+    }
+}
+
+fn temporary_file() {
+    let mut template = *b"file-XXXXXX\0";
+    let path = template.as_mut_ptr().cast();
+    unsafe {
+        let fd = mkstemp(path);
+        assert!(fd >= 0);
+        assert_eq!(pathconf(path, _PC_PATH_MAX), PATH_MAX as c_long);
+        assert_eq!(fpathconf(fd, _PC_NAME_MAX), pathconf(path, _PC_NAME_MAX));
+        assert_eq!(posix_fadvise(fd, 0, 1, POSIX_FADV_SEQUENTIAL), 0);
+        assert_eq!(posix_fallocate(fd, 0, 1), 0);
+        let stamp = timeval {
+            tv_sec: AFTER_2038,
+            tv_usec: 123456,
+        };
+        assert_eq!(utimes(path, [stamp, stamp].as_ptr()), 0);
+        let mut st: stat = core::mem::zeroed();
+        assert_eq!(fstat(fd, &mut st), 0);
+        assert_eq!(st.st_size, 1);
+        assert_eq!(st.st_mtim.tv_sec, AFTER_2038);
+        assert_eq!(st.st_mtim.tv_nsec, 123456000);
+        let mut stats = core::mem::MaybeUninit::uninit();
+        assert_eq!(statvfs(path, stats.as_mut_ptr()), -1);
+        assert_eq!(*__errno_location(), ENOSYS);
+        assert_eq!(fstatvfs(fd, stats.as_mut_ptr()), -1);
+        assert_eq!(*__errno_location(), ENOSYS);
+        assert_eq!(close(fd), 0);
+        assert_eq!(unlink(path), 0);
+    }
+}
+
+fn nodes() {
+    let mut template = *b"dir-XXXXXX\0";
+    let path = template.as_mut_ptr().cast();
+    let fifo = c"fifo".as_ptr();
+    unsafe {
+        assert_eq!(mkdtemp(path), path);
+        let dir = open(path, O_RDONLY | O_DIRECTORY);
+        assert!(dir >= 0);
+        assert_eq!(mknodat(dir, fifo, S_IFIFO | MODE, 0), 0);
+        let mut st: stat = core::mem::zeroed();
+        assert_eq!(fstatat(dir, fifo, &mut st, 0), 0);
+        assert_eq!(st.st_mode & S_IFMT, S_IFIFO);
+        assert_eq!(unlinkat(dir, fifo, 0), 0);
+        assert_eq!(close(dir), 0);
+        assert_eq!(rmdir(path), 0);
+        assert_eq!(mknod(path, S_IFREG | MODE, 0), 0);
+        assert_eq!(unlink(path), 0);
     }
 }

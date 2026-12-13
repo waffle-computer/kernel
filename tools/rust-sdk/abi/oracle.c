@@ -23,6 +23,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pwd.h>
+#include <grp.h>
+#include <semaphore.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
 #include <poll.h>
 #include <sched.h>
 #include <sys/wait.h>
@@ -45,9 +49,7 @@ struct fact {
   uintptr_t value;
 };
 
-#define CHECK_TYPE(item, type)                                                                     \
-  _Static_assert(__builtin_types_compatible_p(__typeof__(item), type), #item " differs "           \
-                                                                             "from " #type)
+#include "check-type.h"
 #include "facts.h"
 
 void check_value(size_t i, uint32_t actual) {
@@ -176,4 +178,11 @@ _Bool consume(int fd, const unsigned char *expected, size_t len) {
   if (recv(fd, bytes, len, MSG_DONTWAIT) != (ssize_t)len)
     return 0;
   return !memcmp(bytes, expected, len);
+}
+
+// The installed sysroot omits musl's sys/sysmacros.h. Use its matching source revision.
+#include "sysmacros.h"
+
+_Bool check_device(dev_t device, unsigned high, unsigned low) {
+  return device == makedev(high, low) && major(device) == high && minor(device) == low;
 }
