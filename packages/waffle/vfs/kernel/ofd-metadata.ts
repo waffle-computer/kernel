@@ -1,3 +1,10 @@
+import {
+  GrantTarget,
+  UNRESTRICTED_GRANT,
+  grantWithinKernelRights,
+  type GrantTargetValue,
+  type SlotGrant,
+} from "./grant.js"
 import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -17,6 +24,18 @@ function accessStatusBits(ofd: CanonicalOfd): number {
   if (access === OpenAccess.READ) return STATUS_FLAG_RDONLY
   if (access === OpenAccess.WRITE) return STATUS_FLAG_WRONLY
   return STATUS_FLAG_RDWR
+}
+
+/** The grant a new slot holds: the requested one (or unrestricted), within its kernel rights. */
+export function installGrant(ofd: CanonicalOfd, rights: bigint, requested?: SlotGrant): SlotGrant {
+  return grantWithinKernelRights(requested ?? UNRESTRICTED_GRANT, rights, grantTargetOf(ofd))
+}
+
+function grantTargetOf(ofd: CanonicalOfd): GrantTargetValue {
+  const res = ofd.resource
+  if (res.kind === OfdResourceKind.SOCKET_END) return GrantTarget.SOCKET
+  if (res.kind === OfdResourceKind.VFS && res.file.directory) return GrantTarget.DIRECTORY
+  return GrantTarget.FILE
 }
 
 /** The access and mutable status flags returned by F_GETFL. */

@@ -4,15 +4,7 @@ import { OpenAccess } from "../../core/open-access.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { LockIdentity, VfsLockManager } from "../locks.js"
 import { allocateFdSlotId, type VfsOpenFile } from "../ofd.js"
-import {
-  GrantTarget,
-  UNRESTRICTED_GRANT,
-  grantWithinKernelRights,
-  type GrantTargetValue,
-  narrowGrant,
-  wasiRightsToKernelMask,
-  type SlotGrant,
-} from "./grant.js"
+import { narrowGrant, wasiRightsToKernelMask, type SlotGrant } from "./grant.js"
 import { PollEvent } from "../../core/wasi/poll-event.js"
 import {
   FD_RIGHT_IOCTL,
@@ -58,7 +50,7 @@ import {
   type PipeRingBinding,
 } from "./endpoint-holds.js"
 import type { FifoEnd } from "./fifo.js"
-import { statusFlags } from "./ofd-metadata.js"
+import { installGrant, statusFlags } from "./ofd-metadata.js"
 import { slotMetaForResource } from "./ofd-slot-meta.js"
 export {
   FD_RIGHT_IOCTL,
@@ -482,18 +474,6 @@ function isSocketResource(ofd: CanonicalOfd): boolean {
 /** Whether `ofd` is a FIFO end, whose status flags and ring reservation are the description's. */
 function isFifoDescription(ofd: CanonicalOfd): boolean {
   return ofd.resource.kind === OfdResourceKind.PIPE_END && ofd.resource.fifo !== undefined
-}
-
-/** The grant a new slot holds: the requested one (or unrestricted), within its kernel rights. */
-function installGrant(ofd: CanonicalOfd, rights: bigint, requested?: SlotGrant): SlotGrant {
-  return grantWithinKernelRights(requested ?? UNRESTRICTED_GRANT, rights, grantTargetOf(ofd))
-}
-
-function grantTargetOf(ofd: CanonicalOfd): GrantTargetValue {
-  const res = ofd.resource
-  if (res.kind === OfdResourceKind.SOCKET_END) return GrantTarget.SOCKET
-  if (res.kind === OfdResourceKind.VFS && res.file.directory) return GrantTarget.DIRECTORY
-  return GrantTarget.FILE
 }
 
 /** The install options of endpoint `resource`: its grant bounded by its kind, and their rights. */
