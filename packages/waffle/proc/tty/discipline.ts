@@ -1,5 +1,6 @@
 import type { Readiness } from "../../core/descriptors.js"
 import { Signal } from "../types.js"
+import { ByteRing, EMPTY_BYTES } from "./byte-ring.js"
 import {
   cloneTermios,
   createDefaultTermios,
@@ -18,7 +19,6 @@ import {
   type TtyWinsize,
 } from "./table.js"
 
-const EMPTY_BYTES = new Uint8Array(0)
 const NO_SIGNAL = 0
 // Waffle commits whole operations at this many emitted bytes. Linux counts
 // encoded echo operations instead. Neither rule depends on master write size.
@@ -28,6 +28,14 @@ interface OutputMark {
   size: number
   column: number
   origin: number
+}
+
+// A stop partitions the one output ring. Only the prefix is readable.
+// The protected mark may advance past it while echo remains held.
+interface StoppedOutput {
+  visible: number
+  readonly mark: OutputMark
+  suppressed: boolean
 }
 
 const UTF8_CONTINUATION_MASK = 0xc0
@@ -80,67 +88,6 @@ function isWordByte(b: number): boolean {
   )
 }
 
-/** Fixed-capacity ring buffer for bounded TTY ingress and output queues. */
-class ByteRing {
-  private readonly buf: Uint8Array
-  private head = 0
-  private len = 0
-  constructor(readonly capacity: number) {
-    this.buf = new Uint8Array(capacity)
-  }
-  get size(): number {
-    return this.len
-  }
-  get space(): number {
-    return this.capacity - this.len
-  }
-  clear(): void {
-    this.head = 0
-    this.len = 0
-  }
-  undoPushes(previousSize: number): void {
-    this.len = previousSize
-  }
-  peek(): number {
-    return this.buf[this.head]!
-  }
-  popByte(): number {
-    const b = this.buf[this.head]!
-    this.head = (this.head + 1) % this.capacity
-    this.len--
-    return b
-  }
-  pushByte(b: number): boolean {
-    if (this.len >= this.capacity) return false
-    this.buf[(this.head + this.len) % this.capacity] = b & 0xff
-    this.len++
-    return true
-  }
-  pushSlice(src: Uint8Array, offset: number, maxCount: number): number {
-    const take = Math.min(maxCount, this.space)
-    if (take <= 0) return 0
-    const tail = (this.head + this.len) % this.capacity
-    const first = Math.min(take, this.capacity - tail)
-    this.buf.set(src.subarray(offset, offset + first), tail)
-    const rest = take - first
-    if (rest > 0) this.buf.set(src.subarray(offset + first, offset + take), 0)
-    this.len += take
-    return take
-  }
-  popBytes(maxBytes: number): Uint8Array {
-    const take = Math.min(maxBytes, this.len)
-    if (take <= 0) return EMPTY_BYTES
-    const out = new Uint8Array(take)
-    const first = Math.min(take, this.capacity - this.head)
-    out.set(this.buf.subarray(this.head, this.head + first), 0)
-    const rest = take - first
-    if (rest > 0) out.set(this.buf.subarray(0, rest), first)
-    this.head = (this.head + take) % this.capacity
-    this.len -= take
-    return out
-  }
-}
-
 type ReadableRecord =
   | { kind: "line"; bytes: Uint8Array; offset: number; end: number }
   | { kind: "eof" }
@@ -163,7 +110,8 @@ export interface TtyWriteOutcome {
  */
 export class TtyDiscipline {
   readonly masterIngress = new ByteRing(TTY_MASTER_INGRESS_CAP)
-  readonly outputQueue = new ByteRing(TTY_OUTPUT_CAP)
+  private readonly outputQueue = new ByteRing(TTY_OUTPUT_CAP)
+  private stopped?: StoppedOutput
   private readonly canonLine: number[] = []
   // Offsets of the first non-CR after each CR run. A trailing run ends at
   // the edit length. Reprint can skip a whole run once ONOCR suppresses a CR.
@@ -228,12 +176,12 @@ export class TtyDiscipline {
     return this.records.length - this.recordHead
   }
   get pendingOutputBytes(): number {
-    return this.outputQueue.size
+    return this.stopped?.visible ?? this.outputQueue.size
   }
   get fionreadBytes(): number {
     return this.readableBytes
   }
-  get minOutputFree(): number {
+  private get minOutputFree(): number {
     const opost = (this.termios.oflag & TermiosOFlag.OPOST) !== 0
     const onlcr = (this.termios.oflag & TermiosOFlag.ONLCR) !== 0
     return opost && onlcr ? 2 : 1
@@ -246,6 +194,7 @@ export class TtyDiscipline {
     const prevVtime = this.vtime
     const copy = cloneTermios(next)
     this.termios = copy
+    if ((copy.iflag & TermiosIFlag.IXON) === 0) this.stopped = undefined
     if (wasCanon !== this.isCanonical || prevVmin !== this.vmin || prevVtime !== this.vtime) {
       this._termiosEpoch++
     }
@@ -266,8 +215,13 @@ export class TtyDiscipline {
       this._inputResetEpoch++
     }
     if (selector === TtyFlushSelector.TCOFLUSH || selector === TtyFlushSelector.TCIOFLUSH) {
-      this.outputQueue.clear()
-      this.outputCol = 0
+      const visible = this.pendingOutputBytes
+      this.outputQueue.discard(visible)
+      this.consumeVisible(visible)
+      if (!this.outputQueue.size) {
+        this.outputCol = 0
+        if (this.stopped) this.commitEcho(this.stopped.mark)
+      }
     }
     return this.drainIngress()
   }
@@ -275,6 +229,8 @@ export class TtyDiscipline {
   onMasterClose(): void {
     this.literalNext = false
     this.masterOpen = false
+    if (this.stopped) this.outputQueue.undoPushes(this.stopped.visible)
+    this.stopped = undefined
     this.masterIngress.clear()
     this.truncateEdit(0)
   }
@@ -285,6 +241,7 @@ export class TtyDiscipline {
   }
 
   clearAll(): void {
+    this.stopped = undefined
     this.literalNext = false
     this.masterIngress.clear()
     this.outputQueue.clear()
@@ -305,7 +262,7 @@ export class TtyDiscipline {
     }
     return {
       readable,
-      writable: this.masterOpen && this.outputQueue.space >= this.minOutputFree,
+      writable: this.canWriteSlave(),
       hangup: !this.masterOpen,
       nbytes: this.readableBytes,
     }
@@ -314,10 +271,10 @@ export class TtyDiscipline {
   masterReadiness(): Readiness {
     const slaveGone = this.hadSlave && this.slaveHolds === 0
     return {
-      readable: this.outputQueue.size > 0 || !this.masterOpen || slaveGone,
+      readable: this.pendingOutputBytes > 0 || !this.masterOpen || slaveGone,
       writable: this.masterOpen && this.masterIngress.space > 0,
       hangup: !this.masterOpen || slaveGone,
-      nbytes: this.outputQueue.size,
+      nbytes: this.pendingOutputBytes,
     }
   }
 
@@ -336,16 +293,32 @@ export class TtyDiscipline {
     return { consumed, signals }
   }
 
-  /** Master read: pops from `outputQueue`, then resumes draining any echo-blocked ingress. */
+  /** Consume only the published prefix before resuming input processing. */
   readMaster(maxBytes: number): TtyReadOutcome {
     if (maxBytes === 0) return { kind: "data", bytes: EMPTY_BYTES, signals: [] }
-    if (this.outputQueue.size > 0) {
-      const bytes = this.outputQueue.popBytes(maxBytes)
+    const visible = this.pendingOutputBytes
+    if (visible > 0) {
+      const bytes = this.outputQueue.popBytes(Math.min(visible, maxBytes))
+      this.consumeVisible(bytes.length)
       const signals = this.drainIngress()
       return { kind: "data", bytes, signals }
     }
     if (!this.masterOpen || (this.hadSlave && this.slaveHolds === 0)) return { kind: "eio" }
     return { kind: "would-block" }
+  }
+
+  private consumeVisible(count: number): void {
+    if (!this.stopped) return
+    this.stopped.visible -= count
+    this.stopped.mark.size -= count
+  }
+
+  /** Poll is conservative. A specific write may start with a suppressed CR. */
+  canWriteSlave(firstByte?: number): boolean {
+    if (!this.masterOpen || this.stopped) return false
+    const need =
+      firstByte === undefined ? this.minOutputFree : this.neededSlaveWriteSpace(firstByte)
+    return this.outputQueue.space >= need
   }
 
   /** Slave write: transforms through OPOST/ONOCR/OCRNL/ONLCR/ONLRET without tearing CRLF. */
@@ -355,8 +328,7 @@ export class TtyDiscipline {
     let consumed = 0
     for (let i = 0; i < bytes.byteLength; i++) {
       const b = bytes[i]!
-      const needed = this.outputExpandedLength(b)
-      if (needed > this.outputQueue.space) break
+      if (!this.canWriteSlave(b)) break
       this.emitOutputByteUnchecked(b)
       consumed++
     }
@@ -399,9 +371,9 @@ export class TtyDiscipline {
       if (this.canonLine.length > 0) return signals
     }
     if (this.masterIngress.size === 0) return signals
-    // Only this synchronous drain can undo its own pending echo. Returning,
-    // including on blockage, protects the entire tail for the next drain.
-    const mark = this.outputMark()
+    // Only a stopped terminal carries pending echo across drains. Running
+    // drains protect all earlier output, even after a blocked operation.
+    const mark = this.stopped?.mark ?? this.outputMark()
     while (this.masterIngress.size > 0) {
       const raw = this.masterIngress.peek()
       const step = this.tryCommitIngressByte(raw, mark)
@@ -489,6 +461,23 @@ export class TtyDiscipline {
     this.canonStartCol = mark.origin
   }
 
+  private restartOutput(mark: OutputMark): void {
+    if (!this.stopped) return
+    this.stopped = undefined
+    this.commitEcho(mark)
+  }
+
+  private consumeFlowKey(input: number, mark: OutputMark): boolean {
+    if (input === POSIX_VDISABLE) return false
+    if (input === this.termios.cc[TermiosCC.VSTART]) {
+      this.restartOutput(mark)
+      return true
+    }
+    if (input !== this.termios.cc[TermiosCC.VSTOP]) return false
+    this.stopped ??= { visible: mark.size, mark, suppressed: false }
+    return true
+  }
+
   private tryCommitIngressByte(
     raw: number,
     mark: OutputMark,
@@ -507,16 +496,23 @@ export class TtyDiscipline {
       if (committed) this.literalNext = false
       return { committed, signal: NO_SIGNAL }
     }
-    let b = input
-    if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0)
+    if ((iflag & TermiosIFlag.IXON) !== 0 && this.consumeFlowKey(input, mark))
       return { committed: true, signal: NO_SIGNAL }
+
+    let b = input
+    if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0) {
+      if ((iflag & TermiosIFlag.IXANY) !== 0) this.restartOutput(mark)
+      return { committed: true, signal: NO_SIGNAL }
+    }
     if (b === Ascii.CR && (iflag & TermiosIFlag.ICRNL) !== 0) b = Ascii.LF
     else if (b === Ascii.LF && (iflag & TermiosIFlag.INLCR) !== 0) b = Ascii.CR
 
+    // Resolve mapped signals before IXANY can protect the held echo.
     if ((this.termios.lflag & TermiosLFlag.ISIG) !== 0) {
       const sig = this.matchSignalByte(b)
       if (sig !== NO_SIGNAL) return this.tryCommitSignalByte(b, sig, mark)
     }
+    if ((iflag & TermiosIFlag.IXANY) !== 0) this.restartOutput(mark)
     if (this.isCanonical) {
       return { committed: this.tryCommitCanonByte(b, mark), signal: NO_SIGNAL }
     }
@@ -544,6 +540,8 @@ export class TtyDiscipline {
     const size = flush ? mark.size : this.outputQueue.size
     const column = flush ? mark.column : this.outputCol
     if (echo && this.echoByteLength(b, caret, column) > this.outputQueue.capacity - size) {
+      // Release intact output so the master can make room for the retry.
+      this.restartOutput(mark)
       return { committed: false, signal: NO_SIGNAL }
     }
     if (flush) {
@@ -551,13 +549,23 @@ export class TtyDiscipline {
       this.truncateEdit(0)
       this.clearReadable()
     }
+    this.restartOutput(mark)
     if (echo) this.emitEchoUnchecked(b, caret)
     return { committed: true, signal }
   }
 
+  // Waiting for space in held echo could strand START behind the blocked key.
+  // Drop only complete feedback operations until restart, never the input.
+  private suppressStoppedEcho(): boolean {
+    if (!this.stopped) return false
+    this.stopped.suppressed = true
+    return true
+  }
+
   private tryCommitCanonByte(b: number, mark: OutputMark): boolean {
     const lflag = this.termios.lflag
-    const echo = (lflag & TermiosLFlag.ECHO) !== 0
+    const enabled = (lflag & TermiosLFlag.ECHO) !== 0
+    const echo = enabled && !this.stopped?.suppressed
     const extended = b !== POSIX_VDISABLE && (lflag & TermiosLFlag.IEXTEN) !== 0
     const verase = this.termios.cc[TermiosCC.VERASE] ?? POSIX_VDISABLE
     const vkill = this.termios.cc[TermiosCC.VKILL] ?? POSIX_VDISABLE
@@ -579,8 +587,8 @@ export class TtyDiscipline {
     if (extended && b === this.termios.cc[TermiosCC.VLNEXT]) {
       return this.tryCanonQuote(echo && (lflag & TermiosLFlag.ECHOCTL) !== 0)
     }
-    if (extended && echo && b === this.termios.cc[TermiosCC.VREPRINT]) {
-      return this.tryCanonReprint(b)
+    if (extended && enabled && b === this.termios.cc[TermiosCC.VREPRINT]) {
+      return !echo || this.tryCanonReprint(b) || this.suppressStoppedEcho()
     }
     if (veof !== POSIX_VDISABLE && b === veof) {
       return this.tryCanonEof()
@@ -594,9 +602,10 @@ export class TtyDiscipline {
 
   private tryCanonQuote(showMarker: boolean): boolean {
     if (showMarker) {
-      if (this.outputQueue.space < 2) return false
-      this.emitOutputByteUnchecked(Ascii.CARET)
-      this.emitOutputByteUnchecked(Ascii.BS)
+      if (this.outputQueue.space >= 2) {
+        this.emitOutputByteUnchecked(Ascii.CARET)
+        this.emitOutputByteUnchecked(Ascii.BS)
+      } else if (!this.suppressStoppedEcho()) return false
     }
     this.literalNext = true
     return true
@@ -641,7 +650,7 @@ export class TtyDiscipline {
       // Linux visually erases words even with ECHOE clear.
       const visual = word || (this.termios.lflag & TermiosLFlag.ECHOE) !== 0
       const committed = visual ? this.tryVisualErase(start) : this.tryEchoByte(key)
-      if (!committed) return false
+      if (!committed && !this.suppressStoppedEcho()) return false
     }
     this.truncateEdit(start)
     return true
@@ -721,8 +730,9 @@ export class TtyDiscipline {
       // LF expansion is independent of the column after the key.
       const newline = (this.termios.lflag & TermiosLFlag.ECHOK) !== 0
       const reserve = newline ? this.outputExpandedLength(Ascii.LF) : 0
-      if (!this.tryEchoByte(key, key === Ascii.LF, false, reserve)) return false
-      if (newline) this.emitOutputByteUnchecked(Ascii.LF)
+      const sent = this.tryEchoByte(key, key === Ascii.LF, false, reserve)
+      if (!sent && !this.suppressStoppedEcho()) return false
+      if (sent && newline) this.emitOutputByteUnchecked(Ascii.LF)
     }
     this.truncateEdit(0)
     return true
@@ -748,9 +758,11 @@ export class TtyDiscipline {
     ) {
       return false
     }
-    if (echoNl && this.outputExpandedLength(b) > this.outputQueue.space) return false
+    if (echoNl && !this.stopped?.suppressed) {
+      if (this.outputExpandedLength(b) <= this.outputQueue.space) this.emitOutputByteUnchecked(b)
+      else if (!this.suppressStoppedEcho()) return false
+    }
     this.canonLine.push(b)
-    if (echoNl) this.emitOutputByteUnchecked(b)
     const bytes = new Uint8Array(this.canonLine)
     this.truncateEdit(0)
     this.pushRecord({ kind: "line", bytes, offset: 0, end: bytes.byteLength })
@@ -759,15 +771,15 @@ export class TtyDiscipline {
 
   private tryCanonOrdinary(b: number, echo: boolean, mark: OutputMark): boolean {
     if (this.canonLine.length >= TTY_MAX_CANON_LINE - 1) {
-      if ((this.termios.iflag & TermiosIFlag.IMAXBEL) !== 0) {
-        if (this.outputQueue.space < 1) return false
+      if ((this.termios.iflag & TermiosIFlag.IMAXBEL) !== 0 && !this.stopped?.suppressed) {
+        if (this.outputQueue.space < 1) return this.suppressStoppedEcho()
         this.emitOutputByteUnchecked(Ascii.BEL)
         // The overflow bell is terminal output, so protect it and its prefix.
         this.commitEcho(mark)
       }
       return true
     }
-    if (echo && !this.tryEchoByte(b, b === Ascii.LF, this.canonLine.length === 0)) return false
+    if (echo && !this.tryDataEcho(b, b === Ascii.LF, this.canonLine.length === 0)) return false
     if (b !== Ascii.CR && this.canonLine.at(-1) === Ascii.CR)
       this.crEnds.push(this.canonLine.length)
     this.canonLine.push(b)
@@ -785,7 +797,7 @@ export class TtyDiscipline {
     if (!canAppendTail && this.readableCount >= TTY_MAX_CANON_RECORDS) return false
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
     // Linux echoes a literal LF as ^J under ECHOCTL, but ICRNL produces a line break.
-    if (echo && !this.tryEchoByte(b, input === Ascii.LF)) return false
+    if (echo && !this.tryDataEcho(b, input === Ascii.LF, false)) return false
     this.appendRawByte(b)
     return true
   }
@@ -848,6 +860,11 @@ export class TtyDiscipline {
       if (end > take) this.crEnds[kept++] = end - take
     }
     this.crEnds.length = kept
+  }
+
+  private tryDataEcho(b: number, literalLf: boolean, startsLine: boolean): boolean {
+    if (this.stopped?.suppressed) return true
+    return this.tryEchoByte(b, literalLf, startsLine) || this.suppressStoppedEcho()
   }
 
   private tryEchoByte(b: number, literalLf = false, startsLine = false, reserve = 0): boolean {

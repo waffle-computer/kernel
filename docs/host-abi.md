@@ -313,7 +313,7 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   A `Stream` with `kind: "pipe"` reports its queued bytes in `Readiness.nbytes`. One that
   omits it reads as drained once its writers close.
 - A pseudoterminal end reports its whole state as `n_tty_poll` computes it. The master is `IN`
-  while the slave's output waits, `OUT` while its input has room, with or without a slave, and
+  while output is readable, `OUT` while its input has room, with or without a slave, and
   `HUP` once the last slave closed. A slave whose master closed is `IN | OUT | ERR | HUP`, as
   `hung_up_tty_poll` reports it. The terminal table sets this state in `Readiness.poll`.
 - A stream socket, kernel or Preview 1 host, reports its whole state as Linux's `tcp_poll` and
@@ -396,6 +396,36 @@ filetype `FT_CHAR` (`2`), share open-description `FDFLAG_NONBLOCK` across `dup`/
 aliases, support blocking and nonblocking WASI `fd_read`/`fd_write` and `runtime_proc.read`/`write`,
 and publish readiness and wake notifications in the root's shared `TtyTable`.
 
+### Software output flow control
+
+Waffle starts with `IXON` off. With it enabled, `VSTOP` (Ctrl-S) pauses output and `VSTART`
+(Ctrl-Q) resumes it. Both keys work in canonical and noncanonical mode. They are consumed
+after input stripping, before CR/LF mapping or signal keys. A zero setting disables that key.
+START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes it data.
+
+During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
+`EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
+Master reads, `FIONREAD`, poll and output drains count only visible bytes. A drain can finish
+while echo is held. `TCOFLUSH` discards visible output and keeps held echo for restart.
+`TCIOFLUSH` also clears input. Closing the last slave preserves the stop across reopen.
+Closing the last master discards held echo and wakes blocked writers with the usual hangup
+behavior.
+
+Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
+ordinary unquoted input also resumes output, including an ignored CR. Waffle still checks
+signal keys after CR/LF mapping, before the ordinary restart. A signal resumes output even
+without `IXANY`. If the signal echo cannot fit, Waffle releases the held bytes intact and
+retries the queued key when space returns. An intervening remap or input flush still applies.
+
+Waffle keeps the earliest complete echoes that fit. Once a stopped feedback operation would
+overflow the ring, Waffle omits that entire echo and further feedback until restart. Input
+and editing continue. In a Linux PTY test with 80 lines of 1,024 input bytes each, both systems
+delivered every line. Linux retained a later part of the echo, while Waffle retained the prefix.
+Waffle processes input in order. If unread input fills the slave queue, a restart key behind
+that input waits for a read or flush. Linux can look ahead for flow keys.
+
+### Job control
+
 Job control on controlling terminals follows POSIX semantics:
 
 - With `ISIG` set, an enabled `VINTR`, `VQUIT` or `VSUSP` byte sends `SIGINT`, `SIGQUIT` or
@@ -407,11 +437,12 @@ Job control on controlling terminals follows POSIX semantics:
 - `NOFLSH` preserves unread input, the line under edit and pending echo. With `NOFLSH` clear,
   a signal discards all three. The signal key itself still follows the echo settings. Slave
   output and bytes already available to the master stay readable.
-- Waffle commits pending echo when it finishes processing queued input or pauses for space.
+- While output is running, Waffle commits pending echo at the end of each input pass.
   A single write can span several such passes, and one pass can process several writes.
   Within a pass, Waffle also commits after a complete input operation brings pending echo
   to at least 256 output bytes, or when `IMAXBEL` emits an overflow bell. These are Waffle
-  rules. Linux can deliver a different prefix of a long echo before a signal.
+  rules. While stopped, these checkpoints protect held echo from a signal flush without
+  making it readable. Linux can deliver a different prefix of a long echo before a signal.
 - Background reads on a process's controlling terminal return `-EIO` when `SIGTTIN` is ignored or
   blocked or the process group is orphaned, and otherwise deliver `SIGTTIN` to the caller's process
   group (pausing until resumed or failing with `-EINTR` if `SIGTTIN` is caught).

@@ -68,7 +68,9 @@ import {
   MAX_TTY_GENERATION,
   TERMIOS_BYTES,
   TermiosCC,
+  TermiosIFlag,
   TermiosLFlag,
+  TermiosOFlag,
   TtyFlushSelector,
   TtyIoctl,
   TtyOpenFlag,
@@ -106,7 +108,11 @@ function makeCaller(overrides: Partial<TtyCaller> = {}): TtyCaller {
   }
 }
 
-function makeController() {
+type ControllerHooks = Partial<
+  Pick<TtyControllerHost, "isCallerStopped" | "signalSessionLeader" | "onSlotNotify">
+>
+
+function makeController(hooks: ControllerHooks = {}) {
   const tableBuf = allocateTtyTable()
   const table = new TtyTableView(tableBuf)
   const signals: { kind: "group" | "leader"; sid: number; pgid?: number; signal: number }[] = []
@@ -141,6 +147,7 @@ function makeController() {
     clearTimeout: ((handle: ReturnType<typeof setTimeout>) => {
       timers.delete(handle as unknown as number)
     }) as typeof clearTimeout,
+    ...hooks,
   })
 
   const fireNextTimer = () => {
@@ -302,6 +309,208 @@ function createDirectAbi(
   })
   return { abi, memory, descriptors, localTransport }
 }
+
+function flowPair(hooks?: ControllerHooks) {
+  const { controller, table } = makeController(hooks)
+  const c = makeCaller()
+  const m = controller.openPtmx(c, 0)
+  const empty = new Uint8Array(0)
+  controller.ioctl(c, m.endpointId, TtyIoctl.TIOCSPTLCK, 0, empty)
+  const s = controller.openPeerByMaster(c, m.endpointId, 0)
+  const t = createDefaultTermios()
+  t.iflag |= TermiosIFlag.IXON
+  t.oflag |= TermiosOFlag.ONOCR
+  function apply(request: number, park?: TtyParkContext) {
+    const buf = new Uint8Array(TERMIOS_BYTES)
+    encodeTermios(t, buf)
+    return controller.ioctl(c, s.endpointId, request, 0, buf, park)
+  }
+  expect(apply(TtyIoctl.TCSETS)).toEqual({ kind: "done", result: 0 })
+  const input = (bytes: string) => controller.write(c, m.endpointId, enc.encode(bytes), true)
+  const parkWrite = (bytes: string) => {
+    const w = makeParkHarness()
+    expect(controller.write(c, s.endpointId, enc.encode(bytes), false, w.park)).toEqual({
+      kind: "parked",
+    })
+    return w
+  }
+  return { controller, table, c, m, s, t, apply, input, parkWrite }
+}
+
+describe("IXON writer admission and master visibility", () => {
+  test.each(["start", "clear", "close"])(
+    "a parked writer cannot claim space until %s",
+    (action) => {
+      const { controller, table, c, m, s, t, apply, input, parkWrite } = flowPair()
+      const fill = new Uint8Array(TTY_OUTPUT_CAP).fill(0x78)
+      controller.write(c, s.endpointId, fill, true)
+      const writer = parkWrite("W")
+      input("\x13")
+      expect(controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)).toMatchObject({
+        payload: fill,
+      })
+      expect(writer.completed).toBeUndefined()
+      expect(table.readiness(s.slot, s.generation, s.role).writable).toBe(false)
+      expect(controller.write(c, s.endpointId, enc.encode("B"), true)).toEqual({
+        kind: "done",
+        result: -EAGAIN,
+      })
+      const notify = table.notificationCell(s.slot, s.role)
+      const before = Atomics.load(notify, 0)
+      if (action === "start") input("\x11")
+      if (action === "clear") {
+        t.iflag &= ~TermiosIFlag.IXON
+        apply(TtyIoctl.TCSETS)
+      }
+      if (action === "close") controller.closeHold(c.holder, m.endpointId)
+      expect(writer.completed?.result).toBe(action === "close" ? -EIO : 1)
+      expect(Atomics.load(notify, 0)).not.toBe(before)
+      if (action !== "close") {
+        expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({
+          payload: enc.encode("W"),
+        })
+      }
+      controller.dispose()
+      expect(controller.liveCount).toBe(0)
+    },
+  )
+
+  test.each(["start", "setter"])(
+    "a zero-width CR can wake with POLLOUT still clear via %s",
+    (via) => {
+      const { controller, table, c, m, s, t, apply, input, parkWrite } = flowPair()
+      const setter = via === "setter"
+      if (setter) controller.write(c, s.endpointId, enc.encode("p"), true)
+      input("\x13")
+      // Quoted data would hit the line limit. Raw NUL echoes one byte with ECHOCTL off.
+      t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHOCTL)
+      apply(TtyIoctl.TCSETS)
+      const held = TTY_OUTPUT_CAP - Number(setter)
+      controller.write(c, m.endpointId, new Uint8Array(held - 2), true)
+      input("\n")
+      const cr = parkWrite("\r")
+      const lf = parkWrite("\n")
+      const notify = table.notificationCell(s.slot, s.role)
+      const before = Atomics.load(notify, 0)
+      if (setter) {
+        t.iflag &= ~TermiosIFlag.IXON
+        const w = makeParkHarness()
+        expect(apply(TtyIoctl.TCSETSW, w.park)).toEqual({ kind: "parked" })
+        expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({
+          payload: enc.encode("p"),
+        })
+        expect(w.completed?.result).toBe(0)
+      } else {
+        input("\x11")
+      }
+      expect(Atomics.load(notify, 0)).toBe(before)
+      expect(cr.completed?.result).toBe(1)
+      expect(lf.completed).toBeUndefined()
+      expect(table.readiness(s.slot, s.generation, s.role).writable).toBe(false)
+      expect(controller.read(c, m.endpointId, 2, true)).toMatchObject({ result: 2 })
+      expect(lf.completed?.result).toBe(1)
+      controller.dispose()
+    },
+  )
+
+  test("hidden feedback survives a drain, last slave close and reopen", () => {
+    const { controller, table, c, m, s, input, apply } = flowPair()
+    const empty = new Uint8Array()
+    input("\x13x\n")
+    expect(controller.ioctl(c, m.endpointId, TtyIoctl.FIONREAD, 0, empty)).toMatchObject({
+      payload: new Uint8Array(4),
+    })
+    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSBRK, 1, empty)).toEqual({
+      kind: "done",
+      result: 0,
+    })
+    expect(apply(TtyIoctl.TCSETSW)).toEqual({ kind: "done", result: 0 })
+    const guest = makeParkHarness()
+    const host = makeParkHarness()
+    expect(controller.read(c, m.endpointId, 8, false, guest.park).kind).toBe("parked")
+    expect(controller.read(c, m.endpointId, 8, false, host.park, true).kind).toBe("parked")
+    controller.closeHold(c.holder, s.endpointId)
+    expect(guest.completed?.result).toBe(-EIO)
+    expect(table.readiness(m.slot, m.generation, m.role).poll).toBe(
+      PollEvent.POLLHUP | PollEvent.POLLOUT,
+    )
+    const reopened = controller.openPeerByMaster(c, m.endpointId, 0)
+    expect(table.readiness(reopened.slot, reopened.generation, reopened.role).writable).toBe(false)
+    expect(host.completed).toBeUndefined()
+    input("\x11")
+    expect(host.completed).toEqual({ result: 3, payload: enc.encode("x\r\n") })
+    controller.dispose()
+  })
+
+  test("continuing a writer after START publishes its newly readable output", () => {
+    let stopped = false
+    const child = makeCaller({ imageKey: 2, pid: 101, logicalPid: 101 })
+    const { controller, table, c, m, input } = flowPair({
+      isCallerStopped: (caller) => stopped && caller.logicalPid === child.logicalPid,
+    })
+    const s = controller.openSlaveBySlot(child, m.slot, m.generation, TtyOpenFlag.NOCTTY)
+    input("\x13")
+    const writer = makeParkHarness()
+    expect(controller.write(child, s.endpointId, enc.encode("W"), false, writer.park).kind).toBe(
+      "parked",
+    )
+    stopped = true
+    input("\x11")
+    expect(writer.completed).toBeUndefined()
+    expect(table.readiness(m.slot, m.generation, m.role).readable).toBe(false)
+    stopped = false
+    controller.onProcessContinued(child.logicalPid, new Set())
+    expect(writer.completed?.result).toBe(1)
+    expect(table.readiness(m.slot, m.generation, m.role)).toMatchObject({
+      readable: true,
+      nbytes: 1,
+    })
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ payload: enc.encode("W") })
+    controller.dispose()
+  })
+
+  test("close-induced SIGCONT publishes hangup only after unread input is discarded", () => {
+    const snapshots: number[] = []
+    let closing = false
+    let continued = false
+    const { controller, table, c, m, s, input, parkWrite } = flowPair({
+      signalSessionLeader(sid, signal) {
+        if (signal !== Signal.SIGCONT) return
+        continued = true
+        controller.onProcessContinued(sid, new Set())
+      },
+      onSlotNotify() {
+        if (!closing) return
+        const state = table.readiness(s.slot, s.generation, s.role)
+        if (state.hangup) snapshots.push(state.nbytes!)
+      },
+    })
+    input("\x13a\n")
+    expect(table.readiness(s.slot, s.generation, s.role).nbytes).toBe(2)
+    const writer = parkWrite("W")
+    closing = true
+    controller.closeHold(c.holder, m.endpointId)
+    expect(continued).toBe(true)
+    expect(writer.completed?.result).toBe(-EIO)
+    expect(snapshots).toEqual([0])
+    expect(controller.read(c, s.endpointId, 8, true)).toMatchObject({ result: 0 })
+    controller.dispose()
+  })
+
+  test("cancelled and interrupted writers do not emit on restart", () => {
+    const { controller, c, m, input, parkWrite } = flowPair()
+    input("\x13")
+    const cancelled = parkWrite("C")
+    cancelled.cancel()
+    const interrupted = parkWrite("I")
+    controller.onProcessContinued(c.logicalPid, new Set([c.imageKey]))
+    expect(interrupted.completed?.result).toBe(-EINTR)
+    input("\x11")
+    expect(cancelled.completed).toBeUndefined()
+    expect(controller.read(c, m.endpointId, 8, true)).toMatchObject({ result: -EAGAIN })
+    controller.dispose()
+  })
+})
 
 describe("TtyController — table publication, slots, locks, and lifecycle", () => {
   test("TtyTable reports slot state before open, locked, unlocked, and after master close with monotonic generations", () => {

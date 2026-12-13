@@ -669,9 +669,12 @@ export class TtyController {
     for (let i = 0; i < MAX_PTYS; i++) {
       const pair = this.slots[i]
       if (!pair || pair.waiters.length === 0) continue
-      if (this.latchContinuedWaiters(pair, logicalPid, interruptedImageKeys)) {
-        this.wakeWaiters(pair)
-      }
+      if (!this.latchContinuedWaiters(pair, logicalPid, interruptedImageKeys)) continue
+      if (pair.wakingWaiters) continue
+      this.wakeWaiters(pair)
+      // Last master close sends SIGCONT before discarding unread input.
+      // That close publishes the final hangup state after the discard.
+      if (pair.discipline.masterOpen) this.publish(pair)
     }
   }
 
@@ -1439,8 +1442,7 @@ export class TtyController {
     const hasSpace =
       waiter.role === TtyRole.MASTER
         ? pair.discipline.masterIngress.space > 0
-        : pair.discipline.outputQueue.space >=
-          pair.discipline.neededSlaveWriteSpace(waiter.bytes[0]!)
+        : pair.discipline.canWriteSlave(waiter.bytes[0]!)
     if (!hasSpace) return "waiting"
     if (!waiter.park.tryClaim()) return this.dropOrFailWaiter(waiter)
     waiter.settled = true
