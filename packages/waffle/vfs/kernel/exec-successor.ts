@@ -8,6 +8,7 @@ import type { SlotGrant } from "./grant.js"
 import {
   MAX_OPEN_FDS_PER_PROCESS,
   OfdResourceKind,
+  type CanonicalOfdResource,
   type ProcessFdEntry,
   type ProcessFdTable,
 } from "./ofd.js"
@@ -24,11 +25,24 @@ export interface ExecSelection {
 
 type SlotResource = "file" | "directory" | "socket" | typeof ENDPOINT_RESOURCE
 
+/**
+ * A terminal or device end no page stream described, such as one a sibling opened while the
+ * executable resolved. The page gives the successor its own reference to it. Slots that share
+ * one description carry the same `description` index.
+ */
+export type ExecEndpoint = Extract<
+  CanonicalOfdResource,
+  { readonly kind: typeof OfdResourceKind.TTY | typeof OfdResourceKind.DEVICE }
+> & { readonly description: number }
+
 export interface ExecSlot {
   readonly fd: number
   readonly grant: SlotGrant
-  /** A page-held stream's reference, or the kind of the slot the kernel cloned. */
-  readonly resource: SlotResource | number
+  /**
+   * A page-held stream's reference, the kind of the slot the kernel cloned, or an undescribed
+   * terminal or device end.
+   */
+  readonly resource: SlotResource | number | ExecEndpoint
   /** Index of a still-current description, for optional directory cursor metadata. */
   readonly described?: number
   readonly fdflags?: number
@@ -78,7 +92,7 @@ export class ExecReservation {
   /** Only the pipe reservations are needed now. No descriptor or cwd is frozen here. */
   reserve(child: FsContext): Promise<void> {
     const entries = this.exact
-      ? this.exactEntries().filter((entry) => typeof this.resource(entry) !== "number")
+      ? this.exactEntries().filter((entry) => clonesSlot(this.resource(entry)))
       : this.selected
     return this.source.fds.inheritHolds(child.fds, child.taskPid, undefined, entries)
   }
@@ -104,7 +118,10 @@ export class ExecReservation {
     return this.source.fds.listEntries().filter((entry) => !entry.cloexec)
   }
 
-  private resource(entry: ProcessFdEntry): SlotResource | number {
+  private resource(
+    entry: ProcessFdEntry,
+    endpoints?: Map<bigint, ExecEndpoint>,
+  ): SlotResource | number | ExecEndpoint {
     const resource = entry.ofd.resource
     if (resource.kind === OfdResourceKind.VFS)
       return resource.file.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
@@ -112,23 +129,24 @@ export class ExecReservation {
     const reference = this.streams.get(entry.ofd.id)
     if (reference !== undefined) return reference
     if (this.source.fds.relaysBySlot(entry.ofd)) return ENDPOINT_RESOURCE
-    throw new VfsErrnoError(Errno.ENOTSUP, "Exec cannot inherit this endpoint")
+    return undescribedEndpoint(entry, resource, endpoints)
   }
 
   private populateExact(child: ProcessFdTable): ExecSlot[] {
     const entries = this.exactEntries()
     const place = preopenPlacement(entries)
+    const endpoints = new Map<bigint, ExecEndpoint>()
     const slots: ExecSlot[] = []
     for (const entry of entries) {
       const fd = entry.grant.preopen === undefined ? entry.fd : place(entry.fd)
-      const resource = this.resource(entry)
-      if (typeof resource !== "number") cloneSlot(child, entry, fd)
+      const resource = this.resource(entry, endpoints)
+      if (clonesSlot(resource)) cloneSlot(child, entry, fd)
       slots.push({
         fd,
         grant: entry.grant,
         resource,
         described: this.described.get(entry.ofd.id),
-        fdflags: fileFlags(entry),
+        fdflags: typeof resource === "object" ? endpointFlags(entry) : fileFlags(entry),
       })
     }
     slots.sort((a, b) => a.fd - b.fd)
@@ -148,8 +166,33 @@ function preopenPlacement(entries: readonly ProcessFdEntry[]) {
   }
 }
 
+/** Whether the successor's table takes the kernel's own clone of the source slot. */
+function clonesSlot(resource: SlotResource | number | ExecEndpoint): resource is SlotResource {
+  return typeof resource === "string"
+}
+
+/** One identity per description, so aliases opened during the window stay aliases. */
+function undescribedEndpoint(
+  entry: ProcessFdEntry,
+  resource: CanonicalOfdResource,
+  endpoints: Map<bigint, ExecEndpoint> | undefined,
+): ExecEndpoint {
+  if (resource.kind !== OfdResourceKind.TTY && resource.kind !== OfdResourceKind.DEVICE)
+    throw new VfsErrnoError(Errno.ENOTSUP, "Exec cannot inherit this endpoint")
+  const known = endpoints?.get(entry.ofd.id)
+  if (known) return known
+  const endpoint = { ...resource, description: endpoints?.size ?? 0 }
+  endpoints?.set(entry.ofd.id, endpoint)
+  return endpoint
+}
+
 function cloneSlot(child: ProcessFdTable, entry: ProcessFdEntry, fd: number): void {
   child.installAt(fd, entry.ofd, { retain: true, rights: entry.rights, grant: entry.grant })
+}
+
+/** The description's status flags as the kernel records them. */
+function endpointFlags(entry: ProcessFdEntry): number {
+  return entry.ofd.nonBlock ? FDFLAG_NONBLOCK : 0
 }
 
 /** The guest may never have described this file, or changed its flags since then. */

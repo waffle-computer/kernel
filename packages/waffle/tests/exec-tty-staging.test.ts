@@ -7,9 +7,175 @@ import {
   isWorkerTtyDescriptorToken,
   WorkerPipeBroker,
 } from "../proc/worker-pipes.js"
-import { RelayLaneOp } from "./fixtures/relay-lane-ops.js"
-import { eventually, LANES_ROOT, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_TELL, RIGHT_FD_WRITE } from "../core/rights.js"
+import { SyntheticFile, syntheticFileText } from "../core/synthetic-files.js"
+import { SyntheticKind } from "../core/synthetic-names.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { RelayLaneOp, type OpenResult } from "./fixtures/relay-lane-ops.js"
+import { eventually, LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
+
+/** An exact exec's page staging over lane A's process, which records each terminal transfer. */
+function execStaging(lanes: TtyLanes, refused: () => number | undefined = () => undefined) {
+  const source = createWorkerProcessTransport({ pid: lanes.pid, capacity: 4 })
+  source.data = { filesystem: lanes.identity }
+  const target: WorkerProcessTransport = {
+    ...source,
+    generation: source.generation + 1,
+    exactDescriptors: true,
+    bindings: [],
+    resources: [],
+  }
+  const codec = createWorkerPipeCodec()
+  const retained = new Map<number, number>()
+  const released: number[] = []
+  const pipes = new WorkerPipeBroker()
+  const staging = new ExecStaging(
+    lanes.sharedFs,
+    pipes,
+    { discard: () => codec },
+    {
+      async retainTransfer(_source, endpointId) {
+        if (endpointId === refused()) throw new Error("owner refused terminal transfer")
+        const endpoint = lanes.tty.describe(endpointId)
+        const transferId = await lanes.retainForExec(endpointId)
+        if (transferId === undefined) throw new Error("owner refused terminal transfer")
+        retained.set(endpointId, transferId)
+        return { ...endpoint, transferId }
+      },
+      releaseTransfer(transferId) {
+        released.push(transferId)
+        lanes.owner.send({
+          type: OwnerControlType.TTY_RELEASE_TRANSFER,
+          root: LANES_ROOT,
+          transferId,
+        })
+      },
+    },
+    undefined,
+    lanes.cells,
+  )
+  return { source, target, codec, retained, released, pipes, staging }
+}
+
+const NULL_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE
+const SYNTHETIC_RIGHTS = RIGHT_FD_READ | RIGHT_FD_SEEK | RIGHT_FD_TELL
+const HOSTS = SyntheticFile.HOSTS
+/** Lane A's `/` preopen, which the successor keeps as a kernel clone. */
+const ROOT_PREOPEN = 3
+
+/** The successor's resource for kernel fd `fd`. */
+function resourceAt(target: WorkerProcessTransport, fd: number): unknown {
+  const binding = target.bindings.find((candidate) => candidate.fd === fd)
+  return binding && target.resources[binding.reference]
+}
+
+function referenceOf(target: WorkerProcessTransport, fd: number): number | undefined {
+  return target.bindings.find((candidate) => candidate.fd === fd)?.reference
+}
+
+async function exerciseLateEnds(lanes: TtyLanes) {
+  for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+  const { source, target, retained, released, pipes, staging } = execStaging(lanes)
+  try {
+    const reservation = await staging.reserve(target, source, [], () => true)
+    // While the executable resolves, the process opens a terminal, /dev/null and /etc/hosts.
+    // Lane B, another thread, opens /dev/null and duplicates the slave and the file.
+    const { master, slave, slot, masterId, slaveId } = lanes.openPty()
+    const nullA = openPath(lanes.a, "/dev/null", NULL_RIGHTS)
+    const hosts = openPath(lanes.a, `/etc/${HOSTS}`, SYNTHETIC_RIGHTS)
+    expect(readText(lanes.a, hosts, 5).errno).toBe(0)
+    const nullB = await lanes.b.run<OpenResult>(RelayLaneOp.OPEN, 0, {
+      text: "dev/null",
+      rights: NULL_RIGHTS,
+    })
+    expect(nullB.errno).toBe(0)
+    const closing = await lanes.b.run<OpenResult>(RelayLaneOp.OPEN, 0, {
+      text: "dev/null",
+      rights: NULL_RIGHTS,
+    })
+    expect(await lanes.b.run(RelayLaneOp.CLOEXEC, closing.fd)).toEqual({ errno: 0 })
+    const slaveAlias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, slave)
+    const hostsAlias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, hosts)
+    await reservation.populate()
+
+    const fds = target.bindings.map(({ fd }) => fd)
+    expect(fds.toSorted((x, y) => x - y)).toEqual(
+      [ROOT_PREOPEN, master, slave, nullA, hosts, nullB.fd, slaveAlias.fd, hostsAlias.fd].toSorted(
+        (x, y) => x - y,
+      ),
+    )
+    expect(fds).not.toContain(closing.fd)
+    // Aliases share one successor description; separate opens do not.
+    expect(referenceOf(target, slaveAlias.fd)).toBe(referenceOf(target, slave))
+    expect(referenceOf(target, hostsAlias.fd)).toBe(referenceOf(target, hosts))
+    expect(referenceOf(target, nullB.fd)).not.toBe(referenceOf(target, nullA))
+    expect(new Set(target.bindings.map(({ reference }) => reference)).size).toBe(6)
+    expect(resourceAt(target, nullA)).toEqual({ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 })
+    expect(resourceAt(target, nullB.fd)).toEqual({ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 })
+    // The successor reads /etc/hosts at the offset the process left, in the cell lane A posted.
+    const file = resourceAt(target, hosts) as { offset: SharedArrayBuffer }
+    const [posted] = lanes.postedCells
+    expect(file).toMatchObject({
+      kind: ResourceKind.SYNTHETIC_FILE,
+      file: HOSTS,
+      text: syntheticFileText(HOSTS, lanes.a.fs.machineId),
+      fdflags: 0,
+    })
+    expect(file.offset).toBe((await lanes.cells.cell(posted!, lanes.identity.contextKey))!)
+    // Each terminal end carries its own transfer, so the old slots' close hangs up nothing.
+    const slaveToken = resourceAt(target, slave)
+    const masterToken = resourceAt(target, master)
+    if (!isWorkerTtyDescriptorToken(slaveToken) || !isWorkerTtyDescriptorToken(masterToken))
+      throw new Error("lost a terminal end")
+    expect(slaveToken).toMatchObject({ endpointId: slaveId, transferId: retained.get(slaveId) })
+    expect(masterToken).toMatchObject({ endpointId: masterId, transferId: retained.get(masterId) })
+    for (const fd of [slaveAlias.fd, hostsAlias.fd, nullB.fd, closing.fd])
+      expect(await lanes.b.run(RelayLaneOp.CLOSE, fd)).toMatchObject({ errno: 0 })
+    for (const fd of [master, slave, nullA, hosts]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
+    await lanes.endEpoch()
+    const successor = await lanes.admitSuccessor([masterToken.transferId!, slaveToken.transferId!])
+    expect(successor.tty.describe(slaveId).endpointId).toBe(slaveId)
+    expect(successor.tty.describe(masterId).endpointId).toBe(masterId)
+    successor.tty.close(slaveId)
+    successor.tty.close(masterId)
+    await staging.discard(target)
+    expect(released.toSorted((x, y) => x - y)).toEqual(
+      [retained.get(masterId)!, retained.get(slaveId)!].toSorted((x, y) => x - y),
+    )
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(slot).live).toBe(false)
+  } finally {
+    await staging.discard(target)
+    pipes.dispose()
+  }
+}
+
+async function exerciseRefusedTransfer(lanes: TtyLanes) {
+  for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+  let refuse: number | undefined
+  const { source, target, retained, released, pipes, staging } = execStaging(lanes, () => refuse)
+  try {
+    const reservation = await staging.reserve(target, source, [], () => true)
+    const pty = lanes.openPty()
+    // The master's transfer is retained first, in descriptor order, and the slave's is refused.
+    expect(pty.master).toBeLessThan(pty.slave)
+    refuse = pty.slaveId
+    // Lane B, another thread, duplicates the slave in the same window.
+    const alias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, pty.slave)
+    expect(alias.fd).toBeGreaterThan(pty.slave)
+    await expect(reservation.populate()).rejects.toThrow("owner refused terminal transfer")
+    expect(target.bindings).toEqual([])
+    await staging.discard(target)
+    await staging.discard(target)
+    expect(released).toEqual([retained.get(pty.masterId)!])
+  } finally {
+    await staging.discard(target)
+    pipes.dispose()
+  }
+}
 
 async function exerciseTransfer(lanes: TtyLanes) {
   // Leave only the two terminals as page streams in this exact table.
@@ -95,5 +261,17 @@ async function exerciseTransfer(lanes: TtyLanes) {
 test(
   "exact exec releases a dropped PTY transfer at populate and carries both surviving aliases",
   () => withTtyLanes(exerciseTransfer),
+  TEST_CAP_MS,
+)
+
+test(
+  "exact exec gives the successor a terminal, null device and /etc file opened during lookup",
+  () => withTtyLanes(exerciseLateEnds),
+  TEST_CAP_MS,
+)
+
+test(
+  "a refused late terminal transfer at populate releases each earlier transfer once",
+  () => withTtyLanes(exerciseRefusedTransfer),
   TEST_CAP_MS,
 )

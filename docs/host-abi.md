@@ -837,7 +837,8 @@ The process owner commits to one caller and closes thread admission. A
 other threads and waits for their in-flight filesystem operations to commit or
 cancel. Exact exec takes its descriptor table and working directory from the
 kernel at that point. For example, a sibling's committed `dup2` during lookup
-appears in the new image. The caller stays inside `exec` until its Worker stops.
+appears in the new image, as does a terminal, `/dev/null` or synthetic `/etc`
+file a sibling opened without `O_CLOEXEC`. The caller stays inside `exec` until its Worker stops.
 The new program starts with one main thread, even when another thread called
 `exec`.
 

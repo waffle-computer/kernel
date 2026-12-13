@@ -1,4 +1,5 @@
-import type { ExecSlot, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
+import type { ExecEndpoint, ExecSlot, ExecSnapshot } from "../../vfs/kernel/exec-successor.js"
+import { OfdResourceKind } from "../../vfs/kernel/ofd-resource-kind.js"
 import { checkedProcessCwd, ProcessErrno, ProcessError } from "../../proc/types.js"
 import type { ReservedExec } from "../../proc/worker-broker.js"
 import {
@@ -8,10 +9,17 @@ import {
 } from "../../proc/filesystem-codec.js"
 import { ResourceKind } from "../../proc/owner/resource-kind.js"
 import type { TtyTransferRecord } from "../../proc/tty/controller.js"
-import type { WorkerProcessTransport } from "../../proc/worker-client.js"
-import { isWorkerTtyDescriptorToken, type WorkerPipeBroker } from "../../proc/worker-pipes.js"
+import { allocateTtyFdflags } from "../../proc/tty/endpoint.js"
+import type { WorkerDescriptorBinding, WorkerProcessTransport } from "../../proc/worker-client.js"
+import {
+  isWorkerTtyDescriptorToken,
+  type WorkerPipeBroker,
+  type WorkerTtyDescriptorToken,
+} from "../../proc/worker-pipes.js"
+import { deviceEndpointToken } from "../runtime-terminals.js"
 import { RollbackError } from "../rollback-error.js"
 import type { ProcessFilesystem, ReservedSuccessor } from "./contracts.js"
+import type { ServedCells } from "./served-cells.js"
 import { filesystemIdentity, type DescriptorTransport } from "./descriptor-transport.js"
 import type { ThreadParkManager } from "./threads/park.js"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -44,6 +52,8 @@ export class ExecStaging {
       ThreadParkManager,
       "allocate" | "stageForLane" | "forgetStagedLane"
     >,
+    /** The shared offsets of synthetic files that lanes of the source posted. */
+    private readonly cells?: Pick<ServedCells, "cell">,
   ) {}
 
   /** Acquire every fallible transfer before waiting for the final kernel snapshot. */
@@ -124,7 +134,7 @@ export class ExecStaging {
       populate: async () => {
         const snapshot = await staged.populate()
         if (!snapshot) return
-        this.applySnapshot(transport, tokens, keptReferences, snapshot)
+        await this.applySnapshot(transport, source, tokens, keptReferences, snapshot)
         if (snapshot.stagedCwd !== null) transport.cwd = snapshot.stagedCwd
         return snapshot.stagedCwd
       },
@@ -135,41 +145,86 @@ export class ExecStaging {
     }
   }
 
-  /** The snapshot decides membership and rights. Only stream lifetimes and cursor data
-   * come from the sender. A stream closed by a sibling no longer needs its transfer. */
-  private applySnapshot(
+  /**
+   * The snapshot decides membership and rights. Only stream lifetimes and cursor data come from
+   * the sender. A stream closed by a sibling no longer needs its transfer, and a terminal or
+   * device end a sibling opened meanwhile gets the successor's own reference here. A transfer
+   * taken before a failure stays recorded, so `discard` releases it once.
+   */
+  private async applySnapshot(
     transport: WorkerProcessTransport,
+    source: WorkerProcessTransport,
     tokens: unknown[],
     keptReferences: readonly number[],
     snapshot: ExecSnapshot,
-  ): void {
+  ): Promise<void> {
     const retained = new Map<number, number>()
+    const minted = new Map<number, number>()
     const resources: unknown[] = []
-    transport.bindings = snapshot.slots.map((slot) => {
+    const bindings: WorkerDescriptorBinding[] = []
+    for (const slot of snapshot.slots) {
       const { fd, grant, resource } = slot
       let reference = resources.length
       if (typeof resource === "number") {
         reference = retained.get(resource) ?? reference
         if (!retained.has(resource)) resources.push(tokens[resource])
         retained.set(resource, reference)
+      } else if (typeof resource === "object") {
+        reference = minted.get(resource.description) ?? reference
+        if (!minted.has(resource.description))
+          resources.push(await this.endpointToken(transport, source, resource, slot.fdflags ?? 0))
+        minted.set(resource.description, reference)
       } else {
         const prior =
           slot.described === undefined ? undefined : tokens[keptReferences[slot.described]!]
         resources.push(snapshotToken(slot, resource, prior))
       }
-      return {
+      bindings.push({
         fd,
         reference,
         rightsBase: grant.base,
         rightsInheriting: grant.inheriting,
         ...(grant.preopen === undefined ? {} : { preopen: grant.preopen }),
-      }
-    })
+      })
+    }
+    transport.bindings = bindings
     this.release(
       tokens.filter((token, index) => !isKeptKernelSlot(token) && !retained.has(index)),
       this.ttyTransfers.get(transport),
     )
     transport.resources = resources
+  }
+
+  /** The successor's own reference to an end the source holds but no page stream described. */
+  private async endpointToken(
+    transport: WorkerProcessTransport,
+    source: WorkerProcessTransport,
+    endpoint: ExecEndpoint,
+    fdflags: number,
+  ): Promise<unknown> {
+    if (endpoint.kind === OfdResourceKind.TTY) {
+      if (!this.tty)
+        throw new ProcessError(ProcessErrno.NOTSUP, "exec cannot stage TTY descriptors")
+      const transfer = await this.tty.retainTransfer(source, endpoint.endpointId)
+      const transfers = this.ttyTransfers.get(transport) ?? new Set<number>()
+      this.ttyTransfers.set(transport, transfers.add(transfer.transferId))
+      return {
+        kind: ResourceKind.TTY,
+        slot: transfer.slot,
+        generation: transfer.generation,
+        endpointId: transfer.endpointId,
+        role: transfer.role,
+        ...(endpoint.viaCtty ? { viaCtty: true } : {}),
+        fdflags: allocateTtyFdflags(fdflags),
+        transferId: transfer.transferId,
+      } satisfies WorkerTtyDescriptorToken
+    }
+    const cursor = endpoint.cursor
+    const offset = cursor && (await this.cells?.cell(cursor.id, cursor.installer))
+    return deviceEndpointToken(
+      { deviceKind: endpoint.deviceKind, unit: endpoint.unit, fdflags },
+      { offset, machineId: filesystemIdentity(source).machineId },
+    )
   }
 
   /**
@@ -269,7 +324,7 @@ function claimsKernelSlot(token: unknown): boolean {
 
 function snapshotToken(
   slot: ExecSlot,
-  resource: Exclude<ExecSlot["resource"], number>,
+  resource: Exclude<ExecSlot["resource"], number | ExecEndpoint>,
   prior: unknown,
 ): unknown {
   if (resource === NodeKinds.SOCKET || resource === ResourceKind.ENDPOINT)

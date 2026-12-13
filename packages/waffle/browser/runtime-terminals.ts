@@ -2,7 +2,12 @@
 import { OpenDescription, type DescriptorTable, type Stream } from "../core/descriptors.js"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../core/control/bootstrap-claim.ts"
 import { createNullDevice, createSyntheticFile, shareSyntheticFileOffset } from "../core/devices.js"
-import { isSyntheticFileName, isSyntheticFileText } from "../core/synthetic-files.js"
+import {
+  isSyntheticFileName,
+  isSyntheticFileText,
+  syntheticFileFromCode,
+  syntheticFileText,
+} from "../core/synthetic-files.js"
 import { ProcessError } from "../proc/types.js"
 import { TtyEndpoint } from "../proc/tty/endpoint.js"
 import type { WorkerDescriptorCodec } from "../proc/worker-client.js"
@@ -82,6 +87,45 @@ export function installRuntimeTerminals(
     if (!terminal) return undefined
     return destinationStream(terminal.target, terminal.pipe, output, checkActive)
   })
+}
+
+/**
+ * The token a successor imports for a device end that no page stream described, such as one a
+ * sibling opened in its own realm: by kind, unit and the kernel's status flags. A synthetic file
+ * keeps the opener's shared offset. An opaque host stream has no destination to carry.
+ */
+export function deviceEndpointToken(
+  device: { readonly deviceKind: number; readonly unit: number; readonly fdflags: number },
+  synthetic?: { readonly offset: SharedArrayBuffer | undefined; readonly machineId?: string },
+): unknown {
+  const { deviceKind, unit, fdflags } = device
+  if (deviceKind === DeviceEndpoint.NULL)
+    return markInlinePlainToken({
+      kind: SyntheticKind.NULL_DEVICE,
+      fdflags,
+    } satisfies NullDeviceToken)
+  if (deviceKind === DeviceEndpoint.HOST_STREAM) {
+    const terminal = runtimeTerminalOf(unit)
+    if (!terminal) throw new ProcessError(NOSYS, "terminal has no transferable browser destination")
+    return markInlinePlainToken({
+      kind: "web-terminal",
+      target: terminal.target,
+      ...(terminal.pipe ? { pipe: true } : {}),
+    } satisfies TerminalToken)
+  }
+  const file =
+    deviceKind === DeviceEndpoint.SYNTHETIC_FILE ? syntheticFileFromCode(unit) : undefined
+  const text = file && syntheticFileText(file, synthetic?.machineId)
+  const offset = synthetic?.offset
+  if (!file || text === undefined || !offset)
+    throw new ProcessError(NOSYS, "device has no transferable description")
+  return {
+    kind: ResourceKind.SYNTHETIC_FILE,
+    file,
+    text,
+    offset,
+    fdflags,
+  } satisfies SyntheticFileToken
 }
 
 export interface RuntimeTerminalCodecOptions {

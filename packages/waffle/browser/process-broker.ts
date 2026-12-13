@@ -306,6 +306,7 @@ export class BrowserProcessBroker {
       this.descriptors,
       this.owners.execTtyHooks(() => this.images),
       lazyThreadParkStagingHooks(() => this.images.threadParks),
+      this.served.cells,
     )
     this.transport = new WorkerProcessBroker({
       supervisor: () => this.ready(),
