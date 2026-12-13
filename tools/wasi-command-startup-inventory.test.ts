@@ -4,11 +4,17 @@ import { resolve } from "node:path"
 import { test } from "node:test"
 import {
   WASI_COMMAND_STARTUP_INVENTORY,
+  libcFixtureRoute,
+  verifyLibcFixtureStartup,
   verifyLinkedInventoryArtifacts,
   verifyWasiCommandStartupInventory,
   type WasiCommandStartupRoute,
 } from "./wasi-command-startup-inventory.ts"
 import { guestFixture } from "../packages/waffle/tooling/vfs-guest.ts"
+import {
+  cachedFixtureFiles,
+  nativeComparedFixtures,
+} from "../packages/waffle/tooling/libc/fixtures.ts"
 
 const repoRoot = resolve(import.meta.dirname, "..")
 
@@ -76,6 +82,38 @@ test("startup inventory covers every workspace package and matches live sources"
     assert.equal(route?.status, "shared-crt")
     assert.equal(route.target, "wasm32-wasip1-threads")
   }
+})
+
+test("each cached libc Wasm fixture has one startup route, including controls", () => {
+  for (const file of cachedFixtureFiles()) {
+    if (file.endsWith(".wasm")) libcFixtureRoute(file)
+  }
+  for (const name of nativeComparedFixtures)
+    assert.equal(libcFixtureRoute(name).status, "shared-crt", name)
+  for (const name of ["thread-signal-mask", "kill-only", "kill-only-reordered", "s3-sleep-waffle"])
+    assert.equal(libcFixtureRoute(name).status, "fixture-control", name)
+  for (const name of ["reactor-cwd", "stock", "libc-cloexec-stock"])
+    assert.equal(libcFixtureRoute(name).status, "standalone-stock-wasi", name)
+  assert.throws(() => libcFixtureRoute("unknown.wasm"), /expected exactly one libc startup route/)
+})
+
+test("the startup inventory distinguishes plain and threaded fixture links", () => {
+  for (const name of [
+    "threads-waffle",
+    "c-threads",
+    "sync",
+    "io",
+    "process",
+    "libc-device",
+    "libc-proc-threads",
+  ]) {
+    const route = libcFixtureRoute(name)
+    assert.equal(route.status, "shared-crt", name)
+    assert.equal(route.target, "wasm32-wasip1-threads", name)
+  }
+  const plain = libcFixtureRoute("libc-device-plain")
+  assert.equal(plain.status, "shared-crt")
+  assert.equal(plain.target, undefined)
 })
 
 test("inventory rejects a shared-crt route that retains a redundant per-program cwd adapter", () => {
@@ -211,6 +249,26 @@ test("inventory stock route admits the actual VFS benchmark guest and rejects ru
       [0, 97, 115, 109, 1, 0, 0, 0]
         .concat([1, 4, 1, 0x60, 0, 0])
         .concat([2, importBody.length], importBody),
+    )
+    writeFileSync(resolve(root, "kill-only.wasm"), forged)
+    writeFileSync(resolve(root, "libc-proc-threads.wasm"), forged)
+    writeFileSync(resolve(root, "libc-device-plain.wasm"), guestFixture())
+    assert.throws(() => verifyLibcFixtureStartup(root, ["kill-only.wasm"]), /runtime_proc\.cwd/)
+    assert.throws(
+      () => verifyLibcFixtureStartup(root, ["libc-device-plain.wasm"]),
+      /runtime_proc\.cwd/,
+    )
+    assert.throws(() => verifyLibcFixtureStartup(root, ["libc-proc-threads.wasm"]), /thread-spawn/)
+    // The linked check must use the fixture's startup contract rather than program admission.
+    assert.throws(
+      () =>
+        verifyLinkedInventoryArtifacts([
+          {
+            routeId: libcFixtureRoute("libc-proc-threads").id,
+            wasmPath: resolve(root, "libc-proc-threads.wasm"),
+          },
+        ]),
+      /thread-spawn/,
     )
     const forgedPath = resolve(root, "forged-vfs.wasm")
     writeFileSync(forgedPath, forged)
