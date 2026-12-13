@@ -17,6 +17,7 @@ import { RuntimeViewHost } from "../ownership/runtime-view.js"
 import { ProcfsDriver } from "../procfs.js"
 import { ProcfsSource } from "../kernel/procfs-source.js"
 import { workerClock } from "../kernel/kernel-clock.js"
+import { checkHostMounts, type HostMounts } from "./host-mount.js"
 import { kernelProcfsSystem, validateKernelMemory } from "./kernel-procfs-system.js"
 import {
   PublicRootedHandle,
@@ -175,6 +176,7 @@ function bytePathText(path: BytePath): string {
 
 /** Strategies a kernel host resolves once, at construction. */
 export interface KernelWorkerHostOptions {
+  readonly hostDirectories?: () => HostMounts
   /** Construct the single engine that owns this host's mounts. */
   readonly createEngine?: (tmpfsBudget: TmpfsBudget) => VfsEngine
   /**
@@ -191,6 +193,7 @@ export interface KernelWorkerHostOptions {
  * (isolating OPFS sync access handles inside sibling `opfs-io-worker.ts`).
  */
 export class VfsKernelWorkerHost {
+  private readonly hostDirectories: HostMounts | undefined
   private readonly engine: VfsEngine
   private readonly supervisor: LaneSupervisor
   private readonly pinRegistry: PinWordRegistry
@@ -270,6 +273,7 @@ export class VfsKernelWorkerHost {
 
   constructor(emitEvent?: KernelEventSink, options: KernelWorkerHostOptions = {}) {
     this.emitEvent = emitEvent
+    this.hostDirectories = options.hostDirectories?.()
     const join = () => this.joinAdmittedWork()
     const joinAdmitted = options.joinAdmitted
     this.joinAdmitted = joinAdmitted ? () => joinAdmitted(join) : join
@@ -720,7 +724,11 @@ export class VfsKernelWorkerHost {
       at: bytePathText(spec.at),
       ...(spec.createMountPoint !== undefined ? { createMountPoint: spec.createMountPoint } : {}),
     }
-    if (spec.type !== DriverKind.DISKFS) return this.mountOne({ ...spec, ...base }, this.config)
+    if (spec.type !== DriverKind.DISKFS) {
+      const mount = { ...spec, ...base }
+      checkHostMounts([mount], this.hostDirectories)
+      return this.mountOne(mount, this.config)
+    }
     return this.mountDiskfs(
       {
         ...base,
@@ -876,6 +884,7 @@ export class VfsKernelWorkerHost {
     if (config.tmpfsBytes !== undefined) this.tmpfsBudget = new TmpfsBudget(config.tmpfsBytes)
     validateKernelMemory(config)
     const mounts = config.mounts
+    checkHostMounts(mounts, this.hostDirectories)
     for (const spec of mounts) {
       if (spec.type === DriverKind.DISKFS) diskWorkspaceId(spec)
     }
@@ -888,10 +897,16 @@ export class VfsKernelWorkerHost {
       }
       if (this.startupLoss) throw this.startupLoss
     } catch (error) {
-      if (!this.startupLoss) throw error
-      // A lost OPFS I/O Worker ends startup: every workspace it mounted lets go now.
-      await closeDisks(this.mountedDisks, this.retiringDisks)
-      throw this.startupLoss
+      const failure = this.startupLoss ?? error
+      if (this.startupLoss) await closeDisks(this.mountedDisks, this.retiringDisks)
+      try {
+        await this.retireHostMounts()
+      } catch (cleanup) {
+        const message = `${String(failure)} (host cleanup failed: ${String(cleanup)})`
+        if (isVfsErrnoError(failure)) throw new VfsErrnoError(failure.errno, message)
+        throw new AggregateError([failure, cleanup], message)
+      }
+      throw failure
     }
     this.initialized = true
   }
@@ -934,7 +949,18 @@ export class VfsKernelWorkerHost {
         createMountPoint: spec.createMountPoint ?? true,
       })
     }
-    return this.mountDiskfs(spec, config)
+    if (spec.type === DriverKind.HOST) {
+      return this.hostDirectories!.mount(this.engine, spec, this.lifetime.signal)
+    }
+    if (spec.type === DriverKind.DISKFS) return this.mountDiskfs(spec, config)
+    throw new VfsErrnoError(Errno.EINVAL, "Unknown mount type")
+  }
+
+  private async retireHostMounts(): Promise<void> {
+    if (!this.hostDirectories) return
+    await this.engine.retireHostMounts()
+    // A watch can drop the last detached reference before retirement sees the node.
+    await this.hostDirectories.drain()
   }
 
   private async mountDiskfs(
@@ -1620,6 +1646,7 @@ export class VfsKernelWorkerHost {
     this.procfs.clear()
     // A runtime taken over already committed and closed every disk.
     if (this.initialized && !this.takeover?.takenOver) await attempt(() => this.engine.syncAll())
+    await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
     for (const worker of this.ioWorkers.splice(0)) {
       worker.terminate()
@@ -1630,10 +1657,13 @@ export class VfsKernelWorkerHost {
 }
 
 /** Attach a `VfsKernelWorkerHost` to a Web Worker global scope or `MessagePort`. */
-export function installVfsKernelWorker(scope: WorkerMessageScope): VfsKernelWorkerHost {
+export function installVfsKernelWorker(
+  scope: WorkerMessageScope,
+  options?: KernelWorkerHostOptions,
+): VfsKernelWorkerHost {
   const host = new VfsKernelWorkerHost((event, transfer) => {
     scope.postMessage(event, transfer ?? [])
-  })
+  }, options)
   const post = (response: KernelWorkerResponse, transfer?: Transferable[]) => {
     scope.postMessage(response, transfer ?? [])
   }

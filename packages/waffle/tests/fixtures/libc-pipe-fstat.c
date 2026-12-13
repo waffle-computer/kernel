@@ -18,6 +18,10 @@ static void report(const char *label, int fd) {
       S_ISREG(st.st_mode), S_ISSOCK(st.st_mode), S_ISCHR(st.st_mode));
 }
 
+enum { marker_fd = 8 };
+static char host_child[] = "host-child";
+static const char marker[] = "opened-relative";
+
 static pid_t spawn_reader(char *self, char *mode, int ends[2]) {
   posix_spawn_file_actions_t actions;
   check(posix_spawn_file_actions_init(&actions) == 0, "file actions");
@@ -25,6 +29,10 @@ static pid_t spawn_reader(char *self, char *mode, int ends[2]) {
   if (ends[0] != STDIN_FILENO)
     check(posix_spawn_file_actions_addclose(&actions, ends[0]) == 0, "addclose read");
   check(posix_spawn_file_actions_addclose(&actions, ends[1]) == 0, "addclose write");
+  if (strcmp(mode, host_child) == 0)
+    check(posix_spawn_file_actions_addopen(&actions, marker_fd, marker,
+                                           O_WRONLY | O_CREAT | O_EXCL, 0600) == 0,
+          "relative addopen");
   char *child_argv[] = {self, mode, NULL};
   pid_t child;
   check(posix_spawn(&child, self, &actions, NULL, child_argv, environ) == 0, "posix_spawn");
@@ -116,7 +124,26 @@ static void staged_stdin(char *self) {
         "ordered file actions");
 }
 
+// The host mount supports regular files, but has no named FIFO creation.
+static void host_fifo_policy(void) {
+  int fd = open(marker, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  check(fd >= 0 && close(fd) == 0, "writable host cwd");
+  check(mkfifo(fifo_path, 0600) == -1 && errno == EPERM, "host mkfifo EPERM");
+  struct stat st;
+  check(lstat(fifo_path, &st) == -1 && errno == ENOENT, "no FIFO entry");
+  say("host mkfifo EPERM\n");
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "host-fifo") == 0) {
+    host_fifo_policy();
+    return 0;
+  }
+  if (argc > 1 && strcmp(argv[1], host_child) == 0) {
+    check(write(marker_fd, "child", 5) == 5, "relative addopen descriptor");
+    report("child-stdin", 0);
+    return 0;
+  }
   if (argc > 1 && strcmp(argv[1], "child") == 0) {
     report("child-stdin", 0);
     return 0;
@@ -138,12 +165,14 @@ int main(int argc, char **argv) {
   report("pipe-read", ends[0]);
   report("pipe-write", ends[1]);
 
-  pid_t child = spawn_reader(argv[0], "child", ends);
+  int host = argc > 1 && strcmp(argv[1], "host-pipe") == 0;
+  pid_t child = spawn_reader(argv[0], host ? host_child : "child", ends);
   check(close(ends[0]) == 0 && close(ends[1]) == 0, "close ends");
 
   int status;
   check(waitpid(child, &status, 0) == child, "waitpid");
   say("child exited=%d code=%d\n", WIFEXITED(status), WEXITSTATUS(status));
+  if (host) return 0;
   fifo_stdin(argv[0]);
   staged_stdin(argv[0]);
   return 0;

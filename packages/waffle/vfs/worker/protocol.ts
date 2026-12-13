@@ -44,7 +44,10 @@ export class UnsupportedFormatError extends Error {
 
 export interface KernelWorkerMountConfig {
   readonly at: string
-  readonly type: "tmpfs" | "diskfs" | "procfs" | "devfs"
+  readonly type: MountSpec["type"]
+  readonly hostPath?: string
+  readonly crossMounts?: boolean
+  readonly owner?: { readonly uid: number; readonly gid: number }
   readonly workspace?: string
   /** An issued id from the workspace catalog: refused unless the catalog lists it. */
   readonly catalog?: boolean
