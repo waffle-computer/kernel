@@ -87,7 +87,7 @@ async function runHostInteractiveScenario(options: TtyRunOptions): Promise<numbe
     // 1. Canonical input, echo, raw mode switch, resize + SIGWINCH, raw byte read
     const cmd1 = runtime.spawn(TTY.hostInteractive, [], { terminal: tty })
     await readUntilText(reader, acc, "READY\r\n")
-    expectPositive(tty.write(enc.encode("hi\x7f\x01\x7fo\n")), "canonical input")
+    expectPositive(tty.write(enc.encode("hi\x7f\x01\x7f\t\x7fo\n")), "canonical input")
     await readUntilText(reader, acc, "ECHO:ho\r\n")
     await readUntilText(reader, acc, "MAPPED\r\n")
     expectPositive(tty.write(enc.encode("\n\x7f\n\r")), "canonical data CR")
@@ -100,7 +100,7 @@ async function runHostInteractiveScenario(options: TtyRunOptions): Promise<numbe
     if (!acc.text.includes("BYTES\r\n^J\r\nRAW\r\n")) {
       throw new Error("Incorrect noncanonical newline echo: " + JSON.stringify(acc.text))
     }
-    if (!acc.text.includes("hi\b \b^A\b \b\b \bo\r\n")) {
+    if (!acc.text.includes("hi\b \b^A\b \b\b \b\t" + "\b".repeat(7) + "o\r\n")) {
       throw new Error("Incorrect canonical erase echo: " + JSON.stringify(acc.text))
     }
     tty.resize(120, 44)

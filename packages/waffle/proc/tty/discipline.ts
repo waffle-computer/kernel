@@ -35,6 +35,12 @@ const Ascii = {
 const CARET_TOGGLE = 0x40
 const ERASE_COLUMN = new Uint8Array([Ascii.BS, Ascii.SPACE, Ascii.BS])
 
+const TAB_STOP = 8
+
+function tabWidth(column: number): number {
+  return TAB_STOP - (column % TAB_STOP)
+}
+
 function isEchoControl(b: number): boolean {
   return b === Ascii.DEL || (b < Ascii.SPACE && b !== Ascii.TAB && b !== Ascii.LF)
 }
@@ -125,6 +131,7 @@ export class TtyDiscipline {
   private recordHead = 0
   private readableBytes = 0
   private outputCol = 0
+  private canonStartCol = 0
   private _inputEpoch = 0
   private _inputResetEpoch = 0
   private _termiosEpoch = 0
@@ -237,7 +244,7 @@ export class TtyDiscipline {
     this.outputQueue.clear()
     this.canonLine.length = 0
     this.clearReadable()
-    this.outputCol = 0
+    this.returnToMargin()
   }
 
   slaveReadiness(): Readiness {
@@ -489,19 +496,42 @@ export class TtyDiscipline {
     let start = this.canonLine.length - 1
     while (start >= 0 && this.isContinuation(this.canonLine[start]!)) start--
     if (start < 0) return true
-    if (echo && !this.tryEchoErase(verase, this.canonLine[start]!)) return false
+    if (echo && !this.tryEchoErase(verase, start)) return false
     this.canonLine.length = start
     return true
   }
 
-  private tryEchoErase(verase: number, erased: number): boolean {
-    const flags = this.termios.lflag
-    if ((flags & TermiosLFlag.ECHOE) === 0) return this.tryEchoData(verase)
-    let columns = 1
-    if (isEchoControl(erased)) columns = (flags & TermiosLFlag.ECHOCTL) !== 0 ? 2 : 0
+  private tryEchoErase(verase: number, start: number): boolean {
+    if ((this.termios.lflag & TermiosLFlag.ECHOE) === 0) return this.tryEchoData(verase)
+    const erased = this.canonLine[start]!
+    if (erased === Ascii.TAB) {
+      const width = this.erasedTabWidth(start)
+      if (this.outputQueue.space < width) return false
+      for (let i = 0; i < width; i++) this.outputQueue.pushByte(Ascii.BS)
+      this.outputCol = Math.max(0, this.outputCol - width)
+      return true
+    }
+    const columns = this.echoColumns(erased)
     if (this.outputQueue.space < columns * ERASE_COLUMN.length) return false
     for (let i = 0; i < columns; i++) this.emitSequenceUnchecked(ERASE_COLUMN)
     return true
+  }
+
+  // A prior tab aligned the cursor. Only the first tab needs the prompt's column.
+  // Recount the retained prefix under the flags in effect at erase time.
+  private erasedTabWidth(start: number): number {
+    let columns = 0
+    for (let i = start - 1; i >= 0; i--) {
+      const byte = this.canonLine[i]!
+      if (byte === Ascii.TAB) return tabWidth(columns)
+      columns += this.echoColumns(byte)
+    }
+    return tabWidth(this.canonStartCol + columns)
+  }
+
+  private echoColumns(b: number): number {
+    if (isEchoControl(b)) return (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 ? 2 : 0
+    return this.isContinuation(b) ? 0 : 1
   }
 
   private tryCanonKill(echo: boolean, echok: boolean): boolean {
@@ -632,13 +662,17 @@ export class TtyDiscipline {
   }
 
   private tryEchoData(b: number, literalLf = false): boolean {
-    if ((this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))) {
-      if (this.outputQueue.space < 2) return false
+    const caret =
+      (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 && (literalLf || isEchoControl(b))
+    const needed = caret ? 2 : this.outputExpandedLength(b)
+    if (this.outputQueue.space < needed) return false
+    // Capture only on commit, before the first echo can move the cursor.
+    if (this.isCanonical && this.canonLine.length === 0) this.canonStartCol = this.outputCol
+    if (caret) {
       this.emitOutputByteUnchecked(Ascii.CARET)
       this.emitOutputByteUnchecked(b ^ CARET_TOGGLE)
       return true
     }
-    if (this.outputExpandedLength(b) > this.outputQueue.space) return false
     this.emitOutputByteUnchecked(b)
     return true
   }
@@ -650,8 +684,10 @@ export class TtyDiscipline {
     )
   }
 
-  private advancesColumn(b: number): boolean {
-    return b >= Ascii.SPACE && b !== Ascii.DEL && !this.isContinuation(b)
+  private nextOutputColumn(b: number, col: number): number {
+    if (b === Ascii.TAB) return col + tabWidth(col)
+    if (b < Ascii.SPACE || b === Ascii.DEL || this.isContinuation(b)) return col
+    return col + 1
   }
 
   private canEmitSequence(seq: Uint8Array): boolean {
@@ -691,8 +727,12 @@ export class TtyDiscipline {
       return { len: 1, nextCol: 0 }
     }
     if (b === Ascii.BS) return { len: 1, nextCol: col > 0 ? col - 1 : 0 }
-    if (this.advancesColumn(b)) return { len: 1, nextCol: col + 1 }
-    return { len: 1, nextCol: col }
+    return { len: 1, nextCol: this.nextOutputColumn(b, col) }
+  }
+
+  private returnToMargin(): void {
+    this.outputCol = 0
+    this.canonStartCol = 0
   }
 
   private emitOutputByteUnchecked(b: number): void {
@@ -705,22 +745,23 @@ export class TtyDiscipline {
       if ((oflag & TermiosOFlag.ONLCR) !== 0) {
         this.outputQueue.pushByte(Ascii.CR)
         this.outputQueue.pushByte(Ascii.LF)
-        this.outputCol = 0
+        this.returnToMargin()
         return
       }
       this.outputQueue.pushByte(Ascii.LF)
       if ((oflag & TermiosOFlag.ONLRET) !== 0) this.outputCol = 0
+      this.canonStartCol = this.outputCol
       return
     }
     if (b === Ascii.CR) {
       if ((oflag & TermiosOFlag.ONOCR) !== 0 && this.outputCol === 0) return
       if ((oflag & TermiosOFlag.OCRNL) !== 0) {
         this.outputQueue.pushByte(Ascii.LF)
-        if ((oflag & TermiosOFlag.ONLRET) !== 0) this.outputCol = 0
+        if ((oflag & TermiosOFlag.ONLRET) !== 0) this.returnToMargin()
         return
       }
       this.outputQueue.pushByte(Ascii.CR)
-      this.outputCol = 0
+      this.returnToMargin()
       return
     }
     if (b === Ascii.BS) {
@@ -729,7 +770,7 @@ export class TtyDiscipline {
       return
     }
     this.outputQueue.pushByte(b)
-    if (this.advancesColumn(b)) this.outputCol++
+    this.outputCol = this.nextOutputColumn(b, this.outputCol)
   }
 
   private pushRecord(rec: ReadableRecord): void {

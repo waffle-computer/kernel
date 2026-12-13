@@ -191,6 +191,108 @@ describe("PTY erase echo", () => {
   )
 })
 
+describe("canonical tab erase", () => {
+  // Columns from Linux openpty. A tab reaches the next eight-column stop even at a stop.
+  test.each([
+    { prompt: "", prefix: "", back: 8 },
+    { prompt: ">>> ", prefix: "ab", back: 2 },
+    { prompt: "1234567", prefix: "", back: 1 },
+    { prompt: "", prefix: "12345678", back: 8 },
+    { prompt: "\t", prefix: "a", back: 7 },
+    { prompt: ">>> ", prefix: "é\x01", back: 1 },
+  ])("tab returns to the starting column %#", ({ prompt, prefix, back }) => {
+    const d = openDiscipline()
+    d.writeSlave(enc.encode(prompt))
+    d.writeMaster(enc.encode(prefix + "\t\x7fZ\n"))
+    const displayed = prefix.replace("\x01", "^A")
+    expect(readAllMaster(d)).toBe(prompt + displayed + "\t" + "\b".repeat(back) + "Z\r\n")
+    expect(d.readSlave(32)).toEqual({
+      kind: "data",
+      signals: [],
+      bytes: enc.encode(prefix + "Z\n"),
+    })
+  })
+
+  test("successive tab erases use the preceding stop, then the prompt", () => {
+    const d = openDiscipline()
+    d.writeSlave(enc.encode("abc"))
+    d.writeMaster(enc.encode("X\tY\t\x7f\x7f\x7fZ\n"))
+    expect(readAllMaster(d)).toBe("abcX\tY\t" + "\b".repeat(7) + "\b \b" + "\b".repeat(4) + "Z\r\n")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("XZ\n") })
+  })
+
+  test("tab erase uses IUTF8 and ECHOCTL at erase time", () => {
+    const d = openDiscipline()
+    d.writeMaster(enc.encode("é\x01\t"))
+    const t = d.getTermios()
+    t.iflag &= ~TermiosIFlag.IUTF8
+    t.lflag &= ~TermiosLFlag.ECHOCTL
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("\x7f\n"))
+    expect(readAllMaster(d)).toBe("é^A\t" + "\b".repeat(6) + "\r\n")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("é\x01\n") })
+  })
+
+  test("a literal CR at the start of the edit returns the tab origin to zero", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.iflag &= ~TermiosIFlag.ICRNL
+    t.lflag &= ~TermiosLFlag.ECHOCTL
+    d.setTermiosNow(t)
+    d.writeSlave(enc.encode("ppp"))
+    d.writeMaster(enc.encode("\r\t\x7fZ\n"))
+    expect(readAllMaster(d)).toBe("ppp\r\t" + "\b".repeat(8) + "Z\r\n")
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("\rZ\n") })
+  })
+
+  test("output between input and erase preserves the origin until a line break", () => {
+    for (const output of ["xy", "\r", "\n"]) {
+      const d = openDiscipline()
+      d.writeSlave(enc.encode("ppp"))
+      d.writeMaster(enc.encode("a\t"))
+      d.writeSlave(enc.encode(output))
+      readAllMaster(d)
+      d.writeMaster(enc.encode("\x7f\x04"))
+      expect(readAllMaster(d)).toBe("\b".repeat(output === "xy" ? 4 : 7))
+      expect(readAllSlave(d)).toBe("a")
+    }
+  })
+
+  test("ONOCR sees the column after echoing and erasing tabs", () => {
+    const d = openDiscipline()
+    const t = d.getTermios()
+    t.oflag |= TermiosOFlag.ONOCR
+    d.setTermiosNow(t)
+    d.writeMaster(enc.encode("\t\t\x7f"))
+    d.writeSlave(enc.encode("\r"))
+    expect(readAllMaster(d)).toBe("\t\t" + "\b".repeat(8) + "\r")
+    d.writeMaster(enc.encode("\x7f"))
+    d.writeSlave(enc.encode("\r"))
+    expect(readAllMaster(d)).toBe("\b".repeat(8))
+  })
+
+  test("a full-width tab erase waits for all eight output slots", () => {
+    const d = openDiscipline()
+    d.writeMaster(enc.encode("\t"))
+    expect(readAllMaster(d)).toBe("\t")
+    expectAtomicEcho(d, enc.encode("\x7f\x04"), "\b".repeat(8), "")
+  })
+
+  test("switching to raw while tab erase waits retains both bytes", () => {
+    const d = openDiscipline()
+    d.writeMaster(enc.encode("\t"))
+    expect(readAllMaster(d)).toBe("\t")
+    const fill = new Uint8Array(TTY_OUTPUT_CAP - 7).fill(0x78)
+    expect(d.writeSlave(fill)).toBe(fill.length)
+    d.writeMaster(enc.encode("\x7f"))
+    const t = d.getTermios()
+    t.lflag &= ~(TermiosLFlag.ICANON | TermiosLFlag.ECHO)
+    d.setTermiosNow(t)
+    expect(d.readSlave(32)).toEqual({ kind: "data", signals: [], bytes: enc.encode("\t\x7f") })
+    expect(d.pendingOutputBytes).toBe(fill.length)
+  })
+})
+
 describe("PTY newline echo", () => {
   const { ICRNL, IGNCR, INLCR, ISTRIP } = TermiosIFlag
   const { ECHO, ECHOCTL, ECHONL } = TermiosLFlag
