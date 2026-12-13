@@ -26,13 +26,13 @@ Approved (2026-12-05): [Git stash follow-ups](git-stash.md), one fix PR each, co
 
 Approved (2026-12-10, revised 2026-12-11): [FIFO and socket file types in uutils programs](uutils-fifo-filetype.md), so `ls -l`, `ls -F`, `find -type p` and `find -type s` see FIFOs and sockets.
 
-[FIFO ends across processes](fifo-ends-across-processes.md) covers inheritance and staged
-`addopen`. The remaining checks exercise Bash redirection and the `mkfifo` utility.
+[FIFO ends across processes](fifo-ends-across-processes.md) was approved on 2026-12-10.
+Inheritance and staged `addopen` are covered. Bash redirection and the `mkfifo` utility remain.
 
 [Device descriptors](device-mark.md) now retain their character type across threads and processes. The plan records the separate positional write gap.
 
-[Procfs follow-ups](procfs-linux-gaps.md) track the unreleased libc thread-name wrappers,
-the limits of `cpuinfo` and the upstream build blockers for `ps` and `pgrep`.
+[Procfs follow-ups](procfs-linux-gaps.md) (approved 2026-12-11) track the unreleased libc
+thread-name wrappers, the limits of `cpuinfo` and upstream build blockers for `ps` and `pgrep`.
 
 [Shared libc follow-ups](shared-libc-followups.md): renaming the shared startup object (idea), and linking the process surface with the profile (approved 2026-12-11).
 

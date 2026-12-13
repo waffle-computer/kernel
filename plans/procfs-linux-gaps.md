@@ -1,5 +1,7 @@
 # Procfs follow-ups
 
+Approved on 2026-12-11. The procfs work covers the kernel and its guest tests.
+
 The kernel exposes per-task names and numeric task paths (#1552). It reports live memory
 reservations in `meminfo` (#1551). The `procfs-*.test.ts` suites under `packages/waffle/tests`
 cover descriptor links, exit and reap, terminal state, CPU accounting, thread counts, fork
@@ -16,17 +18,19 @@ the task still exists when the caller uses the path.
 [wasi-libc #33](https://github.com/waffle-computer/wasi-libc/pull/33) added
 `pthread_setname_np` and `pthread_getname_np` in source. The optional
 `libwaffle-pthread-names.a` links alongside `waffle-process.o` on `wasm32-wasip1-threads`.
-The archive is unreleased and absent from the [pinned sysroots](../packages/waffle/scripts/wasi-libc.json)
-at `waffle-v0.4.17`. Stock links omit it.
+The wrappers use [`gettid()`](https://github.com/waffle-computer/wasi-libc/pull/31) for self
+and the peer query for other threads. Both the archive and libc's `gettid()` are unreleased.
+The [kernel pin](../packages/waffle/scripts/wasi-libc.json) remains at `waffle-v0.4.17`,
+which includes neither. Stock links omit the archive.
 
-The wrappers use `gettid()` for self and the peer query for other threads.
-Even a self-only caller needs a trusted route. The host must support the peer query and keep
-`/proc/self/task/<tid>/comm` on the real procfs through close. Check the root, mounts,
-preopens and inherited descriptors at launch, spawn and exec. Every thread sharing the table
-must preserve the selected directory and the open descriptor. A redirected ordinary file can
-accept a write or return plausible bytes. If the host cannot guarantee the route, omit the
-archive and refuse programs linked with it. An import list alone cannot establish eligibility.
+The [libc host requirements](https://github.com/waffle-computer/wasi-libc/blob/64554d60f7537f0fc7e37e8435647e714d536f21/README.md#L15)
+apply even to self-only programs. The host must support the query and keep the root, mounts,
+preopens and shared descriptors routing `/proc/self/task/<tid>/comm` to real procfs through
+close. A redirected ordinary file can accept a write or return plausible bytes. An import
+list alone cannot establish eligibility. If the host cannot guarantee the route, omit the
+archive and refuse programs linked with it.
 
+Only controlled fixtures with a fixed root and no child process launch or exec were qualified.
 The Linux comparison in [pthread-names.c](https://github.com/waffle-computer/wasi-libc/blob/64554d60f7537f0fc7e37e8435647e714d536f21/scripts/pthread-names.c)
 covered self and peer naming, nested creation, leader isolation and exit on controlled hosts.
 For an exited joinable thread Waffle returned `ESRCH`. Linux allowed `ENOENT` or `ESRCH`.
@@ -53,7 +57,7 @@ with WASI SDK 34 and the pinned libc.
 - Field 25 of `/proc/<pid>/stat` carries a 64-bit RSS limit. The 4.0.7 parser reads it with
   `%lu` into a 32-bit `unsigned long` on wasm32. In a conversion probe the unlimited value
   and a finite limit of 4294967295 bytes became indistinguishable. Upstream must preserve the width
-  from parsing through display. Changing only the infinity constant loses the same information.
+  from parsing through display. Changing only the infinity constant cannot recover the discarded bits.
 
 Compare real guest output against Linux on matching trees, including `ps -ef`, selected
 columns, `pgrep -f` and `ps -t pts/0` before and after terminal detach. A probe that reads

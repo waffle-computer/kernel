@@ -52,7 +52,7 @@ spawns a child with the reader as stdin. After closing its own reader, the paren
 the payload and closes the last writer. The child checks the bytes and EOF.
 The page records the endpoint passively and the child's filesystem lane serves it.
 
-In the `addopen` case (#1574), the child starts with neither end open. A separate writer
+In the `addopen` case (#1574), neither end is open when spawn begins. A separate writer
 waits for the first file action to create a marker. It checks that the action after the FIFO
 open has yet to run, then opens the write end. The child reads the payload and EOF on stdin.
 
