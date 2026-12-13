@@ -1,5 +1,11 @@
 import wabt from "wabt"
-import { TermiosIFlag, TermiosLFlag, TtyIoctl, TtyOpenFlag } from "../../proc/tty/table.js"
+import {
+  TermiosIFlag,
+  TermiosLFlag,
+  TtyIoctl,
+  TtyOpenFlag,
+  TTY_OUTPUT_CAP,
+} from "../../proc/tty/table.js"
 import type { TtyGuests } from "./tty-e2e.js"
 import { TTY } from "./tty-paths.js"
 
@@ -508,10 +514,18 @@ function buildGrandchild(): Record<string, string> {
  * zero-length read non-consumption, and FIONREAD.
  */
 function buildPoll(): Record<string, string> {
-  const strings = new StringTable().add("p", "p").add("eof", "\x04").add("line", "abé\x7f\b\n")
+  const echoBuffer = 65_536 // The second Wasm page is free for output backpressure.
+  const echoEnd = echoBuffer + TTY_OUTPUT_CAP
+  const strings = new StringTable()
+    .add("p", "p")
+    .add("quote", "A\x16")
+    .add("lf", "\n")
+    .add("end", "B\n")
+    .add("eof", "\x04")
+    .add("line", "abé\x7f\b\n")
   const guest = moduleWat(
     strings,
-    "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32)",
+    "(local $p0 i32) (local $p1 i32) (local $master i32) (local $slave i32) (local $drained i32)",
     `
     (if (call $pipe (i32.const 16384)) (then unreachable))
     (local.set $p0 (i32.load (i32.const 16384)))
@@ -524,7 +538,27 @@ function buildPoll(): Record<string, string> {
     (if (call $tty_open_peer (local.get $master) (i32.const ${TtyOpenFlag.NOCTTY}) (i32.const 16396))
       (then unreachable))
     (local.set $slave (i32.load (i32.const 16396)))
-    ;; Write 1 byte to pipe only, then poll_oneoff on [slave(ud=10), p0(ud=20)] -> only p0 fires!
+    ;; Leave room for A only. The marker and LF each need two echo bytes.
+    (call $write_all (local.get $slave) (i32.const ${echoBuffer}) (i32.const ${TTY_OUTPUT_CAP - 1}))
+    (call $write_all (local.get $master) ${strings.ref("quote")})
+    (call $write_all (local.get $master) ${strings.ref("lf")})
+    ;; Free one slot at a time. Each pair commits only when both slots are free.
+    (loop $room
+      (call $read_exact (local.get $master) (i32.const 17500) (i32.const 1))
+      (local.set $drained (i32.add (local.get $drained) (i32.const 1)))
+      (if (call $tty_ioctl (local.get $master) (i32.const ${TtyIoctl.FIONREAD}) (i32.const 17600))
+        (then unreachable))
+      (if (i32.ne (i32.load (i32.const 17600))
+                  (i32.sub (i32.const ${TTY_OUTPUT_CAP}) (i32.and (local.get $drained) (i32.const 1))))
+        (then unreachable))
+      (br_if $room (i32.lt_u (local.get $drained) (i32.const 4))))
+    (call $read_exact (local.get $master) (i32.const ${echoBuffer}) (i32.const ${TTY_OUTPUT_CAP}))
+    ;; Return the trailing A, caret, backspace, caret, J. Only the pipe should be readable.
+    (local.set $drained (i32.const ${echoEnd - 5}))
+    (loop $tail
+      (call $rec (i32.load8_u (local.get $drained)))
+      (local.set $drained (i32.add (local.get $drained) (i32.const 1)))
+      (br_if $tail (i32.lt_u (local.get $drained) (i32.const ${echoEnd}))))
     (call $write_all (local.get $p1) ${strings.ref("p")})
     ;; Sub 0 @ 17000: ud=10, tag=1 (fd_read), fd=slave
     (i64.store (i32.const 17000) (i64.const 10))
@@ -540,6 +574,19 @@ function buildPoll(): Record<string, string> {
     (call $rec (i32.wrap_i64 (i64.load (i32.const 17200))))
     ;; Drain pipe byte
     (call $read_exact (local.get $p0) (i32.const 17500) (i32.const 1))
+    ;; A literal LF is not a record boundary. Complete the edit and read it in two parts.
+    (if (call $tty_ioctl (local.get $slave) (i32.const ${TtyIoctl.FIONREAD}) (i32.const 17600))
+      (then unreachable))
+    (call $rec (i32.load (i32.const 17600)))
+    (call $write_all (local.get $master) ${strings.ref("end")})
+    (if (call $read_once (local.get $slave) (i32.const 17700) (i32.const 2)) (then unreachable))
+    (call $rec (i32.load (i32.const 24)))
+    (call $rec (i32.load8_u (i32.const 17700)))
+    (call $rec (i32.load8_u (i32.const 17701)))
+    (if (call $read_once (local.get $slave) (i32.const 17700) (i32.const 16)) (then unreachable))
+    (call $rec (i32.load (i32.const 24)))
+    (call $rec (i32.load8_u (i32.const 17700)))
+    (call $rec (i32.load8_u (i32.const 17701)))
     ;; Write ^D (EOF) to master -> poll_oneoff fires on slave(ud=10) with nbytes=0, flags=0 (not hangup)!
     (call $write_all (local.get $master) ${strings.ref("eof")})
     (if (call $poll_oneoff (i32.const 17000) (i32.const 17200) (i32.const 2) (i32.const 17400))

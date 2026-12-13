@@ -127,6 +127,7 @@ export class TtyDiscipline {
   readonly masterIngress = new ByteRing(TTY_MASTER_INGRESS_CAP)
   readonly outputQueue = new ByteRing(TTY_OUTPUT_CAP)
   private readonly canonLine: number[] = []
+  private literalNext = false
   private records: ReadableRecord[] = []
   private recordHead = 0
   private readableBytes = 0
@@ -208,6 +209,7 @@ export class TtyDiscipline {
       this._termiosEpoch++
     }
     if (wasCanon && !this.isCanonical) {
+      this.literalNext = false
       this.stripEofRecords()
       this.drainCanonLineToRaw()
     }
@@ -215,6 +217,7 @@ export class TtyDiscipline {
   }
 
   flush(selector: number): readonly number[] {
+    // As on Linux, discarding input does not cancel an already accepted VLNEXT.
     if (selector === TtyFlushSelector.TCIFLUSH || selector === TtyFlushSelector.TCIOFLUSH) {
       this.masterIngress.clear()
       this.canonLine.length = 0
@@ -229,6 +232,7 @@ export class TtyDiscipline {
   }
 
   onMasterClose(): void {
+    this.literalNext = false
     this.masterOpen = false
     this.masterIngress.clear()
     this.canonLine.length = 0
@@ -240,6 +244,7 @@ export class TtyDiscipline {
   }
 
   clearAll(): void {
+    this.literalNext = false
     this.masterIngress.clear()
     this.outputQueue.clear()
     this.canonLine.length = 0
@@ -428,6 +433,11 @@ export class TtyDiscipline {
   } {
     const iflag = this.termios.iflag
     const input = (iflag & TermiosIFlag.ISTRIP) !== 0 ? raw & 0x7f : raw
+    if (this.literalNext) {
+      const committed = this.tryCanonOrdinary(input, (this.termios.lflag & TermiosLFlag.ECHO) !== 0)
+      if (committed) this.literalNext = false
+      return { committed, signal: 0 }
+    }
     let b = input
     if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0) return { committed: true, signal: 0 }
     if (b === Ascii.CR && (iflag & TermiosIFlag.ICRNL) !== 0) b = Ascii.LF
@@ -478,6 +488,13 @@ export class TtyDiscipline {
     if (vkill !== POSIX_VDISABLE && b === vkill) {
       return this.tryCanonKill(echo, (lflag & TermiosLFlag.ECHOK) !== 0)
     }
+    if (
+      b !== POSIX_VDISABLE &&
+      b === this.termios.cc[TermiosCC.VLNEXT] &&
+      (lflag & TermiosLFlag.IEXTEN) !== 0
+    ) {
+      return this.tryCanonQuote(echo && (lflag & TermiosLFlag.ECHOCTL) !== 0)
+    }
     if (veof !== POSIX_VDISABLE && b === veof) {
       return this.tryCanonEof()
     }
@@ -486,6 +503,16 @@ export class TtyDiscipline {
       return this.tryCanonTerminator(b, echoNl)
     }
     return this.tryCanonOrdinary(b, echo)
+  }
+
+  private tryCanonQuote(showMarker: boolean): boolean {
+    if (showMarker) {
+      if (this.outputQueue.space < 2) return false
+      this.emitOutputByteUnchecked(Ascii.CARET)
+      this.emitOutputByteUnchecked(Ascii.BS)
+    }
+    this.literalNext = true
+    return true
   }
 
   private tryCanonErase(verase: number, echo: boolean): boolean {
@@ -528,7 +555,8 @@ export class TtyDiscipline {
   }
 
   private echoColumns(b: number): number {
-    if (isEchoControl(b)) return (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 ? 2 : 0
+    if (b === Ascii.LF || isEchoControl(b))
+      return (this.termios.lflag & TermiosLFlag.ECHOCTL) !== 0 ? 2 : 0
     return this.isContinuation(b) ? 0 : 1
   }
 
@@ -579,7 +607,7 @@ export class TtyDiscipline {
       }
       return true
     }
-    if (echo && !this.tryEchoByte(b, false, this.canonLine.length === 0)) return false
+    if (echo && !this.tryEchoByte(b, b === Ascii.LF, this.canonLine.length === 0)) return false
     this.canonLine.push(b)
     return true
   }

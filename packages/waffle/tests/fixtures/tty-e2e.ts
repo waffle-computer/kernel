@@ -231,9 +231,11 @@ export function ttyFailures(reports: TtyReports): string[] {
   expectEqual(found, "ctrlc", reports[TTY.ctrlc], [27, 2, 0, 111].concat(echo, 0))
   // grandchild: [inheritedFlags=4, badExec=-44(ENOENT), cloexecErr=8(EBADF), afterFlags=0, 'g'=103, '\r'=13, childExit=0, eioErr=29(EIO)]
   expectEqual(found, "grandchild", reports[TTY.grandchild], [4, -44, 8, 0, 103, 13, 0, 29])
-  // poll: [nevents=1, ud=20(pipe), nevents=1, ud=10(tty), nbytes=0, flags, fionread=4, zeroRead=0, eofRead=0, lineRead=4];
-  // the readable slave's flags are 0x8500: REVENTS | IN | OUT in the poll state bits of docs/host-abi.md.
-  expectEqual(found, "poll", reports[TTY.poll], [1, 20, 1, 10, 0, 0x8500, 4, 0, 0, 4])
+  // The quote and quoted LF echoes each commit as a pair. Only the pipe fires before
+  // the real terminator. FIONREAD is zero, then two reads return A LF and B LF.
+  const quoted = Array.from(enc.encode("A^\b^J")).concat(1, 20, 0, 2, 65, 10, 2, 66, 10)
+  // The original EOF, zero-length and line checks include the slave's IN | OUT flags.
+  expectEqual(found, "poll", reports[TTY.poll], quoted.concat(1, 10, 0, 0x8500, 4, 0, 0, 4))
   // hostInteractive: [interactiveExit=0, ctrlcSignal=2(SIGINT), eof=1]
   expectEqual(found, "hostInteractive", reports[TTY.hostInteractive], [0, 2, 1])
   // hostBackpressure: [stalled=1, totalRead=100000, floodExit=0, filledIngress=1, writableBlocked=1, afterResume=1, delayedExit=0, eof=1]
