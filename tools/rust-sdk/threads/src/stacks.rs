@@ -59,6 +59,14 @@ fn refused(builder: thread::Builder) {
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
 }
 
+fn live_tasks() -> usize {
+    let tasks = format!("/proc/{}/task", std::process::id());
+    std::fs::read_dir(tasks)
+        .unwrap()
+        .try_fold(0, |count, task| task.map(|_| count + 1))
+        .unwrap()
+}
+
 fn hold_workers() -> Vec<Sample> {
     let barrier = Barrier::new(ERRORS.len() + 1);
     thread::scope(|scope| {
@@ -68,15 +76,14 @@ fn hold_workers() -> Vec<Sample> {
             workers.push(scope.spawn(move || worker(error, barrier)));
         }
         barrier.wait();
-        let tasks = format!("/proc/{}/task", std::process::id());
-        let live = std::fs::read_dir(tasks)
-            .unwrap()
-            .try_fold(0, |count, task| task.map(|_| count + 1))
-            .unwrap();
-        assert_eq!(live, ERRORS.len() + 1);
+        assert_eq!(live_tasks(), ERRORS.len() + 1);
         assert!(READERS.try_write().is_err());
-        refused(thread::Builder::new().stack_size(OVERSIZED));
+        // Prove linear memory can still hold another stack, so refusal hits the Worker cap.
+        let mut spare = Vec::<u8>::new();
+        spare.try_reserve_exact(2 * MIB).unwrap();
+        drop(spare);
         refused(thread::Builder::new());
+        assert_eq!(live_tasks(), ERRORS.len() + 1);
         barrier.wait();
         workers.into_iter().map(|w| w.join().unwrap()).collect()
     })
@@ -117,8 +124,11 @@ pub fn check_live() {
 }
 
 pub fn check_recovery() -> io::Result<()> {
-    // A fresh command leaves every Worker slot free, so the stack alone must fail.
+    // A fresh command leaves every Worker slot free, so oversized stack allocation alone fails.
+    assert_eq!(live_tasks(), 1);
+    assert!(Vec::<u8>::new().try_reserve_exact(OVERSIZED).is_err());
     refused(thread::Builder::new().stack_size(OVERSIZED));
+    assert_eq!(live_tasks(), 1);
     let default = wake_on_default_stack()?;
     let larger = thread::Builder::new()
         .stack_size(2 * MIB)

@@ -1,0 +1,317 @@
+import { probeFork } from "../continuation/hooks.js"
+import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.js"
+import type { RestoreRegistration } from "../../../proc/owner/service-messages.js"
+import type { RestoreSource } from "../../worker/contracts.js"
+import { filesystemIdentity } from "../descriptor-transport.js"
+import { registerOwnerWithThreadPark } from "./park.js"
+import { transferSharedGuest } from "./shared-memory.js"
+import type { WorkerAdmission } from "../worker-plan.js"
+import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
+import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
+import { WorkerImage } from "../worker-image.js"
+import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
+import type { ProcessStartRecord } from "../../process-start.js"
+import { createNotificationBridge } from "../../notification-relay.js"
+import type { ImageHost, RuntimeChild } from "../image-records.js"
+import type {
+  VfsConnection as FilesystemConnection,
+  VfsIdentity as FilesystemIdentity,
+} from "../../../vfs/runtime-bridge.js"
+import { ProcessErrno, ProcessError, type ProcessContext } from "../../../proc/types.js"
+import { serializeOutcome } from "../../../proc/outcome.js"
+import {
+  workerProcessDirectoryId,
+  type WorkerProcessTransport,
+} from "../../../proc/worker-client.js"
+import { preview1Launch } from "../../../programs/preview1.js"
+import type { GuestOperationBinding } from "../../operations/protocol.js"
+import type { WorkerLaunchOptions } from "../contracts.js"
+import type { ProcessImages } from "../process-images.js"
+import {
+  AttachmentName,
+  filesystemAttachment,
+  ownerAttachment,
+  parkAttachment,
+  perThreadAttachment,
+  socketAttachment,
+  ThreadAttachmentEpoch,
+  waitAttachment,
+  type OwnerRegistration,
+  type PostedAttachments,
+  type ThreadAttachmentProvider,
+} from "./attachments.js"
+export type MainImage = Omit<RuntimeChild, "context"> & { context?: ProcessContext }
+export function liveImage(child: MainImage): child is RuntimeChild {
+  return child.context !== undefined
+}
+
+function imageSharedMemory(child: MainImage): ArrayBufferLike | undefined {
+  return child.group?.group.buffer() ?? child.sharedGuest?.memory?.buffer
+}
+
+type Source = ConstructorParameters<typeof ProcessImages>
+
+/** One constructor, attachment epoch and publication path for every main Worker. A
+ * restoring image has no live context until the supervisor adopts it. */
+export class MainImageLauncher {
+  constructor(
+    private readonly options: Source[0],
+    private readonly owners: Source[1],
+    private readonly host: ImageHost,
+    private readonly images: Pick<ProcessImages, "socketLanes" | "egress" | "lanesStopped">,
+    private readonly lifecycle: {
+      mapped(child: MainImage): void
+      settlePorts(child: RuntimeChild): void
+      attached(contextKey: number): void
+      launched(pid: number): void
+      quiesce(child: RuntimeChild): void | Promise<void>
+    },
+  ) {}
+  prepare(
+    transport: WorkerProcessTransport,
+    state: Pick<RuntimeChild["identity"], "pid" | "parentPid" | "rootPid" | "job">,
+    start: ProcessStartRecord,
+    options: WorkerLaunchOptions,
+    admission: WorkerAdmission,
+    context?: ProcessContext,
+  ) {
+    const filesystem = filesystemIdentity(transport)
+    const { ticket, sharedGuest, buffers } = admission
+    const { memory, claim, threadPark } = buffers
+    const workerImage = new WorkerImage(start, memory, claim, context?.outcome, this.owners.pipes, {
+      releasesLost: () => {
+        if (liveImage(child)) return lostImageReleases(this.host, child, MAIN_THREAD_ID)
+        this.host.report(
+          new Error(
+            `process ${transport.pid} stopped inside its lane's pipe or terminal releases; their ring ` +
+              "references wait for the process's endpoint revocation at exit, and a terminal hold " +
+              "ends with the replaced image's owner epoch",
+          ),
+        )
+      },
+    })
+    const child: MainImage = {
+      generation: transport.generation,
+      transport,
+      launch: {},
+      start,
+      ticket,
+      memory,
+      identity: {
+        pid: state.pid,
+        parentPid: state.parentPid,
+        rootPid: state.rootPid,
+        job: state.job,
+        directory: workerProcessDirectoryId(transport),
+      },
+      directoryToken: {},
+      filesystem,
+      context,
+      workerImage,
+      threadPark,
+      acknowledged: false,
+      failed: false,
+      stopped: false,
+      cleanup: options.cleanup,
+      network: options.network,
+      graphics: options.graphics,
+      wake: options.wake,
+      ...(options.executableName ? { executableName: options.executableName } : {}),
+      ...(sharedGuest ? { sharedGuest } : {}),
+    }
+    // Only the built-in command launcher can transfer the loader's decision across realms.
+    // Cooperative registrations can even name the same compiled object.
+    if (
+      this.host.continuationHooks?.() &&
+      options[preview1Launch] &&
+      options.request.interruptible &&
+      preparedContinuations.has(options.request.module) &&
+      !sharedGuest &&
+      !options.memoryGroup &&
+      !options.graphics &&
+      (!context || (context.module === options.request.module && context.interruptible))
+    )
+      child.continuation = options
+    this.lifecycle.mapped(child)
+    return child
+  }
+  attach(
+    child: MainImage,
+    options: WorkerLaunchOptions,
+    admission: WorkerAdmission,
+    restore?: RestoreRegistration,
+  ) {
+    child.output = this.owners.terminalOutputs.open(child.identity.rootPid)
+    const notification = options.notificationWorker ?? this.options.notificationWorker
+    if (notification !== undefined || options[preview1Launch])
+      child.notifications = createNotificationBridge(notification)
+    const attachments = this.mainImageAttachments(child, options, admission.buffers, restore)
+    child.attachments = attachments
+    return attachments.attach(MAIN_THREAD)
+  }
+
+  construct(child: MainImage, options: WorkerLaunchOptions) {
+    child.workerImage!.construct(
+      this.owners.workers,
+      options.worker,
+      () => {
+        this.lifecycle.launched(child.identity.pid)
+        return child.ticket!.launched()
+      },
+      options.graphics,
+      (error) => this.host.report(error),
+    )
+  }
+
+  publish(
+    child: MainImage,
+    options: WorkerLaunchOptions,
+    admission: WorkerAdmission,
+    posted: PostedAttachments,
+    events: Parameters<WorkerImage["publish"]>[3],
+    operations?: GuestOperationBinding,
+    restore?: RestoreSource,
+  ) {
+    const { memory, claim, threadPark } = admission.buffers
+    const { transport, context, sharedGuest, filesystem } = child
+    const processOwner = (posted[AttachmentName.OWNER] as OwnerRegistration | undefined)?.channel
+    const records = {
+      filesystem: posted[AttachmentName.FS] as FilesystemConnection,
+      runtimeProcess: transport,
+    }
+    const capabilities = context
+      ? claimBootstrapCapabilities(claim.buffer, {
+          ...records,
+          outcome: serializeOutcome(context.outcome),
+        })
+      : claimImageCapabilities(claim.buffer, records)
+    const executable = context?.request.executable ?? child.start.executable
+    const qualified = child.continuation && processOwner
+    const hooks = qualified && this.host.continuationHooks?.()
+    const probe = hooks
+      ? probeFork(hooks, this.options.reservations, child.workerImage!, threadPark, events)
+      : undefined
+    const continuation = qualified ? { executable, restore, probe } : undefined
+    const request = {
+      ...options.request,
+      ...(processOwner ? { processOwner } : {}),
+      continuation,
+      hostIdentity: this.owners.hostIdentity,
+      memoryObservation: memory.buffer,
+      controlGrant: admission.ticket.control,
+      ...capabilities,
+      observation: context?.observation,
+      notifications: child.notifications?.connection,
+      terminalOutput: child.output!.connection,
+      network: options.network?.connection,
+      socketLane: this.images.socketLanes.connectionOf(child.socketLane),
+      parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
+      graphics: options.graphics?.connection,
+      ...(sharedGuest ? { sharedMemory: transferSharedGuest(sharedGuest) } : {}),
+    }
+    const group = child.group?.launch()
+    if (group) Object.assign(request, { memoryGroup: group.request })
+    child.workerImage!.publish(request, group, operations, events)
+    this.images.socketLanes.publish(
+      child.socketLane,
+      child.failed,
+      filesystem,
+      child.ownerImage,
+      this.images.egress.of(transport.pid),
+      threadPark,
+    )
+  }
+
+  /**
+   * The main image's attachments: park lane first (it carries the permit and is posted to every
+   * other recipient), then the wait registration, socket lane, filesystem lane and owner area.
+   */
+  private mainImageAttachments(
+    child: MainImage,
+    options: WorkerLaunchOptions,
+    launch: { readonly preAttachedVfs: boolean },
+    restore?: RestoreRegistration,
+  ): ThreadAttachmentEpoch {
+    const { transport, filesystem } = child
+    const park = child.threadPark!
+    const report = (error: unknown) => this.host.report(error)
+    const wait = waitAttachment(park.sab, () => imageSharedMemory(child), report)
+    if (child.sharedGuest) child.sharedGuest.wakeSignalWait = wait.wakeSignal
+    const mainProviders: ThreadAttachmentProvider[] = [
+      parkAttachment(park, (view) => this.owners.signals.registerPark(transport.pid, view)),
+      socketAttachment(this.images.socketLanes, () => {
+        child.socketLane = this.images.socketLanes.prepare(options, transport, filesystem)
+        return child.socketLane
+      }),
+      filesystemAttachment(
+        {
+          connect: () => {
+            const connection = this.options.filesystem.connect(
+              filesystem,
+              launch.preAttachedVfs ? undefined : park.vfsHold(),
+            )
+            if (child.sharedGuest)
+              child.sharedGuest.mainAttachGeneration = connection.attachGeneration
+            this.lifecycle.attached(filesystem.contextKey)
+            return connection
+          },
+          revoke: () => {
+            if (liveImage(child)) {
+              this.lifecycle.settlePorts(child)
+              if (child.replacing)
+                return settleExecLane(child, this.options.filesystem.revokeLane!(filesystem))
+            } else child.workerImage?.retireUnstarted()
+            this.options.filesystem.revoke(filesystem)
+            if (liveImage(child)) return this.lifecycle.quiesce(child)
+          },
+          stopped: (proven) =>
+            this.images.lanesStopped(transport.pid, { contextKey: filesystem.contextKey }, proven),
+        },
+        report,
+      ),
+      ownerAttachment({
+        register: () => this.registerOwnerImage(child, transport, filesystem, restore),
+        retire: (key) => this.host.retireProcessOwnerImage(key),
+        stopped: (key, proven) => this.host.processOwnerImageStopped(key, proven),
+      }),
+      // Revoke lanes before waking supervised waits.
+      wait,
+    ]
+    // Each thread attaches its own lanes; a threaded process's thread component provides them.
+    return new ThreadAttachmentEpoch(
+      child.generation,
+      mainProviders.map((provider) =>
+        perThreadAttachment(provider.name, (thread) => {
+          if (thread.tid === MAIN_THREAD_ID) return provider
+          const threadAttachment = child.sharedGuest?.threadAttachment
+          if (!threadAttachment)
+            throw new ProcessError(ProcessErrno.AGAIN, "process runs no thread images")
+          return threadAttachment(provider.name, thread)
+        }),
+      ),
+      report,
+    )
+  }
+  /**
+   * The image's own owner port: closed to new claims once the image is revoked. Its settlement
+   * is the owner's acknowledgement (`image-settled`), or the owner's exit or fault.
+   */
+  private registerOwnerImage(
+    child: MainImage,
+    transport: WorkerProcessTransport,
+    filesystem: FilesystemIdentity,
+    restore?: RestoreRegistration,
+  ): OwnerRegistration | undefined {
+    const owner = registerOwnerWithThreadPark(child.threadPark, (extra) =>
+      this.host.processOwnerImage(
+        transport,
+        filesystem,
+        child.continuation ? { ...extra, restore, continuation: true } : extra,
+      ),
+    )
+    if (!owner) return undefined
+    child.ownerImage = owner.key
+    if (!restore) this.images.egress.acceptImage(owner.key, child.identity.pid)
+    return owner
+  }
+}

@@ -154,8 +154,14 @@ export interface WorkerProcessBrokerOptions {
   onAutoReaped?(): void
 }
 
+export interface RestoredWorker {
+  readonly executable: import("./registry.js").ResolvedModule
+  adopt(context: import("./types.js").ProcessContext): import("./types.js").ProcessHandle
+}
+
 /** The page's side of one owner-committed spawn while admission runs. */
 export interface SpawnReceipt {
+  readonly restored?: RestoredWorker
   /** The child's filesystem attach; a rejection rejects the spawn as a start failure. */
   readonly attached: Promise<void>
   /** False once the page closed process admission, as a process-owner fault does. */
@@ -1011,6 +1017,7 @@ export class WorkerProcessBroker {
       this.trace(transport, "bound")
       this.registerPipeRevocations(supervisor, state.pid, transport, descriptors)
       receipt.registered()
+      if (receipt.restored) supervisor.adoptRestored(state.pid, receipt.restored)
     } catch (error) {
       return this.failAdmitted(transport, error, reason, codec, receipt, finalizer)
     }
@@ -1020,7 +1027,7 @@ export class WorkerProcessBroker {
       const selected = readOutcome(state.signals.outcome)
       this.trace(transport, selected ? "skipped" : "starting", preselectedReason(selected))
     }
-    void supervisor.start(state.pid).catch((error) => this.report(error))
+    if (!receipt.restored) void supervisor.start(state.pid).catch((error) => this.report(error))
     this.pump()
     return undefined
   }

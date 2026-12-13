@@ -1,4 +1,8 @@
 import type { ExecCaller } from "../proc/table.js"
+import { continuationHooks } from "./process-broker/continuation/hooks.js"
+import type { RestoreLauncher } from "./process-broker/continuation/launch.js"
+import { RestoreStep } from "../proc/owner/message-types.js"
+import type { RestorePageMessage } from "../proc/owner/service-messages.js"
 import type { WorkerSource } from "./worker/source.js"
 
 import { SharedMemoryHost } from "./process-broker/threads/shared-memory.js"
@@ -204,6 +208,35 @@ export class BrowserProcessBroker {
   private readonly collectRuntimeProcess: CollectRuntimeProcess
   private readonly transport: WorkerProcessBroker
   private readonly owners: OwnerRoots
+  private restores?: Promise<RestoreLauncher>
+  private restoreDrain?: Promise<void>
+
+  private restore(event: RestorePageMessage) {
+    // A rollback report can outlive both the page entry and the source image.
+    if (event.kind === RestoreStep.CLEANUP_FAILED) {
+      const hook = continuationHooks(this)?.diagnostic
+      const error = new Error(
+        `${event.message} (root ${event.attempt.root}, image ${event.attempt.sourceImage}, generation ${event.attempt.generation}, request ${event.attempt.id}, parent ${event.attempt.parentPid}, child ${event.attempt.pid}, context ${event.attempt.contextKey})\nInitiating failure ${event.primary}\nCleanup ${event.cleanup}`,
+      )
+      if (!hook) return this.report(error)
+      Object.freeze(event.attempt)
+      return reportBrokerError(() => hook(Object.freeze(event)), error)
+    }
+    this.restores ??= import("./process-broker/continuation/launch.js").then(
+      ({ RestoreLauncher }) =>
+        new RestoreLauncher({
+          images: this.images,
+          receipts: this.owners.receipts,
+          hooks: continuationHooks(this),
+          send: (event) => this.owners.host.restoreEvent(event),
+          report: (error) => this.report(error),
+        }),
+    )
+    void this.restores
+      .then((launcher) => launcher.receive(event))
+      .catch((error) => this.report(error))
+  }
+
   constructor(private readonly options: BrowserProcessBrokerOptions) {
     const strategies = takeStrategies(options)
     this.pumpClock = strategies?.pumpClock ?? hostPumpClock
@@ -271,6 +304,7 @@ export class BrowserProcessBroker {
       releasePipe: (reservation) => this.pipes.release(reservation),
       settlePorts: (key) => this.images.settleOwnerPorts(key),
       launchThread: (payload) => this.images.launchThread(payload),
+      restore: (event) => this.restore(event),
       forkPrecommit: this.forkPrecommit,
       pipeRegistry: (rootPid) => this.rootDirectories.registryFor(rootPid),
       rollbackSpawn: (pid, staged) => this.images.rollbackSpawn(pid, staged),
@@ -415,6 +449,10 @@ export class BrowserProcessBroker {
       },
       {
         suspended: () => this.suspended,
+        continuationHooks: () => continuationHooks(this),
+        captured: (key, snapshot) => {
+          void this.restores?.then((launcher) => launcher.captured(key, snapshot))
+        },
         processOwnerImage: (t, fs, extra) => this.owners.image(t, fs, extra),
         threadReady: (key) => this.owners.threadReady(key),
         threadFailed: (ticket) => this.owners.threadFailed(ticket),
@@ -1251,7 +1289,12 @@ export class BrowserProcessBroker {
     this.suspended = true
     this.forkPrecommit.dispose()
     this.accesses.dispose()
-    this.owners.host.dispose()
+    const retiring = this.images.retireContinuationParents()
+    if (retiring || this.restores) {
+      this.restoreDrain = Promise.resolve(retiring)
+        .then(() => this.restores?.then((launcher) => launcher.dispose()))
+        .finally(() => this.owners.host.dispose())
+    } else this.owners.host.dispose()
     this.workers.dispose()
     const { clear } = this.pumpClock
     if (this.timer !== null) clear(this.timer)
@@ -1284,6 +1327,7 @@ export class BrowserProcessBroker {
     throwFailures(attemptEach(steps), "Process broker suspension failed")
   }
   async quiesce(): Promise<void> {
+    if (this.restoreDrain) await this.restoreDrain
     await this.transport.settled()
     for (const fence of this.commands.cleanupFences()) {
       await fence.pending
@@ -1317,7 +1361,10 @@ export class BrowserProcessBroker {
       },
       activation: this.activation,
       disposeSupervisor: () => this.supervisor?.dispose(),
-      fenceAndSweep: () => this.owners.fenceAndSweep(),
+      fenceAndSweep: async () => {
+        if (this.restoreDrain) await this.restoreDrain
+        await this.owners.fenceAndSweep()
+      },
       fenceReceipts: () => this.owners.receipts.fence(false),
       quiesce: () => this.quiesce(),
       pendingLaunches: this.launches.pendingLaunches,

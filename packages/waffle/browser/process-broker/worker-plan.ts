@@ -32,7 +32,7 @@ interface WorkerPlanOptions extends Pick<
   readonly request: { readonly module: WebAssembly.Module }
 }
 
-interface WorkerAdmission {
+export interface WorkerAdmission {
   readonly ticket: Ticket
   readonly buffers: ImageControlBuffers
   readonly sharedGuest: SharedGuestImages | undefined

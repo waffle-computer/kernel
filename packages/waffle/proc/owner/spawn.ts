@@ -142,6 +142,7 @@ export interface OwnerForkReservation {
 
 /** One registered process image: a guest Worker image, or a page-hosted command root. */
 export interface OwnerImage {
+  readonly continuation?: true
   readonly key: number
   readonly root: OwnerRoot
   readonly handle: DirectoryHandle

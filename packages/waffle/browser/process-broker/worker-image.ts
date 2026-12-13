@@ -50,7 +50,8 @@ export interface WorkerImageOptions {
 interface ImageMessages {
   message(data: RuntimeWorkerMessage): void
   error(event: ErrorEvent): void
-  publicationFailed(): void
+  pause?(point: Extract<RuntimeWorkerMessage, { type: typeof WorkerMessageType.PAUSE_FORK }>): void
+  publicationFailed(error: unknown): void
 }
 
 interface GuestExitWatch {
@@ -281,7 +282,7 @@ export class WorkerImage {
     start: ProcessStartRecord,
     memory: BigInt64Array,
     claim: Int32Array<SharedArrayBuffer>,
-    outcome: OutcomeWord,
+    outcome: OutcomeWord | undefined,
     pipes: Pick<WorkerPipeBroker, "recoverReservations">,
     options: WorkerImageOptions = {},
   ) {
@@ -325,7 +326,8 @@ export class WorkerImage {
     const start = this.#start
     const memory = this.#memory
     const outcome = this.#outcome
-    if (!start || !memory || !outcome) throw new Error("Worker image live state was cleared")
+    if (!start || !memory || (!outcome && !request.continuation?.restore))
+      throw new Error("Worker image live state was cleared")
     this.#grouped = group !== undefined
     const published = this.armLifetime(request, group)
     worker.onmessage = ({ data }: MessageEvent<RuntimeWorkerMessage>) => {
@@ -333,7 +335,11 @@ export class WorkerImage {
         this.#exit.identify(data)
         return
       }
-      startMessage(start, data, memory, outcome)
+      if (data?.type === WorkerMessageType.PAUSE_FORK) {
+        events.pause?.(data)
+        return
+      }
+      if (this.#outcome) startMessage(start, data, memory, this.#outcome)
       if (guestFinished(data?.type)) this.endGuest()
       events.message(data)
     }
@@ -342,9 +348,11 @@ export class WorkerImage {
       events.error(event)
     }
     try {
-      if (readOutcome(outcome))
+      if (outcome && readOutcome(outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker publication")
       const ports: Transferable[] = [published.filesystem.port]
+      if (published.continuation?.restore)
+        ports.push(published.continuation.restore.snapshot.memory)
       if (published.notifications) ports.push(published.notifications.port)
       if (published.network) ports.push(published.network.port)
       if (published.socketLane) ports.push(published.socketLane.port)
@@ -361,9 +369,23 @@ export class WorkerImage {
       markStart(start, "start-posted")
     } catch (error) {
       if (!this.#preloaded) this.#exit.releaseWatch()
-      events.publicationFailed()
+      events.publicationFailed(error)
       throw error
     }
+  }
+
+  /** The test that terminates a captured parent owns the same native stop as retirement. */
+  interrupt(): Promise<void> {
+    if (!this.#worker) return Promise.resolve()
+    return this.endWorker(this.#worker)
+  }
+
+  get posted(): boolean {
+    return this.#posted
+  }
+
+  adopt(outcome: OutcomeWord): void {
+    this.#outcome = outcome
   }
 
   get acquired(): boolean {

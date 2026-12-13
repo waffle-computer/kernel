@@ -1,5 +1,7 @@
 // Original fixture utility: chain libc discovery after LLD's memory initializer,
 // inside a real Wasm start section (before WebAssembly.Instance returns).
+import { WasmSection } from "../../memory/wasm-format.ts"
+
 function uleb(value: number): number[] {
   const bytes: number[] = []
   do {
@@ -52,7 +54,7 @@ export function addStartSection(
       end = offset + size
     if (id === 3) readFunctionTypes()
     if (id === 8) original = read()
-    if (id === 7) index = readFunctionExport() ?? index
+    if (id === WasmSection.Export) index = readFunctionExport() ?? index
     sections.push({ id, data: Array.from(bytes.subarray(begin, end)) })
     offset = end
   }
@@ -81,8 +83,9 @@ export function addStartSection(
     if (section.id === 8) section.data = uleb(wrapper)
   }
   if (original === undefined) {
-    const insert = sections.findIndex((section) => section.id !== 0 && section.id > 8)
-    sections.splice(insert < 0 ? sections.length : insert, 0, { id: 8, data: uleb(wrapper) })
+    // Section IDs are not ordered numerically. Tag precedes Export despite its higher ID.
+    const exports = sections.findIndex((section) => section.id === WasmSection.Export)
+    sections.splice(exports + 1, 0, { id: WasmSection.Start, data: uleb(wrapper) })
   }
   return Uint8Array.from(
     Array.from(bytes.subarray(0, 8)).concat(

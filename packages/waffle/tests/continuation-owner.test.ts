@@ -278,8 +278,9 @@ test("an unproved page rollback pins the row and credit and kills the caller wit
     throw new Error("unproved release")
   }
   attempt.fail(new Error("child failed"))
-  await eventually(() => f.errors.length, 1)
-  expect(f.errors[0]).toMatchObject({ message: "fork: abort cleanup failed" })
+  await eventually(() => f.diagnostics().length, 1)
+  expect(f.errors).toEqual([])
+  expect(f.diagnostics()[0]).toMatchObject({ message: "fork: abort cleanup failed" })
   expect(f.main.lane.result(id)).toBeUndefined()
   expect(readOutcome(f.main.row.signals.outcome)).toMatchObject({
     kind: ProcessExitKind.SIGNALED,
@@ -380,9 +381,10 @@ test("failed partial-stage writer cleanup is fatal and keeps its reservation as 
   await pipe.retiring
   expect(lane.result(id)).toBeUndefined()
   pipe.release()
-  await eventually(() => f.errors.length, 1)
+  await eventually(() => f.diagnostics().length, 1)
+  expect(f.errors).toEqual([])
   const attempt = f.tickets[0]!
-  expect(f.errors[0]).toMatchObject({ message: "fork: abort cleanup failed" })
+  expect(f.diagnostics()[0]).toMatchObject({ message: "fork: abort cleanup failed" })
   expect(readOutcome(row.signals.outcome)).toMatchObject({ code: Signal.SIGKILL })
   expect(lane.result(id)).toBeUndefined()
   expect(f.lookup(attempt.reservation.pid)).toBeUndefined()

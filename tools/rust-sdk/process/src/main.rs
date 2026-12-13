@@ -6,6 +6,7 @@ mod search;
 use std::env;
 use std::fs::{self, Permissions};
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -28,7 +29,8 @@ fn main() -> io::Result<()> {
             io::stdin().read_exact(&mut [0])?;
         }
         Some("inspect") => descriptors::inspect_child()?,
-        Some("exec") => return Err(Command::new(COMMAND).arg("return").exec()),
+        Some("exec") => return Err(exec_self()?),
+        Some("exec-target") => exec_target()?,
         Some(mode) => panic!("unexpected child mode {mode}"),
         None => {
             spawn_failures()?;
@@ -36,8 +38,7 @@ fn main() -> io::Result<()> {
             streams()?;
             descriptors::check()?;
             kill_and_wait()?;
-            let replaced = Command::new(COMMAND).arg("exec").status()?;
-            assert_eq!(replaced.code(), Some(STATUS));
+            exec_replace()?;
             no_children();
             println!("process ok");
         }
@@ -131,5 +132,57 @@ fn kill_and_wait() -> io::Result<()> {
     assert_eq!(status.signal(), Some(libc::SIGKILL));
     assert_eq!(child.try_wait()?, Some(status));
     no_children();
+    Ok(())
+}
+
+fn exec_self() -> io::Result<io::Error> {
+    let pid = process::id();
+    // SAFETY: getppid has no preconditions and returns the parent process id.
+    let ppid = unsafe { libc::getppid() };
+    let cloexec = fs::File::open("/work")?;
+    let cloexec_fd = cloexec.as_raw_fd();
+    // SAFETY: F_GETFD only queries the live descriptor's flags.
+    assert_eq!(
+        unsafe { libc::fcntl(cloexec_fd, libc::F_GETFD) },
+        libc::FD_CLOEXEC
+    );
+    Ok(Command::new(COMMAND)
+        .args([
+            "exec-target",
+            &pid.to_string(),
+            &ppid.to_string(),
+            &cloexec_fd.to_string(),
+        ])
+        .exec())
+}
+
+fn exec_target() -> io::Result<()> {
+    let expected_pid: u32 = env::args().nth(2).unwrap().parse().unwrap();
+    let expected_ppid: libc::pid_t = env::args().nth(3).unwrap().parse().unwrap();
+    let cloexec_fd: i32 = env::args().nth(4).unwrap().parse().unwrap();
+    assert_eq!(process::id(), expected_pid);
+    // SAFETY: getppid has no preconditions and returns the parent process id.
+    assert_eq!(unsafe { libc::getppid() }, expected_ppid);
+    // SAFETY: F_GETFD never consumes a variadic argument.
+    assert_eq!(unsafe { libc::fcntl(cloexec_fd, libc::F_GETFD) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
+    println!("pid={} ppid={}", process::id(), expected_ppid);
+    process::exit(STATUS)
+}
+
+fn exec_replace() -> io::Result<()> {
+    let parent_pid = process::id();
+    let child = Command::new(COMMAND)
+        .arg("exec")
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let child_pid = child.id();
+    assert_ne!(child_pid, parent_pid);
+    let output = child.wait_with_output()?;
+    assert_eq!(output.status.code(), Some(STATUS));
+    assert_eq!(
+        output.stdout,
+        format!("pid={child_pid} ppid={parent_pid}\n").into_bytes()
+    );
     Ok(())
 }

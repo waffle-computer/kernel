@@ -1,6 +1,7 @@
 import {
   WASM_FATAL_IMPORT,
   WasmImportModule,
+  WasmForkImport,
   WasmJsKind,
   WasmWaitImport,
 } from "../memory/wasm-format.js"
@@ -12,6 +13,7 @@ import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrup
 import { rewriteInterruptsOwned } from "./rewriter-internal.js"
 import type { WafflifyPage, pageWafflify } from "./wafflify.js"
 import { shiftedFunctions } from "./functions.js"
+import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { ContinuationAbi } from "./continuation-abi.js"
 import { parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
 import {
@@ -193,6 +195,7 @@ export class InterruptModuleCache {
         start,
         prepared,
       )
+      if (prepared?.fork === ContinuationAbi.fork_profile) preparedContinuations.add(module)
       return module
     } finally {
       reservation.release()
@@ -440,6 +443,7 @@ export class InterruptModuleCache {
       const module = prepared
         ? await loadPrepared(bytes, diagnostics, prepared, CompileSource.Prepared)
         : await this.load(hash, bytes, profile, diagnostics)
+      checkForkImports(module, prepared?.fork === ContinuationAbi.fork_profile)
       this.retain(key, module, bytes.byteLength)
       return module
     } finally {
@@ -643,6 +647,25 @@ function readDefinedFunctionCount(wasm: Uint8Array): number {
   return 0
 }
 
+function checkForkImports(module: WebAssembly.Module, forked: boolean) {
+  let first = false
+  let continuation = forked
+  for (const entry of WebAssembly.Module.imports(module)) {
+    if (entry.module === ContinuationAbi.imports.intrinsic_module)
+      throw new ExecutableFormatError("unprocessed continuation intrinsic")
+    if (entry.module !== WasmImportModule.RuntimeProc) continue
+    if (
+      entry.name === WasmForkImport.Begin ||
+      entry.name === WasmForkImport.Restore ||
+      entry.name === WasmForkImport.Exit
+    )
+      first = true
+    if (entry.name === WasmForkImport.Reserve || entry.name === WasmForkImport.Resume)
+      continuation = true
+  }
+  if (first && continuation) throw new ExecutableFormatError("mixed fork interfaces")
+}
+
 function hasRequiredImports(module: WebAssembly.Module, profile: InterruptRewriteProfile): boolean {
   const imports = WebAssembly.Module.imports(module)
   const has = (importName: string) =>
@@ -744,12 +767,12 @@ async function loadPrepared(
   return finishPrepared(module, bytes, receipt, nonce)
 }
 
-function finishPrepared(
+async function finishPrepared(
   module: WebAssembly.Module,
   bytes: Uint8Array<ArrayBuffer>,
   receipt: PreparedReceipt,
   nonce?: string,
-): WebAssembly.Module {
+): Promise<WebAssembly.Module> {
   const { profile } = receipt
   if (!hasRequiredImports(module, profile))
     throw new ExecutableFormatError(
@@ -762,7 +785,12 @@ function finishPrepared(
   if (forked !== (receipt.fork === ContinuationAbi.fork_profile))
     throw new ExecutableFormatError("Prepared program's fork profile does not match its receipt")
   declareModuleMemory(module, bytes)
-  recordDefaultLauncherAbi(module, bytes, true)
+  const summary = recordDefaultLauncherAbi(module, bytes, true)
+  if (forked) {
+    if (!summary.valid) throw new ExecutableFormatError(summary.reason)
+    const { validateContinuation } = await import("./continuation-admission.js")
+    validateContinuation(module, bytes)
+  }
   if (nonce)
     recordAdmittedModuleDiagnostics(module, {
       sourceSha256: receipt.source.sha256,
@@ -824,7 +852,7 @@ async function reuseEntry(
     const { module, bytes, receipt } = compiled
     size = bytes.length
     accepted = receipt
-      ? finishPrepared(module, bytes, receipt, nonce)
+      ? await finishPrepared(module, bytes, receipt, nonce)
       : finishRewritten(module, bytes, source, entry.admittedSha256, nonce)
     return accepted
   } catch (error) {

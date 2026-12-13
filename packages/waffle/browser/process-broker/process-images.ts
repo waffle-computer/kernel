@@ -1,11 +1,17 @@
+import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
+import { liveImage, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
+import { AttachmentName, DetachWitness } from "./threads/attachments.js"
+import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
+import type { WorkerAdmission } from "./worker-plan.js"
+import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
 import { UnprovenWorkers } from "./worker-observation.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
 import { commandRootReleased } from "../command-owner.js"
 import { checkGuestImage } from "./guest-admission.js"
 import { filesystemIdentity } from "./descriptor-transport.js"
-import { HeldLanes } from "./held-lanes.js"
-import { HeldLifetimes } from "./held-lifetimes.js"
+import { HeldLanes } from "./retirement/held-lanes.js"
+import { HeldLifetimes } from "./retirement/held-lifetimes.js"
 import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import { WorkerStartError } from "../../proc/start-diagnostic.ts"
@@ -17,7 +23,6 @@ import { WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
 import { SocketLaneManager } from "./socket-lanes.js"
-import { registerOwnerWithThreadPark, ThreadParkManager } from "./threads/park.js"
 import {
   threadModuleDeclaration,
   moduleMemoryDeclarations,
@@ -30,7 +35,6 @@ import {
   abandonSharedGuest,
   bindSharedGuest,
   retireSharedGuest,
-  transferSharedGuest,
   type SharedMemoryHost,
 } from "./threads/shared-memory.js"
 import type { ProcessThreadImages } from "./threads/images.js"
@@ -42,8 +46,6 @@ import {
 import type { TerminalOutputs } from "./terminal-outputs.js"
 import type { CommandScopes } from "./command-scopes.js"
 import type { RootDirectories } from "./root-directories.js"
-import { WorkerImage } from "./worker-image.js"
-import { claimBootstrapCapabilities } from "./bootstrap-claims.js"
 import type { ReadyWorkerPool } from "./worker-pool.js"
 import {
   observeStart,
@@ -52,8 +54,6 @@ import {
   type ProcessStartRecord,
   type ProcessStartState,
 } from "../process-start.js"
-import { createNotificationBridge } from "../notification-relay.js"
-import type { ProcessOwnerChannel } from "./process-owner.js"
 import { type RuntimeHostIdentity } from "../process-context.js"
 import {
   directoryAdmissionVersion,
@@ -64,31 +64,14 @@ import { mayHoldPendingSignal } from "../../proc/signals.js"
 import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import {
-  AttachmentName,
-  DetachWitness,
-  filesystemAttachment,
-  ownerAttachment,
-  parkAttachment,
-  perThreadAttachment,
-  socketAttachment,
-  ThreadAttachmentEpoch,
-  waitAttachment,
-  type OwnerRegistration,
-  type PostedAttachments,
-  type ThreadAttachmentProvider,
-} from "./threads/attachments.js"
-import {
   MAIN_THREAD,
   hasThreadStops,
-  lostImageReleases,
   mainAttachmentDrain,
   revokeMainAttachments,
   revokeMainAttachmentsNow,
-  settleExecLane,
 } from "./threads/main-revocation.js"
 import type { ImageHost, ImageLaunch, RuntimeChild, ThreadImageRecord } from "./image-records.js"
 import {
-  type VfsConnection as FilesystemConnection,
   type VfsIdentity as FilesystemIdentity,
   isVfsIdentityRevoked as isRevoked,
   waitForVfsQuiescence,
@@ -101,7 +84,7 @@ import {
   ProcessErrno,
   ProcessError,
 } from "../../proc/types.js"
-import { publishSelected, readOutcome, startStatus, serializeOutcome } from "../../proc/outcome.js"
+import { publishSelected, readOutcome, startStatus } from "../../proc/outcome.js"
 import { ProcOperation } from "../../proc/owner/proc-operation.js"
 import type { WorkerProcessBroker } from "../../proc/worker-broker.js"
 import {
@@ -111,7 +94,6 @@ import {
   type WorkerProcessTransport,
 } from "../../proc/worker-client.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
-import { type TerminalOutputReader } from "../terminal-output.js"
 import type { RuntimeWorkerRequest, RuntimeWorkerMessage } from "../worker.js"
 import { preview1Launch } from "../../programs/preview1.js"
 import type { OperationOwner } from "../operations/owner.js"
@@ -144,15 +126,11 @@ interface ThreadComponent {
   readonly stop: (host: ThreadLaunchHost, main: RuntimeChild) => Promise<void>[]
 }
 
-/** The shared memory a supervised-wait revocation notifies: its group's or its process's. */
-function imageSharedMemory(child: RuntimeChild): ArrayBufferLike | undefined {
-  return child.group?.group.buffer() ?? child.sharedGuest?.memory?.buffer
-}
-
 /** Owns each incarnation from local acquisition through its exact physical stop. */
 export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
   private readonly admissions: WorkerAdmissions
+  private readonly main: MainImageLauncher
   readonly unproven = new UnprovenWorkers()
   readonly #imageStops = new Map<number, Promise<void>>()
   /** The thread component, loaded on the runtime's first `thread-spawn`. */
@@ -199,6 +177,17 @@ export class ProcessImages {
       options.reservations.sizing.groupShape(options.memoryGroups?.maximumPages),
     )
     this.egress = new ProcessEgress(options.table)
+    this.main = new MainImageLauncher(options, owners, host, this, {
+      mapped: (child) => {
+        this.admissions.claim(child.transport)
+        this.#directories.mapped(child.identity.directory, child.directoryToken)
+        this.#lifetimes.workerMapped(child.transport.lifetime)
+      },
+      attached: (context) => this.#workerLanes.add(context),
+      launched: (pid) => this.#imageStops.delete(pid),
+      quiesce: (child) => this.quiesceChild(child),
+      settlePorts: (child) => this.settlePorts(child),
+    })
     this.socketLanes = new SocketLaneManager({
       reservations: options.reservations,
       activateSocketRouter: options.activateSocketRouter,
@@ -780,143 +769,197 @@ export class ProcessImages {
     }
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
-    const { ticket, sharedGuest, buffers } = this.admissions.forLaunch(
+    const admission = this.admissions.forLaunch(
       transport,
       context.request.executable,
       filesystem.laneId,
       options,
       threaded,
     )
-    const { memory, claim, threadPark, preAttachedVfs } = buffers
-    // Record cleanup ownership before either connection or Worker construction can throw.
     const launch = this.host.launchState(context)
     const start = launch.pending?.start ?? processStartRecord(context)
-    const workerImage = new WorkerImage(start, memory, claim, context.outcome, this.owners.pipes, {
-      releasesLost: () => lostImageReleases(this.host, child, MAIN_THREAD_ID),
-    })
-    const child: RuntimeChild = {
-      generation: context.generation,
-      transport,
-      launch,
-      start,
-      nativeReturned: this.host.nativeReturn(context.pid),
-      ticket,
-      memory,
-      identity: {
-        pid: state.pid,
-        parentPid: state.parentPid,
-        rootPid: state.rootPid,
-        job: state.job,
-        directory: workerProcessDirectoryId(transport),
-      },
-      directoryToken: {},
-      filesystem,
-      context,
-      workerImage,
-      threadPark,
-      acknowledged: false,
-      failed: false,
-      stopped: false,
-      cleanup: options.cleanup,
-      network: options.network,
-      graphics: options.graphics,
-      wake: options.wake,
-      ...(options.executableName ? { executableName: options.executableName } : {}),
-      ...(sharedGuest ? { sharedGuest } : {}),
-    }
-    this.captureImageState(child)
-    this.children.set(context.pid, child)
-    this.admissions.claim(transport)
-    this.egress.hold(context.pid, egress)
-    this.#directories.mapped(child.identity.directory, child.directoryToken)
-    this.#lifetimes.workerMapped(transport.lifetime)
+    const main = this.main.prepare(transport, state, start, options, admission, context)
+    const child = this.installImage(main, context, launch, egress)
     const operations = this.captureOperations(child, options, diagnostics)
-    context.registerRevocation(() => this.disposeNetwork(child))
-    let connection: FilesystemConnection
-    let posted: PostedAttachments
-    let output: TerminalOutputReader
     try {
-      if (sharedGuest) bindSharedGuest(context, sharedGuest, options)
+      if (child.sharedGuest) bindSharedGuest(context, child.sharedGuest, options)
       this.owners.rootDirectories.bindPipeRegistry(transport)
-      output = child.output = this.owners.terminalOutputs.open(state.rootPid)
-      context.registerRevocation(() => output.close())
-      const notification = options.notificationWorker ?? this.options.notificationWorker
-      if (notification !== undefined || options[preview1Launch])
-        child.notifications = createNotificationBridge(notification)
       if (options.memoryGroup)
         child.group = this.host.admitGroupMember(
           context.pid,
           transport,
           options.memoryGroup,
-          ticket.group,
+          admission.ticket.group,
         )
       if (readOutcome(context.outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker construction")
-      const attachments = this.mainImageAttachments(child, options, { preAttachedVfs })
-      child.attachments = attachments
-      posted = attachments.attach(MAIN_THREAD)
-      connection = posted[AttachmentName.FS] as FilesystemConnection
-      // Starts the settlement, which the image fence and the physical stop join. A provider's
-      // synchronous refusal fails this required revocation.
+      const posted = this.main.attach(child, options, admission)
+      context.registerRevocation(() => child.output!.close())
       context.registerRevocation(() => revokeMainAttachmentsNow(child))
-      workerImage.construct(
-        this.owners.workers,
-        options.worker,
-        () => {
-          this.#imageStops.delete(context.pid)
-          return ticket.launched()
+      this.main.construct(child, options)
+      this.host.watch()
+      this.main.publish(
+        child,
+        options,
+        admission,
+        posted,
+        {
+          message: (data) => this.childMessage(child, options, data),
+          error: (event) => this.childError(child, event),
+          publicationFailed: () => this.abortChildStartup(child),
         },
-        options.graphics,
-        (error) => this.host.report(error),
+        operations,
       )
     } catch (error) {
-      // The group reservation has not been transferred to a Worker yet.
       child.group?.abort()
-      ticket.abort()
-      this.abortChildStartup(child)
+      admission.ticket.abort()
+      if (!child.failed && !child.workerImage?.posted) this.abortChildStartup(child)
       throw error
     }
-    const processOwner = (
-      posted[AttachmentName.OWNER] as { readonly channel: ProcessOwnerChannel } | undefined
-    )?.channel
-    const request = {
-      ...options.request,
-      ...(processOwner ? { processOwner } : {}),
-      hostIdentity: this.owners.hostIdentity,
-      memoryObservation: memory.buffer,
-      controlGrant: ticket.control,
-      ...claimBootstrapCapabilities(claim.buffer, {
-        filesystem: connection!,
-        runtimeProcess: transport,
-        outcome: serializeOutcome(context.outcome),
-      }),
-      observation: context.observation,
-      notifications: child.notifications?.connection,
-      terminalOutput: output.connection,
-      network: options.network?.connection,
-      socketLane: this.socketLanes.connectionOf(child.socketLane),
-      parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
-      graphics: options.graphics?.connection,
-      ...(sharedGuest ? { sharedMemory: transferSharedGuest(sharedGuest) } : {}),
-    }
-    const group = child.group?.launch()
-    if (group) Object.assign(request, { memoryGroup: group.request })
-    this.host.watch()
-    workerImage.publish(request, group, operations, {
-      message: (data) => this.childMessage(child, options, data),
-      error: (event) => this.childError(child, event),
-      publicationFailed: () => this.abortChildStartup(child),
-    })
-    this.socketLanes.publish(
-      child.socketLane,
-      child.failed,
-      filesystem,
-      child.ownerImage,
-      this.egress.of(context.pid),
-      threadPark,
-    )
     return { terminate: () => this.stopWorker(child) }
   }
+
+  private installImage(
+    main: MainImage,
+    context: ProcessContext,
+    launch: ImageLaunch,
+    egress: NetworkEgress | undefined,
+  ) {
+    const child = Object.assign(main, {
+      context,
+      launch,
+      nativeReturned: this.host.nativeReturn(context.pid),
+    })
+    this.captureImageState(child)
+    this.children.set(context.pid, child)
+    this.egress.hold(context.pid, egress)
+    context.registerRevocation(() => this.disposeNetwork(child))
+    return child
+  }
+
+  /** Keep the owner alive to unwind hidden children before closing its kernel lane.
+   * An image can be between the reserve reply and finish, with no request to join. */
+  retireContinuationParents(): Promise<void> | undefined {
+    const pending: Promise<void>[] = []
+    for (const child of this.children.values()) {
+      if (!child.continuation || !child.ownerImage) continue
+      const settled = this.host.retireProcessOwnerImage(child.ownerImage)
+      if (settled) pending.push(settled)
+    }
+    if (pending.length) return Promise.all(pending).then(() => {})
+  }
+
+  restoreParent(pid: number, sourceImage: number, generation: number) {
+    const parent = this.children.get(pid)
+    if (
+      !parent?.continuation ||
+      parent.ownerImage !== sourceImage ||
+      parent.generation !== generation
+    )
+      throw new ProcessError(ProcessErrno.SRCH, "fork: no prepared parent")
+    return parent
+  }
+
+  prepareRestore(launch: RestoreLaunch): RestoringWorker {
+    const { parent, registration, transport, egress } = launch
+    const { attempt } = registration
+    const request = parent.context.request
+    const options = parent.continuation!
+    const state = {
+      pid: transport.pid,
+      parentPid: attempt.parentPid,
+      rootPid: attempt.rootPid,
+      job: parent.context.job,
+    }
+    const start = processStartRecord({ ...state, generation: transport.generation, request })
+    const admission = this.admissions.forLaunch(
+      transport,
+      request.executable,
+      filesystemIdentity(transport).laneId,
+      options,
+      undefined,
+    )
+    const main = this.main.prepare(transport, state, start, options, admission)
+    const { control, posted } = this.attachRestore(main, options, admission, registration)
+    return {
+      main,
+      control,
+      construct: () => this.main.construct(main, options),
+      post: (source, events) =>
+        this.main.publish(main, options, admission, posted, events, undefined, source),
+      abort: () => this.abortRestore(main),
+      adopt: (context, events) => {
+        const child = this.installImage(main, context, {}, egress)
+        const handle = this.acceptAdapter(context.pid, context.generation, {
+          terminate: () => this.stopWorker(child),
+        })!
+        child.workerImage!.adopt(context.outcome)
+        context.registerRevocation(() => child.output!.close())
+        context.registerRevocation(() => revokeMainAttachmentsNow(child))
+        this.egress.acceptImage(child.ownerImage!, context.pid)
+        this.host.watch()
+        events(
+          (data) => this.childMessage(child, options, data),
+          (event) => this.childError(child, event),
+        )
+        return handle
+      },
+    }
+  }
+
+  private attachRestore(
+    main: MainImage,
+    options: WorkerLaunchOptions,
+    admission: WorkerAdmission,
+    registration: Omit<RestoreRegistration, "control">,
+  ) {
+    try {
+      const control = this.options.reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(Int32Array.BYTES_PER_ELEMENT),
+      })
+      main.threadPark!.retainControl(this.options.reservations.charge("control", control))
+      const posted = this.main.attach(main, options, admission, { ...registration, control })
+      if (!main.ownerImage) throw new Error("restore registration refused")
+      return { control, posted }
+    } catch (error) {
+      admission.ticket.abort()
+      this.detachAttachments(main, DetachWitness.UNPOSTED)
+      main.threadPark!.abortUnposted()
+      main.output?.retire()
+      void main.notifications?.dispose()
+      this.#lifetimes.workerStopped(main.transport.lifetime, true)
+      this.#directories.stopped(main.identity.directory, main.directoryToken, true)
+      throw error
+    }
+  }
+
+  private async abortRestore(main: MainImage) {
+    const worker = main.workerImage!
+    worker.retireUnstarted()
+    main.threadPark!.wake()
+    main.output?.retire()
+    if (!worker.acquired) main.ticket!.abort()
+    const releases = await Promise.allSettled([
+      revokeMainAttachments(main),
+      main.notifications?.dispose(),
+    ])
+    if (!worker.posted) this.detachAttachments(main, DetachWitness.UNPOSTED)
+    try {
+      await worker.terminate(true, undefined, () => {})
+      // Logical rollback can finish while the host is still proving this Worker's exit.
+      void this.settleUnmapping(main)
+    } catch (error) {
+      worker.stopFailed([error])
+      this.#directories.stopped(main.identity.directory, main.directoryToken, false)
+      this.#lifetimes.workerStopped(main.transport.lifetime, false)
+      this.detachAttachments(main, DetachWitness.UNPROVEN)
+      this.host.report(error)
+    }
+    const failed = releases.find((result) => result.status === "rejected")
+    if (failed) throw failed.reason
+  }
+
   /**
    * A start request that never reached its Worker: release what it would have carried. The park
    * hold is the guest's from allocation, before any attachment exists, so its unposted witness is
@@ -931,74 +974,6 @@ export class ProcessImages {
     child.threadPark?.abortUnposted()
     this.disposeNotifications(child)
     this.disposeNetwork(child)
-  }
-  /**
-   * The main image's attachments: park lane first (it carries the permit and is posted to every
-   * other recipient), then socket, filesystem and owner lanes, and the wait registration.
-   */
-  private mainImageAttachments(
-    child: RuntimeChild,
-    options: WorkerLaunchOptions,
-    launch: { readonly preAttachedVfs: boolean },
-  ): ThreadAttachmentEpoch {
-    const { context, transport, filesystem } = child
-    const park = child.threadPark!
-    const report = (error: unknown) => this.host.report(error)
-    const wait = waitAttachment(park.sab, () => imageSharedMemory(child), report)
-    if (child.sharedGuest) child.sharedGuest.wakeSignalWait = wait.wakeSignal
-    const mainProviders: ThreadAttachmentProvider[] = [
-      parkAttachment(park, (view) => this.owners.signals.registerPark(context.pid, view)),
-      socketAttachment(this.socketLanes, () => {
-        child.socketLane = this.socketLanes.prepare(options, transport, filesystem)
-        return child.socketLane
-      }),
-      filesystemAttachment(
-        {
-          connect: () => {
-            const connection = this.options.filesystem.connect(
-              filesystem,
-              launch.preAttachedVfs ? undefined : park.vfsHold(),
-            )
-            if (child.sharedGuest)
-              child.sharedGuest.mainAttachGeneration = connection.attachGeneration
-            this.#workerLanes.add(filesystem.contextKey)
-            return connection
-          },
-          revoke: () => {
-            this.settlePorts(child)
-            if (child.replacing)
-              return settleExecLane(child, this.options.filesystem.revokeLane!(filesystem))
-            this.options.filesystem.revoke(filesystem)
-            return this.quiesceChild(child)
-          },
-          stopped: (proven) =>
-            this.lanesStopped(context.pid, { contextKey: filesystem.contextKey }, proven),
-        },
-        report,
-      ),
-      ownerAttachment({
-        register: () => this.registerOwnerImage(child, transport, filesystem),
-        retire: (key) => this.host.retireProcessOwnerImage(key),
-        stopped: (key, proven) => this.host.processOwnerImageStopped(key, proven),
-      }),
-      // A supervised wait may return to Wasm as soon as it wakes. Publish the lane
-      // revocation first, so the resumed safe point cannot finish the old command.
-      wait,
-    ]
-    // Each thread attaches its own lanes; a threaded process's thread component provides them.
-    return new ThreadAttachmentEpoch(
-      child.generation,
-      mainProviders.map((provider) =>
-        perThreadAttachment(provider.name, (thread) => {
-          if (thread.tid === MAIN_THREAD_ID) return provider
-          const threadAttachment = child.sharedGuest?.threadAttachment
-          if (!threadAttachment)
-            throw new ProcessError(ProcessErrno.AGAIN, "process runs no thread images")
-          return threadAttachment(provider.name, thread)
-        }),
-      ),
-      report,
-    )
   }
   /**
    * The owner reserved a thread for `thread-spawn` and asks for its image. The thread component
@@ -1102,23 +1077,6 @@ export class ProcessImages {
         if (thread.ownerImage === key) thread.workerImage.retireUnstarted()
     }
   }
-  /**
-   * The image's own owner port: closed to new claims once the image is revoked. Its settlement
-   * is the owner's acknowledgement (`image-settled`), or the owner's exit or fault.
-   */
-  private registerOwnerImage(
-    child: RuntimeChild,
-    transport: WorkerProcessTransport,
-    filesystem: FilesystemIdentity,
-  ): OwnerRegistration | undefined {
-    const owner = registerOwnerWithThreadPark(child.threadPark, (extra) =>
-      this.host.processOwnerImage(transport, filesystem, extra),
-    )
-    if (!owner) return undefined
-    child.ownerImage = owner.key
-    this.egress.acceptImage(owner.key, child.identity.pid)
-    return owner
-  }
   private childMessage<T extends RuntimeWorkerRequest>(
     child: RuntimeChild,
     options: WorkerLaunchOptions<T>,
@@ -1128,6 +1086,11 @@ export class ProcessImages {
     const filesystem = child.filesystem
     if (!this.currentChild(child)) {
       this.owners.admission.traceProcess(child.identity, "dropped", "stale-image")
+      return
+    }
+    if (data.type === WorkerMessageType.CAPTURE) {
+      if (child.continuation && child.ownerImage)
+        this.host.captured?.(child.ownerImage, data.snapshot)
       return
     }
     if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION) {
@@ -1569,7 +1532,7 @@ export class ProcessImages {
     this.#imageStops.set(child.context.pid, child.stopping)
     return child.stopping
   }
-  private settleUnmapping(child: RuntimeChild): Promise<void> | undefined {
+  private settleUnmapping(child: MainImage): Promise<void> | undefined {
     const directory = child.identity.directory
     const token = child.directoryToken
     const ownerImage = child.ownerImage
@@ -1577,7 +1540,7 @@ export class ProcessImages {
     // A shared alias settles its ticket through its own stop, on the same exit proof.
     const shared = child.sharedGuest
     const settleTicket = shared ? undefined : detached?.settleTicket
-    if (shared && detached)
+    if (shared && detached && liveImage(child))
       retireSharedGuest(this.owners.sharedGuests, child, shared, detached.observer)
     const settle = (proven: boolean) => {
       settleTicket?.(proven)
@@ -1605,10 +1568,14 @@ export class ProcessImages {
         resolve()
       })
     })
-    return settled ? undefined : wait
+    if (settled) return
+    // Both branches can leave the image table before their trusted close events arrive.
+    // Disposal joins the existing proof promise, never a second handle or a timer per image.
+    if (child.continuation) void this.owners.sharedGuests.track(wait)
+    return wait
   }
   /** The stop witness of the image's Worker: its attachments detach and the epoch closes. */
-  private detachAttachments(child: RuntimeChild, witness: DetachWitness): void {
+  private detachAttachments(child: MainImage, witness: DetachWitness): void {
     child.attachments?.detach(MAIN_THREAD, witness)
     child.attachments?.retire()
   }

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, expect, test } from "bun:test"
 import {
+  parkLaneStopAck,
   parkLaneWaitCells,
   readWaitRegistration,
 } from "../../packages/waffle/core/control/park-lane.ts"
@@ -11,6 +12,7 @@ import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.t
 import { PAGE_BYTES } from "../../packages/waffle/memory/wasm-pages.ts"
 import type { SharedGuestSnapshot } from "../../packages/waffle/memory/reservations.ts"
 import { MAX_PROCESS_THREADS } from "../../packages/waffle/proc/directory/admission.ts"
+import { JOB_STOP_ACK_FUTEX } from "../../packages/waffle/proc/signals.ts"
 import { Signal } from "../../packages/waffle/proc/types.ts"
 import type { Runtime } from "../../packages/waffle/runtime.ts"
 import { useGlobalWorkerRestore } from "../../packages/waffle/tests/helpers/test-worker.ts"
@@ -41,23 +43,39 @@ const siblings = {
   [Case.Trap]: 1,
 }
 
-async function interruptWait(runtime: Runtime, images: ThreadImageWorkers) {
+function isWaitParked(lane: SharedArrayBuffer): boolean {
+  return (
+    readWaitRegistration(parkLaneWaitCells(lane)) !== null &&
+    Atomics.load(parkLaneStopAck(lane), 0) === JOB_STOP_ACK_FUTEX
+  )
+}
+
+async function interruptWait(
+  runtime: Runtime,
+  images: ThreadImageWorkers,
+  backing: () => SharedGuestSnapshot | undefined,
+) {
   const running = runtime.spawn(command, [Case.Wait], options)
   try {
     await until(() => {
       const lanes = Array.from(images.parkLanes.values())
-      return (
-        lanes.length === 2 && lanes.every((lane) => readWaitRegistration(parkLaneWaitCells(lane)))
-      )
+      return lanes.length === 2 && lanes.every(isWaitParked)
     }, "main joining a parked Rust thread")
   } finally {
     await running.kill()
   }
   const result = await running.result
+  await until(
+    () => backing()?.phase === "awaiting-collection",
+    "killed threaded command backing did not retire",
+  )
   expect(result.stopRequested).toBe("kill")
   expect(result.exit).toMatchObject({ kind: "signaled", code: Signal.SIGKILL })
   expect(decoder.decode(result.stderr.bytes)).toBe("")
+  expect(backing()?.fence).toBe("passed")
+  expect(backing()?.aliases).toEqual({ reserved: 0, transferred: 0, retained: 0 })
   expect(images.finished.size).toBe(2)
+  for (const image of images.images) expect(images.stopped.has(image)).toBe(true)
 }
 
 async function runJoined(
@@ -93,7 +111,7 @@ async function exercise(runtime: Runtime, mode: Case, images: ThreadImageWorkers
   const prior = new Set(ledger.snapshot().sharedGuests.map(({ id }) => id))
   const added = () => ledger.snapshot().sharedGuests.filter(({ id }) => !prior.has(id))
   const count = siblings[mode]
-  if (mode === Case.Wait) await interruptWait(runtime, images)
+  if (mode === Case.Wait) await interruptWait(runtime, images, () => added()[0])
   else if (mode === Case.Trap) {
     const result = await runtime.run(command, [mode], options)
     expect(result.exit).toMatchObject({ kind: "exited", code: 1 })

@@ -513,6 +513,27 @@ export class ProcessSupervisor {
     }
     return pid
   }
+  /** The restored image already exists, even when a kill beat this page turn. Adopt its
+   * stop handle before pumping outcomes, without consulting the registry or relaunching it. */
+  adoptRestored(pid: number, restored: import("./worker-broker.js").RestoredWorker): void {
+    const record = this.table.require(pid)
+    const { image } = record
+    const { executable } = restored
+    const context = this.imageLifecycle(record, image, executable)
+    image.nativeAcquisition = { kind: "invoked" }
+    image.execution = executable.execution
+    record.finalizer?.markLive()
+    image.starting = Promise.resolve()
+    record.state = "running"
+    image.handle = restored.adopt({
+      ...context,
+      module: executable.module,
+      adapter: executable.adapter,
+      execution: executable.execution,
+      interruptible: executable.interruptible,
+    })
+  }
+
   /** Idempotent: a reservation's starter and the asynchronous activation stub may both request start. */
   start(pid: number): Promise<void> {
     const record = this.table.get(pid)

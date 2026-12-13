@@ -352,6 +352,11 @@ function threadMessage(
     case WorkerLifetimeType.REPORT:
     case WorkerMessageType.PHASE:
     case WorkerMessageType.DEFAULT_SIGNAL:
+    // Only a private main image can participate in a continuation fork.
+    case WorkerMessageType.CAPTURE:
+    case WorkerMessageType.PAUSE_FORK:
+    case WorkerMessageType.RESTORE_READY:
+    case WorkerMessageType.RESTORE_FAILED:
     case OutputStream.STDOUT:
     case OutputStream.STDERR:
       return

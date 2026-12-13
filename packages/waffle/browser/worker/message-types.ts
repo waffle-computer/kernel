@@ -2,6 +2,10 @@ import { objectFreeze } from "../../proc/intrinsics/core.ts"
 
 /** The `type` of each message a runtime Worker posts to its page. */
 export const WorkerMessageType = objectFreeze({
+  PAUSE_FORK: "pause-fork",
+  CAPTURE: "fork-capture",
+  RESTORE_READY: "restore-ready",
+  RESTORE_FAILED: "restore-failed",
   SHARED_CONTROL_ALLOCATION: "shared-control-allocation",
   PHASE: "phase",
   TERMINAL_OUTPUT: "terminal-output",

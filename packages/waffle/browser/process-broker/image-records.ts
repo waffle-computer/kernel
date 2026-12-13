@@ -35,6 +35,7 @@ import type { SharedGuestAlias, SharedGuestBacking } from "../../memory/shared-g
  * record from local acquisition through its physical stop, and the host contract it calls.
  */
 export interface RuntimeChild {
+  continuation?: WorkerLaunchOptions
   readonly generation: number
   /** The launch's executable alias, applied to this image's spawns at page receipt. */
   readonly executableName?: (name: string) => string
@@ -184,6 +185,8 @@ export interface ImageControllerBindings {
 }
 
 export interface ImageHost {
+  continuationHooks?(): import("./continuation/hooks.js").ContinuationHooks | undefined
+  captured?(key: number, snapshot: import("../worker/contracts.js").CapturedImage): void
   suspended(): boolean
   /** Register this image with the process owner; undefined when its root has no owner. */
   processOwnerImage(

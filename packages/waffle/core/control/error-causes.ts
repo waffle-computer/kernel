@@ -168,3 +168,14 @@ function redactToken(token: string): string {
   if (hash < 0 || hash === named.length - 1) return kept + named.slice(path.length)
   return `${kept}#[redacted]`
 }
+
+/** Thrown values can be empty or unreadable. Only text crosses the owner channel. */
+export function describeFailures(errors: readonly unknown[]): string {
+  try {
+    const text = describeErrorCauses(new AggregateError(errors))
+    if (text && text.trim() !== "-") return text
+  } catch {
+    // Formatting must never prevent rollback or its acknowledgement.
+  }
+  return "unknown failure"
+}
