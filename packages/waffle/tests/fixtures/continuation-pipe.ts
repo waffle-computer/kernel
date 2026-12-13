@@ -18,7 +18,8 @@ function servedPipe() {
   const writer = pipe.retain(PARENT, PipeDirection.WRITE)
   const faults: string[] = []
   const emit: KernelEventSink = (event) => {
-    if (event.type === PipeRingEventType.REQUEST) page.answered(event.request, pipe.sharedHandle())
+    if (event.type === PipeRingEventType.REQUEST)
+      page.answered(event.request, { ok: true, value: pipe.sharedHandle() })
     if (event.type === PipeRingEventType.FAULT) faults.push(event.message)
   }
   const page = new PageRequests(() => emit)

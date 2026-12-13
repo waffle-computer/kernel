@@ -1,3 +1,4 @@
+import { OpfsMessage } from "../diskfs/opfs-messages.js"
 import { readCatalogRow } from "../diskfs/workspace-catalog.js"
 import { acquireWorkspaceLock, hasWebLocks, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -127,13 +128,13 @@ export interface PageOpfsControl {
 export function pageOpfsControl(port: MessagePort, onLost: () => void): PageOpfsControl {
   const stopped = Promise.withResolvers<void>()
   port.onmessage = (event: MessageEvent<unknown>) => {
-    if (event.data === "retired") stopped.resolve()
+    if (event.data === OpfsMessage.RETIRED) stopped.resolve()
     else onLost()
   }
   return {
     async retire(handlesClosed) {
       try {
-        port.postMessage("retire")
+        port.postMessage(OpfsMessage.RETIRE)
         if (!handlesClosed) await stopped.promise
       } finally {
         port.close()

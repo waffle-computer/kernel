@@ -3,6 +3,13 @@ import {
   WorkerLifetimeType,
   type HoldWorkerLifetime,
 } from "../../core/worker-exit-lock.js"
+import {
+  MAX_RUNTIME_OPFS_HANDLES,
+  MIN_RUNTIME_OPFS_HANDLES,
+  OpfsMessage,
+  type OpfsTrim,
+  type OpfsNotice,
+} from "./opfs-messages.js"
 import { BLOCK_SIZE } from "../types.js"
 import { BLOCKS_PER_EXTENT, decodeSuperblockSlot } from "./format.js"
 import {
@@ -119,6 +126,7 @@ export type OpfsIoResponse =
       readonly code: string
       readonly message: string
       readonly fatalFault?: boolean
+      readonly uncertainClose?: true
     }
 
 interface OpfsSyncAccessHandle {
@@ -208,11 +216,28 @@ export class OpfsIoWorkerEngine {
   private incarnation = 0
   private readOnly = false
   private faulted = false
-  private maxExtentHandles = 15
+  private cap = MAX_RUNTIME_OPFS_HANDLES
+  private uncertainClose = false
   private pendingOpens = 0
   private useClock = 0
-
   private handoffDeadline = 0
+
+  constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
+
+  /** The ceiling survives OPEN, including a trim delivered before the first OPEN. */
+  trim(newCap: number): boolean {
+    if (!Number.isInteger(newCap) || newCap < MIN_RUNTIME_OPFS_HANDLES) return false
+    try {
+      if (this.faulted || this.uncertainClose) throw new Error("OPFS volume faulted")
+      while (this.extentHandles.size >= newCap) this.evictOldest()
+      this.cap = Math.min(this.cap, newCap)
+      return true
+    } catch (error) {
+      this.faulted = true
+      this.notify?.({ type: OpfsMessage.FAULTED, message: String(error) })
+      return false
+    }
+  }
 
   async handle(
     req: OpfsIoRequest,
@@ -242,6 +267,7 @@ export class OpfsIoWorkerEngine {
           ok: false,
           code,
           message: String(err?.message ?? error),
+          ...(this.uncertainClose ? { uncertainClose: true as const } : {}),
           ...(this.faulted ? { fatalFault: true } : {}),
         },
         transfer: [],
@@ -302,7 +328,7 @@ export class OpfsIoWorkerEngine {
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.CLOSE:
-        this.closeAll()
+        this.closeAll(req.id)
         return { response: { id: req.id, ok: true }, transfer: [] }
     }
   }
@@ -314,7 +340,11 @@ export class OpfsIoWorkerEngine {
     maxHandles: number,
     incarnation: number,
   ): Promise<void> {
-    if (!Number.isInteger(maxHandles) || maxHandles < 2) {
+    if (
+      !Number.isInteger(maxHandles) ||
+      maxHandles < MIN_RUNTIME_OPFS_HANDLES ||
+      maxHandles > MAX_RUNTIME_OPFS_HANDLES
+    ) {
       throw new Error("OPFS maxHandles must be an integer >= 2 (1 meta + >= 1 extent)")
     }
     if (readOnly && create) {
@@ -339,13 +369,14 @@ export class OpfsIoWorkerEngine {
     this.incarnation = incarnation
     this.readOnly = readOnly
     this.faulted = false
-    this.maxExtentHandles = maxHandles - 1
+    this.cap = Math.min(this.cap, maxHandles)
   }
 
   private async reserveAndAcquireExtent(
     extent: number,
     create: boolean,
   ): Promise<ExtentHandleSlot> {
+    if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
     const existing = this.extentHandles.get(extent)
     if (existing) {
       existing.lastUsed = ++this.useClock
@@ -354,7 +385,7 @@ export class OpfsIoWorkerEngine {
     if (!this.dirHandle) throw new Error("OPFS volume is not open")
     const fileName = opfsExtentFileName(extent)
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
-    while (this.extentHandles.size + this.pendingOpens >= this.maxExtentHandles) {
+    while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
       this.evictOldest()
     }
     this.pendingOpens++
@@ -387,11 +418,7 @@ export class OpfsIoWorkerEngine {
       oldest.dirty = false
       this.touchedExtents.delete(oldest.extent)
     }
-    try {
-      oldest.handle.close()
-    } finally {
-      this.extentHandles.delete(oldest.extent)
-    }
+    this.closeExtent(oldest)
   }
 
   private assertWritableVolume(): void {
@@ -597,42 +624,70 @@ export class OpfsIoWorkerEngine {
     const fileName = opfsExtentFileName(extent)
     const existing = this.extentHandles.get(extent)
     if (existing) {
-      this.extentHandles.delete(extent)
-      this.touchedExtents.delete(extent)
-      existing.handle.close()
+      this.closeExtent(existing)
     }
     await this.dirHandle!.removeEntry(fileName).catch(() => {})
   }
 
-  private closeAll(): void {
-    // Close all extent handles BEFORE releasing meta (Spec Section 6.2 & 9.2).
-    for (const slot of this.extentHandles.values()) {
-      try {
-        slot.handle.close()
-      } catch {}
+  private closeExtent(slot: ExtentHandleSlot): void {
+    this.extentHandles.delete(slot.extent)
+    this.touchedExtents.delete(slot.extent)
+    if (!this.tryClose(slot.handle)) throw new Error("OPFS extent close failed")
+  }
+
+  private tryClose(handle: OpfsSyncAccessHandle): boolean {
+    try {
+      handle.close()
+      return true
+    } catch {
+      this.uncertainClose = true
+      this.faulted = true
+      return false
     }
+  }
+
+  private closeAll(id?: number): void {
+    let closed = 0
+    const close = (handle: OpfsSyncAccessHandle) => {
+      if (!this.tryClose(handle)) return
+      if (id !== undefined && ++closed % CLOSE_PROGRESS_INTERVAL === 0)
+        this.notify?.({ type: OpfsMessage.PROGRESS, id })
+    }
+    for (const slot of this.extentHandles.values()) close(slot.handle)
     this.extentHandles.clear()
     this.touchedExtents.clear()
-    if (this.metaHandle) {
-      try {
-        this.metaHandle.close()
-      } catch {}
-      this.metaHandle = null
-    }
+    if (this.metaHandle) close(this.metaHandle)
+    this.metaHandle = null
     this.dirHandle = null
+    if (this.uncertainClose) throw new Error("OPFS handle close failed")
   }
 }
 
-/** Attach an OpfsIoWorkerEngine to a DedicatedWorkerGlobalScope MessagePort. */
-export function attachOpfsIoWorkerPort(port: MessagePort): OpfsIoWorkerEngine {
-  const engine = new OpfsIoWorkerEngine()
-  // Serialize incoming requests strictly in arrival order so async handle opens/evictions
-  // never interleave with writeBatch, publishRoot, or closeAll across await boundaries.
+const CLOSE_PROGRESS_INTERVAL = 8
+
+/** Both ports append to one FIFO. A fault receipt acknowledges a notice, never runs I/O. */
+export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
+  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice))
   let queue: Promise<void> = Promise.resolve()
-  port.onmessage = (event: MessageEvent) => {
-    const req = event.data as OpfsIoRequest
+  if (trims) {
+    trims.onmessage = ({ data }: MessageEvent<OpfsTrim>) => {
+      if (data.type !== OpfsMessage.TRIM_HANDLES) return
+      queue = queue.then(() => {
+        if (engine.trim(data.newCap)) trims.postMessage(true)
+      })
+    }
+  }
+  port.onmessage = ({
+    data,
+  }: MessageEvent<OpfsIoRequest | { type: typeof OpfsMessage.FAULT_OBSERVED }>) => {
+    if ("type" in data) {
+      if (data.type === OpfsMessage.FAULT_OBSERVED) trims?.postMessage(false)
+      return
+    }
     queue = queue.then(async () => {
-      const { response, transfer } = await engine.handle(req)
+      if (data.kind === OpfsIoKind.CLOSE)
+        port.postMessage({ type: OpfsMessage.STARTED, id: data.id })
+      const { response, transfer } = await engine.handle(data)
       port.postMessage(response, transfer)
     })
   }
@@ -647,15 +702,15 @@ export function installOpfsIoWorker(scope: {
   scope.onmessage = (event: MessageEvent) => {
     const msg = event.data as
       | HoldWorkerLifetime
-      | { readonly type?: string; readonly port?: MessagePort }
+      | { readonly type?: string; readonly port?: MessagePort; readonly trims?: MessagePort }
       | null
     if (msg?.type === WorkerLifetimeType.HOLD && "arm" in msg) {
       // The reply is plain strings posted to this worker's own scope, which cannot throw.
       void reportWorkerLifetime(msg, (reply) => scope.postMessage?.(reply))
       return
     }
-    if (msg?.type === "attach-port" && "port" in msg && msg.port) {
-      attachOpfsIoWorkerPort(msg.port)
+    if (msg?.type === OpfsMessage.ATTACH && "port" in msg && msg.port) {
+      attachOpfsIoWorkerPort(msg.port, msg.trims)
     }
   }
 }

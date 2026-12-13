@@ -1,3 +1,15 @@
+import { Errno, VfsErrnoError } from "../errno.js"
+import { VfsError } from "../runtime-error.js"
+import { DriverKind, StorageBackend } from "../types.js"
+import {
+  DEFAULT_RUNTIME_OPFS_HANDLES,
+  MAX_RUNTIME_OPFS_HANDLES,
+  MIN_RUNTIME_OPFS_HANDLES,
+  OPFS_QUEUE_WAIT_MS,
+  OpfsMessage,
+  type OpfsTrim,
+} from "../diskfs/opfs-messages.js"
+import type { KernelWorkerMountConfig, OpfsLease, OpfsOffer } from "./protocol.js"
 import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -31,6 +43,8 @@ export interface PageOpfsIo {
    * the page confirms a retry.
    */
   readonly retireFailed: Promise<void>
+  trim(cap: number, timeout: number): Promise<boolean>
+  readonly stopping: boolean
 }
 
 /**
@@ -41,6 +55,8 @@ export interface PageOpfsIo {
 class PageOpfsWorker implements PageOpfsIo {
   readonly mount: { readonly opfsPort: MessagePort; readonly opfsControl: MessagePort }
   readonly retireFailed: Promise<void>
+  private readonly trims = new MessageChannelConstructor()
+  private finishTrim?: (ok: boolean) => void
   private readonly io = new MessageChannelConstructor()
   private readonly control = new MessageChannelConstructor()
   private readonly retireFailedSignal = Promise.withResolvers<void>()
@@ -58,6 +74,7 @@ class PageOpfsWorker implements PageOpfsIo {
   constructor(
     worker: Worker,
     private readonly explicitLocks?: LockManager,
+    private readonly onExit?: () => void,
   ) {
     this.target = worker
     this.worker = worker
@@ -67,6 +84,28 @@ class PageOpfsWorker implements PageOpfsIo {
     worker.addEventListener("error", this.reportLoss)
     worker.addEventListener("messageerror", this.reportLoss)
     this.armWorker(worker)
+  }
+
+  get stopping(): boolean {
+    return this.stopRequested || this.exitOutcome !== ExitOutcome.PENDING
+  }
+
+  trim(newCap: number, timeout: number): Promise<boolean> {
+    if (this.stopping) return Promise.resolve(false)
+    const result = Promise.withResolvers<boolean>()
+    this.finishTrim = result.resolve
+    this.trims.port1.onmessage = ({ data }: MessageEvent<unknown>) => result.resolve(data === true)
+    const timer = setTimeout(() => result.resolve(false), timeout)
+    try {
+      this.trims.port1.postMessage({ type: OpfsMessage.TRIM_HANDLES, newCap } satisfies OpfsTrim)
+    } catch {
+      result.resolve(false)
+    }
+    return result.promise.finally(() => {
+      this.trims.port1.onmessage = null
+      this.finishTrim = undefined
+      clearTimeout(timer)
+    })
   }
 
   readonly stop = (notifyKernel = true): void | Promise<void> => {
@@ -87,24 +126,21 @@ class PageOpfsWorker implements PageOpfsIo {
   }
 
   private requestStop(retiring: Worker): void {
-    // Marked before `terminate()` so a synchronous `close` handler does not report a spurious loss
-    // or re-enter `stop()`. Reverted if `terminate()` throws so disposal can retry.
+    // A synchronous close is intentional. If termination throws, keep the Worker for retry
+    // and its full grant out of the trim candidates until exit is proven.
+    this.finishTrim?.(false)
     this.stopRequested = true
-    let stopped: unknown
-    try {
-      stopped = retiring.terminate()
-    } catch (error) {
-      this.stopRequested = false
-      throw error
-    }
+    const stopped = retiring.terminate()
     this.worker = undefined
     retiring.removeEventListener("error", this.reportLoss)
     retiring.removeEventListener("messageerror", this.reportLoss)
     retiring.removeEventListener("message", this.onLifetimeReply)
     if (!this.portAttached) {
       // The Worker never received `attach-port`, so it holds no workspace handles.
+      this.trims.port2.close()
       this.io.port2.close()
-      this.retireUnattached()
+      this.markExited()
+      this.confirmRetired()
       return
     }
     if (this.exitOutcome === ExitOutcome.EXITED) {
@@ -163,6 +199,8 @@ class PageOpfsWorker implements PageOpfsIo {
     worker.removeEventListener("messageerror", this.reportLoss)
     worker.removeEventListener("message", this.onLifetimeReply)
     if (this.watchingClose) worker.removeEventListener("close", this.onClose)
+    this.trims.port1.close()
+    this.trims.port2.close()
     this.io.port1.close()
     this.io.port2.close()
     this.control.port1.close()
@@ -172,12 +210,15 @@ class PageOpfsWorker implements PageOpfsIo {
 
   private attachPort(worker: Worker): void {
     if (this.portAttached || this.worker !== worker) return
-    worker.postMessage({ type: "attach-port", port: this.io.port2 }, [this.io.port2])
+    worker.postMessage({ type: OpfsMessage.ATTACH, port: this.io.port2, trims: this.trims.port2 }, [
+      this.io.port2,
+      this.trims.port2,
+    ])
     this.portAttached = true
   }
 
   private readonly onControlMessage = (event: MessageEvent<string>): void => {
-    if (event.data !== "retire") return
+    if (event.data !== OpfsMessage.RETIRE) return
     try {
       void this.stop()?.catch(() => {})
     } catch {
@@ -233,11 +274,11 @@ class PageOpfsWorker implements PageOpfsIo {
 
   private readonly reportLoss = (): void => {
     if (!this.worker) return
-    this.control.port1.postMessage("lost")
+    this.control.port1.postMessage(OpfsMessage.LOST)
     try {
       void this.stop()?.catch(() => {})
     } catch {
-      // Retried, and reported, by disposal.
+      this.retireFailedSignal.resolve()
     }
   }
 
@@ -245,15 +286,8 @@ class PageOpfsWorker implements PageOpfsIo {
     if (this.retiredSent) return
     this.retiredSent = true
     // The kernel keeps a workspace lock past an unanswered close until this confirms the stop.
-    this.control.port1.postMessage("retired")
+    this.control.port1.postMessage(OpfsMessage.RETIRED)
     this.control.port1.close()
-  }
-
-  private retireUnattached(): void {
-    this.releaseWatch()
-    this.exitOutcome = ExitOutcome.EXITED
-    this.confirmRetired()
-    this.exitWait?.resolve()
   }
 
   private releaseWatch(): void {
@@ -262,8 +296,10 @@ class PageOpfsWorker implements PageOpfsIo {
   }
 
   private markExited(): void {
-    if (this.exitOutcome !== ExitOutcome.PENDING) return
+    if (this.exitOutcome === ExitOutcome.EXITED) return
     this.exitOutcome = ExitOutcome.EXITED
+    this.trims.port1.close()
+    this.onExit?.()
     this.releaseWatch()
     if (this.stopRequested) this.confirmRetired()
     this.exitWait?.resolve()
@@ -279,4 +315,299 @@ class PageOpfsWorker implements PageOpfsIo {
 
 export function createPageOpfsIo(worker: Worker, locks?: LockManager): PageOpfsIo {
   return new PageOpfsWorker(worker, locks)
+}
+
+interface OpfsSource {
+  readonly worker?: string | URL | (() => Worker)
+  readonly opfsIo?: () => Worker
+  readonly limit?: number
+  readonly locks?: LockManager
+}
+
+function launch({ worker, opfsIo }: OpfsSource): Worker {
+  if (opfsIo) return opfsIo()
+  if (typeof worker === "function")
+    throw new VfsError(
+      "INVALID_VFS_SETTINGS",
+      StorageBackend.OPFS,
+      "An OPFS runtime with a workers.fs factory requires a workers.opfsIo factory",
+    )
+  if (worker === undefined)
+    return new Worker(new URL("../../browser/opfs-io-worker.ts", import.meta.url), {
+      type: "module",
+      name: "waffle-opfs-io",
+    })
+  const resolved =
+    typeof worker === "string"
+      ? new URL(worker, globalThis.location?.href ?? import.meta.url)
+      : worker
+  return new Worker(new URL("#opfs-io", resolved), { type: "module", name: "waffle-opfs-io" })
+}
+
+function checkLimit(limit: number): void {
+  if (
+    !Number.isInteger(limit) ||
+    limit < MIN_RUNTIME_OPFS_HANDLES ||
+    limit > MAX_RUNTIME_OPFS_HANDLES
+  )
+    throw new VfsErrnoError(
+      Errno.EINVAL,
+      "Runtime OPFS handle budget must be an integer in [2, 64]",
+    )
+}
+
+interface Volume {
+  readonly io: PageOpfsIo
+  cap: number
+  pinned: boolean
+  accepted: boolean
+}
+
+const CATALOG_HANDLE = 1
+
+/** All accounting, including exit callbacks and transient catalog writes, uses this queue. */
+export class OpfsIoHost {
+  private queue = Promise.resolve()
+  private locked = false
+  private nextOwner = 0
+  private nextLease = 0
+  private readonly volumes = new Set<Volume>()
+  private catalog = 0
+
+  constructor(
+    private limit = DEFAULT_RUNTIME_OPFS_HANDLES,
+    private readonly trimTimeout = OPFS_QUEUE_WAIT_MS,
+  ) {
+    checkLimit(limit)
+  }
+
+  configure(limit: number): void {
+    checkLimit(limit)
+    if (this.locked) throw new VfsErrnoError(Errno.EBUSY, "OPFS handle budget already in use")
+    this.limit = limit
+    this.locked = true
+  }
+
+  owner(source: OpfsSource = {}): OpfsOwner {
+    if (source.limit !== undefined) checkLimit(source.limit)
+    return new OpfsOwner(this, ++this.nextOwner, source)
+  }
+
+  get reservedHandles(): number {
+    let count = this.catalog
+    for (const volume of this.volumes) count += volume.cap
+    return count
+  }
+
+  private serialize<T>(step: () => T | Promise<T>): Promise<T> {
+    const result = this.queue.then(step)
+    this.queue = result.then(
+      () => {},
+      () => {},
+    )
+    return result
+  }
+
+  /** Origin catalog writes are exclusive. Release only once the writer has closed its handle. */
+  async withCatalogHandle<T>(write: () => Promise<T>): Promise<T> {
+    this.locked = true
+    await this.serialize(async () => {
+      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
+      await this.makeRoom(CATALOG_HANDLE)
+      this.catalog = CATALOG_HANDLE
+    })
+    try {
+      return await write()
+    } finally {
+      await this.serialize(() => {
+        this.catalog = 0
+      })
+    }
+  }
+
+  stage(owner: OpfsOwner, source: OpfsSource): OpfsOffer {
+    const leaseId = ++this.nextLease
+    const exited = () => {
+      void this.serialize(() => {
+        this.volumes.delete(volume)
+        owner.exited(leaseId)
+      })
+    }
+    const io = new PageOpfsWorker(launch(source), source.locks, exited)
+    const volume: Volume = { io, cap: 0, pinned: false, accepted: false }
+    owner.track(leaseId, volume)
+    return { ...io.mount, ownerRuntimeId: owner.id, leaseId }
+  }
+
+  grant(owner: OpfsOwner, volume: Volume, limit?: number, requested?: number): Promise<number> {
+    this.locked = true
+    return this.serialize(async () => {
+      if (volume.cap || volume.io.stopping)
+        throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
+      const needed = requested ?? MIN_RUNTIME_OPFS_HANDLES
+      const remaining = limit === undefined ? this.limit : limit - owner.reservedHandles
+      if (remaining < needed) throw this.exhausted()
+      await this.makeRoom(needed, requested === undefined)
+      if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+      if (volume.io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker retired")
+      const free = this.limit - this.reservedHandles
+      if (free < needed) throw this.exhausted()
+      volume.cap = requested ?? Math.min(remaining, free)
+      this.volumes.add(volume)
+      return volume.cap
+    })
+  }
+
+  private exhausted(): VfsErrnoError {
+    return new VfsErrnoError(Errno.EMFILE, "Aggregate OPFS handle limit exceeded")
+  }
+
+  private async makeRoom(needed: number, elastic = false): Promise<void> {
+    if (this.limit - this.reservedHandles >= needed) return
+    const candidates = Array.from(this.volumes).filter(
+      (v) => !v.pinned && !v.io.stopping && v.cap > MIN_RUNTIME_OPFS_HANDLES,
+    )
+    const reclaimable = candidates.reduce(
+      (sum, volume) => sum + volume.cap - MIN_RUNTIME_OPFS_HANDLES,
+      0,
+    )
+    if (this.limit - this.reservedHandles + reclaimable < needed) throw this.exhausted()
+    candidates.sort((a, b) => b.cap - a.cap)
+    const fair = Math.max(
+      MIN_RUNTIME_OPFS_HANDLES,
+      Math.floor(this.limit / (this.volumes.size + 1)),
+    )
+    for (const volume of candidates) {
+      const missing = needed - (this.limit - this.reservedHandles)
+      if (missing <= 0) return
+      const target = elastic ? Math.min(fair, volume.cap - missing) : volume.cap - missing
+      const cap = Math.max(MIN_RUNTIME_OPFS_HANDLES, target)
+      if ((await volume.io.trim(cap, this.trimTimeout)) && !volume.io.stopping) volume.cap = cap
+      else volume.pinned = true
+    }
+    if (this.limit - this.reservedHandles < needed) throw this.exhausted()
+  }
+}
+
+/** One kernel or standalone caller. Neither loss nor disposal crosses this boundary. */
+export class OpfsOwner {
+  private readonly leases = new Map<number, Volume>()
+  private readonly failed = new Set<PageOpfsIo>()
+  private failure = Promise.withResolvers<void>()
+  private ended = false
+
+  constructor(
+    private readonly host: OpfsIoHost,
+    readonly id: number,
+    private readonly source: OpfsSource,
+  ) {}
+
+  get stopped(): boolean {
+    return this.ended
+  }
+
+  get reservedHandles(): number {
+    let count = 0
+    for (const volume of this.leases.values()) count += volume.cap
+    return count
+  }
+
+  async open(requested?: number): Promise<OpfsLease> {
+    if (requested !== undefined) checkLimit(requested)
+    if (this.ended) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+    const offer = this.host.stage(this, this.source)
+    try {
+      return { ...offer, maxHandles: await this.grant(offer.leaseId, requested) }
+    } catch (error) {
+      this.reject(offer.leaseId)
+      throw error
+    }
+  }
+
+  /** Stage ports for INIT. The kernel asks for handles only after taking the workspace lock. */
+  prepare(mounts: readonly KernelWorkerMountConfig[]): readonly KernelWorkerMountConfig[] {
+    const needsWorker = (mount: KernelWorkerMountConfig) =>
+      mount.type === DriverKind.DISKFS && mount.backend === StorageBackend.OPFS && !mount.opfs
+    if (!mounts.some(needsWorker)) return mounts
+    return mounts.map((mount) =>
+      needsWorker(mount) ? { ...mount, opfs: this.host.stage(this, this.source) } : mount,
+    )
+  }
+
+  async grant(leaseId: number, requested?: number): Promise<number> {
+    const volume = this.leases.get(leaseId)
+    if (!volume) throw new VfsErrnoError(Errno.EIO, "OPFS worker lost before open")
+    return this.host.grant(this, volume, this.source.limit, requested)
+  }
+
+  track(id: number, volume: Volume): void {
+    this.leases.set(id, volume)
+    void volume.io.retireFailed.then(() => {
+      if (!this.leases.has(id)) return
+      this.failed.add(volume.io)
+      this.failure.resolve()
+    })
+  }
+
+  exited(id: number): void {
+    const volume = this.leases.get(id)
+    if (volume) this.failed.delete(volume.io)
+    this.leases.delete(id)
+  }
+
+  accept(id: number): void {
+    const volume = this.leases.get(id)
+    if (volume) volume.accepted = true
+  }
+
+  reject(id: number): void {
+    const volume = this.leases.get(id)
+    if (!volume || volume.accepted) return
+    const { io } = volume
+    io.mount.opfsPort.close()
+    io.mount.opfsControl.close()
+    try {
+      void io.stop(false)?.catch(() => {})
+    } catch {
+      this.failed.add(io)
+      this.failure.resolve()
+    }
+  }
+
+  async join<T>(pending: Promise<T>): Promise<T> {
+    const result = pending.then((value) => ({ value }))
+    while (true) {
+      const answer = await Promise.race([result, this.failure.promise])
+      if (answer) return answer.value
+      this.failure = Promise.withResolvers<void>()
+      for (const io of this.failed) void io.stop()?.catch(() => {})
+      this.failed.clear()
+    }
+  }
+
+  stop(notify = true): void | Promise<void> {
+    this.ended = true
+    const exits: Promise<void>[] = []
+    const failures: unknown[] = []
+    for (const { io, accepted } of this.leases.values()) {
+      if (!notify || !accepted) {
+        io.mount.opfsPort.close()
+        io.mount.opfsControl.close()
+      }
+      try {
+        const exit = io.stop(notify)
+        if (exit) exits.push(exit)
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    if (failures.length) throw failures[0]
+    if (exits.length) return Promise.all(exits).then(() => {})
+  }
+}
+
+export const runtimeOpfsIoHost = new OpfsIoHost()
+
+export function configureRuntimeOpfsHandleBudget(limit: number): void {
+  runtimeOpfsIoHost.configure(limit)
 }

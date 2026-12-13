@@ -28,7 +28,7 @@ function answerRecordingKernel() {
   class AnswerRecordingKernel extends Kernel {
     override postMessage(message: KernelWorkerRequest): void {
       if (message.type === KernelRequestType.ANSWER_PAGE_REQUEST) {
-        answers.push({ request: message.request, value: message.value })
+        answers.push({ request: message.request, value: message.answer })
       }
       super.postMessage(message)
     }
@@ -43,7 +43,7 @@ async function eventuallyLength(list: readonly unknown[], length: number): Promi
 }
 
 test(
-  "the page answers a request whose answer throws or rejects once, with undefined",
+  "the page answers a request whose answer throws or rejects once, with its error",
   async () => {
     const { worker, answers } = answerRecordingKernel()
     const client = await VfsWorkerHostClient.open(
@@ -67,8 +67,8 @@ test(
       await eventuallyLength(answers, 2)
       await Bun.sleep(SETTLE_MS)
       expect(answers.toSorted((left, right) => left.request - right.request)).toEqual([
-        { request: 1, value: undefined },
-        { request: 2, value: undefined },
+        { request: 1, value: { ok: false, error: { message: "map failed" } } },
+        { request: 2, value: { ok: false, error: { message: "cell failed" } } },
       ])
     } finally {
       await client.dispose()
@@ -99,7 +99,7 @@ test(
       worker.deliver({ type: CellEventType.REQUEST, cellId: "c", installer: 1, request: 3 })
       await eventuallyLength(answers, 1)
       await Bun.sleep(SETTLE_MS)
-      expect(answers).toEqual([{ request: 3, value: cell }])
+      expect(answers).toEqual([{ request: 3, value: { ok: true, value: cell } }])
     } finally {
       await client.dispose()
     }
@@ -108,7 +108,7 @@ test(
 )
 
 test(
-  "an answer whose send throws goes as undefined, once",
+  "an answer whose send throws returns the delivery failure, once",
   async () => {
     const answers: Answer[] = []
     const Kernel = kernelWorkerClass()
@@ -118,7 +118,7 @@ test(
         if (message.type === KernelRequestType.ANSWER_PAGE_REQUEST) {
           // The first answer cannot be sent, as a value that does not clone cannot.
           if (refusals-- > 0) throw new DOMException("could not clone", "DataCloneError")
-          answers.push({ request: message.request, value: message.value })
+          answers.push({ request: message.request, value: message.answer })
         }
         super.postMessage(message)
       }
@@ -141,7 +141,9 @@ test(
       worker.deliver({ type: CellEventType.REQUEST, cellId: "c", installer: 1, request: 7 })
       await eventuallyLength(answers, 1)
       await Bun.sleep(SETTLE_MS)
-      expect(answers).toEqual([{ request: 7, value: undefined }])
+      expect(answers).toEqual([
+        { request: 7, value: { ok: false, error: { message: "could not clone" } } },
+      ])
     } finally {
       await client.dispose()
     }

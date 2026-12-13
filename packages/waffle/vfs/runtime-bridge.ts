@@ -57,25 +57,7 @@ export { UnsupportedFormatError }
 export const VFS_LANE_BYTES = LANE_TOTAL_BYTES
 export const VFS_SLOT_TABLE_BYTES = slotTableByteLength(MAX_OPEN_FDS_PER_PROCESS)
 
-export type VfsErrorCode =
-  | "INVALID_VFS_SETTINGS"
-  | "STORAGE_UNAVAILABLE"
-  | "WORKSPACE_BUSY"
-  | "UNSUPPORTED_FORMAT"
-  | "OWNER_LOST"
-  | "IO_ERROR"
-
-export class VfsError extends Error {
-  override readonly name = "VfsError"
-  constructor(
-    readonly code: VfsErrorCode,
-    readonly vfs: string,
-    message: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options)
-  }
-}
+export { VfsError, type VfsErrorCode } from "./runtime-error.js"
 
 /**
  * The endpoint relay a process adopts relayed slots through did not load. Without it a FIFO end or

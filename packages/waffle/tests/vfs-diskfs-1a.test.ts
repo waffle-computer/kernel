@@ -1,3 +1,5 @@
+import { runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { fileURLToPath } from "node:url"
 import { BLOCK_SIZE, Errno, VfsEngine, VfsErrnoError, type ErrnoCode } from "../vfs/index.js"
@@ -10,11 +12,9 @@ import {
   FaultingMemoryDisk,
   IndexedDbExtentDisk,
   LifecycleState,
-  MAX_RUNTIME_OPFS_HANDLES,
   NULL_PBN,
   NULL_PHYSICAL_REF,
   OpfsExtentDisk,
-  OpfsHandleBudget,
   OpfsIoWorkerEngine,
   SUPERBLOCK_HEADER_LENGTH,
   crc32,
@@ -857,6 +857,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           OpfsExtentDisk.open({
             port: ch.port1,
             dirName: "ws-ro",
+            maxHandles: 2,
             incarnation: 1,
             readOnly: true,
             create: true,
@@ -988,37 +989,24 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
 
           // Torn partial first meta slot (512 bytes) MUST NOT look empty to formatIfEmpty!
           files.set("meta", new Uint8Array(512)) // 512 zero bytes (partial torn initial write)
-          const ch2 = connectMockOpfsWorker()
-          const budget = new OpfsHandleBudget(4)
+          const budget = runtimeOpfsIoHost.owner({ limit: 4, opfsIo: testOpfsWorker })
+          const lease = await budget.open(2)
           const partialDisk = await OpfsExtentDisk.open({
-            port: ch2.port1,
+            port: lease.opfsPort,
             dirName: "test-vol",
             incarnation: 2,
             create: false,
-            maxHandles: 2,
-            handleBudget: budget,
+            maxHandles: lease.maxHandles,
           })
           expect(budget.reservedHandles).toBe(2)
-          const ch3 = new MessageChannel()
-          await expectErrno(
-            OpfsExtentDisk.open({
-              port: ch3.port1,
-              dirName: "vol2",
-              incarnation: 1,
-              maxHandles: 3,
-              handleBudget: budget,
-            }),
-            Errno.EMFILE,
-          )
-          ch3.port1.close()
-          ch3.port2.close()
+          await expectErrno(budget.open(3), Errno.EMFILE)
           await expectCorruptCode(
             DiskfsDriver.open(partialDisk, { formatIfEmpty: true }),
             "CORRUPT_DISK",
           )
           await partialDisk.close()
+          await budget.stop(false)
           expect(budget.reservedHandles).toBe(0)
-          ch2.port2.close()
 
           // Fully written older slot 0 + truncated 4095-byte newer slot 1 whose missing last byte was 0x00
           // MUST NOT reconstruct a valid CRC for slot 1; readMeta(1) must return invalid non-empty slot!
@@ -1050,7 +1038,6 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             incarnation: 4,
             create: false,
             maxHandles: 2,
-            handleBudget: new OpfsHandleBudget(MAX_RUNTIME_OPFS_HANDLES),
           })
           const readS0 = new Uint8Array(BLOCK_SIZE)
           const readS1 = new Uint8Array(BLOCK_SIZE)
@@ -1070,7 +1057,6 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             incarnation: 3,
             create: true,
             maxHandles: 2,
-            handleBudget: new OpfsHandleBudget(2),
           })
           const opfsDrv = await DiskfsDriver.open(faultDisk, { formatIfEmpty: true })
           await faultDisk.provisionExtent(1)
@@ -1270,18 +1256,18 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         expect(budgetCheck.exitCode, budgetFailure).toBe(0)
 
         // Opening and closing a volume before any explicit configuration also locks the budget.
-        const opfsUrl = new URL("../vfs/diskfs/opfs-disk.ts", import.meta.url).href
+        const opfsUrl = new URL("../vfs/worker/opfs-io-host.ts", import.meta.url).href
+        const workerUrl = new URL("./fixtures/opfs-worker.ts", import.meta.url).href
         const errnoUrl = new URL("../vfs/errno.ts", import.meta.url).href
         const lockCheck = Bun.spawnSync([
           process.execPath,
           "-e",
-          `import { OpfsExtentDisk, configureRuntimeOpfsHandleBudget } from ${JSON.stringify(opfsUrl)};
-         import { Errno, VfsErrnoError } from ${JSON.stringify(errnoUrl)};
-         const ch = new MessageChannel();
-         ch.port2.onmessage = (ev) => ch.port2.postMessage({ id: ev.data.id, ok: true });
-         const d = await OpfsExtentDisk.open({ port: ch.port1, dirName: "v", incarnation: 1, maxHandles: 4 });
-         await d.close();
-         ch.port2.close();
+          `import { runtimeOpfsIoHost, configureRuntimeOpfsHandleBudget } from ${JSON.stringify(opfsUrl)}
+         import { testOpfsWorker } from ${JSON.stringify(workerUrl)}
+         import { Errno, VfsErrnoError } from ${JSON.stringify(errnoUrl)}
+         const owner = runtimeOpfsIoHost.owner({opfsIo:testOpfsWorker})
+         await owner.open()
+         await owner.stop(false)
          try {
            configureRuntimeOpfsHandleBudget(64);
            process.exit(2);
