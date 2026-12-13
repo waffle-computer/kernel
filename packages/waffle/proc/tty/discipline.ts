@@ -571,16 +571,19 @@ export class TtyDiscipline {
     return start
   }
 
-  private tryVisualErase(start: number): boolean {
+  private eraseEchoFits(start: number): boolean {
     // A tab needs at most eight bytes, a displayed control at most six.
-    // Only measure the exact cost when the queue cannot guarantee room.
     let room = this.outputQueue.space
-    if (room < (this.canonLine.length - start) * TAB_STOP) {
-      for (let i = this.canonLine.length - 1; i >= start; i--) {
-        room -= this.eraseEchoBytes(i)
-        if (room < 0) return false
-      }
+    if (room >= (this.canonLine.length - start) * TAB_STOP) return true
+    for (let i = this.canonLine.length - 1; i >= start; i--) {
+      room -= this.eraseEchoBytes(i)
+      if (room < 0) return false
     }
+    return true
+  }
+
+  private tryVisualErase(start: number): boolean {
+    if (!this.eraseEchoFits(start)) return false
     for (let i = this.canonLine.length - 1; i >= start; i--) {
       const bytes = this.eraseEchoBytes(i)
       if (this.canonLine[i] === Ascii.TAB) {
