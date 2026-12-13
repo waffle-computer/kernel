@@ -170,3 +170,31 @@ test("the existing line cap drops a quoted byte and releases the following termi
   expect(d.readSlave(TTY_MAX_CANON_LINE)).toEqual(data(prefix + "\n"))
   expect(d.slaveReadiness().readable).toBe(false)
 })
+
+test.each([
+  { slot: TermiosCC.VINTR, signals: [Signal.SIGINT], line: "\n" },
+  { slot: TermiosCC.VQUIT, signals: [Signal.SIGQUIT], line: "\n" },
+  { slot: TermiosCC.VSUSP, signals: [Signal.SIGTSTP], line: "\n" },
+  { slot: TermiosCC.VERASE, signals: [], line: "\n" },
+  { slot: TermiosCC.VKILL, signals: [], line: "\n" },
+  { slot: TermiosCC.VEOF, signals: [], line: "A\nB\n" },
+  { slot: TermiosCC.VEOL, signals: [], line: "A\nB\n" },
+])("VLNEXT shares a key with control slot $slot", ({ slot, signals, line }) => {
+  const d = new TtyDiscipline()
+  const t = d.getTermios()
+  t.lflag &= ~ECHO
+  t.cc[slot] = t.cc[TermiosCC.VLNEXT]!
+  d.setTermiosNow(t)
+  expect(d.writeMaster(enc.encode("A" + quote + "\nB\n")).signals).toEqual(signals)
+  expect(d.readSlave(16)).toEqual(data(line))
+})
+
+test("closing the master with an accepted quote leaves no readable quote byte", () => {
+  const d = new TtyDiscipline()
+  d.writeMaster(enc.encode(quote))
+  expect(d.readMaster(2)).toEqual(data("^\b"))
+  d.onMasterClose()
+  expect(d.writeMaster(enc.encode("\n")).consumed).toBe(0)
+  expect(d.slaveReadiness()).toMatchObject({ hangup: true, nbytes: 0 })
+  expect(d.readSlave(16)).toEqual(data(""))
+})

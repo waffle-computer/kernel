@@ -19,6 +19,7 @@ import {
 } from "./table.js"
 
 const EMPTY_BYTES = new Uint8Array(0)
+const NO_SIGNAL = 0
 const UTF8_CONTINUATION_MASK = 0xc0
 const UTF8_CONTINUATION_TAG = 0x80
 /** ASCII control bytes the line discipline treats specially. */
@@ -362,7 +363,7 @@ export class TtyDiscipline {
       const step = this.tryCommitIngressByte(raw)
       if (!step.committed) break
       this.masterIngress.popByte()
-      if (step.signal !== 0) signals.push(step.signal)
+      if (step.signal !== NO_SIGNAL) signals.push(step.signal)
     }
     return signals
   }
@@ -436,29 +437,30 @@ export class TtyDiscipline {
     if (this.literalNext) {
       const committed = this.tryCanonOrdinary(input, (this.termios.lflag & TermiosLFlag.ECHO) !== 0)
       if (committed) this.literalNext = false
-      return { committed, signal: 0 }
+      return { committed, signal: NO_SIGNAL }
     }
     let b = input
-    if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0) return { committed: true, signal: 0 }
+    if (b === Ascii.CR && (iflag & TermiosIFlag.IGNCR) !== 0)
+      return { committed: true, signal: NO_SIGNAL }
     if (b === Ascii.CR && (iflag & TermiosIFlag.ICRNL) !== 0) b = Ascii.LF
     else if (b === Ascii.LF && (iflag & TermiosIFlag.INLCR) !== 0) b = Ascii.CR
 
     if ((this.termios.lflag & TermiosLFlag.ISIG) !== 0) {
       const sig = this.matchSignalByte(b)
-      if (sig !== 0) return this.tryCommitSignalByte(b, sig)
+      if (sig !== NO_SIGNAL) return this.tryCommitSignalByte(b, sig)
     }
     if (this.isCanonical) {
-      return { committed: this.tryCommitCanonByte(b), signal: 0 }
+      return { committed: this.tryCommitCanonByte(b), signal: NO_SIGNAL }
     }
-    return { committed: this.tryCommitRawByte(b, input), signal: 0 }
+    return { committed: this.tryCommitRawByte(b, input), signal: NO_SIGNAL }
   }
 
   private matchSignalByte(b: number): number {
-    if (b === POSIX_VDISABLE) return 0
+    if (b === POSIX_VDISABLE) return NO_SIGNAL
     if (b === this.termios.cc[TermiosCC.VINTR]) return Signal.SIGINT
     if (b === this.termios.cc[TermiosCC.VQUIT]) return Signal.SIGQUIT
     if (b === this.termios.cc[TermiosCC.VSUSP]) return Signal.SIGTSTP
-    return 0
+    return NO_SIGNAL
   }
 
   private tryCommitSignalByte(
@@ -466,7 +468,7 @@ export class TtyDiscipline {
     signal: number,
   ): { readonly committed: boolean; readonly signal: number } {
     const echo = (this.termios.lflag & TermiosLFlag.ECHO) !== 0
-    if (echo && !this.tryEchoByte(b, b === Ascii.LF)) return { committed: false, signal: 0 }
+    if (echo && !this.tryEchoByte(b, b === Ascii.LF)) return { committed: false, signal: NO_SIGNAL }
     if ((this.termios.lflag & TermiosLFlag.NOFLSH) === 0) {
       this.canonLine.length = 0
       this.clearReadable()
