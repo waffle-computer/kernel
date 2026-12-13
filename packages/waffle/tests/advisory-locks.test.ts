@@ -1,7 +1,13 @@
 import * as fc from "@shaulavo/standards/dist/fast-check.js"
 import { closeProcess } from "./fixtures/dispatcher-probes.js"
 import { mountDefaultEphemeral } from "./fixtures/ephemeral-mounts.js"
-import { describe, expect, test } from "bun:test"
+import { describe, expect, onTestFinished, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { nodeWorkers } from "../adapter/node-workers.js"
+import { createRuntime } from "../runtime.js"
+import { makeHostScratch } from "./support/host-tree.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { Wasi } from "../core/index.js"
 import {
@@ -597,6 +603,78 @@ describe("VfsLockManager semantics", () => {
     expect(await waiter.promise).toBe(Errno.EINTR)
   })
 })
+
+test.skipIf(process.platform !== "linux")(
+  "guest flock and POSIX locks share a Linux host inode across a Waffle bind",
+  async () => {
+    const scratch = makeHostScratch()
+    onTestFinished(scratch.remove)
+    const workers = nodeWorkers()
+    const runtime = createRuntime({ workers })
+    const guests: GuestWorkerHandle[] = []
+    try {
+      writeFileSync(join(scratch.path, "shared"), "a")
+      writeFileSync(join(scratch.path, "other"), "b")
+      const mount = await runtime.mounts.mount({
+        type: "host",
+        hostPath: scratch.path,
+        at: "/work",
+      })
+      await runtime.filesystem.mkdirp("/alias")
+      const source = await runtime.filesystem.root("/work")
+      let bind
+      try {
+        bind = await runtime.mounts.bind(source, "/alias", { readOnly: false })
+      } finally {
+        await source.close()
+      }
+
+      const owner = await launchLockWorker(runtime.filesystem.fork())
+      guests.push(owner)
+      const peer = await launchLockWorker(runtime.filesystem.fork())
+      guests.push(peer)
+      const original = await owner.open("work/shared")
+      const another = await owner.open("alias/shared")
+      const rival = await peer.open("alias/shared")
+      const unrelated = await peer.open("alias/other")
+      const exclusive = LOCK_EX | LOCK_NB
+      const record = (fd: number) => peer.lock(fd, F_SETLK, F_WRLCK, 0, 1)
+
+      expect(await owner.flock(original, exclusive)).toBe(0)
+      expect(await owner.lock(original, F_SETLK, F_WRLCK, 0, 1)).toEqual({ errno: 0 })
+      expect(await owner.flock(another, exclusive)).toBe(EAGAIN)
+      expect(await owner.lock(another, F_GETLK, F_WRLCK, 0, 1)).toMatchObject({
+        errno: 0,
+        conflict: { type: F_UNLCK },
+      })
+      expect(await peer.flock(rival, exclusive)).toBe(EAGAIN)
+      expect(await record(rival)).toEqual({ errno: EAGAIN })
+      expect(await peer.flock(unrelated, exclusive)).toBe(0)
+      expect(await record(unrelated)).toEqual({ errno: 0 })
+
+      // Closing another open of the same inode releases the process lock alone.
+      expect(await owner.close(another)).toBe(0)
+      expect(await record(rival)).toEqual({ errno: 0 })
+      expect(await peer.flock(rival, exclusive)).toBe(EAGAIN)
+      expect(await owner.close(original)).toBe(0)
+      expect(await peer.flock(rival, exclusive)).toBe(0)
+      expect(await peer.close(rival)).toBe(0)
+      expect(await peer.close(unrelated)).toBe(0)
+      for (const guest of guests) {
+        await guest.call({ op: "dispose" })
+        await runtime.filesystem.quiesce(guest.identity)
+      }
+      await runtime.mounts.unmount(bind.id)
+      await runtime.mounts.unmount(mount.id)
+    } finally {
+      for (const guest of guests) guest.terminate()
+      await runtime.dispose()
+      await workers.exited()
+    }
+    expect(workers.running).toBe(0)
+  },
+  SUBPROCESS_TEST_MS,
+)
 
 describe("runtime_fs advisory locks over the VFS WASI adapter", () => {
   test("fd_flock and fd_lock work with dup, rights, whence, negative len, invalid ops, and unlink", async () => {
