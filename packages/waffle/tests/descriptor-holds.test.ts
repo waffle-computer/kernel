@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
 import { FDFLAG_APPEND } from "../core/fd-flags.js"
-import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_WRITE } from "../core/rights.js"
+import { RIGHT_FD_READ, RIGHT_FD_SEEK, RIGHT_FD_WRITE, RIGHT_SOCK_ACCEPT } from "../core/rights.js"
 import { CooperativeOpenRecord, Iovec } from "../core/wasi/layout.js"
 import { Filestat } from "../core/wasi/filestat.js"
-import { FT_DIR, O_CREAT, O_EXCL } from "../core/wasi/preview1-flags.js"
+import { FT_DIR, LOOKUP_SYMLINK_FOLLOW, O_CREAT, O_EXCL } from "../core/wasi/preview1-flags.js"
 import { OpenAccess } from "../core/open-access.js"
 import { createSiblingVfsIdentity } from "../vfs/runtime-bridge.js"
 import { VfsOpcode } from "../vfs/transport/lane-layout.js"
@@ -26,6 +26,7 @@ const preview1 = guestModule("wasi_snapshot_preview1", [
     name: "path_open",
     parameters: ["i32", "i32", "i32", "i32", "i32", "i64", "i64", "i32", "i32"],
   },
+  { name: "sock_accept", parameters: ["i32", "i32", "i32"] },
   { name: "fd_close", parameters: ["i32"] },
   { name: "fd_renumber", parameters: ["i32", "i32"] },
   { name: "fd_write", parameters: ["i32", "i32", "i32", "i32"] },
@@ -129,6 +130,57 @@ function withFiles(run: (b: KernelLane, fd: number, replace: () => void) => void
     run(b, fd, () => expect(a.call("fd_renumber", next, fd)).toBe(0))
   })
 }
+
+test("sock_accept takes the listener and its rights from the same binding", () => {
+  withLanes((a, b) => {
+    const stream = {
+      kind: "socket" as const,
+      read: () => 0,
+      write: () => 0,
+      readiness: () => ({ readable: true, writable: true, hangup: false }),
+    }
+    const listener = b.wasi.descriptors.open(
+      { ...stream, accept: () => stream },
+      RIGHT_SOCK_ACCEPT | RIGHT_FD_READ,
+      0n,
+    )
+    const get = b.wasi.descriptors.get.bind(b.wasi.descriptors)
+    b.wasi.descriptors.get = (fd) => {
+      const entry = get(fd)
+      b.wasi.descriptors.get = get
+      expect(a.call("fd_close", listener)).toBe(0)
+      return entry
+    }
+    expect(b.call("sock_accept", listener, 0, OUT)).toBe(0)
+    const accepted = new DataView(b.memory.buffer).getUint32(OUT, true)
+    expect(get(accepted)?.rightsBase).toBe(RIGHT_FD_READ)
+  })
+})
+
+test("reopening a descriptor name keeps the file selected by the first stat", () => {
+  withFiles((b, fd, replace) => {
+    const path = `/dev/fd/${fd}`
+    new Uint8Array(b.memory.buffer, PATH).set(encoder.encode(path))
+    b.fs.writeFile("/invalidate", contents)
+    afterReply(b, VfsOpcode.FSTAT, replace)
+    expect(
+      b.call(
+        "path_open",
+        ROOT,
+        LOOKUP_SYMLINK_FOLLOW,
+        PATH,
+        path.length,
+        0,
+        fileRights,
+        0n,
+        0,
+        OUT,
+      ),
+    ).toBe(0)
+    readAtStart(b, new DataView(b.memory.buffer).getUint32(OUT, true), "abc")
+    readAtStart(b, fd, "xyz")
+  })
+})
 
 test("a replacement before the first write uses the replacement's cursor and append flag", () => {
   withFiles((b, fd, replace) => {
