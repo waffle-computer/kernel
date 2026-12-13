@@ -312,16 +312,18 @@ async function exerciseTransfer(lanes: TtyLanes) {
   )
   try {
     const reservation = await staging.reserve(target, source, described, () => true)
+    // The snapshot decides which ends the successor keeps, so reserving transfers none.
+    expect(retained.size).toBe(0)
     const alias = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, slave)
     expect(await lanes.b.run(RelayLaneOp.CLOSE, master)).toMatchObject({ errno: 0 })
     await eventually(() => lanes.releasedTerminals.length, 1)
     await lanes.owner.settled()
-    // Closing the old slot alone cannot hang up the slave while staging owns a transfer.
-    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(false)
+    // The master's last close ends it at once, as it would with no exec staged.
+    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(true)
     await reservation.populate()
     await lanes.owner.settled()
-    expect(released).toEqual([retained.get(masterId)!])
-    expect(lanes.terminals.readSlot(slot).slave.hangup).toBe(true)
+    expect(retained.has(masterId)).toBe(false)
+    expect(released).toEqual([])
     const bindings = target.bindings.filter(({ fd }) => fd === slave || fd === alias.fd)
     expect(bindings).toHaveLength(2)
     expect(bindings[0]!.reference).toBe(bindings[1]!.reference)
@@ -333,7 +335,7 @@ async function exerciseTransfer(lanes: TtyLanes) {
     expect(successor.tty.describe(slaveId).endpointId).toBe(slaveId)
     successor.tty.close(slaveId)
     await staging.discard(target)
-    expect(released).toEqual([retained.get(masterId)!, retained.get(slaveId)!])
+    expect(released).toEqual([retained.get(slaveId)!])
     await lanes.owner.settled()
     expect(lanes.terminals.readSlot(slot).live).toBe(false)
   } finally {
@@ -343,7 +345,7 @@ async function exerciseTransfer(lanes: TtyLanes) {
 }
 
 test(
-  "exact exec releases a dropped PTY transfer at populate and carries both surviving aliases",
+  "exact exec never transfers a PTY end dropped before its snapshot and carries both surviving aliases",
   () => withTtyLanes(exerciseTransfer),
   TEST_CAP_MS,
 )
@@ -462,3 +464,69 @@ test(
   () => withTtyLanes(exerciseRelayedExec),
   TEST_CAP_MS,
 )
+
+const LastAlias = { CLOSED: "closed", REPLACED: "replaced" } as const
+type LastAlias = (typeof LastAlias)[keyof typeof LastAlias]
+
+/**
+ * Lane A exported both terminal ends, then another thread closed the slave's only fd, or moved
+ * /dev/null over it, and the owner released the slave before the reservation. The snapshot no
+ * longer holds the slave, so the exec transfers only the master and never asks for the slave.
+ */
+async function exerciseLastAliasReleased(lanes: TtyLanes, change: LastAlias) {
+  for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+  const staged = execStaging(lanes)
+  const { source, target, codec, retained, released, pipes, staging } = staged
+  const table = lanes.a.wasi.descriptors
+  const pty = lanes.openPty()
+  const { master, slave } = pty
+  const described: unknown[] = []
+  const entries = [master, slave].map((fd) => ({ fd, descriptor: table.get(fd)! }))
+  exportExactExecBindings(entries, codec, lanes.pid, target.bindings, described)
+  try {
+    const replaced = change === LastAlias.REPLACED
+    if (replaced)
+      expect(table.renumber(openPath(lanes.a, "/dev/null", NULL_RIGHTS), slave)).toBe(true)
+    else expect(lanes.a.call("fd_close", slave)).toBe(0)
+    await lanes.owner.settled()
+    // The epoch no longer holds the slave, so no transfer of it could succeed.
+    expect(await lanes.retainRecordForExec(pty.slaveId)).toBeUndefined()
+
+    const reservation = await staging.reserve(target, source, described, () => true)
+    await reservation.populate()
+    const fds = target.bindings.map(({ fd }) => fd).toSorted((x, y) => x - y)
+    const kept = replaced ? [ROOT_PREOPEN, master, slave] : [ROOT_PREOPEN, master]
+    expect(fds).toEqual(kept.toSorted((x, y) => x - y))
+    if (replaced)
+      expect(resourceAt(target, slave)).toEqual({ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 })
+    const masterToken = resourceAt(target, master)
+    if (!isWorkerTtyDescriptorToken(masterToken)) throw new Error("lost the master")
+    expect(masterToken).toMatchObject({
+      endpointId: pty.masterId,
+      transferId: retained.get(pty.masterId),
+    })
+    expect(retained.has(pty.slaveId)).toBe(false)
+
+    for (const fd of replaced ? [master, slave] : [master])
+      expect(lanes.a.call("fd_close", fd)).toBe(0)
+    await lanes.owner.settled()
+    await lanes.endEpoch()
+    const successor = await lanes.admitSuccessor([masterToken.transferId!])
+    successor.tty.close(pty.masterId)
+    await staging.discard(target)
+    expect(released).toEqual([retained.get(pty.masterId)!])
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(pty.slot).live).toBe(false)
+  } finally {
+    await staging.discard(target)
+    pipes.dispose()
+  }
+}
+
+for (const change of [LastAlias.CLOSED, LastAlias.REPLACED]) {
+  test(
+    `exact exec transfers no terminal end whose last alias was ${change} before the reservation`,
+    () => withTtyLanes((lanes) => exerciseLastAliasReleased(lanes, change)),
+    TEST_CAP_MS,
+  )
+}

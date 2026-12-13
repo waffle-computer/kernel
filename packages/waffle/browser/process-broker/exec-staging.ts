@@ -118,7 +118,7 @@ export class ExecStaging {
       }
       const clones = staged.kernelFds.values()
       for (const token of described) {
-        const next = await this.successorToken(token, origin, clones, transport.pid)
+        const next = await this.successorToken(token, origin, clones, transport)
         tokens.push(next)
         if (isWorkerTtyDescriptorToken(next) && next.transferId !== undefined)
           retainedTransfers.add(next.transferId)
@@ -159,9 +159,9 @@ export class ExecStaging {
 
   /**
    * The snapshot decides membership and rights. Only stream lifetimes and cursor data come from
-   * the sender. A stream closed by a sibling no longer needs its transfer, and a terminal or
-   * device end a sibling opened meanwhile gets the successor's own reference here. A transfer
-   * taken before a failure stays recorded, so `discard` releases it once.
+   * the sender. A stream closed by a sibling no longer needs its transfer, and a terminal end the
+   * snapshot keeps, described or opened by a sibling meanwhile, gets the successor's own transfer
+   * here. A transfer taken before a failure stays recorded, so `discard` releases it once.
    */
   private async applySnapshot(
     transport: WorkerProcessTransport,
@@ -179,7 +179,8 @@ export class ExecStaging {
       let reference = resources.length
       if (typeof resource === "number") {
         reference = retained.get(resource) ?? reference
-        if (!retained.has(resource)) resources.push(tokens[resource])
+        if (!retained.has(resource))
+          resources.push(await this.keptStream(transport, source, tokens[resource]))
         retained.set(resource, reference)
       } else if (typeof resource === "object") {
         reference = minted.get(resource.description) ?? reference
@@ -207,6 +208,23 @@ export class ExecStaging {
     transport.resources = resources
   }
 
+  /** A described stream the snapshot keeps. A terminal end takes its transfer only now. */
+  private async keptStream(
+    transport: WorkerProcessTransport,
+    source: StagingSource,
+    token: unknown,
+  ): Promise<unknown> {
+    if (!isWorkerTtyDescriptorToken(token)) return token
+    const transfer = await this.retainTransfer(source, token.endpointId)
+    this.recordTransfer(transport, transfer.transferId)
+    return { ...token, transferId: transfer.transferId }
+  }
+
+  private recordTransfer(transport: WorkerProcessTransport, transferId: number): void {
+    const transfers = this.ttyTransfers.get(transport) ?? new Set<number>()
+    this.ttyTransfers.set(transport, transfers.add(transferId))
+  }
+
   /** The successor's own reference to an end the source holds but no page stream described. */
   private async endpointToken(
     transport: WorkerProcessTransport,
@@ -216,8 +234,7 @@ export class ExecStaging {
   ): Promise<unknown> {
     if (endpoint.kind === OfdResourceKind.TTY) {
       const transfer = await this.retainTransfer(source, endpoint.endpointId)
-      const transfers = this.ttyTransfers.get(transport) ?? new Set<number>()
-      this.ttyTransfers.set(transport, transfers.add(transfer.transferId))
+      this.recordTransfer(transport, transfer.transferId)
       return {
         kind: ResourceKind.TTY,
         slot: transfer.slot,
@@ -239,14 +256,15 @@ export class ExecStaging {
 
   /**
    * A kept kernel fd takes the next clone, and a kernel-backed endpoint's clone carries the
-   * successor's own ring reference the kernel took as it staged it. A pipe or TTY end the page
-   * owns gets the successor's own hold here.
+   * successor's own ring reference the kernel took as it staged it. A pipe end the page owns gets
+   * the successor's own hold here, as does an explicit exec's TTY end. An exact exec's snapshot
+   * decides which TTY ends the successor keeps, so `applySnapshot` transfers those.
    */
   private async successorToken(
     token: unknown,
     source: StagingSource,
     clones: ArrayIterator<number>,
-    pid: number,
+    transport: WorkerProcessTransport,
   ): Promise<unknown> {
     if (isFilesystemKernelFdToken(token)) {
       return {
@@ -261,10 +279,11 @@ export class ExecStaging {
       return { kind: token.kind, kernelFd: clones.next().value }
     }
     if (isWorkerTtyDescriptorToken(token)) {
+      if (transport.exactDescriptors) return untransferredTerminal(token)
       const transfer = await this.retainTransfer(source, token.endpointId)
       return { ...token, transferId: transfer.transferId }
     }
-    return this.pipes.retainSuccessor(token, pid) ?? token
+    return this.pipes.retainSuccessor(token, transport.pid) ?? token
   }
 
   private retainTransfer(source: StagingSource, endpointId: number): Promise<TtyTransferRecord> {
@@ -383,6 +402,19 @@ function checkedSourceSlot(slot: SourceSlot): SourceSlot {
 
 function isSlotNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff
+}
+
+/** A described terminal end with no transfer yet: only the page names the one it retains. */
+function untransferredTerminal(token: WorkerTtyDescriptorToken): WorkerTtyDescriptorToken {
+  return {
+    kind: token.kind,
+    slot: token.slot,
+    generation: token.generation,
+    endpointId: token.endpointId,
+    role: token.role,
+    ...(token.viaCtty ? { viaCtty: true } : {}),
+    fdflags: token.fdflags,
+  }
 }
 
 /** A description the successor keeps as a kernel slot the kernel clones for it. */
