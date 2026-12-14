@@ -256,12 +256,24 @@ async function checkControls(page: Page, label: string) {
     await page.locator("#panel-storage code").textContent(),
   )
   await page.locator("#tab-storage").press("End")
-  assert.ok(await page.locator("#panel-node").isVisible())
+  assert.ok(await page.locator("#panel-wayland").isVisible())
   assert.equal(await page.locator("#panel-storage [role=status]").textContent(), "")
-  await page.locator("#tab-node").press("Home")
+  await page.locator("#tab-wayland").press("Home")
+  assert.ok(await page.locator("#panel-quickstart").isVisible())
+  assert.equal(await page.locator(".code-tabs").count(), 1)
+  for (const tab of await page.getByRole("tab").all()) {
+    await tab.click()
+    const panel = page.locator(".code:visible")
+    assert.equal(await panel.getAttribute("id"), await tab.getAttribute("aria-controls"))
+    assert.equal(
+      await panel.locator("pre").evaluate((el) => getComputedStyle(el).whiteSpace),
+      "pre",
+    )
+    assert.deepEqual(await overflowingText(page), [], label)
+  }
   await page.locator("#tab-rust").click()
   assert.ok(await page.locator("#panel-rust").isVisible())
-  assert.ok(await page.locator("#panel-quickstart").isVisible())
+  assert.ok(await page.locator("#panel-quickstart").isHidden())
 
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", { value: undefined })
@@ -332,8 +344,14 @@ async function checkContent(page: Page, label: string) {
   await touchTargets(page, label)
   await checkLinks(page, label)
   assert.equal(await page.locator("#plate .floor").count(), 16)
-  assert.equal(await page.locator("#tty .command > div").count(), 8)
-  assert.ok(await page.getByText("Scripted trace").isVisible())
+  assert.equal(await page.locator("#tty > div").count(), 8)
+  assert.ok(await page.getByText("Demo session").isVisible())
+  assert.equal(await page.locator("#details .detail__plate svg").count(), 4)
+  assert.equal(await page.locator(".compare tbody tr").count(), 5)
+  assert.match(await page.locator(".compare__waffle").innerText(), /Waffle/)
+  assert.match(await page.locator(".measure").innerText(), /313 KB on first load/)
+  assert.match(await page.locator(".measure").innerText(), /428 KB gzip Wafflify/)
+  assert.equal(await page.locator("#links .btn").getAttribute("href"), START)
   assert.equal(await page.locator(".compare thead th").count(), 6)
   assert.ok(await page.locator(".compare thead").isVisible())
   const git = page
@@ -374,27 +392,44 @@ async function checkStill(page: Page) {
 
 async function checkMotion(page: Page) {
   const pause = page.locator("#pause")
+  await page.locator("#stage:not(.paused)").waitFor()
+  await page.locator("#plate .comet").first().waitFor({ state: "attached", timeout: HANG })
   await pause.click()
   await page.locator("#stage.paused").waitFor()
-  const frozen = await sessionState(page)
+  assert.equal(await pause.getAttribute("aria-label"), "Play animations")
   await page.locator("#details").scrollIntoViewIfNeeded()
-  assert.ok(await page.locator("#details.paused").isVisible())
+  assert.equal(await page.locator("#details .detail__plate.paused").count(), 4)
+  const frozen = await sessionState(page)
+  await page.locator("#stage").scrollIntoViewIfNeeded()
+  assert.equal(await sessionState(page), frozen)
   await pause.click()
-  await page.locator("#details:not(.paused)").waitFor()
-  await page.waitForFunction(
-    () => document.querySelector("#details")!.getAnimations({ subtree: true }).length > 0,
-    undefined,
-    { timeout: HANG },
+  assert.equal(await pause.getAttribute("aria-label"), "Pause animations")
+  await page.locator("#details").scrollIntoViewIfNeeded()
+  await page.locator("#stage.paused").waitFor()
+  const offscreen = await sessionState(page)
+  await Promise.all(
+    [
+      "#detail-D .comet",
+      "#detail-A .cube.done",
+      "#detail-B .tick.read",
+      "#detail-C .cube.wait",
+    ].map((selector) =>
+      page.locator(selector).first().waitFor({ state: "attached", timeout: HANG }),
+    ),
   )
   await page.emulateMedia({ reducedMotion: "reduce" })
-  await page.locator("#details.paused").waitFor()
+  await page.locator("#detail-D.paused").waitFor()
   assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
-  assert.equal(await sessionState(page), frozen)
+  assert.equal(await sessionState(page), offscreen)
   await page.evaluate(() => window.scrollTo(0, 0))
   await page.emulateMedia({ reducedMotion: "no-preference" })
   await page.locator("#stage:not(.paused)").waitFor()
   await page.waitForFunction(
-    () => document.querySelector("#pipes")?.textContent === "0",
+    () =>
+      document.querySelector("#tty > div:last-child")?.textContent?.includes("cat fork.py") &&
+      document.querySelector("#count")?.textContent === "2" &&
+      document.querySelector("#pipes")?.textContent === "0" &&
+      document.querySelectorAll("#plate .cube.on").length === 2,
     undefined,
     { timeout: HANG },
   )

@@ -105,7 +105,7 @@ export const embedding: readonly Example[] = [
   },
   {
     id: "vite",
-    label: "Vite",
+    label: "Vite plugin",
     file: "vite.config.ts",
     code: block(gettingStarted, "waffle()"),
     guide: `${DOCS}/guides/bundlers.md`,
@@ -119,7 +119,7 @@ export const embedding: readonly Example[] = [
   },
   {
     id: "processes",
-    label: "PTY & signals",
+    label: "Spawn & signals",
     file: "terminal.ts",
     code: terminal,
     guide: `${DOCS}/guides/terminals.md`,
@@ -135,7 +135,7 @@ export const embedding: readonly Example[] = [
 export const native: readonly Example[] = [
   {
     id: "cpp",
-    label: "C++20 / CMake",
+    label: "C / C++20",
     file: "build.sh",
     code: [block(cpp, "waffle="), block(cpp, "cmake -S")].join("\n\n"),
     guide: `${DOCS}/cpp.md`,

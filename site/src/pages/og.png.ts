@@ -1,5 +1,5 @@
 import sharp from "sharp"
-import { processBoard } from "../data/trace"
+import { processBoard } from "../scripts/home/iso"
 
 // Rasterize the same projected board as the hero. Only the static PNG ships.
 export async function GET(): Promise<Response> {
