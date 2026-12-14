@@ -53,12 +53,7 @@ const ABANDONED_RESERVATION = -1n
 // Ring storage is paged, as in Linux's pipe_buffer ring: a ring keeps its full virtual
 // capacity, but holds physical pages only for unread data. See docs/architecture.md.
 const PAGE_LIMIT = 4096
-/** A page-table entry is one 64-bit word, also read as two int32 halves (`LOW`, `HIGH`).
- * The index math is in `enum`s so bundlers inline it into reads and writes. */
-const PAGE_ENTRY_BYTES = 8
-enum PageEntry {
-  Words = 2,
-}
+const PAGE_ENTRY_BYTES = BigInt64ArrayConstructor.BYTES_PER_ELEMENT
 /** A write record: its 64-bit ticket, then its 32-bit end position. */
 const RECORD_BYTES = 16
 /** One record, in elements of the ticket (int64) and end (uint32) views. */
@@ -273,14 +268,13 @@ class PagePool {
 const KEEP = 0,
   FREE = 1,
   RETAG = 2
-/** One ring's virtual pages of one kind: payload bytes, or 16-byte write records. Each entry is
- * one 64-bit word: physical id + 1 in the low half (0 = unmapped) and the lap in the high half,
- * as wide as the cursor allows, so a reused entry never repeats a value inside the 4 GiB wrap
- * the cursors already assume. Only the ring's single producer maps an entry or retags it for
- * its next lap, before copying into it. A consumer clears an entry, by CAS on the exact entry
- * it read, only after its committed cursor passed that page's end for that lap. So a page that
- * still holds unread data, or that a paused producer may still write, is never freed; a retag
- * and a free of the same entry cannot both succeed.
+/** One ring's virtual pages for payload bytes or write records. All reads and updates use
+ * the full 64-bit entry, keeping the physical id + 1 (low half, 0 = unmapped) and lap
+ * (high half) together. The lap uses every cursor bit above the ring offset.
+ *
+ * The producer maps or retags a page before copying into it. A consumer that commits past
+ * the page's end clears only the exact entry it read. Its CAS cannot free a page that the
+ * producer has already retagged for the next lap.
  */
 class PageMap {
   private readonly pageMask: number
@@ -288,8 +282,6 @@ class PageMap {
   private readonly wrapMask: number
   constructor(
     private readonly entries: BigInt64Array,
-    /** The same entries as 32-bit halves, for the hot paths' allocation-free reads. */
-    private readonly words: Int32Array,
     private readonly hints: Int32Array,
     private readonly pool: PagePool,
     /** First writer-reserved physical id, or -1 for a delivery ring. */
@@ -304,7 +296,7 @@ class PageMap {
     this.wrapMask = counterBits === 32 ? -1 : (1 << counterBits) - 1
   }
   private id(page: number): number {
-    return atomicsLoad(this.words, page * PageEntry.Words + LOW)
+    return low(atomicsLoad(this.entries, page))
   }
   private page(position: number): number {
     return (position >>> this.unitShift) & this.pageMask
@@ -318,13 +310,12 @@ class PageMap {
   /** The physical page holding a committed unit, or -1 when this view is stale. The producer
    * may already have retagged that page for the next lap; its earlier-lap bytes stay put. */
   find(position: number): number {
-    // Two 32-bit loads can tear across a remap. The producer only reads its own stable
-    // entries, and a reader that copies from a torn view loses its consuming CAS.
-    const page = this.page(position),
-      id = this.id(page)
+    const page = this.page(position)
+    const words = splitWord(atomicsLoad(this.entries, page))
+    const id = words[LOW]!,
+      tag = words[HIGH]!
     if (!id) return -1
-    const lap = this.lap(position),
-      tag = atomicsLoad(this.words, page * PageEntry.Words + HIGH)
+    const lap = this.lap(position)
     if (tag !== lap && tag !== ((lap + 1) & this.lapMask)) return -1
     return id - 1
   }
@@ -612,11 +603,10 @@ export class Ring {
     this.recordCapacity = records(space.capacity)
     this.writer = writerSlot >= 0
     let at = offset + RING_HEADER
-    const table = (count: number): { entries: BigInt64Array; words: Int32Array } => {
-      const entries = new BigInt64ArrayConstructor(buffer, at, count),
-        words = new Int32ArrayConstructor(buffer, at, count * PageEntry.Words)
+    const table = (count: number): BigInt64Array => {
+      const entries = new BigInt64ArrayConstructor(buffer, at, count)
       at += count * PAGE_ENTRY_BYTES
-      return { entries, words }
+      return entries
     }
     const hints = (): Int32Array => {
       const view = new Int32ArrayConstructor(buffer, at, RESERVED_PAGES)
@@ -631,8 +621,7 @@ export class Ring {
     const reserved = (pool: PoolLayout) =>
       this.writer ? pool.shared + writerSlot * RESERVED_PAGES : -1
     this.bytes = new PageMap(
-      byteTable.entries,
-      byteTable.words,
+      byteTable,
       byteHints,
       space.bytePool,
       reserved(layout.bytePool),
@@ -642,8 +631,7 @@ export class Ring {
       32,
     )
     this.records = new PageMap(
-      recordTable.entries,
-      recordTable.words,
+      recordTable,
       recordHints,
       space.recordPool,
       reserved(layout.recordPool),
