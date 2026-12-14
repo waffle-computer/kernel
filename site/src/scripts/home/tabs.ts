@@ -1,135 +1,127 @@
-// Interactive API code tabs, copy-to-clipboard button, and userland filter tabs.
-// Uses hardware-accelerated transform indicators and immediate reduced-motion fallbacks.
+function copyControl(container: HTMLElement): () => void {
+  const button = container.querySelector("button")!
+  const label = button.getAttribute("aria-label")!
+  const caption = button.querySelector("span")!
+  const status = container.querySelector<HTMLElement>("[data-copy-status]")!
+  let timer: number | undefined
+  let revision = 0
+  const reset = () => {
+    revision++
+    clearTimeout(timer)
+    caption.textContent = "Copy"
+    status.textContent = ""
+    button.setAttribute("aria-label", label)
+  }
+  button.hidden = false
+  async function copy(): Promise<void> {
+    reset()
+    const pending = revision
+    const text = container.querySelector("code")!.textContent!
+    let copied = false
+    try {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    } catch {
+      // Clipboard access depends on permissions and a secure context.
+    }
+    if (pending !== revision) return
+    const result = copied ? "Copied" : "Select code"
+    caption.textContent = result
+    button.setAttribute("aria-label", result)
+    status.textContent = copied ? "Copied to clipboard." : "Select the code and copy it manually."
+    timer = window.setTimeout(reset, 2500)
+  }
+  button.addEventListener("click", () => void copy())
+  return reset
+}
 
-function positionIndicator(list: HTMLElement, indicator: HTMLElement, active: HTMLElement): void {
-  indicator.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`
-  indicator.style.width = `${active.offsetWidth}px`
-  indicator.style.height = `${active.offsetHeight}px`
-  indicator.style.opacity = "1"
-  void list
+function startGroup(shell: HTMLElement): void {
+  const list = shell.querySelector<HTMLElement>(".code-tabs")!
+  const indicator = list.querySelector<HTMLElement>(".code-tabs__ind")!
+  const tabs = Array.from(list.querySelectorAll("button"))
+  const panels = Array.from(shell.querySelectorAll<HTMLElement>(".code"))
+  const reset = panels.map(copyControl)
+  let selected = 0
+  const position = (animate = false) => {
+    const tab = tabs[selected]!
+    const previous = indicator.style.transform
+    const transform = `translate(${tab.offsetLeft}px,${tab.offsetTop}px)`
+    indicator.style.transform = transform
+    indicator.style.width = `${tab.offsetWidth}px`
+    indicator.style.height = `${tab.offsetHeight}px`
+    for (const effect of indicator.getAnimations()) effect.cancel()
+    if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    indicator.animate([{ transform: previous }, { transform }], {
+      duration: 180,
+      easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+    })
+  }
+  const select = (next: number, animate = false) => {
+    reset[selected]!()
+    selected = next
+    for (const [index, tab] of tabs.entries()) {
+      const active = index === selected
+      tab.setAttribute("aria-selected", String(active))
+      tab.tabIndex = active ? 0 : -1
+      panels[index]!.hidden = !active
+    }
+    position(animate)
+  }
+  for (const [index, tab] of tabs.entries()) {
+    const panel = panels[index]!
+    panel.setAttribute("role", "tabpanel")
+    panel.setAttribute("aria-labelledby", tab.id)
+    tab.addEventListener("click", (event) => select(index, event.detail > 0))
+    tab.addEventListener("keydown", (event) => {
+      const next = adjacent(event.key, index, tabs.length)
+      if (next === undefined) return
+      event.preventDefault()
+      select(next)
+      tabs[next]!.focus()
+    })
+  }
+  list.hidden = false
+  select(0)
+  window.addEventListener("resize", () => position())
+  void document.fonts.ready.then(() => position())
+}
+
+function adjacent(key: string, index: number, length: number): number | undefined {
+  if (key === "Home") return 0
+  if (key === "End") return length - 1
+  if (key === "ArrowRight") return (index + 1) % length
+  if (key === "ArrowLeft") return (index + length - 1) % length
+  return undefined
 }
 
 export function startTabs(): void {
-  const tablist = document.querySelector<HTMLElement>("[data-code-tabs]")
-  const indicator = document.querySelector<HTMLElement>("[data-tab-indicator]")
-  if (!tablist || !indicator) return
+  for (const shell of document.querySelectorAll<HTMLElement>(".code-shell")) startGroup(shell)
+  copyControl(document.querySelector<HTMLElement>(".api__install")!)
+}
 
-  const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
-  const panels = Array.from(document.querySelectorAll<HTMLElement>("[data-code-panel]"))
-  const fileLabel = document.querySelector<HTMLElement>("[data-code-file]")
-  const copyButton = document.querySelector<HTMLButtonElement>("[data-copy-code]")
-  const copyStatus = document.querySelector<HTMLElement>("[data-copy-status]")
-
-  const select = (target: HTMLButtonElement, immediate = false) => {
-    const id = target.dataset.tab ?? ""
-    const file = target.dataset.file ?? "app.ts"
-    for (const tab of tabs) {
-      const selected = tab === target
-      tab.setAttribute("aria-selected", String(selected))
-      tab.tabIndex = selected ? 0 : -1
-    }
-    for (const panel of panels) {
-      panel.hidden = panel.dataset.codePanel !== id
-    }
-    if (fileLabel) fileLabel.textContent = file
-    if (immediate) indicator.style.transition = "none"
-    positionIndicator(tablist, indicator, target)
-    if (immediate) {
-      indicator.getBoundingClientRect()
-      indicator.style.transition = ""
-    }
+function applyFilter(
+  buttons: NodeListOf<HTMLButtonElement>,
+  rows: NodeListOf<HTMLElement>,
+  count: HTMLElement,
+  active: HTMLButtonElement,
+): void {
+  const filter = active.dataset.filter
+  for (const item of buttons) item.setAttribute("aria-pressed", String(active === item))
+  let shown = 0
+  for (const row of rows) {
+    row.hidden = Boolean(filter) && row.dataset.group !== filter
+    if (!row.hidden) shown++
   }
-
-  for (const tab of tabs) {
-    tab.addEventListener("click", () => select(tab))
-    tab.addEventListener("keydown", (event) => {
-      const index = tabs.indexOf(tab)
-      if (index < 0) return
-      let next = -1
-      if (event.key === "ArrowRight") next = (index + 1) % tabs.length
-      else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length
-      else if (event.key === "Home") next = 0
-      else if (event.key === "End") next = tabs.length - 1
-      if (next < 0) return
-      event.preventDefault()
-      const target = tabs[next]
-      if (!target) return
-      select(target)
-      target.focus()
-    })
-  }
-
-  const initial = tabs.find((tab) => tab.getAttribute("aria-selected") === "true") ?? tabs[0]
-  if (initial) select(initial, true)
-
-  window.addEventListener("resize", () => {
-    const current = tabs.find((tab) => tab.getAttribute("aria-selected") === "true")
-    if (current) positionIndicator(tablist, indicator, current)
-  })
-
-  if (copyButton) {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const setStatus = (
-      state: "true" | "failed",
-      label: string,
-      announcement: string,
-      ms: number,
-    ) => {
-      copyButton.dataset.copied = state
-      copyButton.setAttribute("aria-label", label)
-      if (copyStatus) copyStatus.textContent = announcement
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(() => {
-        delete copyButton.dataset.copied
-        copyButton.setAttribute("aria-label", "Copy code")
-        if (copyStatus) copyStatus.textContent = ""
-      }, ms)
-    }
-    copyButton.addEventListener("click", async () => {
-      const visible = panels.find((panel) => !panel.hidden)
-      const text = visible?.querySelector("pre")?.textContent ?? ""
-      if (!text) return
-      try {
-        await navigator.clipboard.writeText(text)
-        setStatus("true", "Copied code", "Code copied to clipboard.", 1800)
-      } catch {
-        setStatus(
-          "failed",
-          "Clipboard unavailable; select the code manually",
-          "Clipboard unavailable. Select the code block to copy manually.",
-          3000,
-        )
-      }
-    })
-  }
+  count.textContent = `${shown} of ${rows.length} entries`
 }
 
 export function startUserlandFilter(): void {
-  const bar = document.querySelector<HTMLElement>("[data-bom-filters]")
-  const bom = document.getElementById("bom")
-  if (!bar || !bom) return
-
-  const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>("button[data-filter]"))
-  const rows = Array.from(bom.querySelectorAll<HTMLLIElement>("li[data-group]"))
-  const countNode = document.querySelector<HTMLElement>("[data-bom-count]")
-
-  const apply = (group: string) => {
-    let shown = 0
-    for (const button of buttons) {
-      const active = button.dataset.filter === group
-      button.setAttribute("aria-pressed", String(active))
-    }
-    for (const row of rows) {
-      const match = group === "all" || row.dataset.group === group
-      row.hidden = !match
-      if (match) shown += 1
-    }
-    const highlight = bom.querySelector<HTMLElement>(".bom__hl")
-    if (highlight) highlight.style.opacity = "0"
-    if (countNode) countNode.textContent = `${shown} packages`
-  }
-
+  const filters = document.querySelector<HTMLElement>(".filters")!
+  const buttons = filters.querySelectorAll("button")
+  const rows = document.querySelectorAll<HTMLElement>("#bom li")
+  const count = document.querySelector<HTMLElement>("[data-bom-count]")!
+  filters.hidden = false
   for (const button of buttons) {
-    button.addEventListener("click", () => apply(button.dataset.filter ?? "all"))
+    button.addEventListener("click", () => applyFilter(buttons, rows, count, button))
   }
 }

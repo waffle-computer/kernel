@@ -9,22 +9,15 @@ candidate build.
 
 ## Architecture
 
-The site has two pages. `/` is the process-table design (2026-11-16), and `404.html` is served
-with a 404 status for any missing URL (`not_found_handling: "404-page"` in `wrangler.jsonc`).
+Astro builds the home and error pages and a social card.
 
-- `src/layouts/Page.astro` is the head for `/` and the 404 page: title, description, canonical,
-  `theme-color`, the font rules and the first-screen font preloads. It imports
-  `src/styles/main.css`, which holds every style of the new design.
-- `src/pages/index.astro` and `src/components/Home.astro` render `/` as static HTML. The code
-  sample is the `createRuntime` example read from `docs/getting-started.md` and highlighted at
-  build time; the heading's line count is computed from it, so neither can drift.
-- `src/scripts/home/` draws and runs the page: `iso.ts` builds the isometric SVG waffles,
-  `board.ts` changes them (blocks, tags, pipes, file marks, the comet), `session.ts` runs the
-  scripted hero session and keeps the terminal at eight rows, `details.ts` loops the four "How
-  it works" drawings, `parts.ts` slides the parts-list highlight, and `gate.ts` holds every loop
-  while the visitor pauses it, its section is off screen or the tab is hidden. With reduced
-  motion, the session and details show one still frame.
-- `src/pages/404.astro` is the designed not-found page.
+- `src/layouts/Page.astro` supplies the head, canonical URLs, font rules and styles.
+- `src/components/Home.astro` renders the page from `src/data/`. Examples use guide
+  extracts and source strings. The smoke check compiles the rendered TypeScript against
+  the workspace, so install at the repository root before running it.
+- `src/scripts/home/iso.ts` projects SVG at build time for the page and `og.png`.
+  The browser highlights commands and processes, and controls the tabs, menu and catalog.
+  One motion button pauses both sections. Each section stops when out of view.
 - Fonts live in `src/assets/` as instanced Latin subsets (sources and sizes in
   `docs/bun-patches.md`): `bricolage-grotesque-text.woff2`,
   `bricolage-grotesque-display.woff2`, `martian-mono.woff2` and the inlined
@@ -59,26 +52,16 @@ server and prints its pid; stop it with `bun run preview stop` from `site/` when
 
 ## Browser smoke check
 
-With the production build served on port 4323, run the smoke check in all three engines. The
-preview server runs outside the job, so the browser job passes `--net host` instead of the
-heavy runner's loopback-only default:
+After the production build, run all three engines against an automatically managed preview.
 
 ```sh
-PLAYWRIGHT_BROWSERS_PATH=/work/cache/ms-playwright \
-SITE_URL=http://127.0.0.1:4323/ ENGINES=chromium,firefox,webkit \
-bun /work/heavy-runner/current/run.js --host local --class browser --net host waffle-site-smoke -- bun scripts/smoke.ts
+PLAYWRIGHT_BROWSERS_PATH=/work/cache/ms-playwright ENGINES=chromium,firefox,webkit \
+bun /work/heavy-runner/current/run.js --class browser waffle-site-smoke -- bun run smoke
 ```
 
-It checks phone, tablet and desktop sizes, plus a reduced-motion phone, on two pages:
-
-- `/`: no browser errors, failed requests or requests to another origin; the drawing has
-  sixteen slots; a block rises; the pause button and scrolling away both freeze the session
-  and the detail loops resume on screen; the terminal holds eight full rows; reduced motion runs
-  no animations; no text spills sideways; every link has a target; footer links are at least
-  44 px tall; on desktop, the skip link is the first tab stop and
-  every stop shows an outline that nothing clips or covers.
-- `/no-such-page/`: a 404 status with the designed page. `astro preview` serves `404.html` with
-  that status, like the Workers `404-page` handling.
+The checks cover the static fallback, presentation at 320 through 1440 pixels, motion
+changes, keyboard navigation, copy feedback, source links, package filtering and the
+designed 404 page. The smoke runner owns its preview unless SITE_URL is set.
 
 Run new or changed checks two or three times before merging to catch races.
 

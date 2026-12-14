@@ -1,57 +1,58 @@
-// A gate that animation loops wait on. It is open only while nothing closes it: the visitor's
-// pause, the section scrolling out of view, or the tab being hidden. A closed gate costs no timers.
+import { stopEffects } from "./board"
 
-export class Gate {
-  #closed = new Set<string>()
-  #waiters: (() => void)[] = []
-  #listeners: ((open: boolean) => void)[] = []
+const reduced = matchMedia("(prefers-reduced-motion: reduce)")
+const gates = new Set<Gate>()
+let paused = false
 
-  get open(): boolean {
-    return this.#closed.size === 0
-  }
+class Gate {
+  visible = false
+  timer?: number
+  constructor(
+    readonly root: HTMLElement,
+    readonly advance: () => void,
+  ) {}
 
-  set(reason: string, closed: boolean): void {
-    const was = this.open
-    if (closed) this.#closed.add(reason)
-    else this.#closed.delete(reason)
-    if (was === this.open) return
-    for (const listener of this.#listeners) listener(this.open)
-    if (this.open) this.#release()
-  }
-
-  onChange(listener: (open: boolean) => void): void {
-    this.#listeners.push(listener)
-  }
-
-  /** Resolves at once while open, otherwise when the gate next opens. */
-  wait(): Promise<void> {
-    if (this.open) return Promise.resolve()
-    return new Promise((resolve) => this.#waiters.push(resolve))
-  }
-
-  /** Waits `ms`, then for the gate. */
-  async sleep(ms: number): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, ms))
-    await this.wait()
-  }
-
-  #release(): void {
-    const waiters = this.#waiters
-    this.#waiters = []
-    for (const resolve of waiters) resolve()
+  sync(): void {
+    const stopped = paused || reduced.matches || document.hidden || !this.visible
+    this.root.classList.toggle("paused", stopped)
+    if (stopped && this.timer === undefined) return
+    if (stopped) {
+      window.clearInterval(this.timer)
+      this.timer = undefined
+      stopEffects(this.root)
+      return
+    }
+    this.timer ??= window.setInterval(this.advance, 3200)
   }
 }
 
-/** Closes the gate while `element` is off screen or the tab is hidden. */
-export function gateOnView(gate: Gate, element: Element, threshold: number): void {
-  // Closed until the observer's first report, which arrives within a frame.
-  gate.set("offscreen", true)
+export function gateOnView(root: HTMLElement, threshold: number, advance: () => void): void {
+  const gate = new Gate(root, advance)
+  gates.add(gate)
   const observer = new IntersectionObserver(
-    ([entry]) => gate.set("offscreen", !entry?.isIntersecting),
+    (entries) => {
+      const entry = entries.at(-1)
+      if (!entry) return
+      gate.visible = entry.isIntersecting && entry.intersectionRatio >= threshold
+      gate.sync()
+    },
     { threshold },
   )
-  observer.observe(element)
-  const sync = () => gate.set("hidden", document.hidden)
+  observer.observe(root)
+}
+
+export function bindMotion(button: HTMLButtonElement): void {
+  const sync = () => {
+    button.hidden = reduced.matches
+    button.setAttribute("aria-label", paused ? "Play animations" : "Pause animations")
+    button.classList.toggle("playing", !paused)
+    for (const gate of gates) gate.sync()
+  }
+  button.addEventListener("click", () => {
+    paused = !paused
+    sync()
+  })
   document.addEventListener("visibilitychange", sync)
+  reduced.addEventListener("change", sync)
   sync()
 }

@@ -2,17 +2,24 @@
 // Everything here builds SVG markup from geometry; `board.ts` changes a drawing once it is in the
 // page. Ids are `${key}${kind}${i}${j}`, so several drawings can share one document.
 
-export type Point = readonly [number, number]
-export type Cell = readonly [number, number]
+type Point = readonly [number, number]
+type Cell = readonly [number, number]
+export interface Block {
+  cell: Cell
+  label: string
+  shell?: boolean
+  pipe?: boolean
+  frame?: number
+}
 
 const COS = Math.cos(Math.PI / 6)
 const SIN = 0.5
 const THICK = 0.4
-export const INSET = 0.15
+const INSET = 0.15
 const DEPTH = 0.28
-export const CUBE = 0.46
+const CUBE = 0.46
 
-export interface SheetOptions {
+interface SheetOptions {
   key: string
   cols: number
   rows: number
@@ -24,7 +31,7 @@ export interface SheetOptions {
 }
 
 /** Projection and bounds for a waffle of `cols` by `rows` pockets. */
-export interface Sheet {
+interface Sheet {
   readonly key: string
   readonly cols: number
   readonly rows: number
@@ -33,14 +40,12 @@ export interface Sheet {
   readonly height: number
   readonly tagScale: number
   readonly pt: (x: number, y: number, z?: number) => Point
-  /** Stagger for the ink-in animation, advanced by each inked stroke. */
-  delay: number
 }
 
 type Extra = (sheet: Sheet) => string
 
-export const fix = (value: number): string => value.toFixed(1)
-export const join = (points: readonly Point[]): string =>
+const fix = (value: number): string => value.toFixed(1)
+const join = (points: readonly Point[]): string =>
   points.map(([x, y]) => `${fix(x)},${fix(y)}`).join(" ")
 const ends = (a: Point, b: Point): string =>
   `x1="${fix(a[0])}" y1="${fix(a[1])}" x2="${fix(b[0])}" y2="${fix(b[1])}"`
@@ -54,12 +59,7 @@ export function sheet(options: SheetOptions): Sheet {
   ]
   const width = 2 * side + (cols + rows) * COS * unit
   const height = top + (cols + rows) * SIN * unit + THICK * unit + bottom
-  return { key, cols, rows, unit, pt, width, height, tagScale, delay: 0 }
-}
-
-function ink(s: Sheet, tag: string, attrs: string, cls: string): string {
-  s.delay += 16
-  return `<${tag} ${attrs} class="${cls} ink" pathLength="1" style="--d:${s.delay}"/>`
+  return { key, cols, rows, unit, pt, width, height, tagScale }
 }
 
 function plate(s: Sheet): string {
@@ -74,9 +74,9 @@ function plate(s: Sheet): string {
   ]
   const face = [pt(0, 0), pt(cols, 0), pt(cols, rows), pt(0, rows)]
   return (
-    ink(s, "polygon", `points="${join(sides)}"`, "st side") +
-    ink(s, "polygon", `points="${join(face)}"`, "st top") +
-    ink(s, "line", ends(pt(cols, rows), pt(cols, rows, -THICK)), "st")
+    `<polygon points="${join(sides)}" class="st side"/>` +
+    `<polygon points="${join(face)}" class="st top"/>` +
+    `<line ${ends(pt(cols, rows), pt(cols, rows, -THICK))} class="st"/>`
   )
 }
 
@@ -95,14 +95,21 @@ function pocket(s: Sheet, i: number, j: number): string {
   return (
     `<clipPath id="${id}"><polygon points="${join(rim)}"/></clipPath>` +
     `<polygon points="${join(floor)}" class="floor" clip-path="url(#${id})"/>` +
-    ink(s, "polygon", `points="${join(floor)}" clip-path="url(#${id})"`, "st thin") +
-    ink(s, "line", `${ends(rim[0]!, floor[0]!)} clip-path="url(#${id})"`, "st thin") +
-    ink(s, "polygon", `points="${join(rim)}"`, "st thin")
+    `<polygon points="${join(floor)}" clip-path="url(#${id})" class="st thin"/>` +
+    `<line ${ends(rim[0]!, floor[0]!)} clip-path="url(#${id})" class="st thin"/>` +
+    `<polygon points="${join(rim)}" class="st thin"/>`
   )
 }
 
+function state(kind: string, block: Block): string {
+  const active = block.frame === undefined || block.frame === 0
+  const frame = block.frame === undefined ? "" : ` data-frame="${block.frame}"`
+  return `class="${kind}${block.shell ? " shell" : ""}${active ? " on" : ""}"${frame}`
+}
+
 /** A block the size of its pocket. Its body slides vertically behind a clip that follows the pocket's front rim. */
-function cube(s: Sheet, i: number, j: number): string {
+function cube(s: Sheet, i: number, j: number, block?: Block): string {
+  if (!block) return ""
   const lo = INSET
   const hi = 1 - INSET
   const p = (x: number, y: number, z: number): Point => s.pt(i + x, j + y, z)
@@ -117,40 +124,44 @@ function cube(s: Sheet, i: number, j: number): string {
     [left[0] - 2, left[1] - 400],
   ]
   const id = `${s.key}r${i}${j}`
-  const sink = fix((CUBE + DEPTH) * s.unit)
   const faceRight = [p(hi, lo, CUBE), p(hi, hi, CUBE), p(hi, hi, 0), p(hi, lo, 0)]
   const faceLeft = [p(lo, hi, CUBE), p(hi, hi, CUBE), p(hi, hi, 0), p(lo, hi, 0)]
   const faceTop = [p(lo, lo, CUBE), p(hi, lo, CUBE), p(hi, hi, CUBE), p(lo, hi, CUBE)]
   return (
     `<clipPath id="${id}"><polygon points="${join(rim)}"/></clipPath>` +
-    `<g class="cube" id="${s.key}c${i}${j}"><g clip-path="url(#${id})"><g class="body" style="--sink:${sink}px">` +
+    `<g ${state("cube", block)} id="${s.key}c${i}${j}"><g clip-path="url(#${id})"><g class="body">` +
     `<polygon class="fr" points="${join(faceRight)}"/>` +
     `<polygon class="fl" points="${join(faceLeft)}"/>` +
-    `<polygon class="ft" points="${join(faceTop)}"/></g></g></g>`
+    `<polygon class="ft" points="${join(faceTop)}"/>${block.shell ? promptGlyph(s, block.cell) : ""}</g></g></g>`
   )
 }
 
-function pipe(s: Sheet, i: number, j: number): string {
+function pipe(s: Sheet, block: Block): string {
+  const [i, j] = block.cell
   const line = ends(s.pt(i + 0.5, j + 0.5, CUBE), s.pt(i + 1.5, j + 0.5, CUBE))
-  return `<g class="pipe" id="${s.key}p${i}${j}"><line class="under" ${line}/><line class="dots" ${line}/></g>`
+  return `<g ${state("pipe", block)}><line class="under" ${line}/><line class="dots" ${line}/></g>`
 }
 
-function tag(s: Sheet, i: number, j: number): string {
+function tag(s: Sheet, block: Block): string {
+  const [i, j] = block.cell
   const [cx, cy] = s.pt(i + 0.5, j + 0.5, CUBE)
   const k = s.tagScale
+  const width = block.label.length * 7.8 + 16
+  const stem = block.shell ? 36 : 17
   return (
-    `<g class="tag" id="${s.key}t${i}${j}" transform="translate(${fix(cx)},${fix(cy - 12 * k)})">` +
-    `<line x1="0" y1="0" x2="0" y2="${12 * k}"/><rect y="${-20 * k}" height="${20 * k}" rx="${10 * k}"/>` +
-    `<text y="${-6 * k}" text-anchor="middle" style="font-size:${11.5 * k}px"></text></g>`
+    `<g ${state("tag", block)} transform="translate(${fix(cx)},${fix(cy - stem)})">` +
+    `<line x1="0" y1="0" x2="0" y2="${stem}"/><g class="badge" style="--scale:${k}">` +
+    `<rect x="${-width / 2}" y="-21" width="${width}" height="22" rx="5"/>` +
+    `<text y="-6" text-anchor="middle">${block.label}</text></g></g>`
   )
 }
 
 /** File marks on the plate's front face: the filesystem sits under every pocket. */
-export function ticks(s: Sheet, count: number, from: number, step: number): string {
+function ticks(s: Sheet, count: number, from: number, step: number): string {
   const marks = Array.from({ length: count }, (_, n) => {
     const x = from + n * step
     const line = ends(s.pt(x, s.rows, -0.09), s.pt(x, s.rows, -0.31))
-    return `<line class="tick" style="--n:${n}" ${line}/>`
+    return `<line class="tick${n % 3 === 0 ? "" : " on"}" ${line}/>`
   })
   return `<g id="${s.key}ticks">${marks.join("")}</g>`
 }
@@ -163,21 +174,17 @@ function diagonal(s: Sheet, sum: number): Cell[] {
 }
 
 /** Back-to-front, so a block always covers what is behind it. Effects, pipes and tags sit on top. */
-export function waffle(s: Sheet, extra: Extra = () => ""): string {
-  let parts = [plate(s)]
-  let cells: Cell[] = []
+export function waffle(s: Sheet, blocks: readonly Block[], extra: Extra = () => ""): string {
+  const parts = [plate(s)]
   for (let sum = 0; sum <= s.cols + s.rows - 2; sum++) {
-    const row = diagonal(s, sum)
-    parts.push(row.map(([i, j]) => pocket(s, i, j) + cube(s, i, j)).join(""))
-    cells = cells.concat(row)
+    for (const [i, j] of diagonal(s, sum)) {
+      const block = blocks.find(({ cell }) => cell[0] === i && cell[1] === j)
+      parts.push(pocket(s, i, j), cube(s, i, j, block))
+    }
   }
-  const bridges = cells.filter(([i]) => i < s.cols - 1).map(([i, j]) => pipe(s, i, j))
-  parts = parts.concat(
-    extra(s),
-    `<g id="${s.key}fx"></g>`,
-    bridges.join(""),
-    cells.map(([i, j]) => tag(s, i, j)).join(""),
-  )
+  parts.push(extra(s))
+  for (const block of blocks) if (block.pipe) parts.push(pipe(s, block))
+  for (const block of blocks) parts.push(tag(s, block))
   const box = `0 0 ${s.width.toFixed(0)} ${s.height.toFixed(0)}`
   return `<svg viewBox="${box}" aria-hidden="true">${parts.join("")}</svg>`
 }
@@ -206,7 +213,7 @@ export function heroNotes(s: Sheet): string {
 }
 
 /** Upright points for the prompt glyph drawn on a block's top face. */
-export function promptGlyph(s: Sheet, cell: Cell): string {
+function promptGlyph(s: Sheet, cell: Cell): string {
   const [x, y] = s.pt(cell[0] + 0.5, cell[1] + 0.5, CUBE)
   const chevron: Point[] = [
     [x - 13, y - 7],
@@ -217,39 +224,4 @@ export function promptGlyph(s: Sheet, cell: Cell): string {
     `<polyline class="glyph" points="${join(chevron)}"/>` +
     `<line class="glyph caret" ${ends([x + 1, y + 7], [x + 13, y + 7])}/>`
   )
-}
-
-/** Detail C: the pipe as a ring buffer, five slots on a rail between the writer and the reader. */
-export function ringBuffer(s: Sheet): string {
-  const a = s.pt(1 - INSET, 0.5, CUBE)
-  const b = s.pt(2 + INSET, 0.5, CUBE)
-  const at = (t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-  const slots = [0.1, 0.3, 0.5, 0.7, 0.9].map((t) => {
-    const [cx, cy] = at(t)
-    return `<circle class="slot" cx="${fix(cx)}" cy="${fix(cy)}" r="4.6"/>`
-  })
-  return `<g id="cbuffer"><line class="rail" ${ends(a, b)}/>${slots.join("")}</g>`
-}
-
-/** Detail D: the loopback route between the server's pocket and the preview's. */
-export const wirePoints = (s: Sheet): Point[] => [
-  s.pt(0.5, 1.16),
-  s.pt(0.5, 1),
-  s.pt(1.5, 1),
-  s.pt(1.5, 0.84),
-]
-
-export const wire = (s: Sheet): string => `<polyline class="wire" points="${join(wirePoints(s))}"/>`
-
-/** Out of one block's pocket, along the ridges, into the target pocket. */
-export function route(s: Sheet, from: Cell, to: Cell): Point[] {
-  const [ai, aj] = from
-  const [bi, bj] = to
-  const ridge = bj > aj ? bj : aj + 1
-  return [
-    s.pt(ai + 1, aj + 0.5),
-    s.pt(ai + 1, ridge),
-    s.pt(bi + 0.5, ridge),
-    s.pt(bi + 0.5, bj + 0.5),
-  ]
 }

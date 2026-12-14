@@ -1,0 +1,233 @@
+.hero {
+  min-height: calc(100svh - 72px);
+  padding-block: 32px 40px;
+}
+.hero__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas: "copy draw" "term draw";
+  align-items: center;
+  gap: 32px 24px;
+}
+.hero__copy {
+  grid-area: copy;
+}
+h1 {
+  font-size: clamp(42px, 4.7vw, 68px);
+  line-height: 0.99;
+  letter-spacing: -0.01em;
+}
+h1 em {
+  font-style: normal;
+  color: var(--butter);
+}
+.hero__lead {
+  margin-top: 22px;
+  max-width: 31em;
+  font-size: clamp(17px, 1.36vw, 20px);
+  line-height: 1.48;
+}
+.hero__lead strong {
+  font-weight: 550;
+  color: var(--text);
+}
+.hero__actions {
+  flex-wrap: wrap;
+  margin-top: 26px;
+}
+.term {
+  grid-area: term;
+}
+.term__bar,
+.fig,
+.code__bar,
+.catalog-head,
+.controls,
+.footer__brand,
+.api__install {
+  justify-content: space-between;
+}
+.term__bar,
+.code__bar {
+  border-bottom: 1px solid var(--rule);
+  padding: 0 18px;
+  color: var(--text-2);
+  min-height: 44px;
+}
+.term__bar b {
+  color: var(--mint);
+  font-weight: 500;
+}
+#tty {
+  padding: 14px 0;
+  font: 400 13px/23px var(--mono);
+  color: var(--text-2);
+}
+.command {
+  padding-inline: 16px;
+  border-left: 2px solid transparent;
+}
+.command.on {
+  color: var(--text);
+  background: #ffc53d0c;
+  border-color: var(--butter);
+}
+.command span {
+  color: var(--mint);
+}
+.output {
+  color: var(--butter);
+  padding-left: 2ch;
+  min-height: 1lh;
+}
+.draw {
+  grid-area: draw;
+  position: relative;
+}
+.fig {
+  color: var(--text-2);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+#plate {
+  margin-block: 14px 32px;
+  background: radial-gradient(#ffffff16 1px, transparent 1px) center/19px 19px;
+}
+.draw svg,
+.detail .detail__plate {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.st {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.thin {
+  stroke-width: 1.2;
+  stroke: #929aa9;
+}
+.top {
+  fill: #191c23;
+}
+.side {
+  fill: #11141a;
+}
+.floor {
+  fill: #080a0e;
+}
+.cube:not(.on),
+.tag:not(.on),
+.pipe:not(.on) {
+  display: none;
+}
+.cube polygon {
+  stroke: #251d10;
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+.ft,
+.tag rect {
+  fill: var(--butter);
+}
+.fl {
+  fill: #c58812;
+}
+.fr {
+  fill: #edae29;
+}
+.shell .ft {
+  fill: var(--mint);
+}
+.shell .fl {
+  fill: #279772;
+}
+.shell .fr {
+  fill: #3bc391;
+}
+.glyph {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.badge {
+  transform: scale(var(--scale));
+}
+.tag rect {
+  fill: var(--panel);
+  stroke: var(--butter);
+  stroke-width: 1;
+}
+.tag.shell rect {
+  stroke: var(--mint);
+}
+.tag text {
+  font: 500 11.5px var(--mono);
+  fill: var(--butter);
+}
+.tag.shell text {
+  fill: var(--mint);
+}
+.tag line {
+  stroke: var(--line);
+  stroke-width: 1.2;
+}
+.pipe .under {
+  stroke: var(--butter);
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+.pipe .dots {
+  stroke: var(--ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 9;
+}
+.tick {
+  stroke: #3c4149;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.tick.on {
+  stroke: var(--butter);
+}
+.note text {
+  font: 500 12px var(--mono);
+  fill: var(--text-2);
+  letter-spacing: 0.06em;
+}
+.gauges {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-block: 1px solid var(--rule);
+  padding: 16px 0;
+}
+.gauges div {
+  text-align: center;
+  border-left: 1px solid var(--rule);
+}
+.gauges div:first-child {
+  border: 0;
+}
+.gauges dt,
+.group,
+.license,
+.metrics dd,
+.package {
+  font: 400 12px/1.5 var(--mono);
+}
+.gauges dt {
+  color: var(--text-2);
+}
+.gauges dd {
+  margin-top: 4px;
+  font-size: 23px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--butter);
+}

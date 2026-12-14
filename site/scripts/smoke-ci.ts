@@ -3,6 +3,7 @@
 // passes, fails or this process is interrupted.
 //
 //   bun run build && ENGINES=chromium bun scripts/smoke-ci.ts
+import { stripVTControlCharacters } from "node:util"
 import { createServer } from "node:net"
 import { join, resolve } from "node:path"
 import { startOwned, type OwnedCommand } from "../../packages/waffle/scripts/owned-command.ts"
@@ -20,7 +21,6 @@ const SIGINT = "SIGINT"
 const SIGTERM = "SIGTERM"
 /** Astro prints the address it bound; it may differ from the requested port if that was taken. */
 const LISTENING = new RegExp(`http://${host.replaceAll(".", "\\.")}:(\\d+)/`)
-const ANSI = /\x1b\[[0-9;]*m/g
 
 function freePort(): Promise<number> {
   return new Promise((done, fail) => {
@@ -51,7 +51,7 @@ function listeningAddress() {
   let seen = ""
   const onChunk = (stream: NodeJS.WriteStream) => (chunk: Uint8Array) => {
     stream.write(chunk)
-    seen += decoder.decode(chunk, { stream: true }).replace(ANSI, "")
+    seen += stripVTControlCharacters(decoder.decode(chunk, { stream: true }))
     const match = LISTENING.exec(seen)
     if (match) found.resolve(`http://${host}:${match[1]}/`)
   }

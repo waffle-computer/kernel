@@ -1,0 +1,22 @@
+---
+interface Props {
+  label: string
+}
+---
+
+<button type="button" class="copy-btn" aria-label={Astro.props.label} hidden>
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.4"
+    aria-hidden="true"
+  >
+    <rect x="5" y="5" width="9" height="9" rx="2" />
+    <path d="M10 3V2H2V10H3" />
+  </svg>
+  <span>Copy</span>
+</button>
+<span class="sr-only" role="status" data-copy-status></span>

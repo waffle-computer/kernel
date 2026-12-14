@@ -1,0 +1,47 @@
+---
+import { Code } from "astro:components"
+import { codeTheme } from "../data/theme"
+import type { Example } from "../data/examples"
+import Copy from "./Copy.astro"
+
+interface Props {
+  title: string
+  examples: readonly Example[]
+}
+const { title, examples } = Astro.props
+---
+
+<div class="code-shell">
+  <h3>{title}</h3>
+  <p class="muted">
+    <slot />
+  </p>
+  <div class="code-tabs" role="tablist" aria-label={title} hidden>
+    <span class="code-tabs__ind" aria-hidden="true"></span>
+    {examples.map(({ id, label }, index) => (
+      <button
+        type="button"
+        role="tab"
+        class="code-tab"
+        id={`tab-${id}`}
+        aria-selected={index === 0 ? "true" : "false"}
+        aria-controls={`panel-${id}`}
+        tabindex={index === 0 ? 0 : -1}
+      >
+        {label}
+      </button>
+    ))}
+  </div>
+  {examples.map(({ id, label, file, code, guide }) => (
+    <div class="code" id={`panel-${id}`} data-copy>
+      <div class="code__bar mono">
+        <a href={guide}>
+          <span class="fallback">{label} · </span>
+          {file} ↗
+        </a>
+        <Copy label={`Copy ${file}`} />
+      </div>
+      <Code code={code} lang={file.endsWith(".ts") ? "ts" : "bash"} theme={codeTheme} />
+    </div>
+  ))}
+</div>

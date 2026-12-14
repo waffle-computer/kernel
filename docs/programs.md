@@ -44,12 +44,8 @@ This checkout contains 36 base commands. `@waffle-os/coreutils` contributes
 | `python` | CPython 3.15.2 with its standard library in one archive. |
 | `awk`, `jq`, `tar` | WASI builds of One True Awk, jq and libarchive's bsdtar. |
 | `diffutils` | GNU `diff` and `cmp`. GPL-3.0-or-later. |
-| `gh` | Script command with an explicit interpreter. |
-| `curl` | Host command using Fetch. |
-| `procps` | Host commands for `ps`, `pgrep` and `pkill`. |
 
 These are source packages. Check the release before choosing a download.
-On 2026-12-14 npm offered `gh` and `curl` at 0.0.25 and `git` at 0.0.26.
 `@waffle-os/relay` provides [network transport](network.md), outside the command set.
 
 ## Distribution and licenses
