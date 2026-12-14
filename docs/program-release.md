@@ -25,7 +25,7 @@ bun scripts/program-release.ts --tag "$PROGRAM_TAG" --out "$OUTPUT" \
   --runtime-sha256 "$RUNTIME_SHA256" --families base
 ```
 
-`--list --families base,git` prints the dependency-ordered package directories to prepare.
+`--list --families base,git-wasi` prints the dependency-ordered package directories to prepare.
 
 The script derives program family asset URLs under
 `https://github.com/<repository>/releases/download/<tag>/`. The default repository is
@@ -58,13 +58,13 @@ The command:
    Bare runtime imports must be declared peers or dependencies.
 5. Packs a twin pointing at a local HTTP server, proves it equals the release tarballs except for
    those URLs, and runs a real `bun install` of the whole closure with the npm registry
-   unreachable (`--registry` admits declared third-party pins, which Git needs). It imports
+   unreachable (`--registry` admits declared third-party pins). It imports
    every export only after checking matching host-interface integers, one physical runtime,
    and one runtime lock entry. Every exported program descriptor's guest must be the admitted artifact, and
    every admitted `.wasm` must be reached, by a descriptor or by a literal
    `new URL(path, import.meta.url)` in exported code. The manifest records which, per package
    (`guests`). Python's interpreter is a static reference; its qualified-artifact route is not
-   exercised by these checks. Pure JavaScript packages (base, Git) admit no guests.
+   exercised by these checks. Base has no guests of its own.
    `--acceptance FILE` also bundles and runs a consumer program against the installed closure.
    `--workload-browser ENGINE` records the packed Coreutils browser profile
    in the same acceptance field when the closure contains Coreutils.
@@ -204,12 +204,11 @@ guest and records the byte offset of the name section and the original function 
 
 The `Program family release` workflow checks out an annotated `programs-v<version>` tag on
 `main`. The versioned npm runtime tarball must carry that same commit as its `gitHead`. The
-default closure includes base, Git, GitHub CLI, curl, and Python. The Python route builds and
-qualifies CPython, then stages the package against the producer receipt's SHA-256 digest. Git is
-GPL-2.0-only, so `allow_copyleft` defaults to `git`.
+default selection is `base,python`. The Python route builds and qualifies CPython, then stages
+the package against the producer receipt's SHA-256 digest. The copyleft list defaults to empty.
 
-To qualify and publish all 16 program packages in this checkout under one tag, set `families` to
-`base,git,git-wasi,gh,curl,python,awk,tar,diffutils,jq,procps` and set `allow_copyleft` to `git,git-wasi,diffutils`.
+To qualify and publish all 12 program packages in this checkout under one tag, set `families` to
+`base,git-wasi,python,awk,tar,diffutils,jq` and set `allow_copyleft` to `git-wasi,diffutils`.
 Use the same selection when retrying that tag.
 
 Qualification uploads both the staged source closure and the verified npm closure. The optional
@@ -231,8 +230,7 @@ runs the original patched-libc or direct-Rust verifier on actual optimized code.
 Only afterward does staging strip names and emit final bytes with a strict
 `<program>-program.json` derivation. Package admission checks that two-step chain,
 pinned optimizer policy, transformation sources and actual final hash/size. Release
-and archive hashes identify those final bytes. Base has no binary and Git builds
-already-minified JavaScript.
+and archive hashes identify those final bytes. Base has no binary of its own.
 
 The license check scans every script inside `python-stdlib.tgz`, including unpinned vendor files.
 The template substitution affects parsing only. Python retains the original receipt and archive byte for byte. Its separate

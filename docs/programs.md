@@ -40,7 +40,6 @@ This checkout contains 36 base commands. `@waffle-os/coreutils` contributes
 | Optional package under `@waffle-os/` | Execution and dependencies |
 | --- | --- |
 | `git-wasi` | Upstream Git 2.56.0 built with `NO_PTHREADS` and fork-to-exec. GPL-2.0-only. |
-| `git` | Separate script implementation using isomorphic-git and adapted Git code. Requires a registered interpreter. GPL-2.0-only in this checkout. |
 | `python` | CPython 3.15.2 with its standard library in one archive. |
 | `awk`, `jq`, `tar` | WASI builds of One True Awk, jq and libarchive's bsdtar. |
 | `diffutils` | GNU `diff` and `cmp`. GPL-3.0-or-later. |

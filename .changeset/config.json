@@ -13,7 +13,6 @@
     "@waffle-os/coreutils",
     "@waffle-os/diffutils",
     "@waffle-os/findutils",
-    "@waffle-os/git",
     "@waffle-os/grep",
     "@waffle-os/jq",
     "@waffle-os/python",

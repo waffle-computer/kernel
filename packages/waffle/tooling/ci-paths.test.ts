@@ -142,9 +142,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   expect(sharedArtifacts.if).toBe(readyGuard)
   expect(core.if).toBe(readyGuard)
   expect(programsJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.any_program == 'true'`)
-  expect(browserParallelJob.if).toBe(
-    `(${readyGuard}) && needs.artifacts.outputs.browser_or_git == 'true'`,
-  )
+  expect(browserParallelJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.browser == 'true'`)
   expect(browserWebkitJob.if).toBe(
     `(${readyGuard}) && (needs.artifacts.outputs.libc_or_browser == 'true' || needs.artifacts.outputs.python_browser == 'true')`,
   )
@@ -166,9 +164,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     BROWSER_SELECTED: "false",
     LIBC: "false",
     NODE_HOST: "false",
-    GIT_BROWSER: "false",
     LIBC_OR_BROWSER: "false",
-    BROWSER_OR_GIT: "false",
     NEED_BROWSER_WASI_SDK: "false",
     PROGRAM_SDK: "false",
     PROGRAMS_SELECTED: "false",
@@ -217,7 +213,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     RELAY_SERVER: "skipped",
     WAFFLIFY: "skipped",
   }
-  // Valid routes: full run, docs-only, jq-only, Git-only, libc-only, Python-only, relay-only, wafflify-only.
+  // Valid routes: full run, docs-only, jq-only, libc-only, Python-only, relay-only, wafflify-only.
   expect(runGate({})).toBe(0)
   expect(runGate(allSkippedJobs, allFalseFlags)).toBe(0)
   const jqOnly = {
@@ -233,17 +229,6 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   const sdkOnly = { ...jqOnly, JQ: "false", PROGRAM_SDK: "true" }
   expect(runGate(sdkOnly, allFalseFlags)).toBe(0)
   expect(runGate({ ...sdkOnly, NEED_WASI_LIBC: "false" }, allFalseFlags)).toBe(1)
-  expect(
-    runGate(
-      {
-        ...allSkippedJobs,
-        BROWSER_PARALLEL: "success",
-        GIT_BROWSER: "true",
-        BROWSER_OR_GIT: "true",
-      },
-      allFalseFlags,
-    ),
-  ).toBe(0)
   expect(
     runGate(
       {
@@ -306,7 +291,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   // Conditional jobs must succeed when selected, skip when unselected, and reject invalid flags.
   for (const [resultField, flagField] of [
     ["PROGRAMS", "ANY_PROGRAM"],
-    ["BROWSER_PARALLEL", "BROWSER_OR_GIT"],
+    ["BROWSER_PARALLEL", "BROWSER_SELECTED"],
     ["BROWSER_WEBKIT", "LIBC_OR_BROWSER"],
     ["RELAY_SERVER", "RELAY_SERVER_SELECTED"],
     ["WAFFLIFY", "WAFFLIFY_SELECTED"],
@@ -348,7 +333,6 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   expect(publishReportSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(0)
   expect(paths?.["continue-on-error"]).toBe(true)
   expect(artifactSteps.indexOf(record(paths))).toBeLessThan(artifactSteps.indexOf(record(select)))
-  expect(Array.isArray(filters.git_browser)).toBe(true)
   // Every artifacts output maps to its matching producer expression, is emitted, and is checked by gate.
   const rawWorkflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", import.meta.url),
@@ -388,18 +372,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   }
 })
 
-test("Git's Chromium backend-loading check runs in browser-parallel only for Git or runtime changes", () => {
-  const patterns = filters.git_browser as string[]
-  const gitSelected = (path: string) => patterns.some((pattern) => new Glob(pattern).match(path))
-  for (const path of [
-    "packages/git/src/git.ts",
-    "packages/git/scripts/test-git-six-browser.ts",
-    "packages/git/tests/browser/api.ts",
-    "packages/git/package.json",
-  ])
-    expect(gitSelected(path), path).toBe(true)
-  expect(gitSelected("packages/git/docs/git-local.md")).toBe(false)
-  expect(gitSelected("packages/grep/src/index.ts")).toBe(false)
+test("browser shards prepare Playwright and gate compiled fixtures on the selected workloads", () => {
   // Playwright and shared runtime preparation run unconditionally inside each gated browser shard.
   for (const [label, steps] of [
     ["browser-parallel", browserParallelSteps],
@@ -417,7 +390,6 @@ test("Git's Chromium backend-loading check runs in browser-parallel only for Git
       "bun run prepare:package",
     )
   }
-  // Git-only changes run only browser-parallel and never select the SDK, Wasmtime or compiled fixtures.
   const libcOrBrowser = "needs.artifacts.outputs.libc_or_browser == 'true'"
   const browserSdk = "needs.artifacts.outputs.need_browser_wasi_sdk == 'true'"
   const pythonMiss =
@@ -445,23 +417,6 @@ test("Git's Chromium backend-loading check runs in browser-parallel only for Git
   expect(
     browserWebkitSteps.find((step) => step.uses === "./.github/actions/setup-wasmtime")?.if,
   ).toBe(`${libcOrBrowser} && steps.wasmtime.outputs.cache-hit != 'true'`)
-  const parallelNamed = (name: string) => browserParallelSteps.find((step) => step.name === name)
-  const install = browserParallelSteps.indexOf(
-    record(parallelNamed("Install Playwright browsers and system dependencies")),
-  )
-  const check = browserParallelSteps.indexOf(
-    record(parallelNamed("Check Git's lazy backend loading in Chromium")),
-  )
-  expect(check).toBeGreaterThan(install)
-  expect(browserParallelSteps[check]?.if).toBe("needs.artifacts.outputs.git_browser == 'true'")
-  expect(
-    browserWebkitSteps.find((step) => step.name === "Check Git's lazy backend loading in Chromium"),
-  ).toBeUndefined()
-  // Building the bundles is enough; release notices are not part of this check.
-  expect(String(browserParallelSteps[check]?.run).trim().split("\n")).toEqual([
-    "bun run --cwd packages/git build",
-    "bun run --cwd packages/git test:browser:api",
-  ])
 })
 
 function runCentralSelect(env: Record<string, string>): Record<string, string> {
@@ -481,7 +436,6 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_BROWSER: "false",
         P_LIBC: "false",
         P_NODE_HOST: "false",
-        P_GIT_BROWSER: "false",
         P_PROGRAM_SDK: "false",
         P_OUTSIDE_SDK_PROOF: "true",
         P_PROGRAMS: "false",
@@ -513,59 +467,34 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
   }
 }
 
-test("browser shard selection runs browser-webkit for libc-only, browser-parallel for Git-only, and both for browser changes", () => {
+test("browser shard selection runs browser-webkit for libc-only, and both for browser changes", () => {
   const docsOnly = runCentralSelect({})
   expect({
     browser: docsOnly.browser,
-    git_browser: docsOnly.git_browser,
     libc: docsOnly.libc,
     libc_or_browser: docsOnly.libc_or_browser,
-    browser_or_git: docsOnly.browser_or_git,
     need_browser_wasi_sdk: docsOnly.need_browser_wasi_sdk,
   }).toEqual({
     browser: "false",
-    git_browser: "false",
     libc: "false",
     libc_or_browser: "false",
-    browser_or_git: "false",
     need_browser_wasi_sdk: "false",
   })
   // The libc gate runs its fixture in all three engines, so browser-webkit runs and browser-parallel skips.
   const libcOnly = runCentralSelect({ P_LIBC: "true" })
   expect({
     browser: libcOnly.browser,
-    git_browser: libcOnly.git_browser,
     libc: libcOnly.libc,
     libc_or_browser: libcOnly.libc_or_browser,
-    browser_or_git: libcOnly.browser_or_git,
     need_browser_wasi_sdk: libcOnly.need_browser_wasi_sdk,
   }).toEqual({
     browser: "false",
-    git_browser: "false",
     libc: "true",
     libc_or_browser: "true",
-    browser_or_git: "false",
     need_browser_wasi_sdk: "true",
   })
-  const gitOnly = runCentralSelect({ P_GIT_BROWSER: "true" })
-  expect({
-    browser: gitOnly.browser,
-    git_browser: gitOnly.git_browser,
-    libc: gitOnly.libc,
-    libc_or_browser: gitOnly.libc_or_browser,
-    browser_or_git: gitOnly.browser_or_git,
-    need_browser_wasi_sdk: gitOnly.need_browser_wasi_sdk,
-  }).toEqual({
-    browser: "false",
-    git_browser: "true",
-    libc: "false",
-    libc_or_browser: "false",
-    browser_or_git: "true",
-    need_browser_wasi_sdk: "false",
-  })
   const browserOnly = runCentralSelect({ P_BROWSER: "true" })
-  expect(browserOnly.git_browser).toBe("true")
-  expect(browserOnly.browser_or_git).toBe("true")
+  expect(browserOnly.browser).toBe("true")
   expect(browserOnly.libc_or_browser).toBe("true")
 })
 
@@ -577,7 +506,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(docsOnly.any_program).toBe("false")
   expect(docsOnly.browser).toBe("false")
   expect(docsOnly.libc_or_browser).toBe("false")
-  expect(docsOnly.browser_or_git).toBe("false")
   expect(docsOnly.need_wasi_sdk).toBe("false")
   expect(docsOnly.need_rust_wasip1).toBe("false")
 
@@ -589,7 +517,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(echoOnly.need_wasi_sdk).toBe("true")
   expect(echoOnly.need_rust_wasip1).toBe("true")
   expect(echoOnly.browser).toBe("false")
-  expect(echoOnly.browser_or_git).toBe("false")
   expect(echoOnly.relay_server).toBe("false")
 
   const searchOnly = runCentralSelect({ P_SEARCH: "true" })
@@ -615,7 +542,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(jqOnly.need_wasi_libc).toBe("true")
   expect(jqOnly.need_optimizer).toBe("true")
   expect(jqOnly.need_rust_wasip1).toBe("false")
-  expect(jqOnly.browser_or_git).toBe("false")
+  expect(jqOnly.browser).toBe("false")
   expect(jqOnly.relay_server).toBe("false")
 
   const programsOnly = runCentralSelect({ P_PROGRAMS: "true" })
@@ -632,7 +559,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(pythonBrowserOnly.need_wasi_sdk).toBe("false")
   expect(pythonBrowserOnly.need_wasi_libc).toBe("false")
   expect(pythonBrowserOnly.libc_or_browser).toBe("false")
-  expect(pythonBrowserOnly.browser_or_git).toBe("false")
+  expect(pythonBrowserOnly.browser).toBe("false")
   expect(pythonBrowserOnly.need_browser_wasi_sdk).toBe("false")
   expect(runCentralSelect({ P_PYTHON_BROWSER: "" }).python_browser).toBe("true")
 
@@ -640,7 +567,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(browserOnly.browser).toBe("true")
   expect(browserOnly.libc).toBe("false")
   expect(browserOnly.libc_or_browser).toBe("true")
-  expect(browserOnly.browser_or_git).toBe("true")
   expect(browserOnly.any_program).toBe("false")
   expect(browserOnly.need_wasi_sdk).toBe("false")
   expect(browserOnly.need_browser_wasi_sdk).toBe("true")
@@ -649,7 +575,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(relayOnly.relay).toBe("true")
   expect(relayOnly.relay_server).toBe("true")
   expect(relayOnly.any_program).toBe("false")
-  expect(relayOnly.browser_or_git).toBe("false")
+  expect(relayOnly.browser).toBe("false")
 
   const wafflifyOnly = runCentralSelect({ P_WAFFLIFY: "true" })
   expect(wafflifyOnly.wafflify).toBe("true")
@@ -659,7 +585,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
 
   const siteOnly = runCentralSelect({ P_SITE: "true" })
   expect(siteOnly.site).toBe("true")
-  expect(siteOnly.browser_or_git).toBe("false")
+  expect(siteOnly.browser).toBe("false")
   expect(siteOnly.any_program).toBe("false")
   expect(docsOnly.site).toBe("false")
   expect(browserOnly.site).toBe("false")
@@ -668,7 +594,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(runCentralSelect({ P_COREUTILS: "" }).any_program).toBe("true")
   expect(runCentralSelect({ P_RELAY_SERVER: "" }).relay_server).toBe("true")
   expect(runCentralSelect({ P_WAFFLIFY: "" }).wafflify).toBe("true")
-  expect(runCentralSelect({ P_GIT_BROWSER: "" }).browser_or_git).toBe("true")
+  expect(runCentralSelect({ P_BROWSER: "" }).browser).toBe("true")
   expect(runCentralSelect({ P_SITE: "" }).site).toBe("true")
 
   const fallbacks: readonly Record<string, string>[] = [
@@ -685,9 +611,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "network",
       "browser",
       "libc",
-      "git_browser",
       "libc_or_browser",
-      "browser_or_git",
       "need_browser_wasi_sdk",
       "any_program",
       "program_sdk",
@@ -835,7 +759,7 @@ test("the native WASI command harness and libc profile inputs select libc qualif
     expect(selected(group, "tools/wasi-libc-install.ts"), group).toBe(true)
     expect(selected(group, "tools/ci-release-download.ts"), group).toBe(true)
   }
-  for (const unrelated of ["relay_server", "network", "git_browser"]) {
+  for (const unrelated of ["relay_server", "network"]) {
     expect(selected(unrelated, "packages/waffle/scripts/wasi-libc.json"), unrelated).toBe(false)
   }
   const sharedProgramToolTests = programsSteps.find(
@@ -1361,7 +1285,7 @@ test("the site filter lists exactly the repository files the site reads or links
   expect(inputs).toContain("docs/getting-started.md")
   expect(inputs).toContain("docs/host-abi.md")
   expect(inputs).toContain("docs/reference/compatibility.md")
-  expect(inputs).toContain("packages/git/package.json")
+  expect(inputs).toContain("packages/git-wasi/package.json")
   expect(inputs).toContain("packages/coreutils/package-artifacts.json")
   expect(inputs).toContain("packages/waffle/scripts/owned-command.ts")
   const patterns = filters.site
@@ -1478,9 +1402,6 @@ test("Bun cache, network verification, workspace install and package checks run 
     (step) => step.run === "bun install --frozen-lockfile --ignore-scripts",
   )
   const prepare = coreSteps.findIndex((step) => step.run === "bun run prepare:package")
-  const adapter = coreSteps.findIndex(
-    (step) => step.run === "bun run --cwd packages/git/node_modules/bun-wasm prepare",
-  )
   const quality = coreSteps.findIndex(
     (step) => step.run === "bun run --cwd packages/waffle quality",
   )
@@ -1494,8 +1415,7 @@ test("Bun cache, network verification, workspace install and package checks run 
   expect(verify).toBeGreaterThan(networkCache)
   expect(install).toBeGreaterThan(verify)
   expect(prepare).toBeGreaterThan(install)
-  expect(adapter).toBeGreaterThan(prepare)
-  expect(quality).toBeGreaterThan(adapter)
+  expect(quality).toBeGreaterThan(prepare)
   expect(allocRef).toBeGreaterThan(quality)
   expect(tests).toBeGreaterThan(allocRef)
   expect(record(smoke?.env).TMPDIR).toBe("${{ runner.temp }}")
@@ -1532,13 +1452,9 @@ test("Bun cache, network verification, workspace install and package checks run 
     (step) => step.run === "bun install --frozen-lockfile --ignore-scripts",
   )
   const programsPrepare = programsSteps.findIndex((step) => step.run === "bun run prepare:package")
-  const programsAdapter = programsSteps.findIndex(
-    (step) => step.run === "bun run --cwd packages/git/node_modules/bun-wasm prepare",
-  )
   expect(programsVerify).toBeGreaterThan(programsNetwork)
   expect(programsInstall).toBeGreaterThan(programsVerify)
   expect(programsPrepare).toBeGreaterThan(programsInstall)
-  expect(programsAdapter).toBeGreaterThan(programsPrepare)
 
   const manifest = record(
     JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")),
@@ -1856,6 +1772,8 @@ test("programs, program leaves and oracles preserve path selection and ordering"
     "tools/family-acceptance.ts",
     "tools/program-package.ts",
     "tools/prepare-program-source-archive-tests.ts",
+    "tools/fixtures/npm-bundle.ts",
+    "packages/git-wasi/LICENSE",
     ".github/actions/program-source-archive-fixtures/action.yml",
     "packages/diffutils/sources.lock.json",
     "scripts/program-release.ts",
@@ -3032,7 +2950,7 @@ test("artifacts stages one relay binary for every consumer when relay inputs cha
     relay: "${{ steps.select.outputs.relay }}",
     relay_server: "${{ steps.select.outputs.relay_server }}",
     any_program: "${{ steps.select.outputs.any_program }}",
-    browser_or_git: "${{ steps.select.outputs.browser_or_git }}",
+    browser: "${{ steps.select.outputs.browser }}",
     libc_or_browser: "${{ steps.select.outputs.libc_or_browser }}",
     network_built: "${{ steps.network-artifact.outputs.cache-hit != 'true' }}",
   })
@@ -3104,6 +3022,7 @@ test("a docs-only change skips the relay binary, programs, browser and relay-ser
   const docs = [
     "README.md",
     "docs/architecture.md",
+    "docs/bun-patches.md",
     "packages/waffle-relay/docs/hosting.md",
     "packages/waffle-relay/docs/waffle-relay.service",
     "packages/waffle-relay/README.md",
@@ -3227,15 +3146,15 @@ test("a docs-only change skips the relay binary, programs, browser and relay-ser
     "--path-ignore-patterns '**/network-safari-websocket.test.ts'",
   )
 
-  // Docs-only matches none of programs, browser, libc, git_browser or relay_server, so those jobs
+  // Docs-only matches none of programs, browser, libc or relay_server, so those jobs
   // are skipped at the job level (0 runners started).
   for (const path of docs) {
-    for (const filter of ["programs", "browser", "libc", "git_browser", "relay_server"])
+    for (const filter of ["programs", "browser", "libc", "relay_server"])
       expect(selected(filter, path), `${filter}: ${path}`).toBe(false)
   }
   const docsSelection = runCentralSelect({})
   expect(docsSelection.any_program).toBe("false")
-  expect(docsSelection.browser_or_git).toBe("false")
+  expect(docsSelection.browser).toBe("false")
   expect(docsSelection.libc_or_browser).toBe("false")
   expect(docsSelection.relay_server).toBe("false")
 })
@@ -3820,7 +3739,7 @@ test("Python's browser gates run in browser-webkit on every CPython build or net
     "README.md",
     "docs/host-abi.md",
     "site/src/pages/index.astro",
-    "packages/git/src/git.ts",
+    "packages/git-wasi/src/index.ts",
     "packages/coreutils/package.json",
     "packages/waffle/proc/abi.ts",
     "packages/waffle/tests/sockets-libc.test.ts",

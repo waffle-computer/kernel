@@ -1,3 +1,4 @@
+import { npmBundleFixture } from "./fixtures/npm-bundle.ts"
 import { sampleArchive } from "../packages/python/tests/stdlib-fixture.ts"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
@@ -249,50 +250,46 @@ describe("artifact-level SPDX license closure", () => {
     ).toThrow(/Standalone Cargo manifest.*missing its Cargo\.lock/)
   })
 
-  test("real git package resolves exactly its bundled npm closure and expands overlapping direct children", () => {
-    const gitDir = resolve(repository, "packages/git")
-    const packed = resolve(scratch, "git-packed")
-    mkdirSync(resolve(packed, "dist"), { recursive: true })
-    cpSync(resolve(gitDir, "LICENSE"), resolve(packed, "LICENSE"))
-    // The closure also reads the licence markers in the bundles it ships.
-    for (const bundle of ["dist/git-cli.js", "dist/git-command.js"])
-      cpSync(resolve(gitDir, bundle), resolve(packed, bundle))
-    const markers = embeddedLicenseMarkers(packed)
-    expect(markers.length).toBeGreaterThan(0)
-    expect(markers.filter((marker) => /GPL-3|Apache/.test(marker.expression))).toEqual([])
-    const manifest = JSON.parse(readFileSync(resolve(gitDir, "package.json"), "utf8"))
-    const closure = collectPackageSpdxClosure({
-      repoRoot: repository,
-      packageName: "@waffle-os/git",
-      packageDirectory: "git",
-      sourceRoot: gitDir,
-      packedRoot: packed,
-      manifest,
-      artifacts: [],
-      inBaseClosure: false,
-      allowCopyleftFamilies: new Set(["git"]),
-    })
-    const npmDeps = closure.components.filter((c) => c.role === "npm-dependency")
-    expect(npmDeps.length).toBe(40)
-    expect(npmDeps.some((c) => c.name === "pako" && c.effectiveSpdx === "MIT AND Zlib")).toBe(true)
-    expect(
-      npmDeps.some((c) => c.name === "sha.js" && c.effectiveSpdx === "BSD-3-Clause AND MIT"),
-    ).toBe(true)
-    // isomorphic-git depends on these, but the bundles leave them out or replace them.
-    for (const name of ["simple-get", "readable-stream", "clean-git-ref", "crc-32"])
-      expect(npmDeps.some((c) => c.name === name)).toBe(false)
+  test("the npm closure includes only bundled dependencies and their selected licenses", () => {
+    const fixture = npmBundleFixture(resolve(scratch, "npm-bundle"))
+    const { packedRoot, packageName, artifacts, allowCopyleftFamilies, packageDirectory } = fixture
+    expect(embeddedLicenseMarkers(packedRoot)).toEqual([
+      { path: "dist/bundle.js", expression: "MIT" },
+    ])
+    const closure = collectPackageSpdxClosure(fixture)
+    const bundled = closure.components.filter((c) => c.role === "npm-dependency")
+    expect(bundled.map((c) => [c.name, c.effectiveSpdx])).toEqual([
+      ["sample-extra", "BSD-3-Clause AND MIT"],
+      ["sample-lib", "MIT"],
+    ])
     expect(closure.category).toBe("copyleft")
-    expect(closure.effectiveSpdx).toBe("BSD-3-Clause AND GPL-2.0-only AND ISC AND MIT AND Zlib")
-    verifyPackedSpdxClosure(packed, "@waffle-os/git", closure, [], false, new Set(["git"]), "git")
+    expect(closure.effectiveSpdx).toBe("BSD-3-Clause AND GPL-2.0-only AND MIT")
+    verifyPackedSpdxClosure(
+      packedRoot,
+      packageName,
+      closure,
+      artifacts,
+      false,
+      allowCopyleftFamilies,
+      packageDirectory,
+    )
+  })
 
+  test("bundled direct dependencies expand their children and missing manifests fail closed", () => {
     // Pre-seeded bundled entries must still expand overlapping direct dependencies.
     const overlapRoot = resolve(scratch, "overlap-npm-pkg")
     mkdirSync(resolve(overlapRoot, ".build"), { recursive: true })
     mkdirSync(resolve(overlapRoot, "node_modules/pkg-a"), { recursive: true })
     mkdirSync(resolve(overlapRoot, "node_modules/pkg-b"), { recursive: true })
-    cpSync(resolve(gitDir, "LICENSE"), resolve(overlapRoot, "LICENSE"))
-    cpSync(resolve(gitDir, "LICENSE"), resolve(overlapRoot, "node_modules/pkg-a/LICENSE"))
-    cpSync(resolve(gitDir, "LICENSE"), resolve(overlapRoot, "node_modules/pkg-b/LICENSE"))
+    cpSync(resolve(repository, "packages/waffle/LICENSE"), resolve(overlapRoot, "LICENSE"))
+    cpSync(
+      resolve(repository, "packages/waffle/LICENSE"),
+      resolve(overlapRoot, "node_modules/pkg-a/LICENSE"),
+    )
+    cpSync(
+      resolve(repository, "packages/waffle/LICENSE"),
+      resolve(overlapRoot, "node_modules/pkg-b/LICENSE"),
+    )
     writeFileSync(
       resolve(overlapRoot, "node_modules/pkg-a/package.json"),
       JSON.stringify({
@@ -335,7 +332,7 @@ describe("artifact-level SPDX license closure", () => {
     // Missing npm dependency manifest must fail closed, never silently skip.
     const brokenDir = resolve(scratch, "broken-npm-pkg")
     mkdirSync(brokenDir, { recursive: true })
-    cpSync(resolve(gitDir, "LICENSE"), resolve(brokenDir, "LICENSE"))
+    cpSync(resolve(repository, "packages/waffle/LICENSE"), resolve(brokenDir, "LICENSE"))
     expect(() =>
       collectPackageSpdxClosure({
         repoRoot: brokenDir,
@@ -360,7 +357,7 @@ describe("artifact-level SPDX license closure", () => {
     const root = resolve(scratch, "gpl2-apache")
     mkdirSync(resolve(root, ".build"), { recursive: true })
     mkdirSync(resolve(root, "node_modules/apache-dep"), { recursive: true })
-    cpSync(resolve(repository, "packages/git/LICENSE"), resolve(root, "LICENSE"))
+    cpSync(resolve(repository, "packages/git-wasi/LICENSE"), resolve(root, "LICENSE"))
     cpSync(
       resolve(repository, "packages/waffle/LICENSES/Apache-2.0.txt"),
       resolve(root, "node_modules/apache-dep/LICENSE"),
@@ -427,7 +424,7 @@ describe("artifact-level SPDX license closure", () => {
   test("a shipped script that embeds code under a licence the closure lacks is refused", () => {
     const root = resolve(scratch, "embedded-marker")
     mkdirSync(resolve(root, "dist"), { recursive: true })
-    cpSync(resolve(repository, "packages/git/LICENSE"), resolve(root, "LICENSE"))
+    cpSync(resolve(repository, "packages/git-wasi/LICENSE"), resolve(root, "LICENSE"))
     const collectScript = (text: string) => {
       writeFileSync(resolve(root, "dist/bundle.js"), text)
       return collectPackageSpdxClosure({
@@ -474,7 +471,7 @@ describe("artifact-level SPDX license closure", () => {
     const source = resolve(scratch, "script-template-source")
     mkdirSync(resolve(root, "assets"), { recursive: true })
     mkdirSync(source, { recursive: true })
-    cpSync(resolve(repository, "packages/git/LICENSE"), resolve(root, "LICENSE"))
+    cpSync(resolve(repository, "packages/git-wasi/LICENSE"), resolve(root, "LICENSE"))
     const path = "assets/flamegraph.js"
     const placeholder = "{{FLAMEGRAPH_DATA}}"
     const data = `const EMBEDDED_DATA = ${placeholder};\n`

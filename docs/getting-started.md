@@ -63,5 +63,5 @@ See [Run Waffle on Node](guides/node-host.md) for setup, shutdown and Linux host
 
 - [Run an installed Wasm command](guides/run-an-installed-command.md): stream stdin and stdout, send signals, and set deadlines.
 - [Persist the filesystem](guides/persist-the-filesystem.md): persist files across reloads.
-- [Programs and userland](programs.md): browse `@waffle-os/base` and opt-in packages such as `git`, `python`, `jq`, `awk`, and `bsdtar`.
+- [Programs and userland](programs.md): browse `@waffle-os/base` and opt-in packages such as `git-wasi`, `python`, `jq`, `awk`, and `bsdtar`.
 - [How Waffle works](concepts.md), [Architecture and package map](architecture.md), [Host ABI](host-abi.md), and [Troubleshooting](troubleshooting.md).

@@ -11,7 +11,6 @@ import awk from "../../../packages/awk/package.json"
 import jq from "../../../packages/jq/package.json"
 import tar from "../../../packages/tar/package.json"
 import diffutils from "../../../packages/diffutils/package.json"
-import git from "../../../packages/git/package.json"
 import relay from "../../../packages/waffle-relay/package.json"
 import utilities from "../../../packages/coreutils/package-artifacts.json"
 import searches from "../../../packages/findutils/package-artifacts.json"
@@ -27,7 +26,6 @@ export const baseCount = commands.flatMap(({ files }) =>
 export const groups = {
   base: `Base · ${baseCount} commands`,
   wasi: "Opt-in WASI",
-  host: "Host & script",
   infra: "Infrastructure",
   projects: "Built on Waffle",
 } as const
@@ -67,7 +65,6 @@ const packages = [
   entry("wasi", jq, "jq 1.8.2 with Oniguruma", "MIT"),
   entry("wasi", tar, "bsdtar with gzip support"),
   entry("wasi", diffutils, "GNU diff and cmp"),
-  entry("host", git, "Git script using isomorphic-git"),
   entry("infra", relay, "Relay client for outbound connections"),
 ]
 const projectNotes = {

@@ -41,9 +41,7 @@ jobs:
       browser: ${{ steps.select.outputs.browser }}
       libc: ${{ steps.select.outputs.libc }}
       node_host: ${{ steps.select.outputs.node_host }}
-      git_browser: ${{ steps.select.outputs.git_browser }}
       libc_or_browser: ${{ steps.select.outputs.libc_or_browser }}
-      browser_or_git: ${{ steps.select.outputs.browser_or_git }}
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
       program_sdk: ${{ steps.select.outputs.program_sdk }}
       programs: ${{ steps.select.outputs.programs }}
@@ -644,8 +642,7 @@ jobs:
               - "packages/diffutils/sources.lock.json"
               - "packages/base/**"
               - "packages/python/**"
-              - "packages/git/**"
-              - "docs/bun-patches.md"
+              - "packages/git-wasi/LICENSE"
               - "packages/tar/**"
               - ".github/actions/wafflify-cli/**"
               - "crates/Cargo.lock"
@@ -952,7 +949,6 @@ jobs:
               - "packages/findutils/package-artifacts.json"
               - "packages/findutils/package.json"
               - "packages/git-wasi/package.json"
-              - "packages/git/package.json"
               - "packages/grep/package-artifacts.json"
               - "packages/grep/package.json"
               - "packages/jq/package.json"
@@ -1345,14 +1341,6 @@ jobs:
               - "packages/waffle/memory/declarations.ts"
               - "packages/waffle/memory/limits.ts"
               - "packages/waffle/memory/wasm-format.ts"
-            git_browser:
-              - ".github/workflows/ci.yml"
-              - "packages/git/package.json"
-              - "packages/git/src/**"
-              - "packages/git/scripts/build-git.ts"
-              - "packages/git/scripts/patch-git-source.ts"
-              - "packages/git/scripts/test-git-six-browser.ts"
-              - "packages/git/tests/browser/**"
       - name: Select CI checks and shared artifacts
         id: select
         env:
@@ -1365,7 +1353,6 @@ jobs:
           P_BROWSER: ${{ steps.paths.outputs.browser }}
           P_LIBC: ${{ steps.paths.outputs.libc }}
           P_NODE_HOST: ${{ steps.paths.outputs.node_host }}
-          P_GIT_BROWSER: ${{ steps.paths.outputs.git_browser }}
           P_PROGRAM_SDK: ${{ steps.paths.outputs.program_sdk }}
           P_OUTSIDE_SDK_PROOF: ${{ steps.paths.outputs.outside_sdk_proof }}
           P_PROGRAMS: ${{ steps.paths.outputs.programs }}
@@ -1397,9 +1384,7 @@ jobs:
           browser=$(pick "$P_BROWSER")
           libc=$(pick "$P_LIBC")
           node_host=$(pick "$P_NODE_HOST")
-          git_browser=$([[ "$browser" == true || "$P_GIT_BROWSER" != false ]] && echo true || echo false)
           libc_or_browser=$(any "$libc" "$browser")
-          browser_or_git=$(any "$browser" "$git_browser")
           need_browser_wasi_sdk=$libc_or_browser
           program_sdk=$(pick "$P_PROGRAM_SDK")
           if [[ "$fallback" == false && "$P_PROGRAM_SDK" == true && "$P_OUTSIDE_SDK_PROOF" == false ]]; then
@@ -1442,9 +1427,7 @@ jobs:
             echo "browser=$browser"
             echo "libc=$libc"
             echo "node_host=$node_host"
-            echo "git_browser=$git_browser"
             echo "libc_or_browser=$libc_or_browser"
-            echo "browser_or_git=$browser_or_git"
             echo "need_browser_wasi_sdk=$need_browser_wasi_sdk"
             echo "program_sdk=$program_sdk"
             echo "programs=$programs"
@@ -1709,8 +1692,6 @@ jobs:
         id: root-install
         run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
-      - name: Prepare the trusted Bun adapter without rerunning native install scripts
-        run: bun run --cwd packages/git/node_modules/bun-wasm prepare
       - name: Select artifact size baseline
         id: artifact-size-base
         env:
@@ -1972,8 +1953,6 @@ jobs:
           echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
-      - name: Prepare the trusted Bun adapter without rerunning native install scripts
-        run: bun run --cwd packages/git/node_modules/bun-wasm prepare
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.awk == 'true' || needs.artifacts.outputs.diffutils == 'true' || needs.artifacts.outputs.jq == 'true' || needs.artifacts.outputs.tar == 'true' || needs.artifacts.outputs.git_wasi == 'true'
       - name: Install awk build tools
@@ -2113,7 +2092,6 @@ jobs:
         if: needs.artifacts.outputs.programs == 'true'
         run: |
           bun run programs:check
-          bun run --cwd packages/git test:unit
           bun run --cwd packages/waffle tsc -p ../../scripts/tsconfig.json
           bun run programs:routes
           bun run programs:source
@@ -2125,7 +2103,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build/program-tool-timings.json
-          key: program-tool-timings-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('package.json', 'scripts/*.test.ts', 'tools/**/*.test.ts', 'packages/git/**/*.test.ts') }}
+          key: program-tool-timings-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('package.json', 'scripts/*.test.ts', 'tools/**/*.test.ts') }}
           restore-keys: program-tool-timings-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-
       - name: Run shared program tool tests
         if: needs.artifacts.outputs.programs == 'true'
@@ -3025,7 +3003,7 @@ jobs:
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.browser_or_git == 'true'
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.browser == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/release-downloads
@@ -3155,13 +3133,6 @@ jobs:
         uses: ./.github/actions/playwright-browsers
         with:
           browsers: chromium firefox
-      - name: Check Git's lazy backend loading in Chromium
-        if: needs.artifacts.outputs.git_browser == 'true'
-        env:
-          GIT_SCRATCH: ${{ runner.temp }}
-        run: |
-          bun run --cwd packages/git build
-          bun run --cwd packages/git test:browser:api
       - name: Run the C pthread fixture in Chromium
         if: needs.artifacts.outputs.browser == 'true'
         env:
@@ -3748,9 +3719,7 @@ jobs:
           BROWSER_SELECTED: ${{ needs.artifacts.outputs.browser }}
           LIBC: ${{ needs.artifacts.outputs.libc }}
           NODE_HOST: ${{ needs.artifacts.outputs.node_host }}
-          GIT_BROWSER: ${{ needs.artifacts.outputs.git_browser }}
           LIBC_OR_BROWSER: ${{ needs.artifacts.outputs.libc_or_browser }}
-          BROWSER_OR_GIT: ${{ needs.artifacts.outputs.browser_or_git }}
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
           PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           PROGRAMS_SELECTED: ${{ needs.artifacts.outputs.programs }}
@@ -3805,8 +3774,8 @@ jobs:
             fi
           }
           for flag in \
-            NETWORK_BUILT RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED NETWORK BROWSER_SELECTED LIBC NODE_HOST GIT_BROWSER \
-            LIBC_OR_BROWSER BROWSER_OR_GIT NEED_BROWSER_WASI_SDK PROGRAM_SDK PROGRAMS_SELECTED COREUTILS \
+            NETWORK_BUILT RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED NETWORK BROWSER_SELECTED LIBC NODE_HOST \
+            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK PROGRAMS_SELECTED COREUTILS \
             CHECKSUMS SED FINDUTILS SEARCH FAMILY_ACCEPTANCE XARGS_OR_ECHO DIFFUTILS JQ AWK TAR GIT_WASI PYTHON_BROWSER \
             ANY_PROGRAM NEED_WASI_SDK NEED_OPTIMIZER NEED_RUST_WASIP1 NEED_WASI_LIBC SITE_SELECTED; do
             require_bool "$flag"
@@ -3820,7 +3789,6 @@ jobs:
             fi
           }
           require_derived libc_or_browser "$LIBC_OR_BROWSER" "$(any "$LIBC" "$BROWSER_SELECTED")"
-          require_derived browser_or_git "$BROWSER_OR_GIT" "$(any "$BROWSER_SELECTED" "$GIT_BROWSER")"
           require_derived need_browser_wasi_sdk "$NEED_BROWSER_WASI_SDK" "$LIBC_OR_BROWSER"
           require_derived xargs_or_echo "$XARGS_OR_ECHO" "$(any "$FINDUTILS" "$COREUTILS")"
           for family in COREUTILS SED FINDUTILS SEARCH; do
@@ -3853,7 +3821,7 @@ jobs:
             esac
           }
           check_conditional programs "$PROGRAMS" "$ANY_PROGRAM"
-          check_conditional browser-parallel "$BROWSER_PARALLEL" "$BROWSER_OR_GIT"
+          check_conditional browser-parallel "$BROWSER_PARALLEL" "$BROWSER_SELECTED"
           check_conditional browser-webkit "$BROWSER_WEBKIT" "$(any "$LIBC_OR_BROWSER" "$PYTHON_BROWSER")"
           check_conditional relay-server "$RELAY_SERVER" "$RELAY_SERVER_SELECTED"
           check_conditional wafflify "$WAFFLIFY" "$WAFFLIFY_SELECTED"
