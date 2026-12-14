@@ -20,6 +20,7 @@ import {
   type SyncResult,
   type VolumeId,
 } from "../types.js"
+import { UnlinkedRevisionError } from "../walk-retry.js"
 import { changedOnHost, hostCall, toVfsError } from "./errors.js"
 import { FsMagic, formatFsType, hasCleanCtime, isAllowedFsType } from "./fs-types.js"
 import {
@@ -58,6 +59,7 @@ interface PinnedRevision {
   readonly record: HostRecord
   readonly handle: DataHandle
   readonly tuple: string
+  readonly nlink: bigint
 }
 
 function staleRevision(): VfsErrnoError {
@@ -441,7 +443,12 @@ export class HostDirectoryDriver implements FilesystemDriver {
     if (!sameHostInode(record, stat)) throw changedOnHost()
     this.tree.clock.observe(record, stat)
     const revisionToken = this.nextRevisionToken++
-    this.revisions.set(revisionToken, { record, handle, tuple: contentTuple(stat) })
+    this.revisions.set(revisionToken, {
+      record,
+      handle,
+      tuple: contentTuple(stat),
+      nlink: stat.nlink,
+    })
     return {
       inode: record.ino,
       fileIdentity: this.tree.fileIdentity(record),
@@ -466,6 +473,10 @@ export class HostDirectoryDriver implements FilesystemDriver {
 
   private async checkRevision(pinned: PinnedRevision): Promise<void> {
     const stat = await hostCall(this.tree.calls.fstat(pinned.handle))
-    if (contentTuple(stat) !== pinned.tuple) throw staleRevision()
+    if (contentTuple(stat) === pinned.tuple) return
+    // Replacing a name changes the old inode's ctime. Discard the bytes even if only
+    // ctime changed: a concurrent write could have restored the original mtime.
+    if (stat.nlink < pinned.nlink) throw new UnlinkedRevisionError()
+    throw staleRevision()
   }
 }
