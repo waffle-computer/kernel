@@ -19,8 +19,8 @@ test("a never-resolving page evaluation has bounded grace, then real resources c
   // Teardown exists before setup and repeats safely if the regression itself fails.
   try {
     const scratchRoot = tmpdir()
-    scratch = await mkdtemp(join(scratchRoot, "bun-wasm-interrupt-cleanup-"))
-    reportScratch = await mkdtemp(join(scratchRoot, "bun-wasm-interrupt-report-"))
+    scratch = await mkdtemp(join(scratchRoot, "waffle-interrupt-cleanup-"))
+    reportScratch = await mkdtemp(join(scratchRoot, "waffle-interrupt-report-"))
     await Bun.write(join(scratch, "fixture"), "task-owned")
     server = Bun.serve({
       hostname: "127.0.0.1",
