@@ -14,10 +14,7 @@ export interface ProbeDirectory {
   entries(): AsyncIterable<readonly [string, ProbeEntry]>
 }
 
-export function abortError(
-  signal: AbortSignal,
-  fallback = "Legacy workspace probe cancelled",
-): Error {
+export function abortError(signal: AbortSignal, fallback = "OPFS operation cancelled"): Error {
   if (signal.reason instanceof Error) return signal.reason
   return new VfsErrnoError(Errno.ECANCELED, fallback)
 }
@@ -25,7 +22,7 @@ export function abortError(
 export function raceAbort<T>(
   pending: Promise<T>,
   signal?: AbortSignal,
-  fallback = "Legacy workspace probe cancelled",
+  fallback = "OPFS operation cancelled",
 ): Promise<T> {
   if (!signal) return pending
   if (signal.aborted) {
@@ -62,7 +59,7 @@ function entryError(name: string, kind: "directory" | "file", err: unknown): Err
   return new VfsErrnoError(Errno.EIO, `Cannot inspect OPFS entry "${name}": ${err.name}`)
 }
 
-export async function probeOpfsChildDirectory(
+async function probeOpfsChildDirectory(
   parent: ProbeDirectory,
   name: string,
   signal?: AbortSignal,
@@ -116,7 +113,10 @@ async function scanForExtentFile(
  * Whether `volume` holds an extent file. The signal is checked before the listing starts and
  * before each further read, so a cancelled probe starts no read, and a read in flight races it.
  */
-async function hasExtentFile(volume: ProbeDirectory, signal?: AbortSignal): Promise<boolean> {
+export async function hasExtentFile(
+  volume: ProbeDirectory,
+  signal?: AbortSignal,
+): Promise<boolean> {
   // Chromium starts reading the directory as soon as the iterator is created.
   if (signal?.aborted) throw abortError(signal)
   const entries = volume.entries()[Symbol.asyncIterator]()
@@ -129,14 +129,6 @@ async function hasExtentFile(volume: ProbeDirectory, signal?: AbortSignal): Prom
     // Not awaited: a listing read left pending by cancellation must not hold up the abort.
     void entries.return?.()?.catch(() => {})
   }
-}
-
-export async function defaultOpfsRoot(signal?: AbortSignal): Promise<ProbeDirectory | undefined> {
-  if (signal?.aborted) throw abortError(signal)
-  if (typeof navigator === "undefined" || !navigator.storage?.getDirectory) return undefined
-  // The DOM library this package compiles against omits directory iteration (DOM.AsyncIterable).
-  const root = navigator.storage.getDirectory() as unknown as Promise<ProbeDirectory>
-  return raceAbort(root, signal)
 }
 
 /**

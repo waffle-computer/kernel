@@ -3,7 +3,7 @@ import { MAX_RUNTIME_OPFS_HANDLES } from "../../vfs/diskfs/opfs-messages.js"
 import {
   configureRuntimeOpfsHandleBudget,
   runtimeOpfsIoHost,
-} from "../../vfs/worker/opfs-io-host.js"
+} from "../../vfs/diskfs/opfs-io-host.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
 import { testOpfsWorker } from "./opfs-worker.js"
 

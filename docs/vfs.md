@@ -10,16 +10,18 @@ send requests to that worker.
 
 | Option          | Values                                            | Default              |
 | --------------- | ------------------------------------------------- | -------------------- |
-| `storage`       | `"memory"`, `"indexeddb"`, `"opfs"` or `"auto"`   | `"memory"`           |
+| `storage`       | `"memory"` or `"opfs"`                            | `"memory"`           |
 | `name`          | Workspace name for a persistent root              | `"waffle-workspace"` |
 | `onBusy`        | `"error"` or `"wait"`                             | `"error"`            |
 | `machineId`     | 32 lowercase hex characters for `/etc/machine-id` | See below            |
 | `onStateChange` | Called with `{ status, error?, lockGrantedAt? }`  | None                 |
 
-`"memory"` mounts a tmpfs root that disappears with the runtime. `"indexeddb"` and `"opfs"` mount
-a diskfs root, which stores file data in extents in the database `waffle-diskfs-<name>` or in an
-OPFS directory named after the workspace. `"auto"` picks OPFS when
-`navigator.storage.getDirectory` exists, then IndexedDB, then memory.
+`"memory"` mounts a tmpfs root that disappears with the runtime. `"opfs"` mounts a persistent
+diskfs root, which stores file data in extents under `<OPFS root>/waffle-disks/<name>/`. If OPFS
+or Web Locks are unavailable or denied, startup fails with `StorageUnavailableError`
+(`STORAGE_UNAVAILABLE`) instead of falling back. Contradictory settings (such as `storage: "memory"`
+with a `diskfs` mount, or `storage: "opfs"` with only `tmpfs` mounts) fail with `VfsError` code
+`INVALID_VFS_SETTINGS`.
 
 Persistent workspace IDs can be up to 1,024 UTF-8 bytes. This applies to the root's
 `filesystem.name` and to `workspace` on a diskfs mount. Waffle rejects longer IDs with
@@ -77,16 +79,17 @@ is freed after that.
 
 ## Workspace leases
 
-Only one runtime at a time may own a persistent workspace. For both IndexedDB and OPFS, the kernel
-worker takes an exclusive Web Lock on the workspace before mounting it. With `onBusy: "error"`, a
-held lock fails startup with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`, startup waits
-until the owner releases it.
+Only one runtime at a time may own a persistent workspace. The kernel worker takes an exclusive
+Web Lock on the workspace before mounting it. With `onBusy: "error"`, a held lock fails startup
+with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`, startup waits until the owner
+releases it.
 
-A mount checks the workspace catalog before it asks for the lock, and checks it again once it
-holds the lock. A workspace ID the catalog never issued, or one whose removal has already been
-recorded, fails with `ENOENT` straight away under either `onBusy` setting, even while a queued
-removal still holds the lock. A named root outside the catalog is still formatted on first open. A removal that lands while the mount waits for the lock is caught
-by the second check, so the mount never opens a removed workspace.
+A mount checks the two-slot OPFS workspace catalog (`<OPFS root>/waffle-workspace-catalog/`)
+before it asks for the lock, and checks it again once it holds the lock. A workspace ID the
+catalog never issued, or one whose removal has already been recorded, fails with `ENOENT` straight
+away under either `onBusy` setting. A named root outside the catalog is still formatted on first
+open. A removal that lands while the mount waits for the lock is caught by the second check, so
+the mount never opens a removed workspace.
 
 If the OPFS I/O worker fails to answer a close request within the 1.5-second takeover grace
 period, the kernel retires that volume’s worker, fails its pending I/O, and releases its workspace
@@ -104,9 +107,9 @@ disposes its runtime first, or a coordinating owner asks it to let go through
 
 ## Formats
 
-Diskfs writes the `waffle-diskfs-v1` format. Waffle does not read or migrate workspaces written by
-the filesystem that came before it. Opening one fails with `VfsError` code `UNSUPPORTED_FORMAT`,
-and the old data is left in place. Delete it, or open a different workspace name.
+Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
+`VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Delete the directory or open a
+different workspace name.
 
 ## Durability
 
@@ -283,7 +286,7 @@ await fs.dispose();
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts
 tmpfs at `/` with a 64 MiB budget you can change with `maxBytes`. `storage: "disk"` mounts diskfs
-over an in-memory disk, the format IndexedDB and OPFS workspaces use, so `durability: "durable"`
+over an in-memory disk, the format OPFS workspaces use, so `durability: "durable"`
 publications return receipts. `dispose()` tears the kernel down as `runtime.dispose()` does. The
 runtime and the kernel worker never import this module.
 

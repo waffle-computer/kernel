@@ -1,6 +1,8 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { VfsError } from "../runtime-error.js"
+import { StorageUnavailableError, VfsError } from "../runtime-error.js"
 import { DriverKind, StorageBackend } from "../types.js"
+import { OpfsIoKind } from "./opfs-layout.js"
+import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import {
   DEFAULT_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
@@ -8,8 +10,8 @@ import {
   OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
   type OpfsTrim,
-} from "../diskfs/opfs-messages.js"
-import type { KernelWorkerMountConfig, OpfsLease, OpfsOffer } from "./protocol.js"
+} from "./opfs-messages.js"
+import type { KernelWorkerMountConfig, OpfsLease, OpfsOffer } from "../worker/protocol.js"
 import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -81,8 +83,8 @@ class PageOpfsWorker implements PageOpfsIo {
     this.retireFailed = this.retireFailedSignal.promise
     this.mount = { opfsPort: this.io.port1, opfsControl: this.control.port2 }
     this.control.port1.onmessage = this.onControlMessage
-    worker.addEventListener("error", this.reportLoss)
-    worker.addEventListener("messageerror", this.reportLoss)
+    worker.addEventListener("error", this.onWorkerError)
+    worker.addEventListener("messageerror", this.onWorkerError)
     this.armWorker(worker)
   }
 
@@ -132,8 +134,8 @@ class PageOpfsWorker implements PageOpfsIo {
     this.stopRequested = true
     const stopped = retiring.terminate()
     this.worker = undefined
-    retiring.removeEventListener("error", this.reportLoss)
-    retiring.removeEventListener("messageerror", this.reportLoss)
+    retiring.removeEventListener("error", this.onWorkerError)
+    retiring.removeEventListener("messageerror", this.onWorkerError)
     retiring.removeEventListener("message", this.onLifetimeReply)
     if (!this.portAttached) {
       // The Worker never received `attach-port`, so it holds no workspace handles.
@@ -166,8 +168,10 @@ class PageOpfsWorker implements PageOpfsIo {
       return
     }
     if (!locks) {
-      this.attachPortOrAbort(worker)
-      return
+      this.abortStartup(worker)
+      throw new StorageUnavailableError(
+        "Web Locks API is unavailable for OPFS worker lifetime proof",
+      )
     }
     const lifetime = new LifetimeAnchors(locks, "waffle-opfs-io")
     this.exitWatch = { lifetime, ready: false }
@@ -195,8 +199,8 @@ class PageOpfsWorker implements PageOpfsIo {
   private abortStartup(worker: Worker): void {
     this.worker = undefined
     this.releaseWatch()
-    worker.removeEventListener("error", this.reportLoss)
-    worker.removeEventListener("messageerror", this.reportLoss)
+    worker.removeEventListener("error", this.onWorkerError)
+    worker.removeEventListener("messageerror", this.onWorkerError)
     worker.removeEventListener("message", this.onLifetimeReply)
     if (this.watchingClose) worker.removeEventListener("close", this.onClose)
     this.trims.port1.close()
@@ -246,7 +250,7 @@ class PageOpfsWorker implements PageOpfsIo {
     if (watch.ready) return
     if (!data.client) {
       this.lifetimeLost = true
-      this.reportLoss()
+      this.reportLoss(data.denied === true)
       return
     }
     watch.ready = true
@@ -272,9 +276,13 @@ class PageOpfsWorker implements PageOpfsIo {
     }
   }
 
-  private readonly reportLoss = (): void => {
+  private readonly onWorkerError = (): void => {
+    this.reportLoss(false)
+  }
+
+  private readonly reportLoss = (unavailable = false): void => {
     if (!this.worker) return
-    this.control.port1.postMessage(OpfsMessage.LOST)
+    this.control.port1.postMessage(unavailable ? OpfsMessage.UNAVAILABLE : OpfsMessage.LOST)
     try {
       void this.stop()?.catch(() => {})
     } catch {
@@ -317,11 +325,16 @@ export function createPageOpfsIo(worker: Worker, locks?: LockManager): PageOpfsI
   return new PageOpfsWorker(worker, locks)
 }
 
-interface OpfsSource {
+export interface OpfsSource {
   readonly worker?: string | URL | (() => Worker)
   readonly opfsIo?: () => Worker
   readonly limit?: number
   readonly locks?: LockManager
+}
+
+export interface OpfsCatalogWorkerClient {
+  writeSlot(slot: 0 | 1, bytes: Uint8Array): Promise<void>
+  flushSlot(slot: 0 | 1, expectedBytes: Uint8Array): Promise<void>
 }
 
 function launch({ worker, opfsIo }: OpfsSource): Worker {
@@ -426,13 +439,24 @@ export class OpfsIoHost {
     }
   }
 
+  /**
+   * Run a catalog transaction on one transient OPFS I/O Worker under the host's catalog handle
+   * permit, keeping the permit held until the worker exits cleanly.
+   */
+  withCatalogWorker<T>(
+    run: (client: OpfsCatalogWorkerClient) => Promise<T>,
+    source: OpfsSource = {},
+  ): Promise<T> {
+    return this.withCatalogHandle(() =>
+      runOnCatalogWorker(new PageOpfsWorker(launch(source), source.locks), this.trimTimeout, run),
+    )
+  }
+
   stage(owner: OpfsOwner, source: OpfsSource): OpfsOffer {
     const leaseId = ++this.nextLease
     const exited = () => {
-      void this.serialize(() => {
-        this.volumes.delete(volume)
-        owner.exited(leaseId)
-      })
+      this.volumes.delete(volume)
+      owner.exited(leaseId)
     }
     const io = new PageOpfsWorker(launch(source), source.locks, exited)
     const volume: Volume = { owner, io, cap: 0, pinned: false, accepted: false }
@@ -627,6 +651,119 @@ export class OpfsOwner {
     if (failures.length) throw failures[0]
     if (exits.length) return Promise.all(exits).then(() => {})
   }
+}
+
+function decodeCatalogWorkerError(response: Extract<OpfsIoResponse, { ok: false }>): Error {
+  if (response.code === "STORAGE_UNAVAILABLE") return new StorageUnavailableError(response.message)
+  if (response.code === "EBUSY") return new VfsErrnoError(Errno.EBUSY, response.message)
+  if (response.code === "ENOSPC") return new VfsErrnoError(Errno.ENOSPC, response.message)
+  if (response.code === "ENOENT") return new VfsErrnoError(Errno.ENOENT, response.message)
+  return new VfsErrnoError(Errno.EIO, response.message)
+}
+
+async function runOnCatalogWorker<T>(
+  io: PageOpfsIo,
+  timeoutMs: number,
+  run: (client: OpfsCatalogWorkerClient) => Promise<T>,
+): Promise<T> {
+  let nextId = 1
+  let failed: Error | undefined
+  const pending = new Map<
+    number,
+    { resolve: (res: OpfsIoResponse) => void; reject: (err: Error) => void }
+  >()
+  const failPending = (error: Error): void => {
+    if (failed) return
+    failed = error
+    for (const entry of pending.values()) entry.reject(error)
+    pending.clear()
+  }
+  io.mount.opfsControl.onmessage = (event: MessageEvent<unknown>) => {
+    if (event.data === OpfsMessage.UNAVAILABLE) {
+      failPending(new StorageUnavailableError("OPFS catalog worker storage unavailable"))
+      return
+    }
+    if (event.data === OpfsMessage.LOST) {
+      failPending(new VfsErrnoError(Errno.EIO, "OPFS catalog worker failed"))
+    }
+  }
+  io.mount.opfsPort.onmessage = (event: MessageEvent<OpfsIoResponse>) => {
+    const entry = pending.get(event.data.id)
+    if (!entry) return
+    pending.delete(event.data.id)
+    entry.resolve(event.data)
+  }
+  io.mount.opfsPort.onmessageerror = () => {
+    failPending(new VfsErrnoError(Errno.EIO, "OPFS catalog worker sent an unreadable message"))
+  }
+  const send = async (req: OpfsIoRequest, transfer: Transferable[]): Promise<void> => {
+    if (failed) throw failed
+    const id = nextId++
+    const response = await sendCatalogRequest(
+      io.mount.opfsPort,
+      pending,
+      id,
+      req,
+      transfer,
+      timeoutMs,
+    )
+    if (!response.ok) throw decodeCatalogWorkerError(response)
+  }
+  try {
+    return await run({
+      writeSlot: (slot, bytes) => {
+        const copy = new Uint8Array(bytes)
+        return send(
+          { id: 0, incarnation: 0, kind: OpfsIoKind.CATALOG_WRITE, slot, bytes: copy.buffer },
+          [copy.buffer],
+        )
+      },
+      flushSlot: (slot, expectedBytes) => {
+        const copy = new Uint8Array(expectedBytes)
+        return send(
+          {
+            id: 0,
+            incarnation: 0,
+            kind: OpfsIoKind.CATALOG_FLUSH,
+            slot,
+            expectedBytes: copy.buffer,
+          },
+          [copy.buffer],
+        )
+      },
+    })
+  } finally {
+    io.mount.opfsPort.close()
+    io.mount.opfsControl.close()
+    await io.stop(false)
+  }
+}
+
+function sendCatalogRequest(
+  port: MessagePort,
+  pending: Map<number, { resolve: (res: OpfsIoResponse) => void; reject: (err: Error) => void }>,
+  id: number,
+  req: OpfsIoRequest,
+  transfer: Transferable[],
+  timeoutMs: number,
+): Promise<OpfsIoResponse> {
+  return new Promise<OpfsIoResponse>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new VfsErrnoError(Errno.EIO, "OPFS catalog worker operation timed out"))
+    }, timeoutMs)
+    pending.set(id, {
+      resolve: (res) => {
+        clearTimeout(timer)
+        resolve(res)
+      },
+      reject: (err) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    })
+    port.postMessage({ ...req, id }, transfer)
+  })
 }
 
 export const runtimeOpfsIoHost = new OpfsIoHost()

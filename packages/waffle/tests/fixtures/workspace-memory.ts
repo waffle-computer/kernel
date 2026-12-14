@@ -121,9 +121,6 @@ export function memoryWorkspaces(gates: MemoryWorkspaceGates = {}): MemoryWorksp
       drafts.delete(id)
       disks.delete(id)
     },
-    async markDeleted(id) {
-      published.delete(id)
-    },
   }
 
   const openLease = async (

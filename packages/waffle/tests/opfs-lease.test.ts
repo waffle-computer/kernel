@@ -7,7 +7,7 @@ import { BLOCK_SIZE } from "../vfs/types.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { VfsError } from "../vfs/runtime-error.js"
-import { OpfsIoHost, runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
+import { OpfsIoHost, runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
   KernelRequestType,
   OpfsLeaseEvent,

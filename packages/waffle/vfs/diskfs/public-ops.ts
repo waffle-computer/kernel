@@ -28,7 +28,7 @@ import {
   type DiskInode,
 } from "./codec.js"
 import { Sha256Hasher } from "./crc32.js"
-import { VolumeChangedError, type ExtentDisk, type ExtentWriteBatchItem } from "./disk.js"
+import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import {
   CorruptDiskError,
   FORMAT_MAJOR_V1,
@@ -107,24 +107,13 @@ interface BootstrapOptions {
   readonly gid?: number
 }
 
-/**
- * Validate the volume, then claim the disk, so a refused volume is left as it was. A claim that
- * finds the backend's format changed since the validation validates and claims once more, under
- * the same workspace lock; a second change, or cancellation, rejects.
- */
-export async function validateAndClaimDiskfsVolume(
-  disk: ExtentDisk,
-  options: BootstrapOptions,
-): Promise<void> {
-  await bootstrapDiskfsVolume(disk, options)
-  try {
-    await disk.claimOwnership()
-    return
-  } catch (error) {
-    if (!(error instanceof VolumeChangedError)) throw error
-  }
-  await bootstrapDiskfsVolume(disk, options)
-  await disk.claimOwnership()
+async function readInitialSlots(disk: ExtentDisk): Promise<readonly [Uint8Array, Uint8Array]> {
+  if (disk.initialMetaSlots) return disk.initialMetaSlots
+  const slot0 = new Uint8Array(BLOCK_SIZE)
+  const slot1 = new Uint8Array(BLOCK_SIZE)
+  await disk.readMeta(0, slot0)
+  await disk.readMeta(1, slot1)
+  return [slot0, slot1]
 }
 
 /** Validate and load existing diskfs superblock + root record, or prepare fresh volume state. */
@@ -132,30 +121,28 @@ export async function bootstrapDiskfsVolume(
   disk: ExtentDisk,
   options: BootstrapOptions,
 ): Promise<VolumeBootstrapResult> {
-  // One snapshot of the backend's format, both slots and the root they select, validated before
-  // the root is read.
-  const head = await disk.readVolumeHead((slot0, slot1, unsupportedFormat) => {
-    if (isAllZeroBytes(slot0) && isAllZeroBytes(slot1)) return undefined
-    const { envelope, unsupported } = selectSuperblock(slot0, slot1, options.expectedUuid)
-    if (envelope.lifecycle !== LifecycleState.ACTIVE) {
-      // A newer format's volume is never reported as one this build may finish deleting.
-      const newer = unsupported ?? unsupportedFormat
-      if (newer) throw new CorruptDiskError("UNSUPPORTED_FORMAT", newer)
-      throw new CorruptDiskError("DELETED_WORKSPACE", "Volume is deleting or deleted")
-    }
-    return unpackPbn(envelope.rootRef.pbn)
-  })
-  if (!head.root) return freshVolume(disk, options, head.unsupportedFormat)
+  const [slot0, slot1] = await readInitialSlots(disk)
+  if (isAllZeroBytes(slot0) && isAllZeroBytes(slot1)) return freshVolume(disk, options)
 
-  const selection = selectSuperblock(head.slot0, head.slot1, options.expectedUuid)
+  const selection = selectSuperblock(slot0, slot1, options.expectedUuid)
   const { envelope, activeSlot, forcedReadOnly } = selection
+  if (envelope.lifecycle !== LifecycleState.ACTIVE) {
+    // A newer format's volume is never reported as one this build may finish deleting.
+    if (selection.unsupported)
+      throw new CorruptDiskError("UNSUPPORTED_FORMAT", selection.unsupported)
+    throw new CorruptDiskError("DELETED_WORKSPACE", "Volume is deleting or deleted")
+  }
+  const address = unpackPbn(envelope.rootRef.pbn)
+  const root = new Uint8Array(BLOCK_SIZE)
+  try {
+    await disk.read(address, root)
+  } catch (err) {
+    if (err instanceof CorruptDiskError) throw err
+    throw new CorruptDiskError("CORRUPT_DISK", `Missing root record block: ${String(err)}`)
+  }
   const effectiveReadOnly =
     Boolean(disk.readOnly) || Boolean(options.readOnly) || Boolean(forcedReadOnly)
-  // The root is checked against the superblock's own format; the backend's comes after.
-  const rootRecord = classifiedRootRecord(head.root, envelope, selection.unsupported)
-  if (head.unsupportedFormat) {
-    throw new CorruptDiskError("UNSUPPORTED_FORMAT", head.unsupportedFormat)
-  }
+  const rootRecord = classifiedRootRecord(root, envelope, selection.unsupported)
   return {
     fresh: false,
     uuid: envelope.uuid,
@@ -194,22 +181,14 @@ function classifiedRootRecord(
   return rootRecord
 }
 
-/**
- * State for formatting a volume whose superblock slots are both empty. A backend storage format
- * newer than this build (`unsupportedFormat`) is refused once formatting is otherwise allowed.
- */
-function freshVolume(
-  disk: ExtentDisk,
-  options: BootstrapOptions,
-  unsupportedFormat: string | undefined,
-): VolumeBootstrapResult {
+/** State for formatting a volume whose superblock slots are both empty. */
+function freshVolume(disk: ExtentDisk, options: BootstrapOptions): VolumeBootstrapResult {
   if (!options.formatIfEmpty) {
     throw new CorruptDiskError("CORRUPT_DISK", "No valid superblock found")
   }
   if (disk.readOnly || options.readOnly) {
     throw new VfsErrnoError(Errno.EROFS, "Cannot format a read-only disk")
   }
-  if (unsupportedFormat) throw new CorruptDiskError("UNSUPPORTED_FORMAT", unsupportedFormat)
   const now = nowNs()
   return {
     fresh: true,

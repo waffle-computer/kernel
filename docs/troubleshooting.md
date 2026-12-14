@@ -61,7 +61,7 @@ Call `(await runtime.processes()).startStates()` while it waits. Each row report
 
 ## Files disappear after a page reload
 
-The default filesystem is in memory. Set `filesystem: { storage: "indexeddb", name: "my-workspace" }` to persist files, and call `flush()` or `writeFileDurable()` before closing the runtime. See [Persist the filesystem](guides/persist-the-filesystem.md).
+The default filesystem is in memory. Set `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS, and call `flush()` or `writeFileDurable()` before closing the runtime. See [Persist the filesystem](guides/persist-the-filesystem.md).
 
 ## `VfsError` with code `WORKSPACE_BUSY`
 
@@ -69,4 +69,4 @@ Another runtime, usually in another tab, owns the workspace. Close that runtime 
 
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
-The workspace was saved by the filesystem Waffle used before diskfs. Waffle does not read or migrate that format and leaves the data untouched. Delete the old IndexedDB database or OPFS directory, or open a different `filesystem.name`. See [Filesystem storage](vfs.md#formats).
+The workspace was written by a newer or unsupported diskfs format. Waffle does not read or migrate that format and leaves the data untouched. Delete the old OPFS directory or open a different `filesystem.name`. See [Filesystem storage](vfs.md#formats).

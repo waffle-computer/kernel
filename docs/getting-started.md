@@ -41,7 +41,7 @@ This logs `hello from waffle` and `{ kind: "exited", code: 0, status: 0 }`.
 
 ## Persistence and browser support
 
-The default filesystem lives in memory and resets on reload. Pass `filesystem: { storage: "indexeddb", name: "my-workspace" }` for IndexedDB persistence across reloads, covered in [Persist the filesystem](guides/persist-the-filesystem.md). Call `await probeRuntimeSupport()` from `@waffle-os/runtime` before booting to check module worker and `SharedArrayBuffer` support.
+The default filesystem lives in memory and resets on reload. Pass `filesystem: { storage: "opfs", name: "my-workspace" }` for OPFS persistence across reloads, covered in [Persist the filesystem](guides/persist-the-filesystem.md). Call `await probeRuntimeSupport()` from `@waffle-os/runtime` before booting to check module worker and `SharedArrayBuffer` support.
 
 ## Non-Vite bundlers and production headers
 

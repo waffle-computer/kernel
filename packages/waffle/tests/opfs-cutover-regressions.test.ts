@@ -1,0 +1,307 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { SharedFilesystem } from "../browser/shared-fs.js"
+import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
+import { createRuntime } from "../index.js"
+import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
+import { readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
+import { diskVolumeId, workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
+import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { createBrowserWorkspacesApi } from "../workspaces.js"
+import {
+  installFakeBrowserStorage,
+  type FakeBrowserStorage,
+} from "./fixtures/fake-browser-storage.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
+import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+async function rejection(work: Promise<unknown>): Promise<unknown> {
+  return work.then(
+    () => new Error("expected rejection"),
+    (error: unknown) => error,
+  )
+}
+
+describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage mode validation, and mixed mounts", () => {
+  let storage: FakeBrowserStorage
+  const cleanups: (() => unknown)[] = []
+
+  beforeEach(() => {
+    storage = installFakeBrowserStorage()
+  })
+
+  afterEach(async () => {
+    for (const stop of cleanups.splice(0).toReversed()) {
+      await Promise.resolve()
+        .then(stop)
+        .catch(() => {})
+    }
+    storage.restore()
+  })
+
+  test("active and idle OPFS requestTakeover return identical CommitReceipt fields for both catalog workspaces and named roots", async () => {
+    const api = createBrowserWorkspacesApi()
+    const created = await api.create({ name: "takeover-parity" })
+    const Kernel = kernelWorkerClass()
+
+    // 1. Catalog workspace: active runtime takeover vs subsequent idle OPFS takeover
+    const runtime = createRuntime({
+      mounts: [{ at: "/", type: "diskfs", workspace: created.id }],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => runtime.dispose())
+    await runtime.filesystem.ready()
+    await runtime.filesystem.writeFileDurable("/data.txt", encoder.encode("catalog-bytes"))
+
+    const activeCatalog = await api.requestTakeover(created.id, { timeoutMs: 2_000 })
+    expect(activeCatalog.status).toBe("released")
+    if (activeCatalog.status !== "released") throw new Error("expected active release")
+
+    const idleCatalog = await api.requestTakeover(created.id, { timeoutMs: 2_000 })
+    expect(idleCatalog.status).toBe("released")
+    if (idleCatalog.status !== "released") throw new Error("expected idle release")
+
+    expect(activeCatalog.lastCommit.volume).toBe(diskVolumeId(created.id))
+    expect(idleCatalog.lastCommit).toEqual(activeCatalog.lastCommit)
+    await runtime.dispose()
+
+    // 2. Non-catalog named OPFS root: active runtime takeover vs subsequent idle OPFS takeover
+    const namedId = "named-opfs-takeover-root"
+    const namedFs = new SharedFilesystem({
+      storage: "opfs",
+      name: namedId,
+      worker: () => new Kernel() as unknown as Worker,
+      opfsIo: testOpfsWorker,
+    })
+    cleanups.push(() => namedFs.dispose())
+    await namedFs.ready()
+    await namedFs.writeFileDurable("/named.txt", encoder.encode("named-bytes"))
+
+    const activeNamed = await api.requestTakeover(namedId, { timeoutMs: 2_000 })
+    expect(activeNamed.status).toBe("released")
+    if (activeNamed.status !== "released") throw new Error("expected active named release")
+
+    const idleNamed = await api.requestTakeover(namedId, { timeoutMs: 2_000 })
+    expect(idleNamed.status).toBe("released")
+    if (idleNamed.status !== "released") throw new Error("expected idle named release")
+
+    expect(activeNamed.lastCommit.volume).toBe(diskVolumeId(namedId))
+    expect(idleNamed.lastCommit).toEqual(activeNamed.lastCommit)
+    await namedFs.dispose()
+  })
+
+  test("orphaned OPFS I/O worker holding meta SAH makes remove refuse EBUSY without tombstoning the catalog", async () => {
+    const api = createBrowserWorkspacesApi()
+    const created = await api.create({ name: "orphaned-meta" })
+    // Simulate a dead kernel whose orphaned OPFS I/O worker still holds the physical `meta` SAH
+    // even though the workspace Web Lock was released when the kernel died.
+    const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
+    const volDir = await disks.getDirectoryHandle(created.id, { create: false })
+    const metaFh = await volDir.getFileHandle(DISKFS_OPFS_META, { create: false })
+    const orphanHandle = await metaFh.createSyncAccessHandle()
+    cleanups.push(() => orphanHandle.close())
+
+    // Shrink the test handoff timeout by immediately releasing only after remove fails EBUSY.
+    // Even if remove retries briefly, holding `meta` across the handoff window must refuse EBUSY
+    // and leave the catalog row `"active"` with storage intact.
+    const origSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((fn: () => void, ms?: number, ...args: unknown[]) =>
+      origSetTimeout(fn, Math.min(ms ?? 0, 1), ...args)) as typeof setTimeout
+    let err: unknown
+    try {
+      err = await rejection(api.remove(created.id))
+    } finally {
+      globalThis.setTimeout = origSetTimeout
+    }
+    expect(err).toBeInstanceOf(VfsErrnoError)
+    expect((err as VfsErrnoError).errno).toBe(Errno.EBUSY)
+    expect((await readCatalogRow(created.id))?.state).toBe("active")
+    expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(created.id)).toBe(true)
+
+    // Once the orphaned handle closes, removal succeeds cleanly!
+    orphanHandle.close()
+    expect(await api.remove(created.id)).toEqual({ status: "deleted" })
+  })
+
+  test("STORAGE_UNAVAILABLE propagates end-to-end across denied locks, missing SAH, denied OPFS, and escapes requestTakeover; retry on memory succeeds touching zero OPFS/locks", async () => {
+    const api = createBrowserWorkspacesApi()
+    const created = await api.create({ name: "denied-target" })
+
+    // 1. Denied Web Locks -> StorageUnavailableError on create, remove, and requestTakeover
+    const origRequest = storage.locks.request.bind(storage.locks)
+    storage.locks.request = () =>
+      Promise.reject(new DOMException("Web Locks denied in sandboxed iframe", "SecurityError"))
+    expect(await rejection(api.create({ name: "no-locks" }))).toBeInstanceOf(
+      StorageUnavailableError,
+    )
+    expect(await rejection(api.remove(created.id))).toBeInstanceOf(StorageUnavailableError)
+    // Must escape requestTakeover instead of collapsing to { status: "busy", reason: "unresponsive" }!
+    expect(await rejection(api.requestTakeover(created.id))).toBeInstanceOf(StorageUnavailableError)
+    storage.locks.request = origRequest
+
+    // 2. Denied OPFS getDirectory -> StorageUnavailableError on workspaces & runtime startup
+    storage.setGetDirectory(() =>
+      Promise.reject(new DOMException("OPFS unavailable in private mode", "SecurityError")),
+    )
+    expect(await rejection(api.list())).toBeInstanceOf(StorageUnavailableError)
+    const Kernel = kernelWorkerClass()
+    const failedOpfs = createRuntime({
+      filesystem: { storage: "opfs", name: "denied-opfs-root" },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => failedOpfs.dispose())
+    const opfsErr = await rejection(failedOpfs.filesystem.ready())
+    expect(opfsErr).toBeInstanceOf(StorageUnavailableError)
+    expect((opfsErr as StorageUnavailableError).code).toBe("STORAGE_UNAVAILABLE")
+    await failedOpfs.dispose()
+
+    // 3. Fallback retry with storage: "memory" succeeds and touches ZERO OPFS or workspace locks!
+    const locksBefore = storage.locks.requested.length
+    const handlesBefore = storage.openedSyncHandles.length
+    const memoryRuntime = createRuntime({
+      filesystem: { storage: "memory" },
+      workers: { fs: () => new Kernel() as unknown as Worker },
+    })
+    cleanups.push(() => memoryRuntime.dispose())
+    await memoryRuntime.filesystem.ready()
+    await memoryRuntime.filesystem.writeFile("/ok.txt", "fallback")
+    expect(await memoryRuntime.filesystem.readText("/ok.txt")).toBe("fallback")
+    expect(storage.locks.requested.slice(locksBefore)).toEqual([])
+    expect(storage.openedSyncHandles.slice(handlesBefore)).toEqual([])
+    await memoryRuntime.dispose()
+
+    // 4. Missing createSyncAccessHandle in worker -> StorageUnavailableError
+    storage.setGetDirectory(undefined)
+    const origGetFile = storage.opfs.getFileHandle.bind(storage.opfs)
+    const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+    const noSahDir = await disks.getDirectoryHandle("no-sah-ws", { create: true })
+    noSahDir.getFileHandle = async () =>
+      ({ kind: "file" as const, getFile: async () => new Blob() }) as never
+    const noSahFs = new SharedFilesystem({
+      storage: "opfs",
+      name: "no-sah-ws",
+      worker: () => new Kernel() as unknown as Worker,
+      opfsIo: testOpfsWorker,
+    })
+    cleanups.push(() => noSahFs.dispose())
+    expect(await rejection(noSahFs.ready())).toBeInstanceOf(StorageUnavailableError)
+    await noSahFs.dispose()
+    storage.opfs.getFileHandle = origGetFile
+
+    // 5. Permission denial before attach (`WorkerLifetimeReply.denied`) -> OpfsMessage.UNAVAILABLE
+    const host = new OpfsIoHost()
+    const deniedWorker = new EventTarget() as EventTarget & {
+      postMessage(msg: { type?: string; arm?: { exit: string } }): void
+      terminate(): void
+    }
+    deniedWorker.postMessage = (msg) => {
+      if (msg.type === WorkerLifetimeType.HOLD && msg.arm) {
+        queueMicrotask(() => {
+          deniedWorker.dispatchEvent(
+            new MessageEvent("message", {
+              data: { type: WorkerLifetimeType.REPORT, name: msg.arm!.exit, denied: true },
+            }),
+          )
+        })
+      }
+    }
+    deniedWorker.terminate = () => {}
+    const owner = host.owner({
+      opfsIo: () => deniedWorker as unknown as Worker,
+      locks: storage.locks as unknown as LockManager,
+    })
+    const [staged] = owner.prepare([
+      { at: "/", type: "diskfs", workspace: "denied-attach", backend: "opfs" },
+    ])
+    const received = Promise.withResolvers<unknown>()
+    staged!.opfs!.opfsControl.onmessage = (e) => received.resolve(e.data)
+    expect(await received.promise).toBe(OpfsMessage.UNAVAILABLE)
+    await owner.stop(false)
+  })
+
+  test("contradictory storage/mount settings and removed storage modes fail INVALID_VFS_SETTINGS; rootMachineId follows / only", async () => {
+    const Kernel = kernelWorkerClass()
+    const makeFs = (options: Record<string, unknown>) =>
+      new SharedFilesystem({
+        ...(options as object),
+        worker: () => new Kernel() as unknown as Worker,
+        opfsIo: testOpfsWorker,
+      })
+
+    for (const bad of [
+      { storage: "indexeddb" },
+      { storage: "auto" },
+      { storage: "sqlite" },
+      { storage: "memory", mounts: [{ at: "/", type: "diskfs", workspace: "ws" }] },
+      {
+        storage: "memory",
+        mounts: [
+          { at: "/", type: "tmpfs" },
+          { at: "/data", type: "diskfs", workspace: "ws", createMountPoint: true },
+        ],
+      },
+      { storage: "opfs", mounts: [{ at: "/", type: "tmpfs" }] },
+    ]) {
+      expect(() => makeFs(bad)).toThrow(VfsError)
+      try {
+        makeFs(bad)
+      } catch (err) {
+        expect((err as VfsError).code).toBe("INVALID_VFS_SETTINGS")
+      }
+    }
+
+    // rootMachineId is tied strictly to `/` mount (tmpfs `/` + diskfs child mount keeps ephemeral machine-id)
+    const api = createBrowserWorkspacesApi()
+    const child = await api.create({ name: "child-disk" })
+    const mixed = createRuntime({
+      mounts: [
+        { at: "/", type: "tmpfs", rootMode: 0o755 },
+        { at: "/data", type: "diskfs", workspace: child.id, createMountPoint: true },
+      ],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => mixed.dispose())
+    await mixed.filesystem.ready()
+    expect(mixed.filesystem.vfs.storage).toBe("opfs")
+    expect(mixed.filesystem.machineId).toMatch(/^[0-9a-f]{32}$/)
+    await mixed.filesystem.writeFileDurable("/data/hello.txt", encoder.encode("mixed-opfs"))
+    await mixed.dispose()
+
+    // OPFS `/` root gets no generated machine-id
+    const opfsRoot = createRuntime({
+      filesystem: { storage: "opfs", name: "root-no-machine-id" },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => opfsRoot.dispose())
+    await opfsRoot.filesystem.ready()
+    expect(opfsRoot.filesystem.machineId).toBeUndefined()
+    await opfsRoot.dispose()
+
+    // Verify dynamic mounting of the same OPFS catalog workspace on a memory runtime
+    const dynamic = createRuntime({
+      filesystem: { storage: "memory" },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => dynamic.dispose())
+    await dynamic.filesystem.ready()
+    const mounted = await dynamic.mounts.mount({
+      at: "/project",
+      type: "diskfs",
+      workspace: child.id,
+      createMountPoint: true,
+    })
+    expect(mounted.volume).toBe(diskVolumeId(child.id))
+    expect(decoder.decode((await dynamic.filesystem.readFile("/project/hello.txt"))!)).toBe(
+      "mixed-opfs",
+    )
+    expect(storage.locks.held(workspaceLockName(child.id))).toBe(true)
+    await dynamic.mounts.unmount(mounted.id)
+    expect(storage.locks.held(workspaceLockName(child.id))).toBe(false)
+    await dynamic.dispose()
+  })
+})

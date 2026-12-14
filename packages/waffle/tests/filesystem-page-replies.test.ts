@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { createTestFilesystem } from "../testing/filesystem.js"
 import { Errno } from "../vfs/errno.js"
@@ -117,13 +118,13 @@ test("a paged startup mount table retains the selected root backend", async () =
   const base = `/${"d".repeat(255)}`.repeat(14)
   const paths = Array.from({ length: 74 }, (_, index) => `${base}/mount-${index}`)
   const root: KernelWorkerMountConfig[] = [
-    { at: "/", type: "diskfs", workspace: "startup", backend: "indexeddb" },
+    { at: "/", type: "diskfs", workspace: "startup", backend: "memory" },
   ]
   const mounts = root.concat(paths.map((at) => ({ at, type: "tmpfs", createMountPoint: true })))
   const worker = new Worker(fixture, { type: "module" })
   const { client, ready } = VfsWorkerHostClient.create({ mounts }, { worker })
   try {
-    expect(await ready).toEqual({ rootBackend: "indexeddb" })
+    expect(await ready).toEqual({ rootBackend: "memory" })
     const decode = new TextDecoder()
     expect(client.mounts.list().map(({ at }) => decode.decode(at))).toEqual(["/"].concat(paths))
   } finally {
@@ -185,7 +186,8 @@ test.each(
 
 test("startup validates all workspace IDs before opening any disk", async () => {
   const fs = new SharedFilesystem({
-    storage: "memory",
+    storage: "opfs",
+    opfsIo: testOpfsWorker,
     worker: fixture,
     mounts: [
       { at: "/", type: "diskfs", workspace: "must-not-open" },
@@ -202,7 +204,12 @@ test("startup validates all workspace IDs before opening any disk", async () => 
 
 test("filesystem.name accepts a 1024-byte workspace and rejects an extra UTF-8 byte", async () => {
   const name = "é".repeat(512)
-  const accepted = new SharedFilesystem({ storage: "indexeddb", worker: fixture, name })
+  const accepted = new SharedFilesystem({
+    storage: "opfs",
+    opfsIo: testOpfsWorker,
+    worker: fixture,
+    name,
+  })
   try {
     await accepted.ready()
     expect(accepted.mounts.list()[0]?.volume).toBe(`diskfs:${name}`)
@@ -210,7 +217,8 @@ test("filesystem.name accepts a 1024-byte workspace and rejects an extra UTF-8 b
     await accepted.dispose()
   }
   const rejected = new SharedFilesystem({
-    storage: "indexeddb",
+    storage: "opfs",
+    opfsIo: testOpfsWorker,
     worker: fixture,
     name: `${name}!`,
   })
@@ -278,7 +286,7 @@ test("a host symlink onto a name ending in a slash answers as Linux's filename_c
 test("a refused view request whose refusal reply is lost still settles the handshake", async () => {
   const worker = new Worker(fixture, { type: "module" })
   const mounts: KernelWorkerMountConfig[] = [
-    { at: "/", type: "diskfs", workspace: "w".repeat(2048), backend: "indexeddb" },
+    { at: "/", type: "diskfs", workspace: "w".repeat(2048), backend: "memory" },
   ]
   const { client, ready } = VfsWorkerHostClient.create({ mounts }, { worker })
   try {

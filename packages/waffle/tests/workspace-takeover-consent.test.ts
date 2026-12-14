@@ -10,6 +10,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
 import { askPageRelease } from "../vfs/worker/workspace-takeover.js"
 import { DriverKind } from "../vfs/types.js"
@@ -55,7 +56,7 @@ async function owningRuntime(
       ...(releaseTimeoutMs !== undefined ? { releaseTimeoutMs } : {}),
       ...(onBusy ? { onBusy } : {}),
     },
-    workers: { fs: () => kernel as unknown as Worker },
+    workers: { fs: () => kernel as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   await runtime.filesystem.ready()
@@ -362,7 +363,7 @@ async function twoMountRuntime(
         releaseTimeoutMs: 5_000,
         onReleaseRequest: ({ workspace, signal }) => handler(mounts, workspace, signal),
       },
-      workers: { fs: () => kernel as unknown as Worker },
+      workers: { fs: () => kernel as unknown as Worker, opfsIo: testOpfsWorker },
     }),
   }
   cleanup.push(() => mounts.runtime.dispose())
@@ -568,7 +569,7 @@ test("a takeover that cancels startup commits and closes before the page stops t
         return "release"
       },
     },
-    workers: { fs: () => kernel as unknown as Worker },
+    workers: { fs: () => kernel as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   const ready = runtime.filesystem.ready().then(

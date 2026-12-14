@@ -1,33 +1,29 @@
-import { storageTests } from "../../testing/storage-browser.js"
+import { opfsStorageTests } from "../../testing/storage-browser.js"
 import type { StorageEntry } from "../../testing/storage-allocation.js"
-async function openDatabase(name: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open(name, 1)
-    request.onsuccess = () => {
-      request.result.close()
-      resolve()
-    }
-    request.onerror = () => reject(request.error)
-  })
+async function createOpfsDirectory(name: string): Promise<void> {
+  const root = await navigator.storage.getDirectory()
+  await root.getDirectoryHandle(name, { create: true })
 }
 self.onmessage = async (event: MessageEvent<{ name: string }>) => {
   const name = event.data.name
   if (typeof name !== "string") return
+  let allocations = 0
   const hooks = {
     name: () => name,
     async allocate(entry: StorageEntry) {
+      allocations++
       globalThis.postMessage({ allocation: entry })
       await new Promise<void>((resolve) =>
         globalThis.addEventListener("message", () => resolve(), { once: true }),
       )
-      if (!entry.name.endsWith("-1")) return
-      await openDatabase(entry.name)
+      if (allocations < 2) return
+      await createOpfsDirectory(entry.name)
       globalThis.postMessage({ interrupted: entry.name })
       await new Promise(() => {})
     },
   }
-  const fixture = storageTests("/fs-worker.js", hooks).find(
-    (test) => test.label === "IndexedDB independent workspaces never observe each other's files",
+  const fixture = opfsStorageTests("/fs-worker.js", hooks).find(
+    (test) => test.label === "OPFS independent workspaces never observe each other's files",
   )
   if (!fixture) throw new Error("Missing actual two-workspace factory case")
   await fixture.run()

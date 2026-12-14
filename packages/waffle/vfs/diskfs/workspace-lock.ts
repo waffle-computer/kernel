@@ -1,5 +1,6 @@
-import { Errno, VfsErrnoError } from "../errno.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
+import { Errno, VfsErrnoError } from "../errno.js"
+import { classifyWebLockError, requireWebLocks } from "./storage-availability.js"
 
 /** What opening a workspace does when another owner holds its lock. */
 export const WorkspaceBusy = objectFreeze({
@@ -9,31 +10,30 @@ export const WorkspaceBusy = objectFreeze({
 export type WorkspaceBusy = (typeof WorkspaceBusy)[keyof typeof WorkspaceBusy]
 
 /**
- * The workspace's exclusive cross-tab Web Lock. Every owner of a workspace takes it, whatever
- * disk holds the volume (IndexedDB or OPFS), so one busy check sees them all.
+ * The workspace's exclusive cross-tab Web Lock. Every owner of a workspace takes it,
+ * so one busy check sees them all.
  */
 const WORKSPACE_LOCK_PREFIX = "waffle-diskfs-lock-"
 export const workspaceLockName = (workspace: string): string =>
   `${WORKSPACE_LOCK_PREFIX}${workspace}`
 
-/** Whether the platform has Web Locks to hold a workspace lease with. */
-export function hasWebLocks(): boolean {
-  return typeof navigator !== "undefined" && navigator.locks !== undefined
-}
+/** Canonical `VolumeId` shared by kernel mounts, workspace sessions, and takeover receipts. */
+export const diskVolumeId = (workspace: string): string => `diskfs:${workspace}`
 
 /**
  * Every workspace an owner of this origin holds exclusively now. A shared hold is a probe asking
  * whether the workspace is free, never an owner. Requests no lock. A query the browser denies
- * fails `EACCES`, any other failure `EIO`.
+ * fails `STORAGE_UNAVAILABLE`, any other failure `EIO`.
  */
 export async function heldWorkspaceLocks(): Promise<ReadonlySet<string>> {
-  if (!hasWebLocks()) return new Set()
+  const locks = requireWebLocks("Web Locks API is unavailable for workspace liveness")
   let snapshot: LockManagerSnapshot
   try {
-    snapshot = await navigator.locks.query()
+    snapshot = await locks.query()
   } catch (error) {
-    const denied = error instanceof DOMException && error.name === "SecurityError"
-    throw new VfsErrnoError(denied ? Errno.EACCES : Errno.EIO, `Web Locks query failed: ${error}`)
+    const unavailable = classifyWebLockError(error, "Web Locks query is unavailable")
+    if (unavailable) throw unavailable
+    throw new VfsErrnoError(Errno.EIO, `Web Locks query failed: ${String(error)}`)
   }
   const { held = [] } = snapshot
   return new Set(
@@ -48,23 +48,22 @@ export async function heldWorkspaceLocks(): Promise<ReadonlySet<string>> {
 /**
  * Hold `workspace`'s lock until the returned release runs. `WorkspaceBusy.ERROR` fails EBUSY at
  * once; `WorkspaceBusy.WAIT` waits until `signal` aborts, then rejects with its reason.
+ * Missing or denied Web Locks fails closed with `StorageUnavailableError`.
  */
 export function acquireWorkspaceLock(
   workspace: string,
   onBusy: WorkspaceBusy,
   signal: AbortSignal | undefined,
 ): Promise<() => void> {
-  if (!hasWebLocks()) {
-    return Promise.reject(
-      new VfsErrnoError(
-        Errno.ENOTSUP,
-        "Web Locks API is required for exclusive workspace ownership",
-      ),
-    )
+  let locks: LockManager
+  try {
+    locks = requireWebLocks("Web Locks API is required for exclusive workspace ownership")
+  } catch (error) {
+    return Promise.reject(error as Error)
   }
   if (signal?.aborted) return Promise.reject(signal.reason)
   return new Promise<() => void>((resolve, reject) => {
-    void navigator.locks
+    void locks
       .request(workspaceLockName(workspace), lockOptions(onBusy, signal), (lock) => {
         if (!lock) {
           reject(new VfsErrnoError(Errno.EBUSY, "Workspace is open in another owner"))
@@ -74,7 +73,10 @@ export function acquireWorkspaceLock(
           resolve(release)
         })
       })
-      .catch(reject)
+      .catch((error: unknown) => {
+        const unavailable = classifyWebLockError(error, "Workspace Web Lock is unavailable")
+        reject(unavailable ?? error)
+      })
   })
 }
 

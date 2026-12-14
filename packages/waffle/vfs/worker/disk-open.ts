@@ -1,8 +1,8 @@
-import { OpfsMessage } from "../diskfs/opfs-messages.js"
-import { readCatalogRow } from "../diskfs/workspace-catalog.js"
-import { acquireWorkspaceLock, hasWebLocks, WorkspaceBusy } from "../diskfs/workspace-lock.js"
+import { raceAbort } from "../diskfs/opfs-probe.js"
+import { CatalogRowState, readCatalogRow } from "../diskfs/workspace-catalog.js"
+import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { raceAbort } from "./legacy-format.js"
+import { StorageBackend } from "../types.js"
 import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"
 
 const MAX_WORKSPACE_ID_BYTES = 1024
@@ -24,26 +24,28 @@ export function diskWorkspaceId(spec: KernelWorkerMountConfig): string {
 
 /** Where a diskfs mount's volume lives, and whether the mount may format it. */
 interface DiskTarget {
-  readonly backend: "opfs" | "indexeddb"
+  readonly backend: "opfs" | "memory"
   readonly create: boolean
 }
 
 /**
- * A workspace the catalog issued opens its existing volume on the backend its row records, and
- * only while the row is published: `workspaces.create` alone formats one. A removed or unknown
- * catalog id fails ENOENT. Only a named root volume outside the catalog is formatted on mount.
+ * A workspace the catalog issued opens its existing OPFS volume only while the row is published:
+ * `workspaces.create` alone formats one. A removed or unknown catalog id fails ENOENT. Only a
+ * named root volume outside the catalog is formatted on mount.
  */
 async function diskTarget(workspace: string, spec: KernelWorkerMountConfig): Promise<DiskTarget> {
-  const row = await readCatalogRow(workspace, { listFirst: !spec.catalog })
-  if (row?.slots) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} was removed`)
-  if (row?.state === "draft") {
+  const row = await readCatalogRow(workspace)
+  if (row?.state === CatalogRowState.DELETING || row?.state === CatalogRowState.DELETED) {
+    throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} was removed`)
+  }
+  if (row?.state === CatalogRowState.DRAFT) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} is still being created`)
   }
-  if (row) return { backend: row.info.backend, create: false }
+  if (row) return { backend: StorageBackend.OPFS, create: false }
   if (spec.catalog) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} is not in the workspace catalog`)
   }
-  return { backend: spec.backend ?? "opfs", create: !spec.readOnly }
+  return { backend: spec.backend ?? StorageBackend.OPFS, create: !spec.readOnly }
 }
 
 /**
@@ -64,23 +66,20 @@ export async function lockEligibleDisk(
     const target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
     return { target, releaseLock }
   } catch (error) {
-    releaseLock?.()
+    releaseLock()
     throw error
   }
 }
 
 /**
- * Hold the exclusive workspace lock for a mount, or undefined where Web Locks are missing. The
- * release is safe to call more than once. `onBusy: "wait"` waits until `cancelled`; `onBusy:
- * "error"` with a reload grace waits that long for a reloading page's owner to let go, then fails
- * busy. Scoped strictly to lock acquisition so post-lock storage errors are never `EBUSY`.
+ * Hold the exclusive workspace Web Lock for a mount; fails closed with `StorageUnavailableError`
+ * when Web Locks are missing or denied. The release is safe to call more than once.
  */
 async function lockWorkspaceDisk(
   workspace: string,
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
-): Promise<(() => void) | undefined> {
-  if (!hasWebLocks()) return undefined
+): Promise<() => void> {
   const release = await acquireDiskLock(workspace, config, cancelled)
   let released = false
   return () => {
@@ -110,35 +109,5 @@ async function acquireDiskLock(
   } catch (error) {
     if (cancelled.aborted || !expired.aborted) throw error
     throw new VfsErrnoError(Errno.EBUSY, "Workspace is open in another owner")
-  }
-}
-
-/** The kernel's end of the page's OPFS I/O Worker control channel. */
-export interface PageOpfsControl {
-  /**
-   * Ask the page to stop its I/O Worker. A Worker that never confirmed its handles closed may
-   * still hold one, so that retirement settles only once the page confirms the stop, and the
-   * workspace lock stays held until then. A page that is gone took this kernel Worker, and the
-   * lock, with it.
-   */
-  retire(handlesClosed: boolean): Promise<void>
-}
-
-/** Report "lost" from the page as Worker loss and remember the page's "retired" confirmation. */
-export function pageOpfsControl(port: MessagePort, onLost: () => void): PageOpfsControl {
-  const stopped = Promise.withResolvers<void>()
-  port.onmessage = (event: MessageEvent<unknown>) => {
-    if (event.data === OpfsMessage.RETIRED) stopped.resolve()
-    else onLost()
-  }
-  return {
-    async retire(handlesClosed) {
-      try {
-        port.postMessage(OpfsMessage.RETIRE)
-        if (!handlesClosed) await stopped.promise
-      } finally {
-        port.close()
-      }
-    },
   }
 }

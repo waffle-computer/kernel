@@ -1,4 +1,4 @@
-import type { VfsErrorCode } from "../runtime-error.js"
+import { UnsupportedFormatError, type VfsErrorCode } from "../runtime-error.js"
 import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
@@ -35,14 +35,7 @@ export class ReplySendError extends VfsErrnoError {
   }
 }
 
-export class UnsupportedFormatError extends Error {
-  override readonly name = "UnsupportedFormatError"
-  readonly code = "UNSUPPORTED_FORMAT" as const
-
-  constructor(message = "Workspace uses an unsupported legacy storage format") {
-    super(message)
-  }
-}
+export { UnsupportedFormatError }
 
 export interface OpfsOffer {
   readonly ownerRuntimeId: number
@@ -88,8 +81,8 @@ export interface KernelWorkerMountConfig {
   readonly workspace?: string
   /** An issued id from the workspace catalog: refused unless the catalog lists it. */
   readonly catalog?: boolean
-  /** Backend of a named volume outside the catalog; a catalog row names its own. */
-  readonly backend?: "opfs" | "indexeddb"
+  /** Backend of a named volume outside the catalog (or `"memory"` for in-process test disks). */
+  readonly backend?: "opfs" | "memory"
   readonly readOnly?: boolean
   readonly maxBytes?: number
   readonly rootMode?: number
@@ -973,7 +966,7 @@ export function kernelRequestGuard<T extends KernelWorkerRequest["type"]>(
  * choose over the requested storage; absent without a diskfs root.
  */
 export interface KernelWorkerInitResult {
-  readonly value: { readonly rootBackend?: "opfs" | "indexeddb" }
+  readonly value: { readonly rootBackend?: "opfs" | "memory" }
   readonly mounts: readonly MountInfo[]
 }
 

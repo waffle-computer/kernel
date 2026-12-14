@@ -17,15 +17,15 @@ import {
   VfsErrnoError,
   type ErrnoCode,
 } from "../vfs/index.js"
+import type { CatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import {
   RuntimeViewClient,
   RuntimeViewHost,
   TakeoverCoordinator,
-  removeWorkspaceTombstoned,
+  removeWorkspace,
   type CoordinationChannel,
   type CoordinationMessage,
-  type RemovalLifecycleState,
-  type TombstoneRemovalBackend,
+  type WorkspaceRemovalOps,
 } from "../vfs/ownership/index.js"
 import { beginLaneAttach } from "../vfs/runtime-bridge.js"
 import {
@@ -859,54 +859,85 @@ describe("VFS Phase 1 Transport & Ownership", () => {
     tkOwner.close()
     tkNext.close()
 
-    // 2. Two-slot DELETING -> extent remove -> DELETED tombstone removal (with partial-failure resume!)
-    const slotStates: [RemovalLifecycleState, RemovalLifecycleState] = ["active", "active"]
-    const extents = new Set<number>([0, 1, 2])
-    let failOnExtent1 = true
+    // 2. Two-slot physically authorized OPFS removal (with partial-failure resume!)
+    const wsInfo = {
+      id: "ws-rm",
+      name: "ws-rm",
+      backend: "opfs" as const,
+      format: "waffle-diskfs-v1" as const,
+      retention: "persistent" as const,
+      metadata: { keep: false },
+      metadataVersion: 1,
+    }
+    const slotRows: [CatalogRow, CatalogRow] = [
+      { state: "active", info: wsInfo },
+      { state: "active", info: wsInfo },
+    ]
+    let activeSlot: 0 | 1 = 1
+    let dirPresent = true
+    let failFirstDirRemove = true
     const removalLog: string[] = []
-    const removalBackend: TombstoneRemovalBackend = {
-      async openExclusiveExisting(volumeId) {
-        return {
-          volumeId,
-          readLifecycleSlots: async () => [slotStates[0], slotStates[1]],
-          publishLifecycleSlot: async (slot, st) => {
-            slotStates[slot] = st
-            removalLog.push(`slot${slot}:${st}`)
-          },
-          listExtentIds: async () => Array.from(extents).toSorted((a, b) => a - b),
-          removeExtent: async (extId) => {
-            // Invariant: BOTH meta slots MUST be DELETING before ANY extent is removed!
-            expect(slotStates).toEqual(["deleting", "deleting"])
-            if (extId === 1 && failOnExtent1) {
-              failOnExtent1 = false
-              throw new VfsErrnoError(Errno.EIO, "Simulated partial extent deletion failure")
-            }
-            extents.delete(extId)
-            removalLog.push(`rm:e${extId}`)
-          },
-          closeRetainingAnchor: async () => {
-            removalLog.push("close-meta-last")
-          },
+    const writeSlot = (row: CatalogRow) => {
+      activeSlot = activeSlot === 0 ? 1 : 0
+      slotRows[activeSlot] = row
+    }
+    const removalOps: WorkspaceRemovalOps = {
+      async lockExclusive(_id, onLocked) {
+        onLocked?.()
+        removalLog.push("lock")
+        return async () => {
+          removalLog.push("unlock")
         }
+      },
+      async readDurableEntry() {
+        return {
+          row: slotRows[activeSlot],
+          bothSlotsDeleted: slotRows[0].state === "deleted" && slotRows[1].state === "deleted",
+        }
+      },
+      async authorizePhysicalMeta() {
+        removalLog.push("meta-open")
+        return async () => {
+          removalLog.push("meta-close")
+        }
+      },
+      async writeDeleting(_id, authorized) {
+        writeSlot({ state: "deleting", authorized, info: { ...wsInfo, metadata: {} } })
+        removalLog.push(`deleting:${authorized}`)
+      },
+      async writeDeleted() {
+        writeSlot({ state: "deleted", info: { ...wsInfo, metadata: {} } })
+        removalLog.push("deleted")
+      },
+      async deleteDraftRow() {},
+      async removeVolumeDirectory() {
+        // Invariant: BOTH catalog slots MUST be durably deleting (authorized: true) before directory removal!
+        expect(slotRows[activeSlot]).toMatchObject({ state: "deleting", authorized: true })
+        if (failFirstDirRemove) {
+          failFirstDirRemove = false
+          throw new VfsErrnoError(Errno.EIO, "Simulated partial OPFS directory removal failure")
+        }
+        dirPresent = false
+        removalLog.push("rm-dir")
       },
     }
 
     // Mounted volume refuses removal with EBUSY
     await expectErrno(
-      removeWorkspaceTombstoned("ws-rm", removalBackend, { isMountedInRuntime: () => true }),
+      removeWorkspace("ws-rm", removalOps, { isMountedInRuntime: () => true }),
       Errno.EBUSY,
     )
-    // First attempt writes BOTH DELETING slots, removes e0, fails on e1 -> stays DELETING!
-    await expectErrno(removeWorkspaceTombstoned("ws-rm", removalBackend), Errno.EIO)
-    expect(slotStates).toEqual(["deleting", "deleting"])
-    expect(extents.has(0)).toBe(false)
-    expect(extents.has(1)).toBe(true)
-    // Authorized retry resumes from DELETING, removes e1+e2, writes BOTH DELETED slots, closes meta last!
-    const rmRes = await removeWorkspaceTombstoned("ws-rm", removalBackend)
+    // First attempt authorizes under meta SAH, closes meta, then fails on removeVolumeDirectory!
+    await expectErrno(removeWorkspace("ws-rm", removalOps), Errno.EIO)
+    expect(slotRows[activeSlot]).toMatchObject({ state: "deleting", authorized: true })
+    expect(dirPresent).toBe(true)
+    // Retry resumes from authorized: true without re-opening meta, removes dir, writes BOTH deleted slots!
+    const rmRes = await removeWorkspace("ws-rm", removalOps)
     expect(rmRes.resumedFromDeleting).toBe(true)
-    expect(rmRes.removedExtents).toBe(2)
-    expect(slotStates).toEqual(["deleted", "deleted"])
-    expect(removalLog[removalLog.length - 1]).toBe("close-meta-last")
+    expect(dirPresent).toBe(false)
+    expect(slotRows[0].state).toBe("deleted")
+    expect(slotRows[1].state).toBe("deleted")
+    expect(removalLog[removalLog.length - 1]).toBe("unlock")
 
     // 3. Scoped RuntimeView MessagePorts: readOnly enforced, confined to rootPath, revoked on terminateOwner
     const viewEngine = new VfsEngine()
@@ -1210,55 +1241,60 @@ describe("VFS Phase 1 Transport & Ownership", () => {
       await disp.close()
     }
 
-    // 4. Partial final tombstone publication (slot 0 DELETED, slot 1 DELETING) repairs slot 1 on retry!
+    // 4. Partial final tombstone publication (one slot deleted, sibling still deleting) repairs sibling on retry!
     {
-      const slots: [RemovalLifecycleState, RemovalLifecycleState] = ["active", "active"]
-      const exts = new Set<number>([0])
-      let failSlot1Deleted = true
-      let catalogDeletedCalls = 0
-      const backend: TombstoneRemovalBackend = {
-        async openExclusiveExisting(volumeId) {
+      const halfInfo = {
+        id: "ws-half-deleted",
+        name: "ws-half-deleted",
+        backend: "opfs" as const,
+        format: "waffle-diskfs-v1" as const,
+        retention: "persistent" as const,
+        metadata: {},
+        metadataVersion: 1,
+      }
+      const slots: [CatalogRow, CatalogRow] = [
+        { state: "active", info: halfInfo },
+        { state: "active", info: halfInfo },
+      ]
+      let head: 0 | 1 = 1
+      let failSecondDeleted = true
+      let deletedWrites = 0
+      const halfOps: WorkspaceRemovalOps = {
+        async lockExclusive(_id, onLocked) {
+          onLocked?.()
+          return async () => {}
+        },
+        async readDurableEntry() {
           return {
-            volumeId,
-            readLifecycleSlots: async () => [slots[0], slots[1]],
-            publishLifecycleSlot: async (slot, st) => {
-              if (slot === 1 && st === "deleted" && failSlot1Deleted) {
-                failSlot1Deleted = false
-                throw new VfsErrnoError(Errno.EIO, "Crash right between slot 0 and slot 1 DELETED")
-              }
-              slots[slot] = st
-            },
-            listExtentIds: async () => Array.from(exts),
-            removeExtent: async (extId) => {
-              exts.delete(extId)
-            },
-            closeRetainingAnchor: async () => {},
+            row: slots[head],
+            bothSlotsDeleted: slots[0].state === "deleted" && slots[1].state === "deleted",
           }
         },
-      }
-      await expectErrno(
-        removeWorkspaceTombstoned("ws-half-deleted", backend, {
-          catalog: {
-            markDeleted: async () => {
-              catalogDeletedCalls++
-            },
-          },
-        }),
-        Errno.EIO,
-      )
-      expect(slots).toEqual(["deleted", "deleting"])
-      expect(catalogDeletedCalls).toBe(0)
-      // Retry MUST repair slot 1 to DELETED before marking catalog deleted!
-      const res = await removeWorkspaceTombstoned("ws-half-deleted", backend, {
-        catalog: {
-          markDeleted: async () => {
-            catalogDeletedCalls++
-          },
+        async authorizePhysicalMeta() {
+          return async () => {}
         },
-      })
+        async writeDeleting(_id, authorized) {
+          head = head === 0 ? 1 : 0
+          slots[head] = { state: "deleting", authorized, info: halfInfo }
+        },
+        async writeDeleted() {
+          deletedWrites++
+          if (deletedWrites === 2 && failSecondDeleted) {
+            failSecondDeleted = false
+            throw new VfsErrnoError(Errno.EIO, "Crash right between first and second deleted slot")
+          }
+          head = head === 0 ? 1 : 0
+          slots[head] = { state: "deleted", info: halfInfo }
+        },
+        async deleteDraftRow() {},
+        async removeVolumeDirectory() {},
+      }
+      await expectErrno(removeWorkspace("ws-half-deleted", halfOps), Errno.EIO)
+      expect(slots.map((s) => s.state).toSorted()).toEqual(["deleted", "deleting"])
+      // Retry MUST repair the remaining deleting slot to deleted!
+      const res = await removeWorkspace("ws-half-deleted", halfOps)
       expect(res.resumedFromDeleting).toBe(true)
-      expect(slots).toEqual(["deleted", "deleted"])
-      expect(catalogDeletedCalls).toBe(1)
+      expect(slots.map((s) => s.state)).toEqual(["deleted", "deleted"])
     }
 
     // 5. Scoped RuntimeView creation racing shutdown closes root cleanly & rejects duplicate concurrent viewId!

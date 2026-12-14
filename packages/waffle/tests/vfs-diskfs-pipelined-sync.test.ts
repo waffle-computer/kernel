@@ -42,7 +42,6 @@ class HeldBarrierDisk extends FaultingMemoryDisk {
     expectedSequence: bigint,
     slot: 0 | 1,
     bytes: Uint8Array,
-    finalBatch?: readonly ExtentWriteBatchItem[],
   ): Promise<void> {
     const publish = ++this.publishes
     if (this.holding || publish === this.holdPublishAt) {
@@ -51,7 +50,7 @@ class HeldBarrierDisk extends FaultingMemoryDisk {
       await gate
     }
     if (publish === this.failPublishAt) this.faults.failMetaWrite = true
-    return super.publishRoot(expectedSequence, slot, bytes, finalBatch)
+    return super.publishRoot(expectedSequence, slot, bytes)
   }
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {

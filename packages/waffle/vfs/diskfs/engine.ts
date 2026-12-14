@@ -47,7 +47,6 @@ import {
   encodeDiskfsCommitRoot,
   openEpoch,
   publishDiskfsCommitRootBarrier,
-  writeDiskfsCommitData,
   type CommitBarrier,
   type DiskfsCommitRoot,
   type Epoch,
@@ -78,7 +77,6 @@ import {
   finalizeDiskfsPublicCommit,
   reclaimDetachedSubtreeIfDir,
   restoreDiskfsArchiveMetadata,
-  validateAndClaimDiskfsVolume,
   type DiskfsPublicCommitMeta,
   type DiskfsPublicOpResult,
   type DiskfsPublishTreeOptions,
@@ -306,9 +304,6 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** Open an existing diskfs volume or format a fresh one when `formatIfEmpty: true`. */
   static async open(disk: ExtentDisk, options: DiskfsOpenOptions = {}): Promise<DiskfsDriver> {
-    // Validate before fencing, so a refused volume is left as it was. Then reload under the fence:
-    // an earlier owner that ignored the workspace lock may have committed in between.
-    await validateAndClaimDiskfsVolume(disk, options)
     const boot = await bootstrapDiskfsVolume(disk, options)
     if (boot.fresh) {
       const driver = new DiskfsDriver(disk, boot.uuid, 1, 0n, boot.rootRecord, false, options)
@@ -1495,7 +1490,6 @@ export class DiskfsDriver implements FilesystemDriver {
   }): Promise<CommitBarrier> {
     this.inCommit = true
     let root: DiskfsCommitRoot
-    let carried: readonly ExtentWriteBatchItem[]
     try {
       const rootInc = this.allocIncarnation()
       const serialized = await this.allocator.prepareAndSerializeCommit({
@@ -1527,9 +1521,7 @@ export class DiskfsDriver implements FilesystemDriver {
         roots: this.roots,
       })
       this.pendingBlocks.set(rootPbn, root.rootPage)
-      carried = await writeDiskfsCommitData(this.disk, this.sortedAllPendingItems(), (items) =>
-        this.writeItems(items),
-      )
+      await this.writeItems(this.sortedAllPendingItems())
     } catch (err) {
       this.rollbackToCommitted()
       throw err
@@ -1562,20 +1554,19 @@ export class DiskfsDriver implements FilesystemDriver {
     this.working = openEpoch()
     this.barrier = barrier
     barrier.epoch.retire()
-    void this.landBarrier(root, carried, barrier, snapshot, options)
+    void this.landBarrier(root, barrier, snapshot, options)
     return barrier
   }
 
   /** Off the chain: cross the root barrier, then make the frozen prefix the durable state. */
   private async landBarrier(
     root: DiskfsCommitRoot,
-    carried: readonly ExtentWriteBatchItem[],
     barrier: CommitBarrier,
     snapshot: CommittedSnapshot | undefined,
     options: { readonly pendingGcFree?: readonly FreeIntervalRecord[] } | undefined,
   ): Promise<void> {
     try {
-      await publishDiskfsCommitRootBarrier(this.disk, this.commitSequence, root, carried)
+      await publishDiskfsCommitRootBarrier(this.disk, this.commitSequence, root)
     } catch (err) {
       this.publicationFaulted = true
       this.faultRollbackPending = true

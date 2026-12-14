@@ -1,14 +1,15 @@
 # 003. Select filesystem guarantees, not storage backends
 
-Status: superseded by the VFS kernel cutover
+Status: superseded by the VFS kernel cutover and the OPFS-only storage cutover
 Date: 2026-10-18
 
-The VFS kernel replaced this design. `createRuntime({ filesystem })` now takes
-`storage: "memory" | "indexeddb" | "opfs" | "auto"` and names the backend. `mode`, `"safe"`,
-`UNSUPPORTED_VFS`, `INVALID_VFS_FORMAT` and the `waffle-indexeddb-chunks-v2` format are gone.
-Persistent workspaces use the `waffle-diskfs-v1` format, and an older workspace fails with
-`UNSUPPORTED_FORMAT`. [Filesystem storage](../vfs.md) describes the current contract. The rest of
-this record is kept as written.
+The VFS kernel replaced this design, and the OPFS-only storage cutover narrowed persistent browser
+storage to OPFS. `createRuntime({ filesystem })` now takes `storage: "memory" | "opfs"`. IndexedDB,
+`"auto"`, `mode`, `"safe"`, `UNSUPPORTED_VFS`, `INVALID_VFS_FORMAT` and the
+`waffle-indexeddb-chunks-v2` format are gone. Persistent workspaces use OPFS with the
+`waffle-diskfs-v1` format, and a workspace saved by a newer schema fails with `UNSUPPORTED_FORMAT`.
+[Filesystem storage](../vfs.md) describes the current contract. The rest of this record is kept as
+written.
 
 ## Context
 

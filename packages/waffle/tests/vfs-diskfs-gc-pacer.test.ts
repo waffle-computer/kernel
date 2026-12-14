@@ -587,14 +587,13 @@ class GatedBarrierDisk extends FaultingMemoryDisk {
     expectedSequence: bigint,
     slot: 0 | 1,
     bytes: Uint8Array,
-    finalBatch?: readonly ExtentWriteBatchItem[],
   ): Promise<void> {
     const gate = this.gate
     if (gate) {
       this.heldBarriers++
       await gate
     }
-    return super.publishRoot(expectedSequence, slot, bytes, finalBatch)
+    return super.publishRoot(expectedSequence, slot, bytes)
   }
 }
 
@@ -767,15 +766,8 @@ class CrashPointDisk extends FaultingMemoryDisk {
     return this.around("writeBatch", () => super.writeBatch(items))
   }
 
-  override publishRoot(
-    expectedSequence: bigint,
-    slot: 0 | 1,
-    bytes: Uint8Array,
-    finalBatch?: readonly ExtentWriteBatchItem[],
-  ): Promise<void> {
-    return this.around("publishRoot", () =>
-      super.publishRoot(expectedSequence, slot, bytes, finalBatch),
-    )
+  override publishRoot(expectedSequence: bigint, slot: 0 | 1, bytes: Uint8Array): Promise<void> {
+    return this.around("publishRoot", () => super.publishRoot(expectedSequence, slot, bytes))
   }
 
   override truncateExtent(extent: number, blockCount: number): Promise<void> {

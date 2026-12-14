@@ -1,17 +1,15 @@
 /**
- * Opens named OPFS roots through the page's OPFS I/O Worker: one whose name is an IndexedDB
- * catalog workspace, and one OPFS-only. Each opens twice, once with the I/O Worker failing as soon
- * as the page watches it (before the kernel has read the catalog), once with it failing after a
- * write. A third OPFS-only root fails its I/O Worker while the kernel's legacy probe waits in
- * `getDirectory()`. Prints what the runtime saw as JSON. Opening an OPFS disk reserves the process-wide
- * OPFS handle budget, so the regression runs this in its own Bun process.
+ * Opens named OPFS roots through the page's OPFS I/O Worker and exercises early, mid-startup,
+ * mid-close, and late I/O Worker failures. Prints what the runtime saw as JSON. Opening an OPFS
+ * disk reserves the process-wide OPFS handle budget, so the regression runs this in its own Bun
+ * process.
  */
 import { SharedFilesystem } from "../../browser/shared-fs.js"
 import type { ExtentDisk } from "../../vfs/diskfs/disk.js"
 import {
   configureRuntimeOpfsHandleBudget,
   runtimeOpfsIoHost,
-} from "../../vfs/worker/opfs-io-host.js"
+} from "../../vfs/diskfs/opfs-io-host.js"
 import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
 import {
@@ -29,15 +27,18 @@ import { kernelWorkerClass, useKernelWorkerLocation } from "./runtime-kernel-wor
 const { locks } = installFakeBrowserStorage()
 useKernelWorkerLocation()
 const opfsRoot = new FakeOpfsDirectory()
-/** While set, `getDirectory()` records its caller's entry and never answers. */
-let directoryHang: { entered: boolean } | undefined
+/** While set, `getDirectory()` records its caller's entry and hangs once `openVolume` starts. */
+let directoryHang: { readonly lock: string; callsWhileLocked: number; entered: boolean } | undefined
 Object.defineProperty(globalThis, "navigator", {
   configurable: true,
   value: {
     locks,
     storage: {
       getDirectory: async () => {
-        if (!directoryHang) return opfsRoot
+        if (!directoryHang || !locks.held(directoryHang.lock)) return opfsRoot
+        // Skip the locked catalog recheck (1st locked call); hang inside the OPFS I/O worker OPEN.
+        directoryHang.callsWhileLocked++
+        if (directoryHang.callsWhileLocked < 2) return opfsRoot
         directoryHang.entered = true
         return new Promise<never>(() => {})
       },
@@ -90,6 +91,7 @@ class PageWorker {
   }
   terminate(): void {
     this.terminateCalls++
+    opfsRoot.releaseAllLocks()
     this.onTerminate?.()
     for (const listener of Array.from(this.listeners.get("close") ?? []))
       listener({ isTrusted: true } as Event)
@@ -136,14 +138,14 @@ const settled = (pending: Promise<string>, ms: number) =>
  */
 async function probeMidLegacyCheck(name: string) {
   PageWorker.failEarly = false
-  const hang = { entered: false }
+  const lock = `waffle-diskfs-lock-${name}`
+  const hang = { lock, callsWhileLocked: 0, entered: false }
   directoryHang = hang
   const fs = new SharedFilesystem({ storage: "opfs", name, worker: "./kernel-worker.js" })
   const io = PageWorker.io.at(-1)!
   const ready = outcome(fs.ready())
   const deadline = Date.now() + 2_000
   while (!hang.entered && Date.now() < deadline) await Bun.sleep(5)
-  const lock = `waffle-diskfs-lock-${name}`
   const lockHeldInProbe = locks.held(lock)
   io.fail()
   const readyOutcome = await settled(ready, 1_000)
@@ -176,6 +178,7 @@ async function probeLostWhileStartupWaits() {
     () => new Promise<void>((resolve) => (letGo = resolve)),
   )
   const kernel = new Kernel()
+  const rootIoIndex = PageWorker.io.length
   const { client, ready } = VfsWorkerHostClient.create(
     {
       onBusy: "wait",
@@ -185,7 +188,7 @@ async function probeLostWhileStartupWaits() {
           at: "/busy",
           type: "diskfs",
           workspace: busy,
-          backend: "indexeddb",
+          backend: "opfs",
           createMountPoint: true,
         },
       ],
@@ -195,7 +198,7 @@ async function probeLostWhileStartupWaits() {
   const deadline = Date.now() + 2_000
   const waiting = () => locks.requested.filter((name) => name.endsWith(busy)).length >= 2
   while (!waiting() && Date.now() < deadline) await Bun.sleep(5)
-  PageWorker.io.at(-1)!.fail()
+  PageWorker.io[rootIoIndex]!.fail()
   const settled = await Promise.race([outcome(ready), Bun.sleep(1_000).then(() => "pending")])
   const released = Date.now() + 1_000
   while (locks.held("waffle-diskfs-lock-startup-root-ws") && Date.now() < released) {
@@ -778,10 +781,7 @@ if (process.argv[2] === "kernel-close-loss") {
   process.exit(0)
 }
 
-const { id } = await createBrowserWorkspacesApi().create({ name: "on IndexedDB" })
 const result = {
-  indexedDbEarly: await probe(id, true),
-  indexedDbLate: await probe(id, false),
   opfsEarly: await probe("opfs-early-ws", true),
   opfsLate: await probe("opfs-late-ws", false),
   opfsMidProbe: await probeMidLegacyCheck("opfs-mid-probe-ws"),

@@ -110,6 +110,7 @@ function inRealm(options: SharedFilesystemOptions = {}) {
   const fs = new SharedFilesystem({
     storage: "memory",
     ...options,
+    opfsIo: options.opfsIo ?? testOpfsWorker,
     worker: () => fake as unknown as Worker,
   })
   cleanup.push(() => disposeAsOwner(fs))
@@ -136,7 +137,7 @@ async function mountMemoryDisk(engine: VfsEngine, at: string) {
 function runtimeWith(fake: KernelWorkerFake): Runtime {
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
-    workers: { fs: () => fake as unknown as Worker },
+    workers: { fs: () => fake as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   return runtime
@@ -893,7 +894,8 @@ test("the kernel init message carries no dead machineId", async () => {
     },
   }
   const fs = new SharedFilesystem({
-    storage: "indexeddb",
+    storage: "opfs",
+    opfsIo: testOpfsWorker,
     worker: () => recorder as unknown as Worker,
   })
   await rejection(fs.ready())
@@ -901,7 +903,7 @@ test("the kernel init message carries no dead machineId", async () => {
   expect(config).toBeDefined()
   expect("machineId" in config!).toBe(false)
   // A persistent root still gets a volatile, sticky /tmp.
-  expect(config!.mounts[0]).toMatchObject({ at: "/", type: "diskfs", backend: "indexeddb" })
+  expect(config!.mounts[0]).toMatchObject({ at: "/", type: "diskfs", backend: "opfs" })
   expect(config!.mounts.find((mount) => mount.at === "/tmp")).toEqual({
     at: "/tmp",
     type: "tmpfs",
@@ -1893,7 +1895,7 @@ test("disposal cancels a startup waiting on a busy workspace", async () => {
   const runtime = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace }],
     workspaceOwnership: { onBusy: "wait" },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   await Bun.sleep(20)
@@ -2005,10 +2007,12 @@ useKernelWorkerLocation();
 const fixtures = "file://" + fixtureModule;
 const { attachOpfsIoWorkerPort } = await import(new URL("../../vfs/diskfs/opfs-io-worker.ts", fixtures).href);
 const { FakeOpfsDirectory } = await import(new URL("./fake-opfs.ts", fixtures).href);
+const { FakeLocks } = await import(new URL("./fake-browser-storage.ts", fixtures).href);
 const opfsRoot = new FakeOpfsDirectory();
+const locks = new FakeLocks();
 Object.defineProperty(globalThis, "navigator", {
   configurable: true,
-  value: { ...globalThis.navigator, storage: { getDirectory: async () => opfsRoot } },
+  value: { ...globalThis.navigator, locks, storage: { getDirectory: async () => opfsRoot } },
 });
 const spawned = [];
 /** Page-created OPFS I/O Workers; one built with \`serve\` answers its port in this realm. */
@@ -2118,7 +2122,7 @@ test("a Spec §12 runtime mounts its workspace and hands it over on takeover", a
       { at: "/tmp", type: "tmpfs", rootMode: 0o1777, createMountPoint: true },
     ],
     workspaceOwnership: { onBusy: "error", reloadGraceMs: 50 },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   let lost = 0
@@ -2154,7 +2158,7 @@ function workspaceRuntime(
   const runtime = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace }],
     workspaceOwnership,
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   return runtime
@@ -2256,7 +2260,7 @@ test("disposal cancels a dynamic mount waiting on a busy workspace", async () =>
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
     workspaceOwnership: { onBusy: "wait" },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   await runtime.filesystem.ready()
@@ -2286,6 +2290,7 @@ test("once takeover begins, no guest lane or RuntimeView write reaches the commi
   const fs = new SharedFilesystem({
     mounts: [{ at: "/", type: "diskfs", workspace: workspace.id }],
     worker: () => fake as unknown as Worker,
+    opfsIo: testOpfsWorker,
   })
   cleanup.push(() => fs.dispose())
   await fs.ready()
@@ -2338,6 +2343,7 @@ test("taking over one workspace keeps visible writes on another", async () => {
       { at: "/b", type: "diskfs", workspace: second.id, createMountPoint: true },
     ],
     worker: () => new Kernel() as unknown as Worker,
+    opfsIo: testOpfsWorker,
   })
   cleanup.push(() => fs.dispose())
   await fs.ready()
@@ -2366,7 +2372,6 @@ test("an OPFS-only owner hands its own last commit to takeover", async () => {
     ownershipLost: true,
     ioWorkerStopped: true,
     heldAfterTakeover: false,
-    indexedDbOpened: [],
   })
   expect(ownerCommit).toMatchObject({ kind: "durable", volume: "diskfs:opfs-only-ws" })
   expect(lastCommit).toEqual(ownerCommit)
@@ -2500,7 +2505,12 @@ async function workspaceFilesystem(
   kernel: KernelWorkerFakeOptions = {},
 ) {
   const fake = new (kernelWorkerClass(kernel))()
-  const fs = new SharedFilesystem({ ...options, mounts, worker: () => fake as unknown as Worker })
+  const fs = new SharedFilesystem({
+    ...options,
+    mounts,
+    opfsIo: options.opfsIo ?? testOpfsWorker,
+    worker: () => fake as unknown as Worker,
+  })
   cleanup.push(() => fs.dispose())
   await fs.ready()
   const root = await fs.root("/")
@@ -2605,7 +2615,7 @@ test("a disk that fails to close still reports the loss, never a silent seal", a
 })
 
 test("concurrent takeovers report the loss only after every disk closes", async () => {
-  const { idb } = withBrowserStorage()
+  const storage = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const first = await workspaces.create({ name: "first" })
   const second = await workspaces.create({ name: "second" })
@@ -2647,10 +2657,10 @@ test("concurrent takeovers report the loss only after every disk closes", async 
   // The retired runtime owns nothing now: only the workspace's new owner answers, over the
   // channel, so the requester never opens the disk itself.
   await workspaces.open(first.id)
-  const opens = idb.opened.length
+  const opens = storage.openedSyncHandles.length
   const later = await workspaces.requestTakeover(first.id)
-  expect(later).toMatchObject({ status: "released", lastCommit: { volume: first.id } })
-  expect(idb.opened.slice(opens)).toEqual([])
+  expect(later).toMatchObject({ status: "released", lastCommit: { volume: `diskfs:${first.id}` } })
+  expect(storage.openedSyncHandles.slice(opens)).toEqual([])
 })
 
 test("takeover commits a write made through a detached volume's open file", async () => {
@@ -2799,47 +2809,8 @@ test("every joined takeover receipt is posted before the page hears of the loss"
   )
 })
 
-test("a cooperative takeover lets the main thread answer before the page hears of the loss", async () => {
-  // The page stops the kernel Worker on `owner-lost`: WebKit must first finish delivering the
-  // closing disks' IndexedDB replies (vfs/worker/main-thread-grace.ts).
-  const storage = withBrowserStorage()
-  const timeline: string[] = []
-  recordPosts(timeline)
-  const workspaces = createBrowserWorkspacesApi()
-  const workspace = await workspaces.create({ name: "graced" })
-  const { fs } = await workspaceFilesystem(
-    [{ at: "/", type: "diskfs", workspace: workspace.id }],
-    {},
-    { onStop: () => timeline.push("worker stopped") },
-  )
-  fs.onOwnershipLost = () => timeline.push("owner lost")
-  const answer = gate()
-  cleanup.push(() => answer.open())
-  const query = storage.locks.query.bind(storage.locks)
-  storage.locks.query = async () => {
-    timeline.push("grace query")
-    await answer.promise
-    timeline.push("grace answered")
-    return query()
-  }
-  const takeover = workspaces.requestTakeover(workspace.id)
-  await until(() => timeline.includes("grace query"), "the loss grace query")
-  expect(fs.ownershipLost).toBe(false)
-  answer.open()
-  expect(await takeover).toMatchObject({ status: "released" })
-  await until(() => fs.ownershipLost, "the owner loss")
-  expect(timeline.filter((entry) => entry !== "posted takeover-ack")).toEqual([
-    "posted takeover-request",
-    "posted takeover-released",
-    "grace query",
-    "grace answered",
-    "worker stopped",
-    "owner lost",
-  ])
-})
-
 test("a requester waits for its receipt while the owner's other disk still closes", async () => {
-  const { idb } = withBrowserStorage()
+  const storage = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const first = await workspaces.create({ name: "first" })
   const second = await workspaces.create({ name: "second" })
@@ -2849,7 +2820,7 @@ test("a requester waits for its receipt while the owner's other disk still close
     { at: "/a", type: "diskfs", workspace: first.id, createMountPoint: true },
   ])
   const slow = holdClose(mounted, second.id, () => Bun.sleep(200))
-  const opens = idb.opened.length
+  const opens = storage.openedSyncHandles.length
   const result = await workspaces.requestTakeover(first.id, { timeoutMs: 2_000 })
   expect(slow.closed()).toBe(true)
   expect(result).toMatchObject({
@@ -2857,7 +2828,7 @@ test("a requester waits for its receipt while the owner's other disk still close
     lastCommit: { kind: "durable", volume: `diskfs:${first.id}` },
   })
   // The owner's receipt answered: the requester never opened the disk to commit it again.
-  expect(idb.opened.slice(opens)).toEqual([])
+  expect(storage.openedSyncHandles.slice(opens)).toEqual([])
   expect(fs.ownershipLost).toBe(true)
 })
 
@@ -3076,7 +3047,11 @@ test("a disposing kernel joins no new request to the retirement under way", asyn
 test("a mount that finishes during disposal starts no takeover responder", async () => {
   const { channels } = withBrowserStorage()
   const fake = new (kernelWorkerClass())()
-  const fs = new SharedFilesystem({ storage: "memory", worker: () => fake as unknown as Worker })
+  const fs = new SharedFilesystem({
+    storage: "memory",
+    opfsIo: testOpfsWorker,
+    worker: () => fake as unknown as Worker,
+  })
   cleanup.push(() => fs.dispose())
   await fs.ready()
   const kernel = fake.kernel
@@ -3604,7 +3579,8 @@ function batchReceiptDeliveries(volumeId: string, expected: number): () => numbe
 }
 
 test("concurrent takeover probes share the availability lock and keep the owner's receipt", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const storage = withBrowserStorage()
+  const { locks } = storage
   const workspaces = createBrowserWorkspacesApi()
   const workspace = await workspaces.create({ name: "concurrent-probes" })
   const { mounted } = await workspaceFilesystem([
@@ -3638,7 +3614,7 @@ test("concurrent takeover probes share the availability lock and keep the owner'
       return callback(lock)
     })
   }
-  const opens = idb.opened.length
+  const opens = storage.openedSyncHandles.length
   const takeovers = Promise.all([
     workspaces.requestTakeover(workspace.id, { timeoutMs: 300 }),
     workspaces.requestTakeover(workspace.id, { timeoutMs: 300 }),
@@ -3657,59 +3633,38 @@ test("concurrent takeover probes share the availability lock and keep the owner'
       lastCommit: { kind: "durable", volume: `diskfs:${workspace.id}` },
     })
   }
-  // Every requester used the owner's receipt: none invalidated it or opened IndexedDB.
-  expect(idb.opened.slice(opens)).toEqual([])
+  // Every requester used the owner's receipt: none invalidated it or opened OPFS handles.
+  expect(storage.openedSyncHandles.slice(opens)).toEqual([])
 })
 
-test("mid-open dispose cancels a hung IndexedDB open, closes a late DB, and frees the workspace", async () => {
-  const { idb, locks } = withBrowserStorage()
-  const origOpen = idb.open.bind(idb)
+test("mid-open dispose cancels a hung OPFS open and frees the workspace for a replacement", async () => {
+  const storage = withBrowserStorage()
+  const { locks } = storage
   let held = false
-  let deliverLateSuccess: (() => void) | undefined
-  let lateDbClosed = false
-  idb.open = (name: string) => {
-    if (held || !name.startsWith("waffle-diskfs-")) return origOpen(name)
-    held = true
-    const req: {
-      result: { close(): void }
-      error: null
-      transaction: null
-      onsuccess: ((event: Event) => void) | null
-      onerror: ((event: Event) => void) | null
-      onupgradeneeded: ((event: IDBVersionChangeEvent) => void) | null
-    } = {
-      result: {
-        close() {
-          lateDbClosed = true
-        },
-      },
-      error: null,
-      transaction: null,
-      onsuccess: null,
-      onerror: null,
-      onupgradeneeded: null,
+  const origGetDir = storage.opfs.getDirectoryHandle.bind(storage.opfs)
+  storage.opfs.getDirectoryHandle = async (name, options) => {
+    if (name === "waffle-disks" && options?.create && !held) {
+      held = true
+      return new Promise(() => {})
     }
-    deliverLateSuccess = () => req.onsuccess?.(new Event("success"))
-    return req as unknown as ReturnType<typeof origOpen>
+    return origGetDir(name, options)
   }
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
-    filesystem: { storage: "indexeddb", name: "hung-open-ws" },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    filesystem: { storage: "opfs", name: "hung-open-ws" },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
-  await until(() => held, "IndexedDB open to stall")
+  await until(() => held, "OPFS open to stall")
   expect(runtime.filesystem.state.status).toBe("opening")
   expect(await settlesWithin(runtime.dispose())).toBe(true)
   expect(runtime.disposed).toBe(true)
   expect(locks.held("waffle-diskfs-lock-hung-open-ws")).toBe(false)
-  // A late success arriving after cancellation must close its database immediately.
-  deliverLateSuccess?.()
-  expect(lateDbClosed).toBe(true)
+  storage.opfs.getDirectoryHandle = origGetDir
   // A replacement runtime on the same workspace opens cleanly.
   const replacement = createRuntime({
-    filesystem: { storage: "indexeddb", name: "hung-open-ws" },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    filesystem: { storage: "opfs", name: "hung-open-ws" },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => replacement.dispose())
   await replacement.filesystem.ready()
@@ -3737,34 +3692,18 @@ test("page-side readFile enforces file read and directory search modes", async (
   await root.close()
 })
 
-test("reloadGraceMs does not misreport a post-lock IndexedDB failure as EBUSY", async () => {
-  const { idb } = withBrowserStorage()
-  const origOpen = idb.open.bind(idb)
-  idb.open = (name: string) => {
-    if (!name.startsWith("waffle-diskfs-")) return origOpen(name)
-    const req: {
-      result: undefined
-      error: DOMException | null
-      transaction: null
-      onsuccess: ((event: Event) => void) | null
-      onerror: ((event: Event) => void) | null
-      onupgradeneeded: ((event: IDBVersionChangeEvent) => void) | null
-    } = {
-      result: undefined,
-      error: new DOMException("disk read boom", "UnknownError"),
-      transaction: null,
-      onsuccess: null,
-      onerror: null,
-      onupgradeneeded: null,
+test("reloadGraceMs does not misreport a post-lock OPFS failure as EBUSY", async () => {
+  const storage = withBrowserStorage()
+  storage.hooks.onOpenSyncAccessHandle = (path) => {
+    if (path === "waffle-disks/post-lock-fail-ws/meta") {
+      throw new DOMException("disk read boom", "UnknownError")
     }
-    setTimeout(() => req.onerror?.(new Event("error")), 45)
-    return req as unknown as ReturnType<typeof origOpen>
   }
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
-    filesystem: { storage: "indexeddb", name: "post-lock-fail-ws" },
+    filesystem: { storage: "opfs", name: "post-lock-fail-ws" },
     workspaceOwnership: { onBusy: "error", reloadGraceMs: 15 },
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   const err = await rejection(runtime.filesystem.ready())
@@ -3772,38 +3711,32 @@ test("reloadGraceMs does not misreport a post-lock IndexedDB failure as EBUSY", 
   expect(err).not.toMatchObject({ code: "WORKSPACE_BUSY" })
 })
 
-test("OPFS disposal cancels hung legacy probe, hung bootstrap, and cancelled handshakes without leaking handles", async () => {
+test("OPFS disposal cancels hung open lookup, hung bootstrap, and cancelled handshakes without leaking handles", async () => {
   const probeStorage = withBrowserStorage()
-  const origStorage = navigator.storage
-  const hungDir = new Promise<FileSystemDirectoryHandle>(() => {})
+  const hungDir = new Promise<never>(() => {})
   let probeEntered = false
-  Object.defineProperty(navigator, "storage", {
-    configurable: true,
-    value: {
-      getDirectory: () => {
-        probeEntered = true
-        return hungDir
-      },
-    },
-  })
-  cleanup.push(() => {
-    Object.defineProperty(navigator, "storage", { configurable: true, value: origStorage })
+  probeStorage.setGetDirectory(() => {
+    if (!probeStorage.locks.held("waffle-diskfs-lock-opfs-probe-hang")) {
+      return Promise.resolve(probeStorage.opfs)
+    }
+    probeEntered = true
+    return hungDir
   })
   cleanup.push(useKernelWorkerLocation())
   const Kernel = kernelWorkerClass()
-  // A named root outside the catalog reaches the OPFS legacy probe under its workspace lock.
+  // A named root outside the catalog reaches the locked OPFS lookup under its workspace lock.
   const probeStalled = createRuntime({
     filesystem: { storage: "opfs", name: "opfs-probe-hang" },
     workers: { opfsIo: testOpfsWorker, fs: () => new Kernel() as unknown as Worker },
   })
   cleanup.push(() => probeStalled.dispose())
-  await until(() => probeEntered, "the OPFS legacy probe to call getDirectory()")
+  await until(() => probeEntered, "the locked OPFS lookup to call getDirectory()")
   expect(probeStorage.locks.held("waffle-diskfs-lock-opfs-probe-hang")).toBe(true)
   expect(await settlesWithin(probeStalled.dispose())).toBe(true)
   expect(probeStorage.locks.held("waffle-diskfs-lock-opfs-probe-hang")).toBe(false)
 
   // Restore clean storage probe, then cancel two hung OPFS handshakes and confirm a third open succeeds.
-  Object.defineProperty(navigator, "storage", { configurable: true, value: undefined })
+  probeStorage.setGetDirectory(undefined)
   const { OpfsExtentDisk } = await import("../vfs/diskfs/opfs-disk.js")
   for (let i = 0; i < 3; i++) {
     const ch = new MessageChannel()
@@ -4073,7 +4006,7 @@ for (const request of ["admission", "fence"] as const)
   })
 
 test("OPFS I/O Worker retirement waits for exit proof before posting retired", async () => {
-  const { createPageOpfsIo } = await import("../vfs/worker/opfs-io-host.js")
+  const { createPageOpfsIo } = await import("../vfs/diskfs/opfs-io-host.js")
   const listeners = new Map<string, Set<(event: Event) => void>>()
   let terminateCalls = 0
   let attachedPort: MessagePort | undefined
@@ -4168,7 +4101,7 @@ function fakeOpfsLifetimeWorker(onAttachPort?: () => void) {
 }
 
 test("OPFS I/O Worker that loses lifetime proof before attach still posts retired without attaching the port", async () => {
-  const { createPageOpfsIo } = await import("../vfs/worker/opfs-io-host.js")
+  const { createPageOpfsIo } = await import("../vfs/diskfs/opfs-io-host.js")
   // LockManager that refuses every anchor request so LifetimeAnchors.awaitExit() reports loss synchronously.
   const refusingLocks: LockManager = {
     request: (_name: string, optionsOrCb: unknown, maybeCb?: unknown) => {
@@ -4207,7 +4140,7 @@ test("OPFS I/O Worker that loses lifetime proof before attach still posts retire
 })
 
 test("OPFS I/O Worker whose attach-port transfer throws retires without stranding the kernel", async () => {
-  const { createPageOpfsIo } = await import("../vfs/worker/opfs-io-host.js")
+  const { createPageOpfsIo } = await import("../vfs/diskfs/opfs-io-host.js")
   const storage = installFakeBrowserStorage()
   cleanup.push(() => storage.restore())
   let attachAttempts = 0

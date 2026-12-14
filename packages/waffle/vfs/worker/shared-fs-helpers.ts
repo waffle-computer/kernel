@@ -54,7 +54,7 @@ export interface PathStat {
 }
 
 /** @public Storage engine selector for the runtime filesystem root. */
-export type StorageKind = "opfs" | "indexeddb" | "memory" | "auto"
+export type StorageKind = "opfs" | "memory"
 
 /** Volatile, world-writable sticky `/tmp`: never persisted, even on a persistent root. */
 const TMP_MOUNT: KernelWorkerMountConfig = {
@@ -74,54 +74,62 @@ const DEFAULT_SUPPORT_MOUNTS: readonly KernelWorkerMountConfig[] = [
 
 function kernelMount(spec: MountSpec): KernelWorkerMountConfig {
   const at = typeof spec.at === "string" ? spec.at : decodePathBytes(spec.at)
-  return { ...spec, at, ...(spec.type === DriverKind.DISKFS ? { catalog: true } : {}) }
+  return {
+    ...spec,
+    at,
+    ...(spec.type === DriverKind.DISKFS ? { catalog: true, backend: StorageBackend.OPFS } : {}),
+  }
 }
 
 /**
  * The kernel mount list: the named storage root plus the default layout, or the caller's
- * explicit Spec §12 mount list, whose diskfs volumes are catalog-issued workspace ids.
+ * explicit Spec §12 mount list, whose diskfs volumes are catalog-issued OPFS workspace ids.
  */
 export function kernelMounts(
   mounts: readonly MountSpec[] | undefined,
-  storage: "opfs" | "indexeddb" | "memory",
+  storage: StorageKind,
   workspace: string,
 ): readonly KernelWorkerMountConfig[] {
-  if (mounts)
-    return mounts.map((spec) => {
-      const mount = kernelMount(spec)
-      if (spec.type === DriverKind.DISKFS && storage === StorageBackend.OPFS)
-        return { ...mount, backend: storage }
-      return mount
-    })
+  if (mounts) return mounts.map(kernelMount)
   const root: KernelWorkerMountConfig =
     storage === StorageBackend.MEMORY
       ? { at: "/", type: DriverKind.TMPFS, rootMode: 0o755, maxBytes: 512 * 1024 * 1024 }
-      : { at: "/", type: DriverKind.DISKFS, workspace, backend: storage }
+      : { at: "/", type: DriverKind.DISKFS, workspace, backend: StorageBackend.OPFS }
   return [root].concat(DEFAULT_SUPPORT_MOUNTS)
 }
 
 export function resolveStorageKind(
   requested: StorageKind | undefined,
   mounts: readonly { readonly type: string }[] | undefined,
-): "opfs" | "indexeddb" | "memory" {
+): StorageKind {
   if (
-    requested === StorageBackend.OPFS ||
-    requested === StorageBackend.INDEXEDDB ||
-    requested === StorageBackend.MEMORY
+    requested !== undefined &&
+    requested !== StorageBackend.OPFS &&
+    requested !== StorageBackend.MEMORY
   ) {
-    return requested
+    throw new VfsError(
+      "INVALID_VFS_SETTINGS",
+      String(requested),
+      `Unsupported storage mode "${String(requested)}"; expected "opfs" or "memory"`,
+    )
   }
-  // An explicit workspace mount is persistent: IndexedDB, as `workspaces` issues it.
-  if (requested === undefined && mounts?.some((spec) => spec.type === DriverKind.DISKFS)) {
-    return StorageBackend.INDEXEDDB
+  const hasDiskfs = mounts?.some((spec) => spec.type === DriverKind.DISKFS) ?? false
+  if (requested === StorageBackend.MEMORY && hasDiskfs) {
+    throw new VfsError(
+      "INVALID_VFS_SETTINGS",
+      StorageBackend.MEMORY,
+      'storage: "memory" cannot be combined with diskfs mounts',
+    )
   }
-  if (requested === "auto") {
-    if (typeof navigator !== "undefined" && typeof navigator.storage?.getDirectory === "function") {
-      return StorageBackend.OPFS
-    }
-    if (typeof indexedDB !== "undefined") return StorageBackend.INDEXEDDB
+  if (requested === StorageBackend.OPFS && mounts !== undefined && !hasDiskfs) {
+    throw new VfsError(
+      "INVALID_VFS_SETTINGS",
+      StorageBackend.OPFS,
+      'storage: "opfs" requires at least one diskfs mount when explicit mounts are provided',
+    )
   }
-  return StorageBackend.MEMORY
+  if (requested !== undefined) return requested
+  return hasDiskfs ? StorageBackend.OPFS : StorageBackend.MEMORY
 }
 
 function mapKind(kind: VfsPathStat["kind"]): PathStat["kind"] {

@@ -13,7 +13,7 @@ import assert, { ok } from "./test-assert.ts"
 
 const workerUrl = new URL(FamilyBrowserRoute.PREVIEW1_WORKER, location.href)
 const filesystem = {
-  storage: "indexeddb",
+  storage: "opfs",
   name: "binary-workload",
 } as const
 const programs = ["/usr/bin/cat", "/usr/bin/sha256sum"]

@@ -8,7 +8,6 @@ import {
   unpackPbn,
   type BlockAddress,
 } from "../vfs/diskfs/format.js"
-import { metaSlotImage } from "../vfs/diskfs/idb-disk.js"
 import { bootstrapDiskfsVolume } from "../vfs/diskfs/public-ops.js"
 import { createEmptyRoots, decodeRootRecord, encodeRootRecord } from "../vfs/diskfs/root-record.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
@@ -337,55 +336,5 @@ describe("root record decoding", () => {
 
   test("a root record with incarnation 0 is CORRUPT_DISK", () => {
     expect(rootOutcome({ incarnation: 0n })).toBe("CORRUPT_DISK: Root record incarnation is zero")
-  })
-})
-
-describe("IndexedDB meta records", () => {
-  /** A valid slot whose CRC ends in a zero byte, so zero padding would restore it. */
-  function slotEndingInZero(): Uint8Array {
-    const slot = activeSlot === 0 ? intact.slot0 : intact.slot1
-    for (let pad = 1; pad < 1 << 16; pad++) {
-      const candidate = resealSlot(slot, (_bytes, view) => view.setUint32(68, pad, true))
-      if (candidate[CRC_OFFSET + 3] === 0) return candidate
-    }
-    throw new Error("no slot with a zero final CRC byte")
-  }
-
-  test("an exact 4 KiB record is the slot", () => {
-    expect(metaSlotImage({ value: intact.slot0 })).toEqual(new Uint8Array(intact.slot0))
-  })
-
-  test("only an absent key is an empty slot", () => {
-    expect(metaSlotImage(undefined)).toEqual(new Uint8Array(BLOCK_SIZE))
-  })
-
-  test.each([
-    ["a 4,095-byte record padded back to a valid slot", (slot: Uint8Array) => slot.slice(0, -1)],
-    [
-      "a 4,097-byte record whose prefix is a valid slot",
-      (slot: Uint8Array) => Uint8Array.from([...slot, 0x5a]),
-    ],
-    ["a record that is not bytes", () => "WAFFLEFS"],
-    ["an all-zero record", () => new Uint8Array(BLOCK_SIZE)],
-    ["a stored undefined", () => undefined],
-  ])("%s reads as torn, never as a valid or empty slot", (_label, stored) => {
-    const slot = slotEndingInZero()
-    expect(decodeSuperblockSlot(slot)).toBeDefined()
-    const image = metaSlotImage({ value: stored(slot) })
-    expect(decodeSuperblockSlot(image)).toBeUndefined()
-    expect(image).not.toEqual(new Uint8Array(BLOCK_SIZE))
-  })
-
-  test("a stored undefined slot beside an absent one is CORRUPT_DISK, never a fresh volume", async () => {
-    const disk = new FaultingMemoryDisk()
-    disk.overwriteDurableMeta(0, metaSlotImage({ value: undefined }))
-    let outcome = "accepted"
-    try {
-      await DiskfsDriver.open(disk, { formatIfEmpty: true })
-    } catch (error) {
-      outcome = `${(error as CorruptDiskError).code}`
-    }
-    expect(outcome).toBe("CORRUPT_DISK")
-    expect(disk.publishCount).toBe(0)
   })
 })

@@ -12,16 +12,26 @@ export const OpfsIoKind = Object.freeze({
   READ_BATCH: "read-batch",
   READ_AHEAD: "read-ahead",
   WRITE_RUNS: "write-runs",
-  WRITE_BATCH: "write-batch",
   READ_META: "read-meta",
   PUBLISH_ROOT: "publish-root",
   TRUNCATE_EXTENT: "truncate-extent",
   RECLAIM_EXTENT: "reclaim-extent",
   CLOSE: "close",
+  CATALOG_WRITE: "catalog-write",
+  CATALOG_FLUSH: "catalog-flush",
 } as const)
 
 /** Directory holding diskfs volumes in OPFS (`<root>/<workspace>`). */
 export const DISKFS_OPFS_ROOT = "waffle-disks"
+
+/** Sibling directory holding the two-slot OPFS workspace catalog (`slot-0.bin`, `slot-1.bin`). */
+export const WORKSPACE_CATALOG_DIR = "waffle-workspace-catalog"
+
+const WORKSPACE_CATALOG_SLOTS = Object.freeze(["slot-0.bin", "slot-1.bin"] as const)
+
+export function workspaceCatalogSlotName(slot: 0 | 1): string {
+  return WORKSPACE_CATALOG_SLOTS[slot]
+}
 
 /** File a diskfs OPFS volume creates first and holds as its ownership lease. */
 export const DISKFS_OPFS_META = "meta"

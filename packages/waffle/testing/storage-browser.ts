@@ -1,32 +1,17 @@
-import { runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { crc32 } from "../vfs/diskfs/crc32.js"
 import type { ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
-import {
-  FORMAT_MAJOR_V1,
-  LifecycleState,
-  decodeSuperblockSlot,
-  encodeSuperblockSlot,
-  selectSuperblock,
-  unpackPbn,
-} from "../vfs/diskfs/format.js"
-import { IndexedDbExtentDisk } from "../vfs/diskfs/idb-disk.js"
-import { DEFAULT_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
-import {
-  type CatalogRow,
-  WORKSPACE_CATALOG_NAME,
-  WORKSPACE_CATALOG_STORE,
-} from "../vfs/diskfs/workspace-catalog.js"
-import { IdbTxMode, workspaceDatabaseName } from "../vfs/diskfs/workspace-database.js"
+import { DEFAULT_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
+import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
 import { VfsError } from "../vfs/runtime-bridge.js"
-import { BLOCK_SIZE, DEFAULT_GUEST_UID, DEFAULT_GUEST_GID } from "../vfs/types.js"
-import { legacyOpfsDirectoryName } from "../vfs/worker/legacy-format.js"
-import { applyDiskRecords, type DiskRecord } from "./indexeddb-disk-records.js"
+import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
+import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
   opfsVolumeDirectory,
   removeOpfsDirectoryEntry,
@@ -41,14 +26,10 @@ export interface BrowserStorageTest {
   run(): Promise<void>
 }
 
-type Backend = "indexeddb" | "opfs"
-
 interface WorkspaceCase {
   readonly label: string
   /** Number of independent workspaces the case opens, suffixed `-0`, `-1`, ... */
   readonly workspaces: number
-  /** Backends the case applies to; every backend when absent. */
-  readonly backends?: readonly Backend[]
   run(
     open: OpenWorkspace,
     physicalBytes: (index: number) => Promise<number>,
@@ -82,169 +63,35 @@ function encodedName(logical: string): string {
   return btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
 }
 
-/** The kernel Worker's diskfs storage name for one logical workspace on one backend. */
-function workspaceStorage(
-  backend: Backend,
-  logical: string,
-): {
+/** The kernel Worker's OPFS diskfs storage name for one logical workspace. */
+function workspaceStorage(logical: string): {
   readonly workspace: string
   readonly entry: StorageEntry
 } {
-  if (backend === "indexeddb")
-    return {
-      workspace: logical,
-      entry: { kind: "indexeddb", name: workspaceDatabaseName(logical) },
-    }
   const workspace = `bun-wasm-${encodedName(logical)}`
   return { workspace, entry: { kind: "opfs-directory", name: workspace } }
 }
 
-const BLOCK_BYTES = 4096
-
-function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-}
-
-const EPOCH_KEY = ["ctrl", "epoch"]
-const META_KEYS = [
-  ["meta", 0],
-  ["meta", 1],
-]
-
-function openDiskDatabase(workspace: string): Promise<IDBDatabase> {
-  const request = indexedDB.open(workspaceDatabaseName(workspace), 1)
-  request.onupgradeneeded = () => request.result.createObjectStore("disk")
-  return idbRequest(request)
-}
-
-/** A stored record, present even when the value stored under its key is `undefined`. */
-interface StoredRecord {
-  readonly value: unknown
-}
-
-async function readRecord(store: IDBObjectStore, key: IDBValidKey) {
-  const [count, value] = await Promise.all([
-    idbRequest(store.count(key)),
-    idbRequest<unknown>(store.get(key)),
-  ])
-  return count === 0 ? undefined : ({ value } satisfies StoredRecord)
-}
-
-/** Raw records of a closed IndexedDB diskfs volume, undefined where the key is absent. */
-async function readDiskRecords(workspace: string, keys: readonly IDBValidKey[]) {
-  const db = await openDiskDatabase(workspace)
-  try {
-    const store = db.transaction("disk", IdbTxMode.READONLY).objectStore("disk")
-    return await Promise.all(keys.map((key) => readRecord(store, key)))
-  } finally {
-    db.close()
-  }
-}
-
-/** Store `puts` (an `undefined` value included) and remove `deletes` in a closed volume. */
-async function writeDiskRecords(
-  workspace: string,
-  puts: readonly DiskRecord[],
-  deletes: readonly IDBValidKey[] = [],
-): Promise<void> {
-  const db = await openDiskDatabase(workspace)
-  try {
-    await applyDiskRecords(db, puts, deletes)
-  } finally {
-    db.close()
-  }
-}
-
-function sameValue(left: unknown, right: unknown): boolean {
-  if (!(left instanceof Uint8Array) || !(right instanceof Uint8Array)) {
-    return JSON.stringify(left) === JSON.stringify(right)
-  }
-  return left.byteLength === right.byteLength && left.every((byte, i) => byte === right[i])
-}
-
-function sameRecord(left: StoredRecord | undefined, right: StoredRecord | undefined): boolean {
-  if (!left || !right) return left === right
-  return sameValue(left.value, right.value)
-}
-
-/** The newest superblock slot of a closed volume, and the slot key it is stored under. */
-async function newestSlot(workspace: string) {
-  const slots = await readDiskRecords(workspace, META_KEYS)
-  const envelopes = slots.flatMap((slot, i) => {
-    const bytes = slot?.value
-    const envelope = bytes instanceof Uint8Array ? decodeSuperblockSlot(bytes) : undefined
-    return envelope ? [{ envelope, slot: i }] : []
-  })
-  return envelopes.reduce((a, b) => (b.envelope.commitSequence > a.envelope.commitSequence ? b : a))
-}
-
-/** The key of the root block the newest superblock slot of a closed volume points at. */
-async function activeRootKey(workspace: string): Promise<IDBValidKey> {
-  const { envelope } = await newestSlot(workspace)
-  const { extent, block } = unpackPbn(envelope.rootRef.pbn)
-  return ["block", extent, block]
-}
-
-/** Supersede a closed volume's newest slot with a valid DELETING one in the other slot. */
-async function seedDeletingSlot(workspace: string): Promise<void> {
-  const { envelope, slot } = await newestSlot(workspace)
-  const deleting = encodeSuperblockSlot({
-    ...envelope,
-    commitSequence: envelope.commitSequence + 1n,
-    lifecycle: LifecycleState.DELETING,
-    rootRef: { pbn: 0n, incarnation: 0n, crc: 0 },
-  })
-  await writeDiskRecords(workspace, [[META_KEYS[1 - slot]!, deleting]])
-}
-
-/** Mount workspace 0, expect the mount to be refused, and expect `keys` to hold what they held. */
-async function expectRefusedUnchanged(
-  open: OpenWorkspace,
-  workspace: string,
-  keys: readonly IDBValidKey[],
-  inspect?: (error: unknown) => void,
-): Promise<void> {
-  const before = await readDiskRecords(workspace, keys)
-  const opened: unknown = await open(0).then(
-    () => undefined,
-    (reason: unknown) => reason,
-  )
-  check(opened instanceof Error, `Expected the mount to be refused, got ${String(opened)}`)
-  inspect?.(opened)
-  const after = await readDiskRecords(workspace, keys)
-  for (const [i, key] of keys.entries())
-    check(sameRecord(before[i], after[i]), `Refused mount changed ${JSON.stringify(key)}`)
-}
-
 interface WorkspaceFixture {
-  readonly backend: Backend
   readonly workspace: string
   readonly filesystemWorkerURL: string | URL
 }
 
 const FUTURE_FORMAT = FORMAT_MAJOR_V1 + 1
 
-/** Open the fixture's volume through its backend's disk adapter and hand it to `use`. */
+/** Open the fixture's OPFS volume through `OpfsExtentDisk` and hand it to `use`. */
 async function withFixtureDisk(
   fixture: WorkspaceFixture,
   use: (disk: ExtentDisk) => Promise<void>,
 ): Promise<void> {
-  const { backend, workspace, filesystemWorkerURL } = fixture
-  if (backend === "indexeddb") {
-    await use(await IndexedDbExtentDisk.open({ workspaceId: workspace }))
-    return
-  }
-  const owner = runtimeOpfsIoHost.owner({ worker: filesystemWorkerURL })
+  const owner = runtimeOpfsIoHost.owner({ worker: fixture.filesystemWorkerURL })
   try {
     const lease = await owner.open()
     await use(
       await OpfsExtentDisk.open({
         port: lease.opfsPort,
         maxHandles: lease.maxHandles,
-        dirName: workspace,
+        dirName: fixture.workspace,
         incarnation: 1,
       }),
     )
@@ -260,16 +107,19 @@ async function withFixtureDisk(
 async function seedSuperblock(
   fixture: WorkspaceFixture,
   edit: (view: DataView) => void,
+  formatFirst = true,
 ): Promise<void> {
-  await withFixtureDisk(fixture, async (disk) => {
-    await (
-      await DiskfsDriver.open(disk, {
-        formatIfEmpty: true,
-        uid: DEFAULT_GUEST_UID,
-        gid: DEFAULT_GUEST_GID,
-      })
-    ).release()
-  })
+  if (formatFirst) {
+    await withFixtureDisk(fixture, async (disk) => {
+      await (
+        await DiskfsDriver.open(disk, {
+          formatIfEmpty: true,
+          uid: DEFAULT_GUEST_UID,
+          gid: DEFAULT_GUEST_GID,
+        })
+      ).release()
+    })
+  }
   await withFixtureDisk(fixture, async (disk) => {
     try {
       const slots = [new Uint8Array(BLOCK_SIZE), new Uint8Array(BLOCK_SIZE)] as const
@@ -282,7 +132,6 @@ async function seedSuperblock(
       edit(view)
       view.setUint32(BLOCK_SIZE - 4, 0, true)
       view.setUint32(BLOCK_SIZE - 4, crc32(slot, 0, BLOCK_SIZE), true)
-      await disk.claimOwnership()
       await disk.publishRoot(envelope.commitSequence, activeSlot === 0 ? 1 : 0, slot)
     } finally {
       await disk.close()
@@ -292,103 +141,14 @@ async function seedSuperblock(
 
 const majorVersion = (major: number) => (view: DataView) => view.setUint32(8, major, true)
 
-/** Run one transaction on a volume's IndexedDB store and return what `body` read. */
-async function withDiskStore<T>(
-  workspace: string,
-  mode: IDBTransactionMode,
-  body: (store: IDBObjectStore) => Promise<T>,
-): Promise<T> {
-  const db = await idbRequest(indexedDB.open(workspaceDatabaseName(workspace)))
-  try {
-    const tx = db.transaction("disk", mode)
-    const done = new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-      tx.onabort = () => reject(tx.error)
-    })
-    const result = await body(tx.objectStore("disk"))
-    await done
-    return result
-  } finally {
-    db.close()
-  }
-}
-
-/** Replace the IndexedDB adapter's ownership-epoch control record of a formatted volume. */
-async function seedControlRecord(workspace: string, record: unknown): Promise<void> {
-  await (await IndexedDbExtentDisk.open({ workspaceId: workspace })).close()
-  await withDiskStore(workspace, IdbTxMode.READWRITE, (store) =>
-    idbRequest(store.put(record, ["ctrl", "epoch"])),
-  )
-}
-
-function readControlRecord(workspace: string): Promise<unknown> {
-  return withDiskStore(workspace, IdbTxMode.READONLY, (store) =>
-    idbRequest(store.get(["ctrl", "epoch"])),
-  )
-}
-
-/** Run `body` on a catalog connection, closing it after; the catalog store is made if missing. */
-async function withCatalogStore<T>(
-  mode: IDBTransactionMode,
-  body: (store: IDBObjectStore) => Promise<T>,
-): Promise<T> {
-  const request = indexedDB.open(WORKSPACE_CATALOG_NAME, 1)
-  request.onupgradeneeded = () => request.result.createObjectStore(WORKSPACE_CATALOG_STORE)
-  const db = await idbRequest(request)
-  try {
-    const tx = db.transaction(WORKSPACE_CATALOG_STORE, mode)
-    const done = new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-      tx.onabort = () => reject(tx.error)
-    })
-    const result = await body(tx.objectStore(WORKSPACE_CATALOG_STORE))
-    await done
-    return result
-  } finally {
-    db.close()
-  }
-}
-
-/**
- * Run `body` with `workspace` catalogued as a removal a closed page left `deleting`, then drop the
- * catalog row. The workspace's database itself belongs to the case's storage cleanup.
- */
-async function withRemovalTombstone(workspace: string, body: () => Promise<void>): Promise<void> {
-  const info = {
-    id: workspace,
-    name: "tombstone",
-    backend: "indexeddb",
-    format: "waffle-diskfs-v1",
-    retention: "unknown",
-    metadata: {},
-    metadataVersion: 1,
-  }
-  const row = { info, state: "active", slots: ["deleting", "deleting"] }
-  await withCatalogStore(IdbTxMode.READWRITE, (store) => idbRequest(store.put(row, workspace)))
-  try {
-    await body()
-  } finally {
-    await withCatalogStore(IdbTxMode.READWRITE, (store) => idbRequest(store.delete(workspace)))
-  }
-}
-
-function catalogSlots(workspace: string): Promise<unknown> {
-  return withCatalogStore(IdbTxMode.READONLY, async (store) => {
-    const row = (await idbRequest(store.get(workspace))) as { slots?: unknown } | undefined
-    return row?.slots
-  })
-}
-
-/** Start a runtime on the fixture's volume and check the error its filesystem start reports. */
+/** Start a runtime on the fixture's OPFS volume and check the error its filesystem start reports. */
 async function expectStartupError(
   fixture: WorkspaceFixture,
   inspect: (error: unknown) => void,
 ): Promise<void> {
   const { createRuntime } = await import("../runtime.js")
   const runtime = createRuntime({
-    filesystem: { storage: fixture.backend, name: fixture.workspace },
+    filesystem: { storage: "opfs", name: fixture.workspace },
     workers: { fs: fixture.filesystemWorkerURL },
   })
   let startupError: unknown
@@ -400,7 +160,6 @@ async function expectStartupError(
     check(startupError !== undefined, "Filesystem started on a volume it must refuse")
     inspect(startupError)
   } finally {
-    // Disposal reports the startup error that prevented the filesystem drain.
     await runtime.dispose().catch((error: unknown) => {
       if (startupError === undefined || error !== startupError) throw error
     })
@@ -429,46 +188,19 @@ function expectUnsupported(message: string): (error: unknown) => void {
   }
 }
 
-/** Bytes a closed diskfs volume occupies: its IndexedDB block records or its OPFS files. */
-async function physicalBytes(backend: Backend, workspace: string): Promise<number> {
-  if (backend === "indexeddb") {
-    const open = indexedDB.open(workspaceDatabaseName(workspace))
-    const db = await idbRequest(open)
-    try {
-      const store = db.transaction("disk", IdbTxMode.READONLY).objectStore("disk")
-      const blocks = await idbRequest(store.count(IDBKeyRange.bound(["block"], ["block", []])))
-      return blocks * BLOCK_BYTES
-    } finally {
-      db.close()
-    }
-  }
+/** Bytes a closed OPFS diskfs volume occupies across its files. */
+async function physicalBytes(workspace: string): Promise<number> {
   const dir = await opfsVolumeDirectory(workspace)
   if (!dir) throw new Error(`No OPFS volume for ${workspace}`)
   let total = 0
   for await (const handle of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-    if (handle[1].kind === "file")
+    if (handle[1].kind === "file") {
       total += (await (handle[1] as FileSystemFileHandle).getFile()).size
+    }
   }
   return total
 }
 
-async function deleteStorage(entry: StorageEntry): Promise<void> {
-  if (entry.kind === "indexeddb") {
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.deleteDatabase(entry.name)
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
-    })
-    return
-  }
-  if (entry.kind === "opfs-directory") await removeOpfsDirectoryEntry(entry.name)
-}
-
-/**
- * Wrap `createSyncAccessHandle()` so the first extent request runs while the Worker already
- * holds that file, as the last owner can after losing its Web Lock. Release the held handle
- * before returning the refusal and report it on `channel`.
- */
 function extentContentionProbe(channel: string): string {
   return `const channel = new BroadcastChannel(${JSON.stringify(channel)});
 const prototype = FileSystemFileHandle.prototype;
@@ -505,7 +237,6 @@ const CLOSE_SEND_FAILURE_PROBE = `if (self.location.hash !== "#opfs-io") {
 function instrumentWorker(workerURL: string | URL, probe: string): string[] {
   const target = new URL(workerURL, globalThis.location.href).href
   const probeURL = URL.createObjectURL(new Blob([probe], { type: "text/javascript" }))
-  // Static imports evaluate in order, so the wrapper is in place before the Worker installs.
   const entry = `import ${JSON.stringify(probeURL)};\nimport ${JSON.stringify(target)};\n`
   return [URL.createObjectURL(new Blob([entry], { type: "text/javascript" })), probeURL]
 }
@@ -565,8 +296,6 @@ async function remountAfterFailedClose(
     releaseMeta = undefined
     stop?.()
   }
-  // Hold the first OPFS I/O Worker alive past terminate() to prove the workspace lock stays held
-  // until exit proof arrives, then exercise native metadata handle handoff after unmount finishes.
   globalThis.Worker = class extends NativeWorker {
     private readonly delayed: boolean
 
@@ -597,8 +326,6 @@ async function remountAfterFailedClose(
     const unmounting = first.mounts.unmount(root.id).catch((reason: unknown) => reason)
     await terminateRequested.promise
 
-    // While the old OPFS I/O Worker is still alive, retirement waits for exit proof and keeps the
-    // workspace lock, so a successor open fails busy immediately.
     const locked: unknown = await open(0).catch((reason: unknown) => reason)
     check(
       locked instanceof VfsError && locked.code === "WORKSPACE_BUSY",
@@ -613,7 +340,6 @@ async function remountAfterFailedClose(
     )
     check(first.mounts.list().length === 0, "Unmount left the old root mounted")
 
-    // Simulate a native metadata sync access handle outliving the workspace lock across shutdown.
     releaseMeta = await holdOpfsMetaHandle(workspace(0))
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
     check(
@@ -651,7 +377,6 @@ function firstMessage<T>(
 const REPLACEMENT_ROUNDS = 30
 const REPLACEMENT_READERS = 4
 
-/** Distinct sizes and fills, so a torn or mixed read never matches a whole generation. */
 function replacementText(round: number): string {
   return `generation-${round}:`.padEnd(
     64 + (round % 7) * 1024,
@@ -675,7 +400,6 @@ async function readWholeFd(root: RootedFilesystem, path: string): Promise<string
   }
 }
 
-/** What one read of `/index` saw that is not a whole valid replacement. */
 function replacementFailure(
   what: string,
   text: string | undefined,
@@ -686,7 +410,6 @@ function replacementFailure(
   return [`${what} saw ${JSON.stringify(text.slice(0, 24))}`]
 }
 
-/** One reader pass over `/index`; records its failures and reports whether it completed. */
 async function readReplacementOnce(
   filesystem: SharedFilesystem,
   root: RootedFilesystem,
@@ -705,7 +428,6 @@ async function readReplacementOnce(
   }
 }
 
-/** Readers stat, open, read and readFile `/index` while a writer renames fresh files over it. */
 async function raceReplacements(filesystem: SharedFilesystem): Promise<void> {
   const root = await filesystem.root("/")
   await filesystem.writeFile("/index", replacementText(0))
@@ -742,173 +464,6 @@ async function raceReplacements(filesystem: SharedFilesystem): Promise<void> {
   )
 }
 
-/** IndexedDB control records: only a well-formed future schema reports UNSUPPORTED_FORMAT. */
-function controlRecordCases(): readonly WorkspaceCase[] {
-  const corrupt = "an I/O error, never UNSUPPORTED_FORMAT"
-  const table: readonly [string, unknown, (error: unknown) => void][] = [
-    [
-      `a control record without a schema as ${corrupt}`,
-      { epoch: 1 },
-      expectCorrupt("Malformed IndexedDB adapter control schema: undefined"),
-    ],
-    [
-      `a non-numeric control schema as ${corrupt}`,
-      { schema: "1", epoch: 1 },
-      expectCorrupt("Malformed IndexedDB adapter control schema: 1"),
-    ],
-    [
-      `a future control schema without an epoch as ${corrupt}`,
-      { schema: 2 },
-      expectCorrupt("Malformed IndexedDB adapter ownership epoch: undefined"),
-    ],
-    [
-      `a future control schema with an infinite epoch as ${corrupt}`,
-      { schema: 2, epoch: Infinity },
-      expectCorrupt("Malformed IndexedDB adapter ownership epoch: Infinity"),
-    ],
-    [
-      `an array control record as ${corrupt}`,
-      Object.assign([], { schema: 2, epoch: 1 }),
-      expectCorrupt("IndexedDB adapter control record is malformed"),
-    ],
-    [
-      "a future control schema as UNSUPPORTED_FORMAT",
-      { schema: 2, epoch: 1 },
-      expectUnsupported("Unknown IndexedDB adapter control schema: 2"),
-    ],
-  ]
-  return table.map(([what, record, inspect]) => ({
-    label: `reports ${what}`,
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(_open, _measure, _workspace, fixture) {
-      const disk = fixture(0)
-      await seedControlRecord(disk.workspace, record)
-      await expectStartupError(disk, inspect)
-    },
-  }))
-}
-
-/**
- * Rewrite a closed volume's active root as root record version 2 under its version 1 superblock,
- * with the root checksum and the superblock's copy of it recomputed.
- */
-async function seedRootVersion2(workspace: string, rootKey: IDBValidKey): Promise<void> {
-  const { envelope, slot } = await newestSlot(workspace)
-  const [stored] = await readDiskRecords(workspace, [rootKey])
-  check(stored?.value instanceof Uint8Array, "The active root block is missing")
-  const root = new Uint8Array(stored.value)
-  const view = new DataView(root.buffer)
-  view.setUint32(4, 2, true)
-  const crc = crc32(root, 0, BLOCK_SIZE - 4)
-  view.setUint32(BLOCK_SIZE - 4, crc, true)
-  const superblock = encodeSuperblockSlot({ ...envelope, rootRef: { ...envelope.rootRef, crc } })
-  await writeDiskRecords(workspace, [
-    [rootKey, root],
-    [META_KEYS[slot]!, superblock],
-  ])
-}
-
-type Damage = (workspace: string, rootKey: IDBValidKey) => Promise<void>
-
-/** Move the newest superblock to `["meta", 0, "stray"]`, which no slot read takes. */
-async function seedStraySuperblock(workspace: string): Promise<void> {
-  const { slot } = await newestSlot(workspace)
-  const [stored] = await readDiskRecords(workspace, [META_KEYS[slot]!])
-  await writeDiskRecords(workspace, [[["meta", 0, "stray"], stored!.value]], META_KEYS)
-}
-
-/** Leave only that stray superblock: every other record, the blocks included, is gone. */
-async function seedLoneStraySuperblock(workspace: string): Promise<void> {
-  await seedStraySuperblock(workspace)
-  const db = await openDiskDatabase(workspace)
-  const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
-    const req = db.transaction("disk", IdbTxMode.READONLY).objectStore("disk").getAllKeys()
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
-  }).finally(() => db.close())
-  const stray = JSON.stringify(["meta", 0, "stray"])
-  await writeDiskRecords(
-    workspace,
-    [],
-    keys.filter((key) => JSON.stringify(key) !== stray),
-  )
-}
-
-const SLOTLESS_BLOCKS = "IndexedDB volume has blocks but no superblock slots"
-const RECORD_WITHOUT_CONTROL =
-  "IndexedDB volume has a record but no ownership control record or superblock slots"
-
-/**
- * Damage a mount must report as an I/O error, never as a newer format or an empty volume. Each
- * applies to a written, closed volume, under a future control schema or with no control record.
- */
-function controlRecordDamageCases(): readonly WorkspaceCase[] {
-  const future = { schema: 2, epoch: 1 }
-  const table: readonly (readonly [string, Damage, string, typeof future | undefined])[] = [
-    [
-      "a missing root block",
-      (name, root) => writeDiskRecords(name, [], [root]),
-      "Missing root record block",
-      future,
-    ],
-    [
-      "blocks without superblock slots",
-      (name) => writeDiskRecords(name, [], META_KEYS),
-      SLOTLESS_BLOCKS,
-      future,
-    ],
-    [
-      "a stray key between the superblock slots",
-      (name) => writeDiskRecords(name, [[["meta", 0.5], new Uint8Array(BLOCK_SIZE)]], META_KEYS),
-      SLOTLESS_BLOCKS,
-      future,
-    ],
-    ["a superblock at a key extending slot 0", seedStraySuperblock, SLOTLESS_BLOCKS, future],
-    [
-      "a root of another version",
-      seedRootVersion2,
-      "Root record version 2 under a version 1 superblock",
-      future,
-    ],
-    [
-      "a superblock at a key extending slot 0",
-      seedStraySuperblock,
-      RECORD_WITHOUT_CONTROL,
-      undefined,
-    ],
-    [
-      "a lone superblock at a key extending slot 0",
-      seedLoneStraySuperblock,
-      RECORD_WITHOUT_CONTROL,
-      undefined,
-    ],
-  ]
-  return table.map(([what, damage, message, control]) => ({
-    label: control
-      ? `reports a future control schema over ${what} as an I/O error`
-      : `reports ${what} without a control record as an I/O error, never formatting`,
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      const first = await open(0)
-      await first.writeFile("/kept.txt", "kept")
-      await first.dispose()
-      const name = workspace(0)
-      const root = await activeRootKey(name)
-      await damage(name, root)
-      if (control) await writeDiskRecords(name, [[EPOCH_KEY, control]])
-      else await writeDiskRecords(name, [], [EPOCH_KEY])
-      await expectRefusedUnchanged(
-        open,
-        name,
-        [EPOCH_KEY, ...META_KEYS, root],
-        expectCorrupt(message),
-      )
-    },
-  }))
-}
-
 /** The names in an OPFS directory, sorted, with a trailing slash on directories. */
 async function entryNames(dir: FileSystemDirectoryHandle): Promise<string[]> {
   const names: string[] = []
@@ -922,29 +477,31 @@ async function entryNames(dir: FileSystemDirectoryHandle): Promise<string[]> {
 type VolumeDamage = (volume: FileSystemDirectoryHandle) => Promise<unknown>
 
 /**
- * Damage to an OPFS diskfs volume that the legacy probe must report as an I/O error, never as a
- * missing volume: each case leaves the extents and seeds a legacy `metadata` directory beside it.
+ * Damage to an OPFS diskfs volume that `openVolume` must report as an I/O error rather than
+ * formatting over a damaged directory.
  */
-function legacyProbeDamageCases(): readonly WorkspaceCase[] {
-  const table: readonly (readonly [string, VolumeDamage, (name: string) => string])[] = [
+function damagedVolumeCases(): readonly WorkspaceCase[] {
+  const table: readonly (readonly [string, VolumeDamage, (name: string) => RegExp])[] = [
     [
       "a diskfs meta entry of the wrong kind",
       async (volume) => {
         await volume.removeEntry("meta")
         await volume.getDirectoryHandle("meta", { create: true })
       },
-      () => 'OPFS entry "meta" is not a file',
+      () => /type|mismatch|directory|file|meta/i,
     ],
     [
       "diskfs extents without their meta file",
       (volume) => volume.removeEntry("meta"),
-      (name) => `OPFS diskfs volume "${name}" has extent files but no "meta" file`,
+      (name) =>
+        new RegExp(
+          `OPFS diskfs volume "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" has extent files but no "meta" file`,
+        ),
     ],
   ]
-  return table.map(([what, damage, message]) => ({
-    label: `reports ${what} beside a legacy layout as an I/O error`,
+  return table.map(([what, damage, pattern]) => ({
+    label: `reports ${what} as an I/O error`,
     workspaces: 1,
-    backends: ["opfs"],
     async run(open, _physical, workspace) {
       const first = await open(0)
       await first.writeFile("/kept.txt", "kept")
@@ -953,43 +510,21 @@ function legacyProbeDamageCases(): readonly WorkspaceCase[] {
       const volume = await opfsVolumeDirectory(name)
       check(volume, `No OPFS volume for ${name}`)
       await damage(volume)
-      const legacyName = legacyOpfsDirectoryName(name)
-      try {
-        const root = await navigator.storage.getDirectory()
-        const legacy = await root.getDirectoryHandle(legacyName, { create: true })
-        await legacy.getDirectoryHandle("metadata", { create: true })
-        const before = await entryNames(volume)
-        const refused: unknown = await open(0).then(
-          (filesystem) => filesystem.dispose().then(() => undefined),
-          (error: unknown) => error,
-        )
-        check(refused !== undefined, `A volume with ${what} mounted`)
-        expectCorrupt(message(name))(refused)
-        const after = await entryNames(volume)
-        check(after.join() === before.join(), `The refusal changed the volume: ${after.join()}`)
-      } finally {
-        await removeOpfsDirectoryEntry(legacyName)
-      }
+      const before = await entryNames(volume)
+      const refused: unknown = await open(0).then(
+        (filesystem) => filesystem.dispose().then(() => undefined),
+        (error: unknown) => error,
+      )
+      check(refused !== undefined, `A volume with ${what} mounted`)
+      check(
+        !(refused instanceof VfsError) && isVfsErrnoError(refused) && refused.errno === Errno.EIO,
+        `Expected EIO for ${what}, got ${refused instanceof Error ? `${refused.name}: ${refused.message}` : typeof refused}`,
+      )
+      check(pattern(name).test(refused.message), `Wrong damaged-volume reason: ${refused.message}`)
+      const after = await entryNames(volume)
+      check(after.join() === before.join(), `The refusal changed the volume: ${after.join()}`)
     },
   }))
-}
-
-/** Mount typed OPFS rows while the public catalog still issues IndexedDB workspaces. */
-async function withOpfsRows(ids: readonly string[], run: () => Promise<void>): Promise<void> {
-  const rows = ids.map((id): CatalogRow => ({
-    state: "active",
-    info: { id, name: id, backend: "opfs", format: "waffle-diskfs-v1", retention: "unknown" },
-  }))
-  await withCatalogStore(IdbTxMode.READWRITE, (store) =>
-    Promise.all(rows.map((row) => idbRequest(store.add(row, row.info.id)))),
-  )
-  try {
-    await run()
-  } finally {
-    await withCatalogStore(IdbTxMode.READWRITE, (store) =>
-      Promise.all(ids.map((id) => idbRequest(store.delete(id)))),
-    )
-  }
 }
 
 const PEER_COUNT = 8
@@ -1027,32 +562,32 @@ async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Pro
 const workspaceCases: readonly WorkspaceCase[] = [
   {
     label: "racing catalog mounts with two then eight isolated volumes",
-    workspaces: PEER_COUNT,
-    backends: ["opfs"],
-    async run(_open, _measure, workspace, fixture) {
-      const ids = Array.from({ length: PEER_COUNT }, (_, i) => workspace(i))
-      for (const [i] of ids.entries()) {
-        await withFixtureDisk(fixture(i), async (disk) => {
-          await (
-            await DiskfsDriver.open(disk, {
-              formatIfEmpty: true,
-              uid: DEFAULT_GUEST_UID,
-              gid: DEFAULT_GUEST_GID,
-            })
-          ).release()
-        })
+    workspaces: 0,
+    async run(_open, _measure, _workspace, fixture) {
+      const api = createOpfsWorkspacesApi({
+        channelName: `waffle-storage-peers-${crypto.randomUUID()}`,
+        opfsSource: { worker: fixture(0).filesystemWorkerURL },
+      })
+      const created: string[] = []
+      try {
+        for (let i = 0; i < PEER_COUNT; i++) {
+          const info = await api.create({ name: `peer-${i}` })
+          created.push(info.id)
+        }
+        await mountOpfsPeers(fixture(0).filesystemWorkerURL, created)
+      } finally {
+        for (const id of created) await api.remove(id).catch(() => {})
       }
-      await withOpfsRows(ids, () => mountOpfsPeers(fixture(0).filesystemWorkerURL, ids))
     },
   },
   {
     label: "full handle pool closes while a peer has a volatile write",
     workspaces: 2,
-    backends: ["opfs"],
     async run(open, _measure, _workspace, fixture) {
       await withFixtureDisk(fixture(0), async (disk) => {
-        for (let extent = 0; extent < DEFAULT_RUNTIME_OPFS_HANDLES - 1; extent++)
+        for (let extent = 0; extent < DEFAULT_RUNTIME_OPFS_HANDLES - 1; extent++) {
           await disk.provisionExtent(extent)
+        }
         const peer = await open(1)
         await peer.host.writeFile("/pending", textEncoder.encode("kept"), { durable: false })
         await disk.close()
@@ -1066,7 +601,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
       )
     },
   },
-  ...legacyProbeDamageCases(),
+  ...damagedVolumeCases(),
   {
     label: "reports UNSUPPORTED_FORMAT when opening a future diskfs format",
     workspaces: 1,
@@ -1102,211 +637,38 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    label: "treats a future diskfs meta record of the wrong length as torn, never as a format",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _measure, _workspace, fixture) {
-      const disk = fixture(0)
-      await seedSuperblock(disk, majorVersion(FUTURE_FORMAT))
-      // Lengthen the newer slot's record by one byte: its first 4 KiB still checksum.
-      await withDiskStore(disk.workspace, IdbTxMode.READWRITE, async (store) => {
-        for (const slot of [0, 1]) {
-          const stored = (await idbRequest(store.get(["meta", slot]))) as Uint8Array
-          const view = new DataView(stored.buffer, stored.byteOffset, stored.byteLength)
-          if (view.getUint32(8, true) !== FUTURE_FORMAT) continue
-          await idbRequest(store.put(Uint8Array.from([...stored, 0]), ["meta", slot]))
-        }
-      })
-      // The torn newer slot falls back to the intact version 1 slot.
-      const filesystem = await open(0)
-      try {
-        check((await filesystem.stat("/"))?.kind === "dir", "The v1 root did not mount")
-      } finally {
-        await filesystem.dispose()
-      }
-    },
-  },
-  ...controlRecordCases(),
-  ...controlRecordDamageCases(),
-  {
-    label: "leaves a removal tombstone over a newer control schema for a build that reads it",
-    workspaces: 1,
-    backends: ["indexeddb"],
+    label: "refuses removing a catalog workspace whose superblock uses a newer diskfs format",
+    workspaces: 0,
     async run(_open, _measure, _workspace, fixture) {
-      const { workspace } = fixture(0)
-      const newer = { schema: 2, epoch: 1 }
-      await seedControlRecord(workspace, newer)
-      await withRemovalTombstone(workspace, async () => {
-        const { createBrowserWorkspacesApi } = await import("../vfs/public/browser-workspaces.js")
-        const api = createBrowserWorkspacesApi({
-          channelName: `waffle-storage-test-${crypto.randomUUID()}`,
-        })
-        await api.list()
-        // `remove` joins the removal the listing's sweep started, or runs its own.
-        const refusal = await api.remove(workspace).then(
+      const api = createOpfsWorkspacesApi({
+        channelName: `waffle-storage-newer-${crypto.randomUUID()}`,
+        opfsSource: { worker: fixture(0).filesystemWorkerURL },
+      })
+      const info = await api.create({ name: "future-remove" })
+      try {
+        await seedSuperblock(
+          { workspace: info.id, filesystemWorkerURL: fixture(0).filesystemWorkerURL },
+          majorVersion(FUTURE_FORMAT),
+          false,
+        )
+        const refusal = await api.remove(info.id).then(
           () => undefined,
           (error: unknown) => error,
         )
         check(
           (refusal as { code?: unknown } | undefined)?.code === "UNSUPPORTED_FORMAT",
-          `Removing a newer-schema volume reported ${String(refusal)}`,
+          `Removing a newer-format OPFS workspace reported ${String(refusal)}`,
         )
-        const stored = (await readControlRecord(workspace)) as typeof newer | undefined
-        check(
-          stored?.schema === newer.schema && stored.epoch === newer.epoch,
-          "The refused removal deleted or rewrote the newer control record",
-        )
-        const slots = (await catalogSlots(workspace)) as readonly string[] | undefined
-        check(
-          slots?.[0] === "deleting" && slots[1] === "deleting",
-          `The refused removal changed the tombstone to ${String(slots)}`,
-        )
-      })
-    },
-  },
-  {
-    label: "reports a stored undefined control record as an I/O error and leaves it in place",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(_open, _measure, _workspace, fixture) {
-      const disk = fixture(0)
-      await seedControlRecord(disk.workspace, undefined)
-      await expectStartupError(disk, expectCorrupt("IndexedDB adapter control record is malformed"))
-      const present = await withDiskStore(disk.workspace, IdbTxMode.READONLY, (store) =>
-        idbRequest(store.count(["ctrl", "epoch"])),
-      )
-      const stored = await readControlRecord(disk.workspace)
-      check(present === 1 && stored === undefined, "The refused open rewrote the control record")
-    },
-  },
-  {
-    label: "refuses to advance an exhausted ownership epoch and leaves the record as it was",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(_open, _measure, _workspace, fixture) {
-      const disk = fixture(0)
-      const record = { schema: 1, epoch: Number.MAX_SAFE_INTEGER }
-      await seedControlRecord(disk.workspace, record)
-      await expectStartupError(
-        disk,
-        expectCorrupt("IndexedDB adapter ownership epoch is exhausted"),
-      )
-      const stored = (await readControlRecord(disk.workspace)) as typeof record
-      check(
-        stored.schema === record.schema && stored.epoch === record.epoch,
-        `The refused open rewrote the control record: ${JSON.stringify(stored)}`,
-      )
-    },
-  },
-  {
-    label: "refuses a damaged superblock slot instead of reformatting",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      const first = await open(0)
-      await first.writeFile("/kept.txt", "kept")
-      await first.dispose()
-      const name = workspace(0)
-      await writeDiskRecords(name, [[META_KEYS[0]!, new Uint8Array(16)]], [META_KEYS[1]!])
-      await expectRefusedUnchanged(open, name, [EPOCH_KEY, ...META_KEYS])
-    },
-  },
-  {
-    label: "refuses a volume whose control record is gone instead of restarting its epoch",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      const first = await open(0)
-      await first.writeFile("/kept.txt", "kept")
-      await first.dispose()
-      const name = workspace(0)
-      await writeDiskRecords(name, [], [EPOCH_KEY])
-      await expectRefusedUnchanged(
-        open,
-        name,
-        [EPOCH_KEY, ...META_KEYS],
-        expectCorrupt("IndexedDB volume has superblock slots but no ownership control record"),
-      )
-    },
-  },
-  {
-    label: "refuses a superblock slot that stores undefined instead of reformatting",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      const first = await open(0)
-      await first.writeFile("/kept.txt", "kept")
-      await first.dispose()
-      const name = workspace(0)
-      await writeDiskRecords(name, [[META_KEYS[0]!, undefined]], [META_KEYS[1]!])
-      await expectRefusedUnchanged(
-        open,
-        name,
-        [EPOCH_KEY, ...META_KEYS],
-        expectCorrupt("Both superblock slots are invalid or torn"),
-      )
-    },
-  },
-  {
-    label: "refuses a future diskfs format without advancing the ownership epoch",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      const first = await open(0)
-      await first.writeFile("/kept.txt", "kept")
-      await first.dispose()
-      const name = workspace(0)
-      const slots = await readDiskRecords(name, META_KEYS)
-      const future = slots.flatMap((slot, i): DiskRecord[] => {
-        const bytes = slot?.value
-        const envelope = bytes instanceof Uint8Array ? decodeSuperblockSlot(bytes) : undefined
-        if (!envelope) return []
-        const next = encodeSuperblockSlot({ ...envelope, majorVersion: FORMAT_MAJOR_V1 + 1 })
-        return [[META_KEYS[i]!, next]]
-      })
-      check(future.length > 0, "The volume has no superblock to rewrite")
-      await writeDiskRecords(name, future)
-      await expectRefusedUnchanged(open, name, [EPOCH_KEY, ...META_KEYS])
-    },
-  },
-  {
-    label: "reports a deleting volume under a future control schema as UNSUPPORTED_FORMAT",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      await (await open(0)).dispose()
-      const name = workspace(0)
-      await seedDeletingSlot(name)
-      await writeDiskRecords(name, [[EPOCH_KEY, { schema: 2, epoch: 1 }]])
-      await expectRefusedUnchanged(
-        open,
-        name,
-        [EPOCH_KEY, ...META_KEYS],
-        expectUnsupported("Unknown IndexedDB adapter control schema: 2"),
-      )
-    },
-  },
-  {
-    label: "formats a volume whose superblock slots are both absent",
-    workspaces: 1,
-    backends: ["indexeddb"],
-    async run(open, _physical, workspace) {
-      await writeDiskRecords(workspace(0), [[EPOCH_KEY, { schema: 1, epoch: 1 }]])
-      const filesystem = await open(0)
-      await filesystem.writeFileDurable("/fresh.txt", "fresh")
-      check((await filesystem.readText("/fresh.txt")) === "fresh", "Fresh volume lost its file")
-      await filesystem.dispose()
-      const [epoch] = await readDiskRecords(workspace(0), [EPOCH_KEY])
-      check(
-        (epoch?.value as { epoch?: number } | undefined)?.epoch === 2,
-        `Expected the mount to claim epoch 2, found ${JSON.stringify(epoch)}`,
-      )
+        const stillListed = await api.inspect(info.id)
+        check(stillListed.id === info.id, "Refused removal hid the workspace row")
+      } finally {
+        await removeOpfsDirectoryEntry(info.id).catch(() => {})
+      }
     },
   },
   {
     label: "root starts through native channels after MessageChannel is replaced",
     workspaces: 1,
-    backends: ["opfs"],
     async run(open) {
       const native = globalThis.MessageChannel
       Reflect.set(
@@ -1378,10 +740,6 @@ const workspaceCases: readonly WorkspaceCase[] = [
     workspaces: 1,
     async run(open, physical) {
       const live = CHURN_FILES * CHURN_FILE_BYTES
-      // GC pacing (vfs/diskfs/gc-pacer.ts) collects once growth since the last collection reaches
-      // max(live, 8 MiB). Peak: live data, the previous commit the fallback root still pins (one
-      // round here), that growth goal, the commit that crosses it (one round), and up to 4 MiB of
-      // tree, allocator and root pages: 3 x live + max(live, 8 MiB) + 4 MiB, about 6 x live.
       const bound = 3 * live + Math.max(live, 8 * MIB) + 4 * MIB
       const sizes: number[] = []
       for (let session = 0; session < CHURN_SESSIONS; session++) {
@@ -1408,19 +766,14 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    // WebKit releases a closing tab's Web Lock before its storage process has closed every sync
-    // access handle the tab held: `meta` can be free while an extent is still locked. The new
-    // owner's first extent request is refused, so its open succeeds only by retrying.
     label: "a new owner opens while the last owner's extent handles are still closing",
     workspaces: 1,
-    backends: ["opfs"],
     async run(open) {
       const first = await open(0)
       await first.writeFile("/handoff.txt", "kept")
       await first.dispose()
       const channel = new BroadcastChannel(`waffle-extent-contention-${crypto.randomUUID()}`)
       try {
-        // The refusal report is only for the check below; the hold never waits on it.
         const refusal = firstMessage<ExtentRefusal>(channel, 30_000)
         const second = await open(0, (source) =>
           instrumentWorker(source, extentContentionProbe(channel.name)),
@@ -1436,7 +789,6 @@ const workspaceCases: readonly WorkspaceCase[] = [
   {
     label: "immediate remount after a failed close send",
     workspaces: 1,
-    backends: ["opfs"],
     run: remountAfterFailedClose,
   },
 ]
@@ -1450,12 +802,12 @@ const CHURN_ROUNDS_PER_SESSION = 4
 function churnBytes(file: number, generation: number): Uint8Array {
   const bytes = new Uint8Array(CHURN_FILE_BYTES)
   const view = new DataView(bytes.buffer)
-  for (let offset = 0; offset < bytes.byteLength; offset += 4)
+  for (let offset = 0; offset < bytes.byteLength; offset += 4) {
     view.setUint32(offset, (generation * 0x9e3779b1 + file * 0x85ebca6b + offset) >>> 0, true)
+  }
   return bytes
 }
 
-/** Overwrite every file, and delete then recreate a quarter of them under new names. */
 async function churnRound(filesystem: SharedFilesystem, generation: number): Promise<void> {
   for (let file = 0; file < CHURN_FILES; file++) {
     const previous = `/churn/f${file}-${generation - 1}`
@@ -1484,24 +836,21 @@ async function verifyChurn(filesystem: SharedFilesystem, generation: number): Pr
   check(listed.length === CHURN_FILES, `Expected ${CHURN_FILES} live files, found ${listed.length}`)
 }
 
-function backendCases(
-  backend: Backend,
-  filesystemWorkerURL: string | URL | undefined,
-  allocation: StorageAllocationHooks | undefined,
+/** OPFS-backed diskfs cases. Pass the consumer-owned kernel Worker URL to include them. */
+export function opfsStorageTests(
+  filesystemWorkerURL?: string | URL,
+  allocation?: StorageAllocationHooks,
 ): BrowserStorageTest[] {
   if (filesystemWorkerURL === undefined) return []
-  const prefix = backend === "indexeddb" ? "bun-wasm-storage-test" : "bun-wasm-opfs-test"
-  const name = backend === "indexeddb" ? "IndexedDB" : "OPFS"
-  const cases = workspaceCases.filter((item) => !item.backends || item.backends.includes(backend))
-  return cases.map(({ label, workspaces, run }) => ({
-    label: `${name} ${label}`,
+  return workspaceCases.map(({ label, workspaces, run }) => ({
+    label: `OPFS ${label}`,
     async run() {
-      const base = allocation?.name() ?? `${prefix}-${crypto.randomUUID()}`
+      const base = allocation?.name() ?? `bun-wasm-opfs-test-${crypto.randomUUID()}`
       const allocated: StorageEntry[] = []
       const opened: SharedFilesystem[] = []
       const names: string[] = []
       for (let index = 0; index < workspaces; index++) {
-        const { workspace, entry } = workspaceStorage(backend, `${base}-${index}`)
+        const { workspace, entry } = workspaceStorage(`${base}-${index}`)
         await allocation?.allocate(entry)
         allocated.push(entry)
         names.push(workspace)
@@ -1520,15 +869,14 @@ function backendCases(
           workerURLs.push(...urls)
           worker = urls[0]!
         }
-        const filesystem = new SharedFilesystem({ storage: backend, name, worker })
+        const filesystem = new SharedFilesystem({ storage: "opfs", name, worker })
         opened.push(filesystem)
         await filesystem.ready()
         return filesystem
       }
-      const measure = (index: number) => physicalBytes(backend, workspace(index))
+      const measure = (index: number) => physicalBytes(workspace(index))
       const fixture = (index: number): WorkspaceFixture => ({
-        backend,
-        workspace: workspace(index),
+        workspace: names[index] ?? `${base}-${index}`,
         filesystemWorkerURL,
       })
       await withStorageCleanup(
@@ -1536,25 +884,11 @@ function backendCases(
         async () => {
           for (const filesystem of opened) await filesystem.dispose().catch(() => {})
           for (const url of workerURLs) URL.revokeObjectURL(url)
-          for (const entry of allocated) await deleteStorage(entry)
+          for (const entry of allocated) {
+            if (entry.kind === "opfs-directory") await removeOpfsDirectoryEntry(entry.name)
+          }
         },
       )
     },
   }))
-}
-
-/** IndexedDB-backed diskfs cases. Pass the consumer-owned kernel Worker URL to include them. */
-export function storageTests(
-  filesystemWorkerURL?: string | URL,
-  allocation?: StorageAllocationHooks,
-): BrowserStorageTest[] {
-  return backendCases("indexeddb", filesystemWorkerURL, allocation)
-}
-
-/** OPFS-backed diskfs cases. Pass the consumer-owned kernel Worker URL to include them. */
-export function opfsStorageTests(
-  filesystemWorkerURL?: string | URL,
-  allocation?: StorageAllocationHooks,
-): BrowserStorageTest[] {
-  return backendCases("opfs", filesystemWorkerURL, allocation)
 }

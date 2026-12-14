@@ -18,6 +18,14 @@ export interface WorkerLifetimeReply {
   readonly type: typeof WorkerLifetimeType.REPORT
   readonly name: string
   readonly client?: string
+  readonly denied?: boolean
+}
+
+function isLockUnavailableError(error: unknown): boolean {
+  if (error instanceof DOMException) {
+    return error.name === "SecurityError" || error.name === "NotAllowedError"
+  }
+  return error instanceof Error && error.message === "Web Locks API is unavailable"
 }
 
 /** The page sends no backing until it has identified this incarnation on the anchors. */
@@ -25,9 +33,17 @@ export function reportWorkerLifetime(
   { arm }: HoldWorkerLifetime,
   send: (reply: WorkerLifetimeReply) => void,
 ): Promise<void> {
-  const answer = (client?: string) =>
-    send({ type: WorkerLifetimeType.REPORT, name: arm.exit, ...(client ? { client } : {}) })
-  return holdLifetimeArm(arm, () => false).then(answer, () => answer())
+  const answer = (client?: string, denied = false) =>
+    send({
+      type: WorkerLifetimeType.REPORT,
+      name: arm.exit,
+      ...(client ? { client } : {}),
+      ...(denied ? { denied: true } : {}),
+    })
+  return holdLifetimeArm(arm, () => false).then(
+    (client) => answer(client),
+    (error: unknown) => answer(undefined, isLockUnavailableError(error)),
+  )
 }
 
 /** Start holding a guest Worker's lifetime arm, returning a promise that resolves when reported. */

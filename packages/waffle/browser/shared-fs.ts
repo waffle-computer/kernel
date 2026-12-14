@@ -90,7 +90,7 @@ import {
 import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownership/takeover.js"
 import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
-import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/worker/opfs-io-host.js"
+import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -167,9 +167,9 @@ export {
 } from "./shared-fs-state.js"
 
 export interface SharedFilesystemOptions {
-  /** Storage engine for `/`: `"opfs"`, `"indexeddb"`, `"memory"`, or `"auto"` (default `"memory"`). */
+  /** Storage engine for `/`: `"opfs"` or `"memory"` (default `"memory"`). */
   readonly storage?: StorageKind
-  /** Persistent workspace identifier (used when `storage` is `"opfs"` or `"indexeddb"`). */
+  /** Persistent workspace identifier (used when `storage` is `"opfs"`). */
   readonly name?: string
   /** Behavior when another live owner holds the persistent workspace lease. */
   readonly onBusy?: "error" | "wait"
@@ -395,7 +395,16 @@ export class SharedFilesystem {
     this.releaseAuthorityLane = reservations
       ? (sab) => reservations.release("control", sab)
       : undefined
-    this.machineId = rootMachineId(options.machineId, storage !== StorageBackend.MEMORY)
+    const rootIsDiskfs = options.mounts
+      ? options.mounts.some(
+          (spec) =>
+            spec.type === "diskfs" &&
+            (typeof spec.at === "string"
+              ? spec.at === "/"
+              : spec.at.byteLength === 1 && spec.at[0] === 0x2f),
+        )
+      : storage === StorageBackend.OPFS
+    this.machineId = rootMachineId(options.machineId, rootIsDiskfs)
     this.embedderKernel = embedderKernel
     this.onStateChange = options.onStateChange
     this.descriptor = getVfsDescriptor(storage)

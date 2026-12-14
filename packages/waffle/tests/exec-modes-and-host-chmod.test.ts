@@ -1,3 +1,4 @@
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import { afterEach, expect, test } from "bun:test"
 import { createRuntime, DurableWriteError, Errno, type Runtime } from "../index.js"
@@ -134,8 +135,10 @@ class InMemoryKernelWorker extends EventTarget {
 function makeInRealmFs(storage: "memory" | "disk" = "memory", disk?: FaultingMemoryDisk) {
   let worker!: InMemoryKernelWorker
   const fs = new SharedFilesystem({
-    storage: storage === "disk" ? "indexeddb" : "memory",
-    ...(storage === "disk" ? { name: `exec-modes-${crypto.randomUUID()}` } : {}),
+    storage: storage === "disk" ? "opfs" : "memory",
+    ...(storage === "disk"
+      ? { name: `exec-modes-${crypto.randomUUID()}`, opfsIo: testOpfsWorker }
+      : {}),
     worker: () => {
       worker = new InMemoryKernelWorker(disk)
       return worker as unknown as Worker

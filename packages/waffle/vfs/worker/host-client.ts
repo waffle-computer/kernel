@@ -1,5 +1,5 @@
-import { runtimeOpfsIoHost, type OpfsOwner } from "./opfs-io-host.js"
-import { VfsError } from "../runtime-error.js"
+import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
+import { StorageUnavailableError, VfsError } from "../runtime-error.js"
 import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -1686,7 +1686,11 @@ function isolate(callback: () => void): void {
 }
 
 function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: false }>): Error {
-  if (msg.vfsError) return new VfsError(msg.vfsError.code, msg.vfsError.vfs, msg.message)
+  if (msg.vfsError) {
+    return msg.vfsError.code === "STORAGE_UNAVAILABLE"
+      ? new StorageUnavailableError(msg.message, msg.vfsError.vfs)
+      : new VfsError(msg.vfsError.code, msg.vfsError.vfs, msg.message)
+  }
   if (msg.code === "UNSUPPORTED_FORMAT") return new UnsupportedFormatError(msg.message)
   if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
   if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)

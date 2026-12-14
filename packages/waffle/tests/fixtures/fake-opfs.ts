@@ -1,25 +1,44 @@
 /**
- * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files and
- * the synchronous access handles the OPFS I/O worker reads and writes through.
+ * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
+ * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
+ * that throw `NoModificationAllowedError` while another handle is open on the same file.
  */
 interface FakeFile {
   bytes: Uint8Array
+  locked: boolean
 }
 
 interface CreateOption {
   readonly create?: boolean
 }
 
+interface RemoveOption {
+  readonly recursive?: boolean
+}
+
 function notFound(name: string): DOMException {
   return new DOMException(`${name} not found`, "NotFoundError")
 }
 
-interface HandleHooks {
-  flush?(name: string): void
-  close?(name: string): void
+function lockedError(name: string): DOMException {
+  return new DOMException(
+    `${name} is locked by another SyncAccessHandle`,
+    "NoModificationAllowedError",
+  )
 }
 
-function syncAccessHandle(file: FakeFile, name: string, hooks: HandleHooks) {
+export interface FakeOpfsHooks {
+  flush?(name: string): void
+  close?(name: string): void
+  onGetDirectory?(path: string, create: boolean): void
+  onGetFile?(path: string, create: boolean): void
+  onReadFile?(path: string): void
+  onOpenSyncAccessHandle?(path: string): void
+  onRemoveEntry?(path: string): void
+}
+
+function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
+  let closed = false
   return {
     getSize: (): number => file.bytes.byteLength,
     read(into: Uint8Array, options?: { readonly at?: number }): number {
@@ -43,40 +62,130 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: HandleHooks) {
       file.bytes = next
     },
     flush: () => hooks.flush?.(name),
-    close: () => hooks.close?.(name),
+    close: () => {
+      if (closed) return
+      closed = true
+      file.locked = false
+      hooks.close?.(name)
+    },
   }
 }
 
 export class FakeOpfsDirectory {
-  constructor(private readonly hooks: HandleHooks = {}) {}
-  readonly kind = "directory"
+  readonly kind = "directory" as const
   private readonly directories = new Map<string, FakeOpfsDirectory>()
   private readonly files = new Map<string, FakeFile>()
 
+  constructor(
+    private readonly hooks: FakeOpfsHooks = {},
+    private readonly prefix = "",
+  ) {}
+
+  private childPath(name: string): string {
+    return this.prefix ? `${this.prefix}/${name}` : name
+  }
+
+  private hasLockedDescendant(): boolean {
+    for (const file of this.files.values()) {
+      if (file.locked) return true
+    }
+    for (const dir of this.directories.values()) {
+      if (dir.hasLockedDescendant()) return true
+    }
+    return false
+  }
+
+  /** Simulate OS/browser release of all SyncAccessHandles owned by a terminated worker. */
+  releaseAllLocks(): void {
+    for (const file of this.files.values()) file.locked = false
+    for (const dir of this.directories.values()) dir.releaseAllLocks()
+  }
+
+  hasDirectory(name: string): boolean {
+    return this.directories.has(name)
+  }
+
+  hasFile(name: string): boolean {
+    return this.files.has(name)
+  }
+
+  peekDirectory(name: string): FakeOpfsDirectory | undefined {
+    return this.directories.get(name)
+  }
+
+  peekFile(name: string): Uint8Array | undefined {
+    return this.files.get(name)?.bytes.slice()
+  }
+
+  setFile(name: string, bytes: Uint8Array): void {
+    const existing = this.files.get(name)
+    if (existing) {
+      existing.bytes = bytes.slice()
+      return
+    }
+    this.files.set(name, { bytes: bytes.slice(), locked: false })
+  }
+
   async getDirectoryHandle(name: string, options?: CreateOption): Promise<FakeOpfsDirectory> {
+    const path = this.childPath(name)
+    this.hooks.onGetDirectory?.(path, Boolean(options?.create))
     const found = this.directories.get(name)
     if (found) return found
     if (!options?.create) throw notFound(name)
-    const created = new FakeOpfsDirectory(this.hooks)
+    const created = new FakeOpfsDirectory(this.hooks, path)
     this.directories.set(name, created)
     return created
   }
 
   async getFileHandle(name: string, options?: CreateOption) {
+    const path = this.childPath(name)
+    this.hooks.onGetFile?.(path, Boolean(options?.create))
     let file = this.files.get(name)
     if (!file && !options?.create) throw notFound(name)
     if (!file) {
-      file = { bytes: new Uint8Array() }
+      file = { bytes: new Uint8Array(), locked: false }
       this.files.set(name, file)
     }
     const opened = file
     return {
-      kind: "file",
-      createSyncAccessHandle: async () => syncAccessHandle(opened, name, this.hooks),
+      kind: "file" as const,
+      getFile: async () => {
+        this.hooks.onReadFile?.(path)
+        return new Blob([opened.bytes.slice()])
+      },
+      createSyncAccessHandle: async () => {
+        this.hooks.onOpenSyncAccessHandle?.(path)
+        if (opened.locked) throw lockedError(name)
+        opened.locked = true
+        return syncAccessHandle(opened, name, this.hooks)
+      },
     }
   }
 
-  async removeEntry(name: string): Promise<void> {
-    if (!this.files.delete(name) && !this.directories.delete(name)) throw notFound(name)
+  async removeEntry(name: string, options?: RemoveOption): Promise<void> {
+    const path = this.childPath(name)
+    this.hooks.onRemoveEntry?.(path)
+    const file = this.files.get(name)
+    if (file) {
+      if (file.locked) throw lockedError(name)
+      this.files.delete(name)
+      return
+    }
+    const dir = this.directories.get(name)
+    if (!dir) throw notFound(name)
+    if (!options?.recursive && (dir.files.size > 0 || dir.directories.size > 0)) {
+      throw new DOMException(`${name} is not empty`, "InvalidModificationError")
+    }
+    if (dir.hasLockedDescendant()) throw lockedError(name)
+    this.directories.delete(name)
+  }
+
+  async *entries(): AsyncIterableIterator<[string, { readonly kind: "file" | "directory" }]> {
+    for (const name of this.directories.keys()) {
+      yield [name, { kind: "directory" }]
+    }
+    for (const name of this.files.keys()) {
+      yield [name, { kind: "file" }]
+    }
   }
 }

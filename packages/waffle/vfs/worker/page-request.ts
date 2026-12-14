@@ -1,5 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { VfsError } from "../runtime-error.js"
+import { StorageUnavailableError, VfsError } from "../runtime-error.js"
 import {
   OpfsLeaseEvent,
   type KernelEventSink,
@@ -40,7 +40,13 @@ export class PageRequests {
       signal?.removeEventListener("abort", cancel)
       if (answer.ok) return result.resolve(answer.value as T)
       const { message, vfsError, errno } = answer.error
-      if (vfsError) return result.reject(new VfsError(vfsError.code, vfsError.vfs, message))
+      if (vfsError) {
+        return result.reject(
+          vfsError.code === "STORAGE_UNAVAILABLE"
+            ? new StorageUnavailableError(message, vfsError.vfs)
+            : new VfsError(vfsError.code, vfsError.vfs, message),
+        )
+      }
       result.reject(new VfsErrnoError(errno ?? Errno.EIO, message))
     })
     signal?.addEventListener("abort", cancel, { once: true })

@@ -170,7 +170,7 @@ async function callerOwnedRetryStaysHealthy(): Promise<SilentExitReport> {
   try {
     const workspace = "w".repeat(2048)
     const refused = VfsWorkerHostClient.open(
-      { mounts: [{ at: "/", type: "diskfs", backend: "indexeddb", workspace }] },
+      { mounts: [{ at: "/", type: "diskfs", backend: "opfs", workspace }] },
       { worker },
     )
     const calls = [(await outcome(refused)).startsWith("rejected") ? "refused" : "admitted"]

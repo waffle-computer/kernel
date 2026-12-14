@@ -1,0 +1,528 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { crc32 } from "../vfs/diskfs/crc32.js"
+import { CorruptDiskError } from "../vfs/diskfs/format.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_ROOT,
+  WORKSPACE_CATALOG_DIR,
+  workspaceCatalogSlotName,
+} from "../vfs/diskfs/opfs-layout.js"
+import {
+  OpfsWorkspaceCatalog,
+  WORKSPACE_CATALOG_LOCK_NAME,
+  decodeCatalogSlot,
+  encodeCatalogSlot,
+  readCatalogRow,
+  selectCatalogSlots,
+  type CatalogRow,
+  type OpfsCatalogSlotRead,
+  type OpfsCatalogStorage,
+} from "../vfs/diskfs/workspace-catalog.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { cleanupDraftLocked } from "../vfs/ownership/removal.js"
+import {
+  createBrowserCatalogStorage,
+  createOpfsWorkspacesApi,
+} from "../vfs/public/browser-workspaces.js"
+import type { WorkspaceInfo } from "../vfs/public/types.js"
+import { UnsupportedFormatError } from "../vfs/worker/protocol.js"
+import {
+  installFakeBrowserStorage,
+  type FakeBrowserStorage,
+} from "./fixtures/fake-browser-storage.js"
+
+const encoder = new TextEncoder()
+
+/**
+ * Faulting two-slot OPFS catalog backing with separate visible (unflushed) and durable (flushed)
+ * byte images per slot. Simulates OS/OPFS page-cache visibility before flush and crash rollback to
+ * durable bytes on restart.
+ */
+class FaultingOpfsCatalog implements OpfsCatalogStorage {
+  dirExists = false
+  visible: [Uint8Array | undefined, Uint8Array | undefined] = [undefined, undefined]
+  durable: [Uint8Array | undefined, Uint8Array | undefined] = [undefined, undefined]
+  flushCalls: (0 | 1)[] = []
+  writeCalls: (0 | 1)[] = []
+  failNextWrite:
+    | { readonly kind: "before-write" | "torn" | "after-write-before-flush"; readonly error: Error }
+    | undefined
+  failNextFlush: Error | undefined
+  private locked = false
+  private readonly waiters: (() => void)[] = []
+
+  crash(): void {
+    this.visible = [this.durable[0]?.slice(), this.durable[1]?.slice()]
+  }
+
+  async readSlots(): Promise<readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined> {
+    if (!this.dirExists) return undefined
+    return [
+      this.visible[0] ? { kind: "present", bytes: this.visible[0].slice() } : { kind: "missing" },
+      this.visible[1] ? { kind: "present", bytes: this.visible[1].slice() } : { kind: "missing" },
+    ]
+  }
+
+  async withCatalogLock<T>(body: () => Promise<T>): Promise<T> {
+    if (this.locked) {
+      await new Promise<void>((resolve) => this.waiters.push(resolve))
+    }
+    this.locked = true
+    try {
+      return await body()
+    } finally {
+      const next = this.waiters.shift()
+      if (next) next()
+      else this.locked = false
+    }
+  }
+
+  async withWriter<T>(
+    run: (writer: {
+      writeSlot(slot: 0 | 1, bytes: Uint8Array): Promise<void>
+      flushSlot(slot: 0 | 1, expectedBytes: Uint8Array): Promise<void>
+    }) => Promise<T>,
+  ): Promise<T> {
+    return run({
+      writeSlot: async (slot, bytes) => {
+        this.dirExists = true
+        this.writeCalls.push(slot)
+        const fault = this.failNextWrite
+        this.failNextWrite = undefined
+        if (fault?.kind === "before-write") throw fault.error
+        if (fault?.kind === "torn") {
+          this.visible[slot] = bytes.slice(0, Math.max(1, Math.floor(bytes.byteLength / 2)))
+          this.durable[slot] = this.visible[slot]!.slice()
+          throw fault.error
+        }
+        this.visible[slot] = bytes.slice()
+        if (fault?.kind === "after-write-before-flush") throw fault.error
+        this.durable[slot] = bytes.slice()
+      },
+      flushSlot: async (slot, expectedBytes) => {
+        this.flushCalls.push(slot)
+        if (this.failNextFlush) {
+          const err = this.failNextFlush
+          this.failNextFlush = undefined
+          throw err
+        }
+        const current = this.visible[slot]
+        if (!current || !bytesEqual(current, expectedBytes)) {
+          throw new VfsErrnoError(Errno.EIO, "Winning catalog slot diverged before flush")
+        }
+        this.durable[slot] = current.slice()
+      },
+    })
+  }
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function sampleInfo(id: string, name = "ws"): WorkspaceInfo {
+  return {
+    id,
+    name,
+    backend: "opfs",
+    format: "waffle-diskfs-v1",
+    retention: "persistent",
+    metadata: {},
+    metadataVersion: 1,
+  }
+}
+
+function futureVersionSlot(seq: bigint): Uint8Array {
+  const payload = encoder.encode('{"rows":{}}')
+  const buf = new Uint8Array(28 + payload.byteLength)
+  const view = new DataView(buf.buffer)
+  buf.set(encoder.encode("WFCAT001"), 0)
+  view.setUint32(8, 2, true)
+  view.setBigUint64(12, seq, true)
+  view.setUint32(20, payload.byteLength, true)
+  buf.set(payload, 24)
+  view.setUint32(24 + payload.byteLength, crc32(buf, 0, 24 + payload.byteLength), true)
+  return buf
+}
+
+async function rejection(work: Promise<unknown>): Promise<unknown> {
+  return work.then(
+    () => new Error("expected rejection"),
+    (error: unknown) => error,
+  )
+}
+
+async function collect(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
+describe("two-slot OPFS workspace catalog format and selection", () => {
+  test("exhaustive 2-slot selection: uninitialized, interrupted bootstrap, lone valid, tie-break, dual corruption, future version, prototype keys", () => {
+    // Missing dir & empty dir -> uninitialized
+    expect(selectCatalogSlots(undefined)).toMatchObject({ kind: "uninitialized", activeSeq: 0n })
+    expect(selectCatalogSlots([{ kind: "missing" }, { kind: "missing" }])).toMatchObject({
+      kind: "uninitialized",
+      activeSeq: 0n,
+    })
+
+    // Interrupted first bootstrap: (torn/zero slot-0, missing slot-1) -> uninitialized
+    expect(
+      selectCatalogSlots([{ kind: "present", bytes: new Uint8Array(12) }, { kind: "missing" }]),
+    ).toMatchObject({ kind: "uninitialized", activeSeq: 0n })
+
+    // Prototype-safe keys ("constructor", "__proto__") round-trip inside a Map
+    const protoRows = new Map<string, CatalogRow>([
+      ["constructor", { state: "active", info: sampleInfo("constructor", "ctor") }],
+      ["__proto__", { state: "active", info: sampleInfo("__proto__", "proto") }],
+    ])
+    const s5 = encodeCatalogSlot(5n, protoRows)
+    const decoded = decodeCatalogSlot(s5)
+    expect(decoded.kind).toBe("valid")
+    if (decoded.kind !== "valid") throw new Error("expected valid")
+    expect(decoded.rows.get("constructor")?.info.name).toBe("ctor")
+    expect(decoded.rows.get("__proto__")?.info.name).toBe("proto")
+    expect(decoded.rows.get("toString")).toBeUndefined()
+
+    // Lone valid wins without renumbering seq > 1
+    const lone0 = selectCatalogSlots([
+      { kind: "present", bytes: s5 },
+      { kind: "present", bytes: new Uint8Array([1, 2, 3]) },
+    ])
+    expect(lone0).toMatchObject({ kind: "ready", activeSlot: 0, activeSeq: 5n })
+    const lone1 = selectCatalogSlots([{ kind: "missing" }, { kind: "present", bytes: s5 }])
+    expect(lone1).toMatchObject({ kind: "ready", activeSlot: 1, activeSeq: 5n })
+
+    // Higher seq wins
+    const s6 = encodeCatalogSlot(6n, new Map())
+    expect(
+      selectCatalogSlots([
+        { kind: "present", bytes: s5 },
+        { kind: "present", bytes: s6 },
+      ]),
+    ).toMatchObject({ kind: "ready", activeSlot: 1, activeSeq: 6n })
+
+    // Equal seq with identical bytes is valid; differing bytes fails closed with CorruptDiskError
+    expect(
+      selectCatalogSlots([
+        { kind: "present", bytes: s5 },
+        { kind: "present", bytes: s5.slice() },
+      ]),
+    ).toMatchObject({ kind: "ready", activeSeq: 5n })
+    const s5Different = encodeCatalogSlot(5n, new Map())
+    expect(() =>
+      selectCatalogSlots([
+        { kind: "present", bytes: s5 },
+        { kind: "present", bytes: s5Different },
+      ]),
+    ).toThrow(CorruptDiskError)
+
+    // Established corruption: (torn, torn) and (missing, torn) fail closed (NEVER empty)
+    expect(() =>
+      selectCatalogSlots([
+        { kind: "present", bytes: new Uint8Array(8) },
+        { kind: "present", bytes: new Uint8Array(8) },
+      ]),
+    ).toThrow(CorruptDiskError)
+    expect(() =>
+      selectCatalogSlots([{ kind: "missing" }, { kind: "present", bytes: new Uint8Array(8) }]),
+    ).toThrow(CorruptDiskError)
+
+    // Trailing garbage past exact 28 + payloadLen makes a slot torn
+    const trailing = new Uint8Array(s5.byteLength + 1)
+    trailing.set(s5)
+    expect(decodeCatalogSlot(trailing)).toEqual({ kind: "torn" })
+
+    // Future version > 1 with valid magic & CRC throws UnsupportedFormatError without touching storage
+    expect(() =>
+      selectCatalogSlots([
+        { kind: "present", bytes: s5 },
+        { kind: "present", bytes: futureVersionSlot(7n) },
+      ]),
+    ).toThrow(UnsupportedFormatError)
+  })
+})
+
+describe("FaultingOpfsCatalog Step 0 durable re-flush barrier & bootstrap recovery", () => {
+  test("failed flush after complete write -> Step 0 re-flush on retry -> torn sibling write + crash recovers seq cleanly", async () => {
+    const backing = new FaultingOpfsCatalog()
+    const catalog = new OpfsWorkspaceCatalog(backing)
+
+    // Initial bootstrap + row A at seq 3 (slot 0 = seq 3, slot 1 = seq 2)
+    await catalog.transact(() => ({
+      kind: "set",
+      id: "ws-a",
+      row: { state: "active", info: sampleInfo("ws-a", "A") },
+      result: undefined,
+    }))
+    expect((await catalog.readSnapshot()).activeSeq).toBe(3n)
+
+    // Next write (seq 4 to slot 1) writes complete bytes visibly, then flush FAILS!
+    backing.failNextWrite = {
+      kind: "after-write-before-flush",
+      error: new DOMException("flush failed", "UnknownError"),
+    }
+    await expect(
+      catalog.transact(() => ({
+        kind: "set",
+        id: "ws-b",
+        row: { state: "active", info: sampleInfo("ws-b", "B") },
+        result: undefined,
+      })),
+    ).rejects.toThrow()
+
+    // Visible slot 1 now holds seq 4, durable slot 1 still holds seq 2!
+    expect(decodeCatalogSlot(backing.visible[1]!)).toMatchObject({ kind: "valid", seq: 4n })
+    expect(decodeCatalogSlot(backing.durable[1]!)).toMatchObject({ kind: "valid", seq: 2n })
+
+    // If Step 0 flush itself fails, sibling slot 0 MUST NOT be touched!
+    const slot0Before = backing.visible[0]!.slice()
+    backing.failNextFlush = new DOMException("step0 flush failed", "UnknownError")
+    await expect(
+      catalog.transact(() => ({
+        kind: "set",
+        id: "ws-c",
+        row: { state: "active", info: sampleInfo("ws-c", "C") },
+        result: undefined,
+      })),
+    ).rejects.toThrow()
+    expect(backing.visible[0]).toEqual(slot0Before)
+
+    // Now retry: Step 0 re-flushes winning slot 1 (seq 4 -> durable!), THEN seq 5 write to slot 0 TEARS!
+    backing.flushCalls.length = 0
+    backing.failNextWrite = {
+      kind: "torn",
+      error: new DOMException("power loss mid-write", "UnknownError"),
+    }
+    await expect(
+      catalog.transact(() => ({
+        kind: "set",
+        id: "ws-c",
+        row: { state: "active", info: sampleInfo("ws-c", "C") },
+        result: undefined,
+      })),
+    ).rejects.toThrow()
+    expect(backing.flushCalls).toEqual([1])
+
+    // Simulate full crash (discard unflushed visible bytes, keep only durable bytes):
+    // Because Step 0 flushed slot 1 (seq 4) before slot 0 tore, seq 4 survives!
+    backing.crash()
+    const restarted = new OpfsWorkspaceCatalog(backing)
+    const recovered = await restarted.readSnapshot()
+    expect(recovered.kind).toBe("ready")
+    expect(recovered.activeSeq).toBe(4n)
+    expect(recovered.rows.has("ws-a")).toBe(true)
+    expect(recovered.rows.has("ws-b")).toBe(true)
+    expect(recovered.rows.has("ws-c")).toBe(false)
+  })
+
+  test("interrupted first bootstrap (torn slot-0, missing slot-1) recovers cleanly on next create", async () => {
+    const backing = new FaultingOpfsCatalog()
+    const catalog = new OpfsWorkspaceCatalog(backing)
+
+    backing.failNextWrite = {
+      kind: "torn",
+      error: new DOMException("bootstrap torn", "UnknownError"),
+    }
+    await expect(
+      catalog.transact(() => ({
+        kind: "set",
+        id: "ws-1",
+        row: { state: "active", info: sampleInfo("ws-1", "one") },
+        result: undefined,
+      })),
+    ).rejects.toThrow()
+
+    // Interrupted bootstrap reads as empty/uninitialized (zero rows ever issued)
+    backing.crash()
+    const restarted = new OpfsWorkspaceCatalog(backing)
+    expect(await restarted.readSnapshot()).toMatchObject({ kind: "uninitialized", activeSeq: 0n })
+
+    // Next transaction re-bootstraps slot-0 (seq=1), slot-1 (seq=2), then writes row at seq=3!
+    await restarted.transact(() => ({
+      kind: "set",
+      id: "ws-2",
+      row: { state: "active", info: sampleInfo("ws-2", "two") },
+      result: undefined,
+    }))
+    const after = await restarted.readSnapshot()
+    expect(after.kind).toBe("ready")
+    expect(after.activeSeq).toBe(3n)
+    expect(after.rows.get("ws-2")?.info.name).toBe("two")
+  })
+})
+
+describe("continuous creator lock, draft sweeps, and concurrent cross-page catalog mutations", () => {
+  let storage: FakeBrowserStorage
+
+  beforeEach(() => {
+    storage = installFakeBrowserStorage()
+  })
+  afterEach(() => {
+    storage.restore()
+  })
+
+  test("continuous creator lock blocks competing list() sweep at both after-draft-row and after-format gaps", async () => {
+    const stagesSeen: string[] = []
+    let expectedIds: string[] = []
+    const peer = createOpfsWorkspacesApi()
+    const creator = createOpfsWorkspacesApi({
+      onDraftStage: async (stage, id) => {
+        stagesSeen.push(stage)
+        // Creator MUST already hold the exclusive workspace lock at BOTH stages!
+        expect(storage.locks.held(`waffle-diskfs-lock-${id}`)).toBe(true)
+        // A competing page running list() sees the draft row and launches an abandoned-draft sweep,
+        // which tries ifAvailable lock, gets EBUSY, and leaves the live draft untouched!
+        expect((await peer.list()).map((w) => w.id)).toEqual(expectedIds)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        expect((await readCatalogRow(id))?.state).toBe("draft")
+      },
+    })
+
+    const created = await creator.create({ name: "continuous-create" })
+    expect(stagesSeen).toEqual(["after-draft-row", "after-format"])
+    expect(await peer.list()).toEqual([created])
+
+    // Same continuous-lock check for import()!
+    const archive = await collect(creator.export(created.id))
+    stagesSeen.length = 0
+    expectedIds = [created.id]
+    const imported = await creator.import(new Blob([new Uint8Array(archive)]).stream(), {
+      name: "continuous-import",
+    })
+    expect(stagesSeen).toEqual(["after-draft-row", "after-format"])
+    expect((await peer.list()).map((w) => w.name).toSorted()).toEqual([
+      "continuous-create",
+      "continuous-import",
+    ])
+    expect(storage.locks.held(`waffle-diskfs-lock-${imported.id}`)).toBe(false)
+  })
+
+  test("dropped reply after import catalog flush: cleanupDraftLocked sees active row and preserves published data", async () => {
+    const api = createOpfsWorkspacesApi()
+    const published = await api.create({ name: "already-published" })
+    const session = await api.open(published.id)
+    const f = await session.filesystem.open("kept.txt", {
+      access: "write",
+      create: true,
+      truncate: true,
+    })
+    await f.write(encoder.encode("precious"))
+    await f.close()
+    await session.close()
+
+    // Invoke cleanupDraftLocked on the now-active workspace (simulating a dropped publish reply
+    // entering the catch block under the held workspace lock).
+    const catalog = new OpfsWorkspaceCatalog(createBrowserCatalogStorage())
+    let dirRemoved = false
+    await cleanupDraftLocked(published.id, {
+      lockExclusive: async () => async () => {},
+      readDurableEntry: async (id) => {
+        const snap = await catalog.readDurableSnapshot()
+        const row = snap.rows.get(id)
+        return row ? { row, bothSlotsDeleted: false } : undefined
+      },
+      authorizePhysicalMeta: async () => async () => {},
+      writeDeleting: async () => {
+        throw new Error("should not writeDeleting active row")
+      },
+      writeDeleted: async () => {
+        throw new Error("should not writeDeleted active row")
+      },
+      deleteDraftRow: async () => {
+        throw new Error("should not deleteDraftRow active row")
+      },
+      removeVolumeDirectory: async () => {
+        dirRemoved = true
+      },
+    })
+
+    expect(dirRemoved).toBe(false)
+    expect((await readCatalogRow(published.id))?.state).toBe("active")
+    const reopened = await api.open(published.id, { writable: false })
+    expect(new TextDecoder().decode((await reopened.filesystem.readFile("kept.txt")).bytes)).toBe(
+      "precious",
+    )
+    await reopened.close()
+  })
+
+  test("killed creator before and after meta creation is cleaned up by list() abandoned-draft sweep", async () => {
+    const api = createOpfsWorkspacesApi()
+    // Seed an established catalog first
+    const keep = await api.create({ name: "keep" })
+    const catalog = new OpfsWorkspaceCatalog(createBrowserCatalogStorage())
+
+    // Case 1: creator died right after inserting draft row, BEFORE creating volume dir or meta
+    const beforeMetaId = crypto.randomUUID()
+    await catalog.transact(() => ({
+      kind: "set",
+      id: beforeMetaId,
+      row: { state: "draft", info: sampleInfo(beforeMetaId, "killed-before-meta") },
+      result: undefined,
+    }))
+
+    // Case 2: creator died AFTER creating volume dir + torn/empty meta
+    const afterMetaId = crypto.randomUUID()
+    const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+    const tornDir = await disks.getDirectoryHandle(afterMetaId, { create: true })
+    tornDir.setFile(DISKFS_OPFS_META, new Uint8Array(128))
+    await catalog.transact(() => ({
+      kind: "set",
+      id: afterMetaId,
+      row: { state: "draft", info: sampleInfo(afterMetaId, "killed-after-meta") },
+      result: undefined,
+    }))
+
+    expect(await api.list()).toEqual([keep])
+    for (let i = 0; i < 100; i++) {
+      const r1 = await readCatalogRow(beforeMetaId)
+      const r2 = await readCatalogRow(afterMetaId)
+      if (!r1 && !r2) break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(await readCatalogRow(beforeMetaId)).toBeUndefined()
+    expect(await readCatalogRow(afterMetaId)).toBeUndefined()
+    expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(afterMetaId)).toBe(false)
+  })
+
+  test("interleaved cross-page removals and concurrent ifVersion metadata updates serialize cleanly", async () => {
+    const pageA = createOpfsWorkspacesApi()
+    const pageB = createOpfsWorkspacesApi()
+    const a = await pageA.create({ name: "alpha" })
+    const b = await pageA.create({ name: "beta" })
+    const c = await pageA.create({ name: "gamma" })
+
+    const outcomes = await Promise.allSettled([
+      pageA.remove(a.id),
+      pageB.setMetadata(b.id, { writer: "B1" }, { ifVersion: 1 }),
+      pageA.setMetadata(b.id, { writer: "A1" }, { ifVersion: 1 }),
+      pageB.remove(c.id),
+    ])
+
+    expect(outcomes[0]).toEqual({ status: "fulfilled", value: { status: "deleted" } })
+    expect(outcomes[3]).toEqual({ status: "fulfilled", value: { status: "deleted" } })
+    const metaOutcomes = [outcomes[1]!, outcomes[2]!]
+    expect(metaOutcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1)
+    expect(metaOutcomes.filter((o) => o.status === "rejected")).toEqual([
+      expect.objectContaining({ reason: expect.objectContaining({ errno: Errno.ESTALE }) }),
+    ])
+    expect(await pageA.list()).toEqual([expect.objectContaining({ id: b.id, metadataVersion: 2 })])
+    expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(false)
+    // Both deleted anchors stay durable across both catalog slots
+    const catDir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+    for (const slot of [0, 1] as const) {
+      const decoded = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(slot))!)
+      expect(decoded.kind).toBe("valid")
+      if (decoded.kind !== "valid") continue
+      expect(decoded.rows.get(a.id)?.state).toBe("deleted")
+      expect(decoded.rows.get(c.id)?.state).toBe("deleted")
+      expect(decoded.rows.get(b.id)?.state).toBe("active")
+    }
+    expect(await rejection(pageB.setMetadata(a.id, { late: true }))).toMatchObject({
+      errno: Errno.ENOENT,
+    })
+  })
+})

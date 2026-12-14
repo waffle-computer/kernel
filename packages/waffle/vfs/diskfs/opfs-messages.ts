@@ -9,6 +9,7 @@ export const OpfsMessage = {
   RETIRE: "retire",
   RETIRED: "retired",
   LOST: "lost",
+  UNAVAILABLE: "unavailable",
 } as const
 
 export interface OpfsTrim {
@@ -25,3 +26,4 @@ export const MAX_RUNTIME_OPFS_HANDLES = 64
 export const DEFAULT_RUNTIME_OPFS_HANDLES = 32
 // Allow for the metadata handoff window, a full pool of dirty handles and message delivery.
 export const OPFS_QUEUE_WAIT_MS = 10_000
+export const OPFS_CLOSE_GRACE_MS = 1_500

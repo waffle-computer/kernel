@@ -28,7 +28,7 @@ import {
 } from "../proc/worker-client.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
-import { createPageOpfsIo } from "../vfs/worker/opfs-io-host.js"
+import { createPageOpfsIo } from "../vfs/diskfs/opfs-io-host.js"
 import { interceptEventHandler } from "./fixtures/event-handler-property.js"
 
 async function until(check: () => boolean, outcome: string): Promise<void> {

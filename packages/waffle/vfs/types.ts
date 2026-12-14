@@ -121,7 +121,6 @@ export const DriverKind = objectFreeze({
 /** Where the root filesystem keeps its data. */
 export const StorageBackend = objectFreeze({
   OPFS: "opfs",
-  INDEXEDDB: "indexeddb",
   MEMORY: "memory",
 } as const)
 

@@ -1,14 +1,14 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { DEFAULT_TAKEOVER_GRACE_MS } from "../ownership/takeover.js"
+import { StorageUnavailableError } from "../runtime-error.js"
 import { BLOCK_SIZE } from "../types.js"
-import type { ExtentDisk, ExtentWriteBatchItem, SelectVolumeRoot, VolumeHead } from "./disk.js"
+import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, type BlockAddress } from "./format.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
-import { readVolumeHeadInOrder } from "./volume-head.js"
 import {
   MIN_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
+  OPFS_CLOSE_GRACE_MS,
   OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
   type OpfsNotice,
@@ -33,6 +33,7 @@ export interface OpfsExtentDiskOptions {
 export class OpfsExtentDisk implements ExtentDisk {
   readonly backend = "opfs" as const
   readonly readOnly: boolean
+  private _initialMetaSlots: readonly [Uint8Array, Uint8Array] | undefined
 
   private readonly port: MessagePort
   private readonly incarnation: number
@@ -99,6 +100,10 @@ export class OpfsExtentDisk implements ExtentDisk {
     return this._handlesClosed
   }
 
+  get initialMetaSlots(): readonly [Uint8Array, Uint8Array] | undefined {
+    return this._initialMetaSlots
+  }
+
   static async open(options: OpfsExtentDiskOptions): Promise<OpfsExtentDisk> {
     const readOnly = Boolean(options.readOnly)
     const create = options.create ?? !readOnly
@@ -130,7 +135,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     options.signal?.addEventListener("abort", onAbort, { once: true })
     try {
       if (options.signal?.aborted) onAbort()
-      await disk.send({
+      const res = await disk.send({
         id: 0,
         incarnation: options.incarnation,
         kind: OpfsIoKind.OPEN,
@@ -139,6 +144,13 @@ export class OpfsExtentDisk implements ExtentDisk {
         readOnly,
         maxHandles,
       })
+      if (
+        res.slots &&
+        res.slots[0].byteLength === BLOCK_SIZE &&
+        res.slots[1].byteLength === BLOCK_SIZE
+      ) {
+        disk._initialMetaSlots = [new Uint8Array(res.slots[0]), new Uint8Array(res.slots[1])]
+      }
       return disk
     } finally {
       options.signal?.removeEventListener("abort", onAbort)
@@ -228,25 +240,17 @@ export class OpfsExtentDisk implements ExtentDisk {
   async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
     this.assertWritable()
     if (items.length === 0) return
-    const sorted = items.toSorted(
-      (a, b) => a.address.extent - b.address.extent || a.address.block - b.address.block,
-    )
-    const runs = coalesceWriteRuns(sorted)
+    const ordered = isSortedByAddress(items)
+      ? items
+      : items.toSorted(
+          (a, b) => a.address.extent - b.address.extent || a.address.block - b.address.block,
+        )
+    const runs = coalesceWriteRuns(ordered)
     const transfer = runs.map((r) => r.bytes)
     await this.send(
       { id: 0, incarnation: this.incarnation, kind: OpfsIoKind.WRITE_RUNS, runs },
       transfer,
     )
-  }
-
-  /**
-   * OPFS fences at open: the I/O Worker holds the volume's exclusive `meta` sync access handle,
-   * so no earlier owner can still publish a root.
-   */
-  async claimOwnership(): Promise<void> {}
-
-  readVolumeHead(selectRoot: SelectVolumeRoot): Promise<VolumeHead> {
-    return readVolumeHeadInOrder(this, selectRoot)
   }
 
   async readMeta(slot: 0 | 1, into: Uint8Array): Promise<void> {
@@ -266,19 +270,9 @@ export class OpfsExtentDisk implements ExtentDisk {
     into.set(new Uint8Array(res.bytes), 0)
   }
 
-  async publishRoot(
-    expectedSequence: bigint,
-    slot: 0 | 1,
-    bytes: Uint8Array,
-    finalBatch?: readonly ExtentWriteBatchItem[],
-  ): Promise<void> {
+  async publishRoot(expectedSequence: bigint, slot: 0 | 1, bytes: Uint8Array): Promise<void> {
     this.assertWritable()
     const slotCopy = new Uint8Array(bytes)
-    const wireBatch = (finalBatch ?? []).map((item) => {
-      const copy = new Uint8Array(item.bytes)
-      return { extent: item.address.extent, block: item.address.block, bytes: copy.buffer }
-    })
-    const transfer: Transferable[] = [slotCopy.buffer].concat(wireBatch.map((i) => i.bytes))
     await this.send(
       {
         id: 0,
@@ -287,9 +281,8 @@ export class OpfsExtentDisk implements ExtentDisk {
         expectedSequence: expectedSequence.toString(),
         slot,
         bytes: slotCopy.buffer,
-        finalBatch: wireBatch,
       },
-      transfer,
+      [slotCopy.buffer],
     )
   }
 
@@ -321,7 +314,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       this.port.postMessage({ type: OpfsMessage.FAULT_OBSERVED })
       return
     }
-    if (msg.id === this.closeId) this.watchClose(DEFAULT_TAKEOVER_GRACE_MS)
+    if (msg.id === this.closeId) this.watchClose(OPFS_CLOSE_GRACE_MS)
   }
 
   private watchClose(delay: number): void {
@@ -330,6 +323,28 @@ export class OpfsExtentDisk implements ExtentDisk {
       () => this.fail(new VfsErrnoError(Errno.EIO, "OPFS I/O worker close timed out")),
       delay,
     )
+  }
+
+  /**
+   * Mark the I/O Worker as already intentionally retired by the page (e.g. failed startup cleanup)
+   * when no prior worker loss occurred, so subsequent or in-flight disposal does not wait on a
+   * dead port.
+   */
+  markRetired(): void {
+    if (this.lost) return
+    this.closed = true
+    this._handlesClosed = true
+    clearTimeout(this.closeWatch)
+    const closeEntry = this.closeId !== undefined ? this.pending.get(this.closeId) : undefined
+    if (closeEntry && this.closeId !== undefined) {
+      this.pending.delete(this.closeId)
+      closeEntry.resolve({ id: this.closeId, ok: true })
+    }
+    for (const [id, entry] of this.pending) {
+      this.pending.delete(id)
+      entry.reject(new VfsErrnoError(Errno.EIO, "OPFS disk retired"))
+    }
+    this.port.close()
   }
 
   /** Only a successful final reply proves every handle closed. */
@@ -377,6 +392,10 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     if (!response.ok) {
       if (response.fatalFault) this._faulted = true
+      if (response.code === "STORAGE_UNAVAILABLE") {
+        throw new StorageUnavailableError(response.message)
+      }
+      if (response.code === "ENOENT") throw new VfsErrnoError(Errno.ENOENT, response.message)
       if (response.code === "EBUSY") throw new VfsErrnoError(Errno.EBUSY, response.message)
       if (response.code === "ESTALE") throw new VfsErrnoError(Errno.ESTALE, response.message)
       if (response.code === "ENOSPC") throw new VfsErrnoError(Errno.ENOSPC, response.message)
@@ -384,6 +403,16 @@ export class OpfsExtentDisk implements ExtentDisk {
     }
     return response
   }
+}
+
+function isSortedByAddress(items: readonly ExtentWriteBatchItem[]): boolean {
+  for (let i = 1; i < items.length; i++) {
+    const prev = items[i - 1]!.address
+    const cur = items[i]!.address
+    if (prev.extent > cur.extent) return false
+    if (prev.extent === cur.extent && prev.block > cur.block) return false
+  }
+  return true
 }
 
 const MAX_WRITE_RUN_BLOCKS = 256 // 1 MiB max per contiguous OPFS write run
@@ -419,4 +448,45 @@ function coalesceWriteRuns(
     i = end
   }
   return runs
+}
+
+/** The kernel's end of the page's OPFS I/O Worker control channel. */
+export interface PageOpfsControl {
+  /**
+   * Ask the page to stop its I/O Worker. A Worker that never confirmed its handles closed may
+   * still hold one, so that retirement settles only once the page confirms the stop, and the
+   * workspace lock stays held until then. A page that is gone took this kernel Worker, and the
+   * lock, with it.
+   */
+  retire(handlesClosed: boolean): Promise<void>
+}
+
+/**
+ * Report "lost" or "unavailable" from the page as Worker loss and remember the page's "retired"
+ * confirmation.
+ */
+export function pageOpfsControl(
+  port: MessagePort,
+  onLost: (unavailable: boolean) => void,
+  onRetired?: () => void,
+): PageOpfsControl {
+  const stopped = Promise.withResolvers<void>()
+  port.onmessage = (event: MessageEvent<unknown>) => {
+    if (event.data === OpfsMessage.RETIRED) {
+      stopped.resolve()
+      onRetired?.()
+    } else {
+      onLost(event.data === OpfsMessage.UNAVAILABLE)
+    }
+  }
+  return {
+    async retire(handlesClosed) {
+      try {
+        port.postMessage(OpfsMessage.RETIRE)
+        if (!handlesClosed) await stopped.promise
+      } finally {
+        port.close()
+      }
+    },
+  }
 }

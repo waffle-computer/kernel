@@ -33,7 +33,7 @@ const { createBrowserWorkspacesApi } = await import("../../workspaces.js")
 const api = createBrowserWorkspacesApi()
 const { id } = await api.create({ name: "held" })
 const lockName = `waffle-diskfs-lock-${id}`
-const disksBefore = storage.idb.opened.length
+const disksBefore = storage.openedSyncHandles.length
 const lockRequestsBefore = storage.locks.requested.length
 
 const controller = new AbortController()
@@ -60,7 +60,7 @@ console.log(
   JSON.stringify({
     whileHeld,
     settled,
-    disksOpenedAfterAbort: storage.idb.opened.length - disksBefore,
+    disksOpenedAfterAbort: storage.openedSyncHandles.length - disksBefore,
     leaseRequestsAfterAbort: storage.locks.requested
       .slice(lockRequestsBefore)
       .filter((name) => name === lockName).length,

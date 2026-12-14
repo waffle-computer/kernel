@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { runInNewContext } from "node:vm"
+import { readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import {
   MAX_WORKSPACE_METADATA_BYTES,
@@ -11,7 +12,6 @@ import {
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
 
-const CATALOG = "waffle-workspace-catalog-v1"
 let storage: FakeBrowserStorage
 
 beforeEach(() => {
@@ -29,10 +29,11 @@ function rejection(work: Promise<unknown>): Promise<unknown> {
   )
 }
 
-/** Disk and lock activity so far: metadata reads and writes must add none. */
+/** Per-workspace disk and lock activity so far: metadata reads and writes must add none. */
 function storageTouches(): { readonly disks: number; readonly locks: number } {
-  const disks = storage.idb.opened.filter((name) => name.startsWith("waffle-diskfs-")).length
-  return { disks, locks: storage.locks.requested.length }
+  const disks = storage.openedSyncHandles.filter((p) => p.startsWith("waffle-disks/")).length
+  const locks = storage.locks.requested.filter((n) => n.startsWith("waffle-diskfs-lock-")).length
+  return { disks, locks }
 }
 
 /** A metadata object whose JSON text is exactly `bytes` long. */
@@ -152,21 +153,14 @@ test("metadata survives a reload and leaves with the workspace", async () => {
     errno: Errno.ENOENT,
   })
   // The tombstone row that keeps the id holds none of the app's data.
-  const row = storage.idb.databases.get(CATALOG)?.row("workspaces", id) as {
-    readonly info: { readonly metadata: WorkspaceMetadata }
-  }
-  expect(row.info.metadata).toEqual({})
+  const row = await readCatalogRow(id)
+  expect(row?.state).toBe("deleted")
+  expect(row?.info.metadata).toEqual({})
 })
 
-test("a catalog row written before metadata existed reads as fresh, and its writes stay versioned", async () => {
+test("a catalog row created with omitted metadata starts at version 1 and stays versioned", async () => {
   const api = createBrowserWorkspacesApi()
-  const { id, name, backend, format, retention } = await api.create({ name: "legacy" })
-  // Rewrite the row in the shape the catalog stored before workspaces carried metadata.
-  const db = storage.idb.databases.get(CATALOG)!
-  const store = db.stores.get("workspaces")!
-  const key = JSON.stringify(id)
-  const legacy = { id, name, backend, format, retention }
-  store.set(key, { key: id, value: { info: legacy, state: "active" } })
+  const { id } = await api.create({ name: "fresh" })
   const reloaded = createBrowserWorkspacesApi()
   expect(await reloaded.inspect(id)).toMatchObject({ metadata: {}, metadataVersion: 1 })
   expect(await reloaded.list()).toEqual([expect.objectContaining({ metadataVersion: 1 })])
@@ -246,20 +240,14 @@ test("oversized metadata fails EFBIG before anything serializes it", async () =>
 test("a catalog write that runs out of quota fails ENOSPC, and other storage failures EIO", async () => {
   const api = createBrowserWorkspacesApi()
   const { id } = await api.create({ name: "full" })
-  const db = storage.idb.databases.get(CATALOG)!
-  const transaction = db.transaction.bind(db)
-  let failure = new DOMException("quota", "QuotaExceededError")
-  db.transaction = (name: string, mode?: IDBTransactionMode) => {
-    const tx = transaction(name)
-    if (mode !== "readwrite") return tx
-    tx.error = failure
-    tx.abort()
-    return tx
+  let failure: Error = new DOMException("quota", "QuotaExceededError")
+  storage.hooks.onOpenSyncAccessHandle = (path) => {
+    if (path.startsWith("waffle-workspace-catalog/")) throw failure
   }
   expect(await rejection(api.setMetadata(id, { a: 1 }))).toMatchObject({ errno: Errno.ENOSPC })
   failure = new DOMException("disk", "UnknownError")
   expect(await rejection(api.setMetadata(id, { a: 1 }))).toMatchObject({ errno: Errno.EIO })
-  db.transaction = transaction
+  storage.hooks.onOpenSyncAccessHandle = undefined
   expect(await api.inspect(id)).toMatchObject({ metadata: {}, metadataVersion: 1 })
 })
 
@@ -363,18 +351,24 @@ test("a trap that rethrows an earlier call's EFBIG fails EINVAL", async () => {
   expect(error).toMatchObject({ errno: Errno.EINVAL })
 })
 
-test("an IndexedDB open that throws synchronously fails with an errno", async () => {
-  const open = storage.idb.open.bind(storage.idb)
-  let failure = new DOMException("denied", "SecurityError")
-  storage.idb.open = () => {
+test("an OPFS root lookup that throws synchronously fails with STORAGE_UNAVAILABLE or EIO", async () => {
+  let failure: Error = new DOMException("denied", "SecurityError")
+  storage.setGetDirectory(() => {
     throw failure
-  }
+  })
   expect(
     await rejection(createBrowserWorkspacesApi().create({ name: "x", metadata: { a: 1 } })),
   ).toMatchObject({
-    errno: Errno.EACCES,
+    code: "STORAGE_UNAVAILABLE",
   })
-  failure = new DOMException("disk", "UnknownError")
+  failure = new DOMException("private browsing", "UnknownError")
+  expect(await rejection(createBrowserWorkspacesApi().list())).toMatchObject({
+    code: "STORAGE_UNAVAILABLE",
+  })
+  storage.setGetDirectory(undefined)
+  storage.hooks.onGetDirectory = () => {
+    throw new DOMException("disk", "UnknownError")
+  }
   expect(await rejection(createBrowserWorkspacesApi().list())).toMatchObject({ errno: Errno.EIO })
-  storage.idb.open = open
+  storage.hooks.onGetDirectory = undefined
 })

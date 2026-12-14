@@ -13,8 +13,8 @@ import type { KernelWorkerMountConfig, KernelWorkerRequest } from "../vfs/worker
 export interface TestFilesystemOptions {
   /**
    * `"memory"` (the default) mounts tmpfs at `/`, like a runtime with `storage: "memory"`. `"disk"`
-   * mounts diskfs over an in-memory disk: the format IndexedDB and OPFS workspaces use, with
-   * durable publication receipts and `reconcile`.
+   * mounts diskfs over an in-memory disk: the format OPFS workspaces use, with durable publication
+   * receipts and `reconcile`.
    */
   readonly storage?: "memory" | "disk"
   /** Byte budget for `storage: "memory"`, 64 MiB by default. A write past it fails with `ENOSPC`. */
@@ -36,7 +36,7 @@ const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 function rootMount(options: TestFilesystemOptions): KernelWorkerMountConfig {
   if (options.storage !== "disk") return { at: "/", type: "tmpfs", rootMode: 0o755 }
   // A unique workspace keeps concurrent fixtures out of each other's takeover channel.
-  return { at: "/", type: "diskfs", backend: "indexeddb", workspace: crypto.randomUUID() }
+  return { at: "/", type: "diskfs", backend: "memory", workspace: crypto.randomUUID() }
 }
 
 /**

@@ -1,5 +1,5 @@
 import { Reporter } from "../../testing/page-runner/reporter.js"
-import { storageTests, opfsStorageTests } from "../../testing/storage-browser.js"
+import { opfsStorageTests } from "../../testing/storage-browser.js"
 import { validateWorkerLabel } from "../../testing/page-runner/protocol.js"
 import { storageCase, type WorkerRequest } from "../../testing/page-runner/storage-worker.js"
 import type { Configuration } from "../../testing/page-runner/page-main.js"
@@ -38,7 +38,6 @@ async function list(): Promise<void> {
   await reporter.send({
     kind: "list",
     cases: {
-      indexeddb: storageTests("/fs-worker.js").map((item) => item.label),
       opfs: opfsStorageTests("/fs-worker.js").map((item) => item.label),
     },
   })

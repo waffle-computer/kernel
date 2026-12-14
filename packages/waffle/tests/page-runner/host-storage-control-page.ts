@@ -127,8 +127,10 @@ async function exercise(name: string): Promise<void> {
   if (!state.returned || !state.ackReceived) throw new Error("CONSTRUCTOR_BEFORE_VALID_RETURN")
   state.constructors++
   runtime = createRuntime({
-    workers: { fs: `/storage-worker.js?channel=${encodeURIComponent(channelName)}` },
-    filesystem: { storage: "indexeddb", name },
+    workers: {
+      fs: `/storage-worker.js?channel=${encodeURIComponent(channelName)}&db=${encodeURIComponent(`waffle-diskfs-${name}`)}`,
+    },
+    filesystem: { storage: "memory" },
   })
   try {
     await runtime.filesystem.writeFile(

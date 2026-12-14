@@ -33,6 +33,7 @@ import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
 import { ROOT_CALLER, type CommitReceipt, type MountInfo } from "../vfs/types.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { makeInMemoryWorkspaceEnv } from "./fixtures/in-memory-workspace-env.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
 const enc = new TextEncoder()
@@ -126,7 +127,7 @@ async function kernelRuntime(
   const runtime = createRuntime({
     ...options,
     ...(options.mounts ? { mounts } : {}),
-    workers: { fs: () => fake as unknown as Worker },
+    workers: { fs: () => fake as unknown as Worker, opfsIo: testOpfsWorker },
   })
   const dispose = () => runtime.dispose().finally(() => storage.restore())
   try {
@@ -385,7 +386,7 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
       catalog: env.catalog,
       leaseProvider: env.leaseProvider,
       takeover: env.takeover,
-      removalBackend: env.removalBackend,
+      remover: env.remover,
     })
 
     const created = await workspaces.create({ name: "alpha" })
@@ -931,7 +932,7 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
     const workspaces = createWorkspacesApi({
       catalog: env.catalog,
       leaseProvider: env.leaseProvider,
-      removalBackend: env.removalBackend,
+      remover: env.remover,
       takeover: env.takeover,
     })
 
@@ -1176,7 +1177,7 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
     const workspaces = createWorkspacesApi({
       catalog: env.catalog,
       leaseProvider: env.leaseProvider,
-      removalBackend: env.removalBackend,
+      remover: env.remover,
       takeover: env.takeover,
     })
 
@@ -1504,7 +1505,7 @@ describe("VFS Phase 1 Public API & Streaming Workspace Archive v1", () => {
           return env.leaseProvider.acquire(volumeId, opts)
         },
       },
-      removalBackend: env.removalBackend,
+      remover: env.remover,
       takeover: env.takeover,
     })
     const holder = await waitWorkspaces.open(ws1.id)

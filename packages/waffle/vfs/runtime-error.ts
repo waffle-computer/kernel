@@ -7,7 +7,7 @@ export type VfsErrorCode =
   | "IO_ERROR"
 
 export class VfsError extends Error {
-  override readonly name = "VfsError"
+  override readonly name: string = "VfsError"
   constructor(
     readonly code: VfsErrorCode,
     readonly vfs: string,
@@ -15,5 +15,21 @@ export class VfsError extends Error {
     options?: ErrorOptions,
   ) {
     super(message, options)
+  }
+}
+
+export class StorageUnavailableError extends VfsError {
+  override readonly name = "StorageUnavailableError"
+  constructor(message: string, vfs = "waffle-vfs-opfs", options?: ErrorOptions) {
+    super("STORAGE_UNAVAILABLE", vfs, message, options)
+  }
+}
+
+export class UnsupportedFormatError extends Error {
+  override readonly name = "UnsupportedFormatError"
+  readonly code = "UNSUPPORTED_FORMAT" as const
+
+  constructor(message = "Workspace uses an unsupported storage format") {
+    super(message)
   }
 }

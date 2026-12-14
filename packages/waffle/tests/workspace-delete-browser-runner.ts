@@ -62,28 +62,12 @@ async function runClosedWorkerRound(
 
   const outcome = await deleter.evaluate(
     (targetId) =>
-      (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.removeAndInspect(
-        targetId,
-        500,
-        false,
-      ),
+      (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.removeAndInspect(targetId),
     id,
   )
-  assert(
-    outcome.status === "deleted" || outcome.status === "queued",
-    `Unexpected remove status: ${outcome.status}`,
-  )
+  assert(outcome.status === "deleted", `Unexpected remove status: ${outcome.status}`)
+  assert(!outcome.lockHeldImmediately, "Lock stayed held after OPFS remove completed")
   assert(!outcome.listedAfterRemove, "Deleted workspace remained visible in list()")
-  if (outcome.status === "queued") {
-    // Firefox can finish the closed-page deletion right after returning `queued`, so only assert
-    // final settlement here; deterministic lock-held/EBUSY checks live in the dangling-IDB case.
-    const settled = await deleter.evaluate(
-      (targetId) =>
-        (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.awaitQueuedSettled(targetId),
-      id,
-    )
-    assert(!settled.lockHeldAfterSettled, "Lock stayed held after queued removal settled")
-  }
   await verifyRemovedStaysRemoved(deleter, id)
 }
 
@@ -108,7 +92,7 @@ async function verifyRemovedStaysRemoved(page: Page, id: string): Promise<void> 
     id,
   )
   assert(stale.errno === Errno.ENOENT, `Expected ENOENT mounting a removed id, got ${stale.errno}`)
-  assert(!stale.recreated, "Mounting a removed workspace recreated its storage")
+  assert(!stale.recreated, "Mounting a removed workspace recreated its OPFS storage")
 }
 
 async function verifyClosedPageWorkerDelete(
@@ -125,60 +109,15 @@ async function verifyClosedPageWorkerDelete(
   }
 }
 
-async function verifyDanglingIdbConnectionQueuesAndSettles(
+/**
+ * A page whose runtime declines one takeover and then releases: the other page hears busy
+ * `declined`, then gets the workspace with the checkpoint the owner wrote while still open, and a
+ * subsequent idle `requestTakeover` reports the same canonical `diskfs:<id>` durable receipt.
+ */
+async function verifyConsentingAndIdleTakeover(
   context: BrowserContext,
   origin: string,
 ): Promise<void> {
-  const holder = await openReadyPage(context, origin)
-  const deleter = await openReadyPage(context, origin)
-  try {
-    const id = await holder.evaluate(() =>
-      (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.createAndHoldDanglingIdb(
-        "dangling-idb",
-      ),
-    )
-
-    const outcome = await deleter.evaluate(
-      (targetId) =>
-        (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.removeAndInspect(
-          targetId,
-          250,
-          true,
-        ),
-      id,
-    )
-    assert(outcome.status === "queued", `Expected queued status, got ${outcome.status}`)
-    assert(outcome.lockHeldImmediately, "Queued removal dropped the exclusive workspace lock")
-    assert(!outcome.listedAfterRemove, "Queued removal left workspace visible in list()")
-    assert(
-      outcome.concurrentRemoveErrno === Errno.EBUSY,
-      `Expected EBUSY (${Errno.EBUSY}) on concurrent remove, got ${outcome.concurrentRemoveErrno}`,
-    )
-
-    await holder.evaluate(
-      ([targetId]) =>
-        (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.closeDanglingIdb(targetId!),
-      [id],
-    )
-
-    const settled = await deleter.evaluate(
-      ([targetId]) =>
-        (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.awaitQueuedSettled(targetId!),
-      [id],
-    )
-    assert(!settled.lockHeldAfterSettled, "Workspace lock stayed held after delete settled")
-    await verifyRemovedStaysRemoved(deleter, id)
-  } finally {
-    await holder.close()
-    await deleter.close()
-  }
-}
-
-/**
- * A page whose runtime declines one takeover and then releases: the other page hears busy
- * `declined`, then gets the workspace with the checkpoint the owner wrote while still open.
- */
-async function verifyConsentingTakeover(context: BrowserContext, origin: string): Promise<void> {
   const owner = await openReadyPage(context, origin)
   const requester = await openReadyPage(context, origin)
   try {
@@ -202,6 +141,19 @@ async function verifyConsentingTakeover(context: BrowserContext, origin: string)
     await expectOpenElsewhere(requester, id, true)
     const released = await takeOver()
     assert(released.status === "released", `Expected a release, got ${JSON.stringify(released)}`)
+    assert(
+      released.volume === `diskfs:${id}`,
+      `Expected canonical receipt volume diskfs:${id}, got ${released.volume}`,
+    )
+    const idle = await takeOver()
+    assert(
+      idle.status === "released",
+      `Expected idle takeover release, got ${JSON.stringify(idle)}`,
+    )
+    assert(
+      idle.volume === released.volume && idle.commit === released.commit,
+      `Idle receipt ${JSON.stringify(idle)} diverged from active receipt ${JSON.stringify(released)}`,
+    )
     const checkpoint = await requester.evaluate(
       (targetId) =>
         (globalThis as unknown as PageHandle).__waffleWorkspaceDelete.readWorkspaceFile(
@@ -253,10 +205,9 @@ async function runBrowser(
       context = await browser.newContext()
     }
     await verifyClosedPageWorkerDelete(context, origin)
-    await verifyDanglingIdbConnectionQueuesAndSettles(context, origin)
-    await verifyConsentingTakeover(context, origin)
+    await verifyConsentingAndIdleTakeover(context, origin)
     console.log(
-      `PASS ${engine} ${browser.version()}: closed-page worker delete, dangling-IDB queued delete, consenting takeover`,
+      `PASS ${engine} ${browser.version()}: closed-page worker delete, consenting & idle OPFS takeover`,
     )
   } finally {
     await closeBrowserContext(lifecycle, context, Boolean(profile))
@@ -281,6 +232,9 @@ async function main(args: readonly string[]): Promise<void> {
         resolve(import.meta.dir, "workspace-delete-browser.ts"),
       ),
       "/fs-worker.js": await browserBundle(resolve(import.meta.dir, "../browser/fs-worker.ts")),
+      "/browser/opfs-io-worker.ts": await browserBundle(
+        resolve(import.meta.dir, "../browser/opfs-io-worker.ts"),
+      ),
     })
     for (const engine of selected) {
       await runBrowser(lifecycle, origin, engine)

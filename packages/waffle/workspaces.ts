@@ -7,9 +7,11 @@ export { MAX_WORKSPACE_METADATA_BYTES } from "./vfs/public/workspace-metadata.js
 export {
   createWorkspacesApi,
   type AcquiredVolumeLease,
+  type DraftWorkspaceSession,
   type VolumeLeaseProvider,
   type WorkspaceCatalogListing,
   type WorkspaceCatalogStore,
+  type WorkspaceRemover,
   type WorkspacesBackendDeps,
   type WorkspaceTakeoverDeps,
 } from "./vfs/public/workspaces.js"
@@ -46,13 +48,6 @@ export type {
   PreparedMutation,
   ReadlinkResult,
 } from "./vfs/types.js"
-export type {
-  RemovalLifecycleState,
-  RemovalSlotStates,
-  RemoveExtentContext,
-  TombstoneRemovalBackend,
-  TombstoneVolumeSession,
-} from "./vfs/ownership/removal.js"
 export type {
   CoordinationChannel,
   CoordinationMessage,
