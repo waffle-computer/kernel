@@ -16,6 +16,7 @@ interface LinkedRoute {
   readonly packageName: string
   readonly commands: readonly string[]
   readonly target?: WasiTarget
+  readonly sharedMemory?: boolean
   readonly admission?: string
 }
 
@@ -63,6 +64,12 @@ export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     target: "wasm32-wasip1-threads",
   },
   { id: "waffle-proof-c-posix-modes", packageName: "waffle", commands: ["posix-modes"] },
+  {
+    id: "waffle-libc-mmap-shared",
+    packageName: "waffle",
+    commands: ["libc-mmap-shared"],
+    sharedMemory: true,
+  },
   { id: "waffle-abort-command", packageName: "waffle", commands: ["abort-command"] },
   {
     id: "waffle-libc-fork-s2q",
@@ -316,7 +323,9 @@ function verifyFixtureImports(route: LinkedRoute, file: string): void {
   const imports = declarations.filter((entry) => entry.kind === WasmJsKind.Function)
   const other = declarations.filter((entry) => entry.kind !== WasmJsKind.Function)
   const importedMemory =
-    route.target === WASI_THREADS_TARGET || basename(file).endsWith("-start.wasm")
+    route.target === WASI_THREADS_TARGET ||
+    route.sharedMemory === true ||
+    basename(file).endsWith("-start.wasm")
   const expectedMemory = { module: WasmImportModule.Env, name: "memory", kind: WasmJsKind.Memory }
   assert.deepEqual(other, importedMemory ? [expectedMemory] : [], "non-function imports of " + file)
   const command = route.commands.length === 1 ? route.commands[0]! : basename(file, ".wasm")
@@ -396,6 +405,7 @@ export function verifyLinkedInventoryArtifacts(
       profile: stock ? "none" : "shared",
       ...checks,
       ...(route.target ? { target: route.target } : {}),
+      ...(route.sharedMemory ? { sharedMemory: true } : {}),
     })
   }
 }

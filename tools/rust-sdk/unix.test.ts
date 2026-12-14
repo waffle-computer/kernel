@@ -129,6 +129,16 @@ async function testFork(raw: Uint8Array<ArrayBuffer>) {
   )
 }
 
+async function testIpc(bytes: Uint8Array<ArrayBuffer>) {
+  const path = "/bin/ipc"
+  await withCommand(path, bytes, async (runtime) => {
+    const result = await runtime.run(path, [], { deadlineMs: 60_000 })
+    expect(new TextDecoder().decode(result.stderr.bytes)).toBe("")
+    expect(result.exit).toMatchObject(ok)
+    expect(new TextDecoder().decode(result.stdout.bytes)).toBe("ipc ok\n")
+  })
+}
+
 async function verifyPrivateStd(directory: string) {
   const build = await stdCommands(directory, DEFAULT_WASI_TARGET)
   for (const profile of profiles) {
@@ -141,6 +151,7 @@ async function verifyPrivateStd(directory: string) {
     verifyPrivateImports(processBytes)
     await testProcesses(processBytes)
     await testFork(await build({ project: "process", bin: "fork", profile, libc: true }))
+    await testIpc(await build({ project: "process", bin: "ipc", profile, libc: true }))
     await testSockets(await build({ project: "unix", bin: "sockets", profile }))
     if (profile !== "release") continue
     const preparation = await loadWafflifyPreparation()

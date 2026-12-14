@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#define _WASI_EMULATED_MMAN
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -464,16 +466,14 @@ static void test_socketpair_and_msg_io(void) {
   CHECK(ov_iov[1].iov_len == 0);
   CHECK(memcmp(ov_tail, "TAILBYTE", sizeof(ov_tail)) == 0);
 
-  // Ancillary control data must be rejected with EOPNOTSUPP.
+  // Malformed ancillary control data must be rejected with EINVAL.
   char ctrl[16] = {0};
   smsg.msg_control = ctrl;
   smsg.msg_controllen = sizeof(ctrl);
   errno = 0;
-  CHECK(sendmsg(sv[0], &smsg, 0) == -1 && errno == EOPNOTSUPP);
-  rmsg.msg_control = ctrl;
-  rmsg.msg_controllen = sizeof(ctrl);
-  errno = 0;
-  CHECK(recvmsg(sv[1], &rmsg, 0) == -1 && errno == EOPNOTSUPP);
+  CHECK(sendmsg(sv[0], &smsg, 0) == -1 && errno == EINVAL);
+  smsg.msg_control = NULL;
+  smsg.msg_controllen = 0;
 
   // IOV_MAX + 1 vectors -> EMSGSIZE; oversized single or multi iovec -> EINVAL;
   // all with zero transfer.
@@ -531,6 +531,196 @@ static void test_socketpair_and_msg_io(void) {
 
   CHECK(close(sv[0]) == 0);
   CHECK(close(sv[1]) == 0);
+}
+
+static void check_peercred(int fd) {
+  struct ucred cred;
+  memset(&cred, 0xff, sizeof(cred));
+  socklen_t len = sizeof(cred);
+  CHECK(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0);
+  CHECK(len == sizeof(cred));
+  CHECK(cred.pid == getpid());
+  CHECK(cred.uid == getuid());
+  CHECK(cred.gid == getgid());
+}
+
+static void send_one_cmsg_fds(int sock, char tag, const int *fds, size_t count) {
+  _Alignas(struct cmsghdr) unsigned char ctrl[CMSG_SPACE(4 * sizeof(int))];
+  CHECK(count > 0 && count <= 4);
+  memset(ctrl, 0, sizeof(ctrl));
+  struct iovec iov = {.iov_base = &tag, .iov_len = 1};
+  struct msghdr msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = ctrl;
+  msg.msg_controllen = CMSG_SPACE(count * sizeof(int));
+  struct cmsghdr *hdr = CMSG_FIRSTHDR(&msg);
+  CHECK(hdr != NULL);
+  hdr->cmsg_level = SOL_SOCKET;
+  hdr->cmsg_type = SCM_RIGHTS;
+  hdr->cmsg_len = CMSG_LEN(count * sizeof(int));
+  memcpy(CMSG_DATA(hdr), fds, count * sizeof(int));
+  CHECK(sendmsg(sock, &msg, 0) == 1);
+}
+
+static size_t recv_cmsg_fds(int sock, int flags, char expected_tag, int *out_fds, size_t cap,
+                            int *out_flags) {
+  _Alignas(struct cmsghdr) unsigned char ctrl[CMSG_SPACE(4 * sizeof(int))];
+  CHECK(cap <= 4);
+  memset(ctrl, 0, sizeof(ctrl));
+  char rx_tag = 0;
+  struct iovec iov = {.iov_base = &rx_tag, .iov_len = 1};
+  struct msghdr msg;
+  memset(&msg, 0, sizeof(msg));
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  if (cap > 0) {
+    msg.msg_control = ctrl;
+    msg.msg_controllen = CMSG_SPACE(cap * sizeof(int));
+  }
+  CHECK(recvmsg(sock, &msg, flags) == 1);
+  CHECK(rx_tag == expected_tag);
+  *out_flags = msg.msg_flags;
+  struct cmsghdr *hdr = CMSG_FIRSTHDR(&msg);
+  if (hdr == NULL) {
+    CHECK(msg.msg_controllen == 0);
+    return 0;
+  }
+  CHECK(hdr->cmsg_level == SOL_SOCKET && hdr->cmsg_type == SCM_RIGHTS);
+  CHECK(CMSG_NXTHDR(&msg, hdr) == NULL);
+  CHECK(hdr->cmsg_len >= CMSG_LEN(0));
+  size_t payload = (size_t)(hdr->cmsg_len - CMSG_LEN(0));
+  CHECK(payload % sizeof(int) == 0);
+  size_t count = payload / sizeof(int);
+  CHECK(count <= cap);
+  memcpy(out_fds, CMSG_DATA(hdr), payload);
+  return count;
+}
+
+static void test_unix_scm_rights_and_peercred(void) {
+  int sv[2] = {-1, -1};
+  CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  check_peercred(sv[0]);
+  check_peercred(sv[1]);
+
+  // Pass a sealed memfd and a pipe write end in two SCM_RIGHTS control headers,
+  // exercising CMSG_FIRSTHDR, CMSG_NXTHDR, CMSG_DATA, and MSG_CMSG_CLOEXEC.
+  int mfd = memfd_create("scm-memfd", MFD_ALLOW_SEALING);
+  CHECK(mfd >= 0);
+  CHECK(write(mfd, "memfd-via-scm", 13) == 13);
+  CHECK(fcntl(mfd, F_ADD_SEALS, F_SEAL_SHRINK) == 0);
+  int pfd[2] = {-1, -1};
+  CHECK(pipe(pfd) == 0);
+
+  _Alignas(struct cmsghdr) unsigned char tx_ctrl[2 * CMSG_SPACE(sizeof(int))];
+  memset(tx_ctrl, 0, sizeof(tx_ctrl));
+  char tag = 'R';
+  struct iovec tx_iov = {.iov_base = &tag, .iov_len = 1};
+  struct msghdr tx_msg;
+  memset(&tx_msg, 0, sizeof(tx_msg));
+  tx_msg.msg_iov = &tx_iov;
+  tx_msg.msg_iovlen = 1;
+  tx_msg.msg_control = tx_ctrl;
+  tx_msg.msg_controllen = sizeof(tx_ctrl);
+
+  struct cmsghdr *first = CMSG_FIRSTHDR(&tx_msg);
+  CHECK(first != NULL);
+  first->cmsg_level = SOL_SOCKET;
+  first->cmsg_type = SCM_RIGHTS;
+  first->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(first), &mfd, sizeof(int));
+
+  struct cmsghdr *second = CMSG_NXTHDR(&tx_msg, first);
+  CHECK(second != NULL);
+  second->cmsg_level = SOL_SOCKET;
+  second->cmsg_type = SCM_RIGHTS;
+  second->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(second), &pfd[1], sizeof(int));
+  CHECK(CMSG_NXTHDR(&tx_msg, second) == NULL);
+
+  CHECK(sendmsg(sv[0], &tx_msg, 0) == 1);
+  // Close sender descriptors before receiving to verify in-flight retention.
+  CHECK(close(mfd) == 0 && close(pfd[1]) == 0);
+
+  int rx_fds[2] = {-1, -1};
+  int rx_flags = 0;
+  CHECK(recv_cmsg_fds(sv[1], MSG_CMSG_CLOEXEC, 'R', rx_fds, 2, &rx_flags) == 2);
+  CHECK((rx_flags & MSG_CTRUNC) == 0);
+  CHECK((fcntl(rx_fds[0], F_GETFD) & FD_CLOEXEC) != 0);
+  CHECK((fcntl(rx_fds[1], F_GETFD) & FD_CLOEXEC) != 0);
+
+  char mbuf[16] = {0};
+  CHECK(pread(rx_fds[0], mbuf, 13, 0) == 13 && memcmp(mbuf, "memfd-via-scm", 13) == 0);
+  CHECK(fcntl(rx_fds[0], F_GET_SEALS) == F_SEAL_SHRINK);
+  CHECK(close(rx_fds[0]) == 0);
+
+  CHECK(write(rx_fds[1], "pipe-ok", 7) == 7);
+  CHECK(close(rx_fds[1]) == 0);
+  char pbuf[16] = {0};
+  CHECK(read(pfd[0], pbuf, sizeof(pbuf)) == 7 && memcmp(pbuf, "pipe-ok", 7) == 0);
+  CHECK(read(pfd[0], pbuf, sizeof(pbuf)) == 0);
+  CHECK(close(pfd[0]) == 0);
+
+  // MSG_CTRUNC: send 2 FDs, receive with capacity for 1 FD.
+  int pair_fds[2] = {memfd_create("trunc-1", 0), memfd_create("trunc-2", 0)};
+  CHECK(pair_fds[0] >= 0 && pair_fds[1] >= 0);
+  send_one_cmsg_fds(sv[0], 'T', pair_fds, 2);
+  CHECK(close(pair_fds[0]) == 0 && close(pair_fds[1]) == 0);
+
+  int kept_fd = -1;
+  CHECK(recv_cmsg_fds(sv[1], MSG_CMSG_CLOEXEC, 'T', &kept_fd, 1, &rx_flags) == 1);
+  CHECK((rx_flags & MSG_CTRUNC) != 0);
+  CHECK(kept_fd >= 0 && (fcntl(kept_fd, F_GETFD) & FD_CLOEXEC) != 0);
+  CHECK(close(kept_fd) == 0);
+
+  // Zero-length control buffer must set MSG_CTRUNC and drop incoming rights cleanly.
+  int zfd = memfd_create("trunc-zero", 0);
+  CHECK(zfd >= 0);
+  send_one_cmsg_fds(sv[0], 'Z', &zfd, 1);
+  CHECK(close(zfd) == 0);
+  CHECK(recv_cmsg_fds(sv[1], 0, 'Z', NULL, 0, &rx_flags) == 0);
+  CHECK((rx_flags & MSG_CTRUNC) != 0);
+
+  CHECK(close(sv[0]) == 0 && close(sv[1]) == 0);
+
+  // Bound AF_UNIX SOCK_STREAM: verify SO_PEERCRED and SCM_RIGHTS without MSG_CMSG_CLOEXEC.
+  const char *path = "/waffle-libc-scm.sock";
+  unlink(path);
+  int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+  CHECK(srv >= 0);
+  struct sockaddr_un sun;
+  memset(&sun, 0, sizeof(sun));
+  sun.sun_family = AF_UNIX;
+  strcpy(sun.sun_path, path);
+  CHECK(bind(srv, (struct sockaddr *)&sun, sizeof(sun)) == 0);
+  CHECK(listen(srv, 4) == 0);
+
+  int cli = socket(AF_UNIX, SOCK_STREAM, 0);
+  CHECK(cli >= 0);
+  CHECK(connect(cli, (struct sockaddr *)&sun, sizeof(sun)) == 0);
+  int acc = accept(srv, NULL, NULL);
+  CHECK(acc >= 0);
+  check_peercred(cli);
+  check_peercred(acc);
+
+  CHECK(pipe(pfd) == 0);
+  send_one_cmsg_fds(cli, 'B', &pfd[1], 1);
+  CHECK(close(pfd[1]) == 0);
+
+  int bound_fd = -1;
+  CHECK(recv_cmsg_fds(acc, 0, 'B', &bound_fd, 1, &rx_flags) == 1);
+  CHECK((rx_flags & MSG_CTRUNC) == 0);
+  CHECK(bound_fd >= 0 && (fcntl(bound_fd, F_GETFD) & FD_CLOEXEC) == 0);
+  CHECK(write(bound_fd, "bound", 5) == 5);
+  CHECK(close(bound_fd) == 0);
+  memset(pbuf, 0, sizeof(pbuf));
+  CHECK(read(pfd[0], pbuf, sizeof(pbuf)) == 5 && memcmp(pbuf, "bound", 5) == 0);
+  CHECK(read(pfd[0], pbuf, sizeof(pbuf)) == 0);
+  CHECK(close(pfd[0]) == 0);
+
+  CHECK(close(acc) == 0 && close(cli) == 0 && close(srv) == 0);
+  CHECK(unlink(path) == 0);
 }
 
 static void test_nonblocking_connect_and_so_error(void) {
@@ -1159,6 +1349,7 @@ int main(int argc, char **argv) {
   test_tcp_ipv6();
   test_unix_pathname_and_abstract();
   test_socketpair_and_msg_io();
+  test_unix_scm_rights_and_peercred();
   test_nonblocking_connect_and_so_error();
   test_msg_nosignal_and_sigpipe(argv[0]);
   test_spawn_and_exec_inheritance(argv[0]);

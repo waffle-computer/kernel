@@ -1,3 +1,4 @@
+import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
 import { buildContinuationFixtures } from "../tests/continuation-fork-tooling.ts"
 import { prepareContinuationGate } from "./libc/continuation.ts"
 import { buildThreadFixtures, runThreadFixtures } from "./libc/threads.ts"
@@ -242,19 +243,11 @@ function runToolOp(op: ToolOp): void {
     return
   }
   if (op.kind === "verify-posix-modes") {
-    // The process fixture covers system information; shared-mapping/memfd hooks await the next
-    // wasi-libc sysroot release pin. The modes fixture covers the rest.
+    // The process fixture covers system information; the modes fixture covers the rest.
     const systemImports = new Set(["nprocessors", "uname_release"])
-    const pendingSysrootImports = new Set([
-      "memfd_create",
-      "fd_get_seals",
-      "fd_add_seals",
-      "mmap_shared_attach",
-      "mmap_shared_detach",
-    ])
     const profileImports = Array.from(waffleLibcProfileImports)
     const posixModesImports = profileImports
-      .filter((name) => !systemImports.has(name) && !pendingSysrootImports.has(name))
+      .filter((name) => !systemImports.has(name))
       .map((name) => `runtime_fs.${name}`)
     verifyWasiGuest(join(op.root, "libc-process.wasm"), {
       sdk: op.sdk,
@@ -403,6 +396,9 @@ async function resolveSysroot(): Promise<string> {
 
 async function buildFixtures(): Promise<void> {
   const sysroot = await resolveSysroot()
+  const threadsSysroot =
+    developmentSysroot("wasm32-wasip1-threads") ??
+    (await pinnedFixtureSysroot("wasm32-wasip1-threads", controller.signal))
   const processObject = join(sysroot, "lib/wasm32-wasip1/waffle-process.o")
   assert.ok(existsSync(processObject), `Missing libc profile object: ${processObject}`)
   const posixModes = join(repo, "tests/fixtures/posix-modes-guest.c")
@@ -504,6 +500,7 @@ async function buildFixtures(): Promise<void> {
         posixModes,
         processObject,
         join(sysroot, "lib/wasm32-wasip1/waffle-sockets.o"),
+        "-lwasi-emulated-mman",
         "-o",
         join(root, "posix-modes.wasm"),
       ]),
@@ -559,6 +556,7 @@ async function buildFixtures(): Promise<void> {
         sysroot,
         signal: controller.signal,
       }),
+    () => buildMmapSharedFixture(threadsSysroot.path),
     () => buildSplitLtoSjljFixtures(sysroot),
     () =>
       buildSignalFixtures(
@@ -1006,6 +1004,38 @@ async function buildNativeComparedFixtures(sysroot: string, processObject: strin
   }
 }
 
+/** Non-threaded shared-memory C fixture exercising live MAP_SHARED, memfd seals, and shm_open. */
+async function buildMmapSharedFixture(threadsSysroot: string): Promise<void> {
+  const target = "wasm32-wasip1-threads"
+  const source = join(repo, "tests/fixtures/libc-mmap-shared.c")
+  await run([
+    join(sdk, "bin/clang"),
+    `--target=${target}`,
+    rawLink,
+    `--sysroot=${threadsSysroot}`,
+    "-matomics",
+    "-mbulk-memory",
+    "-O2",
+    "-Wall",
+    "-Werror",
+    "-Wl,--import-memory,--shared-memory,--max-memory=268435456",
+    source,
+    join(threadsSysroot, `lib/${target}/waffle-process.o`),
+    "-lwasi-emulated-mman",
+    "-o",
+    join(root, "libc-mmap-shared.wasm"),
+  ])
+  await run([
+    process.env.CC ?? "cc",
+    "-O2",
+    "-Wall",
+    "-Werror",
+    source,
+    "-o",
+    join(root, "libc-mmap-shared-native"),
+  ])
+}
+
 /** Whether a module defines a Wasm TAG section or imports a tag: exnref setjmp throws a tag. */
 async function hasExceptionTag(path: string, bytes: Uint8Array<ArrayBuffer>): Promise<boolean> {
   const imported = WebAssembly.Module.imports(new WebAssembly.Module(bytes)).some(
@@ -1301,6 +1331,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "./tests/preview1-socket-libc.test.ts",
           "./tests/signal-libc.test.ts",
           "./tests/posix-modes-libc.test.ts",
+          "./tests/mmap-shared-libc.test.ts",
           "./tests/process-groups-libc.test.ts",
           "./tests/tty-libc.test.ts",
           "./tests/fork-libc.test.ts",

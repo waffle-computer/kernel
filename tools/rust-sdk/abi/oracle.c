@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#define _WASI_EMULATED_MMAN
 #ifndef __wasip1__
 #error "The Waffle ABI requires the Preview 1 C sysroot"
 #endif
@@ -8,6 +9,7 @@
 #endif
 
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/file.h>
 #include <sys/uio.h>
 #include <sys/ioctl.h>
@@ -185,4 +187,26 @@ _Bool consume(int fd, const unsigned char *expected, size_t len) {
 
 _Bool check_device(dev_t device, unsigned high, unsigned low) {
   return device == makedev(high, low) && major(device) == high && minor(device) == low;
+}
+
+_Bool check_cmsg_sizes(size_t len, size_t aligned, unsigned cmsg_len, unsigned cmsg_space) {
+  return CMSG_ALIGN(len) == aligned && CMSG_LEN(len) == cmsg_len && CMSG_SPACE(len) == cmsg_space;
+}
+
+_Bool check_cmsg_walk(const struct msghdr *msg, const struct cmsghdr *first,
+                      const unsigned char *data, const struct cmsghdr *second,
+                      const struct cmsghdr *third) {
+  struct cmsghdr *c_first = CMSG_FIRSTHDR(msg);
+  if (c_first != first)
+    return 0;
+  if (c_first == NULL)
+    return data == NULL && second == NULL && third == NULL;
+  if (CMSG_DATA(c_first) != data)
+    return 0;
+  struct cmsghdr *c_second = CMSG_NXTHDR(msg, c_first);
+  if (c_second != second)
+    return 0;
+  if (c_second == NULL)
+    return third == NULL;
+  return CMSG_NXTHDR(msg, c_second) == third;
 }

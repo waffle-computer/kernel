@@ -16,6 +16,7 @@ const AFTER_2038: time_t = 2_200_000_000;
 pub fn round_trip() {
     temporary_file();
     nodes();
+    shared_memory_files();
     unsafe {
         let dir = open(c".".as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         assert!(dir >= 0 && check_fd(dir, FD_CLOEXEC));
@@ -171,5 +172,61 @@ fn nodes() {
         assert_eq!(rmdir(path), 0);
         assert_eq!(mknod(path, S_IFREG | MODE, 0), 0);
         assert_eq!(unlink(path), 0);
+    }
+}
+
+fn shared_memory_files() {
+    const PAGE: size_t = 65536;
+    unsafe {
+        let fd = memfd_create(c"abi-memfd".as_ptr(), MFD_ALLOW_SEALING | MFD_CLOEXEC);
+        assert!(fd >= 0 && check_fd(fd, FD_CLOEXEC));
+        assert_eq!(fcntl(fd, F_GET_SEALS), 0);
+        assert_eq!(ftruncate(fd, PAGE as off_t), 0);
+
+        let mapped = mmap(
+            ptr::null_mut(),
+            PAGE,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            fd,
+            0,
+        );
+        if cfg!(target_feature = "atomics") {
+            assert_ne!(mapped, MAP_FAILED);
+            let payload = b"rust-shared";
+            ptr::copy_nonoverlapping(payload.as_ptr(), mapped.cast::<u8>(), payload.len());
+            let mut got = [0u8; 11];
+            assert_eq!(pread(fd, got.as_mut_ptr().cast(), got.len(), 0), 11);
+            assert_eq!(&got, payload);
+            assert_eq!(munmap(mapped, PAGE), 0);
+        } else {
+            assert_eq!(mapped, MAP_FAILED);
+            assert_eq!(*__errno_location(), ENOTSUP);
+            let anon = mmap(
+                ptr::null_mut(),
+                PAGE,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            );
+            assert_ne!(anon, MAP_FAILED);
+            assert_eq!(munmap(anon, PAGE), 0);
+        }
+
+        let seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL;
+        assert_eq!(fcntl(fd, F_ADD_SEALS, seals), 0);
+        assert_eq!(fcntl(fd, F_GET_SEALS), seals);
+        assert_eq!(close(fd), 0);
+
+        let shm_name = c"/waffle-abi-shm".as_ptr();
+        let shm = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, MODE);
+        assert!(shm >= 0);
+        assert_eq!(write(shm, b"shm".as_ptr().cast(), 3), 3);
+        let mut sbuf = [0u8; 3];
+        assert_eq!(pread(shm, sbuf.as_mut_ptr().cast(), 3, 0), 3);
+        assert_eq!(&sbuf, b"shm");
+        assert_eq!(close(shm), 0);
+        assert_eq!(shm_unlink(shm_name), 0);
     }
 }
