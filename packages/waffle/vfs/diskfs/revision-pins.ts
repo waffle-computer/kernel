@@ -3,7 +3,7 @@ import { BLOCK_SIZE, type ContentRoot, type InodeId } from "../types.js"
 import { CowBTree } from "./btree.js"
 import { decodeFileBlock, type DiskInode } from "./codec.js"
 import type { PhysicalRef } from "./format.js"
-import { encodeFileBlockKey } from "./keys.js"
+import { encodeFileBlockKey, validateDiskfsKey } from "./keys.js"
 
 const OPEN_VERSION_SEQ_BITS = 16n
 const MAX_OPEN_VERSION_SEQ = (1n << OPEN_VERSION_SEQ_BITS) - 1n
@@ -91,7 +91,7 @@ export function pinDiskRevision(input: PinDiskRevisionInput): PinnedDiskRevision
       },
       nextIncarnation: () => 0n,
     },
-    { maxCachedPages: 32, borrowFrom: input.liveTree },
+    { maxCachedPages: 32, borrowFrom: input.liveTree, validateKey: validateDiskfsKey },
   )
   const { node } = input
   return {

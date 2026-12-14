@@ -1,3 +1,5 @@
+import { CorruptDiskError, copyBytes, type ReadonlyBytes } from "./format.js"
+
 // Canonical big-endian fixed-width numeric + length-delimited byte key codecs (Spec Section 6).
 // Unsigned lexicographic comparison never collides across namespaces or variable-length names.
 
@@ -38,8 +40,11 @@ export function encodeU64Key(tag: number, id: bigint): Uint8Array {
   return out
 }
 
-export function decodeU64Key(key: Uint8Array): bigint {
-  return new DataView(key.buffer, key.byteOffset, key.byteLength).getBigUint64(ID_OFFSET, false)
+export function decodeU64Key(key: ReadonlyBytes, expectedTag: number): bigint {
+  if (key.byteLength !== U64_KEY_BYTES || key[0] !== expectedTag) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Invalid u64 key")
+  }
+  return readU64BE(key, ID_OFFSET)
 }
 
 export function encodeDirEntryKey(dirIno: bigint, name: Uint8Array): Uint8Array {
@@ -56,10 +61,29 @@ export function encodeDirEntryPrefix(dirIno: bigint): Uint8Array {
   return encodeU64Key(KeyTag.DIR_ENTRY, dirIno)
 }
 
-export function decodeDirEntryName(key: Uint8Array): Uint8Array {
-  const view = new DataView(key.buffer, key.byteOffset, key.byteLength)
-  const len = view.getUint32(DIR_NAME_LENGTH_OFFSET, false)
-  return key.slice(DIR_NAME_OFFSET, DIR_NAME_OFFSET + len)
+function readU32BE(bytes: ReadonlyBytes, offset: number): number {
+  return (
+    ((bytes[offset]! << 24) |
+      (bytes[offset + 1]! << 16) |
+      (bytes[offset + 2]! << 8) |
+      bytes[offset + 3]!) >>>
+    0
+  )
+}
+
+function readU64BE(bytes: ReadonlyBytes, offset: number): bigint {
+  return (BigInt(readU32BE(bytes, offset)) << 32n) | BigInt(readU32BE(bytes, offset + 4))
+}
+
+export function decodeDirEntryName(key: ReadonlyBytes): Uint8Array {
+  if (key.byteLength < DIR_NAME_OFFSET || key[0] !== KeyTag.DIR_ENTRY) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Truncated directory entry key")
+  }
+  const len = readU32BE(key, DIR_NAME_LENGTH_OFFSET)
+  if (DIR_NAME_OFFSET + len !== key.byteLength) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Directory entry key length mismatch")
+  }
+  return copyBytes(key, DIR_NAME_OFFSET, DIR_NAME_OFFSET + len)
 }
 
 export function encodeFileBlockKey(ino: bigint, logicalPage: bigint): Uint8Array {
@@ -75,11 +99,11 @@ export function encodeFileBlockPrefix(ino: bigint): Uint8Array {
   return encodeU64Key(KeyTag.FILE_BLOCK, ino)
 }
 
-export function decodeFileBlockPage(key: Uint8Array): bigint {
-  return new DataView(key.buffer, key.byteOffset, key.byteLength).getBigUint64(
-    BLOCK_PAGE_OFFSET,
-    false,
-  )
+export function decodeFileBlockPage(key: ReadonlyBytes): bigint {
+  if (key.byteLength !== BLOCK_KEY_BYTES || key[0] !== KeyTag.FILE_BLOCK) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Invalid file block key length")
+  }
+  return readU64BE(key, BLOCK_PAGE_OFFSET)
 }
 
 export function encodeReverseLinkKey(
@@ -101,14 +125,19 @@ export function encodeReverseLinkPrefix(childIno: bigint): Uint8Array {
   return encodeU64Key(KeyTag.REVERSE_LINK, childIno)
 }
 
-export function decodeReverseLinkKey(key: Uint8Array): {
+export function decodeReverseLinkKey(key: ReadonlyBytes): {
   readonly parentIno: bigint
   readonly name: Uint8Array
 } {
-  const view = new DataView(key.buffer, key.byteOffset, key.byteLength)
-  const parentIno = view.getBigUint64(LINK_PARENT_OFFSET, false)
-  const len = view.getUint32(LINK_NAME_LENGTH_OFFSET, false)
-  return { parentIno, name: key.slice(LINK_NAME_OFFSET, LINK_NAME_OFFSET + len) }
+  if (key.byteLength < LINK_NAME_OFFSET || key[0] !== KeyTag.REVERSE_LINK) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Truncated reverse link key")
+  }
+  const parentIno = readU64BE(key, LINK_PARENT_OFFSET)
+  const len = readU32BE(key, LINK_NAME_LENGTH_OFFSET)
+  if (LINK_NAME_OFFSET + len !== key.byteLength) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Reverse link key length mismatch")
+  }
+  return { parentIno, name: copyBytes(key, LINK_NAME_OFFSET, LINK_NAME_OFFSET + len) }
 }
 
 export function encodeBytesKey(tag: number, payload: Uint8Array): Uint8Array {
@@ -117,6 +146,60 @@ export function encodeBytesKey(tag: number, payload: Uint8Array): Uint8Array {
   new DataView(out.buffer).setUint32(BYTES_LENGTH_OFFSET, payload.byteLength, false)
   out.set(payload, BYTES_PAYLOAD_OFFSET)
   return out
+}
+
+export function validateDiskfsKey(key: ReadonlyBytes): void {
+  if (key.byteLength === 0) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Empty DiskFS key")
+  }
+  const tag = key[0]!
+  switch (tag) {
+    case KeyTag.INODE:
+    case KeyTag.ORPHAN:
+    case KeyTag.STAGE:
+    case KeyTag.RETIRING_TREE:
+    case KeyTag.EXTENT:
+    case KeyTag.FREE_INTERVAL:
+    case KeyTag.RESERVED_INTERVAL:
+      if (key.byteLength !== U64_KEY_BYTES) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid u64 DiskFS key length")
+      }
+      return
+    case KeyTag.FILE_BLOCK:
+      if (key.byteLength !== BLOCK_KEY_BYTES) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid file block DiskFS key length")
+      }
+      return
+    case KeyTag.DIR_ENTRY: {
+      if (
+        key.byteLength < DIR_NAME_OFFSET ||
+        DIR_NAME_OFFSET + readU32BE(key, DIR_NAME_LENGTH_OFFSET) !== key.byteLength
+      ) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid directory entry DiskFS key length")
+      }
+      return
+    }
+    case KeyTag.REVERSE_LINK: {
+      if (
+        key.byteLength < LINK_NAME_OFFSET ||
+        LINK_NAME_OFFSET + readU32BE(key, LINK_NAME_LENGTH_OFFSET) !== key.byteLength
+      ) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid reverse link DiskFS key length")
+      }
+      return
+    }
+    case KeyTag.RECEIPT: {
+      if (
+        key.byteLength < BYTES_PAYLOAD_OFFSET ||
+        BYTES_PAYLOAD_OFFSET + readU32BE(key, BYTES_LENGTH_OFFSET) !== key.byteLength
+      ) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid receipt DiskFS key length")
+      }
+      return
+    }
+    default:
+      throw new CorruptDiskError("CORRUPT_DISK", `Unknown DiskFS key tag: ${key[0]}`)
+  }
 }
 
 export function hasKeyPrefix(key: Uint8Array, prefix: Uint8Array): boolean {
