@@ -92,6 +92,7 @@ export class FairnessObserver {
   #overflow = false
   #traces: ConnectionTrace[] = []
   #connections = new WeakMap<GpuReplay, ConnectionTrace>()
+  #bitmaps = new WeakMap<object, ConnectionTrace>()
   #slices: FairnessSlice[] = []
   #blobs: {
     connection: number
@@ -251,10 +252,46 @@ export class FairnessObserver {
       this.#active = undefined
     }
   }
-  native<T>(name: string, action: () => T): T {
+  // Publication now runs on the display clock, outside replay. Follow the actual bitmap.
+  native<T>(name: string, action: () => T, bitmap?: unknown): T {
+    if (name === "transferFromImageBitmap" && bitmap && typeof bitmap === "object") {
+      const owner = this.#bitmaps.get(bitmap)
+      if (owner) return this.#publication(owner, name, action)
+    }
+    return this.#recordNative(name, action)
+  }
+  #publication<T>(trace: ConnectionTrace, name: string, action: () => T): T {
     const start = this.now()
     try {
       return action()
+    } finally {
+      const end = this.now()
+      const duration = end - start
+      aggregate(this.#native, `${trace.id}:${name}`, duration)
+      if (this.#slices.length >= this.limit) this.#overflow = true
+      else
+        this.#slices.push({
+          connection: trace.id,
+          start,
+          end,
+          records: 0,
+          draws: 0,
+          nativeMs: duration,
+          longestNativeMs: duration,
+          firstRecord: trace.records + 1,
+          lastRecord: trace.records,
+          bytes: 0,
+          kind: "publication",
+        })
+    }
+  }
+  #recordNative<T>(name: string, action: () => T): T {
+    const start = this.now()
+    try {
+      const value = action()
+      if (this.#active && name === "transferToImageBitmap" && value && typeof value === "object")
+        this.#bitmaps.set(value, this.#active.trace)
+      return value
     } finally {
       const duration = this.now() - start
       aggregate(this.#native, `${this.#active?.trace.id ?? 0}:${name}`, duration)
@@ -318,6 +355,7 @@ export class FairnessObserver {
     this.#armed = true
     this.#traces = []
     this.#connections = new WeakMap()
+    this.#bitmaps = new WeakMap()
     this.#slices = []
     this.#blobs = []
     this.#records = {}
@@ -395,7 +433,7 @@ function observeNative(observer: FairnessObserver, constructor: string, name: st
   Object.defineProperty(prototype, name, {
     ...descriptor,
     value: function (this: object, ...args: unknown[]) {
-      const result = observer.native(name, () => Reflect.apply(original, this, args))
+      const result = observer.native(name, () => Reflect.apply(original, this, args), args[0])
       if (typeof done === "function") observer.queueCompletion(() => Reflect.apply(done, this, []))
       return result
     },

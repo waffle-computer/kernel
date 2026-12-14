@@ -102,6 +102,8 @@ export interface ProcessRecord {
   readonly cgroup?: string
   /** Per-command program admission policy, inherited by descendants and preserved across exec. */
   readonly commandPrograms?: CommandPrograms
+  /** Page command selector only. A live grant belongs to the current image. */
+  readonly commandGraphics?: { readonly id: number; active(): boolean }
   image: ProcessImage
   replacement?: ProcessReplacement
   replacementCleanup?: Promise<void>

@@ -6323,6 +6323,11 @@ export const gpuStream = {
           type: "enum.status",
           optional: false,
         },
+        {
+          name: "ticket",
+          type: "uint32",
+          optional: false,
+        },
       ],
     },
     {
@@ -6668,8 +6673,8 @@ export const gpuStreamSources = {
     "17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22",
   "browser/gpu/upstream/webgpu.h":
     "0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed",
-  "browser/gpu/stream.json": "39ac0a803dfd25a09ce33506f9b80336f81e9ea83b5418a054bb15b946950795",
-  "tooling/gpu-stream.ts": "f2949198eed61ab80b023369d1d50c5340834a0b44bed14e7ae0a2825ab4534f",
+  "browser/gpu/stream.json": "021c47a2602cc9d44e2a9d528034bd799506cf6a8518fc1a0134229557bf4209",
+  "tooling/gpu-stream.ts": "d85d33fa8a8f342b76603c1cf3f99e6602f99174f89c8c1bedd077e3e5a05f8c",
   "tooling/gpu-stream-model.ts": "f9d62ad532bb49901b8014bdaadb813fe0c15890857e6eb1a281ac4b81ffab23",
   "tooling/gpu-stream-layout.ts":
     "415e992ee5b1f0e234b69ef7880fa540fc7fbb3008aab9e2a293ef63eeaaebb2",
@@ -6677,7 +6682,7 @@ export const gpuStreamSources = {
   "browser/gpu/codec.ts": "a3428dcfd1cfb7a292ebac37de10679ce11e5e5aba3abed418db8b6723535734",
   "browser/gpu/wire-names.ts": "5662ab83bed814c6674cbc6c35ee06cffe9fd045196050daa7294ee94eb16685",
   "tests/fixtures/gpu/expected.json":
-    "16a708a48026a3ac5ea0bd3ba38614953e2124bb4105b67eb591951560132350",
+    "066b39a60c8b63517a15c023fca12ca1ebb959989861f31f7dc6870d1cd0e666",
   "tests/fixtures/gpu/enums.json":
     "948cf6b35746dc22d491fb2df20a503f9a89e42e3c302a4ff956a2aee1f48fd1",
   "tests/fixtures/gpu/scene-expected.json":
@@ -6691,7 +6696,7 @@ export const gpuStreamSources = {
   "tests/fixtures/gpu/label-expected.json":
     "f43f423154ca50022e6d07cf4b424ff5c2491ee49b144e4ab8bff32e3e7a38cf",
   "tests/fixtures/gpu/async-expected.json":
-    "3da35f271e5aedc49d3179c2c034054cfc72ae2faf7014096db8876d9cbc643f",
+    "25d0f063897ead81d0244ea96aa498288e57ab7b9146dcc53a5d8a142fec9707",
 }
 export const gpuDescriptorAdapters = {
   "adapter-options": {
@@ -6738,7 +6743,7 @@ export const gpuDescriptorAdapters = {
       alpha_mode: "auto-to-opaque",
       present_mode: "undefined-or-fifo-only",
       validation: "create-and-destroy-guest-texture;private-present-scopes-balanced",
-      presentation: "ordinary-frame-texture-to-private-webgpu-canvas-to-visible-bitmaprenderer",
+      presentation: "stable-texture-to-private-canvas-to-staged-bitmap",
     },
   },
   "wgsl-chain": {
@@ -6846,6 +6851,7 @@ export const gpuEventRoutes = {
   "device_descriptor.uncaptured_error_callback_info": "uncaptured-error",
 }
 export const gpuSentinels = {
+  "present.ticket": "zero-for-direct-or-error",
   "render_pass_color_attachment.depth_slice": "uint32_max-to-omit",
   "render_pass_depth_stencil_attachment.depth_clear_value": "nan-to-omit",
   "texture_view_descriptor.mip_level_count": "uint32_max-to-omit",

@@ -90,6 +90,7 @@ export class CompletionOwner {
   }
   #readState(): ConnectionState {
     this.#synchronize()
+    if (this.#logicalTerminal) return { kind: "terminal", reason: this.#closedReason! }
     return this.#state.kind === "ready" ? { kind: "ready" } : this.#state
   }
   get pendingCount(): number {

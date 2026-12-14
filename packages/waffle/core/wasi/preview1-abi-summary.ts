@@ -5,7 +5,7 @@
  */
 
 export type DefaultLauncherAbiSummary =
-  | { readonly valid: true }
+  | { readonly valid: true; readonly gpu?: true }
   | { readonly valid: false; readonly reason: string }
 
 /** Only explicitly prepared, checked module objects qualify. A cooperative registration

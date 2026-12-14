@@ -90,6 +90,8 @@ static void check_result(const uint8_t *p, uint32_t kind, uint32_t length) {
   }
   if (kind == WAFFLE_GPU_REPLY_PRESENT) {
     if (status != WAFFLE_GPU_ENUM_STATUS_SUCCESS) fail("present", (int32_t)status);
+    if (gpu_read_u32(p + WAFFLE_GPU_REPLY_PRESENT_TICKET_OFFSET) != WAFFLE_GPU_NO_PRESENT_TICKET)
+      fail("direct-ticket", -28);
     return;
   }
   if (kind != WAFFLE_GPU_REPLY_ERROR_SCOPE) fail("reply-kind", (int32_t)kind);

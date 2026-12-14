@@ -22,6 +22,7 @@ const DEFAULT_BUDGET: SliceBudget = {
   milliseconds: 4,
   now: () => performance.now(),
 }
+const PRESENTED = "presented"
 export interface SliceResult {
   readonly bytes: number
   readonly kind: "yield" | "idle" | "await" | "terminal"
@@ -98,16 +99,17 @@ export class GpuConnection {
     while (bytes < budget.bytes && budget.now() - start < budget.milliseconds) {
       const next = this.#step()
       bytes += next.bytes
-      if (next.kind !== "yield") return { kind: next.kind, bytes }
+      if (next.kind === "yield") continue
+      return { kind: next.kind === PRESENTED ? "yield" : next.kind, bytes }
     }
     return { kind: "yield", bytes }
   }
-  #step(): SliceResult {
+  #step(): SliceResult | { kind: typeof PRESENTED; bytes: number } {
     if (this.replay.busy) {
       const step = this.replay.step()
       if (step.kind !== "progress")
         return { kind: step.kind === "idle" ? "yield" : step.kind, bytes: 0 }
-      return { kind: step.presented ? "await" : "yield", bytes: step.bytes }
+      return { kind: step.presented ? PRESENTED : "yield", bytes: step.bytes }
     }
     const read = this.#reader.read()
     if (read.kind === RingResultKind.readerClosed) return { kind: "terminal", bytes: 0 }

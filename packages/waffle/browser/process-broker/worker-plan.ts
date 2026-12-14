@@ -78,9 +78,10 @@ export class WorkerAdmissions {
     options: WorkerLaunchOptions,
     threaded: ThreadModuleDeclaration | undefined,
   ): WorkerAdmission {
-    return (
-      this.reserved.get(transport) ?? this.admit(transport, executable, laneId, options, threaded)
-    )
+    const reserved = this.reserved.get(transport)
+    if (!reserved) return this.admit(transport, executable, laneId, options, threaded)
+    if (options.graphics) retainGraphicsControls(reserved.ticket, options.graphics)
+    return reserved
   }
 
   /** Rollback owns the ticket until the launcher registers the child for cleanup. */

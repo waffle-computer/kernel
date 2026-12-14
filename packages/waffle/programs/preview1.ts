@@ -1,8 +1,15 @@
+import { WasmImportModule } from "../memory/wasm-format.js"
 import { RuntimeService, serviceWorkerSource, type WorkerSource } from "../browser/worker/source.js"
 import type { GuestLauncher, Runtime } from "../runtime.js"
 
 /** Identifies the broker's built-in Preview 1 request protocol. */
 export const preview1Launch = Symbol("Preview 1 package launch")
+
+export function importsGpu(module: WebAssembly.Module): boolean {
+  return WebAssembly.Module.imports(module).some(
+    (entry) => entry.module === WasmImportModule.RuntimeGpu,
+  )
+}
 
 export const preview1Workers = new WeakMap<Runtime, WorkerSource>()
 

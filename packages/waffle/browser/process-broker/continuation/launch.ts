@@ -233,7 +233,7 @@ class PendingRestore {
       return
     }
     if (data.type === WorkerMessageType.RESTORE_FAILED) {
-      if (data.id === this.key.id) this.fail(data.message, data.errno, true)
+      if (data.id === this.key.id) this.fail(data.message, data.errno, data.marked)
       return
     }
     if (data.type === WorkerMessageType.SHARED_CONTROL_ALLOCATION)

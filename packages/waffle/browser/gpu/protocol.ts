@@ -21,6 +21,8 @@ export type ConnectionState =
       readonly reason: number
     }
 
+export const NO_PRESENT_TICKET = 0
+
 export class GpuProtocolError extends Error {}
 export class GpuResourceError extends Error {}
 export class GpuCallError extends Error {}
