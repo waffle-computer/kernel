@@ -16,6 +16,8 @@ import {
  * its exact grant (all of its bits, or with `anyOf` any one) when the kernel starts the request.
  */
 export interface GrantRequirement {
+  /** Local evidence only. The kernel always checks the grant itself. */
+  readonly generation?: number | undefined
   readonly fd: number
   readonly right: bigint
   readonly anyOf: boolean

@@ -61,6 +61,9 @@ export interface RequestSnapshot {
 }
 
 export interface AttachedLaneState {
+  rootPid?: number | undefined
+  /** Latest incarnation sent for each fd on this attachment only. */
+  readonly sentPipeMaps: Map<number, number>
   readonly descriptors: LaneDescriptors
   readonly view: LaneView
   /** Doorbell / reply-kick MessagePort (present for both guest and authority lanes). */
@@ -228,6 +231,7 @@ export function idleLane(
     park,
     authority,
     descriptors: new LaneDescriptors(view.ctrl),
+    sentPipeMaps: new Map(),
     baseContextKey: contextKey,
     baseGeneration: processGeneration,
     processGeneration,

@@ -34,7 +34,7 @@ export interface OffsetTarget extends CellTarget {
 
 type MappedCell = CursorCell | Int32Array
 
-/** One lazy mapping per open description. Only the kernel gets the shared word. */
+/** One lazy mapping per open description. The kernel can lend a mapped flags word to a pipe view. */
 export class CellRelay {
   private readonly cells = new Map<bigint, Promise<MappedCell | undefined>>()
 

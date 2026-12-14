@@ -6,6 +6,12 @@ import {
   isSharedArrayBuffer,
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
+  NumberConstructor,
+  numberIsInteger,
+  mathMax,
+  mathAbs,
+  atomicsAdd,
+  mathClz32,
   atomicsCompareExchange,
   atomicsExchange,
   atomicsLoad,
@@ -56,6 +62,7 @@ import {
 } from "./pipe/registry.js"
 import {
   HEADER,
+  WRITER_MASK_AT,
   EPOCH_NEEDS_SWEEP,
   LAST_INCARNATION,
   RECLAIMING,
@@ -189,6 +196,13 @@ function awaitHandoff(generation: Int32Array, seen: number): void {
   }
 }
 
+const WRITER_MASK_BITS = 31
+const WRITER_MASK_OVERFLOW = 1 << WRITER_MASK_BITS
+
+function writerIndex(mask: number): number {
+  return WRITER_MASK_BITS - mathClz32(mask & -mask)
+}
+
 /**
  * One pipe's rings, reservations and relay state over its shared buffer: what its endpoints, its
  * controller and every `SharedPipe` view of it read and change.
@@ -198,7 +212,7 @@ export class PipeState {
   readonly handoff: Int32Array
   readonly sequence: BigInt64Array
   readonly selection: BigInt64Array
-  readonly changed: Int32Array
+  private readonly writerMask: Int32Array
   readonly writers: Ring[]
   readonly readers: Ring[]
   readonly capacity: number
@@ -252,7 +266,7 @@ export class PipeState {
     this.control = new Int32ArrayConstructor(this.buffer, 0, 6)
     this.sequence = new BigInt64ArrayConstructor(this.buffer, 24, 1)
     this.selection = new BigInt64ArrayConstructor(this.buffer, 32, 1)
-    this.changed = new Int32ArrayConstructor(this.buffer, 4, 1)
+    this.writerMask = new Int32ArrayConstructor(this.buffer, WRITER_MASK_AT, 1)
     this.handoff = new Int32ArrayConstructor(this.buffer, 40, 1)
     const space = pipeSpace(this.buffer, this.capacity, this.maxWriters, this.maxReaders, () =>
       this.scavenge(),
@@ -331,7 +345,7 @@ export class PipeState {
         reader
           ? this.readerPending(ring)
           : pid &&
-            (pid === RECLAIMING || !this.registry?.isRevoked(Math.abs(pid))) &&
+            (pid === RECLAIMING || !this.registry?.isRevoked(mathAbs(pid))) &&
             (pid < 0 ? !ring.closed : ring.references > 0)
       ) {
         alive = true
@@ -379,8 +393,11 @@ export class PipeState {
     }
   }
   signal(): void {
-    notify(this.changed)
     notify(this.wake)
+  }
+  private signalLifecycle(): void {
+    atomicsAdd(this.control, PipeControl.READER_EPOCH, 1)
+    this.signal()
   }
   readerAlive(ring: Ring): boolean {
     const pid = ring.owner
@@ -398,12 +415,12 @@ export class PipeState {
   }
   /** A reservation or reclaiming slot may still publish a reader after the last close. */
   readerHangup(): boolean {
-    const changed = atomicsLoad(this.changed, 0)
+    const epoch = atomicsLoad(this.control, PipeControl.READER_EPOCH)
     const generation = atomicsLoad(this.control, PipeControl.GENERATION)
     if (ringSome(this.readers, (ring) => this.readerPending(ring))) return false
     if (
       atomicsLoad(this.control, PipeControl.GENERATION) === generation &&
-      atomicsLoad(this.changed, 0) === changed
+      atomicsLoad(this.control, PipeControl.READER_EPOCH) === epoch
     )
       return true
     this.signal()
@@ -412,7 +429,7 @@ export class PipeState {
   private readerPending(ring: Ring): boolean {
     const pid = ring.owner
     if (pid === RECLAIMING) return !ring.abandoned
-    if (pid === 0 || this.registry?.isRevoked(Math.abs(pid))) return false
+    if (pid === 0 || this.registry?.isRevoked(mathAbs(pid))) return false
     return pid < 0 || ring.references > 0
   }
   eof(): boolean {
@@ -434,14 +451,22 @@ export class PipeState {
     return true
   }
   queued(): number {
-    return availableBytes(this.writers)
+    let mask = atomicsLoad(this.writerMask, 0)
+    if (mask & WRITER_MASK_OVERFLOW) return availableBytes(this.writers)
+    let bytes = 0
+    while (mask) {
+      const ring = this.writers[writerIndex(mask)]!
+      if (ring.owner !== RING_UNOWNED) bytes += ring.available
+      mask &= mask - 1
+    }
+    return bytes
   }
   /** Bytes in writer rings, staged by the relay and in delivery rings. Readers must validate
    * the handoff generation because only the supervisor knows when these bytes are moving. */
   relayTotal(): number {
     return (
       this.queued() +
-      Math.max(0, atomicsLoad(this.control, PipeControl.STAGED)) +
+      mathMax(0, atomicsLoad(this.control, PipeControl.STAGED)) +
       availableBytes(this.readers)
     )
   }
@@ -507,12 +532,17 @@ export class PipeState {
     // Exclude tickets issued after the scan begins: otherwise an earlier slot scanned empty
     // could commit A before B starts, but the same scan would incorrectly choose later B.
     const ceiling = atomicsLoad(this.sequence, 0)
+    // A first claim publishes its bit before it can issue a ticket. Sample after the ceiling.
+    let mask = atomicsLoad(this.writerMask, 0)
+    const overflow = mask & WRITER_MASK_OVERFLOW
     let chosen: Ring | undefined,
       chosenRecord: PipeRecord | undefined,
       chosenIndex = 0
-    for (let index = 0; index < this.writers.length; index++) {
+    for (let scan = 0; overflow ? scan < this.writers.length : mask !== 0; scan++) {
+      const index = overflow ? scan : writerIndex(mask)
+      mask &= mask - 1
       const ring = this.writers[index]!
-      if (ring.owner === 0) continue
+      if (ring.owner === RING_UNOWNED) continue
       const record = ring.head()
       if (!record || ticketOrder(record.ticket, ceiling) > 0) continue
       if (chosenRecord && ticketOrder(record.ticket, chosenRecord.ticket) >= 0) continue
@@ -568,7 +598,7 @@ export class PipeState {
     return this.bind(this.reserve(pid, mode), lifetime, flags)
   }
   private checkProcess(pid: number): void {
-    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff || this.closed)
+    if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff || this.closed)
       throw new Error("invalid pipe process")
     if (
       this.registry?.isRevoked(pid) ||
@@ -624,7 +654,7 @@ export class PipeState {
     if (
       reservation.pipeId !== this.id ||
       (reservation.mode !== PipeDirection.READ && reservation.mode !== PipeDirection.WRITE) ||
-      !Number.isInteger(reservation.slot) ||
+      !numberIsInteger(reservation.slot) ||
       reservation.slot < 0 ||
       reservation.slot >= rings.length
     )
@@ -643,7 +673,7 @@ export class PipeState {
       }
     }
     this.settle()
-    this.signal()
+    this.signalLifecycle()
   }
   private dropReference(ring: Ring, mode: PipeDirection): void {
     for (;;) {
@@ -677,7 +707,7 @@ export class PipeState {
         incarnation = own
         break
       }
-      if (owner !== 0 || !this.claimFresh(ring, pid, mode)) continue
+      if (owner !== 0 || !this.claimFresh(ring, pid, mode, slot)) continue
       selected = slot
       break
     }
@@ -714,7 +744,7 @@ export class PipeState {
         if (reader) this.writers[slot]!.bind(reader.owner, RingBindKind.CONSUMED)
       }
       if (mode === PipeDirection.READ) this.bindReader(pid)
-      this.signal()
+      this.signalLifecycle()
       return { pipeId: this.id, pid, mode, slot, incarnation }
     } catch (error) {
       this.releaseSlot(mode, slot, incarnation)
@@ -804,7 +834,7 @@ export class PipeState {
     ring.freezeWriter()
     if (mode === PipeDirection.READ) ring.freezeReader()
     atomicsStore(ring.pid, 0, holder)
-    this.signal()
+    this.signalLifecycle()
   }
   private bindReader(pid: number): void {
     if (ringSome(this.readers, (ring) => ring.owner > 0 && ring.owner !== pid)) this.switchToRelay()
@@ -830,11 +860,14 @@ export class PipeState {
       if (atomicsCompareExchange(ring.refs, 0, refs, refs + 1) === refs) return
     }
   }
-  private claimFresh(ring: Ring, pid: number, mode: PipeDirection): boolean {
+  private claimFresh(ring: Ring, pid: number, mode: PipeDirection, slot: number): boolean {
     const reservation = ring.beginReservation(this.reservationOwner, pid)
     if (reservation === undefined) return false
     try {
       if (atomicsCompareExchange(ring.pid, 0, RING_UNOWNED, -pid) !== RING_UNOWNED) return false
+      // Never clear a bit. A closed or reclaimed writer may still have committed records.
+      if (mode === PipeDirection.WRITE)
+        atomicsOr(this.writerMask, 0, slot < WRITER_MASK_BITS ? 1 << slot : WRITER_MASK_OVERFLOW)
       this.occupy(ring, pid, mode)
       return true
     } catch (error) {
@@ -870,7 +903,7 @@ export class PipeState {
     if (atomicsCompareExchange(ring.pid, 0, owner, RECLAIMING) !== owner) return false
     if (!ring.advance(incarnation)) {
       atomicsStore(ring.pid, 0, owner)
-      this.signal()
+      this.signalLifecycle()
       return false
     }
     return true
@@ -920,12 +953,12 @@ export class PipeState {
     if (mode === PipeDirection.READ) ring.freezeReader()
     atomicsStore(ring.refs, 0, RingRefs.FROZEN)
     atomicsStore(ring.pid, 0, pid)
-    this.signal()
+    this.signalLifecycle()
   }
   private revokeRing(ring: Ring, pid: number, readers: boolean): void {
     const { mode: section } = ring.enterCurrent(this.reservationOwner)
     try {
-      if (Math.abs(ring.owner) !== pid || ring.references < 0) return
+      if (mathAbs(ring.owner) !== pid || ring.references < 0) return
       ring.freezeWriter()
       if (readers) {
         ring.freezeReader()
@@ -946,7 +979,7 @@ export class PipeState {
       revokeRings(this.writers, false)
       revokeRings(this.readers, true)
     }
-    this.signal()
+    this.signalLifecycle()
   }
   /** Physical exit can precede or follow PID revocation. A live sibling may still write. */
   acknowledgeWorkerStopped(deadImageId: number): boolean {
@@ -1020,14 +1053,14 @@ export class PipeState {
     const writers = ringReduce(
       this.writers,
       0,
-      (count, ring) => count + Number(ring.recoverReservation(owner, false)),
+      (count, ring) => count + NumberConstructor(ring.recoverReservation(owner, false)),
     )
     const readers = ringReduce(
       this.readers,
       0,
-      (count, ring) => count + Number(ring.recoverReservation(owner, true)),
+      (count, ring) => count + NumberConstructor(ring.recoverReservation(owner, true)),
     )
-    if (writers || readers) this.signal()
+    if (writers || readers) this.signalLifecycle()
   }
 }
 
@@ -1311,7 +1344,7 @@ export class PipeController {
       const maxWriters = options.maxWriters ?? 16,
         maxReaders = options.maxReaders ?? 16
       if (
-        !Number.isInteger(capacity) ||
+        !numberIsInteger(capacity) ||
         capacity < 8 ||
         capacity > 1 << 24 ||
         (capacity & (capacity - 1)) !== 0
@@ -1319,14 +1352,7 @@ export class PipeController {
         throw new RangeError("pipe capacity must be a power of two between 8 and 16777216")
       if (!validLimit(maxWriters) || !validLimit(maxReaders))
         throw new RangeError("invalid pipe process limit")
-      const wake =
-        options.registry?.wake ??
-        options.wake ??
-        (options.allocateShared
-          ? new Int32ArrayConstructor(
-              options.allocateShared(Int32ArrayConstructor.BYTES_PER_ELEMENT),
-            )
-          : defaultPipeWake())
+      const wake = options.registry?.wake ?? options.wake ?? defaultPipeWake(options.allocateShared)
       if (!isSharedArrayBuffer(typedArrayBuffer(wake)) || typedArrayLength(wake) !== 1)
         throw new TypeError("pipe wake must be one shared int32")
       const buffer = (options.allocateShared ?? allocatePipeBuffer)(
@@ -1436,7 +1462,7 @@ export class PipeController {
     void this.serviceRelay()
   }
   private async serviceRelay(): Promise<void> {
-    const signal = this.state.registry ? this.state.wake : this.state.changed
+    const signal = this.state.wake
     while (!this.stopped && !this.closed) {
       const observed = atomicsLoad(signal, 0)
       this.pumpRelay()
@@ -1494,10 +1520,10 @@ export function attachPipeEndpoint(
     options.interrupted,
   )
   const limit = handle.mode === PipeDirection.WRITE ? state.maxWriters : state.maxReaders
-  if (!Number.isInteger(handle.slot) || handle.slot < 0 || handle.slot >= limit)
+  if (!numberIsInteger(handle.slot) || handle.slot < 0 || handle.slot >= limit)
     throw new RangeError("invalid pipe slot")
   if (
-    !Number.isInteger(handle.incarnation) ||
+    !numberIsInteger(handle.incarnation) ||
     handle.incarnation < 0 ||
     handle.incarnation > LAST_INCARNATION
   )

@@ -50,6 +50,8 @@ import {
   bindFailure,
   bindingHandle,
   descriptorHandle,
+  descriptorKernelFd,
+  descriptorSlotIncarnation,
   grantWithinBinding,
   isPipeEnd,
   isCharacterDevice,
@@ -227,30 +229,12 @@ export interface DescriptorRights {
   /** Close-on-exec: spawn and exec drop a binding whose parent descriptor has it set. */
   cloexec?: boolean
 }
-/** Return the kernel fd bound to `entry` by its owning `DescriptorTable`, if any. */
-export function descriptorKernelFd(entry: Descriptor): number | undefined {
-  const fd = ownValue(entry, "kernelFd")
-  return typeof fd === "number" ? fd : undefined
-}
 /** Whether `entry` is a socket the network kernel serves, rather than a host-relayed stream. */
 export function isKernelSocket(entry: Descriptor): boolean {
   return entry.resource.kind === "socket" && entry.resource.kernelHandle !== undefined
 }
-/** Return the cached kernel slot access mask for `entry`, if any. */
-export function descriptorSlotAccess(entry: Descriptor): number | undefined {
-  const access = ownValue(entry, "slotAccess")
-  return typeof access === "number" ? access : undefined
-}
-/** Return the cached kernel slot incarnation for `entry`, if any. */
-export function descriptorSlotIncarnation(entry: Descriptor): number | undefined {
-  const inc = ownValue(entry, "slotIncarnation")
-  return typeof inc === "number" ? inc : undefined
-}
-/** Return the cached kernel description id (`descId`) for `entry`, if any. */
-export function descriptorSlotDescId(entry: Descriptor): number | undefined {
-  const descId = ownValue(entry, "slotDescId")
-  return typeof descId === "number" ? descId : undefined
-}
+export { descriptorKernelFd, descriptorSlotIncarnation }
+export { descriptorSlotAccess, descriptorSlotDescId } from "./descriptor-binding.js"
 let nextTableId = 1
 /** Successful runtime_proc fd results must also be nonnegative WASM i32 values. */
 export const MAX_DESCRIPTOR = 0x7fffffff
@@ -1014,12 +998,16 @@ export class DescriptorTable {
   withGrantRights<T>(checks: readonly DescriptorRightCheck[], run: () => T): T {
     const control = this.#control
     if (!control) return run()
-    let kernelChecks: readonly GrantRightCheck[] = []
+    const kernelChecks: GrantRightCheck[] = []
     for (let i = 0; i < checks.length; i++) {
       const { entry, right, anyOf } = checks[i]!
       const handle = resourceHandle(entry.resource)
-      if (handle === undefined || descriptorKernelFd(entry) === undefined) continue
-      kernelChecks = kernelChecks.concat({ handle, right, anyOf })
+      const fd = descriptorKernelFd(entry)
+      if (handle === undefined || fd === undefined) continue
+      // A Phase 1 fork borrows the parent's table and rings under a different pid.
+      const binding = mapGet(this.entries, fd)
+      const generation = binding === entry && !this.inForkChild ? binding.slotGen : undefined
+      arrayAppend(kernelChecks, { handle, right, anyOf, generation })
     }
     return kernelChecks.length === 0 ? run() : control.withGrantRights(kernelChecks, run)
   }

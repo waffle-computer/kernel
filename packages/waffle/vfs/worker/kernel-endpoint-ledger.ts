@@ -14,6 +14,11 @@ export class KernelEndpointLedger {
 
   constructor(private readonly server: KernelEndpointServer) {}
 
+  /** Only the page can associate a filesystem context with a live process root. */
+  rootOf(contextKey: number): number | undefined {
+    return this.stopped ? undefined : this.server.rootOf?.(contextKey)
+  }
+
   /** What the kernel is served through. */
   serving(): KernelEndpointServer {
     const server = this.server
@@ -40,7 +45,7 @@ export class KernelEndpointLedger {
     return this.pipes.size
   }
 
-  private async mapped(pipeId: string, installer: number): Promise<KernelPipe | undefined> {
+  private async mapped(pipeId: string, installer: number): ReturnType<KernelEndpointServer["map"]> {
     if (this.stopped) return undefined
     const handle = await this.server.map(pipeId, installer)
     if (!handle) return undefined

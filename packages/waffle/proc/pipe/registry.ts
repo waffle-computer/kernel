@@ -2,6 +2,11 @@ import {
   isSharedArrayBuffer,
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
+  BigIntConstructor,
+  NumberConstructor,
+  numberIsInteger,
+  mathMin,
+  mathMax,
   atomicsAdd,
   atomicsCompareExchange,
   atomicsLoad,
@@ -30,10 +35,10 @@ const OWNER_REVOKED = 1n << 31n
 /** Owner-table word of a slot no process occupies. */
 const NO_OWNER = 0n
 function registryPid(value: bigint): number {
-  return Number(value >> 32n)
+  return NumberConstructor(value >> 32n)
 }
 function registryOwner(pid: number): bigint {
-  return BigInt(pid) << 32n
+  return BigIntConstructor(pid) << 32n
 }
 // A cell's epoch word holds its reuse tag (bits 16 to 30) and its hold count (bits 0 to 15).
 // A cell reference is (tag << 16) | index, so a reference names one incarnation of a cell.
@@ -112,9 +117,9 @@ export class PipePublicationRegistry {
     this.maxCells = attached
       ? (sharedArrayBufferMaxByteLength(attached.buffer) - this.cellBase) / CELL_BYTES
       : (options.maxCells ?? MAX_CELLS)
-    if (!Number.isInteger(this.maxCells) || this.maxCells <= 0 || this.maxCells > MAX_CELLS)
+    if (!numberIsInteger(this.maxCells) || this.maxCells <= 0 || this.maxCells > MAX_CELLS)
       throw new RangeError("invalid pipe registry cell limit")
-    const initialCells = Math.min(processCapacity * cellsPerProcess, this.maxCells)
+    const initialCells = mathMin(processCapacity * cellsPerProcess, this.maxCells)
     const bytes = this.cellBase + initialCells * CELL_BYTES
     const maximum = this.cellBase + this.maxCells * CELL_BYTES
     const buffer =
@@ -145,7 +150,7 @@ export class PipePublicationRegistry {
     return pids
   }
   private process(pid: number): { slot: number; value: bigint } | undefined {
-    if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff)
+    if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff)
       throw new Error("invalid registry process")
     // Collection leaves holes. An empty earlier probe does not end a lookup.
     for (let probe = 0; probe < typedArrayLength(this.owners); probe++) {
@@ -219,9 +224,9 @@ export class PipePublicationRegistry {
     const buffer = this.data.buffer
     const needed = this.cellBase + (index + 1) * CELL_BYTES
     if (sharedArrayBufferByteLength(buffer) >= needed) return
-    const target = Math.min(
+    const target = mathMin(
       sharedArrayBufferMaxByteLength(buffer),
-      Math.max(needed, sharedArrayBufferByteLength(buffer) * 2),
+      mathMax(needed, sharedArrayBufferByteLength(buffer) * 2),
     )
     try {
       sharedArrayBufferGrow(buffer, target)
@@ -293,7 +298,7 @@ export class PipePublicationRegistry {
     const offset =
       this.cellBase + index * CELL_BYTES + CellWord.Cursor * Int32ArrayConstructor.BYTES_PER_ELEMENT
     if (
-      !Number.isInteger(ref) ||
+      !numberIsInteger(ref) ||
       ref < 0 ||
       index >= atomicsLoad(this.allocated, 0) ||
       offset + BigInt64ArrayConstructor.BYTES_PER_ELEMENT >

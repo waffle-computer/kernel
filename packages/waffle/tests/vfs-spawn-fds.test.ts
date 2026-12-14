@@ -2,7 +2,6 @@ import { FD_FLAG_CLOEXEC } from "../vfs/fcntl-fd-flags.js"
 import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { DeviceEndpoint } from "../core/slot-kind.js"
 import { SyntheticFile, syntheticFileCode } from "../core/synthetic-files.js"
-import type { ExecSnapshot } from "../vfs/kernel/exec-successor.js"
 import { RIGHT_FD_READ, RIGHT_PATH_OPEN } from "../core/rights.js"
 import { afterEach, expect, test } from "bun:test"
 import { encodeBytePath } from "../vfs/bytes.js"
@@ -29,7 +28,7 @@ import {
 } from "../vfs/transport/lane-layout.js"
 import { ROOT_CALLER, type CallerContext } from "../vfs/types.js"
 import { procRows } from "./fixtures/proc-rows.js"
-import type { Entry, KernelWorkerResponse } from "../vfs/worker/protocol.js"
+import type { Entry, KernelWorkerResponse, PopulatedExec } from "../vfs/worker/protocol.js"
 import { procfsKernelHost, type KernelRequestBody } from "./helpers/procfs-kernel.js"
 
 const PARENT = 10
@@ -105,7 +104,7 @@ async function populate(k: Awaited<ReturnType<typeof kernel>>) {
     parentCaller: CALLER,
   })
   expect(attached.ok).toBe(true)
-  expect((await k.call({ type: "populateExec", contextKey: CHILD })).ok).toBe(true)
+  expect((await k.call({ type: "populateExec", contextKey: CHILD, laneId: 45 })).ok).toBe(true)
 }
 
 test("exec reserves a pending record and clones listed fds only at populate", async () => {
@@ -163,7 +162,9 @@ test("exact exec compacts the live preopen, preserves its grant and consumes the
   expect(child.fds.require(3).grant).toEqual(grant)
   expect(child.fds.require(4).ofd).toBe(parent.fds.require(file).ofd)
   expect(child.fds.get(5)).toBeUndefined()
-  expect(errno(await k.call({ type: "populateExec", contextKey: CHILD }))).toBe(Errno.ESRCH)
+  expect(errno(await k.call({ type: "populateExec", contextKey: CHILD, laneId: 45 }))).toBe(
+    Errno.ESRCH,
+  )
 })
 
 test("exact exec snapshots terminal and device ends opened after its reservation by description", async () => {
@@ -201,9 +202,9 @@ test("exact exec snapshots terminal and device ends opened after its reservation
     parentCaller: CALLER,
   })
   expect(attached.ok).toBe(true)
-  const populated = await k.call({ type: "populateExec", contextKey: CHILD })
+  const populated = await k.call({ type: "populateExec", contextKey: CHILD, laneId: 46 })
   if (!populated.ok) throw new Error(populated.message)
-  const slots = (populated.result as ExecSnapshot).slots
+  const slots = (populated.result as PopulatedExec).snapshot!.slots
   expect(slots.map(({ fd }) => fd)).toEqual([slave, alias, opened, file])
   const [first, second, third, fourth] = slots.map(({ resource }) => resource)
   expect(first).toEqual({ ...terminal, description: 0 })

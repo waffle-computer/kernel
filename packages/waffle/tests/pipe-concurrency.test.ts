@@ -8,6 +8,7 @@ import {
   attachPipeEndpoint,
   type PipeEndpoint,
 } from "../proc/pipes.js"
+import { SharedPipe } from "../proc/pipe/shared-pipe.js"
 import { PipeRealm } from "./fixtures/pipe-interleave.ts"
 import { workerMessage } from "./fixtures/worker-message.js"
 
@@ -60,21 +61,36 @@ test("a sibling terminated without an exit observer keeps the producer quarantin
   }
 })
 
-test("a tracked producer waiting for a sibling's non-write section wakes on its last leave", () => {
-  const { writer, ring } = fixture()
-  const other = attachPipeEndpoint(tracked(writer))
-  const image = new PipeState(tracked(writer)).reservationOwner
-  const first = ring.enterCurrent(image)
-  const second = ring.enterCurrent(image)
-  expect(first.mode).toBe(Section.OWNER)
-  expect(other.tryWrite([Uint8Array.of(1)])).toBe(-PipeErrno.AGAIN)
-  const before = Atomics.load(writer.notification, 0)
-  ring.leave(second.mode)
-  expect(Atomics.load(writer.notification, 0)).toBe(before)
-  ring.leave(first.mode)
-  expect(Atomics.load(writer.notification, 0)).not.toBe(before)
-  expect(other.tryWrite([Uint8Array.of(2)])).toBe(1)
-})
+function mappedWriter(pipe: PipeController, writer: PipeEndpoint) {
+  const shared = new SharedPipe(pipe.sharedHandle(), {
+    bootstrapClaim: tracked(writer).bootstrapClaim,
+  })
+  return shared.view({
+    pipeId: shared.id,
+    pid: writer.pid,
+    mode: writer.mode,
+    slot: writer.slot,
+    incarnation: writer.incarnation,
+  })
+}
+
+for (const mapped of [false, true]) {
+  test(`a tracked writer waits for another image's last section (mapped=${mapped})`, () => {
+    const { writer, ring, pipe } = fixture()
+    const other = mapped ? mappedWriter(pipe, writer) : attachPipeEndpoint(tracked(writer))
+    const image = new PipeState(tracked(writer)).reservationOwner
+    const first = ring.enterCurrent(image)
+    const second = ring.enterCurrent(image)
+    expect(first.mode).toBe(Section.OWNER)
+    expect(other.tryWrite([Uint8Array.of(1)])).toBe(-PipeErrno.AGAIN)
+    const before = Atomics.load(writer.notification, 0)
+    ring.leave(second.mode)
+    expect(Atomics.load(writer.notification, 0)).toBe(before)
+    ring.leave(first.mode)
+    expect(Atomics.load(writer.notification, 0)).not.toBe(before)
+    expect(other.tryWrite([Uint8Array.of(2)])).toBe(1)
+  })
+}
 
 test("a stopped non-writer cannot release an untracked producer or its waiters", () => {
   const { pipe, writer, ring } = fixture()

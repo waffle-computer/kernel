@@ -19,6 +19,7 @@ import {
   TEST_CAP_MS,
   tryReadA,
   withRelayLanes,
+  warmPipe,
   writeText,
   type RelayLanes,
 } from "./fixtures/relay-lanes.js"
@@ -188,14 +189,19 @@ pipeTest(
     })
     expect(readText(a, read, 1)).toEqual({ errno: SUCCESS, text: "b" })
     expect(aRequests).toEqual([])
-    expect(cellRequests).toEqual([])
+    // Both first requests offer the mapping and its shared status cell. The port and
+    // test messages use different channels, so wait for an actual cache hit.
+    await eventually(() => cellRequests.length, 2)
+    expect(cellRequests).toEqual(postedCells)
+    await warmPipe(lanes, read)
+    const before = Atomics.load(control, RelayControl.ENDPOINT_IO)
     expect(await b.run(RelayLaneOp.READ, read, { count: 1 })).toEqual({ errno: EAGAIN, text: "" })
-    expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(3)
+    expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(before)
     expect(Atomics.load(control, RelayControl.FCNTL_FD)).toBe(0)
     await expectFlags(lanes, read, FDFLAG_NONBLOCK)
     expect(await b.run(RelayLaneOp.SET_FLAGS, read, { fdflags: 0 })).toBe(SUCCESS)
     expect(Atomics.load(control, RelayControl.FCNTL_FD)).toBe(2)
-    expect(cellRequests).toEqual([postedCells[0]!])
+    expect(cellRequests).toEqual(postedCells)
   },
 )
 

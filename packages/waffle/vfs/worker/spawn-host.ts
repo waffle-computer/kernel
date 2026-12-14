@@ -9,7 +9,7 @@ import type { AuthorityRequest } from "../transport/authority-lane.js"
 import type { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import type { LaneSupervisor } from "../transport/supervisor.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
-import { KernelRequestType, type KernelWorkerRequest } from "./protocol.js"
+import { KernelRequestType, type KernelWorkerRequest, type SpawnedLaneReply } from "./protocol.js"
 
 type SpawnRequest =
   | AuthorityRequest
@@ -86,8 +86,14 @@ export class SpawnHost {
     switch (req.type) {
       case KernelRequestType.RESERVE_EXEC:
         return table.reserveExec(req.sourceContextKey, req.childContextKey, req, tag, req.image)
-      case KernelRequestType.POPULATE_EXEC:
-        return table.populateExec(req.contextKey)
+      case KernelRequestType.POPULATE_EXEC: {
+        const snapshot = await table.populateExec(req.contextKey)
+        const initialPipeMaps = await this.kernel.dispatcher.initialPipeMaps(
+          req.laneId,
+          req.contextKey,
+        )
+        return { snapshot, initialPipeMaps }
+      }
       case "spawnFds":
         return table.spawnProcess(
           req.sourceContextKey,
@@ -271,7 +277,7 @@ export class SpawnHost {
   /** On refusal the lane registration and its doorbell are released; nothing stays attached. */
   private async attach(
     req: Extract<SpawnRequest, { type: typeof KernelRequestType.ATTACH_SPAWNED_LANE }>,
-  ): Promise<{ readonly stagedCwd: string | null } | undefined> {
+  ): Promise<SpawnedLaneReply> {
     const { supervisor, processTable, dispatcher } = this.kernel
     // Retire any fork child context idempotently before hydrating or refusing the successor (I7).
     if (req.retiresChildContextKey !== undefined) {
@@ -303,6 +309,7 @@ export class SpawnHost {
       }
       await dispatcher.attachLaneSettled(admitted.view, req.doorbellPort, {
         caller: proc.caller,
+        rootPid: req.rootPid,
         generation: req.generation,
         ...(req.slotTable ? { slotTable: req.slotTable } : {}),
         ...(req.park ? { park: req.park } : {}),
@@ -310,7 +317,11 @@ export class SpawnHost {
       proc.pendingPort = undefined
       if (req.mode === "adopt") this.attaches.adopted++
       else this.attaches.created++
-      return stagedCwd === undefined ? undefined : { stagedCwd }
+      const initialPipeMaps =
+        req.mode === "adopt" && !proc.exec
+          ? await dispatcher.initialPipeMaps(req.laneId, req.contextKey)
+          : undefined
+      return { stagedCwd, initialPipeMaps }
     } catch (err) {
       supervisor.releaseLane(req.laneId)
       req.doorbellPort.close()

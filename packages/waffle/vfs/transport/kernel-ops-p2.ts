@@ -1,4 +1,5 @@
-import { pipeFlags, type EndpointRelayServer } from "./kernel-ops-relay.js"
+import type { EndpointRelayServer } from "./kernel-ops-relay.js"
+import { pipeFlags } from "./kernel-pipe-maps.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS } from "../../core/rights.js"
 import type { VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"

@@ -61,6 +61,10 @@ export function closePort(receiver: MessagePort): void {
   apply(nativePortClose!, receiver, [])
 }
 
+export const mathClz32 = Math.clz32
+export const mathCeil = Math.ceil
+export const mathAbs = Math.abs
+export { min as mathMin, max as mathMax }
 export const atomicsOr = Atomics.or
 export type WaitAsyncResult =
   | { async: false; value: string }

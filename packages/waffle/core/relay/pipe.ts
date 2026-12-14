@@ -27,9 +27,8 @@ export interface RelayedPipeWait {
 const FOREIGN_WAKE_RECHECK_MS = 10
 
 /**
- * Install the pipe-end materializer of a lane that cannot map the pipe rings its process holds
- * (a thread in its own realm): an adopted pipe end whose ring the kernel holds is served through
- * `relay`, and blocks under `wait` as a local pipe end does.
+ * Materialize the table's adopted pipe ends. A mapped end can complete locally.
+ * A blocking transfer uses the lane's kernel borrow and sleeps on the directory wake.
  */
 export function installRelayedPipes(
   table: DescriptorTable,
@@ -40,9 +39,9 @@ export function installRelayedPipes(
 }
 
 /**
- * Only the kernel reaches the ring, so spawn and exec carry the end by its slot
- * (`markSlotRelayedEndpoint`). A plain pipe end's child holds a ring reference of its own; a FIFO
- * end's shares the description's reservation.
+ * Spawn and exec carry the end by its slot, even when a lane has a direct view.
+ * A child holds its own ring reference for an anonymous pipe. A FIFO keeps the
+ * reservation on the shared description.
  */
 function relayedPipe(
   slot: AdoptedSlot,
@@ -57,11 +56,8 @@ function relayedPipe(
 }
 
 /**
- * One binding's view of a pipe end whose ring another realm maps, served by the kernel. Each
- * binding, a dup's included, has its own view on its own slot (`withHandle`), and every transfer
- * names that slot, so the kernel authorizes it against the grant of the descriptor the guest
- * named. Only a transfer that would block consults the holder's status word. The reply tells the
- * caller whether to wait, so ordinary transfers need no separate flag query.
+ * Each duplicate names its own slot and grant. Only a transfer that would block
+ * needs the holder's status word.
  */
 class RelayedPipe implements Stream {
   readonly kind = "pipe" as const
@@ -115,6 +111,8 @@ class RelayedPipe implements Stream {
       if (!slot) return -EBADF
       const result = transfer(slot)
       if (result !== undefined) return result
+      // Only ENDPOINT_IO asks us to sleep. CallScope keeps this call on the kernel's
+      // borrowed description until it returns, even if another lane replaces the fd.
       if (this.wait.interrupted()) return -EINTR
       if (this.directoryWake) atomicsWait(this.wait.wake, 0, observed)
       else atomicsWait(this.wait.wake, 0, observed, FOREIGN_WAKE_RECHECK_MS)

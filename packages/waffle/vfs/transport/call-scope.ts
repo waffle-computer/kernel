@@ -43,6 +43,16 @@ export class CallScope {
     return this.#requirements.length > 0
   }
 
+  /** Once the kernel has authorized a blocking call, all retries use its borrowed entry. */
+  validatedSlotGeneration(fd: number, right: bigint): number | undefined {
+    if (this.#published) return undefined
+    for (let i = 0; i < this.#requirements.length; i++) {
+      const check = this.#requirements[i]!
+      if (check.fd === fd && check.right === right && !check.anyOf) return check.generation
+    }
+    return undefined
+  }
+
   holds(fd: number): boolean {
     for (let i = 0; i < this.#requirements.length; i++) {
       if (this.#requirements[i]!.fd === fd) return true

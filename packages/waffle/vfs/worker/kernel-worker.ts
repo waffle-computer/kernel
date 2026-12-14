@@ -290,6 +290,7 @@ export class VfsKernelWorkerHost {
   /** `ENDPOINT_IO`'s server: each part loads on the first operation that reaches it. */
   private readonly endpointRelay: EndpointRelayServer = {
     flags: async (target) => (await this.cells.server()).flags(target),
+    mappedHandle: async (user) => (await this.endpointHolds.server()).mappedHandle(user),
     serve: async (target, op, request, arg, reply) => {
       if (target.kind === RelayTargetKind.CURSOR) {
         return (await this.cells.server()).serve(target, op, request, arg)
@@ -588,6 +589,7 @@ export class VfsKernelWorkerHost {
             caller,
             generation: req.generation,
             creator: req.creator,
+            rootPid: req.rootPid,
             ...(req.slotTable ? { slotTable: req.slotTable } : {}),
             ...(req.park ? { park: req.park } : {}),
           }

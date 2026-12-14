@@ -39,6 +39,7 @@ import {
 } from "./dispatcher-state.js"
 import { ExecutionActivity } from "./execution-activity.js"
 import { createPhase2HostAdapter, dispatchPhase2Op } from "./kernel-ops-p2.js"
+import { launchPipeMaps } from "./kernel-pipe-maps.js"
 import { serveEndpointIo, type EndpointRelayServer } from "./kernel-ops-relay.js"
 import { encodeSlotDescription } from "./slot-description.js"
 import { dispatchPhase3Op } from "./kernel-ops-p3.js"
@@ -124,6 +125,7 @@ export interface KernelDispatcherOptions {
 }
 
 export interface AttachLaneOptions {
+  readonly rootPid?: number | undefined
   readonly creator?: CreatorLane | undefined
   /** Kernel-owned authenticated caller credentials (including supplementary groups). */
   readonly caller?: CallerContext
@@ -336,6 +338,7 @@ export class VfsKernelDispatcher {
       attachGeneration,
       park,
     )
+    state.rootPid = options.rootPid
     state.comm = comm
     const retiring = this.retiring.get(view.laneId)
     if (!retiring) {
@@ -706,6 +709,7 @@ export class VfsKernelDispatcher {
       this.trackRetiringTask(state.view.laneId, state.activeTask)
     }
     state.detached = true
+    state.sentPipeMaps.clear()
     if (!state.active) state.descriptors.release()
     state.stages?.close()
     if (this.attached.get(state.view.laneId) === state) this.attached.delete(state.view.laneId)
@@ -971,8 +975,12 @@ export class VfsKernelDispatcher {
         return this.handleFlock(state, req, signal)
       case VfsOpcode.READ_FILE_FUSED:
         return this.handleReadFileFused(state, req, signal)
-      case VfsOpcode.ENDPOINT_IO:
-        return this.handleEndpointIo(state, req)
+      case VfsOpcode.ENDPOINT_IO: {
+        const proc = this.processTable.requireProcess(state.activeContextKey)
+        const reply = await serveEndpointIo(proc, this.relayEndpoints, req, state)
+        this.finishOk(state, reply.res, reply.replyBytes, reply.replyFlags)
+        return
+      }
       default: {
         const host = createPhase2HostAdapter(
           state.view,
@@ -1036,17 +1044,12 @@ export class VfsKernelDispatcher {
     this.finishReleasing(state, 0n, 0, release ? [release] : [])
   }
 
-  private async handleEndpointIo(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const fds = this.processTable.requireProcess(state.activeContextKey).fds
-    const reply = await serveEndpointIo(
-      fds,
-      this.relayEndpoints,
-      req,
-      req.payload,
-      state.view.payload,
-      state.descriptors,
-    )
-    this.finishOk(state, reply.res, reply.replyBytes, reply.replyFlags)
+  /** Resolve the final staged slots while the page still owns the unposted doorbell. */
+  async initialPipeMaps(laneId: number, contextKey: ContextKey) {
+    const state = this.attached.get(laneId)
+    if (!state || state.activeContextKey !== contextKey || state.rootPid === undefined) return
+    const proc = this.processTable.requireProcess(contextKey)
+    return launchPipeMaps(state, proc, this.relayEndpoints)
   }
 
   private async handleDup(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {

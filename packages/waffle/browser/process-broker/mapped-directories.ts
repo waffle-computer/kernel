@@ -201,6 +201,7 @@ export function kernelEndpointServer(
   report: (error: unknown) => void,
 ): KernelEndpointServer {
   return {
+    rootOf,
     create(opener) {
       const rootPid = rootOf(opener)
       if (rootPid === undefined) return undefined
@@ -209,14 +210,15 @@ export function kernelEndpointServer(
     async map(pipeId, installer) {
       const handle = await pipes.sharedHandle(pipeId, installer)
       if (!handle) return undefined
+      const rootPid = pipes.rootOf(pipeId)
       // A map that cannot be charged is still served: refusing it would leak the ring reference
       // the kernel maps the pipe to release.
       try {
-        ledger.mapped(pipeId, pipes.rootOf(pipeId))
+        ledger.mapped(pipeId, rootPid)
       } catch (error) {
         report(error)
       }
-      return handle
+      return { ...handle, rootPid }
     },
     unmap(pipeId) {
       fifoPipes.releaseKernelPipe(pipeId)

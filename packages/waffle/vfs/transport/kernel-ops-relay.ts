@@ -1,8 +1,11 @@
 import { EAGAIN } from "../../core/control/errno.js"
 import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
-import type { DescriptionCellBinding } from "../kernel/endpoint-resource.js"
+import type { AttachedLaneState, RequestSnapshot } from "./dispatcher-state.js"
+import { offerPipeMap, pipeFlags } from "./kernel-pipe-maps.js"
+import type { FsContext } from "../kernel/process-table.js"
+import type { ServedPipe } from "../worker/protocol.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import type { CanonicalOfd, DescriptorBorrow, ProcessFdTable } from "../kernel/ofd.js"
+import type { CanonicalOfd, ProcessFdEntry, ProcessFdTable } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
 import {
   RIGHT_FD_READ,
@@ -36,6 +39,7 @@ type RelayTarget =
 
 /** The kernel's endpoint relay, each part loaded on its first use. */
 export interface EndpointRelayServer {
+  mappedHandle(user: bigint): Promise<ServedPipe | undefined>
   flags(target: CellTarget): Promise<Int32Array>
   /** One operation on `target`: `arg` is the request's `arg1`. */
   serve(
@@ -45,19 +49,6 @@ export interface EndpointRelayServer {
     arg: bigint,
     reply: Uint8Array,
   ): Promise<RelayReply>
-}
-
-export function pipeFlags(
-  server: EndpointRelayServer,
-  ofd: CanonicalOfd,
-  flags: DescriptionCellBinding,
-) {
-  return server.flags({
-    cellId: flags.id,
-    installer: flags.installer,
-    descriptionId: ofd.id,
-    open: () => !ofd.isClosed,
-  })
 }
 
 /** The WASI right an `ENDPOINT_IO` operation needs in the caller's slot grant. */
@@ -83,17 +74,18 @@ interface EndpointIoRequest {
 }
 
 /**
- * Serve `ENDPOINT_IO` for a lane of the process `fds` belongs to: one operation on the endpoint the
- * caller's slot `fd` binds at `incarnation`, authorized by that slot's exact grant.
+ * Authorize ENDPOINT_IO against the exact grant of the slot the caller named at entry.
  */
 export async function serveEndpointIo(
-  fds: ProcessFdTable,
+  proc: FsContext,
   relay: (() => Promise<EndpointRelayServer>) | undefined,
-  request: EndpointIoRequest,
-  payload: Uint8Array,
-  reply: Uint8Array,
-  call: DescriptorBorrow,
+  request: RequestSnapshot,
+  state: AttachedLaneState,
 ): Promise<RelayReply> {
+  const { payload } = request
+  const reply = state.view.payload
+  const fds = proc.fds
+  const call = state.descriptors
   const fd = Number(BigInt.asUintN(32, request.arg0))
   const incarnation = Number(BigInt.asUintN(32, request.arg2))
   const access = relayRight(request.flags)
@@ -107,8 +99,7 @@ export async function serveEndpointIo(
   if (cursor) return serveCursorIo(cursor, relay, request, payload, reply)
   const fifo = fds.heldFifo(entry.ofd)
   if (fifo) return serveFifoIo(fifo, relay, request, payload, reply)
-  const held = fds.heldRing(entry.ofd)
-  return servePipeIo(held, relay, request, payload, reply)
+  return servePipeIo({ proc, state, entry }, relay, request, payload, reply)
 }
 
 /** A synthetic file's offset holds no reference to release, so its operations pin nothing. */
@@ -137,12 +128,14 @@ async function serveCursorIo(
  * the release to the kernel until the transfer is done (T-I8).
  */
 async function servePipeIo(
-  held: ReturnType<ProcessFdTable["heldRing"]>,
+  lane: { proc: FsContext; state: AttachedLaneState; entry: ProcessFdEntry },
   relay: (() => Promise<EndpointRelayServer>) | undefined,
   request: EndpointIoRequest,
   payload: Uint8Array,
   reply: Uint8Array,
 ): Promise<RelayReply> {
+  const { proc, state, entry } = lane
+  const held = proc.fds.heldRing(entry.ofd)
   const resource = held?.ofd.resource
   if (!held || !relay || resource?.kind !== OfdResourceKind.PIPE_END) throw unrelayed()
   const target = {
@@ -156,6 +149,7 @@ async function servePipeIo(
   try {
     const server = await relay()
     const result = await server.serve(target, request.flags, payload, request.arg1, reply)
+    offerPipeMap(state, proc, entry, held, server)
     if (result.res !== WOULD_BLOCK || !resource.flags || (request.arg2 & ENDPOINT_TRY) !== 0n)
       return result
     const flags = await pipeFlags(server, held.ofd, resource.flags)
