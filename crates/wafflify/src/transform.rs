@@ -1084,7 +1084,7 @@ pub(crate) fn transform_before(
         .ok_or(TransformError::NoSuspend)? as u32;
     let facts = facts(bytes)?;
     let closure = Closure::compute(&module, suspend, Refinement::Canonical);
-    let threaded = crate::threaded::admit(bytes, &mut module, &closure, profile);
+    let threaded = crate::threaded::admit(&mut module, &closure);
     let mut admission = core::mem::take(&mut module.admission);
     let levers = options.levers;
     let originals = module.function_count() - 1;

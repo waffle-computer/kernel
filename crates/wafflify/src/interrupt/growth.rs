@@ -28,14 +28,15 @@ impl Growth {
     /// instrumentation gates. The countdown global comes after every global the module has.
     pub fn of(options: &InterruptOptions, globals: u32, imported_functions: u32) -> Growth {
         let checkpoint = code::checkpoint(globals, imported_functions, options.interval).len();
+        let start_gate = code::host_check(imported_functions).len() as u32;
         let entry = match options.policy {
-            Policy::Countdown => checkpoint,
-            Policy::Entry => code::host_check(imported_functions).len(),
+            Policy::Countdown => checkpoint as u32,
+            Policy::Entry => start_gate,
         };
         Growth {
             checkpoint: checkpoint as u32,
-            entry: entry as u32,
-            start_gate: code::host_check(imported_functions).len() as u32,
+            entry,
+            start_gate,
             imported_functions,
             added_imports: options.profile.added_imports(),
         }

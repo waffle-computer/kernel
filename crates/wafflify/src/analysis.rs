@@ -164,7 +164,7 @@ pub fn analyze(bytes: &[u8], options: &AnalyzeOptions) -> Result<Analysis, Analy
     let leaf = resolve_leaf(&module, options.leaf.as_deref())?;
     let leaf_function = leaf.as_ref().map_or(u32::MAX, |leaf| leaf.function);
     let closure = Closure::compute(&module, leaf_function, Refinement::Canonical);
-    crate::threaded::admit(bytes, &mut module, &closure, options.profile);
+    crate::threaded::admit(&mut module, &closure);
     let (asyncify, type_index) = match &leaf {
         Some(leaf) => (
             row(&module, leaf.function, Refinement::Asyncify),

@@ -17,8 +17,8 @@ mod initializer;
 #[cfg(test)]
 mod tests;
 
-use crate::abi;
-use crate::admit::{Profile, Rule};
+use crate::abi::{self, THREAD_ROOT_EXPORT};
+use crate::admit::Rule;
 use crate::closure::Closure;
 use crate::ir::func_type;
 use crate::module::{Callee, Module, ScanError};
@@ -27,14 +27,30 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use initializer::{Effect, Initializer, Op};
-use wasmparser::{
-    DataKind, ExternalKind, FunctionBody, Operator, Parser, Payload, TypeRef, ValType,
-};
+use wasmparser::{DataKind, FunctionBody, Operator, ValType};
 
 const PAGE_BYTES: u64 = 65_536;
 /// The guard is one aligned i32.
 const GUARD_BYTES: i64 = 4;
-use crate::abi::THREAD_ROOT_EXPORT;
+
+/// Only the static threaded launcher's namespaces. The interrupt pass checks
+/// runtime_proc signatures, and the loader checks the complete Preview 1 inventory.
+pub(crate) fn supported_import(import: &wasmparser::Import<'_>) -> bool {
+    use wasmparser::TypeRef;
+    const PREVIEW1: &str = "wasi_snapshot_preview1";
+    const FS: &str = "runtime_fs";
+    const NET: &str = "runtime_net";
+    match import.ty {
+        TypeRef::Memory(_) => true, // Scanner::memory requires bounded shared env.memory.
+        TypeRef::Func(_) => match import.module {
+            crate::module::WASI_THREADS_MODULE => import.name == crate::module::WASI_THREAD_SPAWN,
+            abi::HOST_MODULE => !matches!(import.name, "fork_begin" | "fork_restore" | "fork_exit"),
+            abi::INTRINSIC_MODULE | PREVIEW1 | FS | NET => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
 
 /// Why a module is not a threaded image a fork can copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,17 +174,17 @@ struct Segment {
     offset: u64,
 }
 
-/// The section facts [`Module`] does not keep.
+/// Extra facts collected by the module scanner only for threaded fork inputs.
 #[derive(Default)]
-struct Sections {
-    memories: Vec<wasmparser::MemoryType>,
-    defined_memories: u32,
+pub(crate) struct Sections {
+    pub memories: Vec<wasmparser::MemoryType>,
+    pub defined_memories: u32,
     /// Per global index: the value of an immutable global with a constant initializer.
     constants: Vec<Option<i64>>,
     /// Per global index: whether it is a defined mutable i32.
     mutable_i32: Vec<bool>,
-    thread_entry: Option<u32>,
-    start: Option<(u32, u64)>,
+    pub thread_entry: Option<u32>,
+    pub start: Option<(u32, u64)>,
     segments: Vec<Segment>,
 }
 
@@ -183,77 +199,21 @@ fn constant(expr: &wasmparser::ConstExpr<'_>) -> Option<i64> {
 }
 
 impl Sections {
-    fn read(bytes: &[u8]) -> Result<Sections, ShapeError> {
-        let mut sections = Sections::default();
-        for payload in Parser::new(0).parse_all(bytes) {
-            sections.payload(payload?)?;
-        }
-        Ok(sections)
+    pub fn global(&mut self, global: &wasmparser::Global<'_>) {
+        let ty = global.ty;
+        let fixed = (!ty.mutable).then(|| constant(&global.init_expr));
+        self.constants.push(fixed.flatten());
+        self.mutable_i32
+            .push(ty.mutable && ty.content_type == ValType::I32);
     }
 
-    fn payload(&mut self, payload: Payload<'_>) -> Result<(), ShapeError> {
-        match payload {
-            Payload::ImportSection(reader) => self.imports(reader)?,
-            Payload::MemorySection(reader) => self.defined_memories = reader.count(),
-            Payload::GlobalSection(reader) => self.globals(reader)?,
-            Payload::ExportSection(reader) => self.thread_entry = thread_entry(reader)?,
-            Payload::StartSection { func, range } => self.start = Some((func, range.start)),
-            Payload::DataSection(reader) => self.data(reader)?,
-            _ => {}
-        }
-        Ok(())
+    pub fn data(&mut self, data: &wasmparser::Data<'_>) {
+        self.segments.push(Segment {
+            passive: matches!(data.kind, DataKind::Passive),
+            len: data.data.len() as u32,
+            offset: data.range.start,
+        });
     }
-
-    fn globals(&mut self, reader: wasmparser::GlobalSectionReader<'_>) -> Result<(), ShapeError> {
-        for global in reader {
-            let global = global?;
-            let ty = global.ty;
-            let fixed = (!ty.mutable).then(|| constant(&global.init_expr));
-            self.constants.push(fixed.flatten());
-            self.mutable_i32
-                .push(ty.mutable && ty.content_type == ValType::I32);
-        }
-        Ok(())
-    }
-
-    fn data(&mut self, reader: wasmparser::DataSectionReader<'_>) -> Result<(), ShapeError> {
-        for data in reader {
-            let data = data?;
-            self.segments.push(Segment {
-                passive: matches!(data.kind, DataKind::Passive),
-                len: data.data.len() as u32,
-                offset: data.range.start,
-            });
-        }
-        Ok(())
-    }
-
-    fn imports(&mut self, reader: wasmparser::ImportSectionReader<'_>) -> Result<(), ShapeError> {
-        for import in reader.into_imports() {
-            self.import(import?.ty);
-        }
-        Ok(())
-    }
-
-    fn import(&mut self, ty: TypeRef) {
-        match ty {
-            TypeRef::Memory(memory) => self.memories.push(memory),
-            TypeRef::Global(_) => {
-                self.constants.push(None);
-                self.mutable_i32.push(false);
-            }
-            _ => {}
-        }
-    }
-}
-fn thread_entry(reader: wasmparser::ExportSectionReader<'_>) -> Result<Option<u32>, ShapeError> {
-    for export in reader {
-        let export = export?;
-        if export.kind == ExternalKind::Func && export.name == THREAD_ROOT_EXPORT {
-            return Ok(Some(export.index));
-        }
-    }
-    Ok(None)
 }
 
 fn body<'m, 'a>(module: &'m Module<'a>, function: u32) -> Option<&'m FunctionBody<'a>> {
@@ -394,6 +354,13 @@ impl LayoutCheck<'_> {
         let rest = effects.get(at..).unwrap_or_default();
         if !initializer::publishes(rest, initializer.guard) {
             return Err(error(Reason::Guard, self.offset));
+        }
+        if self.placed.len() != self.segments.len() {
+            let missing = (0..self.segments.len() as u32).find(|s| !self.placed.contains(s));
+            return Err(error(
+                Reason::Segment(missing.unwrap_or_default()),
+                self.offset,
+            ));
         }
         Ok(self.layout)
     }
@@ -575,16 +542,12 @@ fn thread_root(
 
 /// Admission and emission share the canonical closure. A Start function must have
 /// no other entry: calling it later could change the dropped segment state.
-pub(crate) fn admit(
-    bytes: &[u8],
-    module: &mut Module<'_>,
-    closure: &Closure,
-    profile: Profile,
-) -> Option<Shape> {
-    if profile != Profile::Threaded || !module.admission.is_admitted() {
+pub(crate) fn admit(module: &mut Module<'_>, closure: &Closure) -> Option<Shape> {
+    let sections = module.threaded.take()?;
+    if !module.admission.is_admitted() {
         return None;
     }
-    match analyze(bytes, module, closure) {
+    match analyze(&sections, module, closure) {
         Ok(shape) => Some(shape),
         Err(error) => {
             module.admission.reject(
@@ -598,7 +561,11 @@ pub(crate) fn admit(
     }
 }
 
-fn analyze(bytes: &[u8], module: &Module<'_>, closure: &Closure) -> Result<Shape, ShapeError> {
+fn analyze(
+    sections: &Sections,
+    module: &Module<'_>,
+    closure: &Closure,
+) -> Result<Shape, ShapeError> {
     let mut spawns = module.imports.iter().enumerate().filter(|(_, import)| {
         import.module == crate::module::WASI_THREADS_MODULE
             && import.name == crate::module::WASI_THREAD_SPAWN
@@ -609,8 +576,7 @@ fn analyze(bytes: &[u8], module: &Module<'_>, closure: &Closure) -> Result<Shape
     if spawn != Some((&[ValType::I32], &[ValType::I32])) || spawns.next().is_some() {
         return Err(error(Reason::Spawn, 0));
     }
-    let sections = Sections::read(bytes)?;
-    let (initial_pages, maximum_pages) = shared_memory(&sections)?;
+    let (initial_pages, maximum_pages) = shared_memory(sections)?;
     if let Some(active) = sections.segments.iter().find(|segment| !segment.passive) {
         return Err(error(Reason::ActiveData, active.offset));
     }
@@ -635,7 +601,7 @@ fn analyze(bytes: &[u8], module: &Module<'_>, closure: &Closure) -> Result<Shape
     let initial_bytes = (initial_pages * PAGE_BYTES) as i64;
     let check = LayoutCheck {
         segments: &sections.segments,
-        sections: &sections,
+        sections,
         initial_bytes,
         offset: body.range().start,
         placed: BTreeSet::new(),
@@ -647,11 +613,6 @@ fn analyze(bytes: &[u8], module: &Module<'_>, closure: &Closure) -> Result<Shape
     };
     let offset = check.offset;
     let layout = check.check(&initializer)?;
-    if layout.placements.len() != sections.segments.len() {
-        let placed: BTreeSet<_> = layout.placements.iter().map(|p| p.segment).collect();
-        let missing = (0..sections.segments.len() as u32).find(|s| !placed.contains(s));
-        return Err(error(Reason::Segment(missing.unwrap_or_default()), offset));
-    }
     let guard = check_ranges(&layout, initializer.guard, initial_bytes, offset)?;
     let dropped = check_drops(
         &initializer.drops,
@@ -662,7 +623,7 @@ fn analyze(bytes: &[u8], module: &Module<'_>, closure: &Closure) -> Result<Shape
     let kept = layout.template.map(|template| template.placement.segment);
     let template_copies = template_copies(module, start, kept)?;
     let main = root(module, module.root, closure, abi::ROOT_EXPORT, &[])?;
-    let thread = thread_root(module, &sections, closure, layout.template)?;
+    let thread = thread_root(module, sections, closure, layout.template)?;
     Ok(Shape {
         initial_pages,
         maximum_pages,

@@ -21,7 +21,7 @@ fn analyze(bytes: &[u8]) -> Result<Shape, ShapeError> {
     let module = crate::module::scan_with_profile(
         bytes,
         crate::admit::Side::Input,
-        super::Profile::Threaded,
+        crate::admit::Profile::Threaded,
     )?;
     let leaf = module
         .imports
@@ -29,7 +29,7 @@ fn analyze(bytes: &[u8]) -> Result<Shape, ShapeError> {
         .position(|import| import.module == crate::abi::INTRINSIC_MODULE)
         .map_or(u32::MAX, |i| i as u32);
     let closure = super::Closure::compute(&module, leaf, crate::closure::Refinement::Canonical);
-    super::analyze(bytes, &module, &closure)
+    super::analyze(module.threaded.as_ref().unwrap(), &module, &closure)
 }
 
 fn shape(wat: &str) -> Shape {
@@ -267,6 +267,10 @@ fn ordinary_rules_still_apply_to_threaded_fork() {
         edit(
             "    call $main",
             "    i32.const 0 ref.null func table.set 0 call $main",
+        ),
+        edit(
+            "(global $sp",
+            "(import \"other\" \"run\" (func)) (global $sp",
         ),
         edit(r#""env" "memory""#, r#""bad" "memory""#),
         edit("    call $main", "    return_call $_start call $main"),

@@ -1,0 +1,200 @@
+import { expect, test } from "bun:test"
+import { InterruptProfile } from "../core/interrupt-profile.js"
+import { sha256Hex } from "../interrupt/admitted-store.js"
+import { ContinuationAbi as abi } from "../interrupt/continuation-abi.js"
+import { InterruptModuleCache, compileInterruptibleOwned } from "../interrupt/loader-internal.js"
+import { loadWafflify } from "../interrupt/wafflify.js"
+import { defaultSharedMemoryPlatform } from "../memory/platform.js"
+import { SharedMemoryLedger } from "../memory/reservations.js"
+import {
+  declareSharedMemoryModule,
+  inspectSharedMemorySource,
+  threadModuleDeclaration,
+} from "../memory/declarations.js"
+import { ExecutableFormatError } from "../proc/start-errno.js"
+import { threadedForkSource } from "./fixtures/wafflify-threaded.js"
+
+const profile = InterruptProfile.Supervised
+const prepare = await loadWafflify()
+const input = await threadedForkSource()
+const output = prepare(input, profile)
+const guard = 70000
+const arena = 1024
+const tid = 42
+const argument = 128
+const threadStack = 84480
+const threadTls = 81920
+
+interface Image extends WebAssembly.Exports {
+  _start(): void
+  wasi_thread_start(id: number, arg: number): void
+  __wafflify_state(): number
+  __wafflify_rewind(arena: number): void
+  __wafflify_rewind_thread(arena: number, id: number, arg: number): void
+  copy_tls(base: number): void
+}
+
+function instantiate(
+  module: WebAssembly.Module,
+  copy?: Uint8Array,
+  cancel = false,
+  resume?: () => number,
+) {
+  const memory = new WebAssembly.Memory({ shared: true, initial: 2, maximum: 16 })
+  const bytes = new Uint8Array(memory.buffer)
+  const words = new Int32Array(memory.buffer)
+  if (copy) bytes.set(copy)
+  const exits: number[] = []
+  let gates = 0
+  let waits = 0
+  function unexpected(): never {
+    throw new Error("unexpected wait or spawn")
+  }
+  const instance = new WebAssembly.Instance(module, {
+    env: { memory },
+    wasi: { "thread-spawn": unexpected },
+    wasi_snapshot_preview1: {
+      proc_exit(status: number) {
+        exits.push(status)
+        throw new Error("process exited")
+      },
+    },
+    runtime_proc: {
+      __waffle_fatal() {
+        gates++
+        return Number(cancel)
+      },
+      fork_resume: resume ?? unexpected,
+      __waffle_wait32: unexpected,
+      __waffle_wait64() {
+        waits++
+        return 1
+      },
+    },
+  })
+  expect(gates).toBe(1)
+  expect(words[guard / 4]).toBe(2)
+  return { bytes, words, exits, image: instance.exports as Image, waits: () => waits }
+}
+
+const roots = [
+  { name: "main", thread: false, direct: true },
+  { name: "direct pthread", thread: true, direct: true },
+  { name: "indirect pthread", thread: true, direct: false },
+]
+
+test.each(roots)(
+  "capture and rewind the $name root once on each side",
+  async ({ thread, direct }) => {
+    const { bytes, receipt } = direct ? prepare(await threadedForkSource(true), profile) : output
+    const module = await compileInterruptibleOwned(bytes, profile, { prepared: receipt })
+    declareSharedMemoryModule(module, inspectSharedMemorySource(bytes)!)
+    expect(threadModuleDeclaration(module)?.initializerGuard).toEqual({
+      address: guard,
+      complete: 2,
+    })
+    const parent = instantiate(module)
+    parent.words.set([threadStack, threadTls, 1, 9], argument / 4)
+    if (thread) parent.image.wasi_thread_start(tid, argument)
+    else parent.image._start()
+    expect(parent.image.__wafflify_state()).toBe(abi.modes.CAPTURED)
+    expect(parent.waits()).toBe(1)
+    // Neither continuation may run the post-callback stores on capture.
+    expect(Array.from(parent.words.slice(4, 10))).toEqual([1, 0, 0, 0, 0, 0])
+    parent.words.fill(0, argument / 4, argument / 4 + 4)
+    parent.bytes[65536] = 99
+    parent.bytes[65600] = 88
+    const child = instantiate(module, parent.bytes)
+    for (const { image, bytes, words } of [parent, child]) {
+      if (thread) image.__wafflify_rewind_thread(arena, tid, argument)
+      else {
+        image.__wafflify_rewind(arena)
+        image._start()
+      }
+      expect(image.__wafflify_state()).toBe(abi.modes.NORMAL)
+      const result = thread ? [threadStack, threadTls, tid, argument] : [65536, 65600, 0, 0]
+      expect(Array.from(words.slice(4, 10))).toEqual([1, 1].concat(result))
+      expect(bytes[65536]).toBe(99)
+      expect(bytes[65600]).toBe(88)
+      image.copy_tls(threadTls)
+      expect(bytes[threadTls]).toBe(7)
+    }
+    expect(parent.waits()).toBe(1)
+    expect(child.waits()).toBe(0)
+    expect(() => instantiate(module, child.bytes, true)).toThrow(WebAssembly.RuntimeError)
+  },
+)
+
+test("capture precedes both child exit and ordinary pthread cleanup", async () => {
+  const { bytes, receipt } = prepare(await threadedForkSource(false, true), profile)
+  const module = await compileInterruptibleOwned(bytes, profile, { prepared: receipt })
+  let resumed = 0
+  const parent = instantiate(module, undefined, false, () => ++resumed)
+  parent.words.set([threadStack, threadTls, 1, 9], argument / 4)
+  parent.image.wasi_thread_start(tid, argument)
+  expect(resumed).toBe(0)
+  expect(parent.words[5]).toBe(0)
+  const child = instantiate(module, parent.bytes, false, () => {
+    resumed++
+    return 0
+  })
+  expect(() => child.image.__wafflify_rewind_thread(arena, tid, argument)).toThrow("process exited")
+  expect(child.exits).toEqual([0])
+  expect(child.words[5]).toBe(0)
+  parent.image.__wafflify_rewind_thread(arena, tid, argument)
+  expect(parent.words[5]).toBe(1)
+  expect(parent.exits).toEqual([])
+  expect(resumed).toBe(2)
+})
+
+test("a receipt made by a raw cache miss cannot authorize threaded fork", async () => {
+  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+  const reservations = ledger.openRuntime(defaultSharedMemoryPlatform)
+  try {
+    const cache = new InterruptModuleCache(1, null, {}, { wafflify: { reservations } })
+    await expect(cache.compile(input, profile)).rejects.toThrow(ExecutableFormatError)
+  } finally {
+    reservations.dispose()
+  }
+})
+
+test("a raw intrinsic or an unsupervised receipt cannot enter threaded restore", async () => {
+  await expect(compileInterruptibleOwned(input, profile)).rejects.toThrow(ExecutableFormatError)
+  const ordinary = InterruptProfile.Ordinary
+  await expect(
+    compileInterruptibleOwned(output.bytes, ordinary, {
+      prepared: { ...output.receipt, profile: ordinary },
+    }),
+  ).rejects.toThrow(ExecutableFormatError)
+})
+
+const changes = [
+  { name: "guard publication", before: [0x41, 2, 0xfe, 0x17], after: [0x41, 3, 0xfe, 0x17] },
+  { name: "active segment", before: [1, 4, 97, 98, 99, 100], after: [0, 0x41, 0, 0x0b, 1, 100] },
+  {
+    name: "drop outside Start",
+    before: [0x41, 0, 0x41, 8, 0xfc, 8, 1, 0, 0x0b],
+    after: [0x1a, 0xfc, 9, 1, 1, 1, 1, 1, 0x0b],
+  },
+  { name: "arbitrary Start effect", before: [0xfc, 9, 0, 0x0b], after: [0x10, 1, 0x1a, 0x0b] },
+  {
+    name: "missing thread rewind",
+    before: Array.from(new TextEncoder().encode(abi.exports.rewind_thread)),
+    after: [88],
+  },
+]
+
+test.each(changes)("refuses $name even with a matching receipt", async ({ before, after }) => {
+  const bytes = output.bytes.slice()
+  const at = Buffer.from(bytes).indexOf(new Uint8Array(before))
+  expect(at).toBeGreaterThanOrEqual(0)
+  bytes.set(after, at)
+  expect(WebAssembly.validate(bytes)).toBe(true)
+  const prepared = {
+    ...output.receipt,
+    output: { bytes: bytes.length, sha256: await sha256Hex(bytes) },
+  }
+  await expect(compileInterruptibleOwned(bytes, profile, { prepared })).rejects.toThrow(
+    ExecutableFormatError,
+  )
+})

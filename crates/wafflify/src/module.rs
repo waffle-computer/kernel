@@ -102,6 +102,7 @@ pub struct Module<'a> {
     pub code_section: Range<u64>,
     pub module_bytes: usize,
     pub admission: Admission,
+    pub(crate) threaded: Option<crate::threaded::Sections>,
 }
 
 impl Module<'_> {
@@ -180,6 +181,8 @@ pub fn scan_with_profile(
         type_count: 0,
         code_section: 0..0,
         admission: Admission::default(),
+        threaded: (profile == Profile::Threaded && side == Side::Input)
+            .then(crate::threaded::Sections::default),
         types: None,
         memories: 0,
         start_section: None,
@@ -221,6 +224,7 @@ pub fn scan_with_profile(
         code_section: scanner.code_section,
         module_bytes: bytes.len(),
         admission: scanner.admission,
+        threaded: scanner.threaded,
     })
 }
 
@@ -244,6 +248,7 @@ struct Scanner<'a> {
     type_count: u32,
     code_section: Range<u64>,
     admission: Admission,
+    threaded: Option<crate::threaded::Sections>,
     types: Option<Types>,
     memories: u32,
     start_section: Option<u64>,
@@ -285,7 +290,10 @@ impl<'a> Scanner<'a> {
             Payload::MemorySection(reader) => self.memory_section(reader),
             Payload::GlobalSection(reader) => self.global_section(reader),
             Payload::ExportSection(reader) => self.export_section(reader),
-            Payload::StartSection { range, .. } => {
+            Payload::StartSection { func, range } => {
+                if let Some(sections) = &mut self.threaded {
+                    sections.start = Some((func, range.start));
+                }
                 if self.profile != Profile::Ordinary {
                     self.start_section = Some(range.start);
                 } else {
@@ -381,9 +389,7 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for import in reader.into_imports_with_offsets() {
             let (offset, import) = import?;
-            if self.profile == Profile::Threaded
-                && !matches!(import.ty, TypeRef::Func(_) | TypeRef::Memory(_))
-            {
+            if self.profile == Profile::Threaded && !crate::threaded::supported_import(&import) {
                 self.reject(
                     Rule::Threads,
                     format!(
@@ -423,6 +429,9 @@ impl<'a> Scanner<'a> {
                     self.table(table, offset);
                 }
                 TypeRef::Memory(memory) => {
+                    if let Some(sections) = &mut self.threaded {
+                        sections.memories.push(memory);
+                    }
                     self.memory(memory, Some((import.module, import.name)), offset);
                 }
                 TypeRef::Global(global) => {
@@ -562,6 +571,9 @@ impl<'a> Scanner<'a> {
         &mut self,
         reader: wasmparser::MemorySectionReader<'a>,
     ) -> Result<(), ScanError> {
+        if let Some(sections) = &mut self.threaded {
+            sections.defined_memories = reader.count();
+        }
         for memory in reader.into_iter_with_offsets() {
             let (offset, memory) = memory?;
             self.memory(memory, None, offset);
@@ -575,6 +587,9 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for global in reader.into_iter_with_offsets() {
             let (offset, global) = global?;
+            if let Some(sections) = &mut self.threaded {
+                sections.global(&global);
+            }
             self.globals += 1;
             let functions = self.constant_functions(&global.init_expr)?;
             if let Some(functions) = &functions {
@@ -607,6 +622,12 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for export in reader.into_iter_with_offsets() {
             let (offset, export) = export?;
+            if export.kind == ExternalKind::Func
+                && export.name == abi::THREAD_ROOT_EXPORT
+                && let Some(sections) = &mut self.threaded
+            {
+                sections.thread_entry = Some(export.index);
+            }
             match export.kind {
                 ExternalKind::Table => {
                     self.reject(Rule::ExportedTable, String::from(export.name), offset);
@@ -717,6 +738,9 @@ impl<'a> Scanner<'a> {
     fn data_section(&mut self, reader: wasmparser::DataSectionReader<'a>) -> Result<(), ScanError> {
         for data in reader {
             let data = data?;
+            if let Some(sections) = &mut self.threaded {
+                sections.data(&data);
+            }
             if matches!(data.kind, DataKind::Passive) && self.profile == Profile::Ordinary {
                 self.reject(
                     Rule::PassiveData,
