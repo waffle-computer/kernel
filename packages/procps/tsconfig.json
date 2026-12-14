@@ -1,8 +1,0 @@
-{
-  "extends": "../waffle/tsconfig.json",
-  "compilerOptions": {
-    "resolveJsonModule": true,
-    "typeRoots": ["../waffle/node_modules/@types"]
-  },
-  "include": ["src", "tests", "scripts"]
-}

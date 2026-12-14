@@ -43,10 +43,8 @@ cache and flags remain absent. Revisit a field when a program needs it and a sou
 
 ## Upstream process tools
 
-The [current commands](../packages/procps/docs/compatibility.md) use a process snapshot.
-They reject `ps -t` and `ps -o tty`. Keep procps-ng 4.0.7 as the Linux reference. Native
-`ps` and `pgrep` ran on a synthetic process tree. Both guest builds stopped during compilation
-with WASI SDK 34 and the pinned libc.
+Keep procps-ng 4.0.7 as the Linux reference. Native `ps` and `pgrep` ran on a synthetic
+process tree. Both guest builds stopped during compilation with WASI SDK 34 and the pinned libc.
 
 - The pin lacks `sys/sysmacros.h`. [wasi-libc #34](https://github.com/waffle-computer/wasi-libc/pull/34)
   added it in source. Other build blockers include `CLOCK_BOOTTIME`, `O_PATH`, `utmp.h`,
@@ -62,5 +60,5 @@ with WASI SDK 34 and the pinned libc.
 Compare real guest output against Linux on matching trees, including `ps -ef`, selected
 columns, `pgrep -f` and `ps -t pts/0` before and after terminal detach. A probe that reads
 procfs cannot establish command parity. The independent Toybox `ps` and `top -b -n1`
-build also stops at a shared header that includes `sys/mount.h`. Keep the current package
-until the guest commands pass and `pkill` preserves delegated signal authority.
+build also stops at a shared header that includes `sys/mount.h`. Verify that `pkill` preserves
+delegated signal authority.

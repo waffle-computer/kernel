@@ -10,7 +10,7 @@ import { sed } from "../packages/sed/src/index.ts"
 const families = [coreutils, findutils, grep, ripgrep, sed]
 
 test("base composes exactly the five base families and all of their programs", () => {
-  // Opt-in families such as awk, diffutils, jq and gh install on their own, never through base.
+  // Opt-in families such as awk, diffutils and jq install on their own, never through base.
   assert.deepEqual(
     basePackages.map((family) => family.name),
     families.map((family) => family.name),

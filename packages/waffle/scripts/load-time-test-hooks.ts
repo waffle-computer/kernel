@@ -8,7 +8,7 @@ import ts from "typescript-api"
  * test file that imports it and every later file skips it. Allowing non-test helpers to import
  * lifecycle hooks forces static call-graph analysis to prove they never run at load time.
  *
- * Instead, only test files (`*.test.ts` / `*.spec.ts`), explicit test entries, and the test
+ * Instead, only test files (`*.test.ts` / `*.spec.ts`) and the test
  * preload may import or re-export lifecycle hooks from `bun:test` (or load `bun:test` as a
  * namespace, default import, `export *`, dynamic `import()`, or `require()`). Shared helpers take
  * the hook from their calling test file (typed via `import type { afterEach } from "bun:test"`).
@@ -20,8 +20,6 @@ export interface LoadTimeHookSources {
 
 const disallowedBindings = new Set(["afterAll", "afterEach", "beforeAll", "beforeEach", "default"])
 const testFileName = /[._](?:test|spec)\.tsx?$/
-// Direct `bun test` entry files not named `*.test.ts` own their own lifecycle hooks.
-const testEntries = new Set(["packages/gh/tests/program-runtime.ts"])
 // Bun loads a preload once per process, so its hooks rightly apply to every test file.
 const testPreloads = new Set(["packages/waffle/tooling/test-stall/progress-preload.ts"])
 
@@ -29,7 +27,7 @@ const testPreloads = new Set(["packages/waffle/tooling/test-stall/progress-prelo
 export function loadTimeTestHooks({ sources }: LoadTimeHookSources): string[] {
   const findings: string[] = []
   for (const [path, source] of sources) {
-    if (testFileName.test(path) || testEntries.has(path) || testPreloads.has(path)) continue
+    if (testFileName.test(path) || testPreloads.has(path)) continue
     // Any literal spelling of "bun:test" contains either the plain string or an escape backslash.
     if (!source.includes("bun:test") && !source.includes("\\")) continue
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)

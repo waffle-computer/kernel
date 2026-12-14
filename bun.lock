@@ -9,8 +9,6 @@
         "@shaulavo/standards": "0.2.20",
         "@types/spdx-expression-parse": "4.0.0",
         "@waffle-os/base": "workspace:*",
-        "@waffle-os/curl": "workspace:*",
-        "@waffle-os/gh": "workspace:*",
         "@waffle-os/git": "workspace:*",
         "@waffle-os/python": "workspace:*",
         "@waffle-os/runtime": "workspace:*",
@@ -62,18 +60,6 @@
         "@waffle-os/runtime": "*",
       },
     },
-    "packages/curl": {
-      "name": "@waffle-os/curl",
-      "version": "0.0.0",
-      "devDependencies": {
-        "@types/bun": "^1.4.3",
-        "@waffle-os/runtime": "workspace:*",
-        "typescript": "7.0.2",
-      },
-      "peerDependencies": {
-        "@waffle-os/runtime": "*",
-      },
-    },
     "packages/diffutils": {
       "name": "@waffle-os/diffutils",
       "version": "0.0.0",
@@ -91,20 +77,6 @@
       "version": "0.0.0",
       "devDependencies": {
         "@waffle-os/runtime": "workspace:*",
-      },
-      "peerDependencies": {
-        "@waffle-os/runtime": "*",
-      },
-    },
-    "packages/gh": {
-      "name": "@waffle-os/gh",
-      "version": "0.0.0",
-      "devDependencies": {
-        "@types/bun": "^1.4.3",
-        "@types/node": "26.6.3",
-        "@waffle-os/runtime": "workspace:*",
-        "esbuild": "0.28.2",
-        "typescript": "7.0.2",
       },
       "peerDependencies": {
         "@waffle-os/runtime": "*",
@@ -166,16 +138,6 @@
     },
     "packages/process-consumer": {
       "name": "waffle-process-consumer",
-    },
-    "packages/procps": {
-      "name": "@waffle-os/procps",
-      "version": "0.0.0",
-      "devDependencies": {
-        "@waffle-os/runtime": "workspace:*",
-      },
-      "peerDependencies": {
-        "@waffle-os/runtime": "*",
-      },
     },
     "packages/program-support": {
       "name": "waffle-program-support",
@@ -697,13 +659,9 @@
 
     "@waffle-os/coreutils": ["@waffle-os/coreutils@workspace:packages/coreutils"],
 
-    "@waffle-os/curl": ["@waffle-os/curl@workspace:packages/curl"],
-
     "@waffle-os/diffutils": ["@waffle-os/diffutils@workspace:packages/diffutils"],
 
     "@waffle-os/findutils": ["@waffle-os/findutils@workspace:packages/findutils"],
-
-    "@waffle-os/gh": ["@waffle-os/gh@workspace:packages/gh"],
 
     "@waffle-os/git": ["@waffle-os/git@workspace:packages/git"],
 
@@ -712,8 +670,6 @@
     "@waffle-os/grep": ["@waffle-os/grep@workspace:packages/grep"],
 
     "@waffle-os/jq": ["@waffle-os/jq@workspace:packages/jq"],
-
-    "@waffle-os/procps": ["@waffle-os/procps@workspace:packages/procps"],
 
     "@waffle-os/python": ["@waffle-os/python@workspace:packages/python"],
 

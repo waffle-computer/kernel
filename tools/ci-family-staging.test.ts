@@ -223,7 +223,7 @@ test("the step scan follows package scripts and package imports to the family in
     ["coreutils", "findutils", "grep", "ripgrep", "sed"].toSorted(),
   )
   expect(loads("node --test tools/program-family-manifest.test.ts").length).toBe(5)
-  expect(loads("bun run programs:gh")).toEqual([])
+  expect(loads("bun run programs:prepare")).toEqual([])
   const staged = Object.values(stagingSteps).flatMap((families) => Object.keys(families))
   expect(staged.toSorted()).toEqual(Array.from(stagedFamilyIndexes.values()).toSorted())
 })

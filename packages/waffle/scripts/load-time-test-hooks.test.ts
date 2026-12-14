@@ -83,17 +83,18 @@ export function install(register: typeof afterEach) {
   ).toEqual([])
 })
 
-test("allows test files, direct test entries and the test-stall preload", () => {
+test("allows hooks only in test files and the test-stall preload", () => {
   const hookSource = `import { afterEach, beforeEach } from "bun:test";
 afterEach(() => {});
 beforeEach(() => {});`
   const sources = new Map([
     ["packages/waffle/tests/example.test.ts", hookSource],
     ["packages/waffle/tests/example.spec.ts", hookSource],
-    ["packages/gh/tests/program-runtime.ts", hookSource],
+    ["packages/waffle/tests/example.test.tsx", hookSource],
     ["packages/waffle/tooling/test-stall/progress-preload.ts", hookSource],
+    ["packages/waffle/tests/example.ts", 'import { afterEach } from "bun:test"'],
   ])
-  expect(loadTimeTestHooks({ sources })).toEqual([])
+  expect(loadTimeTestHooks({ sources })).toEqual(["packages/waffle/tests/example.ts:1"])
 })
 
 test("passing afterEach from each test file runs shared fixture cleanup in every test file", () => {

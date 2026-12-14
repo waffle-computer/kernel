@@ -20,7 +20,7 @@ on:
         type: string
       families:
         description: Comma-separated top-level families (base, git, python)
-        default: base,git,gh,curl,python
+        default: base,git,python
         type: string
       allow_copyleft:
         description: Comma-separated opt-in copyleft families (never permitted in base closure)
