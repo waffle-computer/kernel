@@ -38,6 +38,7 @@ fn main() -> io::Result<()> {
             streams()?;
             descriptors::check()?;
             kill_and_wait()?;
+            waitid_children()?;
             exec_replace()?;
             no_children();
             println!("process ok");
@@ -131,6 +132,54 @@ fn kill_and_wait() -> io::Result<()> {
     let status = child.wait()?;
     assert_eq!(status.signal(), Some(libc::SIGKILL));
     assert_eq!(child.try_wait()?, Some(status));
+    no_children();
+    Ok(())
+}
+
+fn waitid_children() -> io::Result<()> {
+    let exited = Command::new(COMMAND).arg("return").spawn()?;
+    let exited_pid = exited.id();
+    let mut peek: libc::siginfo_t = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::waitid(libc::P_PID, exited_pid, &mut peek, libc::WEXITED | libc::WNOWAIT) },
+        0,
+    );
+    assert_eq!(peek.si_signo, libc::SIGCHLD);
+    assert_eq!(peek.si_code, libc::CLD_EXITED);
+    assert_eq!(unsafe { peek.si_pid() }, exited_pid as libc::pid_t);
+    assert_eq!(unsafe { peek.si_uid() }, 0);
+    assert_eq!(unsafe { peek.si_status() }, STATUS);
+
+    let mut reaped: libc::siginfo_t = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::waitid(libc::P_PID, exited_pid, &mut reaped, libc::WEXITED) },
+        0,
+    );
+    assert_eq!(reaped.si_code, libc::CLD_EXITED);
+    assert_eq!(unsafe { reaped.si_pid() }, exited_pid as libc::pid_t);
+    assert_eq!(unsafe { reaped.si_status() }, STATUS);
+    no_children();
+
+    let mut killed = Command::new(COMMAND)
+        .arg("hold")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let killed_pid = killed.id();
+    let mut ready = [0];
+    killed.stdout.as_mut().unwrap().read_exact(&mut ready)?;
+    assert_eq!(ready, *b"!");
+    killed.kill()?;
+
+    let mut siginfo: libc::siginfo_t = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::waitid(libc::P_PID, killed_pid, &mut siginfo, libc::WEXITED) },
+        0,
+    );
+    assert_eq!(siginfo.si_signo, libc::SIGCHLD);
+    assert_eq!(siginfo.si_code, libc::CLD_KILLED);
+    assert_eq!(unsafe { siginfo.si_pid() }, killed_pid as libc::pid_t);
+    assert_eq!(unsafe { siginfo.si_status() }, libc::SIGKILL);
     no_children();
     Ok(())
 }

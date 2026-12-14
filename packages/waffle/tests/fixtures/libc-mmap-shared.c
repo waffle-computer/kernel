@@ -48,6 +48,13 @@ static void test_memfd_shared_grow_and_seals(void) {
 
   memcpy(first, "page-one-data", 13);
   expect_pread(fd, 0, "page-one-data");
+  CHECK(madvise(first, WASM_PAGE, MADV_SEQUENTIAL) == 0);
+  errno = EAGAIN;
+  CHECK(posix_madvise(first, WASM_PAGE, POSIX_MADV_WILLNEED) == 0 && errno == EAGAIN);
+#ifdef __wasi__
+  errno = 0;
+  CHECK(msync(first, WASM_PAGE, MS_SYNC) == -1 && errno == ENOTSUP);
+#endif
 
   // Active writable MAP_SHARED blocks F_SEAL_WRITE with EBUSY.
   errno = 0;
@@ -106,9 +113,60 @@ static void test_shm_open_shared_mapping(void) {
   CHECK(shm_open(name, O_RDONLY, 0) == -1 && errno == ENOENT);
 }
 
+static void test_mman_controls(void) {
+  unsigned char *anon =
+      mmap(NULL, 2 * WASM_PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  CHECK(anon != MAP_FAILED);
+  anon[0] = 0x42;
+  anon[WASM_PAGE - 1] = 0x24;
+  anon[WASM_PAGE] = 0x77;
+
+  CHECK(msync(anon, 2 * WASM_PAGE, MS_SYNC) == 0);
+  CHECK(msync(anon, WASM_PAGE, MS_ASYNC) == 0);
+  errno = 0;
+  CHECK(msync(anon, WASM_PAGE, MS_ASYNC | MS_SYNC) == -1 && errno == EINVAL);
+  errno = 0;
+  CHECK(msync(anon + 1, WASM_PAGE, MS_SYNC) == -1 && errno == EINVAL);
+
+  const int madv_hints[] = {MADV_NORMAL, MADV_RANDOM, MADV_SEQUENTIAL, MADV_WILLNEED};
+  for (size_t i = 0; i < sizeof(madv_hints) / sizeof(*madv_hints); i++) {
+    CHECK(madvise(anon, 2 * WASM_PAGE, madv_hints[i]) == 0);
+  }
+
+  const int pmadv_hints[] = {POSIX_MADV_NORMAL, POSIX_MADV_RANDOM, POSIX_MADV_SEQUENTIAL,
+                             POSIX_MADV_WILLNEED, POSIX_MADV_DONTNEED};
+  for (size_t i = 0; i < sizeof(pmadv_hints) / sizeof(*pmadv_hints); i++) {
+    errno = EAGAIN;
+    CHECK(posix_madvise(anon, WASM_PAGE, pmadv_hints[i]) == 0 && errno == EAGAIN);
+  }
+#ifdef __wasi__
+  errno = EAGAIN;
+  CHECK(posix_madvise(anon + 13, WASM_PAGE, POSIX_MADV_NORMAL) == 0 && errno == EAGAIN);
+#endif
+  CHECK(anon[0] == 0x42 && anon[WASM_PAGE - 1] == 0x24 && anon[WASM_PAGE] == 0x77);
+  errno = EAGAIN;
+  CHECK(posix_madvise(anon, WASM_PAGE, 999) == EINVAL && errno == EAGAIN);
+
+  CHECK(madvise(anon, WASM_PAGE, MADV_DONTNEED) == 0);
+  for (size_t i = 0; i < WASM_PAGE; i++) {
+    CHECK(anon[i] == 0);
+  }
+  CHECK(anon[WASM_PAGE] == 0x77);
+
+#ifdef __wasi__
+  errno = 0;
+  CHECK(mlock(anon, WASM_PAGE) == -1 && errno == ENOSYS);
+  errno = 0;
+  CHECK(munlock(anon, WASM_PAGE) == -1 && errno == ENOSYS);
+#endif
+
+  CHECK(munmap(anon, 2 * WASM_PAGE) == 0);
+}
+
 int main(void) {
   test_memfd_shared_grow_and_seals();
   test_shm_open_shared_mapping();
+  test_mman_controls();
   puts("libc-mmap-shared: ok");
   return 0;
 }

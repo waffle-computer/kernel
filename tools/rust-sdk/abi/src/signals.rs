@@ -7,6 +7,7 @@ unsafe extern "C" {
     fn check_action(sig: c_int, expected: sighandler_t) -> bool;
     fn check_invalid() -> bool;
     fn check_info(sig: c_int, handler: InfoHandler) -> bool;
+    fn fill_siginfo_chld(info: *mut siginfo_t, pid: pid_t, uid: uid_t, status: c_int);
     fn ignore(sig: c_int) -> sighandler_t;
 }
 
@@ -54,6 +55,19 @@ pub fn round_trip(first: sighandler_t, info: InfoHandler) {
         assert!(check_invalid());
     }
     info_action(info);
+    check_siginfo_accessors();
+}
+
+fn check_siginfo_accessors() {
+    unsafe {
+        let mut info: siginfo_t = core::mem::zeroed();
+        fill_siginfo_chld(&mut info, 0x1234_5678, 0x2345_6789, 0x3456_789a);
+        assert_eq!(info.si_signo, SIGCHLD);
+        assert_eq!(info.si_code, CLD_EXITED);
+        assert_eq!(info.si_pid(), 0x1234_5678);
+        assert_eq!(info.si_uid(), 0x2345_6789);
+        assert_eq!(info.si_status(), 0x3456_789a);
+    }
 }
 
 fn info_action(with_info: InfoHandler) {

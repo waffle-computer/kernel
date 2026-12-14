@@ -65,6 +65,20 @@ void check_value(size_t i, uint32_t actual) {
 _Static_assert((uintptr_t)SIG_DFL == 0, "default disposition");
 _Static_assert((uintptr_t)SIG_IGN == UINTPTR_MAX - 1, "ignored disposition");
 _Static_assert((uintptr_t)SIG_ERR == UINTPTR_MAX, "invalid disposition");
+_Static_assert(sizeof(siginfo_t) == 136, "siginfo_t size");
+_Static_assert(_Alignof(siginfo_t) == 8, "siginfo_t align");
+_Static_assert(offsetof(siginfo_t, si_pid) == 16, "siginfo_t.si_pid offset");
+_Static_assert(offsetof(siginfo_t, si_uid) == 20, "siginfo_t.si_uid offset");
+_Static_assert(offsetof(siginfo_t, si_status) == 24, "siginfo_t.si_status offset");
+
+void fill_siginfo_chld(siginfo_t *info, pid_t pid, uid_t uid, int status) {
+  memset(info, 0, sizeof(*info));
+  info->si_signo = SIGCHLD;
+  info->si_code = CLD_EXITED;
+  info->si_pid = pid;
+  info->si_uid = uid;
+  info->si_status = status;
+}
 
 int check_disposition(sighandler_t handler) {
   switch ((uintptr_t)handler) {

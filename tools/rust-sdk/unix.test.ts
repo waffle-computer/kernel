@@ -16,6 +16,7 @@ import { loadWafflifyPreparation, stripWasmNames } from "../program-build-tools.
 import { DEFAULT_WASI_TARGET } from "../wasi-libc-install.ts"
 import { testSockets } from "./sockets.ts"
 import { testCwd } from "./cwd.ts"
+import { testMman } from "./mman.ts"
 import { profiles, stdCommands } from "./std.ts"
 
 const args = ["", "café"]
@@ -152,6 +153,7 @@ async function verifyPrivateStd(directory: string) {
     await testProcesses(processBytes)
     await testFork(await build({ project: "process", bin: "fork", profile, libc: true }))
     await testIpc(await build({ project: "process", bin: "ipc", profile, libc: true }))
+    await testMman(await build({ project: "process", bin: "mman", profile, libc: true }))
     await testSockets(await build({ project: "unix", bin: "sockets", profile }))
     if (profile !== "release") continue
     const preparation = await loadWafflifyPreparation()
