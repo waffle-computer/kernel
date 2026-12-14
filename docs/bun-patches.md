@@ -1208,7 +1208,7 @@ Adapted upstream files:
 Original Waffle additions:
 
 - `libc-bottom-half/sources/__waffle_sockets_default.c`: weak `ENOSYS`/`EOPNOTSUPP` defaults in `libc.a` for the 12 non-Preview-1 POSIX socket functions so pure WASI and Wasmtime binaries emit zero `runtime_net` imports.
-- `libc-bottom-half/sources/waffle-sockets.c`: opt-in `waffle-sockets.o` translating C `sockaddr_in`/`sockaddr_in6`/`sockaddr_un`, `SOCK_STREAM (6) <-> wire (1)`, `SOL_SOCKET (0x7fffffff) <-> wire (1)`, `SO_TYPE -> SOCK_STREAM (6)`, `SO_PEERCRED`, and `sendmsg`/`recvmsg` (supporting `SCM_RIGHTS` control transfers and rejecting malformed control headers with `EINVAL` or unsupported control types with `EOPNOTSUPP`) over the 15 `runtime_net.*` host imports, with compile-time `_Static_assert`s covering layouts, alignment, and constants.
+- `libc-bottom-half/sources/waffle-sockets.c`: opt-in `waffle-sockets.o` translating C `sockaddr_in`/`sockaddr_in6`/`sockaddr_un`, `SOCK_STREAM (6) <-> wire (1)`, `SOL_SOCKET (0x7fffffff) <-> wire (1)`, `SO_TYPE -> SOCK_STREAM (6)`, `SO_PEERCRED`, and `sendmsg`/`recvmsg` (supporting `SCM_RIGHTS` control transfers and rejecting malformed control headers or unsupported control types with `EINVAL`) over the 17 `runtime_net.*` host imports, with compile-time `_Static_assert`s covering layouts, alignment, and constants.
 
 `packages/waffle/tests/fixtures/libc-sockets.c`, `libc-sockets-stock.c`, and `packages/waffle/tests/sockets-libc.test.ts` are original Waffle code.
 
