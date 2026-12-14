@@ -28,10 +28,16 @@ static const ffi_fn listeners[] = {FOR_EACH_ARITY(ENTRY)};
 static void reject_invalid(void) {
   ffi_cif cif;
   ffi_type floating = {sizeof(float)}, aggregate = {sizeof(struct { int x; })};
-  ffi_type *bad[] = {&ffi_type_sint8,  &ffi_type_uint8,  &ffi_type_sint16,
-                     &ffi_type_uint16, &ffi_type_uint64, &ffi_type_sint64,
-                     &floating,        &aggregate,       NULL};
+  ffi_type *bad[] = {&ffi_type_sint8,  &ffi_type_uint8,
+                     &ffi_type_sint16, &ffi_type_uint16,
+                     &ffi_type_uint64, &ffi_type_sint64,
+                     &floating,        &aggregate,
+                     &ffi_type_void,   NULL};
   ffi_type *args[] = {&ffi_type_pointer, &ffi_type_pointer, NULL};
+  assert(ffi_prep_cif(NULL, FFI_DEFAULT_ABI, PREFIX, &ffi_type_void, args) ==
+         FFI_BAD_TYPEDEF);
+  assert(ffi_prep_cif(&cif, FFI_DEFAULT_ABI, PREFIX, &ffi_type_void, NULL) ==
+         FFI_BAD_TYPEDEF);
   assert(ffi_prep_cif(&cif, (ffi_abi)0, PREFIX, &ffi_type_void, args) ==
          FFI_BAD_ABI);
   assert(ffi_prep_cif(&cif, FFI_DEFAULT_ABI, PREFIX, &ffi_type_uint32, args) ==
@@ -47,6 +53,19 @@ static void reject_invalid(void) {
   }
 }
 
+static void invalid_call(const char *mode, ffi_type **types, void **values) {
+  ffi_cif cif = {0};
+  if (strcmp(mode, "unprepared"))
+    assert(ffi_prep_cif(&cif, FFI_DEFAULT_ABI, PREFIX, &ffi_type_void, types) ==
+           FFI_OK);
+  if (!strcmp(mode, "mutated"))
+    types[PREFIX - 1] = &ffi_type_uint64;
+  if (!strcmp(mode, "null-slot"))
+    values[PREFIX - 1] = NULL;
+  ffi_call(&cif, !strcmp(mode, "null") ? NULL : listeners[PREFIX], NULL,
+           !strcmp(mode, "null-values") ? NULL : values);
+}
+
 int main(int argc, char **argv) {
   reject_invalid();
   ffi_type *types[MAX_ARGS] = {&ffi_type_pointer, &ffi_type_pointer};
@@ -60,17 +79,14 @@ int main(int argc, char **argv) {
     words[i] = sentinel(i);
     values[i] = &words[i];
   }
+  if (argc == 2) {
+    invalid_call(argv[1], types, values);
+    return 1;
+  }
   for (unsigned n = PREFIX; n <= MAX_ARGS; n++) {
     ffi_cif cif;
     assert(ffi_prep_cif(&cif, FFI_DEFAULT_ABI, n, &ffi_type_void, types) ==
            FFI_OK);
-    if (argc == 2) {
-      if (!strcmp(argv[1], "mutated"))
-        types[n - 1] = &ffi_type_uint64;
-      ffi_call(&cif, !strcmp(argv[1], "null") ? NULL : listeners[n], NULL,
-               values);
-      return 1;
-    }
     ffi_call(&cif, listeners[n], NULL, values);
     assert(called == n);
   }

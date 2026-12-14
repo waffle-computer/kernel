@@ -5,3 +5,4 @@
 #define HAVE_POSIX_FALLOCATE 1
 #define HAVE_MKOSTEMP 1
 #define HAVE_STRCHRNUL 1
+#define HAVE_PPOLL 1
