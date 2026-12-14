@@ -25,5 +25,4 @@ uses an unavailable `O_NORW` fallback. Toybox `ps` and `top -b -n1` need `sys/mo
 Preserve the 64-bit RSS limit in stat field 25 through parsing and display. On
 wasm32, `%lu` collapses infinity and 4294967295 bytes. Compare guest and Linux
 `ps -ef`, selected columns, `pgrep -f` and `ps -t pts/0` before and after detach
-on matching trees. Keep the current commands until these pass and `pkill`
-preserves delegated signal authority.
+on matching trees. Verify that `pkill` preserves delegated signal authority.

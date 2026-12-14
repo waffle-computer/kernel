@@ -179,13 +179,10 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     FAMILY_ACCEPTANCE: "false",
     XARGS_OR_ECHO: "false",
     DIFFUTILS: "false",
-    GH: "false",
     JQ: "false",
-    CURL: "false",
     AWK: "false",
     TAR: "false",
     GIT_WASI: "false",
-    PROCPS: "false",
     PYTHON_BROWSER: "false",
     ANY_PROGRAM: "false",
     NEED_WASI_SDK: "false",
@@ -219,15 +216,19 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     RELAY_SERVER: "skipped",
     WAFFLIFY: "skipped",
   }
-  // Valid routes: full run, docs-only, gh-only, Git-only, libc-only, Python-only, relay-only, wafflify-only.
+  // Valid routes: full run, docs-only, jq-only, Git-only, libc-only, Python-only, relay-only, wafflify-only.
   expect(runGate({})).toBe(0)
   expect(runGate(allSkippedJobs, allFalseFlags)).toBe(0)
-  expect(
-    runGate(
-      { ...allSkippedJobs, PROGRAMS: "success", GH: "true", ANY_PROGRAM: "true" },
-      allFalseFlags,
-    ),
-  ).toBe(0)
+  const jqOnly = {
+    ...allSkippedJobs,
+    PROGRAMS: "success",
+    JQ: "true",
+    ANY_PROGRAM: "true",
+    NEED_WASI_SDK: "true",
+    NEED_OPTIMIZER: "true",
+    NEED_WASI_LIBC: "true",
+  }
+  expect(runGate(jqOnly, allFalseFlags)).toBe(0)
   expect(
     runGate(
       {
@@ -279,9 +280,9 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
       expect(runGate({ [field]: bad }), `${field}=${bad}`).toBe(1)
   for (const bad of ["false", "", "maybe"])
     expect(runGate({ SELECTION_VALID: bad }), `SELECTION_VALID=${bad}`).toBe(1)
-  // Missing or malformed leaf outputs fail closed (including the gh-only route).
+  // Missing or malformed leaf outputs fail closed (including the jq-only route).
   for (const leaf of [
-    "GH",
+    "JQ",
     "COREUTILS",
     "LIBC",
     "NETWORK",
@@ -290,14 +291,12 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     "SITE_SELECTED",
   ])
     for (const bad of ["", "maybe"]) expect(runGate({ [leaf]: bad }), `${leaf}=${bad}`).toBe(1)
-  expect(
-    runGate({ ...allSkippedJobs, PROGRAMS: "success", GH: "", ANY_PROGRAM: "true" }, allFalseFlags),
-  ).toBe(1)
+  expect(runGate({ ...jqOnly, JQ: "" }, allFalseFlags)).toBe(1)
   // Derived flags must match the leaf flags received across the job boundary.
   expect(
     runGate({ ...allSkippedJobs, PROGRAMS: "success", ANY_PROGRAM: "true" }, allFalseFlags),
   ).toBe(1)
-  expect(runGate({ ...allSkippedJobs, GH: "true" }, allFalseFlags)).toBe(1)
+  expect(runGate({ ...jqOnly, ANY_PROGRAM: "false" }, allFalseFlags)).toBe(1)
   // The base family integration selects every base family.
   expect(runGate({ SED: "false", NEED_WASI_SDK: "true" })).toBe(1)
   // Conditional jobs must succeed when selected, skip when unselected, and reject invalid flags.
@@ -487,13 +486,10 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_SEARCH: "false",
         P_FAMILY_ACCEPTANCE: "false",
         P_DIFFUTILS: "false",
-        P_GH: "false",
         P_JQ: "false",
-        P_CURL: "false",
         P_AWK: "false",
         P_TAR: "false",
         P_GIT_WASI: "false",
-        P_PROCPS: "false",
         P_PYTHON_BROWSER: "false",
         P_SITE: "false",
         ...env,
@@ -613,6 +609,8 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(jqOnly.need_wasi_libc).toBe("true")
   expect(jqOnly.need_optimizer).toBe("true")
   expect(jqOnly.need_rust_wasip1).toBe("false")
+  expect(jqOnly.browser_or_git).toBe("false")
+  expect(jqOnly.relay_server).toBe("false")
 
   const programsOnly = runCentralSelect({ P_PROGRAMS: "true" })
   expect(programsOnly.any_program).toBe("true")
@@ -631,14 +629,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(pythonBrowserOnly.browser_or_git).toBe("false")
   expect(pythonBrowserOnly.need_browser_wasi_sdk).toBe("false")
   expect(runCentralSelect({ P_PYTHON_BROWSER: "" }).python_browser).toBe("true")
-
-  const ghOnly = runCentralSelect({ P_GH: "true" })
-  expect(ghOnly.any_program).toBe("true")
-  expect(ghOnly.need_wasi_sdk).toBe("false")
-  expect(ghOnly.need_optimizer).toBe("false")
-  expect(ghOnly.need_rust_wasip1).toBe("false")
-  expect(ghOnly.browser_or_git).toBe("false")
-  expect(ghOnly.relay_server).toBe("false")
 
   const browserOnly = runCentralSelect({ P_BROWSER: "true" })
   expect(browserOnly.browser).toBe("true")
@@ -703,13 +693,10 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "family_acceptance",
       "xargs_or_echo",
       "diffutils",
-      "gh",
       "jq",
-      "curl",
       "awk",
       "tar",
       "git_wasi",
-      "procps",
       "python_browser",
       "site",
     ])
@@ -841,7 +828,7 @@ test("the native WASI command harness and libc profile inputs select libc qualif
     expect(selected(group, "tools/wasi-libc-install.ts"), group).toBe(true)
     expect(selected(group, "tools/ci-release-download.ts"), group).toBe(true)
   }
-  for (const unrelated of ["relay_server", "network", "curl", "git_browser"]) {
+  for (const unrelated of ["relay_server", "network", "git_browser"]) {
     expect(selected(unrelated, "packages/waffle/scripts/wasi-libc.json"), unrelated).toBe(false)
   }
   const sharedProgramToolTests = programsSteps.find(
@@ -1006,13 +993,10 @@ const consumerFilters = [
   "family_acceptance",
   "programs",
   "diffutils",
-  "gh",
   "jq",
-  "curl",
   "awk",
   "tar",
   "git_wasi",
-  "procps",
   "browser",
   "libc",
 ] as const
@@ -1047,12 +1031,9 @@ test("shared workflow inputs select the gates that consume them", () => {
     "programs",
     "diffutils",
     "awk",
-    "gh",
     "jq",
-    "curl",
     "tar",
     "git_wasi",
-    "procps",
     "browser",
   ])
     expect(selected(name, ".github/actions/setup-wasmtime/action.yml"), name).toBe(false)
@@ -1849,7 +1830,7 @@ test("programs, program leaves and oracles preserve path selection and ordering"
     expect(selected(filter, ".github/actions/program-optimizer/action.yml"), filter).toBe(true)
   }
 
-  // Verify specific leaf contracts: diffutils, jq, awk, tar, gh, procps, curl, checksums
+  // Verify specific leaf contracts: diffutils, jq, awk, tar, checksums
   const diffutilsOracle = programsSteps.findIndex(
     (step) => step.run === "bun run --cwd packages/diffutils native-oracle",
   )
@@ -1881,18 +1862,6 @@ test("programs, program leaves and oracles preserve path selection and ordering"
   expect(tarScratch).toBeGreaterThan(0)
   expect(tarBuild).toBeGreaterThan(tarScratch)
   expect(String(programsSteps[tarScratch]?.run)).toContain("TAR_SCRATCH_ROOT=%s")
-
-  const procpsLint = programsSteps.find((step) => step.name === "Lint procps")
-  const procpsFmt = programsSteps.find((step) => step.name === "Check procps formatting")
-  expect(procpsLint?.["working-directory"]).toBe("packages/procps")
-  expect(procpsFmt?.["working-directory"]).toBe("packages/procps")
-
-  const curlProvision = programsSteps.findIndex(
-    (step) => step.run === "bun packages/curl/scripts/native-oracle.ts provision",
-  )
-  const curlRun = programsSteps.findIndex((step) => step.run === "bun run programs:curl")
-  expect(curlProvision).toBeGreaterThan(0)
-  expect(curlRun).toBeGreaterThan(curlProvision)
 
   const findSuite = programsSteps.find((step) => step.name === "Run find WASI suite")
   const xargsSuite = programsSteps.find((step) => step.name === "Run findutils xargs WASI suite")
@@ -2016,29 +1985,6 @@ test("git-wasi selects WASI SDK, patched libc, optimizer, and runs artifact-chec
 })
 
 test("leaf filters stay isolated from unrelated packages", () => {
-  expect(selected("gh", "packages/gh/src/program.ts")).toBe(true)
-  for (const name of ["programs", "coreutils", "findutils", "network", "browser", "libc"])
-    expect(selected(name, "packages/gh/src/program.ts"), name).toBe(false)
-  expect(selected("procps", "packages/procps/src/index.ts")).toBe(true)
-  // procps lint and formatting read the root standards.json.
-  expect(selected("procps", "standards.json")).toBe(true)
-  for (const name of [
-    "programs",
-    "coreutils",
-    "findutils",
-    "network",
-    "browser",
-    "libc",
-    "jq",
-    "diffutils",
-  ])
-    expect(selected(name, "packages/procps/src/index.ts"), name).toBe(false)
-  expect(selected("curl", "packages/curl/src/index.ts")).toBe(true)
-  // curl's tests compile against runtime internals, so a runtime source change typechecks them.
-  expect(selected("curl", "packages/waffle/proc/worker-client.ts")).toBe(true)
-  // It resolves the runtime through its manifest, and its pack step checks the host interface.
-  expect(selected("curl", "packages/waffle/package.json")).toBe(true)
-  expect(selected("curl", "tools/waffle-family-metadata.ts")).toBe(true)
   expect(selected("awk", "packages/awk/scripts/build-awk.ts")).toBe(true)
   expect(selected("awk", "packages/jq/src/index.ts")).toBe(false)
   expect(selected("jq", "packages/jq/scripts/build-jq.ts")).toBe(true)
@@ -2062,11 +2008,6 @@ test("leaf filters stay isolated from unrelated packages", () => {
   ])
     for (const path of ["tools/program-notices.ts", "tools/licenses/wasi-libc/LICENSE.txt"])
       expect(selected(group, path), `${group} ${path}`).toBe(true)
-  // JavaScript-only families read the packer code but never the wasi-libc notice data.
-  for (const group of ["gh", "curl"]) {
-    expect(selected(group, "tools/program-package.ts"), group).toBe(true)
-    expect(selected(group, "tools/licenses/wasi-libc/LICENSE.txt"), group).toBe(false)
-  }
   expect(selected("checksums", "packages/coreutils/crates/checksums/src/bin/sha256sum.rs")).toBe(
     true,
   )
