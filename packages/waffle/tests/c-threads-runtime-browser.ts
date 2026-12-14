@@ -10,7 +10,7 @@ export type CThreadsRuntimeMode = "pair" | "repeat" | "nested"
 export const cThreadArtifactSha256 =
   "792b8215a6b075933657c4696f8ce9ac485d61bd996ceeb0e9c21eebc5c69f52"
 export const cThreadReceiptSha256 =
-  "209249640eb8e152d861e17e8a29e98a338a6f57991902f4c9bd86d8c1d8ae36"
+  "975032f0df1ae69b8a1b2ab87ad1305ed4a9696cf39c57c458e4cf69e0e88ac1"
 const EXECUTABLE = "/bin/c-threads"
 const PAGE = 65_536
 const BACKING = {

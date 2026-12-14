@@ -74,6 +74,12 @@ export async function accept(listener: RuntimeLocalListener) {
       data = data.subarray(count)
     }
   }
+  function collectHandles(reply: Awaited<ReturnType<typeof request>>) {
+    for (const handle of reply.handles ?? []) {
+      assert.ok(handle.readable && !handle.pipe)
+      handles.push(handle.id)
+    }
+  }
   async function read(size: number) {
     const bytes = Buffer.alloc(size)
     let position = 0
@@ -87,10 +93,7 @@ export async function accept(listener: RuntimeLocalListener) {
       })
       assert.ok(reply.data?.length, "unexpected Wayland EOF")
       assert.ok(!reply.truncated)
-      for (const handle of reply.handles ?? []) {
-        assert.ok(handle.readable && !handle.pipe)
-        handles.push(handle.id)
-      }
+      collectHandles(reply)
       bytes.set(reply.data, position)
       position += reply.data.length
     }

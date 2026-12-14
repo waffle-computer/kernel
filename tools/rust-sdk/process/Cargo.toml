@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 libc = { version = "=0.2.191", default-features = false }
+memmap2 = "0.9"
 
 [profile.release]
 opt-level = "z"

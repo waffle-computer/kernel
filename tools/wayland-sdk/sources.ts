@@ -1,7 +1,15 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { releaseDownload } from "../ci-release-download.ts"
 import pins from "./sources.json"
@@ -10,6 +18,7 @@ export const root = resolve(import.meta.dir, "../..")
 export const output = join(root, ".build/wayland-sdk")
 export const headers = join(output, "include")
 export const wayland = join(output, "wayland")
+export const xkbcommon = join(output, "libxkbcommon")
 export const weston = join(output, "weston")
 
 async function extract([name, { url, sha256 }]: [string, { url: string; sha256: string }]) {
@@ -28,18 +37,39 @@ async function extract([name, { url, sha256 }]: [string, { url: string; sha256: 
   execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", path])
 }
 
-function scanner() {
-  const src = join(wayland, "src")
-  const version = readFileSync(join(wayland, "meson.build"), "utf8").match(
-    /version: '(\d+)\.(\d+)\.(\d+)'/,
-  )
+function projectVersion(meson: string) {
+  const version = meson.match(/^\s*version: '(\d+\.\d+\.\d+(?:-[\w.]+)?)'/m)
   assert.ok(version)
-  const [, major, minor, micro] = version
+  return version[1]
+}
+
+function prepareKeyboard() {
+  const src = join(xkbcommon, "include/xkbcommon")
+  const dest = join(headers, "xkbcommon")
+  mkdirSync(dest, { recursive: true })
+  for (const name of readdirSync(src))
+    if (name.endsWith(".h")) copyFileSync(join(src, name), join(dest, name))
+
+  // Follow the pinned Meson list, choosing the checked-in parser implementation.
+  const meson = readFileSync(join(xkbcommon, "meson.build"), "utf8")
+  const list = meson.match(/libxkbcommon_sources = \[([\s\S]*?)\n\]/)
+  assert.ok(list)
+  const files = list[1].replace("parser_files,", "'src/xkbcomp/parser.c',")
+  const sources = Array.from(files.matchAll(/^\s*'(src\/[\w/-]+\.c)',/gm), ([, file]) =>
+    join(xkbcommon, file),
+  )
+  assert.equal(new Set(sources).size, 39)
+  return { sources, version: projectVersion(meson) }
+}
+
+function scanner(version: string) {
+  const src = join(wayland, "src")
+  const [major, minor, micro] = version.split(".")
   const header = readFileSync(join(src, "wayland-version.h.in"), "utf8")
     .replace("@WAYLAND_VERSION_MAJOR@", major)
     .replace("@WAYLAND_VERSION_MINOR@", minor)
     .replace("@WAYLAND_VERSION_MICRO@", micro)
-    .replace("@WAYLAND_VERSION@", [major, minor, micro].join("."))
+    .replace("@WAYLAND_VERSION@", version)
   writeFileSync(join(headers, "wayland-version.h"), header)
   const tool = join(output, "wayland-scanner")
   const expat = execFileSync("pkg-config", ["--cflags", "--libs", "expat"], { encoding: "utf8" })
@@ -74,11 +104,16 @@ export async function prepareSources() {
     "cursor/wayland-cursor.h",
   ])
     copyFileSync(join(wayland, file), join(headers, basename(file)))
-  const tool = scanner()
+  const keyboard = prepareKeyboard()
+  const version = projectVersion(readFileSync(join(wayland, "meson.build"), "utf8"))
+  const tool = scanner(version)
   const core = join(wayland, "protocol/wayland.xml")
   const xdg = join(output, "wayland-protocols/stable/xdg-shell/xdg-shell.xml")
   execFileSync(tool, ["client-header", core, join(headers, "wayland-client-protocol.h")])
   execFileSync(tool, ["public-code", core, join(output, "wayland-protocol.c")])
   execFileSync(tool, ["client-header", xdg, join(headers, "xdg-shell-client-protocol.h")])
   execFileSync(tool, ["private-code", xdg, join(output, "xdg-shell-client-protocol.c")])
+  for (const file of ["config.h", "sys/epoll.h", "xkbcommon/config.h"])
+    assert.ok(!existsSync(join(headers, file)), "private SDK header: " + file)
+  return { version, keyboard }
 }

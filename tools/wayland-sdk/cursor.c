@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <signal.h>
 #include <string.h>
+#include <time.h>
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 
@@ -15,6 +16,9 @@ static void global(void *data, struct wl_registry *registry, uint32_t id,
 int main(void) {
   struct wl_display *display = wl_display_connect(NULL);
   assert(display);
+  /* The peer sends nothing before get_registry. Exercise finite ppoll too. */
+  const struct timespec immediate = {0};
+  assert(wl_display_dispatch_timeout(display, &immediate) == 0);
   uid_t uid;
   gid_t gid;
   pid_t pid;
