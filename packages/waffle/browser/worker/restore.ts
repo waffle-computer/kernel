@@ -48,15 +48,19 @@ function install(
 export async function restoreCommand(
   command: CommandContinuation,
   source: RestoreSource,
-  activate: (instance: WebAssembly.Instance) => void,
+  activate: (instance: WebAssembly.Instance, checkControl: () => void) => void,
 ): Promise<number | null | undefined> {
   const { request, post } = command
   const { id, arena } = source.snapshot
   const control = new Int32ArrayConstructor(source.control)
   const park = request.parkLane!
   const words = new Int32ArrayConstructor(park)
+  const failed = () => atomicsLoad(control, 0) !== SUCCESS
+  const checkControl = () => {
+    if (failed()) command.activationFailed()
+  }
   const stopped = () =>
-    atomicsLoad(control, 0) !== SUCCESS ||
+    failed() ||
     atomicsLoad(words, ParkLaneWord.PERMIT) === PermitState.REVOKED ||
     isOwnerFaulted(request.processOwner!.fault)
   let readyPosted = false
@@ -89,10 +93,11 @@ export async function restoreCommand(
     if (!awaitStartPermit(park, stopped, () => true)) return command.fail(ForkError.Lost)
     granted = true
     try {
-      activate(instance)
+      activate(instance, checkControl)
     } catch {
       return command.activationFailed()
     }
+    checkControl()
     activated = true
     return 0
   }

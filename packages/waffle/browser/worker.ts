@@ -1436,15 +1436,20 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         import("../core/wasi/libc-profile.js"),
       ])
       const command = continuation
-      const code = await restoreCommand(command, restore, (instance) => {
+      const code = await restoreCommand(command, restore, (instance, checkControl) => {
+        const checkActivation = () => {
+          checkControl()
+          checkActive()
+        }
         granted = true
         initializeObservation()
         workerStarted()
         const state = setup()
-        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActive)
+        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActivation)
+        checkControl()
         if (!startPermitted(req, state.runtimeState, checkFatal, undefined))
           return command.activationFailed()
-        checkActive()
+        checkActivation()
         const binding = bind(state)
         if (!binding) return command.activationFailed()
         if (wasi!.needsFilesystemExtension(req.module))
@@ -1458,7 +1463,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         if (!imports) return command.activationFailed()
         bindGuestInstance(instance, state.context, binding.bindMemory, perfNow())
         signalDispatcher!.enterCritical()
-        checkActive()
+        checkActivation()
         binding.enter()
         command.bind(instance, {
           wasi: wasi!,

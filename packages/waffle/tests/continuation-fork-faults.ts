@@ -83,9 +83,16 @@ function launchFault(point: "construct" | "post") {
 
 /** A Worker failure recorded after LIVE, before adoption. The child exits 126 without writing. */
 async function lateFailure(run: ForkRun) {
+  const adopted = run.gate("child adoption")
   const command = await run.launch(
     Guest.ACTIVATE,
-    { adopt: (attempt) => attempt.fail(injected("Worker error before adoption")) },
+    {
+      afterGrant: adopted.hold,
+      adopt: (attempt) => {
+        attempt.fail(injected("Worker error before adoption"))
+        adopted.release()
+      },
+    },
     FAILED_CHILD,
   )
   await run.success(command, Guest.ACTIVATE)

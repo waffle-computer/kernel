@@ -16,6 +16,7 @@ import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
 import { supportsContinuation } from "../browser/process-broker/threads/main-launch.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
+import { ContinuationFailure } from "../browser/worker/completion.js"
 import {
   type RuntimeWorkerMessage,
   type RuntimeWorkerRequest,
@@ -24,9 +25,11 @@ import { CommandContinuation, ForkError } from "../browser/worker/continuation.j
 import { WorkerMessageType } from "../browser/worker/message-types.js"
 import { restoreCommand } from "../browser/worker/restore.js"
 import { EAGAIN } from "../core/control/errno.js"
-import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
+import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
+import { resumeCommand } from "../core/wasi.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { registerSendOrThrowPost } from "../core/worker-post.js"
+import { ContinuationAbi } from "../interrupt/continuation-abi.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memory/reservations.js"
 import { ChargeState } from "../memory/shared-guest.js"
@@ -52,6 +55,7 @@ import {
   withContinuation,
 } from "./continuation-fork-cases.js"
 import { ABORTED, Guest, stopCase } from "./continuation-fork-stop-run.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
 import {
   InProcessOwnerWorker,
   noDescriptors,
@@ -581,3 +585,104 @@ test("pre-ready restore failure posts unmarked RESTORE_FAILED before flipping co
     },
   ])
 })
+
+function buildRestoreArenaMemory(generation: number): {
+  readonly memory: ArrayBuffer
+  readonly arena: number
+  readonly top: number
+  readonly topChunk: number
+} {
+  const { header, chunk, record, static_arena: region } = ContinuationAbi
+  const arena = 0
+  const firstChunk = arena + header.bytes
+  const capacity = region.bytes - header.bytes
+  const top = firstChunk + chunk.bytes + record.trailer_bytes
+  const memory = new ArrayBuffer(region.bytes)
+  const view = new DataView(memory)
+  view.setUint32(arena + header.magic, ContinuationAbi.arena_magic, true)
+  view.setUint32(arena + header.abi_revision, ContinuationAbi.abi_revision, true)
+  view.setUint32(arena + header.generation, generation, true)
+  view.setUint32(arena + header.first_chunk_base, firstChunk, true)
+  view.setUint32(arena + header.first_chunk_capacity, capacity, true)
+  view.setUint32(arena + header.top, top, true)
+  view.setUint32(arena + header.top_chunk_base, firstChunk, true)
+  view.setUint32(firstChunk + chunk.capacity, capacity, true)
+  return { memory, arena, top, topChunk: firstChunk }
+}
+
+async function compileResumeProbeModule(): Promise<WebAssembly.Module> {
+  const { imports, exports: runner } = ContinuationAbi
+  const bytes = await compileWat(
+    "restore-control-probe.wat",
+    `(module
+      (import "${imports.host_module}" "${imports.fork_resume}" (func $resume (result i32)))
+      (import "probe" "after_resume" (func $after_resume))
+      (memory (export "memory") 1)
+      (func (export "${runner.state}") (result i32) i32.const 0)
+      (func (export "${runner.arena}") (result i32) i32.const 0)
+      (func (export "${runner.rewind}") (param i32))
+      (func (export "${runner.root}")
+        (drop (call $resume))
+        (call $after_resume)))`,
+  )
+  return new WebAssembly.Module(bytes)
+}
+
+async function verifyPostGrantControlFailure(checkInsideActivate: boolean) {
+  const module = await compileResumeProbeModule()
+  const control = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+  const fault = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+  Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
+  const posted: RuntimeWorkerMessage[] = []
+  const command = new CommandContinuation(
+    {
+      module,
+      parkLane,
+      processOwner: { fault },
+    } as unknown as RuntimeWorkerRequest,
+    (message) => posted.push(message),
+  )
+  const arena = buildRestoreArenaMemory(1)
+  let resumedGuest = false
+  let continuedAfterCheck = false
+  const stubWasi = {
+    [resumeCommand]: () => {},
+    descriptors: { superviseKernelWaits: () => {} },
+  } as never
+  const activate = (instance: WebAssembly.Instance, checkControl: () => void) => {
+    Atomics.store(new Int32Array(control), 0, EAGAIN)
+    if (checkInsideActivate) {
+      checkControl()
+      continuedAfterCheck = true
+    }
+    command.bind(instance, {
+      wasi: stubWasi,
+      client: {} as never,
+      dispatcher: {} as never,
+      imports: {
+        probe: {
+          after_resume: () => {
+            resumedGuest = true
+          },
+        },
+      },
+      checkActive: () => {},
+    })
+  }
+  const source = {
+    control,
+    snapshot: { id: 9, ...arena, generation: 1, rooted: false },
+  }
+  await expect(restoreCommand(command, source, activate)).rejects.toThrow(
+    new ContinuationFailure(ForkError.Activation),
+  )
+  expect(continuedAfterCheck).toBe(false)
+  expect(resumedGuest).toBe(false)
+  expect(posted).toEqual([{ type: WorkerMessageType.RESTORE_READY, id: 9 }])
+}
+
+for (const checkInsideActivate of [true, false]) {
+  test(`post-grant restore control failure aborts activation before resuming guest code (checkInsideActivate=${checkInsideActivate})`, () =>
+    verifyPostGrantControlFailure(checkInsideActivate))
+}

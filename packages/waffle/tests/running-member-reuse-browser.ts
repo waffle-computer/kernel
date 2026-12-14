@@ -32,7 +32,8 @@ export interface RunningMemberOptions {
    * The guest calls a checkpoint each pass and returns once it reports a stop. The page sets
    * it, waits for the worker to report that the guest left, then calls terminate(), in the
    * broker's order. Calling terminate() right after the stop instead crashed WebKit's page in
-   * every stressed run at 4-page chunks (plans/group-futex-retirement.md, gap 1).
+   * every stressed run at 4-page chunks.
+   * See docs/memory-groups.md#lifetime-and-physical-stop.
    */
   readonly polling?: boolean
   /**
