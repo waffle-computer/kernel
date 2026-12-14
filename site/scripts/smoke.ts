@@ -349,6 +349,8 @@ async function checkHome(browser: Browser, engine: string, viewport: Viewport) {
 
     assert.deepEqual(await overflowingText(page), [], `${label}: text spills past the right edge`)
     assert.deepEqual(await brokenLinks(page), [], `${label}: links without a target`)
+    const git = page.locator("#bom li").filter({ has: page.getByText("@waffle-os/git", { exact: true }) })
+    assert.equal(await git.locator(".l").textContent(), "GPL-2.0-only", `${label}: wrong Git license`)
     const links = await hrefs(page)
     assert.deepEqual(brokenRepoDocLinks(links), [], `${label}: broken repository doc links`)
     for (const doc of [

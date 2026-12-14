@@ -1,7 +1,5 @@
 # Benchmark data
 
-`filesystem-persistence-opfs-2026-10-17.json` is one raw measurement run (2026-10-17, Apple M1, Bun 1.4.2, a synthetic corpus of 10,003 files). It is data, not documentation, and no public page quotes it. bun-wasm links to it by URL, so it stays at this path.
-
 ## VFS benchmark
 
 `bun run bench:vfs` measures the filesystem kernel alone. It bundles the real kernel Worker
@@ -29,9 +27,9 @@ Times are the guest's view of each workload, except `reopen`, which the page tim
 start. `settle` is the time a following whole-runtime sync takes to make the workload durable, and
 `+settle` is the median of workload plus settle, so a commit that moves across the workload's end
 stays visible. Neither is part of the headline. `save` also reports its write, fsync, rename and
-directory-sync phases. The headline is the geometric mean of the isolated per-workload medians
-across both backends. An interrupted run (SIGINT, SIGTERM, SIGHUP or the run deadline) closes its browser and
-removes its profile and scratch directory before it exits.
+directory-sync phases. The headline is the geometric mean of the isolated OPFS workload medians.
+An interrupted run (SIGINT, SIGTERM, SIGHUP or the run deadline) closes its browser and removes
+its profile and scratch directory before it exits.
 
 Compare two revisions in one session with `--base <checkout>`: the bench builds the kernel Worker
 and its page and guest code from each checkout, alternates their order run by run, checks that both

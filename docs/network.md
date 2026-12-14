@@ -241,8 +241,7 @@ NETWORK_BROWSERS=chromium,firefox,webkit \
 WAFFLE_NETWORK_BROWSER=1 bun test tests/network-browser.test.ts
 ```
 
-Use the host's heavy-job queue. Browser engines must
-already be installed. The test creates a runtime and actual browser workers, exercises their
+Install the browser engines first. The test creates a runtime and actual browser workers, exercises their
 sender/ring transports, performs HTTP over cross-worker TCP, and fetches a preview
 through the real service worker. It unregisters its service worker and closes its
 workers, contexts, browser, server and scratch on completion or failure.

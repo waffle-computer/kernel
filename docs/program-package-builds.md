@@ -50,7 +50,7 @@ then verifies module and guest paths stay inside that installation before runnin
 same acceptance cases. It removes the consumer after the runtime stops. The consumer goes under the system
 temporary directory; set `PROGRAM_CONSUMER_SCRATCH` to put it elsewhere.
 
-The [packed Coreutils browser profile](program-workload-profile.md) verifies one
+The packed Coreutils browser profile verifies one
 binary pipeline, explicit disk checkpointing through the browser, and repeated
 Worker retirement using only the installed Coreutils and runtime archives.
 
