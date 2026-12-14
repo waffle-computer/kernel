@@ -56,17 +56,88 @@ test("a secondary fences main and a granted bootstrap before opening any new per
   expect(bootstrap.permit()).toBe(PermitState.ENTERED)
 })
 
-test("an unconfirmed retiring writer prevents a copy until physical stop", async () => {
-  const { threads, add, copy } = threadCopy()
-  const waiting = add()
+test("a peer already retiring holds admission until its physical stop", async () => {
+  const { threads, add, copy, holds, armed } = threadCopy()
+  const paused = add()
   const retiring = add()
   threads.retire(retiring.key)
   expect(retiring.image.copy).toBeUndefined()
-  await expect(copy(shouldNotCopy)).rejects.toMatchObject(refused)
-  expect(waiting.request()).toBe(NO_COPY)
+  Atomics.store(paused.control, CopyWord.WRITER, WriterState.QUIET)
+  let copied = false
+  const result = copy(async () => {
+    copied = true
+    return paused.request()
+  })
+  const pending = add()
+  await Promise.resolve()
+  expect(armed()).toBeTrue()
+  expect(holds.has(retiring.key)).toBeFalse()
+  expect(pending.permit()).toBe(PermitState.PENDING)
+  expect(copied).toBeFalse()
   threads.imageStopped(retiring.key)
-  Atomics.store(waiting.control, CopyWord.WRITER, WriterState.QUIET)
-  expect(await copy(async () => waiting.request())).toBe(ATTEMPT)
+  expect(await result).toBe(ATTEMPT)
+  expect(armed()).toBeFalse()
+  expect(paused.request()).toBe(NO_COPY)
+  expect(pending.permit()).toBe(PermitState.GRANTED)
+})
+
+for (const acknowledged of [false, true]) {
+  test(`retirement during acquisition waits for stop even with quiet acknowledgement ${acknowledged}`, async () => {
+    const { threads, add, copy, holds, armed } = threadCopy()
+    const peer = add()
+    const retiring = add()
+    Atomics.store(peer.control, CopyWord.WRITER, WriterState.QUIET)
+    const result = copy(async () => threads.image(retiring.key) === undefined)
+    const dropped = holds.get(retiring.key)
+    expect(dropped).toBeDefined()
+    if (acknowledged) {
+      Atomics.store(retiring.control, CopyWord.WRITER, WriterState.QUIET)
+      threads.reconcileCopies()
+    }
+    threads.retire(retiring.key)
+    // The page must be able to finish revocation before it can stop the Worker.
+    await dropped
+    expect(armed()).toBeTrue()
+    expect(retiring.request()).toBe(NO_COPY)
+    expect(peer.request()).toBe(ATTEMPT)
+    threads.imageStopped(retiring.key)
+    expect(await result).toBeTrue()
+    expect(holds.size).toBe(0)
+    expect(peer.request()).toBe(NO_COPY)
+  })
+}
+
+test("an unproven retirement expires the fence, wakes peers and reopens admission", async () => {
+  const { threads, add, copy, armed, expire, holds } = threadCopy()
+  const paused = add()
+  const retiring = add()
+  Atomics.store(paused.control, CopyWord.WRITER, WriterState.QUIET)
+  const result = copy(shouldNotCopy)
+  const pending = add()
+  const wake = Atomics.load(paused.park, ParkLaneWord.PARK)
+  threads.retire(retiring.key)
+  expect(armed()).toBeTrue()
+  expire()
+  await expect(result).rejects.toMatchObject(refused)
+  expect(armed()).toBeFalse()
+  expect(holds.size).toBe(0)
+  expect(Atomics.load(paused.park, ParkLaneWord.PARK)).not.toBe(wake)
+  expect([paused.request(), retiring.request()]).toEqual([NO_COPY, NO_COPY])
+  expect(pending.permit()).toBe(PermitState.GRANTED)
+  expect(threads.image(retiring.key)?.retired).toBeTrue()
+  threads.imageStopped(retiring.key)
+})
+
+test("retiring the caller still aborts while the fence waits for a peer", async () => {
+  const { threads, add, copy, armed } = threadCopy()
+  const caller = add()
+  const peer = add()
+  threads.retire(peer.key)
+  const result = copy(shouldNotCopy, caller)
+  expect(armed()).toBeTrue()
+  threads.retire(caller.key)
+  await expect(result).rejects.toMatchObject(refused)
+  expect(armed()).toBeFalse()
 })
 
 test("timeout wakes each peer and respects a job stop that postponed admission", async () => {

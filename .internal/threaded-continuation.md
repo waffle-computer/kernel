@@ -13,8 +13,11 @@ a thread or reserve another continuation. Replacement discards that provenance.
 The page admits an independent shared backing at reserve under the full
 effective maximum. At finish the thread owner fences writers while the kernel
 clones committed slots and the page copies the current extent directly. The
-page acknowledges the last read even on cancellation. Release precedes binding
-and restore. The normal alias, mapper and physical stop witnesses cover a
+page acknowledges the last read even on cancellation. During acquisition, a
+retiring peer exchanges its lane hold for a wait on its physical stop. The
+page needs the lane acknowledgement to stop that Worker. Other writers stay
+paused and the same deadline applies. The owner retains pipe and terminal
+references before release. Page attachment and restore follow release. The normal alias, mapper and physical stop witnesses cover a
 posted restore. An unposted reservation uses the no-agent fence. Hidden Start
 can poll cancellation only. The saved entry chooses rewind, independently of
 the child leader's role.

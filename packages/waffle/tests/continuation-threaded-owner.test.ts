@@ -125,6 +125,39 @@ test("only the granted caller can finish, with its entry and a cut after reserve
   expect(await result(child, phaseOne)).toBe(-ENOSYS)
 })
 
+test("a demux peer can settle its owner lane and stop while the main fork is acquiring", async () => {
+  const { main, peer, service, rootKey, pages, tickets } = await threadedOwner()
+  const { lane, transport } = main
+  const id = reserve(lane)
+  expect(await result(lane, id)).toBe(0)
+  Atomics.store(peer, CopyWord.WRITER, WriterState.ACTIVE)
+  const reply = finish(lane, id)
+  await eventually(() => Atomics.load(peer, CopyWord.REQUEST), id)
+  service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: secondaryKey })
+  await eventually(
+    () =>
+      pages.some(
+        (event) => event.type === OwnerPageType.IMAGE_SETTLED && event.key === secondaryKey,
+      ),
+    true,
+  )
+  const attempt = tickets[0]!
+  expect(attempt.rollbacks).toEqual([])
+  expect(attempt.transport).toBeUndefined()
+  expect(lane.result(reply)).toBeUndefined()
+  service.handle({
+    type: OwnerControlType.IMAGE_STOPPED,
+    key: secondaryKey,
+    root: rootKey,
+    logicalPid: transport.pid,
+    pid: transport.pid,
+    generation: transport.generation,
+  })
+  const ready = await attempt.ready
+  ready()
+  expect(lane.result(reply)).toBe(attempt.reservation.pid)
+})
+
 test("an active external producer refuses finish and disposes the reserve attachment once", async () => {
   const { leaderControl, main, tickets, pages, env } = await threadedOwner()
   const { lane } = main

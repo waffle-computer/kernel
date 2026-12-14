@@ -15,7 +15,8 @@ static void *pump(void *arg) {
     check(!close(output[1]), "demux closes before fork");
   }
   atomic_store(&ready, 1);
-  if (early_close) return waiting(arg);
+  // A short pack lets the demultiplexer retire as the main thread forks.
+  if (early_close) return arg;
   check(read(sideband[0], &c, 1) == 1 && write(output[1], &c, 1) == 1, "relay");
   eof(sideband[0]);
   check(!close(output[1]), "demux closes after fork");
@@ -58,7 +59,7 @@ static void git_command(void) {
     if (errno != ENOEXEC) _exit(74);
     execl(program, program, block ? "index-pack-pipe" : "index-pack", "./script", (char *)NULL);
     int failure = errno;
-    (void)write(errors[1], &failure, sizeof failure);
+    if (write(errors[1], &failure, sizeof failure) != sizeof failure) _exit(77);
     _exit(75);
   }
   check(pid > 0, "start command");
@@ -84,7 +85,6 @@ static void demux(void) {
     char c;
     check(read(output[0], &c, 1) == 1 && c == 'd', "demux output");
   }
-  atomic_store(&finish, 1);
   eof(output[0]);
   join(peer, &original);
 }

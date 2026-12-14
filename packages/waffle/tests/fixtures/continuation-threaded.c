@@ -80,8 +80,7 @@ static void *waiting(void *arg) {
   return arg;
 }
 
-// Keep the new image live through the cut, so the test does not race the
-// legitimate EAGAIN window between retirement and physical stop.
+// Race creation with fork and keep the new image alive through the cut.
 static void *creator(void *arg) {
   atomic_store(&ready, 1);
   join(create(waiting, arg), arg);
