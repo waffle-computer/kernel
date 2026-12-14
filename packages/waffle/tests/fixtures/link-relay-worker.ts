@@ -33,7 +33,7 @@ WebAssembly.Instance = new Proxy(NativeInstance, {
 async function run(request: LinkedWorkerRequest): Promise<void> {
   const empty = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0])
   // The controls only need the observer's counts. WebKit 27.2 can leave an async compile in a
-  // fresh Worker unsettled forever, so they are not awaited (plans/ci-flakes.md).
+  // fresh Worker unsettled forever, so they are not awaited (plans/browser-workarounds.md).
   void WebAssembly.compile(empty).catch(() => {})
   void WebAssembly.compileStreaming(
     new Response(empty, { headers: { "Content-Type": "application/wasm" } }),

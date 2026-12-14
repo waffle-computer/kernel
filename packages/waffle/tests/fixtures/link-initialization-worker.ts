@@ -38,7 +38,7 @@ function observe() {
 }
 function launch(request: MemoryGroupMemberRequest, mark: number, image: SharedLinkPlan) {
   // The control only needs the observer's count. WebKit 27.2 can leave an async compile in a
-  // fresh Worker unsettled forever, so it is not awaited (plans/ci-flakes.md).
+  // fresh Worker unsettled forever, so it is not awaited (plans/browser-workarounds.md).
   void WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).catch(() => {})
   const compileControl = compileCalls
   compileCalls = 0
