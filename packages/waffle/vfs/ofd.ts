@@ -49,6 +49,15 @@ interface LockHolderOverride {
   readonly fdId: bigint
 }
 
+/** Both accepted and completed frames were delivered. Only accepted asks for another frame. */
+export const FrameDelivery = {
+  ACCEPTED: "accepted",
+  COMPLETED: "completed",
+  REJECTED: "rejected",
+} as const
+export type FrameDelivery = (typeof FrameDelivery)[keyof typeof FrameDelivery]
+type DeliverChunk = (chunk: Uint8Array, isFinal: boolean) => Promise<FrameDelivery>
+
 export interface VfsOpenFile {
   readonly ofdId: bigint
   readonly mountId: MountId
@@ -84,7 +93,7 @@ export interface VfsOpenFile {
   readFramed(
     maxBytes: number,
     chunkSize: number,
-    onChunk: (chunk: Uint8Array, isFinal: boolean) => Promise<boolean>,
+    onChunk: DeliverChunk,
     options?: {
       readonly offset?: bigint
       readonly nonBlock?: boolean
@@ -697,7 +706,7 @@ async function streamFromOfd(
   startOffset: bigint,
   maxBytes: number,
   chunkSize: number,
-  onChunk: (chunk: Uint8Array, isFinal: boolean) => Promise<boolean>,
+  onChunk: DeliverChunk,
   signal: AbortSignal | undefined,
   advanceCursor: boolean,
 ): Promise<number> {
@@ -752,7 +761,7 @@ async function streamFromOfdLoop(
   startOffset: bigint,
   maxBytes: number,
   chunkSize: number,
-  onChunk: (chunk: Uint8Array, isFinal: boolean) => Promise<boolean>,
+  onChunk: DeliverChunk,
   signal: AbortSignal | undefined,
   advanceCursor: boolean,
 ): Promise<number> {
@@ -772,12 +781,12 @@ async function streamFromOfdLoop(
     const n = await readChunkOrEnd(readChunk, slice, curOffset, totalSent)
     if (n === 0) break
     const isFinal = totalSent + n >= available || n < want
-    const keepGoing = await onChunk(slice.subarray(0, n), isFinal)
-    if (!keepGoing && !isFinal) break
+    const delivery = await onChunk(slice.subarray(0, n), isFinal)
+    if (delivery === FrameDelivery.REJECTED) break
     totalSent += n
     curOffset += BigInt(n)
     if (advanceCursor) shared.offset = curOffset
-    if (isFinal) break
+    if (isFinal || delivery === FrameDelivery.COMPLETED) break
   }
   return totalSent
 }
@@ -863,7 +872,7 @@ async function streamWriteToOfd(
     try {
       chunk = await pullFrame()
       if (!chunk || chunk.byteLength === 0) break
-      applied = await applyWriteFrame(host, shared, caller, {
+      applied = await applyWriteFrame(host, shared, caller, lastApplied?.mutationSeq, {
         kind: MutationKind.WRITE,
         inode: shared.inode,
         offset: baseOffset + BigInt(totalAccepted),
@@ -924,16 +933,15 @@ async function applyWriteFrame(
   host: OfdHost,
   shared: SharedOfdState,
   caller: CallerContext,
+  previousFrame: bigint | undefined,
   operation: Extract<PreparedMutation, { kind: typeof MutationKind.WRITE }>,
 ): Promise<AppliedMutation> {
   return host.runSerializedMutation(async () => {
     const applied = await shared.mount.driver.apply(caller, operation)
-    if (!applied.inode || !applied.bytesWritten || applied.noMutation) return applied
-    if (shared.syncOnWrite && applied.writeWatermark) {
-      await emitWriteMutation(host, shared, applied)
-      return applied
-    }
-    host.notifyNamespaceChange()
+    if (!applied.bytesWritten || applied.noMutation) return applied
+    // A synchronous disk write can cross durability epochs between frames.
+    const coalesceWith = shared.syncOnWrite && applied.writeWatermark ? undefined : previousFrame
+    await emitWriteMutation(host, shared, applied, coalesceWith)
     return applied
   })
 }
@@ -1003,11 +1011,7 @@ async function finishFramedWrite(
   earlierPrefixes: EarlierWritePrefixes | undefined,
   offset: { readonly baseOffset: bigint; readonly explicitOffset: bigint | undefined },
 ): Promise<number> {
-  if (!lastApplied) return totalAccepted
-  if (!earlierPrefixes || !lastApplied.writeWatermark) {
-    await emitWriteMutation(host, shared, lastApplied)
-  }
-  if (!earlierPrefixes) return totalAccepted
+  if (!lastApplied || !earlierPrefixes) return totalAccepted
   const { written, synced } = await syncFramedWrite(
     shared.mount.driver,
     lastApplied,
@@ -1043,9 +1047,11 @@ async function emitWriteMutation(
   host: OfdHost,
   shared: SharedOfdState,
   applied: AppliedMutation,
+  previousFrame?: bigint,
 ): Promise<void> {
-  if (!applied.inode) return
+  if (!applied.inode) return host.notifyNamespaceChange()
   await host.emitWatchMutation({
+    previousFrame,
     mountId: shared.mount.id,
     driver: shared.mount.driver,
     mutation: applied.mutationSeq,
@@ -1085,15 +1091,17 @@ async function writeToOfd(
       append: useAppend,
     })
     const count = applied.bytesWritten ?? 0
+    // An append placement is meaningful only for bytes the driver actually stored.
+    if (count === 0 || applied.noMutation) return applied
     if (!shared.syncOnWrite && explicitOffset === undefined) {
       shared.offset = applied.newOffset ?? shared.offset + BigInt(count)
     }
-    if (count > 0 && !applied.noMutation) await emitWriteMutation(host, shared, applied)
+    await emitWriteMutation(host, shared, applied)
     return applied
   })
 
   const written = applied.bytesWritten ?? 0
-  if (!shared.syncOnWrite) return written
+  if (!shared.syncOnWrite || written === 0 || applied.noMutation) return written
   const synced = await shared.mount.driver.sync(applied.mutationSeq, applied.writeWatermark)
   if (synced.kind === "durable") await host.emitWatchDurable(shared.mount.driver, synced)
   if (explicitOffset === undefined) {

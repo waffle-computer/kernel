@@ -60,6 +60,8 @@ interface WatchSubscription {
 export interface MutationWatchEvent {
   readonly mountId: MountId
   readonly driver: FilesystemDriver
+  /** Mutation of the preceding frame of this write, if the two may share a batch. */
+  readonly previousFrame?: bigint
   readonly mutation: bigint
   readonly kind: WatchChange["kind"]
   readonly entryKind: NodeKind
@@ -172,7 +174,7 @@ export class VfsWatchManager {
    */
   async emitMutation(event: MutationWatchEvent): Promise<void> {
     if (this.subscriptions.size === 0) return
-    const targets = this.subscriptionsForDriver(event.driver)
+    const targets = this.deliveryTargets(event.driver, event)
     if (targets.length === 0) return
 
     // A failed lookup loses a watch event, but the mutation has already applied.
@@ -210,7 +212,7 @@ export class VfsWatchManager {
     const emitted = this.durableEmitted.get(driver)
     if (emitted !== undefined && receipt.commit < emitted) return
     this.durableEmitted.set(driver, receipt.commit)
-    for (const sub of this.subscriptionsForDriver(driver)) {
+    for (const sub of this.deliveryTargets(driver)) {
       if (sub.closed) continue
       this.pushBatch(sub, { kind: "durable", receipt })
     }
@@ -261,10 +263,23 @@ export class VfsWatchManager {
     wakeWatch(sub)
   }
 
-  private subscriptionsForDriver(driver: FilesystemDriver): WatchSubscription[] {
+  /** Reuse an unread projection only when no mutation could have changed its aliases. */
+  private deliveryTargets(
+    driver: FilesystemDriver,
+    event?: MutationWatchEvent,
+  ): WatchSubscription[] {
     const out: WatchSubscription[] = []
+    const prior = event?.previousFrame
+    const consecutive = event && prior !== undefined && prior + 1n === event.mutation
     for (const sub of this.subscriptions.values()) {
-      if (sub.driver === driver) out.push(sub)
+      if (sub.driver !== driver) continue
+      const tail = consecutive ? sub.queue.at(-1) : undefined
+      if (event && tail?.kind === "changes" && tail.mutation === prior) {
+        // Same paths and byte charge. A watcher that read the prefix needs a new batch.
+        sub.queue[sub.queue.length - 1] = { ...tail, mutation: event.mutation }
+        continue
+      }
+      out.push(sub)
     }
     return out
   }

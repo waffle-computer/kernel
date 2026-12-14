@@ -24,7 +24,7 @@ import { CanonicalOfd, OfdResourceKind } from "../vfs/kernel/ofd.js"
 import { ForkExitMode } from "../vfs/kernel/fork-exit-mode.js"
 import type { FsContextTable } from "../vfs/kernel/process-table.js"
 import { ProcfsSource, type ProcIdentity } from "../vfs/kernel/procfs-source.js"
-import type { VfsOpenFile } from "../vfs/ofd.js"
+import { FrameDelivery, type VfsOpenFile } from "../vfs/ofd.js"
 import { retainWalkedInode } from "../vfs/walk-retry.js"
 import { ROOT_CALLER, type CallerContext } from "../vfs/types.js"
 import { procRows } from "./fixtures/proc-rows.js"
@@ -778,7 +778,7 @@ test("a framed read serves the same render one chunk at a time", async () => {
   await file.readFramed(4096, 1, async (chunk) => {
     chunks.push(chunk.slice())
     if (chunks.length === 3) k.rows.setRunState(k.child, RunState.STOPPED)
-    return true
+    return FrameDelivery.ACCEPTED
   })
   expect(decoder.decode(new Uint8Array(chunks.flatMap((chunk) => Array.from(chunk))))).toBe(before)
 })
@@ -792,11 +792,11 @@ test("a pread at 0 during a framed read renders again without splicing the frame
   let reread = ""
   await file.readFramed(4096, 1, async (chunk) => {
     chunks.push(chunk.slice())
-    if (chunks.length !== 3) return true
+    if (chunks.length !== 3) return FrameDelivery.ACCEPTED
     k.rows.bindContext(k.child, SECOND)
     const into = new Uint8Array(4096)
     reread = decoder.decode(into.subarray(0, await file.read(into, { offset: 0n })))
-    return true
+    return FrameDelivery.ACCEPTED
   })
   expect(decoder.decode(new Uint8Array(chunks.flatMap((chunk) => Array.from(chunk))))).toBe(before)
   expect(reread).toContain("Name:\tsecond\n")
