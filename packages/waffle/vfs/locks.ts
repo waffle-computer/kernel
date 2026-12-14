@@ -581,9 +581,16 @@ export class VfsLockManager {
   }
 
   private wakeWaiters(key: string, state: InodeLockState): void {
-    for (const waiter of Array.from(state.waiters)) {
-      if (!waiter.resolved) waiter.retry()
-    }
+    // A queued grant can downgrade its owner's write lock and unblock an earlier reader.
+    // Keep the original order and repeat only while retries remove waiters.
+    const waiters = Array.from(state.waiters)
+    let before: number
+    do {
+      before = state.waiters.length
+      for (const waiter of waiters) {
+        if (!waiter.resolved) waiter.retry()
+      }
+    } while (state.waiters.length > 0 && state.waiters.length < before)
     this.pruneIfEmpty(key, state)
   }
 
