@@ -196,6 +196,7 @@ export class PipeRingRelay {
     signal: AbortSignal,
   ): Promise<number> {
     const pipe = await this.adopted(target.user)
+    if (signal.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Pipe transfer canceled")
     if (!pipe) throw new VfsErrnoError(Errno.EBADF, "Pipe mapping ended")
     const end = pipe.view(pipeReservation(target))
     const writerOpen = target.adopted ? target.writerOpen : undefined

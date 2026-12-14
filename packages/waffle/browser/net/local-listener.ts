@@ -164,17 +164,24 @@ class LocalService {
     if (this.closed) throw new FilesystemError(EBADF)
     if (this.available < slots) throw new FilesystemError(ENOBUFS)
     this.reserved += slots
+    let reserved = true
+    const releaseReservation = () => {
+      if (!reserved) return
+      reserved = false
+      this.reserved -= slots
+    }
     try {
       const result = await this.track(
         open().then((value) => {
           keep(value)
+          releaseReservation()
           return value
         }),
       )
       if (this.closed) throw new FilesystemError(ECANCELED)
       return result
     } finally {
-      this.reserved -= slots
+      releaseReservation()
     }
   }
 
@@ -370,21 +377,8 @@ class LocalService {
         this.requests.get(req.request)?.abort()
         return this.post(reply)
       case LocalOp.ReadPipe:
-      case LocalOp.WritePipe: {
-        if (this.requests.has(req.id)) return this.reply(req.id, EAGAIN)
-        const controller = new AbortController()
-        this.requests.set(req.id, controller)
-        try {
-          const fields =
-            req.op === LocalOp.ReadPipe
-              ? { data: await this.readPipe(req.handle, req.maxBytes, controller.signal) }
-              : { count: await this.writePipe(req.handle, req.data, controller.signal) }
-          this.post({ ...reply, ...fields })
-        } finally {
-          this.requests.delete(req.id)
-        }
-        return
-      }
+      case LocalOp.WritePipe:
+        return this.pipeOperation(req, reply)
       case LocalOp.Read: {
         this.require(req.handle)
         const data = await this.services.fs.readTransferFile({
@@ -394,6 +388,24 @@ class LocalService {
         })
         this.post({ ...reply, data })
       }
+    }
+  }
+
+  private async pipeOperation(
+    req: Extract<LocalSocketRequest, { op: typeof LocalOp.ReadPipe | typeof LocalOp.WritePipe }>,
+    reply: { readonly op: typeof LocalOp.Reply; readonly id: number; readonly errno: 0 },
+  ) {
+    if (this.requests.has(req.id)) return this.reply(req.id, EAGAIN)
+    const controller = new AbortController()
+    this.requests.set(req.id, controller)
+    try {
+      const fields =
+        req.op === LocalOp.ReadPipe
+          ? { data: await this.readPipe(req.handle, req.maxBytes, controller.signal) }
+          : { count: await this.writePipe(req.handle, req.data, controller.signal) }
+      this.post({ ...reply, ...fields })
+    } finally {
+      this.requests.delete(req.id)
     }
   }
 
@@ -442,7 +454,7 @@ class LocalService {
         errno: 0,
         data: ep.consumeBytes(req.length),
       })
-    const capacity = Math.min(req.capacity, this.available)
+    const capacity = Math.min(req.capacity, Math.max(0, this.available))
     this.reserved += capacity
     client.receiving = true
     try {

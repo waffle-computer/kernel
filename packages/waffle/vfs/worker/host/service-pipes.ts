@@ -3,7 +3,7 @@ import {
   SharedMemoryAdmissionError,
   type RuntimeReservations,
 } from "../../../memory/reservations.js"
-import { WorkerPipeBroker } from "../../../proc/worker-pipes.js"
+import { PipeController } from "../../../proc/pipes.js"
 import { Errno, VfsErrnoError } from "../../errno.js"
 import { isAmbiguousWorkerSend, type VfsWorkerHostClient } from "../host-client.js"
 import { KernelRequestType, type TransferPipe } from "../protocol.js"
@@ -19,22 +19,28 @@ export async function createTransferPipe(
 ): Promise<TransferPipe> {
   if (!reservations)
     throw new VfsErrnoError(Errno.ENOTSUP, "Pipe allocations require runtime reservations")
+  if (!host.accepting)
+    throw host.failure ?? new VfsErrnoError(Errno.EBADF, "VFS Kernel Worker is disposed")
   const buffers: SharedArrayBuffer[] = []
-  const broker = new WorkerPipeBroker({
-    allocateShared(length) {
-      const buffer = reservations.buffer(CONTROL, { kind: FIXED, length: bytes(length) })
-      reservations.charge(CONTROL, buffer)?.defer()
-      buffers.push(buffer)
-      return buffer
-    },
-  })
+  let controller: PipeController | undefined
   const refund = () => {
-    broker.dispose()
+    controller?.dispose()
     for (const buffer of buffers) reservations.release(CONTROL, buffer)
   }
   let params
   try {
-    params = broker.createKernelPipe()
+    controller = new PipeController({
+      reopenable: false,
+      relay: "manual",
+      allocateShared(length) {
+        const buffer = reservations.buffer(CONTROL, { kind: FIXED, length: bytes(length) })
+        reservations.charge(CONTROL, buffer)?.defer()
+        buffers.push(buffer)
+        return buffer
+      },
+    })
+    controller.startRelay()
+    params = controller.sharedHandle()
   } catch (error) {
     refund()
     if (error instanceof SharedMemoryAdmissionError)

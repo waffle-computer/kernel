@@ -2,6 +2,11 @@ import { expect, test } from "bun:test"
 import { createRuntime, type Runtime } from "../runtime.js"
 import { EACCES, EAGAIN, EBADF, ECANCELED, EINVAL, EPIPE } from "../core/control/errno.js"
 import { NET_LANE_PAYLOAD_BYTES } from "../core/control/socket-limits.js"
+import { defaultSharedMemoryPlatform } from "../memory/platform.js"
+import { SharedMemoryLedger } from "../memory/reservations.js"
+import { Errno } from "../vfs/errno.js"
+import { createTransferPipe } from "../vfs/worker/host/service-pipes.js"
+import type { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 
 async function refused(result: Promise<unknown>, errno: number) {
   expect(await result.catch((error) => error)).toMatchObject({ errno })
@@ -146,6 +151,54 @@ test("the transferred service port cancels by request and can reuse the same pip
       port.close()
       await listener.close()
     }
+  } finally {
+    await runtime.dispose()
+  }
+}, 60000)
+
+test("createTransferPipe refuses a failed or disposed host before reserving buffers", async () => {
+  const platform = defaultSharedMemoryPlatform
+  const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+  try {
+    const lost = new Error("kernel worker lost")
+    const failedHost = {
+      accepting: false,
+      failure: lost,
+      servicePipes: new Map<string, () => void>(),
+    } as unknown as VfsWorkerHostClient
+    await expect(createTransferPipe(failedHost, reservations, () => () => false)).rejects.toBe(lost)
+    expect(reservations.snapshot().reservedBytes).toBe(0)
+    expect(failedHost.servicePipes.size).toBe(0)
+
+    const disposedHost = {
+      accepting: false,
+      failure: undefined,
+      servicePipes: new Map<string, () => void>(),
+    } as unknown as VfsWorkerHostClient
+    await refused(
+      createTransferPipe(disposedHost, reservations, () => () => false),
+      Errno.EBADF,
+    )
+    expect(reservations.snapshot().reservedBytes).toBe(0)
+    expect(disposedHost.servicePipes.size).toBe(0)
+  } finally {
+    reservations.dispose()
+  }
+})
+
+test("closing both ends of a blocked pipe cancels I/O cleanly and releases reservations", async () => {
+  const runtime = createRuntime()
+  try {
+    const listener = await bind(runtime)
+    const baseline = runtime.sharedMemory.snapshot().reservedBytes
+    const { read, write } = await listener.createPipe()
+    const pending = listener.readPipe(read, 1)
+    // Round trip proves the read reached the worker before releasing both ends.
+    await refused(listener.readPipe(write, 1), EACCES)
+    await Promise.all([listener.release(read), listener.release(write)])
+    await refused(pending, ECANCELED)
+    expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baseline)
+    await listener.close()
   } finally {
     await runtime.dispose()
   }

@@ -402,6 +402,7 @@ export class SocketTransfers {
     if (this.pipeWaits.has(req.id)) throw new VfsErrnoError(Errno.EAGAIN, "Pipe transfer pending")
     const controller = new AbortController()
     this.pipeWaits.set(req.id, { controller, token: req.token })
+    held.ofd.pinIo()
     try {
       const bytes = reading ? new Uint8Array(length) : req.data
       const relay = await this.hooks.server()
@@ -409,6 +410,7 @@ export class SocketTransfers {
       return reading ? bytes.subarray(0, count) : count
     } finally {
       this.pipeWaits.delete(req.id)
+      await held.ofd.unpinIo()
     }
   }
 
