@@ -146,6 +146,12 @@ const DEFAULT_MAX_BLOCKS = BigInt(256 * BLOCKS_PER_EXTENT) // 2 GiB cap in Stora
 const DEFAULT_NODE_CACHE_LIMIT = 2048
 const DEFAULT_DATA_CACHE_LIMIT = 4096
 
+interface OpUndoLog {
+  readonly newPbns: bigint[]
+  readonly newPbnSet: Set<bigint>
+  readonly prevBlocks: Map<bigint, Uint8Array>
+}
+
 export interface DiskfsOpenOptions {
   readonly volumeId?: VolumeId
   readonly expectedUuid?: Uint8Array
@@ -214,8 +220,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly removedDirParents = new Map<InodeId, InodeId>()
   private readonly revisions = new Map<bigint, PinnedDiskRevision>()
   private readonly activeStages = new Map<bigint, FileStageHandle>()
-  private opUndoNewPbns: bigint[] | undefined
-  private opUndoPrevBlocks: Map<bigint, Uint8Array> | undefined
+  private opUndo: OpUndoLog | undefined
   private excludedAllocationExtents: ReadonlySet<number> | undefined
   private reclamationDisabledLatched = false
   private readonly gcSchedule: DiskfsGcSchedule | undefined
@@ -1252,19 +1257,20 @@ export class DiskfsDriver implements FilesystemDriver {
     const savedDirty = this.dirty
     const savedOrphanCount = this.openOrphanCount
     const savedStageCount = this.persistedStageCount
-    const prevUndoNew = this.opUndoNewPbns
-    const prevUndoReplaced = this.opUndoPrevBlocks
-    const undoNew: bigint[] = []
-    const undoReplaced = new Map<bigint, Uint8Array>()
-    this.opUndoNewPbns = undoNew
-    this.opUndoPrevBlocks = undoReplaced
-    const outermost = !prevUndoReplaced
+    const prevUndo = this.opUndo
+    const undo: OpUndoLog = {
+      newPbns: [],
+      newPbnSet: new Set(),
+      prevBlocks: new Map(),
+    }
+    this.opUndo = undo
+    const outermost = !prevUndo
     if (outermost) this.view.beginOp()
     let published = false
     try {
       const result = await fn()
       this.allocator.commitSavepoint()
-      mergeNestedUndoLog(prevUndoNew, prevUndoReplaced, undoNew, undoReplaced)
+      this.mergeNestedUndo(prevUndo, undo)
       published = outermost
       return result
     } catch (err) {
@@ -1277,17 +1283,37 @@ export class DiskfsDriver implements FilesystemDriver {
       this.dirty = savedDirty
       this.openOrphanCount = savedOrphanCount
       this.persistedStageCount = savedStageCount
-      if (undoNew.length > 0 || undoReplaced.size > 0) {
-        revertPendingBlockUndo(this.pendingBlocks.mutable(), this.btree, undoNew, undoReplaced)
+      if (undo.newPbns.length > 0 || undo.prevBlocks.size > 0) {
+        revertPendingBlockUndo(
+          this.pendingBlocks.mutable(),
+          this.btree,
+          undo.newPbns,
+          undo.prevBlocks,
+        )
       }
       // The outermost op's overlay goes with `endOp`; reads never saw it.
       if (!outermost) this.inodeCache.forgetOpWrites()
       throw err
     } finally {
-      this.opUndoNewPbns = prevUndoNew
-      this.opUndoPrevBlocks = prevUndoReplaced
+      this.opUndo = prevUndo
       if (outermost) this.view.endOp(published)
     }
+  }
+
+  private mergeNestedUndo(parent: OpUndoLog | undefined, child: OpUndoLog): void {
+    if (!parent) return
+    if (child.newPbns.length === 0 && child.prevBlocks.size === 0) return
+    const childNew: bigint[] = []
+    for (const pbn of child.newPbns) {
+      if (parent.newPbnSet.has(pbn) || parent.prevBlocks.has(pbn)) continue
+      parent.newPbnSet.add(pbn)
+      childNew.push(pbn)
+    }
+    for (const pbn of child.prevBlocks.keys()) {
+      // Blocks newly allocated by the parent op must be deleted on rollback, never restored.
+      if (parent.newPbnSet.has(pbn)) child.prevBlocks.delete(pbn)
+    }
+    mergeNestedUndoLog(parent.newPbns, parent.prevBlocks, childNew, child.prevBlocks)
   }
 
   private async runSerializedCommit<T>(fn: () => Promise<T>): Promise<T> {
@@ -1327,7 +1353,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private canUpdatePendingNodeInPlace(pbn: bigint): boolean {
     return (
       !this.inCommit &&
-      this.opUndoPrevBlocks !== undefined &&
+      this.opUndo !== undefined &&
       this.blockBackedRevisionCount === 0 &&
       this.view.canRewrite(pbn) &&
       this.pendingBlocks.has(pbn) &&
@@ -1335,15 +1361,21 @@ export class DiskfsDriver implements FilesystemDriver {
     )
   }
 
+  private recordPendingBlockUndo(pbn: bigint, prev: Uint8Array | undefined): void {
+    const undo = this.opUndo
+    if (!undo || undo.newPbnSet.has(pbn)) return
+    if (prev === undefined) {
+      undo.newPbnSet.add(pbn)
+      undo.newPbns.push(pbn)
+      return
+    }
+    if (!undo.prevBlocks.has(pbn)) undo.prevBlocks.set(pbn, prev)
+  }
+
   private setPendingBlock(pbn: bigint, bytes: Uint8Array): void {
     this.dataCache.delete(pbn)
     const pending = this.pendingBlocks.mutable()
-    const prev = pending.get(pbn)
-    if (prev === undefined) {
-      this.opUndoNewPbns?.push(pbn)
-    } else if (this.opUndoPrevBlocks && !this.opUndoPrevBlocks.has(pbn)) {
-      this.opUndoPrevBlocks.set(pbn, prev)
-    }
+    this.recordPendingBlockUndo(pbn, pending.get(pbn))
     pending.set(pbn, bytes)
   }
 

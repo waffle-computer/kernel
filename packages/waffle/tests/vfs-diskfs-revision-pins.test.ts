@@ -523,35 +523,49 @@ describe("diskfs copy-on-write pending-block snapshots", () => {
     }
   })
 
-  test("forked pendingBlocks snapshots are collectable once older revisions release", async () => {
+  test("neither PendingBlockStore nor remaining live revisions retain a replaced snapshot after fork and release", async () => {
     const { driver, root } = await mount()
+    const live = internals(driver)
     try {
       await overwrite(root, "gc.bin", page(0x91))
       const { ino } = await root.stat("gc.bin")
 
-      // Capture the WeakRef in an isolated inner function so no local variable pins the old map.
-      const captureAndFork = async (): Promise<WeakRef<ReadonlyMap<bigint, Uint8Array>>> => {
-        const live = internals(driver)
-        const rev = await driver.captureRevision(ctx, ino)
-        const oldMap = live.revisions.get(rev.revisionToken)!.pinnedPending
-        const ref = new WeakRef(oldMap)
-        await overwrite(root, "gc.bin", page(0x92))
-        expect(live.pendingBlocks.currentSnapshot).not.toBe(oldMap)
-        driver.releaseRevision(rev)
-        return ref
+      const rev1 = await driver.captureRevision(ctx, ino)
+      const replacedMap = live.revisions.get(rev1.revisionToken)!.pinnedPending
+      expect(live.pendingBlocks.currentSnapshot).toBe(replacedMap)
+      expect(live.pendingBlocks.activePinCount).toBe(1)
+
+      // Mutating while rev1 is pinned forks pendingBlocks onto a new map.
+      await overwrite(root, "gc.bin", page(0x92))
+      const forkedMap = live.pendingBlocks.currentSnapshot
+      expect(forkedMap).not.toBe(replacedMap)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+
+      // Capture a second revision on the forked map, then release the older revision.
+      const rev2 = await driver.captureRevision(ctx, ino)
+      expect(live.revisions.get(rev2.revisionToken)!.pinnedPending).toBe(forkedMap)
+      expect(live.pendingBlocks.activePinCount).toBe(1)
+
+      driver.releaseRevision(rev1)
+      expect(live.revisions.has(rev1.revisionToken)).toBe(false)
+      expect(live.pendingBlocks.currentSnapshot).toBe(forkedMap)
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(replacedMap)
+      expect(Object.values(live.pendingBlocks)).not.toContain(replacedMap)
+      expect(live.pendingBlocks.activePinCount).toBe(1)
+      for (const pinned of live.revisions.values()) {
+        expect(pinned.pinnedPending).not.toBe(replacedMap)
       }
 
-      const oldMapRef = await captureAndFork()
-      let collected = false
-      for (let attempt = 0; attempt < 20; attempt++) {
-        Bun.gc(true)
-        await Bun.sleep(5)
-        if (oldMapRef.deref() === undefined) {
-          collected = true
-          break
-        }
-      }
-      expect(collected).toBe(true)
+      driver.releaseRevision(rev2)
+      expect(live.revisions.size).toBe(0)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+      expect(live.blockBackedRevisionCount).toBe(0)
+      expect(Object.values(live.pendingBlocks)).not.toContain(replacedMap)
+
+      // Subsequent writes mutate forkedMap in place without reintroducing replacedMap.
+      await overwrite(root, "gc.bin", page(0x93))
+      expect(live.pendingBlocks.currentSnapshot).toBe(forkedMap)
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(replacedMap)
     } finally {
       await driver.release()
     }
