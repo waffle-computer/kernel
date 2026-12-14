@@ -8,7 +8,13 @@ import type {
   TransferPipe,
   TransferPipeIO,
 } from "../../vfs/worker/protocol.js"
-import { NetDomain, NetProtocol, NetType, type KernelSocketEndpoint } from "./endpoints.js"
+import {
+  NetDomain,
+  NetProtocol,
+  NetType,
+  type KernelSocketEndpoint,
+  type SendResult,
+} from "./endpoints.js"
 import { SocketCallResult } from "./net-constants.js"
 import { NET_LANE_PAYLOAD_BYTES, NET_SCM_MAX_FD, NET_UNIX_PATH_MAX } from "./socket-lane-layout.js"
 import { isEndpointTerminal, mapFsError } from "./socket-router-helpers.js"
@@ -336,7 +342,7 @@ class LocalService {
       return this.reply(req.id, 0)
     }
     if (req.op === LocalOp.Send) {
-      if (client.send) return this.reply(req.id, EAGAIN)
+      if (client.sending || client.send) return this.reply(req.id, EAGAIN)
       if (
         !req.data.length ||
         req.data.length > NET_LANE_PAYLOAD_BYTES ||
@@ -417,23 +423,37 @@ class LocalService {
       return this.reply(req.id, EBADF)
     }
     client.sending = true
+    let keepPending = false
     try {
       const result = handles.length
         ? await this.services.rights.send(endpoint, req.data, { handles }, () =>
             endpoint.fdsClosed ? EBADF : 0,
           )
         : endpoint.writeBytes(req.data)
-      if (result.kind === SocketCallResult.Again) {
-        if (endpoint.readiness().writable) this.schedule(client)
-        return
-      }
-      client.send = undefined
-      if (result.kind === SocketCallResult.Error) return this.reply(req.id, result.errno)
-      this.post({ op: LocalOp.Reply, id: req.id, errno: 0, count: result.count })
+      keepPending = this.finishSend(client, req.id, result)
     } finally {
       client.sending = false
-      if (endpoint.fdsClosed && client.send) this.reply(req.id, EBADF)
+      if (!keepPending) client.send = undefined
     }
+  }
+
+  private finishSend(client: Client, id: number, result: SendResult): boolean {
+    const { endpoint } = client
+    if (result.kind === SocketCallResult.Again && !endpoint.fdsClosed) {
+      if (endpoint.readiness().writable) this.schedule(client)
+      return true
+    }
+    client.send = undefined
+    if (result.kind === SocketCallResult.Again) {
+      this.reply(id, EBADF)
+      return false
+    }
+    if (result.kind === SocketCallResult.Error) {
+      this.reply(id, result.errno)
+      return false
+    }
+    this.post({ op: LocalOp.Reply, id, errno: 0, count: result.count })
+    return false
   }
 
   private async receive(client: Client, req: Receive & { id: number }) {
@@ -484,8 +504,16 @@ class LocalService {
     client.stop()
     this.clients.delete(client.endpoint.id)
     this.ready.delete(client)
-    if (client.receive) this.reply(client.receive.id, ECANCELED)
-    if (client.send && !client.sending) this.reply(client.send.id, ECANCELED)
+    if (client.receive) {
+      const { id } = client.receive
+      client.receive = undefined
+      this.reply(id, ECANCELED)
+    }
+    if (client.send && !client.sending) {
+      const { id } = client.send
+      client.send = undefined
+      this.reply(id, ECANCELED)
+    }
     this.services.sockets.onLastRef(client.endpoint.id)
   }
 

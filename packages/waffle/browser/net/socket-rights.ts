@@ -102,12 +102,24 @@ export class TransferLedger {
   }
 
   private async release(batch: Batch, owner: Owner) {
-    await this.fs.releaseTransferFds(batch.token)
-    this.live.delete(batch)
+    try {
+      await this.fs.releaseTransferFds(batch.token)
+    } catch {
+      // Best-effort cleanup: a faulted fs transport must not leak quota or wedge drain().
+    } finally {
+      this.untrack(batch, owner)
+    }
+  }
+
+  private untrack(batch: Batch, owner: Owner) {
+    if (!this.live.delete(batch)) return
     this.total -= batch.count
-    const left = this.charged.get(owner)! - batch.count
-    if (left) this.charged.set(owner, left)
-    else this.charged.delete(owner)
+    const left = (this.charged.get(owner) ?? 0) - batch.count
+    if (left > 0) {
+      this.charged.set(owner, left)
+      return
+    }
+    this.charged.delete(owner)
   }
 
   async drain() {
