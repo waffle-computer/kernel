@@ -20,6 +20,11 @@ export interface DisplayGpuBinding {
 export interface DisplayGpuClient {
   readonly pid: number
   readonly generation: number
+  /**
+   * Aborts once this connection ends: guest close, exit or exec, grant or session revocation,
+   * display service retirement or display disposal.
+   */
+  readonly signal: AbortSignal
   bind(surface: DisplaySurface, resizeGeneration: number): Promise<DisplayGpuBinding>
 }
 

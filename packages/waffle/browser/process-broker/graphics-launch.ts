@@ -1,4 +1,8 @@
-import { graphicsSessionOwner, type GraphicsSession } from "../display/eligibility.js"
+import {
+  graphicsSessionOwner,
+  primaryGrantLive,
+  type GraphicsSession,
+} from "../display/eligibility.js"
 import type { RuntimeDisplay } from "../display/owner.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import type { CommandScopes } from "./command-scopes.js"
@@ -10,6 +14,7 @@ import { threadModuleDeclaration } from "../../memory/declarations.js"
 import { bindGraphicsLaunch } from "../display/launch-retention.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import type { Ticket } from "../../memory/reservations.js"
+import type { LaneImage } from "../net/socket-router-helpers.js"
 
 const originalGraphicsGrants = new WeakMap<GraphicsGrant, GraphicsGrant>()
 
@@ -19,6 +24,16 @@ export function rememberOriginalGraphicsGrant(
   original: GraphicsGrant,
 ): void {
   originalGraphicsGrants.set(graphics, original)
+}
+
+/**
+ * Image `generation` as its socket lanes see it. It is graphics eligible while `graphics` is the
+ * unrevoked primary grant a graphics session issued for this image: closing a connection keeps
+ * it, while grant or session revocation, exit and exec end it. A direct grant never counts.
+ */
+export function laneImage(generation: number, graphics: GraphicsGrant | undefined): LaneImage {
+  const grant = graphics && (originalGraphicsGrants.get(graphics) ?? graphics)
+  return { generation, graphicsEligible: () => primaryGrantLive(grant) }
 }
 
 /** Bind the graphics launch to the ticket's retained controls; a failure aborts the ticket. */

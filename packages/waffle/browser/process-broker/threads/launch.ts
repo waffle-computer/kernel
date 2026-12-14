@@ -24,7 +24,8 @@ import type {
   ThreadImageRecord,
 } from "../image-records.js"
 import type { ProcessEgress } from "../network-egress.js"
-import type { SocketLaneManager } from "../socket-lanes.js"
+import type { LaneProcess, SocketLaneManager } from "../socket-lanes.js"
+import type { GraphicsGrant } from "../../display/protocol.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import {
   AttachmentName,
@@ -61,7 +62,9 @@ export interface ThreadLaunchHost {
   readonly threadParks: ThreadParkManager
   readonly socketLanes: SocketLaneManager
   /** The page-owned outbound records: each image runs with its process's. */
-  readonly egress: Pick<ProcessEgress, "of" | "acceptImage">
+  readonly egress: Pick<ProcessEgress, "acceptImage">
+  /** What each of a process's socket lanes serves: its outbound record and its image. */
+  laneProcess(pid: number, generation: number, graphics: GraphicsGrant | undefined): LaneProcess
   readonly filesystem: ProcessFilesystem
   readonly workers: ReadyWorkerPool
   readonly pipes: WorkerPipeBroker
@@ -336,7 +339,7 @@ function publishThreadImage(
     false,
     sibling,
     record.ownerImage,
-    host.egress.of(main.context.pid),
+    host.laneProcess(main.context.pid, main.generation, main.graphics),
     record.threadPark,
   )
 }

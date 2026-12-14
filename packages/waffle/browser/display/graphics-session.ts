@@ -1,4 +1,9 @@
-import { registerSession, type GraphicsSession, type ImageEligibility } from "./eligibility.js"
+import {
+  registerPrimaryGrant,
+  registerSession,
+  type GraphicsSession,
+  type ImageEligibility,
+} from "./eligibility.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 import type { DisplayGpuClient } from "./gpu-bindings.js"
@@ -71,6 +76,8 @@ function lazyLaunch(ports: LaunchPorts, image: PrimaryImage, mint: Mint): Graphi
   let primary: GraphicsGrant | undefined
   let revoked = false
   const retirement = Promise.withResolvers<void>()
+  // The minted grant shares this revocation word, so it reports revocation before and after OPEN.
+  const revocation = new Int32Array(connection.revocation)
   const dispose = () => {
     if (revoked) return
     revoked = true
@@ -80,13 +87,16 @@ function lazyLaunch(ports: LaunchPorts, image: PrimaryImage, mint: Mint): Graphi
       retirement.resolve(primary.retired())
       return
     }
-    const view = new Int32Array(connection.revocation)
-    Atomics.store(view, GrantRevocation.flag, GrantRevocation.revoked)
-    Atomics.notify(view, GrantRevocation.flag)
+    Atomics.store(revocation, GrantRevocation.flag, GrantRevocation.revoked)
+    Atomics.notify(revocation, GrantRevocation.flag)
     port.close()
     retirement.resolve()
   }
   const launch = { connection, dispose, retired: () => retirement.promise }
+  registerPrimaryGrant(
+    launch,
+    () => Atomics.load(revocation, GrantRevocation.flag) !== GrantRevocation.revoked,
+  )
   image.signal.addEventListener("abort", dispose, { once: true })
   port.onmessage = ({ data }: MessageEvent<unknown>) => {
     if (!validGraphicsOpen(data, connection.commandBytes, connection.completionBytes)) return

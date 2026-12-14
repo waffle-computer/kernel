@@ -887,7 +887,7 @@ test("I13 68 KiB socket lane reservation: exact delta, pre-construction refusal,
 
   // Socket lanes are mapped only in the guest Worker and KernelSocketRouter (never ProcessOwner):
   // once both router detach and proven guest exit settle, the 68 KiB lane refunds immediately.
-  mgr.publish(hold, false, fakeIdentity, 1, undefined)
+  mgr.publish(hold, false, fakeIdentity, 1, {})
   await mgr.detach(hold)
   expect(ledger.snapshot().reservedBytes).toBe(NET_LANE_BYTES)
   mgr.settleGuest(hold, true)
@@ -896,7 +896,7 @@ test("I13 68 KiB socket lane reservation: exact delta, pre-construction refusal,
   // 3. Unproven guest exit retains debt even after router detach settles.
   const hold2 = mgr.prepare(fakeLaunch, fakeTransport, fakeIdentity)!
   expect(ledger.snapshot().reservedBytes).toBe(NET_LANE_BYTES)
-  mgr.publish(hold2, false, fakeIdentity, 2, undefined)
+  mgr.publish(hold2, false, fakeIdentity, 2, {})
   await mgr.detach(hold2)
   mgr.settleGuest(hold2, false)
   expect(ledger.snapshot().reservedBytes).toBe(NET_LANE_BYTES)
@@ -1123,7 +1123,7 @@ test("I7 SocketLaneManager.fenceForkContext waits for in-flight async socket-lan
 
   try {
     const imageKey = 303
-    mgr.publish(hold, false, parentIdentity, imageKey, undefined)
+    mgr.publish(hold, false, parentIdentity, imageKey, {})
 
     // Fork starts BEFORE activateSocketRouter resolves: fence must wait for attachment.
     let fenceResolved = false
@@ -1421,7 +1421,7 @@ test("SocketLaneManager activation failure publishes terminal NET_WORD_CLOSED so
   })
 
   try {
-    mgr.publish(hold, false, identity, 505, undefined)
+    mgr.publish(hold, false, identity, 505, {})
 
     // 1. Guest parks in waitReply BEFORE router activation fails -> must wake with ENOBUFS!
     const firstReq = raw.call<{ errno: number }>({

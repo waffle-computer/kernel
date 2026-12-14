@@ -166,7 +166,12 @@ await listener.close()
 Use `await listener.openFile(directory.handle, "keymap")` before releasing a directory
 lease to create a read-only handle. Give its ID to the worker to send with a message.
 
-The transferable port emits `accepted` with a client number and credentials. Send a
+The transferable port emits `accepted` with a client number and credentials. For a guest
+image it also carries that image's `generation`, matching `DisplayGpuClient.generation`,
+and `graphicsEligible`, true while the graphics session's grant for that image is not
+revoked. Closing a GPU connection keeps it; exit, exec and revocation end it. A grant
+passed directly to a launch does not count. Both are captured at connect time. A socket inherited across exec keeps
+them, and the successor's own connect reports its new generation. Send a
 `LocalSocketRequest` with a unique numeric id. The `reply` echoes that id and a WASI
 errno. A client can have one pending `send` and one `receive`. Send up to 64 KiB with
 optional handle IDs and advance by the returned count. Retry a short send with just

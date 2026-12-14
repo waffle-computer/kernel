@@ -80,7 +80,10 @@ export class MainImageLauncher {
     private readonly options: Source[0],
     private readonly owners: Source[1],
     private readonly host: ImageHost,
-    private readonly images: Pick<ProcessImages, "socketLanes" | "egress" | "lanesStopped">,
+    private readonly images: Pick<
+      ProcessImages,
+      "socketLanes" | "egress" | "laneProcess" | "lanesStopped"
+    >,
     private readonly lifecycle: {
       mapped(child: MainImage): void
       settlePorts(child: RuntimeChild): void
@@ -304,7 +307,7 @@ export class MainImageLauncher {
       child.failed,
       filesystem,
       child.ownerImage,
-      this.images.egress.of(transport.pid),
+      this.images.laneProcess(transport.pid, child.generation, options.graphics),
       threadPark,
     )
   }
