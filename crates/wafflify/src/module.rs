@@ -394,7 +394,9 @@ impl<'a> Scanner<'a> {
                     {
                         self.reject(
                             Rule::Threads,
-                            String::from("non-threaded shared-memory module imports wasi.thread-spawn"),
+                            String::from(
+                                "non-threaded shared-memory module imports wasi.thread-spawn",
+                            ),
                             offset,
                         );
                     }
@@ -708,8 +710,7 @@ impl<'a> Scanner<'a> {
     fn data_section(&mut self, reader: wasmparser::DataSectionReader<'a>) -> Result<(), ScanError> {
         for data in reader {
             let data = data?;
-            if matches!(data.kind, DataKind::Passive)
-                && self.profile != Profile::SharedNonThreaded
+            if matches!(data.kind, DataKind::Passive) && self.profile != Profile::SharedNonThreaded
             {
                 self.reject(
                     Rule::PassiveData,
@@ -738,7 +739,9 @@ impl<'a> Scanner<'a> {
         if self.profile == Profile::SharedNonThreaded && self.memories == 0 {
             self.reject(
                 Rule::SharedMemory,
-                String::from("shared-memory profile requires one imported shared env.memory with a maximum"),
+                String::from(
+                    "shared-memory profile requires one imported shared env.memory with a maximum",
+                ),
                 0,
             );
         }

@@ -242,11 +242,19 @@ function runToolOp(op: ToolOp): void {
     return
   }
   if (op.kind === "verify-posix-modes") {
-    // The process fixture covers system information. The modes fixture covers the rest.
+    // The process fixture covers system information; shared-mapping/memfd hooks await the next
+    // wasi-libc sysroot release pin. The modes fixture covers the rest.
     const systemImports = new Set(["nprocessors", "uname_release"])
+    const pendingSysrootImports = new Set([
+      "memfd_create",
+      "fd_get_seals",
+      "fd_add_seals",
+      "mmap_shared_attach",
+      "mmap_shared_detach",
+    ])
     const profileImports = Array.from(waffleLibcProfileImports)
     const posixModesImports = profileImports
-      .filter((name) => !systemImports.has(name))
+      .filter((name) => !systemImports.has(name) && !pendingSysrootImports.has(name))
       .map((name) => `runtime_fs.${name}`)
     verifyWasiGuest(join(op.root, "libc-process.wasm"), {
       sdk: op.sdk,
