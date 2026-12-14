@@ -16,7 +16,15 @@ import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import { SharedMemoryHost } from "../browser/process-broker/threads/shared-memory.js"
 import { supportsContinuation } from "../browser/process-broker/threads/main-launch.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
-import type { RuntimeWorkerRequest } from "../browser/worker/contracts.js"
+import {
+  type RuntimeWorkerMessage,
+  type RuntimeWorkerRequest,
+} from "../browser/worker/contracts.js"
+import { CommandContinuation, ForkError } from "../browser/worker/continuation.js"
+import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { restoreCommand } from "../browser/worker/restore.js"
+import { EAGAIN } from "../core/control/errno.js"
+import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { registerSendOrThrowPost } from "../core/worker-post.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
@@ -531,4 +539,45 @@ test("ambiguous registerImage throw turns restore control into permanent debt wh
   } finally {
     await run.dispose()
   }
+})
+
+test("pre-ready restore failure posts unmarked RESTORE_FAILED before flipping control", async () => {
+  const control = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+  const fault = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+  const posted: RuntimeWorkerMessage[] = []
+  const command = new CommandContinuation(
+    {
+      module: onePageModule,
+      parkLane,
+      processOwner: { fault },
+    } as unknown as RuntimeWorkerRequest,
+    (message) => posted.push(message),
+  )
+  await restoreCommand(
+    command,
+    {
+      control,
+      snapshot: {
+        id: 7,
+        arena: 0,
+        top: 0,
+        topChunk: 0,
+        memory: new ArrayBuffer(PAGE_BYTES),
+        generation: 1,
+        rooted: "invalid" as unknown as boolean,
+      },
+    },
+    () => {},
+  )
+  expect(Atomics.load(new Int32Array(control), 0)).toBe(0)
+  expect(posted).toEqual([
+    {
+      type: WorkerMessageType.RESTORE_FAILED,
+      id: 7,
+      errno: EAGAIN,
+      message: expect.stringContaining(ForkError.Protocol),
+      marked: false,
+    },
+  ])
 })

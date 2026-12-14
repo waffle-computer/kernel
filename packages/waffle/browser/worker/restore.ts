@@ -59,22 +59,32 @@ export async function restoreCommand(
     atomicsLoad(control, 0) !== SUCCESS ||
     atomicsLoad(words, ParkLaneWord.PERMIT) === PermitState.REVOKED ||
     isOwnerFaulted(request.processOwner!.fault)
+  let readyPosted = false
+  let poisoned = false
   let granted = false
   let activated = false
   const poison = (error: unknown, errno: number = EAGAIN) => {
-    if (granted) return
-    if (atomicsCompareExchange(control, 0, SUCCESS, errno) !== SUCCESS) return
+    if (granted || poisoned) return
+    poisoned = true
+    const marked = readyPosted
+    if (marked) {
+      if (atomicsCompareExchange(control, 0, SUCCESS, errno) !== SUCCESS) return
+    } else if (atomicsLoad(control, 0) !== SUCCESS) {
+      return
+    }
     post({
       type: WorkerMessageType.RESTORE_FAILED,
       id,
       errno,
       message: describeFailures([error]),
+      marked,
     })
   }
   function gate(resume: boolean, instance: WebAssembly.Instance, memory: WebAssembly.Memory) {
     if (stopped()) return command.fail(ForkError.Lost)
     if (!resume) return 0
     readArena(memory, arena, source.snapshot.generation)
+    readyPosted = true
     post({ type: WorkerMessageType.RESTORE_READY, id })
     if (!awaitStartPermit(park, stopped, () => true)) return command.fail(ForkError.Lost)
     granted = true
