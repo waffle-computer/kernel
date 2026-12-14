@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 interface Step {
+  if?: string
   id?: string
   name?: string
   run?: string
@@ -114,6 +115,31 @@ test("the release packages both architectures after Changesets and verifies befo
   expect(steps[attach]?.run).not.toContain("--clobber")
 })
 
+const cliArchive = "wafflify-x86_64-unknown-linux-musl.tar.gz"
+
+test("the tagged release tests the extracted CLI against the actual npm archive before upload", () => {
+  const steps = release.steps
+  const stage = steps.findIndex((step) => step.run?.includes("tools/stage-wafflify-release.ts"))
+  expect(stage).toBeGreaterThan(
+    steps.findIndex((step) => step.run?.includes("scripts/stage-server.ts")),
+  )
+  expect(stage).toBeLessThan(steps.findIndex((step) => step.run?.includes("gh release upload")))
+  expect(steps[stage]?.if).toBe("steps.relay-release.outputs.tag != ''")
+  const script = String(steps[stage]?.run)
+  expect(script).toContain("cargo fetch --locked --manifest-path crates/Cargo.toml")
+  expect(script).toContain('bun tools/stage-wafflify-release.ts "$out/assets"')
+  expect(script).toContain(`archive=${cliArchive}`)
+  expect(script).toContain('sha256sum --check "$archive.sha256"')
+  expect(script).toContain('tar -xzf "$out/assets/$archive" -C "$out/cli" wafflify')
+  expect(script).toContain(
+    'WAFFLIFY_EXECUTABLE="$out/cli/wafflify" bun packages/waffle/tooling/libc/program-sdk-smoke.ts',
+  )
+  expect(script).toContain('".build/runtime-npm/runtime/runtime-$version.tgz"')
+  expect(script).not.toContain("--with-c-build")
+  expect(steps.some((step) => step.with?.targets?.includes("x86_64-unknown-linux-musl"))).toBe(true)
+  expect(steps.some((step) => step.with?.key?.includes("'crates/Cargo.lock'"))).toBe(true)
+})
+
 test("relay tag verification reads the remote commit without changing local tags", () => {
   const scratch = mkdtempSync(join(tmpdir(), "waffle-relay-tag-"))
   try {
@@ -186,6 +212,8 @@ function expectPinnedActions(steps: readonly Step[], visited = new Set<string>()
 
 test("publisher actions and release composites pin remote actions transitively", () => {
   expectPinnedActions(publish.steps)
+  for (const action of ["wafflify-cli", "program-optimizer"])
+    expect(release.steps.some((step) => step.uses === localActionPrefix + action)).toBe(false)
   expectPinnedActions(release.steps.filter((step) => step.uses?.startsWith(localActionPrefix)))
 })
 
@@ -216,6 +244,7 @@ test("relay release retries replace incomplete assets and reject a mismatched co
     for (const [file, data] of [
       [inventory, "MIT\n"],
       [archive, "archive bytes"],
+      [cliArchive, "CLI bytes"],
     ] as const) {
       writeFileSync(join(assets, file), data)
       writeFileSync(join(assets, `${file}.sha256`), `${digest(data)}  ${file}\n`)
@@ -261,21 +290,25 @@ printf '%s\\n' "$*" >> "$GH_WRITES"
       size: 4,
       digest: `sha256:${digest("MIT\n")}`,
     }
-    const retry = run([starter, empty, completed])
+    const cliStarter = { ...starter, id: 23, name: cliArchive }
+    const retry = run([starter, empty, completed, cliStarter])
     expect(retry.exitCode, retry.stderr.toString()).toBe(0)
     expect(readFileSync(uploadLog, "utf8").trim().split("\n")).toEqual([
       "api --method DELETE repos/waffle-computer/kernel/releases/assets/20",
       "api --method DELETE repos/waffle-computer/kernel/releases/assets/21",
-      `release upload @waffle-os/relay@1.2.3 ${inventory}.sha256 ${archive} ${archive}.sha256 --repo waffle-computer/kernel`,
+      "api --method DELETE repos/waffle-computer/kernel/releases/assets/23",
+      `release upload @waffle-os/relay@1.2.3 ${inventory}.sha256 ${archive} ${archive}.sha256 ${cliArchive} ${cliArchive}.sha256 --repo waffle-computer/kernel`,
     ])
 
-    const mismatch = run([
-      { ...starter, name: inventory },
-      { ...completed, name: archive, digest: "sha256:wrong" },
-    ])
-    expect(mismatch.exitCode).toBe(1)
-    expect(mismatch.stdout.toString()).toContain("differs from the tagged build")
-    expect(readFileSync(uploadLog, "utf8")).toBe("")
+    for (const name of [archive, cliArchive]) {
+      const mismatch = run([
+        { ...starter, name: inventory },
+        { ...completed, name, digest: "sha256:wrong" },
+      ])
+      expect(mismatch.exitCode).toBe(1)
+      expect(mismatch.stdout.toString()).toContain("differs from the tagged build")
+      expect(readFileSync(uploadLog, "utf8")).toBe("")
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

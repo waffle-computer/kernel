@@ -45,6 +45,7 @@ jobs:
       libc_or_browser: ${{ steps.select.outputs.libc_or_browser }}
       browser_or_git: ${{ steps.select.outputs.browser_or_git }}
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
+      program_sdk: ${{ steps.select.outputs.program_sdk }}
       programs: ${{ steps.select.outputs.programs }}
       coreutils: ${{ steps.select.outputs.coreutils }}
       checksums: ${{ steps.select.outputs.checksums }}
@@ -144,6 +145,7 @@ jobs:
               - "packages/waffle-relay/scripts/build-server.ts"
               - "packages/waffle-relay/scripts/build-server.test.ts"
               - "packages/waffle-relay/scripts/stage-server.ts"
+              - "tools/cargo-about.ts"
               - "packages/waffle-relay/tests/relay-image-workflow.test.ts"
               - "packages/waffle-relay/LICENSE"
               - "packages/waffle-relay/package.json"
@@ -194,6 +196,7 @@ jobs:
               - "packages/waffle-relay/scripts/build-server.ts"
               - "packages/waffle-relay/scripts/build-server.test.ts"
               - "packages/waffle-relay/scripts/stage-server.ts"
+              - "tools/cargo-about.ts"
               - "packages/waffle-relay/tests/relay-image-workflow.test.ts"
               - "packages/waffle-relay/LICENSE"
               - "packages/waffle-relay/conformance/**"
@@ -586,6 +589,33 @@ jobs:
               - "tools/program-source-archive.ts"
               - "tools/program-spdx.ts"
               - "tools/test-assert.ts"
+            program_sdk:
+              - ".github/workflows/ci.yml"
+              - ".github/workflows/release.yml"
+              - ".github/actions/wasi-libc-cache/**"
+              - ".github/actions/program-optimizer/**"
+              - ".github/actions/wafflify-cli/**"
+              - ".github/actions/wafflify-wasm/**"
+              - ".github/actions/setup-tools/**"
+              - ".github/actions/release-downloads/**"
+              - ".github/actions/save-release-downloads/**"
+              - "bun.lock"
+              - "rust-toolchain.toml"
+              - "crates/**"
+              - "packages/waffle/{build,prepare}.ts"
+              - "packages/waffle/package.json"
+              - "packages/waffle/{interrupt,memory,core}/**"
+              - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts}"
+              - "packages/waffle/tooling/{program-tools-package,ci-paths.test,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
+              - "tools/ci-*.ts"
+              - "tools/{cargo-about,stage-wafflify-release,tar-gz,wasi-libc-install,wasm-format,wasm-function-imports}.ts"
+              - "tools/program-{build-tools,derivation,fork-*,optimize,preparation,symbols,wasi-*}.ts"
+              - "tools/waffle-process.cfg"
+              - "tools/wasi-cxx-sysroot-outputs.txt"
+            # Broad runtime globs below include the smoke itself. Only skip family builds
+            # when every changed file belongs to the SDK proof or its release wiring.
+            outside_sdk_proof:
+              - "!{.github/workflows/ci.yml,.github/workflows/release.yml,packages/waffle/tooling/libc/program-sdk-smoke.ts,packages/waffle/tooling/fixtures/program-sdk-consumer.ts,packages/waffle/tooling/ci-paths.test.ts,tools/cargo-about.ts,tools/stage-wafflify-release.ts,packages/waffle-relay/scripts/stage-server.ts,packages/waffle-relay/tests/relay-image-workflow.test.ts,standards.json}"
             programs:
               - ".github/actions/program-source-archive-fixtures/**"
               - ".github/actions/rust-build-cache/action.yml"
@@ -1275,6 +1305,11 @@ jobs:
               - "packages/waffle/tests/fixtures/tty-*.ts"
               - "packages/waffle/tests/fixtures/node-worker-scope-entry.ts"
             wafflify:
+              - "tools/stage-wafflify-release.ts"
+              - "tools/cargo-about.ts"
+              - "packages/waffle-relay/server/about.toml"
+              - "packages/waffle-relay/server/licenses.hbs"
+              - "LICENSE"
               - ".github/workflows/ci.yml"
               - "rust-toolchain.toml"
               - "crates/**"
@@ -1330,6 +1365,8 @@ jobs:
           P_LIBC: ${{ steps.paths.outputs.libc }}
           P_NODE_HOST: ${{ steps.paths.outputs.node_host }}
           P_GIT_BROWSER: ${{ steps.paths.outputs.git_browser }}
+          P_PROGRAM_SDK: ${{ steps.paths.outputs.program_sdk }}
+          P_OUTSIDE_SDK_PROOF: ${{ steps.paths.outputs.outside_sdk_proof }}
           P_PROGRAMS: ${{ steps.paths.outputs.programs }}
           P_COREUTILS: ${{ steps.paths.outputs.coreutils }}
           P_CHECKSUMS: ${{ steps.paths.outputs.checksums }}
@@ -1363,6 +1400,12 @@ jobs:
           libc_or_browser=$(any "$libc" "$browser")
           browser_or_git=$(any "$browser" "$git_browser")
           need_browser_wasi_sdk=$libc_or_browser
+          program_sdk=$(pick "$P_PROGRAM_SDK")
+          if [[ "$fallback" == false && "$P_PROGRAM_SDK" == true && "$P_OUTSIDE_SDK_PROOF" == false ]]; then
+            P_PROGRAMS=false P_FAMILY_ACCEPTANCE=false P_COREUTILS=false P_SED=false
+            P_FINDUTILS=false P_SEARCH=false P_CHECKSUMS=false P_DIFFUTILS=false
+            P_JQ=false P_AWK=false P_TAR=false P_GIT_WASI=false P_PYTHON_BROWSER=false
+          fi
           programs=$(pick "$P_PROGRAMS")
           # The base family integration runs against all four base families, so it selects each.
           family_acceptance=$(pick "$P_FAMILY_ACCEPTANCE")
@@ -1384,11 +1427,11 @@ jobs:
           python_browser=$(pick "$P_PYTHON_BROWSER")
           site=$(pick "$P_SITE")
           xargs_or_echo=$(any "$findutils" "$coreutils")
-          any_program=$(any "$programs" "$coreutils" "$checksums" "$sed" "$findutils" "$search" "$diffutils" "$jq" "$awk" "$tar" "$git_wasi")
-          need_wasi_sdk=$(any "$programs" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
-          need_optimizer=$(any "$programs" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
+          any_program=$(any "$program_sdk" "$programs" "$coreutils" "$checksums" "$sed" "$findutils" "$search" "$diffutils" "$jq" "$awk" "$tar" "$git_wasi")
+          need_wasi_sdk=$(any "$program_sdk" "$programs" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
+          need_optimizer=$(any "$program_sdk" "$programs" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
           need_rust_wasip1=$(any "$programs" "$search" "$sed" "$xargs_or_echo" "$checksums")
-          need_wasi_libc=$(any "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
+          need_wasi_libc=$(any "$program_sdk" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
           {
             echo "selection_valid=true"
             echo "relay=$relay"
@@ -1402,6 +1445,7 @@ jobs:
             echo "libc_or_browser=$libc_or_browser"
             echo "browser_or_git=$browser_or_git"
             echo "need_browser_wasi_sdk=$need_browser_wasi_sdk"
+            echo "program_sdk=$program_sdk"
             echo "programs=$programs"
             echo "coreutils=$coreutils"
             echo "checksums=$checksums"
@@ -1987,6 +2031,12 @@ jobs:
       # Every staged program is prepared by the native wafflify CLI, built once here.
       - uses: ./.github/actions/wafflify-cli
         if: needs.artifacts.outputs.need_optimizer == 'true'
+
+      - name: Build and run a C command with the installed program SDK
+        if: needs.artifacts.outputs.program_sdk == 'true'
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+        run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
 
       # Programs checks (each gated by its exact path filter).
       - name: Fetch locked Cargo sources for selected program checks
@@ -3641,7 +3691,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown,x86_64-unknown-linux-musl
           components: clippy,rustfmt
       # Bun runs the TypeScript interrupt rewriter, the oracle of the interrupt pass's
       # differential test, and the runtime's prepared load path for the CLI's prepared test.
@@ -3659,6 +3709,15 @@ jobs:
           cargo clippy --locked -p wafflify -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
       - name: Compare the shared Wafflify module with the tested native CLI
         run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts
+      - name: Verify the static Wafflify release archive
+        run: |
+          out=$(mktemp -d "$RUNNER_TEMP/wafflify-assets-XXXXXX")
+          trap 'rm -rf -- "$out"' EXIT
+          bun tools/stage-wafflify-release.ts "$out"
+          archive=wafflify-x86_64-unknown-linux-musl.tar.gz
+          test "$(sha256sum "$out/$archive" | cut -d ' ' -f1)" = "$(cut -d ' ' -f1 "$out/$archive.sha256")"
+          tar -xzf "$out/$archive" -C "$out"
+          test -x "$out/wafflify" && test -s "$out/LICENSE" && test -s "$out/dependency-licenses.txt"
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -3692,6 +3751,7 @@ jobs:
           LIBC_OR_BROWSER: ${{ needs.artifacts.outputs.libc_or_browser }}
           BROWSER_OR_GIT: ${{ needs.artifacts.outputs.browser_or_git }}
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
+          PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           PROGRAMS_SELECTED: ${{ needs.artifacts.outputs.programs }}
           COREUTILS: ${{ needs.artifacts.outputs.coreutils }}
           CHECKSUMS: ${{ needs.artifacts.outputs.checksums }}
@@ -3745,7 +3805,7 @@ jobs:
           }
           for flag in \
             NETWORK_BUILT RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED NETWORK BROWSER_SELECTED LIBC NODE_HOST GIT_BROWSER \
-            LIBC_OR_BROWSER BROWSER_OR_GIT NEED_BROWSER_WASI_SDK PROGRAMS_SELECTED COREUTILS \
+            LIBC_OR_BROWSER BROWSER_OR_GIT NEED_BROWSER_WASI_SDK PROGRAM_SDK PROGRAMS_SELECTED COREUTILS \
             CHECKSUMS SED FINDUTILS SEARCH FAMILY_ACCEPTANCE XARGS_OR_ECHO DIFFUTILS JQ AWK TAR GIT_WASI PYTHON_BROWSER \
             ANY_PROGRAM NEED_WASI_SDK NEED_OPTIMIZER NEED_RUST_WASIP1 NEED_WASI_LIBC SITE_SELECTED; do
             require_bool "$flag"
@@ -3765,11 +3825,11 @@ jobs:
           for family in COREUTILS SED FINDUTILS SEARCH; do
             require_derived "${family,,}" "${!family}" "$(any "${!family}" "$FAMILY_ACCEPTANCE")"
           done
-          require_derived any_program "$ANY_PROGRAM" "$(any "$PROGRAMS_SELECTED" "$COREUTILS" "$CHECKSUMS" "$SED" "$FINDUTILS" "$SEARCH" "$DIFFUTILS" "$JQ" "$AWK" "$TAR" "$GIT_WASI")"
-          require_derived need_wasi_sdk "$NEED_WASI_SDK" "$(any "$PROGRAMS_SELECTED" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
-          require_derived need_optimizer "$NEED_OPTIMIZER" "$(any "$PROGRAMS_SELECTED" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
+          require_derived any_program "$ANY_PROGRAM" "$(any "$PROGRAM_SDK" "$PROGRAMS_SELECTED" "$COREUTILS" "$CHECKSUMS" "$SED" "$FINDUTILS" "$SEARCH" "$DIFFUTILS" "$JQ" "$AWK" "$TAR" "$GIT_WASI")"
+          require_derived need_wasi_sdk "$NEED_WASI_SDK" "$(any "$PROGRAM_SDK" "$PROGRAMS_SELECTED" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
+          require_derived need_optimizer "$NEED_OPTIMIZER" "$(any "$PROGRAM_SDK" "$PROGRAMS_SELECTED" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
           require_derived need_rust_wasip1 "$NEED_RUST_WASIP1" "$(any "$PROGRAMS_SELECTED" "$SEARCH" "$SED" "$XARGS_OR_ECHO" "$CHECKSUMS")"
-          require_derived need_wasi_libc "$NEED_WASI_LIBC" "$(any "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
+          require_derived need_wasi_libc "$NEED_WASI_LIBC" "$(any "$PROGRAM_SDK" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
           check_conditional() {
             local name="$1" result="$2" selected="$3"
             case "$selected" in

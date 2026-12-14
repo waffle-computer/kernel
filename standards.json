@@ -229,6 +229,7 @@
           "tooling/vfs-bench/{run,page,guest}.ts",
           "tooling/quality-probes/run.ts",
           "tooling/{artifact-sizes,check-network-rust,network-source-smoke}.ts",
+          "tooling/libc/program-sdk-smoke.ts",
           "scripts/browser-supervisor.ts",
           "testing/page-runner/{framework-bootstrap-main,storage-page}.ts",
           // Launched in a separate process: Bun, Node --expose-gc, or Node with a real kernel Worker.

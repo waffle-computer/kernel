@@ -170,6 +170,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     LIBC_OR_BROWSER: "false",
     BROWSER_OR_GIT: "false",
     NEED_BROWSER_WASI_SDK: "false",
+    PROGRAM_SDK: "false",
     PROGRAMS_SELECTED: "false",
     COREUTILS: "false",
     CHECKSUMS: "false",
@@ -229,6 +230,9 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     NEED_WASI_LIBC: "true",
   }
   expect(runGate(jqOnly, allFalseFlags)).toBe(0)
+  const sdkOnly = { ...jqOnly, JQ: "false", PROGRAM_SDK: "true" }
+  expect(runGate(sdkOnly, allFalseFlags)).toBe(0)
+  expect(runGate({ ...sdkOnly, NEED_WASI_LIBC: "false" }, allFalseFlags)).toBe(1)
   expect(
     runGate(
       {
@@ -478,6 +482,8 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_LIBC: "false",
         P_NODE_HOST: "false",
         P_GIT_BROWSER: "false",
+        P_PROGRAM_SDK: "false",
+        P_OUTSIDE_SDK_PROOF: "true",
         P_PROGRAMS: "false",
         P_COREUTILS: "false",
         P_CHECKSUMS: "false",
@@ -684,6 +690,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "browser_or_git",
       "need_browser_wasi_sdk",
       "any_program",
+      "program_sdk",
       "programs",
       "coreutils",
       "checksums",
@@ -991,6 +998,7 @@ const consumerFilters = [
   "findutils",
   "search",
   "family_acceptance",
+  "program_sdk",
   "programs",
   "diffutils",
   "jq",
@@ -1666,6 +1674,93 @@ test("a preparation-only change selects exactly the same families as the native 
     )
 })
 
+function selectChanges(...changes: string[]) {
+  const env = Object.fromEntries(
+    Object.keys(filters).map((key) => [
+      `P_${key.toUpperCase()}`,
+      String(changes.some((path) => selected(key, path))),
+    ]),
+  )
+  return runCentralSelect(env)
+}
+
+test("SDK-only edits run the installed C build without selecting family suites", () => {
+  const smoke = "packages/waffle/tooling/libc/program-sdk-smoke.ts"
+  for (const path of [
+    smoke,
+    "packages/waffle/tooling/fixtures/program-sdk-consumer.ts",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    "tools/stage-wafflify-release.ts",
+    "tools/cargo-about.ts",
+  ]) {
+    const flags = selectChanges(path)
+    for (const key of [
+      "program_sdk",
+      "any_program",
+      "need_wasi_sdk",
+      "need_optimizer",
+      "need_wasi_libc",
+    ])
+      expect(flags[key], path + " " + key).toBe("true")
+    for (const key of [
+      "programs",
+      "family_acceptance",
+      "coreutils",
+      "checksums",
+      "sed",
+      "findutils",
+      "search",
+      "diffutils",
+      "jq",
+      "awk",
+      "tar",
+      "git_wasi",
+      "python_browser",
+      "need_rust_wasip1",
+    ])
+      expect(flags[key], path + " " + key).toBe("false")
+  }
+  expect(selectChanges(smoke, "packages/jq/src/index.ts").jq).toBe("true")
+  expect(selectChanges("packages/jq/src/index.ts").program_sdk).toBe("false")
+  for (const path of [
+    "tools/program-wasi-command.ts",
+    "tools/program-optimize.ts",
+    "tools/program-build-tools.ts",
+    "packages/waffle/scripts/wasi-libc.json",
+    "crates/wafflify-cli/src/main.rs",
+    ".github/actions/wafflify-cli/action.yml",
+    ".github/actions/program-optimizer/action.yml",
+  ])
+    expect(selected("program_sdk", path), path).toBe(true)
+  const check = programsSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
+  expect(check?.if).toBe("needs.artifacts.outputs.program_sdk == 'true'")
+  expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  const cli = programsSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
+  expect(cli).toBeGreaterThan(0)
+  expect(programsSteps.indexOf(record(check))).toBeGreaterThan(cli)
+})
+
+test("Wafflify verifies the musl archive when its build or license inputs change", () => {
+  for (const path of [
+    "tools/stage-wafflify-release.ts",
+    "tools/cargo-about.ts",
+    "LICENSE",
+    "packages/waffle-relay/server/about.toml",
+    "packages/waffle-relay/server/licenses.hbs",
+  ])
+    expect(selected("wafflify", path), path).toBe(true)
+  for (const filter of ["relay", "relay_server"])
+    expect(selected(filter, "tools/cargo-about.ts")).toBe(true)
+  const stage = wafflifySteps.find((step) =>
+    stringField(step.run).includes("bun tools/stage-wafflify-release.ts"),
+  )
+  expect(stage?.run).toContain("archive=wafflify-x86_64-unknown-linux-musl.tar.gz")
+  expect(stage?.run).toContain('sha256sum "$out/$archive"')
+  expect(stage?.run).toContain('tar -xzf "$out/$archive"')
+  expect(stage?.run).toContain('test -x "$out/wafflify"')
+})
+
 test("wafflify checks both targets and compares the shared module with the native CLI", () => {
   for (const path of [
     "crates/wafflify/src/lib.rs",
@@ -1717,7 +1812,7 @@ test("wafflify checks both targets and compares the shared module with the nativ
   ])
     expect(selected("wafflify", path), path).toBe(false)
   const toolchain = wafflifySteps.find((step) => step.uses === "dtolnay/rust-toolchain@stable")
-  expect(record(toolchain?.with).targets).toBe("wasm32-unknown-unknown")
+  expect(record(toolchain?.with).targets).toBe("wasm32-unknown-unknown,x86_64-unknown-linux-musl")
   const bun = wafflifySteps.find((step) => step.uses === "./.github/actions/setup-tools")
   expect(wafflifySteps.indexOf(record(bun))).toBeLessThan(
     wafflifySteps.findIndex((step) => stringField(step.run).includes("cargo test")),
@@ -1956,11 +2051,7 @@ test("git-wasi selects WASI SDK, patched libc, optimizer, and runs artifact-chec
     "packages/git-wasi/tests/fixtures/hook.c",
   ])
   for (const path of gitWasiPaths) {
-    const filterEnv: Record<string, string> = {}
-    for (const key of Object.keys(filters)) {
-      filterEnv[`P_${key.toUpperCase()}`] = String(selected(key, path))
-    }
-    const resolved = runCentralSelect(filterEnv)
+    const resolved = selectChanges(path)
     expect(resolved.any_program, path).toBe("true")
     expect(resolved.git_wasi, path).toBe("true")
     expect(resolved.need_wasi_sdk, path).toBe("true")
