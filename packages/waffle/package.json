@@ -1,6 +1,6 @@
 {
   "name": "@waffle-os/runtime",
-  "version": "0.0.179",
+  "version": "0.0.180",
   "repository": {
     "type": "git",
     "url": "https://github.com/waffle-computer/kernel.git",

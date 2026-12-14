@@ -228,7 +228,7 @@
     },
     "packages/waffle": {
       "name": "@waffle-os/runtime",
-      "version": "0.0.179",
+      "version": "0.0.180",
       "devDependencies": {
         "@types/bun": "^1.4.3",
         "@vitest/browser": "5.0.2",
@@ -253,7 +253,7 @@
     },
     "packages/waffle-relay": {
       "name": "@waffle-os/relay",
-      "version": "0.0.179",
+      "version": "0.0.180",
       "dependencies": {
         "ws": "8.22.1",
       },
