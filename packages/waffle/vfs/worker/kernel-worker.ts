@@ -119,7 +119,6 @@ import {
 import {
   SocketScopeRegistry,
   isSocketScopeRequest,
-  unlinkSocketEntry,
   type SocketScopeRequest,
 } from "./socket-scopes.js"
 import {
@@ -145,8 +144,9 @@ export interface OpenedDisk {
   readonly abort?: (error: Error) => void
 }
 
-/** Requests a drain never joins: the barriers themselves and the end of parked waits. */
+/** Requests a drain never joins: barriers, parked pipe I/O and the end of parked waits. */
 const UNJOINED_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
+  KernelRequestType.TRANSFER_PIPE,
   KernelRequestType.DRAIN,
   KernelRequestType.DISPOSE,
   KernelRequestType.END_PARKED_WAITS,
@@ -388,7 +388,12 @@ export class VfsKernelWorkerHost {
       processTable: this.processTable,
     })
     this.socketScopes = new SocketScopeRegistry(this.engine, this.processTable)
-    this.transfers = new SocketTransfers(this.processTable, this.endpointHolds, this.socketScopes)
+    this.transfers = new SocketTransfers(
+      this.processTable,
+      this.endpointHolds,
+      this.socketScopes,
+      this.sharedOps.readHandles,
+    )
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
     this.unsubAutoSync = this.engine.onNamespaceChange(() => {
       this.scheduleBackgroundSync()
@@ -446,6 +451,7 @@ export class VfsKernelWorkerHost {
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
+    this.transfers.endPipeWaits()
     this.lifetime.abort(new VfsErrnoError(Errno.ECANCELED, "VFS Kernel Worker disposed"))
     this.engine.locks.interruptWaits()
     this.takeover?.endConsent()
@@ -725,16 +731,6 @@ export class VfsKernelWorkerHost {
       }
       case KernelRequestType.WATCH_CLOSE: {
         await this.closeHostWatch(req.watchId)
-        return { response: { id: req.id, ok: true } }
-      }
-      case KernelRequestType.BIND_SOCKET_PATH:
-        return this.bindSocketPath(req.id, req.path)
-      case KernelRequestType.CONNECT_SOCKET_PATH: {
-        const resolved = await this.engine.resolveSocketNode(encodeBytePath(req.path), ROOT_CALLER)
-        return { response: { id: req.id, ok: true, result: Number(resolved.ino) } }
-      }
-      case KernelRequestType.UNBIND_SOCKET_PATH: {
-        await this.unbindSocketPath(req.path, req.expectedIno)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.SYNC:
@@ -1312,52 +1308,6 @@ export class VfsKernelWorkerHost {
       await mkdirPath(this.engine, parent, true, 0o755, req.programMarker)
     }
     return writeWholeFile(this.engine, req)
-  }
-
-  private async bindSocketPath(id: number, path: string): Promise<HandledRequest> {
-    const { parentRoot, leaf, mountId, trailingSlash } = await this.engine.openParentRootForPath(
-      path,
-      ROOT_CALLER,
-    )
-    try {
-      if (trailingSlash) throw new VfsErrnoError(Errno.ENOTDIR, "Trailing '/' on socket bind")
-      const { ino } = await this.engine.createSocketNode(
-        leaf,
-        ROOT_CALLER,
-        { mountId, dirIno: parentRoot.rootInode },
-        true,
-      )
-      return {
-        response: { id, ok: true, result: Number(ino) },
-        settle: async (delivered) => {
-          try {
-            if (!delivered) await unlinkSocketEntry(parentRoot, leaf, ino)
-          } finally {
-            await parentRoot.close()
-          }
-        },
-      }
-    } catch (error) {
-      await parentRoot.close()
-      throw error
-    }
-  }
-
-  private async unbindSocketPath(path: string, expectedIno?: number): Promise<void> {
-    if (expectedIno === undefined) {
-      await unlinkPath(this.engine, path)
-      return
-    }
-    const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
-    try {
-      if (parent.trailingSlash) {
-        throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
-      }
-      const removed = await unlinkSocketEntry(parent.parentRoot, parent.leaf, BigInt(expectedIno))
-      if (!removed) throw new VfsErrnoError(Errno.ENOENT, "Socket binding no longer matches path")
-    } finally {
-      await parent.parentRoot.close()
-    }
   }
 
   private async openHostWatch(path: string, recursive: boolean): Promise<number> {

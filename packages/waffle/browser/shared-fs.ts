@@ -1928,7 +1928,12 @@ export class SharedFilesystem {
 
   /** Trusted fs-kernel RPC surface for the Page-owned `KernelSocketRouter`. */
   socketKernelBridge() {
-    return createSocketKernelBridge(this.readyPromise, this.host, (l) => this.onKernelStopped(l))
+    return createSocketKernelBridge(
+      this.readyPromise,
+      this.host,
+      (l) => this.onKernelStopped(l),
+      this.reservations,
+    )
   }
 
   private transitionState(next: SharedFilesystemState): void {

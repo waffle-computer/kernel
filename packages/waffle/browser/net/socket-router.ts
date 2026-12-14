@@ -176,8 +176,7 @@ export class KernelSocketRouter {
       throw new Error("Socket router is disposed")
     }
     return Object.freeze({
-      port: listener.port,
-      openFile: listener.openFile,
+      ...listener,
       close: async () => {
         await listener.close()
         this.listeners.delete(opening)
