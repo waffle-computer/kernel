@@ -1,6 +1,6 @@
 # Library adoption
 
-Status: items 1 and 2 are **Approved, scheduled later** (owner, 2026-12-03). Items 3 to 5 are
+Status: item 2 is **Approved, scheduled later**. Items 3 to 5 are
 **Idea**: product direction is still open. Item 6 is rejected.
 
 This plan comes from a library audit run against Waffle at `e6f15264`. The audit built and ran
@@ -8,24 +8,6 @@ probes for each candidate natively, as Wasm in Node, and as wasm2js where Waffle
 did not run in browsers. The full report is kept at
 `/work/reports/waffle-library-audit/waffle-library-audit-20261203.pdf`. Every item below must
 still pass the Chromium, Firefox and WebKit matrix before it ships.
-
-## 1. Terminal behavior from `line-discipline` (approved, later)
-
-Port behavior and test cases from `line-discipline` 2.0.0 (MIT, `2cb0380f`) into the existing
-TypeScript PTY. Don't embed the crate.
-
-- **Why not embed:** its batch `input` call merges canonical records. For example, `a^Db\n` and
-  `ab\n` return the same result, where Waffle correctly delivers two reads for the first. It has
-  no destination capacity either: 128 reprint bytes produced 512 KiB of echo in the probe. A Wasm
-  module per terminal would also add the memory cost ADR 005 avoids.
-- **What we gain:** XON/XOFF output flow control (today, setting IXON doesn't pause output), word
-  erase, UTF-8 erase, NOFLSH, reprint, and a wider termios ABI to carry these controls.
-- **Keep:** `KernelPtyPair`, its bounded queues, read boundaries and readiness model.
-- **Done when:** differential fixtures pass in Waffle's PTY tests. They cover non-empty VEOF,
-  quoted newline, UTF-8 erase, several lines per write, full queues, NOFLSH, reprint expansion,
-  mode changes, flow-control wakeups, and close-during-signal races. Copied cases keep the
-  upstream attribution.
-- **Order:** after the PTY lane's current C2 and C3 work.
 
 ## 2. Disk image import and export (approved, later)
 
@@ -60,7 +42,6 @@ Run components as a separate, optional program profile. Transpile known packages
 keep the Preview 1 route unchanged. Waffle supplies its own resource adapters. The default
 `preview2-shim` doesn't fit: its async poll methods can't suspend a guest that runs without JSPI,
 its sockets are unsupported, and its filesystem wrapper doesn't forward descriptor disposal.
-Revisit after the program-families cutover.
 
 ## 5. Source lines in crash traces with `gimli` and `addr2line` (idea)
 
