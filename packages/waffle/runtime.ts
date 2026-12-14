@@ -156,6 +156,8 @@ import { createNetworkSlot } from "./runtime/network.js"
 import {
   compileLeasedWasm,
   createProgramDefinitions,
+  snapshotPreparedReceipts,
+  type PreparedReceipt,
   type ProgramDefinition,
 } from "./runtime/program-definition.js"
 export type {
@@ -193,6 +195,8 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
   /** An issued `declareSharedMemoryPlatform` result. Omission selects the unbounded default. */
   readonly sharedMemory?: SharedMemoryDeclaration
   readonly programs?: ProgramsOptions
+  /** Trusted build receipts for executable files. Snapshotted at creation and matched by output SHA-256. */
+  readonly preparedReceipts?: readonly PreparedReceipt[]
   /** Explicit runtime host identity. Omission leaves host identity unsupported. */
   hostIdentity?: RuntimeHostIdentity
   filesystem?: Omit<SharedFilesystemOptions, "worker" | "opfsIo">
@@ -326,10 +330,12 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   if (owners[ownerKey] !== undefined) throw new Error("A live page runtime already owns this page")
   const token: { display?: Promise<RuntimeDisplayOwner | undefined>; disposal?: Promise<void> } = {}
   owners[ownerKey] = token
+  let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
   let reservations: RuntimeReservations
   let restoreControlAllocator: () => void
   try {
+    receipts = snapshotPreparedReceipts(options.preparedReceipts)
     hostIdentity = snapshotHostIdentity(options?.hostIdentity)
     const declared: unknown = options.sharedMemory
     // Only omission selects the default; null, foreign and recovered defaults are refused.
@@ -449,7 +455,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
             )
           },
           probe: (path, cwdContext) => filesystem.probeExecutable(path, cwdContext),
-          compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler),
+          compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler, receipts),
         })
         return registry
       },

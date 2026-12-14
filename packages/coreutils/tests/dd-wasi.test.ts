@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "bun:test"
-import type { Runtime } from "@waffle-os/runtime"
+import { prepared as dd } from "#prepared/dd"
+import { prepared as ls } from "#prepared/ls"
+import { launchThreadedRevision } from "../../waffle/tests/helpers/leased-thread-launch.ts"
+import { createRuntime, type Runtime } from "@waffle-os/runtime"
 import { installPrograms } from "@waffle-os/runtime/programs"
 import { nativeOracleEnvironment, sha256 } from "../../../tools/native-program-oracle.ts"
 import {
@@ -77,6 +80,31 @@ test("threaded uutils dd writes native bytes and joins its progress thread", asy
       await runtime.filesystem.writeFile(`${directory}/${name}`, content)
     for (const recorded of ddRecording().cases)
       await copy(runtime, recorded, inputs[recorded.input])
+  } finally {
+    await runtime.dispose()
+  }
+}, 120_000)
+
+test("unbound dd joiners copy data after cancellation and ls sees the executable files", async () => {
+  const runtime = createRuntime({ preparedReceipts: [dd, ls] })
+  try {
+    const fs = runtime.filesystem
+    const executable = { mode: 0o755 }
+    const payload = "threaded copy\n"
+    await fs.writeFile("/input", payload)
+    const image = await Bun.file(new URL("../dist/dd.wasm", import.meta.url)).bytes()
+    for (const path of ["/dd", "/copy", "/all"]) {
+      await fs.writeFile(path, image, executable)
+      await launchThreadedRevision(runtime, path, ["if=/input"], payload, path !== "/all")
+    }
+    const listing = await Bun.file(new URL("../dist/ls.wasm", import.meta.url)).bytes()
+    await fs.writeFile("/ls", listing, executable)
+    await installPrograms(runtime, [coreutils.pick("ls")])
+    for (const path of ["/ls", "/usr/bin/ls"]) {
+      const result = await runtime.run(path, ["-1", "/copy", "/dd"])
+      assert.equal(result.exit?.code, 0, decoder.decode(result.stderr.bytes))
+      assert.equal(decoder.decode(result.stdout.bytes), "/copy\n/dd\n")
+    }
   } finally {
     await runtime.dispose()
   }
