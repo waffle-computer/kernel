@@ -33,7 +33,7 @@ export class Gate {
   /** One sequential loop per drawing. A closed gate schedules no further work. */
   async sleep(ms: number): Promise<void> {
     if (ms) await new Promise((resolve) => window.setTimeout(resolve, ms))
-    if (this.stopped)
+    while (this.stopped)
       await new Promise<void>((resolve) => {
         this.resume = resolve
       })

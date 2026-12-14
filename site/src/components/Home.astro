@@ -12,7 +12,7 @@ import Copy from "./Copy.astro"
 
 const revision = `${GITHUB}/commit/${measurement.revision}`
 const shortRevision = measurement.revision.slice(0, 9)
-const initial = `${Math.round(measurement.initial / 1024)} KiB`
+const initial = kilobytes(measurement.initial)
 const history = frames
   .slice(1)
   .flatMap(({ command, output }) => {

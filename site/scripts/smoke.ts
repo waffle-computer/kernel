@@ -349,7 +349,7 @@ async function checkContent(page: Page, label: string) {
   assert.equal(await page.locator("#details .detail__plate svg").count(), 4)
   assert.equal(await page.locator(".compare tbody tr").count(), 5)
   assert.match(await page.locator(".compare__waffle").innerText(), /Waffle/)
-  assert.match(await page.locator(".measure").innerText(), /306 KiB on first load/)
+  assert.match(await page.locator(".measure").innerText(), /313 KB on first load/)
   assert.match(await page.locator(".measure").innerText(), /428 KB gzip Wafflify/)
   assert.equal(await page.locator("#links .btn").getAttribute("href"), START)
   assert.equal(await page.locator(".compare thead th").count(), 6)

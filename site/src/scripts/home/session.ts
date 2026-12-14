@@ -1,7 +1,7 @@
 import { frames, opening, shell, ROWS, PROMPT } from "../../data/trace"
 import { FLIGHT_MS, fly, setTicks, tap } from "./board"
 import { bindMotion, Gate } from "./gate"
-import { hero, route } from "./iso"
+import { hero, route, type Point } from "./iso"
 import { startDetails } from "./details"
 
 function gauge(id: string, value: number): void {
@@ -39,6 +39,18 @@ async function type(gate: Gate, tty: HTMLElement, command: string): Promise<void
   tap(gate.root.querySelector(".cube.shell")!)
 }
 
+async function emitOutput(
+  gate: Gate,
+  tty: HTMLElement,
+  response: readonly Point[],
+  output: string,
+): Promise<void> {
+  if (!output) return
+  fly(hero, response)
+  await gate.sleep(FLIGHT_MS)
+  for (const text of output.split("\n")) line(tty, text, true)
+}
+
 async function play(gate: Gate): Promise<void> {
   const tty = document.getElementById("tty")!
   let spawned = opening.blocks.length + 1
@@ -59,11 +71,7 @@ async function play(gate: Gate): Promise<void> {
     await gate.sleep(frame.blocks.length > 1 ? 1800 : 1050)
     setTicks(gate.root, frame.files)
     gauge("files", frame.files)
-    if (frame.output) {
-      fly(hero, response)
-      await gate.sleep(FLIGHT_MS)
-      for (const text of frame.output.split("\n")) line(tty, text, true)
-    }
+    await emitOutput(gate, tty, response, frame.output)
     for (const target of targets) target.classList.add("done")
     await gate.sleep(480)
     for (const target of targets) target.classList.remove("on", "done")

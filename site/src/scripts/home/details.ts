@@ -5,6 +5,7 @@ import { plates, wirePoints } from "./iso"
 async function processes(gate: Gate): Promise<void> {
   const targets = gate.root.querySelectorAll(".cube, .tag")
   const label = gate.root.querySelector("text")!
+  await gate.sleep(0)
   for (let pid = 8; ; pid = (pid % 99) + 1) {
     await gate.sleep(1900)
     for (const target of targets) target.classList.add("done")
@@ -20,6 +21,7 @@ async function processes(gate: Gate): Promise<void> {
 async function filesystem(gate: Gate): Promise<void> {
   const [writer, reader] = gate.root.querySelectorAll(".cube")
   const marks = gate.root.querySelectorAll(".tick")
+  await gate.sleep(0)
   for (;;) {
     await gate.sleep(900)
     setTicks(gate.root, 0)
@@ -39,6 +41,7 @@ async function filesystem(gate: Gate): Promise<void> {
 async function pipes(gate: Gate): Promise<void> {
   const slots = gate.root.querySelectorAll(".slot")
   const writer = gate.root.querySelector(".cube")!
+  await gate.sleep(0)
   for (;;) {
     await gate.sleep(600)
     for (const slot of slots) {
@@ -59,6 +62,7 @@ async function preview(gate: Gate): Promise<void> {
   const out = wirePoints(plates.D)
   const back = out.toReversed()
   const [server, client] = gate.root.querySelectorAll(".cube")
+  await gate.sleep(0)
   for (;;) {
     await gate.sleep(1100)
     fly(plates.D, back)
