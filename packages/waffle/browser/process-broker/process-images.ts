@@ -201,12 +201,9 @@ export class ProcessImages {
     })
   }
 
-  /** The process record and image identity each socket lane of image `generation` serves. */
-  laneProcess(pid: number, generation: number, module: WebAssembly.Module): LaneProcess {
-    return {
-      egress: this.egress.of(pid),
-      image: laneImage(this.options.table, pid, generation, module),
-    }
+  /** The outbound record and image identity each socket lane of image `generation` serves. */
+  laneProcess(pid: number, generation: number, graphics: GraphicsGrant | undefined): LaneProcess {
+    return { egress: this.egress.of(pid), image: laneImage(generation, graphics) }
   }
 
   /** Transports `handOut` gave away: a lane attached to one later has left the runtime too. */
@@ -994,7 +991,7 @@ export class ProcessImages {
       threadParks: this.threadParks,
       socketLanes: this.socketLanes,
       egress: this.egress,
-      laneProcess: (pid, generation, module) => this.laneProcess(pid, generation, module),
+      laneProcess: (pid, generation, graphics) => this.laneProcess(pid, generation, graphics),
       filesystem: this.options.filesystem,
       workers: this.owners.workers,
       pipes: this.owners.pipes,

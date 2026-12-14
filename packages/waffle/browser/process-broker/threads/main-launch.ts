@@ -307,7 +307,7 @@ export class MainImageLauncher {
       child.failed,
       filesystem,
       child.ownerImage,
-      this.images.laneProcess(transport.pid, child.generation, options.request.module),
+      this.images.laneProcess(transport.pid, child.generation, options.graphics),
       threadPark,
     )
   }

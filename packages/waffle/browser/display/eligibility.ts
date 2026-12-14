@@ -18,6 +18,18 @@ interface SessionOwner {
 }
 
 const sessions = new WeakMap<GraphicsSession, SessionOwner>()
+/** Each primary grant a session issued for one image, with whether it is still unrevoked. */
+const primaryGrants = new WeakMap<GraphicsGrant, () => boolean>()
+
+export function registerPrimaryGrant(grant: GraphicsGrant, live: () => boolean): void {
+  primaryGrants.set(grant, live)
+}
+
+/** True only for a session's unrevoked primary grant; a direct grant or none is false. */
+export function primaryGrantLive(grant: GraphicsGrant | undefined): boolean {
+  const live = grant && primaryGrants.get(grant)
+  return live !== undefined && live()
+}
 
 export function graphicsSessionOwner(session: GraphicsSession, display: object): SessionOwner {
   const owner = sessions.get(session)

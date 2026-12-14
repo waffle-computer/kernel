@@ -168,8 +168,9 @@ lease to create a read-only handle. Give its ID to the worker to send with a mes
 
 The transferable port emits `accepted` with a client number and credentials. For a guest
 image it also carries that image's `generation`, matching `DisplayGpuClient.generation`,
-and `graphicsEligible`, true when the image held a live graphics session and imports
-`runtime_gpu`. Both are captured at connect time. A socket inherited across exec keeps
+and `graphicsEligible`, true while the graphics session's grant for that image is not
+revoked. Closing a GPU connection keeps it; exit, exec and revocation end it. A grant
+passed directly to a launch does not count. Both are captured at connect time. A socket inherited across exec keeps
 them, and the successor's own connect reports its new generation. Send a
 `LocalSocketRequest` with a unique numeric id. The `reply` echoes that id and a WASI
 errno. A client can have one pending `send` and one `receive`. Send up to 64 KiB with

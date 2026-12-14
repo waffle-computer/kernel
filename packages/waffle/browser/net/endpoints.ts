@@ -346,7 +346,7 @@ function socketProtocol(domain: number, type: number): number {
 export interface PeerImage {
   /** The image generation, as `DisplayGpuClient.generation` reports it. */
   readonly generation: number
-  /** The image held a live graphics session's command authority when it connected. */
+  /** The image held an unrevoked graphics session grant when it connected. */
   readonly graphicsEligible: boolean
 }
 

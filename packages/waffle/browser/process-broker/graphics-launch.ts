@@ -1,9 +1,13 @@
-import { graphicsSessionOwner, type GraphicsSession } from "../display/eligibility.js"
+import {
+  graphicsSessionOwner,
+  primaryGrantLive,
+  type GraphicsSession,
+} from "../display/eligibility.js"
 import type { RuntimeDisplay } from "../display/owner.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import type { CommandScopes } from "./command-scopes.js"
 import type { ProcessContext } from "../../proc/types.js"
-import { ImagePhase, type ProcessRecord, type ProcessTable } from "../../proc/table.js"
+import { ImagePhase, type ProcessTable } from "../../proc/table.js"
 import { readOutcome } from "../../proc/outcome.js"
 import { importsGpu } from "../../programs/preview1.js"
 import { threadModuleDeclaration } from "../../memory/declarations.js"
@@ -20,6 +24,16 @@ export function rememberOriginalGraphicsGrant(
   original: GraphicsGrant,
 ): void {
   originalGraphicsGrants.set(graphics, original)
+}
+
+/**
+ * Image `generation` as its socket lanes see it. It is graphics eligible while `graphics` is the
+ * unrevoked primary grant a graphics session issued for this image: closing a connection keeps
+ * it, while grant or session revocation, exit and exec end it. A direct grant never counts.
+ */
+export function laneImage(generation: number, graphics: GraphicsGrant | undefined): LaneImage {
+  const grant = graphics && (originalGraphicsGrants.get(graphics) ?? graphics)
+  return { generation, graphicsEligible: () => primaryGrantLive(grant) }
 }
 
 /** Bind the graphics launch to the ticket's retained controls; a failure aborts the ticket. */
@@ -84,41 +98,6 @@ export function graphicsPolicy(commands: Pick<CommandScopes, "rootFor">, pid: nu
   if (active()) return { id, active }
 }
 
-/** Only a single-threaded image that imports `runtime_gpu` can open a command's GPU port. */
-function graphicsModule(module: WebAssembly.Module): boolean {
-  return !threadModuleDeclaration(module) && importsGpu(module)
-}
-
-/** The record's current image is `generation` and holds live command graphics. */
-function liveGraphicsImage(record: ProcessRecord, generation: number): boolean {
-  return (
-    record.commandGraphics?.active() === true &&
-    !record.revoked &&
-    !readOutcome(record.outcome) &&
-    record.image.generation === generation &&
-    record.image.phase === ImagePhase.CURRENT
-  )
-}
-
-/**
- * Image `generation` of `pid` as its socket lanes see it. Eligibility follows the same rules as
- * `commandImageGraphics` and is read again at each Unix connect.
- */
-export function laneImage(
-  table: Pick<ProcessTable, "get">,
-  pid: number,
-  generation: number,
-  module: WebAssembly.Module,
-): LaneImage {
-  return {
-    generation,
-    graphicsEligible: () => {
-      const record = table.get(pid)
-      return record !== undefined && liveGraphicsImage(record, generation) && graphicsModule(module)
-    },
-  }
-}
-
 export function commandImageGraphics(
   context: ProcessContext,
   table: ProcessTable,
@@ -129,15 +108,19 @@ export function commandImageGraphics(
   if (!record?.commandGraphics || record.rootPid === undefined) return
   const root = commands.rootFor(record.rootPid)
   const command = root && roots.get(root)?.get(record.commandGraphics.id)
-  if (!command || !root || !graphicsModule(module)) return
+  if (!command || !root || !importsGpu(module)) return
   const image = record.image
   const active = () =>
+    record.commandGraphics?.active() === true &&
     commands.rootFor(root.pid) === root &&
     table.get(pid) === record &&
     record.rootPid === root.pid &&
+    !record.revoked &&
+    !readOutcome(record.outcome) &&
     record.image === image &&
-    liveGraphicsImage(record, generation)
-  if (!active()) return
+    image.generation === generation &&
+    image.phase === ImagePhase.CURRENT
+  if (!active() || threadModuleDeclaration(module)) return
   const launch = command.session.launch({ pid, generation, active, signal: command.signal })
   context.registerRevocation(launch.dispose)
   return launch
