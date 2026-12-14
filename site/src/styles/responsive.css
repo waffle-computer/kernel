@@ -1,7 +1,6 @@
 @media (hover: hover) and (pointer: fine) {
   a:hover {
     color: var(--butter);
-    transform: translateY(-1px);
   }
   .logo:hover,
   .guide:hover,

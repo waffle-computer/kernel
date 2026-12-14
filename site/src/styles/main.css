@@ -459,9 +459,8 @@ dd {
 .code pre {
   font: 400 12.5px/1.75 var(--mono);
   padding: 18px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-x: auto;
+  white-space: pre;
   border-radius: 0 0 12px 12px;
 }
 .code pre:focus-visible {
@@ -479,9 +478,6 @@ dd {
 }
 #api .head {
   margin-bottom: 28px;
-}
-#userland:not(:has(li[hidden])) {
-  min-height: 200svh;
 }
 .workloads,
 .hosts {

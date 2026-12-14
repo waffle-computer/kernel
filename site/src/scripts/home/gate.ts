@@ -30,8 +30,10 @@ export function gateOnView(root: HTMLElement, threshold: number, advance: () => 
   const gate = new Gate(root, advance)
   gates.add(gate)
   const observer = new IntersectionObserver(
-    ([entry]) => {
-      gate.visible = Boolean(entry?.isIntersecting) && entry.intersectionRatio >= threshold
+    (entries) => {
+      const entry = entries.at(-1)
+      if (!entry) return
+      gate.visible = entry.isIntersecting && entry.intersectionRatio >= threshold
       gate.sync()
     },
     { threshold },

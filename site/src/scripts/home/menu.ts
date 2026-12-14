@@ -10,6 +10,7 @@ export function startMenu(): void {
   }
   menu.addEventListener("click", () => show(links.hidden))
   document.addEventListener("click", (event) => {
+    if (menu.hidden) return
     if (event.target !== menu && !links.hidden) show(false)
   })
   document.addEventListener("keydown", (event) => {
@@ -18,6 +19,7 @@ export function startMenu(): void {
     menu.focus()
   })
   document.addEventListener("focusin", (event) => {
+    if (menu.hidden) return
     if (event.target instanceof Node && !menu.closest("header")!.contains(event.target)) show(false)
   })
   narrow.addEventListener("change", () => show(false))

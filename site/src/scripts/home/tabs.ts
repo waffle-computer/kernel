@@ -48,6 +48,7 @@ function startGroup(shell: HTMLElement): void {
     const transform = `translate(${tab.offsetLeft}px,${tab.offsetTop}px)`
     indicator.style.transform = transform
     indicator.style.width = `${tab.offsetWidth}px`
+    indicator.style.height = `${tab.offsetHeight}px`
     for (const effect of indicator.getAnimations()) effect.cancel()
     if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) return
     indicator.animate([{ transform: previous }, { transform }], {
@@ -98,20 +99,29 @@ export function startTabs(): void {
   copyControl(document.querySelector<HTMLElement>(".api__install")!)
 }
 
+function applyFilter(
+  buttons: NodeListOf<HTMLButtonElement>,
+  rows: NodeListOf<HTMLElement>,
+  count: HTMLElement,
+  active: HTMLButtonElement,
+): void {
+  const filter = active.dataset.filter
+  for (const item of buttons) item.setAttribute("aria-pressed", String(active === item))
+  let shown = 0
+  for (const row of rows) {
+    row.hidden = Boolean(filter) && row.dataset.group !== filter
+    if (!row.hidden) shown++
+  }
+  count.textContent = `${shown} of ${rows.length} entries`
+}
+
 export function startUserlandFilter(): void {
   const filters = document.querySelector<HTMLElement>(".filters")!
   const buttons = filters.querySelectorAll("button")
   const rows = document.querySelectorAll<HTMLElement>("#bom li")
   const count = document.querySelector<HTMLElement>("[data-bom-count]")!
   filters.hidden = false
-  for (const button of buttons)
-    button.addEventListener("click", () => {
-      for (const item of buttons) item.setAttribute("aria-pressed", String(button === item))
-      let shown = 0
-      for (const row of rows) {
-        row.hidden = Boolean(button.dataset.filter) && row.dataset.group !== button.dataset.filter
-        if (!row.hidden) shown++
-      }
-      count.textContent = `${shown} of ${rows.length} entries`
-    })
+  for (const button of buttons) {
+    button.addEventListener("click", () => applyFilter(buttons, rows, count, button))
+  }
 }

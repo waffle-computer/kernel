@@ -62,7 +62,7 @@ const packages = [
   entry("base", ripgrep, "Recursive search with rg", "MIT"),
   entry("base", sed, "Stream editing with uutils sed"),
   entry("wasi", gitWasi, "Git 2.56.0 with fork-to-exec"),
-  entry("wasi", python, "CPython 3.15.2 and its standard library · PSF-2.0", "MIT"),
+  entry("wasi", python, "CPython 3.15.2 and its standard library", "MIT AND PSF-2.0"),
   entry("wasi", awk, "One True Awk", "LicenseRef-Lucent-One-True-Awk"),
   entry("wasi", jq, "jq 1.8.2 with Oniguruma", "MIT"),
   entry("wasi", tar, "bsdtar with gzip support"),
@@ -80,7 +80,7 @@ const projects = (Object.keys(PROJECTS) as (keyof typeof PROJECTS)[]).map((name)
   name,
   href: PROJECTS[name],
   note: projectNotes[name],
-  license: name === "Waffle OS" ? "NOASSERTION" : "MIT",
+  license: name === "Waffle OS" ? "See repository" : "MIT",
   group: "projects",
 }))
 export const catalog = packages.concat(projects)
