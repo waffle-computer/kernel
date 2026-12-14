@@ -36,7 +36,6 @@ async function fixture() {
     },
   }
   const router = new PreviewRouter({
-    mode: "root",
     originForPort: (port) => origins.get(port) ?? "",
   })
   router.register(3000, server)
@@ -183,7 +182,6 @@ for (const headers of [
 test("W4 an origin live in a different router is not owned", async () => {
   const f = await fixture()
   const foreign = new PreviewRouter({
-    mode: "root",
     originForPort: () => "https://other-owner.example.test",
   })
   foreign.register(3000, f.server)

@@ -42,8 +42,7 @@ try {
 | `@waffle-os/runtime/vite` | Vite plugin for isolation headers and worker bundling |
 | `@waffle-os/runtime/workspaces` | Create, list, open, take over, remove, export and import OPFS workspaces without loading `runtime.ts` |
 | `@waffle-os/runtime/programs` | `installPrograms()`, `defineProgramPackage()`, custom program catalogs |
-| `@waffle-os/runtime/preview` | Page-side preview router for in-tab guest HTTP servers |
-| `@waffle-os/runtime/preview/sw` | DOM-free Service Worker preview bridge |
+| `@waffle-os/runtime/preview` | Separate-origin preview router, authenticated host relay, and service-worker activation helper |
 | `@waffle-os/runtime/network` | Standalone lazy Rust `wasm32` network module loader and `NetConnect` types |
 | `@waffle-os/runtime/workers/*` | Browser entries for `fs`, `process-owner`, `preview1`, `notification` and `display` |
 | `@waffle-os/runtime/adapter/node` | `nodeWorkers()` factories for Node.js |

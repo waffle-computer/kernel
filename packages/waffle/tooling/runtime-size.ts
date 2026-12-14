@@ -188,7 +188,7 @@ export async function runtimeSize(root = PACKAGE_ROOT): Promise<{
   workspacesOpenGzip: number
   workspacesExportImportGzip: number
   workspacesGzip: number
-  previewServiceWorkerGzip: number
+  previewGzip: number
 }> {
   const [
     coreGzip,
@@ -202,7 +202,7 @@ export async function runtimeSize(root = PACKAGE_ROOT): Promise<{
     runtimeGraph,
     workspacesGraph,
     workspacesGzip,
-    previewServiceWorkerGzip,
+    previewGzip,
   ] = await Promise.all([
     bundle(resolve(root, "core/index.ts")),
     bundle(resolve(root, "vfs/wasi/adapter.ts")),
@@ -219,7 +219,7 @@ export async function runtimeSize(root = PACKAGE_ROOT): Promise<{
     splitGraph(["runtime.ts"], root),
     splitGraph(["workspaces.ts"], root),
     bundle(resolve(root, "workspaces.ts"), true),
-    bundle(resolve(root, "preview/sw.ts"), true),
+    bundle(resolve(root, "preview/index.ts"), true),
   ])
   const kernelWorkerFlowsGzip = kernelWorkerFlows(kernelWorkerGraph, {
     pageGzip,
@@ -255,7 +255,7 @@ export async function runtimeSize(root = PACKAGE_ROOT): Promise<{
     workspacesOpenGzip,
     workspacesExportImportGzip,
     workspacesGzip,
-    previewServiceWorkerGzip,
+    previewGzip,
   }
 }
 

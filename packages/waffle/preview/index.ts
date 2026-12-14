@@ -16,5 +16,4 @@ export {
   type PreviewHostRelay,
   type PreviewSocketRequest,
 } from "../browser/preview-host.js"
-export type { PreviewMessage, PreviewReply } from "../browser/preview-protocol.js"
-export { activated } from "../browser/service-worker.js"
+export { activated } from "../browser/service-worker-activation.js"

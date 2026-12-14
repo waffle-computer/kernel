@@ -119,13 +119,6 @@
       "browser": "./preview/index.ts",
       "default": "./preview/index.ts"
     },
-    "./preview/sw": {
-      "types": "./preview/sw.ts",
-      "bun": "./preview/sw.ts",
-      "node": "./dist/preview/sw.js",
-      "browser": "./preview/sw.ts",
-      "default": "./preview/sw.ts"
-    },
     "./network": {
       "types": "./browser/net/module.ts",
       "bun": "./browser/net/module.ts",

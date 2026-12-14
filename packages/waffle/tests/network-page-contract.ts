@@ -11,7 +11,7 @@ export const networkLabels = [
   "real worker duplex, peer identity and half-close",
   "bind conflict and namespace isolation",
   "failed startup, abrupt owner exit and unrelated socket survival",
-  "HTTP over service-worker preview and cross-worker TCP",
+  "HTTP over root preview and cross-worker TCP",
 ] as const
 export type NetworkTarget = "chromium" | "firefox" | "webkit" | "ios-safari"
 export const networkBudgets = () => ({

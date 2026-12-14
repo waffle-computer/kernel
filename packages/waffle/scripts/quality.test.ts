@@ -440,11 +440,11 @@ test("isolateReportDir hides STANDARDS_REPORT_DIR from isolated probes", async (
   }
 })
 
-test("standards.json knip ignoreIssues covers exactly the 26 manifest type targets", () => {
+test("standards.json knip ignoreIssues covers exactly the 25 manifest type targets", () => {
   const manifestTargets = Array.from(
     new Set(Object.values(manifest.exports).map((entry) => entry.types.replace(/^\.\//, ""))),
   ).toSorted()
-  expect(manifestTargets).toHaveLength(26)
+  expect(manifestTargets).toHaveLength(25)
 
   const repoRoot = join(packageRoot, "..", "..")
   const standards = Bun.JSONC.parse(readFileSync(join(repoRoot, "standards.json"), "utf8")) as {

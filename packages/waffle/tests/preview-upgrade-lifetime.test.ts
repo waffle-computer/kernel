@@ -14,7 +14,7 @@ type TransportMode = "write-throw" | "write-and-close-throw" | "connect-throw" |
 
 async function fixture(mode: TransportMode) {
   const state = { connects: 0, closes: 0, writes: 0 }
-  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  const router = new PreviewRouter({ originForPort: () => origin })
   router.register(3000, {
     request() {
       throw new Error("unexpected HTTP path")
