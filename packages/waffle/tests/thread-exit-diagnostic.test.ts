@@ -1,12 +1,26 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { ThreadParkHold } from "../browser/process-broker/threads/park.js"
 import { TerminalOutputs } from "../browser/process-broker/terminal-outputs.js"
 import type { RuntimeWorkerMessage } from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
+import { ParkLaneWord } from "../core/control/park-lane.js"
+import { CLOCK_MONOTONIC } from "../core/wasi/constants.js"
 import { isRevoked } from "../core/filesystem-section.js"
 import { claimOutcome, readOutcome } from "../proc/outcome.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
-import { awaitWord, GO, NEVER, spawnThread, threaded } from "./fixtures/sibling-guests.js"
+import {
+  awaitWord,
+  GO,
+  loaded,
+  MAIN_READY,
+  NEVER,
+  READY,
+  WORD64,
+  set,
+  spawnThread,
+  threaded,
+} from "./fixtures/sibling-guests.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 let launch: LaunchObserver
@@ -47,11 +61,14 @@ function holdMessage(secondary: boolean, type: RuntimeWorkerMessage["type"]) {
 }
 
 test.each([
-  ["main", false],
-  ["secondary", true],
+  ["main", "returns"],
+  ["secondary", "returns"],
+  ["main", "crashes"],
+  ["secondary", "crashes"],
 ] as const)(
-  "a trap in %s keeps stderr writable after the other image reports its exit",
-  async (_image, secondary) => {
+  "a trap in %s keeps stderr writable when the observer %s",
+  async (image, observerEnd) => {
+    const secondary = image === "secondary"
     const trap = " unreachable"
     const command = await parked(
       awaitWord(GO) + (secondary ? "" : trap),
@@ -60,6 +77,7 @@ test.each([
     const claimant = secondary ? launch.sibling! : launch.main!
     const observer = holdMessage(!secondary, WorkerMessageType.EXIT)
     // Command cleanup also services the terminal on directory wakes. Hold both routes.
+    const report = holdMessage(secondary, WorkerMessageType.ERROR)
     const credit = holdMessage(secondary, WorkerMessageType.TERMINAL_OUTPUT)
     const service = spyOn(TerminalOutputs.prototype, "service").mockImplementation(() => {})
     try {
@@ -68,7 +86,8 @@ test.each([
       launch.images.signal(secondary ? GO : NEVER)
       await eventually(observer.held, true)
       expect(observer.message()).toMatchObject({ claimed: false })
-      observer.release()
+      if (observerEnd === "crashes") observer.crash()
+      else observer.release()
       expect(readOutcome(launch.signals.outcome)).toMatchObject({ kind: "exited", code: 1 })
       expect(isRevoked(claimant.filesystem)).toBe(false)
       expect(launch.images.finished.size).toBe(1)
@@ -76,7 +95,6 @@ test.each([
       service.mockRestore()
       credit.release()
     }
-    const report = holdMessage(secondary, WorkerMessageType.ERROR)
     await eventually(report.held, true)
     expect(report.message()).toMatchObject({ claimed: true })
     expect(isRevoked(claimant.filesystem)).toBe(false)
@@ -84,6 +102,46 @@ test.each([
     const result = await launch.program.settled(command)
     expect(result.exit).toMatchObject({ kind: "exited", code: 1 })
     expect(new TextDecoder().decode(result.stderr.bytes)).toContain("RuntimeError")
+  },
+  TEST_CAP_MS,
+)
+
+async function sleeping(secondary: boolean, afterWake = "") {
+  const wait = awaitWord(GO) + afterWake
+  const sleep = `${set(READY)}
+      (i64.store (i32.const ${WORD64}) (i64.const 3600))
+      (drop (call $sleep (i32.const ${CLOCK_MONOTONIC}) (i32.const 0) (i32.const ${WORD64}) (i32.const 0)))
+      unreachable`
+  const command = await launch.start(
+    await threaded(
+      spawnThread() + (secondary ? wait : sleep),
+      secondary ? sleep : wait,
+      '(import "runtime_proc" "clock_nanosleep" (func $sleep (param i32 i32 i32 i32) (result i32)))',
+    ),
+  )
+  const sleeper = secondary ? launch.sibling! : launch.main!
+  const peer = secondary ? launch.main! : launch.sibling!
+  const lane = new Int32Array(sleeper.parkLane!)
+  await eventually(() => launch.waitOf(peer)?.address, GO)
+  await eventually(() => launch.images.word(READY), 1)
+  await eventually(() => Atomics.load(lane, ParkLaneWord.ACTIVITY) < 0, true)
+  expect(launch.waitOf(sleeper)).toBeNull()
+  return { command, sleeper, lane }
+}
+
+test.each(["main", "secondary"] as const)(
+  "external exit wakes %s from clock_nanosleep",
+  async (image) => {
+    const secondary = image === "secondary"
+    const { command, sleeper } = await sleeping(secondary)
+    const report = holdMessage(secondary, WorkerMessageType.EXIT)
+    const exit = { kind: "exited", code: 17 } as const
+    expect(claimOutcome(launch.signals.outcome, exit)).toMatchObject(exit)
+    await eventually(report.held, true)
+    expect(report.message()).toMatchObject({ claimed: false, code: exit.code })
+    expect(isRevoked(sleeper.filesystem)).toBe(false)
+    report.release()
+    expect((await launch.program.settled(command)).exit).toMatchObject(exit)
   },
   TEST_CAP_MS,
 )
@@ -153,18 +211,49 @@ test.each([
 ] as const)(
   "a crash in %s after selection leaves no outstanding exit report",
   async (_image, secondary) => {
-    const exit = " (call $proc_exit (i32.const 31))"
-    const command = await parked(
-      awaitWord(GO) + (secondary ? "" : exit),
-      awaitWord(NEVER) + (secondary ? exit : ""),
-    )
+    const { command, lane } = await sleeping(!secondary, " (call $proc_exit (i32.const 31))")
     const claimant = holdMessage(secondary, WorkerMessageType.EXIT)
-    launch.images.signal(secondary ? NEVER : GO)
+    // Hold ordinary park wakes so the surviving image cannot acknowledge before the crash.
+    const wake = spyOn(ThreadParkHold.prototype, "wake").mockImplementation(() => {})
+    try {
+      launch.images.signal(GO)
+      await eventually(claimant.held, true)
+      expect(launch.images.finished.size).toBe(1)
+      expect(Atomics.load(lane, ParkLaneWord.ACTIVITY)).toBeLessThan(0)
+      expect(isRevoked(launch.main!.filesystem)).toBe(false)
+    } finally {
+      wake.mockRestore()
+    }
+    claimant.crash()
+    expect(isRevoked(launch.main!.filesystem)).toBe(true)
+    expect((await launch.program.settled(command)).exit).toMatchObject({ kind: "exited", code: 31 })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a claimant crash during the Wasm start section ends the process before thread readiness",
+  async () => {
+    const command = await launch.start(
+      await threaded(
+        set(MAIN_READY) + spawnThread() + awaitWord(NEVER),
+        "unreachable",
+        "",
+        `(func $init (if ${loaded(MAIN_READY)} (then ${awaitWord(GO)}
+        (call $proc_exit (i32.const 43))))) (start $init)`,
+      ),
+    )
+    await eventually(() => launch.waitOf(launch.sibling!)?.address, GO)
+    const main = holdMessage(false, WorkerMessageType.EXIT)
+    const claimant = holdMessage(true, WorkerMessageType.EXIT)
+    launch.images.signal(GO)
     await eventually(claimant.held, true)
-    await eventually(() => launch.images.finished.size, 2)
+    expect(launch.images.started.size).toBe(0)
     expect(isRevoked(launch.main!.filesystem)).toBe(false)
     claimant.crash()
-    expect((await launch.program.settled(command)).exit).toMatchObject({ kind: "exited", code: 31 })
+    expect(isRevoked(launch.main!.filesystem)).toBe(true)
+    main.release()
+    expect((await launch.program.settled(command)).exit).toMatchObject({ kind: "exited", code: 43 })
   },
   TEST_CAP_MS,
 )

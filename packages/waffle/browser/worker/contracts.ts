@@ -99,6 +99,8 @@ export interface RuntimeWorkerRequest {
   parkLane?: SharedArrayBuffer
   /** Private threaded writer control. Never part of guest linear memory. */
   copyControl?: SharedArrayBuffer
+  /** Private to this threaded epoch. Only the image that selects exit writes its tid. */
+  readonly exitClaimant?: Int32Array<SharedArrayBuffer>
   graphics?: GraphicsConnection
   /** Supplied by the owning page or broker, never read from guest env. */
   hostIdentity?: RuntimeHostIdentity | null

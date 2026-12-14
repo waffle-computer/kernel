@@ -15,6 +15,7 @@ import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import {
   canConfirmImageExit,
+  confirmClaimantCrash,
   deferCompletion,
   reportImageExit,
 } from "./retirement/image-completion.js"
@@ -1191,6 +1192,7 @@ export class ProcessImages {
       return
     }
     child.failed = true
+    confirmClaimantCrash(child, MAIN_THREAD_ID)
     let status: number
     try {
       status = startStatus(context.outcome)

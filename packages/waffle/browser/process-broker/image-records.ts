@@ -107,6 +107,8 @@ export interface SharedGuestImages {
   rooted?: boolean
   /** True only when the module imports `wasi.thread-spawn` and exports `wasi_thread_start`. */
   readonly threaded: boolean
+  /** The selecting image's tid, or zero until a Worker wins this epoch's exit. */
+  readonly exitClaimant?: Int32Array<SharedArrayBuffer>
   readonly backing: SharedGuestBacking
   /** The main image's alias. */
   readonly alias: SharedGuestAlias
@@ -133,7 +135,7 @@ export interface SharedGuestImages {
   /** The process exited or exec closed this epoch to new aliases. */
   sealed: boolean
   /**
-   * Whether the terminating image reported its end or was physically stopped by exec.
+   * Whether the terminating image reported its end, crashed or was physically stopped by exec.
    * Until then the supervisor does not confirm the exit and revoke the process's filesystem.
    */
   ended: boolean

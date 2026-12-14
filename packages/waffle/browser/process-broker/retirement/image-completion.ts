@@ -4,10 +4,17 @@ import { WorkerMessageType } from "../../worker/message-types.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type { ThreadProcessEnd } from "../threads/launch.js"
 
+/** Only the selector's crash substitutes for its missing terminal report. */
+export function confirmClaimantCrash(child: RuntimeChild, tid: number): boolean {
+  const shared = child.sharedGuest
+  if (!shared?.exitClaimant || Atomics.load(shared.exitClaimant, 0) !== tid) return false
+  shared.ended = true
+  return true
+}
+
 /**
- * The worker that selected the outcome may still be draining its diagnostic. If the host
- * selected it or the claimant crashed, the last guest to end suffices. Wake native waits
- * without revoking any lane so parked observers can see the outcome in either case.
+ * A live selector may still be draining its diagnostic. Wake kernel parks and supervised
+ * Wasm waits without revoking lanes. For a host selection, the last guest to end suffices.
  */
 export function canConfirmImageExit(child: RuntimeChild): boolean {
   const shared = child.sharedGuest
@@ -15,9 +22,13 @@ export function canConfirmImageExit(child: RuntimeChild): boolean {
   if (!shared?.threaded) return child.failed
   if (child.failed && !shared.threads.size) return true
   let ended = child.workerImage?.guestEnded === true
-  if (!ended) shared.wakeSignalWait?.()
+  if (!ended) {
+    child.threadPark?.wake()
+    shared.wakeSignalWait?.()
+  }
   for (const thread of shared.threads.values()) {
     if (!thread.posted || thread.workerImage.guestEnded) continue
+    thread.threadPark.wake()
     thread.wakeSignalWait?.()
     ended = false
   }

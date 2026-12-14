@@ -13,8 +13,15 @@ import {
   unlistenAbort,
 } from "../../proc/intrinsics.ts"
 import { controlWait, type ControlCells } from "../../proc/control.js"
-import { selectOutcome } from "../../proc/outcome.js"
-import { isCollectedProcess } from "../../proc/directory.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import {
+  captureProcessObserver,
+  validateObservationDirectory,
+  validateObservationOutcome,
+  type ProcessObserver,
+} from "../../proc/observation.js"
+import { outcomeWord, reviveOutcome, selectOutcome, type OutcomeWord } from "../../proc/outcome.js"
+import { directoryState, isCollectedProcess } from "../../proc/directory.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { isSignalImportName } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
@@ -25,7 +32,7 @@ import {
   SignalAction,
   type SignalView,
 } from "../../proc/signals.js"
-import { ProcessError, ProcessExitKind, Signal } from "../../proc/types.js"
+import { ObservationSourceKind, ProcessError, ProcessExitKind, Signal } from "../../proc/types.js"
 import type {
   ImageOwnerOptions,
   WorkerProcessClient,
@@ -491,6 +498,37 @@ export function detachTerminalListeners(
   if (!removeListener) return
   reflectApply(removeListener, host, ["error", onError])
   reflectApply(removeListener, host, ["unhandledrejection", onRejection])
+}
+
+export function initialProcessOutcome<R extends RuntimeWorkerRequest>(
+  request: R,
+  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
+  acquire: <T>(read: () => T) => T,
+): OutcomeWord | SharedArrayBuffer | undefined {
+  if (request.runtimeProcess)
+    return acquire(() => directoryState(request.runtimeProcess!)).signals.outcome
+  if (request.outcome !== undefined) return reviveOutcome(request.outcome)
+  if (executor.outcome !== undefined) return executor.outcome
+  if (request.observation?.kind === ObservationSourceKind.STANDALONE)
+    return reviveOutcome(request.observation.source)
+  const observation = request.observation
+  if (observation?.kind === NodeKinds.DIRECTORY)
+    return acquire(() => directoryState(observation)).signals.outcome
+  return undefined
+}
+
+export function requestProcessObserver<R extends RuntimeWorkerRequest>(
+  request: R,
+  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
+): ProcessObserver | undefined {
+  const observation = request.observation ?? request.runtimeProcess
+  if (!observation) return
+  if (request.runtimeProcess) validateObservationDirectory(observation, request.runtimeProcess)
+  if (request.outcome !== undefined)
+    validateObservationOutcome(observation, reviveOutcome(request.outcome))
+  if (executor.outcome !== undefined)
+    validateObservationOutcome(observation, outcomeWord(executor.outcome))
+  return captureProcessObserver(observation)
 }
 
 /**

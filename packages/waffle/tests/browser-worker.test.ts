@@ -4,6 +4,7 @@ import { captureNativeReturn } from "../proc/observation.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { WasiExit } from "../core/wasi.js"
 import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.js"
+import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { controlLoad, controlStore } from "../proc/control.js"
 import { compileInterruptible } from "../interrupt/loader.js"
 import { afterEach, expect, spyOn, test } from "bun:test"
@@ -16,13 +17,15 @@ import {
   type WorkerBootstrapLoads,
   type WorkerExecutor,
 } from "../browser/worker.js"
+import { WORD_ATTACH_GENERATION } from "../vfs/transport/lane-layout.js"
 import { createTestVfsPair as createFilesystemConnection } from "./vfs-test-fs.js"
 import {
+  beginLaneAttach,
   VfsRuntimeClient as FilesystemClient,
   revokeVfsIdentity as revokeFilesystem,
 } from "../vfs/runtime-bridge.js"
 import { collectDirectoryJob, confirmDirectoryProcess } from "../proc/directory.js"
-import { claimOutcome, outcomeWord, readOutcome } from "../proc/outcome.js"
+import { claimOutcome, outcomeWord, readOutcome, selectOutcome } from "../proc/outcome.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import {
   createSignalState,
@@ -207,6 +210,8 @@ async function fixture(
   options: {
     isolated?: boolean
     runtimeProcess?: RuntimeWorkerRequest["runtimeProcess"]
+    parkLane?: SharedArrayBuffer
+    threadEntry?: RuntimeWorkerRequest["threadEntry"]
     processOwner?: RuntimeWorkerRequest["processOwner"]
     module?: WebAssembly.Module
     interruptible?: boolean
@@ -217,6 +222,10 @@ async function fixture(
   const connection = createFilesystemConnection()
   const messages: RuntimeWorkerMessage[] = []
   const order: string[] = []
+  if (options.threadEntry) {
+    const lane = connection.client.sab
+    Atomics.store(new Int32Array(lane), WORD_ATTACH_GENERATION, beginLaneAttach(lane))
+  }
   try {
     await bootstrap(
       {
@@ -227,6 +236,8 @@ async function fixture(
         filesystem: connection.client,
         runtimeProcess: standaloneRuntimeProcess(options.runtimeProcess),
         ...(options.processOwner ? { processOwner: options.processOwner } : {}),
+        parkLane: options.parkLane,
+        threadEntry: options.threadEntry,
         interruptible: options.interruptible,
       },
       {
@@ -262,6 +273,41 @@ async function fixture(
     connection.server.port.close()
   }
 }
+
+test.each(["main", "secondary"] as const)(
+  "exit selected during %s setup still gets a terminal report",
+  async (image) => {
+    const owner = await ownerSpawns()
+    const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
+    Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
+    const threadEntry = image === "secondary" ? { tid: 2, startArg: 0, rooted: true } : undefined
+    const exit = { kind: "exited", code: 41 } as const
+    const outcome = workerProcessState(owner.runtimeProcess).signals.outcome
+    let entered = false
+    const { messages, order } = await fixture(
+      {
+        beforeBindings() {
+          expect(selectOutcome(outcome, exit)).toMatchObject(exit)
+          expect(readOutcome(outcome)).toBeNull()
+        },
+        run() {
+          entered = true
+          return 0
+        },
+      },
+      { ...owner, parkLane, threadEntry },
+    )
+    expect(entered).toBe(false)
+    if (threadEntry) {
+      expect(messages.at(-1)).toEqual({ type: "thread-returned" })
+      expect(readOutcome(outcome)).toBeNull()
+      expect(order.at(-1)).toBe("filesystem release")
+      return
+    }
+    expect(messages.at(-1)).toMatchObject({ type: "exit", code: exit.code })
+    expect(order.slice(-2)).toEqual(["filesystem release", "acknowledgement"])
+  },
+)
 
 test("runtime diagnostics claim the execution failure before a queued signal can win", async () => {
   let defaultSignal!: (signal: number) => void
