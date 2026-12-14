@@ -165,6 +165,29 @@ data means EOF. Use `read` with a bigint offset for a readable file, `release` f
 each handle and `close` for a client. Handles can be forwarded between clients of
 the same listener. The service never maps the guest heap.
 
+Use `await listener.retainReadFileHandle(id)` on a readable, seekable regular
+file. The returned number works with `runtime.filesystem.readRects` and a
+`VfsReadRectsClient` connected to `runtime.filesystem.createReadRectsPort()`.
+Release the transfer ID with `await listener.release(id)`. The retained file
+stays live independently until `await listener.closeReadFileHandle(file)`
+or listener shutdown.
+
+`await listener.createPipe()` returns `{ read, write }`. Send either ID to a
+client and release that end after the first successful send. Use
+`listener.readPipe(id, maxBytes, signal)` or `listener.writePipe(id, data, signal)`
+on the other end or on an end received from a guest. Each call accepts 1 to
+65,536 bytes. Advance by the returned byte count on short writes. An empty
+read means EOF and a write without readers fails with `EPIPE`. Allow one
+pending operation per ID. Abort the optional signal to cancel a blocked call
+with `ECANCELED`. A completed transfer keeps its result. Release each ID
+when finished, including after cancellation.
+
+On the service port the same operations are `retainReadFileHandle` (pass
+`handle`, receive `file`), `closeReadFileHandle` (pass `file`), `createPipe`
+(receive `pipe`), `readPipe` (pass `handle` and `maxBytes`, receive `data`) and
+`writePipe` (pass `handle` and `data`, receive `count`). Send `cancelPipe`
+with the original request ID in `request` and a fresh ID for the cancel reply.
+
 The listener owns the mode 0600 socket until close. A replacement at the same name
 survives cleanup. Unix datagrams, seqpacket, autobind, passing sockets as rights,
 hard links to sockets and native operating system sockets remain unsupported.

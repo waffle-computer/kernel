@@ -64,7 +64,7 @@ export type SharedOpsRequest = Extract<
 >
 
 export class KernelSharedOps {
-  private readonly readHandles = new ReadFileHandleTable()
+  readonly readHandles = new ReadFileHandleTable()
   private readonly readRectsPorts = new Set<VfsReadRectsPortHost>()
 
   constructor(

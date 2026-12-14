@@ -58,12 +58,18 @@ export class ReadFileHandleTable {
     caller: CallerContext = ROOT_CALLER,
   ): Promise<number> {
     const file = await engine.openPath(encodeBytePath(path), { access: OpenAccess.READ }, caller)
+    return this.register(file)
+  }
+
+  private async register(file: VfsOpenFile) {
     try {
       const stat = await file.stat()
       if (stat.kind !== NodeKinds.FILE) {
         throw new VfsErrnoError(Errno.EINVAL, "readRects handle requires a regular file")
       }
-      return this.register(file)
+      const id = this.nextHandle++
+      this.handles.set(id, file)
+      return id
     } catch (error) {
       await file.close({ skipPosixRelease: true }).catch(() => {})
       throw error
@@ -84,13 +90,12 @@ export class ReadFileHandleTable {
     if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
       throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not a VFS file")
     }
-    const source = entry.ofd.resource.file
-    const stat = await source.stat()
-    if (stat.kind !== NodeKinds.FILE) {
-      throw new VfsErrnoError(Errno.EINVAL, "readRects handle requires a regular file")
-    }
-    const retained = await source.duplicate(ROOT_CALLER)
-    return this.register(retained)
+    return this.retainFile(entry.ofd.resource.file)
+  }
+
+  /** Duplicate before yielding so a concurrent sender close cannot revoke this read. */
+  async retainFile(source: VfsOpenFile): Promise<number> {
+    return this.register(await source.duplicate(ROOT_CALLER))
   }
 
   require(handle: number): VfsOpenFile {
@@ -115,12 +120,6 @@ export class ReadFileHandleTable {
     for (const file of all) {
       await file.close({ skipPosixRelease: true }).catch(() => {})
     }
-  }
-
-  private register(file: VfsOpenFile): number {
-    const id = this.nextHandle++
-    this.handles.set(id, file)
-    return id
   }
 }
 
