@@ -118,12 +118,26 @@ function fileIdentity(input: unknown) {
   return { bytes: value.bytes, sha256: digest(value.sha256) }
 }
 
+type StepValidator = Pick<ProgramPreparation, "kind" | "validate">
+
 export function validateProgramDerivation(
   input: unknown,
   finalBytes: Uint8Array,
   producerBytes?: Uint8Array,
   symbolBytes?: Uint8Array,
   preparation?: ProgramPreparation,
+): void {
+  validateDerivation(input, finalBytes, producerBytes, symbolBytes, preparation)
+}
+
+/** A prepared release additionally binds the chain to a verified package stamp. */
+export function validateDerivation(
+  input: unknown,
+  finalBytes: Uint8Array,
+  producerBytes?: Uint8Array,
+  symbolBytes?: Uint8Array,
+  preparation?: StepValidator,
+  expected?: ReturnType<typeof transformationProvenance>,
 ): void {
   const receipt = record(input)
   assert.equal(
@@ -139,7 +153,9 @@ export function validateProgramDerivation(
     typeof transformer.commit === "string" && /^[a-f0-9]{40}$/.test(transformer.commit),
     "Invalid transformer commit",
   )
-  const sources = transformationSourceIdentity()
+  if (expected)
+    assert.equal(transformer.commit, expected.commit, "Program transformer commit differs")
+  const sources = expected ?? transformationSourceIdentity()
   assert.equal(
     digest(transformer.buildToolsSha256),
     sources.buildToolsSha256,
@@ -209,7 +225,7 @@ function strippedLayout(
 
 /** The step's input is the strip's output and its output is the final bytes. */
 function validateStep(
-  preparation: ProgramPreparation,
+  preparation: StepValidator,
   step: Record<string, unknown>,
   stripped: ProgramIdentity,
   finalBytes: Uint8Array,

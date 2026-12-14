@@ -19,7 +19,11 @@ import { programSymbolsReference } from "../tools/program-symbols.ts"
 import { preparingStepInputs } from "../tools/program-source-archive.ts"
 import { preparedReference } from "../tools/program-preparation.ts"
 import { preparedReceiptOf, wafflifyPreparation } from "../tools/program-wafflify.ts"
-import { programToolSources } from "../packages/waffle/tooling/program-tools-package.ts"
+import {
+  bundleWasiCommand,
+  programToolSources,
+  programToolsSourceDirectory,
+} from "../packages/waffle/tooling/program-tools-package.ts"
 import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
 import { buildNodeModules } from "../packages/waffle/build.ts"
 import { NETWORK_ASSETS } from "../packages/waffle/tooling/build-network.ts"
@@ -298,6 +302,7 @@ export async function prepareRuntimeFixture(scratch: string, version = String(ru
     resolve(tools, "program-transformer.json"),
     JSON.stringify(transformationProvenance()) + "\n",
   )
+  await bundleWasiCommand(root, resolve(repository, programToolsSourceDirectory))
   writeNetworkFixture(root)
   await buildNodeModules(root, async () => {})
   const destination = resolve(scratch, "runtime-archive")

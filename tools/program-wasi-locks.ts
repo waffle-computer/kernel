@@ -1,5 +1,7 @@
 import type { stockLocks } from "./program-wasi-lock-table.ts"
-import { installRuntimeSourceResolution } from "./runtime-source.ts"
+
+// Bun resolves the kernel imports at bundle time. Only source execution needs the hook.
+declare const WAFFLE_BUNDLED_WASI_COMMAND: boolean
 
 export type { StockLockPreview1 } from "./program-wasi-lock-table.ts"
 
@@ -19,6 +21,7 @@ export function loadStockLocks(): Promise<StockLocks> {
 }
 
 async function importLockTable(): Promise<StockLocks> {
-  installRuntimeSourceResolution()
+  if (typeof WAFFLE_BUNDLED_WASI_COMMAND === "undefined")
+    (await import("./runtime-source.ts")).installRuntimeSourceResolution()
   return (await import("./program-wasi-lock-table.ts")).stockLocks
 }

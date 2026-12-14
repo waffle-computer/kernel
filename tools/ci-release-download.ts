@@ -6,7 +6,7 @@ import { setTimeout } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 import { join } from "node:path"
 
-type Options = {
+export type ReleaseDownloadOptions = {
   env?: NodeJS.ProcessEnv
   token?: string
   timeoutMs?: number
@@ -26,7 +26,11 @@ const tagArchivePattern =
   /^https:\/\/codeload\.github\.com\/[\w.-]+\/[\w.-]+\/tar\.gz\/refs\/tags\/[\w.-]+$/
 const retryable = new Set([408, 429, 500, 502, 503, 504])
 
-async function request(url: string, accept: string, options: Options): Promise<Response> {
+async function request(
+  url: string,
+  accept: string,
+  options: ReleaseDownloadOptions,
+): Promise<Response> {
   const download = options.fetch ?? fetch
   const sleep = options.sleep ?? setTimeout
   const target = new URL(url)
@@ -65,7 +69,11 @@ function redirectTarget(location: string, from: string): string {
   return target.href
 }
 
-async function assetResponse(url: string, accept: string, options: Options): Promise<Response> {
+async function assetResponse(
+  url: string,
+  accept: string,
+  options: ReleaseDownloadOptions,
+): Promise<Response> {
   for (let redirects = 0; redirects <= 3; redirects++) {
     const response = await request(url, accept, options)
     if (response.status < 300 || response.status >= 400) return response
@@ -95,7 +103,10 @@ function findAsset(value: unknown, name: string): string {
   return asset.url
 }
 
-async function authenticatedRelease(url: string, options: Options): Promise<Response> {
+async function authenticatedRelease(
+  url: string,
+  options: ReleaseDownloadOptions,
+): Promise<Response> {
   const match = releasePattern.exec(url)
   if (!match || !options.token) return (options.fetch ?? fetch)(url, { signal: options.signal })
   const [, owner, repository, tag, name] = match
@@ -223,7 +234,7 @@ async function stageAndPublishRelease(
   path: string,
   url: string,
   response: Response,
-  selected: Options,
+  selected: ReleaseDownloadOptions,
 ): Promise<Response> {
   await mkdir(cacheDir, { recursive: true })
   const stage = await mkdtemp(join(cacheDir, ".download-"))
@@ -253,7 +264,10 @@ async function stageAndPublishRelease(
   }
 }
 
-export async function releaseDownload(url: string, options: Options = {}): Promise<Response> {
+export async function releaseDownload(
+  url: string,
+  options: ReleaseDownloadOptions = {},
+): Promise<Response> {
   const env = options.env ?? process.env
   const selected = {
     token: env.GITHUB_ACTIONS === "true" ? env.GITHUB_TOKEN : undefined,

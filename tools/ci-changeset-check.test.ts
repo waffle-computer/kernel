@@ -255,6 +255,28 @@ test("a private package made public fails", () => {
   ])
 })
 
+const runnerSources = [
+  "program-wasi-command.ts",
+  "program-wasi-clock.ts",
+  "program-wasi-locks.ts",
+  "program-wasi-lock-table.ts",
+]
+
+test("each runner input changes the published bundle", () => {
+  const head = branch("runner", () => {
+    write("packages/waffle/package.json", json({ ...corePackage, name: "@fixture/runtime" }))
+    for (const file of runnerSources) write("tools/" + file, "// runner input")
+  })
+  const result = checkChangesets(repository, base, head)
+  expect(result.missing[0]?.files).toEqual(
+    expect.arrayContaining(
+      runnerSources.map(
+        (file) => `tools/${file} (published as packages/waffle/tooling/program/wasi-command.mjs)`,
+      ),
+    ),
+  )
+})
+
 test("the runtime's copies are the ones its prepare step makes", () => {
   expect(packageCopies).toEqual([
     {
@@ -262,6 +284,13 @@ test("the runtime's copies are the ones its prepare step makes", () => {
       destination: programToolsDestination,
       source: programToolsSourceDirectory,
       files: programToolSources,
+    },
+    {
+      directory: "packages/waffle",
+      destination: programToolsDestination,
+      source: programToolsSourceDirectory,
+      files: runnerSources,
+      bundle: "wasi-command.mjs",
     },
   ])
 })

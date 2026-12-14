@@ -289,10 +289,10 @@ async function buildPreview1Worker(source: string, output: string): Promise<void
 export async function buildNodeModules(
   root = import.meta.dir,
   prepareNetwork = buildNetwork,
-  prepareProgramTools = packageProgramTools,
+  prepareProgramTools: (root: string) => void | Promise<void> = packageProgramTools,
 ): Promise<void> {
   await prepareNetwork(root)
-  prepareProgramTools(root)
+  await prepareProgramTools(root)
   const outdir = join(root, "dist")
   rmSync(outdir, { recursive: true, force: true })
   const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" })

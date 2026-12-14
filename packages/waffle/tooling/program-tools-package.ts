@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -15,6 +16,13 @@ import { join, resolve } from "node:path"
 export const programToolsSourceDirectory = "tools"
 /** Package directory prepare copies them into; the package's `files` publishes it. */
 export const programToolsDestination = "tooling/program"
+export const wasiCommandBundle = "wasi-command.mjs"
+export const wasiCommandSources = [
+  "program-wasi-command.ts",
+  "program-wasi-clock.ts",
+  "program-wasi-locks.ts",
+  "program-wasi-lock-table.ts",
+] as const
 export const programToolSources = [
   "tar-gz.ts",
   "ci-release-download.ts",
@@ -59,7 +67,7 @@ function canonicalRepository(repository: string): boolean {
 }
 
 /** Package exact canonical sources, never a second hand-maintained implementation. */
-export function packageProgramTools(root: string): void {
+export async function packageProgramTools(root: string, bundle = bundleWasiCommand): Promise<void> {
   const repository = resolve(root, "../..")
   const destination = join(root, programToolsDestination)
   if (resolve(root) !== join(repository, "packages/waffle") || !canonicalRepository(repository)) {
@@ -67,6 +75,8 @@ export function packageProgramTools(root: string): void {
       existsSync(join(destination, "program-transformer.json")),
       "Missing packaged program tools",
     )
+    const runner = lstatSync(join(destination, wasiCommandBundle), { throwIfNoEntry: false })
+    assert.ok(runner?.isFile() && runner.size > 0, "Missing packaged WASI command")
     return
   }
   const source = join(repository, programToolsSourceDirectory)
@@ -89,6 +99,24 @@ export function packageProgramTools(root: string): void {
       optimizerSourceSha256: hash("program-optimize.ts"),
     }) + "\n",
   )
+  await bundle(root, source)
+}
+
+/** Only a producer has runner sources. An installed package keeps its prepared bundle. */
+export async function bundleWasiCommand(root: string, source: string): Promise<void> {
+  const output = join(root, programToolsDestination, wasiCommandBundle)
+  const result = await Bun.build({
+    entrypoints: [join(source, wasiCommandSources[0])],
+    target: "node",
+    format: "esm",
+    minify: true,
+    external: ["node:*"],
+    define: { WAFFLE_BUNDLED_WASI_COMMAND: "true" },
+  })
+  const [entry] = result.outputs
+  if (!result.success || !entry || result.outputs.length !== 1)
+    throw new AggregateError(result.logs, "Expected one self-contained Node WASI command")
+  await Bun.write(output, entry)
 }
 
 /** The source tree retains the producer stamp. Node also needs its own relative module URL. */
