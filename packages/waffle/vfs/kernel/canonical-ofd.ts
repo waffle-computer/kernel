@@ -58,6 +58,7 @@ export interface LastRefDrop {
 interface CanonicalOfdOptions {
   readonly label?: string
   readonly nonBlock?: boolean
+  readonly append?: boolean
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
@@ -127,6 +128,7 @@ export class CanonicalOfd {
   readonly resource: CanonicalOfdResource
   readonly label: string
   nonBlock: boolean
+  append: boolean
 
   private refs = 1
   private ioPins = 0
@@ -143,6 +145,7 @@ export class CanonicalOfd {
     this.resource = resource
     this.label = options?.label ?? `${resource.kind}:${this.id.toString(16)}`
     this.nonBlock = Boolean(options?.nonBlock)
+    this.append = Boolean(options?.append)
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef

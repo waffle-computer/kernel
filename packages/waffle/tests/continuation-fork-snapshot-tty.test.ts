@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRuntimeTerminalCodec } from "../browser/runtime-terminals.js"
-import { FDFLAG_NONBLOCK } from "../core/fd-flags.js"
+import { EAGAIN, EIO } from "../core/control/errno.js"
+import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import {
   RIGHT_FD_FDSTAT_SET_FLAGS,
   RIGHT_FD_READ,
@@ -33,6 +34,7 @@ import {
 import { TtyController } from "../proc/tty/controller.js"
 import type { TtyEndpoint } from "../proc/tty/endpoint.js"
 import { installRelayedTerminals } from "../proc/tty/relayed.js"
+import { TtyRole } from "../proc/tty/table.js"
 import { JobLifetime, ProcessErrno, ProcessError } from "../proc/types.js"
 import { createWorkerPipeCodec, isWorkerTtyDescriptorToken } from "../proc/worker-pipes.js"
 import { StageForkResourceKind } from "../vfs/kernel/process-table.js"
@@ -40,7 +42,13 @@ import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 import { withForkLane } from "./fixtures/continuation-stage.js"
 import { createKernelLane } from "./fixtures/kernel-lane.js"
 import { fdstatLane, openLane, RelayLaneOp, relayLanePreview1 } from "./fixtures/relay-lane-ops.js"
-import { eventually, LANES_ROOT, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import {
+  eventually,
+  LANES_ROOT,
+  TEST_CAP_MS,
+  writeText,
+  type ReadResult,
+} from "./fixtures/relay-lanes.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.js"
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 
@@ -358,9 +366,18 @@ test(
  */
 async function exerciseLiveWasiDeviceAndTtyFlags(lanes: TtyLanes) {
   for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
-  // 1. Open /dev/null and /etc/hosts with FDFLAG_NONBLOCK via real WASI path_open.
-  const nullNonblock = openWithFlags(lanes, "/dev/null", NULL_RIGHTS, FDFLAG_NONBLOCK)
-  const hostsNonblock = openWithFlags(lanes, `/etc/${HOSTS}`, HOSTS_RIGHTS, FDFLAG_NONBLOCK)
+  // 1. Open /dev/null and /etc/hosts with FDFLAG_APPEND | FDFLAG_NONBLOCK (5) via real WASI path_open.
+  const deviceAppendNonblock = FDFLAG_APPEND | FDFLAG_NONBLOCK
+  const nullNonblock = openWithFlags(lanes, "/dev/null", NULL_RIGHTS, deviceAppendNonblock)
+  const hostsNonblock = openWithFlags(lanes, `/etc/${HOSTS}`, HOSTS_RIGHTS, deviceAppendNonblock)
+  expect(fdstatLane(lanes.a, nullNonblock)).toMatchObject({
+    errno: 0,
+    fdflags: deviceAppendNonblock,
+  })
+  expect(fdstatLane(lanes.a, hostsNonblock)).toMatchObject({
+    errno: 0,
+    fdflags: deviceAppendNonblock,
+  })
   // 2. Open /etc/hosts with blocking flags at reserve time, then flip to NONBLOCK via fd_fdstat_set_flags.
   const hostsMutated = openWithFlags(lanes, `/etc/${HOSTS}`, HOSTS_RIGHTS, 0)
   // 3. Open a PTY before reserve (matched) and mutate master via real WASI fd_fdstat_set_flags.
@@ -378,10 +395,14 @@ async function exerciseLiveWasiDeviceAndTtyFlags(lanes: TtyLanes) {
   const lateHosts = openWithFlags(lanes, `/etc/${HOSTS}`, HOSTS_RIGHTS, FDFLAG_NONBLOCK)
   const latePty = lanes.openPty()
   expect(lanes.a.call("fd_fdstat_set_flags", latePty.master, FDFLAG_NONBLOCK)).toBe(0)
-  // Sibling thread Lane B also observes live NONBLOCK on the adopted /dev/null, /etc/hosts, and TTY.
+  // Sibling thread Lane B also observes live APPEND | NONBLOCK on adopted devices and NONBLOCK on TTY.
   expect(await lanes.b.run(RelayLaneOp.FDSTAT, nullNonblock)).toMatchObject({
     errno: 0,
-    fdflags: FDFLAG_NONBLOCK,
+    fdflags: deviceAppendNonblock,
+  })
+  expect(await lanes.b.run(RelayLaneOp.FDSTAT, hostsNonblock)).toMatchObject({
+    errno: 0,
+    fdflags: deviceAppendNonblock,
   })
   expect(await lanes.b.run(RelayLaneOp.FDSTAT, hostsMutated)).toMatchObject({
     errno: 0,
@@ -447,11 +468,11 @@ async function exerciseLiveWasiDeviceAndTtyFlags(lanes: TtyLanes) {
       FORK_SNAPSHOT,
     )
 
-    // Verify raw snapshot slots already report live FDFLAG_NONBLOCK (4), never 0.
+    // Verify raw snapshot slots report live APPEND | NONBLOCK (5) and NONBLOCK (4), never 0.
     const slotOf = (fd: number) => stage.staged!.forkSlots!.find((slot) => slot.fd === fd)!
-    expect(slotOf(nullNonblock).fdflags).toBe(FDFLAG_NONBLOCK)
+    expect(slotOf(nullNonblock).fdflags).toBe(deviceAppendNonblock)
     expect(slotOf(lateNull).fdflags).toBe(FDFLAG_NONBLOCK)
-    expect(slotOf(hostsNonblock).fdflags).toBe(FDFLAG_NONBLOCK)
+    expect(slotOf(hostsNonblock).fdflags).toBe(deviceAppendNonblock)
     expect(slotOf(hostsMutated).fdflags).toBe(FDFLAG_NONBLOCK)
     expect(slotOf(lateHosts).fdflags).toBe(FDFLAG_NONBLOCK)
     expect(slotOf(matchedPty.master).fdflags).toBe(FDFLAG_NONBLOCK)
@@ -481,7 +502,7 @@ async function exerciseLiveWasiDeviceAndTtyFlags(lanes: TtyLanes) {
 
     expect(tokenOf(nullNonblock)).toEqual({
       kind: SyntheticKind.NULL_DEVICE,
-      fdflags: FDFLAG_NONBLOCK,
+      fdflags: deviceAppendNonblock,
     })
     expect(tokenOf(lateNull)).toEqual({
       kind: SyntheticKind.NULL_DEVICE,
@@ -491,7 +512,7 @@ async function exerciseLiveWasiDeviceAndTtyFlags(lanes: TtyLanes) {
       kind: ResourceKind.SYNTHETIC_FILE,
       file: HOSTS,
       text: syntheticFileText(HOSTS, lanes.a.fs.machineId),
-      fdflags: FDFLAG_NONBLOCK,
+      fdflags: deviceAppendNonblock,
     })
     expect(tokenOf(hostsMutated)).toMatchObject({
       kind: ResourceKind.SYNTHETIC_FILE,
@@ -681,3 +702,144 @@ test(
   () => withTtyLanes(exerciseSnapshotEndpointReserveAndSourceSlotScope),
   TEST_CAP_MS,
 )
+
+/**
+ * Relayed PTY reads must select blocking vs nonblocking from the same live flags cell as `fdstat`,
+ * including after `dup` in the relayed thread and after the owning sibling clears `O_NONBLOCK`.
+ */
+async function exerciseRelayedTtyLiveNonblockIo(lanes: TtyLanes) {
+  const pty = lanes.openPty()
+  // Sibling A sets NONBLOCK on the PTY master: Lane B's empty read must return EAGAIN immediately.
+  expect(lanes.a.call("fd_fdstat_set_flags", pty.master, FDFLAG_NONBLOCK)).toBe(0)
+  expect(await lanes.b.run<ReadResult>(RelayLaneOp.READ, pty.master, { count: 8 })).toMatchObject({
+    errno: EAGAIN,
+  })
+  // Dup inside Lane B keeps live NONBLOCK rather than reverting to a zeroed local cell.
+  const duped = await lanes.b.run<{ fd: number }>(RelayLaneOp.DUP, pty.master)
+  expect(await lanes.b.run<ReadResult>(RelayLaneOp.READ, duped.fd, { count: 8 })).toMatchObject({
+    errno: EAGAIN,
+  })
+  // Lane B mutating flags and then Lane A clearing NONBLOCK must restore blocking on `duped.fd`.
+  expect(await lanes.b.run(RelayLaneOp.SET_FLAGS, duped.fd, { fdflags: FDFLAG_NONBLOCK })).toBe(0)
+  expect(lanes.a.call("fd_fdstat_set_flags", pty.master, 0)).toBe(0)
+  expect(await lanes.b.run(RelayLaneOp.FDSTAT, duped.fd)).toMatchObject({ errno: 0, fdflags: 0 })
+
+  const blocked = await lanes.b.post<ReadResult>(RelayLaneOp.READ, duped.fd, { count: 8 })
+  let settledEarly = false
+  void blocked.reply.then(() => {
+    settledEarly = true
+  })
+  // Yield briefly: the empty read must remain blocked (never return EAGAIN).
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  expect(settledEarly).toBe(false)
+  expect(writeText(lanes.a, pty.slave, "hi")).toBe(0)
+  expect(await blocked.reply).toMatchObject({ errno: 0, text: "hi" })
+
+  // Lane B setting NONBLOCK again makes empty reads return EAGAIN on both aliases and updates A.
+  expect(await lanes.b.run(RelayLaneOp.SET_FLAGS, duped.fd, { fdflags: FDFLAG_NONBLOCK })).toBe(0)
+  expect(fdstatLane(lanes.a, pty.master)).toMatchObject({ errno: 0, fdflags: FDFLAG_NONBLOCK })
+  expect(await lanes.b.run<ReadResult>(RelayLaneOp.READ, pty.master, { count: 8 })).toMatchObject({
+    errno: EAGAIN,
+  })
+  expect(await lanes.b.run(RelayLaneOp.CLOSE, duped.fd)).toMatchObject({ errno: 0 })
+  expect(lanes.a.call("fd_close", pty.master)).toBe(0)
+  expect(lanes.a.call("fd_close", pty.slave)).toBe(0)
+  await lanes.owner.settled()
+  expect(lanes.terminals.readSlot(pty.slot).live).toBe(false)
+}
+
+test(
+  "relayed PTY reads follow live O_NONBLOCK across sibling set/clear and dup",
+  () => withTtyLanes(exerciseRelayedTtyLiveNonblockIo),
+  TEST_CAP_MS,
+)
+
+/**
+ * When the opener's `CellKind.TTY_FLAGS` post is lost, fork staging must fail with EIO and roll
+ * back all inherited pipe holds and terminal pins rather than silently falling back to a fresh
+ * zeroed cell. Joining an advertised but unresolved TTY flags cell must also throw ENOTSUP.
+ */
+async function exerciseLostTtyFlagsNoticeRollback(lanes: TtyLanes) {
+  const { read: pipeRead, write: pipeWrite, controller } = lanes.pipe()
+  // Hold and lose the TTY flags cell post while keeping the pipe notice delivered.
+  const held = lanes.holdNotices()
+  const pty = lanes.openPty()
+  expect(lanes.a.call("fd_fdstat_set_flags", pty.master, FDFLAG_APPEND | FDFLAG_NONBLOCK)).toBe(0)
+  held.lose()
+  try {
+    await withForkLane(lanes.sharedFs, lanes.identity, async (kernel, baseRequest) => {
+      let caught: unknown
+      try {
+        await kernel.stageContext({ ...baseRequest, forkSnapshot: true })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(ProcessError)
+      expect((caught as ProcessError).errno).toBe(EIO)
+      await kernel.retireStagedContext(baseRequest.childContextKey)
+    })
+    // Rollback unpinned the TTY hold and released every inherited pipe hold cleanly.
+    expect(lanes.a.call("fd_close", pty.master)).toBe(0)
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(pty.slot).slave.hangup).toBe(true)
+    expect(lanes.a.call("fd_close", pty.slave)).toBe(0)
+    await lanes.owner.settled()
+    expect(lanes.terminals.readSlot(pty.slot).live).toBe(false)
+    expect(lanes.owner.faults).toEqual([])
+  } finally {
+    lanes.a.call("fd_close", pipeRead)
+    lanes.a.call("fd_close", pipeWrite)
+    controller.dispose()
+  }
+}
+
+test(
+  "lost TTY flags cell notice fails fork staging and rolls back all holds",
+  () => withTtyLanes(exerciseLostTtyFlagsNoticeRollback),
+  TEST_CAP_MS,
+)
+
+test("joining a staged TTY rejects an advertised unresolved flags cell and only allocates when absent", () => {
+  const advertised: CommittedResource[] = [
+    {
+      kind: ResourceKind.TTY_STAGED,
+      transferId: 1,
+      slot: 0,
+      generation: 1,
+      endpointId: 10,
+      role: TtyRole.MASTER,
+      fdflags: FDFLAG_NONBLOCK,
+      flags: { id: "lost-tty-cell", installer: 1 },
+    },
+  ]
+  expect(() =>
+    joinSpawnResources(
+      advertised,
+      undefined,
+      () => {
+        throw new Error("unexpected pipe bind")
+      },
+      undefined,
+      () => undefined,
+    ),
+  ).toThrow(ProcessError)
+
+  const unadvertised: CommittedResource[] = [
+    {
+      kind: ResourceKind.TTY_STAGED,
+      transferId: 2,
+      slot: 0,
+      generation: 1,
+      endpointId: 11,
+      role: TtyRole.MASTER,
+      fdflags: FDFLAG_APPEND | FDFLAG_NONBLOCK,
+    },
+  ]
+  const tokens = joinSpawnResources(unadvertised, undefined, () => {
+    throw new Error("unexpected pipe bind")
+  })
+  const token = tokens[0]
+  expect(isWorkerTtyDescriptorToken(token)).toBe(true)
+  if (!isWorkerTtyDescriptorToken(token)) throw new Error("expected TTY token")
+  expect(Atomics.load(new Int32Array(token.fdflags), 0)).toBe(FDFLAG_APPEND | FDFLAG_NONBLOCK)
+})

@@ -410,6 +410,8 @@ export interface EndpointInstallRequest {
   readonly ttyFlags?: string
   /** Initial `O_NONBLOCK` status flag on the installed endpoint description. */
   readonly nonBlock?: boolean
+  /** Initial `O_APPEND` status flag on the installed endpoint description. */
+  readonly append?: boolean
 }
 
 /** Install a pipe-end, terminal or device slot and describe it. */
@@ -424,6 +426,7 @@ export function installEndpointSlot(
   if (request.viaCtty) flags |= EndpointInstallFlag.VIA_CTTY
   if (request.vacantOnly) flags |= EndpointInstallFlag.VACANT_ONLY
   if (request.nonBlock) flags |= EndpointInstallFlag.NONBLOCK
+  if (request.append) flags |= EndpointInstallFlag.APPEND
   let arg0 = BigInt(request.endpointId >>> 0)
   if (request.targetFd !== undefined) {
     flags |= EndpointInstallFlag.EXACT_FD

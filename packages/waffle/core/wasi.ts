@@ -1,4 +1,4 @@
-import { setFdFlags, writeFdstat } from "./wasi/fdstat.js"
+import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
   WasmForkImport,
@@ -1274,7 +1274,7 @@ export class Wasi {
           }
           return this.runInterruptibleIo(() => {
             const chunks = this.iovecs(iovs, count)
-            return (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
+            return liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
               ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
               : resource.read(chunks)
           }, nreadPtr)
@@ -1376,7 +1376,7 @@ export class Wasi {
             return this.finishStreamWrite(
               resource,
               chunks,
-              (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
+              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
                 ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
                 : resource.write(chunks),
             )

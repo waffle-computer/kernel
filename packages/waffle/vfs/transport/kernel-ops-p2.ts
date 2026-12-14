@@ -237,6 +237,7 @@ function handleInstallEndpoint(
       viaCtty: (req.flags & EndpointInstallFlag.VIA_CTTY) !== 0,
       cloexec: (req.flags & EndpointInstallFlag.CLOEXEC) !== 0,
       nonBlock: (req.flags & EndpointInstallFlag.NONBLOCK) !== 0,
+      append: (req.flags & EndpointInstallFlag.APPEND) !== 0,
       grant: { base: BigInt.asUintN(64, req.arg1), inheriting: BigInt.asUintN(64, req.arg2) },
       ...installPayload(kind, endpointId, req.flags, req.payload, contextKey),
     },

@@ -290,7 +290,15 @@ export function createVfsDescriptorControl(
         return bindingFor(srcHandle, target, undefined, description)
       })
     },
-    installEndpoint: (endpoint, grant, cloexec, targetFd, vacantOnly = false, nonBlock = false) =>
+    installEndpoint: (
+      endpoint,
+      grant,
+      cloexec,
+      targetFd,
+      vacantOnly = false,
+      nonBlock = false,
+      append = false,
+    ) =>
       slotCall(() => {
         const description = installWithCells(host, endpoint, undefined, (cellId) =>
           installEndpointSlot(client, {
@@ -302,6 +310,7 @@ export function createVfsDescriptorControl(
             ...(targetFd === undefined ? {} : { targetFd }),
             vacantOnly,
             ...(nonBlock ? { nonBlock: true } : {}),
+            ...(append ? { append: true } : {}),
             ...(endpoint.ring === undefined ? {} : { ring: { ...endpoint.ring, flagsId: cellId } }),
             ...(heldTerminal(endpoint) ? { held: true } : {}),
             ...(endpoint.viaCtty ? { viaCtty: true } : {}),

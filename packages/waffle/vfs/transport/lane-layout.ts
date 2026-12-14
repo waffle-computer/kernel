@@ -509,6 +509,8 @@ export const EndpointInstallFlag = objectFreeze({
   VACANT_ONLY: 0x200,
   /** Initial `O_NONBLOCK` status flag on the installed endpoint description. */
   NONBLOCK: 0x400,
+  /** Initial `O_APPEND` status flag on the installed endpoint description. */
+  APPEND: 0x800,
 } as const)
 
 /**

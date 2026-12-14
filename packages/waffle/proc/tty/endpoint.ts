@@ -416,7 +416,9 @@ export class TtyEndpoint implements Stream {
   }
 
   read(chunks: readonly Uint8Array[]): number {
-    return this.performRead(chunks, (this.fdflags & FDFLAG_NONBLOCK) !== 0)
+    const nonBlock =
+      this.kernelHandle === undefined ? (this.fdflags & FDFLAG_NONBLOCK) !== 0 : false
+    return this.performRead(chunks, nonBlock)
   }
 
   tryRead(chunks: readonly Uint8Array[]): number {
@@ -424,7 +426,9 @@ export class TtyEndpoint implements Stream {
   }
 
   write(chunks: readonly Uint8Array[]): number {
-    return this.performWrite(chunks, (this.fdflags & FDFLAG_NONBLOCK) !== 0)
+    const nonBlock =
+      this.kernelHandle === undefined ? (this.fdflags & FDFLAG_NONBLOCK) !== 0 : false
+    return this.performWrite(chunks, nonBlock)
   }
 
   tryWrite(chunks: readonly Uint8Array[]): number {

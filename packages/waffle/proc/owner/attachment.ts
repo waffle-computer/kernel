@@ -699,10 +699,16 @@ function appendSynthesizedResource(
     return true
   }
   if (resource.kind === ResourceKind.TTY_STAGED) {
-    const resolved = resource.flags ? resolveCursor?.(resource.flags) : undefined
-    const fdflags = resolved
-      ? checkedCell(resolved, Int32ArrayConstructor.BYTES_PER_ELEMENT, "tty fdflags")
-      : stagedTtyFdflags(resource.fdflags)
+    let fdflags: SharedArrayBuffer
+    if (resource.flags) {
+      const resolved = resolveCursor?.(resource.flags)
+      if (!resolved) {
+        throw new ProcessError(ProcessErrno.NOTSUP, "staged terminal flags cell is unavailable")
+      }
+      fdflags = checkedCell(resolved, Int32ArrayConstructor.BYTES_PER_ELEMENT, "tty fdflags")
+    } else {
+      fdflags = stagedTtyFdflags(resource.fdflags)
+    }
     arrayAppend(tokens, {
       kind: ResourceKind.TTY,
       slot: resource.slot,

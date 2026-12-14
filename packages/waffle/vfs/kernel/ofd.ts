@@ -641,7 +641,12 @@ export class ProcessFdTable {
     try {
       const resource = endpointResource(request)
       const options = endpointInstallOptions(resource, request.grant, request.cloexec)
-      const ofd = new CanonicalOfd(resource, request.nonBlock ? { nonBlock: true } : undefined)
+      const ofd = new CanonicalOfd(
+        resource,
+        request.nonBlock || request.append
+          ? { nonBlock: request.nonBlock, append: request.append }
+          : undefined,
+      )
       const fd = slot.commit(ofd, options)
       this.holdEndpoint(ofd, request)
       return fd
@@ -656,7 +661,12 @@ export class ProcessFdTable {
     this.requireTarget(targetFd)
     const resource = endpointResource(request)
     const options = endpointInstallOptions(resource, request.grant, request.cloexec)
-    const ofd = new CanonicalOfd(resource, request.nonBlock ? { nonBlock: true } : undefined)
+    const ofd = new CanonicalOfd(
+      resource,
+      request.nonBlock || request.append
+        ? { nonBlock: request.nonBlock, append: request.append }
+        : undefined,
+    )
     const fd = this.installAt(targetFd, ofd, options)
     this.holdEndpoint(ofd, request)
     return fd
@@ -1096,6 +1106,8 @@ export class ProcessFdTable {
     ofd.nonBlock = (flags & STATUS_FLAG_NONBLOCK) !== 0
     if (ofd.resource.kind === OfdResourceKind.VFS) {
       ofd.resource.file.setAppend((flags & STATUS_FLAG_APPEND) !== 0)
+    } else if (ofd.resource.kind === OfdResourceKind.DEVICE) {
+      ofd.append = (flags & STATUS_FLAG_APPEND) !== 0
     }
     ofd.syncBoundSlotTables()
     return { before, after: this.slotGeneration(fd) }
@@ -1608,7 +1620,7 @@ export class ProcessFdTable {
       kind: meta.kind,
       cloexec: entry.cloexec,
       nonBlock: entry.ofd.nonBlock,
-      append: meta.append,
+      append: meta.append || entry.ofd.append,
       datagram: meta.datagram,
       access: rightsToSlotAccess(entry.rights) & meta.accessMask,
       endpointId: meta.endpointId,

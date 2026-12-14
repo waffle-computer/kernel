@@ -53,6 +53,7 @@ export function statusFlags(ofd: CanonicalOfd, cell?: Int32Array): number {
     return flags
   }
   if (ofd.nonBlock) flags |= STATUS_FLAG_NONBLOCK
+  if (ofd.append) flags |= STATUS_FLAG_APPEND
   if (ofd.resource.kind === OfdResourceKind.VFS) {
     if (ofd.resource.file.append) flags |= STATUS_FLAG_APPEND
     if (ofd.resource.file.syncOnWrite) flags |= STATUS_FLAG_SYNC

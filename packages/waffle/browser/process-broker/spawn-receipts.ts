@@ -376,13 +376,11 @@ export class SpawnReceipts {
       if (resolved?.has(key)) continue
       const cell = await this.host.cell?.(ref.id, ref.installer)
       if (!cell) {
-        if (resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED) {
-          throw new ProcessError(
-            ProcessErrno.NOTSUP,
-            "staged synthetic file cursor cell is unavailable",
-          )
-        }
-        continue
+        const message =
+          resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED
+            ? "staged synthetic file cursor cell is unavailable"
+            : "staged terminal flags cell is unavailable"
+        throw new ProcessError(ProcessErrno.NOTSUP, message)
       }
       resolved ??= new Map()
       resolved.set(key, cell)

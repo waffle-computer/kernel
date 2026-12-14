@@ -31,6 +31,7 @@ export interface EndpointSlotRequest {
   readonly viaCtty?: boolean
   readonly cloexec: boolean
   readonly nonBlock?: boolean
+  readonly append?: boolean
   readonly grant: SlotGrant
   /** A pipe end's ring, which the table holds for the installing lane when it can. */
   readonly ring?: PipeRingBinding

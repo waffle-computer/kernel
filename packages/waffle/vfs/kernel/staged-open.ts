@@ -1192,7 +1192,7 @@ function forkSlotFdflags(entry: ProcessFdEntry, ttyFlags?: ReadonlyMap<bigint, n
   if (liveTty !== undefined) {
     return liveTty & (FDFLAG_NONBLOCK | FDFLAG_APPEND)
   }
-  let flags = entry.ofd.nonBlock ? FDFLAG_NONBLOCK : 0
+  let flags = (entry.ofd.nonBlock ? FDFLAG_NONBLOCK : 0) | (entry.ofd.append ? FDFLAG_APPEND : 0)
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS || entry.ofd.resource.file.directory) {
     return flags
   }

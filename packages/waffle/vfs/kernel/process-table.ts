@@ -689,8 +689,7 @@ export class FsContextTable {
       const ofd = entries[i]!.ofd
       if (ofd.resource.kind !== OfdResourceKind.TTY || !ofd.resource.flags) continue
       if (flags?.has(ofd.id)) continue
-      const live = await readCell(ofd, ofd.resource.flags).catch(() => undefined)
-      if (live === undefined) continue
+      const live = await readCell(ofd, ofd.resource.flags)
       flags ??= new Map()
       flags.set(ofd.id, live)
     }

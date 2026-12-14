@@ -632,6 +632,7 @@ export interface DescriptorControl {
     targetFd?: number,
     vacantOnly?: boolean,
     nonBlock?: boolean,
+    append?: boolean,
   ): KernelBinding | number
   /**
    * Whether kernel slot `fd` is open, read without a kernel call once the kernel has acknowledged

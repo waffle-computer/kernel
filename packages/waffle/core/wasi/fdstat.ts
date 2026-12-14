@@ -29,6 +29,15 @@ function filetypeOf(resource: Resource): number {
   return FT_FILE
 }
 
+/** Read live open-description flags for a stream I/O blocking decision (`fd_read` / `fd_write`). */
+export function liveStreamFlags(resource: Resource, fs: FileSystem): number {
+  if (resource.kind === NodeKinds.TERMINAL && resource.kernelHandle !== undefined) {
+    return statusFlags(fs, resource.kernelHandle) ?? resource.fdflags ?? 0
+  }
+  if (resource.kind === NodeKinds.DIRECTORY) return 0
+  return resource.fdflags ?? 0
+}
+
 function readFdflags(entry: Descriptor, fs: FileSystem): number {
   const resource = entry.resource
   if (resource.kind === NodeKinds.DIRECTORY) return 0
@@ -52,8 +61,7 @@ function readFdflags(entry: Descriptor, fs: FileSystem): number {
   if (resource.kind === NodeKinds.DEVICE) {
     const handle = descriptorHandle(entry)
     const live = handle !== undefined ? statusFlags(fs, handle) : undefined
-    const base = resource.fdflags ?? 0
-    return live !== undefined ? (base & ~FDFLAG_NONBLOCK) | (live & FDFLAG_NONBLOCK) : base
+    return live ?? resource.fdflags ?? 0
   }
   return resource.fdflags ?? 0
 }
@@ -113,7 +121,7 @@ export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): nu
     // A direct terminal owns its shared fdflags cell. A relayed view updates it via F_SETFL.
     if (resource.kernelHandle !== undefined) {
       const err = fs.setFileFlags?.(resource.kernelHandle, flags)
-      if (err) return err
+      return err ?? SUCCESS
     }
     if (resource.fdflags !== undefined) resource.fdflags = flags
     return SUCCESS

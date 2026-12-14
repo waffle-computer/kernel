@@ -236,7 +236,16 @@ export class ExecStaging {
       const transfer = await this.retainTransfer(source, endpoint.endpointId)
       this.recordTransfer(transport, transfer.transferId)
       const flags = endpoint.flags
-      const sharedFlags = flags && (await this.cells?.cell(flags.id, flags.installer))
+      let fdflagsBuffer: SharedArrayBuffer
+      if (flags && this.cells) {
+        const sharedFlags = await this.cells.cell(flags.id, flags.installer)
+        if (!sharedFlags) {
+          throw new ProcessError(ProcessErrno.NOTSUP, "staged terminal flags cell is unavailable")
+        }
+        fdflagsBuffer = sharedFlags
+      } else {
+        fdflagsBuffer = allocateTtyFdflags(fdflags)
+      }
       return {
         kind: ResourceKind.TTY,
         slot: transfer.slot,
@@ -244,7 +253,7 @@ export class ExecStaging {
         endpointId: transfer.endpointId,
         role: transfer.role,
         ...(endpoint.viaCtty ? { viaCtty: true } : {}),
-        fdflags: sharedFlags ?? allocateTtyFdflags(fdflags),
+        fdflags: fdflagsBuffer,
         transferId: transfer.transferId,
       } satisfies WorkerTtyDescriptorToken
     }
