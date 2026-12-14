@@ -1,4 +1,9 @@
-import { mkdtempSync } from "node:fs"
+import { THREADED_GUEST } from "../../tests/continuation-threaded.ts"
+import {
+  CONTINUATION_MANIFEST,
+  type ContinuationAsset,
+} from "../../tests/continuation-fork-assets.ts"
+import { mkdtempSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   prepareContinuations,
@@ -16,6 +21,11 @@ export async function prepareContinuationGate(
   const output = mkdtempSync(join(ctx.root, "continuations-"))
   await verifyNativeContinuations(ctx, signal)
   await prepareContinuations(ctx.fixtures, output)
+  const assets: ContinuationAsset[] = JSON.parse(
+    readFileSync(join(output, CONTINUATION_MANIFEST), "utf8"),
+  )
+  if (!assets.some(({ name, receipt }) => name === THREADED_GUEST && receipt?.fork))
+    throw new Error("Missing prepared threaded continuation fixture")
   return forkVerification(ctx, scratch, output)
 }
 

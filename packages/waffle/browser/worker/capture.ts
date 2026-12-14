@@ -52,6 +52,7 @@ export function capture(
   id: number,
   live: LiveBindings,
   post: RuntimeWorkerHost["postMessage"],
+  threaded: boolean,
   beforeFinish?: () => void,
 ) {
   live.checkActive()
@@ -60,15 +61,21 @@ export function capture(
   let errno = 0
   let allocated = false
   try {
-    const memory = new ArrayBufferConstructor(wasmMemoryByteLength(image.memory))
-    allocated = true
-    typedArraySet(
-      new Uint8ArrayConstructor(memory),
-      new Uint8ArrayConstructor(wasmMemoryBuffer(image.memory)),
-    )
     const rooted = live.wasi.state.rootedSnapshot
     if (rooted === undefined) throw new TypeError("missing fork namespace")
-    post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory, id, rooted } }, [memory])
+    if (threaded) {
+      post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, id, rooted } })
+    } else {
+      const memory = new ArrayBufferConstructor(wasmMemoryByteLength(image.memory))
+      allocated = true
+      typedArraySet(
+        new Uint8ArrayConstructor(memory),
+        new Uint8ArrayConstructor(wasmMemoryBuffer(image.memory)),
+      )
+      post({ type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory, id, rooted } }, [
+        memory,
+      ])
+    }
   } catch (error) {
     errno = !allocated && error instanceof RangeError ? ENOMEM : EAGAIN
   }

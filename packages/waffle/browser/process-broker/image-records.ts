@@ -141,6 +141,7 @@ export interface SharedGuestImages {
 
 /** A secondary thread image of a threaded process, from its launch to its physical stop. */
 export interface ThreadImageRecord {
+  readonly startArg: number
   readonly tid: number
   /** The `thread-spawn` whose reservation the image binds. */
   readonly spawnTicket: number

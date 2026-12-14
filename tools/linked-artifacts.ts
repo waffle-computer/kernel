@@ -85,6 +85,12 @@ export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     ],
   },
   {
+    id: "waffle-threaded-continuation",
+    packageName: "waffle",
+    commands: ["continuation-threaded"],
+    target: WASI_THREADS_TARGET,
+  },
+  {
     id: "waffle-continuation-fork",
     packageName: "waffle",
     commands: ["continuation-fork", "continuation-fork-fixed"],

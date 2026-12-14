@@ -21,6 +21,8 @@ type Send = (message: RestorePageMessage) => void
 type Ticket = ReturnType<ContinuationPage["begin"]>
 interface Pending {
   readonly attempt: Reservation
+  readonly admitted?: ReturnType<typeof Promise.withResolvers<void>>
+  copied?: ReturnType<typeof Promise.withResolvers<void>>
   readonly prepared: ReturnType<typeof Promise.withResolvers<RestoreImage>>
   readonly released: ReturnType<typeof Promise.withResolvers<void>>
   readonly fail: (error: unknown) => void
@@ -40,10 +42,20 @@ export class RestoreTransport implements ContinuationPage {
 
   begin(attempt: Reservation, fail: (error: unknown) => void): Ticket {
     const { sourceImage } = attempt
+    const admitted = attempt.threaded ? Promise.withResolvers<void>() : undefined
     const prepared = Promise.withResolvers<RestoreImage>()
     const released = Promise.withResolvers<void>()
     const drop = () => this.pending.delete(sourceImage)
     const ticket: Ticket = {
+      shared: admitted && {
+        admitted: admitted.promise,
+        copy: () => {
+          const copied = Promise.withResolvers<void>()
+          this.send({ kind: RestoreStep.COPY, attempt })
+          entry.copied = copied
+          return copied.promise
+        },
+      },
       prepare: (transport, request, parent) => {
         entry.parent = parent
         this.send({
@@ -84,6 +96,7 @@ export class RestoreTransport implements ContinuationPage {
       },
       rollback: async (reason) => {
         entry.cancelling = true
+        admitted?.resolve()
         if (entry.parent) prepared.reject(reason)
         try {
           this.send({
@@ -94,6 +107,7 @@ export class RestoreTransport implements ContinuationPage {
           })
           await released.promise
         } finally {
+          entry.copied?.resolve()
           drop()
         }
       },
@@ -102,7 +116,7 @@ export class RestoreTransport implements ContinuationPage {
         this.send({ kind: RestoreStep.ADOPT, attempt, stamp })
       },
     }
-    const entry: Pending = { attempt, prepared, released, ticket, fail }
+    const entry: Pending = { attempt, admitted, prepared, released, ticket, fail }
     this.pending.set(sourceImage, entry)
     this.send({ kind: RestoreStep.BEGIN, attempt })
     return ticket
@@ -114,6 +128,7 @@ export class RestoreTransport implements ContinuationPage {
     const a = entry.attempt
     if (
       a.id === key.id &&
+      a.threaded?.task === key.threaded?.task &&
       a.root === key.root &&
       a.parentPid === key.parentPid &&
       a.rootPid === key.rootPid &&
@@ -131,6 +146,7 @@ export class RestoreTransport implements ContinuationPage {
       entry.control ||
       entry.cancelling ||
       !image.parkLane ||
+      (entry.attempt.threaded && !image.copyControl) ||
       !image.vfsLaneId ||
       image.pid !== entry.attempt.pid ||
       image.root !== entry.attempt.root
@@ -143,6 +159,7 @@ export class RestoreTransport implements ContinuationPage {
       lane: image.lane,
       body: image.body,
       parkLane: image.parkLane,
+      copyControl: image.copyControl,
       kickPort: image.kickPort,
       vfsLaneId: image.vfsLaneId,
     })
@@ -168,8 +185,11 @@ export class RestoreTransport implements ContinuationPage {
       if (entry.observed?.errno === event.errno) entry.observed.cause ??= failure
       return
     }
+    if (event.kind === RestoreStep.COPIED) return entry.copied?.resolve()
     if (entry.cancelling) return
     switch (event.kind) {
+      case RestoreStep.ADMITTED:
+        return entry.admitted?.resolve()
       case RestoreStep.EXPIRE:
         return entry.expire?.()
       case RestoreStep.READY: {

@@ -69,10 +69,14 @@ export interface CapturedImage {
   readonly generation: number
   readonly top: number
   readonly topChunk: number
-  memory: ArrayBuffer
+  memory?: ArrayBuffer
 }
 
 export interface RestoreSource {
+  readonly shared?: {
+    readonly guard: { readonly address: number; readonly complete: number }
+    readonly entry?: { readonly tid: number; readonly startArg: number }
+  }
   readonly control: SharedArrayBuffer
   readonly snapshot: CapturedImage
 }

@@ -68,6 +68,9 @@ export const OwnerPageType = objectFreeze({
 /** Private restore exchanges are bound to one reservation and use the existing owner channel. */
 export const RestoreStep = objectFreeze({
   BEGIN: "begin",
+  ADMITTED: "admitted",
+  COPY: "copy",
+  COPIED: "copied",
   PREPARE: "prepare",
   RESTORE: "restore",
   ACCEPTED: "accepted",

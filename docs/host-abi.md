@@ -141,8 +141,9 @@ imports the rewriter added.
 
 ### Continuation fork
 
-The built-in Preview 1 launcher enables `fork()` for interruptible, single-threaded commands
-with private linear memory and a checked `fork: "continuation"` receipt. The process must have
+The built-in Preview 1 launcher enables `fork()` for interruptible commands with a checked
+`fork: "continuation"` receipt. A command can use private memory or a supervised pthread
+module with one shared memory and a validated, guarded initializer. The process must have
 a process owner and run without a memory group or graphics grant. The build transforms
 `wafflify.suspend` into the code that saves and restores the call stack.
 
@@ -152,6 +153,21 @@ a process owner and run without a memory group or graphics grant. The build tran
   until it reaches the resume point. On success, `runtime_proc.fork_resume() -> i32` returns
   the child PID in the parent and zero in the child. If the kernel rolls back the reservation,
   the parent resumes with a negative WASI errno.
+
+A threaded caller enters signal deferral before reserve. The main thread or any granted
+pthread can call. The process owner admits one attempt per image generation. After capture
+it pauses peer writes while the filesystem clones the committed descriptor table and the
+page copies the current memory extent. Peers resume before the child starts. A conflicting
+attempt or an active external shared-file producer can return `EAGAIN`. The page must fit
+the child's full effective shared memory maximum alongside the parent's, or reserve returns
+`ENOMEM`.
+
+Only the caller resumes in the child, as its main thread, with its own signal mask and no
+pending signals. Until successful `exec`, use only async-signal-safe operations and end with
+`exec` or `_exit`. The owner refuses thread creation and another continuation fork, including
+after failed `exec`. If the restored pthread routine returns, libc calls `_Exit(0)` without
+running thread destructors, flushing streams or notifying joiners. The parent keeps its
+threads and their ordinary return behavior.
 
 On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
 the two functions alone does not qualify a command. A module registered with `cooperative: true`

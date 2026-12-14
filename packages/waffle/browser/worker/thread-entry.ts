@@ -56,6 +56,7 @@ export function imageSignalClaim(
 export interface ThreadEntrySteps {
   readonly wasi: Wasi
   readonly instance: WebAssembly.Instance
+  readonly continuation?: import("./continuation.js").CommandContinuation
   readonly entry: ThreadEntry
   readonly parkLane: SharedArrayBuffer
   /** Tell the page the start section ran; the owner answers the spawn and lets the image enter. */
@@ -71,7 +72,7 @@ export interface ThreadEntrySteps {
  * it enter, then run `wasi_thread_start`. A return ends only this image; `proc_exit` is the
  * process's exit, as from any image.
  */
-export function runThreadEntry(steps: ThreadEntrySteps): WorkerResult {
+export async function runThreadEntry(steps: ThreadEntrySteps): Promise<WorkerResult> {
   steps.reportStarted()
   const stopped = () => {
     steps.checkActive()
@@ -79,6 +80,7 @@ export function runThreadEntry(steps: ThreadEntrySteps): WorkerResult {
   }
   if (!awaitThreadEnter(steps.parkLane, stopped)) return { threadReturned: true }
   steps.entering()
-  const exited = steps.wasi.enterThread(steps.instance, steps.entry.tid, steps.entry.startArg)
+  const returned = steps.wasi.enterThread(steps.instance, steps.entry.tid, steps.entry.startArg)
+  const exited = steps.continuation ? await steps.continuation.complete(returned) : returned
   return exited === null ? { threadReturned: true } : { code: exited }
 }

@@ -220,17 +220,12 @@ export class OwnerThreads {
     )
       throw cannotCopy()
 
-    const fence = new ThreadCopy(id)
+    const fence = new ThreadCopy(id, caller.key)
     this.#copies.set(set, fence)
     let result: T
     let accepted: boolean
     try {
-      for (const image of set.images.values()) {
-        if (image.epoch !== set.epoch || image.phase !== ThreadImagePhase.GRANTED) continue
-        if (image.retired) throw cannotCopy()
-        this.gate.holdForCopy?.(image.key, fence.released)
-        if (image !== current) fence.request(image.copy, image.park)
-      }
+      this.#pauseWriters(set, fence)
       const validate = () => {
         signal.throwIfAborted()
         if (!epochOpen(liveRow(set.handle), set.epoch)) throw cannotCopy()
@@ -252,6 +247,21 @@ export class OwnerThreads {
     }
     if (!accepted) throw cannotCopy()
     return result
+  }
+
+  #pauseWriters(set: ProcessThreadSet, fence: ThreadCopy): void {
+    for (const image of set.images.values()) {
+      if (image.epoch !== set.epoch || image.phase !== ThreadImagePhase.GRANTED) continue
+      if (image.retired) {
+        fence.retirePeer(image.key)
+        continue
+      }
+      const released =
+        image.key === fence.caller
+          ? fence.released
+          : fence.request(image.key, image.copy, image.park)
+      this.gate.holdForCopy?.(image.key, released)
+    }
   }
 
   reconcileCopies(): void {
@@ -459,7 +469,9 @@ export class OwnerThreads {
     const set = this.#byKey.get(key)
     const image = set?.images.get(key)
     if (!image || !set) return
-    this.#lostWriter(set, image)
+    const fence = this.#writerFence(set, image)
+    if (fence && (key === fence.caller || key === set.mainImage)) fence.cancel()
+    else fence?.retirePeer(key)
     if (image.phase === ThreadImagePhase.STARTING)
       writePermit(image, PermitState.REVOKED, ThreadImagePhase.REVOKED)
     this.#unpublish(key)
@@ -470,9 +482,9 @@ export class OwnerThreads {
     image.copy = undefined
   }
 
-  #lostWriter(set: ProcessThreadSet, image: ThreadImage): void {
+  #writerFence(set: ProcessThreadSet, image: ThreadImage): ThreadCopy | undefined {
     if (image.epoch !== set.epoch || image.phase !== ThreadImagePhase.GRANTED) return
-    this.#copies.get(set)?.cancel()
+    return this.#copies.get(set)
   }
 
   /** The image's physical stop witness: it leaves the stop quorum and the thread set. */
@@ -480,7 +492,7 @@ export class OwnerThreads {
     const set = this.#byKey.get(key)
     if (!set) return
     const image = set.images.get(key)
-    if (image) this.#lostWriter(set, image)
+    if (image) this.#writerFence(set, image)?.stopped(key)
     this.#unpublish(key)
     this.#byKey.delete(key)
     set.images.delete(key)
@@ -490,7 +502,7 @@ export class OwnerThreads {
 
   /**
    * Whether image `key` shares its epoch with another image without a stop witness or with a
-   * reserved thread: a process with live sibling threads does not fork.
+   * reserved thread. Private continuation and Phase 1 fork exclude both.
    */
   hasSiblings(key: number): boolean {
     const set = this.#byKey.get(key)

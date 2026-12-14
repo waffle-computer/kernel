@@ -62,6 +62,10 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     return this.hostDispatchDepth !== 0
   }
 
+  get forkDeferred(): boolean {
+    return this.criticalDepth === 1
+  }
+
   get isInCriticalSection(): boolean {
     return this.criticalDepth > 0
   }

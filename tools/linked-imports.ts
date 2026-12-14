@@ -555,6 +555,19 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     },
   ],
   [
+    ["continuation-threaded"],
+    {
+      runtime_fs:
+        "chdir cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
+      runtime_proc:
+        "claim_signal exec fd_cloexec fd_dup fork_reserve fork_resume kill kill_group parent_process_id pipe2 probe_process process_id signal signal_mask signal_pending waitid",
+      wafflify: "suspend",
+      wasi: "thread-spawn",
+      wasi_snapshot_preview1:
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_filestat_get path_open proc_exit sched_yield",
+    },
+  ],
+  [
     ["continuation-fork", "continuation-fork-fixed"],
     {
       runtime_fs:

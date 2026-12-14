@@ -1,9 +1,8 @@
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
-import { liveImage, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
+import { MainImageLauncher, type MainImage } from "./threads/main-launch.js"
 import { AttachmentName, DetachWitness } from "./threads/attachments.js"
 import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
-import type { WorkerAdmission } from "./worker-plan.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
 import { UnprovenWorkers } from "./worker-observation.js"
 import type { ExecCaller, ReplacementAdmission } from "../../proc/table.js"
@@ -33,6 +32,7 @@ import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { ThreadLaunchHost, ThreadProcessEnd } from "./threads/launch.js"
 import {
   abandonSharedGuest,
+  reserveSharedFork,
   bindSharedGuest,
   retireSharedGuest,
   type SharedMemoryHost,
@@ -844,11 +844,25 @@ export class ProcessImages {
     if (pending.length) return Promise.all(pending).then(() => {})
   }
 
-  restoreParent(pid: number, sourceImage: number, generation: number) {
+  reserveRestore(parent: RuntimeChild, pid: number) {
+    return reserveSharedFork(this.owners.sharedGuests, parent, pid)
+  }
+
+  restoreParent({
+    parentPid: pid,
+    sourceImage,
+    generation,
+    threaded,
+  }: RestoreRegistration["attempt"]) {
     const parent = this.children.get(pid)
+    const entry = threaded?.entry
+    const thread = entry && parent?.sharedGuest?.threads.get(entry.tid)
+    const current = entry ? thread?.ownerImage : parent?.ownerImage
     if (
       !parent?.continuation ||
-      parent.ownerImage !== sourceImage ||
+      current !== sourceImage ||
+      (entry && (thread?.startArg !== entry.startArg || thread.stopping)) ||
+      Boolean(parent.sharedGuest) !== Boolean(threaded) ||
       parent.generation !== generation
     )
       throw new ProcessError(ProcessErrno.SRCH, "fork: no prepared parent")
@@ -856,26 +870,16 @@ export class ProcessImages {
   }
 
   prepareRestore(launch: RestoreLaunch): RestoringWorker {
-    const { parent, registration, transport, egress } = launch
-    const { attempt } = registration
-    const request = parent.context.request
-    const options = parent.continuation!
-    const state = {
-      pid: transport.pid,
-      parentPid: attempt.parentPid,
-      rootPid: attempt.rootPid,
-      job: parent.context.job,
-    }
-    const start = processStartRecord({ ...state, generation: transport.generation, request })
-    const admission = this.admissions.forLaunch(
-      transport,
-      request.executable,
-      filesystemIdentity(transport).laneId,
-      options,
-      undefined,
+    const { egress } = launch
+    const { main, options, admission, control, posted } = this.main.prepareRestore(
+      launch,
+      this.admissions,
+      (image) => {
+        this.detachAttachments(image, DetachWitness.UNPOSTED)
+        this.#lifetimes.workerStopped(image.transport.lifetime, true)
+        this.#directories.stopped(image.identity.directory, image.directoryToken, true)
+      },
     )
-    const main = this.main.prepare(transport, state, start, options, admission)
-    const { control, posted } = this.attachRestore(main, options, admission, registration)
     return {
       main,
       control,
@@ -888,6 +892,7 @@ export class ProcessImages {
         const handle = this.acceptAdapter(context.pid, context.generation, {
           terminate: () => this.stopWorker(child),
         })!
+        if (child.sharedGuest) bindSharedGuest(context, child.sharedGuest, options)
         child.workerImage!.adopt(context.outcome)
         context.registerRevocation(() => child.output!.close())
         context.registerRevocation(() => revokeMainAttachmentsNow(child))
@@ -902,42 +907,24 @@ export class ProcessImages {
     }
   }
 
-  private attachRestore(
-    main: MainImage,
-    options: WorkerLaunchOptions,
-    admission: WorkerAdmission,
-    registration: Omit<RestoreRegistration, "control">,
-  ) {
-    try {
-      const control = this.options.reservations.buffer("control", {
-        kind: "fixed-buffer",
-        length: bytes(Int32Array.BYTES_PER_ELEMENT),
-      })
-      main.threadPark!.retainControl(this.options.reservations.charge("control", control))
-      const posted = this.main.attach(main, options, admission, { ...registration, control })
-      if (!main.ownerImage) throw new Error("restore registration refused")
-      return { control, posted }
-    } catch (error) {
-      admission.ticket.abort()
-      this.detachAttachments(main, DetachWitness.UNPOSTED)
-      main.threadPark!.abortUnposted()
-      main.output?.retire()
-      void main.notifications?.dispose()
-      this.#lifetimes.workerStopped(main.transport.lifetime, true)
-      this.#directories.stopped(main.identity.directory, main.directoryToken, true)
-      throw error
-    }
-  }
-
   private async abortRestore(main: MainImage) {
     const worker = main.workerImage!
+    const shared = main.sharedGuest
+    if (shared) {
+      shared.backing.seal("exit")
+      shared.sealed = true
+    }
     worker.retireUnstarted()
     main.threadPark!.wake()
     main.output?.retire()
-    if (!worker.acquired) main.ticket!.abort()
+    if (!worker.acquired) {
+      main.ticket!.abort()
+      if (shared) abandonSharedGuest(this.owners.sharedGuests, shared)
+    }
     const releases = await Promise.allSettled([
       revokeMainAttachments(main),
       main.notifications?.dispose(),
+      worker.acquired ? undefined : shared?.retiring,
     ])
     if (!worker.posted) this.detachAttachments(main, DetachWitness.UNPOSTED)
     try {
@@ -946,6 +933,7 @@ export class ProcessImages {
       void this.settleUnmapping(main)
     } catch (error) {
       worker.stopFailed([error])
+      shared?.backing.fail(error)
       this.#directories.stopped(main.identity.directory, main.directoryToken, false)
       this.#lifetimes.workerStopped(main.transport.lifetime, false)
       this.detachAttachments(main, DetachWitness.UNPROVEN)
@@ -1535,7 +1523,7 @@ export class ProcessImages {
     // A shared alias settles its ticket through its own stop, on the same exit proof.
     const shared = child.sharedGuest
     const settleTicket = shared ? undefined : detached?.settleTicket
-    if (shared && detached && liveImage(child))
+    if (shared && detached && !shared.retiring)
       retireSharedGuest(this.owners.sharedGuests, child, shared, detached.observer)
     const settle = (proven: boolean) => {
       settleTicket?.(proven)

@@ -544,7 +544,7 @@ async function buildFixtures(): Promise<void> {
       ]),
     () => buildProcessFixtures(sysroot, processObject),
     () => buildForkFixtures(forkToolRunner(), sysroot, processObject),
-    () => buildContinuationFixtures(forkToolRunner(), sysroot),
+    () => buildContinuationFixtures(forkToolRunner(), sysroot, threadsSysroot.path),
     () => proveCommandStaging(sysroot, processObject),
     () => buildNativeComparedFixtures(sysroot, processObject),
     () =>

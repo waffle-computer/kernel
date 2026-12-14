@@ -14,7 +14,7 @@ import {
 } from "../../proc/intrinsics.js"
 import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
-import { type CommandContinuation, ForkError, runner } from "./continuation.js"
+import { type CommandContinuation, ForkError } from "./continuation.js"
 import { ContinuationFailure } from "./completion.js"
 import type { RestoreSource } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
@@ -25,6 +25,7 @@ function install(
   poison: (error: unknown, errno: number) => void,
 ): void {
   const { snapshot } = source
+  if (!snapshot.memory) throw new ContinuationFailure(ForkError.Protocol)
   const delta = snapshot.memory.byteLength - wasmMemoryByteLength(memory)
   if (delta < 0 || delta % PAGE_BYTES) throw new ContinuationFailure(ForkError.Lost)
   if (delta) {
@@ -84,9 +85,8 @@ export async function restoreCommand(
       marked,
     })
   }
-  function gate(resume: boolean, instance: WebAssembly.Instance, memory: WebAssembly.Memory) {
+  function gate(instance: WebAssembly.Instance, memory: WebAssembly.Memory) {
     if (stopped()) return command.fail(ForkError.Lost)
-    if (!resume) return 0
     readArena(memory, arena, source.snapshot.generation)
     readyPosted = true
     post({ type: WorkerMessageType.RESTORE_READY, id })
@@ -104,10 +104,25 @@ export async function restoreCommand(
   try {
     const { rooted } = source.snapshot
     if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
+    const memory = request.sharedMemory
+    if (source.shared) {
+      const { guard } = source.shared
+      if (
+        !memory ||
+        source.snapshot.memory ||
+        atomicsLoad(new Int32ArrayConstructor(wasmMemoryBuffer(memory), guard.address, 1), 0) !==
+          guard.complete
+      )
+        throw new ContinuationFailure(ForkError.Protocol)
+      readArena(memory, arena, source.snapshot.generation)
+    } else if (memory) throw new ContinuationFailure(ForkError.Protocol)
+    command.restrict((resume) => {
+      if (!resume) return stopped() ? command.fail(ForkError.Lost) : SUCCESS
+      return gate(instance, image.memory)
+    }, poison)
     const instance = new WebAssembly.Instance(request.module, command.imports(rooted))
-    const image = runner(instance)
-    install(image.memory, source, poison)
-    command.restore(instance, (resume) => gate(resume, instance, image.memory), poison)
+    const image = command.restore(instance)
+    if (!memory) install(image.memory, source, poison)
     command.replay(arena)
     if (!activated) command.fail(ForkError.Lost)
     return await command.complete(null)

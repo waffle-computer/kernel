@@ -26,7 +26,13 @@ export type RestorePageMessage = RestoreDiagnostic | RestoreLaunchMessage
 export type RestoreLaunchMessage = {
   readonly attempt: Reservation
 } & (
-  | { kind: typeof RestoreStep.BEGIN | typeof RestoreStep.RESTORE | typeof RestoreStep.ACCEPTED }
+  | {
+      kind:
+        | typeof RestoreStep.BEGIN
+        | typeof RestoreStep.COPY
+        | typeof RestoreStep.RESTORE
+        | typeof RestoreStep.ACCEPTED
+    }
   | { kind: typeof RestoreStep.PREPARE; payload: RestorePayload }
   | { kind: typeof RestoreStep.ADOPT; stamp: DirectoryStampUnit }
   | { kind: typeof RestoreStep.ROLLBACK; message: string; observedFailure: boolean }
@@ -34,7 +40,13 @@ export type RestoreLaunchMessage = {
 export type RestoreControlMessage = {
   readonly attempt: Reservation
 } & (
-  | { kind: typeof RestoreStep.READY | typeof RestoreStep.EXPIRE }
+  | {
+      kind:
+        | typeof RestoreStep.ADMITTED
+        | typeof RestoreStep.COPIED
+        | typeof RestoreStep.READY
+        | typeof RestoreStep.EXPIRE
+    }
   | { kind: typeof RestoreStep.FAILED; message: string; errno: number }
   | { kind: typeof RestoreStep.RELEASED; ok: true }
   | { kind: typeof RestoreStep.RELEASED; ok: false; error: string }

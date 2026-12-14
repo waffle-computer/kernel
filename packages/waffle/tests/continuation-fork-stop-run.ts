@@ -22,6 +22,8 @@ import { retentionMismatch } from "./continuation-fork-retention.js"
 import { check, ForkObservation } from "./continuation-fork-stop-observe.js"
 
 export const Guest = {
+  THREADED_ROLLBACK: "rollback",
+  THREADED_CALLER: "pthread-direct",
   HOOKS: "hooks",
   ACTIVATE: "activate-once",
   KILL: "kill-boundary",

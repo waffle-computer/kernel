@@ -1,10 +1,12 @@
 import { expect } from "bun:test"
 import {
+  COPY_CONTROL_BYTES,
   PARK_LANE_BYTES,
   ParkLaneWord,
   PermitState,
   parkLaneStopAck,
 } from "../../core/control/park-lane.js"
+import { allocateSharedControl } from "../../memory/control.js"
 import { controlLoad } from "../../proc/control.js"
 import {
   directoryState,
@@ -53,11 +55,12 @@ export const continuationBody: OwnerRequestBody = {
   launchData: false,
 }
 
-function image(key: number): RestoreImage {
+function image(key: number, threaded = false): RestoreImage {
   return {
     ...allocateOwnerRequestArea(),
     key,
-    parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+    parkLane: allocateSharedControl(PARK_LANE_BYTES),
+    ...(threaded ? { copyControl: allocateSharedControl(COPY_CONTROL_BYTES) } : {}),
     vfsLaneId: key,
   }
 }
@@ -69,7 +72,7 @@ export function permit(registration: RestoreImage) {
 type Reservation = Parameters<ContinuationPage["begin"]>[0]
 
 function ticket(reservation: Reservation, fail: (error: unknown) => void, key: number) {
-  const child = image(key)
+  const child = image(key, Boolean(reservation.threaded))
   const restores = Promise.withResolvers<() => void>()
   const rollbacks: unknown[] = []
   const adoptions: number[] = []
@@ -91,6 +94,7 @@ function pageFor(env: KernelEnv) {
   const errors: unknown[] = []
   const deadlines: { expire(): void; cancelled: boolean }[] = []
   const hooks: {
+    copy?: () => Promise<void>
     prepare?: () => Promise<void>
     rollback?: () => Promise<void>
     onFailureCheck?: () => void
@@ -107,6 +111,12 @@ function pageFor(env: KernelEnv) {
       const entry = ticket(reservation, fail, FIRST_RESTORE_KEY + tickets.length)
       tickets.push(entry)
       return {
+        shared: reservation.threaded && {
+          admitted: Promise.resolve(),
+          async copy() {
+            await hooks.copy?.()
+          },
+        },
         async prepare(transport) {
           entry.transport = transport
           await hooks.prepare?.()
@@ -152,6 +162,7 @@ export async function continuationOwner(
   options: {
     env?: KernelEnv
     disabled?: boolean
+    threaded?: boolean
     contextKey?: number
     body?: OwnerRequestBody
   } = {},
@@ -189,10 +200,11 @@ export async function continuationOwner(
   function register(transport = leader, contextKey = rootContextKey) {
     const caller = { ...ROOT_CALLER, contextKey }
     if (!env.processTable.getProcess(contextKey)) env.attachGuest(caller)
-    const registration = image(nextKey++)
+    const registration = image(nextKey++, options.threaded)
     service.handle({
       type: OwnerControlType.IMAGE,
       ...registration,
+      ...(options.threaded ? { continuation: true } : {}),
       root: ROOT,
       directory,
       slot: transport.slot,

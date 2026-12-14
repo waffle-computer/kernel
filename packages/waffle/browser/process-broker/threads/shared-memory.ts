@@ -1,6 +1,8 @@
 // The one shared memory of a threaded process's epoch: created with its main image, sealed by exit
 // or exec, and retired after the `images` fence once every image's Worker stopped.
 
+import { FIRST_IMAGE_GENERATION } from "../../../proc/types.js"
+import { sharedMemoryModuleDeclaration } from "../../../memory/declarations.js"
 import { RECHECK_MS } from "../../../core/lifetime.js"
 import type { BrokerPumpClock } from "../../process-broker.js"
 import type { SharedMemoryModuleDeclaration } from "../../../memory/declarations.js"
@@ -59,7 +61,7 @@ export class SharedMemoryHost {
  */
 export function createSharedGuest(
   host: SharedMemoryHost,
-  transport: WorkerProcessTransport,
+  transport: Pick<WorkerProcessTransport, "pid" | "generation" | "directory">,
   declaration: SharedMemoryModuleDeclaration,
 ): SharedGuestImages {
   const backing = host.reservations.sharedGuests.create({
@@ -83,6 +85,36 @@ export function createSharedGuest(
   } catch (error) {
     void host.track(retireAbandoned(backing))
     throw error
+  }
+}
+
+/** Reserve against the parent and any staged successor before the owner permits capture. */
+export function reserveSharedFork(host: SharedMemoryHost, parent: RuntimeChild, pid: number) {
+  const declaration = sharedMemoryModuleDeclaration(parent.continuation!.request.module)
+  const source = parent.sharedGuest
+  const guard = declaration?.initializerGuard
+  if (!declaration?.threaded || !guard || !source?.memory || source.sealed)
+    throw new Error("fork: missing supervised memory")
+  const shared = createSharedGuest(
+    host,
+    {
+      directory: parent.transport.directory,
+      pid,
+      generation: FIRST_IMAGE_GENERATION,
+    },
+    declaration,
+  )
+  return {
+    shared,
+    guard,
+    copy() {
+      if (!source.memory || source.sealed) throw new Error("fork: source retired")
+      shared.backing.copyFrom(source.memory, guard)
+    },
+    async abandon() {
+      abandonSharedGuest(host, shared)
+      await shared.retiring
+    },
   }
 }
 
@@ -137,7 +169,7 @@ export function transferSharedGuest(shared: SharedGuestImages): WebAssembly.Memo
  */
 export function retireSharedGuest(
   host: SharedMemoryHost,
-  child: RuntimeChild,
+  child: Pick<RuntimeChild, "revocation">,
   shared: SharedGuestImages,
   observer: DetachedWorkerExit["observer"],
 ): void {
@@ -160,7 +192,7 @@ export function retireSharedGuest(
 }
 
 async function fenceSharedGuest(
-  child: RuntimeChild,
+  child: Pick<RuntimeChild, "revocation">,
   shared: SharedGuestImages,
   aliasStop: Promise<unknown>,
 ): Promise<void> {

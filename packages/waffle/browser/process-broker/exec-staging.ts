@@ -237,8 +237,8 @@ export class ExecStaging {
       this.recordTransfer(transport, transfer.transferId)
       const flags = endpoint.flags
       let fdflagsBuffer: SharedArrayBuffer
-      if (flags && this.cells) {
-        const sharedFlags = await this.cells.cell(flags.id, flags.installer)
+      if (flags) {
+        const sharedFlags = await this.cells?.cell(flags.id, flags.installer)
         if (!sharedFlags) {
           throw new ProcessError(ProcessErrno.NOTSUP, "staged terminal flags cell is unavailable")
         }

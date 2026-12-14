@@ -83,6 +83,7 @@ import {
 } from "./fork.js"
 import { buildOwnerTtyCaller, serveGuestTtyRequest } from "./tty/guest.js"
 import {
+  ContinuationKind,
   serveSpawn,
   type OwnerImage,
   type OwnerLaunchPayload,
@@ -139,6 +140,7 @@ function threadImageBase(
     generation: main.generation,
     contextKey: main.contextKey,
     holder: main.holder,
+    ...(main.continuation === ContinuationKind.THREADED ? { continuation: main.continuation } : {}),
     caller: main.caller,
     ...(main.cgroup === undefined ? {} : { cgroup: main.cgroup }),
     ...(main.hostPrograms === undefined ? {} : { hostPrograms: main.hostPrograms }),
@@ -566,7 +568,9 @@ export class ProcessOwnerService {
     this.installMain(image, message, row)
   }
 
-  private mainImage(root: OwnerRoot, message: MainRegistration): OwnerImage {
+  private mainImage(root: OwnerRoot, message: MainRegistration, restored = false): OwnerImage {
+    const threaded = restored ? ContinuationKind.PRE_EXEC : ContinuationKind.THREADED
+    const profile = message.copyControl ? threaded : ContinuationKind.PRIVATE
     const lane = new OwnerLaneView({ lane: message.lane, body: message.body })
     const park =
       message.parkLane && message.parkLane.byteLength >= 4
@@ -585,7 +589,7 @@ export class ProcessOwnerService {
       ...(message.hostPrograms === undefined ? {} : { hostPrograms: message.hostPrograms }),
       ...(message.commandTransfer ? { commandTransfer: message.commandTransfer } : {}),
       ...(message.hostCommand ? { hostCommand: true } : {}),
-      ...(message.continuation ? { continuation: true } : {}),
+      ...(message.continuation ? { continuation: profile } : {}),
       lane,
       ...(park ? { park } : {}),
       retired: false,
@@ -651,9 +655,9 @@ export class ProcessOwnerService {
       parkLane: message.parkLane,
       copyControl: message.copyControl,
     }
-    let initialMask: bigint | undefined
+    let binding: ReturnType<OwnerThreadSpawns["bind"]>
     try {
-      initialMask = this.threadSpawns.bind(message.ticket, main.handle.pid, admission)
+      binding = this.threadSpawns.bind(message.ticket, main.handle.pid, admission)
     } catch (error) {
       if (!(error instanceof ProcessError)) throw error
       this.refuseImage(message)
@@ -667,7 +671,8 @@ export class ProcessOwnerService {
       lane,
       park,
       retired: false,
-      ...(initialMask === undefined ? {} : { signalMask: initialMask }),
+      startArg: binding.startArg,
+      ...(binding.signalMask === undefined ? {} : { signalMask: binding.signalMask }),
     }
     lane.sampleUsage = imageUsage(main.handle, message.parkLane)
     addImagePark(main.root, main.handle.pid, park)
@@ -1117,8 +1122,14 @@ export class ProcessOwnerService {
           const reserving = frame.kind === OwnerRequestKind.CONTINUATION_RESERVE
           emitRefused = reserving
           const reply = reserving
-            ? await this.reserveContinuation(image, id, frame.body)
-            : await (this.continuations?.finish(image, frame.reserveId, frame.errno) ?? -ENOSYS)
+            ? await this.reserveContinuation(image, id, frame.body, () => {
+                emitRefused = false
+              })
+            : await (this.continuations?.finish(image, frame.reserveId, frame.errno, (pid) => {
+                lane.complete(id, pid)
+                wakeDirectory(image.handle.directory)
+                if (image.park) wakeParkWord(image.park)
+              }) ?? -ENOSYS)
           if (reply === undefined || !this.isImageCurrent(image)) return
           result = reply
           break
@@ -1319,7 +1330,12 @@ export class ProcessOwnerService {
     return this.spawn(image, request, { id })
   }
 
-  private async reserveContinuation(image: OwnerImage, id: number, body: OwnerRequestBody) {
+  private async reserveContinuation(
+    image: OwnerImage,
+    id: number,
+    body: OwnerRequestBody,
+    claimed: () => void,
+  ) {
     const kernel = this.kernel
     if (
       !kernel ||
@@ -1341,10 +1357,13 @@ export class ProcessOwnerService {
         prepareMain: (root, message) => {
           if (!this.live(root) || this.images.has(message.key) || root.threads?.image(message.key))
             throw new ProcessError(ProcessErrno.AGAIN, "restore image key is not available")
-          const child = this.mainImage(root, message)
+          const child = this.mainImage(root, message, true)
           return () => this.installMain(child, message)
         },
         refuse: (registration) => this.refuseImage(registration),
+        discard: (key, id) => {
+          this.postPageMessage({ type: OwnerPageType.REFUSED, key, id })
+        },
         failedCleanup: (parent, attempt, error) =>
           this.failedContinuationCleanup(parent, attempt, error),
         fault: (error) => this.faultOwner(error),
@@ -1359,7 +1378,7 @@ export class ProcessOwnerService {
     if (this.kernelStopped) return -ProcessErrno.AGAIN
     const { root } = image
     root.jobControl.onResume ??= (pid) => this.continuations?.reconcile(root, pid)
-    return this.continuations.reserve(image, id, body)
+    return this.continuations.reserve(image, id, body, claimed)
   }
 
   private failedContinuationCleanup(
@@ -1395,6 +1414,7 @@ export class ProcessOwnerService {
    * caller's reply waits for the image's start report (`THREAD_READY`) or its failure.
    */
   private async threadSpawn(image: OwnerImage, startArg: number, rooted: boolean): Promise<number> {
+    if (image.continuation === ContinuationKind.PRE_EXEC) return -ProcessErrno.AGAIN
     const threads = image.root.threads
     if (!threads) throw new ProcessError(ProcessErrno.NOTSUP, "the process runs no thread set")
     if (!this.threadSpawns) {
