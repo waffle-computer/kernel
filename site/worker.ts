@@ -5,34 +5,37 @@
 // app's Wrangler config, which wins, so only names nobody serves reach this Worker. They get the
 // site's 404 page with a 404 status.
 
-/** The site's own host. */
-const APEX = "waffleos.dev"
+import { SITE_HOME } from "./src/home"
+
+const APEX = new URL(SITE_HOME).hostname
+const NOT_FOUND = 404
+const NOT_MODIFIED = 304
+const pageAsset = /^\/_astro\/[\w.-]+\.(?:css|woff2)$/
 
 interface Env {
   readonly ASSETS: { fetch(request: Request | URL | string): Promise<Response> }
 }
 
-function isPage(response: Response): boolean {
-  return (response.headers.get("content-type") ?? "").startsWith("text/html")
-}
-
-/** The 404 page's own stylesheet, fonts and icon, including a 304 for a cached copy. */
-function isAsset(response: Response): boolean {
-  const found = response.ok || response.status === 304
-  return found && !isPage(response)
-}
-
 async function unknownHost(request: Request, env: Env): Promise<Response> {
-  const asset = await env.ASSETS.fetch(request)
-  if (isAsset(asset)) return asset
+  // A cache hit may carry no Content-Type. Check the path before trusting a 304.
+  const { pathname } = new URL(request.url)
+  if (pathname === "/favicon.svg" || pageAsset.test(pathname)) {
+    const asset = await env.ASSETS.fetch(request)
+    const html = asset.headers.get("content-type")?.startsWith("text/html")
+    if (!html && (asset.ok || asset.status === NOT_MODIFIED)) return asset
+    await asset.body?.cancel()
+  }
   const page = await env.ASSETS.fetch(new URL("/404", request.url))
-  return new Response(page.body, { status: 404, headers: page.headers })
+  return new Response(page.body, { status: NOT_FOUND, headers: page.headers })
 }
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const host = new URL(request.url).hostname
-    if (host === APEX) return env.ASSETS.fetch(request)
-    return unknownHost(request, env)
+    const response =
+      host === APEX ? await env.ASSETS.fetch(request) : await unknownHost(request, env)
+    if (request.method !== "HEAD" || !response.body) return response
+    await response.body.cancel()
+    return new Response(null, response)
   },
 }

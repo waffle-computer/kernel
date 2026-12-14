@@ -1371,6 +1371,9 @@ test("the site filter lists exactly the repository files the site reads or links
   // Spot-check the scan itself so an empty or partial result cannot pass.
   expect(inputs).toContain("docs/getting-started.md")
   expect(inputs).toContain("docs/host-abi.md")
+  expect(inputs).toContain("docs/reference/compatibility.md")
+  expect(inputs).toContain("packages/git/package.json")
+  expect(inputs).toContain("packages/coreutils/package-artifacts.json")
   expect(inputs).toContain("packages/waffle/scripts/owned-command.ts")
   const patterns = filters.site
   if (!Array.isArray(patterns)) throw new Error("expected site path patterns")
@@ -1398,6 +1401,9 @@ test("site inputs select the Chromium smoke check against the build core already
     "docs/getting-started.md",
     "site/src/pages/404.astro",
     "site/src/home.ts",
+    "docs/sdk/wayland.md",
+    "packages/git-wasi/package.json",
+    "packages/coreutils/package-artifacts.json",
     "site/scripts/smoke.ts",
     "site/scripts/smoke-ci.ts",
     "site/package.json",

@@ -11,7 +11,7 @@ bun run size:network
 ```
 
 Bun 1.4.4 produced these gzip byte counts on 2026-12-14 at
-[d1db76c1f](https://github.com/waffle-computer/kernel/commit/d1db76c1fe3db1164dcbe2709b35b45427e9c93f).
+[1b6e7970d](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a).
 The scripts under `packages/waffle/tooling/` bundle browser entries separately.
 Split builds count the chunks reachable along the measured import path.
 Rows overlap. Adding them would count shared code more than once.
@@ -21,13 +21,13 @@ Rows overlap. Adding them would count shared code more than once.
 | Runtime | WASI core | 34,511 |
 | Runtime | VFS guest adapter | 24,670 |
 | Runtime | OPFS I/O worker | 7,764 |
-| Runtime | Filesystem kernel, single file | 207,541 |
-| Runtime | Split kernel, OPFS page, first root or first guest | 194,849 |
-| Runtime | Persistent filesystem, combined split build | 271,412 |
+| Runtime | Filesystem kernel, single file | 209,465 |
+| Runtime | Split kernel, OPFS page, first root or first guest | 196,781 |
+| Runtime | Persistent filesystem, combined split build | 273,369 |
 | Runtime | Process implementation alone | 157,580 |
 | Runtime | Runtime entry through first spawn | 261,948 |
 | Runtime | Runtime entry through first thread spawn | 266,289 |
-| Runtime | Workspace entry before opening a volume | 26,403 |
+| Runtime | Workspace entry before opening a volume | 26,402 |
 | Runtime | Preview service worker | 1,541 |
 | GPU | Display owner | 9,086 |
 | GPU | Split display service before replay | 12,467 |
@@ -41,6 +41,17 @@ Rows overlap. Adding them would count shared code more than once.
 The standalone network module and the translated browser chunk are alternative
 builds of the Rust code. None of these figures measures a full application,
 a program download, startup latency or memory use.
+
+### Full Vite build
+
+The landing page also reports the complete output of the
+[filesystem app](../../packages/waffle/tests/shared-memory-browser-bundle.test.ts).
+Use the filesystem case with the default runtime, the documented plugin and
+Vite 8.3.4. Run `vite build --base ./` as in the test. Before cleanup, gzip
+each file under `dist/` separately at level 9 and sum the byte counts.
+At the same revision, the result was 1,416,966 bytes. It includes all emitted workers and lazy
+chunks, even those the app never requests. The app writes and reads one
+file and includes no guest programs.
 
 ## VFS benchmark
 

@@ -2,9 +2,7 @@
 // Served with a 404 status for any missing URL (`not_found_handling` in wrangler.jsonc). It also
 // answers unknown waffleos.dev names, so its home links are absolute and leave them for the apex.
 import Page from "../layouts/Page.astro"
-import { SITE_HOME } from "../home"
-
-const START = "https://github.com/waffle-computer/kernel/blob/main/docs/getting-started.md"
+import { SITE_HOME, START } from "../home"
 ---
 
 <Page

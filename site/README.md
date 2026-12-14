@@ -4,7 +4,7 @@ The static Astro landing page for Waffle runs on Cloudflare Workers at [waffleos
 
 ## Run
 
-From this directory, install the pinned dependencies and start the local server:
+Run `bun install --frozen-lockfile` at the repository root for the example type checks. Then run these commands in `site/`.
 
 ```sh
 bun install --frozen-lockfile
@@ -15,11 +15,11 @@ bun run dev --host 127.0.0.1
 
 ```sh
 bun run typecheck
+bun run test
 bun run build
-bun run preview --host 127.0.0.1 --port 4323
-SITE_URL=http://127.0.0.1:4323/ ENGINES=chromium,firefox,webkit bun run smoke
+ENGINES=chromium,firefox,webkit bun run smoke
 ```
 
-`ENGINES=chromium bun run smoke:ci` serves the build on a free port, runs the smoke check against it and stops the server; CI runs it when site files change.
+The smoke check serves the static build on a free port and closes it after testing. Set `SITE_URL` to test an existing preview. CI runs Chromium on site changes.
 
 [Provenance](../docs/bun-patches.md#waffle-landing-page) · [Waffle](../README.md)

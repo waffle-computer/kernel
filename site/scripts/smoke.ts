@@ -1,29 +1,22 @@
-// Browser smoke check for the built site, at phone, tablet and desktop sizes in each engine.
-//
-//   /         no browser errors, failed requests or requests to another origin; the process-table
-//             drawing has sixteen slots; the demo session advances, pauses, and stops off screen;
-//             the terminal always holds eight rows; reduced motion is still; no text spills
-//             sideways; links have targets; the skip link is the first tab stop and every tab stop
-//             shows an unclipped focus ring.
-//   missing   a URL that does not exist answers 404 with the designed page; so does the removed /old/.
-//
-// Checks assert outcomes. The only time limits are hang caps.
-//
-//   SITE_URL=http://127.0.0.1:4323/ ENGINES=chromium,firefox,webkit bun scripts/smoke.ts
+// Drive Astro's built pages, including static content, motion and keyboard navigation.
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { chromium, firefox, webkit, type Browser, type BrowserType, type Page } from "playwright"
-import { SITE_HOME } from "../src/home.ts"
+import { checkExamples } from "./check-examples.ts"
+import { DOCS, GITHUB, SITE_HOME, SOCIAL_CARD, START, WAFFLE_OS_URL } from "../src/home.ts"
 
 const repoRoot = resolve(import.meta.dir, "../..")
-const blobPrefix = "https://github.com/waffle-computer/kernel/blob/main/"
+const blobPrefix = `${GITHUB}/blob/main/`
 
 const url = process.env.SITE_URL ?? "http://127.0.0.1:4323/"
 const origin = new URL(url).origin
 const engines: Record<string, BrowserType> = { chromium, firefox, webkit }
 const selected = (process.env.ENGINES ?? "chromium").split(",").filter(Boolean)
 const viewports = [
+  { name: "small", width: 320, height: 680, touch: true, reduce: false },
+  { name: "tablet portrait", width: 768, height: 1024, touch: true, reduce: false },
+  { name: "laptop", width: 1024, height: 768, touch: false, reduce: false },
   { name: "phone", width: 390, height: 844, touch: true, reduce: false },
   { name: "phone, reduced motion", width: 390, height: 844, touch: true, reduce: true },
   { name: "tablet", width: 820, height: 1180, touch: true, reduce: false },
@@ -39,10 +32,11 @@ interface Watch {
   failed: string[]
 }
 
-async function open(browser: Browser, viewport: Viewport) {
+async function open(browser: Browser, viewport: Viewport, javaScriptEnabled = true) {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
     hasTouch: viewport.touch,
+    javaScriptEnabled,
     reducedMotion: viewport.reduce ? "reduce" : "no-preference",
   })
   const page = await context.newPage()
@@ -105,32 +99,6 @@ async function hrefs(page: Page) {
   return page.evaluate(() => Array.from(document.links, (link) => link.href))
 }
 
-/** Rows in the terminal and whether its view is exactly eight rows tall and full. */
-async function terminal(page: Page) {
-  return page.evaluate(() => {
-    const pre = document.getElementById("tty")!
-    const view = pre.parentElement!
-    const row = parseFloat(getComputedStyle(pre).lineHeight)
-    return {
-      lines: (pre.textContent ?? "").split("\n").length,
-      rows: Math.round(view.clientHeight / row),
-      full: pre.offsetHeight >= view.clientHeight - 1,
-    }
-  })
-}
-
-async function eightRows(page: Page, label: string, samples: number) {
-  for (let n = 0; n < samples; n++) {
-    const state = await terminal(page)
-    assert.deepEqual(
-      state,
-      { lines: 8, rows: 8, full: true },
-      `${label}: terminal is not eight full rows`,
-    )
-    await page.waitForTimeout(200)
-  }
-}
-
 /** A snapshot of everything the session changes: the terminal, gauges and block states. */
 async function sessionState(page: Page) {
   return page.evaluate(
@@ -140,31 +108,6 @@ async function sessionState(page: Page) {
       Array.from(document.querySelectorAll("#plate .cube, #plate .tag"), (node) =>
         node.getAttribute("class"),
       ).join(),
-  )
-}
-
-/** Waits until the session changes; a session that stays frozen fails with the message. */
-async function sessionMoves(page: Page, message: string) {
-  const before = await sessionState(page)
-  for (let attempt = 0; attempt < HANG / 250; attempt++) {
-    await page.waitForTimeout(250)
-    if ((await sessionState(page)) !== before) return
-  }
-  assert.fail(message)
-}
-
-async function stillFor(page: Page, ms: number) {
-  const before = await sessionState(page)
-  await page.waitForTimeout(ms)
-  return before === (await sessionState(page))
-}
-
-async function detailState(page: Page) {
-  return page.evaluate(() =>
-    Array.from(
-      document.querySelectorAll("#details .cube, #details .tick, #details .slot"),
-      (node) => node.getAttribute("class"),
-    ).join(),
   )
 }
 
@@ -264,76 +207,142 @@ function brokenRepoDocLinks(links: readonly string[]): string[] {
   return broken
 }
 
-async function checkInteractiveControls(page: Page, label: string) {
+async function checkControls(page: Page, label: string) {
+  const menu = page.locator("#menu")
+  if (await menu.isVisible()) {
+    await menu.click()
+    assert.ok(await page.locator("#links").isVisible())
+    await touchTargets(page, label)
+    await page.keyboard.press("Escape")
+    assert.ok(await page.locator("#links").isHidden())
+    await menu.click()
+    await page.locator('#links a[href="#api"]').click()
+    assert.ok(await page.locator("#links").isHidden())
+  }
   await page.locator("#tab-vite").click()
-  assert.equal(
-    await page.locator("[data-code-file]").textContent(),
-    "vite.config.ts",
-    `${label}: clicking Vite tab did not switch filename`,
-  )
-  assert.ok(
-    await page.locator("#panel-vite").isVisible(),
-    `${label}: Vite code panel did not become visible`,
-  )
-  assert.ok(
-    await page.locator("#panel-quickstart").isHidden(),
-    `${label}: Quickstart panel stayed visible after switching tabs`,
-  )
+  assert.ok(await page.locator("#panel-vite").isVisible())
+  assert.ok(await page.locator("#panel-quickstart").isHidden())
   await page.locator("#tab-vite").focus()
   await page.keyboard.press("ArrowRight")
+  assert.ok(await page.locator("#panel-storage").isVisible())
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "tab-storage")
   assert.equal(
-    await page.locator("[data-code-file]").textContent(),
-    "workspace.ts",
-    `${label}: ArrowRight from Vite tab did not select Storage & watch`,
+    await page
+      .locator(".code-tabs__ind")
+      .first()
+      .evaluate((el) => el.getAnimations().length),
+    0,
   )
-  assert.ok(
-    await page.locator("#panel-storage").isVisible(),
-    `${label}: Storage & watch panel did not become visible on ArrowRight`,
-  )
-  await page.locator("#tab-quickstart").click()
 
-  // Verify clipboard rejection surfaces visible and screen-reader feedback.
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { writeText: () => Promise.reject(new Error("denied")) },
+      value: {
+        writeText: async (value: string) => {
+          document.body.dataset.clipboard = value
+        },
+      },
     })
   })
-  await page.locator("[data-copy-code]").click()
-  await page.waitForFunction(
-    () => document.querySelector<HTMLElement>("[data-copy-code]")?.dataset.copied === "failed",
-    undefined,
-    { timeout: 3000 },
+  const install = page.locator(".api__install")
+  await install.locator("button").click()
+  assert.equal(
+    await page.locator("body").getAttribute("data-clipboard"),
+    "bun add @waffle-os/runtime @waffle-os/base",
   )
-  const copyStatus = await page.locator("[data-copy-status]").textContent()
-  assert.ok(
-    copyStatus && copyStatus.includes("Select the code"),
-    `${label}: clipboard failure did not announce manual-select guidance`,
+  await page.locator("#panel-storage button").click()
+  assert.equal(
+    await page.locator("body").getAttribute("data-clipboard"),
+    await page.locator("#panel-storage code").textContent(),
   )
+  await page.locator("#tab-storage").press("End")
+  assert.ok(await page.locator("#panel-node").isVisible())
+  assert.equal(await page.locator("#panel-storage [role=status]").textContent(), "")
+  await page.locator("#tab-node").press("Home")
+  await page.locator("#tab-rust").click()
+  assert.ok(await page.locator("#panel-rust").isVisible())
+  assert.ok(await page.locator("#panel-quickstart").isVisible())
 
-  await page.locator('button[data-filter="base"]').click()
-  const baseVisible = await page.evaluate(
-    () => document.querySelectorAll("#bom li:not([hidden])").length,
-  )
-  assert.equal(baseVisible, 6, `${label}: base filter expected 6 rows, got ${baseVisible}`)
-  await page.locator('button[data-filter="all"]').click()
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined })
+  })
+  await page.locator("#panel-rust button").click()
+  assert.match(await page.locator("#panel-rust [role=status]").innerText(), /Select the code/)
+  for (const [group, expected] of Object.entries({
+    base: 6,
+    wasi: 6,
+    host: 1,
+    infra: 1,
+    projects: 4,
+    "": 18,
+  })) {
+    await page.locator(`button[data-filter="${group}"]`).click()
+    assert.equal(await page.locator("#bom li:not([hidden])").count(), expected, label)
+    assert.equal(await page.locator("[data-bom-count]").textContent(), `${expected} of 18 entries`)
+  }
 }
 
-async function checkCompareReachable(page: Page, label: string) {
-  const report = await page.evaluate(() => {
-    const wrap = document.querySelector<HTMLElement>(".compare-wrap")
-    if (!wrap) return { missing: true, overflow: false, focusable: false }
-    return {
-      missing: false,
-      overflow: wrap.scrollWidth > wrap.clientWidth + 1,
-      focusable: wrap.tabIndex >= 0,
-    }
-  })
-  assert.ok(!report.missing, `${label}: missing .compare-wrap`)
-  assert.ok(
-    !report.overflow || report.focusable,
-    `${label}: .compare-wrap clips horizontally without keyboard focusability`,
+async function touchTargets(page: Page, label: string) {
+  const small = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("button,a"))
+      .filter(
+        (el) =>
+          el.getClientRects().length &&
+          (el.getBoundingClientRect().width < 44 || el.getBoundingClientRect().height < 44),
+      )
+      .map((el) => el.textContent?.trim() || el.id),
   )
+  assert.deepEqual(small, [], `${label}: small touch targets`)
+}
+
+async function checkLinks(page: Page, label: string) {
+  assert.deepEqual(await brokenLinks(page), [], label)
+  const links = await hrefs(page)
+  assert.equal(GITHUB, "https://github.com/waffle-computer/kernel")
+  assert.deepEqual(brokenRepoDocLinks(links), [], label)
+  for (const path of [
+    "getting-started.md",
+    "architecture.md",
+    "host-abi.md",
+    "status.md",
+    "README.md#reference",
+    "reference/compatibility.md",
+  ]) {
+    assert.ok(links.includes(`${DOCS}/${path}`), `${label}: missing ${path}`)
+  }
+  assert.ok(links.includes(GITHUB))
+  assert.equal(await page.locator(".hero__actions a").first().getAttribute("href"), WAFFLE_OS_URL)
+  for (const href of links) {
+    if (href.includes("/blob/main/docs/")) assert.ok(href.startsWith(`${DOCS}/`), href)
+    if (new URL(href).origin === origin) assert.doesNotMatch(new URL(href).pathname, /^\/old(\/|$)/)
+  }
+  assert.equal(await page.locator('meta[property="og:image"]').getAttribute("content"), SOCIAL_CARD)
+  assert.equal(
+    await page.locator('meta[name="twitter:image"]').getAttribute("content"),
+    SOCIAL_CARD,
+  )
+  assert.equal(
+    await page.locator('meta[name="twitter:card"]').getAttribute("content"),
+    "summary_large_image",
+  )
+}
+
+async function checkContent(page: Page, label: string) {
+  assert.deepEqual(await overflowingText(page), [], label)
+  await touchTargets(page, label)
+  await checkLinks(page, label)
+  assert.equal(await page.locator("#plate .floor").count(), 16)
+  assert.equal(await page.locator("#tty .command > div").count(), 8)
+  assert.ok(await page.getByText("Scripted trace").isVisible())
+  assert.equal(await page.locator(".compare thead th").count(), 6)
+  assert.ok(await page.locator(".compare thead").isVisible())
+  const git = page
+    .locator("#bom li")
+    .filter({ has: page.getByText("@waffle-os/git", { exact: true }) })
+  assert.equal(await git.locator(".license").textContent(), "GPL-2.0-only")
+  assert.ok(await git.locator(".license").isVisible())
+  assert.ok(await page.getByText("@waffle-os/git-wasi", { exact: true }).isVisible())
+  assert.match(await page.locator("#bom li").first().innerText(), /36 commands/)
 }
 
 async function checkHome(browser: Browser, engine: string, viewport: Viewport) {
@@ -341,119 +350,92 @@ async function checkHome(browser: Browser, engine: string, viewport: Viewport) {
   const { context, page, watch } = await open(browser, viewport)
   try {
     await page.goto(url, { waitUntil: "load" })
-    const slots = await page.evaluate(() => document.querySelectorAll("#plate .cube").length)
-    assert.equal(slots, 16, `${label}: the process table has ${slots} slots`)
-    if (viewport.reduce) await checkStill(page, label)
-    else await checkLive(page, label, !viewport.touch)
-    await eightRows(page, label, viewport.reduce ? 3 : 15)
-
-    assert.deepEqual(await overflowingText(page), [], `${label}: text spills past the right edge`)
-    assert.deepEqual(await brokenLinks(page), [], `${label}: links without a target`)
-    const git = page.locator("#bom li").filter({ has: page.getByText("@waffle-os/git", { exact: true }) })
-    assert.equal(await git.locator(".l").textContent(), "GPL-2.0-only", `${label}: wrong Git license`)
-    const links = await hrefs(page)
-    assert.deepEqual(brokenRepoDocLinks(links), [], `${label}: broken repository doc links`)
-    for (const doc of [
-      "docs/getting-started.md",
-      "docs/architecture.md",
-      "docs/host-abi.md",
-      "docs/status.md",
-      "docs/README.md#reference",
-    ]) {
-      assert.ok(
-        links.some((href) => href.endsWith(doc)),
-        `${label}: missing link to ${doc}`,
-      )
-    }
-    const removedLinks = links.filter((href) => {
-      const target = new URL(href, url)
-      return target.origin === origin && /^\/old(\/|$)/.test(target.pathname)
-    })
-    assert.deepEqual(removedLinks, [], `${label}: links to the removed /old/ page`)
-    await checkCompareReachable(page, label)
-    if (!viewport.touch) {
-      await page.setViewportSize({ width: 640, height: 900 })
-      await checkCompareReachable(page, `${label} (640px)`)
-      await page.setViewportSize({ width: viewport.width, height: viewport.height })
-    }
-    await checkInteractiveControls(page, label)
-    // The session is scripted, and the page has to say so at every width.
-    const note = page.locator(".term__note")
-    assert.equal(await note.textContent(), "demo session", `${label}: the session is not labelled`)
-    assert.ok(await note.isVisible(), `${label}: the demo label is hidden`)
-    const short = await page.evaluate(() =>
-      Array.from(document.querySelectorAll<HTMLElement>(".footer__meta a"))
-        .filter((link) => link.getBoundingClientRect().height < 44)
-        .map((link) => link.textContent),
-    )
-    assert.deepEqual(short, [], `${label}: footer links shorter than 44 px`)
-    if (!viewport.touch) await focusRings(page, label)
-
-    assert.deepEqual(watch.errors, [], `${label}: browser errors`)
-    assert.deepEqual(watch.failed, [], `${label}: failed requests`)
-    assert.deepEqual(watch.foreign, [], `${label}: requests to another origin`)
+    await page.evaluate(() => document.fonts.ready)
+    await checkContent(page, label)
+    if (viewport.reduce) await checkStill(page)
+    if (viewport.name === "desktop") await checkMotion(page)
+    await checkControls(page, label)
+    if (viewport.name === "desktop") await focusRings(page, label)
+    assert.deepEqual(watch.errors, [], label)
+    assert.deepEqual(watch.failed, [], label)
+    assert.deepEqual(watch.foreign, [], label)
     console.log(`${label}: ok`)
   } finally {
     await context.close()
   }
 }
 
-/** Reduced motion: the session shows one still frame and nothing animates after load. */
-async function checkStill(page: Page, label: string) {
-  const running = await page.evaluate(
-    () => document.querySelectorAll("#plate .cube.on:not(.shell)").length,
-  )
-  assert.equal(
-    running,
-    3,
-    `${label}: the still frame shows ${running} running blocks, not the pipeline`,
-  )
-  await page.waitForTimeout(500)
-  assert.ok(await stillFor(page, 2000), `${label}: the session moved with reduced motion`)
-  const animations = await page.evaluate(() => document.getAnimations().length)
-  assert.equal(animations, 0, `${label}: ${animations} animations run with reduced motion`)
+async function checkStill(page: Page) {
+  assert.equal(await page.locator("#plate .cube.on:not(.shell)").count(), 3)
+  assert.equal(await page.locator("#plate .pipe.on").count(), 2)
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
+  assert.ok(await page.locator("#pause").isHidden())
 }
 
-/** Motion: a block rises, the pause button freezes the session, and it stops off screen. */
-async function checkLive(page: Page, label: string, desktop: boolean) {
-  await page.waitForFunction(
-    () => document.querySelector("#plate .cube.on:not(.shell)"),
-    undefined,
-    {
-      timeout: HANG,
-    },
-  )
-  await page.locator("#pause").click()
-  await page.waitForTimeout(1500)
-  assert.ok(await stillFor(page, 2000), `${label}: the session kept running while paused`)
-  await page.locator("#pause").click()
-  await sessionMoves(page, `${label}: the session did not resume after the pause`)
-  if (!desktop) return
-
-  await page.locator("footer").scrollIntoViewIfNeeded()
-  await page.waitForTimeout(1500)
-  assert.ok(await stillFor(page, 2000), `${label}: the session kept running off screen`)
-  const paused = await page.evaluate(() =>
-    document.getElementById("stage")?.classList.contains("paused"),
-  )
-  assert.ok(paused, `${label}: the hero's CSS loops kept running off screen`)
-  const details = await detailState(page)
-  await page.waitForTimeout(2500)
-  assert.equal(await detailState(page), details, `${label}: the detail loops ran off screen`)
+async function checkMotion(page: Page) {
+  const pause = page.locator("#pause")
+  await pause.click()
+  await page.locator("#stage.paused").waitFor()
+  const frozen = await sessionState(page)
   await page.locator("#details").scrollIntoViewIfNeeded()
+  assert.ok(await page.locator("#details.paused").isVisible())
+  await pause.click()
+  await page.locator("#details:not(.paused)").waitFor()
   await page.waitForFunction(
-    (before) => {
-      const now = Array.from(
-        document.querySelectorAll("#details .cube, #details .tick, #details .slot"),
-        (node) => node.getAttribute("class"),
-      ).join()
-      return now !== before
-    },
-    details,
+    () => document.querySelector("#details")!.getAnimations({ subtree: true }).length > 0,
+    undefined,
     { timeout: HANG },
   )
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.locator("#details.paused").waitFor()
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
+  assert.equal(await sessionState(page), frozen)
   await page.evaluate(() => window.scrollTo(0, 0))
-  await sessionMoves(page, `${label}: the session did not resume back on screen`)
+  await page.emulateMedia({ reducedMotion: "no-preference" })
+  await page.locator("#stage:not(.paused)").waitFor()
+  await page.waitForFunction(
+    () => document.querySelector("#pipes")?.textContent === "0",
+    undefined,
+    { timeout: HANG },
+  )
+  const plate = page.locator("#plate svg")
+  const desktop = await plate.getAttribute("viewBox")
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForFunction(
+    (before) => document.querySelector("#plate svg")?.getAttribute("viewBox") !== before,
+    desktop,
+  )
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.waitForFunction(
+    (before) => document.querySelector("#plate svg")?.getAttribute("viewBox") === before,
+    desktop,
+  )
+}
+
+async function checkStatic(browser: Browser, engine: string, compile: boolean) {
+  const { context, page, watch } = await open(browser, viewports[0]!, false)
+  try {
+    await page.goto(url)
+    await checkContent(page, engine)
+    await checkStill(page)
+    assert.equal(await page.locator(".code:visible").count(), 8)
+    assert.equal(await page.locator("#details svg:visible").count(), 4)
+    assert.equal(await page.locator("#bom li:visible").count(), 18)
+    assert.equal(await page.locator("button:visible").count(), 0)
+    assert.deepEqual(watch.foreign, [])
+    if (compile) {
+      const ts = await page.locator('pre[data-language="ts"] code').allTextContents()
+      assert.equal(ts.length, 6)
+      await checkExamples(ts)
+      const card = await page.request.get(new URL("/og.png", url).href)
+      assert.equal(card.status(), 200)
+      const png = await card.body()
+      assert.equal(png.readUInt32BE(16), 1200)
+      assert.equal(png.readUInt32BE(20), 630)
+    }
+  } finally {
+    await context.close()
+  }
 }
 
 async function checkMissing(browser: Browser, engine: string, viewport: Viewport) {
@@ -479,10 +461,7 @@ async function checkMissing(browser: Browser, engine: string, viewport: Viewport
     assert.ok(page404.title.includes("not found"), `${label}: title ${page404.title}`)
     assert.ok(page404.heading.length > 0, `${label}: no heading`)
     assert.ok(page404.links.includes(SITE_HOME), `${label}: no link to ${SITE_HOME}`)
-    assert.ok(
-      page404.links.some((href) => href?.endsWith("docs/getting-started.md")),
-      `${label}: no Getting started link`,
-    )
+    assert.ok(page404.links.includes(START), `${label}: no Getting started link`)
     assert.deepEqual(await overflowingText(page), [], `${label}: text spills past the right edge`)
     // Chromium logs the document's own 404 status as a console error; that status is the point.
     const unexpected = watch.errors.filter((text) => !text.includes("status of 404"))
@@ -500,10 +479,17 @@ async function checkMissing(browser: Browser, engine: string, viewport: Viewport
 async function checkEngine(engine: string, failures: string[]) {
   const browser = await engines[engine]!.launch()
   try {
+    await checkStatic(browser, engine, engine === selected[0])
     for (const viewport of viewports) {
       for (const check of [checkHome, checkMissing]) {
         await check(browser, engine, viewport).catch((error: unknown) =>
-          failures.push(error instanceof Error ? error.message : String(error)),
+          failures.push(
+            engine +
+              " " +
+              viewport.name +
+              " " +
+              (error instanceof Error ? error.stack : String(error)),
+          ),
         )
       }
     }

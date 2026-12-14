@@ -8,7 +8,10 @@ import textUrl from "../assets/bricolage-grotesque-text.woff2?url"
 // data URL: the logo renders without a request and needs no preload.
 import wordmarkUrl from "../assets/fredoka-wordmark.woff2?url&inline"
 import monoUrl from "../assets/martian-mono.woff2?url"
+import { SOCIAL_CARD } from "../home"
 import "../styles/main.css"
+import "../styles/hero.css"
+import "../styles/responsive.css"
 
 type Font = "text" | "display" | "mono"
 
@@ -61,15 +64,17 @@ const fontFaces = `
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software">
   <head>
     <meta charset="utf-8" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{title}</title>
     <meta name="description" content={description} />
     {noindex && <meta name="robots" content="noindex" />}
     {canonical && <link rel="canonical" href={canonical} />}
-    <meta name="theme-color" content="#0A0B10" />
+    <meta name="theme-color" content="#0a0b0f" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     {canonical && (
       <>
@@ -77,7 +82,12 @@ const fontFaces = `
         <meta property="og:url" content={canonical} />
         <meta property="og:title" content={title} />
         <meta property="og:description" content={description} />
-        <meta name="twitter:card" content="summary" />
+        <meta property="og:image" content={SOCIAL_CARD} />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta property="og:image:alt" content="Waffle, a POSIX kernel for WebAssembly" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:image" content={SOCIAL_CARD} />
       </>
     )}
     {preload.map((font) => (

@@ -1,0 +1,85 @@
+---
+import type { systems } from "../data/kernel"
+interface Props {
+  diagram: (typeof systems)[number]["diagram"]
+}
+const { diagram } = Astro.props
+---
+
+<svg
+  class="detail__plate"
+  viewBox="0 0 200 160"
+  fill="none"
+  stroke="currentColor"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  stroke-width="1.5"
+  aria-hidden="true"
+>
+  {diagram === "fork" && (
+    <>
+      <path d="M100 48V76H50V110M100 76H150V110" />
+      <rect x="62" y="12" width="76" height="36" rx="6" />
+      <text x="100" y="34">
+        fork()
+      </text>
+      <g class="signal">
+        <rect x="10" y="110" width="80" height="36" rx="6" />
+        <text x="50" y="132">
+          parent
+        </text>
+      </g>
+      <g class="signal">
+        <rect x="110" y="110" width="80" height="36" rx="6" />
+        <text x="150" y="132">
+          child
+        </text>
+      </g>
+      <circle cx="100" cy="76" r="4" />
+    </>
+  )}
+  {diagram === "storage" && (
+    <>
+      <path d="M32 72v47l68 30 68-30V72M32 96l68 30 68-30M100 102v47" />
+      <path class="signal" d="M100 42l68 30-68 30-68-30z" />
+      <path class="signal" d="M100 14l68 30-68 30-68-30z" />
+      <path d="M48 93l18 8m-18 15 18 8" stroke="var(--mint)" stroke-width="4" />
+      <text x="100" y="48">
+        OPFS
+      </text>
+    </>
+  )}
+  {diagram === "socket" && (
+    <>
+      <rect x="12" y="36" width="45" height="88" rx="6" />
+      <rect x="143" y="36" width="45" height="88" rx="6" />
+      <path d="M57 60H143M57 100H143M137 54l6 6-6 6M63 94l-6 6 6 6" />
+      <text x="34" y="84">
+        fd
+      </text>
+      <text x="165" y="84">
+        fd
+      </text>
+      <g class="signal">
+        <circle cx="77" cy="60" r="5" />
+        <circle cx="100" cy="60" r="5" />
+      </g>
+      <g class="signal">
+        <circle cx="100" cy="100" r="5" />
+        <circle cx="123" cy="100" r="5" />
+      </g>
+    </>
+  )}
+  {diagram === "display" && (
+    <>
+      <rect x="24" y="18" width="152" height="100" rx="7" />
+      <path d="M100 118v22m-36 0h72M36 32h128v72H36z" />
+      <g class="signal">
+        <path d="M60 53h30v30H60zM110 53h30v30h-30z" />
+      </g>
+      <g class="signal">
+        <path fill="var(--panel)" d="M85 42h30v52H85z" />
+      </g>
+    </>
+  )}
+</svg>

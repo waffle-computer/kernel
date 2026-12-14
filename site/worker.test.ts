@@ -11,16 +11,16 @@ const env = {
       const path = new URL(input instanceof Request ? input.url : input).pathname
       const revalidated =
         input instanceof Request && input.headers.get("if-none-match") === '"page"'
-      if (revalidated && path !== "/style.css") {
+      if (revalidated && path !== "/_astro/style.123.css") {
         return new Response(null, {
           status: 304,
-          headers: { "content-type": "text/html; charset=utf-8", etag: '"page"' },
+          headers: {},
         })
       }
       if (path === "/") return page("<h1>Waffle</h1>")
-      if (path === "/style.css") {
+      if (path === "/_astro/style.123.css") {
         const cached = input instanceof Request && input.headers.get("if-none-match") === '"css"'
-        if (cached) return new Response(null, { status: 304, headers: { etag: '"css"' } })
+        if (cached) return new Response(null, { status: 304, headers: {} })
         return new Response("body{}", { headers: { "content-type": "text/css", etag: '"css"' } })
       }
       if (path === "/404") return page('<a href="https://waffleos.dev/">Home</a>', 404)
@@ -49,13 +49,16 @@ test("an unknown name gets the 404 page with a 404 status", async () => {
 })
 
 test("an unknown name still serves the 404 page's assets", async () => {
-  const response = await worker.fetch(new Request("https://www.waffleos.dev/style.css"), env)
+  const response = await worker.fetch(
+    new Request("https://www.waffleos.dev/_astro/style.123.css"),
+    env,
+  )
   expect(response.status).toBe(200)
   expect(response.headers.get("content-type")).toBe("text/css")
 })
 
 test("a cached asset on an unknown name keeps its 304", async () => {
-  const request = new Request("https://www.waffleos.dev/style.css", {
+  const request = new Request("https://www.waffleos.dev/_astro/style.123.css", {
     headers: { "if-none-match": '"css"' },
   })
   const response = await worker.fetch(request, env)
@@ -77,4 +80,39 @@ test("every name other than the apex is unknown, and nothing is fetched upstream
   }) as unknown as typeof fetch
   const response = await worker.fetch(new Request("https://bun.waffleos.dev/playground/"), env)
   expect(response.status).toBe(404)
+})
+
+test("only assets needed for the error page can revalidate on unknown hosts", async () => {
+  for (const path of [
+    "/index.html",
+    "/og.png",
+    "/x.css",
+    "/_astro/home.js",
+    "/_astro/css/index.html",
+  ]) {
+    const request = new Request("https://typo.waffleos.dev" + path, {
+      headers: { "if-none-match": '"page"' },
+    })
+    expect((await worker.fetch(request, env)).status).toBe(404)
+  }
+  for (const path of ["/favicon.svg", "/_astro/font.123.woff2"]) {
+    const request = new Request("https://typo.waffleos.dev" + path, {
+      headers: { "if-none-match": '"page"' },
+    })
+    expect((await worker.fetch(request, env)).status).toBe(304)
+  }
+})
+
+test("HEAD preserves GET status and headers without sending a body", async () => {
+  for (const url of [
+    "https://waffleos.dev/",
+    "https://typo.waffleos.dev/",
+    "https://typo.waffleos.dev/_astro/style.123.css",
+  ]) {
+    const get = await worker.fetch(new Request(url), env)
+    const head = await worker.fetch(new Request(url, { method: "HEAD" }), env)
+    expect(head.status).toBe(get.status)
+    expect(Array.from(head.headers)).toEqual(Array.from(get.headers))
+    expect(head.body).toBeNull()
+  }
 })
