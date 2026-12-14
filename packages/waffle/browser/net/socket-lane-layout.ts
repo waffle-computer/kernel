@@ -1,11 +1,11 @@
 /**
  * Shared binary lane layout, wire constants, and address codecs for `runtime_net`.
- * Pure module with zero runtime dependencies so both `network` (Page) and `shim` (Worker)
- * can import it without crossing party boundaries.
+ * Both the page and guest use these values. The kernel shares the control limits.
  */
 
+import { NET_LANE_PAYLOAD_BYTES } from "../../core/control/socket-limits.js"
 export const NET_LANE_HEADER_BYTES = 4096
-export const NET_LANE_PAYLOAD_BYTES = 65_536
+export { NET_LANE_PAYLOAD_BYTES, NET_SCM_MAX_FD } from "../../core/control/socket-limits.js"
 export const NET_LANE_BYTES = NET_LANE_HEADER_BYTES + NET_LANE_PAYLOAD_BYTES
 export const NET_WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 export const NET_LANE_HEADER_WORDS = NET_LANE_HEADER_BYTES / NET_WORD_BYTES
@@ -92,6 +92,8 @@ export const NetOp = {
   SENDTO: 16,
   /** RECV that also returns the source address in the reserved address region. */
   RECVFROM: 17,
+  SENDMSG: 18,
+  RECVMSG: 19,
 } as const
 
 export type NetOpCode = (typeof NetOp)[keyof typeof NetOp]
@@ -119,6 +121,14 @@ export const NET_SHUT_RD = 1
 export const NET_SHUT_WR = 2
 export const NET_SHUT_RDWR = 3
 
+export const NET_MSG_CTRUNC = 0x08
+export const NET_MSG_CMSG_CLOEXEC = 0x40000000
+export const NET_SO_PEERCRED = 17
+export const NET_FD_INCARNATION = 1
+/** The header after the address carries pairs of guest fd and slot incarnation. */
+export const NET_WORD_FDS = (NET_ADDR_BYTE_OFFSET + NET_ADDR_BYTES) / NET_WORD_BYTES
+export const NET_FD_WORDS = 2
+export const NET_WORD_REPLY_FDS = 23
 export const NET_MSG_PEEK = 1
 export const NET_MSG_WAITALL = 2
 export const NET_MSG_DONTWAIT = 0x40

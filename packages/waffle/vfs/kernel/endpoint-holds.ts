@@ -34,6 +34,8 @@ export interface TerminalBinding {
  */
 export type HeldPipeRing = PipeRingBinding & {
   readonly kind: typeof HeldEndpointKind.PIPE_RING
+  /** Foreign roots cannot enroll a receiving pid in the source registry. */
+  readonly kernelOwned?: boolean
   readonly direction: PipeDirection
   /** This hold's id, from the description id space (`allocateDescriptionId`). */
   readonly holdId: bigint
@@ -204,12 +206,15 @@ export class EndpointHolds<D extends HeldDescription> {
     }
   }
 
-  /** The process exited: its endpoints are revoked with it, so none is released here. */
-  forget(): void {
+  /** Revocation owns process rings. Transferred rings belong to the kernel and need explicit release. */
+  forget(track: (release: Promise<void>) => void): void {
     this.exited = true
-    const endpoints = Array.from(this.held.values())
+    for (const [description, endpoint] of this.held) {
+      if (endpoint.kind === HeldEndpointKind.PIPE_RING && endpoint.kernelOwned)
+        track(this.retire(description, endpoint))
+      else this.hooks.ended(endpoint.holdId)
+    }
     this.held.clear()
-    for (const endpoint of endpoints) this.hooks.ended(endpoint.holdId)
   }
 
   private reclaim(description: HeldDescription, endpoint: HeldEndpoint): void {

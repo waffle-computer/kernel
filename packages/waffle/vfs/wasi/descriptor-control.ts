@@ -362,9 +362,9 @@ export function createVfsDescriptorControl(
           kernelStatus: description.kernelStatus,
         }
       }),
-    closeSlot: (fd) => {
+    closeSlot: (fd, expected) => {
       try {
-        client.closeFdSync(fd)
+        client.closeFdSync(fd, expected)
         return true
       } catch (err) {
         if (err instanceof VfsErrnoError && err.errno === Errno.EBADF) return false

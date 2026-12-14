@@ -28,6 +28,11 @@ export interface ActiveProcessContext extends ProcessContextRef {
   readonly egress: NetworkEgress | undefined
 }
 
+export function contextRef(lane: AttachedLane): ProcessContextRef {
+  const { contextKey, contextIncarnation } = lane.activeContext
+  return { contextKey, contextIncarnation }
+}
+
 export interface ActiveOpControl {
   readonly seq: number
   cancelled: boolean
@@ -72,6 +77,7 @@ export interface AttachedLane {
 
 /** What the router lends a lane op: the endpoint table, the fs kernel and its descriptor claim. */
 export interface SocketOpServices {
+  readonly rights: import("./socket-rights.js").TransferLedger
   readonly sockets: KernelSocketTable
   readonly fs: SocketKernelBridge
   /** Pin the request's descriptor slot; refused once the lane is fenced or stopped serving. */

@@ -62,13 +62,13 @@ class UnchargedPipeMap extends Error {
 }
 
 /**
- * One root's kernel FIFO holder row: the registry it was enrolled in, captured when the root's
- * first FIFO pipe was made, since the root's registry lookup ends when the root retires.
+ * One root's kernel pipe holder row: the registry it was enrolled in, captured when the root's
+ * first pipe was mapped, since the root's registry lookup ends when the root retires.
  */
-interface FifoHolder {
+interface KernelPipeHolder {
   readonly registry: PipePublicationRegistry
-  /** The root's FIFO pipes the kernel still maps. */
-  readonly fifoPipes: Set<string>
+  /** The root's pipes the kernel still maps. */
+  readonly mappedPipes: Set<string>
   retired: boolean
   collected: boolean
 }
@@ -77,15 +77,15 @@ interface FifoHolder {
  * The pipes the fs kernel maps, as mappers of their roots' directories. A mapped pipe's shared
  * state includes its root directory's wake word and the root's growable pipe registry, so a
  * command root's refund, which waits for `MappedDirectories.unmapped`, waits for the kernel too.
- * FIFO pipes are made here for the kernel, under each root's kernel FIFO holder row, which stays
- * enrolled until the root retired and the kernel let go of its last FIFO pipe.
+ * A root's kernel pipe holder row covers FIFO pipes and queued or received pipe ends. It stays
+ * enrolled until the root retired and the kernel let go of its last mapped pipe.
  */
 export class KernelMappedPipes {
   private readonly pipes = new Map<string, { readonly directory: string; readonly token: object }>()
-  /** Each adopted root's holder row, from its first FIFO pipe until the root retires. */
-  private readonly holders = new Map<number, FifoHolder>()
-  /** The holder row each mapped FIFO pipe belongs to. */
-  private readonly fifoHolders = new Map<string, FifoHolder>()
+  /** Each adopted root's holder row, from its first mapped pipe until the root retires. */
+  private readonly holders = new Map<number, KernelPipeHolder>()
+  /** The holder row each mapped pipe belongs to. */
+  private readonly pipeHolders = new Map<string, KernelPipeHolder>()
 
   /**
    * `directoryOf`: an adopted root's process directory id. `registryFor`: an adopted root's pipe
@@ -111,22 +111,20 @@ export class KernelMappedPipes {
     if (!holder) return undefined
     const handle = make(holder.registry)
     this.mapped(handle.id, rootPid)
-    holder.fifoPipes.add(handle.id)
-    this.fifoHolders.set(handle.id, holder)
     return handle
   }
 
-  private enrol(rootPid: number): FifoHolder | undefined {
+  private enrol(rootPid: number): KernelPipeHolder | undefined {
     const registry = this.registryFor(rootPid)
     if (!registry) return undefined
     registry.registerProcess(KERNEL_FIFO_HOLDER_PID)
-    const holder = { registry, fifoPipes: new Set<string>(), retired: false, collected: false }
+    const holder = { registry, mappedPipes: new Set<string>(), retired: false, collected: false }
     this.holders.set(rootPid, holder)
     return holder
   }
 
   /**
-   * Root `rootPid` retired. Its holder row is collected now if the kernel maps none of its FIFO
+   * Root `rootPid` retired. Its holder row is collected now if the kernel maps none of its
    * pipes, and otherwise once it lets go of the last, so foreign openers keep the pipes.
    */
   rootRetired(rootPid: number): void {
@@ -134,11 +132,11 @@ export class KernelMappedPipes {
     if (!holder) return
     this.holders.delete(rootPid)
     holder.retired = true
-    if (holder.fifoPipes.size === 0) this.collectHolder(holder)
+    if (holder.mappedPipes.size === 0) this.collectHolder(holder)
   }
 
-  /** The only place a kernel FIFO holder row leaves its registry, at most once. */
-  private collectHolder(holder: FifoHolder): void {
+  /** The only place a kernel pipe holder row leaves its registry, at most once. */
+  private collectHolder(holder: KernelPipeHolder): void {
     if (holder.collected) return
     holder.collected = true
     holder.registry.collectProcess(KERNEL_FIFO_HOLDER_PID)
@@ -154,21 +152,29 @@ export class KernelMappedPipes {
     if (this.pipes.has(pipeId)) return
     const directory = rootPid === undefined ? undefined : this.directoryOf(rootPid)
     if (directory === undefined) throw new UnchargedPipeMap(pipeId, rootPid)
+    // An anonymous pipe may acquire a kernel-held reference via SCM_RIGHTS.
+    // Keep the registry row live until the last mapping, even across root exit.
+    const holder =
+      rootPid === undefined ? undefined : (this.holders.get(rootPid) ?? this.enrol(rootPid))
+    if (holder) {
+      holder.mappedPipes.add(pipeId)
+      this.pipeHolders.set(pipeId, holder)
+    }
     const token = {}
     this.pipes.set(pipeId, { directory, token })
     this.directories.mapped(directory, token)
   }
 
   /**
-   * The kernel let go of the pipe, or its stop was proven. A retired root's last FIFO pipe
+   * The kernel let go of the pipe, or its stop was proven. A retired root's last mapped pipe
    * collects the holder row first, so the registry is quiet before the directory's refund.
    */
   unmapped(pipeId: string): void {
-    const holder = this.fifoHolders.get(pipeId)
+    const holder = this.pipeHolders.get(pipeId)
     if (holder) {
-      this.fifoHolders.delete(pipeId)
-      holder.fifoPipes.delete(pipeId)
-      if (holder.retired && holder.fifoPipes.size === 0) this.collectHolder(holder)
+      this.pipeHolders.delete(pipeId)
+      holder.mappedPipes.delete(pipeId)
+      if (holder.retired && holder.mappedPipes.size === 0) this.collectHolder(holder)
     }
     const pipe = this.pipes.get(pipeId)
     if (!pipe) return

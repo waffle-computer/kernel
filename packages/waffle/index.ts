@@ -103,6 +103,11 @@ export type {
 } from "./browser/net/listeners.js"
 export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol.js"
 export type {
+  RuntimeLocalListener,
+  LocalSocketRequest,
+  LocalSocketEvent,
+} from "./browser/net/local-listener.js"
+export type {
   Runtime,
   RuntimeTerminal,
   OpenTerminalOptions,

@@ -1,3 +1,4 @@
+import { OpenAccess } from "../../core/open-access.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath } from "../bytes.js"
 import type { VfsEngine } from "../engine.js"
@@ -9,6 +10,7 @@ import type { VfsRootedFilesystem } from "../rooted.js"
 import {
   type ContextKey,
   PATH_MAX,
+  ROOT_CALLER,
   RootBinding,
   type CallerContext,
   type InodeId,
@@ -26,6 +28,7 @@ import {
   KernelRequestType,
   kernelRequestGuard,
   type KernelRequestOf,
+  type LocalBind,
   type PosixBoundSocketPath,
   type PosixSocketKey,
 } from "./protocol.js"
@@ -40,6 +43,7 @@ const SOCKET_SCOPE_REQUESTS = [
   KernelRequestType.SCOPE_CONNECT_SOCKET,
   KernelRequestType.SCOPE_UNBIND_SOCKET,
   KernelRequestType.CLOSE_SOCKET_SCOPE,
+  KernelRequestType.BIND_LOCAL_SOCKET,
   KernelRequestType.BIND_PROCESS_SOCKET_PATH,
   KernelRequestType.COMMIT_SOCKET_PATH,
   KernelRequestType.ROLLBACK_SOCKET_PATH,
@@ -328,6 +332,54 @@ export class SocketScopeRegistry {
     return { proc, rootIno: this.canonicalRootKey(root.mountId, root.rootIno) }
   }
 
+  private async withLocalLeaf<T>(
+    { directory, name, credentials }: LocalBind,
+    run: (leaf: Uint8Array, caller: CallerContext, ref: RetainedDirRef) => Promise<T>,
+  ): Promise<T> {
+    const dir = this.dirHandles.get(directory)
+    if (!dir) throw new VfsErrnoError(Errno.EBADF, "Directory lease released")
+    const leaf = validatePosixSocketPath(name)
+    if (leaf.includes(0x2f) || name === "." || name === "..")
+      throw new VfsErrnoError(Errno.EINVAL, "Expected a single filename")
+    const caller = { ...ROOT_CALLER, uid: credentials.uid, gid: credentials.gid }
+    const ref = { mountId: dir.mountId, dirIno: dir.ino }
+    dir.refs++
+    try {
+      return await run(leaf, caller, ref)
+    } finally {
+      await releaseDir(dir)
+    }
+  }
+
+  openTransferFile(options: LocalBind) {
+    return this.withLocalLeaf(options, (leaf, caller, ref) =>
+      this.engine.openPath(leaf, { access: OpenAccess.READ, noFollow: true }, caller, ref),
+    )
+  }
+
+  bindLocalSocket(options: LocalBind): Promise<PosixBoundSocketPath> {
+    return this.withLocalLeaf(options, async (leaf, caller, ref) => {
+      const { parentRoot } = await this.engine
+        .wasiOpsHost()
+        .openParentRoot(leaf, caller, ref, false)
+      try {
+        const created = await this.engine.createSocketNode(leaf, caller, ref, true)
+        const root = this.engine.rootMountIdentity()
+        const rollbackId = this.nextRollbackId++
+        this.posixBindings.set(rollbackId, { parentRoot, leaf, ino: created.ino })
+        return {
+          rollbackId,
+          rootIno: this.canonicalRootKey(root.mountId, root.rootIno),
+          mountKey: created.mountKey,
+          ino: Number(created.ino),
+        }
+      } catch (error) {
+        await parentRoot.close()
+        throw error
+      }
+    })
+  }
+
   async bindProcessSocketPath(
     contextKey: ContextKey,
     contextIncarnation: bigint,
@@ -532,12 +584,12 @@ export class SocketScopeRegistry {
       case KernelRequestType.CLOSE_SOCKET_SCOPE:
         await this.closeScope(req.scopeId)
         return { response: { id: req.id, ok: true } }
+      case KernelRequestType.BIND_LOCAL_SOCKET:
       case KernelRequestType.BIND_PROCESS_SOCKET_PATH: {
-        const result = await this.bindProcessSocketPath(
-          req.contextKey,
-          req.contextIncarnation,
-          req.path,
-        )
+        const result =
+          req.type === KernelRequestType.BIND_LOCAL_SOCKET
+            ? await this.bindLocalSocket(req.params)
+            : await this.bindProcessSocketPath(req.contextKey, req.contextIncarnation, req.path)
         return {
           response: { id: req.id, ok: true, result },
           settle: async (delivered) => {

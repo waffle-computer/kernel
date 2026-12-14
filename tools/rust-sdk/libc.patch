@@ -1161,7 +1161,7 @@ new file mode 100644
 index 0000000..e3c94d2
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,66 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -1178,6 +1178,12 @@ index 0000000..e3c94d2
 +    pub struct sockaddr_un {
 +        pub sun_family: sa_family_t,
 +        pub sun_path: [c_char; 108],
++    }
++
++    pub struct ucred {
++        pub pid: crate::pid_t,
++        pub uid: crate::uid_t,
++        pub gid: crate::gid_t,
 +    }
 +
 +    pub struct msghdr {

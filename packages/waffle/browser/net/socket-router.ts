@@ -1,5 +1,9 @@
 import { EAGAIN, ECANCELED, EINVAL } from "../../core/control/errno.js"
-import { readProcessContext, type ProcessContextRef } from "../../vfs/worker/protocol.js"
+import {
+  readProcessContext,
+  type LocalBind,
+  type ProcessContextRef,
+} from "../../vfs/worker/protocol.js"
 import {
   NET_LANE_HEADER_BYTES,
   NET_LANE_HEADER_WORDS,
@@ -39,6 +43,7 @@ import {
 } from "./socket-drop-fence.js"
 import { readRequestAddress, type LaneReply } from "./socket-router-datagram.js"
 import {
+  contextRef,
   isOpCancelled,
   writeReply,
   type ActiveOpControl,
@@ -58,6 +63,8 @@ import {
   opSocket,
   opSocketPair,
 } from "./socket-router-setup.js"
+import type { RuntimeLocalListener } from "./local-listener.js"
+import { TransferLedger } from "./socket-rights.js"
 import { opPeekNext, opRecv, opSend } from "./socket-router-stream.js"
 
 export {
@@ -89,6 +96,7 @@ export class KernelSocketRouter {
   private readonly freePinIndices: number[] = []
   private readonly lanes = new Map<number, AttachedLane>()
   private readonly lanesByImageKey = new Map<number, Set<AttachedLane>>()
+  private readonly listeners = new Set<Promise<RuntimeLocalListener>>()
   private nextLaneId = 1
   private nextOwnerToken = 1
   private disposed = false
@@ -101,6 +109,7 @@ export class KernelSocketRouter {
     drops: RouterDrops,
   ) {
     this.services = {
+      rights: new TransferLedger(options.fs),
       sockets: options.sockets,
       fs: options.fs,
       claim: (lane, requiredAccess) => this.claimSocket(lane, requiredAccess),
@@ -149,6 +158,31 @@ export class KernelSocketRouter {
       throw error
     }
     return new KernelSocketRouter(options, pinTableId, pinSab, drops)
+  }
+
+  async listenLocal({ directory, name, credentials }: LocalBind): Promise<RuntimeLocalListener> {
+    if (this.disposed) throw new Error("Socket router is disposed")
+    const options = { directory, name, credentials: { ...credentials } }
+    const opening = import("./local-listener.js").then(({ bindLocal }) =>
+      bindLocal(this.services, options),
+    )
+    this.listeners.add(opening)
+    const listener = await opening.catch((error) => {
+      this.listeners.delete(opening)
+      throw error
+    })
+    if (this.disposed) {
+      await listener.close()
+      throw new Error("Socket router is disposed")
+    }
+    return Object.freeze({
+      port: listener.port,
+      openFile: listener.openFile,
+      close: async () => {
+        await listener.close()
+        this.listeners.delete(opening)
+      },
+    })
   }
 
   get activeLaneCount(): number {
@@ -345,7 +379,12 @@ export class KernelSocketRouter {
     this.disposed = true
     this.drops.fence.stop()
     const detachAll = Array.from(this.lanes.keys(), (id) => this.detachWorker(id))
-    this.disposePromise = Promise.allSettled(detachAll).then(async () => {
+    const closing = Array.from(this.listeners, async (opening) => {
+      const listener = await opening.catch(() => undefined)
+      await listener?.close()
+    })
+    this.disposePromise = Promise.allSettled(detachAll.concat(closing)).then(async (results) => {
+      this.listeners.clear()
       this.drops.unsubscribe()
       const sab = this.pinSab
       this.pagePinWords = undefined
@@ -364,6 +403,8 @@ export class KernelSocketRouter {
         // fs-kernel Worker may still map the pin table: keep the 4 KiB charge until proven stop.
         this.services.fs.onKernelStopped(releaseOnce)
       }
+      await this.services.rights.drain()
+      for (const result of results) if (result.status === "rejected") throw result.reason
     })
     return this.disposePromise
   }
@@ -406,7 +447,14 @@ export class KernelSocketRouter {
     const opPromise = this.dispatchOp(lane, control)
       .then(
         (reply) => {
-          if (!lane.detached) writeReply(lane, reply, useLanePark)
+          if (!lane.detached) return writeReply(lane, reply, useLanePark)
+          if (reply.slots?.length)
+            return this.services.fs
+              .cancelReceivedFds({
+                context: contextRef(lane),
+                slots: reply.slots,
+              })
+              .catch(() => {})
         },
         (error) => {
           if (!lane.detached) writeReply(lane, doneReply(mapFsError(error)), useLanePark)
@@ -460,6 +508,7 @@ export class KernelSocketRouter {
         return opSetSockOpt(services, lane, arg0, arg1, payload)
       case NetOp.SEND:
         return opSend(services, lane, control, arg0, arg1, arg2, payload, undefined)
+      case NetOp.SENDMSG:
       case NetOp.SENDTO:
         return opSend(
           services,
@@ -472,6 +521,7 @@ export class KernelSocketRouter {
           readRequestAddress(lane.words),
         )
       case NetOp.RECV:
+      case NetOp.RECVMSG:
       case NetOp.RECVFROM:
         return opRecv(services, lane, control, arg0, arg1, arg2)
       case NetOp.SHUTDOWN:

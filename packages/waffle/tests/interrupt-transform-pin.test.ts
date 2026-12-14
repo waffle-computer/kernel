@@ -22,12 +22,12 @@ test("the persistent interrupt revision pins the exact admission implementation"
     { revision: INTERRUPT_REWRITER_REVISION, hashes },
     "Bump INTERRUPT_REWRITER_REVISION and update its pinned hashes after any rewriter or limits-decoder edit",
   ).toEqual({
-    revision: 41,
+    revision: 42,
     hashes: {
       "interrupt/rewriter-internal.ts":
-        "1b377bb9498c8db607ad05e5ef59f6deb0361b1b054388f907ac65eb0f11f777",
+        "0e36fbd66b66bc533825d2b1ab2372cf702609ad2c6915c10f8242ae2b40632e",
       "memory/limits.ts": "efe9b6b4f1d38b71b3399ef71ab2297d4e91c95ec6db7df514664ba4bc9ceb90",
-      "core/preview1-abi.ts": "b0fb2b1270c91274b902d902b649531bd0a228c56befcd753c3619925b6d4a03",
+      "core/preview1-abi.ts": "ef57fa6ef8557055d30f7bb692da24d134c29f04220054f7bd88e69e5e7a5a42",
       "core/interrupt-profile.ts":
         "e5644d0f8b9ee8b8ecba284d5bc451fd8f16cc38f1ff0e6a805bc21ee957a382",
       "memory/wasm-format.ts": "79eee0d18160e161c484e3062b45a0393979a1590baca12b680f0e7fe11f9467",

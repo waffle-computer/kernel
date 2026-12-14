@@ -6,6 +6,7 @@ import { SocketState } from "./net-constants.js"
 import {
   NET_DOMAIN_INET4,
   NET_DOMAIN_INET6,
+  NET_DOMAIN_UNIX,
   NET_SOCK_CLOEXEC,
   NET_SOCK_FLAGS_MASK,
   NET_SOCK_NONBLOCK,
@@ -20,7 +21,12 @@ import {
   mapFsError,
   type ReplySpec,
 } from "./socket-router-helpers.js"
-import { withClaim, type AttachedLane, type SocketOpServices } from "./socket-router-lane.js"
+import {
+  contextRef,
+  withClaim,
+  type AttachedLane,
+  type SocketOpServices,
+} from "./socket-router-lane.js"
 import { bindUnix } from "./socket-router-unix.js"
 
 export async function opSocket(
@@ -83,6 +89,9 @@ export async function opSocketPair(
   const [epA, epB] = created
   const ctx = lane.activeContext
   try {
+    const credentials = await fs.socketCredentials(contextRef(lane))
+    epA.peerCredentials = credentials
+    epB.peerCredentials = credentials
     const installed = await fs.installSocketFds({
       contextKey: ctx.contextKey,
       contextIncarnation: ctx.contextIncarnation,
@@ -145,8 +154,15 @@ export function opListen(
   lane: AttachedLane,
   backlog: number,
 ): Promise<ReplySpec> {
-  return withClaim(services, lane, SlotAccess.CONNECT, (claimed) => {
-    return doneReply(services.sockets.listen(claimed.endpoint, backlog))
+  return withClaim(services, lane, SlotAccess.CONNECT, async (claimed) => {
+    const ep = claimed.endpoint
+    const credentials =
+      ep.domain === NET_DOMAIN_UNIX
+        ? await services.fs.socketCredentials(contextRef(lane))
+        : undefined
+    const errno = services.sockets.listen(ep, backlog)
+    if (!errno && !ep.localCredentials) ep.localCredentials = credentials
+    return doneReply(errno)
   })
 }
 
