@@ -118,7 +118,11 @@ function encodeBTreePageWithCrc(
 }
 
 /** Decode and verify a 4 KiB CoW B+tree page against its parent reference CRC and incarnation. */
-function decodeBTreePage(page: Uint8Array, expected: PhysicalRef): BTreeNode {
+function decodeBTreePage(
+  page: Uint8Array,
+  expected: PhysicalRef,
+  validateKey?: (key: Uint8Array) => void,
+): BTreeNode {
   if (page.byteLength !== BLOCK_SIZE) {
     throw new CorruptDiskError("CORRUPT_DISK", "B+tree page is not 4 KiB")
   }
@@ -142,7 +146,7 @@ function decodeBTreePage(page: Uint8Array, expected: PhysicalRef): BTreeNode {
   if (usedEnd < NODE_HEADER_BYTES || usedEnd > NODE_CRC_OFFSET) {
     throw new CorruptDiskError("CORRUPT_DISK", "B+tree page length out of bounds")
   }
-  if (kind === KIND_LEAF) return decodeLeafBody(page, view, count, usedEnd)
+  if (kind === KIND_LEAF) return decodeLeafBody(page, view, count, usedEnd, validateKey)
   if (kind === KIND_INTERNAL) return decodeInternalBody(page, view, level, count, usedEnd)
   throw new CorruptDiskError("CORRUPT_DISK", `Unknown B+tree node kind: ${kind}`)
 }
@@ -152,6 +156,7 @@ function decodeLeafBody(
   view: DataView,
   count: number,
   usedEnd: number,
+  validateKey?: (key: Uint8Array) => void,
 ): LeafNode {
   const entries: BTreeEntry[] = []
   let pos = NODE_HEADER_BYTES
@@ -165,6 +170,7 @@ function decodeLeafBody(
     }
     const key = page.slice(pos, pos + kLen)
     pos += kLen
+    if (validateKey) validateKey(key)
     const value = page.slice(pos, pos + vLen)
     pos += vLen
     entries.push({ key, value })
@@ -267,6 +273,7 @@ export class CowBTree {
   private readonly maxCachedPages: number
 
   private readonly borrowFrom: CowBTree | undefined
+  private readonly validateKey: ((key: Uint8Array) => void) | undefined
 
   /**
    * `borrowFrom` names a live tree whose cached decoded nodes this read-only tree may share when
@@ -274,10 +281,15 @@ export class CowBTree {
    */
   constructor(
     private readonly storage: BTreeStorage,
-    options: { readonly maxCachedPages?: number; readonly borrowFrom?: CowBTree } = {},
+    options: {
+      readonly maxCachedPages?: number
+      readonly borrowFrom?: CowBTree
+      readonly validateKey?: (key: Uint8Array) => void
+    } = {},
   ) {
     this.maxCachedPages = Math.max(16, options.maxCachedPages ?? 512)
     this.borrowFrom = options.borrowFrom
+    this.validateKey = options.validateKey
   }
 
   /** The cached node decoded from exactly `ref`, without touching LRU order. */
@@ -965,7 +977,7 @@ export class CowBTree {
 
   private async loadNodeFromStorage(ref: PhysicalRef): Promise<BTreeNode> {
     const page = await this.storage.readNode(ref)
-    const decoded = decodeBTreePage(page, ref)
+    const decoded = decodeBTreePage(page, ref, this.validateKey)
     this.cacheNode(ref, decoded)
     return decoded
   }
@@ -974,7 +986,7 @@ export class CowBTree {
     const page = this.storage.readNodeDirect
       ? await this.storage.readNodeDirect(ref)
       : await this.storage.readNode(ref)
-    return decodeBTreePage(page, ref)
+    return decodeBTreePage(page, ref, this.validateKey)
   }
 
   private writeNode(node: BTreeNode, reusePbn?: bigint): PhysicalRef | Promise<PhysicalRef> {

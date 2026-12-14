@@ -555,7 +555,7 @@ export async function sweepRecoveryTrees(
       remainingOrphans++
       continue
     }
-    const orphanIno = decodeU64Key(entry.key)
+    const orphanIno = decodeU64Key(entry.key, KeyTag.ORPHAN)
     const rawInode = await btree.get(roots.inodes, encodeU64Key(KeyTag.INODE, orphanIno))
     if (!rawInode || decodeInode(rawInode).nlink === 0n) {
       await deleteInodeAndBlocks(orphanIno)

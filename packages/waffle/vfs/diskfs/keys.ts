@@ -40,9 +40,9 @@ export function encodeU64Key(tag: number, id: bigint): Uint8Array {
   return out
 }
 
-export function decodeU64Key(key: ReadonlyBytes): bigint {
-  if (key.byteLength !== U64_KEY_BYTES) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid u64 key length")
+export function decodeU64Key(key: ReadonlyBytes, expectedTag: number): bigint {
+  if (key.byteLength !== U64_KEY_BYTES || key[0] !== expectedTag) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Invalid u64 key")
   }
   return readU64BE(key, ID_OFFSET)
 }
@@ -146,6 +146,60 @@ export function encodeBytesKey(tag: number, payload: Uint8Array): Uint8Array {
   new DataView(out.buffer).setUint32(BYTES_LENGTH_OFFSET, payload.byteLength, false)
   out.set(payload, BYTES_PAYLOAD_OFFSET)
   return out
+}
+
+export function validateDiskfsKey(key: ReadonlyBytes): void {
+  if (key.byteLength === 0) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Empty DiskFS key")
+  }
+  const tag = key[0]!
+  switch (tag) {
+    case KeyTag.INODE:
+    case KeyTag.ORPHAN:
+    case KeyTag.STAGE:
+    case KeyTag.RETIRING_TREE:
+    case KeyTag.EXTENT:
+    case KeyTag.FREE_INTERVAL:
+    case KeyTag.RESERVED_INTERVAL:
+      if (key.byteLength !== U64_KEY_BYTES) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid u64 DiskFS key length")
+      }
+      return
+    case KeyTag.FILE_BLOCK:
+      if (key.byteLength !== BLOCK_KEY_BYTES) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid file block DiskFS key length")
+      }
+      return
+    case KeyTag.DIR_ENTRY: {
+      if (
+        key.byteLength < DIR_NAME_OFFSET ||
+        DIR_NAME_OFFSET + readU32BE(key, DIR_NAME_LENGTH_OFFSET) !== key.byteLength
+      ) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid directory entry DiskFS key length")
+      }
+      return
+    }
+    case KeyTag.REVERSE_LINK: {
+      if (
+        key.byteLength < LINK_NAME_OFFSET ||
+        LINK_NAME_OFFSET + readU32BE(key, LINK_NAME_LENGTH_OFFSET) !== key.byteLength
+      ) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid reverse link DiskFS key length")
+      }
+      return
+    }
+    case KeyTag.RECEIPT: {
+      if (
+        key.byteLength < BYTES_PAYLOAD_OFFSET ||
+        BYTES_PAYLOAD_OFFSET + readU32BE(key, BYTES_LENGTH_OFFSET) !== key.byteLength
+      ) {
+        throw new CorruptDiskError("CORRUPT_DISK", "Invalid receipt DiskFS key length")
+      }
+      return
+    }
+    default:
+      throw new CorruptDiskError("CORRUPT_DISK", `Unknown DiskFS key tag: ${key[0]}`)
+  }
 }
 
 export function hasKeyPrefix(key: Uint8Array, prefix: Uint8Array): boolean {

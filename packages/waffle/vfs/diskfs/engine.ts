@@ -69,7 +69,7 @@ import {
 } from "./gc.js"
 import { ReadEpochs, type GcPacerOptions } from "./gc-pacer.js"
 import { DiskfsGcSchedule, type DiskfsGcScheduleHost } from "./gc-schedule.js"
-import { KeyTag, encodeDirEntryKey, encodeU64Key } from "./keys.js"
+import { KeyTag, encodeDirEntryKey, encodeU64Key, validateDiskfsKey } from "./keys.js"
 import { DiskInodeCache } from "./inode-cache.js"
 import { DiskReadView } from "./read-view.js"
 import { applyDiskfsMutation, type DiskfsMutationHost } from "./mutations.js"
@@ -283,6 +283,7 @@ export class DiskfsDriver implements FilesystemDriver {
     }
     this.btree = new CowBTree(storage, {
       maxCachedPages: options.nodeCacheLimit ?? DEFAULT_NODE_CACHE_LIMIT,
+      validateKey: validateDiskfsKey,
     })
     this.view = new DiskReadView(this.btree, this.reads, this.inodeCache, () => this.roots)
     this.committed = this.captureSnapshot()
