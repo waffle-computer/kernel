@@ -27,7 +27,7 @@ import {
   WasmValType,
 } from "../packages/waffle/memory/wasm-format.ts"
 import { guestModule } from "../packages/waffle/tests/threads-guest-module.ts"
-import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
+import { cappedWasiFixture } from "./wasi-artifact-fixture.ts"
 import {
   loadWafflifyPreparation,
   stagedProgramFiles,
@@ -429,7 +429,7 @@ test("staging runs the CLI where Cargo built it under a custom CARGO_TARGET_DIR"
     const script = `const { wafflifyExecutable, wafflifyPreparation } = await import(${JSON.stringify(
       new URL("./program-wafflify.ts", import.meta.url).href,
     )}); const { cappedWasiFixture } = await import(${JSON.stringify(
-      new URL("../packages/python/scripts/wasi-artifact-fixture.ts", import.meta.url).href,
+      new URL("./wasi-artifact-fixture.ts", import.meta.url).href,
     )}); wafflifyPreparation.prepare(cappedWasiFixture); console.log(wafflifyExecutable());`
     // Build instead of using a prebuilt CLI, so Cargo's own target directory is exercised.
     const inherited = Object.fromEntries(
@@ -523,12 +523,19 @@ function nodeStaticGraph(entries: readonly string[]): { files: string[]; unresol
   return { files: Array.from(seen), unresolved }
 }
 
-test("every script the families run under Node loads there", () => {
-  const entries = nodeRunFiles()
-  assert.ok(
-    entries.some((entry) => entry.endsWith("packages/coreutils/scripts/checksum-artifact.test.ts")),
-    "the scan must find the family scripts Node runs",
+const NODE_TOOL_ENTRIES = [
+  "tools/program-build-tools.ts",
+  "tools/program-derivation.ts",
+  "tools/program-optimize.ts",
+  "tools/program-wafflify.ts",
+  "tools/program-wasi-command.ts",
+] as const
+
+test("every Node-executed tool and package script loads with erasable TypeScript", () => {
+  const entries = Array.from(
+    new Set(NODE_TOOL_ENTRIES.map((file) => resolve(repository, file)).concat(nodeRunFiles())),
   )
+  assert.ok(entries.length >= NODE_TOOL_ENTRIES.length, "the scan must cover Node tool entries")
   const { files, unresolved } = nodeStaticGraph(entries)
   assert.deepEqual(unresolved, [], "a script Node runs statically imports a path it cannot resolve")
   // Node strips types without transforming them, so every module it loads must be erasable.

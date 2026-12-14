@@ -1,6 +1,25 @@
 // Exact function imports of the final links. Entries with the same import set share a row.
 // Names within a namespace are sorted so import numbering can change under optimization.
-const contracts: readonly [readonly string[], Readonly<Record<string, string>>][] = [
+export type LinkedImportContract = readonly [readonly string[], Readonly<Record<string, string>>]
+
+export function buildLinkedImports(
+  entries: readonly LinkedImportContract[],
+): Map<string, readonly string[]> {
+  const result = new Map<string, readonly string[]>()
+  for (const [names, namespaces] of entries) {
+    const imports = Object.entries(namespaces).flatMap(([namespace, fields]) =>
+      fields.split(" ").map((field) => namespace + "." + field),
+    )
+    imports.sort()
+    for (const name of names) {
+      if (result.has(name)) throw new Error("duplicate import contract for " + name)
+      result.set(name, imports)
+    }
+  }
+  return result
+}
+
+const kernelContracts: readonly LinkedImportContract[] = [
   [
     ["patched", "patched-start", "stock", "stock-start"],
     {
@@ -372,7 +391,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-fork-self"],
     {
-      runtime_fs: "chdir cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "chdir cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_filestat_ext path_open_mode",
       runtime_proc:
         "fd_cloexec fd_dup fork_begin fork_exit fork_restore parent_process_id process_id signal waitid",
       wasi_snapshot_preview1:
@@ -419,7 +439,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-device-plain"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc:
         "exec fd_cloexec fd_dup job_of poll release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -429,7 +450,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-device"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc:
         "fd_cloexec fd_dup job_of poll release_start_status signal spawn start_status waitid",
       wasi: "thread-spawn",
@@ -465,7 +487,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-pipe-fstat"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_mkfifo path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_mkfifo path_open_mode",
       runtime_proc:
         "clock_nanosleep fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -475,7 +498,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-descriptor-io"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_create_directory_mode path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_create_directory_mode path_open_mode",
       runtime_proc: "fd_cloexec fd_dup pipe2 signal",
       wasi_snapshot_preview1:
         "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_renumber fd_seek fd_write path_create_directory path_open poll_oneoff proc_exit",
@@ -580,6 +604,9 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_pwrite fd_read fd_seek fd_write path_create_directory path_filestat_get path_open path_remove_directory path_rename path_unlink_file proc_exit random_get",
     },
   ],
+]
+
+const programContracts: readonly LinkedImportContract[] = [
   [
     ["tar-libarchive-c/tar"],
     {
@@ -604,7 +631,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["grep-freebsd-c/grep"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_filestat_get path_open proc_exit",
@@ -622,7 +650,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["diffutils-gnu-c/diff"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "claim_signal fd_cloexec fd_dup signal signal_mask",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_tell fd_write path_filestat_get path_open path_readlink proc_exit",
@@ -631,7 +660,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["diffutils-gnu-c/cmp"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_tell fd_write path_filestat_get path_open proc_exit",
@@ -792,7 +822,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["coreutils-clear-ncurses-c/clear"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd nprocessors path_access path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_get_seals getcwd nprocessors path_access path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal sigsuspend tty_ioctl",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_filestat_get path_open poll_oneoff proc_exit",
@@ -829,7 +860,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["ripgrep-rust/rg"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_filestat_ext path_open_mode",
       runtime_proc: "clock_nanosleep fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_filestat_get path_open path_readlink poll_oneoff proc_exit random_get sched_yield",
@@ -838,7 +870,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["ripgrep-threads-rust/rg"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_filestat_ext path_open_mode",
       runtime_proc: "clock_nanosleep fd_cloexec fd_dup signal",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
@@ -848,7 +881,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["jq-upstream-c/jq"],
     {
-      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
+      runtime_fs:
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_filestat_get path_open path_readlink proc_exit random_get",
@@ -869,14 +903,9 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   ],
 ]
 
-export const linkedImports = new Map<string, readonly string[]>()
-for (const [names, namespaces] of contracts) {
-  const imports = Object.entries(namespaces).flatMap(([namespace, fields]) =>
-    fields.split(" ").map((field) => namespace + "." + field),
-  )
-  imports.sort()
-  for (const name of names) {
-    if (linkedImports.has(name)) throw new Error("duplicate import contract for " + name)
-    linkedImports.set(name, imports)
-  }
-}
+export const kernelLinkedImports: ReadonlyMap<string, readonly string[]> =
+  buildLinkedImports(kernelContracts)
+
+export const linkedImports: ReadonlyMap<string, readonly string[]> = buildLinkedImports(
+  kernelContracts.concat(programContracts),
+)

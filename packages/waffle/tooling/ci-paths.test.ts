@@ -39,6 +39,7 @@ const workflow = record(
 const jobs = record(workflow.jobs)
 const core = record(jobs.core)
 const programsJob = record(jobs.programs)
+const programSmokeJob = record(jobs["program-smoke"])
 const browserParallelJob = record(jobs["browser-parallel"])
 const browserWebkitJob = record(jobs["browser-webkit"])
 const gate = record(jobs.gate)
@@ -50,6 +51,7 @@ const packageTestsStepName = "Run package tests"
 if (!Array.isArray(sharedArtifacts.steps)) throw new Error("expected artifacts steps")
 if (!Array.isArray(core.steps)) throw new Error("expected core steps")
 if (!Array.isArray(programsJob.steps)) throw new Error("expected programs steps")
+if (!Array.isArray(programSmokeJob.steps)) throw new Error("expected program-smoke steps")
 if (!Array.isArray(browserParallelJob.steps)) throw new Error("expected browser-parallel steps")
 if (!Array.isArray(browserWebkitJob.steps)) throw new Error("expected browser-webkit steps")
 if (!Array.isArray(relayServer.steps)) throw new Error("expected relay-server steps")
@@ -59,6 +61,7 @@ if (!Array.isArray(publishReport.steps)) throw new Error("expected publish-repor
 const artifactSteps = sharedArtifacts.steps.map(record)
 const coreSteps = core.steps.map(record)
 const programsSteps = programsJob.steps.map(record)
+const programSmokeSteps = programSmokeJob.steps.map(record)
 const browserParallelSteps = browserParallelJob.steps.map(record)
 const browserWebkitSteps = browserWebkitJob.steps.map(record)
 const serverSteps = relayServer.steps.map(record)
@@ -101,6 +104,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     "artifacts",
     "core",
     "programs",
+    "program-smoke",
     "browser-parallel",
     "browser-webkit",
     "relay-server",
@@ -112,6 +116,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     sharedArtifacts,
     core,
     programsJob,
+    programSmokeJob,
     browserParallelJob,
     browserWebkitJob,
     relayServer,
@@ -123,6 +128,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   expect(sharedArtifacts.needs).toBeUndefined()
   expect(core.needs).toBe("artifacts")
   expect(programsJob.needs).toBe("artifacts")
+  expect(programSmokeJob.needs).toBe("artifacts")
   expect(browserParallelJob.needs).toBe("artifacts")
   expect(browserWebkitJob.needs).toBe("artifacts")
   expect(relayServer.needs).toBe("artifacts")
@@ -132,6 +138,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     "artifacts",
     "core",
     "programs",
+    "program-smoke",
     "browser-parallel",
     "browser-webkit",
     "relay-server",
@@ -142,6 +149,9 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   expect(sharedArtifacts.if).toBe(readyGuard)
   expect(core.if).toBe(readyGuard)
   expect(programsJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.any_program == 'true'`)
+  expect(programSmokeJob.if).toBe(
+    `(${readyGuard}) && needs.artifacts.outputs.program_sdk == 'true'`,
+  )
   expect(browserParallelJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.browser == 'true'`)
   expect(browserWebkitJob.if).toBe(
     `(${readyGuard}) && (needs.artifacts.outputs.libc_or_browser == 'true' || needs.artifacts.outputs.python_browser == 'true')`,
@@ -198,6 +208,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
         SELECTION_VALID: "true",
         CORE: "success",
         PROGRAMS: "success",
+        PROGRAM_SMOKE: "success",
         BROWSER_PARALLEL: "success",
         BROWSER_WEBKIT: "success",
         RELAY_SERVER: "success",
@@ -208,6 +219,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     }).exitCode
   const allSkippedJobs = {
     PROGRAMS: "skipped",
+    PROGRAM_SMOKE: "skipped",
     BROWSER_PARALLEL: "skipped",
     BROWSER_WEBKIT: "skipped",
     RELAY_SERVER: "skipped",
@@ -226,9 +238,9 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     NEED_WASI_LIBC: "true",
   }
   expect(runGate(jqOnly, allFalseFlags)).toBe(0)
-  const sdkOnly = { ...jqOnly, JQ: "false", PROGRAM_SDK: "true" }
+  const sdkOnly = { ...allSkippedJobs, PROGRAM_SMOKE: "success", PROGRAM_SDK: "true" }
   expect(runGate(sdkOnly, allFalseFlags)).toBe(0)
-  expect(runGate({ ...sdkOnly, NEED_WASI_LIBC: "false" }, allFalseFlags)).toBe(1)
+  expect(runGate({ ...sdkOnly, PROGRAM_SMOKE: "skipped" }, allFalseFlags)).toBe(1)
   expect(
     runGate(
       {
@@ -1600,25 +1612,20 @@ function selectChanges(...changes: string[]) {
   return runCentralSelect(env)
 }
 
-test("SDK-only edits run the installed C build without selecting family suites", () => {
+test("SDK-only edits run program-smoke without selecting family suites", () => {
   const smoke = "packages/waffle/tooling/libc/program-sdk-smoke.ts"
   for (const path of [
     smoke,
     "packages/waffle/tooling/fixtures/program-sdk-consumer.ts",
+    "tools/program-release-smoke.ts",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",
     "tools/cargo-about.ts",
   ]) {
     const flags = selectChanges(path)
+    expect(flags.program_sdk, path + " program_sdk").toBe("true")
     for (const key of [
-      "program_sdk",
       "any_program",
-      "need_wasi_sdk",
-      "need_optimizer",
-      "need_wasi_libc",
-    ])
-      expect(flags[key], path + " " + key).toBe("true")
-    for (const key of [
       "programs",
       "family_acceptance",
       "coreutils",
@@ -1632,6 +1639,9 @@ test("SDK-only edits run the installed C build without selecting family suites",
       "tar",
       "git_wasi",
       "python_browser",
+      "need_wasi_sdk",
+      "need_optimizer",
+      "need_wasi_libc",
       "need_rust_wasip1",
     ])
       expect(flags[key], path + " " + key).toBe("false")
@@ -1644,18 +1654,21 @@ test("SDK-only edits run the installed C build without selecting family suites",
     "tools/program-wasi-command.ts",
     "tools/program-optimize.ts",
     "tools/program-build-tools.ts",
+    "tools/program-release-smoke.ts",
     "packages/waffle/scripts/wasi-libc.json",
     "crates/wafflify-cli/src/main.rs",
     ".github/actions/wafflify-cli/action.yml",
     ".github/actions/program-optimizer/action.yml",
   ])
     expect(selected("program_sdk", path), path).toBe(true)
-  const check = programsSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
-  expect(check?.if).toBe("needs.artifacts.outputs.program_sdk == 'true'")
+  const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
+  expect(check).toBeDefined()
   expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
-  const cli = programsSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
+  const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
+  expect(liveSmoke).toBeDefined()
+  const cli = programSmokeSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
   expect(cli).toBeGreaterThan(0)
-  expect(programsSteps.indexOf(record(check))).toBeGreaterThan(cli)
+  expect(programSmokeSteps.indexOf(record(check))).toBeGreaterThan(cli)
 })
 
 test("Wafflify verifies the musl archive when its build or license inputs change", () => {
@@ -3203,6 +3216,7 @@ test("CI keeps reporting advisory, scopes report artifacts per attempt, and keep
     "artifacts",
     "core",
     "programs",
+    "program-smoke",
     "browser-parallel",
     "browser-webkit",
     "relay-server",
