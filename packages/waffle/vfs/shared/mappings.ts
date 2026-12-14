@@ -39,6 +39,7 @@ interface ProducerMemoryState {
   readonly activeIds: Set<number>
   readonly supersededIds: Set<number>
   retiring: boolean
+  pendingOps: number
   chain: Promise<void>
 }
 
@@ -182,70 +183,50 @@ export class SharedMappingManager {
     if (!driver) {
       throw new VfsErrnoError(Errno.ENOTSUP, "MAP_SHARED requires a tmpfs or memfd regular file")
     }
-    return this.runProducerSerialized(contextKey, () =>
-      this.attachSerialized(contextKey, driver, file, addr, length),
+    return this.runProducerSerialized(contextKey, (producer) =>
+      this.attachSerialized(contextKey, producer, driver, file, addr, length),
     )
   }
 
   private async attachSerialized(
     contextKey: ContextKey,
+    producer: ProducerMemoryState,
     driver: TmpfsDriver,
     file: VfsOpenFile,
     addr: number,
     length: number,
   ): Promise<number> {
-    const producer = this.ensureProducer(contextKey)
     if (producer.retiring) {
       throw new VfsErrnoError(Errno.ECANCELED, "Producer process is retiring")
     }
-    try {
-      const memory = await this.ensureProducerMemory(contextKey, producer)
-      const view = new Uint8Array(memory.buffer)
-      if (addr + length > view.byteLength) {
-        throw new VfsErrnoError(Errno.EINVAL, "Shared mapping range exceeds guest linear memory")
-      }
-      const inspected = inspectAttachTarget(driver, file.inode)
-      const existing = asManagedMapping(inspected.activeMapping)
-      assertNoAddressOverlap(this.activeById, producer.activeIds, addr, length, existing?.id)
-      if (!existing) {
-        return await this.attachFresh(
-          contextKey,
-          producer,
-          file.mountId,
-          file.inode,
-          addr,
-          length,
-          view,
-        )
-      }
-      return await this.copyOnGrow(contextKey, producer, driver, file.inode, existing, addr, length)
-    } catch (error) {
-      this.maybeDropProducerMemory(contextKey, producer)
-      throw error
+    const memory = await this.ensureProducerMemory(contextKey, producer)
+    const view = new Uint8Array(memory.buffer)
+    if (addr + length > view.byteLength) {
+      throw new VfsErrnoError(Errno.EINVAL, "Shared mapping range exceeds guest linear memory")
     }
+    const inspected = inspectAttachTarget(driver, file.inode)
+    const existing = asManagedMapping(inspected.activeMapping)
+    assertNoAddressOverlap(this.activeById, producer.activeIds, addr, length, existing?.id)
+    if (!existing) {
+      return this.attachFresh(contextKey, producer, file.mountId, file.inode, addr, length, view)
+    }
+    return this.copyOnGrow(contextKey, producer, driver, file.inode, existing, addr, length)
   }
 
   /** Detach a `mappingId` (retiring superseded handles silently or copying out active bytes). */
   async detach(contextKey: ContextKey, mappingId: number): Promise<void> {
-    return this.runProducerSerialized(contextKey, async () => {
-      const producer = this.producers.get(contextKey)
-      if (!producer) throw new VfsErrnoError(Errno.EINVAL, "Unknown shared mapping id")
+    return this.runProducerSerialized(contextKey, async (producer) => {
       const supersededBy = this.supersededOwner.get(mappingId)
       if (supersededBy === contextKey) {
         this.supersededOwner.delete(mappingId)
         producer.supersededIds.delete(mappingId)
-        this.maybeDropProducerMemory(contextKey, producer)
         return
       }
       const mapping = this.activeById.get(mappingId)
       if (!mapping || mapping.producer !== contextKey) {
         throw new VfsErrnoError(Errno.EINVAL, "Unknown shared mapping id")
       }
-      try {
-        await this.detachActiveMapping(producer, mapping)
-      } finally {
-        this.maybeDropProducerMemory(contextKey, producer)
-      }
+      await this.detachActiveMapping(producer, mapping)
     })
   }
 
@@ -257,13 +238,12 @@ export class SharedMappingManager {
     const existing = this.producers.get(contextKey)
     if (!existing) return
     existing.retiring = true
-    await this.runProducerSerialized(contextKey, () => this.retireProducerSerialized(contextKey))
+    await this.runProducerSerialized(contextKey, (producer) =>
+      this.retireProducerSerialized(producer),
+    )
   }
 
-  private async retireProducerSerialized(contextKey: ContextKey): Promise<void> {
-    const producer = this.producers.get(contextKey)
-    if (!producer) return
-    producer.retiring = true
+  private async retireProducerSerialized(producer: ProducerMemoryState): Promise<void> {
     try {
       await this.detachAllActiveMappings(producer)
     } finally {
@@ -271,8 +251,6 @@ export class SharedMappingManager {
         this.supersededOwner.delete(id)
       }
       producer.supersededIds.clear()
-      this.dropProducerMemory(contextKey, producer)
-      this.producers.delete(contextKey)
     }
   }
 
@@ -497,11 +475,22 @@ export class SharedMappingManager {
     return attached.memory
   }
 
-  private maybeDropProducerMemory(contextKey: ContextKey, producer: ProducerMemoryState): void {
-    if (producer.activeIds.size > 0) return
-    this.dropProducerMemory(contextKey, producer)
-    if (producer.supersededIds.size === 0 && !producer.retiring) {
-      this.producers.delete(contextKey)
+  private finishProducerOperation(contextKey: ContextKey, producer: ProducerMemoryState): void {
+    try {
+      // The page needs its receipt at the last unmap, even if another attach is queued.
+      if (producer.activeIds.size === 0) this.dropProducerMemory(contextKey, producer)
+    } finally {
+      producer.pendingOps--
+      // Keep the retirement fence for every operation admitted on this chain.
+      if (producer.pendingOps === 0) producer.retiring = false
+      if (
+        producer.pendingOps === 0 &&
+        producer.activeIds.size === 0 &&
+        producer.supersededIds.size === 0 &&
+        !producer.retiring
+      ) {
+        this.producers.delete(contextKey)
+      }
     }
   }
 
@@ -522,6 +511,7 @@ export class SharedMappingManager {
         activeIds: new Set(),
         supersededIds: new Set(),
         retiring: false,
+        pendingOps: 0,
         chain: Promise.resolve(),
       }
       this.producers.set(contextKey, state)
@@ -529,9 +519,19 @@ export class SharedMappingManager {
     return state
   }
 
-  private runProducerSerialized<T>(contextKey: ContextKey, fn: () => Promise<T>): Promise<T> {
+  private runProducerSerialized<T>(
+    contextKey: ContextKey,
+    fn: (producer: ProducerMemoryState) => Promise<T>,
+  ): Promise<T> {
     const state = this.ensureProducer(contextKey)
-    const next = state.chain.then(fn, fn)
+    state.pendingOps++
+    const next = state.chain.then(async () => {
+      try {
+        return await fn(state)
+      } finally {
+        this.finishProducerOperation(contextKey, state)
+      }
+    })
     state.chain = next.then(
       () => undefined,
       () => undefined,
