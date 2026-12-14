@@ -115,6 +115,7 @@ export type {
   DisplayShmFrame,
   DisplayRect,
   DisplayPackedRect,
+  PreparedReceipt,
   RuntimeOptions,
   RuntimeNetwork,
   RuntimeNetworkHelper,

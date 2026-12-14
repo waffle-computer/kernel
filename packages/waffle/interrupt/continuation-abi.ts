@@ -1,10 +1,11 @@
+import { CONTINUATION_PROFILE } from "../core/wasi/prepared-receipt.js"
 import { WasmForkImport, WasmImportModule } from "../memory/wasm-format.js"
 
 /** The continuation contract printed by `wafflify abi --json`. Its revision is independent
  * of the tool revision in a prepared program's receipt. */
 export const ContinuationAbi = Object.freeze({
   abi_revision: 1,
-  fork_profile: "continuation",
+  fork_profile: CONTINUATION_PROFILE,
   imports: Object.freeze({
     intrinsic_module: "wafflify",
     suspend: "suspend",

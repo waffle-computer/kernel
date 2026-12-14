@@ -10,7 +10,9 @@ import {
   ExecutableRegistry,
   ExecutionKind,
 } from "../proc/registry.js"
-import { compileLeasedWasm } from "../runtime/program-definition.js"
+import { InterruptProfile } from "../core/interrupt-profile.js"
+import { loadWafflify } from "../interrupt/wafflify.js"
+import { compileLeasedWasm, snapshotPreparedReceipts } from "../runtime/program-definition.js"
 import { exportWorkspaceArchive } from "../vfs/archive/export.js"
 import { replaceWholeFileIfMatches } from "../vfs/worker/conditional-write.js"
 import { VfsEngine } from "../vfs/engine.js"
@@ -168,7 +170,11 @@ const PROGRAM = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
  * A registry that execs raw Wasm from `engine` the way the runtime does, errors included.
  * `onLeaseRelease` runs as each lease is released, after its attempt has settled.
  */
-function execRegistry(engine: VfsEngine, onLeaseRelease: () => void = () => undefined) {
+function execRegistry(
+  engine: VfsEngine,
+  onLeaseRelease: () => void = () => undefined,
+  receipts?: ReturnType<typeof snapshotPreparedReceipts>,
+) {
   const wasiError = (err: unknown) => {
     if (isVfsErrnoError(err)) return new FilesystemError(wasiErrnoFromError(err), err.message)
     return err
@@ -200,7 +206,7 @@ function execRegistry(engine: VfsEngine, onLeaseRelease: () => void = () => unde
       )
     },
     probe: async () => undefined,
-    compileRawWasm: (lease) => compileLeasedWasm(lease, () => {}),
+    compileRawWasm: (lease) => compileLeasedWasm(lease, () => {}, undefined, receipts),
   })
 }
 
@@ -216,6 +222,23 @@ test("exec looks up and captures once more after a stale read, then fails with E
   driver.staleReads = 2
   const failure = await registry.prepare("/prog.wasm").catch((err: unknown) => err)
   expect(failure).toMatchObject({ errno: WASI_ESTALE })
+  await root.close()
+})
+
+test("a stale prepared image retries its leased read and releases both captures", async () => {
+  const { driver, engine, root } = await mountStale()
+  const prepare = await loadWafflify()
+  const { bytes, receipt } = prepare(PROGRAM, InterruptProfile.Ordinary)
+  const file = await root.open("prog", { access: "write", create: true, mode: 0o755 })
+  await file.write(bytes)
+  await file.close()
+  const registry = execRegistry(engine, undefined, snapshotPreparedReceipts([receipt]))
+  driver.freshReads = 1
+  driver.staleReads = 1
+  const before = driver.releases
+  const result = await registry.prepare("/prog")
+  expect(result.kind).toBe("module")
+  expect(driver.releases - before).toBe(2)
   await root.close()
 })
 
