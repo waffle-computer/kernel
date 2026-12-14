@@ -1,7 +1,8 @@
 # Present pixels and WebGPU frames
 
 The page assigns canvases to Waffle. One display Worker presents software
-buffers with WebGL2 and replays guest WebGPU commands. The application or OS
+buffers and replays guest WebGPU commands. It uses WebGL2 for software frames
+and falls back to Canvas 2D when WebGL2 is unavailable. The application or OS
 compositor decides window placement, input routing and when to publish a frame.
 A [Wayland client](../sdk/wayland.md) still needs a compositor.
 
