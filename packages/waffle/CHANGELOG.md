@@ -1,5 +1,15 @@
 # @waffle-os/runtime
 
+## 0.0.181
+
+### Patch Changes
+
+- 920444c: Build and verify Wasm programs from an installed runtime with `@waffle-os/runtime/tooling`. Recipes can use an external Wafflify compiler, stage JSON metadata without TypeScript references, and run guests under Node with a fixed realtime clock.
+- faab0cb: The page runner now accepts only OPFS directories for workspace allocations. Pass `{ kind: "opfs-directory", name }` when reporting a workspace. The storage suite uses the `waffle-` prefix for its test directories.
+- 62c7afa: Remove the unused internal process broker method `releaseLegacyJob`.
+- 1b6e797: Update `@waffle-os/runtime` package README entry points and links.
+- c7409ca: Point the shared-page reuse comment to the memory group lifetime contract. Runtime behavior is unchanged.
+
 ## 0.0.180
 
 ### Patch Changes
