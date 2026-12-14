@@ -942,6 +942,7 @@ jobs:
               - "docs/sdk/rust.md"
               - "docs/sdk/wayland.md"
               - "docs/status.md"
+              - "docs/unix-sockets.md"
               - "docs/vfs.md"
               - "packages/awk/package.json"
               - "packages/base/package.json"

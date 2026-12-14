@@ -1,44 +1,43 @@
-import { stopEffects } from "./board"
-
 const reduced = matchMedia("(prefers-reduced-motion: reduce)")
 const gates = new Set<Gate>()
 let paused = false
 
-class Gate {
+/** Each drawing waits for its own viewport, and shares the page's pause switch. */
+export class Gate {
   visible = false
-  timer?: number
-  constructor(
-    readonly root: HTMLElement,
-    readonly advance: () => void,
-  ) {}
+  private resume?: () => void
+  private stopped = true
+
+  constructor(readonly root: HTMLElement) {
+    gates.add(this)
+    const observer = new IntersectionObserver((entries) => {
+      this.visible = entries.at(-1)?.isIntersecting ?? false
+      this.sync()
+    })
+    observer.observe(root)
+  }
 
   sync(): void {
     const stopped = paused || reduced.matches || document.hidden || !this.visible
+    if (this.stopped === stopped) return
+    this.stopped = stopped
     this.root.classList.toggle("paused", stopped)
-    if (stopped && this.timer === undefined) return
     if (stopped) {
-      window.clearInterval(this.timer)
-      this.timer = undefined
-      stopEffects(this.root)
+      for (const effect of this.root.getAnimations({ subtree: true })) effect.cancel()
       return
     }
-    this.timer ??= window.setInterval(this.advance, 3200)
+    this.resume?.()
+    this.resume = undefined
   }
-}
 
-export function gateOnView(root: HTMLElement, threshold: number, advance: () => void): void {
-  const gate = new Gate(root, advance)
-  gates.add(gate)
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const entry = entries.at(-1)
-      if (!entry) return
-      gate.visible = entry.isIntersecting && entry.intersectionRatio >= threshold
-      gate.sync()
-    },
-    { threshold },
-  )
-  observer.observe(root)
+  /** One sequential loop per drawing. A closed gate schedules no further work. */
+  async sleep(ms: number): Promise<void> {
+    if (ms) await new Promise((resolve) => window.setTimeout(resolve, ms))
+    while (this.stopped)
+      await new Promise<void>((resolve) => {
+        this.resume = resolve
+      })
+  }
 }
 
 export function bindMotion(button: HTMLButtonElement): void {

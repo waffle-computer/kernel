@@ -1,17 +1,25 @@
 ---
 import { DOCS, GITHUB, START, WAFFLE_OS_URL } from "../home"
 import { sections, footer, approaches, columns, systems, hosts, next } from "../data/kernel"
-import { measurement } from "../data/metrics"
-import { frames, processBoard } from "../data/trace"
-import { embedding, native, install } from "../data/examples"
-import { catalog, groups, workloads } from "../data/catalog"
+import { kilobytes, measurement } from "../data/metrics"
+import { frames, opening, PROMPT, ROWS } from "../data/trace"
+import { processBoard } from "../scripts/home/iso"
+import { install } from "../data/examples"
+import { baseCount, catalog, groups, workloads } from "../data/catalog"
 import Subsystem from "./Subsystem.astro"
 import Examples from "./Examples.astro"
 import Copy from "./Copy.astro"
 
 const revision = `${GITHUB}/commit/${measurement.revision}`
 const shortRevision = measurement.revision.slice(0, 9)
-const bytes = (size: number) => size.toLocaleString("en-US")
+const initial = kilobytes(measurement.initial)
+const history = frames
+  .slice(1)
+  .flatMap(({ command, output }) => {
+    const lines = output ? output.split("\n").map((text) => ({ text, prompt: false })) : []
+    return [{ text: command, prompt: true }].concat(lines)
+  })
+  .slice(1 - ROWS)
 ---
 
 <header class="nav">
@@ -30,25 +38,32 @@ const bytes = (size: number) => size.toLocaleString("en-US")
         <a href={`#${id}`}>{label}</a>
       ))}
       <a href={GITHUB}>GitHub ↗</a>
+      <a class="btn" href={START}>
+        Read getting started
+      </a>
     </nav>
-    <button id="pause" type="button" aria-label="Pause animations" hidden>
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
-        <path class="pause-icon" d="M4 3h3v12H4zM11 3h3v12h-3z" />
-        <path class="play-icon" d="M4 2l12 7-12 7z" />
-      </svg>
-    </button>
   </div>
 </header>
 <main id="main">
   <section class="hero" id="top" data-enter>
     <div class="wrap hero__grid paused" id="stage">
       <div class="hero__copy">
+        <p class="mono hero__eyebrow">
+          POSIX &amp; WASI browser kernel <span>· @waffle-os/runtime</span>
+        </p>
         <h1>
-          A POSIX operating system kernel built natively for <em>WebAssembly</em>.
+          <span>A POSIX kernel built</span>
+          <em>natively for WebAssembly.</em>
         </h1>
         <p class="hero__lead">
-          Compile unmodified C, C++20 or Rust programs to Wasm. Waffle runs them alongside Python
-          and Git in one browser tab or Node, with <strong>zero CPU emulation.</strong>
+          Run Git, Python and programs compiled from C, C++20 or Rust in one browser tab or Node.
+          The host runs Wasm directly with <strong>zero CPU emulation.</strong>
+        </p>
+        <p class="hero__sizes">
+          <strong>{kilobytes(measurement.core)}</strong> gzip core{" "}
+          <span>
+            · <strong>{initial}</strong> initial page + VFS (gzip)
+          </span>
         </p>
         <div class="hero__actions">
           <a class="btn" href={WAFFLE_OS_URL}>
@@ -61,19 +76,29 @@ const bytes = (size: number) => size.toLocaleString("en-US")
       </div>
       <div class="term">
         <div class="term__bar mono">
-          <b>~/repo</b>
-          <span class="term__note">Scripted trace</span>
+          <span class="live" aria-hidden="true"></span>
+          <b>bash-web</b>
+          <span class="term__note">Demo session</span>
+          <button id="pause" type="button" aria-label="Pause animations" hidden>
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
+              <path class="pause-icon" d="M4 3h3v12H4zM11 3h3v12h-3z" />
+              <path class="play-icon" d="M4 2l12 7-12 7z" />
+            </svg>
+          </button>
         </div>
-        <div id="tty" role="group" aria-label="Shell commands and output">
-          {frames.map(({ command, output }, frame) => (
-            <div class:list={["command", { on: frame === 0 }]} data-frame={frame}>
-              <div>
-                <span>$ </span>
-                {command}
+        <div class="tty__view" role="group" aria-label="Scripted shell session">
+          <div id="tty">
+            {history.map(({ text, prompt }) => (
+              <div class:list={{ output: !prompt }}>
+                {prompt && <span>{PROMPT}</span>}
+                <b>{text}</b>
               </div>
-              <div class="output">{output}</div>
+            ))}
+            <div>
+              <span>{PROMPT}</span>
+              <b>{opening.command}</b>
             </div>
-          ))}
+          </div>
         </div>
       </div>
       <div class="draw">
@@ -84,21 +109,25 @@ const bytes = (size: number) => size.toLocaleString("en-US")
         <figure
           id="plate"
           role="img"
-          aria-label="The highlighted shell command runs on a shared process table. Dotted lines connect piped processes."
+          aria-label="Each cube represents a process. Dotted lines connect pipes and ticks mark working files."
           set:html={processBoard()}
         />
         <dl class="gauges">
           <div>
-            <dt>Processes</dt>
-            <dd id="count">{frames[0]!.blocks.length + 1}</dd>
+            <dt>Running</dt>
+            <dd id="count">{opening.blocks.length + 1}</dd>
           </div>
           <div>
-            <dt>Open pipes</dt>
-            <dd id="pipes">{frames[0]!.blocks.filter((block) => block.pipe).length}</dd>
+            <dt>Pipes</dt>
+            <dd id="pipes">{opening.blocks.filter((block) => block.pipe).length}</dd>
           </div>
           <div>
-            <dt>Filesystem</dt>
-            <dd>Shared</dd>
+            <dt>Files</dt>
+            <dd id="files">{opening.files}</dd>
+          </div>
+          <div>
+            <dt>Spawned</dt>
+            <dd id="spawned">{opening.blocks.length + 1}</dd>
           </div>
         </dl>
       </div>
@@ -108,7 +137,10 @@ const bytes = (size: number) => size.toLocaleString("en-US")
   <section id="why">
     <div class="wrap">
       <div class="head">
-        <h2>Kernel and execution models</h2>
+        <div>
+          <p class="mono label">Architecture</p>
+          <h2>How programs run in the browser</h2>
+        </div>
         <p>
           Waffle implements POSIX calls in the host. V8, SpiderMonkey or JavaScriptCore executes
           each program as WebAssembly.
@@ -126,7 +158,7 @@ const bytes = (size: number) => size.toLocaleString("en-US")
           </thead>
           <tbody>
             {approaches.map(([title, ...cells]) => (
-              <tr>
+              <tr class:list={{ compare__waffle: title === "Waffle" }}>
                 <th scope="row">{title}</th>
                 {cells.map((value, index) => (
                   <td>
@@ -141,24 +173,31 @@ const bytes = (size: number) => size.toLocaleString("en-US")
       </div>
       <div class="measure">
         <div>
-          <h3>Minimal Vite app</h3>
-          <strong>{bytes(measurement.filesystemApp)}</strong> gzip bytes
+          <h3>{initial} on first load (gzip)</h3>
           <p>
-            All files emitted by Vite {measurement.vite} for a file write and read, including lazy
-            chunks and workers. Initial downloads depend on the services you use.
+            A minimal Vite {measurement.vite} app downloads the page, its JavaScript and the
+            filesystem worker to write and read one file. No guest programs run.
           </p>
-          <a href={`${DOCS}/benchmarks/README.md#bundle-sizes`}>Measurement method ↗</a>
+          <p>
+            Processes, OPFS, networking and display load on demand. Only unprepared Wasm binaries
+            need the {kilobytes(measurement.wafflify)} gzip Wafflify download. Prepared packages
+            skip it.
+          </p>
+          <a href={`${DOCS}/benchmarks/README.md#full-vite-build`}>
+            How we measured the download ↗
+          </a>
         </div>
         <div>
-          <h3>Component sizes in gzip bytes</h3>
+          <h3>Component sizes · gzip</h3>
           <p>
-            Separate builds overlap. Bun {measurement.bun} · {measurement.date} · {shortRevision}
+            Separate Bun {measurement.bun} builds overlap. These sizes do not add up to the Vite
+            download.
           </p>
           <dl class="metrics">
             {measurement.components.map(([label, value]) => (
               <div>
                 <dt>{label}</dt>
-                <dd>{bytes(value)}</dd>
+                <dd>{kilobytes(value)}</dd>
               </div>
             ))}
           </dl>
@@ -169,59 +208,88 @@ const bytes = (size: number) => size.toLocaleString("en-US")
   <section id="kernel">
     <div class="wrap">
       <div class="head">
-        <h2>Kernel subsystems</h2>
+        <div>
+          <p class="mono label">Kernel subsystems</p>
+          <h2>One runtime per tab</h2>
+        </div>
         <p>
-          The page owns one runtime. Programs share its process table and filesystem. Network and
-          display services load on first use.
+          Programs share a process table, filesystem, pipes and sockets. Network and display
+          services load on first use.
         </p>
       </div>
-      <div class="details paused" id="details">
+      <div class="details" id="details">
         {systems.map((system) => (
-          <a class="detail" href={system.href}>
+          <article class="detail">
+            <p class="detail__top mono">
+              <span>{system.diagram}</span>
+              {system.label}
+            </p>
             <Subsystem diagram={system.diagram} />
-            <div>
-              <span class="mono">{system.label}</span>
-              <h3>
-                {system.title} <span aria-hidden="true">↗</span>
-              </h3>
-              <p>{system.text}</p>
-            </div>
-          </a>
+            <h3>
+              <a href={system.href}>{system.title} ↗</a>
+            </h3>
+            <p>{system.text}</p>
+            {"display" in system && (
+              <>
+                <p>{system.display}</p>
+                <a class="guide" href={`${DOCS}/guides/display-and-gpu.md`}>
+                  Display guide ↗
+                </a>
+              </>
+            )}
+          </article>
         ))}
       </div>
     </div>
   </section>
   <section id="api">
-    <div class="wrap">
-      <div class="head">
-        <h2>Embed and build</h2>
+    <div class="wrap two">
+      <div>
+        <p class="mono label">Embed &amp; build</p>
+        <h2>Run your first command</h2>
+        <p>
+          The Vite plugin sets isolation headers in development and preview. Serve COOP and COEP in
+          production for shared memory.
+        </p>
         <div class="api__install" data-copy>
           <code>{install}</code>
           <Copy label="Copy install command" />
         </div>
+        <p>
+          For native builds, set <code>WASI_SDK_PATH</code> to WASI SDK 34.0. Use the kernel
+          checkout for wasm32-unknown-waffle and static Wayland clients.
+        </p>
+        <a class="guide" href={`${DOCS}/reference/compatibility.md`}>
+          Check runtime and program versions ↗
+        </a>
+        <dl class="stats">
+          <div>
+            <dt>Base commands</dt>
+            <dd>{baseCount}</dd>
+          </div>
+          <div>
+            <dt>Shared pipe</dt>
+            <dd>64 KiB</dd>
+          </div>
+          <div>
+            <dt>VFS buffer</dt>
+            <dd>68 KiB</dd>
+          </div>
+        </dl>
       </div>
-      <div class="examples">
-        <Examples title="Embed the kernel" examples={embedding}>
-          The Vite plugin sets isolation headers in development and preview. Serve COOP and COEP in
-          production for shared memory.
-        </Examples>
-        <Examples title="Compile native programs" examples={native}>
-          Set WASI_SDK_PATH for WASI SDK 34.0. Use the kernel checkout for wasm32-unknown-waffle and
-          static Wayland clients.
-        </Examples>
-      </div>
-      <a class="guide" href={`${DOCS}/reference/compatibility.md`}>
-        Check runtime and program versions ↗
-      </a>
+      <Examples />
     </div>
   </section>
   <section id="userland">
     <div class="wrap">
       <div class="head">
-        <h2>Software on Waffle</h2>
+        <div>
+          <p class="mono label">Userland</p>
+          <h2>Software on Waffle</h2>
+        </div>
         <p>
-          Versioned program releases publish under packages.waffleos.dev. Match each release
-          to the runtime's host interface.
+          Versioned program releases publish under packages.waffleos.dev. Match each release to the
+          runtime's host interface.
         </p>
       </div>
       <dl class="workloads">
@@ -272,7 +340,10 @@ const bytes = (size: number) => size.toLocaleString("en-US")
   <section id="status">
     <div class="wrap">
       <div class="head">
-        <h2>Browser and host coverage</h2>
+        <div>
+          <p class="mono label">Compatibility & roadmap</p>
+          <h2>Browser and host coverage</h2>
+        </div>
         <p>
           WebKit runs in Playwright. Safari runs separately on macOS and the iPhone Simulator.
           Physical iPhones need separate testing.

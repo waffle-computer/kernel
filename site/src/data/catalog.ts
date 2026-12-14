@@ -20,7 +20,7 @@ import recursive from "../../../packages/ripgrep/package-artifacts.json"
 import edits from "../../../packages/sed/package-artifacts.json"
 
 const commands = [utilities, searches, patterns, recursive, edits]
-const baseCount = commands.flatMap(({ files }) =>
+export const baseCount = commands.flatMap(({ files }) =>
   files.filter((file) => file.endsWith(".wasm")),
 ).length
 

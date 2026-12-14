@@ -1,103 +1,177 @@
+/* hero */
 .hero {
-  min-height: calc(100svh - 72px);
-  padding-block: 32px 40px;
+  padding: clamp(20px, 3vw, 36px) 0 clamp(48px, 6vw, 76px);
 }
 .hero__grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
   grid-template-areas: "copy draw" "term draw";
-  align-items: center;
-  gap: 32px 24px;
+  gap: 24px clamp(20px, 3vw, 48px);
+  align-items: start;
 }
 .hero__copy {
   grid-area: copy;
+  padding-top: clamp(4px, 1.8vw, 24px);
 }
-h1 {
-  font-size: clamp(42px, 4.7vw, 68px);
-  line-height: 0.99;
-  letter-spacing: -0.01em;
+.hero__eyebrow {
+  color: var(--butter);
+  margin-bottom: 14px;
 }
-h1 em {
+.hero h1 {
+  font-size: clamp(36px, 3.8vw, 54px);
+  font-weight: 720;
+  font-variation-settings:
+    "opsz" 96,
+    "wdth" 92;
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+}
+.hero h1 span,
+.hero h1 em {
+  display: block;
+}
+.hero h1 em {
   font-style: normal;
   color: var(--butter);
 }
 .hero__lead {
-  margin-top: 22px;
-  max-width: 31em;
-  font-size: clamp(17px, 1.36vw, 20px);
-  line-height: 1.48;
+  margin-top: 20px;
+  font-size: clamp(16.5px, 1.25vw, 18.5px);
+  line-height: 1.55;
+  color: var(--text-2);
+  text-wrap: pretty;
+  max-width: 34em;
 }
 .hero__lead strong {
-  font-weight: 550;
   color: var(--text);
+  font-weight: 600;
 }
 .hero__actions {
+  display: flex;
   flex-wrap: wrap;
-  margin-top: 26px;
+  gap: 12px;
+  margin-top: 24px;
 }
+
+/* hero terminal */
 .term {
   grid-area: term;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
 }
-.term__bar,
-.fig,
-.code__bar,
-.catalog-head,
-.controls,
-.footer__brand,
-.api__install {
-  justify-content: space-between;
-}
-.term__bar,
-.code__bar {
+.term__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 0 8px 0 14px;
   border-bottom: 1px solid var(--rule);
-  padding: 0 18px;
-  color: var(--text-2);
-  min-height: 44px;
+  font: 400 12px/1 var(--mono);
+  color: var(--text-3);
 }
 .term__bar b {
-  color: var(--mint);
-  font-weight: 500;
+  color: var(--text);
+  font-weight: 600;
+}
+.live {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mint);
+  flex: none;
+}
+.term__note {
+  margin-left: auto;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+#pause {
+  padding: 0;
+  border: 0;
+}
+#pause:focus-visible {
+  outline-offset: -3px;
+}
+.hero__eyebrow span {
+  white-space: nowrap;
+}
+.hero__sizes {
+  margin-top: 10px;
+  font-size: 16px;
+}
+.hero__sizes strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.tty__view {
+  margin: 12px 16px 14px;
+  height: calc(8 * var(--row));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.55), #000 calc(1.6 * var(--row)));
 }
 #tty {
-  padding: 14px 0;
-  font: 400 13px/23px var(--mono);
-  color: var(--text-2);
+  font: 400 13px/var(--row) var(--mono);
+  overflow-wrap: anywhere;
 }
-.command {
-  padding-inline: 16px;
-  border-left: 2px solid transparent;
+#tty b {
+  font-weight: inherit;
+  white-space: pre-wrap;
 }
-.command.on {
-  color: var(--text);
-  background: #ffc53d0c;
-  border-color: var(--butter);
-}
-.command span {
-  color: var(--mint);
+#tty span {
+  color: var(--text-3);
 }
 .output {
   color: var(--butter);
-  padding-left: 2ch;
-  min-height: 1lh;
 }
+#tty div:last-child::after {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  vertical-align: -2px;
+  background: var(--butter);
+}
+/* hero isometric board */
 .draw {
   grid-area: draw;
-  position: relative;
+  align-self: center;
 }
 .fig {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   color: var(--text-2);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 #plate {
-  margin-block: 14px 32px;
-  background: radial-gradient(#ffffff16 1px, transparent 1px) center/19px 19px;
+  aspect-ratio: 634 / 504;
+}
+.detail__plate {
+  height: 190px;
+  display: grid;
+  place-items: center;
+  margin-block: 12px 18px;
+  border-bottom: 1px solid var(--rule);
 }
 .draw svg,
-.detail .detail__plate {
+.detail__plate svg {
   display: block;
   width: 100%;
   height: auto;
+  overflow: visible;
+}
+.detail__plate svg {
+  height: 174px;
+}
+.badge {
+  transform: scale(var(--scale));
+}
+.fig {
+  justify-content: space-between;
 }
 .st {
   fill: none;
@@ -107,75 +181,146 @@ h1 em {
   stroke-linecap: round;
 }
 .thin {
-  stroke-width: 1.2;
-  stroke: #929aa9;
+  stroke-width: 1;
+  stroke: rgb(255 255 255 / 0.5);
 }
 .top {
-  fill: #191c23;
+  fill: #14161d;
 }
 .side {
-  fill: #11141a;
+  fill: #0e0f15;
 }
 .floor {
-  fill: #080a0e;
+  fill: #050609;
 }
-.cube:not(.on),
-.tag:not(.on),
-.pipe:not(.on) {
-  display: none;
+
+.cube {
+  opacity: 0;
+  transition: opacity 160ms ease 110ms;
+}
+.cube.on {
+  opacity: 1;
+  transition-delay: 0s;
+}
+.cube .body {
+  transform: translateY(var(--sink));
+  transition: transform 260ms var(--ease-out);
+}
+.cube.on .body {
+  transform: none;
+  transition-duration: 420ms;
+}
+
+.cube.wait .ft {
+  fill: #8d7636;
+}
+.cube.wait .fl {
+  fill: #6a5722;
+}
+.cube.wait .fr {
+  fill: #7b662c;
 }
 .cube polygon {
-  stroke: #251d10;
-  stroke-width: 1;
+  stroke: var(--ink);
+  stroke-width: 1.3;
   stroke-linejoin: round;
+  transition: fill 180ms ease;
 }
-.ft,
-.tag rect {
+.cube .ft {
   fill: var(--butter);
 }
-.fl {
+.cube .fl {
   fill: #c58812;
 }
-.fr {
-  fill: #edae29;
+.cube .fr {
+  fill: #e6a528;
 }
-.shell .ft {
+.cube.shell polygon {
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+.cube.shell .ft {
+  fill: #1e212d;
+}
+.cube.shell .fl {
+  fill: #0f1118;
+}
+.cube.shell .fr {
+  fill: #171a24;
+}
+.cube.done .ft {
   fill: var(--mint);
 }
-.shell .fl {
-  fill: #279772;
+.cube.done .fl {
+  fill: #2c9a71;
 }
-.shell .fr {
-  fill: #3bc391;
+.cube.done .fr {
+  fill: #43c08e;
 }
 .glyph {
   fill: none;
-  stroke: var(--ink);
+  stroke: var(--butter);
   stroke-width: 3.2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.badge {
-  transform: scale(var(--scale));
+#stage:not(.paused) .caret,
+#stage:not(.paused) #tty div:last-child::after {
+  animation: blink 1.1s steps(1) infinite;
+}
+#stage:not(.paused) .live {
+  animation: pulse 1.8s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+    box-shadow: 0 0 0 4px rgb(88 224 167 / 0.14);
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+.tag {
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.tag.on {
+  opacity: 1;
+  transition-delay: 240ms;
 }
 .tag rect {
-  fill: var(--panel);
-  stroke: var(--butter);
-  stroke-width: 1;
-}
-.tag.shell rect {
-  stroke: var(--mint);
+  fill: var(--butter);
+  stroke: var(--ink);
+  stroke-width: 1.3;
+  transition: fill 180ms ease;
 }
 .tag text {
-  font: 500 11.5px var(--mono);
-  fill: var(--butter);
-}
-.tag.shell text {
-  fill: var(--mint);
+  font: 600 11.5px var(--mono);
+  fill: var(--ink);
 }
 .tag line {
   stroke: var(--line);
   stroke-width: 1.2;
+}
+.tag.shell rect {
+  fill: var(--bg);
+  stroke: var(--line);
+}
+.tag.shell text {
+  fill: #fff;
+}
+.tag.done rect {
+  fill: var(--mint);
+}
+
+.pipe {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.pipe.on {
+  opacity: 1;
 }
 .pipe .under {
   stroke: var(--butter);
@@ -188,46 +333,103 @@ h1 em {
   stroke-linecap: round;
   stroke-dasharray: 0.1 9;
 }
+@keyframes flow {
+  to {
+    stroke-dashoffset: -9.1;
+  }
+}
+#stage:not(.paused) .pipe.on .dots {
+  animation: flow 520ms linear infinite;
+}
+.paused :is(.cube, .body, .cube polygon, .tag, .tag rect, .pipe, .tick, .slot) {
+  transition: none;
+}
+.comet {
+  fill: none;
+  stroke: var(--butter);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.trace {
+  fill: none;
+  stroke: var(--butter);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+.wire {
+  fill: none;
+  stroke: rgb(255 197 61 / 0.55);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 5;
+  stroke-linejoin: round;
+}
 .tick {
-  stroke: #3c4149;
+  stroke: var(--butter);
   stroke-width: 2.2;
   stroke-linecap: round;
+  opacity: 0;
+  transition:
+    opacity 160ms ease,
+    stroke 160ms ease;
 }
 .tick.on {
-  stroke: var(--butter);
+  opacity: 1;
+}
+.tick.read {
+  stroke: #fff;
+}
+.rail {
+  stroke: var(--line);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.slot {
+  fill: var(--bg);
+  stroke: var(--line);
+  stroke-width: 1.4;
+  transition:
+    fill 140ms ease,
+    stroke 140ms ease;
+}
+.slot.full {
+  fill: var(--butter);
+  stroke: var(--ink);
 }
 .note text {
-  font: 500 12px var(--mono);
+  font: 600 11px var(--mono);
   fill: var(--text-2);
   letter-spacing: 0.06em;
 }
+
 .gauges {
+  margin-top: 8px;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border-block: 1px solid var(--rule);
-  padding: 16px 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--panel);
 }
 .gauges div {
-  text-align: center;
+  padding: 10px 12px 12px;
   border-left: 1px solid var(--rule);
 }
 .gauges div:first-child {
-  border: 0;
-}
-.gauges dt,
-.group,
-.license,
-.metrics dd,
-.package {
-  font: 400 12px/1.5 var(--mono);
+  border-left: 0;
 }
 .gauges dt {
+  font: 400 11px/1.4 var(--mono);
   color: var(--text-2);
 }
 .gauges dd {
-  margin-top: 4px;
-  font-size: 23px;
-  font-weight: 650;
-  line-height: 1.3;
+  margin-top: 2px;
+  font-size: 22px;
+  font-weight: 680;
+  font-variation-settings:
+    "opsz" 24,
+    "wdth" 90;
+  line-height: 1.15;
   color: var(--butter);
+  font-variant-numeric: tabular-nums;
 }
