@@ -30,7 +30,14 @@ export const rustSysrootBundle = "rust-sysroot-fixtures"
 export const nativeOracles = (nativeComparedFixtures as readonly string[]).concat(
   forkProcFixtures,
   threadFixtures.native,
-  [sjljFixture, s1bSignalFixture, s2aSignalFixture, s2bSignalFixture, s3TimersFixture],
+  [
+    "libc-mmap-shared",
+    sjljFixture,
+    s1bSignalFixture,
+    s2aSignalFixture,
+    s2bSignalFixture,
+    s3TimersFixture,
+  ],
 )
 
 export function cachedFixtureFiles(): string[] {
@@ -49,6 +56,8 @@ export function cachedFixtureFiles(): string[] {
     "posix-modes.wasm",
     "posix-modes-native",
     "posix-modes-plain.wasm",
+    "libc-mmap-shared.wasm",
+    "libc-mmap-shared-native",
     "signal-guest.wasm",
     "signal-members.wasm",
     "signal-pthreads.wasm",
@@ -97,6 +106,7 @@ export const linkedInventoryFixtures = [
   "command-cwd-rust-opt.wasm",
   "reactor-cwd.wasm",
   "posix-modes.wasm",
+  "libc-mmap-shared.wasm",
   "libc-posix-wiring.wasm",
   "socket.wasm",
   "libc-cloexec-stock.wasm",

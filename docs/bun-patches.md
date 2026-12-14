@@ -117,7 +117,7 @@ The SDK stages [rust-lang/libc 0.2.191](https://github.com/rust-lang/libc/tree/c
 
 `tools/rust-sdk/libc.patch` factors common declarations from `src/wasi/mod.rs` and `src/wasi/p2.rs` into `src/new/common`. Waffle-specific declarations in `src/new/waffle` follow the installed C headers, including the signal handler constants, open flags, variadic calls and opaque spawn storage. The C implementation still owns all host calls.
 
-The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.19](https://github.com/waffle-computer/wasi-libc/tree/744c784bed604fd0c38787f7f4dc8c7e7d79ad03), it also compares C and Rust function addresses for `getgroups`, `getlogin` and `getlogin_r`. Both profiles report one group with ID 1000 and the login name `user`. Both `statvfs` calls link and return `ENOSYS`.
+The shared module includes the `sysconf` keys and file advice constants. Waffle adds principal and group lookups, unnamed semaphores, system identification, process calls and filesystem bindings. The ABI probe compares prototypes against both installed header sets. With [Waffle libc 0.4.20](https://github.com/waffle-computer/wasi-libc/tree/35a454cc0a3197cac8f56974b337151f0d1dc2bb), it also compares C and Rust function addresses and layouts for `getgroups`, `getlogin`, `getlogin_r`, `cmsghdr`/`CMSG_*`/`SCM_RIGHTS`/`SO_PEERCRED`, `memfd_create`, `F_GET_SEALS`/`F_ADD_SEALS`, `shm_open`/`shm_unlink`, and `mmap`/`munmap`/`mprotect`. Both profiles report one group with ID 1000 and the login name `user`. Both `statvfs` calls link and return `ENOSYS`.
 
 The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/tree/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl). Its types and constants follow `include/termios.h` and `arch/generic/bits/termios.h`. The terminal name, foreground process group and pseudoterminal calls follow `include/unistd.h` and `include/pty.h`. The ABI probe checks both installed profiles and sends a carriage return through a pseudoterminal in raw mode.
 
@@ -225,7 +225,7 @@ See [network.md](network.md) for the consumer launcher contract and browser test
 `browser/net/lookup/name-lookup.ts` gives `RuntimeNetwork.lookup` and `NetHost.lookupStart` the result a
 guest's `getaddrinfo` gets: the same addresses, scope IDs, order and error for the same name,
 flags, egress record and `/etc/hosts` bytes. It ports musl 1.2.6 as the pinned wasi-libc builds it
-(upstream `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, fork tag `waffle-v0.4.19`):
+(upstream `2e6fb9d8ee0cdf9e431fbcabe8af3115de000a13`, fork tag `waffle-v0.4.20`):
 
 - `src/network/lookup_name.c`: the backend order (literal, `/etc/hosts`, DNS); `name_from_hosts`
   with its `fgets` into a 512-byte line, the `#` cut, the `strstr` match that needs whitespace on
@@ -1208,7 +1208,7 @@ Adapted upstream files:
 Original Waffle additions:
 
 - `libc-bottom-half/sources/__waffle_sockets_default.c`: weak `ENOSYS`/`EOPNOTSUPP` defaults in `libc.a` for the 12 non-Preview-1 POSIX socket functions so pure WASI and Wasmtime binaries emit zero `runtime_net` imports.
-- `libc-bottom-half/sources/waffle-sockets.c`: opt-in `waffle-sockets.o` translating C `sockaddr_in`/`sockaddr_in6`/`sockaddr_un`, `SOCK_STREAM (6) <-> wire (1)`, `SOL_SOCKET (0x7fffffff) <-> wire (1)`, `SO_TYPE -> SOCK_STREAM (6)`, and `sendmsg`/`recvmsg` (rejecting `msg_controllen > 0` with `EOPNOTSUPP`) over the 13 `runtime_net.*` host imports, with compile-time `_Static_assert`s covering layouts, alignment, and constants.
+- `libc-bottom-half/sources/waffle-sockets.c`: opt-in `waffle-sockets.o` translating C `sockaddr_in`/`sockaddr_in6`/`sockaddr_un`, `SOCK_STREAM (6) <-> wire (1)`, `SOL_SOCKET (0x7fffffff) <-> wire (1)`, `SO_TYPE -> SOCK_STREAM (6)`, `SO_PEERCRED`, and `sendmsg`/`recvmsg` (supporting `SCM_RIGHTS` control transfers and rejecting malformed control headers or unsupported control types with `EINVAL`) over the 17 `runtime_net.*` host imports, with compile-time `_Static_assert`s covering layouts, alignment, and constants.
 
 `packages/waffle/tests/fixtures/libc-sockets.c`, `libc-sockets-stock.c`, and `packages/waffle/tests/sockets-libc.test.ts` are original Waffle code.
 

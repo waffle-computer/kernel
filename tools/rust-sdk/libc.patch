@@ -17,7 +17,7 @@ index 7afa57a..653b7ce 100644
 @@ -290,6 +290,11 @@ cfg_if! {
          mod solid;
          pub use crate::solid::*;
-
+ 
 +        prelude!();
 +    } else if #[cfg(target_os = "waffle")] {
 +        mod primitives;
@@ -33,7 +33,7 @@ index 34b0526..233cd03 100644
 @@ -35,5 +35,14 @@ pub(crate) mod netbsd_like;
  #[cfg(any(target_os = "illumos", target_os = "solaris"))]
  pub(crate) mod solarish;
-
+ 
 +#[cfg(any(target_env = "wasi", target_os = "wasi", target_os = "waffle"))]
 +pub(crate) mod wasi_libc;
 +
@@ -877,12 +877,12 @@ index 5f3accb..963288c 100644
 @@ -14,7 +14,7 @@
  //!
  //! All modules are only crate-public since we don't reexport this structure.
-
+ 
 -mod common;
 +pub(crate) mod common;
-
+ 
  /* The `pub(crate) use ...` statements are commented while the modules are empty */
-
+ 
 @@ -131,6 +131,10 @@ cfg_if! {
      } else if #[cfg(target_os = "vxworks")] {
          mod vxworks;
@@ -896,12 +896,12 @@ index 5f3accb..963288c 100644
          // pub(crate) use wasi::*;
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..f746abd
+index 0000000..1ee32ea
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,122 @@
 +use crate::prelude::*;
-+use crate::{dev_t, mode_t, timeval};
++use crate::{dev_t, mode_t, off_t, size_t, timeval};
 +
 +pub type fsblkcnt_t = u64;
 +pub type fsfilcnt_t = u64;
@@ -981,6 +981,21 @@ index 0000000..f746abd
 +    }
 +}
 +
++pub const MFD_CLOEXEC: c_uint = 0x0001;
++pub const MFD_ALLOW_SEALING: c_uint = 0x0002;
++
++pub const PROT_NONE: c_int = 0;
++pub const PROT_READ: c_int = 1;
++pub const PROT_WRITE: c_int = 2;
++pub const PROT_EXEC: c_int = 4;
++
++pub const MAP_SHARED: c_int = 0x01;
++pub const MAP_PRIVATE: c_int = 0x02;
++pub const MAP_FIXED: c_int = 0x10;
++pub const MAP_ANON: c_int = 0x20;
++pub const MAP_ANONYMOUS: c_int = MAP_ANON;
++pub const MAP_FAILED: *mut c_void = !0 as *mut c_void;
++
 +extern "C" {
 +    pub fn mknod(pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
 +    pub fn mknodat(dirfd: c_int, pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
@@ -989,6 +1004,23 @@ index 0000000..f746abd
 +    pub fn statvfs(path: *const c_char, buf: *mut statvfs) -> c_int;
 +    pub fn fstatvfs(fd: c_int, buf: *mut statvfs) -> c_int;
 +    pub fn mkdtemp(template: *mut c_char) -> *mut c_char;
++    pub fn memfd_create(name: *const c_char, flags: c_uint) -> c_int;
++    pub fn shm_open(name: *const c_char, oflag: c_int, mode: mode_t) -> c_int;
++    pub fn shm_unlink(name: *const c_char) -> c_int;
++}
++
++#[link(name = "wasi-emulated-mman")]
++extern "C" {
++    pub fn mmap(
++        addr: *mut c_void,
++        len: size_t,
++        prot: c_int,
++        flags: c_int,
++        fd: c_int,
++        offset: off_t,
++    ) -> *mut c_void;
++    pub fn munmap(addr: *mut c_void, len: size_t) -> c_int;
++    pub fn mprotect(addr: *mut c_void, len: size_t, prot: c_int) -> c_int;
 +}
 diff --git a/src/new/waffle/identity.rs b/src/new/waffle/identity.rs
 new file mode 100644
@@ -1069,10 +1101,10 @@ index 0000000..7587ad1
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..2701fb4
+index 0000000..977c792
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,90 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1127,6 +1159,13 @@ index 0000000..2701fb4
 +pub const F_GETLK: c_int = 7;
 +pub const F_SETLK: c_int = 8;
 +pub const F_SETLKW: c_int = 9;
++pub const F_ADD_SEALS: c_int = 1033;
++pub const F_GET_SEALS: c_int = 1034;
++pub const F_SEAL_SEAL: c_int = 0x0001;
++pub const F_SEAL_SHRINK: c_int = 0x0002;
++pub const F_SEAL_GROW: c_int = 0x0004;
++pub const F_SEAL_WRITE: c_int = 0x0008;
++pub const F_SEAL_FUTURE_WRITE: c_int = 0x0010;
 +pub const F_RDLCK: c_int = 0;
 +pub const F_WRLCK: c_int = 1;
 +pub const F_UNLCK: c_int = 2;
@@ -1158,10 +1197,10 @@ index 0000000..2701fb4
 +}
 diff --git a/src/new/waffle/net.rs b/src/new/waffle/net.rs
 new file mode 100644
-index 0000000..e3c94d2
+index 0000000..0b75fa1
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,127 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -1186,6 +1225,12 @@ index 0000000..e3c94d2
 +        pub gid: crate::gid_t,
 +    }
 +
++    pub struct cmsghdr {
++        pub cmsg_len: socklen_t,
++        pub cmsg_level: c_int,
++        pub cmsg_type: c_int,
++    }
++
 +    pub struct msghdr {
 +        pub msg_name: *mut c_void,
 +        pub msg_namelen: socklen_t,
@@ -1199,13 +1244,68 @@ index 0000000..e3c94d2
 +
 +pub const AF_UNIX: c_int = 3;
 +pub const AF_LOCAL: c_int = AF_UNIX;
++pub const SCM_RIGHTS: c_int = 0x01;
 +pub const MSG_PEEK: c_int = 1;
 +pub const MSG_WAITALL: c_int = 2;
++pub const MSG_CTRUNC: c_int = 0x0008;
 +pub const MSG_TRUNC: c_int = 0x0020;
 +pub const MSG_DONTWAIT: c_int = 0x0040;
++pub const MSG_CMSG_CLOEXEC: c_int = 0x40000000;
++pub const SO_PEERCRED: c_int = 17;
 +pub const SO_RCVTIMEO: c_int = 20;
 +pub const SO_SNDTIMEO: c_int = 21;
 +pub const SOMAXCONN: c_int = 128;
++
++f! {
++    pub const unsafe fn CMSG_ALIGN(len: crate::size_t) -> crate::size_t {
++        (len + size_of::<crate::size_t>() - 1) & !(size_of::<crate::size_t>() - 1)
++    }
++
++    pub const unsafe fn CMSG_LEN(length: c_uint) -> c_uint {
++        CMSG_ALIGN(size_of::<cmsghdr>()) as c_uint + length
++    }
++
++    pub const unsafe fn CMSG_SPACE(length: c_uint) -> c_uint {
++        CMSG_LEN(CMSG_ALIGN(length as crate::size_t) as c_uint)
++    }
++
++    pub unsafe fn CMSG_DATA(cmsg: *const cmsghdr) -> *mut c_uchar {
++        cmsg.offset(1) as *mut c_uchar
++    }
++
++    pub unsafe fn CMSG_FIRSTHDR(mhdr: *const msghdr) -> *mut cmsghdr {
++        if ((*mhdr).msg_controllen as usize) >= size_of::<cmsghdr>() {
++            (*mhdr).msg_control.cast()
++        } else {
++            core::ptr::null_mut()
++        }
++    }
++
++    pub unsafe fn CMSG_NXTHDR(mhdr: *const msghdr, cmsg: *const cmsghdr) -> *mut cmsghdr {
++        let base = (*mhdr).msg_control as usize;
++        let pos = cmsg as usize;
++        let size = (*mhdr).msg_controllen as usize;
++        let hdr = size_of::<cmsghdr>();
++        if base == 0
++            || size < hdr
++            || size - 1 > usize::MAX - base
++            || pos < base
++            || pos - base > size
++        {
++            return core::ptr::null_mut();
++        }
++        let left = size - (pos - base);
++        if left < hdr {
++            return core::ptr::null_mut();
++        }
++        let len = core::ptr::read_unaligned(cmsg as *const socklen_t) as usize;
++        let remaining = left - hdr;
++        if len < hdr || len > remaining || CMSG_ALIGN(len) > remaining {
++            return core::ptr::null_mut();
++        }
++        (pos + CMSG_ALIGN(len)) as *mut cmsghdr
++    }
++}
 +
 +extern "C" {
 +    pub fn socketpair(domain: c_int, ty: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
@@ -1230,7 +1330,7 @@ index 0000000..e3c94d2
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..af3ed44
+index 0000000..93fc30b
 --- /dev/null
 +++ b/src/new/waffle/process.rs
 @@ -0,0 +1,174 @@
@@ -1708,12 +1808,12 @@ index 32878dc..4406aba 100644
 @@ -3,32 +3,11 @@
  //! `wasi-libc` project provides multiple libraries including emulated features, but we list only
  //! basic features with `libc.a` here.
-
+ 
 -use core::iter::Iterator;
 -
 +pub use crate::new::common::wasi_libc::*;
  use crate::prelude::*;
-
+ 
 -pub type intmax_t = i64;
 -pub type uintmax_t = u64;
 -pub type size_t = usize;
@@ -1747,20 +1847,20 @@ index 32878dc..4406aba 100644
  pub type pthread_once_t = c_int;
 -pub type pthread_key_t = c_uint;
  pub type pthread_spinlock_t = c_int;
-
+ 
  s_no_extra_traits! {
 @@ -51,7 +28,6 @@ s_no_extra_traits! {
-
+ 
  extern_ty! {
      pub type FILE;
 -    pub type DIR;
      pub type __locale_struct;
  }
-
+ 
 @@ -59,17 +35,6 @@ extern_ty! {
  unsafe impl Send for DIR {}
  unsafe impl Sync for DIR {}
-
+ 
 -s_paren! {
 -    // in wasi-libc clockid_t is const struct __clockid* (where __clockid is an opaque struct),
 -    // but that's an implementation detail that we don't want to have to deal with
@@ -1778,7 +1878,7 @@ index 32878dc..4406aba 100644
 @@ -91,18 +56,6 @@ s! {
          pub __tm_nsec: c_int,
      }
-
+ 
 -    #[derive(Default)]
 -    pub struct timeval {
 -        pub tv_sec: time_t,
@@ -1797,7 +1897,7 @@ index 32878dc..4406aba 100644
 @@ -115,11 +68,6 @@ s! {
          pub it_value: timespec,
      }
-
+ 
 -    pub struct iovec {
 -        pub iov_base: *mut c_void,
 -        pub iov_len: size_t,
@@ -1809,7 +1909,7 @@ index 32878dc..4406aba 100644
 @@ -147,44 +95,11 @@ s! {
          pub int_n_sign_posn: c_char,
      }
-
+ 
 -    pub struct pollfd {
 -        pub fd: c_int,
 -        pub events: c_short,
@@ -1820,7 +1920,7 @@ index 32878dc..4406aba 100644
          pub ru_utime: timeval,
          pub ru_stime: timeval,
      }
-
+ 
 -    pub struct stat {
 -        pub st_dev: dev_t,
 -        pub st_ino: ino_t,
@@ -1854,7 +1954,7 @@ index 32878dc..4406aba 100644
 @@ -218,343 +133,17 @@ s! {
      }
  }
-
+ 
 -// Declare dirent outside of s! so that it doesn't implement Copy, Eq, Hash,
 -// etc., since it contains a flexible array member with a dynamic size.
 -#[repr(C)]
@@ -1961,7 +2061,7 @@ index 32878dc..4406aba 100644
 -pub const POLLNVAL: c_short = 0x4000;
 -pub const POLLRDNORM: c_short = 0x1;
 -pub const POLLWRNORM: c_short = 0x2;
-
+ 
 -pub const E2BIG: c_int = 1;
 -pub const EACCES: c_int = 2;
 -pub const EADDRINUSE: c_int = 3;
@@ -2185,7 +2285,7 @@ index 32878dc..4406aba 100644
 -pub const _SC_MINSIGSTKSZ: c_int = 249;
 -pub const _SC_SIGSTKSZ: c_int = 250;
  pub const HOST_NAME_MAX: c_int = 255;
-
+ 
 -// FIXME(msrv): `addr_of!(EXTERN_STATIC)` is now safe; remove `unsafe` when MSRV >= 1.82
 -#[allow(unused_unsafe)]
 -pub static CLOCK_MONOTONIC: clockid_t = unsafe { clockid_t(core::ptr::addr_of!(_CLOCK_MONOTONIC)) };
@@ -2198,7 +2298,7 @@ index 32878dc..4406aba 100644
 @@ -628,8 +217,6 @@ pub const NOEXPR: crate::nl_item = 0x50001;
  pub const YESSTR: crate::nl_item = 0x50002;
  pub const NOSTR: crate::nl_item = 0x50003;
-
+ 
 -pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
 -pub const PTHREAD_CREATE_DETACHED: c_int = 1;
  pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
@@ -2291,7 +2391,7 @@ index 32878dc..4406aba 100644
 @@ -780,13 +311,6 @@ extern "C" {
      pub fn asctime_r(a: *const tm, b: *mut c_char) -> *mut c_char;
      pub fn ctime_r(a: *const time_t, b: *mut c_char) -> *mut c_char;
-
+ 
 -    static _CLOCK_MONOTONIC: u8;
 -    static _CLOCK_REALTIME: u8;
 -    pub fn nanosleep(a: *const timespec, b: *mut timespec) -> c_int;
@@ -2311,7 +2411,7 @@ index 32878dc..4406aba 100644
 -    pub fn strerror(n: c_int) -> *mut c_char;
      pub fn strtok(s: *mut c_char, t: *const c_char) -> *mut c_char;
      pub fn strxfrm(s: *mut c_char, ct: *const c_char, n: size_t) -> size_t;
-
+ 
 -    pub fn memchr(cx: *const c_void, c: c_int, n: size_t) -> *mut c_void;
 -    pub fn memcmp(cx: *const c_void, ct: *const c_void, n: size_t) -> c_int;
 -    pub fn memcpy(dest: *mut c_void, src: *const c_void, n: size_t) -> *mut c_void;
@@ -2324,7 +2424,7 @@ index 32878dc..4406aba 100644
 @@ -854,126 +369,31 @@ extern "C" {
      pub fn getchar_unlocked() -> c_int;
      pub fn putchar_unlocked(c: c_int) -> c_int;
-
+ 
 -    pub fn shutdown(socket: c_int, how: c_int) -> c_int;
 -    pub fn fstat(fildes: c_int, buf: *mut stat) -> c_int;
 -    pub fn mkdir(path: *const c_char, mode: mode_t) -> c_int;
@@ -2391,12 +2491,12 @@ index 32878dc..4406aba 100644
 -
 -    pub fn truncate(path: *const c_char, length: off_t) -> c_int;
 -    pub fn ftruncate(fd: c_int, length: off_t) -> c_int;
-
+ 
      pub fn getrusage(resource: c_int, usage: *mut rusage) -> c_int;
-
+ 
 -    pub fn gettimeofday(tp: *mut crate::timeval, tz: *mut c_void) -> c_int;
      pub fn times(buf: *mut crate::tms) -> crate::clock_t;
-
+ 
 -    pub fn strerror_r(errnum: c_int, buf: *mut c_char, buflen: size_t) -> c_int;
 -
 -    pub fn usleep(secs: c_uint) -> c_int;
@@ -2405,11 +2505,11 @@ index 32878dc..4406aba 100644
 -    pub fn poll(fds: *mut pollfd, nfds: nfds_t, timeout: c_int) -> c_int;
      pub fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
      pub fn localeconv() -> *mut lconv;
-
+ 
 -    pub fn readlink(path: *const c_char, buf: *mut c_char, bufsz: size_t) -> ssize_t;
 -
      pub fn timegm(tm: *mut crate::tm) -> time_t;
-
+ 
 -    pub fn sysconf(name: c_int) -> c_long;
 -
 -    pub fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
@@ -2417,10 +2517,10 @@ index 32878dc..4406aba 100644
      pub fn fseeko(stream: *mut crate::FILE, offset: off_t, whence: c_int) -> c_int;
      pub fn ftello(stream: *mut crate::FILE) -> off_t;
 -    pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
-
+ 
      pub fn strcasestr(cs: *const c_char, ct: *const c_char) -> *mut c_char;
      pub fn getline(lineptr: *mut *mut c_char, n: *mut size_t, stream: *mut FILE) -> ssize_t;
-
+ 
 -    pub fn faccessat(dirfd: c_int, pathname: *const c_char, mode: c_int, flags: c_int) -> c_int;
 -    pub fn writev(fd: c_int, iov: *const crate::iovec, iovcnt: c_int) -> ssize_t;
 -    pub fn readv(fd: c_int, iov: *const crate::iovec, iovcnt: c_int) -> ssize_t;
@@ -2445,13 +2545,13 @@ index 32878dc..4406aba 100644
 -    pub fn sched_yield() -> c_int;
 -    pub fn getcwd(buf: *mut c_char, size: size_t) -> *mut c_char;
 -    pub fn chdir(dir: *const c_char) -> c_int;
-
+ 
      pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
      pub fn nl_langinfo_l(item: crate::nl_item, loc: crate::locale_t) -> *mut c_char;
 @@ -1081,48 +501,11 @@ extern "C" {
      pub fn arc4random_buf(a: *mut c_void, b: size_t);
      pub fn arc4random_uniform(a: u32) -> u32;
-
+ 
 -    pub fn __errno_location() -> *mut c_int;
 -
 -    pub fn chmod(path: *const c_char, mode: mode_t) -> c_int;
@@ -2486,7 +2586,7 @@ index 32878dc..4406aba 100644
      pub fn pthread_setcanceltype(a: c_int, b: *mut c_int) -> c_int;
      pub fn pthread_testcancel();
      pub fn pthread_once(a: *mut pthread_once_t, b: extern "C" fn()) -> c_int;
-
+ 
 -    pub fn pthread_key_create(
 -        key: *mut pthread_key_t,
 -        dtor: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -2504,7 +2604,7 @@ index 2a724ac..a430cd9 100644
 @@ -1,184 +1,15 @@
 +pub use crate::new::common::wasi_socket::*;
  use crate::prelude::*;
-
+ 
 -pub type sa_family_t = c_ushort;
 -pub type in_port_t = c_ushort;
 -pub type in_addr_t = c_uint;
@@ -2575,14 +2675,14 @@ index 2a724ac..a430cd9 100644
 -        pub l_linger: c_int,
 -    }
  }
-
+ 
 -pub const SHUT_RD: c_int = 1 << 0;
 -pub const SHUT_WR: c_int = 1 << 1;
 -pub const SHUT_RDWR: c_int = SHUT_RD | SHUT_WR;
 -
 -pub const MSG_NOSIGNAL: c_int = 0x4000;
  pub const MSG_PEEK: c_int = 0x0002;
-
+ 
 -pub const SO_REUSEADDR: c_int = 2;
 -pub const SO_ERROR: c_int = 4;
 -pub const SO_BROADCAST: c_int = 6;

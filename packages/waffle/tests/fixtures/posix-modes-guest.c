@@ -23,6 +23,8 @@
 #include <termios.h>
 #include <unistd.h>
 #if defined(__wasi__) && !defined(POSIX_MODES_PLAIN)
+#define _WASI_EMULATED_MMAN
+#include <sys/mman.h>
 #include <wasi/libc-find-relpath.h>
 #endif
 
@@ -1066,6 +1068,52 @@ static void scoped_cwd_case(const char *scope_dir) {
   printf("escape-chdir %d\n", esc_chdir < 0);
 }
 
+static void memfd_seals_case(void) {
+  int fd = memfd_create("modes", MFD_ALLOW_SEALING);
+  if (fd < 0) fail("memfd_create");
+  printf("memfd-cloexec %d\n", (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+  printf("memfd-seals-init %d\n", fcntl(fd, F_GET_SEALS));
+  if (write(fd, "hello-memfd", 11) != 11) fail("memfd write");
+  if (ftruncate(fd, 16) != 0) fail("memfd ftruncate");
+  char buf[16] = {0};
+  if (pread(fd, buf, 11, 0) != 11) fail("memfd pread");
+  printf("memfd-read %s\n", buf);
+  if (fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK) != 0) fail("add shrink seal");
+  printf("memfd-seals-shrink %d\n", fcntl(fd, F_GET_SEALS) == F_SEAL_SHRINK);
+  refused_line("memfd-shrink-sealed", ftruncate(fd, 4));
+  int all_seals = F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL;
+  if (fcntl(fd, F_ADD_SEALS, all_seals) != 0) fail("add final seals");
+  printf("memfd-seals-all %d\n", fcntl(fd, F_GET_SEALS) == (F_SEAL_SHRINK | all_seals));
+  refused_line("memfd-write-sealed", (int)write(fd, "x", 1));
+  refused_line("memfd-seal-locked", fcntl(fd, F_ADD_SEALS, F_SEAL_FUTURE_WRITE));
+  close(fd);
+
+  int locked = memfd_create("locked", MFD_CLOEXEC);
+  if (locked < 0) fail("memfd_create locked");
+  printf("memfd-locked-cloexec %d\n", (fcntl(locked, F_GETFD) & FD_CLOEXEC) != 0);
+  printf("memfd-locked-seal %d\n", fcntl(locked, F_GET_SEALS) == F_SEAL_SEAL);
+  refused_line("memfd-locked-add", fcntl(locked, F_ADD_SEALS, F_SEAL_SHRINK));
+  close(locked);
+
+  int shm = shm_open("/posix-modes-shm", O_CREAT | O_EXCL | O_RDWR, 0600);
+  if (shm < 0) fail("shm_open");
+  if (write(shm, "shm-ok", 6) != 6) fail("shm write");
+  memset(buf, 0, sizeof buf);
+  if (pread(shm, buf, 6, 0) != 6) fail("shm pread");
+  printf("shm-read %s\n", buf);
+  // Unshared memory refuses writable MAP_SHARED while linking both shared-mapping hooks.
+  errno = 0;
+  void *shared = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
+  printf("mmap-shared-unshared %d %s\n", shared == MAP_FAILED, error_name(errno));
+  void *anon = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (anon == MAP_FAILED) fail("mmap anon");
+  ((char *)anon)[0] = 'A';
+  printf("mmap-anon-munmap %d\n", munmap(anon, 65536));
+  close(shm);
+  printf("shm-unlink %d\n", shm_unlink("/posix-modes-shm"));
+  refused_line("shm-reopen-gone", shm_open("/posix-modes-shm", O_RDONLY, 0));
+}
+
 // Verify exported __wasilibc_find_relpath returns a real preopen fd (>= 0), never AT_FDCWD (-2),
 // and tracks live kernel chdir and directory renames for direct callers like coreutils mkdir -m.
 static void find_relpath_case(const char *dir) {
@@ -1304,6 +1352,7 @@ int main(int argc, char **argv) {
   } else if (strcmp(mode, "spawn-umask") == 0) spawn_umask_case(argv[0], dir);
   else if (strcmp(mode, "scoped-cwd") == 0) scoped_cwd_case(dir);
   else if (strcmp(mode, "find-relpath") == 0) find_relpath_case(dir);
+  else if (strcmp(mode, "memfd-seals") == 0) memfd_seals_case();
 #endif
   else {
     fprintf(stderr, "unknown case %s\n", mode);

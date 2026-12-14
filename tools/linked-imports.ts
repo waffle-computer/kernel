@@ -18,7 +18,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["wasi-command-guest"],
     {
-      runtime_fs: "cwd_route getcwd path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open proc_exit",
@@ -47,12 +47,22 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["posix-modes"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_filestat_ext fd_filestat_set_mode getcwd path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate umask",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate umask",
       runtime_net: "bind socket",
       runtime_proc:
         "claim_signal exec fd_cloexec fd_dup job_of signal signal_mask spawn tty_ioctl tty_openpt wait_job",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_rename path_symlink path_unlink_file poll_oneoff proc_exit random_get",
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_create_directory path_filestat_get path_link path_open path_rename path_symlink path_unlink_file poll_oneoff proc_exit random_get",
+    },
+  ],
+  [
+    ["libc-mmap-shared"],
+    {
+      runtime_fs:
+        "cwd_route fd_add_seals fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach nprocessors path_open_mode",
+      runtime_proc: "fd_cloexec fd_dup process_id signal",
+      wasi_snapshot_preview1:
+        "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_set_size fd_pread fd_prestat_dir_name fd_prestat_get fd_seek fd_write path_open path_unlink_file proc_exit sched_yield",
     },
   ],
   [
@@ -93,7 +103,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["libc-process"],
     {
       runtime_fs:
-        "cwd_route fd_filestat_ext fd_flock fd_lock getcwd nprocessors path_open_mode uname_release",
+        "cwd_route fd_add_seals fd_filestat_ext fd_flock fd_get_seals fd_lock getcwd nprocessors path_open_mode uname_release",
       runtime_proc:
         "claim_signal clock_nanosleep exec fd_cloexec fd_dup kill kill_group parent_process_id pipe2 probe_process process_id signal signal_mask signal_pending spawn waitid",
       wasi_snapshot_preview1:
@@ -114,7 +124,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["tty-libc"],
     {
       runtime_fs:
-        "cwd_route fd_filestat_ext getcwd path_create_directory_mode path_filestat_ext path_open_mode",
+        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_create_directory_mode path_filestat_ext path_open_mode",
       runtime_proc:
         "claim_signal fd_cloexec fd_dup pipe2 process_id setsid signal signal_mask spawn tty_ioctl tty_openpt waitid",
       wasi_snapshot_preview1:
@@ -124,7 +134,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["job-control-shell"],
     {
-      runtime_fs: "cwd_route getcwd",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
       runtime_proc:
         "claim_signal fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status setpgid setsid signal signal_mask spawn start_status tty_ioctl tty_openpt waitid",
       wasi_snapshot_preview1:
@@ -144,7 +154,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["libc-posix-spawn-exec"],
     {
       runtime_fs:
-        "chdir cwd_route fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
+        "chdir cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
       runtime_proc:
         "claim_signal exec fd_cloexec fd_dup job_of pipe2 poll process_id release_start_status signal signal_mask spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -175,13 +185,13 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-sockets"],
     {
-      runtime_fs: "cwd_route getcwd",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd memfd_create",
       runtime_net:
-        "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom send sendto setsockopt shutdown socket socketpair",
+        "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom recvmsg send sendmsg sendto setsockopt shutdown socket socketpair",
       runtime_proc:
-        "claim_signal exec fd_cloexec fd_dup job_of kill kill_group poll probe_process process_id release_start_status signal signal_mask spawn start_status waitid",
+        "claim_signal exec fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status signal signal_mask spawn start_status waitid",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_unlink_file poll_oneoff proc_exit",
+        "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_unlink_file poll_oneoff proc_exit",
     },
   ],
   [
@@ -189,7 +199,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     {
       runtime_fs: "cwd_route getcwd",
       runtime_net:
-        "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom send sendto setsockopt socket socketpair",
+        "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom recvmsg send sendmsg sendto setsockopt socket socketpair",
       runtime_proc: "job_of poll release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_seek fd_write poll_oneoff proc_exit",
@@ -209,9 +219,9 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-dns"],
     {
-      runtime_fs: "cwd_route getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_net:
-        "bind connect getpeername getsockname getsockopt recv recvfrom send sendto setsockopt socket",
+        "bind connect getpeername getsockname getsockopt recv recvfrom recvmsg send sendmsg sendto setsockopt socket",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_filestat_get path_open poll_oneoff proc_exit",
@@ -220,9 +230,9 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-udp-relay"],
     {
-      runtime_fs: "cwd_route getcwd path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
       runtime_net:
-        "bind connect getpeername getsockname getsockopt recv recvfrom send sendto setsockopt socket",
+        "bind connect getpeername getsockname getsockopt recv recvfrom recvmsg send sendmsg sendto setsockopt socket",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_open poll_oneoff proc_exit",
@@ -281,7 +291,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
       "libc-fork-s2q-Oz-lto-opt",
     ],
     {
-      runtime_fs: "cwd_route getcwd path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_open_mode",
       runtime_proc:
         "exec fd_cloexec fd_dup fork_begin fork_exit fork_restore parent_process_id process_id signal waitid",
       wasi_snapshot_preview1:
@@ -292,7 +302,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["libc-fork-start-command"],
     {
       runtime_fs:
-        "chdir cwd_route fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
+        "chdir cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
       runtime_proc:
         "claim_signal exec fd_cloexec fd_dup fork_begin fork_exit fork_restore kill kill_group parent_process_id pipe2 probe_process process_id signal signal_mask signal_pending spawn_error waitid",
       wasi_snapshot_preview1:
@@ -312,7 +322,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["s1b-fork-sendmsg"],
     {
-      runtime_net: "getsockopt send sendto socketpair",
+      runtime_net: "getsockopt sendmsg socketpair",
       runtime_proc: "claim_signal fork_begin fork_exit fork_restore signal signal_mask waitid",
       wasi_snapshot_preview1:
         "clock_time_get fd_close fd_fdstat_get fd_prestat_dir_name fd_prestat_get fd_seek fd_write proc_exit",
@@ -321,8 +331,8 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["s2b-sigpipe"],
     {
-      runtime_fs: "cwd_route getcwd",
-      runtime_net: "getsockopt send sendto socketpair",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
+      runtime_net: "getsockopt send sendmsg socketpair",
       runtime_proc:
         "claim_signal fd_cloexec fd_dup fork_begin fork_exit fork_restore job_of pipe2 poll release_start_status signal signal_mask signal_pending spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -341,7 +351,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-egress"],
     {
-      runtime_fs: "cwd_route getcwd",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
       runtime_net: "connect recv send socket",
       runtime_proc:
         "exec fd_cloexec fd_dup fork_begin fork_exit fork_restore job_of pipe2 poll release_start_status signal spawn start_status waitid",
@@ -352,7 +362,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-fork-proc"],
     {
-      runtime_fs: "cwd_route fd_lock getcwd path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_open_mode",
       runtime_proc:
         "clock_nanosleep fd_cloexec fd_dup fork_begin fork_exit fork_restore signal waitid",
       wasi_snapshot_preview1:
@@ -362,7 +372,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-fork-self"],
     {
-      runtime_fs: "chdir cwd_route fd_lock getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "chdir cwd_route fd_add_seals fd_get_seals fd_lock getcwd path_filestat_ext path_open_mode",
       runtime_proc:
         "fd_cloexec fd_dup fork_begin fork_exit fork_restore parent_process_id process_id signal waitid",
       wasi_snapshot_preview1:
@@ -389,7 +399,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-proc-threads"],
     {
-      runtime_fs: "cwd_route getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
@@ -409,7 +419,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-device-plain"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc:
         "exec fd_cloexec fd_dup job_of poll release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -419,7 +429,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-device"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc:
         "fd_cloexec fd_dup job_of poll release_start_status signal spawn start_status waitid",
       wasi: "thread-spawn",
@@ -436,7 +446,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["libc-posix-wiring"],
     {
       runtime_fs:
-        "chdir cwd_route getcwd path_create_directory_mode path_filestat_ext path_open_mode",
+        "chdir cwd_route fd_add_seals fd_get_seals getcwd path_create_directory_mode path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup itimer_set process_id signal",
       wasi_snapshot_preview1:
         "clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_renumber fd_seek fd_write path_create_directory path_filestat_get path_open proc_exit",
@@ -455,7 +465,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-pipe-fstat"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_mkfifo path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_mkfifo path_open_mode",
       runtime_proc:
         "clock_nanosleep fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status signal spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -465,7 +475,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-descriptor-io"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_create_directory_mode path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_create_directory_mode path_open_mode",
       runtime_proc: "fd_cloexec fd_dup pipe2 signal",
       wasi_snapshot_preview1:
         "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_pread fd_prestat_dir_name fd_prestat_get fd_read fd_renumber fd_seek fd_write path_create_directory path_open poll_oneoff proc_exit",
@@ -474,6 +484,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["libc-socket-poll"],
     {
+      runtime_fs: "fd_add_seals fd_get_seals",
       runtime_net:
         "accept4 bind connect getsockname getsockopt listen send setsockopt shutdown socket socketpair",
       runtime_proc: "claim_signal fd_cloexec fd_dup pipe2 signal signal_mask write",
@@ -516,7 +527,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     {
       runtime_fs: "cwd_route getcwd",
       runtime_net:
-        "accept4 bind connect getpeername getsockname listen recv recvfrom send setsockopt socket socketpair",
+        "accept4 bind connect getpeername getsockname listen recv recvfrom recvmsg send setsockopt socket socketpair",
       runtime_proc:
         "claim_signal clock_nanosleep job_of kill kill_group pipe2 poll probe_process process_id release_start_status signal signal_mask sigsuspend spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -526,7 +537,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["s2a-sigchld-waitid"],
     {
-      runtime_fs: "cwd_route getcwd",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd",
       runtime_proc:
         "claim_signal clock_nanosleep fd_cloexec fd_dup job_of kill kill_group pipe2 poll probe_process process_id release_start_status setpgid signal signal_mask spawn start_status waitid",
       wasi_snapshot_preview1:
@@ -547,7 +558,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["continuation-fork", "continuation-fork-fixed"],
     {
       runtime_fs:
-        "chdir cwd_route fd_flock fd_lock getcwd path_create_directory_mode path_filestat_ext path_mkfifo path_open_mode umask",
+        "chdir cwd_route fd_add_seals fd_flock fd_get_seals fd_lock getcwd path_create_directory_mode path_filestat_ext path_mkfifo path_open_mode umask",
       runtime_net: "socketpair",
       runtime_proc:
         "claim_signal exec fd_cloexec fd_dup fork_reserve fork_resume getpgid itimer_set kill kill_group parent_process_id pipe2 probe_process process_id setpgid signal signal_mask signal_pending timer_create timer_delete timer_gettime timer_settime waitid",
@@ -560,7 +571,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["tar-libarchive-c/tar"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_filestat_ext fd_filestat_set_mode getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode umask uname_release",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode umask uname_release",
       runtime_proc: "claim_signal fd_cloexec fd_dup signal signal_mask",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_filestat_set_size fd_filestat_set_times fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_tell fd_write path_create_directory path_filestat_get path_filestat_set_times path_link path_open path_readlink path_remove_directory path_rename path_symlink path_unlink_file proc_exit random_get",
@@ -570,7 +581,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["git-wasi-upstream-c/git"],
     {
       runtime_fs:
-        "chdir cwd_route fd_filestat_ext getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode umask uname_release",
+        "chdir cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode umask uname_release",
       runtime_proc:
         "claim_signal clock_nanosleep exec fd_cloexec fd_dup fork_begin fork_exit fork_restore getpgid itimer_set kill kill_group parent_process_id pipe2 probe_process process_id setsid signal signal_mask sigsuspend tty_ioctl waitid",
       wasi_snapshot_preview1:
@@ -580,7 +591,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["grep-freebsd-c/grep"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_filestat_get path_open proc_exit",
@@ -589,7 +600,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["awk-onetrueawk-c/awk"],
     {
-      runtime_fs: "cwd_route getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_renumber fd_seek fd_write path_filestat_get path_open proc_exit",
@@ -598,7 +609,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["diffutils-gnu-c/diff"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "claim_signal fd_cloexec fd_dup signal signal_mask",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_tell fd_write path_filestat_get path_open path_readlink proc_exit",
@@ -607,7 +618,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["diffutils-gnu-c/cmp"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_tell fd_write path_filestat_get path_open proc_exit",
@@ -768,7 +779,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["coreutils-clear-ncurses-c/clear"],
     {
-      runtime_fs: "cwd_route getcwd nprocessors path_access path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_get_seals getcwd nprocessors path_access path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal sigsuspend tty_ioctl",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_filestat_get path_open poll_oneoff proc_exit",
@@ -786,7 +797,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["findutils-xargs-rust/xargs"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_open_mode",
       runtime_proc:
         "exec_access fd_cloexec fd_dup inherited_fd interrupted job_of kill kill_job pipe poll signal spawn wait_job",
       wasi_snapshot_preview1:
@@ -805,7 +816,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["ripgrep-rust/rg"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd nprocessors path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_filestat_ext path_open_mode",
       runtime_proc: "clock_nanosleep fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_filestat_get path_open path_readlink poll_oneoff proc_exit random_get sched_yield",
@@ -814,7 +825,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["ripgrep-threads-rust/rg"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd nprocessors path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_filestat_ext path_open_mode",
       runtime_proc: "clock_nanosleep fd_cloexec fd_dup signal",
       wasi: "thread-spawn",
       wasi_snapshot_preview1:
@@ -824,7 +835,7 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
   [
     ["jq-upstream-c/jq"],
     {
-      runtime_fs: "cwd_route fd_filestat_ext getcwd path_filestat_ext path_open_mode",
+      runtime_fs: "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_filestat_ext path_open_mode",
       runtime_proc: "fd_cloexec fd_dup signal",
       wasi_snapshot_preview1:
         "args_get args_sizes_get clock_time_get environ_get environ_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_filestat_get path_open path_readlink proc_exit random_get",
@@ -834,9 +845,9 @@ const contracts: readonly [readonly string[], Readonly<Record<string, string>>][
     ["python-cpython-c/python"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_filestat_ext getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_open_mode path_truncate umask uname_release",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_get_seals getcwd nprocessors path_access path_create_directory_mode path_filestat_ext path_open_mode path_truncate umask uname_release",
       runtime_net:
-        "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom send sendto setsockopt shutdown socket socketpair",
+        "accept4 bind connect getpeername getsockname getsockopt listen recv recvfrom recvmsg send sendmsg sendto setsockopt shutdown socket socketpair",
       runtime_proc:
         "claim_signal clock_nanosleep exec fd_cloexec fd_dup getpgid getsid itimer_get itimer_set job_of kill kill_group parent_process_id pipe2 poll probe_process process_id release_start_status setpgid setsid signal signal_mask sigsuspend spawn start_status tty_ioctl tty_openpt waitid",
       wasi_snapshot_preview1:
