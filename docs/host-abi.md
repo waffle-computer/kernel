@@ -66,14 +66,30 @@ requests a sync. Page operations use the VFS worker host client.
 
 ## Process admission
 
-`BrowserProcessBroker` reserves identities and descriptor bindings synchronously, then activates the lazy supervisor. Worker bootstrap receives a compiled module, argv, environment, filesystem connection and optional process transport. Source bytes must pass interruption admission: the interrupt rewriter runs on them at load time, unless the page registers them as [prepared](#prepared-programs), already instrumented at build time. A precompiled module is accepted only with explicit cooperative execution.
+`BrowserProcessBroker` reserves identities and descriptor bindings synchronously, then activates the lazy supervisor. Worker bootstrap receives a compiled module, argv, environment, filesystem connection and optional process transport. Source bytes must pass interruption admission: the interrupt rewriter runs on them at load time, unless the page supplies a [prepared receipt](#prepared-programs) for bytes already instrumented at build time. A precompiled module is accepted only with explicit cooperative execution.
 
 ### Prepared programs
 
 A program can be prepared at build time: `wafflify process --receipt` instruments it, runs the
-fork transform when it imports `wafflify.suspend`, and writes a receipt beside it. The program is
-then registered with its bytes and that receipt, as `prepared` on a `ProgramDefinition` with
-`source` or on a `PackageProgram`. The receipt records:
+fork transform when it imports `wafflify.suspend`, and writes a receipt beside it. For a registered
+command, pass the receipt as `prepared` on a `ProgramDefinition` with `source` or on a
+`PackageProgram`. For executable files, give the page's runtime the build receipts at startup.
+
+```ts
+const runtime = createRuntime({ preparedReceipts: [receipt] })
+await runtime.filesystem.writeFile("/hello", bytes, { mode: 0o755 })
+const result = await runtime.run("/hello")
+```
+
+The runtime snapshots the array and validates each receipt before starting workers. It rejects
+malformed or outdated receipts and conflicting entries for one output SHA-256. Identical
+entries are fine. The runtime checks execute permission and mount policy on each launch.
+On first use of a file revision it hashes the leased bytes and selects the receipt by
+`output.sha256`. Links and byte-identical copies work without path registration. Unknown
+bytes go through ordinary admission. A matching receipt that fails validation stops the
+launch with `ENOEXEC`. Registering a command separately grants no trust to files.
+
+The receipt records:
 
 - `revision`: the tool revision that prepared the bytes;
 - `source` and `output`: size and SHA-256 of the bytes before and after processing;
@@ -94,23 +110,19 @@ store. It still checks and records everything the rewrite path does:
 - the module's memory declaration, its thread declaration and its default-launcher summary;
 - with symbol diagnostics on, the module-name nonce and the source hash and function map.
 
-Any mismatch, a malformed receipt, or a receipt from another tool revision is `ENOEXEC`.
+A mismatch at load time is `ENOEXEC`.
 Prepared bytes can't be prepared again, so a receipt from another revision names the rebuild.
 
 Registration copies the receipt and freezes the copy, so a page that changes its receipt object
 afterwards doesn't change what the loader checks. Registration only copies it: a receipt that
 isn't plain data, such as one holding a function, is a `TypeError` when the program is
-registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads. This keeps
-the load path the one place that reads a receipt, at the cost of reporting a malformed receipt
-on first exec rather than at registration.
+registered, while a receipt with a wrong shape is `ENOEXEC` when the program loads.
 
 A receipt pins the bytes, the way a subresource integrity hash does, but it does not prove they
 are the tool's output: that is the page's claim. The import check shows the instrumentation
 imports are there, not that the checkpoints are. A prepared module stays interruptible, so the
 threaded launcher accepts it where it refuses a cooperative module, and a program whose
-checkpoints are missing can't be stopped while it runs CPU-bound code. Only the page registers a
-prepared program, through a `ProgramDefinition` or a `PackageProgram`; no guest path can supply
-a receipt.
+checkpoints are missing can't be stopped while it runs CPU-bound code. Use receipts from a trusted build. Guest files cannot supply a receipt.
 
 A symbol sidecar binds to a module whose diagnostics carry its source hash, through the function
 map. That holds for both paths: a module rewritten at load time maps its definitions past the

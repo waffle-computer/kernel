@@ -6,6 +6,10 @@ export type PythonPayloadOptions =
   | { readonly archiveUrl?: string | URL; readonly archive?: never }
   | { readonly archive: PythonArchiveSource; readonly archiveUrl?: never }
 
+export function pythonStdlibUrl(): URL {
+  return new URL("../assets/python-stdlib.tgz", import.meta.url)
+}
+
 const INPUT_CHUNK = 64 * 1024
 const mismatch = () => new Error("Python archive byte count mismatch")
 
@@ -57,7 +61,7 @@ async function compressed(options: PythonPayloadOptions, length: number, attempt
     return new Uint8Array(bytes)
   }
   const url = new URL(
-    options.archiveUrl ?? new URL("../assets/python-stdlib.tgz", import.meta.url),
+    options.archiveUrl ?? pythonStdlibUrl(),
     globalThis.document?.baseURI ?? import.meta.url,
   )
   return download(url, length, attempt)

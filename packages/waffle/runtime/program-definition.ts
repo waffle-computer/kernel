@@ -1,6 +1,10 @@
 import { InterruptProfile } from "../core/interrupt-profile.js"
+import {
+  readPreparedReceipt,
+  type PreparedReceipt,
+  type PreparedReceipts,
+} from "../core/wasi/prepared-receipt.js"
 import type { WafflifyBinding } from "../interrupt/loader-internal.js"
-import type { PreparedReceipt } from "../interrupt/prepared.js"
 
 export type { PreparedReceipt }
 import type { HostCommand } from "../proc/command.js"
@@ -250,11 +254,34 @@ export function createProgramDefinitions({
   return buildProgramDefinition
 }
 
-/** Compile a leased raw Wasm file, holding the lease until its bytes are read. */
+// The default compiler outlives a runtime. Never share a revision hit or an in-flight
+// read between different receipt sets, even when a new filesystem reuses an identity.
+let nextScope = 0
+
+export function snapshotPreparedReceipts(
+  input?: readonly PreparedReceipt[],
+): PreparedReceipts | undefined {
+  if (input === undefined) return undefined
+  if (!Array.isArray(input)) throw new TypeError("preparedReceipts must be an array")
+  const receipts = new Map<string, PreparedReceipt>()
+  for (const value of input) {
+    const receipt = readPreparedReceipt(value)
+    const hash = receipt.output.sha256
+    const previous = receipts.get(hash)
+    // The parser builds every field (including nested identities) in canonical order.
+    if (previous && JSON.stringify(previous) !== JSON.stringify(receipt))
+      throw new TypeError(`Conflicting prepared receipts for output ${hash}`)
+    receipts.set(hash, receipt)
+  }
+  return Object.freeze({ scope: ++nextScope, lookup: (hash: string) => receipts.get(hash) })
+}
+
+/** Compile a leased Wasm file, holding the lease until its bytes are read. */
 export async function compileLeasedWasm(
   lease: ExecutableLeaseHandle,
   assertLive: () => void,
   compiler?: WafflifyBinding,
+  receipts?: PreparedReceipts,
 ): Promise<WebAssembly.Module> {
   assertLive()
   lease.retain()
@@ -273,7 +300,6 @@ export async function compileLeasedWasm(
       import("../interrupt/loader-internal.js"),
       import("../memory/declarations.js"),
     ])
-    let sharedDecl: ReturnType<typeof inspectSharedMemorySource> | undefined
     const compiled = await compileInterruptibleRevision(
       `${lease.fileIdentity}\0${lease.contentVersion}`,
       lease.size,
@@ -287,13 +313,16 @@ export async function compileLeasedWasm(
         }
       },
       (bytes) => {
-        sharedDecl = inspectSharedMemorySource(bytes)
-        return sharedDecl ? InterruptProfile.Supervised : InterruptProfile.Ordinary
+        const declaration = inspectSharedMemorySource(bytes)
+        if (!declaration) return InterruptProfile.Ordinary
+        return {
+          profile: InterruptProfile.Supervised,
+          declare: (module) => declareSharedMemoryModule(module, declaration),
+        }
       },
-      { reusable: lease.reusable !== false },
+      { reusable: lease.reusable !== false, receipts },
       compiler,
     )
-    if (sharedDecl) declareSharedMemoryModule(compiled, sharedDecl)
     assertLive()
     return compiled
   } finally {

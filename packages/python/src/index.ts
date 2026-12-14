@@ -1,4 +1,4 @@
-import { stdlib } from "#stdlib"
+import { PYTHON_STDLIB } from "./inventory.ts"
 import {
   createPythonPayload,
   PYTHON_ARGV0,
@@ -12,6 +12,9 @@ import {
 } from "@waffle-os/runtime/programs"
 import { prepared as packagedPrepared } from "#prepared/python"
 
+export function pythonWasmUrl(): URL {
+  return new URL("../assets/python.wasm", import.meta.url)
+}
 export const PYTHON_PATH = "/usr/bin/python"
 export { PYTHON_ARGV0 }
 /** The packaged interpreter's receipt, for a caller that serves `assets/python.wasm` from its own
@@ -48,7 +51,7 @@ async function interpreter(options: PythonOptions, signal: AbortSignal): Promise
   if (options.source instanceof Uint8Array) return options.source
   if (options.source) return options.source()
   const url = new URL(
-    options.wasmUrl ?? new URL("../assets/python.wasm", import.meta.url),
+    options.wasmUrl ?? pythonWasmUrl(),
     globalThis.document?.baseURI ?? import.meta.url,
   )
   const response = await fetch(url, { signal })
@@ -71,7 +74,7 @@ export function createPythonProgram(
   runtime: PythonRuntime,
   options: PythonOptions = {},
 ): PythonProgram {
-  const payload = createPythonPayload(runtime, stdlib, options)
+  const payload = createPythonPayload(runtime, PYTHON_STDLIB, options)
   return {
     name: "python",
     path: PYTHON_PATH,

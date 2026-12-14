@@ -10,6 +10,7 @@ import { declareModuleMemory } from "../memory/declarations.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { admittedModuleDiagnostics, recordAdmittedModuleDiagnostics } from "./diagnostics.js"
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
+import type { PreparedReceipts } from "../core/wasi/prepared-receipt.js"
 import { rewriteInterruptsOwned } from "./rewriter-internal.js"
 import type { WafflifyPage, pageWafflify } from "./wafflify.js"
 import { shiftedFunctions } from "./functions.js"
@@ -61,7 +62,16 @@ export interface RevisionCompileOptions extends InterruptCompileOptions {
    * bytes it read. Native exec has the same race against an in-place rebuild.
    */
   readonly reusable?: boolean
+  readonly receipts?: PreparedReceipts
 }
+
+type RevisionInspection =
+  | InterruptRewriteProfile
+  | { readonly profile: InterruptRewriteProfile; declare(module: WebAssembly.Module): void }
+
+type InspectRevision = (
+  bytes: Uint8Array<ArrayBuffer>,
+) => RevisionInspection | Promise<RevisionInspection>
 
 /** The owned compile's options. `prepared` is the program's receipt, as its definition gave it:
  * the bytes were processed at build time and compile without the rewrite. */
@@ -195,7 +205,6 @@ export class InterruptModuleCache {
         start,
         prepared,
       )
-      if (prepared?.fork === ContinuationAbi.fork_profile) preparedContinuations.add(module)
       return module
     } finally {
       reservation.release()
@@ -213,16 +222,15 @@ export class InterruptModuleCache {
     revisionKey: string,
     sourceBytes: number,
     readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
-    resolveProfile: (
-      bytes: Uint8Array<ArrayBuffer>,
-    ) => InterruptRewriteProfile | Promise<InterruptRewriteProfile>,
+    inspect: InspectRevision,
     options?: RevisionCompileOptions,
   ): Promise<WebAssembly.Module> {
     const diagnostics = options?.symbolDiagnostics ?? this.symbolDiagnostics
     const reusable = options?.reusable !== false
     const start = programTime()
     this.trim(programTime())
-    const fullRevKey = diagnostics ? `diag:${revisionKey}` : revisionKey
+    const receipts = options?.receipts
+    const fullRevKey = `${diagnostics ? "diag:" : ""}${receipts?.scope ?? ""}\0${revisionKey}`
     const hit = reusable ? this.lookupRevisionHit(fullRevKey) : undefined
     if (hit) {
       this.observe("hit", start)
@@ -238,10 +246,11 @@ export class InterruptModuleCache {
       try {
         const result = await this.readAndCompile(
           readOwned,
-          resolveProfile,
+          inspect,
           diagnostics,
           reservation,
           start,
+          receipts,
         )
         if (reusable && this.completed.has(result.hashKey)) {
           this.linkRevisionIndex(fullRevKey, result.hashKey)
@@ -259,17 +268,27 @@ export class InterruptModuleCache {
   /** Read a revision's bytes under `reservation` and compile them through the content-hash cache. */
   private async readAndCompile(
     readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
-    resolveProfile: (
-      bytes: Uint8Array<ArrayBuffer>,
-    ) => InterruptRewriteProfile | Promise<InterruptRewriteProfile>,
+    inspect: InspectRevision,
     diagnostics: boolean,
     reservation: ActiveReservation,
     start: number | undefined,
+    receipts?: PreparedReceipts,
   ): Promise<{ readonly module: WebAssembly.Module; readonly hashKey: string }> {
     const bytes = await readOwned()
     reservation.adjust(bytes.byteLength)
-    const profile = await resolveProfile(bytes)
-    return this.compileWithReservation(bytes, profile, diagnostics, reservation, start)
+    const inspection = await inspect(bytes)
+    const profile = typeof inspection === "string" ? inspection : inspection.profile
+    const result = await this.compileWithReservation(
+      bytes,
+      profile,
+      diagnostics,
+      reservation,
+      start,
+      receipts?.lookup,
+    )
+    // Publish the declaration before any revision hit or joiner can see the module.
+    if (typeof inspection !== "string") inspection.declare(result.module)
+    return result
   }
 
   private lookupRevisionHit(fullRevKey: string): WebAssembly.Module | undefined {
@@ -387,21 +406,26 @@ export class InterruptModuleCache {
     diagnostics: boolean,
     reservation: ActiveReservation,
     start: number | undefined,
-    prepared?: PreparedReceipt,
+    receipt?: PreparedReceipt | PreparedReceipts["lookup"],
   ): Promise<{ readonly module: WebAssembly.Module; readonly hashKey: string }> {
     const digestStart = programTime()
     const hash = await sha256Hex(bytes)
     programStage("digest", digestStart, { bytes: bytes.length })
     // A receipt is checked before the cache, so no receipt reaches a module it doesn't describe.
+    const prepared = typeof receipt === "function" ? receipt(hash) : receipt
     if (prepared) checkPrepared(prepared, hash, bytes, profile)
-    const kind = prepared ? preparedKind(prepared) : profile
+    const kind = prepared ? preparedKind(prepared, diagnostics) : profile
     const key = diagnostics ? `${kind}:diag:${hash}` : `${kind}:${hash}`
+    const admitted = (module: WebAssembly.Module) => {
+      if (prepared?.fork === ContinuationAbi.fork_profile) preparedContinuations.add(module)
+      return { module, hashKey: key }
+    }
     this.trim(programTime())
     const pending = this.active.get(key)
     if (pending) {
       reservation.release()
       this.observe("join", start)
-      return { module: await pending.promise, hashKey: key }
+      return admitted(await pending.promise)
     }
     const completed = this.completed.get(key)
     if (completed) {
@@ -410,7 +434,7 @@ export class InterruptModuleCache {
       this.completed.delete(key)
       this.completed.set(key, completed)
       this.observe("hit", start)
-      return { module: completed.module, hashKey: key }
+      return admitted(completed.module)
     }
     // Hand the single pre-read/pre-copy reservation directly to the digest producer.
     const producerReservation = reservation.handoff()
@@ -419,7 +443,7 @@ export class InterruptModuleCache {
     )
     this.active.set(key, { promise: producer, sourceBytes: bytes.byteLength })
     this.observe("producer", start)
-    return { module: await producer, hashKey: key }
+    return admitted(await producer)
   }
 
   private checkSourceSize(bytes: number): void {
@@ -736,11 +760,11 @@ const PREPARED_KIND_PREFIX = "prepared:"
 const PREPARED_NO_FORK = "none"
 
 /** Cache identity of a prepared module beyond its bytes: the receipt's claims checked only at
- * compile (the fork profile) or recorded on the module (the source, which with the revision fixes
- * the function map). */
-function preparedKind(receipt: PreparedReceipt): string {
+ * compile (the fork profile) or recorded on the module (the source and, for diagnostics, the function map). */
+function preparedKind(receipt: PreparedReceipt, diagnostics: boolean): string {
   const fork = receipt.fork ?? PREPARED_NO_FORK
-  return `${PREPARED_KIND_PREFIX}${receipt.profile}:${fork}:${receipt.source.sha256}`
+  const kind = `${PREPARED_KIND_PREFIX}${receipt.profile}:${fork}:${receipt.source.sha256}`
+  return diagnostics ? `${kind}:${JSON.stringify(receipt.functions)}` : kind
 }
 
 /** Compiles bytes the build already processed, after `checkPrepared`. Only the rewrite and the
@@ -961,19 +985,11 @@ export function compileInterruptibleRevision(
   revisionKey: string,
   sourceBytes: number,
   readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
-  resolveProfile: (
-    bytes: Uint8Array<ArrayBuffer>,
-  ) => InterruptRewriteProfile | Promise<InterruptRewriteProfile>,
+  inspect: InspectRevision,
   options?: RevisionCompileOptions,
   binding?: WafflifyBinding,
 ): Promise<WebAssembly.Module> {
-  return compiler(binding).compileRevision(
-    revisionKey,
-    sourceBytes,
-    readOwned,
-    resolveProfile,
-    options,
-  )
+  return compiler(binding).compileRevision(revisionKey, sourceBytes, readOwned, inspect, options)
 }
 
 export { programStage } from "./admitted-store.js"

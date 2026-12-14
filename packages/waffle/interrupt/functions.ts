@@ -2,9 +2,8 @@
 // their source function indices. A symbol sidecar names source functions, so a frame's index
 // reaches its name through this map. See docs/host-abi.md#prepared-programs.
 
-/** `[output, source, count]`: `count` consecutive output functions from `output` come from the
- * source functions from `source`, by absolute function index. */
-export type FunctionRun = readonly [output: number, source: number, count: number]
+import type { FunctionRun } from "../core/wasi/prepared-receipt.js"
+export type { FunctionRun }
 
 /** Function runs of a module rewritten at load time: its definitions, moved past the imports the
  * rewriter appends. */
