@@ -41,7 +41,7 @@ test("the host interface pins the wafflify revision", () => {
 
 test("parseHostInterface and assertWaffleFamilyManifest enforce positive safe integer contracts", () => {
   const provided = parseHostInterface(runtimeManifest.waffleHostInterface, "runtime")
-  expect(provided).toBe(8)
+  expect(Number(provided)).toBe(8)
   expect(
     assertWaffleFamilyManifest(
       {

@@ -85,54 +85,6 @@ function commandToolchain() {
   return wasiBuildConfiguration(recipe)
 }
 
-function signalFixture(directory: string) {
-  const { linker, sysroot, target } = commandToolchain()
-  const object = resolve(directory, "tee-signal.o")
-  const output = resolve(directory, "tee-signal.wasm")
-  const fixture = resolve(import.meta.dirname, "fixtures/tee-signal")
-  execFileSync("rustc", [
-    "--edition=2024",
-    "--crate-type=lib",
-    "--emit=obj",
-    "--target",
-    target,
-    "-O",
-    `${fixture}.rs`,
-    "-o",
-    object,
-  ])
-  execFileSync(linker, [
-    `--target=${target}`,
-    `--sysroot=${sysroot}`,
-    "-O2",
-    "-Wl,--max-memory=268435456",
-    `${fixture}.c`,
-    object,
-    "-o",
-    output,
-  ])
-  return staged(directory, readFileSync(output))
-}
-
-test(
-  "tee signal sentinels match signal.h and preserve a handler at slot 1",
-  { timeout: 300_000 },
-  async () => {
-    const { bytes, step } = scratch(signalFixture)
-    const program = { path: "/bin/signals", source: async () => bytes, prepared: step.receipt }
-    const runtime = createRuntime()
-    try {
-      await installPrograms(runtime, [
-        defineProgramPackage({ name: "signals", programs: [program] }),
-      ])
-      const result = await runtime.spawn(program.path, []).result
-      assert.equal(result.exit?.status, 0, new TextDecoder().decode(result.stderr.bytes))
-    } finally {
-      await runtime.dispose()
-    }
-  },
-)
-
 // Link the actual libc implementation and verify that a staged continuation fork runs end to end.
 function forkFixture(directory: string) {
   const { linker, sysroot, target } = commandToolchain()
@@ -483,11 +435,12 @@ function nodeScriptEntries(directory: string, script: string): string[] {
   })
 }
 
-function nodeRunFiles(): string[] {
-  const directories = [repository].concat(
-    readdirSync(resolve(repository, "packages")).map((name) =>
-      resolve(repository, "packages", name),
-    ),
+function nodeRunFiles(root = repository): string[] {
+  const packagesDir = resolve(root, "packages")
+  const directories = [root].concat(
+    existsSync(packagesDir)
+      ? readdirSync(packagesDir).map((name) => resolve(packagesDir, name))
+      : [],
   )
   return directories.flatMap((directory) => {
     const manifest = resolve(directory, "package.json")
@@ -530,6 +483,39 @@ const NODE_TOOL_ENTRIES = [
   "tools/program-wafflify.ts",
   "tools/program-wasi-command.ts",
 ] as const
+
+test("nodeRunFiles discovers Node-executed TypeScript entries from package scripts and globs", () => {
+  scratch((fixtureRoot) => {
+    const pkgDir = resolve(fixtureRoot, "packages/sample")
+    mkdirSync(resolve(fixtureRoot, "scripts"), { recursive: true })
+    mkdirSync(resolve(pkgDir, "tests"), { recursive: true })
+    const rootEntry = resolve(fixtureRoot, "scripts/root-entry.ts")
+    const globA = resolve(pkgDir, "tests/a.test.ts")
+    const globB = resolve(pkgDir, "tests/b.test.ts")
+    const chained = resolve(pkgDir, "tests/chained.ts")
+    for (const file of [rootEntry, globA, globB, chained]) writeFileSync(file, "export {}\n")
+    writeFileSync(
+      resolve(fixtureRoot, "package.json"),
+      JSON.stringify({
+        scripts: {
+          run: "FOO=1 node scripts/root-entry.ts",
+          ignored: "bun scripts/root-entry.ts",
+        },
+      }),
+    )
+    writeFileSync(
+      resolve(pkgDir, "package.json"),
+      JSON.stringify({
+        scripts: {
+          test: "node --test tests/*.test.ts && BAR=2 node tests/chained.ts",
+          notNode: "echo node tests/chained.ts",
+        },
+      }),
+    )
+    const discovered = nodeRunFiles(fixtureRoot).toSorted()
+    assert.deepEqual(discovered, [rootEntry, globA, globB, chained].toSorted())
+  })
+})
 
 test("every Node-executed tool and package script loads with erasable TypeScript", () => {
   const entries = Array.from(

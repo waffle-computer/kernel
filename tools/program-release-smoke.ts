@@ -7,6 +7,7 @@ import { createHash } from "node:crypto"
 import { realpathSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 import { createRuntime, type Runtime } from "../packages/waffle/index.ts"
+import { ProcessExitKind } from "../packages/waffle/proc/types.ts"
 import {
   installPrograms,
   type PackageProgram,
@@ -256,11 +257,9 @@ async function runChecked(
   })
   const stdout = decoder.decode(run.stdout.bytes)
   const stderr = decoder.decode(run.stderr.bytes)
-  assert.equal(
-    run.exit?.kind === "exited" ? run.exit.code : -1,
-    0,
-    `${command} ${args.join(" ")} failed (${JSON.stringify(run.exit)}): ${stderr}`,
-  )
+  const detail = `${command} ${args.join(" ")} failed (${JSON.stringify(run.exit)}): ${stderr}`
+  assert.equal(run.exit?.kind, ProcessExitKind.EXITED, detail)
+  assert.equal(run.exit.code, 0, detail)
   return stdout
 }
 

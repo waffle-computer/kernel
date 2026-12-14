@@ -601,20 +601,24 @@ jobs:
               - "bun.lock"
               - "rust-toolchain.toml"
               - "crates/**"
-              - "packages/waffle/{build,prepare}.ts"
-              - "packages/waffle/package.json"
-              - "packages/waffle/{adapter,browser,core,group,interrupt,memory,proc,programs,runtime,vfs}/**"
+              - "packages/waffle/{build,index,prepare,runtime,support}.ts"
+              - "packages/waffle/{package.json,Cargo.toml,Cargo.lock,rust-toolchain.toml}"
+              - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,network,proc,programs,runtime,vfs}/**"
               - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts}"
-              - "packages/waffle/tooling/{program-tools-package,ci-paths.test,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
+              - "packages/waffle/tests/threads-guest-module.ts"
+              - "packages/waffle/tooling/{build-network,ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
+              - "packages/waffle/tooling/{network-translator,program}/**"
               - "tools/ci-*.ts"
-              - "tools/{cargo-about,stage-wafflify-release,tar-gz,wasi-artifact-fixture,wasi-libc-install,wasm-format,wasm-function-imports}.ts"
-              - "tools/program-{build-tools,derivation,derivation.test,fork-*,name-section.test,optimize,optimize.test,preparation,release-smoke,symbols,wafflify,wafflify.test,wasi-*}.ts"
+              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots}.c"
+              - "tools/tsconfig.kernel-tools.json"
+              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
             # Broad runtime globs below include the smoke itself. Only skip family builds
             # when every changed file belongs to the SDK proof or its release wiring.
             outside_sdk_proof:
-              - "!{.github/workflows/release.yml,packages/waffle/tooling/libc/program-sdk-smoke.ts,packages/waffle/tooling/fixtures/program-sdk-consumer.ts,packages/waffle/tooling/ci-paths.test.ts,tools/cargo-about.ts,tools/stage-wafflify-release.ts,tools/program-release-smoke.ts,tools/program-release-smoke.test.ts,tools/program-optimize.test.ts,tools/wasi-artifact-fixture.ts,packages/waffle-relay/scripts/stage-server.ts,packages/waffle-relay/tests/relay-image-workflow.test.ts,standards.json}"
+              - "!{.github/workflows/release.yml,packages/waffle/tooling/libc/program-sdk-smoke.ts,packages/waffle/tooling/fixtures/program-sdk-consumer.ts,packages/waffle/tooling/ci-paths.test.ts,tools/cargo-about.ts,tools/stage-wafflify-release.ts,tools/program-release-smoke.ts,tools/program-release-smoke.test.ts,tools/program-optimize.test.ts,tools/program-name-section.test.ts,tools/program-derivation.test.ts,tools/program-wafflify.test.ts,tools/program-wasi-command.test.ts,tools/wasi-artifact-fixture.ts,tools/fixtures/stock-locks.c,tools/fixtures/stock-process.c,tools/tsconfig.kernel-tools.json,packages/waffle-relay/scripts/stage-server.ts,packages/waffle-relay/tests/relay-image-workflow.test.ts,standards.json}"
             programs:
               - ".github/actions/program-source-archive-fixtures/**"
               - ".github/actions/rust-build-cache/action.yml"
@@ -1826,8 +1830,10 @@ jobs:
             )
           fi
           bun packages/waffle/tooling/test-stall/reporter.ts "${args[@]}" && bun run test:ci
-      - name: Run kernel tool and release tests
-        run: bun run test:tools
+      - name: Type-check and test kernel tools and release scripts
+        run: |
+          bun run check:tools
+          bun run test:tools
       # The archive lives outside dist/: every later pack runs prepare, which rebuilds dist/.
       - name: Pack the runtime archive
         id: pack
@@ -2106,7 +2112,7 @@ jobs:
         if: needs.artifacts.outputs.programs == 'true'
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
-        run: bun run programs:tools -- --timings=.build/program-tool-timings.json --update-timings scripts/program-release.test.ts scripts/program-registry.test.ts scripts/program-rebind.test.ts scripts/host-interface.test.ts scripts/publish-programs-npm.test.ts scripts/npm-release-archive.test.ts
+        run: bun run programs:tools -- --timings=.build/program-tool-timings.json --update-timings scripts/program-release.test.ts scripts/program-registry.test.ts scripts/program-rebind.test.ts scripts/host-interface.test.ts scripts/publish-programs-npm.test.ts
       - name: Record exact GNU date source and native compiler identity
         if: needs.artifacts.outputs.programs == 'true' && needs.artifacts.outputs.coreutils == 'true'
         id: gnu-date-identity
@@ -3057,7 +3063,7 @@ jobs:
       - name: Test program optimizer, staging, derivation, wafflify and WASI command harness
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
-        run: bun test tools/program-optimize.test.ts tools/program-name-section.test.ts tools/program-derivation.test.ts tools/program-wafflify.test.ts tools/program-wasi-command.test.ts
+        run: bun run test:program-sdk
       - name: Build and run a C command with the installed program SDK
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux

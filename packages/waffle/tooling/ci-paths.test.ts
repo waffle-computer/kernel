@@ -1618,6 +1618,12 @@ test("SDK-only edits run program-smoke without selecting family suites", () => {
     smoke,
     "packages/waffle/tooling/fixtures/program-sdk-consumer.ts",
     "tools/program-release-smoke.ts",
+    "tools/program-release-smoke.test.ts",
+    "tools/program-optimize.test.ts",
+    "tools/program-wafflify.test.ts",
+    "tools/wasi-artifact-fixture.ts",
+    "tools/fixtures/stock-locks.c",
+    "tools/tsconfig.kernel-tools.json",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",
     "tools/cargo-about.ts",
@@ -1651,6 +1657,14 @@ test("SDK-only edits run program-smoke without selecting family suites", () => {
   expect(selectChanges(smoke, "packages/jq/src/index.ts").jq).toBe("true")
   expect(selectChanges("packages/jq/src/index.ts").program_sdk).toBe("false")
   for (const path of [
+    "packages/waffle/runtime.ts",
+    "packages/waffle/index.ts",
+    "packages/waffle/network/src/virtual_udp.rs",
+    "packages/waffle/tests/threads-guest-module.ts",
+    "tools/program-symbols-fixture.ts",
+    "tools/fixtures/stock-locks.c",
+    "tools/fixtures/stock-process.c",
+    "tools/fixtures/threaded-fork-roots.c",
     "tools/program-wasi-command.ts",
     "tools/program-optimize.ts",
     "tools/program-build-tools.ts",
@@ -1659,16 +1673,102 @@ test("SDK-only edits run program-smoke without selecting family suites", () => {
     "crates/wafflify-cli/src/main.rs",
     ".github/actions/wafflify-cli/action.yml",
     ".github/actions/program-optimizer/action.yml",
-  ])
+  ]) {
     expect(selected("program_sdk", path), path).toBe(true)
+    expect(selectChanges(path).program_sdk, `${path} selectChanges`).toBe("true")
+  }
+  const rootScripts = record(
+    record(JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"))).scripts,
+  )
+  const sdkSuites = String(rootScripts["test:program-sdk"])
+    .split(/\s+/)
+    .filter((token) => token.endsWith(".test.ts"))
+  const sdkClosure = importClosure(sdkSuites.concat([smoke, "tools/program-release-smoke.ts"]))
+  for (const path of sdkClosure) expect(selected("program_sdk", path), path).toBe(true)
+
   const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
   expect(check).toBeDefined()
   expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
   const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
   expect(liveSmoke).toBeDefined()
+  const sdkTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
+  expect(sdkTests).toBeDefined()
   const cli = programSmokeSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
   expect(cli).toBeGreaterThan(0)
   expect(programSmokeSteps.indexOf(record(check))).toBeGreaterThan(cli)
+  expect(programSmokeSteps.indexOf(record(sdkTests))).toBeGreaterThan(cli)
+
+  const coreToolsStep = coreSteps.find((step) =>
+    stringField(step.run).includes("bun run test:tools"),
+  )
+  expect(stringField(coreToolsStep?.run)).toContain("bun run check:tools")
+  const kernelTsconfig = record(
+    JSON.parse(readFileSync(join(repositoryRoot, "tools/tsconfig.kernel-tools.json"), "utf8")),
+  )
+  const kernelIncludes = Array.isArray(kernelTsconfig.include)
+    ? kernelTsconfig.include.map(String)
+    : []
+  for (const required of [
+    "program-optimize.test.ts",
+    "program-release-smoke.ts",
+    "program-release-smoke.test.ts",
+    "../scripts/runtime-release.test.ts",
+    "../scripts/npm-release-archive.test.ts",
+  ])
+    expect(kernelIncludes, required).toContain(required)
+})
+
+function extractTestFiles(command: string): string[] {
+  return command.split(/\s+/).filter((token) => token.endsWith(".test.ts") && !token.includes("*"))
+}
+
+test("tool and script test suites have disjoint, complete CI homes", () => {
+  const rootScripts = record(
+    record(JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"))).scripts,
+  )
+  const ciPathsSource = readFileSync(new URL("./ci-paths.test.ts", import.meta.url), "utf8")
+  const coreCiImports = Array.from(
+    ciPathsSource.matchAll(/^import "\.\.\/\.\.\/\.\.\/((?:tools|scripts)\/[^"]+\.test\.ts)"/gm),
+    (match) => match[1]!,
+  )
+  const coreToolTests = extractTestFiles(String(rootScripts["test:tools"]))
+  const programSdkTests = extractTestFiles(String(rootScripts["test:program-sdk"]))
+  const wafflifyTests = ["tools/wafflify-wasm.test.ts"]
+  const programsToolsStep = programsSteps.find(
+    (step) => step.name === "Run shared program tool tests",
+  )
+  const programsToolTests = extractTestFiles(String(rootScripts["programs:tools"])).concat(
+    extractTestFiles(stringField(programsToolsStep?.run)),
+  )
+  const programsDedicatedTests = [
+    "tools/search-wasi.test.ts",
+    "tools/family-integration.test.ts",
+    "tools/program-family-manifest.test.ts",
+    "tools/family-metadata.test.ts",
+  ]
+  const buckets: readonly [string, readonly string[]][] = [
+    ["core:test:ci", coreCiImports],
+    ["core:test:tools", coreToolTests],
+    ["program-smoke", programSdkTests],
+    ["wafflify", wafflifyTests],
+    ["programs:tools", programsToolTests],
+    ["programs:dedicated", programsDedicatedTests],
+  ]
+  const owners = new Map<string, string>()
+  for (const [bucket, files] of buckets) {
+    for (const file of files) {
+      expect(owners.has(file), `${file} duplicated in ${owners.get(file)} and ${bucket}`).toBe(
+        false,
+      )
+      owners.set(file, bucket)
+    }
+  }
+  const trackedTests = ["tools", "scripts"].flatMap((dir) =>
+    readdirSync(join(repositoryRoot, dir))
+      .filter((name) => name.endsWith(".test.ts"))
+      .map((name) => `${dir}/${name}`),
+  )
+  expect(Array.from(owners.keys()).toSorted()).toEqual(trackedTests.toSorted())
 })
 
 test("Wafflify verifies the musl archive when its build or license inputs change", () => {
@@ -1948,7 +2048,7 @@ test("Programs restores only Bun timing data and keeps all shared tool tests sel
   expect(programsSteps[tests]?.if).toBe(programsSteps[cache]?.if)
   expect(record(programsSteps[cache]?.with).path).toBe(timingFile)
   expect(programsSteps[tests]?.run).toBe(
-    `bun run programs:tools -- --timings=${timingFile} --update-timings scripts/program-release.test.ts scripts/program-registry.test.ts scripts/program-rebind.test.ts scripts/host-interface.test.ts scripts/publish-programs-npm.test.ts scripts/npm-release-archive.test.ts`,
+    `bun run programs:tools -- --timings=${timingFile} --update-timings scripts/program-release.test.ts scripts/program-registry.test.ts scripts/program-rebind.test.ts scripts/host-interface.test.ts scripts/publish-programs-npm.test.ts`,
   )
 })
 
