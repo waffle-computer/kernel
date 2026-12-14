@@ -1,5 +1,7 @@
 import { beforeAll, test } from "bun:test"
 import assert from "node:assert/strict"
+import { ChargeState, type SharedGuestSnapshot } from "../../packages/waffle/memory/shared-guest.ts"
+import { ProcessAdmissionStage } from "../../packages/waffle/proc/admission.ts"
 import { Signal, ProcessExitKind } from "../../packages/waffle/proc/types.ts"
 import { Errno } from "../../packages/waffle/vfs/errno.ts"
 import { createRuntime, type Runtime } from "../../packages/waffle/runtime.ts"
@@ -119,7 +121,18 @@ async function exercise(name: string, bytes: Uint8Array<ArrayBuffer>) {
   const profile = InterruptProfile.Supervised
   assert.ok(WebAssembly.validate(rewriteInterrupts(bytes, { profile })))
   assert.ok(WebAssembly.validate(wafflify(bytes, profile).bytes))
-  const runtime = createRuntime()
+  // Finalization can remove a retired backing before dispose() returns. Observe each launch
+  // while the Worker holds its alias, then check teardown for every surviving backing.
+  const launches: (SharedGuestSnapshot | undefined)[] = []
+  const runtime = createRuntime({
+    onProcessAdmission({ stage, pid, directory }) {
+      if (stage !== ProcessAdmissionStage.LAUNCHED) return
+      const { sharedGuests } = ledger.snapshot()
+      launches.push(
+        sharedGuests.find(({ owner }) => owner.pid === pid && owner.directory === directory),
+      )
+    },
+  })
   const ledger = runtime.sharedMemory
   const earlier = new Set(ledger.snapshot().sharedGuests.map((backing) => backing.id))
   const path = "/bin/" + name
@@ -133,11 +146,18 @@ async function exercise(name: string, bytes: Uint8Array<ArrayBuffer>) {
   } finally {
     await runtime.dispose()
   }
+  assert.ok(launches.length > 0)
+  for (const backing of launches) {
+    assert.ok(backing && !earlier.has(backing.id), "expected a new shared guest backing at launch")
+    assert.equal(backing.phase, ChargeState.Live)
+    assert.ok(backing.aliases.transferred > 0)
+  }
   const snapshot = ledger.snapshot()
   assert.equal(snapshot.debtBytes, 0)
+  assert.deepEqual(snapshot.contradictions, [])
   const sharedGuests = snapshot.sharedGuests.filter((backing) => !earlier.has(backing.id))
-  assert.ok(sharedGuests.length > 0)
   for (const backing of sharedGuests) {
+    assert.equal(backing.phase, ChargeState.AwaitingCollection)
     assert.deepEqual(backing.mappers, { active: 0, retained: 0 })
     assert.equal(backing.fence, "passed")
     assert.deepEqual(backing.aliases, { reserved: 0, transferred: 0, retained: 0 })
