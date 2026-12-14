@@ -1,231 +1,14 @@
 /**
- * In-realm stand-ins for the browser storage a workspace needs: IndexedDB (transactions run one
- * at a time and roll back on abort) and Web Locks (with `ifAvailable` and abortable waits).
- * The fixture records native BroadcastChannel subscriptions and closes any left at teardown.
+ * In-realm stand-ins for the browser storage a workspace needs: OPFS (directories, files, and
+ * exclusive SyncAccessHandles), Web Locks (with `ifAvailable` and abortable waits), and an in-realm
+ * `waffle-opfs-io` Worker interceptor. Records native BroadcastChannel subscriptions and closes
+ * any left at teardown.
  */
+import { FakeOpfsDirectory, type FakeOpfsHooks } from "./fake-opfs.js"
 import { replaceNativeProperty } from "./native-property.ts"
+import { TestOpfsWorker } from "./opfs-worker.js"
 
-type Key = number | string | readonly Key[]
-interface Entry {
-  readonly key: Key
-  readonly value: unknown
-}
-type StoreData = Map<string, Entry>
-
-function keyRank(key: Key): number {
-  if (typeof key === "number") return 0
-  if (typeof key === "string") return 1
-  return 2
-}
-
-function compareArrays(a: readonly Key[], b: readonly Key[]): number {
-  for (let i = 0; i < Math.min(a.length, b.length); i++) {
-    const order = compareKeys(a[i]!, b[i]!)
-    if (order !== 0) return order
-  }
-  return a.length - b.length
-}
-
-/** IndexedDB key order: numbers, then strings, then arrays compared element-wise. */
-function compareKeys(a: Key, b: Key): number {
-  const rank = keyRank(a) - keyRank(b)
-  if (rank !== 0) return rank
-  if (Array.isArray(a)) return compareArrays(a, b as readonly Key[])
-  if (a === b) return 0
-  return a < b ? -1 : 1
-}
-
-class FakeKeyRange {
-  constructor(
-    readonly lower: Key,
-    readonly upper: Key,
-  ) {}
-  static bound(lower: Key, upper: Key): FakeKeyRange {
-    return new FakeKeyRange(lower, upper)
-  }
-  includes(key: Key): boolean {
-    return compareKeys(this.lower, key) <= 0 && compareKeys(key, this.upper) <= 0
-  }
-}
-
-class FakeRequest<T = unknown> {
-  result!: T
-  error: DOMException | null = null
-  transaction: { abort(): void } | null = null
-  onsuccess: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onblocked: (() => void) | null = null
-  onupgradeneeded: (() => void) | null = null
-}
-
-class FakeStore {
-  constructor(
-    private readonly tx: FakeTransaction,
-    private readonly data: StoreData,
-  ) {}
-  get(key: Key): FakeRequest {
-    return this.tx.request(() => structuredClone(this.data.get(JSON.stringify(key))?.value))
-  }
-  getAll(query?: Key | FakeKeyRange): FakeRequest {
-    const range =
-      query === undefined || query instanceof FakeKeyRange ? query : new FakeKeyRange(query, query)
-    return this.tx.request(() => this.matching(range).map((entry) => structuredClone(entry.value)))
-  }
-  getAllKeys(range?: FakeKeyRange): FakeRequest {
-    return this.tx.request(() => this.matching(range).map((entry) => entry.key))
-  }
-  put(value: unknown, key: Key): FakeRequest {
-    return this.tx.request(() => {
-      this.data.set(JSON.stringify(key), { key, value: structuredClone(value) })
-      return key
-    })
-  }
-  delete(query: Key | FakeKeyRange): FakeRequest {
-    const range = query instanceof FakeKeyRange ? query : new FakeKeyRange(query, query)
-    return this.tx.request(() => {
-      for (const entry of this.matching(range)) this.data.delete(JSON.stringify(entry.key))
-    })
-  }
-  private matching(range: FakeKeyRange | undefined): Entry[] {
-    const entries = Array.from(this.data.values()).filter(
-      (entry) => !range || range.includes(entry.key),
-    )
-    entries.sort((a, b) => compareKeys(a.key, b.key))
-    return entries
-  }
-}
-
-/** Transactions run one at a time per database and roll back every store on abort. */
-class FakeTransaction {
-  error: DOMException | null = null
-  oncomplete: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onabort: (() => void) | null = null
-  private readonly ops: (() => void)[] = []
-  private aborted = false
-  /** The abort records no `error`, as a browser may report one. */
-  private errorless = false
-  private finished = false
-
-  constructor(private readonly db: FakeDatabase) {
-    db.enqueue(() => this.run())
-  }
-  objectStore(name: string): FakeStore {
-    return new FakeStore(this, this.db.stores.get(name)!)
-  }
-  request<T>(op: () => T): FakeRequest<T> {
-    const request = new FakeRequest<T>()
-    this.ops.push(() => {
-      request.result = op()
-      request.onsuccess?.()
-    })
-    return request
-  }
-  abort(): void {
-    if (this.finished) throw new DOMException("Transaction finished", "InvalidStateError")
-    this.aborted = true
-  }
-  /** `abort()`, leaving `error` null through `onabort`. */
-  abortWithoutError(): void {
-    this.abort()
-    this.errorless = true
-  }
-  private async run(): Promise<void> {
-    const snapshot = new Map(Array.from(this.db.stores, ([name, data]) => [name, new Map(data)]))
-    while (this.ops.length > 0 && !this.aborted) {
-      await Promise.resolve()
-      this.runOp(this.ops.shift()!)
-    }
-    this.finished = true
-    if (!this.aborted) {
-      this.oncomplete?.()
-      return
-    }
-    for (const [name, data] of snapshot) this.db.stores.set(name, data)
-    if (!this.errorless) this.error ??= new DOMException("Transaction aborted", "AbortError")
-    this.onabort?.()
-  }
-  private runOp(op: () => void): void {
-    try {
-      op()
-    } catch {
-      this.aborted = true
-    }
-  }
-}
-
-class FakeDatabase {
-  readonly stores = new Map<string, StoreData>()
-  readonly objectStoreNames = { contains: (name: string): boolean => this.stores.has(name) }
-  private queue: Promise<void> = Promise.resolve()
-  createObjectStore(name: string): void {
-    this.stores.set(name, new Map())
-  }
-  transaction(_name: string): FakeTransaction {
-    return new FakeTransaction(this)
-  }
-  enqueue(work: () => Promise<void>): void {
-    this.queue = this.queue.then(work)
-  }
-  close(): void {}
-  row(store: string, key: Key): unknown {
-    return this.stores.get(store)?.get(JSON.stringify(key))?.value
-  }
-}
-
-export class FakeIndexedDb {
-  readonly databases = new Map<string, FakeDatabase>()
-  readonly opened: string[] = []
-  /** Optional test hook to intercept `deleteDatabase` (stall, block, or fail before calling `finish`). */
-  onDelete?: (
-    name: string,
-    request: {
-      error: DOMException | null
-      readonly onblocked: (() => void) | null
-      readonly onerror: (() => void) | null
-    },
-    finish: () => void,
-  ) => void
-  open(name: string): FakeRequest<FakeDatabase> {
-    this.opened.push(name)
-    const request = new FakeRequest<FakeDatabase>()
-    setTimeout(() => this.finishOpen(name, request), 0)
-    return request
-  }
-  deleteDatabase(name: string): FakeRequest {
-    const request = new FakeRequest()
-    const finish = (): void => {
-      this.databases.delete(name)
-      request.onsuccess?.()
-    }
-    if (this.onDelete) {
-      const hook = this.onDelete
-      setTimeout(() => hook(name, request, finish), 0)
-      return request
-    }
-    setTimeout(finish, 0)
-    return request
-  }
-  private finishOpen(name: string, request: FakeRequest<FakeDatabase>): void {
-    const existing = this.databases.get(name)
-    if (existing) {
-      request.result = existing
-      request.onsuccess?.()
-      return
-    }
-    let aborted = false
-    request.result = new FakeDatabase()
-    request.transaction = { abort: () => (aborted = true) }
-    request.onupgradeneeded?.()
-    if (aborted) {
-      request.error = new DOMException("Upgrade aborted", "AbortError")
-      request.onerror?.()
-      return
-    }
-    this.databases.set(name, request.result)
-    request.onsuccess?.()
-  }
-}
+const OPFS_IO_WORKER_NAME = "waffle-opfs-io"
 
 export class FakeLocks {
   readonly requested: string[] = []
@@ -238,6 +21,7 @@ export class FakeLocks {
   /** Shared holders per lock name, while their callbacks run. */
   private readonly shared = new Map<string, number>()
   private readonly onFree = new Map<string, (() => void)[]>()
+
   request(
     name: string,
     options: {
@@ -265,7 +49,6 @@ export class FakeLocks {
           .finally(() => this.release(name))
           .then(resolve, reject)
       }
-      // An aborted waiting request leaves the queue and rejects with the signal's reason.
       const abandon = (): void => {
         const queue = this.queues.get(name) ?? []
         const index = queue.indexOf(grant)
@@ -286,13 +69,16 @@ export class FakeLocks {
       grant()
     })
   }
+
   held(name: string): boolean {
     return this.queues.has(name)
   }
+
   /** Requests waiting behind the holder of `name`. */
   waiting(name: string): number {
     return this.queues.get(name)?.length ?? 0
   }
+
   /** Resolves once nobody holds `name`, exclusively or shared: at once when it is free. */
   whenFree(name: string): Promise<void> {
     if (!this.queues.has(name) && !this.shared.has(name)) return Promise.resolve()
@@ -300,6 +86,7 @@ export class FakeLocks {
     this.onFree.set(name, (this.onFree.get(name) ?? []).concat(resolve))
     return promise
   }
+
   /** Resolves once an exclusive request for `name` waits in its queue behind the holder. */
   whenQueued(name: string): Promise<void> {
     if (this.queues.get(name)?.length) return Promise.resolve()
@@ -307,6 +94,7 @@ export class FakeLocks {
     this.queueWatchers.set(name, (this.queueWatchers.get(name) ?? []).concat(queued.resolve))
     return queued.promise
   }
+
   /** Like `LockManager.query`: each held lock with its mode. */
   async query(): Promise<{
     readonly held: readonly { readonly name: string; readonly mode: LockMode }[]
@@ -319,6 +107,7 @@ export class FakeLocks {
       ),
     }
   }
+
   private holdShared(
     name: string,
     callback: (lock: { readonly name: string }) => unknown,
@@ -333,12 +122,14 @@ export class FakeLocks {
         this.notifyIfFree(name)
       })
   }
+
   private release(name: string): void {
     const next = this.queues.get(name)?.shift()
     if (next) return next()
     this.queues.delete(name)
     this.notifyIfFree(name)
   }
+
   private notifyIfFree(name: string): void {
     if (this.queues.has(name) || this.shared.has(name)) return
     for (const notify of this.onFree.get(name) ?? []) notify()
@@ -379,18 +170,26 @@ function observeChannels() {
   }
 }
 
-const globals = ["indexedDB", "IDBKeyRange", "navigator"] as const
+const globals = ["navigator", "Worker"] as const
 
 function install(name: string, value: unknown): void {
   Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
 }
 
 export interface FakeBrowserStorage {
-  readonly idb: FakeIndexedDb
+  readonly opfs: FakeOpfsDirectory
   readonly locks: FakeLocks
+  readonly hooks: FakeOpfsHooks
+  /** Paths opened via `createSyncAccessHandle()` on the fake OPFS root (e.g. `waffle-disks/<id>/meta`). */
+  readonly openedSyncHandles: string[]
+  /** Paths read via `getFile()` on the fake OPFS root (e.g. `waffle-workspace-catalog/slot-0.bin`). */
+  readonly readFiles: string[]
+  /** `TestOpfsWorker` instances created when `new Worker(..., { name: "waffle-opfs-io" })` runs. */
+  readonly opfsWorkers: TestOpfsWorker[]
   /** Open BroadcastChannels with a message subscription, by name. */
   readonly channels: ReadonlyMap<string, ReadonlySet<unknown>>
   setPersisted(persisted: boolean | undefined): void
+  setGetDirectory(fn: (() => Promise<FakeOpfsDirectory>) | undefined): void
   restore(): void
 }
 
@@ -398,21 +197,74 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
   const saved = new Map(
     Array.from(globals, (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
   )
-  const idb = new FakeIndexedDb()
+  const openedSyncHandles: string[] = []
+  const readFiles: string[] = []
+  const opfsWorkers: TestOpfsWorker[] = []
+  const hooks: FakeOpfsHooks = {}
+  const opfs = new FakeOpfsDirectory({
+    flush: (name) => hooks.flush?.(name),
+    close: (name) => hooks.close?.(name),
+    onGetDirectory: (path, create) => hooks.onGetDirectory?.(path, create),
+    onGetFile: (path, create) => hooks.onGetFile?.(path, create),
+    onReadFile: (path) => {
+      readFiles.push(path)
+      hooks.onReadFile?.(path)
+    },
+    onOpenSyncAccessHandle: (path) => {
+      openedSyncHandles.push(path)
+      hooks.onOpenSyncAccessHandle?.(path)
+    },
+    onRemoveEntry: (path) => hooks.onRemoveEntry?.(path),
+  })
   const locks = new FakeLocks()
   const { channels, restore: restoreChannels } = observeChannels()
-  install("indexedDB", idb)
-  install("IDBKeyRange", FakeKeyRange)
-  const setPersisted = (persisted: boolean | undefined): void => {
-    const storage = persisted === undefined ? undefined : { persisted: async () => persisted }
+
+  let persistedValue: boolean | undefined
+  let getDirectoryOverride: (() => Promise<FakeOpfsDirectory>) | undefined
+
+  const refreshNavigator = (): void => {
+    const getDirectory = getDirectoryOverride ?? (async () => opfs)
+    const storage: Record<string, unknown> = { getDirectory }
+    if (persistedValue !== undefined) {
+      const value = persistedValue
+      storage["persisted"] = async () => value
+    }
     install("navigator", { locks, storage })
   }
-  setPersisted(undefined)
+
+  const OriginalWorker = globalThis.Worker
+  class FakeOpfsRoutingWorker {
+    constructor(url: URL | string, options?: WorkerOptions) {
+      if (options?.name === OPFS_IO_WORKER_NAME) {
+        const worker = new TestOpfsWorker()
+        opfsWorkers.push(worker)
+        return worker.asWorker()
+      }
+      if (!OriginalWorker) {
+        throw new Error(`Unexpected Worker construction for ${String(url)}`)
+      }
+      return new OriginalWorker(url, options)
+    }
+  }
+  install("Worker", FakeOpfsRoutingWorker)
+  refreshNavigator()
+
   return {
-    idb,
+    opfs,
     locks,
+    hooks,
+    openedSyncHandles,
+    readFiles,
+    opfsWorkers,
     channels,
-    setPersisted,
+    setPersisted(persisted) {
+      persistedValue = persisted
+      refreshNavigator()
+    },
+    setGetDirectory(fn) {
+      getDirectoryOverride = fn
+      refreshNavigator()
+    },
     restore() {
       restoreChannels()
       for (const [name, descriptor] of saved) {

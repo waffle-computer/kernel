@@ -1,6 +1,6 @@
-import { BLOCK_SIZE, type CommitReceipt, StorageBackend } from "../types.js"
+import { BLOCK_SIZE, type CommitReceipt } from "../types.js"
 import { crc32 } from "./crc32.js"
-import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
+import type { ExtentDisk } from "./disk.js"
 import {
   EXTENT_SIZE,
   FORMAT_MAJOR_V1,
@@ -12,9 +12,6 @@ import {
   encodeSuperblockSlot,
 } from "./format.js"
 import { cloneRoots, encodeRootRecord, type DiskfsRoots } from "./root-record.js"
-
-/** IndexedDB carries at most this many pending blocks inside the root publication transaction. */
-const INDEXEDDB_ATOMIC_PUBLISH_LIMIT = 256
 
 export interface DiskfsCommitRootInput {
   readonly uuid: Uint8Array
@@ -83,27 +80,6 @@ export function encodeDiskfsCommitRoot(input: DiskfsCommitRootInput): DiskfsComm
 }
 
 /**
- * The half of a root publication that runs before the barrier: writes the epoch's blocks unless
- * the barrier carries them. Small IndexedDB epochs publish blocks and root in one transaction, so
- * they are returned for the barrier; every other epoch is written here and returns nothing. A
- * failure here leaves the previous root intact.
- */
-export async function writeDiskfsCommitData(
-  disk: ExtentDisk,
-  pendingItems: readonly ExtentWriteBatchItem[],
-  writeItems: (items: readonly ExtentWriteBatchItem[]) => Promise<void>,
-): Promise<readonly ExtentWriteBatchItem[]> {
-  if (
-    disk.backend === StorageBackend.INDEXEDDB &&
-    pendingItems.length <= INDEXEDDB_ATOMIC_PUBLISH_LIMIT
-  ) {
-    return pendingItems
-  }
-  await writeItems(pendingItems)
-  return []
-}
-
-/**
  * The root barrier. Once called, the disk may observe the new root, so any failure must fault the
  * volume until it is reopened and recovered.
  */
@@ -111,11 +87,7 @@ export function publishDiskfsCommitRootBarrier(
   disk: ExtentDisk,
   commitSequence: bigint,
   root: DiskfsCommitRoot,
-  carried: readonly ExtentWriteBatchItem[],
 ): Promise<void> {
-  if (carried.length > 0) {
-    return disk.publishRoot(commitSequence, root.targetSlot, root.slotBytes, carried)
-  }
   return disk.publishRoot(commitSequence, root.targetSlot, root.slotBytes)
 }
 

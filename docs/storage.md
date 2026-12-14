@@ -8,7 +8,7 @@ root with `filesystem.storage`, `filesystem.name` and `filesystem.onBusy` (see
 
 ```ts
 const runtime = createRuntime({
-  filesystem: { storage: "indexeddb", name: "project", onBusy: "wait" },
+  filesystem: { storage: "opfs", name: "project", onBusy: "wait" },
 });
 await runtime.filesystem.ready();
 ```
@@ -54,21 +54,24 @@ and removal backend.
 lease free; call `open` to take it. `remove` needs the optional removal backend and fails with
 `ENOTSUP` without one. An interrupted removal finishes on the next attempt.
 
-A removal can also stop before it finishes, for example when the page closes while `remove` is
-still `queued`. The catalog keeps the removed id hidden from `list()` and `open`, and its
-`listRecords()` read reports it as `pendingRemovals` beside the records. The next `list()` or
-`create()` finishes those removals in the background, without delaying the call, under the same
-exclusive lock `remove` takes. A workspace another owner holds is left alone until a later sweep.
-Once the sweep holds `id`'s lock, the first `remove(id)` returns that removal's result or failure,
-honoring its own `timeoutMs`, and any other caller fails `EBUSY` until it settles. A sweep refused
-the lock leaves `remove(id)` to try the removal itself, unless its `signal` aborted meanwhile.
+A removal can stop before it finishes, for example when the page closes mid-removal. The two-slot
+OPFS workspace catalog (`<OPFS root>/waffle-workspace-catalog/`) keeps the removed id hidden from
+`list()` and `open`, and its `listRecords()` read reports it as `pendingRemovals` beside the
+records. The next `list()` or `create()` finishes those removals and any abandoned drafts in the
+background, without delaying the call, under the same exclusive lock `remove` takes. A workspace
+another owner holds is left alone until a later sweep. Once the sweep holds `id`'s lock, the first
+`remove(id)` joins that in-flight removal and returns its result or failure, and any other caller
+fails `EBUSY` until it settles. A sweep refused the lock leaves `remove(id)` to try the removal
+itself, unless its `signal` aborted meanwhile.
 
-`remove` and the sweep never delete a volume that a newer Waffle wrote. Under the lock, a browser
-workspace whose IndexedDB control record names a newer schema fails with `UNSUPPORTED_FORMAT`
-before anything changes, and its tombstone stays pending for a build that can read it. The control
-record alone decides: lost superblock slots or a missing root under a newer schema still refuse,
-even though opening that volume reports `CORRUPT_DISK`. A malformed control record counts as damage
-to a version 1 volume, as it does when opening one, so the removal goes ahead.
+`remove` and the sweep never delete a volume that a newer Waffle wrote. Under the workspace lock,
+`remove` opens the OPFS `meta` synchronous access handle exclusively and inspects its superblock
+slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
+changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
+`CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
+permits missing, zero, or torn `meta`. Once authorized across both catalog slots, `remove` closes
+`meta`, deletes the OPFS directory `<OPFS root>/waffle-disks/<id>` recursively, and records the
+terminal `deleted` tombstone in both slots.
 
 ## Consenting to a takeover
 
@@ -157,17 +160,15 @@ await workspaces.setMetadata(info.id, { title: "Notes", starred: true }, { ifVer
 
 A diskfs entry in `mounts`, or one passed to `runtime.mounts.mount()`, names a workspace id the
 catalog issued. The kernel worker takes the workspace's lock, the same lock `open` and `remove`
-take, and reads the catalog row while holding it. It mounts the existing volume on the backend the
-row records and never formats one: only `create` and `import` format storage. A removed id, an id
-the catalog never issued, and an id still being created fail with `ENOENT`, so a stale route
-cannot bring a deleted workspace back empty. A named root (`filesystem.name`) outside the catalog
-is formatted on first use, unless its name is a removed catalog id. A catalog that cannot be read
-fails the mount with `EIO`, or `EACCES` where the browser denies storage, never `ENOENT`. A named
-root whose name is a catalog id opens on the row's backend, and `runtime.filesystem.vfs.storage`
-reports that backend once `ready()` resolves. The page starts its OPFS I/O Worker before the
-catalog is read, so the two load in parallel. It reports that Worker's failure to the kernel, which
-fails startup with `EIO` or ends a running runtime, but only if its disk opened over it. When the
-backend is IndexedDB, the page stops the Worker once the runtime is ready.
+take, and reads the OPFS catalog row while holding it. It mounts the existing OPFS volume and never
+formats one: only `create` and `import` format storage. A removed id, an id the catalog never
+issued, and an id still being created fail with `ENOENT`, so a stale route cannot bring a deleted
+workspace back empty. A named root (`filesystem.name`) outside the catalog is formatted on first
+use, unless its name is a removed catalog id. A catalog that cannot be read fails the mount with
+`EIO`, `STORAGE_UNAVAILABLE` where the browser denies OPFS or Web Locks, or `CORRUPT_DISK` when
+both catalog slots are damaged, never `ENOENT`. The page starts its OPFS I/O Worker from the shared
+`OpfsIoHost` pool before the catalog is read, so the two load in parallel, and reports Worker loss
+or storage unavailability to the kernel.
 
 `runtime.mounts.list()` returns the kernel's mount table. Once the page detects owner loss or a
 filesystem worker failure, `list()` throws the same error that mount operations reject with.

@@ -1,9 +1,4 @@
-export {
-  removeWorkspaceTombstoned,
-  type RemovalLifecycleState,
-  type RemovalSlotStates,
-  type TombstoneRemovalBackend,
-} from "./removal.js"
+export { removeWorkspace, type WorkspaceRemovalOps } from "./removal.js"
 export { RuntimeViewClient, RuntimeViewHost } from "./runtime-view.js"
 export {
   TakeoverCoordinator,

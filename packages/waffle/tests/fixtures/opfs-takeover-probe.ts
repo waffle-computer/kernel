@@ -1,8 +1,7 @@
 /**
- * Opens an OPFS-only named root, one with no IndexedDB volume, then asks
- * `workspaces.requestTakeover` for it, and prints what the takeover saw as JSON. Opening an OPFS
- * disk reserves the process-wide OPFS handle budget, so the takeover regression runs this in
- * its own Bun process.
+ * Opens an OPFS-only named root, then asks `workspaces.requestTakeover` for it, and prints what
+ * the takeover saw as JSON. Opening an OPFS disk reserves the process-wide OPFS handle budget, so
+ * the takeover regression runs this in its own Bun process.
  */
 import { SharedFilesystem } from "../../browser/shared-fs.js"
 import type { DiskfsDriver } from "../../vfs/diskfs/engine.js"
@@ -13,7 +12,7 @@ import { installFakeBrowserStorage } from "./fake-browser-storage.js"
 import { FakeOpfsDirectory } from "./fake-opfs.js"
 import { kernelWorkerClass, useKernelWorkerLocation } from "./runtime-kernel-worker.js"
 
-const { idb, locks } = installFakeBrowserStorage()
+const { locks } = installFakeBrowserStorage()
 useKernelWorkerLocation()
 const opfsRoot = new FakeOpfsDirectory()
 Object.defineProperty(globalThis, "navigator", {
@@ -59,8 +58,6 @@ const result = {
   ownershipLost: fs.ownershipLost,
   ioWorkerStopped: spawned.length === 1 && (ioWorker?.terminated ?? false),
   heldAfterTakeover: locks.held(lockName),
-  // The kernel reads the catalog before mounting, but never opens an IndexedDB volume.
-  indexedDbOpened: idb.opened.filter((name) => name.startsWith("waffle-diskfs-")),
 }
 await fs.dispose()
 console.log(JSON.stringify(result))

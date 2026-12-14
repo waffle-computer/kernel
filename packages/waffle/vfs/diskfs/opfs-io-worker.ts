@@ -5,19 +5,31 @@ import {
 } from "../../core/worker-exit-lock.js"
 import {
   MAX_RUNTIME_OPFS_HANDLES,
+  META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
   OpfsMessage,
   type OpfsTrim,
   type OpfsNotice,
 } from "./opfs-messages.js"
+import { bytesEqual } from "../bytes.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
 import { BLOCKS_PER_EXTENT, decodeSuperblockSlot } from "./format.js"
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
   OpfsIoKind,
+  WORKSPACE_CATALOG_DIR,
   opfsExtentFileName,
+  workspaceCatalogSlotName,
 } from "./opfs-layout.js"
+import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
+import {
+  classifySyncAccessHandleError,
+  isStorageUnavailableError,
+  requireOpfsRoot,
+  requireSyncAccessHandleCapable,
+} from "./storage-availability.js"
 
 /**
  * Protocol messages between OpfsExtentDisk (Kernel Worker) and the sibling OPFS I/O Worker.
@@ -73,16 +85,6 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
-      readonly kind: typeof OpfsIoKind.WRITE_BATCH
-      readonly items: readonly {
-        readonly extent: number
-        readonly block: number
-        readonly bytes: ArrayBuffer
-      }[]
-    }
-  | {
-      readonly id: number
-      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.READ_META
       readonly slot: 0 | 1
     }
@@ -93,11 +95,6 @@ export type OpfsIoRequest =
       readonly expectedSequence: string // decimal bigint
       readonly slot: 0 | 1
       readonly bytes: ArrayBuffer
-      readonly finalBatch: readonly {
-        readonly extent: number
-        readonly block: number
-        readonly bytes: ArrayBuffer
-      }[]
     }
   | {
       readonly id: number
@@ -117,9 +114,28 @@ export type OpfsIoRequest =
       readonly incarnation: number
       readonly kind: typeof OpfsIoKind.CLOSE
     }
+  | {
+      readonly id: number
+      readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.CATALOG_WRITE
+      readonly slot: 0 | 1
+      readonly bytes: ArrayBuffer
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.CATALOG_FLUSH
+      readonly slot: 0 | 1
+      readonly expectedBytes: ArrayBuffer
+    }
 
 export type OpfsIoResponse =
-  | { readonly id: number; readonly ok: true; readonly bytes?: ArrayBuffer }
+  | {
+      readonly id: number
+      readonly ok: true
+      readonly bytes?: ArrayBuffer
+      readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
+    }
   | {
       readonly id: number
       readonly ok: false
@@ -138,7 +154,7 @@ interface OpfsSyncAccessHandle {
   close(): void
 }
 
-interface OpfsSyncFileHandle extends FileSystemFileHandle {
+interface OpfsSyncFileHandle {
   createSyncAccessHandle(): Promise<OpfsSyncAccessHandle>
 }
 
@@ -155,6 +171,32 @@ const RETRYABLE_SYNC_HANDLE_ERRORS = new Set([
   "NoModificationAllowedError",
   "NotReadableError",
 ])
+
+function classifyWorkerErrorCode(
+  kind: OpfsIoRequest["kind"],
+  error: unknown,
+  domName: string | undefined,
+): string {
+  if (isStorageUnavailableError(error)) return "STORAGE_UNAVAILABLE"
+  if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) return "ESTALE"
+  if (error instanceof OpfsMetadataBusyError || domName === "NoModificationAllowedError") {
+    return "EBUSY"
+  }
+  if (kind === OpfsIoKind.OPEN && domName === "NotFoundError") return "ENOENT"
+  if (domName === "QuotaExceededError") return "ENOSPC"
+  return "EIO"
+}
+
+function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
+  const s0 = decodeSuperblockSlot(new Uint8Array(slot0))
+  const s1 = decodeSuperblockSlot(new Uint8Array(slot1))
+  if (s0 && s1) {
+    return s0.commitSequence >= s1.commitSequence ? s0.commitSequence : s1.commitSequence
+  }
+  if (s0) return s0.commitSequence
+  if (s1) return s1.commitSequence
+  return 0n
+}
 
 class OpfsMetadataBusyError extends Error {
   constructor() {
@@ -221,6 +263,7 @@ export class OpfsIoWorkerEngine {
   private pendingOpens = 0
   private useClock = 0
   private handoffDeadline = 0
+  private lastPublishedSequence = 0n
 
   constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
 
@@ -248,7 +291,12 @@ export class OpfsIoWorkerEngine {
   async handle(
     req: OpfsIoRequest,
   ): Promise<{ readonly response: OpfsIoResponse; readonly transfer: Transferable[] }> {
-    if (req.kind !== OpfsIoKind.OPEN && req.incarnation !== this.incarnation) {
+    if (
+      req.kind !== OpfsIoKind.OPEN &&
+      req.kind !== OpfsIoKind.CATALOG_WRITE &&
+      req.kind !== OpfsIoKind.CATALOG_FLUSH &&
+      req.incarnation !== this.incarnation
+    ) {
       return {
         response: {
           id: req.id,
@@ -263,10 +311,7 @@ export class OpfsIoWorkerEngine {
       return await this.dispatch(req)
     } catch (error) {
       const err = error as { name?: string; message?: string }
-      let code = "EIO"
-      if (error instanceof OpfsMetadataBusyError || err?.name === "NoModificationAllowedError") {
-        code = "EBUSY"
-      } else if (err?.name === "QuotaExceededError") code = "ENOSPC"
+      const code = classifyWorkerErrorCode(req.kind, error, err?.name)
       return {
         response: {
           id: req.id,
@@ -285,15 +330,16 @@ export class OpfsIoWorkerEngine {
     req: OpfsIoRequest,
   ): Promise<{ readonly response: OpfsIoResponse; readonly transfer: Transferable[] }> {
     switch (req.kind) {
-      case OpfsIoKind.OPEN:
-        await this.openVolume(
+      case OpfsIoKind.OPEN: {
+        const slots = await this.openVolume(
           req.dirName,
           req.create,
           req.readOnly,
           req.maxHandles,
           req.incarnation,
         )
-        return { response: { id: req.id, ok: true }, transfer: [] }
+        return { response: { id: req.id, ok: true, slots }, transfer: [slots[0], slots[1]] }
+      }
       case OpfsIoKind.PROVISION:
         await this.provisionExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -312,20 +358,12 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.WRITE_RUNS:
         await this.writeRuns(req.runs)
         return { response: { id: req.id, ok: true }, transfer: [] }
-      case OpfsIoKind.WRITE_BATCH:
-        await this.writeBatch(req.items)
-        return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.READ_META: {
         const buf = this.readMeta(req.slot)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
       }
       case OpfsIoKind.PUBLISH_ROOT:
-        await this.publishRoot(
-          BigInt(req.expectedSequence),
-          req.slot,
-          new Uint8Array(req.bytes),
-          req.finalBatch,
-        )
+        await this.publishRoot(BigInt(req.expectedSequence), req.slot, new Uint8Array(req.bytes))
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.TRUNCATE_EXTENT:
         await this.truncateExtent(req.extent, req.blockCount)
@@ -336,7 +374,33 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.CLOSE:
         this.closeAll(req.id)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.CATALOG_WRITE:
+        await this.catalogWrite(req.slot, new Uint8Array(req.bytes))
+        return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.CATALOG_FLUSH:
+        await this.catalogFlush(req.slot, new Uint8Array(req.expectedBytes))
+        return { response: { id: req.id, ok: true }, transfer: [] }
     }
+  }
+
+  private async openMetaFile(
+    dir: FileSystemDirectoryHandle,
+    dirName: string,
+    create: boolean,
+  ): Promise<FileSystemFileHandle> {
+    if (!create) return dir.getFileHandle(DISKFS_OPFS_META, { create: false })
+    try {
+      return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
+    }
+    if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+      throw new VfsErrnoError(
+        Errno.EIO,
+        `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
+      )
+    }
+    return dir.getFileHandle(DISKFS_OPFS_META, { create: true })
   }
 
   private async openVolume(
@@ -345,29 +409,36 @@ export class OpfsIoWorkerEngine {
     readOnly: boolean,
     maxHandles: number,
     incarnation: number,
-  ): Promise<void> {
+  ): Promise<readonly [ArrayBuffer, ArrayBuffer]> {
+    const minHandles = readOnly ? META_ONLY_OPFS_HANDLES : MIN_RUNTIME_OPFS_HANDLES
     if (
       !Number.isInteger(maxHandles) ||
-      maxHandles < MIN_RUNTIME_OPFS_HANDLES ||
+      maxHandles < minHandles ||
       maxHandles > MAX_RUNTIME_OPFS_HANDLES
     ) {
-      throw new Error("OPFS maxHandles must be an integer >= 2 (1 meta + >= 1 extent)")
+      throw new Error("OPFS maxHandles out of bounds")
     }
     if (readOnly && create) {
       throw new Error("Cannot open read-only OPFS volume with create: true")
     }
     this.closeAll()
-    const root = await navigator.storage.getDirectory()
+    const root = await requireOpfsRoot("OPFS storage is unavailable")
     const disksDir = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create })
     const dir = await disksDir.getDirectoryHandle(dirName, { create })
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
-    const metaFile = await dir.getFileHandle(DISKFS_OPFS_META, { create })
+    const metaFile = await this.openMetaFile(dir, dirName, create)
+    requireSyncAccessHandleCapable(metaFile)
     const meta = await openSyncAccessHandle(
-      metaFile as OpfsSyncFileHandle,
+      metaFile,
       performance.now() + SYNC_META_HANDOFF_MS,
     ).catch(async (error: unknown) => {
-      if (!(await isMetadataContention(metaFile, error))) throw error
-      throw new OpfsMetadataBusyError()
+      if (await isMetadataContention(metaFile, error)) throw new OpfsMetadataBusyError()
+      const unavailable = classifySyncAccessHandleError(
+        error,
+        "OPFS FileSystemSyncAccessHandle is unavailable",
+      )
+      if (unavailable) throw unavailable
+      throw error
     })
     this.handoffDeadline = performance.now() + SYNC_HANDLE_HANDOFF_MS
     this.dirHandle = dir
@@ -376,6 +447,10 @@ export class OpfsIoWorkerEngine {
     this.readOnly = readOnly
     this.faulted = false
     this.cap = Math.min(this.cap, maxHandles)
+    const slot0 = this.readMeta(0)
+    const slot1 = this.readMeta(1)
+    this.lastPublishedSequence = maxMetaSequence(slot0, slot1)
+    return [slot0, slot1]
   }
 
   private async reserveAndAcquireExtent(
@@ -389,6 +464,9 @@ export class OpfsIoWorkerEngine {
       return existing
     }
     if (!this.dirHandle) throw new Error("OPFS volume is not open")
+    if (this.cap <= META_ONLY_OPFS_HANDLES) {
+      throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
+    }
     const fileName = opfsExtentFileName(extent)
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {
@@ -397,7 +475,8 @@ export class OpfsIoWorkerEngine {
     this.pendingOpens++
     try {
       const fh = await this.dirHandle.getFileHandle(fileName, { create })
-      const handle = await openSyncAccessHandle(fh as OpfsSyncFileHandle, this.handoffDeadline)
+      requireSyncAccessHandleCapable(fh)
+      const handle = await openSyncAccessHandle(fh, this.handoffDeadline)
       const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
       this.extentHandles.set(extent, slot)
       return slot
@@ -513,26 +592,6 @@ export class OpfsIoWorkerEngine {
     }
   }
 
-  private async writeBatch(
-    items: readonly {
-      readonly extent: number
-      readonly block: number
-      readonly bytes: ArrayBuffer
-    }[],
-  ): Promise<void> {
-    this.assertWritableVolume()
-    // Sort by (extent, block) to maximize handle locality and minimize dirty evictions (§6.3).
-    const sorted = items.toSorted((a, b) => a.extent - b.extent || a.block - b.block)
-    for (const item of sorted) {
-      const slot = await this.reserveAndAcquireExtent(item.extent, false)
-      const view = new Uint8Array(item.bytes)
-      const n = slot.handle.write(view, { at: item.block * BLOCK_SIZE })
-      if (n !== BLOCK_SIZE) throw new Error(`Short block write (${n})`)
-      slot.dirty = true
-      this.touchedExtents.add(item.extent)
-    }
-  }
-
   private readMeta(slot: 0 | 1): ArrayBuffer {
     if (!this.metaHandle) throw new Error("Meta handle not open")
     const buf = new Uint8Array(BLOCK_SIZE)
@@ -572,21 +631,19 @@ export class OpfsIoWorkerEngine {
     expectedSequence: bigint,
     slot: 0 | 1,
     bytes: Uint8Array,
-    finalBatch: readonly {
-      readonly extent: number
-      readonly block: number
-      readonly bytes: ArrayBuffer
-    }[],
   ): Promise<void> {
     this.assertWritableVolume()
     if (!this.metaHandle) throw new Error("Meta handle not open")
-    if (finalBatch.length > 0) await this.writeBatch(finalBatch)
 
-    // Verify expected predecessor sequence before publishing
-    const curMax = this.currentMaxMetaSequence()
-    if (curMax !== expectedSequence) {
-      throw new Error(`Root CAS mismatch: expected ${expectedSequence}, current ${curMax}`)
+    // Verify expected predecessor sequence against cached post-flush watermark
+    if (this.lastPublishedSequence !== expectedSequence) {
+      throw new VfsErrnoError(
+        Errno.ESTALE,
+        `Root CAS mismatch: expected ${expectedSequence}, current ${this.lastPublishedSequence}`,
+      )
     }
+    const decoded = decodeSuperblockSlot(bytes)
+    const nextSequence = decoded ? decoded.commitSequence : expectedSequence + 1n
 
     // 1. Flush every touched extent before touching meta (§7.1)
     this.flushTouchedExtents()
@@ -600,16 +657,76 @@ export class OpfsIoWorkerEngine {
       this.faulted = true
       throw err
     }
+    this.lastPublishedSequence = nextSequence
   }
 
-  private currentMaxMetaSequence(): bigint {
-    const s0 = decodeSuperblockSlot(new Uint8Array(this.readMeta(0)))
-    const s1 = decodeSuperblockSlot(new Uint8Array(this.readMeta(1)))
-    if (s0 && s1)
-      return s0.commitSequence >= s1.commitSequence ? s0.commitSequence : s1.commitSequence
-    if (s0) return s0.commitSequence
-    if (s1) return s1.commitSequence
-    return 0n
+  private async openCatalogHandle(slot: 0 | 1, create: boolean): Promise<OpfsSyncAccessHandle> {
+    const root = await requireOpfsRoot("OPFS workspace catalog is unavailable")
+    const dir = await root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create })
+    const file = await dir.getFileHandle(workspaceCatalogSlotName(slot), { create })
+    requireSyncAccessHandleCapable(file)
+    return openSyncAccessHandle(file, performance.now() + SYNC_META_HANDOFF_MS).catch(
+      async (error: unknown) => {
+        if (await isMetadataContention(file, error)) throw new OpfsMetadataBusyError()
+        const unavailable = classifySyncAccessHandleError(
+          error,
+          "OPFS workspace catalog SyncAccessHandle is unavailable",
+        )
+        if (unavailable) throw unavailable
+        throw error
+      },
+    )
+  }
+
+  private async catalogWrite(slot: 0 | 1, bytes: Uint8Array): Promise<void> {
+    const handle = await this.openCatalogHandle(slot, true)
+    let failed = false
+    let closed = false
+    try {
+      const written = handle.write(bytes, { at: 0 })
+      if (written !== bytes.byteLength) {
+        throw new Error(`Short catalog slot write (${written}/${bytes.byteLength})`)
+      }
+      handle.truncate(bytes.byteLength)
+      handle.flush()
+    } catch (error) {
+      failed = true
+      throw error
+    } finally {
+      closed = this.tryClose(handle)
+    }
+    if (!closed && !failed) {
+      throw new Error("OPFS catalog handle close failed")
+    }
+  }
+
+  private async catalogFlush(slot: 0 | 1, expectedBytes: Uint8Array): Promise<void> {
+    const handle = await this.openCatalogHandle(slot, false)
+    let failed = false
+    let closed = false
+    try {
+      const size = handle.getSize()
+      if (size !== expectedBytes.byteLength) {
+        throw new Error(
+          `Catalog slot ${slot} size mismatch before flush (${size} !== ${expectedBytes.byteLength})`,
+        )
+      }
+      const actual = new Uint8Array(size)
+      const n = handle.read(actual, { at: 0 })
+      if (n !== size) throw new Error(`Short catalog slot read (${n}/${size})`)
+      if (!bytesEqual(actual, expectedBytes)) {
+        throw new Error(`Catalog slot ${slot} bytes changed before durable flush`)
+      }
+      handle.flush()
+    } catch (error) {
+      failed = true
+      throw error
+    } finally {
+      closed = this.tryClose(handle)
+    }
+    if (!closed && !failed) {
+      throw new Error("OPFS catalog handle close failed")
+    }
   }
 
   private async truncateExtent(extent: number, blockCount: number): Promise<void> {
@@ -665,6 +782,7 @@ export class OpfsIoWorkerEngine {
     if (this.metaHandle) close(this.metaHandle)
     this.metaHandle = null
     this.dirHandle = null
+    this.lastPublishedSequence = 0n
     if (this.uncertainClose) throw new Error("OPFS handle close failed")
   }
 }

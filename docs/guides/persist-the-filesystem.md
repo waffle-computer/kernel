@@ -7,7 +7,7 @@ pick a persistent backend and name the workspace:
 import { createRuntime } from "@waffle-os/runtime";
 
 const runtime = createRuntime({
-  filesystem: { storage: "indexeddb", name: "notes", onBusy: "wait" },
+  filesystem: { storage: "opfs", name: "notes", onBusy: "wait" },
 });
 
 try {
@@ -21,8 +21,9 @@ try {
 }
 ```
 
-Use `storage: "opfs"` for the Origin Private File System, or `"auto"` to take OPFS when the browser
-has it and fall back to IndexedDB.
+Use `storage: "opfs"` for the Origin Private File System, or omit `storage` (default `"memory"`) for
+an in-memory root. If OPFS or Web Locks are unavailable or denied, startup fails with
+`StorageUnavailableError` (`STORAGE_UNAVAILABLE`).
 
 ## When writes reach storage
 
@@ -32,14 +33,14 @@ for one file. `writeFileDurable()` throws `DurableWriteError` when the write or 
 
 ## One owner per workspace
 
-A workspace has one owner at a time. A second tab that opens the same IndexedDB workspace with
+A workspace has one owner at a time. A second tab that opens the same OPFS workspace with
 `onBusy: "error"` (the default) fails with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`
 it waits until the first tab disposes its runtime or closes. Tabs never share a live workspace.
 
-## Older workspaces
+## Unsupported formats
 
-Workspaces saved by the filesystem that Waffle used before diskfs are not read or migrated.
-Opening one fails with `VfsError` code `UNSUPPORTED_FORMAT` and leaves its data alone.
+Workspaces saved by a newer or unsupported format are not read or migrated. Opening one fails with
+`VfsError` code `UNSUPPORTED_FORMAT` and leaves its data alone.
 
 To list, export, import or delete workspaces without starting a runtime, see
 [Storage ownership](../storage.md). Format and lease details are in

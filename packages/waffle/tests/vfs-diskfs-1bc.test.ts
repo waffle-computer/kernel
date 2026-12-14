@@ -13,7 +13,6 @@ import {
   unpackPbn,
 } from "../vfs/diskfs/index.js"
 import { decodeRootRecord } from "../vfs/diskfs/root-record.js"
-import type { SelectVolumeRoot } from "../vfs/diskfs/disk.js"
 
 async function writePatternFile(
   root: Awaited<ReturnType<VfsEngine["openRoot"]>>,
@@ -631,53 +630,6 @@ describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent 
       await drv.rotateFallbackSlot()
       const gc2 = await drv.collectGarbage()
       expect(gc2.reclamationDisabled).toBe(false)
-      await root.close()
-      await drv.release()
-    }
-
-    // 7. IndexedDB backend parity (publishRoot atomic batching with GC & reuse)
-    {
-      const baseDisk = new FaultingMemoryDisk()
-      const idbDisk = {
-        backend: "indexeddb" as const,
-        readOnly: false,
-        provisionExtent: (e: number) => baseDisk.provisionExtent(e),
-        read: (a: Parameters<FaultingMemoryDisk["read"]>[0], into: Uint8Array) =>
-          baseDisk.read(a, into),
-        write: (a: Parameters<FaultingMemoryDisk["write"]>[0], b: Uint8Array) =>
-          baseDisk.write(a, b),
-        readMeta: (s: 0 | 1, into: Uint8Array) => baseDisk.readMeta(s, into),
-        claimOwnership: () => baseDisk.claimOwnership(),
-        readVolumeHead: (select: SelectVolumeRoot) => baseDisk.readVolumeHead(select),
-        publishRoot: (
-          seq: bigint,
-          s: 0 | 1,
-          b: Uint8Array,
-          batch?: Parameters<FaultingMemoryDisk["publishRoot"]>[3],
-        ) => baseDisk.publishRoot(seq, s, b, batch),
-        truncateExtent: (e: number, c: number) => baseDisk.truncateExtent(e, c),
-        reclaimExtent: (e: number) => baseDisk.reclaimExtent(e),
-        close: () => baseDisk.close(),
-      }
-      const drv = await DiskfsDriver.open(idbDisk, {
-        autoGc: false,
-        formatIfEmpty: true,
-        maxBlocks: BigInt(BLOCKS_PER_EXTENT * 2),
-      })
-      const eng = new VfsEngine()
-      await eng.mount({ at: "/", driver: drv })
-      const root = await eng.openRoot("/")
-      await writePatternFile(root, "idb.bin", 32, 0x44)
-      await root.sync()
-      await root.unlink("idb.bin")
-      await root.sync()
-      await drv.rotateFallbackSlot()
-      const gc = await drv.collectGarbage()
-      expect(gc.reclamationDisabled).toBe(false)
-      expect(gc.blocksReclaimed).toBeGreaterThanOrEqual(32n)
-      await writePatternFile(root, "idb2.bin", 32, 0x77)
-      await root.sync()
-      expect((await root.readFile("idb2.bin")).bytes[0]).toBe(0x77)
       await root.close()
       await drv.release()
     }

@@ -1,3 +1,4 @@
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import { afterEach, expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
@@ -94,10 +95,11 @@ function makeRuntime(
       fs: useInRealm
         ? () => new FakeWorker() as unknown as Worker
         : new URL("../browser/fs-worker.ts", import.meta.url),
+      ...(disk !== undefined ? { opfsIo: testOpfsWorker } : {}),
     },
     filesystem:
       disk !== undefined
-        ? { storage: "indexeddb", name: `script-modes-${crypto.randomUUID()}` }
+        ? { storage: "opfs", name: `script-modes-${crypto.randomUUID()}` }
         : { storage: "memory" },
   })
   cleanups.push(async () => {

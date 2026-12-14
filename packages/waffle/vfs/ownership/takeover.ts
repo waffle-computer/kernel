@@ -1,9 +1,10 @@
 import { BroadcastChannelConstructor } from "../../proc/intrinsics/channels.js"
+import { OPFS_CLOSE_GRACE_MS } from "../diskfs/opfs-messages.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { WorkspaceReleaseHandler, WorkspaceReleaseOptions } from "../public/types.js"
 import type { CommitReceipt, VolumeId } from "../types.js"
 
-export const DEFAULT_TAKEOVER_GRACE_MS = 1_500
+export const DEFAULT_TAKEOVER_GRACE_MS = OPFS_CLOSE_GRACE_MS
 /** How long an owner's release handler may run before its silence declines the takeover. */
 const DEFAULT_RELEASE_TIMEOUT_MS = 1_000
 

@@ -15,7 +15,6 @@ export {
 } from "./format.js"
 export { FaultingMemoryDisk } from "./disk.js"
 export { CowBTree } from "./btree.js"
-export { IndexedDbExtentDisk } from "./idb-disk.js"
 export { OpfsExtentDisk } from "./opfs-disk.js"
 export { OpfsIoWorkerEngine } from "./opfs-io-worker.js"
 export { EXTENT_GROUP_DATA, EXTENT_GROUP_METADATA, EXTENT_STATE_RECLAIMING } from "./codec.js"

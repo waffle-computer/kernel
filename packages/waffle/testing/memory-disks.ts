@@ -9,7 +9,7 @@ export function memoryDisks(
 ): KernelWorkerHostOptions {
   return {
     lockDisk: async () => ({
-      target: { backend: StorageBackend.INDEXEDDB, create: true },
+      target: { backend: StorageBackend.MEMORY, create: true },
       releaseLock: undefined,
     }),
     openDisk: async (workspace) => {

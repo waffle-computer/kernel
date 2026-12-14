@@ -18,9 +18,7 @@ import {
 import { forwardBrowserLog } from "./browser-log.js"
 
 function storageCases(listed: TestList) {
-  return (["indexeddb", "opfs"] as const).flatMap((backend) =>
-    listed[backend].map((label) => ({ backend, label })),
-  )
+  return listed.opfs.map((label) => ({ backend: "opfs" as const, label }))
 }
 /**
  * WebKit writes its process and memory-pressure release log to stderr, which each case keeps:
@@ -110,7 +108,7 @@ async function runBrowserCases(name: string, browser: Browser, failures: string[
     () => inWorker<TestList>(browser, { kind: "list" }),
     () => lifecycle.close(),
   )
-  const passed: TestList = { indexeddb: [], opfs: [] }
+  const passed: TestList = { opfs: [] }
   const cases = storageCases(listed).filter(
     ({ label }) =>
       !process.env.STORAGE_TEST_FILTER || label.includes(process.env.STORAGE_TEST_FILTER),
@@ -122,9 +120,7 @@ async function runBrowserCases(name: string, browser: Browser, failures: string[
   for (let round = 0; round < repeat; round++)
     for (const { backend, label } of cases)
       await runCase(browser, name, backend, label, passed, failures)
-  console.log(
-    `${name} ${browser.version()}: ${passed.indexeddb.length} IndexedDB and ${passed.opfs.length} OPFS storage tests passed`,
-  )
+  console.log(`${name} ${browser.version()}: ${passed.opfs.length} OPFS storage tests passed`)
 }
 async function runBrowser(name: string, failures: string[]): Promise<void> {
   if (!(name in engines)) throw new Error(`Unknown browser: ${name}`)

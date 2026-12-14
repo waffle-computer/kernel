@@ -23,7 +23,7 @@ async function control(mode: FakeMode, filtered = true) {
       {
         resultPath: join(root, "result.json"),
         assets: {},
-        filter: filtered ? "IndexedDB diskfs commit survives" : undefined,
+        filter: filtered ? "OPFS diskfs commit survives" : undefined,
         scratchRoot: root,
         // A hung storage delete holds cleanup open, so this short bound is what ends it.
         cleanupTimeoutMs: mode === "hang-delete" ? 30 : 2000,
@@ -43,7 +43,7 @@ test("host keeps filtered full inventory distinct and tolerates unowned service 
   const { result } = await control("pass")
   expect(result.exit).toBe(4)
   const required = storageInventory().map(({ id }) => id)
-  const selected = "indexeddb: IndexedDB diskfs commit survives a full kernel Worker restart"
+  const selected = "opfs: OPFS diskfs commit survives a full kernel Worker restart"
   expect(result.required).toEqual(required)
   expect(result.selected).toEqual([selected])
   expect(result.omitted).toEqual(required.filter((id) => id !== selected))

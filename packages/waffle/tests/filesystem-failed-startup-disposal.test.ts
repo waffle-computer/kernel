@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { FilesystemStartupStopError, SharedFilesystem } from "../browser/shared-fs.js"
 import { createRuntime } from "../index.js"
+import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { Errno } from "../vfs/errno.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
 import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
@@ -12,13 +13,9 @@ import {
   type KernelWorkerResponse,
 } from "../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
-import {
-  catalogMountHarness,
-  diskMount,
-  rejection,
-  volumeName,
-} from "./fixtures/catalog-mount-harness.js"
+import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import { keptPageStartupPath, secondMountFails } from "./fixtures/kept-page-startup.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { pageReport } from "./fixtures/page-process.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
@@ -168,7 +165,7 @@ function lostReadyKernel(terminate: () => void = () => {}) {
 }
 
 test("dispose after a startup that failed ENOENT resolves and frees the page for a retry", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { opfs, locks } = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const { id } = await workspaces.create({ name: "looked up" })
   // The embedder's lookup sees the workspace; it is removed before the runtime opens it.
@@ -178,7 +175,7 @@ test("dispose after a startup that failed ENOENT resolves and frees the page for
   const Kernel = kernelWorkerClass()
   const failed = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace: id }],
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => failed.dispose())
   expect(await rejection(failed.filesystem.ready())).toMatchObject({ errno: Errno.ENOENT })
@@ -187,11 +184,11 @@ test("dispose after a startup that failed ENOENT resolves and frees the page for
   expect(failed.disposed).toBe(true)
   expect(failed.filesystem.state.status).toBe("disposed")
   expect((await locks.query()).held).toEqual([])
-  expect(idb.databases.has(volumeName(id))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(id) ?? false).toBe(false)
   const fresh = await workspaces.create({ name: "fresh" })
   const retry = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace: fresh.id }],
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => retry.dispose())
   await retry.filesystem.ready()
@@ -207,7 +204,7 @@ test("dispose after a failed startup still reports a new teardown failure", asyn
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace: id }],
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   const teardown = new Error("cleanup hook failed")
@@ -250,7 +247,7 @@ test("dispose retries a kernel stop that failed at startup and then frees the pa
   })
   const runtime = createRuntime({
     mounts,
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(releaseRetainedPage)
   expect(await rejection(runtime.filesystem.ready())).toMatchObject({ errno: Errno.ENOENT })
@@ -267,6 +264,7 @@ test("filesystem.drain() keeps rejecting after a failed startup", async () => {
   const fs = new SharedFilesystem({
     mounts: [{ at: "/", type: "diskfs", workspace: removed }],
     worker: () => new Kernel() as unknown as Worker,
+    opfsIo: testOpfsWorker,
   })
   cleanup.push(() => fs.dispose())
   expect(await rejection(fs.ready())).toMatchObject({ errno: Errno.ENOENT })
@@ -304,6 +302,7 @@ test("a mount queued in the kernel when startup fails rejects, and dispose settl
   const fs = new SharedFilesystem({
     mounts,
     worker: () => new kernel.Kernel() as unknown as Worker,
+    opfsIo: testOpfsWorker,
   })
   cleanup.push(() => fs.dispose())
   const queued = fs.mounts.mount(diskMount(removed, "/late"))
@@ -322,6 +321,7 @@ test("a dispose from the failed state change still fences the startup and settle
   const fs: SharedFilesystem = new SharedFilesystem({
     mounts,
     worker: () => new kernel.Kernel() as unknown as Worker,
+    opfsIo: testOpfsWorker,
     onStateChange: (state) => {
       if (state.status === "failed") disposing ??= settled(fs.dispose())
     },
@@ -359,6 +359,7 @@ test("a started kernel whose ready reply was lost keeps answering, and dispose c
   const fs = new SharedFilesystem({
     mounts: [{ at: "/", type: "diskfs", workspace: root.id }],
     worker: () => new LostReplyKernel() as unknown as Worker,
+    opfsIo: testOpfsWorker,
   })
   cleanup.push(() => fs.dispose())
   const mounted = fs.mounts.mount(diskMount(late.id))
@@ -509,7 +510,7 @@ test("a constructor aborted by its opening observer withdraws the exit watch of 
   const opening = new Error("opening observer failed")
   const construct = () =>
     new SharedFilesystem(
-      { mounts, worker: () => new kernel.Kernel() as unknown as Worker },
+      { mounts, worker: () => new kernel.Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
       (stage) => {
         if (stage === "opening") throw opening
       },
@@ -530,6 +531,7 @@ test("a view port requested during a startup that fails settles its handshake", 
   const fs = new SharedFilesystem({
     mounts: [{ at: "/", type: "diskfs", workspace: removed }],
     worker: () => new Kernel() as unknown as Worker,
+    opfsIo: testOpfsWorker,
   })
   cleanup.push(() => fs.dispose())
   const port = fs.createViewPort({})
@@ -577,19 +579,19 @@ async function expectAbandonedWith(
 }
 
 test.each(
-  ["memory", "indexeddb"].flatMap((storage) =>
+  ["memory", "opfs"].flatMap((storage) =>
     Object.keys(abortReasons).map((reason) => [storage, reason] as const),
   ),
 )(
   "an already-aborted ownership signal fails a %s startup's ready() with %s",
   async (storage, kind) => {
-    if (storage === "indexeddb") withBrowserStorage()
+    if (storage === "opfs") withBrowserStorage()
     const Kernel = kernelWorkerClass()
     const signal = AbortSignal.abort(abortReasons[kind]!())
     const stages: string[] = []
     const runtime = createRuntime({
-      filesystem: { storage: storage as "memory" | "indexeddb", name: "abandoned" },
-      workers: { fs: () => new Kernel() as unknown as Worker },
+      filesystem: { storage: storage as "memory" | "opfs", name: "abandoned" },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
       workspaceOwnership: { signal },
       onStartupStage: (stage) => stages.push(stage),
     })
@@ -656,13 +658,13 @@ test("an abort from the disposed state change leaves a disposed startup's own ou
   }
   const runtime = createRuntime({
     filesystem: {
-      storage: "indexeddb",
+      storage: "opfs",
       name: "disposed",
       onStateChange: (state) => {
         if (state.status === "disposed") controller.abort(new Error("aborted after disposal"))
       },
     },
-    workers: { fs: () => new HeldInit() as unknown as Worker },
+    workers: { fs: () => new HeldInit() as unknown as Worker, opfsIo: testOpfsWorker },
     workspaceOwnership: { signal: controller.signal },
   })
   const ready = rejection(runtime.filesystem.ready())
@@ -693,8 +695,8 @@ test("an abort that arrives while disposal calls the kernel joins that disposal"
   }
   kernel.hold("dispose")
   const runtime = createRuntime({
-    filesystem: { storage: "indexeddb", name: "reentrant" },
-    workers: { fs: () => new AbortOnCancel() as unknown as Worker },
+    filesystem: { storage: "opfs", name: "reentrant" },
+    workers: { fs: () => new AbortOnCancel() as unknown as Worker, opfsIo: testOpfsWorker },
     workspaceOwnership: { signal: controller.signal },
   })
   const ready = rejection(runtime.filesystem.ready())
@@ -869,16 +871,16 @@ test("a runtime whose construction fails and whose filesystem cannot stop keeps 
   })
 }, 40_000)
 
-test.each(["memory", "indexeddb"] as const)(
+test.each(["memory", "opfs"] as const)(
   "dispose after a startup its already-aborted ownership signal abandoned, on %s storage, resolves and frees the page",
   async (storage) => {
-    if (storage === "indexeddb") withBrowserStorage()
+    if (storage === "opfs") withBrowserStorage()
     let starts = 0
     let stops = 0
     const Kernel = kernelWorkerClass({ onStart: () => starts++, onStop: () => stops++ })
     const runtime = createRuntime({
       filesystem: { storage, name: "aborted" },
-      workers: { fs: () => new Kernel() as unknown as Worker },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
       workspaceOwnership: { signal: AbortSignal.abort(new Error("startup abandoned")) },
     })
     await runtime.filesystem.ready().catch(() => {})

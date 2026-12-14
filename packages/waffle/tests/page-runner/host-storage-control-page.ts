@@ -1,6 +1,8 @@
 import { createRuntime, type Runtime } from "@waffle-os/runtime"
 import { cleanupStorage, startPage } from "@waffle-os/runtime/testing/page-runner/page"
 import { record } from "../../testing/page-runner/protocol.js"
+import { opfsVolumeDirectory } from "../../testing/storage-allocation.js"
+import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
 import { bodyText } from "./request-body.js"
 
 declare const HOST_STORAGE_CONTROL: string
@@ -28,13 +30,14 @@ declare global {
   }
 }
 const config = window.__suiteConfiguration
-const owned = `waffle-diskfs-host-storage-${config.run}`
+const owned = `host-storage-${config.run}`
 const foreign = `${owned}-foreign`
-const sentinels = [foreign, "waffle-diskfs-waffle-workspace"]
+const sentinels = [foreign, "waffle-workspace"]
 const allocationRelease = Promise.withResolvers<void>()
 const lateAllocationSettled = Promise.withResolvers<string>()
 let taskEnds = 0
 let runtime: Runtime | undefined
+let openWaiter: (() => void) | undefined
 const channelName = `host-storage-${config.run}`
 const channel = new BroadcastChannel(channelName)
 const state: StorageControl = {
@@ -57,6 +60,8 @@ window.__storageControl = state
 channel.onmessage = (event: MessageEvent<unknown>) => {
   if (!record(event.data) || typeof event.data.name !== "string") return
   state.opens.push(event.data.name)
+  openWaiter?.()
+  openWaiter = undefined
   if (!state.returned || typeof event.data.at !== "number" || event.data.at < state.returnedAt)
     throw new Error("WORKER_OPEN_BEFORE_VALID_RETURN")
 }
@@ -82,62 +87,46 @@ async function snapshot(): Promise<unknown> {
     reporter: window.__pageRunner,
   }
 }
-function database(name: string, seed = false): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(name)
-    request.onupgradeneeded = seed
-      ? () => void request.result.createObjectStore("sentinel").put(`content:${name}`, "key")
-      : () => request.transaction?.abort()
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
+async function seedSentinel(name: string): Promise<void> {
+  const root = await navigator.storage.getDirectory()
+  const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+  const dir = await disks.getDirectoryHandle(name, { create: true })
+  await dir.getDirectoryHandle(`content-${name}`, { create: true })
 }
-function readSentinel(db: IDBDatabase, name: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction("sentinel", "readonly")
-    const request = tx.objectStore("sentinel").get("key")
-    tx.oncomplete = () => {
-      if (request.result !== `content:${name}`) reject(new Error("SENTINEL_CHANGED"))
-      else resolve()
-    }
-    tx.onerror = () => reject(tx.error)
-    tx.onabort = () => reject(tx.error)
-  })
-}
-async function readAndCloseSentinel(name: string): Promise<void> {
-  const db = await database(name)
-  try {
-    await readSentinel(db, name)
-  } finally {
-    db.close()
-  }
+async function checkSentinel(name: string): Promise<void> {
+  const dir = await opfsVolumeDirectory(name)
+  if (!dir) throw new Error(`SENTINEL_MISSING:${name}`)
+  await dir.getDirectoryHandle(`content-${name}`)
 }
 async function checkSentinels(): Promise<void> {
-  await Promise.all(sentinels.map(readAndCloseSentinel))
+  await Promise.all(sentinels.map(checkSentinel))
   state.sentinelsChecked = sentinels.length
 }
-async function seedDatabase(name: string): Promise<void> {
-  const db = await database(name, true)
-  db.close()
-}
 async function seedSentinels(): Promise<void> {
-  await Promise.all(sentinels.map(seedDatabase))
+  await Promise.all(sentinels.map(seedSentinel))
 }
 async function exercise(name: string): Promise<void> {
   if (!state.returned || !state.ackReceived) throw new Error("CONSTRUCTOR_BEFORE_VALID_RETURN")
   state.constructors++
   runtime = createRuntime({
-    workers: { fs: `/storage-worker.js?channel=${encodeURIComponent(channelName)}` },
-    filesystem: { storage: "indexeddb", name },
+    workers: {
+      fs: `/storage-worker.js?channel=${encodeURIComponent(channelName)}`,
+    },
+    filesystem: { storage: "opfs", name },
   })
   try {
-    await runtime.filesystem.writeFile(
+    await runtime.filesystem.writeFileDurable(
       "/owned-value",
-      new TextEncoder().encode("actual IndexedDB value"),
+      new TextEncoder().encode("actual OPFS value"),
     )
     const bytes = await runtime.filesystem.readFile("/owned-value")
-    if (!bytes || new TextDecoder().decode(bytes) !== "actual IndexedDB value")
-      throw new Error("INDEXEDDB_READ_MISMATCH")
+    if (!bytes || new TextDecoder().decode(bytes) !== "actual OPFS value")
+      throw new Error("OPFS_READ_MISMATCH")
+    while (state.opens.length < state.constructors) {
+      await new Promise<void>((resolve) => {
+        openWaiter = resolve
+      })
+    }
   } finally {
     await runtime.dispose()
     runtime = undefined
@@ -184,17 +173,33 @@ startPage<Request>({
     },
   },
   finish: async (ledger) => {
-    const blocked =
-      HOST_STORAGE_CONTROL === "blocked" && ledger[0] ? await database(ledger[0].name) : undefined
+    const originalRemoveEntry = FileSystemDirectoryHandle.prototype.removeEntry
+    if (HOST_STORAGE_CONTROL === "blocked" && ledger[0]) {
+      const blockedName = ledger[0].name
+      FileSystemDirectoryHandle.prototype.removeEntry = function (
+        this: FileSystemDirectoryHandle,
+        name: string,
+        options?: FileSystemRemoveOptions,
+      ) {
+        if (name === blockedName) {
+          return Promise.reject(
+            new DOMException("Blocked OPFS directory removal", "NoModificationAllowedError"),
+          )
+        }
+        return originalRemoveEntry.call(this, name, options)
+      }
+    }
     let remaining
     try {
       remaining = await cleanupStorage(ledger, HOST_STORAGE_CONTROL === "blocked" ? 60 : 8000)
     } finally {
-      blocked?.close()
+      FileSystemDirectoryHandle.prototype.removeEntry = originalRemoveEntry
     }
 
-    if (!remaining.length && (await indexedDB.databases()).some(({ name }) => name === owned))
-      throw new Error("Owned workspace database survived ledger cleanup")
+    if (!remaining.length && (await opfsVolumeDirectory(owned)))
+      throw new Error("Owned OPFS workspace survived ledger cleanup")
+    if (HOST_STORAGE_CONTROL === "blocked" && !(await opfsVolumeDirectory(owned)))
+      throw new Error("Blocked OPFS workspace disappeared")
     await checkSentinels()
     channel.close()
     return remaining

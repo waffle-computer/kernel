@@ -157,7 +157,7 @@ describe("VFS bench pairing guard", () => {
     sequence,
     arm,
     browser: "chromium",
-    backend: "indexeddb",
+    backend: "opfs",
     run: 0,
     workload: "vite",
     ms,
@@ -185,7 +185,7 @@ describe("VFS bench pairing guard", () => {
     const mixed = [record("base", 8192, 12, "mixed"), record("head", 8192, 12, "mixed")]
     expect(() => assertSameWork(records.concat(mixed))).not.toThrow()
     const skewed = [record("base", 8192, 12, "mixed"), record("head", 4096, 12, "mixed")]
-    expect(() => assertSameWork(records.concat(skewed))).toThrow("mixed/chromium/indexeddb/vite")
+    expect(() => assertSameWork(records.concat(skewed))).toThrow("mixed/chromium/opfs/vite")
   })
 
   test("keeps isolated and mixed cells apart", () => {

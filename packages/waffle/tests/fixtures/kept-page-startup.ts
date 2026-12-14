@@ -5,6 +5,7 @@ import type { MountSpec } from "../../vfs/public/types.js"
 import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
 import { installFakeBrowserStorage } from "./fake-browser-storage.js"
+import { testOpfsWorker } from "./opfs-worker.js"
 import { kernelWorkerClass } from "./runtime-kernel-worker.js"
 
 /**
@@ -60,7 +61,7 @@ async function run() {
   const stages: [string, unknown][] = []
   const runtime = createRuntime({
     mounts,
-    workers: { fs: () => new RecordingKernel() as unknown as Worker },
+    workers: { fs: () => new RecordingKernel() as unknown as Worker, opfsIo: testOpfsWorker },
     onStartupStage: (stage, detail) => stages.push([stage, detail]),
   })
   const ready = await failure(runtime.filesystem.ready())

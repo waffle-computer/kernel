@@ -1,25 +1,17 @@
 import { join, resolve } from "node:path"
-import { storageTests, opfsStorageTests } from "../storage-browser.js"
+import { opfsStorageTests } from "../storage-browser.js"
 import { browserBundle } from "../browser-runner-lifecycle.js"
 import { storageWorker, type WorkerRequest } from "./storage-worker.js"
 import { storagePolicy } from "./storage-policy.js"
 import { storageBudgets } from "./protocol.js"
 import type { Driver } from "./driver.js"
 import { runPageSuite, type RunOptions, type SuiteAdapter } from "./suite-host.js"
-export function storageInventory(): { backend: "indexeddb" | "opfs"; label: string; id: string }[] {
-  return storageTests("/fs-worker.js")
-    .map<{ backend: "indexeddb" | "opfs"; label: string; id: string }>(({ label }) => ({
-      backend: "indexeddb" as const,
-      label,
-      id: `indexeddb: ${label}`,
-    }))
-    .concat(
-      opfsStorageTests("/fs-worker.js").map(({ label }) => ({
-        backend: "opfs" as const,
-        label,
-        id: `opfs: ${label}`,
-      })),
-    )
+export function storageInventory(): { backend: "opfs"; label: string; id: string }[] {
+  return opfsStorageTests("/fs-worker.js").map(({ label }) => ({
+    backend: "opfs" as const,
+    label,
+    id: `opfs: ${label}`,
+  }))
 }
 async function storageAssets(): Promise<Record<string, Blob | string>> {
   const root = resolve(import.meta.dir, "..")
@@ -39,7 +31,7 @@ export const storageAdapter: SuiteAdapter<Extract<WorkerRequest, { kind: "run" }
         kind: "run",
         backend: item.backend,
         label: item.label,
-        allocationPrefix: `bun-wasm-${item.backend === "indexeddb" ? "storage" : "opfs"}-test-${run}`,
+        allocationPrefix: `bun-wasm-opfs-test-${run}`,
       }),
     })),
   policy: storagePolicy,

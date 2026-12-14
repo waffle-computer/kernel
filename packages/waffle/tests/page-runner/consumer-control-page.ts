@@ -21,31 +21,18 @@ window.__consumerOpened = 0
 window.__consumerForeignVerified = false
 const labels = ["chunk", "worker", "finally"]
 async function openOwned(name: string): Promise<void> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name)
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
+  const root = await navigator.storage.getDirectory()
+  const disks = await root.getDirectoryHandle("waffle-disks", { create: true })
+  const dir = await disks.getDirectoryHandle(name, { create: true })
+  await dir.getDirectoryHandle("owned-marker", { create: true })
   window.__consumerOpened++
-  db.close()
 }
 async function verifySentinel(): Promise<void> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("waffle-workspace")
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-  try {
-    const actual = await new Promise<unknown>((resolve, reject) => {
-      const request = db.transaction("fixture").objectStore("fixture").get("sentinel")
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
-    })
-    if (actual !== "W1-foreign-sentinel") throw new Error("Foreign database value changed")
-    window.__consumerForeignVerified = true
-  } finally {
-    db.close()
-  }
+  const root = await navigator.storage.getDirectory()
+  const disks = await root.getDirectoryHandle("waffle-disks")
+  const dir = await disks.getDirectoryHandle("waffle-workspace")
+  await dir.getDirectoryHandle("W1-foreign-sentinel")
+  window.__consumerForeignVerified = true
 }
 async function workerMarker(): Promise<string> {
   const worker = new Worker("/current/consumer-control-worker.js", { type: "module" })
@@ -98,7 +85,7 @@ async function envelope(
     throw new Error("Unsafe configuration encoding")
   const beforeAllocation = window.__pageRunner?.ackedThrough ?? -1
   await allocate({
-    kind: "indexeddb",
+    kind: "opfs-directory",
     name: CONSUMER_CONTROL === "wrong-allocation" ? "waffle-workspace" : request.databaseName,
   })
   if (isHostedPage() && window.__pageRunner.ackedThrough <= beforeAllocation)
@@ -106,7 +93,7 @@ async function envelope(
   let settled = false
   try {
     await openOwned(request.databaseName)
-    await allocate({ kind: "indexeddb", name: request.databaseName })
+    await allocate({ kind: "opfs-directory", name: request.databaseName })
     await openOwned(request.databaseName)
     await assets()
   } finally {
@@ -135,7 +122,7 @@ async function desktopControl(): Promise<void> {
       async () => {},
     )
   } finally {
-    const remaining = await cleanupStorage([{ kind: "indexeddb", name: databaseName }])
+    const remaining = await cleanupStorage([{ kind: "opfs-directory", name: databaseName }])
     if (remaining.length) result = { error: "Desktop fixture cleanup failed" }
   }
   window.__consumerDesktopResult = result

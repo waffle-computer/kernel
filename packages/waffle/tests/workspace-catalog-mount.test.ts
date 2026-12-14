@@ -1,18 +1,12 @@
-import { testOpfsWorker } from "./fixtures/opfs-worker.js"
-import { fileURLToPath } from "node:url"
 import { afterEach, expect, test } from "bun:test"
+import { fileURLToPath } from "node:url"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { createRuntime } from "../index.js"
-import { WORKSPACE_CATALOG_NAME } from "../vfs/diskfs/workspace-catalog.js"
+import { DISKFS_OPFS_ROOT, WORKSPACE_CATALOG_DIR } from "../vfs/diskfs/opfs-layout.js"
 import { Errno } from "../vfs/errno.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
-import {
-  catalogMountHarness,
-  diskMount,
-  rejection,
-  volumeName,
-} from "./fixtures/catalog-mount-harness.js"
-import type { FakeIndexedDb } from "./fixtures/fake-browser-storage.js"
+import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { testCap } from "./subprocess-caps.ts"
 
@@ -28,8 +22,9 @@ test.each(["unknown", "busy"])(
     if (held) cleanup.push(() => held.close())
     const openRoot = () =>
       new SharedFilesystem({
-        storage: "indexeddb",
+        storage: "opfs",
         name: "rollback-root",
+        opfsIo: testOpfsWorker,
         worker: () => new (kernelWorkerClass())() as unknown as Worker,
       })
     const fs = openRoot()
@@ -50,11 +45,11 @@ test.each(["unknown", "busy"])(
 )
 
 test("invalid disk mount paths fail before locking or opening storage", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { openedSyncHandles, locks } = withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "invalid mount" })
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
-  const opened = idb.opened.length
+  const opened = openedSyncHandles.length
   const requested = locks.requested.length
   const at = new TextEncoder().encode("relative")
   const refused = await rejection(
@@ -66,25 +61,26 @@ test("invalid disk mount paths fail before locking or opening storage", async ()
   )
   expect(refused).toMatchObject({ errno: Errno.EINVAL })
   expect(locks.requested.length).toBe(requested)
-  expect(idb.opened.length).toBe(opened)
+  expect(openedSyncHandles.length).toBe(opened)
 
   const fs = new SharedFilesystem({
-    storage: "indexeddb",
+    storage: "opfs",
+    opfsIo: testOpfsWorker,
     mounts: [{ at, type: "diskfs", workspace: id }],
     worker: () => new (kernelWorkerClass())() as unknown as Worker,
   })
   cleanup.push(() => fs.dispose())
   expect(await rejection(fs.ready())).toMatchObject({ errno: Errno.EINVAL })
   expect(locks.requested.length).toBe(requested)
-  expect(idb.opened.length).toBe(opened)
+  expect(openedSyncHandles.length).toBe(opened)
 })
 
 test("missing mount ancestors fail before storage opens at runtime and startup", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { openedSyncHandles, locks } = withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "missing parent" })
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
-  const opened = idb.opened.length
+  const opened = openedSyncHandles.length
   const requested = locks.requested.length
   const spec = {
     at: "/missing/../target",
@@ -94,25 +90,26 @@ test("missing mount ancestors fail before storage opens at runtime and startup",
   } as const
   expect(await rejection(runtime.mounts.mount(spec))).toMatchObject({ errno: Errno.ENOENT })
   expect(locks.requested.length).toBe(requested)
-  expect(idb.opened.length).toBe(opened)
+  expect(openedSyncHandles.length).toBe(opened)
   const fs = new SharedFilesystem({
-    storage: "memory",
+    storage: "opfs",
+    opfsIo: testOpfsWorker,
     mounts: [{ at: "/", type: "tmpfs", rootMode: 0o755 }, spec],
     worker: () => new (kernelWorkerClass())() as unknown as Worker,
   })
   cleanup.push(() => fs.dispose())
   expect(await rejection(fs.ready())).toMatchObject({ errno: Errno.ENOENT })
   expect(locks.requested.length).toBe(requested)
-  expect(idb.opened.length).toBe(opened)
+  expect(openedSyncHandles.length).toBe(opened)
 })
 
 test("dry-run detects read-only and file components after a missing directory", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { openedSyncHandles, locks } = withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "dry run" })
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
   await runtime.filesystem.writeFile("/regular", "file")
-  const opened = idb.opened.length
+  const opened = openedSyncHandles.length
   const requested = locks.requested.length
   for (const [path, errno] of [
     ["/proc/missing", Errno.EROFS],
@@ -122,13 +119,13 @@ test("dry-run detects read-only and file components after a missing directory", 
   ] as const) {
     expect(await rejection(runtime.mounts.mount(diskMount(id, path)))).toMatchObject({ errno })
     expect(locks.requested.length).toBe(requested)
-    expect(idb.opened.length).toBe(opened)
+    expect(openedSyncHandles.length).toBe(opened)
   }
   expect(await runtime.filesystem.lookup("/missing")).toBeUndefined()
 })
 
 test("a mount under a removed bind root fails before locking or reading the catalog", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { openedSyncHandles, locks } = withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "removed bind root" })
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
@@ -138,13 +135,13 @@ test("a mount under a removed bind root fails before locking or reading the cata
   await runtime.mounts.bind(source, "/bind", { readOnly: false })
   await source.close()
   expect(await runtime.filesystem.remove("/source")).toBe(true)
-  const opened = idb.opened.length
+  const opened = openedSyncHandles.length
   const requested = locks.requested.length
   expect(await rejection(runtime.mounts.mount(diskMount(id, "/bind/child")))).toMatchObject({
     errno: Errno.ENOENT,
   })
   expect(locks.requested.length).toBe(requested)
-  expect(idb.opened.length).toBe(opened)
+  expect(openedSyncHandles.length).toBe(opened)
 })
 
 test("workspace length errors precede invalid mount path errors", async () => {
@@ -175,124 +172,87 @@ test.each(["/made/../mounted", "/partial//child"])(
 )
 
 test("a runtime mount of a removed catalog workspace fails ENOENT and formats nothing", async () => {
-  const { idb } = withBrowserStorage()
+  const { opfs } = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const { id } = await workspaces.create({ name: "removed" })
   expect(await workspaces.remove(id)).toEqual({ status: "deleted" })
-  expect(idb.databases.has(volumeName(id))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(id) ?? false).toBe(false)
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
   const refused = await rejection(runtime.mounts.mount(diskMount(id)))
   expect(refused).toMatchObject({ errno: Errno.ENOENT })
-  expect(idb.databases.has(volumeName(id))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(id) ?? false).toBe(false)
 })
 
 test("a runtime mount of an id the catalog never issued fails ENOENT and formats nothing", async () => {
-  const { idb } = withBrowserStorage()
+  const { opfs } = withBrowserStorage()
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
   const unknown = crypto.randomUUID()
   const refused = await rejection(runtime.mounts.mount(diskMount(unknown)))
   expect(refused).toMatchObject({ errno: Errno.ENOENT })
-  expect(idb.databases.has(volumeName(unknown))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(unknown) ?? false).toBe(false)
   // Refusing an id leaves no catalog behind in an origin that never made one.
-  expect(idb.databases.has(WORKSPACE_CATALOG_NAME)).toBe(false)
+  expect(opfs.hasDirectory(WORKSPACE_CATALOG_DIR)).toBe(false)
 })
 
 test("a startup mount list naming a removed workspace fails ENOENT", async () => {
-  const { idb } = withBrowserStorage()
+  const { opfs } = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const { id } = await workspaces.create({ name: "stale route" })
   await workspaces.remove(id)
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace: id }],
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   cleanup.push(() => runtime.dispose())
   expect(await rejection(runtime.filesystem.ready())).toMatchObject({ errno: Errno.ENOENT })
-  expect(idb.databases.has(volumeName(id))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(id) ?? false).toBe(false)
 })
 
 test("a named root reusing a removed catalog id fails ENOENT instead of formatting", async () => {
-  const { idb } = withBrowserStorage()
+  const { opfs } = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const { id } = await workspaces.create({ name: "named" })
   await workspaces.remove(id)
   const Kernel = kernelWorkerClass()
   const fs = new SharedFilesystem({
-    storage: "indexeddb",
+    storage: "opfs",
     name: id,
+    opfsIo: testOpfsWorker,
     worker: () => new Kernel() as unknown as Worker,
   })
   cleanup.push(() => fs.dispose())
   expect(await rejection(fs.ready())).toMatchObject({ errno: Errno.ENOENT })
-  expect(idb.databases.has(volumeName(id))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(id) ?? false).toBe(false)
 })
 
-interface IndexedDbOverrides {
-  /** Stands in for `indexedDB.databases()`; undefined leaves the fake's missing method. */
-  readonly databases?: () => Promise<readonly { readonly name: string }[]>
-  /** Opening the catalog fails with this error. */
-  readonly catalogOpenFails?: DOMException
-  readonly volumeOpenFails?: string
-}
-
-/** Install `idb` behind overrides of the factory's listing and catalog open. */
-function overrideIndexedDb(idb: FakeIndexedDb, overrides: IndexedDbOverrides): void {
-  const failedOpen = (error: DOMException) => {
-    const request: { error: DOMException | null; onerror: (() => void) | null } = {
-      error: null,
-      onerror: null,
-    }
-    setTimeout(() => {
-      request.error = error
-      request.onerror?.()
-    }, 0)
-    return request
-  }
-  const open = (name: string) => {
-    if (name === WORKSPACE_CATALOG_NAME && overrides.catalogOpenFails)
-      return failedOpen(overrides.catalogOpenFails)
-    if (name === overrides.volumeOpenFails)
-      return failedOpen(new DOMException("open failed", "UnknownError"))
-    return idb.open(name)
-  }
-  const factory = new Proxy(idb, {
-    get(target, key) {
-      if (key === "databases") return overrides.databases
-      if (key === "open" && (overrides.catalogOpenFails || overrides.volumeOpenFails)) return open
-      const value: unknown = Reflect.get(target, key, target)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-  Object.defineProperty(globalThis, "indexedDB", {
-    value: factory,
-    configurable: true,
-    writable: true,
-  })
-}
-
 test("a disk open failure leaves the created mount directories", async () => {
-  const { idb } = withBrowserStorage()
+  const { hooks } = withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "open failure" })
   const openRoot = () =>
     new SharedFilesystem({
-      storage: "indexeddb",
+      storage: "opfs",
       name: "open-failure-root",
+      opfsIo: testOpfsWorker,
       worker: () => new (kernelWorkerClass())() as unknown as Worker,
     })
   const fs = openRoot()
   cleanup.push(() => fs.dispose())
   await fs.ready()
   await fs.mkdirp("/existing")
-  overrideIndexedDb(idb, { volumeOpenFails: volumeName(id) })
+  hooks.onOpenSyncAccessHandle = (path) => {
+    if (path === `${DISKFS_OPFS_ROOT}/${id}/meta`) {
+      throw new DOMException("open failed", "UnknownError")
+    }
+  }
   expect(await rejection(fs.mounts.mount(diskMount(id, "/existing/new/nested")))).toMatchObject({
-    message: "open failed",
+    message: expect.stringContaining("open failed"),
   })
   expect(await fs.lookup("/existing/new/nested")).toMatchObject({ kind: "dir" })
   expect(await fs.lookup("/existing")).toMatchObject({ kind: "dir" })
-  overrideIndexedDb(idb, {})
+  hooks.onOpenSyncAccessHandle = undefined
   await fs.sync()
   await fs.dispose()
   const reopened = openRoot()
@@ -302,34 +262,19 @@ test("a disk open failure leaves the created mount directories", async () => {
   expect(await reopened.lookup("/existing")).toMatchObject({ kind: "dir" })
 })
 
-/** Expose `indexedDB.databases()` the way browsers do, listing the fake's stored databases. */
-function listDatabases(idb: FakeIndexedDb): void {
-  overrideIndexedDb(idb, {
-    databases: async () => Array.from(idb.databases.keys(), (name) => ({ name })),
-  })
-}
-
-test("a named root in an origin without a catalog opens only its own volume", async () => {
-  const { idb } = withBrowserStorage()
-  listDatabases(idb)
+test("a named root in an origin without a catalog creates no catalog directory", async () => {
+  const { opfs } = withBrowserStorage()
   const Kernel = kernelWorkerClass()
   const fs = new SharedFilesystem({
-    storage: "indexeddb",
+    storage: "opfs",
     name: "plain",
+    opfsIo: testOpfsWorker,
     worker: () => new Kernel() as unknown as Worker,
   })
   cleanup.push(() => fs.dispose())
   await fs.ready()
-  expect(idb.opened).toEqual([volumeName("plain")])
-  // Once the origin has a catalog, the listing finds it and mounts read their row from it.
-  const { id } = await createBrowserWorkspacesApi().create({ name: "listed" })
-  await fs.dispose()
-  const runtime = memoryRuntime()
-  await runtime.filesystem.ready()
-  idb.opened.length = 0
-  await runtime.mounts.mount(diskMount(id))
-  // One catalog read checks the row before the lock, the other re-reads it under the lock.
-  expect(idb.opened).toEqual([WORKSPACE_CATALOG_NAME, WORKSPACE_CATALOG_NAME, volumeName(id)])
+  expect(opfs.hasDirectory(WORKSPACE_CATALOG_DIR)).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory("plain")).toBe(true)
 })
 
 test("create then mount opens the created volume, and the data reaches workspaces.open", async () => {
@@ -349,7 +294,7 @@ test("create then mount opens the created volume, and the data reaches workspace
   await session.close()
 })
 
-test("an IndexedDB workspace mounted at // is the root, and vfs.storage reports it", async () => {
+test("an OPFS workspace mounted at // is the root, and vfs.storage reports opfs", async () => {
   withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "slashes" })
   const fs = new SharedFilesystem({
@@ -360,27 +305,27 @@ test("an IndexedDB workspace mounted at // is the root, and vfs.storage reports 
   })
   cleanup.push(() => fs.dispose())
   await fs.ready()
-  expect(fs.vfs.storage).toBe("indexeddb")
+  expect(fs.vfs.storage).toBe("opfs")
 })
 
 test("the mount reads the catalog under the workspace lock and keeps it while mounted", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { hooks, locks } = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const { id } = await workspaces.create({ name: "leased" })
   const lockName = `waffle-diskfs-lock-${id}`
   const heldAtCatalogRead: boolean[] = []
-  const open = idb.open.bind(idb)
-  idb.open = (name: string) => {
-    if (name === WORKSPACE_CATALOG_NAME) heldAtCatalogRead.push(locks.held(lockName))
-    return open(name)
+  hooks.onGetDirectory = (path) => {
+    if (path === WORKSPACE_CATALOG_DIR) heldAtCatalogRead.push(locks.held(lockName))
   }
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
   heldAtCatalogRead.length = 0
   await runtime.mounts.mount(diskMount(id))
-  // The kernel checks the catalog before it requests the lock, then reads it again under the
-  // lease `workspaces.open` and `remove` take.
-  expect(heldAtCatalogRead).toEqual([false, true])
+  // The kernel checks the catalog before it requests the lock, then performs every recheck and
+  // durable-publication flush strictly under the held workspace lock.
+  expect(heldAtCatalogRead[0]).toBe(false)
+  expect(heldAtCatalogRead.length).toBeGreaterThanOrEqual(2)
+  expect(heldAtCatalogRead.slice(1).every(Boolean)).toBe(true)
   expect(locks.held(lockName)).toBe(true)
   const busy = await rejection(workspaces.open(id))
   expect(busy).toMatchObject({ errno: Errno.EBUSY })
@@ -399,6 +344,7 @@ test.each(["error", "wait"] as const)(
     const fs = new SharedFilesystem({
       storage: "memory",
       onBusy,
+      opfsIo: testOpfsWorker,
       worker: () => new (kernelWorkerClass())() as unknown as Worker,
     })
     cleanup.push(() => fs.dispose())
@@ -413,7 +359,7 @@ test.each(["error", "wait"] as const)(
 )
 
 test("a removal that lands between the catalog check and the lock refuses the mount", async () => {
-  const { idb, locks } = withBrowserStorage()
+  const { opfs, locks } = withBrowserStorage()
   const workspaces = createBrowserWorkspacesApi()
   const { id } = await workspaces.create({ name: "racing removal" })
   const lockName = `waffle-diskfs-lock-${id}`
@@ -435,61 +381,25 @@ test("a removal that lands between the catalog check and the lock refuses the mo
     message: `Workspace ${id} was removed`,
   })
   expect(await removal.promise).toEqual({ status: "deleted" })
-  expect(idb.databases.has(volumeName(id))).toBe(false)
+  expect(opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(id) ?? false).toBe(false)
   expect(locks.held(lockName)).toBe(false)
 })
 
-test("a queued remove refuses the mount and stays retryable after its deletion fails", async () => {
-  const { idb, locks } = withBrowserStorage()
-  const workspaces = createBrowserWorkspacesApi({ deleteTimeoutMs: 0 })
-  const { id } = await workspaces.create({ name: "queued" })
-  const failDelete = Promise.withResolvers<void>()
-  idb.onDelete = (_name, request, finish) => {
-    idb.onDelete = undefined
-    void failDelete.promise.then(() => {
-      request.error = new DOMException("deletion failed", "UnknownError")
-      request.onerror?.()
-    })
-    void finish
-  }
-  const removed = await workspaces.remove(id)
-  expect(removed.status).toBe("queued")
-  const runtime = memoryRuntime()
-  await runtime.filesystem.ready()
-  // The queued removal still holds the workspace lock; its tombstone refuses the mount first.
-  const requested = locks.requested.length
-  expect(await rejection(runtime.mounts.mount(diskMount(id)))).toMatchObject({
-    errno: Errno.ENOENT,
-  })
-  expect(locks.requested.length).toBe(requested)
-  failDelete.resolve()
-  if (removed.status === "queued") await removed.settled.catch(() => undefined)
-  // The tombstone stands: the volume is never mounted again, but removal can finish.
-  expect(await rejection(runtime.mounts.mount(diskMount(id)))).toMatchObject({
-    errno: Errno.ENOENT,
-  })
-  expect(await workspaces.remove(id)).toEqual({ status: "deleted" })
-  expect(idb.databases.has(volumeName(id))).toBe(false)
-})
-
-test("a database listing that rejects still mounts a published workspace", async () => {
-  const { idb } = withBrowserStorage()
+test("a named root reusing a published catalog id opens the existing volume without reformatting", async () => {
+  withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "listed" })
   expect(id).toHaveLength(36)
-  overrideIndexedDb(idb, {
-    databases: () => Promise.reject(new DOMException("listing refused", "UnknownError")),
-  })
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
   expect((await runtime.mounts.mount(diskMount(id))).type).toBe("diskfs")
-  // A named root reusing the id opens the existing volume too, never a fresh one.
   await runtime.filesystem.writeFile("/mnt/kept.txt", "kept")
   await runtime.filesystem.drain()
   const Kernel = kernelWorkerClass()
   await runtime.dispose()
   const named = new SharedFilesystem({
-    storage: "indexeddb",
+    storage: "opfs",
     name: id,
+    opfsIo: testOpfsWorker,
     worker: () => new Kernel() as unknown as Worker,
   })
   cleanup.push(() => named.dispose())
@@ -507,22 +417,23 @@ test("a database listing that rejects still mounts a published workspace", async
   expect(await named.readText("/kept.txt")).toBe("kept")
 })
 
-test("a catalog that cannot be read fails EIO, or EACCES where storage is denied", async () => {
-  const { idb } = withBrowserStorage()
+test("a catalog that cannot be read fails EIO, or STORAGE_UNAVAILABLE where OPFS is denied", async () => {
+  const storage = withBrowserStorage()
   const { id } = await createBrowserWorkspacesApi().create({ name: "unreadable" })
   const runtime = memoryRuntime()
   await runtime.filesystem.ready()
-  overrideIndexedDb(idb, { catalogOpenFails: new DOMException("disk error", "UnknownError") })
+  storage.hooks.onGetDirectory = (path) => {
+    if (path === WORKSPACE_CATALOG_DIR) throw new DOMException("disk error", "UnknownError")
+  }
   expect(await rejection(runtime.mounts.mount(diskMount(id)))).toMatchObject({
     errno: Errno.EIO,
   })
-  overrideIndexedDb(idb, {
-    databases: () => Promise.reject(new DOMException("denied", "SecurityError")),
-    catalogOpenFails: new DOMException("denied", "SecurityError"),
-  })
+  storage.hooks.onGetDirectory = undefined
+  storage.setGetDirectory(() => Promise.reject(new DOMException("denied", "SecurityError")))
   expect(await rejection(runtime.mounts.mount(diskMount(id)))).toMatchObject({
-    errno: Errno.EACCES,
+    code: "STORAGE_UNAVAILABLE",
   })
+  storage.setGetDirectory(undefined)
 })
 
 /**
@@ -681,21 +592,10 @@ test.each([
 )
 
 test(
-  "an OPFS worker failure, early, mid-probe or late, ends only a root whose disk uses that worker",
+  "an OPFS worker failure, early, mid-open or late, fails startup or ends ownership cleanly",
   async () => {
     const output = await runOpfsProbe()
-    // A catalog workspace on IndexedDB, opened as a named `storage: "opfs"` root, reports where
-    // it actually opened.
-    const healthy = {
-      ready: "ok",
-      storage: "indexeddb",
-      stoppedAtReady: true,
-      ownershipLost: false,
-      writeAfter: "ok",
-    }
     expect(output).toEqual({
-      indexedDbEarly: healthy,
-      indexedDbLate: healthy,
       // During startup the loss fails the mount with EIO, like any other mount failure.
       opfsEarly: {
         ready: Errno.EIO,
@@ -712,7 +612,7 @@ test(
         ownershipLost: true,
         writeAfter: "VfsOwnerLostError",
       },
-      // A failure while the legacy probe waits in getDirectory() fails startup and frees the lock.
+      // A failure while the locked OPFS lookup waits in getDirectory() fails startup and frees the lock.
       opfsMidProbe: {
         entered: true,
         lockHeldInProbe: true,

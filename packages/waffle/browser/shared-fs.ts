@@ -34,6 +34,7 @@ import {
 } from "./shared-fs-lanes.js"
 import { bytes, type RuntimeReservations } from "../memory/reservations.js"
 import { REVOCATION_WORD, RevocationState } from "../core/shared-fs-cells.js"
+import { encodeBytePath, parseBytePath } from "../vfs/bytes.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import type {
   FilesystemRuntimeOptions,
@@ -90,7 +91,7 @@ import {
 import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownership/takeover.js"
 import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
-import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/worker/opfs-io-host.js"
+import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -167,9 +168,9 @@ export {
 } from "./shared-fs-state.js"
 
 export interface SharedFilesystemOptions {
-  /** Storage engine for `/`: `"opfs"`, `"indexeddb"`, `"memory"`, or `"auto"` (default `"memory"`). */
+  /** Storage engine for `/`: `"opfs"` or `"memory"` (default `"memory"`). */
   readonly storage?: StorageKind
-  /** Persistent workspace identifier (used when `storage` is `"opfs"` or `"indexeddb"`). */
+  /** Persistent workspace identifier (used when `storage` is `"opfs"`). */
   readonly name?: string
   /** Behavior when another live owner holds the persistent workspace lease. */
   readonly onBusy?: "error" | "wait"
@@ -395,7 +396,14 @@ export class SharedFilesystem {
     this.releaseAuthorityLane = reservations
       ? (sab) => reservations.release("control", sab)
       : undefined
-    this.machineId = rootMachineId(options.machineId, storage !== StorageBackend.MEMORY)
+    const rootIsDiskfs = options.mounts
+      ? options.mounts.some((spec) => {
+          if (spec.type !== "diskfs") return false
+          const parsed = parseBytePath(encodeBytePath(spec.at))
+          return parsed.absolute && parsed.components.length === 0
+        })
+      : storage === StorageBackend.OPFS
+    this.machineId = rootMachineId(options.machineId, rootIsDiskfs)
     this.embedderKernel = embedderKernel
     this.onStateChange = options.onStateChange
     this.descriptor = getVfsDescriptor(storage)
@@ -450,6 +458,17 @@ export class SharedFilesystem {
       ),
     )
     this.host = client
+    client.onCompletePublication = async (workspace) => {
+      const { OpfsWorkspaceCatalog, readOpfsCatalogSlots, withOriginCatalogLock } =
+        await import("../vfs/diskfs/workspace-catalog.js")
+      const catalog = new OpfsWorkspaceCatalog({
+        readSlots: readOpfsCatalogSlots,
+        retirePending: () => this.opfsIo.retirePendingCatalog(),
+        withCatalogLock: withOriginCatalogLock,
+        withWriter: (run) => this.opfsIo.withCatalogWorker(run),
+      })
+      return (await catalog.ensureDurablePublication(workspace)) !== undefined
+    }
     // A startup step that throws below stops the kernel, which settles `init` with nothing left
     // to observe it; otherwise `readyPromise` reports that outcome.
     ready.catch(() => {})

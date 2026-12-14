@@ -136,7 +136,7 @@ export type RuntimeStartupObserver = (stage: RuntimeStartupStage, detail?: unkno
 export interface VfsDescriptor {
   readonly implementation: string
   readonly persistent: boolean
-  readonly storage: "opfs" | "indexeddb" | "memory"
+  readonly storage: "opfs" | "memory"
 }
 
 /**
@@ -516,9 +516,7 @@ export async function waitForVfsQuiescence(identity: VfsIdentity): Promise<void>
   }
 }
 
-export function getVfsDescriptor(
-  storage: "opfs" | "indexeddb" | "memory" = "memory",
-): VfsDescriptor {
+export function getVfsDescriptor(storage: "opfs" | "memory" = "memory"): VfsDescriptor {
   return Object.freeze({
     implementation: `waffle-vfs-${storage}`,
     persistent: storage !== StorageBackend.MEMORY,

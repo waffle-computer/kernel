@@ -137,7 +137,6 @@ const trustedModules: Readonly<Record<string, string>> = {
   "vfs/engine.ts": "VFS engine owned by the dedicated kernel Worker.",
   "vfs/transport/kernel-dispatcher.ts":
     "Kernel side of guest lanes, run only by the kernel Worker.",
-  "vfs/diskfs/idb-disk.ts": "IndexedDB storage used only by the dedicated kernel Worker.",
   "vfs/diskfs/opfs-disk.ts": "OPFS storage used only by the dedicated kernel Worker.",
 }
 

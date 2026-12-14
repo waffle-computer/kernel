@@ -37,7 +37,7 @@ const persistSnippet = `import { createRuntime } from "@waffle-os/runtime";
 
 const runtime = createRuntime({
   filesystem: {
-    storage: "indexeddb",
+    storage: "opfs",
     name: "workspace",
     onBusy: "wait", // Wait for another tab to release the workspace lease
   },
@@ -161,7 +161,7 @@ const details = [
     topic: "filesystem",
     meta: "sab lanes · leases · locks",
     title: "Kernel-owned VFS and persistent workspaces",
-    text: "One kernel worker owns memory, IndexedDB, or OPFS volumes and serves guests over fixed 68 KiB shared-memory lanes, with exclusive workspace leases, durable commit receipts, recursive watches, POSIX modes, lossless byte filenames, and flock/fcntl locks.",
+    text: "One kernel worker owns memory or OPFS volumes and serves guests over fixed 68 KiB shared-memory lanes, with exclusive workspace leases, durable commit receipts, recursive watches, POSIX modes, lossless byte filenames, and flock/fcntl locks.",
   },
   {
     id: "detail-c",
@@ -337,7 +337,7 @@ const userland = [
 
 const shippedItems = [
   "Published on npm as @waffle-os/runtime with a Vite plugin and explicit worker entries",
-  "Kernel-owned VFS with memory, IndexedDB, and OPFS volumes and exclusive workspace leases",
+  "Kernel-owned VFS with memory and OPFS volumes and exclusive workspace leases",
   "Rooted atomic edits, durable write receipts, recursive watches, POSIX modes, lossless byte filenames, and flock/fcntl locks",
   "Processes, jobs, signals, Wasm interrupt rewriting, 64 KiB pipes, AF_UNIX sockets, and guest PTYs",
   "POSIX fork() for single-threaded Preview 1 commands prepared by Wafflify",

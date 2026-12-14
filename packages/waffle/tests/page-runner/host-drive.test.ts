@@ -108,7 +108,10 @@ class HostDriver extends FakeDriver {
         },
         allocateDatabase: (operation: string, name: string) => {
           this.allocations.push(name)
-          this.dispatchGate = this.send({ kind: "allocation", entry: { kind: "indexeddb", name } })
+          this.dispatchGate = this.send({
+            kind: "allocation",
+            entry: { kind: "opfs-directory", name },
+          })
             .then(() => this.send({ kind: "task-end", caseId: "host", operation, status: "pass" }))
             .then(() => {
               this.completionBeforeResponse = true
@@ -816,9 +819,9 @@ test("allocation returns the exact policy-owned name after actual dispatch respo
     const result = await runPageSuite(a, () => d, options(root))
     expect(result.exit).toBe(0)
     expect(returned).toBe(`host-storage-${result.run}`)
-    const name = `waffle-diskfs-host-storage-${result.run}`
+    const name = `host-storage-${result.run}`
     expect(d.allocations).toEqual([name])
-    expect(result.ledger).toEqual([{ kind: "indexeddb", name }])
+    expect(result.ledger).toEqual([{ kind: "opfs-directory", name }])
     expect(d.stopCalls).toBe(1)
   }))
 for (const prefix of ["", "x".repeat(901)]) {
@@ -947,9 +950,7 @@ async function allocationDispatchOrder(root: string, atDeadline: boolean): Promi
       teardown: { status: "pass" },
     })
     expect(result.failures).toEqual([])
-    expect(result.ledger).toEqual([
-      { kind: "indexeddb", name: `waffle-diskfs-host-storage-${result.run}` },
-    ])
+    expect(result.ledger).toEqual([{ kind: "opfs-directory", name: `host-storage-${result.run}` }])
     expect(result.runComplete).toBe(true)
     expect(result.cleanup.scratch.status).toBe("confirmed")
     expect(d.stopCalls).toBe(1)
@@ -1237,7 +1238,7 @@ test("allocation accepts the same 900-character prefix bound as ownedDatabase", 
     a.policy = { ...a.policy, allocation: ownedDatabase(prefix) }
     const result = await runPageSuite(a, () => d, options(root))
     expect(result.exit).toBe(0)
-    expect(d.allocations).toEqual([`waffle-diskfs-${prefix}-${result.run}`])
+    expect(d.allocations).toEqual([`${prefix}-${result.run}`])
   }))
 
 for (const when of ["before-dispatch", "after-acceptance"]) {

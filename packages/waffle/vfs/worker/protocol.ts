@@ -1,4 +1,4 @@
-import type { VfsErrorCode } from "../runtime-error.js"
+import { UnsupportedFormatError, type VfsErrorCode } from "../runtime-error.js"
 import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
@@ -35,14 +35,7 @@ export class ReplySendError extends VfsErrnoError {
   }
 }
 
-export class UnsupportedFormatError extends Error {
-  override readonly name = "UnsupportedFormatError"
-  readonly code = "UNSUPPORTED_FORMAT" as const
-
-  constructor(message = "Workspace uses an unsupported legacy storage format") {
-    super(message)
-  }
-}
+export { UnsupportedFormatError }
 
 export interface OpfsOffer {
   readonly ownerRuntimeId: number
@@ -60,6 +53,7 @@ export const OpfsLeaseEvent = {
   GRANT: "grant-opfs-lease",
   ACCEPT: "accept-opfs-lease",
   REJECT: "reject-opfs-lease",
+  COMPLETE_PUBLICATION: "complete-opfs-publication",
 } as const
 
 interface WireVfsError {
@@ -88,8 +82,8 @@ export interface KernelWorkerMountConfig {
   readonly workspace?: string
   /** An issued id from the workspace catalog: refused unless the catalog lists it. */
   readonly catalog?: boolean
-  /** Backend of a named volume outside the catalog; a catalog row names its own. */
-  readonly backend?: "opfs" | "indexeddb"
+  /** Backend of a named volume outside the catalog (or `"memory"` for in-process test disks). */
+  readonly backend?: "opfs" | "memory"
   readonly readOnly?: boolean
   readonly maxBytes?: number
   readonly rootMode?: number
@@ -1012,7 +1006,7 @@ export function kernelRequestGuard<T extends KernelWorkerRequest["type"]>(
  * choose over the requested storage; absent without a diskfs root.
  */
 export interface KernelWorkerInitResult {
-  readonly value: { readonly rootBackend?: "opfs" | "indexeddb" }
+  readonly value: { readonly rootBackend?: "opfs" | "memory" }
   readonly mounts: readonly MountInfo[]
 }
 
@@ -1199,6 +1193,11 @@ export type KernelWorkerNotification =
   | { readonly type: typeof OpfsLeaseEvent.REQUEST; readonly request: number }
   | { readonly type: typeof OpfsLeaseEvent.ACCEPT; readonly leaseId: number }
   | { readonly type: typeof OpfsLeaseEvent.REJECT; readonly leaseId: number }
+  | {
+      readonly type: typeof OpfsLeaseEvent.COMPLETE_PUBLICATION
+      readonly request: number
+      readonly workspace: string
+    }
   | WorkerLifetimeReply
   | HostWatchNotification
   | HostOwnerLostNotification

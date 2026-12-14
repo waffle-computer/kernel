@@ -1,9 +1,9 @@
 /**
  * VFS benchmark: drives the real kernel Worker (browser/fs-worker.ts) through real guest lanes
- * from a stock preview1 guest in a real browser, on IndexedDB and OPFS. See
- * docs/benchmarks/README.md for what each workload does and how to compare two revisions.
+ * from a stock preview1 guest in a real browser, on OPFS. See docs/benchmarks/README.md for what
+ * each workload does and how to compare two revisions.
  *
- *   bun run bench:vfs [--runs 5] [--warmup 1] [--backend indexeddb,opfs]
+ *   bun run bench:vfs [--runs 5] [--warmup 1] [--backend opfs]
  *     [--browser chromium] [--base <waffle checkout>] [--port 0] [--json <file>]
  */
 import { existsSync } from "node:fs"
@@ -41,7 +41,7 @@ function parseOptions(args: readonly string[]): Options {
   const options: Options = {
     runs: 5,
     warmup: 1,
-    backends: [StorageBackend.INDEXEDDB, StorageBackend.OPFS],
+    backends: [StorageBackend.OPFS],
     browsers: ["chromium"],
     base: undefined,
     port: 0,
@@ -64,8 +64,7 @@ function parseOptions(args: readonly string[]): Options {
   if (!Number.isInteger(options.warmup) || options.warmup < 0)
     throw new Error("--warmup must be >= 0")
   for (const backend of options.backends) {
-    if (backend !== StorageBackend.INDEXEDDB && backend !== StorageBackend.OPFS)
-      throw new Error(`Unknown backend ${backend}`)
+    if (backend !== StorageBackend.OPFS) throw new Error(`Unknown backend ${backend}`)
   }
   for (const browser of options.browsers) {
     if (!(browser in engines)) throw new Error(`Unknown browser ${browser}`)
@@ -149,7 +148,7 @@ async function runPage(page: Page, request: BenchRequest): Promise<WorkloadSampl
 }
 
 /**
- * Each session gets its own profile, so no storage-engine state (IndexedDB's LevelDB files, OPFS)
+ * Each session gets its own profile, so no storage-engine state (OPFS)
  * passes between workloads that the comparison gates. `mixed` keeps the back-to-back sequence.
  */
 const SESSIONS: readonly Session[] = ["project", "edit", "hot", "save", "mixed"]

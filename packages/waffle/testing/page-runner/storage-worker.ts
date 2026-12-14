@@ -1,5 +1,5 @@
 import type { StorageEntry } from "../storage-allocation.js"
-export type Backend = "indexeddb" | "opfs"
+export type Backend = "opfs"
 export type WorkerRequest =
   | { kind: "list" }
   | { kind: "run"; backend: Backend; label: string; allocationPrefix?: string }
@@ -9,10 +9,7 @@ export const storageWorkerTimeoutMs = 180_000
 // Bun strips the types before toString(): the worker has TypeScript source, not handwritten JS.
 export function storageWorker(): void {
   function labels(suites: Record<Backend, { label: string }[]>): TestList {
-    return {
-      indexeddb: suites.indexeddb.map((test) => test.label),
-      opfs: suites.opfs.map((test) => test.label),
-    }
+    return { opfs: suites.opfs.map((test) => test.label) }
   }
   function waitForAllocationAck(resolve: () => void): void {
     const receive = (event: MessageEvent) => {
@@ -49,7 +46,6 @@ export function storageWorker(): void {
     // The runner owns this route; imported backend suites do not assume one exists.
     const hooks = allocationHooks(request)
     const suites = {
-      indexeddb: tests.storageTests("/fs-worker.js", hooks),
       opfs: tests.opfsStorageTests("/fs-worker.js", hooks),
     }
     if (request.kind === "list") {

@@ -3,7 +3,7 @@ import type { StorageEntry } from "../../testing/storage-allocation.js"
 import type { Driver, DriverCleanup, DriverPressControl } from "../../testing/page-runner/driver.js"
 import { record, type Body, type HostKey } from "../../testing/page-runner/protocol.js"
 import { listIds } from "../../testing/page-runner/storage-policy.js"
-import { storageTests, opfsStorageTests } from "../../testing/storage-browser.js"
+import { opfsStorageTests } from "../../testing/storage-browser.js"
 import type { Observation } from "../../testing/page-runner/reporter.js"
 export type FakeMode =
   | "pass"
@@ -121,7 +121,6 @@ export class FakeDriver implements Driver {
       }
     } else if (role === "list") {
       const cases = {
-        indexeddb: storageTests("/fs-worker.js").map((item) => item.label),
         opfs: opfsStorageTests("/fs-worker.js").map((item) => item.label),
       }
       if (!this.command) listIds(cases)

@@ -1,5 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { VfsError } from "../runtime-error.js"
+import { StorageUnavailableError, VfsError } from "../runtime-error.js"
 import {
   OpfsLeaseEvent,
   type KernelEventSink,
@@ -40,7 +40,13 @@ export class PageRequests {
       signal?.removeEventListener("abort", cancel)
       if (answer.ok) return result.resolve(answer.value as T)
       const { message, vfsError, errno } = answer.error
-      if (vfsError) return result.reject(new VfsError(vfsError.code, vfsError.vfs, message))
+      if (vfsError) {
+        return result.reject(
+          vfsError.code === "STORAGE_UNAVAILABLE"
+            ? new StorageUnavailableError(message, vfsError.vfs)
+            : new VfsError(vfsError.code, vfsError.vfs, message),
+        )
+      }
       result.reject(new VfsErrnoError(errno ?? Errno.EIO, message))
     })
     signal?.addEventListener("abort", cancel, { once: true })
@@ -93,6 +99,19 @@ export class PageRequests {
     } catch (error) {
       this.discard(offer)
       throw error
+    }
+  }
+
+  async completeCatalogPublication(workspace: string, signal: AbortSignal): Promise<void> {
+    const completed = await this.request<boolean>(
+      (request) => ({ type: OpfsLeaseEvent.COMPLETE_PUBLICATION, request, workspace }),
+      signal,
+    )
+    if (completed === undefined) {
+      throw new VfsErrnoError(Errno.ECANCELED, "Catalog publication recovery cancelled")
+    }
+    if (!completed) {
+      throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} is no longer active`)
     }
   }
 

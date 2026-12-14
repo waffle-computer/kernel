@@ -7,7 +7,11 @@ import {
   type WorkspaceInfo,
   type WorkspacesApi,
 } from "../../workspaces.js"
-import type { AcquiredVolumeLease, VolumeLeaseProvider } from "../../vfs/public/workspaces.js"
+import type {
+  AcquiredVolumeLease,
+  DraftWorkspaceSession,
+  VolumeLeaseProvider,
+} from "../../vfs/public/workspaces.js"
 
 /** Counters observed on every diskfs driver the workspace leases hand out. */
 interface DriverProbe {
@@ -92,11 +96,47 @@ export function memoryWorkspaces(gates: MemoryWorkspaceGates = {}): MemoryWorksp
       published.set(info.id, info)
       return info
     },
-    async createDraftRecord(name) {
+    async createDraftSession(name): Promise<DraftWorkspaceSession> {
       const info = workspaceInfo(nextId(), name)
-      disks.set(info.id, new FaultingMemoryDisk())
+      const disk = new FaultingMemoryDisk()
+      disks.set(info.id, disk)
       drafts.set(info.id, info)
-      return info
+      const driver = await DiskfsDriver.open(disk, {
+        formatIfEmpty: true,
+        readOnly: false,
+        volumeId: info.id,
+      })
+      instrument(driver, probe)
+      let closed = false
+      const closeDisk = async (): Promise<void> => {
+        if (closed) return
+        closed = true
+        disks.set(info.id, disk.cloneAfterCrash())
+        await driver.release()
+      }
+      return {
+        info,
+        lease: {
+          volumeId: info.id,
+          driver,
+          async syncBeforeRelease() {
+            const receipt = await driver.sync(0n)
+            return receipt.kind === "durable" ? receipt.commit : 0n
+          },
+          releaseLease: closeDisk,
+        },
+        async publish() {
+          await closeDisk()
+          drafts.delete(info.id)
+          published.set(info.id, info)
+          return info
+        },
+        async abort() {
+          await closeDisk().catch(() => undefined)
+          drafts.delete(info.id)
+          disks.delete(info.id)
+        },
+      }
     },
     // No removal backend, so no removal can stop halfway.
     async listRecords() {
@@ -112,17 +152,6 @@ export function memoryWorkspaces(gates: MemoryWorkspaceGates = {}): MemoryWorksp
       const next = change(info)
       published.set(id, next)
       return next
-    },
-    async publishImportedRecord(info) {
-      drafts.delete(info.id)
-      published.set(info.id, info)
-    },
-    async deleteDraftRecord(id) {
-      drafts.delete(id)
-      disks.delete(id)
-    },
-    async markDeleted(id) {
-      published.delete(id)
     },
   }
 

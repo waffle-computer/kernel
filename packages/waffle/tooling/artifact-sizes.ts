@@ -14,10 +14,6 @@ async function measure(root: string) {
   const { kernelWorkerFlowsGzip: flows, ...bundles } = runtime
   return {
     ...bundles,
-    "kernel IDB page gzip": flows.idb.pageOnly,
-    "kernel IDB first root gzip": flows.idb.firstRoot,
-    "kernel IDB first guest gzip": flows.idb.firstGuest,
-    "kernel IDB install gzip": flows.idb.installUnion,
     "kernel OPFS page gzip": flows.opfs.pageOnly,
     "kernel OPFS first root gzip": flows.opfs.firstRoot,
     "kernel OPFS first guest gzip": flows.opfs.firstGuest,

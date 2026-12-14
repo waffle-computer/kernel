@@ -6,6 +6,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
 let storage: FakeBrowserStorage
@@ -34,10 +35,10 @@ test("list reports a workspace another page's session holds, and takes nothing t
   expect(await openElsewhere(landing, id)).toBe(false)
   const session = await otherTab.open(id)
   const lockRequests = storage.locks.requested.length
-  const diskOpens = storage.idb.opened.filter((name) => name.startsWith("waffle-diskfs-")).length
+  const diskOpens = storage.openedSyncHandles.filter((p) => p.startsWith("waffle-disks/")).length
   expect(await openElsewhere(landing, id)).toBe(true)
   expect(storage.locks.requested.length).toBe(lockRequests)
-  expect(storage.idb.opened.filter((name) => name.startsWith("waffle-diskfs-")).length).toBe(
+  expect(storage.openedSyncHandles.filter((p) => p.startsWith("waffle-disks/")).length).toBe(
     diskOpens,
   )
   await session.close()
@@ -62,7 +63,7 @@ test("list reports a workspace a runtime has mounted until it is disposed", asyn
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
     mounts: [{ at: "/", type: "diskfs", workspace: mounted.id }],
-    workers: { fs: () => new Kernel() as unknown as Worker },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
   })
   await runtime.filesystem.ready()
   const listed = await landing.list(liveness)
@@ -118,13 +119,13 @@ test("a plain read never touches Web Locks; only a liveness read of a present ro
   expect(storage.locks.queries).toBe(2)
 })
 
-test("a lock query the browser denies fails EACCES, and any other failure EIO", async () => {
+test("a lock query the browser denies fails STORAGE_UNAVAILABLE, and any other failure EIO", async () => {
   const api = createBrowserWorkspacesApi()
   const { id } = await api.create({ name: "present" })
   let failure = new DOMException("denied", "SecurityError")
   storage.locks.query = () => Promise.reject(failure)
-  expect(await rejection(api.list(liveness))).toMatchObject({ errno: Errno.EACCES })
-  expect(await rejection(api.inspect(id, liveness))).toMatchObject({ errno: Errno.EACCES })
+  expect(await rejection(api.list(liveness))).toMatchObject({ code: "STORAGE_UNAVAILABLE" })
+  expect(await rejection(api.inspect(id, liveness))).toMatchObject({ code: "STORAGE_UNAVAILABLE" })
   failure = new DOMException("broken", "UnknownError")
   expect(await rejection(api.list(liveness))).toMatchObject({ errno: Errno.EIO })
   expect(await rejection(api.inspect(id, liveness))).toMatchObject({ errno: Errno.EIO })

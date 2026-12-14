@@ -1,0 +1,113 @@
+import { StorageUnavailableError, VfsError } from "../runtime-error.js"
+
+const LOCK_DENIED_DOM_ERRORS: ReadonlySet<string> = new Set(["SecurityError", "NotAllowedError"])
+const OPFS_ROOT_UNAVAILABLE_DOM_ERRORS: ReadonlySet<string> = new Set([
+  "SecurityError",
+  "NotAllowedError",
+  "UnknownError",
+])
+const SAH_UNAVAILABLE_DOM_ERRORS: ReadonlySet<string> = new Set([
+  "SecurityError",
+  "NotAllowedError",
+])
+
+/** True when `error` is a typed `STORAGE_UNAVAILABLE` failure. */
+export function isStorageUnavailableError(error: unknown): error is VfsError {
+  return (
+    error instanceof StorageUnavailableError ||
+    (error instanceof VfsError && error.code === "STORAGE_UNAVAILABLE")
+  )
+}
+
+function domErrorName(error: unknown): string | undefined {
+  if (error instanceof DOMException) return error.name
+  if (error && typeof error === "object" && "name" in error && typeof error.name === "string") {
+    return error.name
+  }
+  return undefined
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.length > 0) return error.message
+  const name = domErrorName(error)
+  return name ?? String(error)
+}
+
+function classifyDomError(
+  error: unknown,
+  deniedNames: ReadonlySet<string>,
+  context: string,
+): StorageUnavailableError | undefined {
+  if (error instanceof StorageUnavailableError) return error
+  const name = domErrorName(error)
+  if (name === undefined || !deniedNames.has(name)) return undefined
+  return new StorageUnavailableError(`${context}: ${errorMessage(error)}`, "waffle-vfs-opfs", {
+    cause: error,
+  })
+}
+
+/** Map missing/denied Web Locks failures to `StorageUnavailableError`; leave other errors alone. */
+export function classifyWebLockError(
+  error: unknown,
+  context = "Web Locks API is unavailable",
+): StorageUnavailableError | undefined {
+  return classifyDomError(error, LOCK_DENIED_DOM_ERRORS, context)
+}
+
+/** Map `createSyncAccessHandle()` permission denial errors (leaving `EBUSY` contention intact). */
+export function classifySyncAccessHandleError(
+  error: unknown,
+  context = "OPFS FileSystemSyncAccessHandle is unavailable",
+): StorageUnavailableError | undefined {
+  return classifyDomError(error, SAH_UNAVAILABLE_DOM_ERRORS, context)
+}
+
+/** Require `navigator.locks` for OPFS workspace ownership, failing closed when absent. */
+export function requireWebLocks(
+  context = "Web Locks API is unavailable for OPFS storage",
+): LockManager {
+  const locks =
+    typeof navigator !== "undefined" ? (navigator.locks as LockManager | undefined) : undefined
+  if (!locks || typeof locks.request !== "function") {
+    throw new StorageUnavailableError(context)
+  }
+  return locks
+}
+
+/** Require `navigator.storage.getDirectory()`, mapping absence or denial to `StorageUnavailableError`. */
+export async function requireOpfsRoot(
+  context = "OPFS storage is unavailable",
+): Promise<FileSystemDirectoryHandle> {
+  if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") {
+    throw new StorageUnavailableError(`${context}: navigator.storage.getDirectory is missing`)
+  }
+  try {
+    return await navigator.storage.getDirectory()
+  } catch (error) {
+    const unavailable = classifyDomError(error, OPFS_ROOT_UNAVAILABLE_DOM_ERRORS, context)
+    if (unavailable) throw unavailable
+    throw error
+  }
+}
+
+/** Verify a `FileSystemFileHandle` exposes `createSyncAccessHandle()` in this worker realm. */
+export function requireSyncAccessHandleCapable(
+  handle: FileSystemFileHandle,
+): asserts handle is FileSystemFileHandle & {
+  createSyncAccessHandle(): Promise<{
+    read(buffer: ArrayBufferView, options?: { at?: number }): number
+    write(buffer: ArrayBufferView, options?: { at?: number }): number
+    truncate(newSize: number): void
+    getSize(): number
+    flush(): void
+    close(): void
+  }>
+} {
+  if (
+    typeof (handle as { createSyncAccessHandle?: unknown }).createSyncAccessHandle !== "function"
+  ) {
+    throw new StorageUnavailableError(
+      "OPFS FileSystemSyncAccessHandle is unavailable in this worker",
+    )
+  }
+}

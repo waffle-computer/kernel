@@ -249,10 +249,10 @@ test("an open aborted while queued for the workspace lock withdraws its lock req
     expectEintr(await waiting)
     expect(storage.locks.waiting(lock)).toBe(0)
 
-    const disksOpened = storage.idb.opened.length
+    const disksOpened = storage.openedSyncHandles.length
     await holder.close()
     expect(storage.locks.held(lock)).toBe(false)
-    expect(storage.idb.opened.length).toBe(disksOpened)
+    expect(storage.openedSyncHandles.length).toBe(disksOpened)
   } finally {
     storage.restore()
   }

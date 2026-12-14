@@ -9,6 +9,7 @@ import { Errno } from "../vfs/errno.js"
 import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import type { KernelWorkerRequest } from "../vfs/worker/protocol.js"
 import { pageReport } from "./fixtures/page-process.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
 import { shutdownDeadlinePagePath } from "./fixtures/shutdown-deadline-page.js"
 
@@ -177,12 +178,12 @@ function recordingKernel(events: string[]): () => Worker {
 }
 
 /** A runtime over a healthy kernel that records its shutdown request and its stop. */
-function recordedRuntime(filesystem: { storage?: "memory" | "indexeddb"; name?: string } = {}) {
+function recordedRuntime(filesystem: { storage?: "memory" | "opfs"; name?: string } = {}) {
   const events: string[] = []
   const runtime = trackDispose(
     createRuntime({
       filesystem: { storage: "memory", ...filesystem, shutdownTimeoutMs: DEADLINE_MS },
-      workers: { fs: recordingKernel(events) },
+      workers: { fs: recordingKernel(events), opfsIo: testOpfsWorker },
     }),
   )
   return { runtime, events }
@@ -361,7 +362,7 @@ test("an idle watch read never stops the healthy kernel before a slow hook ends"
 
 test("a startup waiting on another owner's workspace lock is cancelled, never failed as lost", async () => {
   await otherOwnerHolds("parked")
-  const { runtime, events } = recordedRuntime({ storage: "indexeddb", name: "parked" })
+  const { runtime, events } = recordedRuntime({ storage: "opfs", name: "parked" })
   const ready = outcome(runtime.filesystem.ready())
   runtime.onDispose(async () => {
     await pastDeadline()
@@ -374,7 +375,20 @@ test("a startup waiting on another owner's workspace lock is cancelled, never fa
 })
 
 test("a kernel that cannot be asked to end its parked waits is failed, and disposal reports it", async () => {
-  await otherOwnerHolds("queued")
+  const storage = useFakeBrowserStorage()
+  const { id } = await createBrowserWorkspacesApi().create({ name: "queued" })
+  const held = Promise.withResolvers<void>()
+  const granted = Promise.withResolvers<void>()
+  const lock = storage.locks.request(workspaceLockName(id), {}, () => {
+    granted.resolve()
+    return held.promise
+  })
+  globalRestores.push(() => held.resolve())
+  resourceRestores.push(async () => {
+    held.resolve()
+    await lock.catch(() => undefined)
+  })
+  await granted.promise
   let refusing = false
   const refused: string[] = []
   const Kernel = kernelWorkerClass()
@@ -389,8 +403,8 @@ test("a kernel that cannot be asked to end its parked waits is failed, and dispo
   }
   const runtime = trackDispose(
     createRuntime({
-      filesystem: { storage: "memory", shutdownTimeoutMs: DEADLINE_MS },
-      workers: { fs: () => new Refusing() as unknown as Worker },
+      filesystem: { storage: "memory", onBusy: "wait", shutdownTimeoutMs: DEADLINE_MS },
+      workers: { fs: () => new Refusing() as unknown as Worker, opfsIo: testOpfsWorker },
     }),
     { allowFailure: true },
   )
@@ -400,7 +414,7 @@ test("a kernel that cannot be asked to end its parked waits is failed, and dispo
     runtime.mounts.mount({
       at: "/disk",
       type: "diskfs",
-      workspace: "queued",
+      workspace: id,
       createMountPoint: true,
     }),
   )
@@ -463,7 +477,7 @@ test("an undecided takeover consent is declined at disposal and never spends the
         },
         releaseTimeoutMs: DEADLINE_MS * 100,
       },
-      workers: { fs: recordingKernel(events) },
+      workers: { fs: recordingKernel(events), opfsIo: testOpfsWorker },
     }),
   )
   globalRestores.push(() => answer.resolve("release"))

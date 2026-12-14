@@ -129,7 +129,7 @@ export interface OpenFile {
 }
 
 /**
- * One file's bytes as they were when the reader was opened. Memory and IndexedDB/OPFS storage keep
+ * One file's bytes as they were when the reader was opened. Memory and OPFS storage keep
  * those bytes while the reader is open. A filesystem that cannot, such as a host directory mount,
  * fails `read` with `ESTALE` once the file changes; open a new reader to read the new bytes.
  */
@@ -312,7 +312,7 @@ export type WorkspaceMetadata = { readonly [key: string]: JsonValue }
 export interface WorkspaceInfo {
   readonly id: WorkspaceId
   readonly name: string
-  readonly backend: "opfs" | "indexeddb"
+  readonly backend: "opfs"
   readonly format: "waffle-diskfs-v1"
   readonly retention: "best-effort" | "persistent" | "unknown"
   readonly metadata: WorkspaceMetadata
@@ -356,13 +356,7 @@ export interface ArchiveLimits {
   readonly maxStoredBytes: bigint
 }
 
-export type WorkspaceRemovalResult =
-  | { readonly status: "deleted" }
-  | {
-      readonly status: "queued"
-      /** Resolves once the browser finishes deleting storage and Waffle releases the workspace lock. */
-      readonly settled: Promise<void>
-    }
+export type WorkspaceRemovalResult = { readonly status: "deleted" }
 
 export interface WorkspacesApi {
   create(options: {
@@ -401,7 +395,7 @@ export interface WorkspacesApi {
   >
   remove(
     id: WorkspaceId,
-    options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    options?: { readonly signal?: AbortSignal },
   ): Promise<WorkspaceRemovalResult>
   export(
     id: WorkspaceId,

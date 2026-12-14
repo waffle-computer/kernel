@@ -1,6 +1,6 @@
 # Status and roadmap
 
-Updated: 2026-12-13.
+Updated: 2026-12-14.
 
 Waffle is pre-1.0 and ships on npm as `@waffle-os/runtime` (`0.0.x` patch releases). Feature changes land on `main` without breaking version-skew shims; consumers track `@waffle-os/runtime` releases or exact commits.
 
@@ -11,7 +11,7 @@ Everything listed below is implemented in this repository and covered by unit, c
 ### Kernel core and VFS
 
 - **VFS kernel:** One kernel worker owns the engine and the mounted tmpfs, diskfs, procfs and devfs drivers. Each guest process or thread calls it synchronously through a fixed 68 KiB shared-memory lane (4 KiB control, 64 KiB payload). The page uses an asynchronous client.
-- **Storage:** `filesystem.storage` selects `"memory"` (default), `"indexeddb"`, `"opfs"` or `"auto"`. Persistent roots use the `waffle-diskfs-v1` format. One runtime owns a workspace at a time; `onBusy` chooses between failing with `WORKSPACE_BUSY` and waiting.
+- **Storage:** `filesystem.storage` selects `"memory"` (default) or `"opfs"`. Persistent roots use OPFS with the `waffle-diskfs-v1` format. One runtime owns a workspace at a time; `onBusy` chooses between failing with `WORKSPACE_BUSY` and waiting.
 - **Durability:** `flush()` syncs the root and `writeFileDurable()` writes and syncs one file.
 - **POSIX semantics:** Recursive `runtime.filesystem.watch()` with overflow batches, POSIX modes and umask, effective access checks, hard links, symlinks, raw-byte filenames, and `flock` / `fcntl` advisory and open-file-description (OFD) byte-range locks.
 - **Workspace administration:** `@waffle-os/runtime/workspaces` exports `createWorkspacesApi`, which creates, lists, inspects, opens, removes, exports and imports workspaces and sends takeover requests without loading `runtime.ts`. Export and import stream the `WAFDA001` archive format.
@@ -73,7 +73,7 @@ Sizes measured on 2026-12-02 and timings on 2026-11-29 (Bun 1.4.4, Linux x64):
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
 | Cross-origin isolation    | Required (`SharedArrayBuffer` + dedicated workers)                                                                                                                                   | [Getting started](getting-started.md)             |
 | Workspace sharing         | One runtime owns a persistent workspace at a time; tabs never share a live workspace                                                                                                 | [Filesystem storage](vfs.md)                      |
-| Older workspaces          | Workspaces from the filesystem before diskfs fail with `UNSUPPORTED_FORMAT`; no migration                                                                                            | [Filesystem storage](vfs.md)                      |
+| Older workspaces          | Workspaces written by a newer or unsupported diskfs format fail with `UNSUPPORTED_FORMAT`; no migration                                                                              | [Filesystem storage](vfs.md)                      |
 | Memory filesystem         | All tmpfs mounts in a runtime share a 512 MiB budget; writes past it return `ENOSPC`                                                                                                 | [Filesystem storage](vfs.md)                      |
 | Process directory         | 1,024 simultaneously enrolled entries by default (configurable up to 65,536)                                                                                                         | `proc/worker-client.ts`                           |
 | Pipes                     | 64 KiB ring capacity, 16 writers and 16 readers by default; lifetime cells exhausted returns `ENFILE`                                                                                | [Processes and IPC](processes.md)                 |

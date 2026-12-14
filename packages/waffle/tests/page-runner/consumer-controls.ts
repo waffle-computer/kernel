@@ -83,33 +83,17 @@ export async function controlAssets(
   return assets
 }
 async function seedSentinel(): Promise<void> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open("waffle-workspace")
-    request.onupgradeneeded = () => request.result.createObjectStore("fixture")
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction("fixture", "readwrite")
-      transaction.objectStore("fixture").put("W1-foreign-sentinel", "sentinel")
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => reject(transaction.error)
-    })
-  } finally {
-    db.close()
-  }
+  const root = await navigator.storage.getDirectory()
+  const disks = await root.getDirectoryHandle("waffle-disks", { create: true })
+  const dir = await disks.getDirectoryHandle("waffle-workspace", { create: true })
+  await dir.getDirectoryHandle("W1-foreign-sentinel", { create: true })
 }
 async function removeSentinel(): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase("waffle-workspace")
-    request.onsuccess = () => resolve()
-    request.onerror = () => reject(request.error)
-    request.onblocked = () => reject(new Error("Fixture sentinel removal blocked"))
-  })
+  const root = await navigator.storage.getDirectory()
+  const disks = await root.getDirectoryHandle("waffle-disks").catch(() => undefined)
+  await disks?.removeEntry("waffle-workspace", { recursive: true }).catch(() => undefined)
 }
 class ConsumerDriver extends PlaywrightDriver {
-  protected override readonly contextPersistence = "ephemeral"
   seeded = false
   verified = false
   bodyVerified = false
@@ -260,7 +244,7 @@ export async function consumerControl(
         id,
         label: "default",
         request: (run) => ({
-          databaseName: `waffle-diskfs-consumer-${run}`,
+          databaseName: `consumer-${run}`,
           encoded: '</script><script>throw "unsafe"</script>',
         }),
       },

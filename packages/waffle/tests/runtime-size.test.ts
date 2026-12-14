@@ -43,10 +43,8 @@ test("every kernel-worker flow names an eager module or a real dynamic entry", a
     pageGzip: 0,
     guestAdapterGzip: 0,
   })
-  for (const backend of [flows.idb, flows.opfs]) {
-    expect(backend.installUnion).toBe(backend.firstGuest)
-    expect(backend.firstGuest).toBeLessThanOrEqual(flows.totalEmitted)
-  }
+  expect(flows.opfs.installUnion).toBe(flows.opfs.firstGuest)
+  expect(flows.opfs.firstGuest).toBeLessThanOrEqual(flows.totalEmitted)
 })
 
 test("the full core keeps all exports without loading the process service", async () => {

@@ -1,4 +1,4 @@
-import { runtimeOpfsIoHost } from "../vfs/worker/opfs-io-host.js"
+import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { fileURLToPath } from "node:url"
@@ -10,7 +10,6 @@ import {
   DiskfsDriver,
   FORMAT_MAJOR_V1,
   FaultingMemoryDisk,
-  IndexedDbExtentDisk,
   LifecycleState,
   NULL_PBN,
   NULL_PHYSICAL_REF,
@@ -845,13 +844,8 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         await extDrv.release()
       }
 
-      // 6. OPFS eviction flush failure keeps handle tracked + faults volume; maxHandles < 2 & readOnly+create rejected; IDB rejects missing Web Locks
+      // 6. OPFS eviction flush failure keeps handle tracked + faults volume; maxHandles < 2 & readOnly+create rejected
       {
-        await expectErrno(IndexedDbExtentDisk.open({ workspaceId: "ws-nolock" }), Errno.ENOTSUP)
-        await expectErrno(
-          IndexedDbExtentDisk.open({ workspaceId: "ws-ro-create", readOnly: true, create: true }),
-          Errno.EROFS,
-        )
         const ch = new MessageChannel()
         await expectErrno(
           OpfsExtentDisk.open({
@@ -919,13 +913,16 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           getDirectoryHandle: async () => dirMock,
           getFileHandle: async (fileName: string, opts?: { create?: boolean }) => {
             if (!files.has(fileName)) {
-              if (!opts?.create) throw new Error(`ENOENT: ${fileName}`)
+              if (!opts?.create) throw new DOMException(`ENOENT: ${fileName}`, "NotFoundError")
               files.set(fileName, new Uint8Array(0))
             }
             return { createSyncAccessHandle: async () => makeSyncHandle(fileName) }
           },
           removeEntry: async (fileName: string) => {
             files.delete(fileName)
+          },
+          async *entries() {
+            for (const name of files.keys()) yield [name, { kind: "file" }] as const
           },
         }
         const origNavigator = globalThis.navigator
@@ -956,8 +953,10 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
           const wb = await io.handle({
             id: 4,
             incarnation: 1,
-            kind: "write-batch",
-            items: [{ extent: 1, block: 0, bytes: new Uint8Array(BLOCK_SIZE).fill(0x7a).buffer }],
+            kind: "write-runs",
+            runs: [
+              { extent: 1, startBlock: 0, bytes: new Uint8Array(BLOCK_SIZE).fill(0x7a).buffer },
+            ],
           })
           expect(wb.response.ok).toBe(true)
           failNextFlushFor = "e1"
@@ -977,7 +976,6 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             expectedSequence: "0",
             slot: 0,
             bytes: new Uint8Array(BLOCK_SIZE).buffer,
-            finalBatch: [],
           })
           expect(pubAfterFault.response.ok).toBe(false)
           // Closing the worker MUST still close the tracked dirty e1 handle and meta handle!
@@ -1256,7 +1254,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         expect(budgetCheck.exitCode, budgetFailure).toBe(0)
 
         // Opening and closing a volume before any explicit configuration also locks the budget.
-        const opfsUrl = new URL("../vfs/worker/opfs-io-host.ts", import.meta.url).href
+        const opfsUrl = new URL("../vfs/diskfs/opfs-io-host.ts", import.meta.url).href
         const workerUrl = new URL("./fixtures/opfs-worker.ts", import.meta.url).href
         const errnoUrl = new URL("../vfs/errno.ts", import.meta.url).href
         const lockCheck = Bun.spawnSync([
@@ -1467,8 +1465,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       errorsByFile.set("meta", [new DOMException("Permission denied", "NotAllowedError")])
       expect((await open(11, 3)).response).toMatchObject({
         ok: false,
-        code: "EIO",
-        message: "Permission denied",
+        code: "STORAGE_UNAVAILABLE",
       })
     } finally {
       Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNavigator })

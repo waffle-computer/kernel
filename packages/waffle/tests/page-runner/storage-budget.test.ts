@@ -17,7 +17,7 @@ test("storage deadlines cover every selected case and repeat plus setup and clea
   expect(storageCaseDeadlineMs).toBe(
     browserLaunchTimeoutMs + browserNavigationTimeoutMs + storageWorkerTimeoutMs,
   )
-  for (const filter of [undefined, "IndexedDB diskfs physical size stays bounded"]) {
+  for (const filter of [undefined, "OPFS diskfs physical size stays bounded"]) {
     const selected = storageInventory().filter(
       (item) => !filter || item.label.includes(filter),
     ).length

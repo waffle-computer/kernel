@@ -11,7 +11,7 @@ IOS_UDID=<simulator-udid> bun packages/waffle/testing/storage-browser-runner.ts 
 ```
 
 The runner checks the returned Safari, iOS, Simulator, and device capabilities before
-using the session. It runs the IndexedDB and OPFS diskfs cases, each through its own VFS
+using the session. It runs the OPFS diskfs cases, each through its own VFS
 kernel Worker. Each case runs in a dedicated Worker in a fresh document. The Worker
 timeout is 180 seconds.
 
@@ -105,8 +105,8 @@ the owned scratch directory. The callback settles only after its producer has st
 Unconfirmed producers retain scratch. File blobs retain their MIME types. `page.path` and
 `page.script` select local document and module paths; reserved reporting routes take precedence.
 Keep `requireResult: true` in a result-bearing consumer policy. During a running case,
-`ownedDatabase(prefix)` accepts only the IndexedDB entry named
-`waffle-diskfs-${prefix}-${run}`. Report that physical database name and await the
+`ownedDatabase(prefix)` accepts only the `opfs-directory` storage entry named
+`${prefix}-${run}`. Report `{ kind: "opfs-directory", name: `${prefix}-${run}` }` and await the
 allocation ACK before opening the runtime with the logical filesystem name
 `${prefix}-${run}`. Reuse the workspace sequentially and call `cleanupStorage(ledger)`
 at finish.
@@ -130,7 +130,7 @@ work. `host.sleep(ms)`, `host.signal`, and `host.remainingMs()` share the origin
 setup/body deadline. Task completion uses ordered reports, not a long WebDriver
 request. Scripts return complete values up to the 4 MiB WebDriver response limit.
 
-`await host.allocateDatabase("prompt-costs")` records `waffle-diskfs-prompt-costs-${run}`
+`await host.allocateDatabase("prompt-costs")` records `{ kind: "opfs-directory", name: "prompt-costs-${run}" }`
 in the ledger and returns the logical filesystem name `prompt-costs-${run}`.
 The adapter must select `allocation: ownedDatabase("prompt-costs")`. Prefixes must
 be nonempty and at most 900 characters. The bound page awaits its allocation ACK

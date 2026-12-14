@@ -2,6 +2,7 @@ import type { afterEach } from "bun:test"
 import { createRuntime, type Runtime } from "../../index.js"
 import { allocateSharedControl } from "../../memory/allocator.js"
 import { installFakeBrowserStorage, type FakeBrowserStorage } from "./fake-browser-storage.js"
+import { testOpfsWorker } from "./opfs-worker.js"
 import { kernelWorkerClass } from "./runtime-kernel-worker.js"
 
 /**
@@ -33,7 +34,7 @@ export function catalogMountHarness(register: typeof afterEach) {
     const Kernel = kernelWorkerClass()
     const runtime = createRuntime({
       filesystem: { storage: "memory" },
-      workers: { fs: () => new Kernel() as unknown as Worker },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
     })
     cleanup.push(() => runtime.dispose())
     return runtime
@@ -62,5 +63,3 @@ export function rejection(promise: Promise<unknown>): Promise<unknown> {
 
 export const diskMount = (workspace: string, at = "/mnt") =>
   ({ at, type: "diskfs", workspace, createMountPoint: true }) as const
-
-export const volumeName = (id: string): string => `waffle-diskfs-${id}`

@@ -10,8 +10,8 @@ import {
   type Body,
 } from "../../testing/page-runner/protocol.js"
 import { storageInventory } from "../../testing/page-runner/storage-host.js"
-import { opfsStorageTests, storageTests } from "../../testing/storage-browser.js"
-const first = "indexeddb: first",
+import { opfsStorageTests } from "../../testing/storage-browser.js"
+const first = "opfs: first",
   second = "opfs: second"
 function fixture() {
   let now = 0
@@ -41,16 +41,15 @@ function passed() {
   f.send({ kind: "case-end", caseId: first, status: "pass" })
   return f
 }
-test("inventory includes each case reported by both storage factories", () => {
+test("inventory includes each case reported by the OPFS storage factory", () => {
   const worker = "/fs-worker.js"
-  const indexeddb = storageTests(worker).map(({ label }) => label)
   const opfs = opfsStorageTests(worker).map(({ label }) => label)
-  expect(indexeddb.length).toBeGreaterThan(0)
+  expect(opfs.length).toBeGreaterThan(0)
   expect(opfs).toContain(
     "OPFS root starts through native channels after MessageChannel is replaced",
   )
 
-  const required = listIds({ indexeddb, opfs })
+  const required = listIds({ opfs })
   const inventory = storageInventory()
   expect(inventory.map(({ id }) => id)).toEqual(required)
   expect(inventory.map(({ backend, label }) => `${backend}: ${label}`)).toEqual(required)
@@ -58,7 +57,7 @@ test("inventory includes each case reported by both storage factories", () => {
   expect(() => exactInventory([first, second], [first, first])).toThrow()
 })
 test("list arrays and fulfilled Worker answer are checked rather than relabelled", () => {
-  for (const value of [null, {}, { indexeddb: [], opfs: [3] }, { indexeddb: ["x", "x"], opfs: [] }])
+  for (const value of [null, {}, { opfs: [3] }, { opfs: ["x", "x"] }])
     expect(() => listIds(value)).toThrow()
   expect(() => validateWorkerLabel("wrong", "expected")).toThrow("Wrong Worker label")
   expect(() => validateWorkerLabel(undefined, "expected")).toThrow()
@@ -222,16 +221,18 @@ test("fake monotonic clock separates live-heartbeat case deadline and reporting 
 test("exact run allocation ledger includes derived names and rejects foreign allocations", () => {
   const f = fixture()
   f.send({ kind: "case-start", caseId: first })
+  const encodeOpfs = (logical: string) =>
+    `bun-wasm-${btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`
   for (const suffix of ["x", "x-0", "x-1"])
     f.send({
       kind: "allocation",
-      entry: { kind: "indexeddb", name: `waffle-diskfs-bun-wasm-storage-test-run-${suffix}` },
+      entry: { kind: "opfs-directory", name: encodeOpfs(`bun-wasm-opfs-test-run-${suffix}`) },
     })
   expect(f.collector.ledger).toHaveLength(3)
   expect(() =>
     f.send({
       kind: "allocation",
-      entry: { kind: "indexeddb", name: "waffle-diskfs-bun-wasm-storage-test-foreign" },
+      entry: { kind: "opfs-directory", name: encodeOpfs("bun-wasm-opfs-test-foreign") },
     }),
   ).toThrow()
 })

@@ -135,8 +135,8 @@ for (const role of ["list", "case", "finish"] as const) {
 function opfs(logical: string) {
   return `bun-wasm-${btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`
 }
-test("concurrent running backends validate by backend and deduplicate exact allocations", () => {
-  const ids = ["indexeddb: control", "opfs: control"]
+test("concurrent running OPFS cases validate owned allocations and deduplicate exact entries", () => {
+  const ids = ["opfs: control", "opfs: second"]
   const collector = new Collector("run", ids, ids, storagePolicy)
   const state = collector.expect(
     { id: "both", role: "case", caseIds: ids },
@@ -148,15 +148,12 @@ test("concurrent running backends validate by backend and deduplicate exact allo
   const send = (body: Body) => collector.receive({ run: "run", doc: "doc", seq: seq++, ...body })
   send({ kind: "hello", token: "token", group: "both" })
   for (const id of ids) send({ kind: "case-start", caseId: id })
-  const database = {
-    kind: "indexeddb",
-    name: "waffle-diskfs-bun-wasm-storage-test-run-x-1",
-  } as const
-  const directory = { kind: "opfs-directory", name: opfs("bun-wasm-opfs-test-run-y") } as const
-  send({ kind: "allocation", entry: database })
-  send({ kind: "allocation", entry: directory })
-  send({ kind: "allocation", entry: database })
-  expect(collector.ledger).toEqual([database, directory])
+  const first = { kind: "opfs-directory", name: opfs("bun-wasm-opfs-test-run-x") } as const
+  const second = { kind: "opfs-directory", name: opfs("bun-wasm-opfs-test-run-y") } as const
+  send({ kind: "allocation", entry: first })
+  send({ kind: "allocation", entry: second })
+  send({ kind: "allocation", entry: first })
+  expect(collector.ledger).toEqual([first, second])
   expect(state.messages).toHaveLength(6)
 })
 for (const entry of [

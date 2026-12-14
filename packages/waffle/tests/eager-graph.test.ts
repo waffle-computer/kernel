@@ -103,7 +103,6 @@ test("workspace administration is independent of runtime and keeps storage engin
   for (const path of [
     "vfs/engine.ts",
     "vfs/diskfs/engine.ts",
-    "vfs/diskfs/idb-disk.ts",
     "vfs/diskfs/opfs-disk.ts",
     "vfs/archive/index.ts",
     "vfs/transport/kernel-dispatcher.ts",

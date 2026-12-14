@@ -4,7 +4,7 @@ Waffle is an operating-system kernel built directly for WebAssembly programs run
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/waffle-overview.dark.svg">
-  <img alt="The page owns a filesystem worker, a process supervisor, and a loopback network. Guest workers borrow the filesystem and process services, talk through shared-memory pipes and Unix sockets, and reach the network through shared rings. The filesystem uses memory, IndexedDB, or OPFS." src="assets/waffle-overview.light.svg">
+  <img alt="The page owns a filesystem worker, a process supervisor, and a loopback network. Guest workers borrow the filesystem and process services, talk through shared-memory pipes and Unix sockets, and reach the network through shared rings. The filesystem uses memory or OPFS." src="assets/waffle-overview.light.svg">
 </picture>
 
 Arrows from the page mean "owns and disposes." Arrows from guests mean "borrows."
@@ -29,7 +29,7 @@ This rule guarantees one filesystem tree, one PID table, one signal space, and o
 
 ## Services the runtime owns
 
-**Filesystem service.** A kernel worker owns the VFS engine and mounted drivers. The default root uses tmpfs; persistent roots use diskfs backed by IndexedDB or OPFS. Guest calls use shared-memory lanes, while page calls use an asynchronous worker client. See [Filesystem storage](vfs.md).
+**Filesystem service.** A kernel worker owns the VFS engine and mounted drivers. The default root uses tmpfs; persistent roots use diskfs backed by OPFS. Guest calls use shared-memory lanes, while page calls use an asynchronous worker client. See [Filesystem storage](vfs.md).
 
 **Process supervisor.** Tracks PIDs, process groups, jobs, signals, exit outcomes, and the executable registry mapping absolute paths (such as `/usr/bin/rg`) to compiled Wasm modules, scripts, or host commands. Each guest process runs in its own worker. The supervisor loads lazily on the first spawn. See [Processes and IPC](processes.md).
 

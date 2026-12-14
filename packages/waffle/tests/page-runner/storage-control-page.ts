@@ -4,15 +4,11 @@ import { withStorageCleanup, type StorageEntry } from "../../testing/storage-all
 declare const PAGE_RUNNER_STORAGE_FAILURE: boolean
 const config = window.__suiteConfiguration
 const reporter = new Reporter(config.run)
-async function openDatabase(name: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open(name, 1)
-    request.onsuccess = () => {
-      request.result.close()
-      resolve()
-    }
-    request.onerror = () => reject(request.error)
-  })
+function encodeOpfsDirectory(logical: string): string {
+  return `bun-wasm-${btoa(JSON.stringify(logical))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "")}`
 }
 async function allocation(
   entry: StorageEntry,
@@ -63,26 +59,21 @@ async function interruptedCase(name: string, ledger: StorageEntry[]): Promise<vo
   }
 }
 async function run(): Promise<void> {
-  const caseId = "indexeddb: control"
+  const caseId = "opfs: control"
   await reporter.send({ kind: "hello", token: config.token, group: config.group })
   reporter.startHeartbeat(100)
   await reporter.send({ kind: "case-start", caseId })
-  await reporter.send({ kind: "case-start", caseId: "opfs: control" })
-  const foreignDatabase = `bun-wasm-storage-test-foreign-${crypto.randomUUID()}`
   const foreignDirectory = `bun-wasm-foreign-${crypto.randomUUID()}`
   const root = await navigator.storage.getDirectory()
   const ledger: StorageEntry[] = []
   await withStorageCleanup(
     async () => {
-      await openDatabase(foreignDatabase)
       await root.getDirectoryHandle(foreignDirectory, { create: true })
-      await interruptedCase(`bun-wasm-storage-test-${config.run}-interrupted`, ledger)
+      const interruptedBase = `bun-wasm-opfs-test-${config.run}-interrupted`
+      await interruptedCase(interruptedBase, ledger)
       const ownDirectory = {
         kind: "opfs-directory",
-        name: `bun-wasm-${btoa(JSON.stringify(`bun-wasm-opfs-test-${config.run}-own`))
-          .replaceAll("+", "-")
-          .replaceAll("/", "_")
-          .replaceAll("=", "")}`,
+        name: encodeOpfsDirectory(`bun-wasm-opfs-test-${config.run}-own`),
       } satisfies StorageEntry
       await reporter.send({ kind: "allocation", entry: ownDirectory })
       ledger.push(ownDirectory)
@@ -96,21 +87,16 @@ async function run(): Promise<void> {
         })
       const remaining = await cleanupStorage(ledger)
       if (remaining.length) throw new Error(`Own storage remains ${JSON.stringify(remaining)}`)
-      if (!(await indexedDB.databases()).some((db) => db.name === foreignDatabase))
-        throw new Error("Foreign prefix database deleted")
       await root.getDirectoryHandle(foreignDirectory)
-      if (!ledger.some((entry) => entry.name.endsWith("-1")))
-        throw new Error("Derived interrupted allocation absent from ledger")
+      const expectedInterrupted = encodeOpfsDirectory(`${interruptedBase}-1`)
+      if (!ledger.some((entry) => entry.name === expectedInterrupted))
+        throw new Error("Derived interrupted OPFS allocation absent from ledger")
       if (!PAGE_RUNNER_STORAGE_FAILURE)
         await reporter.send({ kind: "case-end", caseId, status: "pass" })
-      await reporter.send({ kind: "case-end", caseId: "opfs: control", status: "pass" })
     },
     async () => {
       const remaining = await cleanupStorage(
-        ledger.concat([
-          { kind: "indexeddb", name: foreignDatabase },
-          { kind: "opfs-directory", name: foreignDirectory },
-        ]),
+        ledger.concat([{ kind: "opfs-directory", name: foreignDirectory }]),
       )
       if (remaining.length)
         throw new Error(`Control teardown retained ${JSON.stringify(remaining)}`)

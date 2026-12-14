@@ -4,7 +4,7 @@ import type { GuestStep } from "./workloads.ts"
 
 /** The timed workloads; one run performs them in this order. */
 export type Workload = "install" | "vite" | "scan" | "reopen" | "edit" | "hot" | "save"
-export type Backend = "indexeddb" | "opfs"
+export type Backend = "opfs"
 
 export interface WorkloadSample {
   readonly workload: Workload

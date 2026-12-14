@@ -128,7 +128,6 @@ function checkIndependentBundle(entrypoint: string, metadata: Bun.BuildOutput["m
 // it without editing this table. If a module here stops being an `import()` target, the tool
 // throws until the table names the new target.
 const KERNEL_WORKER = "browser/fs-worker.ts"
-const IDB_DISK = "vfs/diskfs/idb-disk.ts"
 const OPFS_DISK = "vfs/diskfs/opfs-disk.ts"
 // The `rootOpen` request: `openPublicRoot` and `PublicRootedHandle`. Scoped views
 // (`RuntimeViewHost`) belong to the separate `viewPort` request and are not in any row.
@@ -150,7 +149,6 @@ interface KernelWorkerBackendFlows {
 }
 
 export interface KernelWorkerFlows {
-  readonly idb: KernelWorkerBackendFlows
   readonly opfs: KernelWorkerBackendFlows
   /** Every chunk the kernel-worker split build emits. */
   readonly totalEmitted: number
@@ -162,16 +160,16 @@ export function kernelWorkerFlows(
   singleFile: { readonly pageGzip: number; readonly guestAdapterGzip: number },
 ): KernelWorkerFlows {
   const row = (dynamicImports: readonly string[]) => worker.gzip(worker.flowChunks(dynamicImports))
-  const backend = (disk: string): KernelWorkerBackendFlows => {
-    const firstGuest = row(FIRST_GUEST.concat(disk))
-    return {
-      pageOnly: row([disk]),
-      firstRoot: row(FIRST_ROOT.concat(disk)),
+  const firstGuest = row(FIRST_GUEST.concat(OPFS_DISK))
+  return {
+    opfs: {
+      pageOnly: row([OPFS_DISK]),
+      firstRoot: row(FIRST_ROOT.concat(OPFS_DISK)),
       firstGuest,
       installUnion: firstGuest + singleFile.pageGzip + singleFile.guestAdapterGzip,
-    }
+    },
+    totalEmitted: worker.totalGzip,
   }
-  return { idb: backend(IDB_DISK), opfs: backend(OPFS_DISK), totalEmitted: worker.totalGzip }
 }
 
 export async function runtimeSize(root = PACKAGE_ROOT): Promise<{

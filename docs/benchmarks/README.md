@@ -5,18 +5,15 @@
 ## VFS benchmark
 
 `bun run bench:vfs` measures the filesystem kernel alone. It bundles the real kernel Worker
-(`browser/fs-worker.ts`), opens it through `SharedFilesystem` on IndexedDB and on OPFS, and runs a
+(`browser/fs-worker.ts`), opens it through `SharedFilesystem` on OPFS, and runs a
 stock preview1 guest (`tooling/vfs-guest.ts`) in a guest Worker over a real guest lane. Every
 session uses a fresh browser profile on the scratch disk, so storage writes reach the real disk.
 
-Each backend runs five sessions per run, each in its own profile. `project` chains `install`,
+Each run executes five sessions, each in its own profile. `project` chains `install`,
 `vite`, `scan` and `reopen`, which build on each other. `edit`, `hot` and `save` each start on an
 empty volume. These isolated cells make up the headline and the comparison gate, because nothing
-one workload leaves in the storage engine (IndexedDB's LevelDB files and their compactions, OPFS
-files) can move another. The fifth session, `mixed`, runs every workload back to back in one
-profile, the way a user session does. Its table is reported but not gated: on IndexedDB, a workload
-that issues fewer reads can shift LevelDB's compaction schedule and stall a later workload's strict
-commit.
+one workload leaves in OPFS can move another. The fifth session, `mixed`, runs every workload back
+to back in one profile, the way a user session does, and is reported separately from the headline.
 
 | Workload  | What it does                                                                                                                                                      |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |

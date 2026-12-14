@@ -1,42 +1,38 @@
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { workspaces as api } from "../workspaces.js"
 
 export interface DeletePageApi {
   createAndOpenWorker(name: string): Promise<string>
-  createAndHoldDanglingIdb(name: string): Promise<string>
-  closeDanglingIdb(id: string): Promise<void>
   waitForLockFree(id: string, timeoutMs: number): Promise<void>
   /**
    * Create a workspace and open a runtime on it here that answers takeover requests with each
    * of `answers` in turn, checkpointing `/checkpoint.txt` before every answer.
    */
   openConsentingWorker(name: string, answers: readonly ("release" | "decline")[]): Promise<string>
-  /** `workspaces.requestTakeover` from here: its status, and its busy reason if any. */
-  takeOver(id: string): Promise<{ readonly status: string; readonly reason?: string }>
+  /** `workspaces.requestTakeover` from here: its status, busy reason if any, and durable receipt. */
+  takeOver(id: string): Promise<{
+    readonly status: string
+    readonly reason?: string
+    readonly volume?: string
+    readonly commit?: string
+  }>
   /** Read one file of a workspace through a read-only session here. */
   readWorkspaceFile(id: string, path: string): Promise<string>
   /** `openElsewhere` as `list()` and `inspect()` report it here. */
   openElsewhere(id: string): Promise<{ readonly listed: boolean; readonly inspected: boolean }>
-  /** Mount a removed workspace by id: the errno it fails with, and whether storage came back. */
+  /** Mount a removed workspace by id: the errno it fails with, and whether OPFS storage came back. */
   mountRemoved(id: string): Promise<{ readonly errno: number; readonly recreated: boolean }>
-  removeAndInspect(
-    id: string,
-    timeoutMs: number,
-    probeConcurrentBusy: boolean,
-  ): Promise<{
-    readonly status: "deleted" | "queued"
+  removeAndInspect(id: string): Promise<{
+    readonly status: "deleted"
     readonly lockHeldImmediately: boolean
     readonly listedAfterRemove: boolean
     readonly inspectErrno: number
-    readonly concurrentRemoveErrno: number | null
   }>
-  awaitQueuedSettled(id: string): Promise<{ readonly lockHeldAfterSettled: boolean }>
 }
 
-const heldDbs = new Map<string, IDBDatabase>()
 const heldWorkers: SharedFilesystem[] = []
-const queuedSettled = new Map<string, Promise<void>>()
 
 async function isLockHeld(id: string): Promise<boolean> {
   const held = (await navigator.locks.query()).held ?? []
@@ -53,12 +49,16 @@ async function captureErrno(work: Promise<unknown>): Promise<number> {
   }
 }
 
-function openRawIdb(name: string): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(name)
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error ?? new Error(`Failed to open ${name}`))
-  })
+async function hasOpfsVolumeDir(id: string): Promise<boolean> {
+  try {
+    const root = await navigator.storage.getDirectory()
+    const disks = await root.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: false })
+    await disks.getDirectoryHandle(id, { create: false })
+    return true
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotFoundError") return false
+    throw error
+  }
 }
 
 const pageApi: DeletePageApi = {
@@ -72,21 +72,6 @@ const pageApi: DeletePageApi = {
     await fs.ready()
     await fs.writeFileDurable("/probe.txt", new TextEncoder().encode("held-by-worker"))
     return info.id
-  },
-
-  async createAndHoldDanglingIdb(name) {
-    const info = await api.create({ name })
-    // Hold an IndexedDB connection without holding the Web Lock or closing on versionchange,
-    // reproducing Firefox's post-close gap where locks drop before the IDB connection tears down.
-    const db = await openRawIdb(`waffle-diskfs-${info.id}`)
-    heldDbs.set(info.id, db)
-    return info.id
-  },
-
-  async closeDanglingIdb(id) {
-    const db = heldDbs.get(id)
-    heldDbs.delete(id)
-    db?.close()
   },
 
   async waitForLockFree(id, timeoutMs) {
@@ -121,9 +106,12 @@ const pageApi: DeletePageApi = {
 
   async takeOver(id) {
     const result = await api.requestTakeover(id, { timeoutMs: 10_000 })
-    return result.status === "busy"
-      ? { status: result.status, reason: result.reason }
-      : { status: result.status }
+    if (result.status === "busy") return { status: result.status, reason: result.reason }
+    return {
+      status: result.status,
+      volume: result.lastCommit.volume,
+      commit: String(result.lastCommit.commit),
+    }
   },
 
   async readWorkspaceFile(id, path) {
@@ -150,23 +138,17 @@ const pageApi: DeletePageApi = {
     })
     try {
       const errno = await captureErrno(fs.ready())
-      const names = (await indexedDB.databases()).map((entry) => entry.name)
-      return { errno, recreated: names.includes(`waffle-diskfs-${id}`) }
+      return { errno, recreated: await hasOpfsVolumeDir(id) }
     } finally {
       await fs.dispose()
     }
   },
 
-  async removeAndInspect(id, timeoutMs, probeConcurrentBusy) {
-    const result = await api.remove(id, { timeoutMs })
-    if (result.status === "queued") queuedSettled.set(id, result.settled)
+  async removeAndInspect(id) {
+    const result = await api.remove(id)
     const lockHeldImmediately = await isLockHeld(id)
     const listedAfterRemove = (await api.list()).some((entry) => entry.id === id)
     const inspectErrno = await captureErrno(api.inspect(id))
-    const concurrentRemoveErrno =
-      probeConcurrentBusy && result.status === "queued"
-        ? await captureErrno(api.remove(id, { timeoutMs: 50 }))
-        : null
     if (inspectErrno !== Errno.ENOENT) {
       throw new Error(`Expected ENOENT (${Errno.ENOENT}) from inspect, got ${inspectErrno}`)
     }
@@ -175,16 +157,7 @@ const pageApi: DeletePageApi = {
       lockHeldImmediately,
       listedAfterRemove,
       inspectErrno,
-      concurrentRemoveErrno,
     }
-  },
-
-  async awaitQueuedSettled(id) {
-    const settled = queuedSettled.get(id)
-    queuedSettled.delete(id)
-    if (!settled) throw new Error(`No queued removal recorded for ${id}`)
-    await settled
-    return { lockHeldAfterSettled: await isLockHeld(id) }
   },
 }
 

@@ -154,19 +154,18 @@ async function drive(host: HostCase, mode: string, evidence: ControlEvidence): P
   const reused = await host.allocateDatabase(ownedPrefix)
   check(reused === name, "Allocation changed exact name")
   await host.task(`await window.__storageControl.exercise(${JSON.stringify(reused)});`)
-  const databaseName = `waffle-diskfs-${name}`
   const actual = await host.script(
     "const s=window.__storageControl; return {constructors:s.constructors,workers:s.workers,opens:s.opens,attempts:s.attempts};",
   )
   check(
-    record(actual) && actual.constructors === 2 && actual.workers === 2,
-    "IndexedDB runtime constructors missing",
+    record(actual) && actual.constructors === 2 && actual.workers === 4,
+    "OPFS runtime constructors missing",
   )
   check(
     record(actual) &&
       Array.isArray(actual.opens) &&
       actual.opens.length >= 2 &&
-      actual.opens.every((entry) => entry === databaseName),
+      actual.opens.every((entry) => entry === name),
     "Actual worker open not observed",
   )
   if (mode === "recovered")
@@ -175,8 +174,6 @@ async function drive(host: HostCase, mode: string, evidence: ControlEvidence): P
   return actual
 }
 class StorageDriver extends PlaywrightDriver {
-  // The storage assertions span page navigations within one context.
-  protected override readonly contextPersistence = "ephemeral"
   observation: unknown
   admissionRejected = false
   terminalRejected = false
@@ -267,7 +264,10 @@ export async function hostStorageControl(
       allocation: ownedDatabase(mode === "policy" ? "not-host-storage" : ownedPrefix),
       check() {},
     },
-    assets: async () => ({ "/page.js": page, "/storage-worker.js": worker }),
+    assets: async () => ({
+      "/page.js": page,
+      "/storage-worker.js": worker,
+    }),
     budgets: () => ({
       hello: 4000,
       heartbeat: 2000,
@@ -332,9 +332,11 @@ function checkStorageResult(
     result.outcomes.seed?.status === "pass",
     `Sentinel setup failed: ${JSON.stringify(result.failures)}`,
   )
+  const expectedLedger =
+    mode === "policy" ? [] : [{ kind: "opfs-directory", name: `${ownedPrefix}-${result.run}` }]
   check(
-    result.ledger.length === (mode === "policy" ? 0 : 1),
-    `Incorrect accepted ledger: ${JSON.stringify(result.failures)}`,
+    JSON.stringify(result.ledger) === JSON.stringify(expectedLedger),
+    `Incorrect accepted ledger: ${JSON.stringify(result.ledger)} / ${JSON.stringify(result.failures)}`,
   )
   check(driver?.admissionRejected, "Actual pre-admission receiver guard was not exercised")
   if (!infra) check(driver.terminalRejected, "Actual terminal receiver guard was not exercised")

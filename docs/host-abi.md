@@ -165,7 +165,7 @@ also sets ctime to the current time. Setting times needs no write permission: th
 principal owns every inode, and the owner may set times on a read-only file, as on Linux.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
-nanosecond value a guest set, including across reloads of OPFS and IndexedDB workspaces. The
+nanosecond value a guest set, including across reloads of OPFS workspaces. The
 filesystem clock has millisecond granularity. Writes and truncation set mtime and ctime; mode
 changes and adding or removing a name set ctime. Reads do not update atime, as on Linux mounted
 with `noatime`. Host-facing workspace metadata reports mtime in whole milliseconds.

@@ -1,19 +1,16 @@
 import { omittedOr } from "../../core/control/omitted.js"
 import type { ArchiveMetadata } from "../archive/format.js"
+import { CorruptDiskError } from "../diskfs/format.js"
+import { isStorageUnavailableError } from "../diskfs/storage-availability.js"
 import { WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import {
-  removeWorkspaceTombstoned,
-  type RemovalResult,
-  type TombstoneRemovalBackend,
-  type WorkspaceCatalogSink,
-} from "../ownership/removal.js"
 import {
   DEFAULT_TAKEOVER_GRACE_MS,
   TakeoverCoordinator,
   TakeoverDeclinedError,
   type CoordinationChannel,
 } from "../ownership/takeover.js"
+import { UnsupportedFormatError } from "../runtime-error.js"
 import type { CommitReceipt, FilesystemDriver, InodeId, VolumeId } from "../types.js"
 import type {
   ArchiveLimits,
@@ -50,7 +47,21 @@ export interface VolumeLeaseProvider {
   ): Promise<AcquiredVolumeLease>
 }
 
-export interface WorkspaceCatalogStore extends WorkspaceCatalogSink {
+/**
+ * Continuous-lock draft session for `import()`: acquires exclusive workspace ownership BEFORE
+ * inserting the draft row and holds it continuously through formatting, import, and publication
+ * or locked `cleanupDraft`.
+ */
+export interface DraftWorkspaceSession {
+  readonly info: WorkspaceInfo
+  readonly lease: AcquiredVolumeLease
+  /** Close the open driver and publish the draft row to `"active"` under the same held lock. */
+  publish(): Promise<WorkspaceInfo>
+  /** Close the open driver and run locked `cleanupDraft` under the same held lock. */
+  abort(): Promise<void>
+}
+
+export interface WorkspaceCatalogStore {
   /** Issue and format a workspace whose record starts at `metadataVersion` 1. */
   createRecord(name: string, metadata: WorkspaceMetadata): Promise<WorkspaceInfo>
   /**
@@ -61,22 +72,33 @@ export interface WorkspaceCatalogStore extends WorkspaceCatalogSink {
     id: WorkspaceId,
     change: (info: WorkspaceInfo) => WorkspaceInfo,
   ): Promise<WorkspaceInfo>
-  createDraftRecord(name: string): Promise<WorkspaceInfo>
-  /** The published records, and the unfinished removals the same read found. */
+  /**
+   * Continuous-lock draft session so no unlocked gap exists between draft insertion, formatting,
+   * archive import, publication, and draft cleanup.
+   */
+  createDraftSession(
+    name: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<DraftWorkspaceSession>
+  /** The published records, plus unfinished removals and abandoned drafts found in the same read. */
   listRecords(): Promise<WorkspaceCatalogListing>
   getRecord(id: WorkspaceId): Promise<WorkspaceInfo | undefined>
-  publishImportedRecord(info: WorkspaceInfo): Promise<void>
-  deleteDraftRecord(id: WorkspaceId): Promise<void>
+  /** Pre-lock check allowing an `(active, draft)` row to proceed to locked publication recovery. */
+  canOpenRecord?(id: WorkspaceId): Promise<boolean>
+  /** Post-lock recheck while the caller ALREADY holds `id`'s exclusive workspace lock. */
+  getPublishedRecordLocked?(id: WorkspaceId): Promise<WorkspaceInfo | undefined>
 }
 
 /** One read of the catalog. */
 export interface WorkspaceCatalogListing {
   readonly records: readonly WorkspaceInfo[]
   /**
-   * Ids whose removal started and never finished, for example one still queued when its page
-   * closed. They are hidden from `records`, so only this read can find them.
+   * Ids whose removal started and never finished across both slots. They are hidden from `records`,
+   * so only this read can find them.
    */
   readonly pendingRemovals: readonly WorkspaceId[]
+  /** Draft ids left behind by an interrupted creator/importer, eligible for non-blocking sweep. */
+  readonly pendingDrafts?: readonly WorkspaceId[]
 }
 
 /** How `requestTakeover` reaches other owners and sees a workspace freed. */
@@ -89,6 +111,12 @@ export interface WorkspaceTakeoverDeps {
   probeFree(id: WorkspaceId): Promise<void>
 }
 
+/** Backend-supplied workspace removal and abandoned-draft cleanup hooks. */
+export interface WorkspaceRemover {
+  remove(id: WorkspaceId, options?: { readonly onLocked?: () => void }): Promise<void>
+  cleanupDraft?(id: WorkspaceId): Promise<void>
+}
+
 export interface WorkspacesBackendDeps {
   readonly catalog: WorkspaceCatalogStore
   readonly leaseProvider: VolumeLeaseProvider
@@ -98,7 +126,7 @@ export interface WorkspacesBackendDeps {
    */
   readonly heldElsewhere?: () => Promise<ReadonlySet<WorkspaceId>>
   readonly takeover?: WorkspaceTakeoverDeps
-  readonly removalBackend?: TombstoneRemovalBackend
+  readonly remover?: WorkspaceRemover
   readonly restoreMetadata?: (
     lease: AcquiredVolumeLease,
     inode: InodeId,
@@ -205,11 +233,6 @@ async function settleOpen(
 /**
  * Settle with `work`, or reject EINTR as soon as `signal` aborts. A value that arrives after the
  * abort goes to `discard`, so nothing `work` acquired outlives the cancelled caller.
- *
- * `signal.aborted` is the only evidence of an abort. The listener sits on a signal derived with
- * `AbortSignal.any`, which the platform aborts after the caller's signal whatever its other
- * listeners do (`stopImmediatePropagation` cannot hide it), and a synthetic `abort` event
- * dispatched on the caller's signal never reaches it.
  */
 function untilAborted<T>(
   work: Promise<T>,
@@ -253,14 +276,24 @@ function discardQuietly<T>(discard: ((late: T) => void) | undefined, value: T): 
   }
 }
 
+function shouldEscapeTakeover(error: unknown): boolean {
+  return (
+    isStorageUnavailableError(error) ||
+    error instanceof UnsupportedFormatError ||
+    error instanceof CorruptDiskError ||
+    (error instanceof VfsErrnoError && error.errno === Errno.EINTR)
+  )
+}
+
 /**
  * Create the standalone `@waffle-os/runtime/workspaces` API surface (Spec §12).
  * - `list()` and `inspect(id)` read the catalog, and who holds each workspace only when asked for
  *   `liveness`. They never open disk handles or take a lease.
- * - `open(id)` reuses the same engine under the exclusive volume lease and honors `signal`.
+ * - `open(id)` reuses the same engine under the exclusive volume lease, rechecks catalog visibility
+ *   under the lock, and honors `signal`.
  * - `export()` and `import()` dynamically load `../archive/index.js` on demand, release leases
  *   on every failure path, spill paged maps to driver-backed unlinked storage, and clean up
- *   abandoned drafts durably.
+ *   abandoned drafts through a single locked cleanup path.
  */
 export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi {
   const ownerId = Symbol("waffle-workspaces")
@@ -285,15 +318,17 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
   ): Promise<WorkspaceSession> => {
     const signal = options?.signal
     if (signal?.aborted) throw new VfsErrnoError(Errno.EINTR, OPEN_ABORTED)
-    const info = await untilAborted(deps.catalog.getRecord(id), signal, OPEN_ABORTED)
-    if (!info) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
+    const canOpen = deps.catalog.canOpenRecord
+      ? await untilAborted(deps.catalog.canOpenRecord(id), signal, OPEN_ABORTED)
+      : Boolean(await untilAborted(deps.catalog.getRecord(id), signal, OPEN_ABORTED))
+    if (!canOpen) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
     const { openWorkspaceSession } = await untilAborted(
       import("./workspace-session.js"),
       signal,
       OPEN_ABORTED,
     )
     const readOnly = options?.writable === false
-    const lease = await acquireWithSignal(info.id, {
+    const lease = await acquireWithSignal(id, {
       tryOnly: options?.onBusy !== WorkspaceBusy.WAIT,
       readOnly,
       ...(signal ? { signal } : {}),
@@ -302,7 +337,16 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       releaseAbandonedLease(lease)
       throw new VfsErrnoError(Errno.EINTR, OPEN_ABORTED)
     }
-    // A session that finishes mounting after the abort is closed, which releases its lease.
+    // Recheck catalog row visibility under the held exclusive workspace lease.
+    let info: WorkspaceInfo | undefined
+    try {
+      const readLocked = deps.catalog.getPublishedRecordLocked ?? deps.catalog.getRecord
+      info = await untilAborted(readLocked.call(deps.catalog, id), signal, OPEN_ABORTED)
+      if (!info) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
+    } catch (error) {
+      await lease.releaseLease().catch(() => {})
+      throw error
+    }
     return untilAborted(
       openWorkspaceSession(ownerId, info, lease, readOnly),
       signal,
@@ -311,69 +355,114 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
     )
   }
 
-  /** No owner answered: the volume was already free, so read its last commit under a lease. */
+  /** No owner answered: open the idle volume read-only under a lease and read its durable commit. */
   const commitOfIdleVolume = async (id: WorkspaceId): Promise<CommitReceipt> => {
-    const lease = await deps.leaseProvider.acquire(id, { tryOnly: true, readOnly: false })
+    const lease = await deps.leaseProvider.acquire(id, { tryOnly: true, readOnly: true })
     try {
       const synced = await lease.driver.sync(0n)
       if (synced.kind === "durable") return synced
       const commit = lease.syncBeforeRelease ? await lease.syncBeforeRelease() : 0n
-      return { kind: "durable", volume: id, commit, throughMutation: commit }
+      return { kind: "durable", volume: lease.volumeId, commit, throughMutation: commit }
     } finally {
       await lease.releaseLease()
     }
   }
 
-  const cleanupDraftVolume = (draftId: WorkspaceId): Promise<void> =>
-    removeDraftVolume(deps, draftId)
-
   const heldElsewhere = (): Promise<ReadonlySet<WorkspaceId>> =>
     deps.heldElsewhere?.() ?? Promise.resolve(new Set())
 
-  /** Removals this API resumed on its own, by id, until their deletion settles. */
+  /** Removals this API resumed on its own, by id, until deletion finishes. */
   const resumed = new Map<WorkspaceId, ResumedRemoval>()
+  /** Abandoned draft sweeps currently running in the background. */
+  const sweepingDrafts = new Set<WorkspaceId>()
 
-  const resumeRemoval = async (
-    id: WorkspaceId,
-    backend: TombstoneRemovalBackend,
-  ): Promise<void> => {
+  const resumeRemoval = async (id: WorkspaceId, remover: WorkspaceRemover): Promise<void> => {
     const locked = Promise.withResolvers<void>()
     void locked.promise.catch(() => undefined)
-    const outcome = removeWorkspaceTombstoned(id, backend, {
-      catalog: deps.catalog,
-      onLocked: () => locked.resolve(),
-    })
-    // The removal settling also settles the lock signal, so a backend that throws before it
-    // locks, synchronously or not, or one that never reports the lock, strands no caller.
+    const outcome = Promise.resolve().then(() =>
+      remover.remove(id, { onLocked: () => locked.resolve() }),
+    )
     void outcome.then(
       () => locked.resolve(),
       (error: unknown) => locked.reject(error),
     )
-    // Settles only once the entry is gone, so a caller that awaited it can remove `id` again.
-    const done = outcome.then((result) => result.settled).finally(() => resumed.delete(id))
+    const done = outcome.finally(() => resumed.delete(id))
     void done.catch(() => undefined)
-    resumed.set(id, { locked: locked.promise, outcome, done, claimed: false })
+    resumed.set(id, { locked: locked.promise, done, claimed: false })
     await done
   }
 
+  const sweepDraft = async (id: WorkspaceId, remover: WorkspaceRemover): Promise<void> => {
+    if (!remover.cleanupDraft) return
+    sweepingDrafts.add(id)
+    try {
+      await remover.cleanupDraft(id)
+    } finally {
+      sweepingDrafts.delete(id)
+    }
+  }
+
   /**
-   * Finish the removals a closed page left behind, each under the same exclusive authority
-   * `remove` takes. A workspace another owner holds fails EBUSY and waits for a later sweep; any
-   * failure leaves its tombstone for the next one, since every removal step is idempotent.
+   * Finish removals and abandoned drafts a closed page left behind, each under exclusive
+   * workspace authority. Busy entries fail EBUSY immediately and wait for a later sweep.
    */
-  const finishPendingRemovals = (pending: readonly WorkspaceId[]): void => {
-    const backend = deps.removalBackend
-    if (!backend) return
-    // Runs in the background: a sweep never delays or fails the call that started it.
-    for (const id of pending.filter((pendingId) => !resumed.has(pendingId))) {
-      void resumeRemoval(id, backend).catch(() => undefined)
+  const runBackgroundSweeps = (
+    pendingRemovals: readonly WorkspaceId[],
+    pendingDrafts: readonly WorkspaceId[] | undefined,
+  ): void => {
+    const remover = deps.remover
+    if (!remover) return
+    for (const id of pendingRemovals) {
+      if (resumed.has(id)) continue
+      void resumeRemoval(id, remover).catch(() => undefined)
+    }
+    if (!pendingDrafts || !remover.cleanupDraft) return
+    for (const id of pendingDrafts) {
+      if (resumed.has(id) || sweepingDrafts.has(id)) continue
+      void sweepDraft(id, remover).catch(() => undefined)
     }
   }
 
   /** A scan that fails, even synchronously, never fails the `create` that published first. */
   const sweepAfterCreate = async (): Promise<void> => {
     const listing = await deps.catalog.listRecords()
-    finishPendingRemovals(listing.pendingRemovals)
+    runBackgroundSweeps(listing.pendingRemovals, listing.pendingDrafts)
+  }
+
+  const runImportOnLease = async (
+    source: ReadableStream<Uint8Array>,
+    lease: AcquiredVolumeLease,
+    archive: ArchiveModule,
+    options: { readonly signal?: AbortSignal; readonly limits?: Partial<ArchiveLimits> },
+  ): Promise<void> => {
+    const inodeSpill = new archive.DriverFileSpillBacking(lease.driver)
+    const metaSpill = new archive.DriverFileSpillBacking(lease.driver)
+    await archive.importWorkspaceArchive(
+      source,
+      {
+        driver: lease.driver,
+        ...(deps.restoreMetadata
+          ? { restoreMetadata: (ino, meta) => deps.restoreMetadata!(lease, ino, meta) }
+          : {}),
+        commitDurable: async () => {
+          const res = await lease.driver.sync(0n)
+          if (res.kind !== "durable") {
+            throw new VfsErrnoError(
+              Errno.EIO,
+              "Workspace import target did not produce a durable commit receipt",
+            )
+          }
+          return res
+        },
+        abortCleanup: async () => {},
+      },
+      {
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        ...(options.limits !== undefined ? { limits: options.limits } : {}),
+        inodeMapBacking: inodeSpill,
+        metadataLogBacking: metaSpill,
+      },
+    )
   }
 
   return {
@@ -386,21 +475,15 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       }
       const info = await deps.catalog.createRecord(
         options.name,
-        // Only an omitted bag defaults; `null` is not a JSON object and fails EINVAL.
         checkedWorkspaceMetadata(omittedOr(options.metadata, {})),
       )
-      // After the record lands: the sweep's catalog scan would make the draft write wait.
-      if (deps.removalBackend) void sweepAfterCreate().catch(() => undefined)
+      if (deps.remover) void sweepAfterCreate().catch(() => undefined)
       return info
     },
 
-    // Lock state is read only when the caller asks, and only once there is a workspace to report
-    // on: a lock query can disturb other pages (Chromium evicts lock holders from the
-    // back/forward cache), so a plain read, an empty catalog and a missing id never ask. The
-    // removal sweep takes a workspace lock only for a row a closed page left mid-removal.
     async list(options?: WorkspaceReadOptions): Promise<readonly WorkspaceListing[]> {
-      const { records, pendingRemovals } = await deps.catalog.listRecords()
-      finishPendingRemovals(pendingRemovals)
+      const { records, pendingRemovals, pendingDrafts } = await deps.catalog.listRecords()
+      runBackgroundSweeps(pendingRemovals, pendingDrafts)
       if (!options?.liveness || records.length === 0) return records
       const held = await heldElsewhere()
       return records.map((info) => ({ ...info, openElsewhere: held.has(info.id) }))
@@ -462,7 +545,7 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
         if (err instanceof TakeoverDeclinedError) {
           return { status: "busy", reason: err.reason }
         }
-        if (err instanceof VfsErrnoError && err.errno === Errno.EINTR) throw err
+        if (shouldEscapeTakeover(err)) throw err
         return { status: "busy", reason: "unresponsive" }
       } finally {
         coordinator.close()
@@ -471,41 +554,26 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
 
     async remove(
       id: WorkspaceId,
-      options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+      options?: { readonly signal?: AbortSignal },
     ): Promise<WorkspaceRemovalResult> {
       if (options?.signal?.aborted) {
         throw new VfsErrnoError(Errno.EINTR, "Workspace removal aborted")
       }
-      if (
-        options?.timeoutMs !== undefined &&
-        (!Number.isFinite(options.timeoutMs) || options.timeoutMs < 0)
-      ) {
-        throw new VfsErrnoError(
-          Errno.EINVAL,
-          "Workspace removal timeoutMs must be a non-negative finite number",
-        )
-      }
-      if (!deps.removalBackend) {
+      if (!deps.remover) {
         throw new VfsErrnoError(Errno.ENOTSUP, "Workspace removal backend is not configured")
       }
-      // One caller takes over a removal the sweep is finishing instead of failing EBUSY on its
-      // lock; a second caller fails EBUSY, as it would against a removal a caller started.
       const sweeping = resumed.get(id)
       if (sweeping?.claimed) {
         throw new VfsErrnoError(Errno.EBUSY, `Workspace ${id} is being removed`)
       }
       if (sweeping) sweeping.claimed = true
-      const joined = sweeping && (await joinResumed(sweeping, options?.timeoutMs))
+      const joined = sweeping && (await joinResumed(sweeping))
       if (joined) return joined
-      // The sweep was refused the lock while this caller waited; an abort since then stops here.
       if (options?.signal?.aborted) {
         throw new VfsErrnoError(Errno.EINTR, "Workspace removal aborted")
       }
-      const result = await removeWorkspaceTombstoned(id, deps.removalBackend, {
-        catalog: deps.catalog,
-        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      })
-      return publicRemoval(result)
+      await deps.remover.remove(id)
+      return { status: "deleted" }
     },
 
     export(
@@ -523,65 +591,24 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
         readonly limits?: Partial<ArchiveLimits>
       },
     ): Promise<WorkspaceInfo> {
-      const draft = await deps.catalog.createDraftRecord(options.name)
-      let lease: AcquiredVolumeLease | undefined
-      let importCommitted = false
+      if (options.name.trim().length === 0) {
+        throw new VfsErrnoError(Errno.EINVAL, "Workspace name must be non-empty")
+      }
+      const archive = await import("../archive/index.js")
+      archive.resolveArchiveLimits(options.limits)
+      if (options.signal?.aborted) {
+        throw new archive.ArchiveError("ABORTED", "Archive import aborted")
+      }
+      const draft = await deps.catalog.createDraftSession(
+        options.name,
+        options.signal ? { signal: options.signal } : {},
+      )
       try {
-        const { DriverFileSpillBacking, importWorkspaceArchive } =
-          await import("../archive/index.js")
-        lease = await acquireWithSignal(draft.id, {
-          tryOnly: true,
-          readOnly: false,
-          ...(options.signal ? { signal: options.signal } : {}),
-        })
-        const activeLease = lease
-        const inodeSpill = new DriverFileSpillBacking(activeLease.driver)
-        const metaSpill = new DriverFileSpillBacking(activeLease.driver)
-        await importWorkspaceArchive(
-          source,
-          {
-            driver: activeLease.driver,
-            ...(deps.restoreMetadata
-              ? {
-                  restoreMetadata: (ino, meta) => deps.restoreMetadata!(activeLease, ino, meta),
-                }
-              : {}),
-            commitDurable: async () => {
-              const res = await activeLease.driver.sync(0n)
-              if (res.kind !== "durable") {
-                throw new VfsErrnoError(
-                  Errno.EIO,
-                  "Workspace import target did not produce a durable commit receipt",
-                )
-              }
-              return res
-            },
-            abortCleanup: async () => {
-              // Draft teardown runs in the outer catch AFTER releasing the lease.
-            },
-          },
-          {
-            ...(options.signal !== undefined ? { signal: options.signal } : {}),
-            ...(options.limits !== undefined ? { limits: options.limits } : {}),
-            inodeMapBacking: inodeSpill,
-            metadataLogBacking: metaSpill,
-          },
-        )
-        await deps.catalog.publishImportedRecord(draft)
-        importCommitted = true
-        return draft
+        await runImportOnLease(source, draft.lease, archive, options)
+        return await draft.publish()
       } catch (err) {
-        if (lease) {
-          const toRelease = lease
-          lease = undefined
-          await toRelease.releaseLease().catch(() => undefined)
-        }
-        await cleanupDraftVolume(draft.id)
+        await draft.abort().catch(() => undefined)
         throw err
-      } finally {
-        if (lease && importCommitted) {
-          await lease.releaseLease()
-        }
       }
     },
   }
@@ -589,32 +616,23 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
 
 type ArchiveModule = typeof import("../archive/index.js")
 
-/** A removal the API resumed on its own, while its native deletion runs. */
+/** A removal the API resumed on its own, while deletion runs. */
 interface ResumedRemoval {
   /** Resolves once the removal holds the workspace's exclusive lock; rejects if refused. */
   readonly locked: Promise<void>
-  readonly outcome: Promise<RemovalResult>
-  /** Settles once the native deletion finishes, the lock is released and the API forgets it. */
+  /** Settles once deletion finishes, the lock is released and the API forgets it. */
   readonly done: Promise<void>
   /** Whether a `remove(id)` caller has taken this removal over. */
   claimed: boolean
 }
 
-const publicRemoval = (result: RemovalResult): WorkspaceRemovalResult =>
-  result.state === "queued" ? { status: "queued", settled: result.settled! } : { status: "deleted" }
-
 /**
- * The resumed removal's result for the `remove(id)` caller that claimed it. The caller's own
- * deadline starts once the removal holds the lock, and reports `queued` with the removal's
- * settlement while the lock stays held until the native delete finishes. A failure after the
+ * The resumed removal's result for the `remove(id)` caller that claimed it. A failure after the
  * lock was held is the caller's failure, and so is any failure to take it other than a refusal.
  * A removal refused the lock (EBUSY) yields undefined, so the caller removes the workspace itself
  * and sees that refusal directly.
  */
-async function joinResumed(
-  removal: ResumedRemoval,
-  timeoutMs: number | undefined,
-): Promise<WorkspaceRemovalResult | undefined> {
+async function joinResumed(removal: ResumedRemoval): Promise<WorkspaceRemovalResult | undefined> {
   const refused = await removal.locked.then(
     () => false,
     (error: unknown) => {
@@ -623,45 +641,8 @@ async function joinResumed(
     },
   )
   if (refused) return undefined
-  // Both answers wait on the removal's own completion, never the backend's settlement alone.
-  const reported = removal.outcome.then(
-    (result): WorkspaceRemovalResult | Promise<WorkspaceRemovalResult> =>
-      result.state === "queued"
-        ? { status: "queued", settled: removal.done }
-        : removal.done.then(() => ({ status: "deleted" })),
-  )
-  if (timeoutMs === undefined) return reported
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<WorkspaceRemovalResult>((resolve) => {
-    timer = setTimeout(() => resolve({ status: "queued", settled: removal.done }), timeoutMs)
-  })
-  try {
-    return await Promise.race([reported, deadline])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-async function removeDraftVolume(deps: WorkspacesBackendDeps, draftId: WorkspaceId): Promise<void> {
-  if (!deps.removalBackend) {
-    await deps.catalog.deleteDraftRecord(draftId)
-    return
-  }
-  try {
-    const removed = await removeWorkspaceTombstoned(draftId, deps.removalBackend, {
-      catalog: deps.catalog,
-    })
-    if (removed.state === "queued") {
-      // Remove the draft catalog row once the queued native deletion settles.
-      void removed.settled
-        ?.then(() => deps.catalog.deleteDraftRecord(draftId))
-        .catch(() => undefined)
-      return
-    }
-  } catch {
-    // Best-effort durable cleanup if volume was never initialized
-  }
-  await deps.catalog.deleteDraftRecord(draftId)
+  await removal.done
+  return { status: "deleted" }
 }
 
 interface ExportStreamState {
@@ -687,7 +668,6 @@ async function closeAbandonedExport(
   reason: Error,
 ): Promise<void> {
   try {
-    // Joins any page read already started, which releases its pinned revision.
     await state.reader?.cancel(reason)
   } finally {
     await releaseExportLease(state)
@@ -711,9 +691,8 @@ function abandonExport(
 }
 
 /**
- * Stream one workspace as a `WAFDA001` archive under the exclusive volume lease. The lease is
- * never taken for a pre-aborted signal, and an abort while the consumer is idle releases it
- * without waiting for another pull.
+ * Stream one workspace as a `WAFDA001` archive under the exclusive volume lease. Rechecks catalog
+ * row visibility under the lease before starting the stream.
  */
 function exportWorkspaceStream(
   deps: WorkspacesBackendDeps,
@@ -732,20 +711,24 @@ function exportWorkspaceStream(
   return new ReadableStream<Uint8Array>(
     {
       async start(controller) {
-        const info = await deps.catalog.getRecord(id)
-        if (!info) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
+        const canOpen = deps.catalog.canOpenRecord
+          ? await deps.catalog.canOpenRecord(id)
+          : Boolean(await deps.catalog.getRecord(id))
+        if (!canOpen) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
         const loaded = await import("../archive/index.js")
         archive = loaded
-        // Validate archive limits and cancellation BEFORE acquiring the exclusive lease.
         loaded.resolveArchiveLimits(options.limits)
         if (signal?.aborted) throw exportAborted(loaded)
         const lease = await deps.leaseProvider.acquire(id, { tryOnly: true, readOnly: true })
         state.release = () => lease.releaseLease()
         try {
           if (signal?.aborted) throw exportAborted(loaded)
+          const readLocked = deps.catalog.getPublishedRecordLocked ?? deps.catalog.getRecord
+          const fresh = await readLocked.call(deps.catalog, id)
+          if (!fresh) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
           const commit = lease.syncBeforeRelease ? await lease.syncBeforeRelease() : 0n
           const stream = loaded.exportWorkspaceArchive(
-            { driver: lease.driver, sourceUuid: info.id, commit },
+            { driver: lease.driver, sourceUuid: fresh.id, commit },
             options,
           )
           state.reader = stream.getReader()
@@ -769,7 +752,6 @@ function exportWorkspaceStream(
         try {
           const next = await state.reader.read()
           if (next.done) {
-            // Hand the workspace back before the consumer can observe the end of the archive.
             await releaseExportLease(state)
             controller.close()
             return
@@ -781,8 +763,9 @@ function exportWorkspaceStream(
         } finally {
           state.pulling = false
         }
-        if (signal?.aborted && archive)
+        if (signal?.aborted && archive) {
           await abandonExport(state, controller, exportAborted(archive))
+        }
       },
       async cancel() {
         try {
