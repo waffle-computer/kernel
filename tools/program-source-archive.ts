@@ -1611,7 +1611,7 @@ function buildTransformerReceiptEntry(
 /**
  * The licence texts that `source-licenses.json` in the package lists, which the archive carries
  * under `licenses/source/`. An upstream file the build reads can hold code copied under a licence
- * that none of the shipped files does, such as isomorphic-git's copy of ZenFS's `path.join`.
+ * that appears only in the source archive.
  * `fileBytes` maps the package's tracked paths to their bytes, from the checkout when the archive
  * is built and from the archive's `repo/` tree when it is verified; each text must match its pin.
  */

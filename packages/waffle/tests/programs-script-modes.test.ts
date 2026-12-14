@@ -2,7 +2,7 @@ import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import { afterEach, expect, test } from "bun:test"
 import { fileURLToPath } from "node:url"
-import { installGitProgram } from "../../git/src/program.js"
+import { scriptPackage } from "./fixtures/script-package.js"
 import { createRuntime, Errno, type Runtime } from "../index.js"
 import {
   defineProgramPackage,
@@ -162,7 +162,7 @@ async function readViaRoot(runtime: Runtime, path: string): Promise<string> {
   }
 }
 
-test("installPrograms (direct and collection) and installGitProgram create 0o755 markers and preserve reused modes", async () => {
+test("direct and collection installs create 0o755 markers and preserve reused modes", async () => {
   const { runtime } = makeRuntime()
 
   // Public filesystem exposes chmod and hides private exec/installer hooks.
@@ -194,17 +194,21 @@ test("installPrograms (direct and collection) and installGitProgram create 0o755
   await runtime.programs.get("ctool")!.remove()
   expect((await runtime.filesystem.stat("/bin/ctool"))?.mode).toBe(0o644)
 
-  // installGitProgram creates 0o755 and preserves reused stored mode.
-  const gitInst = await installGitProgram(runtime, { source: "console.log('git');\n" })
-  expect((await runtime.filesystem.stat(gitInst.path))?.mode).toBe(0o755)
-  await gitInst.dispose()
-
-  const gitContent = "#!/bin/bun\nconsole.log('reused');\n"
-  await runtime.filesystem.writeFile("/usr/bin/git", gitContent, { mode: 0o644 })
-  const reusedGit = await installGitProgram(runtime, { source: "console.log('reused');\n" })
-  expect((await runtime.filesystem.stat(reusedGit.path))?.mode).toBe(0o644)
-  await reusedGit.dispose()
-  expect((await runtime.filesystem.stat("/usr/bin/git"))?.mode).toBe(0o644)
+  // Materializing a script preserves the mode of the borrowed alias.
+  await installInterpreter(runtime)
+  const marker = markerFor("tool", "/usr/bin/tool")
+  await runtime.filesystem.writeFile("/bin/tool", marker, { mode: 0o644 })
+  await runtime.programs.onDemand(
+    scriptPackage({ interpreter: "/bin/interp", source: async () => "payload\n" }),
+  )
+  await runtime.programs.preload("tool")
+  expect(await runtime.filesystem.readText("/usr/bin/tool")).toBe("#!/bin/interp\npayload\n")
+  expect((await runtime.filesystem.stat("/usr/bin/tool"))?.mode).toBe(0o755)
+  expect((await runtime.filesystem.stat("/bin/tool"))?.mode).toBe(0o644)
+  await runtime.programs.get("tool")!.remove()
+  expect(await runtime.filesystem.lookup("/usr/bin/tool")).toBeUndefined()
+  expect(await runtime.filesystem.readText("/bin/tool")).toBe(marker)
+  expect((await runtime.filesystem.stat("/bin/tool"))?.mode).toBe(0o644)
 })
 
 test("provision reuses matching markers on a read-only bind mount including 0o000 without writing", async () => {

@@ -7,7 +7,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,6 +14,7 @@ import {
 } from "node:fs"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+import { buildBundle, npmBundleFixture } from "./fixtures/npm-bundle.ts"
 import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
 import { collectPackageSpdxClosure } from "./program-license-closure.ts"
 import { wasiLibcNotices } from "./program-notices.ts"
@@ -62,23 +62,50 @@ function git(root: string, args: string[]): string {
   return execFileSync("git", ["-C", root].concat(args), { encoding: "utf8" }).trim()
 }
 
-/**
- * Build Git's shipped files in an extracted source archive, with the checkout's esbuild as the
- * compiler, since the archive holds sources and not the compiler.
- */
-function rebuildGitFromArchive(
-  gitDir: string,
-  root: string,
-  artifacts: readonly { readonly path: string }[],
-): Record<string, Buffer> {
-  const pkg = resolve(root, "repo/packages/git")
-  symlinkSync(
-    realpathSync(resolve(gitDir, "node_modules/esbuild")),
-    resolve(pkg, "node_modules/esbuild"),
+function archiveNpmBundle() {
+  const fixture = npmBundleFixture(mkdtempSync(resolve(scratch, "bundle-")))
+  const { repoRoot, sourceDirectory, packageName, artifacts } = fixture
+  git(repoRoot, ["init", "-q"])
+  git(repoRoot, ["add", sourceDirectory, ":!**/node_modules/**", ":!**/.build/**", ":!**/dist/**"])
+  git(repoRoot, [
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@invalid",
+    "commit",
+    "-qm",
+    "bundle",
+  ])
+  const spdx = collectPackageSpdxClosure(fixture)
+  const destinationDir = resolve(repoRoot, "out")
+  const receipt = buildCorrespondingSourceArchive({
+    ...fixture,
+    sourceCommit: git(repoRoot, ["rev-parse", "HEAD"]),
+    sourceTree: git(repoRoot, ["rev-parse", "HEAD:" + sourceDirectory]),
+    spdx,
+    destinationDir,
+    assetBase: "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.99",
+  })
+  const archivePath = resolve(destinationDir, receipt.filename)
+  const checkout = { repoRoot, sourceDirectory }
+  const verified = verifyCorrespondingSourceArchive(
+    archivePath,
+    packageName,
+    receipt,
+    artifacts,
+    spdx,
+    checkout,
   )
-  execFileSync("node", ["scripts/build-git.ts"], { cwd: pkg, timeout: 120_000 })
-  execFileSync("node", ["scripts/git-notices.ts"], { cwd: pkg, timeout: 120_000 })
-  return Object.fromEntries(artifacts.map(({ path }) => [path, readFileSync(resolve(pkg, path))]))
+  return {
+    archivePath,
+    receipt,
+    verified,
+    checkout,
+    spdx,
+    packageName,
+    artifacts,
+    texts: fixture.texts,
+  }
 }
 
 /** Re-seal a source archive after a test edits its entries and manifest, as a forger would. */
@@ -357,88 +384,21 @@ describe("content-addressed corresponding source archive", () => {
     ).toThrow(/corresponding source has no build inputs/)
   })
 
-  test("real git corresponding-source archive packs the 40 bundled npm packages, rebuilds the shipped bundles from them and rejects spoofed nested tarballs", () => {
-    const gitDir = resolve(repository, "packages/git")
-    const packed = resolve(scratch, "git-source-packed")
-    mkdirSync(packed, { recursive: true })
-    cpSync(resolve(gitDir, "LICENSE"), resolve(packed, "LICENSE"))
-    const commit = git(repository, ["rev-parse", "HEAD"])
-    const tree = git(repository, ["rev-parse", "HEAD:packages/git"])
-    const manifest = JSON.parse(readFileSync(resolve(gitDir, "package.json"), "utf8"))
-    const spdx = collectPackageSpdxClosure({
-      repoRoot: repository,
-      packageName: "@waffle-os/git",
-      packageDirectory: "git",
-      sourceRoot: gitDir,
-      packedRoot: packed,
-      manifest,
-      artifacts: [],
-      inBaseClosure: false,
-      allowCopyleftFamilies: new Set(["git"]),
-    })
-    const declared: string[] = JSON.parse(
-      readFileSync(resolve(gitDir, "package-artifacts.json"), "utf8"),
-    ).files
-    const artifacts = declared.toSorted().map((path) => {
-      const bytes = readFileSync(resolve(gitDir, path))
-      return { path, bytes: bytes.length, sha256: sha256(bytes) }
-    })
-    expect(artifacts.length).toBe(4)
-    const outDir = resolve(scratch, "git-source-out")
-    const receipt = buildCorrespondingSourceArchive({
-      repoRoot: repository,
-      packageName: "@waffle-os/git",
-      sourceDirectory: "packages/git",
-      sourceCommit: commit,
-      sourceTree: tree,
-      packedRoot: packed,
-      manifest,
-      spdx,
-      artifacts,
-      destinationDir: outDir,
-      assetBase: "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.99",
-    })
-    const archivePath = resolve(outDir, receipt.filename)
-    const verified = verifyCorrespondingSourceArchive(
-      archivePath,
-      "@waffle-os/git",
-      receipt,
-      artifacts,
-      spdx,
-      {
-        repoRoot: repository,
-        sourceDirectory: "packages/git",
-      },
-    )
+  test("bundled npm sources rebuild offline and reject spoofed dependencies and license texts", () => {
+    const { archivePath, receipt, verified, checkout, spdx, packageName, artifacts, texts } =
+      archiveNpmBundle()
     const npmArchives = verified.dependencyArchives.filter((item) => item.ecosystem === "npm")
-    expect(npmArchives.length).toBe(40)
-
-    // Of a bundled package, the archive holds only what the build reads, its manifests among
-    // them: not isomorphic-git's UMD bundle or source maps, whose code includes clean-git-ref
-    // and crc-32.
+    expect(npmArchives).toHaveLength(2)
     const outer = readDeterministicTarGz(readFileSync(archivePath))
-    const isomorphicGit = npmArchives.find((item) => item.name === "isomorphic-git")!
-    expect(
-      Array.from(readDeterministicTarGz(outer.get(isomorphicGit.path)!).keys()).sort(),
-    ).toEqual(
-      [
-        "LICENSE.md",
-        "http/node/package.json",
-        "http/web/package.json",
-        "index.cjs",
-        "index.js",
-        "managers/index.cjs",
-        "managers/index.js",
-        "models/index.cjs",
-        "models/index.js",
-        "package.json",
-      ].map((file) => `isomorphic-git-1.44.5/${file}`),
+    const lib = npmArchives.find((item) => item.name === "sample-lib")!
+    const prefix = "sample-lib-1.0.0/"
+    const source = readDeterministicTarGz(outer.get(lib.path)!)
+    expect(Array.from(source.keys()).sort()).toEqual(
+      ["LICENSE", "index.js", "nested/package.json", "package.json"].map((file) => prefix + file),
     )
-
-    // The archive holds upstream isomorphic-git, not the patched copy the bundles were built
-    // from, and its build scripts rebuild all four shipped files from it, outside this checkout.
-    reconstructFromSourceArchive(archivePath, "@waffle-os/git", receipt, artifacts, (root) =>
-      rebuildGitFromArchive(gitDir, root, artifacts),
+    expect(source.get(prefix + "index.js")!.toString()).toContain("BSD-2-Clause AND Zlib")
+    reconstructFromSourceArchive(archivePath, packageName, receipt, artifacts, (_, __, context) =>
+      buildBundle(resolve(context.repoRoot, checkout.sourceDirectory)),
     )
 
     // Negative gate: replacing a nested npm .tar.gz with spoofed package.json and recomputing all outer hashes fails closed.
@@ -463,63 +423,36 @@ describe("content-addressed corresponding source archive", () => {
           : item,
       ),
     }
-    const forgedManifestBytes = Buffer.from(`${JSON.stringify(forgedManifest, null, 2)}\n`)
-    entries.set("source-manifest.json", forgedManifestBytes)
-    const forgedOuter = createDeterministicTarGz(
-      Array.from(entries, ([path, bytes]) => ({ path, bytes, mode: 0o644 })),
-    )
-    const forgedSha = sha256(forgedOuter)
-    const forgedReceipt: CorrespondingSourceReceipt = {
-      ...receipt,
-      filename: sourceArchiveFilename("@waffle-os/git", forgedSha),
-      url: `https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.99/${sourceArchiveFilename("@waffle-os/git", forgedSha)}`,
-      bytes: forgedOuter.length,
-      sha256: forgedSha,
-      manifestSha256: sha256(forgedManifestBytes),
-    }
+    const spoofed = resealSourceArchive(entries, forgedManifest, receipt)
     expect(() =>
-      verifyCorrespondingSourceBytes(forgedOuter, "@waffle-os/git", forgedReceipt, artifacts, spdx),
+      verifyCorrespondingSourceBytes(spoofed.outer, packageName, spoofed.receipt, artifacts, spdx),
     ).toThrow(/nested npm name mismatch/)
 
-    // The archived isomorphic-git entry files still carry ZenFS's LGPL-3.0-or-later path.join,
-    // so the archive carries LGPL-3.0's and GPL-3.0's texts, and refuses to verify without them.
-    expect(
-      (verified.sourceLicenseTexts ?? []).map(({ path, sha256, spdx: ids }) => [path, sha256, ids]),
-    ).toEqual([
-      [
-        "licenses/source/LGPL-3.0.txt",
-        "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
-        ["LGPL-3.0-only", "LGPL-3.0-or-later"],
-      ],
-      [
-        "licenses/source/GPL-3.0.txt",
-        "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
-        ["GPL-3.0-only", "GPL-3.0-or-later"],
-      ],
-    ])
-    // Readback binds the texts to the pins in the archived source-licenses.json, with or without
-    // a checkout: dropping GPL-3.0 alone, or replacing it with other bytes, fails even when the
-    // manifest and every outer hash are rewritten to match.
-    const checkout = { repoRoot: repository, sourceDirectory: "packages/git" }
-    const gplPath = "licenses/source/GPL-3.0.txt"
-    const withoutGpl = readDeterministicTarGz(readFileSync(archivePath))
-    withoutGpl.delete(gplPath)
+    // Rewriting the manifest and outer hashes cannot override the tracked source license pins.
+    expect(verified.sourceLicenseTexts).toMatchObject(
+      texts.map((text) => ({ ...text, path: "licenses/source/" + text.path })),
+    )
+    const licensePath = "licenses/source/Zlib.txt"
+    const withoutLicense = readDeterministicTarGz(readFileSync(archivePath))
+    withoutLicense.delete(licensePath)
     const dropped = resealSourceArchive(
-      withoutGpl,
+      withoutLicense,
       {
         ...verified,
-        sourceLicenseTexts: verified.sourceLicenseTexts!.filter((text) => text.path !== gplPath),
+        sourceLicenseTexts: verified.sourceLicenseTexts!.filter(
+          (text) => text.path !== licensePath,
+        ),
       },
       receipt,
     )
-    const alteredGpl = Buffer.concat([outer.get(gplPath)!, Buffer.from("\n")])
+    const alteredLicense = Buffer.concat([outer.get(licensePath)!, Buffer.from("\n")])
     const altered = resealSourceArchive(
-      readDeterministicTarGz(readFileSync(archivePath)).set(gplPath, alteredGpl),
+      readDeterministicTarGz(readFileSync(archivePath)).set(licensePath, alteredLicense),
       {
         ...verified,
         sourceLicenseTexts: verified.sourceLicenseTexts!.map((text) =>
-          text.path === gplPath
-            ? { ...text, bytes: alteredGpl.length, sha256: sha256(alteredGpl) }
+          text.path === licensePath
+            ? { ...text, bytes: alteredLicense.length, sha256: sha256(alteredLicense) }
             : text,
         ),
       },
@@ -530,7 +463,7 @@ describe("content-addressed corresponding source archive", () => {
         expect(() =>
           verifyCorrespondingSourceBytes(
             forged.outer,
-            "@waffle-os/git",
+            packageName,
             forged.receipt,
             artifacts,
             spdx,
@@ -542,20 +475,19 @@ describe("content-addressed corresponding source archive", () => {
 
     // Every licence marker in a comment of an archived npm script needs a licence the closure or
     // a source licence text covers; a marker in a string, or a free-form @license notice, is not
-    // one. Each case adds one file to the archived isomorphic-git.
+    // one. Each case adds a file to the archived dependency.
     const withScripts = (files: Record<string, string>) => {
-      const nested = readDeterministicTarGz(outer.get(isomorphicGit.path)!)
-      for (const [file, text] of Object.entries(files))
-        nested.set(`isomorphic-git-1.44.5/${file}`, Buffer.from(text))
+      const nested = readDeterministicTarGz(outer.get(lib.path)!)
+      for (const [file, text] of Object.entries(files)) nested.set(prefix + file, Buffer.from(text))
       const repacked = createDeterministicTarGz(
         Array.from(nested, ([path, bytes]) => ({ path, bytes, mode: 0o644 })),
       )
       const forged = resealSourceArchive(
-        readDeterministicTarGz(readFileSync(archivePath)).set(isomorphicGit.path, repacked),
+        readDeterministicTarGz(readFileSync(archivePath)).set(lib.path, repacked),
         {
           ...verified,
           dependencyArchives: verified.dependencyArchives.map((item) =>
-            item.path === isomorphicGit.path
+            item.path === lib.path
               ? { ...item, bytes: repacked.length, sha256: sha256(repacked) }
               : item,
           ),
@@ -563,13 +495,7 @@ describe("content-addressed corresponding source archive", () => {
         receipt,
       )
       return () =>
-        verifyCorrespondingSourceBytes(
-          forged.outer,
-          "@waffle-os/git",
-          forged.receipt,
-          artifacts,
-          spdx,
-        )
+        verifyCorrespondingSourceBytes(forged.outer, packageName, forged.receipt, artifacts, spdx)
     }
     const apache = "SPDX-License-Identifier: Apache-2.0"
     const marked = {
@@ -601,7 +527,7 @@ describe("content-addressed corresponding source archive", () => {
         "extra/regex.js": `if(x){}/[/*] ${apache}*/.test(x);\n`,
         "extra/text.jsx": `export const p = <p>// ${apache}</p>;\n`,
       })(),
-    ).toMatchObject({ packageName: "@waffle-os/git" })
+    ).toMatchObject({ packageName })
   }, 60_000)
 
   test("real sed corresponding-source archive retains locales and vendored Cargo crates and rejects spoofed nested crates", async () => {
@@ -2299,43 +2225,12 @@ describe("content-addressed corresponding source archive", () => {
     ).toThrow(/duplicate SPDX component cargo-dependency:/)
 
     // 2. Duplicate npm-dependency component cannot hide an earlier bad license ref.
-    const gitDir = resolve(repository, "packages/git")
-    const gitPacked = resolve(scratch, "git-dup-check-packed")
-    mkdirSync(gitPacked, { recursive: true })
-    cpSync(resolve(gitDir, "LICENSE"), resolve(gitPacked, "LICENSE"))
-    const gitTree = git(repository, ["rev-parse", "HEAD:packages/git"])
-    const gitManifest = JSON.parse(readFileSync(resolve(gitDir, "package.json"), "utf8"))
-    const gitSpdx = collectPackageSpdxClosure({
-      repoRoot: repository,
-      packageName: "@waffle-os/git",
-      packageDirectory: "git",
-      sourceRoot: gitDir,
-      packedRoot: gitPacked,
-      manifest: gitManifest,
-      artifacts: [],
-      inBaseClosure: false,
-      allowCopyleftFamilies: new Set(["git"]),
-    })
-    const gitOutDir = resolve(scratch, "git-dup-check-out")
-    const gitReceipt = buildCorrespondingSourceArchive({
-      repoRoot: repository,
-      packageName: "@waffle-os/git",
-      sourceDirectory: "packages/git",
-      sourceCommit: commit,
-      sourceTree: gitTree,
-      packedRoot: gitPacked,
-      manifest: gitManifest,
-      spdx: gitSpdx,
-      artifacts: [],
-      destinationDir: gitOutDir,
-      assetBase: "https://github.com/waffle-computer/kernel/releases/download/programs-v0.0.99",
-    })
-    const gitArchive = resolve(gitOutDir, gitReceipt.filename)
-    const npmDep = gitSpdx.components.find((item) => item.role === "npm-dependency")!
+    const npm = archiveNpmBundle()
+    const npmDep = npm.spdx.components.find((item) => item.role === "npm-dependency")!
     const { rebuilt, nextReceipt, nextSpdx } = rewriteSpdxArchive(
-      "@waffle-os/git",
-      gitArchive,
-      gitReceipt,
+      npm.packageName,
+      npm.archivePath,
+      npm.receipt,
       (spdx) => ({
         ...spdx,
         components: [
@@ -2349,7 +2244,13 @@ describe("content-addressed corresponding source archive", () => {
       }),
     )
     expect(() =>
-      verifyCorrespondingSourceBytes(rebuilt, "@waffle-os/git", nextReceipt, [], nextSpdx),
+      verifyCorrespondingSourceBytes(
+        rebuilt,
+        npm.packageName,
+        nextReceipt,
+        npm.artifacts,
+        nextSpdx,
+      ),
     ).toThrow(/duplicate SPDX component npm-dependency:/)
   }, 60_000)
 

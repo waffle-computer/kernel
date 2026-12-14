@@ -151,19 +151,13 @@ Rows with more than one owner split the concept today:
   `scripts/build-wasi-libc.sh` installs the C sysroot and the requested C++ libraries together.
   `cmake/waffle-toolchain.cmake` configures C and C++ builds against that installation.
 - Lexical path normalization: `core/path.ts` owns lexical path normalization inside
-  `packages/waffle` (excluding kernel symlink-aware path resolution in `vfs/`); sibling packages
-  `packages/gh/src/filesystem.ts` and `packages/git/src/git-context.ts` still carry local copies of
-  the same lexical loop.
+  `packages/waffle`. The kernel resolves paths with symlinks in `vfs/`.
 - Network Wasm module loader: `browser/net/buffer-module.ts` serves the runtime namespace while
   `browser/net/module.ts` exposes the standalone `./network` loader until `single-network-module`.
-- Program catalogs and Git refs: `packages/base` (`package.json` dependencies, `package-artifacts.json`
-  and `src/index.ts`) and `packages/coreutils` repeat program
-  inventories across manifests, build scripts and runtime code, and `packages/git/src/program.ts`
-  keeps `installGitProgram` beside `createGitPackage` until `single-program-catalogs`.
+- Program catalogs: `packages/base` and `packages/coreutils` repeat program inventories across
+  manifests, build scripts and runtime code. See `single-program-catalogs`.
   Python uses the members of `python-stdlib.tgz` as its inventory. Build and runtime share
   `packages/python/src/stdlib-tar.ts`.
-  `packages/git/src/git-revision.ts` and `packages/git/src/git-nested.ts` repeat ref and gitfile
-  reads from `git-refs.ts` and `git-context.ts` until `git-ref-unification`.
 
 A direct transfer can install a pipe end under a new kernel description. The original
 `PipeEndpoint.fdflags` word links those installs. A FIFO already has one kernel description
@@ -182,8 +176,7 @@ park word, get a row when their owner lands.
 | `signal-delivery`         | One park word per guest thread, cancel before effect, and a libc-exported handler dispatcher replace polling, the sleep-cell spin and per-program `exit(141)`.                                                                                                                                                                                                                               |
 | `shared-rust-binding`     | One Rust crate replaces `program-support`, `process-consumer` and per-crate bindings.                                                                                                                                                                                                                                                                                                        |
 | `single-network-module`   | Runtime callers load the network Wasm engine through `browser/net/buffer-module.ts` and the runtime namespace; the standalone `./network` export (`browser/net/module.ts`) and its Rust host-backed implementation in `network/src/` go.                                                                                                                                                     |
-| `single-program-catalogs` | `packages/base/package.json` dependencies are the Base membership source (with `package-artifacts.json` derived or verified from them), one catalog per family drives build and runtime (`packages/base`, `packages/coreutils`), and `installGitProgram` callers move to `createGitPackage` (already on `defineProgramPackage`) before retiring `installGitProgram`.                         |
-| `git-ref-unification`     | `packages/git/src/git-revision.ts` and `packages/git/src/git-nested.ts` call `git-refs.ts` and `git-context.ts` for ref-chain walks and gitfile discovery while preserving nested common-directory resolution, loose-before-packed ref order, and command-specific ambiguity and error policies.                                                                                             |
+| `single-program-catalogs` | Use `packages/base/package.json` dependencies for Base membership. Derive or verify `package-artifacts.json` from them and use one catalog per family for builds and runtime lookup in `packages/base` and `packages/coreutils`. |
 
 ## Retired imports
 
@@ -285,8 +278,7 @@ tools, CI actions and the site). `tooling/owners/check.ts` does not enforce call
 | Concept                                   | Owner                                                                                                                                                                                                                                                                                                                      | Change                    |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
 | TCP relay server and client               | `../waffle-relay/server/src/`, `../waffle-relay/src/`                                                                                                                                                                                                                                                                      |                           |
-| Program family catalogs                   | `../base/package.json`, `../base/src/index.ts`, `../coreutils/src/index.ts`, `../coreutils/scripts/programs.ts`, `../git/src/program.ts`                                                                                                                                                                                   | `single-program-catalogs` |
-| Git repository and ref resolution         | `../git/src/git-refs.ts`, `../git/src/git-context.ts`, `../git/src/git-nested.ts`, `../git/src/git-revision.ts`                                                                                                                                                                                                            | `git-ref-unification`     |
+| Program family catalogs | `../base/package.json`, `../base/src/index.ts`, `../coreutils/src/index.ts`, `../coreutils/scripts/programs.ts` | `single-program-catalogs` |
 | GitHub CLI HTTP transport and path helper | `../gh/src/transport.ts`, `../gh/src/filesystem.ts`                                                                                                                                                                                                                                                                        |                           |
 | Program packaging, sources and notices    | `../../tools/program-package.ts`, `../../tools/program-optimize.ts`, `../../.github/actions/program-optimizer/action.yml`, `../../tools/program-source-archive.ts`, `../../tools/program-notices.ts`, `../../tools/program-license-closure.ts`, `../../scripts/program-release.ts`, `../coreutils/scripts/build-family.ts` |                           |
 | Build-child teardown and test hosts       | `scripts/owned-command.ts`, `../../tools/program-wasi-command.ts`, `../../tools/family-acceptance.ts`, `../../tools/program-test-root.ts`                                                                                                                                                                                  |                           |

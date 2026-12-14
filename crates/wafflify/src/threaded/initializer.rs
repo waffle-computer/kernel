@@ -119,7 +119,9 @@ impl Evaluator<'_> {
 
     /// The effective address. The analysis has already checked the module has one memory.
     fn address(&mut self, memarg: &MemArg) -> Result<i64, ShapeError> {
-        Ok(self.pop()? + memarg.offset as i64)
+        let address = u32::try_from(self.pop()?).map_err(|_| self.error(Reason::Guard))?;
+        let offset = u32::try_from(memarg.offset).map_err(|_| self.error(Reason::Guard))?;
+        Ok(i64::from(address) + i64::from(offset))
     }
 
     fn global(&self, global: u32) -> Result<i64, ShapeError> {

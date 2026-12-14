@@ -1040,3 +1040,14 @@ fn hints_in_outlined_functions_ship_through_process() {
         "{comparison:?}"
     );
 }
+
+#[test]
+fn supervised_waits_and_start_gate_are_in_final_sizes() {
+    let mut options = ProcessOptions::default();
+    options.interrupt.profile = Profile::Supervised;
+    let input = common::module(include_str!("fixtures/threaded.wat"));
+    let (result, targets) = processed_with(&input, &options);
+    assert_eq!(result.interrupt.waits, 3);
+    assert!(targets.widest >= 3, "Start, normal and rewind wait calls");
+    assert_eq!(result.cutoff_breaches, 0);
+}

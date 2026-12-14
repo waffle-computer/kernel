@@ -5,7 +5,7 @@
     "moduleResolution": "Bundler",
     "lib": ["ESNext"],
     "types": ["bun", "node"],
-    "typeRoots": ["../packages/waffle/node_modules/@types", "../packages/git/node_modules/@types"],
+    "typeRoots": ["../packages/waffle/node_modules/@types", "../node_modules/@types"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "allowImportingTsExtensions": true,

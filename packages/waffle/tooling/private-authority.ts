@@ -41,7 +41,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Dedicated display service coordinator, never a guest implementation.",
   "browser/display/surfaces.ts":
     "Dedicated display-owned visible canvases, SHM staging and frame clock.",
-  "browser/display/shm-presenter.ts": "Dedicated display-worker shared WebGL2 SHM presenter.",
+  "browser/display/shm-presenter.ts": "Dedicated display-worker SHM presenter.",
   "browser/gpu/service.ts": "Dedicated GPU service loaded lazily by the display worker.",
   "browser/gpu/surfaces.ts": "Dedicated GPU bindings, private WebGPU canvases and frame textures.",
   "browser/gpu/scheduler.ts": "Dedicated resumable service scheduler.",

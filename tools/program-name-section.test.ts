@@ -236,18 +236,16 @@ test("failed staging does not replace an existing destination", (context) => {
   assert.equal(readFileSync(`${output}.br`, "utf8"), "untouched Brotli")
 })
 
-test("base and JavaScript Git packages have no own Wasm artifacts to strip", () => {
-  for (const family of ["base", "git"]) {
-    const path = new URL(`../packages/${family}/package-artifacts.json`, import.meta.url)
-    const recipe: unknown = JSON.parse(readFileSync(path, "utf8"))
-    assert.ok(
-      recipe && typeof recipe === "object" && "files" in recipe && Array.isArray(recipe.files),
-    )
-    assert.equal(
-      recipe.files.some((file: unknown) => typeof file === "string" && file.endsWith(".wasm")),
-      false,
-    )
-  }
+test("base has no Wasm artifacts of its own to strip", () => {
+  const path = new URL("../packages/base/package-artifacts.json", import.meta.url)
+  const recipe: unknown = JSON.parse(readFileSync(path, "utf8"))
+  assert.ok(
+    recipe && typeof recipe === "object" && "files" in recipe && Array.isArray(recipe.files),
+  )
+  assert.equal(
+    recipe.files.some((file: unknown) => typeof file === "string" && file.endsWith(".wasm")),
+    false,
+  )
 })
 
 function programFixture(

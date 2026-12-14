@@ -344,7 +344,7 @@ pub struct Outlined {
 }
 
 /// A region call's index operand is a five-byte LEB128, so the index can be written last.
-const CALL_INDEX_BYTES: usize = 5;
+pub(crate) const CALL_INDEX_BYTES: usize = 5;
 const CALL: u8 = 0x10;
 
 /// A restore prologue up to its call of the resume body.
@@ -1168,7 +1168,7 @@ impl Emitter<'_, '_> {
 
     /// Writes `instruction` and counts what instrumentation adds to it.
     fn put(&mut self, instruction: &Instruction<'_>) {
-        self.grown += self.growth.instruction(instruction);
+        self.grown += self.growth.instruction(instruction, &mut self.widest);
         self.out.instruction(instruction);
     }
 

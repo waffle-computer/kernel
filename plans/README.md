@@ -20,7 +20,6 @@
 
 ## Programs and integrations
 
-- [Git stash](git-stash.md)
 - [Library adoption](library-adoption.md)
 - [Live shell on the site](site-live-shell.md)
 - [UDP over WebTransport](udp-over-webtransport.md)

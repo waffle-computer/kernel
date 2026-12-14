@@ -19,15 +19,26 @@ wafflify process fork.raw.wasm -o fork.wasm --json --receipt fork.json
 wafflify abi --json
 ```
 
-| Command | What to inspect |
-| --- | --- |
-| `report` | Admission, the set of callers that can reach `wafflify.suspend` and transform statistics. Use `--leaf` with a function or `module.name` to trace another call. |
-| `transform` | The continuation rewrite in isolation. Use the output to inspect generated code. |
-| `process` | The fork transform when the intrinsic is present, followed by interrupt instrumentation. Use the original input even if you ran `transform` first. |
-| `abi` | The continuation ABI revision, export names, modes and record layout used by the runtime. |
+| Command     | What to inspect                                                                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `report`    | Admission, the set of callers that can reach `wafflify.suspend` and transform statistics. Use `--leaf` with a function or `module.name` to trace another call. |
+| `transform` | The continuation rewrite in isolation. Use the output to inspect generated code.                                                                               |
+| `process`   | The fork transform when the intrinsic is present, followed by interrupt instrumentation. Use the original input even if you ran `transform` first.             |
+| `abi`       | The continuation ABI revision, export names, modes and record layout used by the runtime.                                                                      |
 
 For a pthread command, add `--profile supervised-thread` to `process` so
 Waffle can supervise atomic waits. The default profile is `ordinary`.
+
+When a pthread command imports `wafflify.suspend`, use `process` with
+`--receipt`. Wafflify checks the guarded memory initializer and wraps both
+`_start` and `wasi_thread_start`. The thread entry
+`__wafflify_rewind_thread(arena, tid, start_arg)` takes three i32 arguments
+and returns no value. It restores the captured globals and resumes the
+saved call without repeating stack or TLS setup.
+
+The loader checks the prepared bytes for the guard address and its complete
+value of 2. The launcher still restricts live [continuation fork](../host-abi.md#continuation-fork)
+to commands with private memory.
 
 ## Where the passes run
 

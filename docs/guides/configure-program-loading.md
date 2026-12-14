@@ -90,7 +90,7 @@ Removal closes new loading immediately, removes unchanged owned files, and waits
 
 A program already accepted before removal may still need to finish or report cancellation. Files that another writer replaced are not owned by the installation and survive removal. A persistent marker reused from a previous page remains on disk but is not registered after removal.
 
-## Declare optional interpreters
+## Load Python, Git and scripts
 
 Python is a runtime-bound package because it owns standard-library files.
 
@@ -100,15 +100,14 @@ const python = createPythonPackage(runtime);
 await runtime.programs.onDemand(python);
 ```
 
-The `@waffle-os/git-wasi` build runs upstream Git as Wasm. The separate `@waffle-os/git` package installs a script. Register your interpreter and its regular executable file explicitly before using Git.
+The `@waffle-os/git-wasi` package runs upstream Git as Wasm.
 
 ```ts
-import { createGitPackage } from "@waffle-os/git/program";
-const git = createGitPackage({ interpreter: "/bin/bun" });
-await runtime.programs.onDemand(git);
+import { gitWasi } from "@waffle-os/git-wasi";
+await runtime.programs.onDemand(gitWasi);
 ```
 
-Git lookup checks the declared interpreter's live registration without fetching Git's script, preparing a payload, or loading the interpreter. Git preload and execution prepare the script and resolve that existing interpreter. Its registered adapter launches the process. No hidden interpreter instance is created. A missing interpreter produces normal missing-executable admission.
+For a script package, register its interpreter and create the executable file first. Lookup checks the registration without fetching the script or loading the interpreter. Preload and execution prepare the script and resolve the interpreter. A missing interpreter makes the script unavailable.
 
 The lower-level `registerProgram` and `installPrograms` APIs remain available for caller-driven registration and installation. They do not implicitly install base. The collection does not own registrations created outside it. Live filesystem admission still governs all execution, including symlinks, user-written shebang scripts, deleted markers, and non-runnable files.
 

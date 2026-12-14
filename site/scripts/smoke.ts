@@ -283,14 +283,13 @@ async function checkControls(page: Page, label: string) {
   for (const [group, expected] of Object.entries({
     base: 6,
     wasi: 6,
-    host: 1,
     infra: 1,
     projects: 4,
-    "": 18,
+    "": 17,
   })) {
     await page.locator(`button[data-filter="${group}"]`).click()
     assert.equal(await page.locator("#bom li:not([hidden])").count(), expected, label)
-    assert.equal(await page.locator("[data-bom-count]").textContent(), `${expected} of 18 entries`)
+    assert.equal(await page.locator("[data-bom-count]").textContent(), `${expected} of 17 entries`)
   }
 }
 
@@ -356,10 +355,9 @@ async function checkContent(page: Page, label: string) {
   assert.ok(await page.locator(".compare thead").isVisible())
   const git = page
     .locator("#bom li")
-    .filter({ has: page.getByText("@waffle-os/git", { exact: true }) })
+    .filter({ has: page.getByText("@waffle-os/git-wasi", { exact: true }) })
   assert.equal(await git.locator(".license").textContent(), "GPL-2.0-only")
   assert.ok(await git.locator(".license").isVisible())
-  assert.ok(await page.getByText("@waffle-os/git-wasi", { exact: true }).isVisible())
   assert.match(await page.locator("#bom li").first().innerText(), /36 commands/)
 }
 
@@ -455,7 +453,7 @@ async function checkStatic(browser: Browser, engine: string, compile: boolean) {
     await checkStill(page)
     assert.equal(await page.locator(".code:visible").count(), 8)
     assert.equal(await page.locator("#details svg:visible").count(), 4)
-    assert.equal(await page.locator("#bom li:visible").count(), 18)
+    assert.equal(await page.locator("#bom li:visible").count(), 17)
     assert.equal(await page.locator("button:visible").count(), 0)
     assert.deepEqual(watch.foreign, [])
     if (compile) {

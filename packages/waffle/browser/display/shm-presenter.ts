@@ -7,8 +7,8 @@ import {
   type DisplayRect,
   type DisplayShmFrame,
 } from "./protocol.js"
+import { BYTES_PER_PIXEL, SoftwareTexture, softwareState } from "./shm-software-backend.js"
 
-const BYTES_PER_PIXEL = 4
 const FULLSCREEN_TRIANGLE_VERTS = 3
 const MIN_SCRATCH_DIM = 1
 
@@ -54,8 +54,11 @@ export interface ShmPresenterOptions {
   readonly createCanvas?: (width: number, height: number) => OffscreenCanvas
 }
 
+type Scratch = GlState | ReturnType<typeof softwareState>
+type Texture = ReturnType<typeof createGlTexture> | SoftwareTexture
+
 interface RetainedTexture {
-  readonly texture: WebGLTexture
+  readonly texture: Texture
   width: number
   height: number
   format: DisplayPixelFormat
@@ -84,16 +87,12 @@ interface ClippedRect {
   readonly dy: number
 }
 
-/**
- * Shared WebGL2 software presenter owned by the display worker.
- * Maintains one scratch OffscreenCanvas/WebGL2 context and one retained texture per surface,
- * swizzling BGRA->RGBA and preserving premultiplied ARGB8888 without Canvas 2D alpha round-trips.
- */
+/** One worker scratch canvas and one budgeted, versioned partial-update base per surface. */
 export class ShmPresenter {
   readonly #memory: PixelMemoryAccount
   readonly #createCanvas: (width: number, height: number) => OffscreenCanvas
   readonly #textures = new Map<number, RetainedTexture>()
-  #gl: GlState | undefined
+  #scratch: Scratch | undefined
   #uploads = 0
   #partialUploads = 0
   #draws = 0
@@ -117,7 +116,7 @@ export class ShmPresenter {
   }
 
   get scratchBytes(): number {
-    return this.#gl?.scratchBytes ?? 0
+    return this.#scratch?.scratchBytes ?? 0
   }
 
   snapshot() {
@@ -144,7 +143,7 @@ export class ShmPresenter {
     validateDimensions(frame.width, frame.height)
     validateFormat(frame.format)
     validateFrameData(frame)
-    if (this.#gl && this.#gl.gl.isContextLost()) this.#resetLostContext()
+    if (this.#scratch?.gl?.isContextLost()) this.#resetLostContext()
     const hasValidBase = !options?.requireComplete && this.#hasValidBase(surfaceId, frame)
     if (!hasValidBase && !isCompleteFrame(frame)) {
       throw new DisplayShmError(
@@ -152,12 +151,15 @@ export class ShmPresenter {
         "Full frame upload required: missing or invalidated retained base",
       )
     }
-    const state = this.#ensureGl(frame.width, frame.height, surfaceId)
+    const state = this.#ensureScratch(frame.width, frame.height, surfaceId)
     this.#resizeScratch(state, frame.width, frame.height, surfaceId)
     const entry = this.#prepareTexture(state, surfaceId, frame, hasValidBase)
     this.#touchLru(surfaceId, entry)
     try {
-      return this.#drawToBitmap(state, entry, frame.format)
+      if (entry.texture.gl) drawGl(entry.texture, frame)
+      else entry.texture.draw()
+      this.#draws++
+      return state.canvas.transferToImageBitmap()
     } catch (error) {
       this.invalidateSurface(surfaceId)
       throw error
@@ -180,7 +182,7 @@ export class ShmPresenter {
     )
   }
 
-  /** Reclaim retained GPU textures from LRU surfaces other than `protectedSurfaceId`. */
+  /** Reclaim retained textures from LRU surfaces other than `protectedSurfaceId`. */
   reclaim(neededBytes: number, protectedSurfaceId?: number): number {
     let freed = 0
     for (const [id, entry] of Array.from(this.#textures)) {
@@ -203,22 +205,25 @@ export class ShmPresenter {
 
   dispose(): void {
     for (const [id, entry] of Array.from(this.#textures)) this.#deleteTextureEntry(id, entry)
-    if (!this.#gl) return
-    const state = this.#gl
-    this.#gl = undefined
-    if (state.vao) state.gl.deleteVertexArray(state.vao)
-    state.gl.deleteProgram(state.program)
+    if (!this.#scratch) return
+    const state = this.#scratch
+    this.#scratch = undefined
+    if (state.gl) {
+      if (state.vao) state.gl.deleteVertexArray(state.vao)
+      state.gl.deleteProgram(state.program)
+    }
     this.#memory.release(state.scratchBytes)
   }
 
   #deleteTextureEntry(surfaceId: number, entry: RetainedTexture): void {
     this.#textures.delete(surfaceId)
-    if (this.#gl && !this.#gl.gl.isContextLost()) this.#gl.gl.deleteTexture(entry.texture)
+    const texture = entry.texture
+    if (texture.gl && !texture.gl.isContextLost()) texture.gl.deleteTexture(texture.handle)
     this.#memory.release(entry.bytes)
   }
 
   #shrinkScratchToMinimum(): number {
-    const state = this.#gl
+    const state = this.#scratch
     if (!state) return 0
     const minBytes = MIN_SCRATCH_DIM * MIN_SCRATCH_DIM * BYTES_PER_PIXEL
     if (state.scratchBytes <= minBytes) return 0
@@ -230,34 +235,24 @@ export class ShmPresenter {
     return freed
   }
 
-  #ensureGl(width: number, height: number, surfaceId: number): GlState {
-    if (this.#gl && !this.#gl.gl.isContextLost()) return this.#gl
-    if (this.#gl) this.#resetLostContext()
+  #ensureScratch(width: number, height: number, surfaceId: number): Scratch {
+    if (this.#scratch) return this.#scratch
     const scratchBytes = width * height * BYTES_PER_PIXEL
     this.#memory.reserve(scratchBytes, surfaceId)
-    let canvas: OffscreenCanvas
     try {
-      canvas = this.#createCanvas(width, height)
-    } catch (error) {
-      this.#memory.release(scratchBytes)
-      throw error
-    }
-    const gl = canvas.getContext("webgl2", {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      preserveDrawingBuffer: false,
-    })
-    if (!gl) {
-      this.#memory.release(scratchBytes)
-      throw new Error("WebGL2 context unavailable in display worker")
-    }
-    try {
-      const state = initializeGlState(canvas, gl, scratchBytes)
-      this.#gl = state
-      return state
+      const canvas = this.#createCanvas(width, height)
+      const gl = canvas.getContext("webgl2", {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+      })
+      this.#scratch = gl
+        ? initializeGlState(canvas, gl, scratchBytes)
+        : softwareState(canvas, scratchBytes)
+      return this.#scratch
     } catch (error) {
       this.#memory.release(scratchBytes)
       throw error
@@ -269,13 +264,13 @@ export class ShmPresenter {
       this.#textures.delete(id)
       this.#memory.release(entry.bytes)
     }
-    if (this.#gl) {
-      this.#memory.release(this.#gl.scratchBytes)
-      this.#gl = undefined
+    if (this.#scratch) {
+      this.#memory.release(this.#scratch.scratchBytes)
+      this.#scratch = undefined
     }
   }
 
-  #resizeScratch(state: GlState, width: number, height: number, surfaceId: number): void {
+  #resizeScratch(state: Scratch, width: number, height: number, surfaceId: number): void {
     if (state.canvas.width === width && state.canvas.height === height) return
     const nextBytes = width * height * BYTES_PER_PIXEL
     if (nextBytes > state.scratchBytes) {
@@ -289,26 +284,20 @@ export class ShmPresenter {
   }
 
   #prepareTexture(
-    state: GlState,
+    state: Scratch,
     surfaceId: number,
     frame: DisplayShmFrame,
     hasValidBase: boolean,
   ): RetainedTexture {
-    const gl = state.gl
-    const existing = this.#textures.get(surfaceId)
-    const sizeChanged =
-      !existing || existing.width !== frame.width || existing.height !== frame.height
-    const entry =
-      existing ?? this.#createTextureEntry(gl, surfaceId, frame.width, frame.height, frame.format)
-    if (sizeChanged && existing) {
-      this.#resizeTextureAccount(entry, frame.width, frame.height, surfaceId)
-    }
-    gl.bindTexture(gl.TEXTURE_2D, entry.texture)
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, BYTES_PER_PIXEL)
+    const entry = this.#textures.get(surfaceId) ?? this.#createTextureEntry(state, surfaceId, frame)
+    const resized = entry.width !== frame.width || entry.height !== frame.height
+    if (resized) this.#resizeTextureAccount(entry, frame.width, frame.height, surfaceId)
+    const texture = entry.texture
+    const gl = texture.gl
     try {
-      this.#uploadPixels(gl, frame, !hasValidBase)
+      if (texture.gl) bindForUpload(texture.gl, texture.handle)
+      else if (resized) texture.resize(frame.width, frame.height)
+      this.#uploadPixels(texture, frame, !hasValidBase)
       entry.format = frame.format
       entry.validBase = true
       entry.version = this.#nextVersion++
@@ -316,41 +305,28 @@ export class ShmPresenter {
       this.#deleteTextureEntry(surfaceId, entry)
       throw error
     } finally {
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
-      gl.bindTexture(gl.TEXTURE_2D, null)
+      if (gl) {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+        gl.bindTexture(gl.TEXTURE_2D, null)
+      }
     }
     return entry
   }
 
-  #createTextureEntry(
-    gl: WebGL2RenderingContext,
-    surfaceId: number,
-    width: number,
-    height: number,
-    format: DisplayPixelFormat,
-  ): RetainedTexture {
+  #createTextureEntry(state: Scratch, surfaceId: number, frame: DisplayShmFrame): RetainedTexture {
+    const { width, height, format } = frame
     const bytes = width * height * BYTES_PER_PIXEL
     this.#memory.reserve(bytes, surfaceId)
-    const texture = gl.createTexture()
-    if (!texture) {
+    let texture: Texture
+    try {
+      texture = state.gl
+        ? createGlTexture(state)
+        : new SoftwareTexture(state.context, width, height)
+    } catch (error) {
       this.#memory.release(bytes)
-      throw new Error("WebGL2 texture allocation failed")
+      throw error
     }
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.bindTexture(gl.TEXTURE_2D, null)
-    const entry: RetainedTexture = {
-      texture,
-      width,
-      height,
-      format,
-      bytes,
-      validBase: false,
-      version: 0,
-    }
+    const entry = { texture, width, height, format, bytes, validBase: false, version: 0 }
     this.#textures.set(surfaceId, entry)
     return entry
   }
@@ -372,73 +348,36 @@ export class ShmPresenter {
     entry.bytes = nextBytes
   }
 
-  #uploadPixels(gl: WebGL2RenderingContext, frame: DisplayShmFrame, fullAllocate: boolean): void {
+  #uploadPixels(texture: Texture, frame: DisplayShmFrame, fullAllocate: boolean): void {
     if (frame.packedRects !== undefined) {
-      this.#uploadPackedRects(gl, frame, fullAllocate)
+      this.#uploadPackedRects(texture, frame, fullAllocate)
       return
     }
-    const stride = frame.stride ?? frame.width * BYTES_PER_PIXEL
-    validateStride(stride, frame.width)
-    if (fullAllocate || !frame.damage) {
-      uploadFullFrame(gl, frame.width, frame.height, stride, frame.pixels)
+    const { width, height, pixels, damage } = frame
+    const stride = frame.stride ?? width * BYTES_PER_PIXEL
+    if (fullAllocate || !damage) {
+      if (texture.gl) uploadFullFrame(texture.gl, width, height, stride, pixels)
+      else texture.upload(frame, stride, 0, { x: 0, y: 0, width, height })
       this.#uploads++
       return
     }
-    this.#uploadFullBufferDamage(gl, frame.width, frame.height, stride, frame.pixels, frame.damage)
-  }
-
-  #uploadPackedRects(
-    gl: WebGL2RenderingContext,
-    frame: DisplayShmFrame,
-    fullAllocate: boolean,
-  ): void {
-    if (fullAllocate) {
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA8,
-        frame.width,
-        frame.height,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        null,
-      )
-      this.#uploads++
-    }
-    for (const rect of frame.packedRects ?? []) {
-      uploadPackedRect(gl, frame.width, frame.height, frame.pixels, rect)
+    for (const rect of damage) {
+      const span = resolveDamageRect(width, height, stride, pixels.byteLength, rect)
+      if (!span) continue
+      uploadRect(texture, frame, stride, span)
       this.#partialUploads++
     }
   }
 
-  #uploadFullBufferDamage(
-    gl: WebGL2RenderingContext,
-    width: number,
-    height: number,
-    stride: number,
-    pixels: ArrayBuffer,
-    damage: readonly DisplayRect[],
-  ): void {
-    for (const rect of damage) {
-      const span = resolveDamageRect(width, height, stride, pixels.byteLength, rect)
-      if (!span) continue
-      gl.pixelStorei(
-        gl.UNPACK_ROW_LENGTH,
-        stride === span.clipped.width * BYTES_PER_PIXEL ? 0 : stride / BYTES_PER_PIXEL,
-      )
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        span.clipped.x,
-        span.clipped.y,
-        span.clipped.width,
-        span.clipped.height,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        new Uint8Array(pixels, span.startByte, span.neededBytes),
-      )
+  #uploadPackedRects(texture: Texture, frame: DisplayShmFrame, fullAllocate: boolean): void {
+    const { width, height, pixels } = frame
+    if (fullAllocate) {
+      if (texture.gl) allocateGlStorage(texture.gl, width, height)
+      this.#uploads++
+    }
+    for (const rect of frame.packedRects ?? []) {
+      const span = resolvePackedRect(width, height, pixels.byteLength, rect)
+      if (span) uploadRect(texture, frame, rect.stride, span)
       this.#partialUploads++
     }
   }
@@ -447,24 +386,49 @@ export class ShmPresenter {
     this.#textures.delete(surfaceId)
     this.#textures.set(surfaceId, entry)
   }
+}
 
-  #drawToBitmap(state: GlState, entry: RetainedTexture, format: DisplayPixelFormat): ImageBitmap {
-    const gl = state.gl
-    gl.viewport(0, 0, entry.width, entry.height)
-    gl.disable(gl.BLEND)
-    gl.useProgram(state.program)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, entry.texture)
-    gl.uniform1i(state.uTex, 0)
-    gl.uniform1i(state.uHeight, entry.height)
-    gl.uniform1i(state.uForceOpaque, format === DisplayPixelFormat.Xrgb8888 ? 1 : 0)
-    if (state.vao) gl.bindVertexArray(state.vao)
-    gl.drawArrays(gl.TRIANGLES, 0, FULLSCREEN_TRIANGLE_VERTS)
-    if (state.vao) gl.bindVertexArray(null)
-    gl.bindTexture(gl.TEXTURE_2D, null)
-    this.#draws++
-    return state.canvas.transferToImageBitmap()
-  }
+function createGlTexture(state: GlState) {
+  const gl = state.gl
+  const handle = gl.createTexture()
+  if (!handle) throw new Error("WebGL2 texture allocation failed")
+  gl.bindTexture(gl.TEXTURE_2D, handle)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.bindTexture(gl.TEXTURE_2D, null)
+  return { gl, handle, state }
+}
+
+function bindForUpload(gl: WebGL2RenderingContext, handle: WebGLTexture): void {
+  gl.bindTexture(gl.TEXTURE_2D, handle)
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, BYTES_PER_PIXEL)
+}
+
+function allocateGlStorage(gl: WebGL2RenderingContext, width: number, height: number): void {
+  gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+}
+
+function drawGl(
+  { gl, state, handle }: ReturnType<typeof createGlTexture>,
+  frame: DisplayShmFrame,
+): void {
+  gl.viewport(0, 0, frame.width, frame.height)
+  gl.disable(gl.BLEND)
+  gl.useProgram(state.program)
+  gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, handle)
+  gl.uniform1i(state.uTex, 0)
+  gl.uniform1i(state.uHeight, frame.height)
+  gl.uniform1i(state.uForceOpaque, frame.format === DisplayPixelFormat.Xrgb8888 ? 1 : 0)
+  if (state.vao) gl.bindVertexArray(state.vao)
+  gl.drawArrays(gl.TRIANGLES, 0, FULLSCREEN_TRIANGLE_VERTS)
+  if (state.vao) gl.bindVertexArray(null)
+  gl.bindTexture(gl.TEXTURE_2D, null)
 }
 
 function initializeGlState(
@@ -548,18 +512,17 @@ function uploadFullFrame(
   )
 }
 
-function uploadPackedRect(
-  gl: WebGL2RenderingContext,
-  surfaceWidth: number,
-  surfaceHeight: number,
-  pixels: ArrayBuffer,
-  rect: DisplayPackedRect,
+function uploadRect(
+  texture: Texture,
+  frame: DisplayShmFrame,
+  stride: number,
+  span: RectSpan,
 ): void {
-  const span = resolvePackedRect(surfaceWidth, surfaceHeight, pixels.byteLength, rect)
-  if (!span) return
+  if (!texture.gl) return texture.upload(frame, stride, span.startByte, span.clipped)
+  const gl = texture.gl
   gl.pixelStorei(
     gl.UNPACK_ROW_LENGTH,
-    rect.stride === span.clipped.width * BYTES_PER_PIXEL ? 0 : rect.stride / BYTES_PER_PIXEL,
+    stride === span.clipped.width * BYTES_PER_PIXEL ? 0 : stride / BYTES_PER_PIXEL,
   )
   gl.texSubImage2D(
     gl.TEXTURE_2D,
@@ -570,7 +533,7 @@ function uploadPackedRect(
     span.clipped.height,
     gl.RGBA,
     gl.UNSIGNED_BYTE,
-    new Uint8Array(pixels, span.startByte, span.neededBytes),
+    new Uint8Array(frame.pixels, span.startByte, span.neededBytes),
   )
 }
 

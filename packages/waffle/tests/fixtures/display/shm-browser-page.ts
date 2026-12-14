@@ -1,9 +1,11 @@
+import { createRuntime } from "../../../runtime.js"
 import {
   createDisplayOwner,
   DisplayShmError,
   DisplayShmErrorCode,
   type DisplayShmFrame,
   type DisplaySurface,
+  type RuntimeDisplay,
 } from "../../../browser/display/owner.js"
 import {
   DISPLAY_IMAGE_SURFACE_LIMIT,
@@ -77,7 +79,7 @@ async function waitForPixel(
   label: string,
 ): Promise<number[]> {
   let latest = readPixel(canvas, x, y)
-  for (let frame = 0; frame < 10; frame++) {
+  for (let frame = 0; frame < 300; frame++) {
     if (pixelMatches(latest, expected, tolerance)) return latest
     await nextFrame()
     latest = readPixel(canvas, x, y)
@@ -104,15 +106,15 @@ async function expectRejected(
 }
 
 async function verifyUnmapCancelsStagedRevision(
-  owner: ReturnType<typeof createDisplayOwner>,
+  display: RuntimeDisplay,
   elements: HTMLCanvasElement[],
 ) {
   const cA = makeCanvas(8, 8)
   const cB = makeCanvas(8, 8)
   elements.push(cA, cB)
-  const sA = owner.display.createSurface(cA)
-  const sB = owner.display.createSurface(cB)
-  const pending = owner.display.stageRevision(10, 1, [
+  const sA = display.createSurface(cA)
+  const sB = display.createSurface(cB)
+  const pending = display.stageRevision(10, 1, [
     {
       surface: sA,
       frame: {
@@ -142,20 +144,15 @@ async function verifyUnmapCancelsStagedRevision(
   sB.dispose()
 }
 
-async function verifyReplaceAtQuota(
-  owner: ReturnType<typeof createDisplayOwner>,
-  elements: HTMLCanvasElement[],
-) {
+async function verifyReplaceAtQuota(display: RuntimeDisplay, elements: HTMLCanvasElement[]) {
   const imageId = 42
   const quotaSurfaces: DisplaySurface[] = []
-  const quotaCanvases: HTMLCanvasElement[] = []
   for (let i = 0; i < DISPLAY_IMAGE_SURFACE_LIMIT; i++) {
     const el = makeCanvas(4, 4)
     elements.push(el)
-    quotaCanvases.push(el)
-    quotaSurfaces.push(owner.display.createSurface(el, { imageId }))
+    quotaSurfaces.push(display.createSurface(el, { imageId }))
   }
-  await owner.display.stageRevision(
+  await display.stageRevision(
     11,
     1,
     quotaSurfaces.map((surface) => ({
@@ -171,8 +168,8 @@ async function verifyReplaceAtQuota(
   quotaSurfaces.pop()!.dispose()
   const cReplacement = makeCanvas(4, 4)
   elements.push(cReplacement)
-  const sReplacement = owner.display.createSurface(cReplacement, { imageId })
-  const commit = await owner.display.stageRevision(11, 2, [
+  const sReplacement = display.createSurface(cReplacement, { imageId })
+  const commit = await display.stageRevision(11, 2, [
     {
       surface: sReplacement,
       frame: {
@@ -198,14 +195,14 @@ async function verifyReplaceAtQuota(
 }
 
 async function verifyRejectedDirectFrameAndSibling(
-  owner: ReturnType<typeof createDisplayOwner>,
+  display: RuntimeDisplay,
   elements: HTMLCanvasElement[],
 ) {
   const cBad = makeCanvas(8, 8)
   const cGood = makeCanvas(8, 8)
   elements.push(cBad, cGood)
-  const sBad = owner.display.createSurface(cBad)
-  const sGood = owner.display.createSurface(cGood)
+  const sBad = display.createSurface(cBad)
+  const sGood = display.createSurface(cGood)
   await sGood.presentShm({
     width: 8,
     height: 8,
@@ -222,7 +219,7 @@ async function verifyRejectedDirectFrameAndSibling(
     "oversized-direct-frame",
     DisplayShmErrorCode.invalidFrame,
   )
-  const siblingCommit = await owner.display.stageRevision(12, 1, [
+  const siblingCommit = await display.stageRevision(12, 1, [
     {
       surface: sGood,
       frame: {
@@ -248,15 +245,15 @@ async function verifyRejectedDirectFrameAndSibling(
 }
 
 async function verifyFailedBatchInvalidation(
-  owner: ReturnType<typeof createDisplayOwner>,
+  display: RuntimeDisplay,
   elements: HTMLCanvasElement[],
 ) {
   const cBatch1 = makeCanvas(8, 8)
   const cBatch2 = makeCanvas(8, 8)
   elements.push(cBatch1, cBatch2)
-  const sBatch1 = owner.display.createSurface(cBatch1)
-  const sBatch2 = owner.display.createSurface(cBatch2)
-  await owner.display.stageRevision(13, 1, [
+  const sBatch1 = display.createSurface(cBatch1)
+  const sBatch2 = display.createSurface(cBatch2)
+  await display.stageRevision(13, 1, [
     {
       surface: sBatch1,
       frame: {
@@ -269,7 +266,7 @@ async function verifyFailedBatchInvalidation(
   ])
   await waitForPixel(cBatch1, 7, 7, [128, 128, 128, 255], 1, "batch-initial-gray")
   await expectRejected(
-    owner.display.stageRevision(13, 2, [
+    display.stageRevision(13, 2, [
       {
         surface: sBatch1,
         frame: {
@@ -293,7 +290,7 @@ async function verifyFailedBatchInvalidation(
     DisplayShmErrorCode.invalidFrame,
   )
   await expectRejected(
-    owner.display.stageRevision(13, 3, [
+    display.stageRevision(13, 3, [
       {
         surface: sBatch1,
         frame: {
@@ -376,37 +373,64 @@ async function verifyHealthyShutdownClearsCanvas(workerUrl: string, elements: HT
   ])
   await waitForPixel(cShutdown, 4, 4, [128, 128, 128, 255], 1, "shutdown-before-dispose")
   await shutdownOwner.dispose()
-  for (let i = 0; i < 5; i++) await nextFrame()
-  const afterShutdown = readPixel(cShutdown, 4, 4)
-  assertApprox(afterShutdown, [0, 0, 0, 0], 0, "shutdown-cleared-canvas")
-  return afterShutdown
+  return waitForPixel(cShutdown, 4, 4, [0, 0, 0, 0], 0, "shutdown-cleared-canvas")
+}
+
+async function verifyAlphaRamp(surface: DisplaySurface, canvas: HTMLCanvasElement) {
+  const alphas = [0, 1, 32, 64, 127, 128, 192, 255]
+  const pixels = new Uint8Array(alphas.flatMap((alpha) => [0, Math.floor(alpha / 2), alpha, alpha]))
+  await surface.presentShm({
+    width: alphas.length,
+    height: 1,
+    format: DisplayPixelFormat.Argb8888,
+    pixels: pixels.buffer,
+  })
+  await waitForPixel(canvas, alphas.length - 1, 0, [255, 127, 0, 255], 0, "alpha-ramp-ready")
+  for (const [x, alpha] of alphas.entries()) {
+    const actual = readPixel(canvas, x, 0)
+    // Compare in premultiplied units. A single rounding step can span several
+    // straight RGB values at low alpha.
+    const [red, green, blue, opacity] = actual
+    if (opacity !== alpha) throw new Error(`Expected alpha ${alpha}, got ${opacity}`)
+    const premultiplied = [red!, green!, blue!].map((channel) =>
+      Math.round((channel * alpha) / 255),
+    )
+    assertApprox(
+      premultiplied.concat(alpha),
+      [alpha, Math.floor(alpha / 2), 0, alpha],
+      1,
+      `alpha-${alpha}`,
+    )
+  }
 }
 
 /** @browserEntry */
 export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl: string) {
-  const owner = createDisplayOwner(() => {}, { worker: workerUrl })
+  const runtime = createRuntime({
+    workers: { fs: "/fs-worker.js", display: workerUrl },
+    filesystem: { storage: "memory" },
+  })
   const elements: HTMLCanvasElement[] = []
   try {
+    const display = await runtime.display()
     // 1. XRGB8888 opaque (with X=0) + Y orientation check (row 0 vs row 7) via rAF revision latch.
     const c1 = makeCanvas(8, 8)
     elements.push(c1)
-    const s1 = owner.display.createSurface(c1)
+    const s1 = display.createSurface(c1)
     const xrgbFrame: DisplayShmFrame = {
       width: 8,
       height: 8,
       format: DisplayPixelFormat.Xrgb8888,
       pixels: fillBgra(8, 8, [0x33, 0x77, 0xcc, 0x00], [0xee, 0x44, 0x11, 0x00]),
     }
-    const commit1 = await owner.display.stageRevision(1, 1, [{ surface: s1, frame: xrgbFrame }])
+    const commit1 = await display.stageRevision(1, 1, [{ surface: s1, frame: xrgbFrame }])
     if (!commit1.applied || commit1.latchedRevision !== 1)
       throw new Error(`Unexpected commit1: ${JSON.stringify(commit1)}`)
-    await nextFrame()
-    const topLeftXrgb = readPixel(c1, 0, 0)
+    const topLeftXrgb = await waitForPixel(c1, 0, 0, [0x11, 0x44, 0xee, 255], 0, "xrgb-top-left")
     const bottomLeftXrgb = readPixel(c1, 0, 7)
-    assertApprox(topLeftXrgb, [0x11, 0x44, 0xee, 255], 1, "xrgb-top-left")
     assertApprox(bottomLeftXrgb, [0xcc, 0x77, 0x33, 255], 1, "xrgb-bottom-left")
 
-    // 2. Partial damage (texSubImage2D) retains untouched pixels and updates only (2, 2, 4, 4).
+    // 2. Partial damage retains untouched pixels and updates only (2, 2, 4, 4).
     const damageFrame: DisplayShmFrame = {
       width: 8,
       height: 8,
@@ -414,28 +438,41 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
       pixels: fillBgra(8, 8, [0xe0, 0x90, 0x40, 0x00]),
       damage: [{ x: 2, y: 2, width: 4, height: 4 }],
     }
-    const commit2 = await owner.display.stageRevision(1, 2, [{ surface: s1, frame: damageFrame }])
+    const commit2 = await display.stageRevision(1, 2, [{ surface: s1, frame: damageFrame }])
     if (!commit2.applied) throw new Error("Partial damage commit not applied")
-    await nextFrame()
+    const damagedCenter = await waitForPixel(
+      c1,
+      3,
+      3,
+      [0x40, 0x90, 0xe0, 255],
+      0,
+      "partial-damage-updated",
+    )
     const retainedCorner = readPixel(c1, 0, 7)
-    const damagedCenter = readPixel(c1, 3, 3)
-    assertApprox(retainedCorner, [0xcc, 0x77, 0x33, 255], 1, "partial-damage-retained")
-    assertApprox(damagedCenter, [0x40, 0x90, 0xe0, 255], 1, "partial-damage-updated")
+    assertApprox(retainedCorner, [0xcc, 0x77, 0x33, 255], 0, "partial-damage-retained")
+    await s1.presentShm({
+      width: 8,
+      height: 8,
+      format: display.formats.Xrgb8888,
+      pixels: fillBgra(2, 2, [7, 11, 19, 0]),
+      packedRects: [{ x: 5, y: 1, width: 2, height: 2, stride: 8, byteOffset: 0 }],
+    })
+    const packedPixel = await waitForPixel(c1, 6, 2, [19, 11, 7, 255], 0, "packed-update")
+    assertApprox(readPixel(c1, 3, 3), damagedCenter, 0, "packed-retained")
 
     // 3. Premultiplied ARGB8888 preservation: [B=128, G=64, R=0, A=128] -> unpremultiplied [0, 128, 255, 128].
     const c2 = makeCanvas(8, 8)
     elements.push(c2)
-    const s2 = owner.display.createSurface(c2)
+    const s2 = display.createSurface(c2)
     const argbFrame: DisplayShmFrame = {
       width: 8,
       height: 8,
       format: DisplayPixelFormat.Argb8888,
       pixels: fillBgra(8, 8, [128, 64, 0, 128]),
     }
-    await owner.display.stageRevision(2, 1, [{ surface: s2, frame: argbFrame }])
-    await nextFrame()
-    const argbPixel = readPixel(c2, 4, 4)
-    assertApprox(argbPixel, [0, 128, 255, 128], 3, "argb-premultiplied")
+    await display.stageRevision(2, 1, [{ surface: s2, frame: argbFrame }])
+    const argbPixel = await waitForPixel(c2, 4, 4, [0, 128, 255, 128], 3, "argb-premultiplied")
+    await verifyAlphaRamp(s2, c2)
 
     // 4. DPR / size change: resize s1 from 8x8 to 16x12 via rAF latch.
     const resizedFrame: DisplayShmFrame = {
@@ -444,12 +481,10 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
       format: DisplayPixelFormat.Xrgb8888,
       pixels: fillBgra(16, 12, [0x22, 0xdd, 0x55, 0x00]),
     }
-    await owner.display.stageRevision(1, 3, [{ surface: s1, frame: resizedFrame }])
-    await nextFrame()
+    await display.stageRevision(1, 3, [{ surface: s1, frame: resizedFrame }])
+    const resizedPixel = await waitForPixel(c1, 15, 11, [0x55, 0xdd, 0x22, 255], 0, "dpr-resized")
     if (c1.width !== 16 || c1.height !== 12)
       throw new Error(`Expected resized 16x12 canvas, got ${c1.width}x${c1.height}`)
-    const resizedPixel = readPixel(c1, 15, 11)
-    assertApprox(resizedPixel, [0x55, 0xdd, 0x22, 255], 1, "dpr-resized")
 
     // 5. > 16 software surfaces (20 simultaneous surfaces total).
     const extraSurfaces = [s1, s2]
@@ -457,7 +492,7 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
     for (let i = 0; i < 18; i++) {
       const el = makeCanvas(4, 4)
       elements.push(el)
-      const surf = owner.display.createSurface(el, { imageId: 1 })
+      const surf = display.createSurface(el, { imageId: 1 })
       extraSurfaces.push(surf)
       extraCanvases.push(el)
     }
@@ -470,25 +505,34 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
         pixels: fillBgra(4, 4, [10 + idx * 5, 200, 30 + idx * 5, 0]),
       },
     }))
-    await owner.display.stageRevision(3, 1, batchUpdates)
-    await nextFrame()
-    const twentiethPixel = readPixel(extraCanvases[19]!, 2, 2)
-    assertApprox(twentiethPixel, [30 + 17 * 5, 200, 10 + 17 * 5, 255], 1, "surface-20")
+    await display.stageRevision(3, 1, batchUpdates)
+    const extraPixels = await Promise.all(
+      extraCanvases
+        .slice(2)
+        .map((canvas, idx) =>
+          waitForPixel(
+            canvas,
+            2,
+            2,
+            [30 + idx * 5, 200, 10 + idx * 5, 255],
+            0,
+            `surface-${idx + 3}`,
+          ),
+        ),
+    )
+    const twentiethPixel = extraPixels.at(-1)
 
     // 6. Disposal clears retained pixels to transparent (0, 0, 0, 0).
     s1.dispose()
-    await nextFrame()
-    await nextFrame()
-    const clearedPixel = readPixel(c1, 0, 0)
-    assertApprox(clearedPixel, [0, 0, 0, 0], 0, "disposed-clear")
+    const clearedPixel = await waitForPixel(c1, 0, 0, [0, 0, 0, 0], 0, "disposed-clear")
 
     for (const surf of extraSurfaces.slice(1)) surf.dispose()
 
-    // 7. Regression coverage for all R1 P1 display scenarios in real Chromium.
-    await verifyUnmapCancelsStagedRevision(owner, elements)
-    const replacedPixel = await verifyReplaceAtQuota(owner, elements)
-    const siblingPixel = await verifyRejectedDirectFrameAndSibling(owner, elements)
-    await verifyFailedBatchInvalidation(owner, elements)
+    // Exercise cancellation, quota, eviction and shutdown in the same browser.
+    await verifyUnmapCancelsStagedRevision(display, elements)
+    const replacedPixel = await verifyReplaceAtQuota(display, elements)
+    const siblingPixel = await verifyRejectedDirectFrameAndSibling(display, elements)
+    await verifyFailedBatchInvalidation(display, elements)
     const cornerAfterEvict = await verifyLruEvictionPartialRejection(tightWorkerUrl, elements)
     const afterShutdown = await verifyHealthyShutdownClearsCanvas(workerUrl, elements)
 
@@ -499,6 +543,7 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
       bottomLeftXrgb,
       retainedCorner,
       damagedCenter,
+      packedPixel,
       argbPixel,
       resizedPixel,
       twentiethPixel,
@@ -509,7 +554,7 @@ export async function runDisplayShmBrowserTest(workerUrl: string, tightWorkerUrl
       afterShutdown,
     }
   } finally {
-    await owner.dispose()
+    await runtime.dispose()
     for (const el of elements) el.remove()
   }
 }

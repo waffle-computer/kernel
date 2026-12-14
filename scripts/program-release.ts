@@ -1679,7 +1679,7 @@ function cliOptions(argv: string[]): ReleaseOptions {
 const usage = `Usage: bun scripts/program-release.ts --list [--families F]
        bun scripts/program-release.ts --tag programs-vX.Y.Z --out DIR \\
   --runtime-url URL --runtime-sha256 HEX [--runtime-tarball FILE] \\
-  [--families base,python,git] [--allow-copyleft FAMILIES] [--repository OWNER/NAME | --asset-origin URL] [--registry URL] \\
+  [--families base,python,git-wasi] [--allow-copyleft FAMILIES] [--repository OWNER/NAME | --asset-origin URL] [--registry URL] \\
   [--acceptance FILE | --workload-browser chromium|firefox|webkit]
   [--require-tag] [--named-programs-dir DIR] [--timeout-ms MS] [--allow-dirty]`
 

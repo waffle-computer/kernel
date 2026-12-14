@@ -19,15 +19,15 @@ on:
         required: true
         type: string
       families:
-        description: Comma-separated top-level families (base, git, python)
-        default: base,git,python
+        description: Comma-separated top-level families (base, python)
+        default: base,python
         type: string
       allow_copyleft:
         description: Comma-separated opt-in copyleft families (never permitted in base closure)
-        default: git
+        default: ""
         type: string
       registry:
-        description: npm registry for declared third-party pins (Git needs one)
+        description: npm registry for declared third-party pins
         default: https://registry.npmjs.org
         type: string
       asset_origin:
@@ -159,8 +159,6 @@ jobs:
           node packages/ripgrep/scripts/build-rg.ts --prepare-only
           cargo fetch --locked --manifest-path packages/ripgrep/.sources/ripgrep/Cargo.toml
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Preflight JS program preparation before release-gate tests
-        run: bun run programs:prepare
       - name: Verify release gate tests
         run: bun test tools/program-spdx.test.ts tools/program-license-closure.test.ts tools/program-source-archive.test.ts scripts/program-release.test.ts scripts/publish-programs-npm.test.ts scripts/npm-release-archive.test.ts
       - name: Prepare every family in the closure with its own route
