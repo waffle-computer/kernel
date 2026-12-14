@@ -2,8 +2,7 @@
 
 ## Status
 
-Accepted on 2026-12-09. Relay code lands in later pull requests; this record fixes the grants, routes
-and admission rules that code must follow.
+Accepted on 2026-12-09. The [relay](../../packages/waffle-relay/) implements the UDP and DNS grants below.
 
 ## Context
 
@@ -12,7 +11,7 @@ answers DNS at `127.0.0.1:53` and forwards each query to a page-injected `resolv
 UDP leaves through a page-injected `datagram` function, beside the TCP connector of
 [ADR 006](006-outbound-tcp-through-an-injected-connector.md). In browsers both functions are
 `@waffle-os/relay` clients, and the relay server of [ADR 007](007-native-relay-server.md) serves them.
-That server today speaks TCP only, and its grants name `{ host, port }` with no transport.
+Before this decision the server spoke TCP only, and its grants named `{ host, port }` with no transport.
 
 The guest is untrusted. The page owns egress policy and tokens; the relay operator owns the
 destination allowlist. Tokens and the injected `connect`, `datagram` and `resolve` functions never

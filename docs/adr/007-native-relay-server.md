@@ -2,17 +2,16 @@
 
 ## Status
 
-Accepted on 2026-12-03. The server lands in later pull requests; this record fixes where it lives and
-what it must pass.
+Accepted on 2026-12-03. The [native relay server](../../packages/waffle-relay/server/) implements this decision.
 
 ## Context
 
-`@waffle-os/relay` contains the browser clients for guest TCP (`createRelayConnect`), the token minter
+At the time of this decision, `@waffle-os/relay` contained the browser clients for guest TCP (`createRelayConnect`), the token minter
 and a Node server. The server is the other half of the kernel's outbound connector
 ([ADR 006](006-outbound-tcp-through-an-injected-connector.md)): it carries guest TCP streams over
 WebSocket or WebTransport under protocol v1 ([reference](../../packages/waffle-relay/docs/reference.md)).
-It is kernel scope, not an application protocol. The Node server depends on a native WebTransport addon
-with its own build and lifecycle machinery. Later guest UDP needs the same server.
+It is kernel scope, not an application protocol. The Node server depended on a native WebTransport addon
+with its own build and lifecycle machinery. The native server also handles [UDP and DNS](008-guest-udp-and-dns-through-the-relay.md).
 
 ## Decision
 

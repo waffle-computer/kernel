@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-10-31.
+Accepted on 2026-10-31. The helper now takes the connector as `egress.connect`. See [outbound connectors](../network.md#outbound-connectors).
 
 ## Decision
 
@@ -20,5 +20,6 @@ worker helper.
 ## Consequences
 
 Relay and carrier code remain page-owned and are not imported by Waffle core. The worker boundary
-carries only ring records and ordinary socket metadata. DNS remains localhost-only, and the relay
-or another trusted page connector resolves and validates non-loopback names.
+carries only ring records and ordinary socket metadata. The connector resolves and validates
+non-loopback destinations. For explicit lookups, see the later decision on
+[UDP and DNS](008-guest-udp-and-dns-through-the-relay.md).

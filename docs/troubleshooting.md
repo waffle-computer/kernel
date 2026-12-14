@@ -21,17 +21,16 @@ The page is not cross-origin isolated. Waffle requires `SharedArrayBuffer` and d
 
 1. Open the browser Network tab and check for a 404 or MIME error on the worker URL.
 2. In Vite, ensure `waffle()` from `@waffle-os/runtime/vite` is enabled so Vite does not strip `new Worker(new URL(..., import.meta.url))` during `optimizeDeps` or split worker chunks on WebKit.
-3. In non-Vite bundlers (`Bun.build`, `esbuild`), build an entry containing `import "@waffle-os/runtime/workers/fs";` and pass its served URL in `createRuntime({ workers: { fs: "/fs-worker.js" } })`.
+3. In a manual build, verify `fs`, `processOwner`, `preview1` and `notification`
+   for commands. Add `display` for graphics. OPFS with an `fs` factory requires
+   `opfsIo`. Check the [worker entry table](guides/bundlers.md#non-vite-bundlers).
 
-## `Cannot find module .../packages/waffle/dist/...` (Node only)
+## Node cannot load the runtime or start a worker
 
-This happens in Node when `bun install` blocked Waffle's `prepare` script, so `dist/` was never emitted. Browser bundlers read TypeScript source directly.
-
-Add `"trustedDependencies": ["@waffle-os/runtime"]` to `package.json`, or run:
-
-```sh
-bun pm trust @waffle-os/runtime
-```
+In a source checkout, run `bun run prepare:package` at the root to generate
+`packages/waffle/dist/`. For a packaged install, check the resolved package
+version and its Node exports. Pass [`nodeWorkers()`](getting-started.md#run-on-node)
+instead of browser worker URLs.
 
 ## `A live page runtime already owns this page`
 
@@ -49,7 +48,10 @@ Inspect `exit.error`:
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `ENOENT`  | No file exists at the executable path (shell status 127).                                                                            |
 | `EACCES`  | The path is a directory, a non-executable regular file (missing execute mode such as `0o755`), or a target refused by launchability or command-root policy (shell status 126). |
-| `ENOEXEC` | Downloaded bytes were not valid WebAssembly.                                                                                         |
+| `ENOTDIR` | A path component is a file. Check the executable and interpreter paths. |
+| `ELOOP` | Resolve the symlink loop before retrying. |
+| `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
+| `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
 | `EIO`     | A URL fetch failed or the adapter launcher threw.                                                                                    |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
@@ -70,3 +72,26 @@ Another runtime, usually in another tab, owns the workspace. Close that runtime 
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
 The workspace was written by a newer or unsupported diskfs format. Waffle does not read or migrate that format and leaves the data untouched. Delete the old OPFS directory or open a different `filesystem.name`. See [Filesystem storage](vfs.md#formats).
+
+## Unsupported import such as `runtime_proc.cwd`
+
+The program and runtime may come from different releases. Check the
+[host interface](host-abi.md#compatibility) of each package. Rebuild the
+command with the matching sysroot. This checkout routes cwd through
+`runtime_fs.cwd_route`.
+
+## OPFS fails to open
+
+`StorageUnavailableError` with code `STORAGE_UNAVAILABLE` means the browser
+could not provide OPFS or Web Locks. Check access in the current origin and
+browser context. Select memory explicitly only for disposable data.
+For `CORRUPT_DISK`, preserve the original volume, stop writing and restore a
+known good [archive](storage.md#archives) into a separate workspace.
+
+## A host directory mount fails
+
+Check the [Linux requirements](getting-started.md#mount-a-directory-on-linux).
+`ENOTSUP` can mean the wrong platform or worker. Use an absolute host path
+and mount below the guest root. `EBUSY` can mean a previous mount still has
+open references. Close them before attaching a different directory. Place
+FIFOs and Unix sockets on tmpfs to avoid `EPERM` on host storage.

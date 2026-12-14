@@ -2,7 +2,9 @@
 
 How to build, check and change Waffle. For using it, start with [Getting started](getting-started.md).
 
-The runtime package lives in `packages/waffle`. The repository root is a private Bun workspace. Existing consumers retain their exact Git pins ([ADR 001](adr/001-install-as-an-exact-commit-git-dependency.md)). The runtime and relay are also published to npm.
+The repository root is a private Bun workspace. `packages/waffle` contains
+`@waffle-os/runtime`. Browser and Bun imports resolve to TypeScript. Node
+imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
@@ -20,13 +22,13 @@ bun run prepare:package
 
 `bun run prepare:package` writes the Node entry points under `packages/waffle/dist/`. `packages/waffle/dist/` is ignored, and CI fails if `git ls-files packages/waffle/dist` lists anything.
 
-The compiler pin lives in `tooling/network-translator/{package.json,bun.lock}`, outside consumer dependencies. Raw source preparation provisions it into `WAFFLE_TOOL_CACHE` or the platform user cache; prepared archives carry both forms and require no compiler/download. The install drops a registry download that sends nothing for about ten seconds and lets Bun retry it, instead of waiting out its five-minute default. Set `BUN_CONFIG_HTTP_IDLE_TIMEOUT` to keep a different limit, for example behind a slow mirror or proxy. Published tool directories are immutable: corrupt ones fail and must be removed manually when unused. Concurrent cold producers validate and reuse the winner. The separate native Binaryen 133 optimizer is unchanged. The network producer runs `bun tooling/network-source-smoke.ts` to test truly raw source without ancestor dependencies; set `WAFFLE_RAW_SOURCE_SCRATCH_ROOT` to an isolated data-drive directory if needed.
+The compiler pin lives in `packages/waffle/tooling/network-translator/{package.json,bun.lock}`, outside consumer dependencies. Raw source preparation provisions it into `WAFFLE_TOOL_CACHE` or the platform user cache; prepared archives carry both forms and require no compiler/download. The install drops a registry download that sends nothing for about ten seconds and lets Bun retry it, instead of waiting out its five-minute default. Set `BUN_CONFIG_HTTP_IDLE_TIMEOUT` to keep a different limit, for example behind a slow mirror or proxy. Published tool directories are immutable: corrupt ones fail and must be removed manually when unused. Concurrent cold producers validate and reuse the winner. The separate native Binaryen 133 optimizer is unchanged. The network producer runs `bun tooling/network-source-smoke.ts` to test truly raw source without ancestor dependencies; set `WAFFLE_RAW_SOURCE_SCRATCH_ROOT` to an isolated data-drive directory if needed.
 
-[Virtual network allocation contract](network-memory.md) explains the conditional allocator bound, complete current-artifact trace and source identity.
+[Virtual network allocation contract](network-module.md#virtual-network-allocation) explains the conditional allocator bound, complete current-artifact trace and source identity.
 
 ## Check your change
 
-CI runs these in the `package` job. Run them before you push:
+Run the local checks from the repository root. [Quality gates](quality.md) explains which checks CI selects for a change.
 
 ```sh
 bun run quality
@@ -218,7 +220,32 @@ the original monotonic deadline. Handshakes have ten-second hang caps; the whole
 has a two-minute supervisor. It runs once in the serial portion of the CI runtime job. Playwright WebKit is
 engine coverage, not native Safari qualification.
 
-The WebAssembly tool is its own Cargo workspace in `crates/`, separate from the program workspace at the root. From `crates/`, `cargo test` tests it, and `cargo build -p wafflify --target wasm32-unknown-unknown` builds its Wasm form. `cargo run -p wafflify-cli -- report <module.wasm> --json [--leaf <module.name>]` prints a module's fork admission and closure; with the default `wafflify.suspend` leaf it also runs the transform and prints its stats. `cargo run -p wafflify-cli -- transform <in.wasm> -o <out.wasm> --json` applies the fork transform and prints what it did; `--no-record-helpers` writes the record push and pop checks into each layout's save and restore helper instead of sharing them. `--split-copies-above <bytes>` sets the size, in emitted bytes, above which a rewind copy is split into a restore prologue and a resume body that takes the frame's locals as parameters; the default, 96,000, keeps the body a resumed frame runs in under JavaScriptCore's 100,000-byte optimizing-tier cutoff when the copy's excess is its entry restore. `--outline-above <bytes>`, default 96,000, sets the size above which a normal body or a resume body is cut into functions of its own: runs of items with nothing on the operand stack at either end, chosen inside nested constructs where needed, that take and return the frame's values and return a code for any branch out of the run. Each run's call passes and takes back every frame value, so when a frame has hundreds of values and those calls alone are over the limit, consecutive runs are grouped into one that holds their calls, as many times as needed. No run is cut from inside a `try_table` body, because an exception thrown out of an outlined function would reach the handler without the locals the run wrote. A restore prologue over it moves its restores into restore functions. `--compact-captures-up-to <bytes>`, default 500 (V8's `--wasm-inlining-max-size`, the largest callee it inlines), gives a normal body the compact capture form when that body is at most that size and strictly smaller than the per-site form: every site saves the union of the sites' live sets by branching to one save epilogue at the end of the body, instead of carrying its own save call. The per-site captures push many small functions over V8's limit. `0` keeps the per-site form everywhere, and the JSON reports `compactFunctions`. The JSON reports `outlinedFunctions` and `normalOutlinedFunctions`, and per path `largestRewindBodyBytes`, `rewindBodiesOverCutoff`, `largestNormalBodyBytes` and `normalBodiesOverCutoff`, beside `inputBodiesOverCutoff`. `cutoffBreaches` counts the bodies over the 100,000-byte cutoff that should not be: any body on the rewind path, any outlined function, and any normal body whose input body was under the cutoff. A function with more than 1,000 values is exempt, since that is too many parameters for a function the pass outlines; its bodies over the cutoff are counted in `wideBodiesOverCutoff`. `transform` fails and writes nothing when `cutoffBreaches` is not zero; `--allow-over-cutoff` writes the module anyway, for measuring thresholds. The library reports the same stats without failing, so a program prepared at load time still loads and forks when a body stays over the cutoff, at the cost of that body running unoptimized in Safari. `cargo run -p wafflify-cli -- process <in.wasm> -o <out.wasm> --json` runs the fork transform when the module imports `wafflify.suspend`, then interrupt instrumentation; it takes the transform's flags and `--profile`, `--interval` and `--policy`. The transform's split, outline and compact limits hold for the bodies once instrumented: instrumentation's growth is local and fixed, a checkpoint after each `loop` header and at each body's entry, and function indices widened where the added imports carry them across a LEB128 width, so the transform sizes every candidate body as its bytes plus exactly what instrumentation adds to it. Calls of a function's outlined pieces, whose indices are written last, are sized at their widest, five bytes, which can only make a piece smaller. Compact bodies always meet their limit. Split and outlined bodies meet theirs unless the outliner can't cut the body, such as one whose code sits inside a `try_table`; the JSON's `functionsOverTarget` counts the functions with such a body, and the cutoff gate below still applies to every body. It measures the instrumented module: it fails and writes nothing when the transform breaks the cutoff rules or when instrumentation's checkpoints push a body that was under the cutoff over it, and `--allow-over-cutoff` writes the module anyway. Its JSON reports `largestBodyBytes` and `cutoffBreaches` for the output. `cargo run -p wafflify-cli -- abi --json` prints the fork continuation ABI constants. The round-trip tests drive the generated runtime through hand-instrumented programs, capturing and rewinding on the same Wasmtime instance and on a fresh one. `WAFFLIFY_FUZZ_CASES` and `WAFFLIFY_FUZZ_SEED` size and seed the fuzz sweep of generated programs, which compares each transformed module with its input under Wasmtime.
+## Inspect and prepare WebAssembly
+
+The Wafflify tools use the Cargo workspace under `crates/`. To inspect the
+fork sites in a program and build the Wasm version of the tool, run
+
+```sh
+cd crates
+cargo test
+cargo run -p wafflify-cli -- report /path/to/app.wasm --json
+cargo build -p wafflify --target wasm32-unknown-unknown
+```
+
+`report` analyzes admission and the calls that can reach `wafflify.suspend`.
+Use `transform` to inspect the fork rewrite in isolation. For distribution,
+use `process --receipt` and keep the receipt with the final bytes. See
+[program builds](contributor/program-builds.md) and [continuation fork](host-abi.md#continuation-fork).
+
+## Check decoded fetch bodies
+
+From `packages/waffle`, run the consumer source test against a bun-wasm checkout.
+It checks that a response already decoded by the helper passes through without
+another decompression step.
+
+```sh
+BUN_WASM_SOURCE=/path/to/bun-wasm bun test tests/loopback-fetch-bun-consumer.test.ts
+```
 
 The libc suite builds guest binaries with a pinned wasi-sdk and runs them under Wasmtime. See [Guest libc](wasi-libc.md) for its requirements. `bun run test:libc` runs it.
 
@@ -230,16 +257,19 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle/vfs/`       | The VFS kernel, its drivers (tmpfs, diskfs, procfs, devfs), guest lanes and kernel Worker. |
 | `packages/waffle/proc/`      | Process ABI, supervisor, jobs, signals, pipes, worker transports.                          |
 | `packages/waffle/browser/`   | `SharedFilesystem`, process broker, worker bootstrap. `browser/net/` has the network code. |
-| `packages/waffle/interrupt/` | The WebAssembly rewriter that inserts interruption checkpoints.                            |
+| `packages/waffle/interrupt/` | Interrupt admission, rewriting and supervised atomic waits.                            |
 | `packages/waffle/runtime.ts` | `createRuntime()`: page ownership, startup, process activation and disposal. |
 | `packages/waffle/runtime/` | The facade's parts: borrowed capability views, program definitions, the lazy network owner. |
 | `packages/waffle/tests/`     | Unit tests, browser runners and fixtures.                                                  |
 | `packages/waffle/testing/`   | The published `./testing/*` helpers and the files they need. `tests/` is never published.  |
 | `packages/waffle/tooling/`   | Size gate, quality probes, benchmark and storage tooling.                                  |
 | `crates/wafflify/`           | The Rust WebAssembly tool ([ADR 009](adr/009-rust-for-wasm-tooling.md)): fork admission, closure analysis, the fork transform and interrupt instrumentation, which a differential test holds byte-identical to the TypeScript rewriter in `packages/waffle/interrupt/`. `crates/wafflify-cli/` is its native driver; `wafflify process` runs the whole pipeline and `--receipt` writes a [prepared program's](host-abi.md#prepared-programs) receipt. |
+| `packages/waffle/network/` | Rust virtual sockets and native socket adapter. |
+| `packages/waffle-relay/` | Relay client and native server. |
+| `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge. |
+| `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests. |
 | `site/`                      | The landing page. It has its own `package.json` and [README](../site/README.md).           |
 | `docs/`                      | These docs. [The index](README.md) maps them by kind.                                      |
-| `.internal/`                 | Working notes. Not user documentation.                                                     |
 
 ## Change the docs
 

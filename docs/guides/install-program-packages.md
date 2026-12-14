@@ -37,7 +37,7 @@ export const myTools = defineProgramPackage({
 });
 ```
 
-`path` is the canonical absolute path. Each entry in `aliases` shares the same single download and compiled module. Programs declared with `wasm` or `source` run through Waffle's interrupt rewriter automatically.
+`path` is the canonical absolute path. Each entry in `aliases` shares the same single download and compiled module. For `wasm` or `source` bytes, Waffle checks the supplied `prepared` receipt or instruments unprepared bytes at load time.
 
 A package that needs to stage extra files (such as Python's standard library) passes an async `source` loader and an optional `dispose` cleanup hook:
 
@@ -66,7 +66,7 @@ await runtime.programs.ready;
 const env = { PATH: runtime.programs.path.join(":") };
 ```
 
-Install program packages built for the runtime you pin: each family's `waffleHostInterface` must equal the runtime's. The release scripts enforce this when they qualify a family; the runtime does not read the integer when it loads one. See [Compatibility](../host-abi.md#compatibility) and [Preparing program packages](../program-package-builds.md).
+Install program packages built for the runtime you pin: each family's `waffleHostInterface` must equal the runtime's. The release scripts enforce this when they qualify a family; the runtime does not read the integer when it loads one. See [Compatibility](../host-abi.md#compatibility) and [Preparing program packages](../contributor/program-builds.md).
 
 You can also install packages manually with `installPrograms` from `@waffle-os/runtime/programs`. `options` and `options.launcher` are optional; when omitted, Waffle uses its built-in `preview1` worker (including interactive terminal propagation):
 
@@ -78,6 +78,10 @@ console.log(installation.executables);
 ```
 
 `runtime.programs.path` reflects every directory currently holding registered executables (including runtimes registered via `registerProgram`), in first-registration order.
+
+For prepared executable files outside the catalog, supply trusted receipts
+with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
+`prepared` field applies only to that registration. See [prepared programs](../host-abi.md#prepared-programs).
 
 ## Failures and rollback
 

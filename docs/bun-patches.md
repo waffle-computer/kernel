@@ -396,7 +396,7 @@ Original dependency identities and license notices remain unchanged.
 The wrapper, input selection, generation, locking, and proof collection are original
 Waffle adapters. They record source and generated hashes separately from final guest
 hashes. The shipped command code and uucore language fallback are not patched.
-See [English program catalogs](program-locales.md) for coverage and build identities.
+See [English program catalogs](contributor/program-builds.md#english-program-catalogs) for coverage and build identities.
 
 ## Program artifact finalization
 

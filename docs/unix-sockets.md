@@ -6,7 +6,17 @@ a real node in Waffle's filesystem; an abstract name lives only in the runtime's
 travel through the same in-memory streams as loopback TCP. Nothing reaches the host operating
 system.
 
-This is not Linux parity. The sections below list exactly what is supported and where it differs.
+## Pass descriptors from a guest
+
+Use the kernel `runtime_net` imports through `waffle-sockets.o` in the
+[Waffle sysroot](wasi-libc.md). `sendmsg` can attach regular files or pipe
+ends in an `SCM_RIGHTS` control message. `recvmsg` installs new descriptor
+numbers in the receiver. Check `MSG_CTRUNC` for truncated control data,
+request `MSG_CMSG_CLOEXEC` for close-on-exec and close each received
+descriptor when done. `getsockopt(SO_PEERCRED)` reports peer credentials.
+
+The `NetHost` helper described below carries bytes only. Use
+[`listenLocal`](#trusted-local-services) to receive descriptors in a host service.
 
 ## Launcher setup
 
@@ -30,7 +40,7 @@ path call. Requests from the guest carry only a path string, never authority.
 `helper.dispose()` stays synchronous. The runtime keeps any unlink it starts and finishes it before
 the filesystem closes.
 
-## Guest calls
+## NetHost guest calls
 
 Only shared hosts (`new NetHost(ring, send, writeFile, { shared: true })`) support paths. A
 standalone host returns `UNSUPPORTED` with code `ENOTSUP`.
@@ -137,7 +147,7 @@ every other name follows the pathname rules above, so a NUL anywhere else is `EI
 A runtime host can bind a stream socket under a directory lease. A guest uses
 [the kernel socket imports](host-abi.md#kernel-posix-sockets-runtime_net) to connect,
 inspect peer credentials and pass regular files or pipe ends. The helper API above
-carries bytes only. The pinned C sysroot still rejects control buffers.
+carries bytes only.
 
 ```ts
 const directory = await runtime.filesystem.directoryHandle("/run/user/1000")

@@ -1,6 +1,6 @@
 # @waffle-os/runtime
 
-A POSIX and WASI operating-system kernel built natively for WebAssembly in the browser. A page creates one runtime; guest processes borrow its shared-memory VFS, process supervisor, pipes, Unix sockets, PTYs, loopback TCP stack, and preview router without CPU emulation.
+Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser and Node.js.
 
 ## Install
 
@@ -24,17 +24,11 @@ Create one runtime and run a WASI command in `app.ts`:
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
 import { base } from "@waffle-os/base";
-
-const runtime = createRuntime({
-  programs: { onDemand: [base] },
-});
-
+const runtime = createRuntime({ programs: { onDemand: [base] } });
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "hello from waffle\n");
-  const { stdout } = await runtime.run("/usr/bin/tr", ["a-z", "A-Z"], {
-    stdin: await runtime.filesystem.readFile("/hello.txt"),
-  });
-  console.log(new TextDecoder().decode(stdout.bytes).trim());
+  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
+  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
+  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit);
 } finally {
   await runtime.dispose();
 }
@@ -51,7 +45,9 @@ try {
 | `@waffle-os/runtime/preview` | Page-side preview router for in-tab guest HTTP servers |
 | `@waffle-os/runtime/preview/sw` | DOM-free Service Worker preview bridge |
 | `@waffle-os/runtime/network` | Standalone lazy Rust `wasm32` network module loader and `NetConnect` types |
+| `@waffle-os/runtime/workers/*` | Browser entries for `fs`, `process-owner`, `preview1`, `notification` and `display` |
+| `@waffle-os/runtime/adapter/node` | `nodeWorkers()` factories for Node.js |
 
 ## Links
 
-[Getting started](https://github.com/waffle-computer/kernel/blob/main/docs/getting-started.md) · [Docs](https://github.com/waffle-computer/kernel/blob/main/docs/README.md) · [Status & roadmap](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) · [Website](https://waffleos.dev/)
+[Getting started](https://github.com/waffle-computer/kernel/blob/main/docs/getting-started.md) · [Docs](https://github.com/waffle-computer/kernel/blob/main/docs/README.md) · [Release status](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) · [Website](https://waffleos.dev/)

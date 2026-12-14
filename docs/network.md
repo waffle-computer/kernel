@@ -5,6 +5,18 @@ Each guest worker borrows a distinct helper and ring. Helpers share localhost on
 the runtime owner's event-loop thread. Each helper holds its listeners and sockets
 until they close or the helper is disposed. Networking does not activate process services.
 
+## Choose a connection
+
+- For a guest TCP or UDP server, bind a virtual loopback address. A browser
+  page reaches guest HTTP through a [preview router](preview.md).
+- For a local service, use `network.listenLocal` with a directory lease.
+  [Unix sockets](unix-sockets.md) can carry file descriptors and peer credentials.
+- `await network.lookup(hostname, options)` checks IP literals, the runtime
+  root's `/etc/hosts` and the DNS forwarder under the supplied egress policy.
+  See [name lookup](network-lookup.md).
+- For external destinations, supply [outbound connectors](#outbound-connectors).
+  The runtime does not bind an operating-system port.
+
 ## Launcher wiring
 
 ```ts
@@ -79,13 +91,44 @@ takes over starts its own listeners and publishes its own handles. A host that
 tracks remote snapshots uses its ownership lifecycle to remove a departed page's
 last snapshot, since a closed page may exit before sending an update.
 
+## Browser TCP addresses
+
+Browser TCP listeners belong to a runtime-local virtual loopback network, not an
+operating-system interface. A listener retains its bind address and family.
+`localAddr()` on a connected socket reports its concrete virtual endpoint, not
+the listener wildcard. `peerAddr()` reports the other virtual endpoint.
+
+Supported binds are `127.0.0.1`, `0.0.0.0`, `::1`, and `::`. IPv6 loopback and
+unspecified addresses also accept expanded notation and report canonical text.
+`localhost` selects IPv4 loopback. An empty bind retains the existing IPv4-any
+default. Non-loopback binds always return `UNSUPPORTED` with `ENOTSUP`. No operating-system
+interface or external TCP listener is created. Numeric loopback aliases, IPv6 brackets and
+expanded notation always stay inside the virtual namespace, even with a connector configured.
+
+An IPv4 bind accepts IPv4 connections. `::1` accepts IPv6 connections. `::` accepts
+both families. Its accepted IPv4 sockets report IPv6 mapped loopback addresses,
+`::ffff:127.0.0.1`, while the IPv4 client still reports `127.0.0.1`. Connections to
+wildcard destinations use loopback in that destination family. A family mismatch
+returns `ECONNREFUSED` before allocating a socket or client port.
+
+Each port still has one runtime-wide reservation across both families. Binding
+the same port to separate IPv4 and IPv6 listeners is not supported. Standalone
+hosts keep their existing per-host pipes and use the same address rules.
+
+Host-side preview connections choose the listener's virtual loopback family.
+These addresses describe the preview bridge, never the physical HTTP visitor's
+IP address. The preview router selects listeners by virtual port. Guest HTTP fetches instead
+retain their URL destination family, including mapped IPv4 accepted endpoints. An
+incompatible destination returns a terminal `ECONNREFUSED` fetch error without
+allocating a connection or falling through to the external fetch transport.
+
 ## Socket contract
 
 - Loopback aliases share one port space. Non-loopback TCP remains unsupported unless the page
   explicitly injects a `NetConnect` policy into the helper. The connector receives the original
   hostname and port and returns a Web Streams duplex plus the actual remote address.
   Listeners retain their bind family. IPv6-any listeners accept both families and
-  report mapped IPv4 endpoints. See [Browser TCP addresses](browser-network-addresses.md).
+  report mapped IPv4 endpoints.
 - Loopback bind and connect report conflicts and refused connections synchronously.
   Port zero allocates an unused port from 49152 through 65535.
 - Accepted handles belong to the listener's helper. Their peer address matches
@@ -206,7 +249,10 @@ a graceful close still draining. The connector owns its underlying socket cleanu
 
 Loopback connects never invoke this function. Non-loopback listeners remain unsupported. The
 connector resolves names at connect time; `lookup` resolves them through the record's `resolve`.
-See [Browser TCP addresses](browser-network-addresses.md#outbound-connections).
+The request preserves the guest's unresolved hostname or IP literal. While connecting,
+`peerAddr` and `localAddr` fail with `ENOTCONN`. After `Open`, `peerAddr` reports the
+connector's actual remote address and port. `localAddr` reports `0.0.0.0:0` for IPv4 or
+`[::]:0` for IPv6. It never exposes the connector's physical local endpoint.
 
 Guest programs that use kernel sockets (`runtime_net`) get outbound TCP and UDP from the
 `networkEgress` record their worker launch carries, inherited by spawned, executed and forked
@@ -214,44 +260,49 @@ processes. See [Outbound egress](host-abi.md#outbound-egress). Their DNS goes to
 forwarder at `127.0.0.1:53`, which forwards each query to the record's `resolve`; see
 [Name resolution](host-abi.md#name-resolution).
 
-## Verification
+## UDP and DNS
 
-`bun test tests/runtime-network.test.ts` checks lazy ownership, retained-capability
-revocation, getter reentry, late initialization, filesystem/physical-stop ordering
-and cleanup failures with the actual memory filesystem worker.
+A virtual UDP bind reserves a datagram endpoint. The kernel keeps datagram
+boundaries, including zero-length messages. External UDP needs a separate
+grant. Granting outbound TCP alone does not enable UDP or DNS.
+The optional `@waffle-os/relay` package supplies authenticated transports.
+See [UDP and DNS grants](adr/008-guest-udp-and-dns-through-the-relay.md).
 
-`bun test tests/network-namespace.test.ts` checks independent rings, real HTTP
-bytes, address identity, bind/ephemeral behavior, bounded writes, wakeups,
-half-close, listener/connection cleanup and runtime isolation.
+## Loopback fetch
 
-`bun test tests/network-flow-control.test.ts` runs actual workers against the same
-paused-reader, bounded-buffer, read-wakeup, streaming-EOF and cancellation cases
-used by the browser matrix. It also checks rollback after a listening hook throws.
+An `http:` fetch reaches a virtual HTTP listener when its host names this machine by the same rule `connect` uses: `localhost`, `localhost.`, 127.0.0.0/8, `::1`, IPv4-mapped 127.0.0.0/8, `0.0.0.0` or `::`, and a listener holds the port. Any other fetch goes to the injected `NetFetch`.
 
-`bun test tests/network-outbound.test.ts` drives real worker hosts against controlled streams
-and a test-only `node:net` connector. It checks pending and failed opens, both credit limits,
-half-close, EOF, graceful close, cancellation and disposal. Every native listener and socket
-is closed by its test. Relay carriers and browser-engine outbound coverage are separate work.
+`NetHelper` applies Fetch redirect policy before publishing a response head to `NetHost`.
+The same policy handles virtual HTTP listeners and injected `NetFetch` responses.
 
-Run the real browser check through the repository's process supervisor:
+- `follow`, the default, resolves relative `Location` values against the current URL and follows at most 20 redirects.
+- `manual` returns the redirect response without following it. Virtual responses retain their status, headers and body rather than becoming browser `opaqueredirect` responses.
+- `error` fails the fetch on a redirect status, even when `Location` is absent.
+- Redirect statuses are 301, 302, 303, 307 and 308. POST changes to GET for 301 and 302. A 303 changes methods other than GET and HEAD to GET. These changes discard the body and its content headers. Other redirects replay the snapshotted request body.
+- Cross-origin hops remove authorization and cookie headers. Destinations must use HTTP or HTTPS and cannot contain URL credentials.
+- Each hop selects a current virtual listener or calls the injected network policy. External policy calls receive `redirect: "manual"` so hidden redirects cannot bypass the helper's destination checks or loop limit.
 
-```sh
-NETWORK_SCRATCH_ROOT=/verified/data/drive/scratch \
-NETWORK_BROWSERS=chromium,firefox,webkit \
-WAFFLE_NETWORK_BROWSER=1 bun test tests/network-browser.test.ts
-```
+Redirect failures carry Bun's error codes in the `code` field of the guest's error record, with Bun's message (`<code> fetching "<url>". For more information, ...`, naming the requested URL):
 
-Install the browser engines first. The test creates a runtime and actual browser workers, exercises their
-sender/ring transports, performs HTTP over cross-worker TCP, and fetches a preview
-through the real service worker. It unregisters its service worker and closes its
-workers, contexts, browser, server and scratch on completion or failure.
-The dedicated `tests/network-browser-runner.ts` also accepts engine names for the
-repository browser-matrix driver. Consumer framework packages are not part of
-this transport fixture and are not claimed as verified by it.
+- `UnexpectedRedirect`: a redirect status under `error`, with or without `Location`.
+- `UnsupportedRedirectProtocol`: a followed `Location` with a scheme other than HTTP or HTTPS, such as `file:` or `data:`.
+- `RedirectURLInvalid`: a `Location` that does not parse as a URL, with the message `RedirectURLInvalid: Redirect URL in Location header is invalid.`
+
+A browser's native Fetch can hide a redirect's status and `Location` as an `opaqueredirect` response. The helper cannot follow that response. `error` fails with `UnexpectedRedirect` and `follow` fails with a plain `TypeError`; `manual` retains the browser response. Embedders that need external redirects must supply a policy that exposes redirect heads. Waffle does not retry with a less restrictive network policy.
+
+Intermediate bodies are cancelled rather than buffered. Cancellation closes the virtual peer or aborts the pending external request. Final bodies keep the existing Fetch acknowledgement window and virtual TCP receive credit.
+
+## Compressed response bodies
+
+Fetch Data records contain decoded application bytes. `Content-Encoding` and `Content-Length` retain the server's wire metadata, as with browser Fetch. `FetchHead` does not emit `bodyEncoding`. A consumer must not decode again from `Content-Encoding`.
+
+Only virtual HTTP bodies need content decoding. External `NetFetch` bodies are already decoded and pass through unchanged, even when their headers still name an encoding.
+
+Virtual decoding uses incremental platform `DecompressionStream` instances, with Fetch acknowledgement backpressure and cancellation propagated through each decoder. Gzip, x-gzip, deflate, br and zstd are recognized. Stacked encodings are decoded in reverse order. Identity is a pass-through. Brotli and zstd require support from the embedding platform; unavailable codecs and unknown encodings fail the body with `TypeError` after the response head. Malformed or truncated compressed input also fails the body instead of ending successfully. HEAD, 204 and 304 responses have no compressed body to decode.
 
 ## Portable socket implementation
 
-The existing lazy `runtime.network()` activation loads a separate Rust WASM module. Each runtime namespace owns one instance. Rust owns virtual ports, endpoint metadata, byte queues, datagram records, credit, and half-close state. The TypeScript helper still owns rings, fetch, HTTP, preview callbacks, and cleanup ordering. The Rust module remains virtual-only in browsers; outbound streams bypass it through the page connector.
+`runtime.network()` loads a JavaScript translation of the Rust module on demand. Each runtime namespace owns a private, nonshared ArrayBuffer. Rust owns virtual ports, endpoint metadata, byte queues, datagram records, credit, and half-close state. The TypeScript helper still owns rings, fetch, HTTP, preview callbacks, and cleanup ordering. The Rust module remains virtual-only in browsers; outbound streams bypass it through the page connector.
 
 Native embedders can load the same module explicitly and wire Waffle's native `socket2` adapter. IPv6-any listeners disable IPv6-only mode and fall back to IPv4 when IPv6 is unavailable. Bun retains its own JSON, handle table, JavaScript APIs, engine wiring, and policy. See [Network module ABI](network-module.md) and [ADR 005](adr/005-lazy-rust-wasm-network.md).
 
@@ -259,4 +310,4 @@ Native embedders can load the same module explicitly and wire Waffle's native `s
 
 Runtime virtual TCP, pathname and abstract sockets share at most 256 live pairs (512 endpoint records). Both halves remain charged until both close. Each bound UDP socket takes one of the same 512 records, so stream pairs and datagram sockets exhaust one budget; the next bind returns `ENOBUFS`. A UDP receive queue holds at most 256 records. TCP can exhaust the shared budget before any pathname connection exists; pathname/abstract sockets also retain their 128-pair cap. There are at most 1,024 virtual TCP listeners. Native OS sockets are unchanged. Each direction holds at most 1 MiB of unconsumed bytes.
 
-Queues lazily acquire reusable 4 MiB slabs. The first byte costs one slab, around 5.3 MiB of linear memory with initialization in the current artifact. Slabs remain until owner release. Quota refusal leaves existing traffic healthy and closing resources restores admission. A catchable translated allocation failure resets all loopback sockets and refuses new loopback work for that runtime. Lookups and external traffic keep working. See the [allocation contract](network-memory.md) for the conditional 1 GiB envelope. These figures do not measure physical memory or qualify native/framework workloads.
+Queues lazily acquire reusable 4 MiB slabs. The first queued byte allocates one slab. Slabs remain until owner release. Quota refusal leaves existing traffic healthy and closing resources restores admission. A catchable translated allocation failure resets all loopback sockets and refuses new loopback work for that runtime. Lookups and external traffic keep working. See the [allocation contract](network-module.md#virtual-network-allocation) for the conditional 1 GiB envelope. These figures do not measure physical memory or qualify native/framework workloads.

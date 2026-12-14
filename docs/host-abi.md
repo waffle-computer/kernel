@@ -2,14 +2,25 @@
 
 Waffle exposes browser-side capabilities to WebAssembly guests without requiring a second runtime owner. The page creates one `createRuntime()` instance, and workers receive borrowed filesystem and process capabilities through explicit bootstrap messages.
 
+## Contents
+
+- [Ownership](#ownership), [import index](#import-index) and [compatibility](#compatibility)
+- [Admission](#process-admission), [prepared programs](#prepared-programs), [exec](#process-image-replacement) and [continuation fork](#continuation-fork)
+- [Process identity](#process-identity-import), [groups](#process-groups-and-sessions), [jobs and signals](#jobs-and-signals) and [collection](#process-collection-and-reuse)
+- [Descriptor flags](#descriptor-flags-and-duplication), [inheritance](#inherited-descriptor-list), [reopening](#reopen-an-existing-descriptor) and [terminals](#guest-pseudoterminals-tty)
+- [Paths](#byte-pathnames), [permissions](#inode-permission-query), [libc](#libc-profile-imports), [watches](#guest-filesystem-watches) and [locks](#advisory-file-locks)
+- [Memory groups](#memory-group-imports), [threads](#threaded-program-imports) and [notification waits](#mixed-notification-waits)
+- [Network and preview](#network-and-preview), [POSIX sockets](#kernel-posix-sockets-runtime_net) and [WebGPU](#webgpu-presentation)
+
 ## Ownership
 
 `SharedFilesystem` owns the VFS kernel worker, its storage, the identity allocator and the filesystem's lifetime. A process receives a VFS identity, which carries its own shared-memory lane, and descriptor bindings; it never receives the page's filesystem owner or its disposal method. `Runtime.dispose()` fences admitted filesystem work, stops consumers only after quiescence, closes owned services last, and releases the duplicate-bundle ownership guard.
 
 ## Import index
 
-Every Waffle import a guest can call, by module. The sections below specify them;
-`bun run check:owners` fails when this index and the host's import tables differ.
+`bun run check:owners` compares the `runtime_proc`, `runtime_fs`, `runtime_shm`
+and `runtime_net` lists with their handler tables. The graphics imports below
+are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
@@ -161,8 +172,8 @@ unsupported clocks produce events with `EINVAL`.
 independently: `ATIM` or `MTIM` takes the given value, `ATIM_NOW` or `MTIM_NOW` takes the
 filesystem clock, and neither leaves that time unchanged. A time with its `NOW` flag, or an
 unknown flag bit, is `EINVAL` (28). With no time selected the call changes nothing. Any change
-also sets ctime to the current time. Setting times needs no write permission: the one guest
-principal owns every inode, and the owner may set times on a read-only file, as on Linux.
+also sets ctime to the current time. The inode owner or root can set times on a file
+without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The
@@ -516,7 +527,7 @@ calls through every duplicate and thread sharing that description. The other end
 its own flags. An empty read with a writer open or a write that cannot make progress on
 a full pipe returns `EAGAIN` while the flag is set. Clearing it restores blocking for
 subsequent calls. Each descriptor still needs its own `FD_FDSTAT_SET_FLAGS` right to
-change the flag.
+change the flag. `runtime_proc.pipe` grants that right on both ends.
 
 A process holds at most 4096 descriptors, numbered 0 to 4095: the kernel allocates every number
 below that limit and keeps the numbers above it for the runtime's own descriptors, which guest
@@ -1229,10 +1240,10 @@ The browser bootstrap validates module exports (`_start` and exported memory for
 non-group modules) before instantiation, constructs `WebAssembly.Instance`, runs
 `executor.instantiated`, and initializes Waffle's WASI memory views. It
 atomically commits entry immediately before the first guest Wasm instruction
-runs — at the start of a rewritten Wasm start section, before the first linked
+runs. This happens at the start of a rewritten Wasm start section, before the first linked
 core stage or reservation allocator call, or directly before `_start` when no
-earlier guest code runs — with no fallible host setup between commitment and
-guest entry, and parks there if a job-stop signal is already active. A trap or
+earlier guest code runs. No fallible host setup occurs between commitment and
+guest entry. An active job-stop signal parks the process there. A trap or
 invalid allocator result after entry commitment is a post-start execution
 failure rather than `start-failed`. A Wasm start section that calls `proc_exit`
 before `_start` retains its real exit code.
@@ -1518,9 +1529,9 @@ spurious success after continue. A later stop inside a handler preserves the wai
 Memory waits never return `EINTR` or a signal number.
 
 `__waffle_signal_dispatch()` returns bit `1` (`RAN`) when a user handler ran and bit `2`
-(`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS` — including
+(`SA_RESTART`) when that handler carried `SA_RESTART`. Restartable imports (`SYS`, including
 blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
-`CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions used by `waitpid`) restart when every
+`CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when every
 executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, generic or
 timed `runtime_proc.poll`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. Raw Wasm guests that do not export
@@ -2171,7 +2182,9 @@ listener for standard `sock_accept` calls. This exposes no OS listener or inboun
 
 `@waffle-os/runtime/adapter/host` exports `createPreview1Network(runtime, options)` and the types
 `Preview1NetworkOptions`, `Preview1SocketBinding`, `Preview1NetworkConnection` and `Preview1Network`.
-The options are `{ sockets: readonly Preview1SocketBinding[], connect?: NetConnect }`.
+The required `sockets` array contains `Preview1SocketBinding` records. Pass
+`egress: { connect }` for outbound TCP and `owner` to associate the helper
+with the admitted process image.
 Each binding is either `{ fd, socket: { connect: { host, port } } }` or
 `{ fd, socket: { listen: { host, port } } }`. Targets use the existing `NetHost` connect and
 virtual loopback bind rules. Wildcard binds still stay inside this runtime. The fd must be a
@@ -2324,8 +2337,8 @@ existing guest call keeps its meaning. Replacing `FileSystem.setMtime` with `set
 times to `FileStat` was such a change, and the Preview 1 time calls now do what their arguments
 always asked for.
 
-The family peer `waffle: "*"` controls package-manager placement only. It does not assert any
-compatibility range. Source workspaces keep `devDependencies.waffle = "workspace:*"`; published
+The family peer `"@waffle-os/runtime": "*"` controls package-manager placement only. It does not assert any
+compatibility range. Source workspaces keep `"@waffle-os/runtime": "workspace:*"` in `devDependencies`; published
 families have only the wildcard peer and never a Waffle dependency or optional dependency.
 The release and rebind scripts enforce integer equality and install one physical runtime to
 check it against, independently of that wildcard. The publish script checks the integer against
@@ -2372,13 +2385,14 @@ Success writes exactly 16 bytes, four little-endian u32 words:
 | -----: | --------------- | ------------------------------------- |
 |      0 | mode            | Actual stored inode mode              |
 |      4 | modeSupported   | Bits with defined mode semantics      |
-|      8 | access          | Effective-caller granted access bits  |
+|      8 | access          | Access bits reported by the adapter  |
 |     12 | accessSupported | Access bits the filesystem can answer |
 
 Access bits are read 4, write 2 and search-or-execute 1. Supported clear bits deny access;
 unsupported bits are unknown. Regular files support read/write, not registry execution.
-Directories support read/write/search. See [inode policy](permissions.md) for the single
-virtual principal, supported mode masks, sticky semantics and saved-metadata adoption.
+Directories support read/write/search. The VFS adapter derives `access` from the
+owner mode bits. For a check against the caller's identity and mount policy, use
+[`path_access`](#libc-profile-imports). See [inode policy](permissions.md).
 
 Missing paths return `ENOENT`, errno 44; denied ancestor search returns `EACCES`, errno 2.
 A target with no read/write grants still has queryable metadata and returns zero with clear
@@ -2412,8 +2426,8 @@ directory's inheriting rights include it. `fd_fdstat_set_rights` can remove eith
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
 hard links and open descriptors, including retained unlinked files. Regular files accept mode
 bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. The sole virtual principal owns every inode and may change its mode even
-when the inode denies writes. See [inode policy](permissions.md) for effective access and persistence.
+`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
 a final symbolic link. Zero leaves a final link unfollowed unless the path ends in `/`, which

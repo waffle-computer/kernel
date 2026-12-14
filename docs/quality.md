@@ -9,10 +9,17 @@ bun run prepare:package
 bun run quality
 ```
 
-The package CI job runs this command on every pull request and push. CI also runs
-unit tests, libc checks, the three-engine storage and process browser matrices, and
-the site build. The core job summary lists runtime artifact byte changes against the
-pull request merge base.
+## Which checks run
+
+Run the complete local command above after changing source or documentation.
+[CI](../.github/workflows/ci.yml) selects runtime and site checks separately
+by path. A site-only change can skip runtime checks. Browser matrices, libc
+tests and the site build have their own conditions. Check the selected jobs
+before interpreting a skipped result.
+
+The [complexity report](#cross-language-complexity-scorecard) and production
+reachability reports are advisory. The runtime artifact summary compares
+bundle bytes with the merge base. See [measurement methods](benchmarks/).
 
 ## Coverage
 
@@ -30,7 +37,7 @@ pull request merge base.
   is the bootstrap; a missing base ref or a base map that fails to read or parse fails the check. A declaration outside the
   owner that matches a concept's state pattern is printed as advisory and never fails. The check
   also matches each transport in the map's operation sets (VFS opcodes, owner control and page
-  messages, and the `runtime_proc`, `runtime_fs` and `runtime_shm` import tables against
+  messages, and the `runtime_proc`, `runtime_fs`, `runtime_shm` and `runtime_net` import tables against
   [the host ABI's import index](host-abi.md#import-index)): every declared operation needs a
   handler, every handler a sender that the package exports can load, every sender a handler, and
   no import may have two handler tables. Its known findings may only shrink, and an operation set
@@ -41,8 +48,9 @@ pull request merge base.
 - `format:check` runs pinned Oxfmt across owned supported formats, including Astro.
   `bun run format` applies the same configuration.
 - `check:docs` checks relative Markdown links, images and heading anchors in the root README
-  and `docs/`. It also flags personal paths and internal workflow notes. Run
-  `bun run check:docs --check-orphans` to list pages missing from [the index](README.md).
+  and `docs/`. Every Markdown page under `docs/` must be reachable from
+  [the index](README.md). Empty fragments, links to private notes, personal
+  home paths and internal workflow text fail the check.
 - `check:source` rejects tracked and untracked `.js`, `.mjs` and `.cjs` files across
   the repository. Only exact paths declared as generated output or deliberate
   JavaScript test inputs can pass. The current tree needs no exceptions, and ignored

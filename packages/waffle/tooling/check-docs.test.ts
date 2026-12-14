@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { checkDocs } from "../scripts/check-docs.ts"
 
-function check(files: Record<string, string>, checkOrphans = false) {
+function check(files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), "waffle-docs-"))
   try {
     const sources = { "README.md": "", "docs/README.md": "", ...files }
@@ -13,7 +13,7 @@ function check(files: Record<string, string>, checkOrphans = false) {
       mkdirSync(dirname(file), { recursive: true })
       writeFileSync(file, source)
     }
-    return checkDocs(root, checkOrphans)
+    return checkDocs(root)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -21,14 +21,11 @@ function check(files: Record<string, string>, checkOrphans = false) {
 
 test("checks GitHub slugs per page, including repeated, formatted and non-ASCII headings", () => {
   expect(
-    check(
-      {
-        "README.md": "[guide](docs/#run-io) [topic](docs/a%20b.md?plain=1#caf%C3%A9--api-1)",
-        "docs/README.md": "## Run `I/O`\n\n[topic][id]\n\n[id]: <a b.md#café--api>",
-        "docs/a b.md": "# Café & **API**\n\nCafé & [API](README.md)\n---\n\n[here](#café--api)",
-      },
-      true,
-    ),
+    check({
+      "README.md": "[guide](docs/#run-io) [topic](docs/a%20b.md?plain=1#caf%C3%A9--api-1)",
+      "docs/README.md": "## Run `I/O`\n\n[topic][id]\n\n[id]: <a b.md#café--api>",
+      "docs/a b.md": "# Café & **API**\n\nCafé & [API](README.md)\n---\n\n[here](#café--api)",
+    }),
   ).toEqual([])
 })
 
@@ -37,7 +34,8 @@ test("reports missing files, images, reference targets and local or cross-page h
     check({
       "README.md":
         "[bad](docs/broken.md) ![diagram](missing.svg) [bad heading](docs/README.md#gone)",
-      "docs/README.md": "[local](#missing) [ref][target]\n\n[target]: typo.md",
+      "docs/README.md":
+        "[guide](guide/install.md) [local](#missing) [ref][target]\n\n[target]: typo.md",
       "docs/guide/install.md": "[bad](../../README.md#unknown) [invalid](%zz.md)",
     }),
   ).toEqual([
@@ -84,23 +82,53 @@ test("checks public text including paths in examples without matching 'on the ma
     check({
       "README.md": "On the machine\n`/Users/shaul/tmp`",
       "docs/nested/test.md": terms.join("\n"),
-      "docs/README.md": "```sh\ncd /home/shaul\n```",
+      "docs/README.md":
+        "```sh\ncd /home/test-user.1/project\n```\n[test](nested/test.md) site/src/scripts/home/tool.ts",
     }),
   ).toEqual(
     [
       'README.md:2: internal text "/Users/shaul"',
-      'docs/README.md:2: internal text "/home/shaul"',
+      'docs/README.md:2: internal text "/home/test-user.1"',
     ].concat(terms.map((term, i) => `docs/nested/test.md:${i + 1}: internal text "${term}"`)),
   )
 })
 
-test("only the optional orphan check requires a direct link from the docs index", () => {
-  const files = {
-    "README.md": "[unlisted](docs/topic.md)",
-    "docs/README.md": "[guide](./guide/intro.md#start)",
-    "docs/guide/intro.md": "# Start\n\n[topic](../topic.md)",
-    "docs/topic.md": "# Topic",
-  }
-  expect(check(files)).toEqual([])
-  expect(check(files, true)).toEqual(["docs/topic.md: missing from docs/README.md"])
+test("follows links through directory indexes, listings and cycles", () => {
+  expect(
+    check({
+      "docs/README.md": "[guide](guide/) [decisions](adr/)",
+      "docs/guide/README.md": "[topic](../topic.md)",
+      "docs/topic.md": "[guide](guide/)",
+      "docs/adr/001.md": "# First decision",
+    }),
+  ).toEqual([])
+})
+
+test("a root README link and a disconnected cycle do not make pages reachable", () => {
+  expect(
+    check({
+      "README.md": "[a](docs/a.md)",
+      "docs/a.md": "[b](b.md)",
+      "docs/b.md": "[a](a.md)",
+    }),
+  ).toEqual([
+    "docs/a.md: unreachable from docs/README.md",
+    "docs/b.md: unreachable from docs/README.md",
+  ])
+})
+
+test("rejects empty fragments and links to private notes even when the files exist", () => {
+  expect(
+    check({
+      "README.md": "[plan](/plans/a.md) [bad](#)",
+      "docs/README.md": "[note](../%2Einternal/note.md) [plan](../plans/)",
+      "plans/a.md": "# Plan",
+      ".internal/note.md": "# Note",
+    }),
+  ).toEqual([
+    'README.md: broken link "/plans/a.md"',
+    'README.md: broken link "#"',
+    'docs/README.md: broken link "../%2Einternal/note.md"',
+    'docs/README.md: broken link "../plans/"',
+  ])
 })

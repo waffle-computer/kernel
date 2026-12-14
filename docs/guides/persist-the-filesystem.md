@@ -45,3 +45,5 @@ Workspaces saved by a newer or unsupported format are not read or migrated. Open
 To list, export, import or delete workspaces without starting a runtime, see
 [Storage ownership](../storage.md). Format and lease details are in
 [Filesystem storage](../vfs.md).
+
+Before changing storage formats, [export your workspace](../storage.md#before-you-upgrade).

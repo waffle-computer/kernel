@@ -44,19 +44,39 @@ When your bundler does not rewrite internal `new Worker(new URL(..., import.meta
 | `workers` key | Entry point | When you need it |
 | --- | --- | --- |
 | `fs` | `@waffle-os/runtime/workers/fs` | Always. Owns the shared-memory filesystem. |
+| `processOwner` | `@waffle-os/runtime/workers/process-owner` | Owns the process table for command launches. |
 | `preview1` | `@waffle-os/runtime/workers/preview1` | Whenever calling `runtime.run()` or `runtime.spawn()` for WASI commands. |
 | `notification` | `@waffle-os/runtime/workers/notification` | Required alongside `preview1` for every built-in Preview 1 launch. Relays readiness wakeups such as `poll_oneoff`. |
 | `display` | `@waffle-os/runtime/workers/display` | When calling `runtime.display()` for display or WebGPU surfaces. Build with code splitting (`--splitting` or Vite `singleFileWorkers: false` with `worker: { format: "es" }`) to keep WebGPU replay lazy-loaded. |
 
-Each `workers` field accepts a URL string, a `URL`, or a `() => Worker` factory.
+Each of the five service keys accepts a URL string, a `URL` or a factory
+that returns a fresh worker. For OPFS, a custom `fs` URL also serves the
+I/O worker at the same URL with the `#opfs-io` fragment. If `fs` is a
+factory, supply a separate `workers.opfsIo` factory. Both can use the
+same bundled `fs` entry.
+
+```ts
+const workers = {
+  fs: () => new Worker("/fs-worker.js", { type: "module" }),
+  opfsIo: () => new Worker("/fs-worker.js#opfs-io", { type: "module" }),
+};
+```
+
+Add the process entries below if this runtime also runs commands. On
+[Node](../getting-started.md#run-on-node), use `nodeWorkers()`.
 
 ### Example with `Bun.build`
 
-Create thin worker entry files for the services you use. Running WASI commands requires `fs`, `preview1`, and `notification`:
+Create thin worker entry files for the services you use. Running WASI commands requires `fs`, `processOwner`, `preview1` and `notification`.
 
 ```ts
 // fs-worker.ts
 import "@waffle-os/runtime/workers/fs";
+```
+
+```ts
+// process-owner-worker.ts
+import "@waffle-os/runtime/workers/process-owner";
 ```
 
 ```ts
@@ -80,6 +100,7 @@ const runtime = createRuntime({
   programs: { onDemand: [base] },
   workers: {
     fs: "/fs-worker.js",
+    processOwner: "/process-owner-worker.js",
     preview1: "/preview1-worker.js",
     notification: "/notification-worker.js",
   },
@@ -89,7 +110,7 @@ const runtime = createRuntime({
 Bundle the app and worker entries into your static output directory, then copy each program `.wasm` binary from `@waffle-os/base` into `./public/dist/`:
 
 ```sh
-bun build ./app.ts ./fs-worker.ts ./preview1-worker.ts ./notification-worker.ts --outdir ./public --target browser --splitting
+bun build ./app.ts ./fs-worker.ts ./process-owner-worker.ts ./preview1-worker.ts ./notification-worker.ts --outdir ./public --target browser --splitting
 bun -e '
 import { copyFileSync, mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -107,26 +128,9 @@ for (const program of base.programs) {
 
 `Bun.build` leaves each package's `new URL("../dist/<name>.wasm", import.meta.url)` expression in the bundle and does not emit the `.wasm` files. Reading `base.programs` resolves each transitive family's `.wasm` file under both hoisted and isolated `node_modules` linkers and copies it into `./public/dist/` so `/dist/<name>.wasm` serves under `./public` with the same isolation headers.
 
-Serve the output directory and attach the three isolation headers to every response:
-
-```ts
-// serve.ts
-Bun.serve({
-  port: 8080,
-  async fetch(request) {
-    const path = new URL(request.url).pathname;
-    const file = Bun.file("./public" + (path === "/" ? "/index.html" : path));
-    if (!(await file.exists())) return new Response("not found", { status: 404 });
-    return new Response(file, {
-      headers: {
-        "Cross-Origin-Opener-Policy": "same-origin",
-        "Cross-Origin-Embedder-Policy": "require-corp",
-        "Cross-Origin-Resource-Policy": "same-origin",
-      },
-    });
-  },
-});
-```
+Serve the output with the [isolation headers](#production-isolation-headers).
+A missing script must return an error. Returning the app HTML for a worker
+URL causes a module MIME error.
 
 ## Vite plugin options
 
@@ -137,3 +141,26 @@ Bun.serve({
 - `excludeOptimizeDeps: [...]` appends extra package names to Vite's `optimizeDeps.exclude` list alongside Waffle packages.
 
 See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot failures.
+
+## Recover from a missing asset
+
+Publish immutable chunks, workers and Wasm before the HTML that references
+them. Retain the full set while an old page could still request its first
+lazy import. A cached page may never have fetched the process service.
+
+The [load recovery example](../examples/asset-load-recovery.ts) exports
+`createLoadRecovery` and `observeWorkerEntry`. Copy it into the app.
+
+1. Observe `filesystem.onStateChange` before startup. For custom workers,
+   attach an error listener before posting work and keep it until readiness.
+   Wrap lazy imports with `load()`. It reports the first failure and rethrows.
+2. Display the failed operation. Offer a copy or export action and let the
+   user choose whether to reload. A guest exit alone says nothing about
+   the availability of a script.
+3. In `preserve()`, pause writers, save editor buffers and await
+   `runtime.filesystem.flush()`. Export memory-backed data separately.
+   If saving fails, keep the page open with the buffers available.
+4. Call `reload()` on explicit request. It coalesces calls and records a
+   verified `sessionStorage` guard after preservation. A previous attempt or
+   unavailable guard returns `"blocked"`. Keep the guard across reloads.
+   The example never replays a command.

@@ -1,6 +1,9 @@
 # 001. Install as an exact-commit Git dependency
 
-Status: accepted
+Status: superseded
+
+Use the published `@waffle-os/runtime` package. See [getting started](../getting-started.md) and [release status](../status.md). This record describes the former Git installation.
+
 Date: 2026-10-17
 
 ## Context

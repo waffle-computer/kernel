@@ -1,5 +1,15 @@
 # Storage ownership and lifecycle
 
+## Before you upgrade
+
+This checkout opens `memory` and `opfs` roots. It cannot convert IndexedDB
+workspaces or discover them in the OPFS catalog. Open old data with the
+version that wrote it. Export the files before switching versions, keep the
+original until you verify the copy, and restore into a new workspace.
+For compatible diskfs archives, use [export and import](#archives).
+If the old version cannot produce a compatible archive, copy the files
+through that version's filesystem API.
+
 ## A runtime's own workspace
 
 The runtime owns its filesystem worker and, for a persistent root, the workspace lease. Pick the
@@ -33,8 +43,16 @@ owner can open the workspace.
 
 ## Workspaces without a runtime
 
-`@waffle-os/runtime/workspaces` exports `createWorkspacesApi(deps)`. It manages workspaces without
-loading `runtime.ts`, for example on a landing page that lists saved projects. The caller supplies
+Use the browser API to list saved projects without starting the runtime.
+
+```ts
+import { workspaces } from "@waffle-os/runtime/workspaces";
+
+const listing = await workspaces.list();
+```
+
+Use `createBrowserWorkspacesApi(options)` to configure a separate browser API.
+For `createWorkspacesApi(deps)` the caller supplies
 the catalog store and the volume lease provider, plus an optional cross-tab coordination channel
 and removal backend.
 
@@ -85,24 +103,6 @@ takeover leaves the owner running and returns `{ status: "busy", reason: "declin
 request asks again. Without a handler, a takeover releases at once. Give `requestTakeover` a
 `timeoutMs` longer than the owner's `releaseTimeoutMs` plus its final flush.
 
-When a runtime's disposal begins, it first asks its filesystem kernel to end every wait that only
-another owner, a change or the page could end. Waits for another owner's workspace lock, a
-startup's included, fail `ECANCELED`. The kernel interrupts every blocking file lock wait, and any
-later one that would block: a lock on a page file handle fails `EINTR`. A guest's `flock` or
-`fcntl` wait is interrupted the same way, but the guest sees `EINTR` only while its lane can still
-answer; disposal retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads end,
-a later read of an ended watch included, and a watch opened later ends at once. A takeover request
-the page's release handler has not decided is declined: the handler's `signal` aborts and no
-further workspace is asked. Once the page's own work is done, the kernel also interrupts any guest
-still waiting on a pipe, terminal or socket, so a filesystem used without a runtime ends those waits
-too. From then on the kernel may go
-`filesystem.shutdownTimeoutMs` (default 10,000 ms) without answering while any request waits on it,
-final flush included; each answer restarts that time. Waits on guest code, such as an open
-filesystem section, never count. A kernel still silent then, or one that cannot be sent that first
-request, is stopped, which releases its workspace locks, and `dispose()` rejects saying writes it
-had not synced may be lost. Raise it for a workspace whose final flush takes longer. Both timeouts take a number of milliseconds from 0 to 2,147,483,647, the
-longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
-
 Requests that arrive while the owner is deciding join that decision, so the handler runs once per
 round. A runtime gives up all its workspaces together, so its handler is called once for each
 mounted workspace, in mount order, and one decline keeps them all. From the moment a request
@@ -122,6 +122,26 @@ const runtime = createRuntime({
   },
 });
 ```
+
+## Dispose a runtime
+
+When a runtime's disposal begins, it first asks its filesystem kernel to end every wait that only
+another owner, a change or the page could end. Waits for another owner's workspace lock, a
+startup's included, fail `ECANCELED`. The kernel interrupts every blocking file lock wait, and any
+later one that would block: a lock on a page file handle fails `EINTR`. A guest's `flock` or
+`fcntl` wait is interrupted the same way, but the guest sees `EINTR` only while its lane can still
+answer; disposal retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads end,
+a later read of an ended watch included, and a watch opened later ends at once. A takeover request
+the page's release handler has not decided is declined: the handler's `signal` aborts and no
+further workspace is asked. Once the page's own work is done, the kernel also interrupts any guest
+still waiting on a pipe, terminal or socket, so a filesystem used without a runtime ends those waits
+too. From then on the kernel may go
+`filesystem.shutdownTimeoutMs` (default 10,000 ms) without answering while any request waits on it,
+final flush included; each answer restarts that time. Waits on guest code, such as an open
+filesystem section, never count. A kernel still silent then, or one that cannot be sent that first
+request, is stopped, which releases its workspace locks, and `dispose()` rejects saying writes it
+had not synced may be lost. Raise it for a workspace whose final flush takes longer. Both timeouts take a number of milliseconds from 0 to 2,147,483,647, the
+longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 ## Open elsewhere
 
