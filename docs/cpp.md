@@ -1,6 +1,6 @@
 # Build a C++20 command
 
-This checkout pins Waffle libc 0.4.21. Check the [release table](status.md) before choosing a sysroot for an npm runtime.
+This checkout pins Waffle libc 0.4.21. Check the [version matrix](reference/compatibility.md) before choosing a sysroot for an npm runtime.
 
 Use wasi-sdk 34.0 and a Waffle sysroot built for the same target as your program.
 On Linux, set `WASI_SDK_PATH` to the SDK directory and pick a new output directory.

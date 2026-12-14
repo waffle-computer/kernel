@@ -2,13 +2,9 @@
 
 ## Before you upgrade
 
-This checkout opens `memory` and `opfs` roots. It cannot convert IndexedDB
-workspaces or discover them in the OPFS catalog. Open old data with the
-version that wrote it. Export the files before switching versions, keep the
-original until you verify the copy, and restore into a new workspace.
-For compatible diskfs archives, use [export and import](#archives).
-If the old version cannot produce a compatible archive, copy the files
-through that version's filesystem API.
+This checkout opens `memory` and `opfs` roots. The [OPFS catalog](adr/011-opfs-workspaces.md)
+cannot discover IndexedDB workspaces. [Export old data before upgrading](reference/compatibility.md#move-an-existing-workspace)
+and keep the original until you verify the restored files.
 
 ## A runtime's own workspace
 

@@ -222,20 +222,10 @@ engine coverage, not native Safari qualification.
 
 ## Inspect and prepare WebAssembly
 
-The Wafflify tools use the Cargo workspace under `crates/`. To inspect the
-fork sites in a program and build the Wasm version of the tool, run
-
-```sh
-cd crates
-cargo test
-cargo run -p wafflify-cli -- report /path/to/app.wasm --json
-cargo build -p wafflify --target wasm32-unknown-unknown
-```
-
-`report` analyzes admission and the calls that can reach `wafflify.suspend`.
-Use `transform` to inspect the fork rewrite in isolation. For distribution,
-use `process --receipt` and keep the receipt with the final bytes. See
-[program builds](contributor/program-builds.md) and [continuation fork](host-abi.md#continuation-fork).
+[Inspect and prepare WebAssembly with Wafflify](contributor/wafflify.md)
+covers admission reports, continuation transforms, interrupt profiles and
+receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
+[Wayland SDK](sdk/wayland.md).
 
 ## Check decoded fetch bodies
 
@@ -263,7 +253,7 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle/tests/`     | Unit tests, browser runners and fixtures.                                                  |
 | `packages/waffle/testing/`   | The published `./testing/*` helpers and the files they need. `tests/` is never published.  |
 | `packages/waffle/tooling/`   | Size gate, quality probes, benchmark and storage tooling.                                  |
-| `crates/wafflify/`           | The Rust WebAssembly tool ([ADR 009](adr/009-rust-for-wasm-tooling.md)): fork admission, closure analysis, the fork transform and interrupt instrumentation, which a differential test holds byte-identical to the TypeScript rewriter in `packages/waffle/interrupt/`. `crates/wafflify-cli/` is its native driver; `wafflify process` runs the whole pipeline and `--receipt` writes a [prepared program's](host-abi.md#prepared-programs) receipt. |
+| `crates/wafflify/` | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
 | `packages/waffle/network/` | Rust virtual sockets and native socket adapter. |
 | `packages/waffle-relay/` | Relay client and native server. |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge. |

@@ -1,0 +1,80 @@
+# Inspect and prepare WebAssembly with Wafflify
+
+Use `report` to find which functions can reach a fork. Use `process` on
+the final linked bytes to prepare a command for distribution. Keep the
+unmodified input so you can rebuild when the tool revision changes.
+
+## Build and run the CLI
+
+From the repository root, build the native driver and put it on `PATH`.
+Use a [continuation fork input](../guides/threads-and-fork.md#resume-both-sides-of-fork)
+for the transform example.
+
+```sh
+cargo build --manifest-path crates/Cargo.toml --locked -p wafflify-cli
+export PATH="$PWD/crates/target/debug:$PATH"
+wafflify report fork.raw.wasm --json
+wafflify transform fork.raw.wasm -o fork.transform.wasm --json
+wafflify process fork.raw.wasm -o fork.wasm --json --receipt fork.json
+wafflify abi --json
+```
+
+| Command | What to inspect |
+| --- | --- |
+| `report` | Admission, the set of callers that can reach `wafflify.suspend` and transform statistics. Use `--leaf` with a function or `module.name` to trace another call. |
+| `transform` | The continuation rewrite in isolation. Use the output to inspect generated code. |
+| `process` | The fork transform when the intrinsic is present, followed by interrupt instrumentation. Use the original input even if you ran `transform` first. |
+| `abi` | The continuation ABI revision, export names, modes and record layout used by the runtime. |
+
+For a pthread command, add `--profile supervised-thread` to `process` so
+Waffle can supervise atomic waits. The default profile is `ordinary`.
+
+## Where the passes run
+
+[`crates/wafflify`](../../crates/wafflify/src/lib.rs) contains the shared
+`no_std` Rust implementation. Admission checks the module and bounds the
+analysis. For a continuation build the transform follows calls back from
+the suspend import. It rewrites those callers to save live state and emits
+rewind copies that restore frames in the child. It replaces the intrinsic
+with a generated leaf, wraps `_start` and validates the output. Interrupt
+instrumentation inserts checkpoints so compute loops can respond to signals.
+
+[`wafflify-cli`](../../crates/wafflify-cli/src/main.rs) handles native file
+I/O and JSON reports. [`wafflify-wasm`](../../crates/wafflify-wasm/src/lib.rs)
+runs the same preparation in a private Wasm instance. It owns the input
+and output buffers and returns either a receipt or a diagnostic. Build it
+with `cargo build --manifest-path crates/Cargo.toml -p wafflify-wasm --target wasm32-unknown-unknown`.
+The native CLI stays out of the runtime package. See [ADR 009](../adr/009-rust-for-wasm-tooling.md).
+
+## Inspect large functions
+
+The [transform thresholds](../../crates/wafflify/src/transform.rs) measure
+encoded function bodies, including local declarations and instructions.
+They account for instrumentation when running `process`.
+
+- For V8's 500-byte inlining threshold, Wafflify can share one save
+  epilogue across capture sites if that form is smaller and fits the limit.
+- JavaScriptCore's optimizing tier has a 100,000-byte cutoff. Above 96,000
+  bytes Wafflify splits a rewind copy into restore and resume code.
+  It also moves runs of large normal and resume bodies into separate
+  functions and splits large restore prologues.
+
+For experiments, use `--compact-captures-up-to`, `--split-copies-above` or
+`--outline-above` with byte counts. Inspect `cutoffBreaches` before using
+`--allow-over-cutoff` to examine a refused output. Receipt generation
+requires the production thresholds, interval, policy and transform settings.
+
+## Ship the receipt with the program
+
+Revision 5 receipts record `source` and `output` byte counts and SHA-256
+digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
+and `functions` runs mapping output indices to source indices. The receipt
+revision and the continuation ABI revision are separate numbers.
+
+Use `prepared` in a program descriptor or supply trusted `preparedReceipts`
+for [filesystem executables](../guides/configure-program-loading.md#run-an-executable-file).
+Any change to the output bytes invalidates their match. Run optimizers
+before preparation. On a revision mismatch, rebuild from the original
+module. The [receipt parser](../../packages/waffle/core/wasi/prepared-receipt.ts)
+rejects malformed records and other revisions. See
+[prepared programs](../host-abi.md#prepared-programs) for loader checks.

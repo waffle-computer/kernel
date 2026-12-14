@@ -1,7 +1,7 @@
 # Release status
 
 On 2026-12-14, the npm packages and the source tree had different host
-interfaces. The version in a workspace manifest alone cannot identify a build.
+interfaces. Use the [version matrix](reference/compatibility.md) to match a program release and sysroot to a runtime.
 
 | Component | Published on npm | Source on `main` at [0b055c5a3](https://github.com/waffle-computer/kernel/commit/0b055c5a3) |
 | --- | --- | --- |

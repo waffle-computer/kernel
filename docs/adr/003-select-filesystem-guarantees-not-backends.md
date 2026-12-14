@@ -1,6 +1,7 @@
 # 003. Select filesystem guarantees, not storage backends
 
-Status: superseded by the VFS kernel cutover and the OPFS-only storage cutover
+Status: superseded by [ADR 011](011-opfs-workspaces.md)
+
 Date: 2026-10-18
 
 The VFS kernel replaced this design, and the OPFS-only storage cutover narrowed persistent browser

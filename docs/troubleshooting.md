@@ -90,7 +90,7 @@ known good [archive](storage.md#archives) into a separate workspace.
 
 ## A host directory mount fails
 
-Check the [Linux requirements](getting-started.md#mount-a-directory-on-linux).
+Check the [Linux requirements](guides/node-host.md#read-a-linux-directory).
 `ENOTSUP` can mean the wrong platform or worker. Use an absolute host path
 and mount below the guest root. `EBUSY` can mean a previous mount still has
 open references. Close them before attaching a different directory. Place
