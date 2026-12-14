@@ -1,3 +1,4 @@
+import { RING_EPOCH_AT } from "../proc/pipe/ring.js"
 import { expect, test } from "bun:test"
 import * as production from "../proc/pipes.js"
 import { PipeRealm } from "./fixtures/pipe-interleave.ts"
@@ -162,7 +163,7 @@ test("a write refused at a cell's hold limit leaves its ring section", () => {
   const restore = saturate(registry, published & 0xffff, 8)
   expect(() => writer.tryWrite([new Uint8Array([1])])).toThrow(RangeError)
   restore()
-  expect(Atomics.load(new Int32Array(handle.buffer, ring + 36, 1), 0) & 0xff).toBe(0)
+  expect(Atomics.load(new BigInt64Array(handle.buffer, ring + RING_EPOCH_AT, 1), 0)).toBe(0n)
   expect(writer.tryWrite([new Uint8Array([1])])).toBe(1)
   expect(reader.tryRead([new Uint8Array(1)])).toBe(1)
   pipe.dispose()

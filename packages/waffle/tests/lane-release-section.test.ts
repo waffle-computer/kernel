@@ -155,7 +155,7 @@ function launchedLane(
     new BigInt64Array(1),
     claim,
     outcomeWord(),
-    { recoverReservations() {} },
+    { recoverReservations() {}, acknowledgeWorkerStopped() {} },
     options,
   )
   const pool = new ReadyWorkerPool()

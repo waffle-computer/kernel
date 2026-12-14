@@ -1,5 +1,10 @@
+import { startWorkerLifetime } from "../core/worker-exit-lock.js"
+import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { killPipeWorker, type HeldPipeRequest } from "./fixtures/pipe-stop.js"
 import {
   PipeController,
+  PipeState,
+  pipeSharedPagesInUse,
   PipeErrno,
   PipePublicationRegistry,
   attachPipeEndpoint,
@@ -56,4 +61,59 @@ export function browserPipeRegistryReuse(): void {
   check(clone.cellsInUse === 0, "the last hold returned the cell")
   registry.collectProcess(1)
   registry.collectProcess(2)
+}
+
+/** The validity check runs after mapping and copying the pages and before the publication CAS. */
+export async function holdPipeWrite({
+  lifetime,
+  handle,
+  size,
+  gate,
+}: HeldPipeRequest): Promise<void> {
+  await startWorkerLifetime(lifetime, (message) => globalThis.postMessage(message))
+  const state = new PipeState(handle)
+  const ring = state.writers[handle.slot]!
+  const pause = () => {
+    globalThis.postMessage("paused")
+    Atomics.wait(gate, 0, 0)
+    return false
+  }
+  ring.write(
+    [new Uint8Array(size)],
+    pause,
+    state.sequence,
+    handle.incarnation,
+    state.reservationOwner,
+  )
+  throw new Error("Writer returned before termination")
+}
+
+export async function browserPipeStop(): Promise<void> {
+  const registry = new PipePublicationRegistry({ processCapacity: 4, cellsPerProcess: 4 })
+  for (const pid of [1, 2, 3]) registry.registerProcess(pid)
+  const pipe = new PipeController({ registry, maxWriters: 1, relay: "manual" })
+  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const reader = pipe.retain(1, "read")
+  const writer = pipe.retain(2, "write")
+  pipes.attach(reader.handle())
+  try {
+    const pause = () => {
+      check(writer.tryWrite([Uint8Array.of(1)]) === -PipeErrno.AGAIN, "second producer entered")
+      check(!writer.readiness().writable, "busy ring reported writable")
+      registry.revoke(writer.pid)
+      check(pipeSharedPagesInUse(reader.handle()).bytes > 0, "revocation freed a live copy")
+    }
+    await killPipeWorker(pipes, writer, pause, "/process-client.js")
+    const pages = pipeSharedPagesInUse(reader.handle())
+    check(!pages.bytes && !pages.records, "physical exit left mapped pages")
+    const next = pipe.retain(3, "write")
+    const output = new Uint8Array(1)
+    check(next.tryWrite([Uint8Array.of(42)]) === 1, "replacement could not write")
+    next.close()
+    check(reader.tryRead([output]) === 1 && output[0] === 42, "wrong replacement bytes")
+    check(reader.tryRead([output]) === 0, "expected EOF after replacement")
+  } finally {
+    pipes.dispose()
+    pipe.dispose()
+  }
 }

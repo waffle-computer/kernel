@@ -47,6 +47,8 @@ export interface WorkerImageOptions {
   readonly releasesLost?: () => void
 }
 
+type ImagePipes = Pick<WorkerPipeBroker, "recoverReservations" | "acknowledgeWorkerStopped">
+
 interface ImageMessages {
   message(data: RuntimeWorkerMessage): void
   error(event: ErrorEvent): void
@@ -78,6 +80,13 @@ function createCloseHandlers(
     detach: () => {
       ref.deref()?.removeEventListener?.("close", onClose)
     },
+  }
+}
+
+// Keep the asynchronous termination frame (and its strong broker reference) out of the closure.
+function pipeExitHandler(brokerRef: WeakRef<ImagePipes>, owner: number) {
+  return (proven: boolean) => {
+    if (proven) brokerRef.deref()?.acknowledgeWorkerStopped(owner)
   }
 }
 
@@ -259,7 +268,7 @@ export class WorkerImage {
   #memory?: BigInt64Array
   #claim?: Int32Array<SharedArrayBuffer>
   #outcome?: OutcomeWord
-  #pipes?: Pick<WorkerPipeBroker, "recoverReservations">
+  #pipes?: ImagePipes
   #worker?: Worker
   #launched?: LaunchedTicket
   #guestEnded = false
@@ -283,7 +292,7 @@ export class WorkerImage {
     memory: BigInt64Array,
     claim: Int32Array<SharedArrayBuffer>,
     outcome: OutcomeWord | undefined,
-    pipes: Pick<WorkerPipeBroker, "recoverReservations">,
+    pipes: ImagePipes,
     options: WorkerImageOptions = {},
   ) {
     this.#stopUnwindMs = options.stopUnwindMs ?? DEFAULT_STOP_UNWIND_MS
@@ -506,6 +515,8 @@ export class WorkerImage {
     if (releasesClaimed(claim)) this.#releasesLost?.()
     if (!this.#posted && this.#preloaded) this.#exit.expectIdleExit(this.#stopped)
     else this.#exit.expectExit(this.#posted, this.#grouped, this.#stopped)
+    if (this.#posted && this.#reservationOwner > 0)
+      this.#exit.whenExited(pipeExitHandler(new WeakRef(pipes), this.#reservationOwner))
     this.clearLiveState()
   }
 

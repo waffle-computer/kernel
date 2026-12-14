@@ -450,6 +450,11 @@ export class WorkerPipeBroker {
     if (owner === 0) return
     for (const { controller } of this.controllers.values()) controller.recoverReservations(owner)
   }
+  acknowledgeWorkerStopped(deadImageId: number): void {
+    if (!deadImageId) return
+    for (const { controller } of this.controllers.values())
+      controller.acknowledgeWorkerStopped(deadImageId)
+  }
   private retire(id: string, controller: PipeController): void {
     // EOF is not terminal: readers may still drain committed bytes, and inherited child
     // endpoints outlive their creator. Only the shared all-references-closed state retires.

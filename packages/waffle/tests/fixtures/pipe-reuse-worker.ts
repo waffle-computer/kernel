@@ -35,6 +35,7 @@ self.onmessage = async ({
   operation: "pause" | "read" | "hold" | "reclaim" | "promote"
   /** For "hold": the pause point to stop at, holding whatever the operation holds there. */
   point?: string
+  size?: number
 }>) => {
   const { pipes, atomics: A, hooks } = await isolated
   if (data.operation === "promote") {
@@ -62,7 +63,7 @@ self.onmessage = async ({
       self.postMessage("paused")
       Atomics.wait(data.gate, 0, 0)
     }
-    const bytes = new Uint8Array([66])
+    const bytes = new Uint8Array(data.size ?? 1).fill(66)
     self.postMessage(
       data.handle.mode === "write" ? endpoint.tryWrite([bytes]) : endpoint.tryRead([bytes]),
     )
@@ -80,10 +81,11 @@ self.onmessage = async ({
     self.postMessage(count)
     return
   }
+  const published = pipes.pipeRingOffset(data.handle) + 8
   const cas = A.compareExchange
   let paused = false
   A.compareExchange = ((array: BigInt64Array, index: number, old: bigint, next: bigint) => {
-    if (!paused && array instanceof BigInt64Array && (old & (1n << 32n)) === 0n) {
+    if (!paused && array.buffer === data.handle.buffer && array.byteOffset === published) {
       paused = true
       self.postMessage("paused")
       Atomics.wait(data.gate, 0, 0)

@@ -38,15 +38,50 @@ import { CELL_INDEX, CELL_TAG_SHIFT, CellWord, type PipePublicationRegistry } fr
 export const HEADER = 48
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 4
+const PIPE_LAYOUT_VERSION = 5
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
-export const RING_HEADER = 48
-export const SECTION_MASK = 0xff
+export const RING_HEADER = 56
+export const RING_EPOCH_AT = 48
+// A single CAS fences both the incarnation and the image whose sections can be recovered.
+// Low half: anonymous sections, contention, producer, incarnation and pending sweep.
+export const OTHER_SECTION_MASK = 0x3f
+export const EPOCH_CONTENDED = 0x40
+export const EPOCH_WRITING = 0x80
 export const INCARNATION_SHIFT = 8
-export const LAST_INCARNATION = 0x7fffff
-/** The ring header word holding a home slot's incarnation, above its section bits. */
-export const RING_EPOCH_AT = 36
+const INCARNATION_MASK = 0x7fffff
+export const LAST_INCARNATION = INCARNATION_MASK
+export const EPOCH_NEEDS_SWEEP = 0x80000000
+// High half: bootstrap image id, its section count and ownership of the producer bit.
+const EPOCH_OWNER_MASK = 0x0fffffff
+const EPOCH_OWNER_COUNT_SHIFT = 28
+const EPOCH_OWNER_COUNT_MASK = 0x7
+const OWNER_SECTION = 1 << EPOCH_OWNER_COUNT_SHIFT
+const EPOCH_OWNER_WRITING = 0x80000000
+const WRITE_SPINS = 64
+export const Section = objectFreeze({ NONE: 0, OWNER: 1, OTHER: 2, BUSY: 3 } as const)
+export type HeldSection = typeof Section.OWNER | typeof Section.OTHER
+type SectionMode = HeldSection | typeof Section.NONE
+type WriteEnterResult = SectionMode | typeof Section.BUSY
+
+export function incarnationOf(lo: number): number {
+  return (lo >>> INCARNATION_SHIFT) & INCARNATION_MASK
+}
+export function activeSections(lo: number, hi: number): boolean {
+  return (lo & (OTHER_SECTION_MASK | EPOCH_WRITING)) !== 0 || hi !== 0
+}
+function addSection(lo: number, hi: number, owner: number, writing: boolean): bigint {
+  if (writing) lo |= EPOCH_WRITING
+  if (!owner) {
+    if ((lo & OTHER_SECTION_MASK) === OTHER_SECTION_MASK)
+      throw new RangeError("pipe slot active section limit reached")
+    return pack(lo + 1, hi)
+  }
+  if (((hi >>> EPOCH_OWNER_COUNT_SHIFT) & EPOCH_OWNER_COUNT_MASK) === EPOCH_OWNER_COUNT_MASK)
+    throw new RangeError("pipe image active section limit reached")
+  if (writing) hi |= EPOCH_OWNER_WRITING
+  return pack(lo, (hi + OWNER_SECTION) | owner)
+}
 export const RECLAIMING = -0x80000000
 const HOST_RESERVATION = -1
 const ABANDONED_RESERVATION = -1n
@@ -550,9 +585,6 @@ export interface PipeRecord {
   remaining: number
 }
 
-/** Single producer and one leased consumer. In relay mode only the supervisor consumes source
- * rings; workers consume their own delivery ring. No guest owns a lock another guest needs.
- */
 /** Which endpoint of a ring a process binds: its publisher or its consumer. */
 export const RingBindKind = objectFreeze({ PUBLISHED: "published", CONSUMED: "consumed" } as const)
 export type RingBindKind = (typeof RingBindKind)[keyof typeof RingBindKind]
@@ -571,7 +603,7 @@ export class Ring {
   private consumptionCell?: BigInt64Array
   /** The registry's cell words, for validating loads without a call into the registry. */
   private readonly cellWords?: Int32Array
-  readonly epoch: Int32Array
+  readonly epoch: BigInt64Array
   private readonly reservation: BigInt64Array
   readonly capacity: number
   private readonly recordCapacity: number
@@ -596,7 +628,7 @@ export class Ring {
     this.localConsumed = new BigInt64ArrayConstructor(buffer, offset + 16, 1)
     this.mapping = new Int32ArrayConstructor(buffer, offset + 24, 2)
     this.demand = new Int32ArrayConstructor(buffer, offset + 32, 1)
-    this.epoch = new Int32ArrayConstructor(buffer, offset + RING_EPOCH_AT, 1)
+    this.epoch = new BigInt64ArrayConstructor(buffer, offset + RING_EPOCH_AT, 1)
     this.reservation = new BigInt64ArrayConstructor(buffer, offset + 40, 1)
     this.cellWords = registry?.cellWords
     this.capacity = space.capacity
@@ -642,39 +674,115 @@ export class Ring {
     )
   }
   get incarnation(): number {
-    return atomicsLoad(this.epoch, 0) >>> INCARNATION_SHIFT
+    return incarnationOf(low(atomicsLoad(this.epoch, 0)))
   }
-  enter(incarnation: number): boolean {
+  enter(incarnation: number, imageOwner = 0): SectionMode {
     for (;;) {
       const epoch = atomicsLoad(this.epoch, 0)
-      if (epoch >>> INCARNATION_SHIFT !== incarnation) return false
-      if ((epoch & SECTION_MASK) === SECTION_MASK)
-        throw new RangeError("pipe slot active section limit reached")
-      if (atomicsCompareExchange(this.epoch, 0, epoch, epoch + 1) === epoch) return true
+      const words = splitWord(epoch)
+      const lo = words[LOW]!,
+        hi = words[HIGH]!
+      if (incarnationOf(lo) !== incarnation) return Section.NONE
+      const owner = hi & EPOCH_OWNER_MASK
+      const tracked = imageOwner > 0 && (!owner || owner === imageOwner)
+      const next = addSection(lo, hi, tracked ? imageOwner : 0, false)
+      if (atomicsCompareExchange(this.epoch, 0, epoch, next) === epoch)
+        return tracked ? Section.OWNER : Section.OTHER
     }
   }
-  enterCurrent(): number {
+  enterCurrent(imageOwner = 0): { incarnation: number; mode: HeldSection } {
     for (;;) {
       const incarnation = this.incarnation
-      if (this.enter(incarnation)) return incarnation
+      const mode = this.enter(incarnation, imageOwner)
+      if (mode !== Section.NONE) return { incarnation, mode }
     }
   }
-  leave(): void {
-    atomicsAdd(this.epoch, 0, -1)
+  /** Publish a wake request against the exact lock we saw. A failed CAS must resample it. */
+  private contend(epoch: bigint, lo: number, hi: number): boolean {
+    if (lo & EPOCH_CONTENDED) return true
+    return atomicsCompareExchange(this.epoch, 0, epoch, pack(lo | EPOCH_CONTENDED, hi)) === epoch
+  }
+  enterWrite(incarnation: number, imageOwner = 0): WriteEnterResult {
+    let spins = WRITE_SPINS
+    for (;;) {
+      const epoch = atomicsLoad(this.epoch, 0)
+      const words = splitWord(epoch)
+      const lo = words[LOW]!,
+        hi = words[HIGH]!
+      if (incarnationOf(lo) !== incarnation) return Section.NONE
+      const owner = hi & EPOCH_OWNER_MASK
+      // A tracked writer needs the image tag even if the other image is only reading.
+      if (lo & EPOCH_WRITING || (imageOwner && owner && owner !== imageOwner)) {
+        if (spins-- > 0 || !this.contend(epoch, lo, hi)) continue
+        return Section.BUSY
+      }
+      const next = addSection(lo, hi, imageOwner, true)
+      if (atomicsCompareExchange(this.epoch, 0, epoch, next) === epoch)
+        return imageOwner ? Section.OWNER : Section.OTHER
+    }
+  }
+  leave(mode: HeldSection): void {
+    this.releaseSection(mode, false)
+  }
+  private leaveWrite(mode: HeldSection): void {
+    this.releaseSection(mode, true)
+  }
+  private releaseSection(mode: HeldSection, writing: boolean): void {
+    for (;;) {
+      const epoch = atomicsLoad(this.epoch, 0)
+      const words = splitWord(epoch)
+      let lo = words[LOW]!,
+        hi = words[HIGH]!
+      if (mode === Section.OTHER) lo--
+      else {
+        hi -= OWNER_SECTION
+        if (writing) hi &= ~EPOCH_OWNER_WRITING
+        if (!((hi >>> EPOCH_OWNER_COUNT_SHIFT) & EPOCH_OWNER_COUNT_MASK)) hi = 0
+      }
+      if (writing) lo &= ~EPOCH_WRITING
+      const wake = lo & EPOCH_CONTENDED && (writing || (!hi && !(lo & EPOCH_WRITING)))
+      if (wake) lo &= ~EPOCH_CONTENDED
+      if (atomicsCompareExchange(this.epoch, 0, epoch, pack(lo, hi)) !== epoch) continue
+      // A stopped writer's sweep may also have been waiting for the last other section.
+      if (wake || (lo & EPOCH_NEEDS_SWEEP && !activeSections(lo, hi) && this.closed)) this.wake()
+      return
+    }
   }
   advance(incarnation: number): boolean {
-    if (incarnation === LAST_INCARNATION) return false
-    const epoch = incarnation << INCARNATION_SHIFT
-    return atomicsCompareExchange(this.epoch, 0, epoch, epoch + 256) === epoch
+    if (incarnation >= LAST_INCARNATION) return false
+    const epoch = atomicsLoad(this.epoch, 0)
+    const words = splitWord(epoch)
+    const lo = words[LOW]!
+    if (incarnationOf(lo) !== incarnation || activeSections(lo, words[HIGH]!)) return false
+    const next = pack((incarnation + 1) << INCARNATION_SHIFT, 0)
+    return atomicsCompareExchange(this.epoch, 0, epoch, next) === epoch
   }
-  beginReservation(owner: number, pid: number): bigint | undefined {
+  /** Only the broker can prove that this exact image will never resume its copy. */
+  clearStoppedOwner(deadImageId: number, isWriter: boolean): boolean {
+    if (!deadImageId) return false
+    for (;;) {
+      const epoch = atomicsLoad(this.epoch, 0)
+      const words = splitWord(epoch)
+      const hi = words[HIGH]!
+      if ((hi & EPOCH_OWNER_MASK) !== deadImageId) return false
+      let lo = words[LOW]!
+      if (hi & EPOCH_OWNER_WRITING) lo &= ~EPOCH_WRITING
+      if (!(lo & EPOCH_WRITING)) lo &= ~EPOCH_CONTENDED
+      if (isWriter) lo |= EPOCH_NEEDS_SWEEP
+      if (atomicsCompareExchange(this.epoch, 0, epoch, pack(lo, 0)) === epoch) return true
+    }
+  }
+  beginReservation(owner: number, pid: number, sweeping = false): bigint | undefined {
     const reservation = pack(pid, owner || HOST_RESERVATION)
     const previous = atomicsCompareExchange(this.reservation, 0, NO_RESERVATION, reservation)
     if (previous === NO_RESERVATION) return reservation
-    if (low(previous) === pid) throw new Error("pipe process reservation is in progress")
+    // Duplicate admission must not try a second slot. A sweep only ever retries this slot.
+    if (!sweeping && low(previous) === pid)
+      throw new Error("pipe process reservation is in progress")
   }
   releaseReservation(reservation: bigint): void {
     atomicsCompareExchange(this.reservation, 0, reservation, NO_RESERVATION)
+    if (low(atomicsLoad(this.epoch, 0)) & EPOCH_NEEDS_SWEEP) this.wake()
   }
   get abandoned(): boolean {
     return atomicsLoad(this.reservation, 0) === ABANDONED_RESERVATION
@@ -829,6 +937,12 @@ export class Ring {
     return Math.min(this.capacity, distance(this.load(0), consumed))
   }
   get writable(): boolean {
+    for (;;) {
+      const epoch = atomicsLoad(this.epoch, 0)
+      const lo = low(epoch)
+      if (!(lo & EPOCH_WRITING)) break
+      if (this.contend(epoch, lo, high(epoch))) return false
+    }
     const consumed = this.load(1),
       published = this.load(0)
     const position = low(published),
@@ -905,20 +1019,25 @@ export class Ring {
   write(
     chunks: readonly Uint8Array[],
     valid: () => boolean,
-    ticket: bigint,
+    ticket: bigint | BigInt64Array,
     incarnation: number,
+    imageOwner = 0,
     atomic = true,
   ): number {
-    if (!this.enter(incarnation)) return -PipeErrno.BADF
+    const mode = this.enterWrite(incarnation, imageOwner)
+    if (mode === Section.NONE) return -PipeErrno.BADF
+    if (mode === Section.BUSY) return -PipeErrno.AGAIN
     // Hold the published cell from its load to the publishing CAS. A refused hold (the cell
     // is at its hold limit) still leaves the section.
     let mapped = 0
     try {
       mapped = this.hold(0)
+      // Issue a source ticket only after ordering this PID's producers. Deliveries keep theirs.
+      if (typeof ticket !== "bigint") ticket = atomicsAdd(ticket, 0, 1n) + 1n
       return this.writeEntered(chunks, valid, ticket, atomic, this.cursor(0, mapped))
     } finally {
       this.drop(mapped)
-      this.leave()
+      this.leaveWrite(mode)
     }
   }
   private writeEntered(
@@ -1025,11 +1144,11 @@ export class Ring {
     }
     return true
   }
-  read(chunks: readonly Uint8Array[], supervisor = false): number {
+  read(chunks: readonly Uint8Array[], supervisor = false, expectedRecord?: number): number {
     // Hold the consumed cell from its load to the consuming CAS.
     const mapped = this.hold(1)
     try {
-      return this.readHeld(chunks, supervisor, this.cursor(1, mapped))
+      return this.readHeld(chunks, supervisor, this.cursor(1, mapped), expectedRecord)
     } finally {
       this.drop(mapped)
     }
@@ -1038,6 +1157,7 @@ export class Ring {
     chunks: readonly Uint8Array[],
     supervisor: boolean,
     consumption: BigInt64Array,
+    expectedRecord?: number,
   ): number {
     const consumed = atomicsLoad(consumption, 0)
     const consumedWords = splitWord(consumed)
@@ -1045,6 +1165,7 @@ export class Ring {
       flags = consumedWords[HIGH]!
     if (!supervisor && flags & 1) return -PipeErrno.AGAIN
     const record = (flags >>> 2) & RECORD_MASK
+    if (expectedRecord !== undefined && record !== expectedRecord) return -PipeErrno.AGAIN
     const publishedWords = splitWord(this.load(0))
     const written = publishedWords[LOW]!,
       writtenFlags = publishedWords[HIGH]!

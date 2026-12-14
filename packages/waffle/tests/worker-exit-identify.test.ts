@@ -80,7 +80,7 @@ function coldSibling() {
     new BigInt64Array(1),
     new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)),
     outcomeWord(),
-    { recoverReservations() {} },
+    { recoverReservations() {}, acknowledgeWorkerStopped() {} },
   )
   const { observer } = image.detachExitObserver()
   if (!(observer instanceof WorkerExitObserver)) throw new Error("Missing image observer")

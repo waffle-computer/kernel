@@ -1,3 +1,6 @@
+import { WorkerPipeBroker } from "../proc/worker-pipes.js"
+import { killPipeWorker } from "./fixtures/pipe-stop.js"
+import { EPOCH_WRITING, RING_EPOCH_AT } from "../proc/pipe/ring.js"
 import { afterEach, expect, test } from "bun:test"
 import { isolatedPipes } from "./fixtures/pipes-intrinsics.ts"
 import type { PipeEndpointHandle } from "../proc/pipes.js"
@@ -11,7 +14,7 @@ function words(handle: PipeEndpointHandle) {
   return {
     owner: new Int32Array(handle.buffer, offset, 1),
     refs: new Int32Array(handle.buffer, offset + 4, 1),
-    epoch: new Int32Array(handle.buffer, offset + 36, 1),
+    epoch: new BigInt64Array(handle.buffer, offset + RING_EPOCH_AT, 1),
     published: new BigInt64Array(handle.buffer, offset + 8, 1),
     consumed: new BigInt64Array(handle.buffer, offset + 16, 1),
   }
@@ -45,15 +48,20 @@ for (const phase of ["payload", "published"] as const) {
     let paused = false
     function pause() {
       paused = true
-      expect(Atomics.load(state.epoch, 0)).toBe(256 + 2)
+      expect(Atomics.load(state.epoch, 0)).toBe(BigInt(256 | EPOCH_WRITING | 2))
       pipe.revoke(2)
       expect(Atomics.load(state.owner, 0)).toBe(2)
       expect(Atomics.load(state.refs, 0)).toBe(-1)
       expect(() => pipe.retain(4, "read")).toThrow("busy")
-      expect(Atomics.load(state.epoch, 0)).toBe(256 + 2)
+      expect(Atomics.load(state.epoch, 0)).toBe(BigInt(256 | EPOCH_WRITING | 2))
     }
     hooks.typedArrayCopy = (target, offset, view, begin, end) => {
-      if (phase === "payload" && !paused && Atomics.load(state.epoch, 0) === 258) pause()
+      if (
+        phase === "payload" &&
+        !paused &&
+        Atomics.load(state.epoch, 0) === BigInt(256 | EPOCH_WRITING | 2)
+      )
+        pause()
       copy(target, offset, view, begin, end)
     }
     A.compareExchange = ((array: BigInt64Array, index: number, old: bigint, next: bigint) => {
@@ -69,7 +77,7 @@ for (const phase of ["payload", "published"] as const) {
       hooks.typedArrayCopy = copy
     }
     expect(paused).toBe(true)
-    expect(Atomics.load(state.epoch, 0)).toBe(256)
+    expect(Atomics.load(state.epoch, 0)).toBe(256n)
     // pumpRelay's next bounded step recovers a dead committed delivery before returning.
     expect(Atomics.load(state.published, 0) & 0xffffffffn).toBe(phase === "payload" ? 0n : 3n)
     const next = pipe.retain(4, "read")
@@ -78,7 +86,7 @@ for (const phase of ["payload", "published"] as const) {
     expect(stale.tryRead([new Uint8Array(8)])).toBe(-PipeErrno.BADF)
     expect(Atomics.load(state.owner, 0)).toBe(4)
     expect(Atomics.load(state.refs, 0)).toBe(1)
-    expect(Atomics.load(state.epoch, 0)).toBe(512)
+    expect(Atomics.load(state.epoch, 0)).toBe(512n)
     const output = new Uint8Array(8)
     expect(next.tryRead([output])).toBe(-PipeErrno.AGAIN)
     pipe.pumpRelay()
@@ -98,12 +106,12 @@ test("undrained dead reader stays unavailable until relay recovery consumes its 
   pipe.pumpRelay()
   reader.close()
   const state = words(reader.handle())
-  expect(Atomics.load(state.epoch, 0)).toBe(256)
+  expect(Atomics.load(state.epoch, 0)).toBe(256n)
   expect(() => pipe.retain(4, "read")).toThrow("unread")
   expect(Atomics.load(state.owner, 0)).toBe(2)
   pipe.pumpRelay()
   const next = pipe.retain(4, "read")
-  expect(Atomics.load(state.epoch, 0)).toBe(512)
+  expect(Atomics.load(state.epoch, 0)).toBe(512n)
   expect(next.tryRead([new Uint8Array(8)])).toBe(-PipeErrno.AGAIN)
   pipe.pumpRelay()
   const output = new Uint8Array(8)
@@ -127,7 +135,7 @@ test("single reader reclaim switches to relay before publishing its replacement"
     if (sameWord(array, state.owner) && value === 2) {
       observed = true
       expect(pipe.mode).toBe("relay")
-      expect(Atomics.load(state.epoch, 0)).toBe(256)
+      expect(Atomics.load(state.epoch, 0)).toBe(256n)
       expect(Atomics.load(state.refs, 0)).toBe(1)
     }
     return store(array, index, value)
@@ -159,7 +167,7 @@ test("a relay-mode read holds its incarnation through consumption and demand", (
     if (!paused && view.buffer === reader.handle().buffer) {
       paused = true
       reader.close()
-      expect(Atomics.load(state.epoch, 0)).toBe(257)
+      expect(Atomics.load(state.epoch, 0)).toBe(257n)
       expect(() => pipe.retain(4, "read")).toThrow("busy")
       expect(Atomics.load(state.consumed, 0) & STOP).toBe(STOP)
     }
@@ -171,10 +179,10 @@ test("a relay-mode read holds its incarnation through consumption and demand", (
     hooks.typedArrayCopy = copy
   }
   expect(paused).toBe(true)
-  expect(Atomics.load(state.epoch, 0)).toBe(256)
+  expect(Atomics.load(state.epoch, 0)).toBe(256n)
   pipe.pumpRelay()
   const next = pipe.retain(4, "read")
-  expect(Atomics.load(state.epoch, 0)).toBe(512)
+  expect(Atomics.load(state.epoch, 0)).toBe(512n)
   expect(next.tryRead([new Uint8Array(1)])).toBe(-PipeErrno.AGAIN)
   pipe.pumpRelay()
   const output = new Uint8Array(1)
@@ -192,7 +200,7 @@ for (const rollback of [false, true]) {
     let observed = 0
     let settled = false
     A.compareExchange = ((view: Int32Array, index: number, old: number, next: number) => {
-      if (rollback && sameWord(view, epoch) && hangup) return old + 1
+      if (rollback && sameWord(view, epoch) && hangup) return BigInt(old) + 1n
       const previous = cas(view, index, old, next)
       if (sameWord(view, owner) && next === -0x80000000 && previous === old) {
         expect(writer.tryWrite([new Uint8Array([7])])).toBe(-PipeErrno.AGAIN)
@@ -225,3 +233,35 @@ for (const rollback of [false, true]) {
     expect(writer.tryWrite([new Uint8Array([7])])).toBe(-PipeErrno.PIPE)
   })
 }
+
+test("a proven reader stop preserves its undrained delivery until relay recovery", async () => {
+  const { pipe, reader, writer } = singleReader()
+  const pipes = new WorkerPipeBroker({ relay: "manual" })
+  const handle = reader.handle()
+  pipes.attach(handle)
+  const state = words(handle)
+  const payload = Uint8Array.of(17, 23, 42)
+  const output = new Uint8Array(payload.length)
+  try {
+    expect(writer.tryWrite([payload])).toBe(payload.length)
+    expect(reader.tryRead([output])).toBe(-PipeErrno.AGAIN)
+    pipe.pumpRelay()
+    await killPipeWorker(pipes, reader, () => {
+      pipe.revoke(reader.pid)
+      expect(Atomics.load(state.epoch, 0)).not.toBe(256n)
+    })
+    expect(Atomics.load(state.epoch, 0)).toBe(256n)
+    expect(() => pipe.retain(4, "read")).toThrow("unread")
+    pipe.pumpRelay()
+    const survivor = pipe.retain(4, "read")
+    writer.close()
+    expect(survivor.tryRead([output])).toBe(-PipeErrno.AGAIN)
+    pipe.pumpRelay()
+    expect(survivor.tryRead([output])).toBe(payload.length)
+    expect(output).toEqual(payload)
+    expect(survivor.tryRead([output])).toBe(0)
+    expect(survivor.readiness().hangup).toBe(true)
+  } finally {
+    pipes.dispose()
+  }
+}, 15000)

@@ -1,28 +1,10 @@
 # Browser runtime follow-ups
 
-## Recovering quarantined pipe slots
+## Pipe page accounting during Worker exit
 
-If a Worker dies inside an active section, quarantine its ring. Each abandoned
-section can cost one of 16 default slots per direction. A timeout or logical
-revocation cannot prove that the Worker stopped.
-
-Reproduce with `bun test packages/waffle/tests/pipe-reuse-worker.test.ts --test-name-pattern
-'physically paused Bun Worker death'`. A real Bun Worker pauses in its publication CAS, the
-host revokes and terminates it without releasing the gate, and the raw epoch remains at one
-active section. The other slot continues to reclaim. The test owns Worker termination and
-controller disposal in `finally`.
-
-Recovery needs a trusted, exact native-stop acknowledgement associated with that slot's
-incarnation, plus proof that no admitted native copy can still finish. Browser `terminate()`
-and registry collection do not provide that proof. Add delayed-copy, stale acknowledgement,
-replaced incarnation and physical-death controls before clearing any abandoned count. Keep
-finite quarantine if no platform-independent proof is available.
-
-A quarantined writer slot now also keeps the pages its interrupted write mapped: at most 16
-shared payload pages (writers leave the pool's last two to deliveries) and one record page.
-Its two reserved pages, and every other writer's, are untouched, so the pipe keeps working
-with less burst room. Those pages lie ahead of the slot's published cursor, where only a fenced
-sweep may free them. Run `Ring.sweep(true)` only with that proof.
+A Worker can stop between a PagePool admission or claim and the page map store,
+or between clearing an entry and returning the page with `give`. Track these
+debits so recovery can return pages even when no map entry identifies them.
 
 ## Small pipe writes
 

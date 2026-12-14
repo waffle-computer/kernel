@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
-import { pipeSpace, Ring } from "../proc/pipe/ring.js"
+import {
+  pipeSpace,
+  Ring,
+  RING_EPOCH_AT,
+  EPOCH_NEEDS_SWEEP,
+  EPOCH_WRITING,
+  OTHER_SECTION_MASK,
+} from "../proc/pipe/ring.js"
+import { pack } from "../proc/pipe/cursor-word.js"
 import { isolatedPipes } from "./fixtures/pipes-intrinsics.ts"
 import type { PipeEndpointHandle } from "../proc/pipes.js"
 
@@ -23,14 +31,14 @@ function words(handle: PipeEndpointHandle) {
     refs: new Int32Array(handle.buffer, offset + 4, 1),
     published: new BigInt64Array(handle.buffer, offset + 8, 1),
     consumed: new BigInt64Array(handle.buffer, offset + 16, 1),
-    epoch: new Int32Array(handle.buffer, offset + 36, 1),
+    epoch: new BigInt64Array(handle.buffer, offset + RING_EPOCH_AT, 1),
   }
 }
 function fence(handle: PipeEndpointHandle, owner: number, refs: number, epoch: number) {
   const view = words(handle)
   expect(Atomics.load(view.owner, 0)).toBe(owner)
   expect(Atomics.load(view.refs, 0)).toBe(refs)
-  expect(Atomics.load(view.epoch, 0)).toBe(epoch)
+  expect(Atomics.load(view.epoch, 0)).toBe(BigInt(epoch))
 }
 function sameWord(a: ArrayBufferView, b: ArrayBufferView) {
   return a.buffer === b.buffer && a.byteOffset === b.byteOffset
@@ -71,7 +79,7 @@ for (const action of ["close", "revoke"] as const) {
         paused = true
         if (action === "close") writer.close()
         else pipe.revoke(2)
-        fence(handle, 2, action === "close" ? 0 : -1, 1)
+        fence(handle, 2, action === "close" ? 0 : -1, EPOCH_WRITING | 1)
         expect(() => pipe.retain(3, "write")).toThrow("busy")
       }
       copy(target, offset, view, begin, end)
@@ -101,9 +109,9 @@ for (const phase of ["before-revoke", "after-revoke"] as const) {
     A.compareExchange = ((array: BigInt64Array, index: number, old: bigint, next: bigint) => {
       if (!paused && sameWord(array, state.published)) {
         paused = true
-        if (phase === "before-revoke") fence(handle, 2, 1, 1)
+        if (phase === "before-revoke") fence(handle, 2, 1, EPOCH_WRITING | 1)
         pipe.revoke(2)
-        fence(handle, 2, -1, 1)
+        fence(handle, 2, -1, EPOCH_WRITING | 1)
         expect(() => pipe.retain(3, "write")).toThrow("busy")
       }
       return cas(array, index, old, next)
@@ -213,7 +221,7 @@ for (const phase of ["reopen", "reservation", "admission", "references", "publis
       observed = true
       parent.close()
       expect(reader.tryRead([new Uint8Array(1)])).toBe(-PipeErrno.AGAIN)
-      expect(Atomics.load(state.epoch, 0)).toBe(256)
+      expect(Atomics.load(state.epoch, 0)).toBe(256n)
     }
     A.store = ((array: Int32Array | BigInt64Array, index: number, value: never) => {
       const result = store(array as Int32Array, index, value)
@@ -280,7 +288,11 @@ test("concurrent writer limit leaves all occupied words unchanged", () => {
   for (let pid = 3; pid < 18; pid++) live.push(pipe.retain(pid, "write"))
   const before = live.map((endpoint) => {
     const state = words(endpoint.handle())
-    return [Atomics.load(state.owner, 0), Atomics.load(state.refs, 0), Atomics.load(state.epoch, 0)]
+    return [
+      Atomics.load(state.owner, 0),
+      Atomics.load(state.refs, 0),
+      Number(Atomics.load(state.epoch, 0)),
+    ]
   })
   expect(() => pipe.retain(18, "write")).toThrow("16 slots")
   for (const [index, endpoint] of live.entries())
@@ -340,12 +352,12 @@ test("append reclaim clears an abandoned consumed record pin without resetting c
 test("incarnations never wrap, and active section overflow is explicit", () => {
   const { pipe, writer } = fixture()
   const state = words(writer.handle())
-  Atomics.store(state.epoch, 0, 255)
+  Atomics.store(state.epoch, 0, BigInt(OTHER_SECTION_MASK))
   expect(() => writer.tryWrite([byte])).toThrow("active section limit")
-  expect(Atomics.load(state.epoch, 0)).toBe(255)
-  Atomics.store(state.epoch, 0, 0)
+  expect(Atomics.load(state.epoch, 0)).toBe(BigInt(OTHER_SECTION_MASK))
+  Atomics.store(state.epoch, 0, 0n)
   writer.close()
-  Atomics.store(state.epoch, 0, 0x7fffff00)
+  Atomics.store(state.epoch, 0, 0x7fffff00n)
   expect(() => pipe.retain(3, "write")).toThrow("incarnation-exhausted")
   fence(writer.handle(), 2, 0, 0x7fffff00)
 })
@@ -465,7 +477,7 @@ test("pid revocation holds its section through owner observation and mutation", 
   let paused = false
   A.load = ((array: Int32Array, index: number) => {
     const value = load(array, index)
-    if (!paused && sameWord(array, state.owner) && Atomics.load(state.epoch, 0) === 1) {
+    if (!paused && sameWord(array, state.owner) && Atomics.load(state.epoch, 0) === 1n) {
       paused = true
       writer.close()
       fence(writer.handle(), 2, 0, 1)
@@ -509,4 +521,54 @@ test("the pre-reopen reservation window retains the existing fresh-slot EOF cont
     A.compareExchange = cas
   }
   expect(observed).toBe(true)
+})
+
+test("stale sweepAbandonedWriter does not advance a reclaimed same-pid incarnation", () => {
+  const { pipe, reader, writer } = fixture(1)
+  const handle = writer.handle()
+  const state = words(handle)
+  const reservation = new BigInt64Array(handle.buffer, pipes.pipeRingOffset(handle) + 40, 1)
+  writer.close()
+  Atomics.store(state.epoch, 0, pack(EPOCH_NEEDS_SWEEP, 0))
+  const cas = A.compareExchange
+  let reclaimed: ReturnType<typeof pipe.retain> | undefined
+  A.compareExchange = ((array: BigInt64Array, index: number, old: bigint, next: bigint) => {
+    if (!reclaimed && sameWord(array, reservation) && old === 0n) {
+      // Before the stale sweep reserves, another writer cycles the slot and pid 2 reclaims it live.
+      A.compareExchange = cas
+      pipe.retain(3, "write").close()
+      reclaimed = pipe.retain(2, "write")
+      expect(reclaimed.incarnation).toBe(2)
+      Atomics.store(state.epoch, 0, pack((2 << 8) | EPOCH_NEEDS_SWEEP, 0))
+    }
+    return cas(array, index, old, next)
+  }) as typeof A.compareExchange
+  try {
+    pipe.pumpRelay()
+  } finally {
+    A.compareExchange = cas
+  }
+  expect(reclaimed).toBeDefined()
+  expect(Atomics.load(state.epoch, 0)).toBe(pack((2 << 8) | EPOCH_NEEDS_SWEEP, 0))
+  expect(reclaimed!.tryWrite([byte])).toBe(1)
+  readByte(reader)
+})
+
+test("acknowledgeWorkerStopped finishes an interrupted last reader release without advancing", () => {
+  const pipe = new PipeController({ maxReaders: 1, capacity: 8, relay: "manual" })
+  controllers.push(pipe)
+  const writer = pipe.retain(1, "write")
+  const reader = pipe.retain(2, "read")
+  const state = words(reader.handle())
+  const deadImageId = 77
+  Atomics.store(state.refs, 0, 0)
+  Atomics.store(state.epoch, 0, pack(0, (1 << 28) | deadImageId))
+  expect(pipe.acknowledgeWorkerStopped(deadImageId)).toBe(true)
+  expect(Atomics.load(state.epoch, 0)).toBe(0n)
+  expect(Atomics.load(state.published, 0) & STOP).toBe(STOP)
+  expect(Atomics.load(state.consumed, 0) & STOP).toBe(STOP)
+  expect(writer.tryWrite([byte])).toBe(-PipeErrno.PIPE)
+  const replacement = pipe.retain(3, "read")
+  expect(replacement.slot).toBe(reader.slot)
+  expect(replacement.incarnation).toBe(1)
 })

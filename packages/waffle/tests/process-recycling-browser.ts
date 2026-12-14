@@ -10,7 +10,12 @@ import {
   type QuietFailureSink,
 } from "./start-failure-quiet-browser.js"
 import { browserFdKindWithoutProcess, browserPipeFilestat } from "./pipe-filestat-browser.js"
-import { browserPipeRegistryReuse } from "./pipe-registry-browser.js"
+import type { HeldPipeRequest } from "./fixtures/pipe-stop.js"
+import {
+  browserPipeRegistryReuse,
+  browserPipeStop,
+  holdPipeWrite,
+} from "./pipe-registry-browser.js"
 import { browserStartupDiagnostic } from "./startup-diagnostic-browser.js"
 import { browserBrokerCellClone, browserStaleCellClone } from "./process-cell-clone-browser.js"
 import { browserRuntimeDiagnostic } from "./child-diagnostic-browser.js"
@@ -177,8 +182,12 @@ export function installProcessTestWorker(): void {
   let client: WorkerProcessClient | undefined
   let captured: ReturnType<typeof workerProcessState> | undefined
   let poisoned: ReturnType<typeof poisonProcessIntrinsics> | undefined
-  globalThis.onmessage = async (event: MessageEvent<Request>) => {
+  globalThis.onmessage = async (event: MessageEvent<Request | HeldPipeRequest>) => {
     const request = event.data
+    if (request.operation === "hold") {
+      await holdPipeWrite(request).catch((error: unknown) => send(String(error)))
+      return
+    }
     try {
       if (request.operation === "init" && client)
         throw new Error("Process fixture initialized twice")
@@ -925,6 +934,11 @@ const cases: BrowserCase[] = quietFailureCases.concat(
       label: "pipe registry: retired pipes return cells through a grown clone",
       standalone: true,
       run: async () => browserPipeRegistryReuse(),
+    },
+    {
+      label: "pipe recovery after a Worker stops before publication",
+      standalone: true,
+      run: browserPipeStop,
     },
     {
       label: "fd_kind: signal-only worker without process transport",
