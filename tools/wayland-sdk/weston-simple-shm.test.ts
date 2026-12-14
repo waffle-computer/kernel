@@ -43,11 +43,14 @@ async function serve(
   const { shm, compositor, shell } = await registry(peer, cursor)
   const window = cursor ? undefined : await configure(peer, compositor!, shell!)
   const port = new VfsReadRectsClient(await runtime.filesystem.createReadRectsPort())
+  function checkPool(pool: Awaited<ReturnType<typeof createPool>>) {
+    if (window) return checkFrames(peer, pool, port, window)
+    return checkCursor(peer, pool, port)
+  }
   try {
     const pool = await createPool(peer, shm)
     try {
-      if (window) await checkFrames(peer, pool, port, window)
-      else await checkCursor(peer, pool, port)
+      await checkPool(pool)
       assert.equal(peer.handles.length, 0)
     } finally {
       await listener.closeReadFileHandle(pool.handle)
@@ -82,10 +85,10 @@ async function run(runtime: Runtime, path: string, expected: string) {
 
 async function testCallbacks(runtime: Runtime, path: string) {
   await run(runtime, path, "")
-  for (const mode of ["mutated", "null"]) {
+  for (const mode of ["mutated", "null", "null-values", "null-slot", "unprepared"]) {
     const { exit } = await runtime.run(path, [mode], { deadlineMs })
-    assert.equal(exit?.kind, ProcessExitKind.SIGNALED)
-    assert.equal(exit.code, Signal.SIGABRT)
+    assert.equal(exit?.kind, ProcessExitKind.SIGNALED, mode)
+    assert.equal(exit.code, Signal.SIGABRT, mode)
   }
 }
 
@@ -118,19 +121,24 @@ async function exercise(name: string, bytes: Uint8Array<ArrayBuffer>) {
   assert.ok(WebAssembly.validate(wafflify(bytes, profile).bytes))
   const runtime = createRuntime()
   const ledger = runtime.sharedMemory
+  const earlier = new Set(ledger.snapshot().sharedGuests.map((backing) => backing.id))
   const path = "/bin/" + name
   try {
     await installPrograms(runtime, [
       defineProgramPackage({ name, programs: [{ path, source: async () => bytes }] }),
     ])
     if (name === command.callbacks) await testCallbacks(runtime, path)
+    else if (name === command.keyboard) await run(runtime, path, "")
     else await testClient(runtime, path, name === command.cursor)
   } finally {
     await runtime.dispose()
   }
   const snapshot = ledger.snapshot()
   assert.equal(snapshot.debtBytes, 0)
-  for (const backing of snapshot.sharedGuests) {
+  const sharedGuests = snapshot.sharedGuests.filter((backing) => !earlier.has(backing.id))
+  assert.ok(sharedGuests.length > 0)
+  for (const backing of sharedGuests) {
+    assert.deepEqual(backing.mappers, { active: 0, retained: 0 })
     assert.equal(backing.fence, "passed")
     assert.deepEqual(backing.aliases, { reserved: 0, transferred: 0, retained: 0 })
   }
@@ -141,6 +149,11 @@ beforeAll(async () => {
   guests = await build()
 }, 300000)
 for (const [index, target] of WASI_TARGETS.entries()) {
+  test(
+    target + " translates shifted keys and composes UTF-8 with static xkbcommon",
+    () => exercise(command.keyboard, guests[index].keyboard),
+    60000,
+  )
   test(
     target + " dispatches all listener arities",
     () => exercise(command.callbacks, guests[index].callbacks),

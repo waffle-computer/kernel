@@ -7,6 +7,7 @@ Licensing model: the Waffle runtime is MIT. Program packages carry their own lic
 | Source                                                                                                                                                   | Class                 | Revision and local change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tools/wayland-sdk/build-include/sys/epoll.h` | Adaptation | [Private epoll declarations](#private-epoll-declarations) for client builds. |
+| `tools/wayland-sdk/` XKB recipe, pkg-config files and keyboard test | Original adapter | [Static keyboard library](#static-keyboard-library) for both WASI targets. |
 | `tools/wayland-sdk/` scanner recipe, listener ABI and tests | Original adapter | Builds the pinned clients and exercises callbacks with a test peer. |
 | `tools/rust-sdk/{std,library}.patch` | Adaptation | [Rust Unix standard library](#rust-unix-standard-library) for Waffle commands. |
 | `tools/rust-sdk/libc.patch` | Adaptation | [Rust libc bindings](#rust-libc-bindings) for the installed Waffle C ABI. |
@@ -108,6 +109,10 @@ Licensing model: the Waffle runtime is MIT. Program packages carry their own lic
 ## Private epoll declarations
 
 The client build takes `EPOLL_CLOEXEC` and the two create declarations from [musl in wasi-libc](https://github.com/waffle-computer/wasi-libc/blob/35a454cc0a3197cac8f56974b337151f0d1dc2bb/libc-top-half/musl/include/sys/epoll.h). Wayland and Weston compile server helpers in the same files as their client helpers. The private header lets the compiler parse those functions. The Wasm linker discards them, and the SDK checks the link map and imports.
+
+## Static keyboard library
+
+The SDK builds [libxkbcommon's core sources](https://github.com/xkbcommon/libxkbcommon/blob/410800e7f09200cdc31dd7416628d71eba807c01/meson.build#L404-L447) unchanged, including the generated `src/xkbcomp/parser.c`. A private `config.h` selects the Waffle sysroot's C library features. The test takes the addresses of the functions listed in [xkbcommon-dl's two binding tables](https://github.com/rust-windowing/xkbcommon-dl/blob/631fcaac6bb5607585527d8e89ddfc26fa8ec285/src/lib.rs#L188-L302) to check static resolution without a dynamic loader.
 
 ## Rust Unix standard library
 

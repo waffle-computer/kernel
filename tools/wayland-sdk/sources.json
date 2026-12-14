@@ -10,5 +10,9 @@
   "weston": {
     "url": "https://gitlab.freedesktop.org/wayland/weston/-/archive/98bca6c281526815dc76e6b6dc1dce3c06ea14a5/weston-98bca6c281526815dc76e6b6dc1dce3c06ea14a5.tar.gz",
     "sha256": "201f5cca349edb89b99f014b9d7f9d9f7d381f3acb66d5be01c9048c1d4d91a5"
+  },
+  "libxkbcommon": {
+    "url": "https://github.com/xkbcommon/libxkbcommon/archive/410800e7f09200cdc31dd7416628d71eba807c01.tar.gz",
+    "sha256": "99a5f39955771444e7e9e55f32c23e43ae62803f807a3550d1d39d91ec0b6141"
   }
 }
