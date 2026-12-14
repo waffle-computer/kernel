@@ -14,6 +14,7 @@ import { processStartRecord } from "../../process-start.js"
 import type { RuntimeWorkerMessage, RuntimeWorkerRequest } from "../../worker/contracts.js"
 import { OutputStream, WorkerMessageType } from "../../worker/message-types.js"
 import { WorkerLifetimeType } from "../../../core/worker-exit-lock.js"
+import { confirmClaimantCrash } from "../retirement/image-completion.js"
 import { claimBootstrapCapabilities } from "../bootstrap-claims.js"
 import type { ProcessFilesystem } from "../contracts.js"
 import type { ProcessOwnerChannel } from "../process-owner.js"
@@ -78,7 +79,7 @@ export interface ThreadLaunchHost {
   enrollOperations(main: RuntimeChild, tid: number): GuestOperationBinding | undefined
   /** A runtime-proc message one of `main`'s thread images sent for its process. */
   processMessage(main: RuntimeChild, record: ThreadImageRecord, data: WorkerProcessMessage): void
-  /** A thread image claimed its process's exit or failure (`EXIT`, `ERROR`, `CLEANUP_ERROR`). */
+  /** A thread image reported its process's exit or failure (`EXIT`, `ERROR`, `CLEANUP_ERROR`). */
   processEnded(main: RuntimeChild, data: ThreadProcessEnd): void
   /** A thread image's Worker failed outside guest code: its process fails. */
   processFailed(main: RuntimeChild, error: unknown): void
@@ -304,6 +305,7 @@ function publishThreadImage(
     socketLane: host.socketLanes.connectionOf(record.socketLane),
     parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
     copyControl: record.threadPark.copyControl,
+    exitClaimant: shared.exitClaimant,
     sharedMemory: record.alias.transfer().memory,
     threaded: true,
     threadEntry: { tid: record.tid, startArg, rooted },
@@ -316,7 +318,9 @@ function publishThreadImage(
     error: (event) => {
       event.preventDefault()
       const error = event.error ?? new Error(event.message)
-      if (!record.entered) {
+      // A Wasm start section can select exit before THREAD_STARTED reaches the page.
+      const claimant = confirmClaimantCrash(main, record.tid)
+      if (!record.entered && !claimant) {
         if (record.stopping) return
         const detail = error instanceof Error ? error.message : String(error)
         host.images.report(new Error(`thread ${record.tid}: ${detail}`))
@@ -536,8 +540,15 @@ function threadAttachment(
   switch (name) {
     case AttachmentName.PARK:
       return parkAttachment(record.threadPark, (view) => host.registerPark(pid, view), true)
-    case AttachmentName.WAIT:
-      return waitAttachment(record.threadPark.sab, () => main.sharedGuest?.memory?.buffer, report)
+    case AttachmentName.WAIT: {
+      const wait = waitAttachment(
+        record.threadPark.sab,
+        () => main.sharedGuest?.memory?.buffer,
+        report,
+      )
+      record.wakeSignalWait = wait.wakeSignal
+      return wait
+    }
     case AttachmentName.SOCKET:
       return socketAttachment(host.socketLanes, () => {
         record.socketLane = host.socketLanes.prepare(

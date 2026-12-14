@@ -1,6 +1,7 @@
 // The one shared memory of a threaded process's epoch: created with its main image, sealed by exit
 // or exec, and retired after the `images` fence once every image's Worker stopped.
 
+import { allocateSharedControl } from "../../../memory/control.js"
 import { FIRST_IMAGE_GENERATION } from "../../../proc/types.js"
 import { sharedMemoryModuleDeclaration } from "../../../memory/declarations.js"
 import { RECHECK_MS } from "../../../core/lifetime.js"
@@ -73,9 +74,13 @@ export function createSharedGuest(
     },
   })
   try {
+    const exitClaimant = declaration.threaded
+      ? new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT))
+      : undefined
     const alias = backing.alias(MAIN_THREAD_ID)
     return {
       threaded: declaration.threaded,
+      exitClaimant,
       backing,
       alias,
       threads: new Map(),

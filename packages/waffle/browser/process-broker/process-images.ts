@@ -13,7 +13,12 @@ import { HeldLanes } from "./retirement/held-lanes.js"
 import { HeldLifetimes } from "./retirement/held-lifetimes.js"
 import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
-import { WorkerStartError } from "../../proc/start-diagnostic.ts"
+import {
+  canConfirmImageExit,
+  confirmClaimantCrash,
+  deferCompletion,
+  reportImageExit,
+} from "./retirement/image-completion.js"
 import { requireGroupPlan } from "../../link/issuance.js"
 import {
   commandImageGraphics,
@@ -33,7 +38,7 @@ import {
 } from "../../memory/declarations.js"
 import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
-import type { ThreadLaunchHost, ThreadProcessEnd } from "./threads/launch.js"
+import type { ThreadLaunchHost } from "./threads/launch.js"
 import {
   abandonSharedGuest,
   reserveSharedFork,
@@ -480,9 +485,7 @@ export class ProcessImages {
   canConfirmExit(pid: number): boolean | undefined {
     const child = this.children.get(pid)
     if (!child) return
-    // A threaded process stays unacknowledged until its stop fences every image's lanes; its exit
-    // is confirmed once the image that ended it reported.
-    return child.sharedGuest?.ended === true || child.acknowledged || child.failed
+    return canConfirmImageExit(child)
   }
 
   generation(pid: number): number | undefined {
@@ -1005,10 +1008,12 @@ export class ProcessImages {
       },
       enrollOperations: (main, tid) => this.enrollThreadOperations(main, tid),
       processMessage: (main, thread, data) => this.threadProcessMessage(main, thread, data),
-      processEnded: (main, data) => this.threadEndedProcess(main, data),
+      processEnded: (main, data) => {
+        if (!this.currentChild(main) || deferCompletion(main, data, this.host)) return
+        reportImageExit(main.context, data)
+      },
       processFailed: (main, error) => {
         if (!this.currentChild(main)) return
-        main.sharedGuest!.ended = true
         main.context.fail(error)
       },
     })
@@ -1048,18 +1053,6 @@ export class ProcessImages {
       !thread.sibling || isRevoked(thread.sibling) || thread.stopping !== undefined,
       thread.ownerImage,
     )
-  }
-  /**
-   * A thread image ended its process: it claimed an exit, a fatal signal or a failure, or its
-   * Worker failed. The process's stop then ends every image, the main image's included.
-   */
-  private threadEndedProcess(main: RuntimeChild, data: ThreadProcessEnd): void {
-    if (!this.currentChild(main)) return
-    const context = main.context
-    main.sharedGuest!.ended = true
-    if (data.type === WorkerMessageType.EXIT && data.signal) context.defaultSignal(data.signal)
-    else if (data.type === WorkerMessageType.EXIT) context.exit(data.code)
-    else context.fail(new Error(data.message))
   }
   /** The `settlePorts` step of the image registered with the owner as `key`, if still known. */
   settleOwnerPorts(key: number): void {
@@ -1120,6 +1113,7 @@ export class ProcessImages {
         context.fail(new Error(`Worker replacement cleanup: ${data.message}`))
         return
       }
+      if (deferCompletion(child, data, this.host)) return
       child.failed = true
       this.host.report(new Error(`${data.message}: ${data.cleanupErrors.join("; ")}`))
       if (data.signal) context.defaultSignal(data.signal)
@@ -1131,7 +1125,7 @@ export class ProcessImages {
       options.onMessage?.(data, context)
       return
     }
-    this.finishWorkerMessage(child, data, entered)
+    if (!deferCompletion(child, data, this.host)) this.finishWorkerMessage(child, data, entered)
   }
   private childProcessMessage(
     child: RuntimeChild,
@@ -1169,13 +1163,8 @@ export class ProcessImages {
     // fences the lanes before anything is reaped.
     const alone = !child.sharedGuest?.threads.size
     child.acknowledged = alone
-    if (child.sharedGuest) child.sharedGuest.ended = true
     // The terminal claim comes first; resources retire after it.
-    if (data.type === WorkerMessageType.EXIT && data.signal) context.defaultSignal(data.signal)
-    else if (data.type === WorkerMessageType.EXIT) context.exit(data.code)
-    else if (!entered)
-      context.startFailed(new WorkerStartError(data.message, data.errno, data.diagnostic))
-    else context.fail(new Error(data.message))
+    reportImageExit(context, data, entered)
     this.disposeNotifications(child)
     this.disposeNetwork(child)
     if (alone) child.reaped = this.options.filesystem.reap(filesystem)
@@ -1203,6 +1192,7 @@ export class ProcessImages {
       return
     }
     child.failed = true
+    confirmClaimantCrash(child, MAIN_THREAD_ID)
     let status: number
     try {
       status = startStatus(context.outcome)
@@ -1220,7 +1210,7 @@ export class ProcessImages {
     // The terminal claim comes first; the network and an unstarted bootstrap retire after it.
     if (status !== 0) context.startFailed(event.error ?? new Error(event.message))
     else context.fail(new Error(event.message))
-    this.disposeNetwork(child)
+    if (canConfirmImageExit(child)) this.disposeNetwork(child)
   }
   private quiesceChild(child: RuntimeChild): void | Promise<void> {
     if (child.acknowledged) return
