@@ -77,6 +77,7 @@ jobs:
           base: ${{ github.ref }}
           filters: |
             relay:
+              - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               - ".github/workflows/ci.yml"
               - ".github/workflows/relay-image.yml"
@@ -1121,6 +1122,7 @@ jobs:
               - "packages/waffle/tooling/network-translator/**"
               - "packages/waffle/browser/net/**"
             libc:
+              - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
               - ".github/actions/setup-wasmtime/**"
               - ".github/actions/program-optimizer/action.yml"
@@ -3505,6 +3507,25 @@ jobs:
           CPP_FIXTURE_CACHE: ${{ runner.temp }}/cpp-fixtures
           CPP_FIXTURE_CACHE_HIT: ${{ steps.cpp-fixtures.outputs.cache-hit }}
         run: bun packages/waffle/tests/cpp-conformance/runner.ts
+      - name: Cache verified Wayland source archives
+        if: needs.artifacts.outputs.libc == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .build/wayland-sdk/*.tar.gz
+          key: wayland-sources-${{ hashFiles('tools/wayland-sdk/sources.json') }}
+      - uses: ./.github/actions/ubuntu-main-archive
+        if: needs.artifacts.outputs.libc == 'true'
+      - name: Run static Wayland clients on both shared memory profiles
+        if: needs.artifacts.outputs.libc == 'true'
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+        run: |
+          if ! command -v pkg-config || [ ! -f /usr/include/expat.h ]; then
+            ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get update --error-on=any --no-list-cleanup "${ubuntu[@]}"
+            sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" pkg-config libexpat1-dev
+          fi
+          bun run test:wayland-sdk
       - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
         if: needs.artifacts.outputs.libc == 'true'
         env:

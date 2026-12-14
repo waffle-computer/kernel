@@ -1,0 +1,159 @@
+import { beforeAll, test } from "bun:test"
+import assert from "node:assert/strict"
+import { Signal, ProcessExitKind } from "../../packages/waffle/proc/types.ts"
+import { Errno } from "../../packages/waffle/vfs/errno.ts"
+import { createRuntime, type Runtime } from "../../packages/waffle/runtime.ts"
+import { installPrograms, defineProgramPackage } from "../../packages/waffle/programs/index.ts"
+import { VfsReadRectsClient } from "../../packages/waffle/vfs/worker/read-rects-port.ts"
+import { loadWafflify } from "../../packages/waffle/interrupt/wafflify.ts"
+import { rewriteInterrupts } from "../../packages/waffle/interrupt/rewriter.ts"
+import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
+import { WASI_TARGETS } from "../wasi-libc-install.ts"
+import { build, command } from "./build.ts"
+import { accept } from "./wire.ts"
+import { registry, configure, createPool, checkCursor, checkFrames } from "./compositor.ts"
+
+const env = { XDG_RUNTIME_DIR: "/run/user/1000", WAYLAND_DISPLAY: "wayland-0" }
+const deadlineMs = 30_000
+const wafflify = await loadWafflify()
+
+async function listen(runtime: Runtime) {
+  const fs = runtime.filesystem
+  await fs.mkdirp(env.XDG_RUNTIME_DIR)
+  await fs.chmod(env.XDG_RUNTIME_DIR, 0o700)
+  const dir = await fs.directoryHandle(env.XDG_RUNTIME_DIR)
+  try {
+    const network = await runtime.network()
+    return await network.listenLocal({
+      directory: dir.handle,
+      name: env.WAYLAND_DISPLAY,
+      credentials: { pid: 42, uid: 1000, gid: 1000 },
+    })
+  } finally {
+    dir.release()
+  }
+}
+
+async function serve(
+  runtime: Runtime,
+  listener: Awaited<ReturnType<typeof listen>>,
+  cursor: boolean,
+) {
+  const peer = await accept(listener)
+  const { shm, compositor, shell } = await registry(peer, cursor)
+  const window = cursor ? undefined : await configure(peer, compositor!, shell!)
+  const port = new VfsReadRectsClient(await runtime.filesystem.createReadRectsPort())
+  try {
+    const pool = await createPool(peer, shm)
+    try {
+      if (window) await checkFrames(peer, pool, port, window)
+      else await checkCursor(peer, pool, port)
+      assert.equal(peer.handles.length, 0)
+    } finally {
+      await listener.closeReadFileHandle(pool.handle)
+    }
+    await assert.rejects(
+      port.readRects({
+        handle: pool.handle,
+        offset: 0,
+        width: 1,
+        height: 1,
+        stride: 4,
+        bytesPerPixel: 4,
+        rects: [{ x: 0, y: 0, width: 1, height: 1 }],
+      }),
+      { errno: Errno.EBADF },
+    )
+  } finally {
+    port.close()
+  }
+}
+
+async function run(runtime: Runtime, path: string, expected: string) {
+  const result = await runtime.run(path, [], { env, deadlineMs })
+  const stderr = new TextDecoder().decode(result.stderr.bytes)
+  assert.deepEqual(
+    result.exit,
+    { kind: ProcessExitKind.EXITED, code: 0, status: 0 },
+    stderr + JSON.stringify(result.exit),
+  )
+  assert.equal(stderr, expected)
+}
+
+async function testCallbacks(runtime: Runtime, path: string) {
+  await run(runtime, path, "")
+  for (const mode of ["mutated", "null"]) {
+    const { exit } = await runtime.run(path, [mode], { deadlineMs })
+    assert.equal(exit?.kind, ProcessExitKind.SIGNALED)
+    assert.equal(exit.code, Signal.SIGABRT)
+  }
+}
+
+async function testClient(runtime: Runtime, path: string, cursor: boolean) {
+  const listener = await listen(runtime)
+  // Both upstream allocators fall back to a named temporary here if memfd fails.
+  const changes: (string | null)[] = []
+  const watch = runtime.filesystem.watch(env.XDG_RUNTIME_DIR, {
+    onBatch: (batch) => {
+      for (const event of batch.events) changes.push(event.name)
+    },
+    onError: (error) => changes.push(error.message),
+  })
+  try {
+    await Promise.all([
+      serve(runtime, listener, cursor),
+      run(runtime, path, cursor ? "" : "simple-shm exiting\n"),
+    ])
+    assert.deepEqual(changes, [])
+  } finally {
+    watch.close()
+    listener.port.close()
+    await listener.close()
+  }
+}
+
+async function exercise(name: string, bytes: Uint8Array<ArrayBuffer>) {
+  const profile = InterruptProfile.Supervised
+  assert.ok(WebAssembly.validate(rewriteInterrupts(bytes, { profile })))
+  assert.ok(WebAssembly.validate(wafflify(bytes, profile).bytes))
+  const runtime = createRuntime()
+  const ledger = runtime.sharedMemory
+  const path = "/bin/" + name
+  try {
+    await installPrograms(runtime, [
+      defineProgramPackage({ name, programs: [{ path, source: async () => bytes }] }),
+    ])
+    if (name === command.callbacks) await testCallbacks(runtime, path)
+    else await testClient(runtime, path, name === command.cursor)
+  } finally {
+    await runtime.dispose()
+  }
+  const snapshot = ledger.snapshot()
+  assert.equal(snapshot.debtBytes, 0)
+  for (const backing of snapshot.sharedGuests) {
+    assert.equal(backing.fence, "passed")
+    assert.deepEqual(backing.aliases, { reserved: 0, transferred: 0, retained: 0 })
+  }
+}
+
+let guests: Awaited<ReturnType<typeof build>>
+beforeAll(async () => {
+  guests = await build()
+}, 300000)
+for (const [index, target] of WASI_TARGETS.entries()) {
+  test(
+    target + " dispatches all listener arities",
+    () => exercise(command.callbacks, guests[index].callbacks),
+    60000,
+  )
+  test(
+    target + " allocates a cursor with SIGALRM masked",
+    () => exercise(command.cursor, guests[index].theme),
+    60000,
+  )
+  test(
+    target + " renders two frames from unchanged weston-simple-shm",
+    () => exercise(command.weston, guests[index].shm),
+    60000,
+  )
+}

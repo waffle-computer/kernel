@@ -23,6 +23,7 @@
     "test:network:rust": "bun run --cwd packages/waffle test:network:rust",
     "pack": "bun run --cwd packages/waffle pack",
     "test:rust-sdk": "bun test tools/rust-sdk/target.test.ts tools/rust-sdk/mixed.test.ts tools/rust-sdk/abi.test.ts tools/rust-sdk/unix.test.ts tools/rust-sdk/threads.test.ts",
+    "test:wayland-sdk": "bun test tools/wayland-sdk/weston-simple-shm.test.ts",
     "test:libc": "bun run --cwd packages/waffle test:libc",
     "test:browser": "bun run --cwd packages/waffle test:browser",
     "check:nodenext": "bun run --cwd packages/waffle check:nodenext",

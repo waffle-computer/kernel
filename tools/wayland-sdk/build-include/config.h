@@ -1,0 +1,7 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#define HAVE_MEMFD_CREATE 1
+#define HAVE_POSIX_FALLOCATE 1
+#define HAVE_MKOSTEMP 1
+#define HAVE_STRCHRNUL 1
