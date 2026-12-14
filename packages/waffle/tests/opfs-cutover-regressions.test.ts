@@ -116,27 +116,17 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     const orphanHandle = await metaFh.createSyncAccessHandle()
     cleanups.push(() => orphanHandle.close())
 
-    // Shrink the test handoff timeout by immediately releasing only after remove fails EBUSY.
-    // Even if remove retries briefly, holding `meta` across the handoff window must refuse EBUSY
-    // and leave the catalog row `"active"` with storage intact.
-    const origSetTimeout = globalThis.setTimeout
-    globalThis.setTimeout = ((fn: () => void, ms?: number, ...args: unknown[]) =>
-      origSetTimeout(fn, Math.min(ms ?? 0, 1), ...args)) as typeof setTimeout
-    let err: unknown
-    try {
-      err = await rejection(api.remove(created.id))
-    } finally {
-      globalThis.setTimeout = origSetTimeout
-    }
+    // Keep meta locked through the real handoff deadline. The catalog flush that
+    // precedes the metadata probe needs its own worker timeout intact.
+    const err = await rejection(api.remove(created.id))
     expect(err).toBeInstanceOf(VfsErrnoError)
     expect((err as VfsErrnoError).errno).toBe(Errno.EBUSY)
     expect((await readCatalogRow(created.id))?.state).toBe("active")
     expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(created.id)).toBe(true)
 
-    // Once the orphaned handle closes, removal succeeds cleanly!
     orphanHandle.close()
     expect(await api.remove(created.id)).toEqual({ status: "deleted" })
-  })
+  }, 30_000)
 
   test("STORAGE_UNAVAILABLE propagates end-to-end across denied locks, missing SAH, denied OPFS, and escapes requestTakeover; retry on memory succeeds touching zero OPFS/locks", async () => {
     const api = createBrowserWorkspacesApi()
