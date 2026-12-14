@@ -17,7 +17,7 @@ import { dirname, join } from "node:path"
 import { Writable } from "node:stream"
 import manifest from "../package.json" with { type: "json" }
 import { CommandCleanupError, startOwned, type OwnedCommand } from "./owned-command.ts"
-import { runQualitySteps } from "./quality.ts"
+import { defaultSteps, runQualitySteps } from "./quality.ts"
 import { CHILD_LIMIT_MS, testCap } from "../tests/subprocess-caps.ts"
 
 // Each test runs a gate child and then its report recorder, one after the other.
@@ -25,6 +25,12 @@ setDefaultTimeout(testCap(2))
 
 const packageRoot = join(import.meta.dir, "..")
 const realStandardsBin = join(packageRoot, "..", "..", "node_modules", ".bin", "standards")
+
+test("quality runs the public documentation check", () => {
+  const step = defaultSteps.find((step) => step.gate === "check:docs")
+  expect(step?.command).toEqual(["bun", "run", "check:docs"])
+  expect(manifest.scripts["check:docs"]).toBe("bun scripts/check-docs.ts")
+})
 
 interface RecordedGate {
   readonly kind: string
