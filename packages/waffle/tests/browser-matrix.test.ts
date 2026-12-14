@@ -25,6 +25,7 @@ const runners = [
   "n1-runtime-net",
   "threads-runtime",
   "link",
+  "display-shm",
   "guest-watch",
   "running-member-reuse",
   "stop-order",
@@ -650,7 +651,7 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
     expect(run.commands.length).toBeGreaterThan(0)
     expect(new Set(run.commands).size).toBe(run.commands.length)
   }
-  expect(full.commands).toHaveLength(68)
+  expect(full.commands.toSorted()).toEqual(expectedFullCommands)
   const operationRunner = "tests/operation-diagnostics-browser-runner.ts"
   const operationCommands = (commands: readonly string[]) =>
     commands.filter((command) => command.includes(operationRunner)).toSorted()

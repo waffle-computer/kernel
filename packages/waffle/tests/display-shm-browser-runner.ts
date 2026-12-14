@@ -16,6 +16,7 @@ async function buildDisplayShmRoutes(): Promise<SplitBundle> {
     entrypoints: [
       fileURLToPath(new URL("./fixtures/display/shm-browser-page.ts", import.meta.url)),
       fileURLToPath(new URL("../browser/display/service-worker.ts", import.meta.url)),
+      fileURLToPath(new URL("../browser/fs-worker.ts", import.meta.url)),
       fileURLToPath(new URL("./fixtures/display/shm-tight-worker.ts", import.meta.url)),
     ],
     target: "browser",

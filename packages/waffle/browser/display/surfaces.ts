@@ -78,7 +78,7 @@ export interface DisplaySurfacesOptions {
 /**
  * Single display-owned registry of visible transferred OffscreenCanvas instances,
  * ImageBitmapRenderingContext ownership, software ceilings, pixel memory accounting,
- * WebGL2 SHM presentation, frame clock ticks, and rAF revision staging/latching.
+ * SHM presentation, frame clock ticks, and rAF revision staging/latching.
  */
 export class DisplaySurfaces {
   readonly #entries = new Map<number, SurfaceEntry>()

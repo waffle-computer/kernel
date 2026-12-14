@@ -61,7 +61,7 @@ export const DISPLAY_MAX_SURFACE_DIM = 4096
 /** Default runtime-wide pixel memory ceiling in bytes for retained software surfaces, scratch, and staged frames. */
 export const DISPLAY_PIXEL_MEMORY_LIMIT = 256 * 1024 * 1024
 
-/** Pixel formats accepted by the display worker's WebGL2 software presenter. */
+/** Pixel formats accepted by the display worker's software presenter. */
 export const DisplayPixelFormat = objectFreeze({
   Xrgb8888: "xrgb8888",
   Argb8888: "argb8888",

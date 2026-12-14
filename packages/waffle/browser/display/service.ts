@@ -114,7 +114,7 @@ async function defaultLoadGpu(): Promise<DisplayGpuModule> {
 }
 
 /**
- * Single dedicated display worker service. Owns visible canvases, WebGL2 SHM presentation,
+ * Single dedicated display worker service. Owns visible canvases, SHM presentation,
  * rAF revision staging/latching, and frame ticks. Loads WebGPU replay lazily only on GPU open.
  */
 export class DisplayService {
