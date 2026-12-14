@@ -1,11 +1,35 @@
 # Preview a guest HTTP server
 
-Waffle previews run on dedicated, separate HTTP(S) origins, one origin per
-runtime owner and virtual port. Waffle does not provide a same-origin path
-prefix preview mode. Any document served under a path on the host page's origin
-shares that origin's browser authority, so preview scripts can read or wipe host
-OPFS storage, open host IndexedDB and `localStorage`, join host
-`BroadcastChannel` and Web Locks protocols, and script `window.parent`.
+Waffle requires a distinct HTTP(S) origin for each runtime owner and port pair.
+The guest app runs at the root of that origin.
+
+## Why there is no same-origin preview mode
+
+**A path prefix cannot isolate guest scripts.** A preview at
+`https://<host>/<prefix>/<port>/` shares the host page's origin. Scripts can
+call `navigator.storage.getDirectory()` to read, corrupt, or erase the host's
+origin private file system (OPFS), bypassing all Waffle VFS permissions and
+read-only mounts. They can also open host IndexedDB databases and `localStorage`,
+join the host's storage protocols through `BroadcastChannel` and
+`navigator.locks`, and script the host DOM through `window.parent` or
+`window.opener`. Service worker headers, response rewrites, and runtime IDs
+cannot revoke those privileges while the scripts run on the host origin.
+
+**A trusted-guest fallback makes configuration errors dangerous.** If an app
+silently falls back to same-origin previews when a deployment omits the
+preview origin environment variable, guest scripts gain full access to the
+host's OPFS and DOM.
+
+**Tabs and apps compete for the same routes.** A shared service worker must
+find the tab that owns each preview. Asking other tabs to claim requests risks
+leaking requests and cookies across tabs. Requests for
+`/assets/app.js` or `/api/data` bypass the prefix, as do redirects to `/`.
+Root-scoped cookies and service workers can affect the host and other previews.
+
+**Local development uses the same transport.** Use distinct `localhost` ports
+or subdomains such as `http://<port>.localhost:8080`. Both use the same
+`PreviewRouter` and `PreviewHostRelay` APIs as production, so Waffle needs only
+one transport and one message protocol.
 
 ## Root previews
 
@@ -25,36 +49,36 @@ import {
   type PreviewRequestOptions,
   type PreviewServer,
   type PreviewSocketRequest,
-} from "@waffle-os/runtime/preview";
+} from "@waffle-os/runtime/preview"
 
-const network = await runtime.network();
-const port = 3000;
-const listener = network.getListenerSnapshot().find((item) => item.route.port === port);
-const binding = listener && network.resolveListener(listener.route);
-if (!binding) throw new Error("Start the guest server on port 3000 first");
+const network = await runtime.network()
+const port = 3000
+const listener = network.getListenerSnapshot().find((item) => item.route.port === port)
+const binding = listener && network.resolveListener(listener.route)
+if (!binding) throw new Error("Start the guest server on port 3000 first")
 
 const server: PreviewServer = {
   request: (_, request, sink, options?: PreviewRequestOptions) =>
     binding.request(request, sink, options),
   connect: (_, sink) => binding.connect(sink),
-};
+}
 
 const previews = new PreviewRouter({
   originForPort: (boundPort) => {
-    const origin = preallocatedOrigins.get(boundPort);
-    if (!origin) throw new Error("No allocated preview origin");
-    return origin;
+    const origin = preallocatedOrigins.get(boundPort)
+    if (!origin) throw new Error("No allocated preview origin")
+    return origin
   },
-});
+})
 
-previews.register(port, server);
+previews.register(port, server)
 const relay = await previews.bindHost({
   port,
   signal: ownerLifetime.signal,
   headTimeoutMs: 180_000,
-});
-const privateGrant: PreviewHostAuthorization = relay.authorization;
-const appURL = previews.url(port, "/?value=query#section");
+})
+const privateGrant: PreviewHostAuthorization = relay.authorization
+const appURL = previews.url(port, "/?value=query#section")
 ```
 
 `originForPort(port): string` must return only an HTTP(S) origin root. Paths,
@@ -170,14 +194,14 @@ A same-owner sibling keeps its own port. The lookup never normalizes `Origin` or
 derives a port from a header. HTTP `Host` and `Origin` retain their public
 values.
 
-| Socket input | Relay behavior before connecting |
-| --- | --- |
-| Exact target Origin | Translate to the target's guest origin |
-| Live same-router sibling Origin | Translate to that sibling's guest origin |
-| No Origin | Keep Origin absent |
-| Foreign, cross-owner, closed, unregistered, or replaced Origin | Reject |
-| `null`, guest-shaped Origin, or non-exact spelling such as a trailing slash | Reject |
-| Duplicate Host or Origin pairs, invalid header syntax, or invalid method | Reject |
+| Socket input                                                                | Relay behavior before connecting         |
+| --------------------------------------------------------------------------- | ---------------------------------------- |
+| Exact target Origin                                                         | Translate to the target's guest origin   |
+| Live same-router sibling Origin                                             | Translate to that sibling's guest origin |
+| No Origin                                                                   | Keep Origin absent                       |
+| Foreign, cross-owner, closed, unregistered, or replaced Origin              | Reject                                   |
+| `null`, guest-shaped Origin, or non-exact spelling such as a trailing slash | Reject                                   |
+| Duplicate Host or Origin pairs, invalid header syntax, or invalid method    | Reject                                   |
 
 Other upgrade header pairs retain their case, order, and values, including
 `Connection` and `Upgrade`. Rejection emits an error without acceptance or a
