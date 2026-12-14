@@ -467,7 +467,7 @@ export class SharedFilesystem {
         withCatalogLock: withOriginCatalogLock,
         withWriter: (run) => this.opfsIo.withCatalogWorker(run),
       })
-      return (await catalog.completePublication(workspace)) !== undefined
+      return (await catalog.ensureDurablePublication(workspace)) !== undefined
     }
     // A startup step that throws below stops the kernel, which settles `init` with nothing left
     // to observe it; otherwise `readyPromise` reports that outcome.

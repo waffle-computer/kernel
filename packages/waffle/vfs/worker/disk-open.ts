@@ -29,6 +29,7 @@ interface DiskTarget {
 }
 
 interface CheckedDiskTarget extends DiskTarget {
+  readonly inCatalog: boolean
   readonly incompletePublication: boolean
 }
 
@@ -53,6 +54,7 @@ async function diskTarget(
     return {
       backend: StorageBackend.OPFS,
       create: false,
+      inCatalog: true,
       incompletePublication: entry.incompletePublication,
     }
   }
@@ -62,6 +64,7 @@ async function diskTarget(
   return {
     backend: spec.backend ?? StorageBackend.OPFS,
     create: !spec.readOnly,
+    inCatalog: false,
     incompletePublication: false,
   }
 }
@@ -85,11 +88,12 @@ export async function lockEligibleDisk(
   const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled)
   try {
     let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
-    if (target.incompletePublication) {
+    const needsDurableProof = (target.inCatalog && !spec.readOnly) || target.incompletePublication
+    if (needsDurableProof) {
       if (!completePublication) {
         throw new VfsErrnoError(
           Errno.EIO,
-          `Workspace ${workspace} publication is incomplete and cannot be recovered`,
+          `Workspace ${workspace} publication durability cannot be verified`,
         )
       }
       await raceAbort(completePublication(workspace), cancelled, "Diskfs open cancelled")

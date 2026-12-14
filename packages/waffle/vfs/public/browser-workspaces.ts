@@ -255,7 +255,7 @@ function createCatalogStore(
       throw error
     }
     try {
-      return await catalog.completePublication(id)
+      return await catalog.ensureDurablePublication(id)
     } catch (error) {
       if (error instanceof VfsErrnoError) return undefined
       throw error
@@ -269,7 +269,7 @@ function createCatalogStore(
     if (!isIncompletePublication(id, snapshot)) return
     const releaseLock = await lockWorkspace(id, { wait: false })
     try {
-      await catalog.completePublication(id)
+      await catalog.ensureDurablePublication(id)
     } finally {
       await releaseLock()
     }
@@ -559,8 +559,11 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
         ...(signal ? { signal } : {}),
         beforeOpen: async () => {
           const snapshot = await opfsCatalog.readSnapshot()
-          if (isIncompletePublication(id, snapshot)) {
-            await opfsCatalog.completePublication(id)
+          const row = snapshot.rows.get(id)
+          if (!isVisibleRow(row)) return
+          if (!readOnly || isIncompletePublication(id, snapshot)) {
+            const confirmed = await opfsCatalog.ensureDurablePublication(id)
+            if (!confirmed) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
           }
         },
         host,

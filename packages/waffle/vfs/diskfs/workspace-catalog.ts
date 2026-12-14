@@ -145,6 +145,7 @@ export type CatalogSnapshot =
       readonly rows: ReadonlyMap<WorkspaceId, CatalogRow>
       readonly otherRows: ReadonlyMap<WorkspaceId, CatalogRow> | undefined
       readonly otherSeq: bigint | undefined
+      readonly otherRaw: Uint8Array | undefined
     }
 
 export type CatalogMutation<T> =
@@ -275,6 +276,7 @@ function readySnapshot(
     rows: winner.rows,
     otherRows: other?.rows,
     otherSeq: other?.seq,
+    otherRaw: other?.raw,
   }
 }
 
@@ -495,23 +497,43 @@ export class OpfsWorkspaceCatalog {
   }
 
   /**
-   * Finish an incomplete `(active, draft)` publication by flushing a real catalog rotation so BOTH
-   * physical slots durably record `state === "active"`. Returns `undefined` if `id` is not active.
+   * Unconditionally establish durable dual-slot publication for `id` under
+   * `waffle-workspace-catalog-lock` (zero no-op short-circuit):
+   * - If `id` is not `state === "active"` in the winning slot, returns `undefined`.
+   * - If BOTH physical slots are valid and visibly record `id` as `"active"`, unconditionally
+   *   verify and `flush()` BOTH physical slots via `SyncAccessHandle` so an earlier failed
+   *   second-slot `flush()` can never leave a durable `"draft"` behind.
+   * - Otherwise (sibling is `"draft"`, missing `id`, or torn/invalid), execute Step 0 (`flush()`
+   *   the winning slot), write a rotated snapshot with `id` as `"active"` to the sibling slot,
+   *   and `flush()` it.
    */
-  completePublication(id: WorkspaceId): Promise<WorkspaceInfo | undefined> {
-    return this.transact((rows, snapshot) => {
-      const existing = rows.get(id)
-      if (!isVisibleRow(existing)) return { kind: "noop", result: undefined }
-      if (!isIncompletePublication(id, snapshot)) {
-        return { kind: "noop", result: rowInfo(existing) }
-      }
-      return {
-        kind: "set",
-        id,
-        row: { state: CatalogRowState.ACTIVE, info: existing.info },
-        result: rowInfo(existing),
-      }
-    })
+  async ensureDurablePublication(id: WorkspaceId): Promise<WorkspaceInfo | undefined> {
+    try {
+      await this.storage.retirePending?.()
+      return await this.storage.withCatalogLock(async () => {
+        const snapshot = selectCatalogSlots(await this.storage.readSlots())
+        if (snapshot.kind !== "ready") return undefined
+        const existing = snapshot.rows.get(id)
+        if (!isVisibleRow(existing)) return undefined
+        const siblingSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
+        const siblingIsActive =
+          snapshot.otherRaw !== undefined &&
+          snapshot.otherRows?.get(id)?.state === CatalogRowState.ACTIVE
+        await this.storage.withWriter(async (writer) => {
+          await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
+          if (siblingIsActive && snapshot.otherRaw) {
+            await writer.flushSlot(siblingSlot, snapshot.otherRaw)
+            return
+          }
+          const nextRows = new Map(snapshot.rows)
+          nextRows.set(id, { state: CatalogRowState.ACTIVE, info: existing.info })
+          await writer.writeSlot(siblingSlot, encodeCatalogSlot(snapshot.activeSeq + 1n, nextRows))
+        })
+        return rowInfo(existing)
+      })
+    } catch (error) {
+      throw catalogFailure(error)
+    }
   }
 
   private async runLockedTransaction<T>(

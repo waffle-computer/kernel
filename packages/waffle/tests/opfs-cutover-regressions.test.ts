@@ -520,4 +520,92 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     )
     await reopened.close()
   })
+
+  test("R3 P0 #1: runtime diskfs mount refuses writable mount on failed 2nd-slot flush (visible active/active) and flushes both slots once cleared", async () => {
+    const Kernel = kernelWorkerClass()
+    let halfId: string | undefined
+    let secondSlot: 0 | 1 | undefined
+    let failSecondFlush = false
+    const flushedSlots: string[] = []
+
+    const api = createOpfsWorkspacesApi({
+      onDraftStage: (stage, id) => {
+        if (stage !== "between-publish-slots") return
+        halfId = id
+        const catDir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+        const d0 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(0))!)
+        secondSlot = d0.kind === "valid" && d0.rows.get(id)?.state === "draft" ? 0 : 1
+        const targetFile = workspaceCatalogSlotName(secondSlot)
+        const origGetFileHandle = catDir.getFileHandle.bind(catDir)
+        failSecondFlush = true
+        catDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
+          const fh = await origGetFileHandle(name, options)
+          if (name !== targetFile) return fh
+          const origSync = fh.createSyncAccessHandle.bind(fh)
+          return {
+            ...fh,
+            getFile: () => fh.getFile(),
+            createSyncAccessHandle: async () => {
+              const handle = await origSync()
+              return {
+                ...handle,
+                getSize: () => handle.getSize(),
+                read: (buf: Uint8Array, opts?: { at?: number }) => handle.read(buf, opts),
+                write: (buf: Uint8Array, opts?: { at?: number }) => handle.write(buf, opts),
+                truncate: (size: number) => handle.truncate(size),
+                close: () => handle.close(),
+                flush: () => {
+                  if (failSecondFlush) {
+                    throw new DOMException("Quota exceeded", "QuotaExceededError")
+                  }
+                  flushedSlots.push(name)
+                  handle.flush()
+                },
+              }
+            },
+          } as typeof fh
+        }
+      },
+    })
+
+    // 2nd slot write succeeds visibly (so BOTH slots visibly say active), while flush() fails ENOSPC!
+    expect(await rejection(api.create({ name: "r3-mount-unflushed" }))).toMatchObject({
+      errno: Errno.ENOSPC,
+    })
+    const id = halfId!
+    const catDir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+    const v0 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(0))!)
+    const v1 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(1))!)
+    expect(v0.kind === "valid" && v0.rows.get(id)?.state).toBe("active")
+    expect(v1.kind === "valid" && v1.rows.get(id)?.state).toBe("active")
+
+    // While 2nd slot flush still fails, runtime writable mount MUST refuse!
+    const blockedRt = createRuntime({
+      mounts: [
+        { at: "/", type: "tmpfs", rootMode: 0o755 },
+        { at: "/data", type: "diskfs", workspace: id, createMountPoint: true },
+      ],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => blockedRt.dispose())
+    expect(await rejection(blockedRt.filesystem.ready())).toBeInstanceOf(Error)
+    expect(storage.locks.held(workspaceLockName(id))).toBe(false)
+    await blockedRt.dispose()
+
+    // Clear flush failure -> runtime writable mount flushes the 2nd slot BEFORE granting writes!
+    failSecondFlush = false
+    flushedSlots.length = 0
+    const rt = createRuntime({
+      mounts: [
+        { at: "/", type: "tmpfs", rootMode: 0o755 },
+        { at: "/data", type: "diskfs", workspace: id, createMountPoint: true },
+      ],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => rt.dispose())
+    await rt.filesystem.ready()
+    expect(flushedSlots).toContain(workspaceCatalogSlotName(secondSlot!))
+    await rt.filesystem.writeFileDurable("/data/r3-mounted.txt", encoder.encode("r3-durable"))
+    await rt.dispose()
+  })
 })

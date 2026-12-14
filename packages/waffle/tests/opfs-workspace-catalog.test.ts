@@ -49,6 +49,7 @@ class FaultingOpfsCatalog implements OpfsCatalogStorage {
     | { readonly kind: "before-write" | "torn" | "after-write-before-flush"; readonly error: Error }
     | undefined
   failNextFlush: Error | undefined
+  failFlushSlot: ((slot: 0 | 1) => Error | undefined) | undefined
   private locked = false
   private readonly waiters: (() => void)[] = []
 
@@ -102,6 +103,8 @@ class FaultingOpfsCatalog implements OpfsCatalogStorage {
       },
       flushSlot: async (slot, expectedBytes) => {
         this.flushCalls.push(slot)
+        const slotErr = this.failFlushSlot?.(slot)
+        if (slotErr) throw slotErr
         if (this.failNextFlush) {
           const err = this.failNextFlush
           this.failNextFlush = undefined
@@ -718,6 +721,101 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
 
     await verifyIncompletePublicationGuard("create", "half-published-create")
     await verifyIncompletePublicationGuard("import", "half-published-import")
+  })
+
+  test("R3 P0 #1: failed 2nd-slot flush (visible active/active, durable draft/active) blocks writable open until flushed, then survives crash + CRC flip", async () => {
+    const verifyUnflushedSecondSlot = async (
+      kind: "create" | "import",
+      label: string,
+    ): Promise<void> => {
+      const backing = new FaultingOpfsCatalog()
+      let archive: Uint8Array | undefined
+      if (kind === "import") {
+        const seedApi = createOpfsWorkspacesApi({ catalogStorage: backing })
+        const seed = await seedApi.create({ name: "r3-seed" })
+        archive = await collect(seedApi.export(seed.id))
+      }
+
+      let targetId: string | undefined
+      let secondSlot: 0 | 1 | undefined
+      const quotaErr = () => new DOMException("Quota exceeded", "QuotaExceededError")
+      const api = createOpfsWorkspacesApi({
+        catalogStorage: backing,
+        onDraftStage: (stage, id) => {
+          if (stage !== "between-publish-slots") return
+          targetId = id
+          const d0 = backing.visible[0] ? decodeCatalogSlot(backing.visible[0]) : undefined
+          const d1 = backing.visible[1] ? decodeCatalogSlot(backing.visible[1]) : undefined
+          if (d0?.kind === "valid" && d0.rows.get(id)?.state === "draft") secondSlot = 0
+          else if (d1?.kind === "valid" && d1.rows.get(id)?.state === "draft") secondSlot = 1
+          else secondSlot = undefined
+          backing.failNextWrite = { kind: "after-write-before-flush", error: quotaErr() }
+          backing.failFlushSlot = (slot) => (slot === secondSlot ? quotaErr() : undefined)
+        },
+      })
+
+      const op =
+        kind === "create"
+          ? api.create({ name: label })
+          : api.import(new Blob([new Uint8Array(archive!)]).stream(), { name: label })
+      expect(await rejection(op)).toMatchObject({ errno: Errno.ENOSPC })
+      expect(targetId).toBeDefined()
+      expect(secondSlot).toBeDefined()
+      const id = targetId!
+      const unflushedSlot = secondSlot!
+      const otherSlot: 0 | 1 = unflushedSlot === 0 ? 1 : 0
+
+      // Confirm exact fault state: visible slots are (active, active) while durable slots
+      // are (draft, active) because the 2nd slot's flush failed!
+      const vis0 = decodeCatalogSlot(backing.visible[0]!)
+      const vis1 = decodeCatalogSlot(backing.visible[1]!)
+      expect(vis0.kind === "valid" && vis0.rows.get(id)?.state).toBe("active")
+      expect(vis1.kind === "valid" && vis1.rows.get(id)?.state).toBe("active")
+      const durUnflushed = decodeCatalogSlot(backing.durable[unflushedSlot]!)
+      const durOther = decodeCatalogSlot(backing.durable[otherSlot]!)
+      expect(durUnflushed.kind === "valid" && durUnflushed.rows.get(id)?.state).toBe("draft")
+      expect(durOther.kind === "valid" && durOther.rows.get(id)?.state).toBe("active")
+
+      // While flushing the unflushed slot still fails, a fresh client's writable open MUST fail ENOSPC!
+      const blockedFresh = createOpfsWorkspacesApi({ catalogStorage: backing })
+      expect(await rejection(blockedFresh.open(id))).toMatchObject({ errno: Errno.ENOSPC })
+
+      // Clear flush fault -> fresh client's writable open MUST flush BOTH slots before granting writes!
+      backing.failFlushSlot = undefined
+      backing.flushCalls.length = 0
+      const recoveredFresh = createOpfsWorkspacesApi({ catalogStorage: backing })
+      const session = await recoveredFresh.open(id)
+      expect(backing.flushCalls).toContain(unflushedSlot)
+      expect(backing.flushCalls).toContain(otherSlot)
+      const fh = await session.filesystem.open("saved-r3.txt", {
+        access: "write",
+        create: true,
+        truncate: true,
+      })
+      await fh.write(encoder.encode(`durable-${kind}`))
+      await fh.close()
+      await session.close()
+
+      // Crash (discard unflushed visible bytes), flip 1 CRC byte in the other slot, call list():
+      // because open() flushed unflushedSlot before writing, durable unflushedSlot is active -> survives!
+      backing.crash()
+      const corrupted = backing.durable[otherSlot]!.slice()
+      corrupted[corrupted.byteLength - 1]! ^= 0xff
+      backing.visible[otherSlot] = corrupted
+      backing.durable[otherSlot] = corrupted.slice()
+
+      const afterCrash = createOpfsWorkspacesApi({ catalogStorage: backing })
+      expect((await afterCrash.list()).some((w) => w.id === id)).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const check = await afterCrash.open(id, { writable: false })
+      expect(
+        new TextDecoder().decode((await check.filesystem.readFile("saved-r3.txt")).bytes),
+      ).toBe(`durable-${kind}`)
+      await check.close()
+    }
+
+    await verifyUnflushedSecondSlot("create", "r3-unflushed-create")
+    await verifyUnflushedSecondSlot("import", "r3-unflushed-import")
   })
 
   test("dropped reply after real import() catalog flush: draft.abort() sees active row and preserves imported data", async () => {

@@ -321,9 +321,11 @@ test("the mount reads the catalog under the workspace lock and keeps it while mo
   await runtime.filesystem.ready()
   heldAtCatalogRead.length = 0
   await runtime.mounts.mount(diskMount(id))
-  // The kernel checks the catalog before it requests the lock, then reads it again under the
-  // lease `workspaces.open` and `remove` take.
-  expect(heldAtCatalogRead).toEqual([false, true])
+  // The kernel checks the catalog before it requests the lock, then performs every recheck and
+  // durable-publication flush strictly under the held workspace lock.
+  expect(heldAtCatalogRead[0]).toBe(false)
+  expect(heldAtCatalogRead.length).toBeGreaterThanOrEqual(2)
+  expect(heldAtCatalogRead.slice(1).every(Boolean)).toBe(true)
   expect(locks.held(lockName)).toBe(true)
   const busy = await rejection(workspaces.open(id))
   expect(busy).toMatchObject({ errno: Errno.EBUSY })
