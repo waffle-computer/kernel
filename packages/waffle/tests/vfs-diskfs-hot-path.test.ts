@@ -4,7 +4,14 @@ import { BLOCK_SIZE, Errno, ROOT_CALLER, VfsErrnoError } from "../vfs/index.js"
 import { MutationKind } from "../vfs/types.js"
 import { DiskfsAllocator } from "../vfs/diskfs/allocator.js"
 import { CowBTree } from "../vfs/diskfs/btree.js"
-import { EXTENT_GROUP_DATA, EXTENT_GROUP_METADATA, decodeFileBlock } from "../vfs/diskfs/codec.js"
+import {
+  EXTENT_GROUP_DATA,
+  EXTENT_GROUP_METADATA,
+  decodeFileBlock,
+  encodeDirEntry,
+  encodeFileBlock,
+  type DiskInode,
+} from "../vfs/diskfs/codec.js"
 import { encodeDiskfsCommitRoot } from "../vfs/diskfs/commit-root.js"
 import { crc32 } from "../vfs/diskfs/crc32.js"
 import { FaultingMemoryDisk, type ExtentDisk } from "../vfs/diskfs/disk.js"
@@ -21,10 +28,20 @@ import {
   type PhysicalRef,
 } from "../vfs/diskfs/format.js"
 import type { ReadEpochs } from "../vfs/diskfs/gc-pacer.js"
-import { encodeFileBlockKey } from "../vfs/diskfs/keys.js"
+import {
+  decodeFileBlockPage,
+  decodeU64Key,
+  encodeDirEntryKey,
+  encodeDirEntryPrefix,
+  encodeFileBlockKey,
+  encodeFileBlockPrefix,
+  encodeReverseLinkKey,
+  encodeReverseLinkPrefix,
+} from "../vfs/diskfs/keys.js"
 import {
   readDiskDataBlock,
   readDiskDirectoryPage,
+  readDiskFileRange,
   readDiskParentLinks,
   type CachedDataBlock,
   type DiskReadHelperHost,
@@ -127,6 +144,68 @@ function wrapDiskWithHooks(
     reclaimExtent: (extentId) => inner.reclaimExtent(extentId),
     close: () => inner.close(),
   }
+}
+
+async function seedMultiPrefixTree(
+  btree: CowBTree,
+  prefixes: readonly string[],
+  perPrefix: number,
+): Promise<PhysicalRef> {
+  let root = NULL_PHYSICAL_REF
+  for (const pfx of prefixes) {
+    root = await insertPrefixEntries(btree, root, pfx, perPrefix)
+  }
+  return root
+}
+
+async function insertPrefixEntries(
+  btree: CowBTree,
+  startRoot: PhysicalRef,
+  pfx: string,
+  count: number,
+): Promise<PhysicalRef> {
+  let root = startRoot
+  for (let i = 0; i < count; i++) {
+    const key = encoder.encode(`${pfx}${i.toString().padStart(4, "0")}`)
+    const value = encoder.encode(`val-${pfx}${i}`)
+    root = await btree.put(root, key, value)
+  }
+  return root
+}
+
+async function assertBorrowedMatchesCopied(
+  btree: CowBTree,
+  root: PhysicalRef,
+  tc: { readonly prefix: string; readonly after?: string; readonly limit?: number },
+): Promise<void> {
+  const pfx = encoder.encode(tc.prefix)
+  const after = tc.after ? encoder.encode(tc.after) : undefined
+  const copied = await btree.scanPrefix(root, pfx, after, tc.limit)
+  const borrowed = await btree.scanPrefixBorrowed(root, pfx, after, tc.limit)
+  expect(borrowed.length).toBe(copied.length)
+  for (let i = 0; i < copied.length; i++) {
+    expect(copyBytes(borrowed[i]!.key)).toEqual(copyBytes(copied[i]!.key))
+    expect(copyBytes(borrowed[i]!.value)).toEqual(copyBytes(copied[i]!.value))
+  }
+}
+
+function makeMemoryBTree(): CowBTree {
+  const pages = new Map<bigint, Uint8Array>()
+  let nextPbn = 1n
+  let nextInc = 1n
+  return new CowBTree({
+    readNode: async (ref) => {
+      const page = pages.get(ref.pbn)
+      if (!page) throw new VfsErrnoError(Errno.EIO, "missing page")
+      return page
+    },
+    allocateAndWriteNode: (bytes, incarnation, precomputedCrc) => {
+      const pbn = nextPbn++
+      pages.set(pbn, new Uint8Array(bytes))
+      return { pbn, incarnation, crc: precomputedCrc ?? crc32(bytes, 0, BLOCK_SIZE - 4) }
+    },
+    nextIncarnation: () => nextInc++,
+  })
 }
 
 describe("co-located data-block CRC verification", () => {
@@ -324,33 +403,8 @@ describe("CowBTree warm-read admission holds and scanPrefixBorrowed", () => {
   })
 
   test("scanPrefixBorrowed matches scanPrefix across multi-leaf boundaries and prevents aliasing", async () => {
-    const pages = new Map<bigint, Uint8Array>()
-    let nextPbn = 1n
-    let nextInc = 1n
-    const btree = new CowBTree({
-      readNode: async (ref) => {
-        const page = pages.get(ref.pbn)
-        if (!page) throw new VfsErrnoError(Errno.EIO, "missing page")
-        return page
-      },
-      allocateAndWriteNode: (bytes, incarnation, precomputedCrc) => {
-        const pbn = nextPbn++
-        pages.set(pbn, new Uint8Array(bytes))
-        return { pbn, incarnation, crc: precomputedCrc ?? crc32(bytes, 0, BLOCK_SIZE - 4) }
-      },
-      nextIncarnation: () => nextInc++,
-    })
-
-    // Populate >300 entries across 3 prefixes to force multi-level internal + multi-leaf splits.
-    let root = NULL_PHYSICAL_REF
-    const prefixes = ["alpha:", "beta:", "gamma:"]
-    for (const pfx of prefixes) {
-      for (let i = 0; i < 120; i++) {
-        const key = encoder.encode(`${pfx}${i.toString().padStart(4, "0")}`)
-        const value = encoder.encode(`val-${pfx}${i}`)
-        root = await btree.put(root, key, value)
-      }
-    }
+    const btree = makeMemoryBTree()
+    const root = await seedMultiPrefixTree(btree, ["alpha:", "beta:", "gamma:"], 120)
 
     const cases: readonly { prefix: string; after?: string; limit?: number }[] = [
       { prefix: "" },
@@ -364,15 +418,7 @@ describe("CowBTree warm-read admission holds and scanPrefixBorrowed", () => {
       { prefix: "beta:", limit: 0 },
     ]
     for (const tc of cases) {
-      const pfx = encoder.encode(tc.prefix)
-      const after = tc.after ? encoder.encode(tc.after) : undefined
-      const copied = await btree.scanPrefix(root, pfx, after, tc.limit)
-      const borrowed = await btree.scanPrefixBorrowed(root, pfx, after, tc.limit)
-      expect(borrowed.length).toBe(copied.length)
-      for (let i = 0; i < copied.length; i++) {
-        expect(copyBytes(borrowed[i]!.key)).toEqual(copyBytes(copied[i]!.key))
-        expect(copyBytes(borrowed[i]!.value)).toEqual(copyBytes(copied[i]!.value))
-      }
+      await assertBorrowedMatchesCopied(btree, root, tc)
     }
 
     // Verify non-aliasing through readDiskDirectoryPage and readDiskParentLinks.
@@ -462,6 +508,113 @@ describe("CowBTree warm-read admission holds and scanPrefixBorrowed", () => {
     expect(decoded.nextIno).toBe(10n)
     expect(encoded.targetSlot).toBe(1)
     expect(encoded.nextSequence).toBe(4n)
+  })
+
+  test("truncated or malformed keys in CRC-valid leaves raise CorruptDiskError", async () => {
+    const rawDisk = new FaultingMemoryDisk()
+    await rawDisk.provisionExtent(1)
+    const blockBytes = filledPage(0x6d)
+    const blockAddr: BlockAddress = { extent: 1, block: 0 }
+    await rawDisk.write(blockAddr, blockBytes)
+    const blockRef: PhysicalRef = {
+      pbn: packPbn(blockAddr),
+      incarnation: 1n,
+      crc: crc32(blockBytes, 0, BLOCK_SIZE),
+    }
+
+    const btree = makeMemoryBTree()
+    const ino = 7n
+    const malformedFileRoot = await btree.put(
+      NULL_PHYSICAL_REF,
+      encodeFileBlockPrefix(ino),
+      encodeFileBlock({ ref: blockRef }),
+    )
+    btree.clearCache()
+
+    expect(() => decodeFileBlockPage(encodeFileBlockPrefix(ino))).toThrow(CorruptDiskError)
+    expect(() => decodeU64Key(new Uint8Array(5))).toThrow(CorruptDiskError)
+
+    const host: DiskReadHelperHost = {
+      disk: rawDisk,
+      btree,
+      pendingBlocks: new Map(),
+      dataCache: new Map(),
+      dataCacheLimit: 64,
+      syncDiskFault: () => {},
+    }
+    const inode: DiskInode = {
+      ino,
+      generation: 1n,
+      kind: NodeKinds.FILE,
+      mode: 0o644,
+      uid: 0,
+      gid: 0,
+      nlink: 1n,
+      size: BigInt(BLOCK_SIZE * 2),
+      blocks: 16n,
+      atimeNs: 0n,
+      mtimeNs: 0n,
+      ctimeNs: 0n,
+      contentVersion: 1n,
+      metadataVersion: 1n,
+      dirRevision: 0n,
+      inodeSealed: false,
+      treeSealed: false,
+    }
+
+    // 4 KiB exact point lookup does not match the truncated prefix key (returns zero hole, never block bytes).
+    const onePage = new Uint8Array(BLOCK_SIZE).fill(0xff)
+    expect(await readDiskFileRange(host, inode, malformedFileRoot, 0n, onePage)).toBe(BLOCK_SIZE)
+    expect(onePage.every((b) => b === 0)).toBe(true)
+
+    // 8 KiB prefix-scan read encounters the truncated fileBlock key and rejects with CorruptDiskError.
+    const twoPages = new Uint8Array(BLOCK_SIZE * 2)
+    await expect(
+      readDiskFileRange(host, inode, malformedFileRoot, 0n, twoPages),
+    ).rejects.toBeInstanceOf(CorruptDiskError)
+
+    // Prefix-only and length-mismatched directory entry keys in CRC-valid leaves reject.
+    const dirVal = encodeDirEntry({ targetIno: 9n, entryVersion: 1n, kind: NodeKinds.FILE })
+    const malformedDirPrefixRoot = await btree.put(
+      NULL_PHYSICAL_REF,
+      encodeDirEntryPrefix(1n),
+      dirVal,
+    )
+    btree.clearCache()
+    await expect(
+      readDiskDirectoryPage(btree, malformedDirPrefixRoot, 1n, {}, 16),
+    ).rejects.toBeInstanceOf(CorruptDiskError)
+
+    const validDirKey = encodeDirEntryKey(1n, encoder.encode("abcd"))
+    const truncatedDirKey = validDirKey.slice(0, validDirKey.byteLength - 2)
+    const malformedDirLenRoot = await btree.put(NULL_PHYSICAL_REF, truncatedDirKey, dirVal)
+    btree.clearCache()
+    await expect(
+      readDiskDirectoryPage(btree, malformedDirLenRoot, 1n, {}, 16),
+    ).rejects.toBeInstanceOf(CorruptDiskError)
+
+    // Prefix-only and length-mismatched reverse-link keys in CRC-valid leaves reject.
+    const malformedLinkPrefixRoot = await btree.put(
+      NULL_PHYSICAL_REF,
+      encodeReverseLinkPrefix(ino),
+      new Uint8Array(0),
+    )
+    btree.clearCache()
+    await expect(
+      readDiskParentLinks(btree, malformedLinkPrefixRoot, ino, 8),
+    ).rejects.toBeInstanceOf(CorruptDiskError)
+
+    const validLinkKey = encodeReverseLinkKey(ino, 1n, encoder.encode("file.txt"))
+    const truncatedLinkKey = validLinkKey.slice(0, validLinkKey.byteLength - 3)
+    const malformedLinkLenRoot = await btree.put(
+      NULL_PHYSICAL_REF,
+      truncatedLinkKey,
+      new Uint8Array(0),
+    )
+    btree.clearCache()
+    await expect(readDiskParentLinks(btree, malformedLinkLenRoot, ino, 8)).rejects.toBeInstanceOf(
+      CorruptDiskError,
+    )
   })
 })
 
@@ -593,6 +746,85 @@ describe("nested-savepoint allocator rollback", () => {
     allocator.commitSavepoint()
     expect(allocator.freeBlockCount).toBe(1n)
     expect(allocator.listFreeIntervals()).toEqual([{ startPbn: freePbn2, blockCount: 1n }])
+  })
+
+  test("inner rollback with preserveHighWater bubbles extent undo to outer rollback after pin drops", () => {
+    const allocator = new DiskfsAllocator()
+    allocator.registerExtent(0, EXTENT_GROUP_METADATA)
+    const metaPbn = allocator.allocatePbn(
+      { group: EXTENT_GROUP_METADATA },
+      maxBlocks,
+      maxBlocks,
+      noOpProvision,
+    )
+    expect(metaPbn).toBe(0n)
+    expect(allocator.currentAllocatedBlocks).toBe(1n)
+    expect(allocator.currentHighWaterMark).toBe(1n)
+
+    allocator.beginSavepoint()
+    allocator.beginSavepoint()
+    const dataPbn = allocator.allocatePbn(
+      { group: EXTENT_GROUP_DATA },
+      maxBlocks,
+      maxBlocks,
+      noOpProvision,
+    )
+    expect(dataPbn).toBe(BigInt(BLOCKS_PER_EXTENT))
+
+    // Inner rollback runs while a pin forces preserveHighWater: extent 1 stays temporarily.
+    allocator.rollbackSavepoint({
+      preserveHighWater: true,
+      minAllocatedBlocks: 2n,
+      minHighWaterMark: BigInt(BLOCKS_PER_EXTENT + 1),
+    })
+    expect(allocator.currentAllocatedBlocks).toBe(2n)
+    expect(allocator.currentHighWaterMark).toBe(BigInt(BLOCKS_PER_EXTENT + 1))
+
+    // Pin drops before outer rollback: outer rollback must restore both counts and drop extent 1.
+    allocator.rollbackSavepoint({
+      preserveHighWater: false,
+      minAllocatedBlocks: 0n,
+      minHighWaterMark: 0n,
+    })
+    expect(allocator.currentAllocatedBlocks).toBe(1n)
+    expect(allocator.currentHighWaterMark).toBe(1n)
+    expect(allocator.getExtent(1)).toBeUndefined()
+  })
+
+  test("inner rollback with pinned free PBN bubbles free-block undo to outer rollback after pin drops", () => {
+    const { allocator, freePbn1, freePbn2 } = seededAllocator()
+
+    allocator.beginSavepoint()
+    allocator.beginSavepoint()
+    const popped = allocator.allocatePbn(
+      { group: EXTENT_GROUP_METADATA },
+      maxBlocks,
+      maxBlocks,
+      noOpProvision,
+    )
+    expect(popped).toBe(freePbn1)
+
+    // Inner rollback excludes freePbn1 while an active pin holds it.
+    allocator.rollbackSavepoint({
+      preserveHighWater: false,
+      minAllocatedBlocks: 0n,
+      minHighWaterMark: 0n,
+      pinnedPbns: [freePbn1],
+    })
+    expect(allocator.freeBlockCount).toBe(1n)
+    expect(allocator.listFreeIntervals()).toEqual([{ startPbn: freePbn2, blockCount: 1n }])
+
+    // Pin drops before outer rollback: outer rollback must make freePbn1 available again.
+    allocator.rollbackSavepoint({
+      preserveHighWater: false,
+      minAllocatedBlocks: 0n,
+      minHighWaterMark: 0n,
+    })
+    expect(allocator.freeBlockCount).toBe(2n)
+    expect(allocator.listFreeIntervals()).toEqual([
+      { startPbn: freePbn1, blockCount: 1n },
+      { startPbn: freePbn2, blockCount: 1n },
+    ])
   })
 
   test("pin + rollback + reuse preserves minPinnedAllocation floor and pinned blocks", async () => {

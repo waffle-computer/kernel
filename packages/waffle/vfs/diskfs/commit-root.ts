@@ -138,10 +138,20 @@ export interface CommittedSnapshot {
   readonly persistedStageCount: number
 }
 
+const SyncStepKind = {
+  DONE: "done",
+  JOIN: "join",
+  WAIT: "wait",
+} as const
+
 type SyncStep =
-  | { readonly kind: "done"; readonly receipt: CommitReceipt }
-  | { readonly kind: "join"; readonly epoch: Epoch }
-  | { readonly kind: "wait"; readonly barrier: CommitBarrier; readonly target: Epoch }
+  | { readonly kind: typeof SyncStepKind.DONE; readonly receipt: CommitReceipt }
+  | { readonly kind: typeof SyncStepKind.JOIN; readonly epoch: Epoch }
+  | {
+      readonly kind: typeof SyncStepKind.WAIT
+      readonly barrier: CommitBarrier
+      readonly target: Epoch
+    }
 
 export interface DiskfsSyncHost {
   readonly readOnlyDriver: boolean
@@ -177,8 +187,8 @@ export async function runDiskfsSync(
     const pending = target
     const turn = host.runSerializedCommit(() => executeSyncStep(host, rollbacksAtCall, pending))
     const step = await unlessEpochRetired(turn, pending)
-    if (step.kind === "done") return step.receipt
-    if (step.kind === "join") return awaitEpochOutcome(host, step.epoch.outcome)
+    if (step.kind === SyncStepKind.DONE) return step.receipt
+    if (step.kind === SyncStepKind.JOIN) return awaitEpochOutcome(host, step.epoch.outcome)
     target = step.target
     // Wake when the barrier ahead settles, or as soon as another turn freezes the target.
     await Promise.race([step.barrier.epoch.outcome.catch(() => undefined), step.target.retired])
@@ -187,7 +197,7 @@ export async function runDiskfsSync(
 
 function unlessEpochRetired(turn: Promise<SyncStep>, target: Epoch | undefined): Promise<SyncStep> {
   if (!target) return turn
-  const join: SyncStep = { kind: "join", epoch: target }
+  const join: SyncStep = { kind: SyncStepKind.JOIN, epoch: target }
   return Promise.race([turn, target.retired.then(() => join)])
 }
 
@@ -197,7 +207,7 @@ async function executeSyncStep(
   pending: Epoch | undefined,
 ): Promise<SyncStep> {
   const working = host.working()
-  if (pending && pending !== working) return { kind: "join", epoch: pending }
+  if (pending && pending !== working) return { kind: SyncStepKind.JOIN, epoch: pending }
   host.rollbackIfFaulted()
   if (!pending && host.rollbacks() !== rollbacksAtCall) {
     throw new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back")
@@ -205,10 +215,10 @@ async function executeSyncStep(
   host.assertSyncable()
   const barrier = host.barrier()
   const target = pending ?? (host.dirty() ? working : barrier?.epoch)
-  if (!target) return { kind: "done", receipt: host.durableReceipt() }
-  if (target !== working) return { kind: "join", epoch: target }
-  if (barrier) return { kind: "wait", barrier, target }
-  return { kind: "join", epoch: (await host.freezeCommit()).epoch }
+  if (!target) return { kind: SyncStepKind.DONE, receipt: host.durableReceipt() }
+  if (target !== working) return { kind: SyncStepKind.JOIN, epoch: target }
+  if (barrier) return { kind: SyncStepKind.WAIT, barrier, target }
+  return { kind: SyncStepKind.JOIN, epoch: (await host.freezeCommit()).epoch }
 }
 
 async function awaitEpochOutcome(

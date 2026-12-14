@@ -1,4 +1,4 @@
-import { copyBytes, type ReadonlyBytes } from "./format.js"
+import { CorruptDiskError, copyBytes, type ReadonlyBytes } from "./format.js"
 
 // Canonical big-endian fixed-width numeric + length-delimited byte key codecs (Spec Section 6).
 // Unsigned lexicographic comparison never collides across namespaces or variable-length names.
@@ -40,8 +40,11 @@ export function encodeU64Key(tag: number, id: bigint): Uint8Array {
   return out
 }
 
-export function decodeU64Key(key: Uint8Array): bigint {
-  return new DataView(key.buffer, key.byteOffset, key.byteLength).getBigUint64(ID_OFFSET, false)
+export function decodeU64Key(key: ReadonlyBytes): bigint {
+  if (key.byteLength !== U64_KEY_BYTES) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Invalid u64 key length")
+  }
+  return readU64BE(key, ID_OFFSET)
 }
 
 export function encodeDirEntryKey(dirIno: bigint, name: Uint8Array): Uint8Array {
@@ -73,7 +76,13 @@ function readU64BE(bytes: ReadonlyBytes, offset: number): bigint {
 }
 
 export function decodeDirEntryName(key: ReadonlyBytes): Uint8Array {
+  if (key.byteLength < DIR_NAME_OFFSET || key[0] !== KeyTag.DIR_ENTRY) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Truncated directory entry key")
+  }
   const len = readU32BE(key, DIR_NAME_LENGTH_OFFSET)
+  if (DIR_NAME_OFFSET + len !== key.byteLength) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Directory entry key length mismatch")
+  }
   return copyBytes(key, DIR_NAME_OFFSET, DIR_NAME_OFFSET + len)
 }
 
@@ -91,6 +100,9 @@ export function encodeFileBlockPrefix(ino: bigint): Uint8Array {
 }
 
 export function decodeFileBlockPage(key: ReadonlyBytes): bigint {
+  if (key.byteLength !== BLOCK_KEY_BYTES || key[0] !== KeyTag.FILE_BLOCK) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Invalid file block key length")
+  }
   return readU64BE(key, BLOCK_PAGE_OFFSET)
 }
 
@@ -117,8 +129,14 @@ export function decodeReverseLinkKey(key: ReadonlyBytes): {
   readonly parentIno: bigint
   readonly name: Uint8Array
 } {
+  if (key.byteLength < LINK_NAME_OFFSET || key[0] !== KeyTag.REVERSE_LINK) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Truncated reverse link key")
+  }
   const parentIno = readU64BE(key, LINK_PARENT_OFFSET)
   const len = readU32BE(key, LINK_NAME_LENGTH_OFFSET)
+  if (LINK_NAME_OFFSET + len !== key.byteLength) {
+    throw new CorruptDiskError("CORRUPT_DISK", "Reverse link key length mismatch")
+  }
   return { parentIno, name: copyBytes(key, LINK_NAME_OFFSET, LINK_NAME_OFFSET + len) }
 }
 

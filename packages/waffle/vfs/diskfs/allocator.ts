@@ -67,6 +67,7 @@ interface AllocatorSavepoint {
   readonly activeMetaExtent: number
   readonly activeDataExtent: number
   poppedFreePbns: bigint[] | undefined
+  excludedReservedPbns: bigint[] | undefined
   prevExtents: Map<number, SavedExtentEntry> | undefined
 }
 
@@ -255,6 +256,7 @@ export class DiskfsAllocator {
       activeMetaExtent: this.activeMetaExtent,
       activeDataExtent: this.activeDataExtent,
       poppedFreePbns: undefined,
+      excludedReservedPbns: undefined,
       prevExtents: undefined,
     })
   }
@@ -275,6 +277,11 @@ export class DiskfsAllocator {
         this.insertFreeInterval(this.freeIntervals, pbn, 1n)
       }
     }
+    if (sp.excludedReservedPbns) {
+      for (const pbn of sp.excludedReservedPbns) {
+        if (!this.reservedBlocks.includes(pbn)) this.reservedBlocks.push(pbn)
+      }
+    }
     const preserveCursors = options.preserveHighWater || options.minHighWaterMark > sp.highWaterMark
     if (!options.preserveHighWater) {
       this.activeMetaExtent = sp.activeMetaExtent
@@ -288,12 +295,33 @@ export class DiskfsAllocator {
       options.preserveHighWater ? 0n : options.minAllocatedBlocks,
       options.preserveHighWater ? 0n : options.minHighWaterMark,
     )
-    if (options.pinnedPbns) {
-      this.excludePinnedPbns(options.pinnedPbns)
-    }
+    const excluded = options.pinnedPbns ? this.excludePinnedPbns(options.pinnedPbns) : undefined
+    this.bubbleRetainedUndoToParent(sp, preserveCursors, excluded)
     this.serializingMetadata = false
     this.commitScratchBlocks = []
     this.dirtyTrees = true
+  }
+
+  private bubbleRetainedUndoToParent(
+    sp: AllocatorSavepoint,
+    preserveCursors: boolean,
+    excluded:
+      | {
+          readonly removedFreePbns: readonly bigint[]
+          readonly removedReservedPbns: readonly bigint[]
+        }
+      | undefined,
+  ): void {
+    const parent = this.savepoints[this.savepoints.length - 1]
+    if (!parent) return
+    if (preserveCursors) mergeSavedExtentsIntoParent(parent, sp.prevExtents)
+    if (!excluded) return
+    if (excluded.removedFreePbns.length > 0) {
+      mergePbnsIntoParent(parent, "poppedFreePbns", excluded.removedFreePbns)
+    }
+    if (excluded.removedReservedPbns.length > 0) {
+      mergePbnsIntoParent(parent, "excludedReservedPbns", excluded.removedReservedPbns)
+    }
   }
 
   private restoreSavedExtents(
@@ -389,11 +417,26 @@ export class DiskfsAllocator {
     }
   }
 
-  private excludePinnedPbns(pinnedPbns: Iterable<bigint>): void {
+  private excludePinnedPbns(pinnedPbns: Iterable<bigint>): {
+    readonly removedFreePbns: readonly bigint[]
+    readonly removedReservedPbns: readonly bigint[]
+  } {
     const pinnedSet = new Set<bigint>(pinnedPbns)
-    if (pinnedSet.size === 0) return
-    for (const pbn of pinnedSet) this.subtractFreeRange(pbn, pbn + 1n)
-    this.reservedBlocks = this.reservedBlocks.filter((p) => !pinnedSet.has(p))
+    if (pinnedSet.size === 0) return { removedFreePbns: [], removedReservedPbns: [] }
+    const removedFreePbns: bigint[] = []
+    for (const pbn of pinnedSet) {
+      const before = this.totalFreeBlocks
+      this.subtractFreeRange(pbn, pbn + 1n)
+      if (this.totalFreeBlocks < before) removedFreePbns.push(pbn)
+    }
+    const removedReservedPbns: bigint[] = []
+    const keptReserved: bigint[] = []
+    for (const pbn of this.reservedBlocks) {
+      if (pinnedSet.has(pbn)) removedReservedPbns.push(pbn)
+      else keptReserved.push(pbn)
+    }
+    this.reservedBlocks = keptReserved
+    return { removedFreePbns, removedReservedPbns }
   }
 
   snapshotForGc(): GcUniverseSnapshot {
@@ -970,25 +1013,38 @@ export class DiskfsAllocator {
   }
 }
 
-function mergePoppedFreePbns(parent: AllocatorSavepoint, childPbns: bigint[] | undefined): void {
-  if (!childPbns) return
-  if (!parent.poppedFreePbns) {
-    parent.poppedFreePbns = childPbns
+function mergePbnsIntoParent(
+  parent: AllocatorSavepoint,
+  field: "poppedFreePbns" | "excludedReservedPbns",
+  childPbns: readonly bigint[] | undefined,
+): void {
+  if (!childPbns || childPbns.length === 0) return
+  const existing = parent[field]
+  if (!existing) {
+    parent[field] = childPbns.slice()
     return
   }
-  for (const pbn of childPbns) parent.poppedFreePbns.push(pbn)
+  for (const pbn of childPbns) existing.push(pbn)
+}
+
+function mergeSavedExtentsIntoParent(
+  parent: AllocatorSavepoint,
+  childExtents: Map<number, SavedExtentEntry> | undefined,
+): void {
+  if (!childExtents) return
+  if (!parent.prevExtents) {
+    parent.prevExtents = new Map(childExtents)
+    return
+  }
+  for (const [extId, saved] of childExtents) {
+    if (!parent.prevExtents.has(extId)) parent.prevExtents.set(extId, saved)
+  }
 }
 
 function mergeSavepointIntoParent(parent: AllocatorSavepoint, child: AllocatorSavepoint): void {
-  mergePoppedFreePbns(parent, child.poppedFreePbns)
-  if (!child.prevExtents) return
-  if (!parent.prevExtents) {
-    parent.prevExtents = child.prevExtents
-    return
-  }
-  for (const [extId, saved] of child.prevExtents) {
-    if (!parent.prevExtents.has(extId)) parent.prevExtents.set(extId, saved)
-  }
+  mergePbnsIntoParent(parent, "poppedFreePbns", child.poppedFreePbns)
+  mergePbnsIntoParent(parent, "excludedReservedPbns", child.excludedReservedPbns)
+  mergeSavedExtentsIntoParent(parent, child.prevExtents)
 }
 
 function compareBigint(a: bigint, b: bigint): number {
