@@ -9,7 +9,10 @@ function validCell(value: unknown): value is DescriptionCell {
   if (!(buffer instanceof SharedArrayBuffer) || ("growable" in buffer && buffer.growable))
     return false
   if (kind === CellKind.OFFSET) return buffer.byteLength === CURSOR_CELL_BYTES
-  return kind === CellKind.PIPE_FLAGS && buffer.byteLength === Int32Array.BYTES_PER_ELEMENT
+  return (
+    (kind === CellKind.PIPE_FLAGS || kind === CellKind.TTY_FLAGS) &&
+    buffer.byteLength === Int32Array.BYTES_PER_ELEMENT
+  )
 }
 
 interface PostedCell {

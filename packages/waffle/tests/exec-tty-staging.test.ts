@@ -161,7 +161,7 @@ async function exerciseLateEnds(lanes: TtyLanes) {
     expect(resourceAt(target, nullB.fd)).toEqual({ kind: SyntheticKind.NULL_DEVICE, fdflags: 0 })
     // The successor reads /etc/hosts at the offset the process left, in the cell lane A posted.
     const file = resourceAt(target, hosts) as { offset: SharedArrayBuffer }
-    const [posted] = lanes.postedCells
+    const posted = lanes.postedCells.at(-1)
     expect(file).toMatchObject({
       kind: ResourceKind.SYNTHETIC_FILE,
       file: HOSTS,
@@ -445,7 +445,7 @@ async function exerciseRelayedExec(lanes: TtyLanes) {
 
     const fds = target.bindings.map(({ fd }) => fd).toSorted((x, y) => x - y)
     expect(fds).toEqual([ROOT_PREOPEN, master, slave, hosts].toSorted((x, y) => x - y))
-    const [posted] = lanes.postedCells
+    const posted = lanes.postedCells.at(-1)
     const file = resourceAt(target, hosts) as { offset: SharedArrayBuffer }
     expect(file).toMatchObject({ kind: ResourceKind.SYNTHETIC_FILE, file: HOSTS, fdflags: 0 })
     expect(file.offset).toBe((await lanes.cells.cell(posted!, lanes.identity.contextKey))!)

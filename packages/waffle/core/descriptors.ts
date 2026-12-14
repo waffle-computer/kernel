@@ -41,6 +41,7 @@ import {
   type WasiOpenRequest,
 } from "./filesystem.js"
 import { EBADF, EBUSY, EEXIST, EMFILE, ENOTSUP, ESTALE } from "./control/errno.js"
+import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { NodeKinds } from "./node-kinds.js"
 import { SLOT_CLOSED } from "./slot-closed.js"
 import { isRuntimeFd, RUNTIME_FD_BASE } from "./fd-numbering.js"
@@ -904,12 +905,17 @@ export class DescriptorTable {
     vacantOnly = false,
   ): number {
     const stream = binding.resource as Stream
+    const fdflags = stream.fdflags ?? 0
+    const nonBlock = (fdflags & FDFLAG_NONBLOCK) !== 0
+    const append = (fdflags & FDFLAG_APPEND) !== 0
     const info = this.#control!.installEndpoint(
       stream.kernelEndpoint ?? HOST_STREAM_ENDPOINT,
       { base: binding.rightsBase, inheriting: binding.rightsInheriting },
       binding.cloexec,
       target,
       vacantOnly,
+      nonBlock,
+      append,
     )
     if (typeof info === "number") return info
     if (replaced !== undefined) this.#retireHandle(replaced)

@@ -179,6 +179,25 @@ function checkedFd(value: unknown): DescriptorBinding {
   return { child: binding.child, parent: binding.parent }
 }
 
+function checkedOptionalSourceSlot(value: unknown): OwnerWireBinding["sourceSlot"] {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== "object") throw malformedBinding()
+  const slot = value as { readonly fd?: unknown; readonly incarnation?: unknown }
+  if (
+    typeof slot.fd !== "number" ||
+    !Number.isInteger(slot.fd) ||
+    slot.fd < 0 ||
+    slot.fd > 0xffff_ffff ||
+    typeof slot.incarnation !== "number" ||
+    !Number.isInteger(slot.incarnation) ||
+    slot.incarnation < 0 ||
+    slot.incarnation > 0xffff_ffff
+  ) {
+    throw malformedBinding()
+  }
+  return { fd: slot.fd, incarnation: slot.incarnation }
+}
+
 function checkedBinding(value: unknown, resources: number): OwnerWireBinding {
   const binding = value as OwnerWireBinding
   if (!binding || !Number.isInteger(binding.fd) || binding.fd < 0) throw malformedBinding()
@@ -190,6 +209,7 @@ function checkedBinding(value: unknown, resources: number): OwnerWireBinding {
   if (binding.preopen !== undefined && typeof binding.preopen !== "string") throw malformedBinding()
   if (binding.cloexec !== undefined && typeof binding.cloexec !== "boolean")
     throw malformedBinding()
+  const sourceSlot = checkedOptionalSourceSlot(binding.sourceSlot)
   return {
     fd: binding.fd,
     reference: binding.reference,
@@ -197,6 +217,7 @@ function checkedBinding(value: unknown, resources: number): OwnerWireBinding {
     rightsInheriting: binding.rightsInheriting,
     ...(binding.preopen === undefined ? {} : { preopen: binding.preopen }),
     ...(binding.cloexec ? { cloexec: true } : {}),
+    ...(sourceSlot === undefined ? {} : { sourceSlot }),
   }
 }
 

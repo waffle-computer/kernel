@@ -236,6 +236,8 @@ function handleInstallEndpoint(
       secondary: (req.flags & EndpointInstallFlag.SECONDARY) !== 0,
       viaCtty: (req.flags & EndpointInstallFlag.VIA_CTTY) !== 0,
       cloexec: (req.flags & EndpointInstallFlag.CLOEXEC) !== 0,
+      nonBlock: (req.flags & EndpointInstallFlag.NONBLOCK) !== 0,
+      append: (req.flags & EndpointInstallFlag.APPEND) !== 0,
       grant: { base: BigInt.asUintN(64, req.arg1), inheriting: BigInt.asUintN(64, req.arg2) },
       ...installPayload(kind, endpointId, req.flags, req.payload, contextKey),
     },
@@ -259,11 +261,17 @@ function installPayload(
 ): {
   readonly ring?: PipeRingBinding
   readonly terminal?: TerminalBinding
+  readonly flags?: DescriptionCellBinding
   readonly cursor?: DescriptionCellBinding
 } {
   if (kind === SlotKind.TTY) {
-    if ((flags & EndpointInstallFlag.HELD) === 0) return {}
-    return { terminal: { endpointId, installer: contextKey } }
+    const id = decodeCellId(payload)
+    return {
+      ...((flags & EndpointInstallFlag.HELD) === 0
+        ? {}
+        : { terminal: { endpointId, installer: contextKey } }),
+      ...(id === undefined ? {} : { flags: { id, installer: contextKey } }),
+    }
   }
   if (kind === SlotKind.PIPE) {
     const [ring] = decodePipeRings(payload, 1)
@@ -376,11 +384,15 @@ async function handleFcntlFd(
     const { ofd, slotIncarnation } = entry
     const resource = ofd.resource
     let cell: Int32Array | undefined
-    if (resource.kind === OfdResourceKind.PIPE_END && resource.flags) {
+    const flagsCell =
+      resource.kind === OfdResourceKind.PIPE_END || resource.kind === OfdResourceKind.TTY
+        ? resource.flags
+        : undefined
+    if (flagsCell) {
       const right = cmd === FcntlFdCmd.F_SETFL ? RIGHT_FD_FDSTAT_SET_FLAGS : 0n
       proc.fds.requireWasiRight(entry, right, false, expectedIncarnation)
-      if (!host.relayEndpoints) throw new VfsErrnoError(Errno.EIO, "No pipe status relay")
-      cell = await pipeFlags(await host.relayEndpoints(), ofd, resource.flags)
+      if (!host.relayEndpoints) throw new VfsErrnoError(Errno.EIO, "No status flags relay")
+      cell = await pipeFlags(await host.relayEndpoints(), ofd, flagsCell)
       proc.fds.requireWasiRight(
         proc.fds.require(fd, undefined, host.descriptors),
         right,

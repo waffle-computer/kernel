@@ -13,7 +13,6 @@ import {
 } from "../../directory.js"
 import { epochAdmits } from "../../directory/arbiter.js"
 import { cancelTimeout, scheduleTimeout } from "../../intrinsics.js"
-import { claimedSignalPending, SignalClaim } from "../../signals.js"
 import {
   FIRST_IMAGE_GENERATION,
   checkedProcessCwd,
@@ -44,6 +43,7 @@ import {
   type PreparedSpawn,
   type PreparedStage,
 } from "../spawn.js"
+import { forkCallerInterrupted } from "../signals.js"
 import { isLogicalProcessStopped } from "../stop.js"
 import { ThreadImagePhase } from "../threads.js"
 
@@ -450,11 +450,7 @@ export class OwnerContinuations {
       return -EAGAIN
     const row = checkSource(parent)
     if (!eligible(parent, row)) return -ENOSYS
-    if (
-      isLogicalProcessStopped(parent.root, row.pid) ||
-      claimedSignalPending(SignalClaim.MAIN, row.signals)
-    )
-      return -EINTR
+    if (forkCallerInterrupted(parent, row)) return -EINTR
     const request = admittedBody(body, row.job)
     let child: DirectoryStampUnit | undefined
     try {

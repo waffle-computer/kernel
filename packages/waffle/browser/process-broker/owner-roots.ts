@@ -78,6 +78,8 @@ export interface OwnerRootsHost {
   postCell(rootPid: number, cellId: unknown, cell: unknown): void
   /** The kernel refused the slot cell `cellId` was posted for. */
   withdrawCell(cellId: unknown): void
+  /** Resolve a shared description offset cell published by a lane of the source's root. */
+  cell?(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined>
   /** An image of root `rootPid` had a counted notice dispatched, or its join released. */
   attachmentsNoticed(rootPid: number): void
   /** The child's endpoint for an owner reservation; `release` drops an unbound one. */
@@ -216,6 +218,9 @@ export class OwnerRoots {
       remembers: (parentPid) => this.roots.has(parentPid),
       registered: (pid) => broker.registered(pid),
       join: (payload) => this.join(payload),
+      ...(broker.cell
+        ? { cell: (cellId: string, installer: number) => broker.cell!(cellId, installer) }
+        : {}),
       bindPipe: (reservation, fdflags) => broker.bindPipe(reservation, fdflags),
       releasePipe: (reservation) => broker.releasePipe(reservation),
       trackTtyTransfers: (root, ids) => this.trackTtyTransfers(root, ids),

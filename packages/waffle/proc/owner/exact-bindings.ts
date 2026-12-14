@@ -285,11 +285,14 @@ export function exportExactSpawnBindings(
   actions: readonly StageFileAction[] | undefined,
   codec: WorkerDescriptorCodec,
   pid: number,
-  stage?: Pick<StageContextRequest, "dropCloexec">,
+  stage?: Pick<StageContextRequest, "dropCloexec" | "forkSnapshot">,
 ): { readonly bindings: OwnerWireBinding[]; readonly resources: unknown[] } {
   const snapshot = descriptors.snapshotAll()
+  const forkSnapshot = stage?.forkSnapshot === true
   const neededNonVfs =
-    stage?.dropCloexec === false ? undefined : exportableNonVfsSources(snapshot, actions)
+    stage?.dropCloexec === false || forkSnapshot
+      ? undefined
+      : exportableNonVfsSources(snapshot, actions)
   const references = new MapConstructor<OpenDescription, Map<number | undefined, number>>()
   const bindings: OwnerWireBinding[] = []
   const resources: unknown[] = []
@@ -298,6 +301,9 @@ export function exportExactSpawnBindings(
   for (let index = 0; index < snapshot.length; index++) {
     const entry = snapshot[index]!
     const resource = entry.descriptor.resource
+    // Authoritative fork snapshots decide relayed/snapshot endpoints at the kernel cut,
+    // matching exact exec (`prepareExactExec`).
+    if (forkSnapshot && isSnapshotEndpoint(resource)) continue
     const kind = resource.kind
     const kernelSocket = isKernelSocket(entry.descriptor)
     let reference: number
@@ -335,6 +341,7 @@ export function exportExactSpawnBindings(
       rightsInheriting: entry.descriptor.rightsInheriting,
       ...(entry.descriptor.preopen === undefined ? {} : { preopen: entry.descriptor.preopen }),
       ...(entry.cloexec ? { cloexec: true } : {}),
+      ...(forkSnapshot ? sourceSlot(entry.descriptor) : {}),
     })
   }
   return { bindings, resources }

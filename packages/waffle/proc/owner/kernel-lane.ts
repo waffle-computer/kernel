@@ -122,6 +122,8 @@ export interface LaneStageContextOptions {
   readonly hasMachineId?: boolean
   readonly includeCwd?: boolean
   readonly expectedGrants?: readonly StageExpectedGrant[]
+  /** Authoritative full-fork snapshot: clone committed table synchronously and return every slot. */
+  readonly forkSnapshot?: boolean
   /** The program the child runs; absent, it keeps its parent's. */
   readonly image?: ImageRecord
 }
@@ -656,7 +658,8 @@ function stageResult(
   reply: Extract<Reply, { kind: typeof ReplyKind.done }>,
   childContextKey: ContextKey,
 ): StageContextResult {
-  return { childContextKey, ...decodeStageContextReply(reply.bytes) }
+  const forkSnapshot = ((reply.flags ?? 0) & ReplyFlagBit.FORK_SNAPSHOT) !== 0
+  return { childContextKey, ...decodeStageContextReply(reply.bytes, forkSnapshot) }
 }
 
 function storeU64(ctrl: Int32Array, lo: number, hi: number, value: bigint): void {
@@ -717,6 +720,7 @@ function stageContextFlags(options: LaneStageContextOptions): number {
   if ((options.expectedGrants?.length ?? 0) > 0) flags |= StageContextFlagBit.WITH_EXPECTED_GRANTS
   if (options.image !== undefined) flags |= StageContextFlagBit.WITH_IMAGE
   if (options.endpointFds !== undefined) flags |= StageContextFlagBit.WITH_ENDPOINT_FDS
+  if (options.forkSnapshot) flags |= StageContextFlagBit.FORK_SNAPSHOT
   return flags
 }
 

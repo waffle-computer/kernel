@@ -132,6 +132,9 @@ function publishCell(publisher: CellPublisher, endpoint: KernelEndpoint): string
     flags.posted = undefined
     return posted ?? publisher.post({ kind: CellKind.PIPE_FLAGS, buffer: flags.buffer })
   }
+  if (endpoint.ttyFlags) {
+    return publisher.post({ kind: CellKind.TTY_FLAGS, buffer: endpoint.ttyFlags })
+  }
   if (!endpoint.shareCursor) return undefined
   return publisher.post({
     kind: CellKind.OFFSET,
@@ -287,7 +290,15 @@ export function createVfsDescriptorControl(
         return bindingFor(srcHandle, target, undefined, description)
       })
     },
-    installEndpoint: (endpoint, grant, cloexec, targetFd, vacantOnly = false) =>
+    installEndpoint: (
+      endpoint,
+      grant,
+      cloexec,
+      targetFd,
+      vacantOnly = false,
+      nonBlock = false,
+      append = false,
+    ) =>
       slotCall(() => {
         const description = installWithCells(host, endpoint, undefined, (cellId) =>
           installEndpointSlot(client, {
@@ -298,9 +309,12 @@ export function createVfsDescriptorControl(
             grant,
             ...(targetFd === undefined ? {} : { targetFd }),
             vacantOnly,
+            ...(nonBlock ? { nonBlock: true } : {}),
+            ...(append ? { append: true } : {}),
             ...(endpoint.ring === undefined ? {} : { ring: { ...endpoint.ring, flagsId: cellId } }),
             ...(heldTerminal(endpoint) ? { held: true } : {}),
             ...(endpoint.viaCtty ? { viaCtty: true } : {}),
+            ...(endpoint.ttyFlags && cellId !== undefined ? { ttyFlags: cellId } : {}),
             ...(endpoint.shareCursor && cellId !== undefined ? { cursor: cellId } : {}),
           }),
         )

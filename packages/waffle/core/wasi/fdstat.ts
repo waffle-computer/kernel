@@ -1,7 +1,7 @@
-import { isCharacterDevice } from "../descriptor-binding.js"
-import type { Descriptor } from "../descriptors.js"
-import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../fd-flags.js"
-import { ESTALE } from "../control/errno.js"
+import { descriptorHandle, isCharacterDevice } from "../descriptor-binding.js"
+import type { Descriptor, Resource } from "../descriptors.js"
+import { descriptorFlagError, FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../fd-flags.js"
+import { ENOTSUP, ESTALE } from "../control/errno.js"
 import { DescriptorSlotChanged } from "../relay/endpoint.js"
 import { FilesystemError, type FileHandle, type FileSystem } from "../filesystem.js"
 import { NodeKinds } from "../node-kinds.js"
@@ -19,6 +19,53 @@ function statusFlags(fs: FileSystem, handle: FileHandle): number | undefined {
   }
 }
 
+function filetypeOf(resource: Resource): number {
+  if (resource.kind === NodeKinds.FILE) return isCharacterDevice(resource) ? FT_CHAR : FT_FILE
+  if (resource.kind === NodeKinds.TERMINAL) return FT_CHAR
+  if (resource.kind === NodeKinds.DEVICE) return resource.virtualFile ? FT_FILE : FT_CHAR
+  if (resource.kind === NodeKinds.DIRECTORY) return FT_DIR
+  if (resource.kind === NodeKinds.SOCKET) return resource.filetype?.() ?? FT_SOCKET
+  if (resource.kind === NodeKinds.PIPE) return FT_UNKNOWN
+  return FT_FILE
+}
+
+/** Read live open-description flags for a stream I/O blocking decision (`fd_read` / `fd_write`). */
+export function liveStreamFlags(resource: Resource, fs: FileSystem): number {
+  if (resource.kind === NodeKinds.TERMINAL && resource.kernelHandle !== undefined) {
+    return statusFlags(fs, resource.kernelHandle) ?? resource.fdflags ?? 0
+  }
+  if (resource.kind === NodeKinds.DIRECTORY) return 0
+  return resource.fdflags ?? 0
+}
+
+function readFdflags(entry: Descriptor, fs: FileSystem): number {
+  const resource = entry.resource
+  if (resource.kind === NodeKinds.DIRECTORY) return 0
+  if (resource.kind === NodeKinds.FILE) {
+    const live = statusFlags(fs, resource.handle)
+    const base = resource.fdflags ?? 0
+    if (live !== undefined) return (base & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) | live
+    return (base & ~FDFLAG_APPEND) | (resource.append ? FDFLAG_APPEND : 0)
+  }
+  if (resource.kind === NodeKinds.PIPE && !resource.fifo && resource.kernelHandle !== undefined) {
+    const live = statusFlags(fs, resource.kernelHandle)
+    return live === undefined ? -EBADF : live & FDFLAG_NONBLOCK
+  }
+  if (resource.kind === NodeKinds.SOCKET && resource.kernelHandle !== undefined) {
+    const live = statusFlags(fs, resource.kernelHandle)
+    return live !== undefined ? live & FDFLAG_NONBLOCK : (resource.fdflags ?? 0)
+  }
+  if (resource.kind === NodeKinds.TERMINAL && resource.kernelHandle !== undefined) {
+    return statusFlags(fs, resource.kernelHandle) ?? resource.fdflags ?? 0
+  }
+  if (resource.kind === NodeKinds.DEVICE) {
+    const handle = descriptorHandle(entry)
+    const live = handle !== undefined ? statusFlags(fs, handle) : undefined
+    return live ?? resource.fdflags ?? 0
+  }
+  return resource.fdflags ?? 0
+}
+
 /** Write a live descriptor's Preview 1 fdstat using the status flags of its open description. */
 export function writeFdstat(
   entry: Descriptor,
@@ -26,39 +73,69 @@ export function writeFdstat(
   view: DataView,
   ptr: number,
 ): number {
-  const resource = entry.resource
-  let filetype = FT_FILE
-  if (resource.kind === NodeKinds.TERMINAL) filetype = FT_CHAR
-  else if (resource.kind === NodeKinds.DEVICE) filetype = resource.virtualFile ? FT_FILE : FT_CHAR
-  else if (resource.kind === NodeKinds.DIRECTORY) filetype = FT_DIR
-  else if (resource.kind === NodeKinds.SOCKET) filetype = resource.filetype?.() ?? FT_SOCKET
-  else if (resource.kind === NodeKinds.PIPE) filetype = FT_UNKNOWN
-  let fdflags = 0
-  if (resource.kind === NodeKinds.FILE) {
-    if (isCharacterDevice(resource)) filetype = FT_CHAR
-    const live = statusFlags(fs, resource.handle)
-    const base = resource.fdflags ?? 0
-    fdflags =
-      live !== undefined
-        ? (base & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) | live
-        : (base & ~FDFLAG_APPEND) | (resource.append ? FDFLAG_APPEND : 0)
-  } else if (
-    resource.kind === NodeKinds.PIPE &&
-    !resource.fifo &&
-    resource.kernelHandle !== undefined
-  ) {
-    const live = statusFlags(fs, resource.kernelHandle)
-    if (live === undefined) return EBADF
-    fdflags = live & FDFLAG_NONBLOCK
-  } else if (resource.kind === NodeKinds.SOCKET && resource.kernelHandle !== undefined) {
-    const live = statusFlags(fs, resource.kernelHandle)
-    fdflags = live !== undefined ? live & FDFLAG_NONBLOCK : (resource.fdflags ?? 0)
-  } else if (resource.kind !== NodeKinds.DIRECTORY) {
-    fdflags = resource.fdflags ?? 0
-  }
-  view.setUint8(ptr + Fdstat.Filetype, filetype)
+  const fdflags = readFdflags(entry, fs)
+  if (fdflags < 0) return -fdflags
+  view.setUint8(ptr + Fdstat.Filetype, filetypeOf(entry.resource))
   view.setUint16(ptr + Fdstat.Flags, fdflags, true)
   view.setBigUint64(ptr + Fdstat.RightsBase, entry.rightsBase, true)
   view.setBigUint64(ptr + Fdstat.RightsInheriting, entry.rightsInheriting, true)
   return SUCCESS
+}
+
+function setStreamFlags(
+  resource: Extract<Resource, { readonly kind: "terminal" | "device" | "socket" | "pipe" }>,
+  fs: FileSystem,
+  handle: FileHandle | undefined,
+  flags: number,
+): number {
+  if (flags && (resource.fdflags === undefined || !resource.tryRead || !resource.tryWrite)) {
+    return ENOTSUP
+  }
+  if (handle !== undefined) {
+    const err = fs.setFileFlags?.(handle, flags)
+    if (err) return err
+  }
+  if (resource.fdflags !== undefined) resource.fdflags = flags
+  return SUCCESS
+}
+
+/** Update a live descriptor's open-description status flags (`fd_fdstat_set_flags`). */
+export function setFdFlags(entry: Descriptor, fs: FileSystem, flags: number): number {
+  const invalidFlags = descriptorFlagError(flags)
+  if (invalidFlags) return invalidFlags
+  const resource = entry.resource
+  if (resource.kind === NodeKinds.FILE) {
+    const err = fs.setFileFlags?.(resource.handle, flags)
+    if (err) return err
+    resource.fdflags = flags
+    resource.append = (flags & FDFLAG_APPEND) !== 0
+    return SUCCESS
+  }
+  if (resource.kind === NodeKinds.DIRECTORY) return SUCCESS
+  if (resource.kind === NodeKinds.TERMINAL) {
+    if (flags & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) return ENOTSUP
+    if (flags && resource.fdflags === undefined) return ENOTSUP
+    if ((flags & FDFLAG_NONBLOCK) !== 0 && (!resource.tryRead || !resource.tryWrite)) {
+      return ENOTSUP
+    }
+    // A direct terminal owns its shared fdflags cell. A relayed view updates it via F_SETFL.
+    if (resource.kernelHandle !== undefined) {
+      const err = fs.setFileFlags?.(resource.kernelHandle, flags)
+      return err ?? SUCCESS
+    }
+    if (resource.fdflags !== undefined) resource.fdflags = flags
+    return SUCCESS
+  }
+  if (flags & ~FDFLAG_NONBLOCK) return ENOTSUP
+  if (resource.kind === NodeKinds.DEVICE) {
+    return setStreamFlags(resource, fs, descriptorHandle(entry), flags)
+  }
+  // A direct pipe has no kernel handle. A relay updates the holder's word via F_SETFL.
+  if (resource.kernelHandle !== undefined) {
+    const err = fs.setFileFlags?.(resource.kernelHandle, flags)
+    if (err) return err
+    if (resource.fdflags !== undefined) resource.fdflags = flags
+    return SUCCESS
+  }
+  return setStreamFlags(resource, fs, undefined, flags)
 }
