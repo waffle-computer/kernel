@@ -1020,19 +1020,6 @@ export class BrowserProcessBroker {
   transportFor(pid: number): WorkerProcessTransport | undefined {
     return this.images.handOut(pid)
   }
-  /** Legacy handle ABIs have no job waiter; release their empty, unshared completion metadata. */
-  releaseLegacyJob(job: number): void {
-    this.retireRoots()
-    const record = this.options.table.job(job)
-    if (
-      !record ||
-      record.members.size ||
-      record.pendingMembers ||
-      this.states().some((state) => state.job === job)
-    )
-      return
-    this.supervisor?.reapJob(record.ownerPid, job)
-  }
   /**
    * A fresh single-use module worker for a root the consumer launches itself.
    * It stays inert until the consumer posts its request; the consumer owns its termination.

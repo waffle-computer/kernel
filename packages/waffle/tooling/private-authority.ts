@@ -327,7 +327,6 @@ const authority = new Set([
   "FilesystemRequestMemory",
   "FilesystemRequestBuffer",
   "FilesystemRequestPool",
-  "FilesystemRequestAllocator",
   "SharedArrayBuffer",
   "TaggedCells",
   "OutcomeCell",
