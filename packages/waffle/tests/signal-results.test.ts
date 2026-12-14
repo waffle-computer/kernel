@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { claimOutcome } from "../proc/outcome.js"
-import { ProcessExitKind, Signal } from "../proc/types.js"
+import { ProcessErrno, ProcessExitKind, Signal } from "../proc/types.js"
 import {
   createWorkerProcessTransport,
   workerProcessDirectoryId,
@@ -24,6 +24,32 @@ beforeEach(() => {
   fixture.supervisor.createRoot({ pid, job, observation: root, ...signals })
 })
 afterEach(() => fixture.dispose())
+
+test("plain roots refuse job control through the supervisor and broker", async () => {
+  const { dispatch, supervisor } = fixture
+  const plain = supervisor.createRoot({ pid: other })
+  const unsupported = { errno: ProcessErrno.NOTSUP }
+  expect(() => supervisor.kill(plain, Signal.SIGCONT)).toThrow(expect.objectContaining(unsupported))
+  await expect(dispatch.kill(plain, Signal.SIGSTOP)).rejects.toMatchObject(unsupported)
+  expect(supervisor.get(plain)?.result).toBeNull()
+})
+
+test("a plain job member refuses job control before owner delivery and releases the hold", async () => {
+  const { dispatch, hooks, job, supervisor, observations } = fixture
+  supervisor.createRoot({ pid: other, job })
+  const published: number[] = []
+  hooks.publish = async (root) => {
+    published.push(root)
+    throw new Error("unexpected owner publication")
+  }
+  await expect(dispatch.killJob(job, Signal.SIGTSTP)).rejects.toMatchObject({
+    errno: ProcessErrno.NOTSUP,
+  })
+  expect(hooks.holds).toBe(1)
+  expect(hooks.held).toBe(false)
+  expect(published).toEqual([])
+  expect(observations).toEqual([])
+})
 
 test("a missing target and a failed optional wake cannot mask required notice failures", () => {
   const { dispatch, hooks, wakes, attempted, failures, observations } = fixture

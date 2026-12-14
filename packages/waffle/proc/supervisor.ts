@@ -13,7 +13,7 @@ import {
 } from "./supervisor/authorization.js"
 import type { SpawnFinalization } from "./supervisor/spawn-finalizer.js"
 import { isInt32Array, isSharedArrayBuffer } from "./intrinsics/host.js"
-import { ExecutableFormatError, startFailure, startFailureErrno } from "./start-failure.js"
+import { startFailure, startFailureErrno } from "./start-failure.js"
 import { ProcessRetirement } from "./supervisor/retirement.js"
 import { controlLoad } from "./control.js"
 import {
@@ -42,7 +42,6 @@ import {
   buildRootRecord,
   checkAdmittedIdentity,
   claimSupervisorDefaultSignal,
-  commitStandaloneExecSignals,
   disposeSupervisorTable,
   isMissingRecordError,
   prepareReservedControls,
@@ -55,7 +54,7 @@ import {
 } from "./supervisor/helpers.js"
 import {
   ImagePhase,
-  ProcessTable,
+  type ProcessTable,
   type ProcessJob,
   type ProcessRecord,
   type ProcessImage,
@@ -123,7 +122,7 @@ export class ProcessSupervisor {
   private disposed = false
   constructor(options: SupervisorOptions) {
     this.options = options
-    this.table = options.table ?? new ProcessTable()
+    this.table = options.table
     this.accesses = createSupervisorExecAccess({
       table: this.table,
       registry: options.registry,
@@ -329,7 +328,7 @@ export class ProcessSupervisor {
   }
   createRoot(options: RootProcessOptions = {}): number {
     if (this.disposed) throw new ProcessError(ProcessErrno.SRCH, "supervisor is disposed")
-    this.options.assertProgramsCoherent?.()
+    this.options.assertProgramsCoherent()
     if (
       options.job !== undefined &&
       this.table.job(options.job)?.jobLifetime === JobLifetime.CALLER_FATAL
@@ -464,7 +463,7 @@ export class ProcessSupervisor {
       const commandGraphics =
         selector === undefined
           ? undefined
-          : this.options.commandGraphics?.(reservation.rootPid, selector)
+          : this.options.commandGraphics(reservation.rootPid, selector)
       const commandPrograms = resolveSpawnCommandPrograms(
         parent,
         parentPid,
@@ -564,7 +563,7 @@ export class ProcessSupervisor {
       }
     }
     try {
-      this.options.assertProgramsCoherent?.()
+      this.options.assertProgramsCoherent()
     } catch (error) {
       this.failStart(pid, error)
       return Promise.resolve()
@@ -585,7 +584,7 @@ export class ProcessSupervisor {
       )
     })
     try {
-      this.options.assertProgramsCoherent?.()
+      this.options.assertProgramsCoherent()
       if (image.forkExec && !prepared) {
         throw new ProcessError(
           ProcessErrno.SRCH,
@@ -598,12 +597,12 @@ export class ProcessSupervisor {
           image.request!.executable,
           image.request!.unresolvedCwd ? null : image.request!.cwd,
           () => {
-            this.options.assertProgramsCoherent?.()
+            this.options.assertProgramsCoherent()
             if (record.result || record.revoked || readOutcome(record.outcome))
               throw new Error("process exited before executable admission completed")
           },
           image.request!.argv,
-          record.commandPrograms ?? this.options.commandPrograms?.(record.rootPid),
+          record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
           image.request!.searchPath,
           image.request!.cwdContext,
           { signal: abort.signal, graphicsEligible: record.commandGraphics?.active },
@@ -615,7 +614,7 @@ export class ProcessSupervisor {
         this.retirement.finish(record.pid, settled)
         return
       }
-      this.options.assertProgramsCoherent?.()
+      this.options.assertProgramsCoherent()
       image.executableLease = leaseHolder.take()
       await this.launchResolved(record, image, executable)
     } catch (error) {
@@ -632,7 +631,7 @@ export class ProcessSupervisor {
   ): Promise<void> {
     try {
       const context = this.imageLifecycle(record, image, executable)
-      this.options.imageResolved?.(
+      this.options.imageResolved(
         record.pid,
         image.generation,
         context.request.argv,
@@ -651,14 +650,12 @@ export class ProcessSupervisor {
       if (record.result) this.retirement.stopHandle(record)
       else if (!record.revoked) record.state = "running"
     } catch (error) {
-      if (image.nativeAcquisition.kind === "invoked" && !image.handle)
-        image.nativeAcquisition = { kind: "failed", error }
       if (!this.imageActive(record, image)) return
       if (image.generation === FIRST_IMAGE_GENERATION)
         return this.imageFailure(record, image, error)
       // A launcher refused to acquire the successor. Errors from a running program
       // still arrive through its ProcessContext and follow the normal image path.
-      this.options.replacementFailed?.(record.pid, error)
+      this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
     }
   }
@@ -717,12 +714,11 @@ export class ProcessSupervisor {
       return
     }
     if (image.phase === ImagePhase.RETIRING) {
-      this.options.replacementFailed?.(record.pid, error)
+      this.options.replacementFailed(record.pid, error)
       this.defaultSignal(record.pid, Signal.SIGKILL)
       return
     }
-    if (image.generation > FIRST_IMAGE_GENERATION)
-      this.options.replacementFailed?.(record.pid, error)
+    if (image.generation > FIRST_IMAGE_GENERATION) this.options.replacementFailed(record.pid, error)
     this.retirement.finish(record.pid, { kind: ProcessExitKind.EXITED, code: 126 }, undefined, true)
   }
   /**
@@ -756,11 +752,11 @@ export class ProcessSupervisor {
       discard(descriptors: DescriptorTable): void | Promise<void>
     },
   ): ProcessReplacement {
-    this.options.assertProgramsCoherent?.()
+    this.options.assertProgramsCoherent()
     const record = this.accessOwner(pid)
     if (record.processKind === "thread" || this.retirement.hasProcessSibling(pid))
       throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
-    if (!this.options.stopImage || record.image.phase !== ImagePhase.CURRENT || record.replacement)
+    if (record.image.phase !== ImagePhase.CURRENT || record.replacement)
       throw new ProcessError(ProcessErrno.NOTSUP, "process image cannot be replaced")
     // Only the exec that reserved this exact image hands its staged holds to a replacement.
     if (record.staging !== record.image)
@@ -878,7 +874,7 @@ export class ProcessSupervisor {
         replacement.request.unresolvedCwd ? null : replacement.request.cwd,
         active,
         replacement.request.argv,
-        record.commandPrograms ?? this.options.commandPrograms?.(record.rootPid),
+        record.commandPrograms ?? this.options.commandPrograms(record.rootPid),
         undefined,
         replacement.request.cwdContext,
         { signal: abortSignal, graphicsEligible: record.commandGraphics?.active },
@@ -887,12 +883,12 @@ export class ProcessSupervisor {
       active()
       if (record.processKind === "thread")
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires a sole process leader")
-      replacement.releaseImage = this.options.reserveReplacement?.(
+      replacement.releaseImage = this.options.reserveReplacement(
         record.pid,
         replacement.request.executable,
         resolved,
       )
-      const admission = this.options.commitReplacement?.(
+      const admission = this.options.commitReplacement(
         record.pid,
         replacement.image.generation,
         resolved,
@@ -906,12 +902,12 @@ export class ProcessSupervisor {
         await replacement.populate()
         active()
       }
-      await admission?.seal()
+      await admission.seal()
       active()
       replacement.state = { phase: ReplacementPhase.COMMITTED }
       replacement.admission = undefined
       replacement.image.phase = ImagePhase.RETIRING
-      await admission?.stopSiblings()
+      await admission.stopSiblings()
       active()
       const cwd = await replacement.populate()
       active()
@@ -925,9 +921,7 @@ export class ProcessSupervisor {
       await this.stopReplacementImage(record, replacement, abortSignal)
       active()
       const guest = resolved.kind === "module" && resolved.execution?.kind !== ExecutionKind.HOST
-      const signal = this.options.commitExec
-        ? await this.options.commitExec(record.pid, replacement.image.generation, guest)
-        : commitStandaloneExecSignals(record)
+      const signal = await this.options.commitExec(record.pid, replacement.image.generation, guest)
       if (signal) this.defaultSignal(record.pid, signal)
       active()
       await replacement.publish()
@@ -942,7 +936,7 @@ export class ProcessSupervisor {
         (replacement.state.phase === ReplacementPhase.COMMITTED || replacement.admission?.sealed())
       ) {
         this.recordKill(record)
-        this.options.replacementFailed?.(record.pid, error)
+        this.options.replacementFailed(record.pid, error)
       }
       try {
         await replacement.cancel(error)
@@ -991,9 +985,9 @@ export class ProcessSupervisor {
     if (image.stopping) return image.stopping
     const stop = async () => {
       this.revokeImage(image)
-      if (this.options.commandPrograms?.(record.rootPid)) image.descriptors.dispose()
+      if (this.options.commandPrograms(record.rootPid)) image.descriptors.dispose()
       else this.disposeDescriptors(image.descriptors)
-      await this.options.stopImage!(record.pid, image.generation, abortSignal)
+      await this.options.stopImage(record.pid, image.generation, abortSignal)
       // The image owner joins the exact accepted adapter handle as well as its native resources.
       image.handle = undefined
     }
@@ -1008,7 +1002,7 @@ export class ProcessSupervisor {
       this.table.get(record.pid) === record &&
       record.image === image &&
       (image.phase === ImagePhase.CURRENT || image.phase === ImagePhase.RETIRING)
-    if (!active) this.options.staleImage?.(record.pid, image.generation)
+    if (!active) this.options.staleImage(record.pid, image.generation)
     return active
   }
   registerCurrentImageRevocation(pid: number, hook: () => void): () => void {
@@ -1042,8 +1036,6 @@ export class ProcessSupervisor {
     executable: ResolvedExecutable,
   ): ProcessHandle | Promise<ProcessHandle> {
     if (executable.kind === "command") {
-      if (!this.options.launchCommand)
-        throw new ExecutableFormatError("Host commands are unavailable in this supervisor")
       const record = this.table.require(context.pid)
       record.image.nativeAcquisition = { kind: "invoked" }
       record.finalizer?.markLive()
@@ -1122,11 +1114,7 @@ export class ProcessSupervisor {
         throw new ProcessError(ProcessErrno.SRCH, `unknown process ${pid}`)
       return
     }
-    if (
-      sig !== Signal.SIGKILL &&
-      record.outcome instanceof OutcomeCell &&
-      this.options.deliverSignal
-    )
+    if (sig !== Signal.SIGKILL && record.outcome instanceof OutcomeCell)
       return this.options.deliverSignal(pid, sig)
     this.recordSignal(record, sig)
     if (record.signal === Signal.SIGKILL || readOutcome(record.outcome))
@@ -1182,8 +1170,7 @@ export class ProcessSupervisor {
     const targets = Array.from(job.members, (pid) => this.table.require(pid))
     const directoryBacked =
       job.shared || targets.some((record) => record.outcome instanceof OutcomeCell)
-    if (!this.disposed && directoryBacked && this.options.deliverJobSignal)
-      return this.options.deliverJobSignal(jobId, sig)
+    if (!this.disposed && directoryBacked) return this.options.deliverJobSignal(jobId, sig)
     for (const record of targets) this.recordJobTarget(record, sig)
     for (const record of targets) this.finishJobTarget(record)
   }
@@ -1380,7 +1367,7 @@ export class ProcessSupervisor {
   }
   private report(error: unknown): void {
     try {
-      this.options.onError?.(error)
+      this.options.onError(error)
     } catch {
       /* diagnostics must not break teardown */
     }

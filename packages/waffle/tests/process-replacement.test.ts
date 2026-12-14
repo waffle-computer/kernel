@@ -2315,7 +2315,7 @@ for (const generation of [1, 2]) {
     try {
       if (generation === 2) await f.replace()
       const options: SupervisorOptions = Reflect.get(f.supervisor, "options")
-      const commit = options.commitReplacement!
+      const commit = options.commitReplacement
       const admission = workerProcessState(f.broker.transportFor(f.pid)!).imageAdmission
       let sibling = 0
       f.holdLaunches()
@@ -2356,7 +2356,7 @@ test("post-fence exec rollback in generation 1 reopens admission so parent setpg
   const f = await fixture()
   try {
     const options: SupervisorOptions = Reflect.get(f.supervisor, "options")
-    const commit = options.commitReplacement!
+    const commit = options.commitReplacement
     const childState = workerProcessState(f.broker.transportFor(f.pid)!)
     let sibling = 0
     f.holdLaunches()
@@ -2882,7 +2882,7 @@ const threadRequest = () => ({ ...request({ cwd: "/" }), job: -1, processKind: "
 /** A thread spawn right after the exec commit closed the image's admission. */
 function spawnAfterExecCommit(f: Awaited<ReturnType<typeof fixture>>, refused: number[]) {
   const options: SupervisorOptions = Reflect.get(f.supervisor, "options")
-  const commit = options.commitReplacement!
+  const commit = options.commitReplacement
   const admission = workerProcessState(f.broker.transportFor(f.pid)!).imageAdmission
   options.commitReplacement = (...args) => {
     options.commitReplacement = commit

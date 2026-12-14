@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { EINTR, EIO } from "../core/control/errno.ts"
+import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
 import { DescriptorTable } from "../core/descriptors.ts"
 import { controlLoad, controlStore, TaggedCells } from "../proc/control.ts"
 import {
@@ -45,6 +46,8 @@ import {
   jobStopToken,
   applySignalDisposition,
   publishSignal,
+  requestSignal,
+  SignalAction,
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
   SIGNAL_SEALED,
@@ -65,7 +68,13 @@ import {
 } from "../proc/tty/table.ts"
 import { createWorkerSignalView } from "../browser/worker/fork-controller.ts"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.ts"
-import { checkedWaitFlags, ProcessErrno, ProcessError, Signal } from "../proc/types.ts"
+import {
+  checkedWaitFlags,
+  ProcessErrno,
+  ProcessError,
+  ProcessExitKind,
+  Signal,
+} from "../proc/types.ts"
 import type { RuntimeWorkerMessage } from "../browser/worker.ts"
 import type { SignalStopWorkerRequest } from "./fixtures/signal-stop-worker.ts"
 import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.ts"
@@ -74,6 +83,13 @@ import { makeS2a2OwnerEnv, mountS2a2OwnerService } from "./fixtures/s2a2-harness
 import { TestVfs } from "./vfs-test-fs.ts"
 
 const cleanup: (() => void | Promise<void>)[] = []
+const jobControlSignals = [
+  Signal.SIGCONT,
+  Signal.SIGSTOP,
+  Signal.SIGTSTP,
+  Signal.SIGTTIN,
+  Signal.SIGTTOU,
+]
 
 afterEach(async () => {
   while (cleanup.length > 0) await cleanup.pop()!()
@@ -456,6 +472,24 @@ function spawnStopWorker<T>(
   worker.postMessage(req, transfer)
   return { worker, result }
 }
+
+test("direct job control requires an owner unless an outcome or SIGKILL already won", () => {
+  for (const sig of jobControlSignals) {
+    const target = createLocalSignalTransport()
+    expectProcessErrorErrno(() => requestSignal(target, sig), ProcessErrno.NOTSUP)
+    expect(signalPending(target)).toBe(false)
+    const exit = claimOutcome(target.outcome, { kind: ProcessExitKind.EXITED, code: 7 })
+    expect(requestSignal(target, sig)).toEqual({ action: SignalAction.SETTLED, outcome: exit })
+
+    const killed = createLocalSignalTransport()
+    controlStore(killed.requestedSignal, 0, Signal.SIGKILL)
+    expect(requestSignal(killed, sig)).toMatchObject({
+      action: SignalAction.DEFAULT,
+      outcome: { kind: ProcessExitKind.SIGNALED, code: Signal.SIGKILL },
+    })
+    expect(controlLoad(killed.interrupt, 0)).toBe(Signal.SIGKILL)
+  }
+})
 
 describe("P1 #1: real same-PID exec with pending caught SIGTSTP at commit boundary", () => {
   test("outgoing worker exits cleanly without parking, successor stops on reset default, pipe barrier serializes WCONTINUED before exit, and refused exec returns -ENOENT", async () => {
@@ -1736,7 +1770,7 @@ describe("P1 #3..#7, R2 P1 #2 & P2 #8: FORK_EXEC launch ordering, collection-saf
     expect(childGuestLane.result(stopReqId)).toBe(0)
     expect(isLogicalProcessStopped(root, childPid)).toBe(true)
 
-    // 3. Phase 1 child mode rejects self SIGSTOP with -ENOTSUP.
+    // 3. A hidden Phase 1 child cannot stop or continue its parent.
     const memory = new WebAssembly.Memory({ initial: 1 })
     const parentSignals = directoryState(env.root).signals
     const childSignals = createLocalSignalTransport()
@@ -1767,7 +1801,9 @@ describe("P1 #3..#7, R2 P1 #2 & P2 #8: FORK_EXEC launch ordering, collection-saf
       signalView,
     })
     abi.enterChildMode({ childPid: 99, parentLogicalPid: env.root.pid, exec: () => 0 })
-    expect(abi.imports.signal!(Signal.SIGSTOP, 3)).toBe(-ProcessErrno.NOTSUP)
+    for (const sig of jobControlSignals)
+      expect(abi.imports.signal!(sig, RuntimeSignalMode.RAISE)).toBe(-ProcessErrno.NOTSUP)
+    expect(signalPending(childSignals)).toBe(false)
     expect(abi.imports.kill!(99, Signal.SIGSTOP)).toBe(-ProcessErrno.NOTSUP)
     expect(abi.imports.default_signal!(Signal.SIGSTOP)).toBe(-ProcessErrno.NOTSUP)
 

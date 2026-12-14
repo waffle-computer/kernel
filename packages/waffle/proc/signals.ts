@@ -29,14 +29,7 @@ import {
   controlNotify,
 } from "./control.ts"
 import { SIGNAL_STATE_WORDS } from "./directory/admission.ts"
-import {
-  type OutcomeWord,
-  claimOutcome,
-  clearWaitStopEvent,
-  publishWaitContEvent,
-  publishWaitStopEvent,
-  readOutcome,
-} from "./outcome.ts"
+import { type OutcomeWord, claimOutcome, readOutcome } from "./outcome.ts"
 
 import {
   ProcessExitKind,
@@ -279,11 +272,10 @@ export const SignalDispositionOutcome = objectFreeze({
 export type SignalDispositionOutcome =
   (typeof SignalDispositionOutcome)[keyof typeof SignalDispositionOutcome]
 /** What publishing a signal to a process did. `SEALED` is internal to delivery: callers see
- * `SETTLED`. `CONTINUE` and `SETTLED` only appear in delivery results. */
+ * `SETTLED`. */
 export const SignalAction = objectFreeze({
   DEFAULT: "default",
   STOP: "stop",
-  CONTINUE: "continue",
   IGNORE: "ignore",
   HANDLED: "handled",
   BLOCKED: "blocked",
@@ -291,10 +283,7 @@ export const SignalAction = objectFreeze({
   SETTLED: "settled",
 } as const)
 export type SignalAction = (typeof SignalAction)[keyof typeof SignalAction]
-export type PublishedSignalAction = Exclude<
-  SignalAction,
-  typeof SignalAction.CONTINUE | typeof SignalAction.SETTLED
->
+export type PublishedSignalAction = Exclude<SignalAction, typeof SignalAction.SETTLED>
 /** Change one signal's disposition and report whether an unblocked pending delivery triggered
  * a default fatal or job-stop action. SIGKILL and SIGSTOP reject disposition changes with EINVAL. */
 export function applySignalDisposition(
@@ -960,67 +949,6 @@ function notifyIfShared(cell: ControlCells): void {
   const buffer = isInstance(cell, TaggedCells) ? cell.buffer : typedArrayBuffer(cell)
   if (isSharedArrayBuffer(buffer)) controlNotify(cell, 0)
 }
-let standaloneStopToken = 1
-function nextStandaloneStopToken(): number {
-  const token = standaloneStopToken
-  standaloneStopToken = (standaloneStopToken % 0x1ffffff) + 1
-  return token
-}
-/** Standalone/direct job-stop & SIGCONT delivery for non-owner transports (`Supervisor` / unit tests). */
-function requestStandaloneJobControl(
-  transport: SignalTransport,
-  signal: number,
-  localSignal: boolean,
-): SignalRequestResult {
-  if (signal === Signal.SIGCONT) {
-    for (let i = 0; i < STOP_SIGNALS.length; i++) {
-      clearSignalPendingBit(transport.signalState, STOP_SIGNALS[i]!, transport.interrupt)
-    }
-    const action = publishSignal(transport.signalState, Signal.SIGCONT)
-    if (action === SignalAction.SEALED)
-      return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }
-    const wasStopped =
-      transport.jobStop !== undefined && (controlLoad(transport.jobStop, 0) & 0x7f) !== 0
-    if (wasStopped && transport.jobStop) {
-      controlStore(transport.jobStop, 0, 0)
-      publishWaitContEvent(transport.outcome)
-      controlNotify(transport.jobStop, 0)
-      controlNotify(transport.interrupt, 0)
-      wakeParkWord(transport.park)
-    } else {
-      clearWaitStopEvent(transport.outcome)
-    }
-    if (action === SignalAction.HANDLED) {
-      publishWake(transport, Signal.SIGCONT, localSignal)
-      reconcileHandledWake(transport, Signal.SIGCONT)
-      return { action: SignalAction.HANDLED, outcome: readOutcome(transport.outcome) }
-    }
-    return {
-      action: wasStopped ? SignalAction.CONTINUE : action,
-      outcome: readOutcome(transport.outcome),
-    }
-  }
-  clearSignalPendingBit(transport.signalState, Signal.SIGCONT, transport.interrupt)
-  const action = publishSignal(transport.signalState, signal)
-  if (action === SignalAction.SEALED)
-    return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }
-  if (action === SignalAction.IGNORE || action === SignalAction.BLOCKED) {
-    return { action, outcome: readOutcome(transport.outcome) }
-  }
-  if (action === SignalAction.HANDLED) {
-    publishWake(transport, signal, localSignal)
-    reconcileHandledWake(transport, signal)
-    return { action: SignalAction.HANDLED, outcome: readOutcome(transport.outcome) }
-  }
-  if (transport.jobStop && (controlLoad(transport.jobStop, 0) & 0x7f) === 0) {
-    controlStore(transport.jobStop, 0, encodeJobStop(signal, nextStandaloneStopToken()))
-    publishWaitStopEvent(transport.outcome, signal)
-    controlNotify(transport.jobStop, 0)
-    controlNotify(transport.interrupt, 0)
-    wakeParkWord(transport.park)
-  }
-  return { action: SignalAction.STOP, outcome: readOutcome(transport.outcome) }
-}
 function reconcileHandledWake(transport: SignalTransport, signal: number): void {
   if (deliverable(transport.signalState, signal)) return
   // Registration can discard the pending bit before this publisher reaches its wake.
@@ -1046,7 +974,8 @@ export function requestSignal(
     return { action: SignalAction.SETTLED, outcome: settled }
   }
   if (controlLoad(transport.requestedSignal, 0) === Signal.SIGKILL) signal = Signal.SIGKILL
-  if (isJobControlSignal(signal)) return requestStandaloneJobControl(transport, signal, localSignal)
+  if (isJobControlSignal(signal))
+    throw new ProcessError(ProcessErrno.NOTSUP, "job control signals require a process owner")
   const action = publishSignal(transport.signalState, signal)
   if (action === SignalAction.SEALED)
     return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }

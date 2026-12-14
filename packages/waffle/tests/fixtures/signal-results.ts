@@ -21,6 +21,7 @@ export function signalResults(root: WorkerProcessTransport) {
   const observations: number[] = []
   const hooks = {
     held: false,
+    holds: 0,
     suspended: false,
     publish: async (_pid: number): Promise<OwnerSignalResult> => ({
       found: true,
@@ -34,8 +35,9 @@ export function signalResults(root: WorkerProcessTransport) {
   }
   const observer = {
     get: (pid: number) => supervisor.get(pid),
-    kill: () => {
-      throw new Error("unexpected direct delivery")
+    kill: (pid: number, signal: number) => {
+      if (roots.has(pid)) throw new Error("unexpected direct delivery to a managed root")
+      supervisor.kill(pid, signal)
     },
     observeSignal: (pid: number, signal: number, onFailure?: (error: unknown) => void) => {
       observations.push(pid)
@@ -62,6 +64,7 @@ export function signalResults(root: WorkerProcessTransport) {
       supervisor: () => observer,
       suspended: () => hooks.suspended,
       holdJobObservation: () => {
+        hooks.holds++
         hooks.held = true
         return () => {
           hooks.held = false

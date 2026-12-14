@@ -40,20 +40,20 @@ import { NodeKinds } from "../../core/node-kinds.js"
 export interface ProcessRetirementOptions {
   /** Defined for a page-owned command root: the programs its tree may run. Such a root also
    * joins its descendants' cleanup, so a descriptor disposal failure fails its fence. */
-  commandPrograms?(rootPid: number | undefined): CommandPrograms | undefined
+  commandPrograms(rootPid: number | undefined): CommandPrograms | undefined
   /** Emit while inherited output is owned; an asynchronous sink must stop when active is false.
    * Disposal cancels this ownership even if a custom sink never settles its promise. */
-  startFailed?(pid: number, error: unknown, active: () => boolean): void | Promise<void>
+  startFailed(pid: number, error: unknown, active: () => boolean): void | Promise<void>
   /** Message-bearing hosts defer exits and startup failures until ordered output/error messages drain.
    * Signals, host-selected executor failures and explicit disposal never wait for this acknowledgement.
    */
-  canConfirmExit?(pid: number): boolean
+  canConfirmExit(pid: number): boolean
   /** Fence admitted filesystem and adapter work after revocation. Every exit confirmation
    * waits for this hook, but never for physical worker termination.
    */
-  quiesce?(pid: number): void | Promise<void>
+  quiesce(pid: number): void | Promise<void>
   /** Join physical adapter ownership not represented by a successfully returned launch handle. */
-  retire?(pid: number): void | Promise<void>
+  retire(pid: number): void | Promise<void>
 }
 
 interface RetirementHost {
@@ -386,7 +386,7 @@ export class ProcessRetirement {
     ) {
       let canConfirm: boolean
       try {
-        canConfirm = this.options.canConfirmExit?.(pid) !== false
+        canConfirm = this.options.canConfirmExit(pid)
       } catch (error) {
         this.finishing.delete(pid)
         throw error
@@ -424,7 +424,7 @@ export class ProcessRetirement {
       }
       let pending: void | Promise<void> = undefined
       try {
-        pending = this.options.startFailed?.(
+        pending = this.options.startFailed(
           pid,
           startError ?? winner.error,
           () => active && !this.host.disposed(),
@@ -473,7 +473,7 @@ export class ProcessRetirement {
     for (const hook of hooks) this.runRevocation(record, hook)
     for (const sibling of siblings) this.finish(sibling.pid, winner)
     this.host.releaseImage(record, (error) => {
-      if (!this.options.commandPrograms?.(record.rootPid)) {
+      if (!this.options.commandPrograms(record.rootPid)) {
         this.host.report(error)
         return
       }
@@ -664,7 +664,7 @@ export class ProcessRetirement {
   private collectHostQuiescence(pid: number, hasOther: boolean, pending: Promise<void>[]): void {
     let hostQuiesce: void | Promise<void>
     try {
-      hostQuiesce = this.options.quiesce?.(pid)
+      hostQuiesce = this.options.quiesce(pid)
     } catch (error) {
       if (!hasOther) throw error
       pending.push(Promise.reject(error))
@@ -828,8 +828,6 @@ export class ProcessRetirement {
     const deferredNoWorker =
       record.finalizer !== undefined && record.image.nativeAcquisition.kind === "not-invoked"
     const completeNative = () => {
-      if (!consumer && record.image.nativeAcquisition.kind === "failed" && !this.options.retire)
-        throw record.image.nativeAcquisition.error
       if (
         !deferredNoWorker &&
         (consumer ||
@@ -843,10 +841,10 @@ export class ProcessRetirement {
       completion.handleDone()
       if (record.replacementCleanup)
         return record.replacementCleanup.then(() => {
-          const retiring = this.options.retire?.(record.pid)
+          const retiring = this.options.retire(record.pid)
           return retiring ? retiring.then(completeNative) : completeNative()
         })
-      const retiring = this.options.retire?.(record.pid)
+      const retiring = this.options.retire(record.pid)
       if (retiring) return retiring.then(completeNative)
       completeNative()
     }

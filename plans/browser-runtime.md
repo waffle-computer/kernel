@@ -12,10 +12,6 @@ Pause a spawning thread after row publication, before its second admission
 check. Let exec close image admission. Assert that spawn returns `-ESRCH`,
 the caller's image stays current and no reservation leaks.
 
-Require `commitReplacement` for directory-backed processes or assert its
-presence when the directory row exists. The optional supervisor hook closes
-directory admission during exec.
-
 ## Network buffer growth
 
 Idea. The `network.buffer.js` fallback is Binaryen's wasm2js translation of `network.wasm`. Its
