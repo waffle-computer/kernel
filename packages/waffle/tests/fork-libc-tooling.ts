@@ -19,7 +19,6 @@ export interface ForkToolRunner {
   readonly run: (command: string[], env?: NodeJS.ProcessEnv) => Promise<void>
   readonly capture: (command: string[], cwd?: string, timeoutMs?: number) => Promise<OwnedResult>
   readonly optimizeFork: (source: string, destination: string) => Promise<void>
-  readonly verifyForkArtifacts: () => Promise<void>
 }
 
 /** Native oracles whose Wasm commands require the fork profile and SjLj. */
@@ -29,7 +28,7 @@ export const forkProcFixtures: readonly string[] = [
   "procfs-comm",
 ]
 
-const forkVerifiedArtifacts: readonly string[] = [
+export const forkVerifiedArtifacts: readonly string[] = [
   "libc-fork-s2q-O0.wasm",
   "libc-fork-s2q-O2.wasm",
   "libc-fork-s2q-Oz-lto.wasm",
@@ -72,10 +71,29 @@ export function optimizeForkArtifact(
   )
 }
 
-export function verifyForkArtifactSet(root: string, sdk: string): void {
+const FORK_BATCH_SIZE = 5
+export const FORK_CONTROLS = "controls"
+export type ForkArtifactBatch = readonly string[] | typeof FORK_CONTROLS
+
+export function forkArtifactBatches(): ForkArtifactBatch[] {
+  const batches: ForkArtifactBatch[] = []
+  for (let i = 0; i < forkVerifiedArtifacts.length; i += FORK_BATCH_SIZE) {
+    batches.push(forkVerifiedArtifacts.slice(i, i + FORK_BATCH_SIZE))
+  }
+  batches.push(FORK_CONTROLS)
+  return batches
+}
+
+/** Each child checks the same fixtures on cold builds and warm cache hits. */
+export function verifyForkArtifactSet(root: string, sdk: string, batch: ForkArtifactBatch): void {
   const forkContract = { sdk, profile: "shared", forkProfile: "required" } as const
-  for (const file of forkVerifiedArtifacts) {
-    verifyWasiGuest(join(root, file), forkContract)
+  if (batch !== FORK_CONTROLS) {
+    for (const file of batch) {
+      const path = join(root, file)
+      verifyWasiGuest(path, forkContract)
+      rewriteInterrupts(readFileSync(path))
+    }
+    return
   }
   assert.throws(
     () => verifyWasiGuest(join(root, "libc-fork-wrapper-O2.wasm"), forkContract),
@@ -107,6 +125,10 @@ export function verifyForkArtifactSet(root: string, sdk: string): void {
   )
   verifyWasiGuest(join(root, "libc-cloexec-stock.wasm"), { sdk, forkProfile: "none" })
   verifyWasiGuest(join(root, "libc-posix-spawn-exec.wasm"), { sdk, forkProfile: "none" })
+  assert.throws(
+    () => rewriteInterrupts(readFileSync(join(root, "libc-fork-legacy.wasm"))),
+    /legacy EH/,
+  )
 }
 
 /**
@@ -531,16 +553,4 @@ async function verifyForkCompileAndLinkGuards(
     "Layer 2 must refuse -flto link without -Wl,-mllvm,-wasm-enable-sjlj",
   )
   assert.match(ltoNoLinkSjlj.stderr, /undefined symbol: setjmp/)
-}
-
-/** Layer 3 verification on both cold builds and warm fixture cache hits. */
-export async function verifyForkFixtures(ctx: ForkToolRunner): Promise<void> {
-  await ctx.verifyForkArtifacts()
-  for (const file of forkVerifiedArtifacts) {
-    rewriteInterrupts(readFileSync(join(ctx.fixtures, file)))
-  }
-  assert.throws(
-    () => rewriteInterrupts(readFileSync(join(ctx.fixtures, "libc-fork-legacy.wasm"))),
-    /legacy EH/,
-  )
 }

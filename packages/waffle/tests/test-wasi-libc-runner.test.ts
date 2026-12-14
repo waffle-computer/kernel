@@ -7,8 +7,19 @@ import { CommandCleanupError, startOwned } from "../scripts/owned-command.ts"
 import { forkVerification } from "../tooling/libc/continuation.ts"
 import { cachedFixtureFiles } from "../tooling/libc/fixtures.ts"
 import { publishFixtureCacheStaged, runBounded, runLibcPhases } from "../tooling/test-wasi-libc.ts"
+import { FORK_CONTROLS, forkArtifactBatches, forkVerifiedArtifacts } from "./fork-libc-tooling.ts"
 
 const libcRunnerModule = resolve(import.meta.dir, "../tooling/test-wasi-libc.ts")
+
+test("fork batches cover each artifact and the controls exactly once", () => {
+  const batches = forkArtifactBatches()
+  expect(batches.filter((batch) => batch === FORK_CONTROLS)).toHaveLength(1)
+  const groups = batches.filter((batch) => batch !== FORK_CONTROLS)
+  expect(groups.every((files) => files.length > 0 && files.length <= 5)).toBe(true)
+  const files = groups.flat()
+  expect(forkVerifiedArtifacts).toEqual(files)
+  expect(new Set(files).size).toBe(forkVerifiedArtifacts.length)
+})
 
 test("libc driver names missing tools before starting a fixture build", async () => {
   const root = await mkdtemp(join(tmpdir(), "waffle-libc-discovery-"))
