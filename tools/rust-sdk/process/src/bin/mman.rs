@@ -36,10 +36,12 @@ fn test_libc_mman_controls() {
             0,
         );
         assert_ne!(anon, libc::MAP_FAILED);
-        let bytes = core::slice::from_raw_parts_mut(anon.cast::<u8>(), 2 * WASM_PAGE);
-        bytes[0] = 0x55;
-        bytes[WASM_PAGE - 1] = 0xaa;
-        bytes[WASM_PAGE] = 0x33;
+        {
+            let bytes = core::slice::from_raw_parts_mut(anon.cast::<u8>(), 2 * WASM_PAGE);
+            bytes[0] = 0x55;
+            bytes[WASM_PAGE - 1] = 0xaa;
+            bytes[WASM_PAGE] = 0x33;
+        }
 
         assert_eq!(libc::msync(anon, 2 * WASM_PAGE, libc::MS_SYNC), 0);
         assert_eq!(libc::msync(anon, WASM_PAGE, libc::MS_ASYNC), 0);
@@ -67,13 +69,17 @@ fn test_libc_mman_controls() {
             assert_eq!(libc::posix_madvise(anon.cast::<u8>().add(7).cast(), WASM_PAGE, advice), 0);
             assert_eq!(errno(), libc::EAGAIN);
         }
-        assert_eq!((bytes[0], bytes[WASM_PAGE - 1], bytes[WASM_PAGE]), (0x55, 0xaa, 0x33));
+        {
+            let bytes = core::slice::from_raw_parts(anon.cast::<u8>(), 2 * WASM_PAGE);
+            assert_eq!((bytes[0], bytes[WASM_PAGE - 1], bytes[WASM_PAGE]), (0x55, 0xaa, 0x33));
+        }
 
         set_errno(libc::EAGAIN);
         assert_eq!(libc::posix_madvise(anon, WASM_PAGE, 999), libc::EINVAL);
         assert_eq!(errno(), libc::EAGAIN);
 
         assert_eq!(libc::madvise(anon, WASM_PAGE, libc::MADV_DONTNEED), 0);
+        let bytes = core::slice::from_raw_parts(anon.cast::<u8>(), 2 * WASM_PAGE);
         assert!(bytes[..WASM_PAGE].iter().all(|&b| b == 0));
         assert_eq!(bytes[WASM_PAGE], 0x33);
 
