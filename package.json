@@ -24,7 +24,7 @@
     "pack": "bun run --cwd packages/waffle pack",
     "test:rust-sdk": "bun test tools/rust-sdk/target.test.ts tools/rust-sdk/mixed.test.ts tools/rust-sdk/abi.test.ts tools/rust-sdk/unix.test.ts tools/rust-sdk/threads.test.ts",
     "test:wayland-sdk": "bun test tools/wayland-sdk/weston-simple-shm.test.ts",
-    "test:tools": "bun test scripts/runtime-release.test.ts scripts/npm-release-archive.test.ts tools/linked-artifacts.test.ts tools/program-build-tools.test.ts tools/program-build-tools-verifier.test.ts tools/wafflify-measure.test.ts tools/program-release-smoke.test.ts",
+    "test:tools": "bun test scripts/runtime-release.test.ts scripts/npm-release-archive.test.ts tools/linked-artifacts.test.ts tools/node-scripts.test.ts tools/program-build-tools.test.ts tools/program-build-tools-verifier.test.ts tools/wafflify-measure.test.ts tools/program-release-smoke.test.ts",
     "test:program-sdk": "bun test tools/program-optimize.test.ts tools/program-name-section.test.ts tools/program-derivation.test.ts tools/program-wafflify.test.ts tools/program-wasi-command.test.ts",
     "check:tools": "bun run --cwd packages/waffle tsc -p ../../tools/tsconfig.kernel-tools.json",
     "smoke:programs": "bun tools/program-release-smoke.ts",

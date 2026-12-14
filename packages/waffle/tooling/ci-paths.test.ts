@@ -1719,7 +1719,17 @@ test("SDK-only edits run program-smoke without selecting family suites", () => {
 })
 
 function extractTestFiles(command: string): string[] {
-  return command.split(/\s+/).filter((token) => token.endsWith(".test.ts") && !token.includes("*"))
+  return command
+    .split(/\s+/)
+    .filter((token) => /^(?:tools|scripts)\/\S+\.test\.ts$/.test(token) && !token.includes("*"))
+}
+
+function extractStepTestFiles(steps: readonly Record<string, unknown>[]): string[] {
+  return steps.flatMap((step) => {
+    const run = stringField(step.run)
+    if (!/\b(?:bun\s+test|node\b[^\n]*--test)\b/.test(run)) return []
+    return extractTestFiles(run)
+  })
 }
 
 test("tool and script test suites have disjoint, complete CI homes", () => {
@@ -1731,21 +1741,34 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     ciPathsSource.matchAll(/^import "\.\.\/\.\.\/\.\.\/((?:tools|scripts)\/[^"]+\.test\.ts)"/gm),
     (match) => match[1]!,
   )
+  const coreToolsStep = coreSteps.find((step) =>
+    stringField(step.run).includes("bun run test:tools"),
+  )
+  expect(coreToolsStep).toBeDefined()
+  expect(core.if).toBe("github.event_name != 'pull_request' || !github.event.pull_request.draft")
   const coreToolTests = extractTestFiles(String(rootScripts["test:tools"]))
+  // Package-only edits skip program_sdk, so Core's unconditional test:tools owns Node compatibility.
+  expect(selectChanges("packages/ripgrep/scripts/record-rg-threads.ts").program_sdk).toBe("false")
+  expect(coreToolTests).toContain("tools/node-scripts.test.ts")
+
+  const sdkStep = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
+  expect(sdkStep).toBeDefined()
   const programSdkTests = extractTestFiles(String(rootScripts["test:program-sdk"]))
-  const wafflifyTests = ["tools/wafflify-wasm.test.ts"]
+  const wafflifyTests = extractStepTestFiles(wafflifySteps)
+  expect(wafflifyTests).toEqual(["tools/wafflify-wasm.test.ts"])
+
   const programsToolsStep = programsSteps.find(
     (step) => step.name === "Run shared program tool tests",
   )
+  expect(programsToolsStep).toBeDefined()
   const programsToolTests = extractTestFiles(String(rootScripts["programs:tools"])).concat(
     extractTestFiles(stringField(programsToolsStep?.run)),
   )
-  const programsDedicatedTests = [
-    "tools/search-wasi.test.ts",
-    "tools/family-integration.test.ts",
-    "tools/program-family-manifest.test.ts",
-    "tools/family-metadata.test.ts",
-  ]
+  const programsDedicatedTests = extractStepTestFiles(
+    programsSteps.filter((step) => step !== programsToolsStep),
+  )
+  expect(programsDedicatedTests.length).toBeGreaterThan(0)
+
   const buckets: readonly [string, readonly string[]][] = [
     ["core:test:ci", coreCiImports],
     ["core:test:tools", coreToolTests],

@@ -31,6 +31,7 @@
     "linked-artifacts.ts",
     "linked-artifacts.test.ts",
     "linked-imports.ts",
+    "node-scripts.test.ts",
     "program-build-tools.ts",
     "program-build-tools.test.ts",
     "program-build-tools-verifier.test.ts",
