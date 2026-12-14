@@ -19,7 +19,12 @@ struct Oracle {
 impl Oracle {
     fn compare(&mut self, c: &str, rust: &str) {
         writeln!(self.c, "    {{ \"{c}\", (uintptr_t)({c}) }},").unwrap();
-        writeln!(self.rust, "    check({}, ({rust}) as u32);", self.count).unwrap();
+        writeln!(
+            self.rust,
+            "    check({}, ({rust}) as usize as u32);",
+            self.count
+        )
+        .unwrap();
         self.count += 1;
     }
 

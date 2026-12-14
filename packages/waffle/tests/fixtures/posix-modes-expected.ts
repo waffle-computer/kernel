@@ -367,6 +367,24 @@ const waffleOnlyPosixModeCases = {
     "failed-exec 1",
     "after-failed-exec umask=0037 created=0640",
   ],
+  "memfd-seals": [
+    "memfd-cloexec 0",
+    "memfd-seals-init 0",
+    "memfd-read hello-memfd",
+    "memfd-seals-shrink 1",
+    "memfd-shrink-sealed -1 EPERM",
+    "memfd-seals-all 1",
+    "memfd-write-sealed -1 EPERM",
+    "memfd-seal-locked -1 EPERM",
+    "memfd-locked-cloexec 1",
+    "memfd-locked-seal 1",
+    "memfd-locked-add -1 EPERM",
+    "shm-read shm-ok",
+    "mmap-shared-unshared 1 ENOTSUP",
+    "mmap-anon-munmap 0",
+    "shm-unlink 0",
+    "shm-reopen-gone -1 ENOENT",
+  ],
 } as const
 
 /** The `plain` case of the program built without Waffle's libc profile, on a stock host. */

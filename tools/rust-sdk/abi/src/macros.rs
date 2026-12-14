@@ -15,6 +15,19 @@ unsafe extern "C" {
     fn check_device(device: dev_t, high: c_uint, low: c_uint) -> bool;
     fn file_type(mode: mode_t) -> mode_t;
     fn check_set(set: *mut fd_set, low: c_int, high: c_int) -> bool;
+    fn check_cmsg_sizes(
+        len: size_t,
+        aligned: size_t,
+        cmsg_len: c_uint,
+        cmsg_space: c_uint,
+    ) -> bool;
+    fn check_cmsg_walk(
+        msg: *const msghdr,
+        first: *const cmsghdr,
+        data: *const c_uchar,
+        second: *const cmsghdr,
+        third: *const cmsghdr,
+    ) -> bool;
 }
 
 pub fn compare() {
@@ -62,5 +75,48 @@ pub fn compare() {
         FD_CLR(low, &mut set);
         assert!(check_set(&mut set, low, high));
         assert!(FD_ISSET(low, &set) && !FD_ISSET(high, &set));
+    }
+    compare_cmsg();
+}
+
+fn compare_cmsg() {
+    for len in [0usize, 1, 3, 4, 5, 8, 12, 16] {
+        unsafe {
+            assert!(check_cmsg_sizes(
+                len,
+                CMSG_ALIGN(len),
+                CMSG_LEN(len as c_uint),
+                CMSG_SPACE(len as c_uint),
+            ));
+        }
+    }
+    unsafe {
+        let mut buf = [0u64; 8];
+        let mut msg: msghdr = core::mem::zeroed();
+        msg.msg_control = buf.as_mut_ptr().cast();
+        msg.msg_controllen = (size_of::<cmsghdr>() - 1) as socklen_t;
+        assert!(check_cmsg_walk(
+            &msg,
+            CMSG_FIRSTHDR(&msg),
+            core::ptr::null(),
+            core::ptr::null(),
+            core::ptr::null(),
+        ));
+
+        let one = CMSG_SPACE(size_of::<c_int>() as c_uint);
+        msg.msg_controllen = 2 * one;
+        let first = CMSG_FIRSTHDR(&msg);
+        assert!(!first.is_null());
+        (*first).cmsg_len = CMSG_LEN(size_of::<c_int>() as c_uint);
+        (*first).cmsg_level = SOL_SOCKET;
+        (*first).cmsg_type = SCM_RIGHTS;
+        let second = CMSG_NXTHDR(&msg, first);
+        assert!(!second.is_null());
+        (*second).cmsg_len = CMSG_LEN(size_of::<c_int>() as c_uint);
+        (*second).cmsg_level = SOL_SOCKET;
+        (*second).cmsg_type = SCM_RIGHTS;
+        let third = CMSG_NXTHDR(&msg, second);
+        assert!(third.is_null());
+        assert!(check_cmsg_walk(&msg, first, CMSG_DATA(first), second, third));
     }
 }
