@@ -70,6 +70,20 @@ function nodeRunFiles(root = repository): string[] {
   })
 }
 
+function scanFileImports(file: string, pending: string[], unresolved: string[]): void {
+  for (const [, specifier] of readFileSync(file, "utf8").matchAll(staticImport)) {
+    if (!specifier?.startsWith(".")) continue
+    const target = resolve(dirname(file), specifier)
+    // A package's build output exists only after its build, which runs before these scripts.
+    if (relative(repository, target).split("/").includes("dist")) continue
+    if (!existsSync(target)) {
+      unresolved.push(`${relative(repository, file)} -> ${specifier}`)
+      continue
+    }
+    if (target.endsWith(".ts")) pending.push(target)
+  }
+}
+
 /** Walk each entry's static graph the way Node resolves it: every relative specifier must name
  * an existing file as written, since Node maps no `.js` specifier to a `.ts` source. */
 function nodeStaticGraph(entries: readonly string[]): { files: string[]; unresolved: string[] } {
@@ -79,17 +93,7 @@ function nodeStaticGraph(entries: readonly string[]): { files: string[]; unresol
   for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
     if (seen.has(file)) continue
     seen.add(file)
-    for (const [, specifier] of readFileSync(file, "utf8").matchAll(staticImport)) {
-      if (!specifier?.startsWith(".")) continue
-      const target = resolve(dirname(file), specifier)
-      // A package's build output exists only after its build, which runs before these scripts.
-      if (relative(repository, target).split("/").includes("dist")) continue
-      if (!existsSync(target)) {
-        unresolved.push(`${relative(repository, file)} -> ${specifier}`)
-        continue
-      }
-      if (target.endsWith(".ts")) pending.push(target)
-    }
+    scanFileImports(file, pending, unresolved)
   }
   return { files: Array.from(seen), unresolved }
 }

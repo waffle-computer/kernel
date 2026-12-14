@@ -1745,6 +1745,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     stringField(step.run).includes("bun run test:tools"),
   )
   expect(coreToolsStep).toBeDefined()
+  expect(coreToolsStep?.if).toBeUndefined()
   expect(core.if).toBe("github.event_name != 'pull_request' || !github.event.pull_request.draft")
   const coreToolTests = extractTestFiles(String(rootScripts["test:tools"]))
   // Package-only edits skip program_sdk, so Core's unconditional test:tools owns Node compatibility.
