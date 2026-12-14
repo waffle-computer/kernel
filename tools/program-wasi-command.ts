@@ -181,6 +181,8 @@ export const stockRuntimeNet = Object.fromEntries(
     "recv",
     "sendto",
     "recvfrom",
+    "sendmsg",
+    "recvmsg",
     "shutdown",
   ].map((name) => [name, unsupported]),
 )

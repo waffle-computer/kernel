@@ -240,6 +240,7 @@ test("Python's install export loads the staged index but its payload export does
     'browser-webkit: "Early" loads the python index before it is staged',
   ])
   expect(early(payload)).toEqual([])
+  expect(early("packages/python/src/stdlib-tar.ts")).toEqual([])
 })
 
 test("every CI step that loads a family index runs after the family is staged", () => {

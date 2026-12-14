@@ -6,8 +6,6 @@ import { DevfsDriver } from "../devfs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { workspaceDatabaseName } from "../diskfs/workspace-database.js"
 import { VfsEngine } from "../engine.js"
-import { assertProgramMount } from "../engine-host-ops.js"
-import { refuseSlashedNewName, validateRenameTrailingSlash } from "../engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
@@ -60,7 +58,6 @@ import type { ExtentDisk } from "../diskfs/disk.js"
 import type { OpfsExtentDisk as OpfsDisk } from "../diskfs/opfs-disk.js"
 import { SpawnHost } from "./spawn-host.js"
 import {
-  removeWholeFileIfContentMatches,
   replaceWholeFileIfMatches,
   validateMatchFileRequest,
   validateWriteFileRequest,
@@ -72,7 +69,18 @@ import {
   rejectLegacyOpfsWorkspace,
 } from "./legacy-format.js"
 import { diskWorkspaceId, lockEligibleDisk, pageOpfsControl } from "./disk-open.js"
-import { HOST_CREATE_CALLER, readWholeFile, writeWholeFile } from "./host-file-io.js"
+import {
+  HOST_CREATE_CALLER,
+  listFilesRecursive,
+  mkdirPath,
+  readWholeFile,
+  removePath,
+  renamePath,
+  rmdirPath,
+  symlinkPath,
+  unlinkPath,
+  writeWholeFile,
+} from "./host-file-io.js"
 import { lookupPath, readlinkPath, resolvePath } from "./path-metadata.js"
 import { mainThreadGrace } from "./main-thread-grace.js"
 import {
@@ -101,6 +109,11 @@ import {
 } from "./protocol.js"
 import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-ops.js"
 import { RemoteObjectTable } from "./remote-objects.js"
+import {
+  SocketTransfers,
+  isSocketTransferRequest,
+  type SocketTransferRequest,
+} from "./socket-transfers.js"
 import { SocketDropSequence } from "./socket-drop-sequence.js"
 import {
   SocketReservationTracker,
@@ -170,7 +183,11 @@ type PreflightRequest = KernelRequestOf<
 /** Lanes, processes, files, executables, watches and socket paths: the host's own requests. */
 type HostRequest = Exclude<
   KernelWorkerRequest,
-  PreflightRequest | SpecRequest | SocketReservationRequest | SocketScopeRequest
+  | PreflightRequest
+  | SpecRequest
+  | SocketReservationRequest
+  | SocketScopeRequest
+  | SocketTransferRequest
 >
 
 function bytePathText(path: BytePath): string {
@@ -211,6 +228,7 @@ export class VfsKernelWorkerHost {
   private readonly pinRegistry: PinWordRegistry
   private readonly processTable: FsContextTable
   private readonly dispatcher: VfsKernelDispatcher
+  private readonly transfers: SocketTransfers
   private readonly socketScopes: SocketScopeRegistry
   private readonly ttyTables = new Map<ContextKey, TtyTableView>()
   private readonly procfs: ProcfsSource
@@ -374,6 +392,7 @@ export class VfsKernelWorkerHost {
       processTable: this.processTable,
     })
     this.socketScopes = new SocketScopeRegistry(this.engine, this.processTable)
+    this.transfers = new SocketTransfers(this.processTable, this.endpointHolds, this.socketScopes)
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
     this.unsubAutoSync = this.engine.onNamespaceChange(() => {
       this.scheduleBackgroundSync()
@@ -500,6 +519,7 @@ export class VfsKernelWorkerHost {
     }
     if (isSpecRequest(req)) return this.dispatchSpecRequest(req)
     if (isSocketReservationRequest(req)) return this.socketReservations.dispatch(req)
+    if (isSocketTransferRequest(req)) return this.transfers.dispatch(req)
     if (isSocketScopeRequest(req)) return this.socketScopes.dispatch(req)
     return this.dispatchHostRequest(req)
   }
@@ -644,19 +664,20 @@ export class VfsKernelWorkerHost {
         await this.engine.chmodPath(req.path, req.mode, ROOT_CALLER)
         return ok(req.id)
       case KernelRequestType.MKDIR: {
-        await this.mkdirPath(req.path, req.recursive ?? false, req.mode ?? 0o755)
+        await mkdirPath(this.engine, req.path, req.recursive ?? false, req.mode ?? 0o755)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.UNLINK: {
-        await this.unlinkPath(req.path)
+        await unlinkPath(this.engine, req.path)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.RMDIR: {
-        await this.rmdirPath(req.path)
+        await rmdirPath(this.engine, req.path)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.REMOVE: {
-        await this.removePath(
+        await removePath(
+          this.engine,
           req.path,
           req.recursive ?? false,
           req.ifContent,
@@ -666,13 +687,13 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.RENAME: {
-        await this.renamePath(req.from, req.to)
+        await renamePath(this.engine, req.from, req.to)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.LOOKUP:
         return ok(req.id, await lookupPath(this.engine, req.path))
       case KernelRequestType.LIST_FILES: {
-        const files = await this.listFilesRecursive(req.path)
+        const files = await listFilesRecursive(this.engine, req.path)
         return { response: { id: req.id, ok: true, result: files } }
       }
       case KernelRequestType.READLINK: {
@@ -701,7 +722,7 @@ export class VfsKernelWorkerHost {
           await this.engine.matchFileContent(req.path, req.expected, req.ifRevisions),
         )
       case KernelRequestType.SYMLINK: {
-        await this.symlinkPath(req.target, req.path)
+        await symlinkPath(this.engine, req.target, req.path)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.WATCH_OPEN: {
@@ -938,7 +959,7 @@ export class VfsKernelWorkerHost {
         await this.mountOne(spec, config)
       }
       if (!mounts.some((m) => m.at === "/tmp")) {
-        await this.mkdirPath("/tmp", true, 0o1777).catch(() => {})
+        await mkdirPath(this.engine, "/tmp", true, 0o1777).catch(() => {})
       }
       if (this.startupLoss) throw this.startupLoss
     } catch (error) {
@@ -1317,93 +1338,9 @@ export class VfsKernelWorkerHost {
     }
     if (req.programMarker) {
       const parent = req.path.slice(0, req.path.lastIndexOf("/"))
-      await this.mkdirPath(parent, true, 0o755, req.programMarker)
+      await mkdirPath(this.engine, parent, true, 0o755, req.programMarker)
     }
     return writeWholeFile(this.engine, req)
-  }
-
-  private async mkdirPath(
-    path: string,
-    recursive: boolean,
-    mode: number,
-    programMarker = false,
-  ): Promise<void> {
-    const parts = path.split("/").filter(Boolean)
-    if (parts.length === 0) return
-    if (!recursive) {
-      const parent = await this.engine.openParentRootForPath(
-        encodeBytePath(path),
-        HOST_CREATE_CALLER,
-      )
-      try {
-        await parent.parentRoot.mkdir(parent.leaf, { mode })
-      } finally {
-        await parent.parentRoot.close()
-      }
-      return
-    }
-    let current = ""
-    const created: string[] = []
-    try {
-      for (const part of parts) {
-        current += `/${part}`
-        if (await this.ensureDirStep(current, mode, programMarker)) created.push(current)
-      }
-    } catch (err) {
-      for (let i = created.length - 1; i >= 0; i--) {
-        await this.rmdirPath(created[i]!).catch(() => {})
-      }
-      throw err
-    }
-  }
-
-  private async ensureDirStep(
-    current: string,
-    mode: number,
-    programMarker: boolean,
-  ): Promise<boolean> {
-    if (await this.dirExistsAt(current)) return false
-    const parent = await this.engine.openParentRootForPath(
-      encodeBytePath(current),
-      HOST_CREATE_CALLER,
-    )
-    try {
-      if (programMarker) assertProgramMount(this.engine.getDriverForMount(parent.mountId))
-      await parent.parentRoot.mkdir(parent.leaf, { mode })
-      return true
-    } catch (err) {
-      if (!isVfsErrnoError(err) || err.errno !== Errno.EEXIST) throw err
-      if (!(await this.dirExistsAt(current))) {
-        throw new VfsErrnoError(Errno.ENOENT, `Dangling symlink at ${current}`)
-      }
-      return false
-    } finally {
-      await parent.parentRoot.close()
-    }
-  }
-
-  private async dirExistsAt(path: string): Promise<boolean> {
-    try {
-      const st = await this.engine.statPath(encodeBytePath(path), { follow: true })
-      if (st.kind !== NodeKinds.DIRECTORY)
-        throw new VfsErrnoError(Errno.ENOTDIR, `Not a directory: ${path}`)
-      return true
-    } catch (err) {
-      if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) return false
-      throw err
-    }
-  }
-
-  private async unlinkPath(path: string): Promise<void> {
-    const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
-    try {
-      if (parent.trailingSlash) {
-        throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
-      }
-      await parent.parentRoot.unlink(parent.leaf)
-    } finally {
-      await parent.parentRoot.close()
-    }
   }
 
   private async bindSocketPath(id: number, path: string): Promise<HandledRequest> {
@@ -1437,7 +1374,7 @@ export class VfsKernelWorkerHost {
 
   private async unbindSocketPath(path: string, expectedIno?: number): Promise<void> {
     if (expectedIno === undefined) {
-      await this.unlinkPath(path)
+      await unlinkPath(this.engine, path)
       return
     }
     const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
@@ -1447,121 +1384,6 @@ export class VfsKernelWorkerHost {
       }
       const removed = await unlinkSocketEntry(parent.parentRoot, parent.leaf, BigInt(expectedIno))
       if (!removed) throw new VfsErrnoError(Errno.ENOENT, "Socket binding no longer matches path")
-    } finally {
-      await parent.parentRoot.close()
-    }
-  }
-
-  private async rmdirPath(path: string): Promise<void> {
-    const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
-    try {
-      await parent.parentRoot.rmdir(parent.leaf)
-    } finally {
-      await parent.parentRoot.close()
-    }
-  }
-
-  private async renamePath(from: string, to: string): Promise<void> {
-    const src = await this.engine.openParentRootForPath(encodeBytePath(from), ROOT_CALLER)
-    try {
-      const dst = await this.engine.openParentRootForPath(encodeBytePath(to), ROOT_CALLER)
-      try {
-        await validateRenameTrailingSlash(src, dst)
-        await dst.parentRoot.renameFrom(src.parentRoot, src.leaf, dst.leaf)
-      } finally {
-        await dst.parentRoot.close()
-      }
-    } finally {
-      await src.parentRoot.close()
-    }
-  }
-
-  private async readdirPath(path: string): Promise<readonly { name: string; kind: string }[]> {
-    const root = await this.engine.openRoot(encodeBytePath(path), {}, ROOT_CALLER)
-    const out: { name: string; kind: string }[] = []
-    try {
-      for await (const page of root.readdir(".", { pageEntries: 256 })) {
-        for (const entry of page) {
-          out.push({ name: decodePathBytes(entry.name), kind: entry.kind })
-        }
-      }
-      return out
-    } finally {
-      await root.close()
-    }
-  }
-
-  private async listFilesRecursive(basePath: string): Promise<readonly string[]> {
-    const out: string[] = []
-    const queue = [basePath.replace(/\/+$/, "") || "/"]
-    for (let i = 0; i < queue.length; i++) {
-      const dirPath = queue[i]!
-      const entries = await this.readdirPath(dirPath)
-      for (const entry of entries) {
-        const child = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`
-        if (entry.kind === NodeKinds.DIRECTORY) queue.push(child)
-        else out.push(child)
-      }
-    }
-    return out
-  }
-
-  private async removePath(
-    path: string,
-    recursive: boolean,
-    ifContent?: Uint8Array,
-    ifIdentity?: FileIdentity,
-    ifContentVersion?: ContentVersion,
-  ): Promise<void> {
-    if (ifContent === undefined) {
-      await this.removeEntryRecursive(path, recursive)
-      return
-    }
-    if (
-      !(await removeWholeFileIfContentMatches(
-        this.engine,
-        path,
-        ifContent,
-        ifIdentity,
-        ifContentVersion,
-      ))
-    ) {
-      throw new VfsErrnoError(Errno.EAGAIN, "Conditional remove did not match")
-    }
-  }
-
-  private async removeEntryRecursive(path: string, recursive: boolean): Promise<void> {
-    const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
-    let kind: string
-    let trailingSlash = false
-    try {
-      trailingSlash = parent.trailingSlash
-      kind = (await parent.parentRoot.stat(parent.leaf, { follow: false })).kind
-    } finally {
-      await parent.parentRoot.close()
-    }
-    if (kind !== NodeKinds.DIRECTORY) {
-      if (trailingSlash) {
-        throw new VfsErrnoError(Errno.ENOTDIR, "Trailing slash requires a directory")
-      }
-      await this.unlinkPath(path)
-      return
-    }
-    if (recursive) {
-      const entries = await this.readdirPath(path)
-      const base = path.replace(/\/+$/, "") || ""
-      for (const entry of entries) {
-        await this.removeEntryRecursive(`${base}/${entry.name}`, true)
-      }
-    }
-    await this.rmdirPath(path)
-  }
-
-  private async symlinkPath(target: string, path: string): Promise<void> {
-    const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
-    try {
-      if (parent.trailingSlash) await refuseSlashedNewName(parent)
-      await parent.parentRoot.symlink(encodeBytePath(target), parent.leaf)
     } finally {
       await parent.parentRoot.close()
     }
@@ -1662,6 +1484,7 @@ export class VfsKernelWorkerHost {
     await this.sharedOps.dispose(attempt)
     await this.remote.closeAll()
     await attempt(() => this.viewHost.revokeAll())
+    await attempt(() => this.transfers.closeAll())
     await attempt(() => this.socketScopes.closeAll())
     this.socketReservations.dispose()
     await attempt(() => this.dispatcher.close())

@@ -8,6 +8,7 @@ import {
 import type {
   DisplayFrameListener,
   DisplayPresentationTarget,
+  StagedGpuBitmap,
   ServiceShmUpdate,
   ServiceSurface,
 } from "./service-protocol.js"
@@ -220,8 +221,8 @@ export class DisplaySurfaces {
   presentationTarget(): DisplayPresentationTarget {
     return Object.freeze({
       isLive: (id: number) => this.get(id) !== undefined,
-      present: (id: number, bitmap: ImageBitmap, width: number, height: number) =>
-        this.presentBitmap(id, bitmap, width, height),
+      stage: (id: number, bitmap: ImageBitmap, width: number, height: number) =>
+        this.#stageGpuBitmap(id, bitmap, width, height),
       registerFrameListener: (id: number, listener: DisplayFrameListener) =>
         this.#registerFrameListener(id, listener),
       registerCleanupHook: (id: number, cleanup: () => void) =>
@@ -244,6 +245,31 @@ export class DisplaySurfaces {
     visible.cleanupHooks.add(cleanup)
     return () => {
       visible.cleanupHooks.delete(cleanup)
+    }
+  }
+
+  #stageGpuBitmap(id: number, bitmap: ImageBitmap, width: number, height: number): StagedGpuBitmap {
+    const bytes = width * height * BYTES_PER_PIXEL
+    try {
+      this.#reserveMemory(bytes, id)
+    } catch (error) {
+      bitmap.close()
+      throw error
+    }
+    this.#stagedBytes += bytes
+    const release = () => {
+      this.#stagedBytes -= bytes
+      this.#releaseMemory(bytes)
+    }
+    return {
+      publish: () => {
+        release()
+        this.presentBitmap(id, bitmap, width, height)
+      },
+      discard: () => {
+        release()
+        bitmap.close()
+      },
     }
   }
 
@@ -412,6 +438,7 @@ export class DisplaySurfaces {
     const canceled = this.cancelStagedForSurface(id)
     const visible = this.get(id)
     if (!visible) return canceled
+    for (const listener of visible.frameListeners) listener.cancel()
     this.#presenter.releaseSurface(id)
     visible.context.transferFromImageBitmap(null)
     this.#clearedVisible = true

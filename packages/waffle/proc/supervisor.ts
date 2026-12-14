@@ -459,6 +459,12 @@ export class ProcessSupervisor {
       if (finalization.forkExec) image.forkExec = true
       if (finalization.preparedExecutable)
         image.preparedExecutable = finalization.preparedExecutable
+      const selector =
+        parentPid === reservation.rootPid ? spec.hostGraphics : parent?.commandGraphics?.id
+      const commandGraphics =
+        selector === undefined
+          ? undefined
+          : this.options.commandGraphics?.(reservation.rootPid, selector)
       const commandPrograms = resolveSpawnCommandPrograms(
         parent,
         parentPid,
@@ -474,6 +480,7 @@ export class ProcessSupervisor {
           processIdentity,
           job,
           cgroup,
+          commandGraphics,
           ...(commandPrograms === undefined ? {} : { commandPrograms }),
           image,
           controlParent: reservation.controlParent,
@@ -599,7 +606,7 @@ export class ProcessSupervisor {
           record.commandPrograms ?? this.options.commandPrograms?.(record.rootPid),
           image.request!.searchPath,
           image.request!.cwdContext,
-          { signal: abort.signal },
+          { signal: abort.signal, graphicsEligible: record.commandGraphics?.active },
         ))
       if (!prepared && executable.lease) leaseHolder = new ExecutableLeaseHolder(executable.lease)
       if (record.result || record.revoked || !this.imageActive(record, image)) return
@@ -874,7 +881,7 @@ export class ProcessSupervisor {
         record.commandPrograms ?? this.options.commandPrograms?.(record.rootPid),
         undefined,
         replacement.request.cwdContext,
-        { signal: abortSignal },
+        { signal: abortSignal, graphicsEligible: record.commandGraphics?.active },
       )
       adoptLease(resolved.lease)
       active()

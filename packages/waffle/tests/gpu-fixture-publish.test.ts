@@ -11,7 +11,7 @@ import {
   rig,
   ROOT,
 } from "./fixtures/gpu/core-fixture.ts"
-import { publicationBound, publishReplayed } from "./fixtures/gpu/publish.ts"
+import { publishReplayed } from "./fixtures/gpu/publish.ts"
 
 // A one-byte budget ends every slice after one step, as the 4 ms clock does on a loaded runner.
 const oneStep: SliceBudget = { bytes: 1, milliseconds: 1, now: () => 0 }
@@ -65,10 +65,12 @@ async function surfaceRig(
     create: () => surface,
     configure() {},
     acquire: () =>
-      acquire() ? { kind: "ready", texture: target.texture, status: 1 } : { kind: "await" },
+      acquire()
+        ? { kind: "ready", texture: target.texture, status: 1 }
+        : { kind: "ready", texture: null, status: 3 },
     present() {
       if (owner.connection) present(owner.connection)
-      return { kind: "ready", status: 1 }
+      return { ticket: 0, status: 1 }
     },
     unconfigure() {},
     release() {},
@@ -127,55 +129,15 @@ test("a present ends a slice, not the publication, and later appends still repla
   }
 })
 
-test("a suspended acquire is waited out before the records after it count", async () => {
+test("an acquire without credit completes once and lets later commands run", async () => {
   let polls = 0
   const { target, connection } = await surfaceRig(() => ++polls > 3)
   try {
     const batch = joinRecords(acquireTexture(), encoder(10))
     expect(publishReplayed(connection, batch, budget)).toBe("replayed")
-    expect(polls).toBeGreaterThan(3)
+    expect(polls).toBe(1)
     expect(connection.replay.busy).toBe(false)
     expect(created(target)).toBe(1)
-  } finally {
-    connection.close()
-  }
-})
-
-test("an acquire that never resumes fails clearly unless the caller stops there", async () => {
-  const { target, connection } = await surfaceRig(() => false)
-  try {
-    const batch = joinRecords(acquireTexture(), encoder(10))
-    expect(publishReplayed(connection, batch, { stopAtSuspension: true })).toBe("suspended")
-    expect(connection.replay.busy).toBe(true)
-    expect(() => publishReplayed(connection, encoder(11))).toThrow(
-      "GPU fixture publication stayed suspended past its bound",
-    )
-    expect(created(target)).toBe(0)
-  } finally {
-    connection.close()
-  }
-})
-
-test("a final slice that expires before any work still reports the suspension", async () => {
-  const { connection } = await surfaceRig(() => false)
-  // With a one-byte budget each slice reads the clock twice: at its start and before its one
-  // step. Only the last slice's second read has expired, so that slice does no work.
-  let reads = 0
-  const finalSliceExpires: SliceBudget = {
-    bytes: 1,
-    milliseconds: 1,
-    now: () => {
-      const read = reads++
-      return read === publicationBound * 2 - 1 ? 1 : 0
-    },
-  }
-  try {
-    const batch = joinRecords(acquireTexture(), encoder(10))
-    expect(publishReplayed(connection, batch, { stopAtSuspension: true })).toBe("suspended")
-    expect(() => publishReplayed(connection, encoder(11), { budget: finalSliceExpires })).toThrow(
-      "GPU fixture publication stayed suspended past its bound",
-    )
-    expect(reads).toBe(publicationBound * 2)
   } finally {
     connection.close()
   }

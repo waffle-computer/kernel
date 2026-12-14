@@ -59,7 +59,11 @@ function validateSlices(snapshot: FairnessSnapshot, totals: Map<number, Totals>)
   for (const slice of snapshot.slices) {
     const owner = total(totals, slice.connection)
     interval(slice.start, slice.end, snapshot.at)
-    if (!["yield", "idle", "await", "terminal"].includes(slice.kind)) fail("slice result kind")
+    if (slice.kind === "publication") {
+      if (slice.bytes || slice.records || slice.draws || slice.nativeMs !== slice.end - slice.start)
+        fail("invalid deferred publication")
+    } else if (!["yield", "idle", "await", "terminal"].includes(slice.kind))
+      fail("slice result kind")
     for (const value of [
       slice.records,
       slice.draws,

@@ -86,6 +86,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
     filesystem: "runtime-root",
     programs,
     onLeaderExit,
+    ...(options.graphics === undefined ? {} : { graphics: options.graphics }),
     terminal,
     args: argv,
     cwd,

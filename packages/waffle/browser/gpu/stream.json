@@ -2377,6 +2377,11 @@
           "name": "status",
           "type": "enum.status",
           "optional": false
+        },
+        {
+          "name": "ticket",
+          "type": "uint32",
+          "optional": false
         }
       ]
     },
@@ -2701,7 +2706,7 @@
         "alpha_mode": "auto-to-opaque",
         "present_mode": "undefined-or-fifo-only",
         "validation": "create-and-destroy-guest-texture;private-present-scopes-balanced",
-        "presentation": "ordinary-frame-texture-to-private-webgpu-canvas-to-visible-bitmaprenderer"
+        "presentation": "stable-texture-to-private-canvas-to-staged-bitmap"
       }
     },
     "wgsl-chain": {
@@ -2805,6 +2810,7 @@
     }
   },
   "sentinels": {
+    "present.ticket": "zero-for-direct-or-error",
     "render_pass_color_attachment.depth_slice": "uint32_max-to-omit",
     "render_pass_depth_stencil_attachment.depth_clear_value": "nan-to-omit",
     "texture_view_descriptor.mip_level_count": "uint32_max-to-omit",

@@ -7,7 +7,7 @@ import { requestedEngines, runBrowserPage } from "./browser-page.ts"
 import { networkCases } from "./network-cases.ts"
 
 for (const engine of requestedEngines(process.argv.slice(2))) {
-  const { result, disposed, diagnostics } = await runBrowserPage(
+  const { result, disposed, diagnostics, expectedDiagnostics } = await runBrowserPage(
     engine,
     "network-browser-main.ts",
     "pythonNetworkResult",
@@ -20,5 +20,5 @@ for (const engine of requestedEngines(process.argv.slice(2))) {
     engine,
   )
   assert.equal(disposed, "true", engine)
-  assert.deepEqual(diagnostics, [], engine)
+  assert.deepEqual(diagnostics, expectedDiagnostics, engine)
 }

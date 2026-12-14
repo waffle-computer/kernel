@@ -33,6 +33,7 @@ import {
   type ProcessObservationTransfer,
 } from "../proc/observation.js"
 import { SpawnFinalizerState, type SpawnFinalizer } from "../proc/supervisor/spawn-finalizer.js"
+import { graphicsPolicy } from "./process-broker/graphics-launch.js"
 import type { GraphicsGrant } from "./display/protocol.js"
 import { type SharedControlGrant } from "../memory/control.js"
 import { bytes } from "../memory/reservations.js"
@@ -572,6 +573,7 @@ export class BrowserProcessBroker {
       (proc) => {
         const supervisor = (this.supervisor = new proc.ProcessSupervisor({
           registry: this.options.registry,
+          commandGraphics: (root, id) => graphicsPolicy(this.commands, root, id),
           commandPrograms: (rootPid) => this.commands.programsFor(rootPid),
           table: this.options.table,
           launch: (context) => this.launches.launch(context),
@@ -994,6 +996,7 @@ export class BrowserProcessBroker {
           sourceImage: this.images.ownerImageKey(senderPid) ?? this.owners.imageKey(senderPid),
           registry: this.options.registry,
           executableName: (pid, name) => this.images.executableName(pid, name),
+          graphicsEligible: this.options.table.get(senderPid)?.commandGraphics?.active,
           commandPrograms: (rootPid) =>
             this.options.table.get(senderPid)?.commandPrograms ??
             this.commands.programsFor(rootPid),

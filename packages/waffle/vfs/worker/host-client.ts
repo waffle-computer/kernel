@@ -1249,6 +1249,11 @@ export class VfsWorkerHostClient {
     }
   }
 
+  /** Send a typed kernel worker request and await its response. */
+  callKernel<T>(body: DistributiveOmit<KernelWorkerRequest, "id">): Promise<T> {
+    return this.call(body) as Promise<T>
+  }
+
   async getProcessContext(contextKey: ContextKey): Promise<ProcessContextRef> {
     const result = await this.call({
       type: KernelRequestType.GET_PROCESS_CONTEXT,

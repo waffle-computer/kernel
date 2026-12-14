@@ -35,7 +35,7 @@ test("Python catalog picks retain one canonical definition, source, and payload 
     },
   }
   const catalog = createPythonPackage(runtime, {
-    payloadUrl: "https://python.test/python-stdlib.json",
+    archiveUrl: "https://python.test/python-stdlib.tgz",
   })
   assert.equal(catalog.programs.length, 1)
   const program = catalog.programs[0]

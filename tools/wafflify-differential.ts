@@ -1,10 +1,10 @@
+import { materializePythonPayload } from "../packages/python/scripts/stdlib.ts"
 // Opt-in native differential. Build once with "node tools/wafflify-differential.ts build DIR".
 // Run against this checkout's CLI with "node tools/wafflify-differential.ts test DIR".
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import {
   closeSync,
-  cpSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -107,7 +107,7 @@ function differential(inputs: string, work: string, name: Program, rows: readonl
   const root = (arm: string) => {
     const dir = resolve(work, name, arm)
     mkdirSync(dir, { recursive: true })
-    if (name === program.Python) cpSync(resolve(inputs, "python-files"), dir, { recursive: true })
+    if (name === program.Python) materializePythonPayload(inputs, dir)
     return dir
   }
   const baseline = root("plain")

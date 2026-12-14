@@ -676,7 +676,20 @@ test("I13 pagePinWords (4 KiB) reservation: exact delta, pre-construction refusa
     })
     const tinyLedger = new SharedMemoryLedger(tinyPlatform, ALLOCATIONS).openRuntime(tinyPlatform)
     let constructed = 0
+    const unused = async (): Promise<never> => {
+      throw new Error("unexpected transfer")
+    }
     const stubFs: SocketKernelBridge = {
+      socketCredentials: unused,
+      openTransferFile: unused,
+      bindLocalSocket: unused,
+      retainTransferFds: unused,
+      releaseTransferFds: unused,
+      installReceivedFds: unused,
+      cancelReceivedFds: unused,
+      readTransferFile: unused,
+      closeTransferHandle: unused,
+
       getProcessContext: async () => ({ contextKey: 1, contextIncarnation: 1n }),
       installSocketFds: async () => [],
       reserveSocketSlot: async () => ({ reservationId: 1, fd: 3 }),

@@ -649,7 +649,7 @@ export interface DescriptorControl {
    */
   adoptSlot(fd: number): AdoptedSlot | number
   /** Close kernel slot `fd`, which no handle here names. False when no slot is open there. */
-  closeSlot(fd: number): boolean
+  closeSlot(fd: number, expectedSlotIncarnation?: number): boolean
   /**
    * Move `handle`'s slot into the runtime band, freeing its descriptor number at once while the
    * handle's other holders (an operation in flight, another table) keep the open file. 0 on

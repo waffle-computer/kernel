@@ -1,5 +1,11 @@
 import type { SocketKernelBridge } from "../../browser/net/socket-router.js"
 import type { VfsWorkerHostClient } from "./host-client.js"
+import {
+  KernelRequestType,
+  type PeerCredentials,
+  type PosixBoundSocketPath,
+  type ReceivedTransfer,
+} from "./protocol.js"
 
 /** Wrap a `VfsWorkerHostClient` + readiness promise as the narrow `SocketKernelBridge`. */
 export function createSocketKernelBridge(
@@ -12,6 +18,48 @@ export function createSocketKernelBridge(
     return run()
   }
   return {
+    socketCredentials: (params) =>
+      afterReady(() =>
+        host.callKernel<PeerCredentials>({ type: KernelRequestType.SOCKET_CREDENTIALS, params }),
+      ),
+    openTransferFile: (params) =>
+      afterReady(() =>
+        host.callKernel<string>({ type: KernelRequestType.OPEN_TRANSFER_FILE, params }),
+      ),
+    bindLocalSocket: (params) =>
+      afterReady(() =>
+        host.callKernel<PosixBoundSocketPath>({
+          type: KernelRequestType.BIND_LOCAL_SOCKET,
+          params,
+        }),
+      ),
+    retainTransferFds: (params) =>
+      afterReady(() =>
+        host.callKernel<void>({ type: KernelRequestType.RETAIN_TRANSFER_FDS, params }),
+      ),
+    releaseTransferFds: (params) =>
+      afterReady(() =>
+        host.callKernel<void>({ type: KernelRequestType.RELEASE_TRANSFER_FDS, params }),
+      ),
+    installReceivedFds: (params) =>
+      afterReady(() =>
+        host.callKernel<ReceivedTransfer>({
+          type: KernelRequestType.INSTALL_RECEIVED_FDS,
+          params,
+        }),
+      ),
+    cancelReceivedFds: (params) =>
+      afterReady(() =>
+        host.callKernel<void>({ type: KernelRequestType.CANCEL_RECEIVED_FDS, params }),
+      ),
+    readTransferFile: (params) =>
+      afterReady(() =>
+        host.callKernel<Uint8Array>({ type: KernelRequestType.READ_TRANSFER_FILE, params }),
+      ),
+    closeTransferHandle: (params) =>
+      afterReady(() =>
+        host.callKernel<void>({ type: KernelRequestType.CLOSE_TRANSFER_HANDLE, params }),
+      ),
     getProcessContext: (contextKey) => afterReady(() => host.getProcessContext(contextKey)),
     installSocketFds: (params) => afterReady(() => host.installSocketFds(params)),
     reserveSocketSlot: (params) => afterReady(() => host.reserveSocketSlot(params)),

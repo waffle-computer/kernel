@@ -3,6 +3,12 @@ import type { DisplayShmErrorCode, DisplayShmFrame, GraphicsOpen } from "./proto
 /** `type` discriminator of every message between the page owner and the display service Worker. */
 export const ServiceMessageType = {
   bootstrap: "bootstrap",
+  gpuBind: "gpu-bind",
+  gpuUnbind: "gpu-unbind",
+  gpuCommit: "gpu-commit",
+  gpuAbandon: "gpu-abandon",
+  gpuResult: "gpu-result",
+  gpuOpened: "gpu-opened",
   open: "open",
   close: "close",
   revoke: "revoke",
@@ -40,21 +46,45 @@ export interface ServiceShmUpdate {
 
 export interface DisplayFrameListener {
   onFrameTick(): void
+  cancel(): void
 }
 
 /** Scoped visible-surface presentation contract handed from Display to GPU replay. */
 export interface DisplayPresentationTarget {
   isLive(id: number): boolean
-  present(id: number, bitmap: ImageBitmap, width: number, height: number): void
+  stage(id: number, bitmap: ImageBitmap, width: number, height: number): StagedGpuBitmap
   registerFrameListener(id: number, listener: DisplayFrameListener): () => void
   registerCleanupHook(id: number, cleanup: () => void): () => void
 }
 
+export interface StagedGpuBitmap {
+  publish(): void
+  discard(): void
+}
+
+export interface GpuBindingKey {
+  readonly grant: number
+  readonly connection: number
+  readonly id: number
+  readonly binding: number
+  readonly resizeGeneration: number
+}
+export type GpuBindingOperation =
+  | { readonly type: MessageType["gpuBind"] | MessageType["gpuUnbind"] }
+  | {
+      readonly type: MessageType["gpuCommit"] | MessageType["gpuAbandon"]
+      readonly ticket: number
+    }
+
+export type GpuBindingRequest = GpuBindingKey & { readonly requestId: number } & GpuBindingOperation
+
 export type DisplayServiceRequest =
+  | GpuBindingRequest
   | {
       readonly type: MessageType["open"]
       readonly grant: number
       readonly open: GraphicsOpen
+      readonly primary?: boolean
       readonly surfaces: readonly ServiceSurface[]
     }
   | { readonly type: MessageType["close"]; readonly grant: number; readonly id: number }
@@ -87,6 +117,8 @@ export type DisplayServiceRequest =
   | { readonly type: MessageType["latch"]; readonly group: number; readonly revision: number }
 
 export type DisplayServiceReply =
+  | { readonly type: MessageType["gpuResult"]; readonly requestId: number; readonly ok: boolean }
+  | { readonly type: MessageType["gpuOpened"]; readonly grant: number; readonly id: number }
   | { readonly type: MessageType["retirementFailed"]; readonly grant: number }
   | { readonly type: MessageType["retired"]; readonly grant: number }
   | { readonly type: MessageType["closed"]; readonly grant: number; readonly id: number }

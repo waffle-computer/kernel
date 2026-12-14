@@ -7,6 +7,7 @@ import {
 } from "../display/protocol.js"
 import {
   ServiceMessageType,
+  type GpuBindingRequest,
   type DisplayPresentationTarget,
   type DisplayServiceReply,
 } from "../display/service-protocol.js"
@@ -33,7 +34,6 @@ interface ConnectionOwner {
   readonly open: GraphicsOpen
   readonly connection: GpuConnection
   readonly surfaces: SurfaceConnection
-  readonly surfaceIds: ReadonlySet<number>
   waiting: boolean
 }
 
@@ -62,7 +62,7 @@ export interface GpuServiceOptions {
 
 const emptyPresentation: DisplayPresentationTarget = Object.freeze({
   isLive: () => false,
-  present(_id: number, bitmap: ImageBitmap) {
+  stage(_id: number, bitmap: ImageBitmap) {
     bitmap.close()
     throw new Error("Display presentation target unavailable")
   },
@@ -137,21 +137,34 @@ export class GpuService {
     })
   }
 
-  /** Called by DisplayService after DisplaySurfaces.tick() restores frame credit. */
-  wake(): void {
-    this.#schedule()
+  binding(request: GpuBindingRequest, reply: (ok: boolean) => void): void {
+    const owner = this.#connections.get(key(request.grant, request.connection))
+    if (!owner || owner.phase !== "live") return reply(false)
+    try {
+      const ran = owner.access.run(() => {
+        owner.surfaces.binding(request, reply)
+        return undefined
+      })
+      if (ran === ServiceRun.closed) reply(false)
+    } catch {
+      reply(false)
+      this.#seal(owner, GPU_TERMINAL.service)
+    }
   }
 
-  /** Revoke GPU grants holding `surfaceId` and return their grant IDs for cleanup coordination. */
+  /** Dispose just the window. Its image may still be serving other surfaces or compute. */
   invalidateSurface(surfaceId: number): readonly number[] {
-    const grantIds = new Set<number>()
+    const grants = new Set<number>()
     for (const owner of this.#connections.values()) {
-      if (!owner.surfaceIds.has(surfaceId)) continue
-      grantIds.add(owner.grant)
+      if (owner.phase !== "live") continue
+      try {
+        if (owner.surfaces.remove(surfaceId)) grants.add(owner.grant)
+      } catch {
+        grants.add(owner.grant)
+        this.#seal(owner, GPU_TERMINAL.service)
+      }
     }
-    for (const grantId of grantIds) this.#revoke(grantId)
-    if (grantIds.size) this.#schedule()
-    return Array.from(grantIds)
+    return Array.from(grants)
   }
 
   isGrantActive(grantId: number): boolean {
@@ -291,7 +304,6 @@ export class GpuService {
         open,
         connection,
         surfaces,
-        surfaceIds: new Set(surfaceIds),
         waiting: false,
       }
       this.#connections.set(key(grantId, open.id), owner)

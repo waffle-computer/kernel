@@ -34,6 +34,7 @@ import {
   NET_SO_ERROR,
   NET_SO_KEEPALIVE,
   NET_SO_LINGER,
+  NET_SO_PEERCRED,
   NET_SO_PROTOCOL,
   NET_SO_RCVBUF,
   NET_SO_RCVTIMEO,
@@ -262,6 +263,8 @@ const I64_BYTES = BigInt64Array.BYTES_PER_ELEMENT
 const Linger = { OnOff: 0, Seconds: INT_BYTES, Bytes: 2 * INT_BYTES } as const
 /** `struct timeval { time_t tv_sec; suseconds_t tv_usec; }`, both 64-bit. */
 const Timeval = { Sec: 0, Usec: I64_BYTES, Bytes: 2 * I64_BYTES } as const
+/** `struct ucred { pid_t pid; uid_t uid; gid_t gid; }`. */
+const Ucred = { Pid: 0, Uid: INT_BYTES, Gid: 2 * INT_BYTES, Bytes: 3 * INT_BYTES } as const
 
 function encodeOptionInt32(value: number): Uint8Array {
   const out = new Uint8Array(INT_BYTES)
@@ -341,6 +344,31 @@ function socketProtocol(domain: number, type: number): number {
  * until the fs-kernel fires `onLastFdClosed` (waking parked waiters) and `onLastRef` (destruction).
  */
 export class KernelSocketEndpoint {
+  localCredentials: import("../../vfs/worker/protocol.js").PeerCredentials | undefined
+  peerCredentials: import("../../vfs/worker/protocol.js").PeerCredentials | undefined
+  unixPeer: KernelSocketEndpoint | undefined
+  rights: import("./socket-rights.js").IncomingRights | undefined
+
+  pairUnix(peer: KernelSocketEndpoint): void {
+    this.unixPeer = peer
+    peer.unixPeer = this
+    this.peerCredentials = peer.localCredentials
+    peer.peerCredentials = this.localCredentials
+  }
+
+  private discardInput(): void {
+    if (this.rights?.reserved) return
+    this.rights?.clear()
+    const dropped = this.recvQueue.length
+    this.recvQueue.clear()
+    if (dropped > 0) this.transport?.socket.consumed(dropped)
+  }
+
+  finishReservation(): void {
+    if (this.shutRd || this.fdsClosed) this.discardInput()
+    this.notifyChange()
+  }
+
   readonly id: number
   readonly domain: NetDomainValue
   readonly type: number
@@ -543,6 +571,17 @@ export class KernelSocketEndpoint {
 
   private getSolSocketOption(optname: number): Uint8Array | undefined {
     switch (optname) {
+      case NET_SO_PEERCRED: {
+        const credentials = this.peerCredentials
+        if (!credentials || this.domain !== NetDomain.UNIX || this.state !== SocketState.Connected)
+          return undefined
+        const bytes = new Uint8Array(Ucred.Bytes)
+        const view = new DataView(bytes.buffer)
+        view.setInt32(Ucred.Pid, credentials.pid, true)
+        view.setUint32(Ucred.Uid, credentials.uid, true)
+        view.setUint32(Ucred.Gid, credentials.gid, true)
+        return bytes
+      }
       case NET_SO_BROADCAST:
         return this.datagram ? encodeOptionInt32(0) : undefined
       case NET_SO_TYPE:
@@ -578,6 +617,7 @@ export class KernelSocketEndpoint {
     switch (optname) {
       case NET_SO_BROADCAST:
         return this.setBroadcast(payload)
+      case NET_SO_PEERCRED:
       case NET_SO_TYPE:
       case NET_SO_DOMAIN:
       case NET_SO_PROTOCOL:
@@ -713,6 +753,7 @@ export class KernelSocketEndpoint {
   /** Create a `SocketSink` wired to this endpoint's shared receive queue. */
   createLoopbackSink(): SocketSink {
     return {
+      unixEndpoint: this,
       data: (bytes) => {
         if (this.fdsClosed || this.shutRd) {
           this.transport?.socket.consumed(bytes.byteLength)
@@ -1052,9 +1093,7 @@ export class KernelSocketEndpoint {
     if (this.state !== SocketState.Connected) return ENOTCONN
     if (how === NetShutdownHow.RD || how === NetShutdownHow.RDWR) {
       this.shutRd = true
-      const dropped = this.recvQueue.length
-      this.recvQueue.clear()
-      if (dropped > 0) this.transport?.socket.consumed(dropped)
+      this.discardInput()
     }
     if (how === NetShutdownHow.WR || how === NetShutdownHow.RDWR) {
       this.shutWr = true
@@ -1087,6 +1126,9 @@ export class KernelSocketEndpoint {
     if (transport?.kind === "loopback") transport.socket.close(this.closeResets())
     else transport?.socket.close()
     this.datagram?.close()
+    this.discardInput()
+    if (this.unixPeer) this.unixPeer.unixPeer = undefined
+    this.unixPeer = undefined
     this.notifyChange()
   }
 
@@ -1108,7 +1150,7 @@ export class KernelSocketEndpoint {
     // Any still-claimed accept entries belong to a dead owner, which never accepted them.
     const remaining = this.pendingAccepts.splice(0)
     for (let i = 0; i < remaining.length; i++) this.abandonAccept(remaining[i]!.endpointId)
-    this.recvQueue.clear()
+    this.discardInput()
     this.observers.clear()
   }
 
@@ -1233,6 +1275,7 @@ export class KernelSocketTable {
     epB.localAddr = unnamed
     epB.peerAddr = unnamed
     epB.state = SocketState.Connected
+    epA.pairUnix(epB)
     this.endpoints.set(epA.id, epA)
     this.endpoints.set(epB.id, epB)
     return [epA, epB]
@@ -1534,7 +1577,7 @@ export class KernelSocketTable {
       backlogLimit: MAX_UNIX_BACKLOG,
       pending: () => listenerEndpoint.pendingCount(),
       waitForBacklogSpace: (wake) => listenerEndpoint.waitForBacklogSpace(wake),
-      accept: (socket) => {
+      accept: (socket, client) => {
         const peer = new KernelSocketEndpoint(
           this,
           this.nextEndpointId++,
@@ -1543,6 +1586,8 @@ export class KernelSocketTable {
           NetProtocol.DEFAULT,
         )
         this.endpoints.set(peer.id, peer)
+        peer.localCredentials = listenerEndpoint.localCredentials
+        if (client) peer.pairUnix(client)
         peer.attachLoopback(socket, localAddr, { domain: 3, path: "" })
         listenerEndpoint.enqueueAccepted(peer.id)
       },

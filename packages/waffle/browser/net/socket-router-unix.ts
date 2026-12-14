@@ -19,6 +19,7 @@ import {
 } from "./net-constants.js"
 import { type NET_DOMAIN_UNIX, type WireSockAddr } from "./socket-lane-layout.js"
 import {
+  contextRef,
   interruptOf,
   isOpCancelled,
   type ActiveOpControl,
@@ -119,10 +120,13 @@ async function connectUnixLoop(
   resolvedKey: PosixSocketKey | undefined,
   nonBlock: boolean,
 ): Promise<ReplySpec> {
+  const credentials = await services.fs.socketCredentials(contextRef(lane))
   for (;;) {
     if (endpoint.fdsClosed) return doneReply(EBADF)
     if (lane.detached) return doneReply(ECANCELED)
     if (isOpCancelled(lane, control)) return restartReply(true)
+    if (endpoint.state === SocketState.Unbound || endpoint.state === SocketState.Bound)
+      endpoint.localCredentials = credentials
     const res: ConnectResult = resolvedKey
       ? services.sockets.connectUnixPath(endpoint, resolvedKey, addr.path)
       : services.sockets.connectUnixAbstract(endpoint, addr.path, addr.pathBytes)

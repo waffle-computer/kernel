@@ -1,3 +1,5 @@
+import { producerFixture } from "../packages/python/tests/stdlib-fixture.ts"
+import { createDeterministicTarGz } from "./tar-gz.ts"
 import { stageProgram } from "./program-build-tools.ts"
 import { wafflifyExecutable, wafflifyPreparation } from "./program-wafflify.ts"
 import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
@@ -254,10 +256,6 @@ test("pack checks uppercase .WASM guests for wasi-libc notices", (context) => {
   assert.ok(readFileSync(packProgramPackage(root)).length > 0)
 })
 
-function digest(bytes: Uint8Array) {
-  return createHash("sha256").update(bytes).digest("hex")
-}
-
 test("Python packing binds its derivation to original producer and final interpreter", (context) => {
   const parent = resolve(import.meta.dirname, "../.build")
   mkdirSync(parent, { recursive: true })
@@ -266,12 +264,8 @@ test("Python packing binds its derivation to original producer and final interpr
   const assets = resolve(root, "assets")
   mkdirSync(assets)
   const input = Buffer.concat([cappedWasiFixture, Uint8Array.of(0, 5, 4, 110, 97, 109, 101)])
-  const producer = Buffer.from(
-    JSON.stringify({
-      assets: { "python.wasm": digest(input) },
-      interpreterBytes: input.length,
-    }),
-  )
+  const original = producerFixture(assets, input, true)
+  const producer = Buffer.from(JSON.stringify(original))
   writeFileSync(
     resolve(root, "package-artifacts.json"),
     JSON.stringify({
@@ -280,6 +274,10 @@ test("Python packing binds its derivation to original producer and final interpr
         "assets/python-build.json",
         "assets/python-program.json",
         "assets/python-prepared.ts",
+        "assets/python-stdlib.tgz",
+        "assets/python-stdlib.ts",
+        "assets/python.NOTICES.txt",
+        "assets/python-licenses.json",
       ],
     }),
   )
@@ -297,7 +295,54 @@ test("Python packing binds its derivation to original producer and final interpr
   const receipt = resolve(assets, "python-program.json")
   const writeReceipt = (value: unknown) => writeFileSync(receipt, JSON.stringify(value))
   writeReceipt(derivation)
-  assert.equal(admitProgramPackage(root).length, 6)
+  assert.equal(admitProgramPackage(root).length, 10)
+  const replaceProducer = (value: unknown) =>
+    writeFileSync(resolve(assets, "python-build.json"), JSON.stringify(value))
+  for (const field of [
+    "tarBytes",
+    "archiveBytes",
+    "payloadBytes",
+    "payloadFiles",
+    "interpreterBytes",
+  ] as const) {
+    replaceProducer({ ...original, [field]: original[field] + 1 })
+    assert.throws(() => admitProgramPackage(root))
+  }
+  for (const name of Object.keys(original.assets)) {
+    replaceProducer({ ...original, assets: { ...original.assets, [name]: "0".repeat(64) } })
+    assert.throws(() => admitProgramPackage(root))
+    const reduced = new Map(Object.entries(original.assets))
+    reduced.delete(name)
+    replaceProducer({ ...original, assets: Object.fromEntries(reduced) })
+    assert.throws(() => admitProgramPackage(root), /asset set/)
+  }
+  replaceProducer({ ...original, assets: { ...original.assets, foreign: "x" } })
+  assert.throws(() => admitProgramPackage(root), /asset set/)
+  for (const path of ["Lib/extra.WaSm", "Lib/x-symbols.json.gz"]) {
+    replaceProducer(producerFixture(assets, input, true, { [path]: "bad" }))
+    assert.throws(() => admitProgramPackage(root), /Unexpected Python tar path/)
+  }
+  replaceProducer(producerFixture(assets, input, true))
+  const reference = resolve(assets, "python-stdlib.ts")
+  const sourceText = readFileSync(reference)
+  writeFileSync(reference, "changed")
+  assert.throws(() => admitProgramPackage(root), /descriptor differs/)
+  writeFileSync(reference, sourceText)
+  for (const stale of ["python-files", "python-stdlib.json"]) {
+    const path = resolve(assets, stale)
+    writeFileSync(path, "obsolete")
+    assert.throws(() => admitProgramPackage(root), /Retired Python/)
+    rmSync(path)
+    const packed = resolve(root, "obsolete.tgz")
+    const entry = stale === "python-files" ? stale + "/Lib/os.py" : stale
+    writeFileSync(
+      packed,
+      createDeterministicTarGz([
+        { path: "package/assets/" + entry, mode: 0o644, bytes: Buffer.from("stale") },
+      ]),
+    )
+    assert.throws(() => verifyProgramTarball(root, packed), /Retired Python/)
+  }
   const invalid = [
     {},
     { ...derivation, operation: "unknown" },
@@ -321,7 +366,7 @@ test("Python packing binds its derivation to original producer and final interpr
   writeFileSync(resolve(assets, "python-build.json"), Buffer.concat([producer, Buffer.from(" ")]))
   assert.throws(() => admitProgramPackage(root), /Original producer receipt hash/)
   writeFileSync(resolve(assets, "python-build.json"), producer)
-  assert.equal(admitProgramPackage(root).length, 6)
+  assert.equal(admitProgramPackage(root).length, 10)
   assert.deepEqual(readFileSync(resolve(assets, "python-build.json")), producer)
 })
 
@@ -567,28 +612,14 @@ test("a zero-artifact family archive still refuses a stray symbol file", (contex
   assert.throws(() => packProgramPackage(root), /not declared: src\/stale-symbols\.json\.gz/)
 })
 
-test("a payload manifest entry cannot stand in for a symbol derivation", (context) => {
-  const parent = resolve(import.meta.dirname, "../.build")
-  mkdirSync(parent, { recursive: true })
-  const root = mkdtempSync(resolve(parent, "symbols-payload-"))
+test("rejects the retired payloadManifest recipe field", (context) => {
+  const root = mkdtempSync(resolve(import.meta.dirname, "../.build/retired-payload-"))
   context.after(() => rmSync(root, { recursive: true, force: true }))
-  mkdirSync(resolve(root, "assets/Lib"), { recursive: true })
-  const write = (url: string, bytes: Uint8Array) => {
-    writeFileSync(resolve(root, "assets", url), bytes)
-    const entry = { url, bytes: bytes.length, sha256: digest(bytes) }
-    writeFileSync(resolve(root, "assets/payload.json"), JSON.stringify({ files: [entry] }))
-  }
   writeFileSync(
     resolve(root, "package-artifacts.json"),
-    JSON.stringify({ files: ["assets/payload.json"], payloadManifest: "assets/payload.json" }),
+    JSON.stringify({ files: [], payloadManifest: "obsolete" }),
   )
-  write("Lib/module.py", Buffer.from("x = 1\n"))
-  assert.deepEqual(admitProgramPackage(root), ["assets/payload.json", "assets/Lib/module.py"])
-  write("Lib/stale-symbols.json.gz", gzipSync("{}"))
-  assert.throws(
-    () => admitProgramPackage(root),
-    /not declared: assets\/Lib\/stale-symbols\.json\.gz/,
-  )
+  assert.throws(() => admitProgramPackage(root), /Retired payloadManifest/)
 })
 
 test("Coreutils echo is the one program that declares a sidecar and its subpath export", () => {

@@ -1,7 +1,9 @@
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
+import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath } from "../bytes.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
+import { refuseSlashedNewName, validateRenameTrailingSlash } from "../engine-helpers.js"
 import { assertProgramMount } from "../engine-host-ops.js"
 import type { VfsEngine } from "../engine.js"
 import type { VfsOpenFile } from "../ofd.js"
@@ -10,6 +12,7 @@ import { TmpfsDriver } from "../tmpfs.js"
 import {
   DEFAULT_GUEST_GID,
   DEFAULT_GUEST_UID,
+  ROOT_CALLER,
   type CallerContext,
   type ContentVersion,
   type FileIdentity,
@@ -20,6 +23,7 @@ import {
   isDirectoryLeaf,
   lastComponent,
   newFile,
+  removeWholeFileIfContentMatches,
   replacesExisting,
   runDiskfsStagedPublish,
   symlinkReferent,
@@ -258,5 +262,205 @@ async function entryKind(engine: VfsEngine, path: Uint8Array): Promise<string | 
   } catch (err) {
     if (hasErrno(err, Errno.ENOENT)) return undefined
     throw err
+  }
+}
+
+export async function mkdirPath(
+  engine: VfsEngine,
+  path: string,
+  recursive: boolean,
+  mode: number,
+  programMarker = false,
+): Promise<void> {
+  const parts = path.split("/").filter(Boolean)
+  if (parts.length === 0) return
+  if (!recursive) {
+    const parent = await engine.openParentRootForPath(encodeBytePath(path), HOST_CREATE_CALLER)
+    try {
+      await parent.parentRoot.mkdir(parent.leaf, { mode })
+    } finally {
+      await parent.parentRoot.close()
+    }
+    return
+  }
+  let current = ""
+  const created: string[] = []
+  try {
+    for (const part of parts) {
+      current += `/${part}`
+      if (await ensureDirStep(engine, current, mode, programMarker)) created.push(current)
+    }
+  } catch (err) {
+    for (let i = created.length - 1; i >= 0; i--) {
+      await rmdirPath(engine, created[i]!).catch(() => {})
+    }
+    throw err
+  }
+}
+
+async function ensureDirStep(
+  engine: VfsEngine,
+  current: string,
+  mode: number,
+  programMarker: boolean,
+): Promise<boolean> {
+  if (await dirExistsAt(engine, current)) return false
+  const parent = await engine.openParentRootForPath(encodeBytePath(current), HOST_CREATE_CALLER)
+  try {
+    if (programMarker) assertProgramMount(engine.getDriverForMount(parent.mountId))
+    await parent.parentRoot.mkdir(parent.leaf, { mode })
+    return true
+  } catch (err) {
+    if (!isVfsErrnoError(err) || err.errno !== Errno.EEXIST) throw err
+    if (!(await dirExistsAt(engine, current))) {
+      throw new VfsErrnoError(Errno.ENOENT, `Dangling symlink at ${current}`)
+    }
+    return false
+  } finally {
+    await parent.parentRoot.close()
+  }
+}
+
+async function dirExistsAt(engine: VfsEngine, path: string): Promise<boolean> {
+  try {
+    const st = await engine.statPath(encodeBytePath(path), { follow: true })
+    if (st.kind !== NodeKinds.DIRECTORY)
+      throw new VfsErrnoError(Errno.ENOTDIR, `Not a directory: ${path}`)
+    return true
+  } catch (err) {
+    if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) return false
+    throw err
+  }
+}
+
+export async function unlinkPath(engine: VfsEngine, path: string): Promise<void> {
+  const parent = await engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
+  try {
+    if (parent.trailingSlash) {
+      throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
+    }
+    await parent.parentRoot.unlink(parent.leaf)
+  } finally {
+    await parent.parentRoot.close()
+  }
+}
+
+export async function rmdirPath(engine: VfsEngine, path: string): Promise<void> {
+  const parent = await engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
+  try {
+    await parent.parentRoot.rmdir(parent.leaf)
+  } finally {
+    await parent.parentRoot.close()
+  }
+}
+
+export async function renamePath(engine: VfsEngine, from: string, to: string): Promise<void> {
+  const src = await engine.openParentRootForPath(encodeBytePath(from), ROOT_CALLER)
+  try {
+    const dst = await engine.openParentRootForPath(encodeBytePath(to), ROOT_CALLER)
+    try {
+      await validateRenameTrailingSlash(src, dst)
+      await dst.parentRoot.renameFrom(src.parentRoot, src.leaf, dst.leaf)
+    } finally {
+      await dst.parentRoot.close()
+    }
+  } finally {
+    await src.parentRoot.close()
+  }
+}
+
+async function readdirPath(
+  engine: VfsEngine,
+  path: string,
+): Promise<readonly { name: string; kind: string }[]> {
+  const root = await engine.openRoot(encodeBytePath(path), {}, ROOT_CALLER)
+  const out: { name: string; kind: string }[] = []
+  try {
+    for await (const page of root.readdir(".", { pageEntries: 256 })) {
+      for (const entry of page) {
+        out.push({ name: decodePathBytes(entry.name), kind: entry.kind })
+      }
+    }
+    return out
+  } finally {
+    await root.close()
+  }
+}
+
+export async function listFilesRecursive(
+  engine: VfsEngine,
+  basePath: string,
+): Promise<readonly string[]> {
+  const out: string[] = []
+  const queue = [basePath.replace(/\/+$/, "") || "/"]
+  for (let i = 0; i < queue.length; i++) {
+    const dirPath = queue[i]!
+    const entries = await readdirPath(engine, dirPath)
+    for (const entry of entries) {
+      const child = dirPath === "/" ? `/${entry.name}` : `${dirPath}/${entry.name}`
+      if (entry.kind === NodeKinds.DIRECTORY) queue.push(child)
+      else out.push(child)
+    }
+  }
+  return out
+}
+
+export async function removePath(
+  engine: VfsEngine,
+  path: string,
+  recursive: boolean,
+  ifContent?: Uint8Array,
+  ifIdentity?: FileIdentity,
+  ifContentVersion?: ContentVersion,
+): Promise<void> {
+  if (ifContent === undefined) {
+    await removeEntryRecursive(engine, path, recursive)
+    return
+  }
+  if (
+    !(await removeWholeFileIfContentMatches(engine, path, ifContent, ifIdentity, ifContentVersion))
+  ) {
+    throw new VfsErrnoError(Errno.EAGAIN, "Conditional remove did not match")
+  }
+}
+
+async function removeEntryRecursive(
+  engine: VfsEngine,
+  path: string,
+  recursive: boolean,
+): Promise<void> {
+  const parent = await engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
+  let kind: string
+  let trailingSlash = false
+  try {
+    trailingSlash = parent.trailingSlash
+    kind = (await parent.parentRoot.stat(parent.leaf, { follow: false })).kind
+  } finally {
+    await parent.parentRoot.close()
+  }
+  if (kind !== NodeKinds.DIRECTORY) {
+    if (trailingSlash) {
+      throw new VfsErrnoError(Errno.ENOTDIR, "Trailing slash requires a directory")
+    }
+    await unlinkPath(engine, path)
+    return
+  }
+  if (recursive) {
+    const entries = await readdirPath(engine, path)
+    const base = path.replace(/\/+$/, "") || ""
+    for (const entry of entries) {
+      await removeEntryRecursive(engine, `${base}/${entry.name}`, true)
+    }
+  }
+  await rmdirPath(engine, path)
+}
+
+export async function symlinkPath(engine: VfsEngine, target: string, path: string): Promise<void> {
+  const parent = await engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
+  try {
+    if (parent.trailingSlash) await refuseSlashedNewName(parent)
+    await parent.parentRoot.symlink(encodeBytePath(target), parent.leaf)
+  } finally {
+    await parent.parentRoot.close()
   }
 }

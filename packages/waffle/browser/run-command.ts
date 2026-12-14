@@ -1,3 +1,4 @@
+import { installCommandGraphics } from "./process-broker/graphics-launch.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
 import { DescriptorTable, type Stream } from "../core/descriptors.js"
@@ -128,6 +129,7 @@ class Command {
   private readonly leader = Promise.withResolvers<Leader | undefined>()
   private readonly abortSetup = Promise.withResolvers<undefined>()
   private readonly disposeSignal: AbortSignal
+  private graphics?: ReturnType<typeof installCommandGraphics>
   private root?: WorkerProcessTransport
   private owner?: BrowserProcessBroker
   private terminalLease?: HostTerminalSpawnLease
@@ -165,6 +167,7 @@ class Command {
   }
 
   private readonly stop = () => {
+    this.graphics?.revoke()
     this.abortSetup.resolve(undefined)
     if (!this.root || this.runtime.disposed) return
     this.stopInput()
@@ -217,6 +220,7 @@ class Command {
       if (this.ioFailure) throw this.ioFailure.error
       return { exit, stdout: this.stdout.result(), stderr: this.stderr.result() }
     } finally {
+      this.graphics?.revoke()
       this.settled = true
       this.waiter?.release()
       this.waiter = undefined
@@ -412,7 +416,13 @@ class Command {
         terminalLease && hostTerminalSlave
           ? createHostTerminalCodec(baseCodec, hostTerminalSlave, terminalLease)
           : baseCodec
+      const session = this.options.graphics
+      if (session) {
+        const display = await this.runtime.display()
+        this.graphics = installCommandGraphics(root, session, display)
+      }
       const request = {
+        ...(this.graphics ? { hostGraphics: this.graphics.id } : {}),
         executable: this.executable,
         argv: [this.executable].concat(this.options.args ?? []),
         env: { ...this.options.env },

@@ -11,11 +11,15 @@ import {
   ENOTSUP,
   EPIPE,
 } from "../../core/control/errno.js"
+import { requestSlots, receiveRights, sendAbort, type TransferLedger } from "./socket-rights.js"
 import { SlotAccess } from "../../vfs/kernel/slot-table.js"
 import { SOCKET_RECEIVE_WINDOW, type KernelSocketEndpoint } from "./endpoints.js"
 import { EndpointWake, SocketCallResult, SocketState } from "./net-constants.js"
 import {
   NET_DOMAIN_UNIX,
+  NET_WORD_OP,
+  NetOp,
+  NET_MSG_CMSG_CLOEXEC,
   NET_LANE_PAYLOAD_BYTES,
   NET_MSG_DATAGRAM_MASK,
   NET_MSG_DONTWAIT,
@@ -38,6 +42,7 @@ import {
   type ReplySpec,
 } from "./socket-router-helpers.js"
 import {
+  contextRef,
   isOpCancelled,
   waitForProgress,
   withClaim,
@@ -45,6 +50,8 @@ import {
   type AttachedLane,
   type SocketOpServices,
 } from "./socket-router-lane.js"
+
+const NO_SLOTS: NonNullable<ReturnType<typeof requestSlots>> = []
 
 interface WaitAllTracker {
   record(): void
@@ -63,10 +70,15 @@ export async function opSend(
   payload: Uint8Array,
   to: Uint8Array | undefined,
 ): Promise<ReplySpec> {
+  const slots =
+    Atomics.load(lane.words, NET_WORD_OP) === NetOp.SENDMSG ? requestSlots(lane.words) : NO_SLOTS
+  if (!slots) return doneReply(EINVAL)
   if ((flags & ~NET_MSG_KNOWN_MASK) !== 0) return doneReply(ENOTSUP)
   return withClaim(services, lane, SlotAccess.WRITE, async (claimed) => {
     const ep = claimed.endpoint
     const nonBlock = claimed.snapshot.nonBlock || (flags & NET_MSG_DONTWAIT) !== 0
+    if (slots.length && ep.domain !== NET_DOMAIN_UNIX) return doneReply(ENOTSUP)
+    if (slots.length && !payload.length) return doneReply(EINVAL)
     // TCP ignores a destination; a Unix stream socket refuses one.
     if (to && ep.domain === NET_DOMAIN_UNIX)
       return doneReply(ep.state === SocketState.Connected ? EISCONN : ENOTSUP)
@@ -83,7 +95,17 @@ export async function opSend(
         wait: () => waitForProgress(lane, control, ep, timed, resolved.deadline),
       })
     }
-    return await sendLoop(lane, control, ep, payload, nonBlock, timed, resolved.deadline)
+    return await sendLoop(
+      lane,
+      control,
+      ep,
+      payload,
+      nonBlock,
+      timed,
+      resolved.deadline,
+      services.rights,
+      slots,
+    )
   })
 }
 
@@ -95,7 +117,10 @@ async function sendLoop(
   nonBlock: boolean,
   timed: boolean,
   deadline: number,
+  ledger: TransferLedger,
+  slots: NonNullable<ReturnType<typeof requestSlots>>,
 ): Promise<ReplySpec> {
+  const owner = slots.length ? await ledger.sender(lane.activeContext, contextRef(lane)) : undefined
   for (;;) {
     if (ep.fdsClosed) return doneReply(EBADF)
     if (lane.detached) return doneReply(ECANCELED)
@@ -115,12 +140,23 @@ async function sendLoop(
       return doneReply(ep.domain === NET_DOMAIN_UNIX ? ENOTCONN : EPIPE)
     // An empty send still fails once sends are shut, as Linux checks before it looks at the size.
     if (payload.byteLength === 0) return doneReply(ep.sendsShut() ? EPIPE : 0, 0)
-    const res = ep.writeBytes(payload)
+    const res = slots.length
+      ? await ledger.send(
+          ep,
+          payload,
+          { context: contextRef(lane), slots },
+          () => sendAbort(lane, control, ep, timed ? deadline : 0),
+          owner,
+        )
+      : ep.writeBytes(payload)
+    if (res.kind === SocketCallResult.Error && res.errno === ECANCELED && !lane.detached)
+      return restartReply(timed)
     if (res.kind === SocketCallResult.Sent) {
       return doneReply(0, res.count, nonBlock ? NET_SEND_FLAG_NONBLOCK : 0)
     }
     if (res.kind === SocketCallResult.Error) return doneReply(res.errno)
     if (nonBlock) return doneReply(EAGAIN)
+    if (slots.length && ep.readiness().writable) continue
     const waitRes = await waitForProgress(lane, control, ep, timed, deadline)
     if (waitRes !== EndpointWake.Changed) return waitRes
   }
@@ -135,6 +171,7 @@ export async function opRecv(
   callId: number,
 ): Promise<LaneReply> {
   lane.peekState = undefined
+  if (Atomics.load(lane.words, NET_WORD_OP) === NetOp.RECVMSG) flags &= ~NET_MSG_CMSG_CLOEXEC
   if ((flags & ~NET_MSG_DATAGRAM_MASK) !== 0) return doneReply(ENOTSUP)
   if (requestedLen < 0) return doneReply(EINVAL)
   return withClaim(services, lane, SlotAccess.READ, async (claimed) => {
@@ -327,6 +364,14 @@ async function recvConsume(
   }
 }
 
+function partialCommitEligible(
+  ep: KernelSocketEndpoint,
+  tracker: Pick<WaitAllTracker, "eligible">,
+): number {
+  if (ep.rights?.reserved || ep.queuedBytes === 0) return 0
+  return tracker.eligible()
+}
+
 async function runRecvLoop(
   lane: AttachedLane,
   control: ActiveOpControl,
@@ -338,25 +383,38 @@ async function runRecvLoop(
   deadline: number,
   eofStopAfter: number,
   tracker: Pick<WaitAllTracker, "record" | "eligible">,
-  commit: (maxLen: number, forceStop: boolean, terminal: boolean) => ReplySpec,
+  commitBytes: (maxLen: number, forceStop: boolean, terminal: boolean) => ReplySpec,
 ): Promise<ReplySpec> {
+  const commit = (max: number, force: boolean, terminal: boolean) => {
+    if (ep.rights?.reserved) return doneReply(EAGAIN)
+    if (ep.rights?.pending) {
+      const before = ep.rights.prefix(ep.recvHeadOffset)
+      if (!before)
+        return receiveRights(lane, control, ep, max, eofStopAfter !== NET_RECV_STOP, timed)
+      return commitBytes(Math.min(before, max), force || before <= max, terminal)
+    }
+    return commitBytes(max, force, terminal)
+  }
   const target = waitAll ? cap : 1
   for (;;) {
     const abort = parkedOpGuard(lane, control, ep, timed)
     if (abort) {
-      const eligible = tracker.eligible()
-      if (abort.kind !== NET_REPLY_DONE && eligible > 0 && ep.queuedBytes > 0) {
-        return commit(eligible, true, false)
-      }
+      const eligible = partialCommitEligible(ep, tracker)
+      if (abort.kind !== NET_REPLY_DONE && eligible > 0) return commit(eligible, true, false)
       return abort
     }
     if (timed && performance.now() >= deadline) {
-      const eligible = tracker.eligible()
-      if (eligible > 0 && ep.queuedBytes > 0) return commit(eligible, true, false)
+      const eligible = partialCommitEligible(ep, tracker)
+      if (eligible > 0) return commit(eligible, true, false)
       return doneReply(EAGAIN)
     }
     const terminal = isEndpointTerminal(ep)
-    if (ep.queuedBytes >= target || (ep.queuedBytes > 0 && (nonBlock || terminal))) {
+    if (
+      !ep.rights?.reserved &&
+      (ep.rights?.pending ||
+        ep.queuedBytes >= target ||
+        (ep.queuedBytes > 0 && (nonBlock || terminal)))
+    ) {
       return commit(cap, false, terminal)
     }
     if (ep.queuedBytes === 0 && terminal) return recvTerminalReply(ep, eofStopAfter)
@@ -366,8 +424,8 @@ async function runRecvLoop(
     if (waitRes === EndpointWake.Changed) continue
     const closed = recvWaitClosedReply(lane, ep)
     if (closed) return closed
-    const eligible = tracker.eligible()
-    if (eligible > 0 && ep.queuedBytes > 0) return commit(eligible, true, false)
+    const eligible = partialCommitEligible(ep, tracker)
+    if (eligible > 0) return commit(eligible, true, false)
     return waitRes
   }
 }

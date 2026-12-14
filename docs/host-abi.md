@@ -14,7 +14,41 @@ Every Waffle import a guest can call, by module. The sections below specify them
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
-- `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `shutdown`
+- `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
+
+- `runtime_gpu`: `open`, `append`, `completions`, `payload`, `close`
+- `runtime_window`: `surfaces`, `surface_info`
+
+## WebGPU presentation
+
+Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to
+`runtime.spawn` or `startCommand`. A PTY command has its own policy even when the terminal
+outlives the command. An eligible single-threaded Preview 1 image that imports `runtime_gpu`
+gets a private open port. Its first `open(0, out)` writes a connection ID to guest memory.
+The display admits one primary connection at a time for that image. The page receives
+`onOpen({ pid, generation, bind })` after admission. Spawn passes eligibility to children.
+Exec retires the old connection and rechecks eligibility. Session revocation closes all of
+its images' ports, including pending opens.
+
+The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
+the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
+connection. Dispose it before rebinding a resized window. A direct grant lists its initial
+surfaces through `runtime_window`. It can also add a commit-aligned window with
+`grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
+
+Each binding starts with one frame credit. While its last frame is pending,
+`surface.get_current_texture` completes with status `timeout` (3). Release the unusable
+result handle and retry that surface on `frame-credit`. Other commands keep running.
+The `present` completion carries a little-endian u32 status at byte 16 and a u32 ticket
+at byte 20. An invalid present returns error (2). Ticket zero denotes failure or direct
+presentation. A positive ticket identifies one staged image and never repeats on that binding.
+
+The page calls `binding.commit(ticket)` once. Its promise resolves after publication.
+The worker keeps the previous visible size and image until a page frame tick finds both
+the ready image and its matching commit. Direct frames carry page authorization already.
+Publication restores credit. Use `binding.abandon(ticket)` to discard a frame without
+publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
+binding leaves sibling windows and compute work running.
 
 ## Host filesystem writes
 
@@ -2928,7 +2962,7 @@ return `EINVAL` (`28`); offsets above `Number.MAX_SAFE_INTEGER` return `EOVERFLO
 
 Guests that import `runtime_net` or inherit a kernel socket descriptor receive a per-worker 68 KiB
 shared lane (`NET_LANE_BYTES`) routed to the Page-owned
-`KernelSocketRouter`. All 15 imports return a positive WASI errno (`0` = `SUCCESS`), validate guest
+`KernelSocketRouter`. All 17 imports return a positive WASI errno (`0` = `SUCCESS`), validate guest
 memory spans before side effects (`EFAULT`, `21`), reacquire guest `Memory` after blocking calls,
 and check process liveness before returning:
 
@@ -2946,6 +2980,8 @@ and check process liveness before returning:
 - `runtime_net.recv(fd: u32, buf_ptr: u32, buf_len: u32, flags: u32, out_len_ptr: u32) -> u32`
 - `runtime_net.sendto(fd: u32, buf_ptr: u32, buf_len: u32, flags: u32, addr_ptr: u32, addr_len: u32, out_len_ptr: u32) -> u32`
 - `runtime_net.recvfrom(fd: u32, buf_ptr: u32, buf_len: u32, flags: u32, addr_ptr: u32, addr_len_ptr: u32, out_len_ptr: u32, out_flags_ptr: u32) -> u32`
+- `runtime_net.sendmsg(fd: u32, buf_ptr: u32, buf_len: u32, flags: u32, addr_ptr: u32, addr_len: u32, fds_ptr: u32, fds_count: u32, out_len_ptr: u32) -> u32`
+- `runtime_net.recvmsg(fd: u32, buf_ptr: u32, buf_len: u32, flags: u32, addr_ptr: u32, addr_len_ptr: u32, fds_ptr: u32, fds_cap: u32, out_len_ptr: u32, out_flags_ptr: u32, out_fds_count_ptr: u32) -> u32`
 - `runtime_net.shutdown(fd: u32, how: u32) -> u32`
 
 Wire constants: `domain` is `1` (`INET4`), `2` (`INET6`), or `3` (`UNIX`); `type` base (`& 0xff`)
@@ -2955,6 +2991,27 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 (`1`), `MSG_WAITALL` (`2`), `MSG_TRUNC` (`0x20`, datagram receives only), `MSG_DONTWAIT` (`0x40`),
 and `MSG_NOSIGNAL` (`0x4000`). Unsupported flags return `EOPNOTSUPP`. `AF_UNIX` datagram sockets
 and `socketpair(AF_UNIX, SOCK_DGRAM)` return `EOPNOTSUPP`.
+
+The message imports use the address and length rules of `sendto` and `recvfrom`.
+`fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities
+are in descriptors. A successful receive writes the number delivered, including zero.
+Only Unix streams carry rights. Each batch requires a data byte and accepts at most
+253 regular files and pipe ends. A short send attaches the batch once, to the first
+byte written. The router reserves up to 1,024 descriptors per sender and 4,096 in
+total before taking references. Exhaustion returns `ENOBUFS`.
+
+Reads stop at a rights boundary. A receive returns fresh slots sharing the original
+open descriptions and grants. `MSG_CMSG_CLOEXEC` (0x40000000) requests close-on-exec.
+If the control array or descriptor table fills, `MSG_CTRUNC` (0x08) reports omitted
+descriptors. A peek duplicates rights and leaves them queued. Plain reads discard
+the rights attached to consumed bytes. A failed installation leaves the bytes queued.
+After installation the bytes stay consumed even if a sibling replaces an output slot
+before adoption. Blocking message calls follow the signal restart rules of send and recv.
+
+`getsockopt(SOL_SOCKET, SO_PEERCRED)` (wire option 17) on connected Unix streams
+returns a 12-byte little-endian record with signed pid, unsigned uid and unsigned gid.
+Socket pairs capture the creator. Connections capture the connecting caller and the
+listening identity. The option is read-only and unavailable on other sockets.
 
 Datagram sockets (`DGRAM`) move one whole datagram per call:
 

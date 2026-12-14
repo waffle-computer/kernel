@@ -139,7 +139,13 @@ export type RuntimeWorkerMessage =
     }
   | { type: typeof WorkerMessageType.CAPTURE; snapshot: CapturedImage }
   | { type: typeof WorkerMessageType.RESTORE_READY; id: number }
-  | { type: typeof WorkerMessageType.RESTORE_FAILED; id: number; errno: number; message: string }
+  | {
+      type: typeof WorkerMessageType.RESTORE_FAILED
+      id: number
+      errno: number
+      message: string
+      marked: boolean
+    }
   | WorkerProcessMessage
   | WorkerLifetimeReply
   | { type: typeof WorkerMessageType.SHARED_CONTROL_ALLOCATION; buffer: SharedArrayBuffer }
