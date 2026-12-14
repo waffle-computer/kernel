@@ -1,5 +1,22 @@
 # @waffle-os/runtime
 
+## 0.0.183
+
+### Patch Changes
+
+- 336e416: Add authoritative fenced fork snapshots with incarnation-matched descriptor bindings and cut-time caller signal-mask and disposition capture.
+- 607bca9: Share immutable copy-on-write pending-block snapshots across concurrent diskfs revision pins instead of cloning the full pending-block map on every read, and skip pending-block pinning and B+tree allocation for inline-only files.
+- 9629a3e: Fix `DiskfsDriver.withOpRollback` leaving stale entries in `pendingBlocks` when an op allocates a block and rewrites it in place (directly or across nested rollback scopes) before rolling back.
+- e4e0370: Add `DisplayGpuClient.signal`, which aborts when that GPU connection ends, and report the connecting image's `generation` and `graphicsEligible` on a local service's `accepted` event, captured at connect time.
+- b6d265c: Fix `SCM_RIGHTS` transfer quota leaks on `releaseTransferFds` faults and prevent `LocalService.send` from wedging `client.send` or emitting duplicate replies on throws and concurrent closes.
+- 0201588: Validate HTTP/1.1 request and upgrade serialization fields per RFC 9110/9112, reject control characters in response status text, treat `205 Reset Content` as bodyless across parsing and loopback fetch, add `PreviewRequestOptions.host` (exported from `@waffle-os/runtime/adapter/net`), and harden root preview host relays with `server.request` non-draining teardown, cancellable upload body reads, `headTimeoutMs`, guarded `Response` construction, and resilient exchange post/close handling.
+- e57ad48: Remove same-origin mounted preview mode (`@waffle-os/runtime/preview/sw`, `createPreviewServiceWorker`, `MountPreviewOptions`, `PreviewRouter.onMessage`, and mounted socket/request frames) so `@waffle-os/runtime/preview` supports separate-origin root previews only. Keep `activated()` exported from `@waffle-os/runtime/preview`, simplify `PreviewOptions` to `{ originForPort(port: number): string }`, and handle browsers where `Request.prototype.body` is `undefined` (Firefox) in `PreviewHostRelay.fetch`.
+- abf29ec: Enable continuation fork from a threaded command's main thread or a pthread. The child resumes only the caller and can exec or exit. Pin Waffle libc 0.4.22.
+- 35e2f34: Threaded programs now reserve 12 additional bytes of shared control memory per Worker. A thread waiting for filesystem input can acknowledge a job stop before data arrives. Threaded `fork()` remains unavailable.
+- 4eddce1: Wake blocked POSIX and OFD readers when a queued request downgrades an overlapping write lock.
+- dde4373: Keep shared file offsets unchanged when a read reply is discarded or an append writes no bytes. Report streamed writes under the names they had before a concurrent rename or unlink.
+- ea66f52: Keep shared file mappings in request order across the last unmap. Retiring a producer now cancels queued attaches so they cannot leave a live mapping behind.
+
 ## 0.0.182
 
 ### Patch Changes
