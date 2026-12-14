@@ -387,6 +387,50 @@ test("re-attach joins an in-flight stat lookup before the replacement can publis
   }
 })
 
+class PausedReadDriver extends TmpfsDriver {
+  readonly started = Promise.withResolvers<void>()
+  readonly resume = Promise.withResolvers<void>()
+
+  override async readPages(...args: Parameters<TmpfsDriver["readPages"]>) {
+    this.started.resolve()
+    await this.resume.promise
+    return super.readPages(...args)
+  }
+}
+
+test("detaching during the final read leaves discarded bytes for a duplicate descriptor", async () => {
+  const engine = new VfsEngine()
+  const driver = new PausedReadDriver({ budget: engine.tmpfsBudget })
+  const mount = await engine.mount({ at: "/", driver })
+  const supervisor = new LaneSupervisor()
+  const dispatcher = new VfsKernelDispatcher(engine, supervisor)
+  const reader = attachGuest(supervisor, dispatcher, ROOT_CALLER)
+  const peer = attachGuest(supervisor, dispatcher, ROOT_CALLER)
+  try {
+    const fd = await reader.guest.open("/shared", { access: "readwrite", create: true })
+    await reader.guest.write(fd, enc.encode("prefix-tail"))
+    await reader.guest.seek(fd, 7n, "set")
+    const dup = await peer.guest.dup(fd)
+    const bytes = new Uint8Array(4)
+    const read = reader.guest.read(fd, bytes).catch((error: unknown) => error)
+    await hangCap(driver.started.promise, "final page read started")
+    const detached = dispatcher.detachLaneSettled(reader.laneId)
+    driver.resume.resolve()
+    await detached
+    expect(await read).toBeInstanceOf(VfsOwnerLostError)
+    expect(await peer.guest.seek(dup, 0n, "current")).toBe(7n)
+    expect(await peer.guest.read(dup, bytes)).toBe(4)
+    expect(dec.decode(bytes)).toBe("tail")
+    expect(await peer.guest.seek(fd, 0n, "current")).toBe(11n)
+  } finally {
+    driver.resume.resolve()
+    reader.guest.close()
+    peer.guest.close()
+    await dispatcher.close()
+    await engine.unmount(mount.id)
+  }
+})
+
 test("detachLaneSettled waits for an earlier retired attachment's in-flight task", async () => {
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver: new TmpfsDriver({ budget: engine.tmpfsBudget }) })

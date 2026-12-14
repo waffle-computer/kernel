@@ -13,7 +13,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { Errno, ROOT_CALLER } from "../vfs/index.js"
-import type { VfsOpenFile } from "../vfs/ofd.js"
+import { FrameDelivery, type VfsOpenFile } from "../vfs/ofd.js"
 import { MutationKind, type InodeId, type PreparedMutation } from "../vfs/types.js"
 import { HostDirectoryDriver } from "../vfs/hostfs/driver.js"
 import { FsMagic } from "../vfs/hostfs/fs-types.js"
@@ -177,7 +177,7 @@ hostReadTest("later host frames see an overwrite and stop at the new EOF", async
   const count = await file.readFramed(12, 4, async (bytes) => {
     frames.push(dec.decode(bytes))
     if (frames.length === 1) writeFileSync(log, "xxxxnew")
-    return true
+    return FrameDelivery.ACCEPTED
   })
   expect(frames).toEqual(["aaaa", "new"])
   expect(count).toBe(7)
@@ -192,11 +192,11 @@ hostReadTest(
     const accept = async (bytes: Uint8Array) => {
       expect(dec.decode(bytes)).toBe("aaaa")
       stop.abort()
-      return true
+      return FrameDelivery.ACCEPTED
     }
     expect(await file.readFramed(12, 4, accept, options)).toBe(4)
     await rejectsWith(file.readFramed(8, 4, accept, options), Errno.EINTR)
-    expect(await file.readFramed(8, 4, async () => false)).toBe(0)
+    expect(await file.readFramed(8, 4, async () => FrameDelivery.REJECTED)).toBe(0)
     expect(await file.seek(0n, "current")).toBe(4n)
     const rest = new Uint8Array(8)
     expect(await file.read(rest)).toBe(rest.length)
@@ -215,7 +215,7 @@ hostReadTest(
         unlinkSync(log)
         writeFileSync(log, "xxxxzzzz")
       }
-      return true
+      return FrameDelivery.ACCEPTED
     })
     expect(count).toBe(8)
     expect(frames).toEqual(["aaaa", "bbbb"])
@@ -224,6 +224,21 @@ hostReadTest(
     )
   },
 )
+
+hostTest("an empty host append ignores the driver's EOF placement", async (path) => {
+  writeFileSync(join(path, "log"), "seed")
+  const host = await mountHost(path)
+  let file: VfsOpenFile | undefined
+  try {
+    file = await host.engine.openPath(inHost("log"), { access: "write", append: true })
+    await file.seek(1n, "start")
+    expect(await file.write(new Uint8Array())).toBe(0)
+    expect(await file.seek(0n, "current")).toBe(1n)
+  } finally {
+    await file?.close()
+    await host.close()
+  }
+})
 
 hostTest("a host append still invalidates an executable lease", async (path) => {
   const tool = join(path, "tool")

@@ -602,7 +602,6 @@ async function applyWrite(
       mutationSeq: host.currentMutationSeq(),
       inode: host.toRecord(node),
       bytesWritten: 0,
-      newOffset: startOffset,
       noMutation: true,
     }
   }

@@ -19,7 +19,7 @@ import {
   type ProcessFdTable,
 } from "../kernel/index.js"
 import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-table.js"
-import type { VfsOpenFile } from "../ofd.js"
+import { FrameDelivery, type VfsOpenFile } from "../ofd.js"
 import { LockStyle } from "../locks.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext, type PathStat } from "../types.js"
 import { encodePathStat } from "./codec.js"
@@ -139,8 +139,6 @@ export interface AttachLaneOptions {
 const AUTHORITY_CONTEXT = -1
 /** Longest idle doorbell park before the kernel rechecks a lane, should a wake be lost. */
 export const DOORBELL_RECHECK_MS = 250
-
-type FrameSendOutcome = "acked_continue" | "acked_stop" | "retracted"
 
 /**
  * Event-driven kernel-side syscall dispatcher (Spec Section 10).
@@ -1112,14 +1110,15 @@ export class VfsKernelDispatcher {
       let totalSent = 0
       let finished = false
       const isPread = req.opcode === VfsOpcode.PREAD
-      const onChunk = async (chunk: Uint8Array, isFinal: boolean): Promise<boolean> => {
-        if (!this.canAdmit(state)) return false
+      const onChunk = async (chunk: Uint8Array, isFinal: boolean): Promise<FrameDelivery> => {
+        if (!this.canAdmit(state)) return FrameDelivery.REJECTED
         state.view.payload.set(chunk, 0)
         if (isFinal) {
-          totalSent += chunk.byteLength
+          const total = totalSent + chunk.byteLength
+          if (!this.finishOk(state, BigInt(total), chunk.byteLength)) return FrameDelivery.REJECTED
+          totalSent = total
           finished = true
-          this.finishOk(state, BigInt(totalSent), chunk.byteLength)
-          return false
+          return FrameDelivery.COMPLETED
         }
         const outcome = await this.sendFrameToGuest(
           state,
@@ -1128,9 +1127,8 @@ export class VfsKernelDispatcher {
           false,
           signal,
         )
-        if (outcome === "retracted") return false
-        totalSent += chunk.byteLength
-        return true
+        if (outcome !== FrameDelivery.REJECTED) totalSent += chunk.byteLength
+        return outcome
       }
 
       try {
@@ -1446,7 +1444,7 @@ export class VfsKernelDispatcher {
       false,
       signal,
     )
-    if (firstOutcome !== "acked_continue") {
+    if (firstOutcome !== FrameDelivery.ACCEPTED) {
       if (signal.aborted) throw new VfsErrnoError(Errno.EINTR, "readFile interrupted")
       return
     }
@@ -1463,7 +1461,7 @@ export class VfsKernelDispatcher {
         return
       }
       const outcome = await this.sendFrameToGuest(state, frameSeq++, n, false, signal)
-      if (outcome !== "acked_continue") {
+      if (outcome !== FrameDelivery.ACCEPTED) {
         if (signal.aborted) throw new VfsErrnoError(Errno.EINTR, "readFile interrupted")
         return
       }
@@ -1477,8 +1475,8 @@ export class VfsKernelDispatcher {
     frameLen: number,
     eof: boolean,
     signal?: AbortSignal,
-  ): Promise<FrameSendOutcome> {
-    if (!this.canAdmit(state)) return "retracted"
+  ): Promise<FrameDelivery> {
+    if (!this.canAdmit(state)) return FrameDelivery.REJECTED
     const ctrl = state.view.ctrl
     Atomics.store(ctrl, WORD_REPLY_INCARNATION, state.activeIncarnation)
     Atomics.store(ctrl, WORD_FRAME_SEQ, frameSeq)
@@ -1488,26 +1486,27 @@ export class VfsKernelDispatcher {
     wakeLaneWaiters(ctrl, state.park, state.port)
     await this.waitForLaneTransition(state, LaneState.IN_PROGRESS, signal)
     if (!this.canAdmit(state) || Atomics.load(ctrl, WORD_OWNER_EPOCH) === OWNER_EPOCH_NONE)
-      return "retracted"
+      return FrameDelivery.REJECTED
     const cancelled =
       Boolean(signal?.aborted) || Atomics.load(ctrl, WORD_CANCEL) !== LaneCancel.NONE
     if (cancelled) {
       state.cancelController?.abort()
       // Mutually exclusive arbitration against guest's ackReadFrame CAS(FRAME_TO_GUEST -> IN_PROGRESS):
       // If kernel wins CAS, guest never accepted this frame -> retracted (0 bytes counted).
-      // If guest already moved state to IN_PROGRESS, guest accepted this frame -> acked_stop!
+      // If guest already moved state to IN_PROGRESS, the guest accepted this last frame.
       const prev = Atomics.compareExchange(
         ctrl,
         WORD_STATE,
         LaneState.FRAME_TO_GUEST,
         LaneState.IN_PROGRESS,
       )
-      if (prev === LaneState.FRAME_TO_GUEST || prev === LaneState.OWNER_LOST) return "retracted"
+      if (prev === LaneState.FRAME_TO_GUEST || prev === LaneState.OWNER_LOST)
+        return FrameDelivery.REJECTED
       this.assertGuestContinuationMatch(state, frameSeq)
-      return "acked_stop"
+      return FrameDelivery.COMPLETED
     }
     this.assertGuestContinuationMatch(state, frameSeq)
-    return "acked_continue"
+    return FrameDelivery.ACCEPTED
   }
 
   private async requestNextFrameFromGuest(
