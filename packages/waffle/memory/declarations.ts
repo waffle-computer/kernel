@@ -4,6 +4,7 @@ import {
   WasmImportKind,
   WasmImportModule,
   WasmValType,
+  WasiThreads,
   WasmSection,
 } from "./wasm-format.ts"
 import { decodeWasmLimits, type WasmLimits } from "./limits.ts"
@@ -158,7 +159,13 @@ export function moduleMemoryDeclarations(
   return declarations.get(module)
 }
 
+export interface InitializerGuard {
+  readonly address: number
+  readonly complete: number
+}
+
 export interface ThreadModuleDeclaration {
+  readonly initializerGuard?: InitializerGuard
   readonly initialPages: WasmPages
   readonly actualMaximumPages: WasmPages
   readonly sourceMaximumPages: WasmPages
@@ -184,6 +191,9 @@ export function declareSharedMemoryModule(
   module: WebAssembly.Module,
   declaration: SharedMemoryModuleDeclaration,
 ): void {
+  // Prepared continuation validation already recorded these exact bytes with
+  // the guard. Keep the richer facts when source inspection finishes later.
+  if (threadDeclarations.get(module)?.initializerGuard) return
   sharedMemoryDeclarations.set(module, declaration)
   if (declaration.threaded) {
     threadDeclarations.set(
@@ -204,7 +214,9 @@ export function sharedMemoryModuleDeclaration(
 type Signature = { parameters: number[]; results: number[] }
 type ThreadFunctionImport = { module: string; name: string; type: number }
 function text(reader: Reader): string {
-  return new TextDecoder("utf-8", { fatal: true }).decode(reader.take(reader.u32()))
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    reader.take(reader.u32()),
+  )
 }
 function signature(reader: Reader): Signature {
   if (reader.byte() !== 0x60) throw new WebAssembly.CompileError("Unsupported thread function type")
@@ -257,17 +269,24 @@ function threadImports(data: Uint8Array | undefined) {
   return { functions, memories }
 }
 function isThreadSpawn(value: ThreadFunctionImport): boolean {
-  return value.module === "wasi" && value.name === "thread-spawn"
+  return value.module === WasiThreads.Module && value.name === WasiThreads.Spawn
 }
 
 /** Source-only admission. Reflection cannot certify imported memory limits or function types. */
 export function inspectThreadSource(data: Uint8Array): ThreadModuleDeclaration | undefined {
   const sections = threadSections(data)
   if (!sections) return undefined
-  const imported = threadImports(sections.get(2))
-  if (!imported) return undefined
+  const imported = threadImports(sections.get(WasmSection.Import))
+  if (!imported?.functions.some(isThreadSpawn)) return undefined
+  return threadedMemory(sections, imported, commandSignatures(sections, imported.functions))
+}
+
+function threadedMemory(
+  sections: Map<number, Uint8Array>,
+  imported: NonNullable<ReturnType<typeof threadImports>>,
+  signatures: ReturnType<typeof commandSignatures>,
+): ThreadModuleDeclaration {
   const { functions, memories } = imported
-  if (!functions.some(isThreadSpawn)) return undefined
   const fail = (): never => {
     throw new WebAssembly.CompileError("Unsupported threaded Preview 1 source shape or signature")
   }
@@ -281,12 +300,12 @@ export function inspectThreadSource(data: Uint8Array): ThreadModuleDeclaration |
   )
     fail()
   const spawns = functions.filter(isThreadSpawn)
-  if (sections.has(5) || spawns.length !== 1) fail()
-  const { types, exported } = commandSignatures(sections, functions)
+  if (sections.has(WasmSection.Memory) || spawns.length !== 1) fail()
+  const { types, exported } = signatures
   if (!matchesSignature(types[spawns[0]!.type], [WasmValType.I32], [WasmValType.I32])) fail()
   if (
     !matchesSignature(exported.get("_start"), [], []) ||
-    !matchesSignature(exported.get("wasi_thread_start"), [0x7f, 0x7f], [])
+    !matchesSignature(exported.get(WasiThreads.Start), [WasmValType.I32, WasmValType.I32], [])
   )
     fail()
   const declaration = importedMemory!.declaration
@@ -315,8 +334,8 @@ export function inspectSharedMemorySource(
   if (!imported) return undefined
   const { functions, memories } = imported
   if (functions.some(isThreadSpawn)) {
-    const threaded = inspectThreadSource(data)
-    return threaded ? Object.freeze({ ...threaded, threaded: true }) : undefined
+    const declaration = threadedMemory(sections, imported, commandSignatures(sections, functions))
+    return Object.freeze({ ...declaration, threaded: true })
   }
   if (!memories.some((entry) => entry.declaration.kind === "shared")) return undefined
   return inspectNonThreadedSharedMemory(sections, functions, memories)
@@ -345,7 +364,7 @@ function inspectNonThreadedSharedMemory(
   }
   const { exported } = commandSignatures(sections, functions)
   if (!matchesSignature(exported.get("_start"), [], [])) fail()
-  if (exported.has("wasi_thread_start")) fail()
+  if (exported.has(WasiThreads.Start)) fail()
   const declaration = importedMemory!.declaration
   if (declaration.kind !== "shared") return fail()
   const maximum = pages(Math.min(PROGRAM_MAX_MEMORY_PAGES, declaration.maximumPages))
@@ -372,27 +391,36 @@ function commandSignatures(
   const exports = new Reader(sections.get(7) ?? new Uint8Array([0]))
   const exported = new Map<string, Signature | undefined>()
   const globals = new Map<string, number>()
+  const definitions = new Map<string, number>()
   const exportCount = exports.u32()
   for (let index = 0; index < exportCount; index++) {
     const name = text(exports),
       kind = exports.byte(),
       position = exports.u32()
-    if (kind === WasmImportKind.Function) exported.set(name, types[indices[position] ?? -1])
+    if (kind === WasmImportKind.Function) {
+      exported.set(name, types[indices[position] ?? -1])
+      if (position >= functions.length) definitions.set(name, position)
+    }
     if (kind === WasmImportKind.Global) globals.set(name, position)
   }
-  return { types, exported, globals }
+  return { types, exported, globals, definitions }
 }
 
 /** Reflection omits function signatures, global mutability and the start section. */
-export function inspectStaticCommand(data: Uint8Array) {
+export function inspectStaticCommand(data: Uint8Array, threaded: boolean) {
   const sections = threadSections(data)
-  if (!sections || sections.has(WasmSection.Start)) return
+  if (!sections || sections.has(WasmSection.Start) !== threaded) return
   const imported = threadImports(sections.get(WasmSection.Import))
-  if (!imported || imported.memories.length) return
-  const { exported, globals } = commandSignatures(sections, imported.functions)
+  if (!imported || imported.memories.length !== Number(threaded)) return
+  const signatures = commandSignatures(sections, imported.functions)
+  const { exported, globals, definitions } = signatures
   return {
+    thread: threaded ? threadedMemory(sections, imported, signatures) : undefined,
+    sections,
+    definitions,
+    functions: imported.functions,
     matches(name: string, parameters: readonly number[], results: readonly number[]) {
-      return matchesSignature(exported.get(name), parameters, results)
+      return definitions.has(name) && matchesSignature(exported.get(name), parameters, results)
     },
     global(name: string) {
       const index = globals.get(name)

@@ -788,13 +788,14 @@ async function loadPrepared(
     throw error
   }
   programStage("compile", compileStart, { bytes: compileInput.length, source })
-  return finishPrepared(module, bytes, receipt, nonce)
+  return finishPrepared(module, bytes, receipt, source, nonce)
 }
 
 async function finishPrepared(
   module: WebAssembly.Module,
   bytes: Uint8Array<ArrayBuffer>,
   receipt: PreparedReceipt,
+  source: (typeof CompileSource)[keyof typeof CompileSource],
   nonce?: string,
 ): Promise<WebAssembly.Module> {
   const { profile } = receipt
@@ -802,18 +803,29 @@ async function finishPrepared(
     throw new ExecutableFormatError(
       `Prepared program lacks the interrupt imports of the ${profile} profile`,
     )
-  const forked = WebAssembly.Module.exports(module).some(
+  const exports = WebAssembly.Module.exports(module)
+  const forked = exports.some(
     (entry) =>
       entry.name === ContinuationAbi.exports.abi_global && entry.kind === WasmJsKind.Global,
   )
   if (forked !== (receipt.fork === ContinuationAbi.fork_profile))
     throw new ExecutableFormatError("Prepared program's fork profile does not match its receipt")
-  declareModuleMemory(module, bytes)
+  if (!forked && exports.some((entry) => entry.name === ContinuationAbi.exports.rewind_thread))
+    throw new ExecutableFormatError("thread rewind requires a continuation ABI")
+  if (forked && profile === InterruptProfile.Supervised && source !== CompileSource.Prepared)
+    throw new ExecutableFormatError("threaded continuation requires an explicit prepared receipt")
   const summary = recordDefaultLauncherAbi(module, bytes, true)
+  if (forked && !summary.valid) throw new ExecutableFormatError(summary.reason)
+  declareModuleMemory(module, bytes)
   if (forked) {
-    if (!summary.valid) throw new ExecutableFormatError(summary.reason)
     const { validateContinuation } = await import("./continuation-admission.js")
-    validateContinuation(module, bytes)
+    try {
+      await validateContinuation(module, bytes, profile)
+    } catch (error) {
+      if (error instanceof WebAssembly.CompileError)
+        throw new ExecutableFormatError(error.message, { cause: error })
+      throw error
+    }
   }
   if (nonce)
     recordAdmittedModuleDiagnostics(module, {
@@ -876,7 +888,7 @@ async function reuseEntry(
     const { module, bytes, receipt } = compiled
     size = bytes.length
     accepted = receipt
-      ? await finishPrepared(module, bytes, receipt, nonce)
+      ? await finishPrepared(module, bytes, receipt, CompileSource.Store, nonce)
       : finishRewritten(module, bytes, source, entry.admittedSha256, nonce)
     return accepted
   } catch (error) {

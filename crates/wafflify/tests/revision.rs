@@ -172,13 +172,7 @@ fn the_revision_names_the_output() {
             processed.interrupt.waits,
             u32::from(profile == Profile::Supervised)
         );
-        fnv(&mut digest, &(processed.bytes.len() as u64).to_le_bytes());
-        fnv(&mut digest, &processed.bytes);
-        for run in processed.functions.runs() {
-            for value in [run.output, run.source, run.count] {
-                fnv(&mut digest, &value.to_le_bytes());
-            }
-        }
+        hash_output(&mut digest, &processed);
     }
     assert!(compact > 0, "the digest covers the compact form");
     assert_eq!(
@@ -186,4 +180,25 @@ fn the_revision_names_the_output() {
         PINNED,
         "process's output changed: bump wafflify::REVISION and record the new digest beside it"
     );
+}
+
+fn hash_output(digest: &mut u64, processed: &wafflify::Processed) {
+    fnv(digest, &(processed.bytes.len() as u64).to_le_bytes());
+    fnv(digest, &processed.bytes);
+    for run in processed.functions.runs() {
+        for value in [run.output, run.source, run.count] {
+            fnv(digest, &value.to_le_bytes());
+        }
+    }
+}
+
+#[test]
+fn threaded_continuations_have_a_separate_revision_five_digest() {
+    let mut options = ProcessOptions::default();
+    options.interrupt.profile = Profile::Supervised;
+    let source = common::module(include_str!("fixtures/threaded.wat"));
+    let processed = process(&source, &options).unwrap();
+    let mut digest = 0xcbf2_9ce4_8422_2325;
+    hash_output(&mut digest, &processed);
+    assert_eq!((wafflify::REVISION, digest), (5, 0xb2bf_a140_2f39_4f71));
 }

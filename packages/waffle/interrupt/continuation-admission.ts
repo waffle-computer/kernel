@@ -1,6 +1,12 @@
-import { inspectStaticCommand, moduleMemoryDeclarations } from "../memory/declarations.js"
+import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
+import {
+  declareThreadModule,
+  inspectStaticCommand,
+  moduleMemoryDeclarations,
+} from "../memory/declarations.js"
 import {
   WasmOp,
+  WasiThreads,
   WasmValType,
   WasmMutability,
   WASM_F32_BYTES,
@@ -48,7 +54,8 @@ function validRevision(global: Globals | undefined): boolean {
   const { index, body } = global
   if (body.u32() <= index) return false
   for (let i = 0; i < index; i++) {
-    body.byte()
+    const type = body.byte()
+    if (type === WasmValType.Ref || type === WasmValType.RefNull) return false
     body.byte()
     for (let op = body.byte(); op !== WasmOp.End; op = body.byte()) skipImmediate(body, op)
   }
@@ -61,19 +68,42 @@ function validRevision(global: Globals | undefined): boolean {
   )
 }
 
-export function validateContinuation(module: WebAssembly.Module, bytes: Uint8Array): void {
+export async function validateContinuation(
+  module: WebAssembly.Module,
+  bytes: Uint8Array,
+  profile: InterruptRewriteProfile,
+): Promise<void> {
   const memory = moduleMemoryDeclarations(module)
-  const command = inspectStaticCommand(bytes)
-  const { state, arena, rewind, abi_global } = abi.exports
+  const threaded = profile === InterruptProfile.Supervised
+  const command = inspectStaticCommand(bytes, threaded)
+  const { root, state, arena, rewind, rewind_thread, abi_global } = abi.exports
   const i32 = [WasmValType.I32]
   if (
     !command ||
     memory?.length !== 1 ||
-    memory[0]?.kind !== "private" ||
+    memory[0]?.kind !== (threaded ? "shared" : "private") ||
+    !command.matches(root, [], []) ||
     !command.matches(state, [], i32) ||
     !command.matches(arena, [], i32) ||
     !command.matches(rewind, i32, []) ||
     !validRevision(command.global(abi_global))
   )
     throw new ExecutableFormatError("invalid continuation command or ABI revision")
+  const exports = WebAssembly.Module.exports(module)
+  if (!threaded) {
+    if (exports.some((entry) => entry.name === rewind_thread || entry.name === WasiThreads.Start))
+      throw new ExecutableFormatError("threaded continuation requires supervision")
+    return
+  }
+  const declaration = command.thread
+  if (
+    !declaration ||
+    !command.matches(WasiThreads.Start, [WasmValType.I32, WasmValType.I32], []) ||
+    !command.matches(rewind_thread, [WasmValType.I32, WasmValType.I32, WasmValType.I32], []) ||
+    exports.some((entry) => entry.kind === "table")
+  )
+    throw new ExecutableFormatError("invalid threaded continuation command")
+  const { inspectInitializer } = await import("./threaded-initializer.js")
+  const initializerGuard = inspectInitializer(command, declaration.initialPages)
+  declareThreadModule(module, Object.freeze({ ...declaration, initializerGuard }))
 }

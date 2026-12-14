@@ -48,6 +48,7 @@ export function guestModule(
     initial?: number[]
     secondary?: number[]
     start?: number[]
+    mutableI32s?: number
   } = {},
 ): Uint8Array<ArrayBuffer> {
   const imports = input.imports ?? []
@@ -77,8 +78,12 @@ export function guestModule(
     section(1, vector(types)),
     section(2, vector(functions)),
     section(3, vector(bodies.map((_, index) => unsigned(index === 1 ? n + 1 : n)))),
-    section(7, [2].concat(exports)),
   ]
+  if (input.mutableI32s) {
+    const globals = Array.from({ length: input.mutableI32s }, () => [0x7f, 1, 0x41, 0, 0x0b])
+    sections.push(section(6, vector(globals)))
+  }
+  sections.push(section(7, [2].concat(exports)))
   if (input.start) sections.push(section(8, unsigned(n + 2)))
   sections.push(
     section(
