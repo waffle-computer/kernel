@@ -386,6 +386,16 @@ interface Volume {
 }
 
 const CATALOG_HANDLE = 1
+const CATALOG_RETIRE_RETRY_INITIAL_MS = 10
+const CATALOG_RETIRE_RETRY_MAX_MS = 250
+
+interface RetiringCatalogWorker {
+  readonly io: PageOpfsWorker
+  readonly resolve: () => void
+  readonly done: Promise<void>
+  retryDelayMs: number
+  timer?: ReturnType<typeof setTimeout>
+}
 
 /** All accounting, including exit callbacks and transient catalog writes, uses this queue. */
 export class OpfsIoHost {
@@ -395,9 +405,7 @@ export class OpfsIoHost {
   private nextLease = 0
   private readonly volumes = new Set<Volume>()
   private catalog = 0
-  private retiringCatalog:
-    | { readonly io: PageOpfsWorker; readonly resolve: () => void; readonly done: Promise<void> }
-    | undefined
+  private retiringCatalog: RetiringCatalogWorker | undefined
 
   constructor(
     private limit = DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -445,13 +453,42 @@ export class OpfsIoHost {
   private async retryRetiringCatalogLocked(): Promise<void> {
     const pending = this.retiringCatalog
     if (!pending) return
-    await pending.io.stop(false)
+    if (pending.timer !== undefined) {
+      clearTimeout(pending.timer)
+      pending.timer = undefined
+    }
+    try {
+      await pending.io.stop(false)
+    } catch (error) {
+      if (this.retiringCatalog === pending) {
+        pending.retryDelayMs = Math.min(pending.retryDelayMs * 2, CATALOG_RETIRE_RETRY_MAX_MS)
+        this.scheduleCatalogRetirementRetry(pending)
+      }
+      throw error
+    }
     this.completeCatalogRetirement(pending.io)
+  }
+
+  private scheduleCatalogRetirementRetry(pending: RetiringCatalogWorker): void {
+    if (this.retiringCatalog !== pending || pending.timer !== undefined) return
+    const timer = setTimeout(() => {
+      pending.timer = undefined
+      if (this.retiringCatalog !== pending) return
+      void this.serialize(() => this.retryRetiringCatalogLocked()).catch(() => undefined)
+    }, pending.retryDelayMs)
+    if (typeof timer === "object" && timer !== null && "unref" in timer) {
+      ;(timer as { unref(): void }).unref()
+    }
+    pending.timer = timer
   }
 
   private completeCatalogRetirement(io: PageOpfsWorker): void {
     if (this.retiringCatalog?.io !== io) return
     const pending = this.retiringCatalog
+    if (pending.timer !== undefined) {
+      clearTimeout(pending.timer)
+      pending.timer = undefined
+    }
     this.retiringCatalog = undefined
     this.catalog = 0
     pending.resolve()
@@ -519,8 +556,16 @@ export class OpfsIoHost {
     } catch (stopError) {
       if (!workerExited) {
         const retired = Promise.withResolvers<void>()
-        this.retiringCatalog = { io: worker, resolve: retired.resolve, done: retired.promise }
-        // Leave `this.catalog = CATALOG_HANDLE` charged until retirement succeeds or exit fires!
+        const pending: RetiringCatalogWorker = {
+          io: worker,
+          resolve: retired.resolve,
+          done: retired.promise,
+          retryDelayMs: CATALOG_RETIRE_RETRY_INITIAL_MS,
+        }
+        this.retiringCatalog = pending
+        // Leave `this.catalog = CATALOG_HANDLE` charged and schedule automatic retirement retries
+        // so queued catalog transactions unblock once transient `terminate()` errors clear.
+        this.scheduleCatalogRetirementRetry(pending)
         throw new UnretiredCatalogWorkerError(hasRunError ? runError : stopError, retired.promise)
       }
       await this.serialize(() => {
@@ -644,6 +689,17 @@ export class OpfsOwner {
    */
   openMetadataOnly(): Promise<OpfsLease> {
     return this.openWithPermits(META_ONLY_OPFS_HANDLES)
+  }
+
+  /** Run a transient catalog worker operation on this owner's `OpfsIoHost` and worker source. */
+  withCatalogWorker<T>(run: (client: OpfsCatalogWorkerClient) => Promise<T>): Promise<T> {
+    if (this.ended) return Promise.reject(new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped"))
+    return this.host.withCatalogWorker(run, this.source)
+  }
+
+  /** Retry stopping any previously unretired catalog OPFS worker on this owner's host. */
+  retirePendingCatalog(): Promise<void> {
+    return this.host.retirePendingCatalog()
   }
 
   private async openWithPermits(requested: number | undefined): Promise<OpfsLease> {

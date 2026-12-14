@@ -53,6 +53,7 @@ export const OpfsLeaseEvent = {
   GRANT: "grant-opfs-lease",
   ACCEPT: "accept-opfs-lease",
   REJECT: "reject-opfs-lease",
+  COMPLETE_PUBLICATION: "complete-opfs-publication",
 } as const
 
 interface WireVfsError {
@@ -1153,6 +1154,11 @@ export type KernelWorkerNotification =
   | { readonly type: typeof OpfsLeaseEvent.REQUEST; readonly request: number }
   | { readonly type: typeof OpfsLeaseEvent.ACCEPT; readonly leaseId: number }
   | { readonly type: typeof OpfsLeaseEvent.REJECT; readonly leaseId: number }
+  | {
+      readonly type: typeof OpfsLeaseEvent.COMPLETE_PUBLICATION
+      readonly request: number
+      readonly workspace: string
+    }
   | WorkerLifetimeReply
   | HostWatchNotification
   | HostOwnerLostNotification

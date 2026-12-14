@@ -88,7 +88,7 @@ import {
 } from "./host-client-shared.js"
 import { definedOptions, RemoteObjectClient } from "./remote-client.js"
 
-type PageValue = PipeSharedHandle | SharedArrayBuffer | OpfsLease | number | undefined
+type PageValue = PipeSharedHandle | SharedArrayBuffer | OpfsLease | number | boolean | undefined
 
 type MountMutation = DistributiveOmit<
   Extract<
@@ -218,6 +218,8 @@ export class VfsWorkerHostClient {
   onReleaseRequest:
     | ((workspace: string, expiresAt: number, ended: AbortSignal) => Promise<"release" | "decline">)
     | undefined
+  /** Finishes an incomplete `(active, draft)` OPFS catalog publication on the page's host. */
+  onCompletePublication: ((workspace: string) => Promise<boolean>) | undefined
 
   /** The lock manager that proves an owned Worker's exit; none for a caller-owned Worker. */
   private readonly ownedLocks: LockManager | undefined
@@ -347,6 +349,15 @@ export class VfsWorkerHostClient {
     }
     if (data.type === OpfsLeaseEvent.ACCEPT) return this.opfs.accept(data.leaseId)
     if (data.type === OpfsLeaseEvent.REJECT) return this.opfs.reject(data.leaseId)
+    if (data.type === OpfsLeaseEvent.COMPLETE_PUBLICATION) {
+      void this.answerPage(data.request, () => {
+        if (!this.onCompletePublication) {
+          throw new VfsErrnoError(Errno.EIO, "Catalog publication recovery is unavailable")
+        }
+        return this.onCompletePublication(data.workspace)
+      })
+      return
+    }
     if (data.type === WorkerLifetimeType.REPORT) {
       this.identifyLifetime(data)
       return

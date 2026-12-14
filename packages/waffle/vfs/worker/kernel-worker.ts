@@ -1034,7 +1034,9 @@ export class VfsKernelWorkerHost {
     const parsed = await this.engine.prepareMount(spec.at, createMountPoint)
     if (this.mountsHeld) throw new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
     const openSignal = this.openCancelSignal()
-    const { target, releaseLock } = await this.lockDisk(workspace, spec, config, openSignal)
+    const { target, releaseLock } = await this.lockDisk(workspace, spec, config, openSignal, (id) =>
+      this.page.completeCatalogPublication(id, openSignal),
+    )
     let opened: OpenedDisk | undefined
     let driver: DiskfsDriver | undefined
     let openingDriver: Promise<DiskfsDriver> | undefined

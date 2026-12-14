@@ -4,12 +4,20 @@ import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { createRuntime } from "../index.js"
 import { CorruptDiskError } from "../vfs/diskfs/format.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_ROOT,
+  WORKSPACE_CATALOG_DIR,
+  workspaceCatalogSlotName,
+} from "../vfs/diskfs/opfs-layout.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
-import { readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
+import { decodeCatalogSlot, readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import { diskVolumeId, workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
-import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
+import {
+  createBrowserCatalogStorage,
+  createOpfsWorkspacesApi,
+} from "../vfs/public/browser-workspaces.js"
 import { StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import {
@@ -397,5 +405,119 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     await dynamic.mounts.unmount(mounted.id)
     expect(storage.locks.held(workspaceLockName(child.id))).toBe(false)
     await dynamic.dispose()
+  })
+
+  test("R2 P0 #1: runtime diskfs mount completes incomplete (active, draft) publication or refuses on quota failure", async () => {
+    const Kernel = kernelWorkerClass()
+    const baseStorage = createBrowserCatalogStorage()
+    let failWrites = false
+    let halfPublishedId: string | undefined
+    const guardedApi = createOpfsWorkspacesApi({
+      catalogStorage: {
+        readSlots: () => baseStorage.readSlots(),
+        retirePending: () => baseStorage.retirePending?.() ?? Promise.resolve(),
+        withCatalogLock: (body) => baseStorage.withCatalogLock(body),
+        withWriter: (run) =>
+          baseStorage.withWriter((writer) =>
+            run({
+              flushSlot: (slot, bytes) => writer.flushSlot(slot, bytes),
+              writeSlot: (slot, bytes) => {
+                if (failWrites) {
+                  return Promise.reject(new DOMException("Quota exceeded", "QuotaExceededError"))
+                }
+                return writer.writeSlot(slot, bytes)
+              },
+            }),
+          ),
+      },
+      onDraftStage: (stage, id) => {
+        if (stage === "between-publish-slots") {
+          halfPublishedId = id
+          failWrites = true
+        }
+      },
+    })
+    expect(await rejection(guardedApi.create({ name: "mount-half-published" }))).toMatchObject({
+      errno: Errno.ENOSPC,
+    })
+    const id = halfPublishedId!
+    expect(id).toBeDefined()
+
+    // While catalog slot writes fail with QuotaExceededError, runtime mount MUST refuse!
+    const catDir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+    const origGetFileHandle = catDir.getFileHandle.bind(catDir)
+    let blockCatalogSync = true
+    catDir.getFileHandle = async (name: string, options?: { create?: boolean }) => {
+      const fh = await origGetFileHandle(name, options)
+      if (!blockCatalogSync) return fh
+      const origSync = fh.createSyncAccessHandle.bind(fh)
+      return {
+        ...fh,
+        getFile: () => fh.getFile(),
+        createSyncAccessHandle: async () => {
+          const handle = await origSync()
+          return {
+            ...handle,
+            getSize: () => handle.getSize(),
+            read: (buf: Uint8Array, opts?: { at?: number }) => handle.read(buf, opts),
+            truncate: (size: number) => handle.truncate(size),
+            flush: () => handle.flush(),
+            close: () => handle.close(),
+            write: () => {
+              throw new DOMException("Quota exceeded", "QuotaExceededError")
+            },
+          }
+        },
+      } as typeof fh
+    }
+    const blockedRt = createRuntime({
+      mounts: [
+        { at: "/", type: "tmpfs", rootMode: 0o755 },
+        { at: "/data", type: "diskfs", workspace: id, createMountPoint: true },
+      ],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => blockedRt.dispose())
+    const mountErr = await rejection(blockedRt.filesystem.ready())
+    expect(mountErr).toBeInstanceOf(Error)
+    expect(storage.locks.held(workspaceLockName(id))).toBe(false)
+    await blockedRt.dispose()
+
+    // Once quota clears, mounting via runtime recovers (active, draft) -> (active, active) under
+    // the workspace lock BEFORE allowing writes, so flipping 1 CRC byte leaves the workspace intact!
+    blockCatalogSync = false
+    catDir.getFileHandle = origGetFileHandle
+    const rt = createRuntime({
+      mounts: [
+        { at: "/", type: "tmpfs", rootMode: 0o755 },
+        { at: "/data", type: "diskfs", workspace: id, createMountPoint: true },
+      ],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => rt.dispose())
+    await rt.filesystem.ready()
+    await rt.filesystem.writeFileDurable("/data/mounted.txt", encoder.encode("mounted-safe"))
+    await rt.dispose()
+
+    const s0 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(0))!)
+    const s1 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(1))!)
+    expect(s0.kind).toBe("valid")
+    expect(s1.kind).toBe("valid")
+    if (s0.kind === "valid" && s1.kind === "valid") {
+      expect(s0.rows.get(id)?.state).toBe("active")
+      expect(s1.rows.get(id)?.state).toBe("active")
+      const winSlot: 0 | 1 = s0.seq > s1.seq ? 0 : 1
+      const bad = catDir.peekFile(workspaceCatalogSlotName(winSlot))!.slice()
+      bad[bad.byteLength - 1]! ^= 0xff
+      catDir.setFile(workspaceCatalogSlotName(winSlot), bad)
+    }
+
+    const freshApi = createBrowserWorkspacesApi()
+    expect((await freshApi.list()).some((w) => w.id === id)).toBe(true)
+    const reopened = await freshApi.open(id, { writable: false })
+    expect(decoder.decode((await reopened.filesystem.readFile("mounted.txt")).bytes)).toBe(
+      "mounted-safe",
+    )
+    await reopened.close()
   })
 })

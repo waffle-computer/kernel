@@ -2,12 +2,6 @@ import type { StorageEntry } from "../storage-allocation.js"
 import type { CollectorPolicy } from "./collector.js"
 import { record, strings } from "./protocol.js"
 
-const OWNED_DATABASE_PREFIX = "waffle-diskfs-"
-
-export function ownedDatabaseName(name: string): string {
-  return `${OWNED_DATABASE_PREFIX}${name}`
-}
-
 export function listIds(value: unknown): string[] {
   if (!record(value) || !strings(value.opfs)) throw new Error("Invalid storage list backend arrays")
   const ids = value.opfs.map((label) => `opfs: ${label}`)
@@ -58,9 +52,9 @@ export function ownedDatabase(prefix: string): NonNullable<CollectorPolicy["allo
   return (entry, runningCaseIds, run) => {
     if (
       !runningCaseIds.length ||
-      entry.kind !== "indexeddb" ||
-      entry.name !== ownedDatabaseName(`${prefix}-${run}`)
+      entry.kind !== "opfs-directory" ||
+      entry.name !== `${prefix}-${run}`
     )
-      throw new Error("Allocation is not the exact database owned by this running case")
+      throw new Error("Allocation is not the exact OPFS workspace owned by this running case")
   }
 }

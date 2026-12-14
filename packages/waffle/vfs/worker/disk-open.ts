@@ -1,5 +1,5 @@
 import { raceAbort } from "../diskfs/opfs-probe.js"
-import { CatalogRowState, readCatalogRow } from "../diskfs/workspace-catalog.js"
+import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
 import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { StorageBackend } from "../types.js"
@@ -28,43 +28,77 @@ interface DiskTarget {
   readonly create: boolean
 }
 
+interface CheckedDiskTarget extends DiskTarget {
+  readonly incompletePublication: boolean
+}
+
 /**
  * A workspace the catalog issued opens its existing OPFS volume only while the row is published:
  * `workspaces.create` alone formats one. A removed or unknown catalog id fails ENOENT. Only a
  * named root volume outside the catalog is formatted on mount.
  */
-async function diskTarget(workspace: string, spec: KernelWorkerMountConfig): Promise<DiskTarget> {
-  const row = await readCatalogRow(workspace)
+async function diskTarget(
+  workspace: string,
+  spec: KernelWorkerMountConfig,
+): Promise<CheckedDiskTarget> {
+  const entry = await readCatalogEntry(workspace)
+  const row = entry?.row
   if (row?.state === CatalogRowState.DELETING || row?.state === CatalogRowState.DELETED) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} was removed`)
   }
   if (row?.state === CatalogRowState.DRAFT) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} is still being created`)
   }
-  if (row) return { backend: StorageBackend.OPFS, create: false }
+  if (entry) {
+    return {
+      backend: StorageBackend.OPFS,
+      create: false,
+      incompletePublication: entry.incompletePublication,
+    }
+  }
   if (spec.catalog) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} is not in the workspace catalog`)
   }
-  return { backend: spec.backend ?? StorageBackend.OPFS, create: !spec.readOnly }
+  return {
+    backend: spec.backend ?? StorageBackend.OPFS,
+    create: !spec.readOnly,
+    incompletePublication: false,
+  }
 }
 
 /**
  * Take the workspace lock for a mount the catalog allows. The first catalog read refuses an
  * unknown or removed workspace before the mount requests, or waits on, the lock. The second runs
  * under the lock, which `workspaces.remove` holds while it tombstones a row, so a removal can never
- * land between the check and the open. A refused recheck releases the lock.
+ * land between the check and the open. If the workspace has an incomplete `(active, draft)`
+ * publication, complete publication under the lock before opening or fail closed. A refused
+ * recheck or failed publication recovery releases the lock.
  */
 export async function lockEligibleDisk(
   workspace: string,
   spec: KernelWorkerMountConfig,
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
+  completePublication?: (workspace: string) => Promise<void>,
 ): Promise<{ readonly target: DiskTarget; readonly releaseLock: (() => void) | undefined }> {
   await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
   const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled)
   try {
-    const target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
-    return { target, releaseLock }
+    let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
+    if (target.incompletePublication) {
+      if (!completePublication) {
+        throw new VfsErrnoError(
+          Errno.EIO,
+          `Workspace ${workspace} publication is incomplete and cannot be recovered`,
+        )
+      }
+      await raceAbort(completePublication(workspace), cancelled, "Diskfs open cancelled")
+      target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
+      if (target.incompletePublication) {
+        throw new VfsErrnoError(Errno.EIO, `Workspace ${workspace} publication remained incomplete`)
+      }
+    }
+    return { target: { backend: target.backend, create: target.create }, releaseLock }
   } catch (error) {
     releaseLock()
     throw error

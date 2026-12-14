@@ -50,7 +50,7 @@ function adapter(): SuiteAdapter<{ databaseName: string }> {
       {
         id,
         label: "default",
-        request: (run) => ({ databaseName: `waffle-diskfs-consumer-${run}` }),
+        request: (run) => ({ databaseName: `consumer-${run}` }),
       },
     ],
     assets: async () => ({}),
@@ -139,8 +139,8 @@ for (const role of ["list", "case", "finish"] as const) {
       send({
         kind: "allocation",
         entry: {
-          kind: "indexeddb",
-          name: role === "case" ? "waffle-diskfs-consumer-r-1" : "waffle-diskfs-consumer-r",
+          kind: "opfs-directory",
+          name: role === "case" ? "consumer-r-1" : "consumer-r",
         },
       }),
     ).toThrow()
@@ -149,11 +149,11 @@ for (const role of ["list", "case", "finish"] as const) {
   })
 }
 for (const entry of [
-  { kind: "indexeddb", name: "waffle-diskfs-consumer-other" },
-  { kind: "indexeddb", name: "waffle-diskfs-consumer-r-suffix" },
-  { kind: "indexeddb", name: "waffle-diskfs-waffle-workspace" },
-  { kind: "indexeddb", name: "consumer-r" },
+  { kind: "opfs-directory", name: "consumer-other" },
+  { kind: "opfs-directory", name: "consumer-r-suffix" },
+  { kind: "opfs-directory", name: "waffle-workspace" },
   { kind: "opfs-directory", name: "waffle-diskfs-consumer-r" },
+  { kind: "indexeddb", name: "consumer-r" },
 ] as const) {
   test(`exact policy rejects ${entry.kind} ${entry.name}`, () => {
     expect(() => ownedDatabase("consumer")(entry, [id], "r")).toThrow()
@@ -168,11 +168,11 @@ test("sequential exact-name reuse keeps one ledger entry", () => {
   ]
   const allocations = Array.from({ length: 2 }, (): Body => ({
     kind: "allocation",
-    entry: { kind: "indexeddb", name: "waffle-diskfs-consumer-r" },
+    entry: { kind: "opfs-directory", name: "consumer-r" },
   }))
   for (const [seq, body] of bodies.concat(allocations).entries())
     c.receive({ run: "r", doc: "d", seq, ...body })
-  expect(c.ledger).toEqual([{ kind: "indexeddb", name: "waffle-diskfs-consumer-r" }])
+  expect(c.ledger).toEqual([{ kind: "opfs-directory", name: "consumer-r" }])
 })
 for (const startedAt of [NaN, Infinity, -Infinity, performance.now() + 1e9]) {
   test(`rejects invalid monotonic start ${startedAt}`, () =>

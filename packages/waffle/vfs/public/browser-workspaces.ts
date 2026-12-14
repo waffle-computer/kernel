@@ -4,6 +4,7 @@ import { classifyWebLockError, requireWebLocks } from "../diskfs/storage-availab
 import {
   CatalogRowState,
   OpfsWorkspaceCatalog,
+  isIncompletePublication,
   isRowDeletedInBothSlots,
   isRowPendingRemoval,
   isVisibleRow,
@@ -245,6 +246,35 @@ function createCatalogStore(
     })
   }
 
+  const tryCompletePublication = async (id: WorkspaceId): Promise<WorkspaceInfo | undefined> => {
+    let releaseLock: (() => Promise<void>) | undefined
+    try {
+      releaseLock = await lockWorkspace(id, { wait: false })
+    } catch (error) {
+      if (error instanceof VfsErrnoError && error.errno === Errno.EBUSY) return undefined
+      throw error
+    }
+    try {
+      return await catalog.completePublication(id)
+    } catch (error) {
+      if (error instanceof VfsErrnoError) return undefined
+      throw error
+    } finally {
+      await releaseLock()
+    }
+  }
+
+  const ensurePublishedForMutation = async (id: WorkspaceId): Promise<void> => {
+    const snapshot = await catalog.readSnapshot()
+    if (!isIncompletePublication(id, snapshot)) return
+    const releaseLock = await lockWorkspace(id, { wait: false })
+    try {
+      await catalog.completePublication(id)
+    } finally {
+      await releaseLock()
+    }
+  }
+
   return {
     async createRecord(workspaceName, metadata) {
       const info = await newWorkspaceInfo(workspaceName, metadata)
@@ -345,7 +375,8 @@ function createCatalogStore(
       }
     },
 
-    updateRecord(id, change) {
+    async updateRecord(id, change) {
+      await ensurePublishedForMutation(id)
       return catalog.transact((rows) => {
         const existing = rows.get(id)
         if (!isVisibleRow(existing)) {
@@ -366,15 +397,21 @@ function createCatalogStore(
       const records: WorkspaceInfo[] = []
       const pendingRemovals: WorkspaceId[] = []
       const pendingDrafts: WorkspaceId[] = []
+      const incompletePublications: WorkspaceId[] = []
       const otherRows = snapshot.kind === "ready" ? snapshot.otherRows : undefined
       for (const [id, row] of snapshot.rows) {
         if (isVisibleRow(row)) {
-          records.push(rowInfo(row))
+          if (isIncompletePublication(id, snapshot)) incompletePublications.push(id)
+          else records.push(rowInfo(row))
         } else if (row.state === CatalogRowState.DRAFT) {
           pendingDrafts.push(id)
         } else if (isRowPendingRemoval(id, row, otherRows)) {
           pendingRemovals.push(id)
         }
+      }
+      for (const id of incompletePublications) {
+        const recovered = await tryCompletePublication(id)
+        if (recovered) records.push(recovered)
       }
       return { records, pendingRemovals, pendingDrafts }
     },
@@ -382,7 +419,21 @@ function createCatalogStore(
     async getRecord(id) {
       const snapshot = await catalog.readSnapshot()
       const row = snapshot.rows.get(id)
-      return isVisibleRow(row) ? rowInfo(row) : undefined
+      if (!isVisibleRow(row)) return undefined
+      if (isIncompletePublication(id, snapshot)) return tryCompletePublication(id)
+      return rowInfo(row)
+    },
+
+    async canOpenRecord(id) {
+      const snapshot = await catalog.readSnapshot()
+      return isVisibleRow(snapshot.rows.get(id))
+    },
+
+    async getPublishedRecordLocked(id) {
+      const snapshot = await catalog.readSnapshot()
+      const row = snapshot.rows.get(id)
+      if (!isVisibleRow(row) || isIncompletePublication(id, snapshot)) return undefined
+      return rowInfo(row)
     },
   }
 }
@@ -506,6 +557,12 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
         readOnly,
         wait: !tryOnly,
         ...(signal ? { signal } : {}),
+        beforeOpen: async () => {
+          const snapshot = await opfsCatalog.readSnapshot()
+          if (isIncompletePublication(id, snapshot)) {
+            await opfsCatalog.completePublication(id)
+          }
+        },
         host,
         source,
       })

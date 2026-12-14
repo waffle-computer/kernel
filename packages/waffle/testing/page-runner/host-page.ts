@@ -77,7 +77,7 @@ function receiver(
     },
     allocateDatabase(operation, name) {
       startTask(operation, () =>
-        reporter.send({ kind: "allocation", entry: { kind: "indexeddb", name } }),
+        reporter.send({ kind: "allocation", entry: { kind: "opfs-directory", name } }),
       )
     },
   }

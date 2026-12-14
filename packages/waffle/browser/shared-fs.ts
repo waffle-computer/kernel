@@ -458,6 +458,17 @@ export class SharedFilesystem {
       ),
     )
     this.host = client
+    client.onCompletePublication = async (workspace) => {
+      const { OpfsWorkspaceCatalog, readOpfsCatalogSlots, withOriginCatalogLock } =
+        await import("../vfs/diskfs/workspace-catalog.js")
+      const catalog = new OpfsWorkspaceCatalog({
+        readSlots: readOpfsCatalogSlots,
+        retirePending: () => this.opfsIo.retirePendingCatalog(),
+        withCatalogLock: withOriginCatalogLock,
+        withWriter: (run) => this.opfsIo.withCatalogWorker(run),
+      })
+      return (await catalog.completePublication(workspace)) !== undefined
+    }
     // A startup step that throws below stops the kernel, which settles `init` with nothing left
     // to observe it; otherwise `readyPromise` reports that outcome.
     ready.catch(() => {})

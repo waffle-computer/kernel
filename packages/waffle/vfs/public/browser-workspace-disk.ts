@@ -19,6 +19,8 @@ export interface OpenWorkspaceDiskOptions {
   readonly signal?: AbortSignal
   /** True when the caller already holds the exclusive workspace Web Lock continuously. */
   readonly heldLock?: boolean
+  /** Runs under the held exclusive workspace lock BEFORE reserving any OPFS disk handle permits. */
+  readonly beforeOpen?: () => Promise<void>
   readonly host?: OpfsIoHost
   readonly source?: OpfsSource
 }
@@ -110,6 +112,9 @@ export async function openWorkspaceDisk(
   let raw: RawOpfsLease | undefined
   let driver: DiskfsDriver | undefined
   try {
+    if (options.beforeOpen) {
+      await raceAbort(options.beforeOpen(), options.signal, "Workspace open cancelled")
+    }
     raw = await openRawOpfsDisk(id, {
       create: options.create,
       readOnly: options.readOnly,

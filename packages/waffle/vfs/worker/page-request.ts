@@ -102,6 +102,19 @@ export class PageRequests {
     }
   }
 
+  async completeCatalogPublication(workspace: string, signal: AbortSignal): Promise<void> {
+    const completed = await this.request<boolean>(
+      (request) => ({ type: OpfsLeaseEvent.COMPLETE_PUBLICATION, request, workspace }),
+      signal,
+    )
+    if (completed === undefined) {
+      throw new VfsErrnoError(Errno.ECANCELED, "Catalog publication recovery cancelled")
+    }
+    if (!completed) {
+      throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} is no longer active`)
+    }
+  }
+
   discard(lease: OpfsOffer): void {
     this.staged.delete(lease)
     lease.opfsPort.close()

@@ -84,6 +84,17 @@ export function isRowDeletedInBothSlots(id: WorkspaceId, snapshot: CatalogSnapsh
   return snapshot.otherRows?.get(id)?.state === CatalogRowState.DELETED
 }
 
+/**
+ * True when the winning catalog slot records `state === "active"` while the valid sibling slot
+ * still records `state === "draft"`. Such a workspace must finish publication to `(active, active)`
+ * before any reader lists, opens, mounts, or mutates it.
+ */
+export function isIncompletePublication(id: WorkspaceId, snapshot: CatalogSnapshot): boolean {
+  if (snapshot.kind !== "ready") return false
+  if (snapshot.rows.get(id)?.state !== CatalogRowState.ACTIVE) return false
+  return snapshot.otherRows?.get(id)?.state === CatalogRowState.DRAFT
+}
+
 export type OpfsCatalogSlotRead =
   | { readonly kind: "present"; readonly bytes: Uint8Array }
   | { readonly kind: "missing" }
@@ -429,40 +440,12 @@ export async function withOriginCatalogLock<T>(body: () => Promise<T>): Promise<
   return outcome.promise
 }
 
-interface FlushedCatalogSlot {
-  readonly slot: 0 | 1
-  readonly seq: bigint
-  readonly raw: Uint8Array
-}
-
 /**
- * Single owner of crash-atomic two-slot OPFS catalog reads, Step 0 durable re-flush barriers,
- * recoverable bootstrap, and serialized single-row transactions.
+ * Single owner of crash-atomic two-slot OPFS catalog reads, unconditional Step 0 durable re-flush
+ * barriers, recoverable bootstrap, and serialized single-row transactions.
  */
 export class OpfsWorkspaceCatalog {
-  /**
-   * Exact physical `(slot, seq, raw)` bytes last confirmed flushed by this process. Matching by
-   * slot, sequence, and exact bytes prevents sequence reuse by another tab after slot damage
-   * from bypassing the Step 0 durable re-flush barrier.
-   */
-  private lastFlushed: FlushedCatalogSlot | undefined
-
   constructor(private readonly storage: OpfsCatalogStorage) {}
-
-  /** Reset process-local durability cache (used by crash-recovery tests). */
-  resetDurabilityProof(): void {
-    this.lastFlushed = undefined
-  }
-
-  private isLocallyFlushed(snapshot: Extract<CatalogSnapshot, { kind: "ready" }>): boolean {
-    const proof = this.lastFlushed
-    if (!proof) return false
-    return (
-      proof.slot === snapshot.activeSlot &&
-      proof.seq === snapshot.activeSeq &&
-      bytesEqual(proof.raw, snapshot.activeRaw)
-    )
-  }
 
   /** Lock-free read of the current catalog snapshot (never creates or writes files). */
   async readSnapshot(): Promise<CatalogSnapshot> {
@@ -474,18 +457,18 @@ export class OpfsWorkspaceCatalog {
   }
 
   /**
-   * Read the catalog under exclusive `waffle-workspace-catalog-lock` and run the Step 0 durable
-   * re-flush barrier whenever the winning physical slot does not match `lastFlushed`.
+   * Read the catalog under exclusive `waffle-workspace-catalog-lock` and unconditionally verify
+   * and `flush()` the winning physical slot (Step 0) before returning.
    */
   async readDurableSnapshot(): Promise<CatalogSnapshot> {
     try {
       await this.storage.retirePending?.()
       return await this.storage.withCatalogLock(async () => {
         const snapshot = selectCatalogSlots(await this.storage.readSlots())
-        if (snapshot.kind !== "ready" || this.isLocallyFlushed(snapshot)) {
-          return snapshot
-        }
-        await this.reverifyWinningSlot(snapshot)
+        if (snapshot.kind !== "ready") return snapshot
+        await this.storage.withWriter((writer) =>
+          writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw),
+        )
         return snapshot
       })
     } catch (error) {
@@ -494,11 +477,14 @@ export class OpfsWorkspaceCatalog {
   }
 
   /**
-   * Execute one atomic read -> Step 0 durable check -> validate -> single-row merge -> sequence
-   * allocation -> inactive-slot write+flush transaction inside ONE exclusive catalog lock.
+   * Execute one atomic read -> unconditional Step 0 durable flush -> validate -> single-row merge
+   * -> sequence allocation -> inactive-slot write+flush transaction inside ONE exclusive lock.
    */
   async transact<T>(
-    mutate: (rows: ReadonlyMap<WorkspaceId, CatalogRow>) => CatalogMutation<T>,
+    mutate: (
+      rows: ReadonlyMap<WorkspaceId, CatalogRow>,
+      snapshot: CatalogSnapshot,
+    ) => CatalogMutation<T>,
   ): Promise<T> {
     try {
       await this.storage.retirePending?.()
@@ -508,11 +494,34 @@ export class OpfsWorkspaceCatalog {
     }
   }
 
+  /**
+   * Finish an incomplete `(active, draft)` publication by flushing a real catalog rotation so BOTH
+   * physical slots durably record `state === "active"`. Returns `undefined` if `id` is not active.
+   */
+  completePublication(id: WorkspaceId): Promise<WorkspaceInfo | undefined> {
+    return this.transact((rows, snapshot) => {
+      const existing = rows.get(id)
+      if (!isVisibleRow(existing)) return { kind: "noop", result: undefined }
+      if (!isIncompletePublication(id, snapshot)) {
+        return { kind: "noop", result: rowInfo(existing) }
+      }
+      return {
+        kind: "set",
+        id,
+        row: { state: CatalogRowState.ACTIVE, info: existing.info },
+        result: rowInfo(existing),
+      }
+    })
+  }
+
   private async runLockedTransaction<T>(
-    mutate: (rows: ReadonlyMap<WorkspaceId, CatalogRow>) => CatalogMutation<T>,
+    mutate: (
+      rows: ReadonlyMap<WorkspaceId, CatalogRow>,
+      snapshot: CatalogSnapshot,
+    ) => CatalogMutation<T>,
   ): Promise<T> {
     const snapshot = selectCatalogSlots(await this.storage.readSlots())
-    const change = mutate(snapshot.rows)
+    const change = mutate(snapshot.rows, snapshot)
     if (change.kind === "noop") return change.result
 
     const nextRows = new Map(snapshot.rows)
@@ -520,28 +529,15 @@ export class OpfsWorkspaceCatalog {
     else nextRows.delete(change.id)
 
     await this.storage.withWriter(async (writer) => {
-      try {
-        if (snapshot.kind === "uninitialized") {
-          await this.bootstrapAndWrite(writer, nextRows)
-          return
-        }
-        if (!this.isLocallyFlushed(snapshot)) {
-          await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
-          this.lastFlushed = {
-            slot: snapshot.activeSlot,
-            seq: snapshot.activeSeq,
-            raw: snapshot.activeRaw,
-          }
-        }
-        const nextSeq = snapshot.activeSeq + 1n
-        const targetSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
-        const encoded = encodeCatalogSlot(nextSeq, nextRows)
-        await writer.writeSlot(targetSlot, encoded)
-        this.lastFlushed = { slot: targetSlot, seq: nextSeq, raw: encoded }
-      } catch (error) {
-        this.lastFlushed = undefined
-        throw error
+      if (snapshot.kind === "uninitialized") {
+        await this.bootstrapAndWrite(writer, nextRows)
+        return
       }
+      // Step 0: unconditionally verify and flush the winning slot before overwriting its sibling.
+      await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
+      const nextSeq = snapshot.activeSeq + 1n
+      const targetSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
+      await writer.writeSlot(targetSlot, encodeCatalogSlot(nextSeq, nextRows))
     })
     return change.result
   }
@@ -552,30 +548,28 @@ export class OpfsWorkspaceCatalog {
   ): Promise<void> {
     const empty = new Map<WorkspaceId, CatalogRow>()
     await writer.writeSlot(0, encodeCatalogSlot(1n, empty))
-    const emptySlot1 = encodeCatalogSlot(2n, empty)
-    await writer.writeSlot(1, emptySlot1)
-    this.lastFlushed = { slot: 1, seq: 2n, raw: emptySlot1 }
-    const initialSlot0 = encodeCatalogSlot(3n, nextRows)
-    await writer.writeSlot(0, initialSlot0)
-    this.lastFlushed = { slot: 0, seq: 3n, raw: initialSlot0 }
+    await writer.writeSlot(1, encodeCatalogSlot(2n, empty))
+    await writer.writeSlot(0, encodeCatalogSlot(3n, nextRows))
   }
+}
 
-  private async reverifyWinningSlot(
-    snapshot: Extract<CatalogSnapshot, { kind: "ready" }>,
-  ): Promise<void> {
-    await this.storage.withWriter(async (writer) => {
-      try {
-        await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
-        this.lastFlushed = {
-          slot: snapshot.activeSlot,
-          seq: snapshot.activeSeq,
-          raw: snapshot.activeRaw,
-        }
-      } catch (error) {
-        this.lastFlushed = undefined
-        throw error
-      }
-    })
+export interface CatalogRowEntry {
+  readonly row: CatalogRow
+  readonly incompletePublication: boolean
+}
+
+/**
+ * `id`'s catalog row and dual-slot publication state from OPFS, or undefined where absent.
+ * Never creates or writes files. Storage capability, corruption, and newer-format errors propagate.
+ */
+export async function readCatalogEntry(id: WorkspaceId): Promise<CatalogRowEntry | undefined> {
+  try {
+    const snapshot = selectCatalogSlots(await readOpfsCatalogSlots())
+    const row = snapshot.rows.get(id)
+    if (!row) return undefined
+    return { row, incompletePublication: isIncompletePublication(id, snapshot) }
+  } catch (error) {
+    throw catalogFailure(error)
   }
 }
 
@@ -584,10 +578,5 @@ export class OpfsWorkspaceCatalog {
  * Never creates or writes files. Storage capability, corruption, and newer-format errors propagate.
  */
 export async function readCatalogRow(id: WorkspaceId): Promise<CatalogRow | undefined> {
-  try {
-    const snapshot = selectCatalogSlots(await readOpfsCatalogSlots())
-    return snapshot.rows.get(id)
-  } catch (error) {
-    throw catalogFailure(error)
-  }
+  return (await readCatalogEntry(id))?.row
 }

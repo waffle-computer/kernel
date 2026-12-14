@@ -296,7 +296,7 @@ export async function hostControl(
   if (result.exit !== (infra ? 2 : 4))
     throw new Error(`Host ${mode} wrong exit ${JSON.stringify(result)}`)
   if (mode.startsWith("query-deadline"))
-    equal(result.ledger, [{ kind: "indexeddb", name: `waffle-diskfs-host-query-${result.run}` }])
+    equal(result.ledger, [{ kind: "opfs-directory", name: `host-query-${result.run}` }])
   sharedDeadlineControl(mode, result)
   if (!infra && (result.failures.length || !result.runComplete))
     throw new Error(`Host ${mode} infrastructure failure ${JSON.stringify(result)}`)
