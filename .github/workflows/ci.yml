@@ -54,13 +54,10 @@ jobs:
       family_acceptance: ${{ steps.select.outputs.family_acceptance }}
       xargs_or_echo: ${{ steps.select.outputs.xargs_or_echo }}
       diffutils: ${{ steps.select.outputs.diffutils }}
-      gh: ${{ steps.select.outputs.gh }}
       jq: ${{ steps.select.outputs.jq }}
-      curl: ${{ steps.select.outputs.curl }}
       awk: ${{ steps.select.outputs.awk }}
       tar: ${{ steps.select.outputs.tar }}
       git_wasi: ${{ steps.select.outputs.git_wasi }}
-      procps: ${{ steps.select.outputs.procps }}
       python_browser: ${{ steps.select.outputs.python_browser }}
       site: ${{ steps.select.outputs.site }}
       any_program: ${{ steps.select.outputs.any_program }}
@@ -680,21 +677,6 @@ jobs:
               - "packages/waffle/**"
               - "packages/base/**"
               - "packages/diffutils/**"
-            gh:
-              - ".github/workflows/ci.yml"
-              - ".github/actions/release-downloads/**"
-              - ".github/actions/save-release-downloads/**"
-              - ".github/actions/setup-tools/**"
-              - "tools/ci-*.ts"
-              - "package.json"
-              - "bun.lock"
-              - "tools/program-package.ts"
-              - "tools/program-notices.ts"
-              - "tools/tsconfig.programs.json"
-              - "tools/tsconfig.prepared.json"
-              - "tools/prepared-module.d.ts"
-              - "packages/waffle/**"
-              - "packages/gh/**"
             jq:
               - ".github/workflows/ci.yml"
               - ".github/actions/wasi-libc-cache/**"
@@ -751,23 +733,6 @@ jobs:
               - "packages/waffle/**"
               - "packages/base/**"
               - "packages/jq/**"
-            curl:
-              - ".github/workflows/ci.yml"
-              - ".github/actions/release-downloads/**"
-              - ".github/actions/save-release-downloads/**"
-              - ".github/actions/setup-tools/**"
-              - "tools/ci-*.ts"
-              - "package.json"
-              - "bun.lock"
-              - "tools/program-package.ts"
-              - "tools/program-notices.ts"
-              - "tools/tsconfig.programs.json"
-              - "tools/tsconfig.prepared.json"
-              - "tools/prepared-module.d.ts"
-              - "tools/waffle-family-metadata.ts"
-              - "packages/waffle/package.json"
-              - "packages/waffle/**/*.ts"
-              - "packages/curl/**"
             awk:
               - ".github/workflows/ci.yml"
               - ".github/actions/wasi-libc-cache/**"
@@ -922,17 +887,6 @@ jobs:
               - "tools/prepared-module.d.ts"
               - "packages/waffle/**"
               - "packages/git-wasi/**"
-            procps:
-              - ".github/workflows/ci.yml"
-              - ".github/actions/release-downloads/**"
-              - ".github/actions/save-release-downloads/**"
-              - ".github/actions/setup-tools/**"
-              - "tools/ci-*.ts"
-              - "package.json"
-              - "bun.lock"
-              - "standards.json"
-              - "packages/waffle/**"
-              - "packages/procps/**"
             site:
               - ".github/workflows/ci.yml"
               - ".github/actions/playwright-browsers/**"
@@ -1351,13 +1305,10 @@ jobs:
           P_SEARCH: ${{ steps.paths.outputs.search }}
           P_FAMILY_ACCEPTANCE: ${{ steps.paths.outputs.family_acceptance }}
           P_DIFFUTILS: ${{ steps.paths.outputs.diffutils }}
-          P_GH: ${{ steps.paths.outputs.gh }}
           P_JQ: ${{ steps.paths.outputs.jq }}
-          P_CURL: ${{ steps.paths.outputs.curl }}
           P_AWK: ${{ steps.paths.outputs.awk }}
           P_TAR: ${{ steps.paths.outputs.tar }}
           P_GIT_WASI: ${{ steps.paths.outputs.git_wasi }}
-          P_PROCPS: ${{ steps.paths.outputs.procps }}
           P_PYTHON_BROWSER: ${{ steps.paths.outputs.python_browser }}
           P_SITE: ${{ steps.paths.outputs.site }}
         run: |
@@ -1393,17 +1344,14 @@ jobs:
           findutils=$(any "$findutils_paths" "$family_acceptance")
           search=$(any "$search_paths" "$family_acceptance")
           diffutils=$(pick "$P_DIFFUTILS")
-          gh=$(pick "$P_GH")
           jq=$(pick "$P_JQ")
-          curl=$(pick "$P_CURL")
           awk=$(pick "$P_AWK")
           tar=$(pick "$P_TAR")
           git_wasi=$(pick "$P_GIT_WASI")
-          procps=$(pick "$P_PROCPS")
           python_browser=$(pick "$P_PYTHON_BROWSER")
           site=$(pick "$P_SITE")
           xargs_or_echo=$(any "$findutils" "$coreutils")
-          any_program=$(any "$programs" "$coreutils" "$checksums" "$sed" "$findutils" "$search" "$diffutils" "$gh" "$jq" "$curl" "$awk" "$tar" "$git_wasi" "$procps")
+          any_program=$(any "$programs" "$coreutils" "$checksums" "$sed" "$findutils" "$search" "$diffutils" "$jq" "$awk" "$tar" "$git_wasi")
           need_wasi_sdk=$(any "$programs" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
           need_optimizer=$(any "$programs" "$awk" "$search" "$sed" "$diffutils" "$jq" "$tar" "$git_wasi" "$xargs_or_echo" "$checksums")
           need_rust_wasip1=$(any "$programs" "$search" "$sed" "$xargs_or_echo" "$checksums")
@@ -1430,13 +1378,10 @@ jobs:
             echo "family_acceptance=$family_acceptance"
             echo "xargs_or_echo=$xargs_or_echo"
             echo "diffutils=$diffutils"
-            echo "gh=$gh"
             echo "jq=$jq"
-            echo "curl=$curl"
             echo "awk=$awk"
             echo "tar=$tar"
             echo "git_wasi=$git_wasi"
-            echo "procps=$procps"
             echo "python_browser=$python_browser"
             echo "site=$site"
             echo "any_program=$any_program"
@@ -2149,58 +2094,6 @@ jobs:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: node ../../scripts/program-support-wasi-runner.ts
           RUSTFLAGS: -C link-arg=--max-memory=268435456 -C link-arg=--demangle
         run: bash scripts/with-build-cache.sh cargo test --locked --release -p waffle-program-support --features cooperative-wasi --target wasm32-wasip1 --test wasi_root_preopen
-
-      # procps
-      - name: Run procps checks
-        if: needs.artifacts.outputs.procps == 'true'
-        run: |
-          ln -sfn "$GITHUB_WORKSPACE/packages/waffle/node_modules/@types" packages/procps/node_modules/@types
-          PATH="$GITHUB_WORKSPACE/packages/waffle/node_modules/.bin:$PATH" bun run programs:procps
-      - name: Lint procps
-        if: needs.artifacts.outputs.procps == 'true'
-        working-directory: packages/procps
-        run: ../../node_modules/.bin/standards oxlint src tests scripts
-      - name: Check procps formatting
-        if: needs.artifacts.outputs.procps == 'true'
-        working-directory: packages/procps
-        run: ../../node_modules/.bin/standards oxfmt --check src tests scripts docs provenance package.json tsconfig.json
-
-      # gh
-      - name: Run gh checks
-        if: needs.artifacts.outputs.gh == 'true'
-        run: bun run programs:gh
-
-      # curl
-      - name: Record the actual hosted runner image for native curl cache isolation
-        if: needs.artifacts.outputs.curl == 'true'
-        id: curl-image
-        run: |
-          test -n "$ImageOS"
-          test -n "$ImageVersion"
-          printf 'identity=%s-%s\n' "$ImageOS" "$ImageVersion" >> "$GITHUB_OUTPUT"
-          printf 'NATIVE_CURL_CACHE=%s/curl-native-cache\nCURL_NATIVE_SCRATCH_ROOT=%s/curl-native-scratch\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Compute native curl oracle source, recipe and compiler identity
-        if: needs.artifacts.outputs.curl == 'true'
-        id: curl-native-key
-        run: bun packages/curl/scripts/native-oracle.ts key
-      - uses: actions/cache/restore@v4
-        if: needs.artifacts.outputs.curl == 'true'
-        id: curl-native
-        with:
-          path: ${{ steps.curl-native-key.outputs.directory }}
-          key: ${{ steps.curl-native-key.outputs.key }}-${{ steps.curl-image.outputs.identity }}
-      - name: Provision native curl oracle
-        if: needs.artifacts.outputs.curl == 'true'
-        run: bun packages/curl/scripts/native-oracle.ts provision
-      - name: Run curl gate
-        if: needs.artifacts.outputs.curl == 'true'
-        run: bun run programs:curl
-      - name: Remove native curl build scratch
-        if: always() && needs.artifacts.outputs.curl == 'true'
-        env:
-          CURL_NATIVE_SCRATCH_ROOT: ${{ runner.temp }}/curl-native-scratch
-        run: |
-          bun -e 'import { rmSync } from "node:fs"; const p=process.env.CURL_NATIVE_SCRATCH_ROOT; if (!p || p !== `${process.env.RUNNER_TEMP}/curl-native-scratch`) throw Error("Unexpected scratch path"); rmSync(p, { recursive: true, force: true });'
 
       # grep and ripgrep
       - name: Compute exact-input ripgrep staged cache key
@@ -3000,12 +2893,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/coreutils-staged
           key: ${{ steps.coreutils-staged-key.outputs.key }}
-      - name: Save only a validated curl oracle after the job passes
-        if: success() && needs.artifacts.outputs.curl == 'true' && steps.curl-native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ steps.curl-native-key.outputs.directory }}
-          key: ${{ steps.curl-native-key.outputs.key }}-${{ steps.curl-image.outputs.identity }}
       # PR caches belong to one merge ref. Only main can share these large intermediates
       # across PRs. A skipped restore has no primary key. Always save under the requested
       # key, even when a fallback supplied the build inputs.
@@ -3781,13 +3668,10 @@ jobs:
           FAMILY_ACCEPTANCE: ${{ needs.artifacts.outputs.family_acceptance }}
           XARGS_OR_ECHO: ${{ needs.artifacts.outputs.xargs_or_echo }}
           DIFFUTILS: ${{ needs.artifacts.outputs.diffutils }}
-          GH: ${{ needs.artifacts.outputs.gh }}
           JQ: ${{ needs.artifacts.outputs.jq }}
-          CURL: ${{ needs.artifacts.outputs.curl }}
           AWK: ${{ needs.artifacts.outputs.awk }}
           TAR: ${{ needs.artifacts.outputs.tar }}
           GIT_WASI: ${{ needs.artifacts.outputs.git_wasi }}
-          PROCPS: ${{ needs.artifacts.outputs.procps }}
           PYTHON_BROWSER: ${{ needs.artifacts.outputs.python_browser }}
           SITE_SELECTED: ${{ needs.artifacts.outputs.site }}
           ANY_PROGRAM: ${{ needs.artifacts.outputs.any_program }}
@@ -3829,7 +3713,7 @@ jobs:
           for flag in \
             NETWORK_BUILT RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED NETWORK BROWSER_SELECTED LIBC NODE_HOST GIT_BROWSER \
             LIBC_OR_BROWSER BROWSER_OR_GIT NEED_BROWSER_WASI_SDK PROGRAMS_SELECTED COREUTILS \
-            CHECKSUMS SED FINDUTILS SEARCH FAMILY_ACCEPTANCE XARGS_OR_ECHO DIFFUTILS GH JQ CURL AWK TAR GIT_WASI PROCPS PYTHON_BROWSER \
+            CHECKSUMS SED FINDUTILS SEARCH FAMILY_ACCEPTANCE XARGS_OR_ECHO DIFFUTILS JQ AWK TAR GIT_WASI PYTHON_BROWSER \
             ANY_PROGRAM NEED_WASI_SDK NEED_OPTIMIZER NEED_RUST_WASIP1 NEED_WASI_LIBC SITE_SELECTED; do
             require_bool "$flag"
           done
@@ -3848,7 +3732,7 @@ jobs:
           for family in COREUTILS SED FINDUTILS SEARCH; do
             require_derived "${family,,}" "${!family}" "$(any "${!family}" "$FAMILY_ACCEPTANCE")"
           done
-          require_derived any_program "$ANY_PROGRAM" "$(any "$PROGRAMS_SELECTED" "$COREUTILS" "$CHECKSUMS" "$SED" "$FINDUTILS" "$SEARCH" "$DIFFUTILS" "$GH" "$JQ" "$CURL" "$AWK" "$TAR" "$GIT_WASI" "$PROCPS")"
+          require_derived any_program "$ANY_PROGRAM" "$(any "$PROGRAMS_SELECTED" "$COREUTILS" "$CHECKSUMS" "$SED" "$FINDUTILS" "$SEARCH" "$DIFFUTILS" "$JQ" "$AWK" "$TAR" "$GIT_WASI")"
           require_derived need_wasi_sdk "$NEED_WASI_SDK" "$(any "$PROGRAMS_SELECTED" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
           require_derived need_optimizer "$NEED_OPTIMIZER" "$(any "$PROGRAMS_SELECTED" "$AWK" "$SEARCH" "$SED" "$DIFFUTILS" "$JQ" "$TAR" "$GIT_WASI" "$XARGS_OR_ECHO" "$CHECKSUMS")"
           require_derived need_rust_wasip1 "$NEED_RUST_WASIP1" "$(any "$PROGRAMS_SELECTED" "$SEARCH" "$SED" "$XARGS_OR_ECHO" "$CHECKSUMS")"
