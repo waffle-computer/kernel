@@ -1,8 +1,10 @@
 # Process execution observation
 
-The process observation contract in `@waffle-os/runtime/adapter/host` separates an execution's observation lifetime from ordinary
-process authority and consuming waits. This host contract requires
-`waffleHostInterface` 2. It adds no guest import.
+Use `captureProcessObserver` from `@waffle-os/runtime/adapter/host` to inspect
+an execution without consuming a wait result. For a launch that never reaches
+entry, check [start states](#start-states). After entry, enable
+`observeOperations` to inspect `runtime.operationDiagnostics()`.
+See [compatibility](host-abi.md#compatibility) for the current host interface.
 
 ## Results and canonical sources
 
@@ -256,3 +258,28 @@ stops it.
 
 For ordinary process and wait signatures, see [Host ABI](host-abi.md).
 For the captured-intrinsic boundary, see [Private process authority](private-authority.md).
+
+## Worker memory samples
+
+```ts
+const service = await runtime.processes();
+for (const sample of service.workerMemory()) {
+  console.log(sample.directory, sample.rootPid, sample.pid, sample.bytes);
+}
+```
+
+Each row describes one execution launched with `launchWorker`. Use the
+directory and root PID together to select a process tree. `bytes` is the
+last observed linear-memory buffer length. Zero means an empty memory.
+`null` means no sample, for example when instantiation failed before the
+guest exported its memory.
+
+Bootstrap samples at memory binding, around linked host calls and at finish.
+A long Wasm loop can grow memory between samples. Custom instantiation can
+add imports or auxiliary memories outside those observations.
+
+Do not sum rows for threads or [group members](memory-groups.md) that map the
+same memory. The samples measure neither resident memory nor the declared
+maximum charged to [reservations](shared-memory.md). A row survives logical
+exit until worker stop, unmapping and adapter cleanup succeed. A retained row
+can mean cleanup failed. The broker never reuses its sample cell.

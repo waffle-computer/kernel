@@ -1,8 +1,9 @@
 # Filesystem storage
 
-One VFS kernel worker owns every filesystem in a runtime. It runs the engine, the mounted
-drivers and the storage handles. The page and guest workers never touch storage directly; they
-send requests to that worker.
+The page and guest workers send requests to one VFS kernel worker. It owns
+the mount table, descriptors and filesystem drivers. For OPFS, a separate
+I/O worker owns the synchronous access handles. `vfs/diskfs/opfs-io-host.ts`
+starts that worker and coordinates shutdown.
 
 ## Choose a root
 
@@ -29,8 +30,9 @@ Persistent workspace IDs can be up to 1,024 UTF-8 bytes. This applies to the roo
 worker reply even when its path is at the filesystem limit. The catalog issues UUIDs as
 workspace IDs and stores display names separately.
 
-Every runtime also mounts tmpfs at `/run`, procfs at `/proc` and devfs at `/dev`. All tmpfs mounts
-in one runtime, including a memory root, share a 512 MiB budget. A write past it fails with
+The default layout adds tmpfs at `/run`, `/tmp` and `/dev/shm`, procfs at `/proc`
+and devfs at `/dev`. Both `/tmp` and `/dev/shm` start with mode `01777`.
+All tmpfs mounts, including a memory root, share a budget of 512 MiB by default. A write past it fails with
 `ENOSPC`.
 
 Every devfs device, such as `/dev/null`, `/dev/zero`, `/dev/urandom` and the terminals, is a
@@ -42,9 +44,6 @@ is a file time, not the kernel's boot: `/proc` counts boot from the filesystem k
 With `createMountPoint: true`, disk mounts check the path and workspace before creating missing
 directories. Once created, those directories remain if opening or attaching the disk fails, as
 they would after `mkdir -p` followed by a failed mount.
-
-OPFS work runs in a second worker, the OPFS I/O worker, so synchronous access handles never block
-the kernel worker's turn.
 
 ## Rooted filesystems
 
@@ -76,6 +75,83 @@ concurrent `stat`, `open`, `readFile` or `readlink` of the destination sees the 
 one, never `ENOENT`. `replaceSymlink` and file stage commits replace their destination the same
 way. A file descriptor open on the replaced file keeps reading it until it closes, and its storage
 is freed after that.
+
+## Watches
+
+`runtime.filesystem.watch()` returns a handle immediately. The kernel registers
+the subscription asynchronously. Start watching before you read the initial
+tree and reconcile changes with a fresh listing after overflow.
+
+```ts
+const watch = runtime.filesystem.watch("/workspace", {
+  onBatch(batch) {
+    if (batch.kind === "overflow") console.warn("Refresh the directory");
+    if (batch.kind === "events") console.log(batch.events);
+  },
+  onError: console.error,
+});
+try {
+  await showWorkspace();
+} finally {
+  watch.close();
+  await watch.closed;
+}
+```
+
+Watches are recursive by default. Use `recursive: false` for direct children.
+`onBatch` receives each batch. A batch's `kind` is `"events"`, `"overflow"` or `"closed"`. An
+`"events"` batch lists events with a `type`, a `name` and a per-watch sequence `id`. `"overflow"`
+means the kernel dropped events, so refresh your view of the tree. `"closed"` arrives when the
+kernel ends the watch, and the handle then closes. `onEvent`, if set, receives the
+same batches. `onError` reports a watch that could not be registered, and `onClose` runs once when
+the handle closes for any reason.
+
+On a [Linux host directory mount](getting-started.md#mount-a-directory-on-linux), watches report
+changes committed through this Waffle runtime. If an editor or another process writes directly
+to the host directory, refresh your view explicitly. Reread the file or list the directory
+again, even if the watch is still open and has reported no overflow.
+
+Guest watch imports are described in [Host ABI](host-abi.md#guest-filesystem-watches).
+
+## Directory pages
+
+Start `fd_readdir` with cookie 0. Cookies 1 and 2 follow `.` and `..`.
+Later cookies identify the last name returned in that descriptor scope.
+The next page starts after that name, so inserting or removing an earlier
+entry does not shift the scan. A scan does not freeze the directory.
+
+`vfs/wasi/directory-reader.ts` requests enough entries to fill the caller's
+buffer, at most 256 per kernel request. It caches whole listings separately
+for lookup. Closing the descriptor scope discards its cursor. An unknown
+cookie beyond the two dot entries fails with `EINVAL`.
+
+## File link counts
+
+`FileStat.nlink` counts directory names that refer to a node. Opening a descriptor
+does not add a link. A regular file with two names reports 2. After both names are
+removed, an open descriptor reports 0 and can still read the file until close.
+WASI path stat and descriptor stat expose this count.
+
+Moving a name leaves its node's count unchanged. Replacing a name removes one
+link from the displaced node. Diskfs stores the count in each inode record, so it
+survives a reload.
+
+Directories follow the Unix convention: a new directory has 2 links, its own name and
+its `.` entry, and each child directory adds one for its `..` entry. The root starts
+at 2.
+
+## Shared-memory files
+
+Use `shm_open` and `shm_unlink` for names under `/dev/shm`, or `memfd_create`
+for an anonymous file. `MFD_CLOEXEC` controls inheritance across exec.
+`MFD_ALLOW_SEALING` allows the caller to add seals with `F_ADD_SEALS` and
+inspect them with `F_GET_SEALS`.
+
+Writable `MAP_SHARED` uses a bounded extent in shared linear memory for a
+tmpfs file or memfd. The mapping starts at offset zero on a 64 KiB Wasm
+page boundary. One producer owns the live extent. Growth copies the contents
+into a larger extent. Detach the mapping when finished. See the
+[libc file imports](host-abi.md#libc-profile-imports) for restrictions.
 
 ## Workspace leases
 
@@ -439,8 +515,7 @@ from the following sources.
 
 The [Waffle libc profile](host-abi.md#libc-profile-imports) reads that CPU count for both
 `sysconf` processor queries and that release for `uname`. Plain Preview 1 links keep one CPU
-and release `0.0.0`. [Threaded programs](host-abi.md#threaded-program-imports) cannot import
-the profile yet.
+and release `0.0.0`. [Threaded programs](host-abi.md#threaded-program-imports) can also use the libc profile.
 
 `pid_max` has Linux's mode 0644, but writing it fails with `EROFS`. The files Linux makes
 `seq_file`s fail `SEEK_END` with `EINVAL`; the two `sys/kernel` files seek from their size of 0.
@@ -528,4 +603,4 @@ a process that already runs a program keeps its own.
 itself still receives its whole argv.
 
 See also [Persist the filesystem](guides/persist-the-filesystem.md),
-[Committed filesystem watches](filesystem-watch.md) and [Startup observation](runtime-startup.md).
+[Committed filesystem watches](#watches) and [Startup observation](runtime-startup.md).

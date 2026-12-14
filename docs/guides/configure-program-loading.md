@@ -1,6 +1,6 @@
 # Configure program loading
 
-Choose the programs your page installs. Unlisted programs are absent. Waffle never searches a remote catalog or creates an interpreter to satisfy a missing command.
+Choose the programs your page installs. The collection lists registrations. Executable files can also run directly. Waffle never searches a remote catalog or creates an interpreter to satisfy a missing command.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
@@ -16,13 +16,19 @@ await runtime.programs.ready;
 await runtime.programs.preload("rg");
 ```
 
-These last three lines are a complete playground startup example after the imports. They do not change any existing playground's policy.
-
 `createRuntime` returns synchronously. `programs.ready` waits for the configured markers, registrations, payload preparation, and preload compilation. Await it before enabling commands that require those preloads. A rejected preload leaves its program registered with an error state. Retry with `preload`. The original startup promise keeps its original result. The process service waits for initial metadata registration, not for unrelated preloads.
 
-`onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both preload and execution use Waffle's interrupt rewriter. Preloading does not launch a process or instantiate a guest.
+`onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both paths check a prepared receipt when supplied. Unprepared bytes go through the interrupt rewriter. Preloading does not launch a process or instantiate a guest.
 
 To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
+
+## Run an executable file
+
+For a file installed directly into the filesystem, pass trusted build receipts
+to `createRuntime({ preparedReceipts: [receipt] })`. Waffle hashes the leased
+file revision and selects by output SHA-256. Copies and hard links work without
+path registration. Unknown bytes go through normal admission. See
+[prepared programs](../host-abi.md#prepared-programs).
 
 ## Add programs after startup
 
@@ -94,7 +100,7 @@ const python = createPythonPackage(runtime);
 await runtime.programs.onDemand(python);
 ```
 
-Git is a script package. Register your interpreter and its regular executable file explicitly before using Git.
+The `@waffle-os/git-wasi` build runs upstream Git as Wasm. The separate `@waffle-os/git` package installs a script. Register your interpreter and its regular executable file explicitly before using Git.
 
 ```ts
 import { createGitPackage } from "@waffle-os/git/program";
@@ -158,3 +164,36 @@ The broker copies the package identities at root adoption. Picks preserve the or
 A granted command receives `signals.send(pid, signal)`. It returns `"sent"` only for a live process under its captured root, excluding the anchor root itself. Other results are `"missing"`, `"denied"`, and `"revoked"`. It validates the current runtime signal set before lookup. Signal zero, signals 32 and 33, and values outside 1 through 64 are invalid.
 
 Exit, installation removal, root exit, and runtime disposal revoke retained grants. Process queries stay root-local whether or not signaling is granted. Ordinary guest self-and-descendant signaling policy is unchanged.
+
+## Reopen a workspace
+
+Use one runtime for the terminal and program list. The
+[ProgramSession example](../../packages/waffle/examples/program-session.ts)
+wraps the collection. Copy it into the app and change its runtime import
+to `@waffle-os/runtime`. Use this in place of creating a runtime directly.
+
+```ts
+import { ProgramSession } from "./program-session";
+import { ripgrep } from "@waffle-os/ripgrep";
+
+const session = new ProgramSession();
+try {
+  await session.open({
+    filesystem: { storage: "opfs", name: "workspace", onBusy: "wait" },
+    programs: { onDemand: [ripgrep] },
+  });
+  await session.preload("rg");
+  console.log(session.snapshot());
+} finally {
+  await session.close();
+}
+```
+
+Read a new snapshot after commands change the collection. Only a known,
+empty catalog means no commands are installed. A failed startup keeps its
+original error even when a later preload succeeds.
+
+Opening another workspace invalidates the view immediately. Late results
+return `superseded`. The example waits for disposal before starting the
+replacement. If disposal rejects, keep the replacement blocked. See
+[storage ownership](../storage.md).

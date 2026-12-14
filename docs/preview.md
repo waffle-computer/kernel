@@ -1,4 +1,56 @@
-# Preview URL contract
+# Preview a guest HTTP server
+
+## Mount a preview in the browser
+
+Use the same prefix in the page router and service worker. The page owns
+the runtime and forwards messages to the router. Bundle the following as
+`/preview-worker.js` and serve it from the app's origin.
+
+```ts
+import { createPreviewServiceWorker } from "@waffle-os/runtime/preview/sw";
+
+declare const self: ServiceWorkerGlobalScope;
+const preview = createPreviewServiceWorker({
+  scope: new URL("/preview/", self.location.origin).href,
+  clients: self.clients,
+  fetch: (request) => fetch(request),
+});
+self.addEventListener("fetch", (event) => {
+  const response = preview.fetch(event.request, event.clientId);
+  if (response) event.respondWith(response);
+});
+```
+
+`PreviewClient` is the interface the bridge needs from a window client,
+with `url` and `postMessage`. Browser `clients` supplies those objects.
+On the page, pick the live listener and register a server for that binding.
+
+```ts
+import { PreviewRouter, type PreviewMessage, type PreviewServer } from "@waffle-os/runtime/preview";
+
+const router = new PreviewRouter({ baseURL: location.origin, prefix: "/preview" });
+const route = (event: MessageEvent<PreviewMessage>) => router.onMessage(event);
+navigator.serviceWorker.addEventListener("message", route);
+await navigator.serviceWorker.register("/preview-worker.js", { type: "module" });
+await navigator.serviceWorker.ready;
+
+const network = await runtime.network();
+const port = 3000;
+const listener = network.getListenerSnapshot().find((item) => item.route.port === port);
+const binding = listener && network.resolveListener(listener.route);
+if (!binding) throw new Error("Start the guest server on port 3000 first");
+const server: PreviewServer = {
+  request: (_, request, sink, options) => binding.request(request, sink, options),
+  connect: (_, sink) => binding.connect(sink),
+};
+router.register(port, server);
+console.log(router.url(port, "/"));
+```
+
+Open the printed URL while the owning page stays open. On shutdown, call
+`router.unregister(port, server)` and remove the `message` listener. Register
+a fresh binding when a listener restarts. For a site that expects to own `/`,
+use a separate origin as described below.
 
 ## Root previews
 
@@ -102,17 +154,6 @@ Other upgrade header pairs retain their case, order, and values, including
 Connection and Upgrade. Rejection emits an error without acceptance or a virtual
 connection. Unregister, rebind, and source closure affect the next lookup.
 Retiring a source binding does not close sockets already admitted to another target.
-
-The direct relay, wire dispatcher, and loopback reference host are implemented.
-`packages/waffle/tests/preview-host-reference.ts` adapts HTTP requests through the wire protocol
-and keeps grants in the host. It is a test fixture, not a production hosting service.
-Native transport authentication, the production Bun adapter, and exact Bun app
-acceptance remain consumer work. The native Vite transport test exercises dev and
-preview HTTP through a shared virtual listener, mounted requests and root host exchanges.
-It also checks real Vite WebSocket upgrade and connected bytes through mounted and root
-sockets. The test bridges bytes to a native Vite server, not a guest Bun process.
-Browser React rendering, source-edit HMR, and a production native WebSocket proxy remain
-consumer acceptance gates.
 
 The host maps initial navigation, nested routes, assets, and browser reload by
 origin to the same authenticated grant. It cannot depend on a previous clientId,

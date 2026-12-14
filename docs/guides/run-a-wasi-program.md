@@ -6,7 +6,10 @@ To run packaged commands from `@waffle-os/base` or another program package, see 
 
 ## Compile a guest
 
-Any `wasm32-wasip1` command that exports `_start` and a memory runs on Waffle's built-in `preview1` worker. Save this example as `hello.wat` and compile it with [WABT](https://github.com/WebAssembly/wabt):
+Use a `wasm32-wasip1` command with an exported `_start`, memory and
+[supported imports](../host-abi.md#import-index). For larger programs,
+see the [C sysroot](../wasi-libc.md), [C++20 toolchain](../cpp.md) or
+[Rust SDK sources](../../tools/rust-sdk/). Save this example as `hello.wat` and compile it with [WABT](https://github.com/WebAssembly/wabt):
 
 ```wat
 (module
@@ -29,7 +32,7 @@ wat2wasm hello.wat -o public/hello.wasm
 
 ## Package and run with `defineProgramPackage`
 
-The cleanest way to register a WASI binary is `defineProgramPackage` from `@waffle-os/runtime/programs`. Waffle writes the executable marker, instruments the Wasm source bytes for cooperative signal interruption, and launches it with the built-in `preview1` worker:
+Register the command with `defineProgramPackage` from `@waffle-os/runtime/programs`. Waffle writes the executable marker, instruments the Wasm source bytes for cooperative signal interruption, and launches it with the built-in `preview1` worker:
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
@@ -59,7 +62,10 @@ try {
 }
 ```
 
-With the `@waffle-os/runtime/vite` plugin, no manual worker entry files are needed. For non-Vite bundlers, build `@waffle-os/runtime/workers/fs` and `@waffle-os/runtime/workers/preview1` and pass them via `workers: { fs, preview1 }`.
+Vite's `waffle()` plugin emits the worker entries. For manual builds, supply
+`fs`, `processOwner`, `preview1` and `notification` as shown in
+[Bundlers](bundlers.md). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
+to instrument ahead of time. Pass the receipt as `prepared` with the final bytes.
 
 ## Register a custom adapter or precompiled module
 
@@ -94,7 +100,9 @@ Passing `source` bytes runs Waffle's interrupt rewriter so `SIGINT` and `SIGKILL
 
 ## Bind a socket before launch
 
-A WASI Preview 1 guest has no `connect` import. To give a guest a pre-connected or listening socket on fd 3 (moving the root preopen to fd 4), attach `createPreview1Network` from `@waffle-os/runtime/adapter/host` in a custom adapter built around `@waffle-os/runtime/workers/preview1`. When using a custom executor, do not bind its reserved `hostCallFd`; bootstrap rejects that collision before socket installation.
+Standard Preview 1 has no `connect` import. Programs linked with Waffle's
+`waffle-sockets.o` can instead use [`runtime_net`](../host-abi.md#kernel-posix-sockets-runtime_net)
+to open sockets. The following example uses the standard Preview 1 path. To give a guest a pre-connected or listening socket on fd 3 (moving the root preopen to fd 4), attach `createPreview1Network` from `@waffle-os/runtime/adapter/host` in a custom adapter built around `@waffle-os/runtime/workers/preview1`. When using a custom executor, do not bind its reserved `hostCallFd`; bootstrap rejects that collision before socket installation.
 
 ```ts
 import type { NetConnect } from "@waffle-os/runtime/adapter/net";
@@ -105,7 +113,7 @@ const connect: NetConnect = appConnect;
 
 runtime.registerAdapter("preview1-net", async (context, service) => {
   const network = await createPreview1Network(runtime, {
-    connect,
+    egress: { connect },
     sockets: [{ fd: 3, socket: { connect: { host: "echo.example", port: 4321 } } }],
   });
   return service.launchWorker(context, {

@@ -1,11 +1,22 @@
-# Releasing program families
+# Release program families
 
-Waffle publishes `@waffle-os/runtime` and its `@waffle-os/*` program families on npm. Each family package declares `"@waffle-os/runtime": "*"` in `peerDependencies`, omits `@waffle-os/runtime` from `dependencies` and `optionalDependencies`, and carries an exact integer `waffleHostInterface`.
+Choose the output before building the dependency set.
+
+| Goal | Route |
+| --- | --- |
+| Test an unpublished runtime | [Qualify a local candidate](#qualify-a-local-runtime-candidate) |
+| Publish versioned program assets | [Use packages.waffleos.dev](#publish-to-packageswaffleosdev) with `--asset-origin` |
+| Publish npm archives and corresponding source | [Use an annotated tag](#publish-from-an-annotated-program-tag) and the default GitHub asset origin |
+| Check unchanged program bytes against a new runtime | [Rebind the peer](#peer-rebind) |
+
+Each family declares `"@waffle-os/runtime": "*"` as a peer and records a
+`waffleHostInterface` integer. Qualification checks that integer against the
+runtime. The wildcard only controls package placement.
 
 ## Build the closure
 
 Prepare each family with its own `prepare:package` route first, as in
-[program-package-builds.md](program-package-builds.md). Then run the release command from a clean
+[Program builds](contributor/program-builds.md). Then run the release command from a clean
 checkout.
 
 ```sh
@@ -197,8 +208,8 @@ default closure includes base, Git, GitHub CLI, curl, and Python. The Python rou
 qualifies CPython, then stages the package against the producer receipt's SHA-256 digest. Git is
 GPL-2.0-only, so `allow_copyleft` defaults to `git`.
 
-To qualify and publish all 15 in-repo packages under one tag, set `families` to
-`base,git,gh,curl,python,awk,tar,diffutils,jq,procps` and set `allow_copyleft` to `git,diffutils`.
+To qualify and publish all 16 program packages in this checkout under one tag, set `families` to
+`base,git,git-wasi,gh,curl,python,awk,tar,diffutils,jq,procps` and set `allow_copyleft` to `git,git-wasi,diffutils`.
 Use the same selection when retrying that tag.
 
 Qualification uploads both the staged source closure and the verified npm closure. The optional
@@ -215,7 +226,7 @@ Retries check the saved receipt digest and the bytes of existing GitHub assets.
 ## Final program bytes
 
 Family build routes preserve their original named compiler outputs and producer proofs.
-The [program optimizer](program-optimization.md) transforms private snapshots, then
+The [program optimizer](contributor/program-builds.md#staging-order) transforms private snapshots, then
 runs the original patched-libc or direct-Rust verifier on actual optimized code.
 Only afterward does staging strip names and emit final bytes with a strict
 `<program>-program.json` derivation. Package admission checks that two-step chain,

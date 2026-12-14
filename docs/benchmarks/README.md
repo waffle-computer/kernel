@@ -1,4 +1,46 @@
-# Benchmark data
+# Reproduce the measurements
+
+## Bundle sizes
+
+After [setup](../development.md#set-up), run the following commands at the repository root.
+
+```sh
+bun run size
+bun run size:gpu
+bun run size:network
+```
+
+Bun 1.4.4 produced these gzip byte counts on 2026-12-14 at
+[942817919](https://github.com/waffle-computer/kernel/commit/94281791930d3585dfcbeac00b42370d684cf1c1).
+The scripts under `packages/waffle/tooling/` bundle browser entries separately.
+Split builds count the chunks reachable along the measured import path.
+Rows overlap. Adding them would count shared code more than once.
+
+| Report | Entry or load path | Gzip bytes |
+| --- | --- | ---: |
+| Runtime | WASI core | 34,511 |
+| Runtime | VFS guest adapter | 24,670 |
+| Runtime | OPFS I/O worker | 7,764 |
+| Runtime | Filesystem kernel, single file | 207,541 |
+| Runtime | Split kernel, OPFS page, first root or first guest | 194,849 |
+| Runtime | Persistent filesystem, combined split build | 271,412 |
+| Runtime | Process implementation alone | 157,580 |
+| Runtime | Runtime entry through first spawn | 261,948 |
+| Runtime | Runtime entry through first thread spawn | 266,289 |
+| Runtime | Workspace entry before opening a volume | 26,403 |
+| Runtime | Preview service worker | 1,541 |
+| GPU | Display owner | 9,086 |
+| GPU | Split display service before replay | 12,467 |
+| GPU | Guest bridge | 6,784 |
+| GPU | Single-file service including replay | 50,294 |
+| Network | Translated browser chunk | 39,314 |
+| Network | ArrayBuffer loader | 864 |
+| Network | Standalone Wasm | 27,634 |
+| Network | Wasm loader | 795 |
+
+The standalone network module and the translated browser chunk are alternative
+builds of the Rust code. None of these figures measures a full application,
+a program download, startup latency or memory use.
 
 ## VFS benchmark
 

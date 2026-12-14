@@ -1,37 +1,21 @@
 # Processes and IPC
 
-Waffle runs every guest program in its own worker with a real PID, job ID, inherited descriptor table, working directory, and signal state. The page owns one process supervisor that loads lazily on the first spawn.
+Use `run()` for collected output and `spawn()` for a live command. The page
+owns the supervisor. A Preview 1 command executes in a guest worker, while a
+trusted host command runs on the page.
 
 ## Running commands from the page
 
-For ordinary application code, call `runtime.run()` or `runtime.spawn()` on the runtime:
+With [base installed](getting-started.md), pass input as bytes and inspect the
+exit before using the output.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
-
-const runtime = createRuntime({ programs: { onDemand: [base] } });
-
-// Run to completion and collect stdout/stderr
-const { exit, stdout, stderr } = await runtime.run("/usr/bin/wc", ["-l"], {
+const { exit, stdout } = await runtime.run("/usr/bin/wc", ["-l"], {
   stdin: new TextEncoder().encode("one\ntwo\nthree\n"),
-  deadlineMs: 5_000,
 });
-
-// Or keep a handle for streaming output and signals
-await runtime.filesystem.mkdirp("/workspace");
-await runtime.filesystem.writeFile("/workspace/notes.txt", "TODO: add tests\n");
-
-const cmd = runtime.spawn("/usr/bin/rg", ["TODO", "/workspace"], {
-  stdout: {
-    limitBytes: 0,
-    onChunk(chunk) {
-      console.log(new TextDecoder().decode(chunk));
-    },
-  },
-});
-await cmd.signal(2); // SIGINT
-const result = await cmd.result;
+if (exit?.kind === "exited" && exit.code === 0 && !stdout.truncated) {
+  console.log(new TextDecoder().decode(stdout.bytes).trim());
+}
 ```
 
 See [Run an installed Wasm command](guides/run-an-installed-command.md) for stdin streams, `programs: "guest"` (compiled modules), `onLeaderExit: "stop"`, and terminal mode (`terminal: true`).
@@ -42,8 +26,46 @@ The process directory holds up to 1,024 simultaneously enrolled entries by defau
 
 - **Reservation before launch.** A parent process reserves a child PID, snapshots `argv`, `env`, `cwd`, and inherited file descriptors synchronously, then lets the page-side broker launch the child worker asynchronously.
 - **Jobs and process groups.** Processes belong to a job. Shells (such as Bash Web) use jobs to deliver foreground interrupts (`SIGINT`) and wait on entire pipelines cleanly.
-- **Outcome tracking.** Every process terminates with a typed outcome: `exited` (code 0 to 255), `signaled` (signal number and wait status), or `start-failed` (`ENOENT`, `EACCES`, `ENOEXEC`, `EIO`, `ENOMEM`).
-- **Process observation.** Enabling `observeOperations: true` on `createRuntime()` captures bounded post-entry operation diagnostics, and `(await runtime.processes()).startStates()` inspects stuck launches. See [Process observation](process-observation.md) and [Process identity](process-context.md).
+- **Outcome tracking.** Every process terminates with a typed outcome: `exited` (code 0 to 255), `signaled` (signal number and wait status), or `start-failed` (`ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES`, `ENOEXEC`, `EIO`, `EAGAIN`, `ENOMEM`).
+- **Process observation.** Enabling `observeOperations: true` on `createRuntime()` captures bounded post-entry operation diagnostics, and `(await runtime.processes()).startStates()` inspects stuck launches. See [Process observation](process-observation.md) and [Process identity](#process-identity).
+
+## Process identity
+
+`createRuntime({ hostIdentity })` snapshots the embedder's `uid`, `euid` and
+`hostname`. Supply both integer IDs in the range 0 through 4294967294 and a
+nonempty hostname without ASCII whitespace or control characters. The default
+is `null`. This metadata does not change [file permissions](permissions.md).
+
+A launcher's `identity` describes the admitted execution row, its actual parent
+and the runtime host. `processIdentity` is the logical PID and parent PID.
+A child receives a new logical PID with the caller's logical PID as parent.
+A `processKind: "thread"` member copies the caller's logical pair. A root has
+parent 0. These IDs stay fixed after a parent exits.
+
+Worker bootstrap reads the admitted transport. Without it both identities are
+null. An externally launched root must carry the page's host identity alongside
+its transport. Broker launches inherit the page snapshot. The
+`@waffle-os/runtime/adapter/host` entry exports `createProcessIdentity`.
+
+## Page-thread command contexts
+
+`HostCommandContext` is distinct from `ProcessContext`. It contains no `WebAssembly.Module` and no adapter key. Its request and process-query rows contain copied metadata, never descriptors, environment from other processes, shared process controls, or a supervisor. Queries contain only live admitted processes under the command's captured root. The runner calls the normal executable-entry boundary and uses the existing signal and exit paths.
+
+The runner owns its task and asynchronous stdio until physical cleanup completes. Logical exit revokes capabilities and aborts the callback's signal. A page callback may still be running after that point. Package removal and runtime disposal retain the callback and admitted I/O instead of treating logical exit as proof of physical stop.
+
+## Wait for a child
+
+| `waitpid` selector | Eligible children |
+| --- | --- |
+| Positive PID | That child |
+| `-1` | Any child |
+| `0` | Children in the caller's group |
+| Less than `-1` | Children in group `-pid` |
+
+`waitid` selects `P_PID`, `P_ALL` or `P_PGID`. Request exits with `WEXITED`,
+stops with `WSTOPPED` and resumes with `WCONTINUED`. `WNOHANG` returns
+without blocking. `WNOWAIT` leaves the event available for a consuming wait.
+See [libc process calls](wasi-libc.md#process-calls).
 
 ## Process groups
 
@@ -60,7 +82,11 @@ A member spawned with `processKind: "thread"` uses separate memory. Only the lea
 
 Waffle supports Linux signal numbers 1 to 31 and 34 to 64, including job-control stop and continue (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`, `SIGCONT`, `waitpid` with `WUNTRACED`/`WCONTINUED`, `VSUSP` (`^Z`), background controlling-TTY enforcement, and orphaned-group `SIGHUP`+`SIGCONT`).
 
-Because browsers cannot preempt a synchronous WebAssembly loop from outside the worker, Waffle solves interruption in two layers:
+Use `alarm` or `setitimer` for interval timers, `timer_create` and `timer_settime`
+for POSIX timers, and `clock_nanosleep` for interruptible sleeps.
+
+A synchronous Wasm loop can keep the worker event loop busy. Waffle handles
+interrupts during execution and during teardown.
 
 1. **Binary interrupt rewriting.** Interruptible programs check a shared signal word at loops and call boundaries (including through standard Wasm SIMD instructions), so sending `SIGINT` or `SIGKILL` stops CPU-bound code promptly. Waffle's program packages, including everything in `@waffle-os/base`, ship prepared: their build adds the checks with `wafflify process`, and the loader checks their [receipt](host-abi.md#prepared-programs) instead of rewriting them. For programs registered from unprepared Wasm source bytes, Waffle adds the same checks itself when it loads them.
 2. **Two-step fenced kills.** `kill()` immediately sets the process outcome, revokes its descriptors, and fences filesystem operations. Waffle calls `Worker.terminate()` only after the filesystem worker confirms the guest holds no shared-memory lock. Precompiled modules registered with `cooperative: true` skip rewriting and must poll or block on host calls.
@@ -70,15 +96,27 @@ Because browsers cannot preempt a synchronous WebAssembly loop from outside the 
 - **Pipes:** Each pipe is a 64 KiB shared-memory ring buffer supporting up to 16 writers and 16 readers by default. Writes that complete before another write starts are strictly ordered across processes. Nonblocking flags (`FDFLAG_NONBLOCK`), `poll_oneoff` readiness, and `EPIPE`/`SIGPIPE` follow POSIX rules.
 - **Unix-domain sockets:** Guests in the same runtime can listen on and connect to pathname stream sockets (real VFS nodes like `/tmp/app.sock`) and Linux abstract names (`\0worker.sock`). Bytes travel over the same in-memory stream rings as loopback TCP. See [Unix-domain stream sockets](unix-sockets.md).
 
+Pipe descriptors created by `runtime_proc.pipe` carry `FD_FDSTAT_SET_FLAGS`.
+Use `fcntl(F_SETFL)` to change `O_NONBLOCK`. `pipe2` accepts `O_CLOEXEC` at
+creation and rejects `O_NONBLOCK`. A Unix stream can also carry regular files
+and pipe ends via `SCM_RIGHTS`.
+
 ## Guest PTYs and host terminals
 
 Waffle provides one process-owner `TtyController` and POSIX line discipline per runtime root (`proc/tty/`), exposed to guests through `/dev/ptmx`, `/dev/pts/N`, `/dev/tty`, and standard `<termios.h>` / `ioctl` calls (`tcgetattr`, `tcsetattr`, `TIOCGWINSZ`, `TIOCSWINSZ`, `tcsetpgrp`).
 
 Host applications open an interactive PTY master with `const tty = runtime.openTerminal({ cols, rows })` and attach commands via `runtime.spawn(exe, args, { terminal: tty })`. Each spawned command starts as a new session leader with `tty` as its controlling terminal and foreground process group. Host `tty.write()`, `tty.writable()`, pull-based `tty.output`, `tty.resize()`, and `tty.close()` provide bidirectional backpressure and `SIGWINCH`/`SIGHUP` delivery directly through the process owner.
 
+Keep the unwritten suffix after a short write and wait for `tty.writable()`
+before retrying. Close the master when the session ends. `terminal: true`
+selects terminal-style stdio without giving the page a PTY master.
+To share access across realms, grant a terminal capability through
+`createViewPort`. The connected `RuntimeView` exposes the granted terminals
+and releases its connection with `disconnect()`.
+
 ## WASI threads, shared-memory groups, and dynamic linking
 
-- **WASI threads:** Waffle implements a bounded `wasi_threads` host (thread spawn, join, TLS, shared progress, and aggregate stop over one declared backing). All nine thread conformance cases pass on Chromium, Firefox, WebKit, desktop Safari 26.4, and iPhone Simulator Safari 26.5.
+- **WASI threads:** Waffle implements a bounded `wasi_threads` host (thread spawn, join, TLS, shared progress, and aggregate stop over one declared backing). A pthread uses `wasi.thread-spawn` and shares linear memory. The runtime supervises Wasm atomic waits so a signal can interrupt a blocked thread.
 - Any WASI thread can [replace the process with `exec`](host-abi.md#process-image-replacement). The new program keeps the PID and starts with a single main thread. Threaded commands cannot call `fork()`, even before they start a second thread.
 - **Shared-memory groups:** Multiple position-independent (PIE) guest processes can share one `shared: true` `WebAssembly.Memory`, keeping independent stacks, statics, heaps, and descriptors while communicating via native `memory.atomic.wait32` / `notify`. See [Memory groups](memory-groups.md).
 - **Dynamic linking:** Optional `prepareLinkPlan` and `linkedWorkerHooks` (from `@waffle-os/runtime/adapter/host`) link a shared core with explicit PIC libraries on demand. See [Dynamic linking](linking.md).
@@ -88,3 +126,9 @@ Host applications open an interactive PTY master with `const tty = runtime.openT
 To use `fork()` in a single-threaded Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and register the output bytes and receipt together with `installPrograms()`. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
 
 The parent and child resume at the same call site with separate copies of linear memory. The parent receives the child PID and the child receives zero. If the child will immediately run another executable, `posix_spawn()` avoids copying the parent's memory.
+
+The [fork-to-exec profile](host-abi.md#fork-phase-1) uses `fork_begin`,
+`fork_restore` and `fork_exit` for a constrained child path, as in
+`@waffle-os/git-wasi`. Choose continuation fork when both sides need to keep
+running the calling program. It requires private memory and excludes threaded
+commands, memory groups and graphics launches.

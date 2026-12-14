@@ -1,81 +1,52 @@
 # How Waffle works
 
-Waffle is an operating-system kernel built directly for WebAssembly programs running in a browser tab. One page owns the kernel; every guest process borrows its services.
+A page creates one runtime. Two commands started by that page can open the same
+file, exchange data through a pipe and reach the same loopback server. Closing a
+command releases its descriptors. The filesystem stays open for the next command.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/waffle-overview.dark.svg">
-  <img alt="The page owns a filesystem worker, a process supervisor, and a loopback network. Guest workers borrow the filesystem and process services, talk through shared-memory pipes and Unix sockets, and reach the network through shared rings. The filesystem uses memory or OPFS." src="assets/waffle-overview.light.svg">
+  <img alt="The page owns a filesystem worker, a process owner, and a loopback network. Guest workers borrow the filesystem and process services, talk through shared-memory pipes and Unix sockets, and reach the network through shared rings. The filesystem uses memory or OPFS." src="assets/waffle-overview.light.svg">
 </picture>
 
-Arrows from the page mean "owns and disposes." Arrows from guests mean "borrows."
+## Follow a command
 
-## Native WebAssembly instead of CPU emulation
+1. The page installs a command under a path such as `/usr/bin/grep`. With
+   `onDemand`, Waffle can publish the name before it downloads the executable.
+2. At launch, the process service reserves a PID and records the arguments,
+   environment, working directory and inherited descriptors. The process owner
+   manages the process table. A guest worker runs the WebAssembly module.
+3. The browser's WebAssembly engine executes the instructions directly. A guest
+   call such as `read` enters the host adapter, which sends the request to the
+   filesystem kernel over shared memory. The guest can block there while the
+   page continues to handle input.
+4. `run()` returns the exit result and captured output. Use `spawn()` when you
+   need a handle to stream data or signal the process before it exits.
 
-Browser OS projects typically make one of two compromises. Whole-machine emulators (v86, QEMU) emulate a full x86 or ARM machine, which makes syscalls and compute slow. Linux-in-Wasm kernels compile Linux itself to WebAssembly and emulate an ARM64 CPU on top, giving real Linux syscalls while downloading ~10 MB for the browser boot (kernel plus Alpine image) and running user programs through an emulator or JIT.
+Waffle accepts executable Wasm files as well as registered commands. It checks
+a prepared program against its receipt. For files, the page can supply trusted
+`preparedReceipts` keyed by output digest, so a copy can run under a new name.
+Ordinary unprepared bytes go through admission and interrupt instrumentation.
+See [program loading](guides/configure-program-loading.md).
 
-Waffle builds the kernel directly for WebAssembly userland:
+## Share resources deliberately
 
-- **Zero CPU emulation.** Every program runs straight on the browser's WebAssembly compiler (V8, SpiderMonkey, JavaScriptCore).
-- **Small, pay-for-use footprint.** The WASI core is 18,631 bytes gzipped (measured 2026-12-02). The process supervisor, Rust network module, display bridge, and individual userland commands load only when first used.
-- **No JSPI requirement today.** Guest workers block synchronously in `Atomics.wait` on shared memory while the page or filesystem worker serves their call, so unmodified WASI Preview 1 binaries work in Chrome, Firefox, and Safari (including iOS) today.
+The guest sees its own descriptor table. A child can inherit an open file
+description, including its offset. It cannot dispose the page's filesystem.
+For code in another realm, pass a port from `runtime.createViewPort(grants)`
+and connect it with `connectRuntimeView(port)`. Choose the grants for that view.
 
-Programs target `wasm32-wasip1`. Single-threaded commands prepared by Wafflify can [call `fork()`](processes.md#fork-via-wafflify) to resume in two processes with separate copies of linear memory.
+The [filesystem](vfs.md) starts in memory unless you select a persistent root.
+[Loopback listeners](network.md) belong to this runtime. A second browser tab
+cannot reach one by opening the same port on the device.
 
-## One runtime per page
+## Stop a command or end a session
 
-`createRuntime()` returns the single runtime a page may own. A second call while the first is live throws `A live page runtime already owns this page`. A shell, language runtime, or utility never creates a second runtime; it receives and borrows the page's runtime.
+On a forced stop, Waffle records the outcome and fences access to resources.
+It waits for filesystem operations to reach a safe point before terminating
+the worker. This is why an [observed exit](process-observation.md) can precede
+memory release. Await `runtime.dispose()` at the end of the session, including
+when a command fails.
 
-This rule guarantees one filesystem tree, one PID table, one signal space, and one virtual loopback network. Disposal follows the same boundary: `runtime.dispose()` first fences admitted filesystem work, stops guest consumers once critical sections are quiet, runs registered `onDispose` hooks, closes owned services, and releases the page guard. Borrowed capabilities exclude `dispose`, so no guest can tear down the page's runtime.
-
-## Services the runtime owns
-
-**Filesystem service.** A kernel worker owns the VFS engine and mounted drivers. The default root uses tmpfs; persistent roots use diskfs backed by OPFS. Guest calls use shared-memory lanes, while page calls use an asynchronous worker client. See [Filesystem storage](vfs.md).
-
-**Process supervisor.** Tracks PIDs, process groups, jobs, signals, exit outcomes, and the executable registry mapping absolute paths (such as `/usr/bin/rg`) to compiled Wasm modules, scripts, or host commands. Each guest process runs in its own worker. The supervisor loads lazily on the first spawn. See [Processes and IPC](processes.md).
-
-**Pipes, Unix sockets, and PTYs.** Pipes are 64 KiB shared-memory rings with per-producer ordering. `AF_UNIX` stream sockets (both pathname and Linux abstract names) and guest master/slave PTYs share the same shared-memory wake model.
-
-**Loopback network and previews.** `await runtime.network()` lazily loads a compact Rust `wasm32-unknown-unknown` TCP/IP module. Processes bind and connect on `127.0.0.1` inside the tab, and `@waffle-os/runtime/preview` routes browser HTTP requests straight to guest dev servers. Outbound internet access happens only when the host explicitly injects a connector such as `@waffle-os/relay`. See [Networking](network.md).
-
-**Cooperative interruption.** WebAssembly has no host preemption for tight loops. When a program loads from Wasm source bytes, Waffle's binary rewriter inserts signal checkpoints (including across Wasm SIMD instructions) so `SIGINT` and `SIGKILL` stop CPU-bound code cleanly. Bytes the page registers as prepared were instrumented at build time, so the rewriter doesn't run on them; their receipt pins the bytes, and that they carry the checkpoints is the page's claim. Precompiled modules skip rewriting and must declare `cooperative: true`.
-
-**Display and GPU bridge.** `await runtime.display()` lazily opens display surface ownership and a WebGPU command stream bridge for graphical guests.
-
-## The life of a spawn
-
-Spawning splits into a synchronous reservation and an asynchronous launch. The synchronous half lets a blocked guest obtain a child PID immediately without deadlocking on the page event loop.
-
-```mermaid
-flowchart LR
-  spawn["spawn request"] -->|reserves| pid["pid and descriptor bindings"]
-  pid -->|reports| admission["admission: received, queued, reserved, bound, starting"]
-  admission -->|resolves| program["registered program at canonical path"]
-  program -->|calls| adapter["adapter launcher"]
-  adapter -->|starts| worker["worker with Wasi and fds"]
-  worker -->|posts| outcome["exited, signaled, or start-failed"]
-```
-
-Reservation snapshots `argv`, `env`, `cwd`, and inherited file descriptors so the parent can close its copies right away. Admission walks the live VFS tree to the executable path (returning `ENOENT` for a missing file or `EACCES` for a directory or unregistered file) and invokes the matching adapter. The built-in `preview1` worker runs ordinary WASI commands and propagates interactive terminal context to children; language runtimes such as Bash Web or Bun register their own adapters on the same supervisor.
-
-## Why kills take two steps
-
-Killing a process first records its terminal outcome and revokes its descriptors. The broker joins the Worker's filesystem and terminal sections and gives any in-flight pipe slot reservation time to finish before calling `Worker.terminate()`. After native termination returns, the broker quarantines any unfinished reservation owned by that image.
-
-Terminating a Worker mid-lock could strand a shared-memory lock and block other processes. Interrupting slot reclaim could leave a writer waiting for a reader that will never appear. If a Worker dies unexpectedly inside pipe I/O, Waffle can quarantine its slot to protect neighboring readers and writers.
-
-## Why guests block on `Atomics.wait`
-
-A WASI call like `fd_read` returns a value synchronously to WebAssembly code that cannot `await` a JavaScript promise. Because guest code runs in a dedicated worker, Waffle parks the worker with `Atomics.wait` on shared control memory until the filesystem worker, peer process, or page event loop writes the answer and calls `Atomics.notify`.
-
-This placement rule applies to every service: any thread that serves a blocked guest must stay non-blocking. The page main thread never executes guest Wasm, and network helpers never share a thread with the guest they serve. On Firefox, where creating a `MessageChannel` inside a blocked worker can deadlock, spawning guests create only a lightweight identity and let the page attach the channel.
-
-## Private process authority
-
-In a worker running JavaScript alongside Wasm (such as a custom JS adapter), guest code shares the realm after startup and could tamper with global prototypes or iterator hooks. Waffle captures native intrinsics before guest code runs and never passes a process directory, pipe buffer, or descriptor table through a guest-mutable builtin. See [Private process authority](private-authority.md). Waffle has not undergone a formal external security audit; treat it as pre-1.0 software when running untrusted code.
-
-## Where to go next
-
-- [Processes and IPC](processes.md): signals, pipes, `AF_UNIX`, PTYs, threads, and memory groups.
-- [Architecture and package map](architecture.md): public entry points and subsystem internals.
-- [Host ABI](host-abi.md): exact guest imports and wire layouts.
-- [Decisions](README.md#decisions): ADRs recording why each boundary is shaped this way.
+See the [architecture](architecture.md) for module boundaries and the
+[editable diagram](assets/waffle-overview.excalidraw) for the layout above.

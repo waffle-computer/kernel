@@ -1,4 +1,24 @@
-# Program size optimization
+# Build programs for Waffle
+
+Use the upstream program recipe for compiler inputs. This page covers the steps between compiler output and
+[release](../program-release.md). For a local build, use the family directories
+present in this checkout. The [catalog](../programs.md) distinguishes Wasm
+programs, scripts and host commands.
+
+From the repository root, list the selected packages in dependency order.
+
+```sh
+bun scripts/program-release.ts --list --families base,git-wasi,python
+```
+
+Run `bun run --cwd packages/<family> prepare:package` for each selected
+family with the inputs its recipe requires. Base combines coreutils,
+findutils, grep, ripgrep and sed. It contributes no guest bytes of its own.
+The `git-wasi` route builds C sources, while `git` produces JavaScript bundles.
+Python staging takes `--receipt-sha256 HEX QUALIFIED_ARTIFACT` and verifies
+the interpreter and archived library together.
+
+## Optimize a private copy
 
 Program release routes use size-focused compiler profiles and pinned Binaryen 133.
 Rust uses `opt-level="z"`, fat LTO, aborting panics and one codegen unit. Sed owns
@@ -25,7 +45,7 @@ The optimizer strips DWARF but emits names until verification completes. It does
 not use fast-math, a closed-world assumption or disabled validation. Relocatable
 objects are rejected rather than carrying stale relocation offsets into changed
 code. Do not optimize dynamic payload modules without their own qualification.
-Git's program is already-minified JavaScript. Base has no binary of its own.
+The `git` script bundle is already minified. Base has no binary of its own.
 
 ## Tool and receipts
 
@@ -91,3 +111,69 @@ binds that original receipt and interpreter identity to both transformation step
 and the final interpreter. Payloads, notices and licenses keep their original
 identities. This does not qualify new Python compiler flags against an old
 producer.
+
+## English program catalogs
+
+Waffle's uutils-based program producer embeds the selected utility's English Fluent
+catalog, the common English help catalog, and the common English error catalog.
+It does not embed other utilities' catalogs or French catalogs. Unsupported language
+requests use uucore's existing English fallback. Unicode collation, normalization,
+timezone records, and program argument handling are unchanged.
+
+`tools/program-locales/sources.json` pins the admitted uucore sources,
+build scripts and English catalog hashes. The compiler wrapper changes
+catalog discovery only for those inputs. It leaves Cargo caches untouched
+and rejects unknown sources. Keep `selection.json` and `generated.json`
+with the producer evidence. Check regenerated keys, English help, errors,
+output bytes and exit status against the same sources and toolchain.
+
+```sh
+bun test tools/program-locales/*.test.ts
+```
+
+## Check the archive
+
+The shared `tools/program-package.ts` checks `package-artifacts.json` before packing.
+Every declared guest, bundle and notice must exist and contain bytes. Python admission verifies
+`python-stdlib.tgz` against the producer receipt and regenerates `python-stdlib.ts`
+for byte comparison. Both admission and tarball readback reject loose library files. Base admission checks all five family
+closures. Packing consumes prepared output and never builds or fetches it. The shared
+pack command also reads each required asset back from the actual tarball and rejects
+files dropped by an ignore rule or the package's `files` list.
+
+Every WASI guest links wasi-libc. An archive that contains any `.wasm` file, listed in
+`package-artifacts.json` or not, must carry the pinned wasi-libc license texts in
+`tools/licenses/wasi-libc/` verbatim in a packed notice file, and the pack command refuses it
+otherwise. Families append `wasiLibcNotices()` from
+`tools/program-notices.ts` to their notices. Python stages it as `assets/wasi-libc.NOTICES.txt`
+beside the producer's own notices.
+
+## Verify the actual runtime and packed consumer
+
+After preparing the families once and running `bun run prepare:package` for the runtime:
+
+```sh
+bun run programs:check
+bun run programs:integration
+bun run programs:packed
+bun run programs:browser
+```
+
+These commands reuse the produced guests. Integration checks the public base/family
+exports on one caller-owned runtime. It checks lazy loading, alias sharing,
+every family, descriptor forwarding, closed stdout and interruption. The browser
+command bundles only the runtime's existing generic workers
+and owns its loopback server, headless browser and bundle cleanup.
+
+The packed command installs the actual tarballs in a disposable consumer outside the
+workspace. It uses task-local file dependencies and overrides for all seven packages,
+then verifies module and guest paths stay inside that installation before running the
+same acceptance cases. It removes the consumer after the runtime stops. The consumer goes under the system
+temporary directory; set `PROGRAM_CONSUMER_SCRATCH` to put it elsewhere.
+
+The packed Coreutils browser profile verifies one
+binary pipeline, explicit disk checkpointing through the browser, and repeated
+Worker retirement using only the installed Coreutils and runtime archives.
+
+Local overrides verify the packed files. [Release qualification](../program-release.md)
+also checks published dependency names and URLs.

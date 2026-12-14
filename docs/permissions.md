@@ -1,9 +1,40 @@
-# Inode mode and effective access
+# File ownership and permissions
 
-The VFS kernel checks inode permissions during filesystem operations. WASI guests can query permissions and update inode modes using the `runtime_fs` imports described in [Host ABI](host-abi.md#inode-permission-query). The implementation lives in `packages/waffle/vfs/permissions.ts` and the WASI adapter.
+The filesystem records a numeric UID, GID and mode on each inode. A root-owned
+device can report UID 0 even when the process calling `stat` runs as UID 1000.
+The [extended stat calls](host-abi.md#libc-profile-imports) return the inode's IDs.
 
 ## Guest identity
 
-Every guest runs as one virtual principal: uid and gid 1000. Waffle's shared libc reports that principal from `getuid`, `geteuid`, `getgid` and `getegid`. `getpwuid(1000)` and `getpwnam("user")` return the entry `user:x:1000:1000::$HOME:/bin/sh`, with home `/` when `HOME` is unset or relative; other names and ids return `NULL`. Setting ids is unsupported. `st_uid` and `st_gid` report each inode's own owner from the [extended filestat](host-abi.md#libc-profile-imports), so a root-owned device node reports 0.
+Waffle libc reports UID and GID 1000 for the guest, including effective IDs.
+`getpwuid(1000)` and `getpwnam("user")` return the user entry with an absolute
+`HOME` or `/` as its home directory. Guests cannot switch identities.
+[Host identity](processes.md#process-identity) supplies adapter metadata and
+does not change filesystem access.
 
-New files and directories take the mode their creator asked for, less the process umask, in the same operation. The filesystem kernel keeps one live umask per process, which starts at `022` and passes to each spawned child. See [Libc profile imports](host-abi.md#libc-profile-imports).
+## How the kernel checks access
+
+1. A read-only mount or inode rejects writes with `EROFS`. A `noexec` mount
+   rejects execution of non-directories. A `nodev` mount blocks device access.
+2. The kernel selects owner bits for a matching UID, group bits for a matching
+   primary or supplementary GID and other bits otherwise. The selected bits
+   must allow every requested operation or access fails with `EACCES`.
+3. UID 0 bypasses the ordinary mode check but still needs an execute bit to
+   execute a non-directory. Mount restrictions still apply.
+
+A sticky directory such as `/tmp` restricts removal to the entry owner, the
+directory owner or root. Other callers get `EPERM`.
+
+## Create and change files
+
+The kernel applies the process umask at creation. Children inherit the mask,
+which starts at `022`. A request for `0666` therefore creates a file with mode
+`0644`. Symlinks use `0777`. In a setgid directory, new entries inherit its GID
+and subdirectories inherit the setgid bit.
+
+Only the owner or root can change the mode. Guest mode setters accept
+`0777` for files and `01777` for directories. They reject setuid and setgid
+with `ENOTSUP`. For non-root callers the underlying kernel
+clears setuid and clears setgid if the caller does not belong to the inode's
+group. See [permission queries](host-abi.md#inode-permission-query) and
+[mode changes](host-abi.md#inode-mode-mutation).
