@@ -43,7 +43,7 @@ const event = {
 } as const
 const globals = { compositor: "wl_compositor", shell: "xdg_wm_base", shm: "wl_shm" } as const
 
-async function roundtrip(peer: Peer) {
+export async function roundtrip(peer: Peer) {
   const [callback] = await peer.expect(display, request.sync)
   await peer.send(
     message(callback, event.done, serial),

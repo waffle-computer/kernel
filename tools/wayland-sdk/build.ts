@@ -4,34 +4,43 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import {
   functionNames,
+  PROGRAM_MAX_MEMORY_BYTES,
   VerificationMode,
   verifyWasiGuest,
   wasiBuildConfiguration,
   wasiSysrootCommand,
 } from "../program-build-tools.ts"
 import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
-import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
+import {
+  DEFAULT_WASI_TARGET,
+  WASI_TARGETS,
+  WASI_THREADS_TARGET,
+  type WasiTarget,
+} from "../wasi-libc-install.ts"
 import { headers, output, prepareSources, root, wayland, weston, xkbcommon } from "./sources.ts"
 import { library, writePackages } from "./pkg-config.ts"
 
 export const command = {
   callbacks: "callbacks",
   keyboard: "keyboard",
+  roundtrip: "roundtrip",
   cursor: "cursor",
   weston: "weston-simple-shm",
 } as const
+export type Command = (typeof command)[keyof typeof command]
 const memoryPages = THREAD_MAX_MEMORY_PAGES
 const wasmPageBytes = 65_536
-const guestMemory =
+const sharedMemory =
   "-Wl,--import-memory,--export-memory,--shared-memory,--max-memory=" + memoryPages * wasmPageBytes
-const clientImports = [
-  "runtime_net.sendmsg",
-  "runtime_net.recvmsg",
+const clientImports = ["runtime_net.sendmsg", "runtime_net.recvmsg"]
+const bufferImports = clientImports.concat(
   "runtime_fs.memfd_create",
   "runtime_fs.mmap_shared_attach",
   "runtime_fs.mmap_shared_detach",
-]
+)
 const here = import.meta.dir
+const waylandIncludes = ["-I" + join(here, "ffi"), "-I" + join(here, "build-include")]
+const privateHeaders = waylandIncludes.concat("-I" + join(wayland, "src"))
 const client = ["wayland-util.c", "wayland-os.c", "connection.c", "wayland-client.c"]
   .map((name) => join(wayland, "src", name))
   .concat(join(output, "wayland-protocol.c"))
@@ -47,23 +56,23 @@ function toolchain(target: WasiTarget) {
 }
 type Toolchain = ReturnType<typeof toolchain>
 
-function verify(path: string, name: string, cfg: Toolchain) {
-  const { target, sdk } = cfg
-  const display = name === command.cursor || name === command.weston
+function verify(path: string, name: Command, sdk: string, target: WasiTarget) {
+  const needsBuffer = name === command.cursor || name === command.weston
+  const requiredImports = name === command.roundtrip ? clientImports : []
+  const shared = needsBuffer && target === DEFAULT_WASI_TARGET
   verifyWasiGuest(path, {
     sdk,
     target,
     profile: VerificationMode.Shared,
-    requiredImports: display ? clientImports : [],
-    ...(target === WASI_THREADS_TARGET
-      ? { threadMaximumPages: memoryPages }
-      : { sharedMemory: true, sharedMemoryMaximumPages: memoryPages }),
+    requiredImports: needsBuffer ? bufferImports : requiredImports,
+    threadMaximumPages: target === WASI_THREADS_TARGET ? memoryPages : undefined,
+    sharedMemoryMaximumPages: shared ? memoryPages : undefined,
   })
   const bytes = readFileSync(path)
   const module = new WebAssembly.Module(bytes)
   const names = functionNames(module)
   if (name !== command.keyboard) assert.ok(names.has("ffi_call"))
-  if (display) assert.ok(names.has("ppoll"))
+  if (needsBuffer) assert.ok(names.has("ppoll"))
   assert.ok(WebAssembly.Module.exports(module).every((entry) => entry.kind !== "table"))
   // The epoll initializer is a data symbol, absent from the function name section.
   assert.doesNotMatch(readFileSync(path + ".map", "utf8"), /wl_epoll_create1|\bepoll_create1?\b/)
@@ -72,25 +81,18 @@ function verify(path: string, name: string, cfg: Toolchain) {
   return bytes
 }
 
-function buildTarget(
-  cfg: Toolchain,
-  shared: Toolchain,
-  sources: Awaited<ReturnType<typeof prepareSources>>,
-) {
+function buildTarget(cfg: Toolchain, sources: Awaited<ReturnType<typeof prepareSources>>) {
   const dir = join(output, cfg.target)
   mkdirSync(dir, { recursive: true })
+  const targetFlags = ["--target=" + cfg.target, "--sysroot=" + cfg.sysroot]
   const flags = cfg.cFlags.concat(
-    "--target=" + cfg.target,
-    "--sysroot=" + cfg.sysroot,
+    targetFlags,
     "-O2",
     "-D_WASI_EMULATED_MMAN",
-    "-matomics",
-    "-mbulk-memory",
     "-ffunction-sections",
     "-fdata-sections",
     "-I" + headers,
   )
-  const waylandIncludes = ["-I" + join(here, "ffi"), "-I" + join(here, "build-include")]
   const keyboardIncludes = [
     "-std=c11",
     "-I" + join(here, "xkbcommon"),
@@ -118,63 +120,70 @@ function buildTarget(
 
   const libs = writePackages(cfg.target, sources.version, sources.keyboard.version)
 
-  // Like libc-mmap-shared, both links need atomics-enabled libc and process objects.
-  // Only the pthread command roots the thread-spawn import and wasi_thread_start.
-  const linkFlags =
-    cfg.target === WASI_THREADS_TARGET
-      ? shared.cLinkFlags
-      : [shared.processObject, shared.socketsObject, "--no-wasm-opt"]
-  function link(name: string, inputs: readonly string[], libraries: readonly string[]) {
-    const path = join(dir, name + ".wasm")
-    const args = [
-      "--target=" + shared.target,
-      "--sysroot=" + shared.sysroot,
-      "-matomics",
-      "-mbulk-memory",
-    ]
+  function link(
+    name: Command,
+    inputs: readonly string[],
+    libraries: readonly string[],
+    target = cfg.target,
+  ) {
+    const path = join(output, target, name + ".wasm")
+    // Writable MAP_SHARED needs the threads sysroot even without a pthread entry point.
+    const linkFlags =
+      target === cfg.target
+        ? cfg.cLinkFlags
+        : [cfg.processObject, cfg.socketsObject, "--no-wasm-opt"]
+    const memory =
+      cfg.target === WASI_THREADS_TARGET
+        ? sharedMemory
+        : "-Wl,--max-memory=" + PROGRAM_MAX_MEMORY_BYTES
     execFileSync(
-      shared.linker,
-      args.concat(
+      cfg.linker,
+      targetFlags.concat(
         inputs,
         libraries,
         "-lwasi-emulated-mman",
         linkFlags,
-        guestMemory,
+        memory,
         "-Wl,--gc-sections,-Map=" + path + ".map",
         "-o",
         path,
       ),
       { stdio: "inherit" },
     )
-    return verify(path, name, cfg)
+    return verify(path, name, cfg.sdk, target)
   }
   const keyboard = link(command.keyboard, [compile(join(here, "xkbcommon/test.c"))], libs.keyboard)
-  const privateHeaders = waylandIncludes.concat("-I" + join(wayland, "src"))
   const callbacks = link(
     command.callbacks,
     [compile(join(here, "ffi/test.c"), privateHeaders)],
     [ffi],
   )
-  const theme = link(command.cursor, [compile(join(here, "cursor.c"), privateHeaders)], libs.cursor)
-  const includes = waylandIncludes.concat("-I" + weston, "-I" + join(weston, "include"))
-  const shm = link(
-    command.weston,
-    [
-      compile(join(weston, "clients/simple-shm.c"), includes),
-      compile(join(weston, "shared/os-compatibility.c"), includes),
-      compile(join(output, "xdg-shell-client-protocol.c")),
-    ],
-    libs.client,
+  const roundtrip = link(
+    command.roundtrip,
+    [compile(join(here, "roundtrip.c"))],
+    libs.cursor.concat(libs.keyboard),
   )
-  return { callbacks, theme, shm, keyboard }
+  const guests = { callbacks, keyboard, roundtrip }
+  return { guests, compile, link, libs }
 }
 
 export async function build() {
   const sources = await prepareSources()
-  const shared = toolchain(WASI_THREADS_TARGET)
-  return WASI_TARGETS.map((target) =>
-    buildTarget(target === WASI_THREADS_TARGET ? shared : toolchain(target), shared, sources),
-  )
+  const single = buildTarget(toolchain(DEFAULT_WASI_TARGET), sources)
+  const shared = buildTarget(toolchain(WASI_THREADS_TARGET), sources)
+  const { compile, link, libs } = shared
+  const theme = compile(join(here, "cursor.c"), privateHeaders)
+  const includes = waylandIncludes.concat("-I" + weston, "-I" + join(weston, "include"))
+  const shm = [
+    compile(join(weston, "clients/simple-shm.c"), includes),
+    compile(join(weston, "shared/os-compatibility.c"), includes),
+    compile(join(output, "xdg-shell-client-protocol.c")),
+  ]
+  return WASI_TARGETS.map((target) => ({
+    ...(target === WASI_THREADS_TARGET ? shared : single).guests,
+    theme: link(command.cursor, [theme], libs.cursor, target),
+    shm: link(command.weston, shm, libs.client, target),
+  }))
 }
 
 if (import.meta.main) await build()
