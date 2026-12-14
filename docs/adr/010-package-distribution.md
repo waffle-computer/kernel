@@ -17,8 +17,9 @@ on npm. Stage the generated Node entry points under `dist/` in the release
 archive. Bun and browser exports resolve to TypeScript sources. The
 [Node adapter](../guides/node-host.md) loads the prepared Worker entries.
 
-Release programs independently. Stream X places versioned family archives
-and their dependencies under `https://packages.waffleos.dev/v1/program-releases/<tag>/`.
+Release programs independently. The program release pipeline (`scripts/program-release.ts`
+with `--asset-origin`) places versioned family archives and their dependencies under
+`https://packages.waffleos.dev/v1/program-releases/<tag>/`.
 The runtime supplies the kernel and guest interfaces. Installing the
 runtime alone selects no command set.
 

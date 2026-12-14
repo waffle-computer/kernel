@@ -39,7 +39,7 @@ availability only. Synchronous guest calls still use shared memory.
 
 ## Bundle sizes
 
-Measured on 2026-12-14 with Bun 1.4.4 at [942817919](https://github.com/waffle-computer/kernel/commit/94281791930d3585dfcbeac00b42370d684cf1c1).
+Measured on 2026-12-14 with Bun 1.4.4 at [d1db76c1f](https://github.com/waffle-computer/kernel/commit/d1db76c1fe3db1164dcbe2709b35b45427e9c93f).
 The isolated WASI core was 34,511 gzip bytes. The runtime entry and first
 process import together were 261,948 gzip bytes. The split display service
 started at 12,467 gzip bytes and the translated network chunk was 39,314.

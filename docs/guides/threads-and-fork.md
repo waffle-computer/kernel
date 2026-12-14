@@ -115,8 +115,8 @@ The parent gets the PID and the child gets zero.
 
 [Phase 1 fork](../host-abi.md#fork-phase-1) borrows the parent's execution
 image for a restricted child path. It uses `fork_begin`, `fork_restore`
-and `fork_exit`. Build with `_WAFFLE_FORK_PROFILE`, `-mllvm -wasm-enable-sjlj`
-and `waffle-fork.o` alongside `waffle-process.o`. Keep these imports out
+and `fork_exit`. Build with `_WAFFLE_FORK_PROFILE`, `-mllvm -wasm-enable-sjlj`,
+`-lsetjmp` and `waffle-fork.o` alongside `waffle-process.o`. Keep these imports out
 of continuation builds.
 
 Continuation fork requires a prepared single-threaded Preview 1 command

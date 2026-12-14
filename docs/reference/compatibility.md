@@ -33,7 +33,7 @@ matching sources. Rebuild C and [C++20](../cpp.md) guests with the
 corresponding sysroot. Check [Wafflify receipts](../contributor/wafflify.md)
 separately for prepared programs.
 
-Stream X distributes versioned program assets under
+The program release pipeline (`scripts/program-release.ts`) distributes versioned program assets under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`. Keep the
 family dependencies at the URLs in that release. See
 [program distribution](../adr/010-package-distribution.md) and the
