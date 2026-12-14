@@ -1,5 +1,14 @@
 # @waffle-os/runtime
 
+## 0.0.182
+
+### Patch Changes
+
+- 4708d89: Present software frames with Canvas 2D when the display worker cannot create a WebGL2 context.
+- b99227c: Keep software frames at their requested size under memory pressure. Report `surface-unavailable` when the display worker cannot create either a WebGL2 or Canvas 2D context.
+- eb1048d: Retry rooted `readFile` when successive renames replace a host file during the read.
+- 381e628: Wafflify can prepare supervised pthread commands that import the fork intrinsic. The loader checks both entry points and the guarded shared-memory initializer before instantiation. Live fork still requires a private command.
+
 ## 0.0.181
 
 ### Patch Changes
@@ -351,8 +360,9 @@
 - dfc0844: Preserve raw bytes in startup mount paths so they do not collide with UTF-8 names.
 - 84446b2: A Vite build of an app that uses the runtime now contains no raw TypeScript files. The default OPFS I/O Worker, which a page starts when it passes no filesystem Worker of its own, is now its own JavaScript Worker entry; before, a production build pointed it at a copied `fs-worker.ts` that the browser could not run. `VfsWorkerHostClient.create()` and `open()` now require `worker` and no longer take `workerUrl`; their unused default kernel Worker URL is gone, and so is `opfsIoWorkerUrl`.
 - 3e915a4: Known issue: on WebKit (Safari), spawning a child is slower than in 0.0.174, by about 1.5–2.5 ms with no inherited descriptors and more when a VFS file is inherited, because spawn requests now reach the process owner through a Worker message routed via the page. A shared request area with an `Atomics.waitAsync` doorbell, which brings spawn latency back to within about 0.1 ms of 0.0.174, is in progress for the next release.
-  
+
   Spawning now runs in a dedicated process-owner Worker instead of a transaction inside the guest. A guest that is killed or stopped partway through a spawn, or whose filesystem Worker dies, no longer leaves a half-created child or a held pipe end behind.
+
 - fff1475: Attached iOS Safari sessions allow 60 seconds for WebDriverIO requests so the first navigation can complete after a cold boot. Set `native.connectionRetryTimeout` in the framework host options to override the timeout in milliseconds. The retry count stays at zero.
 - 2278e45: Browser workspace removal, including the background sweep that finishes interrupted removals, no longer deletes a volume whose IndexedDB control record names a newer schema. It fails with `UNSUPPORTED_FORMAT` before changing anything and leaves the tombstone for a build that can read the volume.
 - a79dfd3: Reject invalid disk mount paths before opening workspace storage.
@@ -409,7 +419,7 @@
 ### Patch Changes
 
 - 5c2ca76: Complete Phase 5 of the Waffle VFS architecture cutover and bound browser workspace IndexedDB deletion:
-  
+
   - Route the browser runtime, WASI Preview 1 adapter, thread service, Unix domain socket scopes, cooperative takeover, and standalone `@waffle-os/runtime/workspaces` API through the single kernel-worker VFS (`packages/waffle/vfs/`) and remove the legacy `fs/` and `search/` implementations.
   - Bound `indexedDB.deleteDatabase` in `@waffle-os/runtime/workspaces` (`workspaces.remove(id, { timeoutMs })` and `BrowserWorkspacesOptions.deleteTimeoutMs`, default 1000 ms). When Firefox holds a closed page's IndexedDB connection after releasing its Web Lock, `workspaces.remove` returns `{ status: "queued", settled }` once `onblocked` fires or the bound elapses while keeping the exclusive workspace lock held and the workspace tombstoned until native deletion completes.
   - Fix strict DOM consumer typechecking (`Uint8Array<ArrayBuffer>` for `crypto.getRandomValues` in `vfs/devfs.ts` and `vfs/diskfs/public-ops.ts`), handle `SharedArrayBuffer`-backed `/dev/urandom` reads safely, and widen `tsconfig.dom-consumer.json` to cover all public runtime and VFS entry points.
@@ -419,9 +429,9 @@
 ### Patch Changes
 
 - 648338e: Breaking pipe-layout change: the host and every bundled worker must use the same `@waffle-os/runtime` version. The pipe header grows from 40 to 48 bytes and now carries a layout version at byte 44. Attaching a pipe buffer from another layout, or one with too few bytes, throws an error that names both layouts. Runtime builds before this one cannot detect a newer buffer and may misread it, for example as a hung-up pipe, so bump the host and any prebundled worker together.
-  
+
   Coordinated pin bumps: bash-web (bump, rebuild and publish its prebundled `./worker`), then bun-wasm (Waffle and bash-web together), and sprockt (move both runtime pins, `@waffle-os/runtime` and the `waffle` alias, together and rebuild the bash-web and Bun workers it bundles from source).
-  
+
   Relay pipes no longer report bytes twice. The relay brackets every move of bytes between a writer ring, its staged chunk and a delivery ring with a generation word. A reader whose readiness scan finds a move in progress waits on that word until the move ends, then scans again, so every scan returns a consistent count. If the supervisor dies inside a move, disposing the pipe releases a waiting reader with the closed endpoint's readiness. A reader that drained its delivery and polls for EOF now waits for hangup instead of seeing POLLIN with nothing to read, and a zero-timeout poll that overlaps a delivery still reports the bytes a read returns.
 
 ## 0.0.168
@@ -506,7 +516,7 @@
 ### Patch Changes
 
 - 2f1bdf9: Add existing-only IndexedDB opens, advisory file locks, guest pseudoterminals, virtual `/etc/machine-id`, public `filesystem.stat`, and browser transport and multi-tab fixes.
-  
+
   - `IndexedDBStorage.open` and `IndexedDBStorage.openCommitted` accept `createIfMissing: false` to open an existing database without creating a new one. If the database is absent, Waffle aborts the upgrade transaction while holding the maintenance lock, waits for cleanup before releasing the lock, and rejects with `IndexedDBStorageMissingError` without allocating epoch 1.
   - `runtime_fs.fd_flock` and `runtime_fs.fd_lock` add inode-keyed advisory file locks for open-file-description whole-file locks, POSIX process-scoped byte-range locks, and Linux OFD byte-range locks.
   - `runtime_proc.pty_open`, `runtime_proc.pty_resize`, and `runtime_proc.pty_size` let guests open bidirectional pseudoterminal pairs, update shared geometry with an atomic resize sequence, and read back `[cols, rows, seq]`.
