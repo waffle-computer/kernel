@@ -7,7 +7,7 @@ const browser = {
   newContext: async () => ({
     browser: () => browser,
     newPage: async () => ({
-      evaluate: async () => ({ indexeddb: ["existing case"], opfs: [] }),
+      evaluate: async () => ({ opfs: ["existing case"] }),
     }),
     close: async () => {},
   }),

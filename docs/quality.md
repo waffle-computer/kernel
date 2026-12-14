@@ -40,6 +40,9 @@ pull request merge base.
   command; do not introduce exemptions or weaker configurations.
 - `format:check` runs pinned Oxfmt across owned supported formats, including Astro.
   `bun run format` applies the same configuration.
+- `check:docs` checks relative Markdown links, images and heading anchors in the root README
+  and `docs/`. It also flags personal paths and internal workflow notes. Run
+  `bun run check:docs --check-orphans` to list pages missing from [the index](README.md).
 - `check:source` rejects tracked and untracked `.js`, `.mjs` and `.cjs` files across
   the repository. Only exact paths declared as generated output or deliberate
   JavaScript test inputs can pass. The current tree needs no exceptions, and ignored

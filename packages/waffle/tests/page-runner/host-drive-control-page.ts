@@ -18,10 +18,10 @@ declare global {
 if (HOST_CONTROL.startsWith("query-deadline")) {
   window.__queryInitial = location.search
   window.__queryOpens = 0
-  const open = indexedDB.open.bind(indexedDB)
-  indexedDB.open = (...args) => {
+  const getDirectory = navigator.storage.getDirectory.bind(navigator.storage)
+  navigator.storage.getDirectory = () => {
     window.__queryOpens = (window.__queryOpens ?? 0) + 1
-    return open(...args)
+    return getDirectory()
   }
 }
 let hookClockFloor = 0

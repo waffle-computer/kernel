@@ -1,15 +1,15 @@
 import { cleanupStorage } from "../../testing/page-runner/storage-cleanup.js"
 import { Reporter } from "../../testing/page-runner/reporter.js"
-import { withStorageCleanup, type StorageEntry } from "../../testing/storage-allocation.js"
+import {
+  encodeOpfsDirectory,
+  OPFS_TEST_PREFIX,
+  STORAGE_ALLOCATION_PREFIX,
+  withStorageCleanup,
+  type StorageEntry,
+} from "../../testing/storage-allocation.js"
 declare const PAGE_RUNNER_STORAGE_FAILURE: boolean
 const config = window.__suiteConfiguration
 const reporter = new Reporter(config.run)
-function encodeOpfsDirectory(logical: string): string {
-  return `bun-wasm-${btoa(JSON.stringify(logical))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "")}`
-}
 async function allocation(
   entry: StorageEntry,
   worker: Worker,
@@ -63,17 +63,17 @@ async function run(): Promise<void> {
   await reporter.send({ kind: "hello", token: config.token, group: config.group })
   reporter.startHeartbeat(100)
   await reporter.send({ kind: "case-start", caseId })
-  const foreignDirectory = `bun-wasm-foreign-${crypto.randomUUID()}`
+  const foreignDirectory = `${STORAGE_ALLOCATION_PREFIX}foreign-${crypto.randomUUID()}`
   const root = await navigator.storage.getDirectory()
   const ledger: StorageEntry[] = []
   await withStorageCleanup(
     async () => {
       await root.getDirectoryHandle(foreignDirectory, { create: true })
-      const interruptedBase = `bun-wasm-opfs-test-${config.run}-interrupted`
+      const interruptedBase = `${OPFS_TEST_PREFIX}${config.run}-interrupted`
       await interruptedCase(interruptedBase, ledger)
       const ownDirectory = {
         kind: "opfs-directory",
-        name: encodeOpfsDirectory(`bun-wasm-opfs-test-${config.run}-own`),
+        name: encodeOpfsDirectory(`${OPFS_TEST_PREFIX}${config.run}-own`),
       } satisfies StorageEntry
       await reporter.send({ kind: "allocation", entry: ownDirectory })
       ledger.push(ownDirectory)

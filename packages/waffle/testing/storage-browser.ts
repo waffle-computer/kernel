@@ -13,11 +13,12 @@ import { VfsError } from "../vfs/runtime-bridge.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../vfs/types.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
+  encodeOpfsDirectory,
+  OPFS_TEST_PREFIX,
   opfsVolumeDirectory,
   removeOpfsDirectoryEntry,
   withStorageCleanup,
   type StorageAllocationHooks,
-  type StorageEntry,
 } from "./storage-allocation.js"
 
 /** One browser storage case. `run()` owns every workspace it allocates. */
@@ -57,19 +58,6 @@ const textDecoder = new TextDecoder()
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
-}
-
-function encodedName(logical: string): string {
-  return btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
-}
-
-/** The kernel Worker's OPFS diskfs storage name for one logical workspace. */
-function workspaceStorage(logical: string): {
-  readonly workspace: string
-  readonly entry: StorageEntry
-} {
-  const workspace = `bun-wasm-${encodedName(logical)}`
-  return { workspace, entry: { kind: "opfs-directory", name: workspace } }
 }
 
 interface WorkspaceFixture {
@@ -855,14 +843,12 @@ export function opfsStorageTests(
   return workspaceCases.map(({ label, workspaces, run }) => ({
     label: `OPFS ${label}`,
     async run() {
-      const base = allocation?.name() ?? `bun-wasm-opfs-test-${crypto.randomUUID()}`
-      const allocated: StorageEntry[] = []
+      const base = allocation?.name() ?? `${OPFS_TEST_PREFIX}${crypto.randomUUID()}`
       const opened: SharedFilesystem[] = []
       const names: string[] = []
       for (let index = 0; index < workspaces; index++) {
-        const { workspace, entry } = workspaceStorage(`${base}-${index}`)
-        await allocation?.allocate(entry)
-        allocated.push(entry)
+        const workspace = encodeOpfsDirectory(`${base}-${index}`)
+        await allocation?.allocate({ kind: "opfs-directory", name: workspace })
         names.push(workspace)
       }
       const workspace = (index: number) => {
@@ -894,9 +880,7 @@ export function opfsStorageTests(
         async () => {
           for (const filesystem of opened) await filesystem.dispose().catch(() => {})
           for (const url of workerURLs) URL.revokeObjectURL(url)
-          for (const entry of allocated) {
-            if (entry.kind === "opfs-directory") await removeOpfsDirectoryEntry(entry.name)
-          }
+          for (const name of names) await removeOpfsDirectoryEntry(name)
         },
       )
     },

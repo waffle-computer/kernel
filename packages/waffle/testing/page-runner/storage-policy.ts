@@ -1,4 +1,9 @@
-import type { StorageEntry } from "../storage-allocation.js"
+import {
+  encodeOpfsDirectory,
+  OPFS_TEST_PREFIX,
+  STORAGE_ALLOCATION_PREFIX,
+  type StorageEntry,
+} from "../storage-allocation.js"
 import type { CollectorPolicy } from "./collector.js"
 import { record, strings } from "./protocol.js"
 
@@ -15,30 +20,27 @@ function validateStorageAllocation(
 ): void {
   if (entry.kind === "service-worker")
     throw new Error("Storage policy does not own service workers")
-  if (entry.kind !== "opfs-directory") throw new Error("Allocation not owned by OPFS storage suite")
   const id = runningCaseIds.find((caseId) => caseId.startsWith("opfs:"))
   if (!id) throw new Error("Allocation outside running storage case")
   const logical = logicalDirectory(entry.name)
-  if (!logical.startsWith(`bun-wasm-opfs-test-${run}-`))
+  if (!logical.startsWith(`${OPFS_TEST_PREFIX}${run}-`))
     throw new Error("Allocation not owned by this run and backend")
 }
 function invalid(detail: string): never {
   throw new Error(detail)
 }
 function logicalDirectory(name: string): string {
-  if (!name.startsWith("bun-wasm-")) invalid("Invalid OPFS directory prefix")
+  if (!name.startsWith(STORAGE_ALLOCATION_PREFIX)) invalid("Invalid OPFS directory prefix")
   let logical: unknown
   try {
-    logical = JSON.parse(atob(name.slice(9).replaceAll("-", "+").replaceAll("_", "/")))
+    logical = JSON.parse(
+      atob(name.slice(STORAGE_ALLOCATION_PREFIX.length).replaceAll("-", "+").replaceAll("_", "/")),
+    )
   } catch {
     invalid("Invalid encoded OPFS allocation")
   }
   if (typeof logical !== "string") invalid("Invalid OPFS logical name")
-  const encoded = btoa(JSON.stringify(logical))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "")
-  if (name !== `bun-wasm-${encoded}`) invalid("Noncanonical OPFS directory name")
+  if (name !== encodeOpfsDirectory(logical)) invalid("Noncanonical OPFS directory name")
   return logical
 }
 export const storagePolicy: CollectorPolicy = {

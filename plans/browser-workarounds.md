@@ -24,8 +24,7 @@ while the underlying behavior persists.
   200,000 handoffs and 200 fresh guest-watch contexts. The unchanged watch also passed on
   Chromium 156 and Firefox 157. The Linux distribution and exact versions for those two controls
   are unknown. Scope on macOS Safari, iOS Simulator Safari, and physical iPhone is unknown.
-  [Reproduction and engine revision](browser-runtime.md#serial-guest-watch-notification-stall),
-  [relay fix](https://github.com/waffle-computer/kernel/pull/375), and
+  See the [relay fix](https://github.com/waffle-computer/kernel/pull/375) and
   [handoff runner](../packages/waffle/tests/notification-race-browser-runner.ts).
 - **Cost.** Up to three reusable blocking wait Workers per guest, started only once the guest
   parks in a notification wait and waiting only while it stays parked. A guest that never
@@ -79,14 +78,9 @@ while the underlying behavior persists.
   `atomicsWaitAsyncFor` recheck would cover it. The network ring and quiescence tests replace the
   global `Atomics.waitAsync` to count or race waits, so they need a seam on the captured intrinsic
   first. Measure the idle timer cost before converting the long-lived loops.
-  Two more were converted and then taken back out of PR 603 after review. The GPU command ring
-  (`RecordRing.waitAsync` in `browser/gpu/ring.ts`): the backstop's cell read can run after the
-  grant is sealed or the service reader fence has joined, so it needs fresh admission or a
-  backstop that requests a recheck without reading the ring. The terminal session's
-  `waitForChange` (`browser/terminal-session.ts`): continuing the native promise through the
-  captured `then` consults guest-modifiable Promise species there, so a throwing species getter
-  could reject the wait before the cursor rechecks geometry or revocation; it needs a
-  continuation that never reads `constructor` or species.
+  The GPU command ring needs fresh admission before a backstop reads a cell after
+  grant sealing or service reader shutdown. Alternatively, request a recheck without
+  reading the ring.
 
 ## Worker termination and shared-page reuse
 
@@ -107,18 +101,13 @@ while the underlying behavior persists.
   The matched Linux WebKit sleepers released it in 3 of 3 runs. A Bun 1.4.4 Linux control stopped
   the parked Worker promptly and the next one-count notify reached the live sibling.
   Shipped macOS Safari and physical iPhone scope is unknown for these probes.
-  [Parked waiter evidence](group-futex-retirement.md#problem),
-  [busy-member evidence](group-futex-retirement.md#gap-1-a-member-running-guest-code-when-terminated),
-  [reuse runner](../packages/waffle/tests/running-member-reuse-browser-runner.ts), and
+  See the [reuse runner](../packages/waffle/tests/running-member-reuse-browser-runner.ts) and
   [broker stop runner](../packages/waffle/tests/stop-order-browser-runner.ts).
 - **Separate crash observation.** Terminating a polling guest could crash a Linux WebKit page.
   The broker now allows a guest that polls to unwind first. The iOS 26.5 simulator had no page
   crash in 60 direct polling stops or 120 broker stops. The remaining direct Linux WebKit crash
-  after the exit report is an engine bug, a shared-memory grow during the worker's teardown
-  ([cause](group-futex-retirement.md#gap-1-a-member-running-guest-code-when-terminated)); the
-  product has no workaround for it. The serial CI page losses have their own evidence.
-  [Stop-order controls](group-futex-retirement.md#gap-1-a-member-running-guest-code-when-terminated)
-  and [CI triage](ci-flakes.md#webkit-drops-in-the-browser-serial-job-2026-11-11-to-2026-11-21).
+  after the exit report is an engine bug, a shared-memory grow during the worker's teardown. See the
+  [physical stop contract](../docs/memory-groups.md#lifetime-and-physical-stop).
 - **Cost.** A non-polling guest can consume the one-second unwind cap. Busy exits remained
   unproved through the 60-second observation cap on Linux WebKit and the iOS simulator,
   withholding pages. On the simulator the guest kept a core busy until the tab closed.
@@ -202,32 +191,11 @@ while the underlying behavior persists.
   run the isolated close-after-post control in Firefox and require the message to arrive, then
   run the kernel relay runner on every engine.
 
-## Filesystem backing on demand
+## WebKit compile promises in fresh Workers
 
-- **Site.** The fixed filesystem root includes segment zero at construction. The other
-  95 segments get fixed 16 MiB backing individually on first use. PR 461 replaced the
-  95 eager empty growable segments. The ledger still charges the advertised extra capacity
-  as one promise, with no backing for unused extra segments.
-  [Allocator](../packages/waffle/fs/shared.ts),
-  [segment constructor](../packages/waffle/fs/protocol.ts), and
-  [reservation contract](../docs/shared-memory.md#size-for-safari).
-- **Evidence.** The examined Safari WebKit 7624.2.5 branch reserves address space for the
-  declared maximum of a growable shared buffer. Exact correspondence to the simulator binary
-  is unknown. A separate native Wasm constructor control on C4D2 iPhone Simulator Safari 26.5
-  on iOS 26.5 (WebKit 8624.2.5.10.4) reproduced stronger allocation pressure with larger
-  declared maxima at one 64 KiB page per memory. Single-memory growth controls reached
-  384 MiB. Those observations cover shared Wasm memory constructor pressure. Native fixed
-  versus growable shared-buffer measurements, resident memory, and a physical iPhone result
-  for the filesystem change are unknown. The durable internal results are under
-  `/work/reports/goals/iphone-memory-ceiling/` in `probes/RESULT.md` and
-  `runtime-audit/RESULT.md`. [Waffle change and test evidence](https://github.com/waffle-computer/kernel/pull/461)
-  and [empty-tree and blocked-guest controls](../packages/waffle/tests/filesystem-lazy-backing.test.ts).
-- **Cost.** A Worker missing a new segment uses the owner request path until it receives the
-  attachment. A synchronously blocked Worker can continue on that path.
-- **Removal check.** Keep lazy allocation. Retire the Safari-specific rationale when matched
-  zero-length growable and fixed-buffer controls show the declared maximum no longer consumes
-  upfront reservation on supported Safari targets. Record native macOS, iOS Simulator, and
-  physical iPhone separately and check first use and same-page disposal.
+Playwright WebKit 2370 left 27 of 15,000 fresh Worker compiles pending in isolation.
+The link fixtures count calls to `WebAssembly.compile` and relay `compileStreaming`
+without awaiting them. Restore awaits only after the isolated and loaded link runs settle.
 
 ## Fixed views of growing Wasm memory
 
@@ -267,8 +235,7 @@ while the underlying behavior persists.
   request. Two hosted bootstrap controls failed while an arrival reply coincided with
   route removal. The exact Playwright failure mechanism remains suspected. The unchanged
   control failed to reproduce it in 275 local runs. The exact-URL route is the Waffle
-  correction. [Route change](https://github.com/waffle-computer/kernel/pull/572) and
-  [serial CI evidence](ci-flakes.md#webkit-drops-in-the-browser-serial-job-2026-11-11-to-2026-11-21).
+  correction. See the [route change](https://github.com/waffle-computer/kernel/pull/572).
 - **Cost.** One intercepted document request. Playwright temporarily disables HTTP caching
   while the route is installed.
 - **Removal check.** Verify that a supported Playwright build contains the upstream

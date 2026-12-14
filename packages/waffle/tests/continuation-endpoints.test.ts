@@ -98,7 +98,7 @@ test(
       expect(await closed(child, write)).toEqual({ errno: SUCCESS })
       expect(tryReadA(a, read)).toBe(-EAGAIN)
       expect(await written(child, alias, "fork")).toEqual({ errno: SUCCESS, written: 4 })
-      expect(tryReadA(a, read)).toBe("fork")
+      await eventually(() => tryReadA(a, read), "fork")
       expect(await closed(child, alias)).toEqual({ errno: SUCCESS })
       await eventually(() => tryReadA(a, read), 0)
     })

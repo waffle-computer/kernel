@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path"
+import { OPFS_TEST_PREFIX } from "../storage-allocation.js"
 import { opfsStorageTests } from "../storage-browser.js"
 import { browserBundle } from "../browser-runner-lifecycle.js"
 import { storageWorker, type WorkerRequest } from "./storage-worker.js"
@@ -31,7 +32,7 @@ export const storageAdapter: SuiteAdapter<Extract<WorkerRequest, { kind: "run" }
         kind: "run",
         backend: item.backend,
         label: item.label,
-        allocationPrefix: `bun-wasm-opfs-test-${run}`,
+        allocationPrefix: `${OPFS_TEST_PREFIX}${run}`,
       }),
     })),
   policy: storagePolicy,

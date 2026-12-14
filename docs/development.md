@@ -79,25 +79,27 @@ a regression test and remove the replay options.
 
 ## Run the browser suites
 
-Serve Safari and iOS performance runs over HTTPS or a loopback HTTP origin. Plaintext HTTP
-on a remote host changes Safari's JIT policy and makes those timings incomparable.
-
-The browser suites need Playwright's engines. Install them once:
+Install the Playwright engines once. Run the storage and process suites from the repository root.
+Pass a single engine name to narrow a run.
 
 ```sh
 bunx playwright install chromium firefox webkit
+bun packages/waffle/testing/storage-browser-runner.ts chromium firefox webkit
+bun packages/waffle/tests/process-recycling-browser-runner.ts chromium firefox webkit
 ```
 
-Run one suite in one engine, or the whole matrix:
+The runners remove their browser profiles when they finish. To store them on disk, set
+`STORAGE_SCRATCH_ROOT`, `PROCESS_SCRATCH_ROOT` and `NETWORK_SCRATCH_ROOT` to a short, writable
+directory. On Linux, keep the resolved storage path within 27 bytes for the full matrix.
+
+For iOS Safari, enable WebDriver, export `IOS_UDID` to the simulator identifier and pass an absolute
+result path outside the scratch directory. Use HTTPS or loopback HTTP for Safari performance runs
+because remote HTTP changes Safari's JIT policy.
 
 ```sh
-bun packages/waffle/testing/storage-browser-runner.ts chromium
-bun run test:browser
+bun packages/waffle/testing/storage-browser-runner.ts ios-safari --result "$PWD/storage.json"
+bun packages/waffle/tests/process-recycling-browser-runner.ts ios-safari --result "$PWD/process.json"
 ```
-
-Browser runners keep their profiles under `STORAGE_SCRATCH_ROOT`. Each runner makes its browser temporary directory, `<root>/w-XXXXXX`, under that root, and the browser needs that path within 48 bytes, so a runner started on its own allows a root of at most 39 bytes. The reporter controls make `<root>/wt-XXXXXX`, which leaves 38 bytes. Isolated-page runners make the same `<root>/w-XXXXXX` and check its length before any browser starts. On Linux, `bun run test:browser` runs every suite under a supervisor that adds its own `<root>/wb-XXXXXX` and leaves room for a control's one-letter directory below it, so there the root's real path may have at most 27 bytes, and the supervisor rejects a longer one before any suite starts. Tests that give a runner a directory of their own make it with `scratchTemplate(prefix, { layout })`, which budgets the parent for the whole path down to the browser temporary directory, so a test suite needs a shorter `STORAGE_SCRATCH_ROOT` than a single runner. When `STORAGE_SCRATCH_ROOT` is unset, runners use the system temporary directory if it fits, else `/tmp`, as on macOS, whose per-user temporary directory is too long. A `STORAGE_SCRATCH_ROOT` that is too long fails with its budget. Where `/tmp` lives in RAM, set the scratch variables (`STORAGE_SCRATCH_ROOT`, `PROGRAM_CONSUMER_SCRATCH`, `WASI_LIBC_SCRATCH_ROOT` and the like) to a disk directory before large builds and packed runs. Each runner removes its own browser profile and processes when it finishes. Other suites take `PROCESS_SCRATCH_ROOT` or `NETWORK_SCRATCH_ROOT`. `bun run test:browser` runs the full suite locally and in CI. The Chromium and Firefox runtime batches run first, followed by the serial and isolated checks. The matrix prepares the reporter bundle once, then runs reporter controls in Chromium, Firefox, and WebKit.
-
-[Run storage tests on iOS Safari](storage-browser-runner.md) covers the native command and local reporter failure controls. [Run process recycling tests on iOS Safari](process-recycling-browser-runner.md) covers the complete process command and its failure controls.
 
 ### Run the complete notification command
 
@@ -106,7 +108,7 @@ command uses Chromium and runs once in the serial portion of the CI runtime job,
 
 ```sh
 bun packages/waffle/tests/notification-browser-runner.ts
-STORAGE_SCRATCH_ROOT=/absolute/scratch/root IOS_UDID=<exact-simulator-uuid> \
+STORAGE_SCRATCH_ROOT=/absolute/scratch/root \
   bun packages/waffle/tests/notification-browser-runner.ts ios-safari --result /absolute/result.json
 ```
 
@@ -114,8 +116,6 @@ The native command uses the existing page-owned host and the same scenario funct
 It retains the complete result before page retirement. Normal reporter controls check
 original assertion failures and copied results. Desktop controls do not establish native
 Safari acceptance.
-
-[Host case queries and timeouts](host-case-query-timeouts.md) describes initial query binding and live body-relative deadlines for page-owned consumers.
 
 ### Run the bootstrap arrival controls
 
@@ -134,7 +134,6 @@ It never builds or repairs a fixture. Desktop Chromium retains the designated Sw
 GPU_FIXTURE_DIR=/absolute/path/to/fixture GPU_SCRATCH_ROOT=/absolute/scratch/root \
   bun packages/waffle/tests/gpu-async-browser-runner.ts chromium
 GPU_FIXTURE_DIR=/absolute/path/to/fixture STORAGE_SCRATCH_ROOT=/absolute/scratch/root \
-  IOS_UDID=<exact-simulator-uuid> \
   bun packages/waffle/tests/gpu-async-browser-runner.ts ios-safari --result /absolute/result.json
 ```
 
@@ -146,8 +145,28 @@ Playwright WebKit is not actual Safari qualification.
 
 ### Run the threads fixture
 
-Threaded programs run on the default launcher. For the browser corpus of the Rust and C thread
-fixtures and the native Safari adapters, see [Run the Runtime thread fixture](threads-runtime-runner.md).
+Set `WASI_SDK_PATH` to wasi-sdk 34 and install the pinned Rust toolchain's `wasm32-wasip1`
+and `wasm32-wasip1-threads` targets. Build the fixtures once in a temporary directory.
+The runners verify the compiled files before launching the guests.
+
+```sh
+fixtures=$(mktemp -d)
+export THREAD_FIXTURE_DIR="$fixtures/rust" C_THREAD_FIXTURE_DIR="$fixtures/c"
+bun packages/waffle/scripts/build-rust-sysroot-fixtures.ts "$THREAD_FIXTURE_DIR"
+bun packages/waffle/scripts/build-c-thread-fixture.ts "$C_THREAD_FIXTURE_DIR"
+bun packages/waffle/tests/threads-runtime-browser-runner.ts chromium firefox webkit
+bun packages/waffle/tests/c-threads-runtime-browser-runner.ts --case pair chromium firefox webkit
+```
+
+For the full browser matrix, keep `THREAD_FIXTURE_DIR` set and build the memory group and GPU
+fixtures in the same directory. Remove the temporary directory after the tests finish.
+
+```sh
+export MEMORY_GROUP_FIXTURE_DIR="$fixtures/group" GPU_FIXTURE_DIR="$fixtures/gpu"
+bun packages/waffle/scripts/build-memory-group-fixture.ts "$MEMORY_GROUP_FIXTURE_DIR"
+bun packages/waffle/tooling/build-gpu-fixture.ts "$GPU_FIXTURE_DIR"
+bun run test:browser
+```
 
 ### Run the local TCP relay matrix
 
@@ -160,14 +179,11 @@ It checks a worker's Bun-shaped `NetHost` calls and the shipped Preview 1 worker
 NETWORK_SCRATCH_ROOT=/absolute/scratch/root bun packages/waffle/tests/network-browser-runner.ts chromium firefox webkit
 ```
 
-[Run the complete network command](network-browser-runner.md) describes owned phase evidence, interruption, the native entry, and its explicit per-target carrier policy.
-
 For just the relay cases, run `packages/waffle/tests/network-relay-browser-runner.ts` with the same engines.
 Use a scratch root of at most 39 bytes, so each runner's browser TMPDIR fits.
 The fixture uses the same native release binary on all engines. Set `WAFFLE_RELAY_SERVER_BIN` to a
 prepared binary, or let the test runner build one with the relay package's `server:build` producer.
 Chromium and Firefox enable WebTransport. WebKit and iOS Safari use the WebSocket listener.
-
 
 The report includes the engine version and actual carrier. Chromium and Firefox exercise the
 complete WebTransport probe with fragmented open headers, forced WebSocket, and real invalid-certificate
@@ -179,11 +195,10 @@ Safari runs the same WebSocket relay profile through the complete network comman
 on a separately qualified Darwin host:
 
 ```sh
-NETWORK_SCRATCH_ROOT=/absolute/short/scratch IOS_UDID=<exact-simulator-uuid> \
+NETWORK_SCRATCH_ROOT=/absolute/short/scratch \
   bun packages/waffle/tests/network-browser-runner.ts ios-safari --result /absolute/network.json
 ```
 
-[The native entry](network-browser-runner.md#native-entry) lists its prerequisites and result files.
 Desktop Safari and deployed remote UDP acceptance remain separate checks.
 
 Reporter controls prepare their shared framework bootstrap once, then run Chromium and WebKit in separate serial commands. Each command keeps the existing ten-minute supervisor limit. An outer interruption fails the control even when an expected negative failure was already present.
@@ -228,7 +243,7 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 
 ## Change the docs
 
-Run `bun run format:check` and `bun run test:ci` after a docs change. Public pages live in `docs/` and never link into `.internal/` or `plans/`. Several source files point at a doc path, so check with `grep -rn "docs/" --include='*.ts' .` before you move or rename a page.
+Run `bun run check:docs`, `bun run format:check` and `bun run test:ci` after a docs change. Public pages live in `docs/` and never link into `.internal/` or `plans/`. Several source files point at a doc path, so check with `grep -rn "docs/" --include='*.ts' .` before you move or rename a page.
 
 ## Changesets
 

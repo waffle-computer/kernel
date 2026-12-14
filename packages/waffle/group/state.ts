@@ -1035,8 +1035,8 @@ export class MemoryGroupOwner {
     // terminate() returning does not stop guest code either: Chromium runs a busy guest for
     // about 2 s more and WebKit may never stop one that makes no host call. Whatever this
     // incarnation could address stays off the free list until its lifetime locks prove the
-    // thread exited (plans/group-futex-retirement.md, gap 1). A member parked in futex_wait needs
-    // no proof: see parkedAndClosed.
+    // thread exited (docs/memory-groups.md#lifetime-and-physical-stop).
+    // A member parked in futex_wait needs no proof: see parkedAndClosed.
     // True when no agent can run guest code on what it held: never published, or parked and closed.
     const settledNow = !published || !member.reply || this.parkedAndClosed(member.reply)
     let exit: Exit | undefined

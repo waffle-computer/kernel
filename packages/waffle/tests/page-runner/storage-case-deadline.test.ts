@@ -14,7 +14,7 @@ test("a renderer that never begins evaluation reports the case and retires its b
   let browserClosed = false
   let navigationComplete = false
   const result = runStorageCase(
-    "firefox indexeddb: churn",
+    "firefox opfs: churn",
     async () => {
       navigationComplete = true
       return new Promise<never>(() => {})
@@ -27,7 +27,7 @@ test("a renderer that never begins evaluation reports the case and retires its b
   )
   const error = await result.catch((reason: unknown) => reason)
   expect(error).toBeInstanceOf(StorageCaseTimeout)
-  expect(String(error)).toContain("firefox indexeddb: churn")
+  expect(String(error)).toContain("firefox opfs: churn")
   expect(navigationComplete).toBe(true)
   expect(browserClosed).toBe(true)
 }, 10_000)
@@ -107,7 +107,7 @@ realBrowserTest(
       const page = await (await browser.newContext()).newPage()
       let navigated = false
       const error = await runStorageCase(
-        "chromium indexeddb: stalled renderer",
+        "chromium opfs: stalled renderer",
         async () => {
           await navigateTestPage(page, server.url.href)
           navigated = true
@@ -119,7 +119,7 @@ realBrowserTest(
       ).catch((reason: unknown) => reason)
       expect(navigated).toBe(true)
       expect(error).toBeInstanceOf(StorageCaseTimeout)
-      expect(String(error)).toContain("chromium indexeddb: stalled renderer")
+      expect(String(error)).toContain("chromium opfs: stalled renderer")
       expect(browser.isConnected()).toBe(false)
     } finally {
       await lifecycle.close()
