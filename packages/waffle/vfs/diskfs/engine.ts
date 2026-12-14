@@ -112,6 +112,7 @@ import {
   type DiskReadHelperHost,
 } from "./read-helpers.js"
 import {
+  PendingBlockStore,
   collectPinnedPendingPbns,
   createOpenVersionCounter,
   hasActiveDiskRevision,
@@ -185,7 +186,9 @@ export class DiskfsDriver implements FilesystemDriver {
   private readonly dataCache = new Map<bigint, CachedDataBlock>()
   private readonly inodeCache = new DiskInodeCache()
   private readonly dataCacheLimit: number
-  private readonly pendingBlocks = new Map<bigint, Uint8Array>()
+  private readonly pendingBlocks = new PendingBlockStore()
+  /** Active block-backed revisions (inline revisions hold copied bytes and need no tree/block pin). */
+  private blockBackedRevisionCount = 0
   /**
    * Pending blocks of the epoch whose barrier is in flight. They stay readable in `pendingBlocks`
    * until the barrier lands, and are never rewritten or spilled meanwhile.
@@ -229,6 +232,7 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Working roots: ops change them as they go. */
   private roots: DiskfsRoots
   private readonly view: DiskReadView
+  private readonly readHost: DiskReadHelperHost
   private openOrphanCount = 0
   private persistedStageCount = 0
   private inRecovery = false
@@ -286,6 +290,14 @@ export class DiskfsDriver implements FilesystemDriver {
       validateKey: validateDiskfsKey,
     })
     this.view = new DiskReadView(this.btree, this.reads, this.inodeCache, () => this.roots)
+    this.readHost = {
+      disk: this.disk,
+      btree: this.btree,
+      pendingBlocks: this.pendingBlocks,
+      dataCache: this.dataCache,
+      dataCacheLimit: this.dataCacheLimit,
+      syncDiskFault: () => this.syncDiskFault(),
+    }
     this.committed = this.captureSnapshot()
     if (!readOnly && options.autoGc !== false) {
       this.gcSchedule = new DiskfsGcSchedule(this.gcScheduleHost(), options.autoGc)
@@ -580,19 +592,18 @@ export class DiskfsDriver implements FilesystemDriver {
       const fileIdentity = this.formatFileIdentity(node)
       const contentVersion = this.formatContentVersion(node.contentVersion)
       const metadataVersion = this.formatMetadataVersion(node.metadataVersion)
-      this.revisions.set(
-        token,
-        pinDiskRevision({
-          node,
-          contentVersion,
-          fileBlocksRoot: this.roots.fileBlocks,
-          pendingBlocks: this.pendingBlocks,
-          liveTree: this.btree,
-          minAllocatedBlocks: this.allocator.currentAllocatedBlocks,
-          minHighWaterMark: this.allocator.currentHighWaterMark,
-          readRawBlock: (pbn, pinnedPending) => this.readRawBlock(pbn, pinnedPending),
-        }),
-      )
+      const pinned = pinDiskRevision({
+        node,
+        contentVersion,
+        fileBlocksRoot: this.roots.fileBlocks,
+        pinPendingBlocks: () => this.pendingBlocks.pinSnapshot(),
+        liveTree: this.btree,
+        minAllocatedBlocks: this.allocator.currentAllocatedBlocks,
+        minHighWaterMark: this.allocator.currentHighWaterMark,
+        readRawBlock: (pbn, pinnedPending) => this.readRawBlock(pbn, pinnedPending),
+      })
+      this.revisions.set(token, pinned)
+      if (pinned.btree !== undefined) this.blockBackedRevisionCount++
       const verifiedDigest = node.verifiedDigest ? digestToHex(node.verifiedDigest) : undefined
       return {
         inode: node.ino,
@@ -615,6 +626,8 @@ export class DiskfsDriver implements FilesystemDriver {
     const pinned = this.revisions.get(token)
     if (!pinned) return
     this.revisions.delete(token)
+    if (pinned.btree !== undefined) this.blockBackedRevisionCount--
+    this.pendingBlocks.releaseSnapshot(pinned.pinnedPending)
     this.scheduleOrphanReclaim(pinned.inode)
   }
 
@@ -960,11 +973,12 @@ export class DiskfsDriver implements FilesystemDriver {
     this.released = true
     await this.commitChain.catch(() => undefined)
     this.activeStages.clear()
+    this.pendingBlocks.clear()
     this.revisions.clear()
+    this.blockBackedRevisionCount = 0
     this.revisionReads.clear()
     this.dataCache.clear()
     this.inodeCache.clear()
-    this.pendingBlocks.clear()
     this.btree.clearCache()
     try {
       await this.disk.close()
@@ -1096,7 +1110,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private allocatorRestoreOptions(): AllocatorRestoreOptions {
     const pinnedFloor = minPinnedAllocation(this.revisions)
     return {
-      preserveHighWater: this.publicationFaulted || this.revisions.size > 0,
+      preserveHighWater: this.publicationFaulted || this.blockBackedRevisionCount > 0,
       minAllocatedBlocks: pinnedFloor.allocatedBlocks,
       minHighWaterMark: pinnedFloor.highWaterMark,
       pinnedPbns: collectPinnedPendingPbns(this.revisions, [
@@ -1141,7 +1155,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.mutationSeq = snap.mutationSeq
     this.ownerEpoch = snap.ownerEpoch
     this.restoreAllocator(snap.allocator)
-    if (this.revisions.size === 0) this.epochAllocatedPbns.clear()
+    if (this.blockBackedRevisionCount === 0) this.epochAllocatedPbns.clear()
     this.roots = cloneRoots(snap.roots)
     this.openOrphanCount = snap.openOrphanCount
     this.persistedStageCount = snap.persistedStageCount
@@ -1263,7 +1277,9 @@ export class DiskfsDriver implements FilesystemDriver {
       this.dirty = savedDirty
       this.openOrphanCount = savedOrphanCount
       this.persistedStageCount = savedStageCount
-      revertPendingBlockUndo(this.pendingBlocks, this.btree, undoNew, undoReplaced)
+      if (undoNew.length > 0 || undoReplaced.size > 0) {
+        revertPendingBlockUndo(this.pendingBlocks.mutable(), this.btree, undoNew, undoReplaced)
+      }
       // The outermost op's overlay goes with `endOp`; reads never saw it.
       if (!outermost) this.inodeCache.forgetOpWrites()
       throw err
@@ -1312,7 +1328,7 @@ export class DiskfsDriver implements FilesystemDriver {
     return (
       !this.inCommit &&
       this.opUndoPrevBlocks !== undefined &&
-      this.revisions.size === 0 &&
+      this.blockBackedRevisionCount === 0 &&
       this.view.canRewrite(pbn) &&
       this.pendingBlocks.has(pbn) &&
       !this.frozenPbns.has(pbn)
@@ -1321,13 +1337,14 @@ export class DiskfsDriver implements FilesystemDriver {
 
   private setPendingBlock(pbn: bigint, bytes: Uint8Array): void {
     this.dataCache.delete(pbn)
-    const prev = this.pendingBlocks.get(pbn)
+    const pending = this.pendingBlocks.mutable()
+    const prev = pending.get(pbn)
     if (prev === undefined) {
       this.opUndoNewPbns?.push(pbn)
     } else if (this.opUndoPrevBlocks && !this.opUndoPrevBlocks.has(pbn)) {
       this.opUndoPrevBlocks.set(pbn, prev)
     }
-    this.pendingBlocks.set(pbn, bytes)
+    pending.set(pbn, bytes)
   }
 
   private updatePendingNodeInPlace(
@@ -1389,11 +1406,7 @@ export class DiskfsDriver implements FilesystemDriver {
     const pbns = this.unfrozenPendingPbns()
     if (pbns.length === 0) return
     await this.writeItems(this.sortedPendingItems(pbns))
-    for (const pbn of pbns) {
-      const bytes = this.pendingBlocks.get(pbn)
-      if (bytes) this.cacheDataBlock(pbn, bytes)
-      this.pendingBlocks.delete(pbn)
-    }
+    this.pendingBlocks.evict(pbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
   }
 
   private unfrozenPendingPbns(): bigint[] {
@@ -1536,11 +1549,7 @@ export class DiskfsDriver implements FilesystemDriver {
       barrier.epoch.reject(err)
       return
     }
-    for (const pbn of this.frozenPbns) {
-      const bytes = this.pendingBlocks.get(pbn)
-      if (bytes) this.cacheDataBlock(pbn, bytes)
-      this.pendingBlocks.delete(pbn)
-    }
+    this.pendingBlocks.evict(this.frozenPbns, (pbn, bytes) => this.cacheDataBlock(pbn, bytes))
     this.frozenPbns.clear()
     this.frozenAllocatedPbns = new Set()
     this.activeSlot = root.targetSlot
@@ -1565,14 +1574,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private readHelperHost(): DiskReadHelperHost {
-    return {
-      disk: this.disk,
-      btree: this.btree,
-      pendingBlocks: this.pendingBlocks,
-      dataCache: this.dataCache,
-      dataCacheLimit: this.dataCacheLimit,
-      syncDiskFault: () => this.syncDiskFault(),
-    }
+    return this.readHost
   }
 
   private readRawBlockDirectFromDisk(pbn: bigint): Promise<Uint8Array> {

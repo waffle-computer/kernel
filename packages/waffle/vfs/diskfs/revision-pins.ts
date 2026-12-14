@@ -2,7 +2,7 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE, type ContentRoot, type InodeId } from "../types.js"
 import { CowBTree } from "./btree.js"
 import { decodeFileBlock, type DiskInode } from "./codec.js"
-import type { PhysicalRef } from "./format.js"
+import { NULL_PBN, NULL_PHYSICAL_REF, type PhysicalRef } from "./format.js"
 import { encodeFileBlockKey, validateDiskfsKey } from "./keys.js"
 
 const OPEN_VERSION_SEQ_BITS = 16n
@@ -49,6 +49,125 @@ export function mintOpenVersion(counter: OpenVersionCounter, current: bigint): b
   return next === current ? step() : next
 }
 
+const EMPTY_PENDING_BLOCKS: ReadonlyMap<bigint, Uint8Array> = new Map()
+
+/**
+ * Copy-on-write pending-block table shared with active block-backed revision pins.
+ * Concurrent pins borrow the underlying `Map` directly in O(1); the table forks only when a
+ * mutation or eviction runs while at least one active pin still references the current `Map`.
+ */
+export class PendingBlockStore implements ReadonlyMap<bigint, Uint8Array> {
+  private map = new Map<bigint, Uint8Array>()
+  private pins = 0
+
+  get size(): number {
+    return this.map.size
+  }
+
+  /** The underlying immutable-while-pinned map reference (for snapshot sharing tests). */
+  get currentSnapshot(): ReadonlyMap<bigint, Uint8Array> {
+    return this.map
+  }
+
+  /** Number of active revisions directly referencing the current map. */
+  get activePinCount(): number {
+    return this.pins
+  }
+
+  get(pbn: bigint): Uint8Array | undefined {
+    return this.map.get(pbn)
+  }
+
+  has(pbn: bigint): boolean {
+    return this.map.has(pbn)
+  }
+
+  keys(): MapIterator<bigint> {
+    return this.map.keys()
+  }
+
+  values(): MapIterator<Uint8Array> {
+    return this.map.values()
+  }
+
+  entries(): MapIterator<[bigint, Uint8Array]> {
+    return this.map.entries()
+  }
+
+  [Symbol.iterator](): MapIterator<[bigint, Uint8Array]> {
+    return this.map[Symbol.iterator]()
+  }
+
+  forEach(
+    callbackfn: (value: Uint8Array, key: bigint, map: ReadonlyMap<bigint, Uint8Array>) => void,
+    thisArg?: unknown,
+  ): void {
+    this.map.forEach((value, key) => callbackfn.call(thisArg, value, key, this))
+  }
+
+  pinSnapshot(): ReadonlyMap<bigint, Uint8Array> | undefined {
+    if (this.map.size === 0) return undefined
+    this.pins++
+    return this.map
+  }
+
+  releaseSnapshot(snapshot: ReadonlyMap<bigint, Uint8Array>): void {
+    if (snapshot === this.map) this.pins--
+  }
+
+  mutable(): Map<bigint, Uint8Array> {
+    if (this.pins > 0) {
+      this.map = new Map(this.map)
+      this.pins = 0
+    }
+    return this.map
+  }
+
+  set(pbn: bigint, bytes: Uint8Array): void {
+    this.mutable().set(pbn, bytes)
+  }
+
+  clear(): void {
+    if (this.pins > 0) {
+      this.map = new Map()
+      this.pins = 0
+      return
+    }
+    this.map.clear()
+  }
+
+  evict(
+    pbns: ReadonlySet<bigint> | readonly bigint[],
+    onEvict: (pbn: bigint, bytes: Uint8Array) => void,
+  ): void {
+    if (this.pins > 0) {
+      this.evictShared(pbns instanceof Set ? pbns : new Set(pbns), onEvict)
+      return
+    }
+    for (const pbn of pbns) {
+      const bytes = this.map.get(pbn)
+      if (bytes) onEvict(pbn, bytes)
+      this.map.delete(pbn)
+    }
+  }
+
+  private evictShared(
+    evicted: ReadonlySet<bigint>,
+    onEvict: (pbn: bigint, bytes: Uint8Array) => void,
+  ): void {
+    const next = new Map<bigint, Uint8Array>()
+    for (const [pbn, bytes] of this.map) {
+      if (evicted.has(pbn)) {
+        onEvict(pbn, bytes)
+        continue
+      }
+      next.set(pbn, bytes)
+    }
+    this.map = next
+    this.pins = 0
+  }
+}
+
 /** Read-only lease over one file revision, including uncommitted blocks it references. */
 export interface PinnedDiskRevision {
   readonly inode: InodeId
@@ -58,7 +177,7 @@ export interface PinnedDiskRevision {
   readonly fileBlocksRoot: PhysicalRef
   /** Snapshot of uncommitted pending blocks referenced by this revision if captured before sync. */
   readonly pinnedPending: ReadonlyMap<bigint, Uint8Array>
-  readonly btree: CowBTree
+  readonly btree: CowBTree | undefined
   readonly minAllocatedBlocks: bigint
   readonly minHighWaterMark: bigint
 }
@@ -67,7 +186,8 @@ export interface PinDiskRevisionInput {
   readonly node: DiskInode
   readonly contentVersion: string
   readonly fileBlocksRoot: PhysicalRef
-  readonly pendingBlocks: ReadonlyMap<bigint, Uint8Array>
+  /** Returns an immutable CoW snapshot of pending blocks when a block-backed revision needs one. */
+  pinPendingBlocks(): ReadonlyMap<bigint, Uint8Array> | undefined
   readonly minAllocatedBlocks: bigint
   readonly minHighWaterMark: bigint
   /** The volume's live tree. The pin borrows its identity-matched decoded nodes. */
@@ -80,9 +200,26 @@ export type ReadPinnedDataBlock = (
   pinnedPending: ReadonlyMap<bigint, Uint8Array>,
 ) => Promise<Uint8Array>
 
-/** Snapshot the pending epoch and file tree root so later commits cannot change what the lease reads. */
+/** Snapshot the file revision; block-backed pins borrow an immutable CoW pending-block snapshot. */
 export function pinDiskRevision(input: PinDiskRevisionInput): PinnedDiskRevision {
-  const pinnedPending = new Map(input.pendingBlocks)
+  const { node } = input
+  if (node.inlineData !== undefined) {
+    return {
+      inode: node.ino,
+      size: node.size,
+      contentVersion: input.contentVersion,
+      inlineData: new Uint8Array(node.inlineData),
+      fileBlocksRoot: NULL_PHYSICAL_REF,
+      pinnedPending: EMPTY_PENDING_BLOCKS,
+      btree: undefined,
+      minAllocatedBlocks: 0n,
+      minHighWaterMark: 0n,
+    }
+  }
+  const pinnedPending =
+    input.fileBlocksRoot.pbn === NULL_PBN
+      ? EMPTY_PENDING_BLOCKS
+      : (input.pinPendingBlocks() ?? EMPTY_PENDING_BLOCKS)
   const btree = new CowBTree(
     {
       readNode: (ref) => input.readRawBlock(ref.pbn, pinnedPending),
@@ -93,12 +230,11 @@ export function pinDiskRevision(input: PinDiskRevisionInput): PinnedDiskRevision
     },
     { maxCachedPages: 32, borrowFrom: input.liveTree, validateKey: validateDiskfsKey },
   )
-  const { node } = input
   return {
     inode: node.ino,
     size: node.size,
     contentVersion: input.contentVersion,
-    inlineData: node.inlineData ? new Uint8Array(node.inlineData) : undefined,
+    inlineData: undefined,
     fileBlocksRoot: input.fileBlocksRoot,
     pinnedPending,
     btree,
@@ -126,10 +262,15 @@ export function collectPinnedPendingPbns(
   epochAllocatedPbns: readonly ReadonlySet<bigint>[],
 ): Set<bigint> {
   const out = new Set<bigint>()
+  const seenMaps = new Set<ReadonlyMap<bigint, Uint8Array>>()
+  let hasBlockBacked = false
   for (const rev of revisions.values()) {
+    if (rev.btree !== undefined) hasBlockBacked = true
+    if (rev.pinnedPending.size === 0 || seenMaps.has(rev.pinnedPending)) continue
+    seenMaps.add(rev.pinnedPending)
     for (const pbn of rev.pinnedPending.keys()) out.add(pbn)
   }
-  if (revisions.size === 0) return out
+  if (!hasBlockBacked) return out
   for (const owned of epochAllocatedPbns) {
     for (const pbn of owned) out.add(pbn)
   }
@@ -177,6 +318,7 @@ async function readPinnedRevisionPage(
     if (pageIdx === 0n) out.set(pinned.inlineData, 0)
     return out
   }
+  if (!pinned.btree) return new Uint8Array(BLOCK_SIZE)
   const rawRef = await pinned.btree.get(
     pinned.fileBlocksRoot,
     encodeFileBlockKey(pinned.inode, pageIdx),

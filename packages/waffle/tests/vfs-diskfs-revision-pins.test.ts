@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { BLOCK_SIZE, Errno, VfsEngine, VfsErrnoError } from "../vfs/index.js"
-import type { CallerContext, ContentRoot } from "../vfs/types.js"
+import { NodeKinds } from "../core/node-kinds.js"
+import { BLOCK_SIZE, Errno, ROOT_CALLER, VfsEngine, VfsErrnoError } from "../vfs/index.js"
+import { MutationKind, type CallerContext, type ContentRoot } from "../vfs/types.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import type { CowBTree } from "../vfs/diskfs/btree.js"
-import { copyBytes, type PhysicalRef } from "../vfs/diskfs/format.js"
-import type { PinnedDiskRevision } from "../vfs/diskfs/revision-pins.js"
+import { BLOCKS_PER_EXTENT, copyBytes, type PhysicalRef } from "../vfs/diskfs/format.js"
+import type { PendingBlockStore, PinnedDiskRevision } from "../vfs/diskfs/revision-pins.js"
 
 /** What the tree's two lending APIs hand out, taken from their signatures. */
 type LentRaw = NonNullable<Awaited<ReturnType<CowBTree["getRaw"]>>>
@@ -16,6 +17,8 @@ const ctx: CallerContext = { contextKey: 1, uid: 0, gid: 0, umask: 0o022 }
 interface DriverInternals {
   readonly btree: CowBTree
   readonly revisions: Map<bigint, PinnedDiskRevision>
+  readonly pendingBlocks: PendingBlockStore
+  readonly blockBackedRevisionCount: number
   readonly roots: { readonly fileBlocks: PhysicalRef }
 }
 
@@ -32,7 +35,7 @@ function cachedNode(tree: CowBTree, pbn: bigint): CachedNode | undefined {
   return (tree as unknown as { cache: Map<bigint, CachedNode> }).cache.get(pbn)
 }
 
-function page(fill: number): Uint8Array {
+function page(fill: number): Uint8Array<ArrayBuffer> {
   return new Uint8Array(BLOCK_SIZE).fill(fill)
 }
 
@@ -79,14 +82,16 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     const { revision, first, pinned } = await pinAndRead(driver, ino)
     expect(first).toEqual(page(0xa2))
     const leafPbn = pinned.fileBlocksRoot.pbn
-    const borrowed = cachedNode(pinned.btree, leafPbn)!
+    const pinnedTree = pinned.btree!
+    expect(pinnedTree).toBeDefined()
+    const borrowed = cachedNode(pinnedTree, leafPbn)!
     expect(borrowed.node).toBe(cachedNode(live.btree, leafPbn)!.node)
     const frozenCopy = structuredClone(borrowed.node)
 
     await overwrite(root, "f.bin", page(0xb0))
     // The guard: while a pin lends nodes, the live tree copies on write instead of reusing the page.
     expect(live.roots.fileBlocks.pbn).not.toBe(leafPbn)
-    expect(cachedNode(pinned.btree, leafPbn)!.node).toBe(borrowed.node)
+    expect(cachedNode(pinnedTree, leafPbn)!.node).toBe(borrowed.node)
     expect(borrowed.node).toEqual(frozenCopy)
     expect(await readPinnedPage(driver, revision)).toEqual(page(0xa2))
     expect((await root.readFile("f.bin")).bytes).toEqual(page(0xb0))
@@ -197,5 +202,358 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     range.fill(0xee)
     expect(Array.from(cached)).toEqual([1, 2, 3, 4])
     expect(range.byteLength).toBe(2)
+  })
+})
+
+class HookedMemoryDisk extends FaultingMemoryDisk {
+  onProvisionExtent?: (extentId: number) => Promise<void>
+  onPublishRoot?: (expectedSeq: bigint, slot: 0 | 1, slotBytes: Uint8Array) => Promise<void>
+
+  override async provisionExtent(extentId: number): Promise<void> {
+    if (this.onProvisionExtent) await this.onProvisionExtent(extentId)
+    return super.provisionExtent(extentId)
+  }
+
+  override publishRoot(expectedSeq: bigint, slot: 0 | 1, slotBytes: Uint8Array): Promise<void> {
+    if (this.onPublishRoot) return this.onPublishRoot(expectedSeq, slot, slotBytes)
+    return super.publishRoot(expectedSeq, slot, slotBytes)
+  }
+}
+
+describe("diskfs copy-on-write pending-block snapshots", () => {
+  test("concurrent readers share one pendingBlocks map and fork only when mutated while pinned", async () => {
+    const { driver, root } = await mount()
+    const live = internals(driver)
+    try {
+      await overwrite(root, "a.bin", page(0x11))
+      await overwrite(root, "b.bin", page(0x22))
+      const inoA = (await root.stat("a.bin")).ino
+      const inoB = (await root.stat("b.bin")).ino
+
+      const initialPending = live.pendingBlocks.currentSnapshot
+      expect(initialPending.size).toBeGreaterThan(0)
+      const initialKeys = Array.from(initialPending.keys())
+
+      const revA1 = await driver.captureRevision(ctx, inoA)
+      const revA2 = await driver.captureRevision(ctx, inoA)
+      const revB1 = await driver.captureRevision(ctx, inoB)
+      const pinA1 = live.revisions.get(revA1.revisionToken)!
+      const pinA2 = live.revisions.get(revA2.revisionToken)!
+      const pinB1 = live.revisions.get(revB1.revisionToken)!
+
+      // All three concurrent pins borrow the exact live map with zero cloning.
+      expect(pinA1.pinnedPending).toBe(initialPending)
+      expect(pinA2.pinnedPending).toBe(initialPending)
+      expect(pinB1.pinnedPending).toBe(initialPending)
+      expect(live.pendingBlocks.activePinCount).toBe(3)
+
+      // Mutating while pins are active forks pendingBlocks and leaves the shared snapshot frozen.
+      await overwrite(root, "a.bin", page(0x33))
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(initialPending)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+      expect(Array.from(initialPending.keys())).toEqual(initialKeys)
+
+      // Active pins still observe pre-mutation bytes; live file sees new bytes.
+      expect(await readPinnedPage(driver, revA1)).toEqual(page(0x11))
+      expect(await readPinnedPage(driver, revA2)).toEqual(page(0x11))
+      expect(await readPinnedPage(driver, revB1)).toEqual(page(0x22))
+      expect((await root.readFile("a.bin")).bytes).toEqual(page(0x33))
+
+      // Syncing does not disturb the older shared snapshot.
+      await driver.sync(0n)
+      expect(live.pendingBlocks.size).toBe(0)
+      expect(Array.from(initialPending.keys())).toEqual(initialKeys)
+      expect(await readPinnedPage(driver, revA1)).toEqual(page(0x11))
+      expect(await readPinnedPage(driver, revB1)).toEqual(page(0x22))
+
+      // Releasing pins from an older map does not underflow activePinCount on the new map.
+      driver.releaseRevision(revA1)
+      driver.releaseRevision(revA2)
+      driver.releaseRevision(revB1)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+      expect(live.blockBackedRevisionCount).toBe(0)
+    } finally {
+      await driver.release()
+    }
+  })
+
+  test("sequential capture-and-release before a write mutates pendingBlocks in place without forking", async () => {
+    const { driver, root } = await mount()
+    const live = internals(driver)
+    try {
+      await overwrite(root, "f.bin", page(0x41))
+      const { ino } = await root.stat("f.bin")
+      const mapBefore = live.pendingBlocks.currentSnapshot
+
+      const rev = await driver.captureRevision(ctx, ino)
+      expect(live.pendingBlocks.activePinCount).toBe(1)
+      expect(await readPinnedPage(driver, rev)).toEqual(page(0x41))
+      driver.releaseRevision(rev)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+
+      // No active pin references mapBefore, so the next write reuses it in place.
+      await overwrite(root, "f.bin", page(0x42))
+      expect(live.pendingBlocks.currentSnapshot).toBe(mapBefore)
+      expect((await root.readFile("f.bin")).bytes).toEqual(page(0x42))
+    } finally {
+      await driver.release()
+    }
+  })
+
+  test("failed mutation rollback preserves active pinned snapshot and cleanly restores live state", async () => {
+    const disk = new HookedMemoryDisk()
+    let failProvision = false
+    disk.onProvisionExtent = async (extentId) => {
+      if (failProvision && extentId > 1) {
+        throw new VfsErrnoError(Errno.ENOSPC, "injected extent provision failure")
+      }
+    }
+    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    const live = internals(driver)
+    try {
+      const created = await driver.apply(ROOT_CALLER, {
+        kind: MutationKind.CREATE,
+        parent: driver.rootInode,
+        name: new TextEncoder().encode("keep.bin"),
+        nodeKind: NodeKinds.FILE,
+        mode: 0o644,
+        uid: 0,
+        gid: 0,
+        exclusive: true,
+      })
+      const ino = created.inode!.ino
+      const origBytes = page(0x5a)
+      await driver.apply(ROOT_CALLER, {
+        kind: MutationKind.WRITE,
+        inode: ino,
+        offset: 0n,
+        bytes: origBytes,
+        append: false,
+      })
+
+      const rev = await driver.captureRevision(ROOT_CALLER, ino)
+      const pinned = live.revisions.get(rev.revisionToken)!
+      const sharedMap = pinned.pinnedPending
+      const snapSize = sharedMap.size
+      const snapKeys = Array.from(sharedMap.keys())
+
+      // A failing write allocates blocks (triggering CoW fork) and then fails extent provisioning.
+      failProvision = true
+      const doomed = new Uint8Array((BLOCKS_PER_EXTENT + 2) * BLOCK_SIZE).fill(0xee)
+      await expect(
+        driver.apply(ROOT_CALLER, {
+          kind: MutationKind.WRITE,
+          inode: ino,
+          offset: 0n,
+          bytes: doomed,
+          append: false,
+        }),
+      ).rejects.toBeInstanceOf(VfsErrnoError)
+      failProvision = false
+
+      // Pinned snapshot was never mutated; live state rolled back cleanly to origBytes.
+      expect(sharedMap.size).toBe(snapSize)
+      expect(Array.from(sharedMap.keys())).toEqual(snapKeys)
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(sharedMap)
+      expect(await readPinnedPage(driver, rev)).toEqual(origBytes)
+
+      const liveOut = new Uint8Array(BLOCK_SIZE)
+      expect(await driver.readRange(ROOT_CALLER, ino, 0n, liveOut)).toBe(BLOCK_SIZE)
+      expect(liveOut).toEqual(origBytes)
+
+      // Subsequent overwrite succeeds while the old revision still returns origBytes.
+      const updated = page(0x6b)
+      await driver.apply(ROOT_CALLER, {
+        kind: MutationKind.WRITE,
+        inode: ino,
+        offset: 0n,
+        bytes: updated,
+        append: false,
+      })
+      expect(await readPinnedPage(driver, rev)).toEqual(origBytes)
+      expect(await driver.readRange(ROOT_CALLER, ino, 0n, liveOut)).toBe(BLOCK_SIZE)
+      expect(liveOut).toEqual(updated)
+      driver.releaseRevision(rev)
+    } finally {
+      await driver.release()
+    }
+  })
+
+  test("pipelined sync landBarrier and barrier-fault rollback never mutate a shared pinned snapshot", async () => {
+    const disk = new HookedMemoryDisk()
+    let holdPublish = false
+    let publishEntered = Promise.withResolvers<void>()
+    let publishGate = Promise.withResolvers<void>()
+    const resetBarrierGate = () => {
+      publishEntered = Promise.withResolvers<void>()
+      publishGate = Promise.withResolvers<void>()
+    }
+
+    disk.onPublishRoot = async (seq, slot, bytes) => {
+      if (!holdPublish) return FaultingMemoryDisk.prototype.publishRoot.call(disk, seq, slot, bytes)
+      holdPublish = false
+      publishEntered.resolve()
+      await publishGate.promise
+      return FaultingMemoryDisk.prototype.publishRoot.call(disk, seq, slot, bytes)
+    }
+    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
+    const engine = new VfsEngine()
+    await engine.mount({ at: "/", driver })
+    const root = await engine.openRoot("/")
+    const live = internals(driver)
+    try {
+      // Case 1: pin captured while a sync barrier is in flight survives landBarrier eviction.
+      await overwrite(root, "piped.bin", page(0x71))
+      const { ino } = await root.stat("piped.bin")
+      holdPublish = true
+      const sync1 = driver.sync(0n)
+      await publishEntered.promise
+
+      const revInFlight = await driver.captureRevision(ctx, ino)
+      const pinnedInFlight = live.revisions.get(revInFlight.revisionToken)!
+      const sharedInFlight = pinnedInFlight.pinnedPending
+      const inFlightKeys = Array.from(sharedInFlight.keys())
+      expect(inFlightKeys.length).toBeGreaterThan(0)
+      expect(sharedInFlight).toBe(live.pendingBlocks.currentSnapshot)
+
+      publishGate.resolve()
+      await sync1
+
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(sharedInFlight)
+      expect(live.pendingBlocks.size).toBe(0)
+      expect(Array.from(sharedInFlight.keys())).toEqual(inFlightKeys)
+      expect(await readPinnedPage(driver, revInFlight)).toEqual(page(0x71))
+      driver.releaseRevision(revInFlight)
+
+      // Case 2: pin captured while a sync barrier is in flight survives barrier failure rollback.
+      resetBarrierGate()
+      await overwrite(root, "piped.bin", page(0x72))
+      holdPublish = true
+      const sync2 = driver.sync(0n)
+      const sync2Err = sync2.then(
+        () => undefined,
+        (err: unknown) => err,
+      )
+      await publishEntered.promise
+
+      const revFault = await driver.captureRevision(ctx, ino)
+      const sharedFault = live.revisions.get(revFault.revisionToken)!.pinnedPending
+      const faultKeys = Array.from(sharedFault.keys())
+      expect(sharedFault).toBe(live.pendingBlocks.currentSnapshot)
+
+      publishGate.reject(new VfsErrnoError(Errno.EIO, "injected barrier fault"))
+      expect(await sync2Err).toBeInstanceOf(VfsErrnoError)
+      // Trigger fault rollback on next sync attempt.
+      await expect(driver.sync(0n)).rejects.toBeInstanceOf(VfsErrnoError)
+
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(sharedFault)
+      expect(live.pendingBlocks.size).toBe(0)
+      expect(Array.from(sharedFault.keys())).toEqual(faultKeys)
+      expect(await readPinnedPage(driver, revFault)).toEqual(page(0x72))
+      driver.releaseRevision(revFault)
+    } finally {
+      publishGate.reject(new VfsErrnoError(Errno.EIO, "cleanup"))
+      await root.close()
+      await driver.release().catch(() => undefined)
+    }
+  })
+
+  test("stage spill flushPendingBlocksToDiskOnly forks shared pendingBlocks without mutating active pins", async () => {
+    const { driver, root } = await mount()
+    const live = internals(driver)
+    try {
+      await overwrite(root, "pinned.bin", page(0x88))
+      const { ino } = await root.stat("pinned.bin")
+      const rev = await driver.captureRevision(ctx, ino)
+      const sharedMap = live.revisions.get(rev.revisionToken)!.pinnedPending
+      const keysBefore = Array.from(sharedMap.keys())
+
+      // Appending >64 blocks to a FileStage triggers flushPendingBlocksToDiskOnly.
+      const stage = await driver.openFileStage({ mode: 0o644 })
+      await driver.appendFileStage(stage, new Uint8Array(70 * BLOCK_SIZE).fill(0x99))
+
+      expect(Array.from(sharedMap.keys())).toEqual(keysBefore)
+      expect(live.pendingBlocks.currentSnapshot).not.toBe(sharedMap)
+      expect(await readPinnedPage(driver, rev)).toEqual(page(0x88))
+      await driver.abortFileStage(stage)
+      driver.releaseRevision(rev)
+    } finally {
+      await driver.release()
+    }
+  })
+
+  test("inline file revisions never pin pendingBlocks, never allocate a B+tree, and do not trigger forks", async () => {
+    const { driver, root } = await mount()
+    const live = internals(driver)
+    try {
+      // Seed a large uncommitted dirty pending-block working set.
+      await overwrite(root, "dirty.bin", new Uint8Array(64 * BLOCK_SIZE).fill(0x3c))
+      const inlinePayload = new TextEncoder().encode("small inline file")
+      await overwrite(root, "small.txt", inlinePayload)
+      const { ino } = await root.stat("small.txt")
+
+      const dirtyMap = live.pendingBlocks.currentSnapshot
+      expect(dirtyMap.size).toBeGreaterThanOrEqual(64)
+
+      const rev = await driver.captureRevision(ctx, ino)
+      const pinned = live.revisions.get(rev.revisionToken)!
+      expect(pinned.btree).toBeUndefined()
+      expect(pinned.pinnedPending.size).toBe(0)
+      expect(pinned.pinnedPending).not.toBe(dirtyMap)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+      expect(live.blockBackedRevisionCount).toBe(0)
+
+      // Writing another file (and even promoting small.txt to block-backed) does not fork dirtyMap!
+      await overwrite(root, "other.bin", page(0x51))
+      expect(live.pendingBlocks.currentSnapshot).toBe(dirtyMap)
+      await overwrite(root, "small.txt", page(0x52))
+      expect(live.pendingBlocks.currentSnapshot).toBe(dirtyMap)
+
+      // Pinned inline revision still returns original inline bytes on page 0 and zeros on page 1.
+      const [page0, page1] = await driver.readPages(rev, 0n, 2)
+      expect(page0!.subarray(0, inlinePayload.byteLength)).toEqual(inlinePayload)
+      expect(page0!.subarray(inlinePayload.byteLength).every((b) => b === 0)).toBe(true)
+      expect(page1!.every((b) => b === 0)).toBe(true)
+
+      driver.releaseRevision(rev)
+      expect(live.revisions.size).toBe(0)
+      expect(live.pendingBlocks.activePinCount).toBe(0)
+    } finally {
+      await driver.release()
+    }
+  })
+
+  test("forked pendingBlocks snapshots are collectable once older revisions release", async () => {
+    const { driver, root } = await mount()
+    try {
+      await overwrite(root, "gc.bin", page(0x91))
+      const { ino } = await root.stat("gc.bin")
+
+      // Capture the WeakRef in an isolated inner function so no local variable pins the old map.
+      const captureAndFork = async (): Promise<WeakRef<ReadonlyMap<bigint, Uint8Array>>> => {
+        const live = internals(driver)
+        const rev = await driver.captureRevision(ctx, ino)
+        const oldMap = live.revisions.get(rev.revisionToken)!.pinnedPending
+        const ref = new WeakRef(oldMap)
+        await overwrite(root, "gc.bin", page(0x92))
+        expect(live.pendingBlocks.currentSnapshot).not.toBe(oldMap)
+        driver.releaseRevision(rev)
+        return ref
+      }
+
+      const oldMapRef = await captureAndFork()
+      let collected = false
+      for (let attempt = 0; attempt < 20; attempt++) {
+        Bun.gc(true)
+        await Bun.sleep(5)
+        if (oldMapRef.deref() === undefined) {
+          collected = true
+          break
+        }
+      }
+      expect(collected).toBe(true)
+    } finally {
+      await driver.release()
+    }
   })
 })
