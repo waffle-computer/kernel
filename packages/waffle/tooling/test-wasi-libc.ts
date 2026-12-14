@@ -74,7 +74,8 @@ import {
   forkProcFixtures,
   optimizeForkArtifact,
   verifyForkArtifactSet,
-  verifyForkFixtures,
+  forkArtifactBatches,
+  type ForkArtifactBatch,
   type ForkToolRunner,
 } from "../tests/fork-libc-tooling.ts"
 
@@ -192,6 +193,10 @@ export async function publishFixtureCacheStaged(options: {
   }
 }
 
+const VERIFY_FORK_ARTIFACTS = "verify-fork-artifacts"
+// Tool subprocesses share CI CPUs with the browser suites. Only cap hangs.
+const TOOL_OP_HANG_CAP_MS = 600_000
+
 type ToolOp =
   | {
       readonly kind: "optimize-command-cwd"
@@ -225,7 +230,8 @@ type ToolOp =
       readonly executable: string
     }
   | {
-      readonly kind: "verify-fork-artifacts"
+      readonly kind: typeof VERIFY_FORK_ARTIFACTS
+      readonly batch: ForkArtifactBatch
       readonly root: string
       readonly sdk: string
     }
@@ -295,20 +301,18 @@ function runToolOp(op: ToolOp): void {
     optimizeForkArtifact(op.source, op.destination, op.sdk, op.executable)
     return
   }
-  if (op.kind === "verify-fork-artifacts") {
-    verifyForkArtifactSet(op.root, op.sdk)
+  if (op.kind === VERIFY_FORK_ARTIFACTS) {
+    verifyForkArtifactSet(op.root, op.sdk, op.batch)
     return
   }
   verifyLinkedInventoryArtifacts(op.artifacts, { sdk: op.sdk })
 }
 
 async function runOwnedToolOp(op: ToolOp): Promise<void> {
-  // Generous hang cap: verify-fork-artifacts runs 17 verifyWasiGuest checks
-  // concurrently with the multi-browser libc suite on 4-vCPU CI runners.
   const result = await capture(
     [process.execPath, selfPath, "--tool-op", JSON.stringify(op)],
     repo,
-    300_000,
+    TOOL_OP_HANG_CAP_MS,
   )
   assertCompleted(result)
 }
@@ -777,8 +781,6 @@ function forkToolRunner(): ForkToolRunner {
         sdk,
         executable: wasmOptExecutable,
       }),
-    verifyForkArtifacts: () =>
-      runOwnedToolOp({ kind: "verify-fork-artifacts", root: fixtures, sdk }),
   }
 }
 
@@ -1354,7 +1356,9 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
         }),
       ),
     continuations,
-    () => verifyForkFixtures(forkToolRunner()),
+    ...forkArtifactBatches().map(
+      (batch) => () => runOwnedToolOp({ kind: VERIFY_FORK_ARTIFACTS, root: fixtures, sdk, batch }),
+    ),
     () => runNativeSignalCases(),
     () => runSteppedResetHandler(join(fixtures, "signal-guest.wasm")),
     () => runAbortGuest(join(fixtures, "abort-guest.wasm")),
