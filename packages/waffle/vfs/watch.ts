@@ -270,13 +270,13 @@ export class VfsWatchManager {
   ): WatchSubscription[] {
     const out: WatchSubscription[] = []
     const prior = event?.previousFrame
-    const consecutive = event && prior !== undefined && prior + 1n === event.mutation
+    const consecutive = prior !== undefined && prior + 1n === event?.mutation ? event : undefined
     for (const sub of this.subscriptions.values()) {
       if (sub.driver !== driver) continue
       const tail = consecutive ? sub.queue.at(-1) : undefined
-      if (event && tail?.kind === "changes" && tail.mutation === prior) {
+      if (consecutive && tail?.kind === "changes" && tail.mutation === prior) {
         // Same paths and byte charge. A watcher that read the prefix needs a new batch.
-        sub.queue[sub.queue.length - 1] = { ...tail, mutation: event.mutation }
+        sub.queue[sub.queue.length - 1] = { ...tail, mutation: consecutive.mutation }
         continue
       }
       out.push(sub)

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import { DriverKind, type WatchBatch } from "../vfs/types.js"
+import { DriverKind, MutationKind, ROOT_CALLER, type WatchBatch } from "../vfs/types.js"
 
 const storageKinds = [DriverKind.TMPFS, DriverKind.DISKFS] as const
 const cleanup: (() => Promise<unknown>)[] = []
@@ -22,7 +22,7 @@ async function openStoredFile(storage: (typeof storageKinds)[number], sync = fal
   cleanup.push(() => root.close())
   const file = await root.open("before", { access: "readwrite", create: true, append: true, sync })
   cleanup.push(() => file.close())
-  return { file, root }
+  return { driver, file, root }
 }
 
 async function collectChanges(watcher: AsyncIterator<WatchBatch>) {
@@ -43,6 +43,21 @@ async function collectChanges(watcher: AsyncIterator<WatchBatch>) {
 }
 
 for (const storage of storageKinds) {
+  test(`${storage} reports no placement for an empty append`, async () => {
+    const { driver, file } = await openStoredFile(storage)
+    await file.write(Uint8Array.of(1))
+    const applied = await driver.apply(ROOT_CALLER, {
+      kind: MutationKind.WRITE,
+      inode: file.inode,
+      offset: 0n,
+      append: true,
+      bytes: new Uint8Array(),
+    })
+    expect(applied.bytesWritten).toBe(0)
+    expect(applied.noMutation).toBe(true)
+    expect(applied.newOffset).toBeUndefined()
+  })
+
   test.each([false, true])(
     `${storage} empty append preserves a public handle's shared cursor (sync=%p)`,
     async (sync) => {

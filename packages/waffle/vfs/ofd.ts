@@ -861,7 +861,7 @@ async function streamWriteToOfd(
   const useAppend = explicitOffset === undefined && (shared.append || forceAppend)
   let baseOffset = explicitOffset ?? shared.offset
   let totalAccepted = 0
-  let lastApplied: AppliedMutation | undefined
+  let lastApplied: StoredWrite | undefined
   const earlierPrefixes: EarlierWritePrefixes | undefined = shared.syncOnWrite ? [] : undefined
 
   while (true) {
@@ -884,7 +884,8 @@ async function streamWriteToOfd(
       if (totalAccepted > 0) break
       throw err
     }
-    const count = applied.bytesWritten ?? 0
+    if (!applied) break
+    const count = applied.bytesWritten
     if (append) baseOffset = (await readAppendEnd(host, shared, caller, applied)) - BigInt(count)
     if (
       earlierPrefixes &&
@@ -896,7 +897,7 @@ async function streamWriteToOfd(
       earlierPrefixes[1] = earlierPrefixes[0]
       earlierPrefixes[0] = { written: totalAccepted, watermark: afterWrite }
     }
-    if (count > 0 && !applied.noMutation) lastApplied = applied
+    lastApplied = applied
     totalAccepted += count
     if (!earlierPrefixes && explicitOffset === undefined) {
       shared.offset = baseOffset + BigInt(totalAccepted)
@@ -910,18 +911,25 @@ async function streamWriteToOfd(
   })
 }
 
+type StoredWrite = AppliedMutation & { readonly bytesWritten: number }
+
+/** Only a write that stored bytes has a placement, a watch change or an O_SYNC barrier. */
+function storedBytes(applied: AppliedMutation): applied is StoredWrite {
+  return !applied.noMutation && applied.bytesWritten !== undefined && applied.bytesWritten > 0
+}
+
 async function readAppendEnd(
   host: OfdHost,
   shared: SharedOfdState,
   caller: CallerContext,
-  applied: AppliedMutation,
+  applied: StoredWrite,
 ): Promise<bigint> {
   const knownEnd = applied.newOffset ?? applied.inode?.size
   if (knownEnd !== undefined) return knownEnd
   try {
     return (await shared.mount.driver.getattr(caller, shared.inode)).size
   } catch (error) {
-    if (!shared.syncOnWrite || !applied.bytesWritten || applied.noMutation) throw error
+    if (!shared.syncOnWrite) throw error
     const driver = shared.mount.driver
     const synced = await driver.sync(applied.mutationSeq, applied.writeWatermark)
     if (synced.kind === "durable") await host.emitWatchDurable(driver, synced)
@@ -935,10 +943,10 @@ async function applyWriteFrame(
   caller: CallerContext,
   previousFrame: bigint | undefined,
   operation: Extract<PreparedMutation, { kind: typeof MutationKind.WRITE }>,
-): Promise<AppliedMutation> {
+): Promise<StoredWrite | undefined> {
   return host.runSerializedMutation(async () => {
     const applied = await shared.mount.driver.apply(caller, operation)
-    if (!applied.bytesWritten || applied.noMutation) return applied
+    if (!storedBytes(applied)) return undefined
     // A synchronous disk write can cross durability epochs between frames.
     const coalesceWith = shared.syncOnWrite && applied.writeWatermark ? undefined : previousFrame
     await emitWriteMutation(host, shared, applied, coalesceWith)
@@ -1006,7 +1014,7 @@ type EarlierWritePrefixes = [newest?: DurableWritePrefix, older?: DurableWritePr
 async function finishFramedWrite(
   host: OfdHost,
   shared: SharedOfdState,
-  lastApplied: AppliedMutation | undefined,
+  lastApplied: StoredWrite | undefined,
   totalAccepted: number,
   earlierPrefixes: EarlierWritePrefixes | undefined,
   offset: { readonly baseOffset: bigint; readonly explicitOffset: bigint | undefined },
@@ -1046,7 +1054,7 @@ async function syncFramedWrite(
 async function emitWriteMutation(
   host: OfdHost,
   shared: SharedOfdState,
-  applied: AppliedMutation,
+  applied: StoredWrite,
   previousFrame?: bigint,
 ): Promise<void> {
   if (!applied.inode) return host.notifyNamespaceChange()
@@ -1090,18 +1098,17 @@ async function writeToOfd(
       bytes,
       append: useAppend,
     })
-    const count = applied.bytesWritten ?? 0
-    // An append placement is meaningful only for bytes the driver actually stored.
-    if (count === 0 || applied.noMutation) return applied
+    if (!storedBytes(applied)) return undefined
     if (!shared.syncOnWrite && explicitOffset === undefined) {
-      shared.offset = applied.newOffset ?? shared.offset + BigInt(count)
+      shared.offset = applied.newOffset ?? shared.offset + BigInt(applied.bytesWritten)
     }
     await emitWriteMutation(host, shared, applied)
     return applied
   })
 
-  const written = applied.bytesWritten ?? 0
-  if (!shared.syncOnWrite || written === 0 || applied.noMutation) return written
+  if (!applied) return 0
+  const written = applied.bytesWritten
+  if (!shared.syncOnWrite) return written
   const synced = await shared.mount.driver.sync(applied.mutationSeq, applied.writeWatermark)
   if (synced.kind === "durable") await host.emitWatchDurable(shared.mount.driver, synced)
   if (explicitOffset === undefined) {
