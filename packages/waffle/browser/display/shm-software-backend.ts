@@ -1,14 +1,26 @@
-import { DisplayPixelFormat, type DisplayRect, type DisplayShmFrame } from "./protocol.js"
+import {
+  DisplayPixelFormat,
+  DisplayShmError,
+  DisplayShmErrorCode,
+  type DisplayRect,
+  type DisplayShmFrame,
+} from "./protocol.js"
 
 export const BYTES_PER_PIXEL = 4
 const OPAQUE = 255
 const GREEN = 1
-const RED_BLUE_SWAP = 2
+const BGRA_RED_OFFSET = 2
+const RGBA_BLUE_OFFSET = 2
 const ALPHA = 3
 
 export function softwareState(canvas: OffscreenCanvas, scratchBytes: number) {
   const context = canvas.getContext("2d")
-  if (!context) throw new Error("Neither WebGL2 nor Canvas 2D is available in the display worker")
+  if (!context) {
+    throw new DisplayShmError(
+      DisplayShmErrorCode.surfaceUnavailable,
+      "Neither WebGL2 nor Canvas 2D is available in the display worker",
+    )
+  }
   return { canvas, scratchBytes, gl: undefined, context }
 }
 
@@ -54,9 +66,9 @@ function swizzleRow(
   const end = from + width * BYTES_PER_PIXEL
   for (; from < end; from += BYTES_PER_PIXEL, to += BYTES_PER_PIXEL) {
     const alpha = opaque ? OPAQUE : source[from + ALPHA]!
-    data[to] = straight(source[from + RED_BLUE_SWAP]!, alpha)
+    data[to] = straight(source[from + BGRA_RED_OFFSET]!, alpha)
     data[to + GREEN] = straight(source[from + GREEN]!, alpha)
-    data[to + RED_BLUE_SWAP] = straight(source[from]!, alpha)
+    data[to + RGBA_BLUE_OFFSET] = straight(source[from]!, alpha)
     data[to + ALPHA] = alpha
   }
 }

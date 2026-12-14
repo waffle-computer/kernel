@@ -93,6 +93,7 @@ export class ShmPresenter {
   readonly #createCanvas: (width: number, height: number) => OffscreenCanvas
   readonly #textures = new Map<number, RetainedTexture>()
   #scratch: Scratch | undefined
+  #preparingFrame = false
   #uploads = 0
   #partialUploads = 0
   #draws = 0
@@ -152,8 +153,16 @@ export class ShmPresenter {
       )
     }
     const state = this.#ensureScratch(frame.width, frame.height, surfaceId)
-    this.#resizeScratch(state, frame.width, frame.height, surfaceId)
-    const entry = this.#prepareTexture(state, surfaceId, frame, hasValidBase)
+    // reserve() can synchronously reclaim the last texture before the new one exists.
+    this.#preparingFrame = true
+    let entry: RetainedTexture
+    try {
+      this.#resizeScratch(state, frame.width, frame.height, surfaceId)
+      entry = this.#prepareTexture(state, surfaceId, frame, hasValidBase)
+    } finally {
+      this.#preparingFrame = false
+      if (this.#textures.size === 0) this.#shrinkScratchToMinimum()
+    }
     this.#touchLru(surfaceId, entry)
     try {
       if (entry.texture.gl) drawGl(entry.texture, frame)
@@ -224,7 +233,7 @@ export class ShmPresenter {
 
   #shrinkScratchToMinimum(): number {
     const state = this.#scratch
-    if (!state) return 0
+    if (!state || this.#preparingFrame) return 0
     const minBytes = MIN_SCRATCH_DIM * MIN_SCRATCH_DIM * BYTES_PER_PIXEL
     if (state.scratchBytes <= minBytes) return 0
     const freed = state.scratchBytes - minBytes
@@ -295,7 +304,7 @@ export class ShmPresenter {
     const texture = entry.texture
     const gl = texture.gl
     try {
-      if (texture.gl) bindForUpload(texture.gl, texture.handle)
+      if (gl) bindForUpload(gl, texture.handle)
       else if (resized) texture.resize(frame.width, frame.height)
       this.#uploadPixels(texture, frame, !hasValidBase)
       entry.format = frame.format
@@ -518,7 +527,10 @@ function uploadRect(
   stride: number,
   span: RectSpan,
 ): void {
-  if (!texture.gl) return texture.upload(frame, stride, span.startByte, span.clipped)
+  if (!texture.gl) {
+    texture.upload(frame, stride, span.startByte, span.clipped)
+    return
+  }
   const gl = texture.gl
   gl.pixelStorei(
     gl.UNPACK_ROW_LENGTH,
