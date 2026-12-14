@@ -1,6 +1,6 @@
 # 001. Install as an exact-commit Git dependency
 
-Status: superseded
+Status: superseded by [ADR 010](010-package-distribution.md)
 
 Use the published `@waffle-os/runtime` package. See [getting started](../getting-started.md) and [release status](../status.md). This record describes the former Git installation.
 

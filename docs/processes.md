@@ -71,7 +71,7 @@ See [libc process calls](wasi-libc.md#process-calls).
 
 Every process carries a POSIX process group ID (`pgid`) and session ID (`sid`) in the shared process directory, serialized by the process owner Worker (`proc/owner/groups.ts`). Process groups are orthogonal to Waffle jobs: moving a process between groups leaves its job unchanged, so `wait_job` and `kill_job` stay on the job.
 
-- **Roots and host launches.** A runtime root leads its own session and group (`pgid = sid = root.pid`). Host launches (`runtime.run`, `runtime.spawn`) inherit the runtime root's session and group, so they are not leaders and may call `setsid()` or `setpgid(0, 0)`. Separate runtime roots have isolated process directories and never see each other's groups.
+- **Roots and host launches.** A runtime root leads its own session and group (`pgid = sid = root.pid`). By default, `runtime.run` and `runtime.spawn` inherit the runtime root's session and group, so the command may call `setsid()` or `setpgid(0, 0)`. A command attached to a [host PTY](guides/terminals.md) starts a new session and leads its foreground group. Separate runtime roots have isolated process directories and never see each other's groups.
 - **Spawn attributes.** `SpawnRequest` accepts `pgroup` (`0` for a new group led by the child, or an existing `pgid` in the parent's session) or `setsid: true` (a new session and group led by the child; `setsid: false` normalizes to unset). Combining both effective attributes returns `EPERM`, and either effective attribute on a thread returns `EINVAL`. Membership is published atomically in the directory reservation turn before the child's Worker launches, and re-validated after `SPAWN_FDS` so an emptied group rolls back cleanly. Unreaped exited or signaled zombies keep their group alive until reaped; `start-failed` rows never join a group.
 - **Changes and exec races.** `setpgid` and `setsid` follow POSIX rules across the logical process and all its threads under a directory coherence seqlock. Once a child's `exec` commits on the process owner, parent `setpgid` on that child returns `EACCES`; a failed `exec` never triggers `EACCES`.
 - **Group signals.** `kill_group` (and patched libc `kill(0, sig)`, `kill(-pgid, sig)`, `killpg(pgid, sig)`) delivers catchable signals to each logical process's leader, including reserved children awaiting launch. The runtime root is excluded. Own-memory members never take over delivery when the leader exits. `SIGKILL` and terminating catchable deliveries retire every execution row of each targeted logical process (including typed threads in independent jobs) and reconcile through the same `signal-notice`/`signal-ack` host teardown path as per-PID signals. See [Process groups and sessions](host-abi.md#process-groups-and-sessions).
@@ -103,9 +103,10 @@ and pipe ends via `SCM_RIGHTS`.
 
 ## Guest PTYs and host terminals
 
-Waffle provides one process-owner `TtyController` and POSIX line discipline per runtime root (`proc/tty/`), exposed to guests through `/dev/ptmx`, `/dev/pts/N`, `/dev/tty`, and standard `<termios.h>` / `ioctl` calls (`tcgetattr`, `tcsetattr`, `TIOCGWINSZ`, `TIOCSWINSZ`, `tcsetpgrp`).
-
-Host applications open an interactive PTY master with `const tty = runtime.openTerminal({ cols, rows })` and attach commands via `runtime.spawn(exe, args, { terminal: tty })`. Each spawned command starts as a new session leader with `tty` as its controlling terminal and foreground process group. Host `tty.write()`, `tty.writable()`, pull-based `tty.output`, `tty.resize()`, and `tty.close()` provide bidirectional backpressure and `SIGWINCH`/`SIGHUP` delivery directly through the process owner.
+[Attach a command to a terminal](guides/terminals.md) shows how to handle
+short writes, drain output and resize a PTY. The process owner maintains
+the line discipline and foreground process group. A [runtime view](guides/runtime-views.md)
+can carry the terminal ID to another realm. The page retains the master handle.
 
 Keep the unwritten suffix after a short write and wait for `tty.writable()`
 before retrying. Close the master when the session ends. `terminal: true`
@@ -122,6 +123,9 @@ and releases its connection with `disconnect()`.
 - **Dynamic linking:** Optional `prepareLinkPlan` and `linkedWorkerHooks` (from `@waffle-os/runtime/adapter/host`) link a shared core with explicit PIC libraries on demand. See [Dynamic linking](linking.md).
 
 ## Fork via Wafflify
+
+[Build and run a pthread or fork example](guides/threads-and-fork.md)
+to compare the memory and launch requirements.
 
 To use `fork()` in a single-threaded Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and register the output bytes and receipt together with `installPrograms()`. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
 

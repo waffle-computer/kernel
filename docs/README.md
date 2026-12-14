@@ -16,11 +16,22 @@ adds a workspace and shell on top of the kernel.
 - [Persist files across reloads](guides/persist-the-filesystem.md) and [manage workspaces and archives](storage.md)
 - [Choose programs](programs.md), [install a package](guides/install-program-packages.md) and [configure loading and sessions](guides/configure-program-loading.md)
 - [Run an installed command](guides/run-an-installed-command.md) or [bring a WASI module](guides/run-a-wasi-program.md)
+- [Run on Node and mount a Linux directory](guides/node-host.md)
+- [Attach a terminal](guides/terminals.md) or [present pixels and WebGPU frames](guides/display-and-gpu.md)
+- [Share a directory with a Worker or iframe](guides/runtime-views.md)
+- [Run threads and fork child processes](guides/threads-and-fork.md)
+- [Share file bytes with a guest](guides/shared-memory-files.md)
 - [Preview a guest HTTP server](preview.md)
+
+## Build guest programs
+
 - [Build C programs](wasi-libc.md) or [compile C++20 with CMake](cpp.md)
+- [Build a Rust command](sdk/rust.md) or [link a static Wayland client](sdk/wayland.md)
 
 ## Reference
 
+- [Runtime, program and sysroot compatibility](reference/compatibility.md)
+- [Process and device files under `/proc` and `/dev`](reference/procfs-devfs.md)
 - [Filesystem](vfs.md), [watches](vfs.md#watches) and [permissions](permissions.md)
 - [Processes, signals and terminals](processes.md), [process observation](process-observation.md) and [runtime startup](runtime-startup.md)
 - [Unix sockets and descriptor passing](unix-sockets.md), [networking](network.md), [name lookup](network-lookup.md) and [network module ABI](network-module.md)
@@ -31,6 +42,7 @@ adds a workspace and shell on top of the kernel.
 
 - [Development](development.md), [quality gates](quality.md), [maintainable code](maintainable-code.md) and [benchmarks](benchmarks/)
 - [Architecture](architecture.md), [module owners](architecture/owners.md) and [private authority](private-authority.md)
+- [Inspect and prepare WebAssembly with Wafflify](contributor/wafflify.md)
 - [Program builds](contributor/program-builds.md), [release process](program-release.md) and [source provenance](bun-patches.md)
 
 ## Decisions
@@ -45,3 +57,5 @@ adds a workspace and shell on top of the kernel.
   - [007. Native relay server](adr/007-native-relay-server.md)
   - [008. Guest UDP and DNS through the relay](adr/008-guest-udp-and-dns-through-the-relay.md)
   - [009. Rust for WebAssembly tooling](adr/009-rust-for-wasm-tooling.md)
+  - [010. Distribute the runtime and programs separately](adr/010-package-distribution.md)
+  - [011. Store persistent workspaces in OPFS](adr/011-opfs-workspaces.md)

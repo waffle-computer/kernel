@@ -11,7 +11,7 @@ bun run size:network
 ```
 
 Bun 1.4.4 produced these gzip byte counts on 2026-12-14 at
-[942817919](https://github.com/waffle-computer/kernel/commit/94281791930d3585dfcbeac00b42370d684cf1c1).
+[d1db76c1f](https://github.com/waffle-computer/kernel/commit/d1db76c1fe3db1164dcbe2709b35b45427e9c93f).
 The scripts under `packages/waffle/tooling/` bundle browser entries separately.
 Split builds count the chunks reachable along the measured import path.
 Rows overlap. Adding them would count shared code more than once.
