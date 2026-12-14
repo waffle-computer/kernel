@@ -50,7 +50,7 @@ export interface GcMetrics {
 interface GcPinnedRevision {
   readonly fileBlocksRoot: DiskfsRoots["fileBlocks"]
   readonly pinnedPending: ReadonlyMap<bigint, Uint8Array>
-  readonly btree: CowBTree
+  readonly btree: CowBTree | undefined
 }
 
 export interface DiskfsGcHost {
@@ -215,11 +215,16 @@ async function tracePinnedRevisions(
   verifyDataCrc: boolean,
   counters: { metadataPages: number; dataVerified: number },
 ): Promise<void> {
+  const markedPending = new Set<ReadonlyMap<bigint, Uint8Array>>()
   for (const rev of host.pinnedRevisions) {
     // Always trace the pinned revision's B+tree using `tracedNodes` (NEVER `marks`!), so a pin
     // taken over uncommitted writes whose root PBN is in `pinnedPending` STILL traces all of its
     // on-disk leaves and data blocks!
-    if (rev.fileBlocksRoot.pbn !== NULL_PBN && !tracedNodes.has(rev.fileBlocksRoot.pbn)) {
+    if (
+      rev.btree &&
+      rev.fileBlocksRoot.pbn !== NULL_PBN &&
+      !tracedNodes.has(rev.fileBlocksRoot.pbn)
+    ) {
       const visited = await rev.btree.visitAllNodes(
         rev.fileBlocksRoot,
         async (nodeRef, leafEntries) => {
@@ -239,6 +244,8 @@ async function tracePinnedRevisions(
       )
       counters.metadataPages += visited
     }
+    if (rev.pinnedPending.size === 0 || markedPending.has(rev.pinnedPending)) continue
+    markedPending.add(rev.pinnedPending)
     for (const pbn of rev.pinnedPending.keys()) marks.mark(pbn)
   }
 }

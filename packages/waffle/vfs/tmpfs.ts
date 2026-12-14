@@ -1358,7 +1358,6 @@ export class TmpfsDriver implements FilesystemDriver {
         mutationSeq: this.mutationSeq,
         inode: this.toRecord(node),
         bytesWritten: 0,
-        newOffset: startOffset,
         noMutation: true,
       }
     }
