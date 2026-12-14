@@ -8,7 +8,16 @@ import {
   type PreviewServer,
   type PreviewSocketRequest,
 } from "../preview/index"
-import type { ConnectionSink } from "../browser/net/helper"
+import { NetHelper, NetNamespace, type ConnectionSink } from "../browser/net/helper"
+import type { LoopbackSocket } from "../browser/net/namespace"
+import { IpFamily } from "../browser/net/net-constants"
+import { createRing } from "../browser/net/ring"
+import type {
+  PreviewHostExchange,
+  PreviewHostOpen,
+  PreviewHostOutput,
+} from "../browser/preview-host"
+import { connectRequestAdapter } from "./preview-host-reference"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -31,25 +40,27 @@ function fixture(reply?: string) {
   let opened = 0
   let stopped = 0
   let peer: ConnectionSink | undefined
+  const connect: PreviewServer["connect"] = (port, sink) => {
+    expect(port).toBe(3137)
+    opened++
+    peer = sink
+    let closed = false
+    return {
+      write(bytes) {
+        received += decoder.decode(bytes)
+        if (reply !== undefined) void sink.data(encoder.encode(reply))
+      },
+      close() {
+        if (closed) return
+        closed = true
+        stopped++
+        sink.end()
+      },
+    }
+  }
   const server: PreviewServer = {
-    request() {
-      throw new Error("Root relay must preserve Host through the raw transport")
-    },
-    connect(port, sink) {
-      expect(port).toBe(3137)
-      opened++
-      peer = sink
-      return {
-        write(bytes) {
-          received += decoder.decode(bytes)
-          if (reply !== undefined) void sink.data(encoder.encode(reply))
-        },
-        close() {
-          stopped++
-          sink.end()
-        },
-      }
-    },
+    request: connectRequestAdapter(connect),
+    connect,
   }
   router.register(3137, server)
   return {
@@ -988,12 +999,720 @@ test("host relay rejects <200 response statuses in responseHead", async () => {
 })
 
 test("preview entrypoint exports PreviewRequestOptions, PreviewHostDispatcher, and PreviewHostInput", () => {
-  const options: PreviewRequestOptions = {}
+  const options: PreviewRequestOptions = { host: "preview.example.test" }
   const input: PreviewHostInput = { type: "pull" }
   const dispatcher: PreviewHostDispatcher = {
     async dispatch() {},
   }
-  expect(options).toEqual({})
+  expect(options).toEqual({ host: "preview.example.test" })
   expect(input.type).toBe("pull")
   expect(typeof dispatcher.dispatch).toBe("function")
+})
+
+const WINDOW = 1 << 20
+const REAL_PORT = 32189
+
+async function realLoopbackFixture(headTimeoutMs?: number) {
+  const ns = await NetNamespace.create()
+  const helper = new NetHelper(
+    createRing(),
+    () => Promise.reject(new Error("unexpected external fetch")),
+    {},
+    ns,
+  )
+  const router = new PreviewRouter({
+    mode: "root",
+    originForPort: (port) => (port === REAL_PORT ? origin : ""),
+  })
+  const started = Promise.withResolvers<void>()
+  const fullWindow = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  const chunks: Uint8Array[] = []
+  const ends: number[] = []
+  const resets: boolean[] = []
+  let count = 0
+  let peer: LoopbackSocket | undefined
+  try {
+    const port = ns.listen(REAL_PORT, {
+      owner: {},
+      handle: 1,
+      local: { family: IpFamily.V4, address: "127.0.0.1", port: REAL_PORT },
+      accept: (_remote, _local, socket) => {
+        peer = socket
+        socket.receive({
+          data(bytes) {
+            count += bytes.length
+            chunks.push(bytes)
+            started.resolve()
+            if (count >= WINDOW) fullWindow.resolve()
+          },
+          end: () => ends.push(count),
+          peerClosed(reset) {
+            resets.push(reset)
+            closed.resolve()
+          },
+        })
+      },
+    })
+    expect(port).toBe(REAL_PORT)
+    expect(ns.commitListener(ns.address(port)!)).toBe(true)
+    router.register(REAL_PORT, helper)
+    const host = await router.bindHost({ port: REAL_PORT, headTimeoutMs })
+    return {
+      host,
+      helper,
+      router,
+      ends,
+      resets,
+      started: started.promise,
+      fullWindow: fullWindow.promise,
+      closed: closed.promise,
+      server(): LoopbackSocket {
+        if (!peer) throw new Error("no accepted peer socket")
+        return peer
+      },
+      bytes: () => Buffer.concat(chunks),
+      dispose() {
+        host.close()
+        helper.dispose()
+        ns.dispose()
+      },
+    }
+  } catch (error) {
+    helper.dispose()
+    ns.dispose()
+    throw error
+  }
+}
+
+test("blocked >1 MiB POST upload resets peer immediately on headTimeoutMs expiry", async () => {
+  const f = await realLoopbackFixture(50)
+  try {
+    const pending = f.host.fetch(
+      f.host.authorization,
+      new Request(`${origin}/upload`, { method: "POST", body: new Uint8Array(WINDOW + 1) }),
+    )
+    await f.fullWindow
+    await expect(pending).rejects.toThrow("timed out waiting for response headers")
+    await f.closed
+    expect(f.resets).toEqual([true])
+    expect(f.ends).toEqual([])
+  } finally {
+    f.dispose()
+  }
+})
+
+test("blocked >1 MiB POST upload resets peer immediately on relay.close() revocation", async () => {
+  const f = await realLoopbackFixture(0)
+  try {
+    const pending = f.host.fetch(
+      f.host.authorization,
+      new Request(`${origin}/upload`, { method: "POST", body: new Uint8Array(WINDOW + 1) }),
+    )
+    await f.fullWindow
+    f.host.close()
+    await expect(pending).rejects.toThrow("Preview host relay closed")
+    await f.closed
+    expect(f.resets).toEqual([true])
+    expect(f.ends).toEqual([])
+  } finally {
+    f.dispose()
+  }
+})
+
+test("blocked >1 MiB POST upload resets peer immediately on request.signal abort and wire End", async () => {
+  const f1 = await realLoopbackFixture(0)
+  const controller = new AbortController()
+  try {
+    const pending = f1.host.fetch(
+      f1.host.authorization,
+      new Request(`${origin}/upload`, {
+        method: "POST",
+        body: new Uint8Array(WINDOW + 1),
+        signal: controller.signal,
+      }),
+    )
+    await f1.fullWindow
+    controller.abort()
+    await expect(pending).rejects.toThrow("aborted")
+    await f1.closed
+    expect(f1.resets).toEqual([true])
+  } finally {
+    controller.abort()
+    f1.dispose()
+  }
+
+  const f2 = await realLoopbackFixture(0)
+  try {
+    const messages: PreviewHostOutput[] = []
+    const exchange: PreviewHostExchange = {
+      onmessage: null,
+      close() {},
+      postMessage(message) {
+        messages.push(message)
+      },
+    }
+    const dispatched = f2.host.dispatch(
+      {
+        type: "http",
+        authorization: f2.host.authorization,
+        url: `${origin}/upload`,
+        method: "POST",
+        headers: [],
+        body: new Uint8Array(WINDOW + 1).buffer,
+      },
+      exchange,
+    )
+    await f2.fullWindow
+    exchange.onmessage?.({ type: "end" })
+    await dispatched
+    await f2.closed
+    expect(f2.resets).toEqual([true])
+    expect(messages.at(-1)?.type).toBe("error")
+  } finally {
+    f2.dispose()
+  }
+})
+
+for (const [status, raw, expectNullBody] of [
+  [204, "HTTP/1.1 204 No Content\r\n\r\n", true],
+  [205, "HTTP/1.1 205 Reset Content\r\n\r\n", true],
+  [304, "HTTP/1.1 304 Not Modified\r\n\r\n", true],
+  [200, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false],
+] as const) {
+  test(`blocked >1 MiB POST completes cleanly without reset on early ${status}`, async () => {
+    const f = await realLoopbackFixture(0)
+    try {
+      const pending = f.host.fetch(
+        f.host.authorization,
+        new Request(`${origin}/upload`, { method: "POST", body: new Uint8Array(WINDOW + 1) }),
+      )
+      await f.fullWindow
+      const replyBytes = encoder.encode(raw)
+      expect(f.server().write(replyBytes)).toBe(replyBytes.length)
+      const response = await pending
+      await f.closed
+      expect(response.status).toBe(status)
+      if (expectNullBody) expect(response.body).toBeNull()
+      else {
+        expect(response.body).not.toBeNull()
+        expect(await response.text()).toBe("")
+      }
+      expect(f.resets).toEqual([false])
+      expect(f.ends).toEqual([WINDOW])
+    } finally {
+      f.dispose()
+    }
+  })
+}
+
+test("HEAD completes cleanly over real NetHelper without body or reset", async () => {
+  const f = await realLoopbackFixture(0)
+  try {
+    const pending = f.host.fetch(
+      f.host.authorization,
+      new Request(`${origin}/check`, { method: "HEAD" }),
+    )
+    await f.started
+    const headBytes = decoder.decode(f.bytes())
+    expect(headBytes).toStartWith("HEAD /check HTTP/1.1\r\nhost: preview.example.test\r\n")
+    const replyBytes = encoder.encode("HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n")
+    expect(f.server().write(replyBytes)).toBe(replyBytes.length)
+    const response = await pending
+    await f.closed
+    expect(response.status).toBe(200)
+    expect(response.body).toBeNull()
+    expect(f.resets).toEqual([false])
+  } finally {
+    f.dispose()
+  }
+})
+
+test("real NetHelper preserves public HTTP Host vs translated upgrade Host and drains upgrade close", async () => {
+  const f1 = await realLoopbackFixture(0)
+  try {
+    const pending = f1.host.fetch(f1.host.authorization, new Request(`${origin}/public-host`))
+    await f1.started
+    expect(decoder.decode(f1.bytes())).toStartWith(
+      "GET /public-host HTTP/1.1\r\nhost: preview.example.test\r\n",
+    )
+    const ok = encoder.encode("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    expect(f1.server().write(ok)).toBe(ok.length)
+    expect(await (await pending).text()).toBe("ok")
+    await f1.closed
+    expect(f1.resets).toEqual([false])
+  } finally {
+    f1.dispose()
+  }
+
+  const f2 = await realLoopbackFixture(0)
+  try {
+    const connection = f2.host.connect(
+      f2.host.authorization,
+      socketRequest(`${origin}/ws`, [
+        ["Host", "preview.example.test"],
+        ["Origin", origin],
+        ["Connection", "Upgrade"],
+        ["Upgrade", "websocket"],
+      ]),
+      { data() {}, end() {}, error() {} },
+    )
+    expect(connection).not.toBeNull()
+    const payload = new Uint8Array(WINDOW + 3).fill(65)
+    connection!.write(payload)
+    await f2.fullWindow
+    connection!.close()
+    // Ordered raw-socket drain waits for peer credit before EOF.
+    expect(f2.ends).toEqual([])
+    f2.server().consumed(WINDOW)
+    await f2.closed
+    const sent = f2.bytes()
+    expect(decoder.decode(sent.subarray(0, 200))).toStartWith(
+      `GET /ws HTTP/1.1\r\nHost: localhost:${REAL_PORT}\r\nOrigin: http://localhost:${REAL_PORT}\r\n`,
+    )
+    expect(f2.resets).toEqual([false])
+    expect(f2.ends).toEqual([sent.length])
+  } finally {
+    f2.dispose()
+  }
+})
+
+test("immediate server.request(...) === false fails promptly even with headTimeoutMs: 0", async () => {
+  const router = new PreviewRouter({
+    mode: "root",
+    originForPort: () => origin,
+  })
+  let calls = 0
+  router.register(3137, {
+    request() {
+      calls++
+      return false
+    },
+    connect() {
+      return null
+    },
+  })
+  const host = await router.bindHost({ port: 3137, headTimeoutMs: 0 })
+  try {
+    await expect(host.fetch(host.authorization, new Request(`${origin}/missing`))).rejects.toThrow(
+      "No preview server on port 3137",
+    )
+    expect(calls).toBe(1)
+  } finally {
+    host.close()
+  }
+})
+
+function blockedUploadStream() {
+  let cancelCalls = 0
+  let resolveCancel = () => {}
+  const stream = new ReadableStream<Uint8Array>({
+    pull() {
+      return new Promise(() => {})
+    },
+    cancel() {
+      cancelCalls++
+      return new Promise<void>((resolve) => {
+        resolveCancel = resolve
+      })
+    },
+  })
+  return {
+    stream,
+    get cancelCalls() {
+      return cancelCalls
+    },
+    settleCancel: () => resolveCancel(),
+  }
+}
+
+for (const trigger of ["abort", "close"] as const) {
+  test(`cancellable upload body rejects immediately on ${trigger} with pending cancel() and zero connections`, async () => {
+    const f = fixture()
+    const host = await f.router.bindHost({ port: 3137 })
+    const upload = blockedUploadStream()
+    const controller = new AbortController()
+    const request = new Request(`${origin}/stream`, {
+      method: "POST",
+      body: upload.stream,
+      signal: controller.signal,
+    })
+    try {
+      const pending = host.fetch(host.authorization, request)
+      await Bun.sleep(5)
+      if (trigger === "abort") controller.abort()
+      else host.close()
+      await expect(pending).rejects.toThrow(
+        trigger === "abort" ? "Preview request aborted" : "Preview host relay closed",
+      )
+      // Must hold BEFORE settling the underlying source's pending cancel() promise.
+      expect(upload.cancelCalls).toBe(1)
+      expect(request.body!.locked).toBe(false)
+      expect(f.opened).toBe(0)
+    } finally {
+      upload.settleCancel()
+      controller.abort()
+      host.close()
+    }
+  })
+}
+
+test("headTimeoutMs keeps armed across interim 100/103, clears on final head, supports 0, and validates input", async () => {
+  const f = fixture()
+  for (const invalid of [-1, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])
+    await expect(f.router.bindHost({ port: 3137, headTimeoutMs: invalid })).rejects.toThrow(
+      TypeError,
+    )
+
+  // Interim 100 and 103 leave the head timeout armed.
+  const timed = await f.router.bindHost({ port: 3137, headTimeoutMs: 30 })
+  try {
+    const pending = timed.fetch(timed.authorization, new Request(`${origin}/interim`))
+    await f.peer?.data(
+      encoder.encode(
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\n",
+      ),
+    )
+    await expect(pending).rejects.toThrow("timed out waiting for response headers")
+    expect(f.stopped).toBe(1)
+  } finally {
+    timed.close()
+  }
+
+  // Final head clears the timer so a slow streaming body succeeds.
+  const fSlow = fixture()
+  const slowHost = await fSlow.router.bindHost({ port: 3137, headTimeoutMs: 25 })
+  try {
+    const pending = slowHost.fetch(slowHost.authorization, new Request(`${origin}/slow-body`))
+    void fSlow.peer?.data(encoder.encode("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"))
+    const response = await pending
+    await Bun.sleep(45)
+    void fSlow.peer?.data(encoder.encode("done"))
+    expect(await response.text()).toBe("done")
+    expect(fSlow.stopped).toBe(1)
+  } finally {
+    slowHost.close()
+  }
+
+  // headTimeoutMs: 0 disables the timer while still allowing abort and close.
+  const fZero = fixture()
+  const zeroHost = await fZero.router.bindHost({ port: 3137, headTimeoutMs: 0 })
+  const ac = new AbortController()
+  try {
+    const pending = zeroHost.fetch(
+      zeroHost.authorization,
+      new Request(`${origin}/no-timeout`, { signal: ac.signal }),
+    )
+    await Bun.sleep(20)
+    ac.abort()
+    await expect(pending).rejects.toThrow("aborted")
+    expect(fZero.stopped).toBe(1)
+  } finally {
+    ac.abort()
+    zeroHost.close()
+  }
+})
+
+test("new Response construction throw cancels body without masking the error even if cancel rejects", async () => {
+  const f = fixture()
+  const host = await f.router.bindHost({ port: 3137 })
+  const OriginalResponse = globalThis.Response
+  const constructionError = new RangeError("simulated Response construction failure")
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on("unhandledRejection", onUnhandled)
+  let cancelObserved = 0
+  class ThrowingResponse extends OriginalResponse {
+    constructor(body?: BodyInit | null, _init?: ResponseInit) {
+      super()
+      if (body instanceof ReadableStream) {
+        const realCancel = body.cancel.bind(body)
+        body.cancel = () => {
+          cancelObserved++
+          void realCancel().catch(() => {})
+          return Promise.reject(new Error("cancel rejected"))
+        }
+      }
+      throw constructionError
+    }
+  }
+  globalThis.Response = ThrowingResponse
+  try {
+    const pending = host.fetch(host.authorization, new Request(`${origin}/bad-response`))
+    void f.peer?.data(encoder.encode("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi"))
+    await expect(pending).rejects.toBe(constructionError)
+    expect(cancelObserved).toBe(1)
+    expect(f.stopped).toBe(1)
+    await Bun.sleep(10)
+    expect(unhandled).toEqual([])
+  } finally {
+    globalThis.Response = OriginalResponse
+    process.off("unhandledRejection", onUnhandled)
+    host.close()
+  }
+})
+
+for (const failFrame of ["accepted", "head", "data", "error"] as const) {
+  test(`dispatchHTTP handles throwing postMessage on ${failFrame} and throwing exchange.close cleanly`, async () => {
+    const f = fixture("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe")
+    const host = await f.router.bindHost({ port: 3137 })
+    const open: PreviewHostOpen = {
+      type: "http",
+      authorization:
+        failFrame === "error" ? { ...host.authorization, capability: "wrong" } : host.authorization,
+      url: `${origin}/http-post-fail`,
+      method: "GET",
+      headers: [],
+      body: null,
+    }
+    const exchange: PreviewHostExchange = {
+      onmessage: null,
+      postMessage(message) {
+        if (message.type === failFrame) throw new Error(`post ${failFrame} failed`)
+      },
+      close() {
+        throw new Error("exchange close failed")
+      },
+    }
+    try {
+      await host.dispatch(open, exchange)
+      expect(exchange.onmessage).toBeNull()
+      if (failFrame !== "error") expect(f.stopped).toBe(1)
+    } finally {
+      host.close()
+    }
+  })
+}
+
+test("dispatchHTTP and dispatchSocket handle malformed exchange.onmessage inputs safely", async () => {
+  const f = fixture()
+  const host = await f.router.bindHost({ port: 3137 })
+  try {
+    const httpMessages: PreviewHostOutput[] = []
+    const httpExchange: PreviewHostExchange = {
+      onmessage: null,
+      close() {},
+      postMessage(message) {
+        httpMessages.push(message)
+      },
+    }
+    const httpDone = host.dispatch(
+      {
+        type: "http",
+        authorization: host.authorization,
+        url: `${origin}/malformed-http`,
+        method: "GET",
+        headers: [],
+        body: null,
+      },
+      httpExchange,
+    )
+    const sendHttp = httpExchange.onmessage as ((value: unknown) => void) | null
+    sendHttp?.(null)
+    await httpDone
+    expect(httpMessages.at(-1)?.type).toBe("error")
+    expect(f.stopped).toBe(1)
+
+    const socketMessages: PreviewHostOutput[] = []
+    const socketExchange: PreviewHostExchange = {
+      onmessage: null,
+      close() {},
+      postMessage(message) {
+        socketMessages.push(message)
+      },
+    }
+    const socketDone = host.dispatch(
+      {
+        type: "socket",
+        authorization: host.authorization,
+        ...socketRequest(`${origin}/malformed-socket`),
+      },
+      socketExchange,
+    )
+    const sendSocket = socketExchange.onmessage as ((value: unknown) => void) | null
+    sendSocket?.(null)
+    await socketDone
+    expect(socketMessages).toEqual([
+      { type: "accepted" },
+      { type: "error", message: "Invalid preview socket input" },
+    ])
+  } finally {
+    host.close()
+  }
+})
+
+for (const mode of ["accepted", "mid-drain", "post-ready"] as const) {
+  test(`dispatchSocket settles once and closes once on ${mode} postMessage failure`, async () => {
+    const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+    let closes = 0
+    let peerSink: ConnectionSink | undefined
+    router.register(3137, {
+      request: () => false,
+      connect(_port, sink) {
+        peerSink = sink
+        if (mode !== "post-ready") {
+          void sink.data(encoder.encode("first"))
+          void sink.data(encoder.encode("second"))
+        }
+        return {
+          write() {},
+          close() {
+            closes++
+            throw new Error("socket close failed")
+          },
+        }
+      },
+    })
+    const host = await router.bindHost({ port: 3137 })
+    const posted: string[] = []
+    let dataPosts = 0
+    const exchange: PreviewHostExchange = {
+      onmessage: null,
+      close() {
+        throw new Error("exchange close failed")
+      },
+      postMessage(message) {
+        const label = message.type === "data" ? decoder.decode(message.chunk) : message.type
+        posted.push(label)
+        if (mode === "accepted" && message.type === "accepted") throw new Error("accepted boom")
+        if (mode === "mid-drain" && message.type === "data" && ++dataPosts === 1)
+          throw new Error("mid-drain boom")
+        if (mode === "post-ready" && message.type === "data") throw new Error("post-ready boom")
+      },
+    }
+    try {
+      const completed = host.dispatch(
+        { type: "socket", authorization: host.authorization, ...socketRequest(`${origin}/ws`) },
+        exchange,
+      )
+      if (mode === "post-ready") {
+        void peerSink?.data(encoder.encode("live"))
+      }
+      await completed
+      expect(closes).toBe(1)
+      expect(exchange.onmessage).toBeNull()
+      if (mode === "accepted") expect(posted).not.toContain("first")
+      if (mode !== "post-ready") expect(posted).not.toContain("second")
+    } finally {
+      host.close()
+    }
+  })
+}
+
+test("fetch rejects a consumed Request after timeout without opening another server call", async () => {
+  let calls = 0
+  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  router.register(3138, {
+    request(_port, _req, _sink, options) {
+      calls++
+      options?.signal?.addEventListener("abort", () => {}, { once: true })
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3138, headTimeoutMs: 15 })
+  try {
+    const req = new Request(`${origin}/resource`, { method: "PUT", body: "payload" })
+    await expect(host.fetch(host.authorization, req)).rejects.toThrow("timed out")
+    expect(calls).toBe(1)
+    expect(req.bodyUsed).toBe(true)
+    await expect(host.fetch(host.authorization, req)).rejects.toThrow(TypeError)
+    expect(calls).toBe(1)
+  } finally {
+    host.close()
+  }
+})
+
+test("fetch rejects a partially read unlocked Request body without opening a server call", async () => {
+  let calls = 0
+  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  router.register(3139, {
+    request() {
+      calls++
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3139 })
+  try {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("first-"))
+        controller.enqueue(encoder.encode("second"))
+        controller.close()
+      },
+    })
+    const req = new Request(`${origin}/resource`, { method: "PUT", body: stream })
+    const reader = req.body!.getReader()
+    await reader.read()
+    reader.releaseLock()
+    expect(req.bodyUsed).toBe(true)
+    expect(req.body!.locked).toBe(false)
+    await expect(host.fetch(host.authorization, req)).rejects.toThrow(TypeError)
+    expect(calls).toBe(0)
+  } finally {
+    host.close()
+  }
+})
+
+test("fetch preserves ArrayBuffer and offset Uint16Array stream chunks and rejects non-binary chunks", async () => {
+  const received: Uint8Array[] = []
+  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  router.register(3140, {
+    request(_port, req, sink) {
+      received.push(new Uint8Array(req.body ?? new Uint8Array(0)))
+      sink.head({ status: 204, statusText: "No Content", headers: [] })
+      sink.end()
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3140 })
+  try {
+    const abStream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([65, 66]).buffer)
+        controller.close()
+      },
+    })
+    const abResponse = await host.fetch(
+      host.authorization,
+      new Request(`${origin}/ab`, { method: "PUT", body: abStream as BodyInit }),
+    )
+    expect(abResponse.status).toBe(204)
+    expect(Array.from(received[0]!)).toEqual([65, 66])
+
+    const backing = new Uint8Array([0x10, 0x20, 0x34, 0x12, 0x78, 0x56, 0x90, 0xa0]).buffer
+    const u16View = new Uint16Array(backing, 2, 2)
+    const u16Stream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue(u16View)
+        controller.close()
+      },
+    })
+    const u16Response = await host.fetch(
+      host.authorization,
+      new Request(`${origin}/u16`, { method: "PUT", body: u16Stream as BodyInit }),
+    )
+    expect(u16Response.status).toBe(204)
+    expect(Array.from(received[1]!)).toEqual([0x34, 0x12, 0x78, 0x56])
+
+    const badStream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue("not-binary")
+        controller.close()
+      },
+    })
+    await expect(
+      host.fetch(
+        host.authorization,
+        new Request(`${origin}/bad`, { method: "PUT", body: badStream as BodyInit }),
+      ),
+    ).rejects.toThrow(TypeError)
+    expect(received.length).toBe(2)
+  } finally {
+    host.close()
+  }
 })

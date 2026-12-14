@@ -70,7 +70,11 @@ export class PreviewRouter {
       throw new Error(`No preview server on port ${binding.port}`)
     this.owner ??= crypto.randomUUID()
     const host = createPreviewHostRelay(
-      { connect: (port, sink) => this.servers.get(port)?.connect(port, sink) ?? null },
+      {
+        request: (port, request, sink, options) =>
+          this.servers.get(port)?.request(port, request, sink, options) ?? false,
+        connect: (port, sink) => this.servers.get(port)?.connect(port, sink) ?? null,
+      },
       this.owner,
       {
         ...binding,

@@ -1,3 +1,6 @@
+import type { PreviewConnection } from "../browser/net/helper.js"
+import { ResponseParser, serializeRequest } from "../browser/net/http1.js"
+import { HttpMethod } from "../browser/net/net-constants.js"
 import type { PreviewRouter, PreviewServer } from "../browser/preview.js"
 import type {
   PreviewHostRelay,
@@ -95,55 +98,129 @@ async function referenceRequest(
   })
 }
 
+/** Adapts a raw `PreviewServer["connect"]` transport into an HTTP `PreviewServer["request"]`. */
+export function connectRequestAdapter(connect: PreviewServer["connect"]): PreviewServer["request"] {
+  return (port, request, sink, options) => {
+    const signal = options?.signal
+    const host = options?.host ?? `localhost:${port}`
+    if (signal?.aborted) return true
+    const raw = serializeRequest(request, host)
+    let done = false
+    let abandoned = false
+    let delivered: Promise<void> | undefined
+    let connection: PreviewConnection | null = null
+    const onAbort = () => {
+      abandoned = true
+      done = true
+      connection?.close()
+    }
+    const settle = () => {
+      signal?.removeEventListener("abort", onAbort)
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    const parser = new ResponseParser(
+      {
+        head: (head) => {
+          if (!abandoned) sink.head(head)
+        },
+        data: (chunk) => {
+          if (abandoned) return
+          const receipt = sink.data(chunk)
+          if (receipt) delivered = Promise.all([delivered, receipt]).then(() => {})
+        },
+        end: () => {
+          if (done) return
+          done = true
+          settle()
+          connection?.close()
+          if (!abandoned) sink.end()
+        },
+        error: (message) => {
+          if (done) return
+          done = true
+          settle()
+          connection?.close()
+          if (!abandoned) sink.error(message)
+        },
+      },
+      request.method.toUpperCase() === HttpMethod.Head,
+    )
+    connection = connect(port, {
+      data: (bytes) => {
+        if (done) return
+        parser.push(bytes)
+        return delivered
+      },
+      end: () => {
+        if (!done) parser.end()
+      },
+      error: (message) => {
+        if (done) return
+        done = true
+        settle()
+        connection?.close()
+        if (!abandoned) sink.error(message)
+      },
+    })
+    if (!connection) {
+      settle()
+      return false
+    }
+    connection.write(raw)
+    if (abandoned) connection.close()
+    return true
+  }
+}
+
 /** A test-only producer, pinned to one known native SSR server, never a general loopback proxy. */
 export function nativePreviewFixture(nativePort: number): {
   server: PreviewServer
   close(): Promise<void>
 } {
   const sockets = new Set<Promise<Bun.Socket>>()
-  const server: PreviewServer = {
-    request() {
-      throw new Error("The root relay must use the raw virtual server connection")
-    },
-    connect(_port, sink) {
-      let closed = false
-      const socket = Bun.connect({
-        hostname: "127.0.0.1",
-        port: nativePort,
-        socket: {
-          data(socket, bytes) {
-            const receipt = sink.data(new Uint8Array(bytes))
-            if (!receipt) return
-            socket.pause()
-            void receipt.then(
-              () => {
-                if (!closed) socket.resume()
-              },
-              (error) => sink.error(String(error)),
-            )
-          },
-          close() {
-            sink.end()
-          },
-          error(_socket, error) {
-            sink.error(error.message)
-          },
-        },
-      })
-      sockets.add(socket)
-      void socket.catch((error) => sink.error(String(error)))
-      return {
-        write(bytes) {
-          void socket.then((value) => {
-            if (!closed) value.write(bytes)
-          })
+  const connect: PreviewServer["connect"] = (_port, sink) => {
+    let closed = false
+    const socket = Bun.connect({
+      hostname: "127.0.0.1",
+      port: nativePort,
+      socket: {
+        data(socket, bytes) {
+          const receipt = sink.data(new Uint8Array(bytes))
+          if (!receipt) return
+          socket.pause()
+          void receipt.then(
+            () => {
+              if (!closed) socket.resume()
+            },
+            (error) => sink.error(String(error)),
+          )
         },
         close() {
-          closed = true
-          void socket.then((value) => value.end()).catch(() => {})
+          sink.end()
         },
-      }
-    },
+        error(_socket, error) {
+          sink.error(error.message)
+        },
+      },
+    })
+    sockets.add(socket)
+    void socket.catch((error) => sink.error(String(error)))
+    return {
+      write(bytes) {
+        void socket.then((value) => {
+          if (!closed) value.write(bytes)
+        })
+      },
+      close() {
+        if (closed) return
+        closed = true
+        void socket.then((value) => value.end()).catch(() => {})
+      },
+    }
+  }
+  const server: PreviewServer = {
+    request: connectRequestAdapter(connect),
+    connect,
   }
   return {
     server,

@@ -4,6 +4,7 @@
 // result into the worker's ring.
 
 import {
+  isBodylessHttpResponse,
   type ParsedResponseSink,
   type ResponseHead,
   type ResponseSink,
@@ -186,6 +187,8 @@ export type PreviewSink = ResponseSink
 export interface PreviewRequestOptions {
   /** Ends this one request: aborting it closes the guest's connection and silences the sink. */
   readonly signal?: AbortSignal
+  /** HTTP `Host` header authority (e.g., public preview origin host). Defaults to `localhost:${port}`. */
+  readonly host?: string
 }
 
 export class NetHelper {
@@ -339,7 +342,8 @@ export class NetHelper {
     expected?: PeerAddr,
   ): boolean {
     const signal = options.signal
-    if (!signal) return this.requestConnection(port, req, sink, undefined, expected) !== null
+    const host = options.host
+    if (!signal) return this.requestConnection(port, req, sink, undefined, expected, host) !== null
     // Caller data is read once, before the abort is checked: a getter that aborts counts.
     const captured = snapshotPreviewRequest(req)
     const target = snapshotSink(sink)
@@ -373,7 +377,7 @@ export class NetHelper {
           if (!abandoned) target.error(message)
         },
       }
-      connection = this.requestConnection(port, captured, guarded, undefined, expected)
+      connection = this.requestConnection(port, captured, guarded, undefined, expected, host)
     } catch (error) {
       settled()
       throw error
@@ -391,12 +395,13 @@ export class NetHelper {
     port: number,
     req: PreviewRequest,
     sink: PreviewSink,
-    host?: string,
+    connectHost?: string,
     expected?: PeerAddr,
+    requestHost?: string,
   ): CancellableConnection | null {
     const captured = snapshotPreviewRequest(req)
-    const request = serializeRequest(captured, `localhost:${port}`)
-    const isHead = captured.method === HttpMethod.Head
+    const request = serializeRequest(captured, requestHost ?? `localhost:${port}`)
+    const isHead = captured.method.toUpperCase() === HttpMethod.Head
     const sinkHead = sink.head.bind(sink),
       data = sink.data.bind(sink)
     const end = sink.end.bind(sink),
@@ -435,7 +440,7 @@ export class NetHelper {
         end: () => parser.end(),
         error: (message) => finish.error(message),
       },
-      host,
+      connectHost,
       expected,
     )
     if (!connection) return null
@@ -1232,14 +1237,13 @@ export class NetHelper {
           result.resolve({
             head: { ...head, url: req.url, redirected: false },
             body: stream.readable,
-            encodings:
-              req.method === HttpMethod.Head || head.status === 204 || head.status === 304
-                ? []
-                : head.headers
-                    .filter(([name]) => name === "content-encoding")
-                    .flatMap(([, value]) => value.split(","))
-                    .map((value) => value.trim().toLowerCase())
-                    .filter((value) => value !== "identity"),
+            encodings: isBodylessHttpResponse(req.method, head.status)
+              ? []
+              : head.headers
+                  .filter(([name]) => name === "content-encoding")
+                  .flatMap(([, value]) => value.split(","))
+                  .map((value) => value.trim().toLowerCase())
+                  .filter((value) => value !== "identity"),
           }),
         data: (chunk) => {
           sending = sending.then(() => writer.write(chunk))
