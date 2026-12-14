@@ -48,6 +48,28 @@ export interface AllocateBlockOptions {
   readonly excludeExtents?: ReadonlySet<number>
 }
 
+export interface AllocatorRestoreOptions {
+  readonly preserveHighWater: boolean
+  readonly minAllocatedBlocks: bigint
+  readonly minHighWaterMark: bigint
+  readonly pinnedPbns?: Iterable<bigint>
+}
+
+interface SavedExtentEntry {
+  readonly record: ExtentStateRecord | undefined
+  readonly cursor: number | undefined
+}
+
+interface AllocatorSavepoint {
+  readonly allocatedBlocks: bigint
+  readonly highWaterMark: bigint
+  readonly nextExtentId: number
+  readonly activeMetaExtent: number
+  readonly activeDataExtent: number
+  poppedFreePbns: bigint[] | undefined
+  prevExtents: Map<number, SavedExtentEntry> | undefined
+}
+
 export interface CommitSerializationOptions {
   readonly btree: CowBTree
   readonly existingExtentsRoot: PhysicalRef
@@ -55,7 +77,10 @@ export interface CommitSerializationOptions {
   readonly excludeExtents: ReadonlySet<number> | undefined
   readonly maxBlocks: bigint
   readonly pendingGcFree: readonly FreeIntervalRecord[] | undefined
-  readonly ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => Promise<void>
+  readonly ensureExtentProvisioned: (
+    extentId: number,
+    group: ExtentLocalityGroup,
+  ) => void | Promise<void>
 }
 
 export interface CommitSerializationResult {
@@ -75,9 +100,11 @@ export interface CommitSerializationResult {
  */
 export class DiskfsAllocator {
   private freeIntervals: FreeIntervalRecord[] = []
+  private totalFreeBlocks = 0n
   private reservedBlocks: bigint[] = []
   private readonly extents = new Map<number, ExtentStateRecord>()
   private readonly extentCursors = new Map<number, number>()
+  private readonly savepoints: AllocatorSavepoint[] = []
   private allocatedBlocks = 0n
   private highWaterMark = 0n
   private nextExtentId = 0
@@ -96,9 +123,7 @@ export class DiskfsAllocator {
   }
 
   get freeBlockCount(): bigint {
-    let total = 0n
-    for (const iv of this.freeIntervals) total += iv.blockCount
-    return total
+    return this.totalFreeBlocks
   }
 
   get reservedMetadataCount(): number {
@@ -160,9 +185,11 @@ export class DiskfsAllocator {
     highWaterMark: bigint,
   ): Promise<void> {
     this.freeIntervals = []
+    this.totalFreeBlocks = 0n
     this.reservedBlocks = []
     this.extents.clear()
     this.extentCursors.clear()
+    this.savepoints.length = 0
     this.allocatedBlocks = 0n
     this.highWaterMark = highWaterMark
     this.nextExtentId = 0
@@ -220,19 +247,99 @@ export class DiskfsAllocator {
     }
   }
 
-  restoreSnapshot(
-    snap: AllocatorSnapshot,
-    options: {
-      readonly preserveHighWater: boolean
-      readonly minAllocatedBlocks: bigint
-      readonly minHighWaterMark: bigint
-      readonly pinnedPbns?: Iterable<bigint>
-    },
+  beginSavepoint(): void {
+    this.savepoints.push({
+      allocatedBlocks: this.allocatedBlocks,
+      highWaterMark: this.highWaterMark,
+      nextExtentId: this.nextExtentId,
+      activeMetaExtent: this.activeMetaExtent,
+      activeDataExtent: this.activeDataExtent,
+      poppedFreePbns: undefined,
+      prevExtents: undefined,
+    })
+  }
+
+  commitSavepoint(): void {
+    const top = this.savepoints.pop()
+    if (!top) return
+    const parent = this.savepoints[this.savepoints.length - 1]
+    if (!parent) return
+    mergeSavepointIntoParent(parent, top)
+  }
+
+  rollbackSavepoint(options: AllocatorRestoreOptions): void {
+    const sp = this.savepoints.pop()
+    if (!sp) return
+    if (sp.poppedFreePbns) {
+      for (const pbn of sp.poppedFreePbns) {
+        this.insertFreeInterval(this.freeIntervals, pbn, 1n)
+      }
+    }
+    const preserveCursors = options.preserveHighWater || options.minHighWaterMark > sp.highWaterMark
+    if (!options.preserveHighWater) {
+      this.activeMetaExtent = sp.activeMetaExtent
+      this.activeDataExtent = sp.activeDataExtent
+    }
+    if (!preserveCursors) {
+      this.restoreSavedExtents(sp.prevExtents)
+      this.nextExtentId = sp.nextExtentId
+    }
+    this.recomputePhysicalTotals(
+      options.preserveHighWater ? 0n : options.minAllocatedBlocks,
+      options.preserveHighWater ? 0n : options.minHighWaterMark,
+    )
+    if (options.pinnedPbns) {
+      this.excludePinnedPbns(options.pinnedPbns)
+    }
+    this.serializingMetadata = false
+    this.commitScratchBlocks = []
+    this.dirtyTrees = true
+  }
+
+  private restoreSavedExtents(
+    prevExtents: ReadonlyMap<number, SavedExtentEntry> | undefined,
   ): void {
+    if (!prevExtents) return
+    for (const [extId, saved] of prevExtents) {
+      if (saved.record === undefined) this.extents.delete(extId)
+      else this.extents.set(extId, saved.record)
+      if (saved.cursor === undefined) this.extentCursors.delete(extId)
+      else this.extentCursors.set(extId, saved.cursor)
+    }
+  }
+
+  private recordExtentBeforeMutation(extentId: number): void {
+    const top = this.savepoints[this.savepoints.length - 1]
+    if (!top) return
+    let prevExtents = top.prevExtents
+    if (!prevExtents) {
+      prevExtents = new Map()
+      top.prevExtents = prevExtents
+    }
+    if (prevExtents.has(extentId)) return
+    const rec = this.extents.get(extentId)
+    prevExtents.set(extentId, {
+      record: rec ? { ...rec } : undefined,
+      cursor: this.extentCursors.get(extentId),
+    })
+  }
+
+  private recordPoppedFreePbn(pbn: bigint): void {
+    const top = this.savepoints[this.savepoints.length - 1]
+    if (!top) return
+    if (!top.poppedFreePbns) top.poppedFreePbns = [pbn]
+    else top.poppedFreePbns.push(pbn)
+  }
+
+  restoreSnapshot(snap: AllocatorSnapshot, options: AllocatorRestoreOptions): void {
     const prevCursors = new Map(this.extentCursors)
     const prevExtents = new Map(this.extents)
     const prevNextExtent = this.nextExtentId
+    this.savepoints.length = 0
     this.freeIntervals = snap.freeIntervals.map((iv) => ({ ...iv }))
+    let freeTotal = 0n
+    for (const iv of this.freeIntervals) freeTotal += iv.blockCount
+    this.totalFreeBlocks = freeTotal
     this.reservedBlocks = snap.reservedBlocks.slice()
     this.extents.clear()
     for (const [k, v] of snap.extents) this.extents.set(k, { ...v })
@@ -305,12 +412,12 @@ export class DiskfsAllocator {
    * 2. Otherwise: enforces `liveAllocatedBlocks < limitBlocks` (preserving crash-recovery headroom)
    *    AND strict physical cap `allocatedBlocks < maxBlocks` (never growing extents past `maxBlocks`).
    */
-  async allocatePbn(
+  allocatePbn(
     opts: AllocateBlockOptions,
     limitBlocks: bigint,
     maxBlocks: bigint,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => Promise<void>,
-  ): Promise<bigint> {
+    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
+  ): bigint | Promise<bigint> {
     if (this.serializingMetadata) {
       const scratch = this.popCommitScratch(opts.excludeExtents)
       if (scratch !== undefined) return scratch
@@ -332,13 +439,10 @@ export class DiskfsAllocator {
     //    length has room below `maxBlocks`, prefer keeping metadata and data in separate extents.
     const separateGroups = maxBlocks >= BLOCKS_PER_EXTENT_BIG * 2n
     if (separateGroups && this.allocatedBlocks < maxBlocks) {
-      const bumped = await this.tryBumpInGroup(
-        opts.group,
-        opts.excludeExtents,
-        maxBlocks,
-        ensureExtentProvisioned,
-      )
-      if (bumped !== undefined) return bumped
+      const targetExt = this.pickActiveExtentForGroup(opts.group, opts.excludeExtents, true)
+      if (targetExt >= 0) {
+        return this.bumpInExtent(targetExt, opts.group, ensureExtentProvisioned)
+      }
     }
 
     // 3. Reuse any non-reclaiming, non-excluded free interval across any group (zero physical growth!).
@@ -445,6 +549,7 @@ export class DiskfsAllocator {
   /** Record newly provisioned extent metadata in the in-memory extent table. */
   registerExtent(extentId: number, localityGroup: ExtentLocalityGroup): void {
     if (this.extents.has(extentId)) return
+    this.recordExtentBeforeMutation(extentId)
     this.extents.set(extentId, {
       extentId,
       allocatedBlocks: this.extentCursors.get(extentId) ?? 0,
@@ -650,7 +755,7 @@ export class DiskfsAllocator {
     targetUsableCount: number,
     maxBlocks: bigint,
     excludeExtents: ReadonlySet<number> | undefined,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => Promise<void>,
+    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
   ): Promise<number> {
     if (this.serializingMetadata) return 0
     let added = 0
@@ -703,30 +808,20 @@ export class DiskfsAllocator {
       } else {
         this.freeIntervals[i] = { startPbn: pbn + 1n, blockCount: iv.blockCount - 1n }
       }
+      this.totalFreeBlocks--
+      this.recordPoppedFreePbn(pbn)
       return pbn
     }
     return undefined
   }
 
-  private async tryBumpInGroup(
-    group: ExtentLocalityGroup,
-    excludeExtents: ReadonlySet<number> | undefined,
-    maxBlocks: bigint,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => Promise<void>,
-  ): Promise<bigint | undefined> {
-    if (this.allocatedBlocks >= maxBlocks) return undefined
-    const targetExt = this.pickActiveExtentForGroup(group, excludeExtents, true)
-    if (targetExt < 0) return undefined
-    return this.bumpInExtent(targetExt, group, ensureExtentProvisioned)
-  }
-
-  private async allocateByBump(
+  private allocateByBump(
     group: ExtentLocalityGroup,
     excludeExtents: ReadonlySet<number> | undefined,
     maxBlocks: bigint,
     separateGroups: boolean,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => Promise<void>,
-  ): Promise<bigint> {
+    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
+  ): bigint | Promise<bigint> {
     if (this.allocatedBlocks >= maxBlocks) {
       throw new VfsErrnoError(Errno.ENOSPC, "Diskfs physical storage capacity reached")
     }
@@ -761,13 +856,21 @@ export class DiskfsAllocator {
     return cursor < BLOCKS_PER_EXTENT
   }
 
-  private async bumpInExtent(
+  private bumpInExtent(
     extentId: number,
     group: ExtentLocalityGroup,
-    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => Promise<void>,
-  ): Promise<bigint> {
-    await ensureExtentProvisioned(extentId, group)
+    ensureExtentProvisioned: (extentId: number, group: ExtentLocalityGroup) => void | Promise<void>,
+  ): bigint | Promise<bigint> {
+    const provisioned = ensureExtentProvisioned(extentId, group)
+    if (provisioned instanceof Promise) {
+      return provisioned.then(() => this.finishBumpInExtent(extentId, group))
+    }
+    return this.finishBumpInExtent(extentId, group)
+  }
+
+  private finishBumpInExtent(extentId: number, group: ExtentLocalityGroup): bigint {
     this.registerExtent(extentId, group)
+    this.recordExtentBeforeMutation(extentId)
     const cursor = this.extentCursors.get(extentId) ?? 0
     const pbn = packPbn({ extent: extentId, block: cursor })
     this.extentCursors.set(extentId, cursor + 1)
@@ -795,6 +898,7 @@ export class DiskfsAllocator {
     while (idx < target.length && target[idx]!.startPbn + target[idx]!.blockCount < newStart) {
       idx++
     }
+    let removed = 0n
     while (idx < target.length) {
       const cur = target[idx]!
       const curExt = unpackPbn(cur.startPbn).extent
@@ -807,27 +911,39 @@ export class DiskfsAllocator {
       if (curExt !== extId && cur.startPbn === newEnd) break
       if (cur.startPbn < newStart) newStart = cur.startPbn
       if (curEnd > newEnd) newEnd = curEnd
+      removed += cur.blockCount
       target.splice(idx, 1)
     }
-    target.splice(idx, 0, { startPbn: newStart, blockCount: newEnd - newStart })
+    const inserted = newEnd - newStart
+    target.splice(idx, 0, { startPbn: newStart, blockCount: inserted })
+    if (target === this.freeIntervals) {
+      this.totalFreeBlocks += inserted - removed
+    }
   }
 
   private subtractFreeRange(rangeStart: bigint, rangeEnd: bigint): void {
     const next: FreeIntervalRecord[] = []
+    let total = 0n
     for (const iv of this.freeIntervals) {
       const ivEnd = iv.startPbn + iv.blockCount
       if (ivEnd <= rangeStart || iv.startPbn >= rangeEnd) {
         next.push(iv)
+        total += iv.blockCount
         continue
       }
       if (iv.startPbn < rangeStart) {
-        next.push({ startPbn: iv.startPbn, blockCount: rangeStart - iv.startPbn })
+        const count = rangeStart - iv.startPbn
+        next.push({ startPbn: iv.startPbn, blockCount: count })
+        total += count
       }
       if (ivEnd > rangeEnd) {
-        next.push({ startPbn: rangeEnd, blockCount: ivEnd - rangeEnd })
+        const count = ivEnd - rangeEnd
+        next.push({ startPbn: rangeEnd, blockCount: count })
+        total += count
       }
     }
     this.freeIntervals = next
+    this.totalFreeBlocks = total
   }
 
   private recomputePhysicalTotals(minAllocated: bigint, minHwm: bigint): void {
@@ -851,6 +967,27 @@ export class DiskfsAllocator {
       if (end > maxPbn) maxPbn = end
     }
     this.highWaterMark = maxPbn
+  }
+}
+
+function mergePoppedFreePbns(parent: AllocatorSavepoint, childPbns: bigint[] | undefined): void {
+  if (!childPbns) return
+  if (!parent.poppedFreePbns) {
+    parent.poppedFreePbns = childPbns
+    return
+  }
+  for (const pbn of childPbns) parent.poppedFreePbns.push(pbn)
+}
+
+function mergeSavepointIntoParent(parent: AllocatorSavepoint, child: AllocatorSavepoint): void {
+  mergePoppedFreePbns(parent, child.poppedFreePbns)
+  if (!child.prevExtents) return
+  if (!parent.prevExtents) {
+    parent.prevExtents = child.prevExtents
+    return
+  }
+  for (const [extId, saved] of child.prevExtents) {
+    if (!parent.prevExtents.has(extId)) parent.prevExtents.set(extId, saved)
   }
 }
 

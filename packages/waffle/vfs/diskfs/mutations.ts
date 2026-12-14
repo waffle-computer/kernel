@@ -334,7 +334,7 @@ async function applyRmdir(
     throw new VfsErrnoError(Errno.ESTALE, "Target directory replaced concurrently")
   }
   if (entry.kind !== NodeKinds.DIRECTORY) throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
-  const childEntries = await host.btree.scanPrefix(
+  const childEntries = await host.btree.scanPrefixBorrowed(
     host.roots.dirEntries,
     encodeDirEntryPrefix(entry.targetIno),
     undefined,

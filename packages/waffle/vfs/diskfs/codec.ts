@@ -228,16 +228,29 @@ export function encodeDirEntry(entry: DirEntryRecord): Uint8Array {
   return out
 }
 
+function readU32LE(bytes: ReadonlyBytes, offset: number): number {
+  return (
+    (bytes[offset]! |
+      (bytes[offset + 1]! << 8) |
+      (bytes[offset + 2]! << 16) |
+      (bytes[offset + 3]! << 24)) >>>
+    0
+  )
+}
+
+function readU64LE(bytes: ReadonlyBytes, offset: number): bigint {
+  return (BigInt(readU32LE(bytes, offset + 4)) << 32n) | BigInt(readU32LE(bytes, offset))
+}
+
 export function decodeDirEntry(bytes: ReadonlyBytes): DirEntryRecord {
   if (bytes.byteLength !== 17) {
     throw new CorruptDiskError("CORRUPT_DISK", "Invalid directory entry record length")
   }
-  const view = readView(bytes)
   const kind = CODE_TO_KIND[bytes[16]!]
   if (!kind) throw new CorruptDiskError("CORRUPT_DISK", `Unknown dir entry kind ${bytes[16]}`)
   return {
-    targetIno: view.getBigUint64(0, true),
-    entryVersion: view.getBigUint64(8, true),
+    targetIno: readU64LE(bytes, 0),
+    entryVersion: readU64LE(bytes, 8),
     kind,
   }
 }
@@ -255,12 +268,11 @@ export function decodeFileBlock(bytes: ReadonlyBytes): FileBlockRecord {
   if (bytes.byteLength !== 20) {
     throw new CorruptDiskError("CORRUPT_DISK", "Invalid file block record length")
   }
-  const view = readView(bytes)
   return {
     ref: {
-      pbn: view.getBigUint64(0, true),
-      incarnation: view.getBigUint64(8, true),
-      crc: view.getUint32(16, true),
+      pbn: readU64LE(bytes, 0),
+      incarnation: readU64LE(bytes, 8),
+      crc: readU32LE(bytes, 16),
     },
   }
 }

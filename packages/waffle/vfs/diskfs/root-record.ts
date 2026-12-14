@@ -75,8 +75,11 @@ function readRef(
   return { ref: { pbn, incarnation, crc }, next: offset + 20 }
 }
 
-/** Encode a 4 KiB CRC-checked root record page containing all B+tree roots and counters. */
-export function encodeRootRecord(record: RootRecord): Uint8Array {
+/** Encode a 4 KiB CRC-checked root record page and return both the page and its CRC-32. */
+export function encodeRootRecordWithCrc(record: RootRecord): {
+  readonly page: Uint8Array
+  readonly crc: number
+} {
   const page = new Uint8Array(BLOCK_SIZE)
   const view = new DataView(page.buffer)
   view.setUint32(0, ROOT_RECORD_MAGIC, true)
@@ -104,7 +107,12 @@ export function encodeRootRecord(record: RootRecord): Uint8Array {
 
   const checksum = crc32(page, 0, ROOT_CRC_OFFSET)
   view.setUint32(ROOT_CRC_OFFSET, checksum, true)
-  return page
+  return { page, crc: checksum }
+}
+
+/** Encode a 4 KiB CRC-checked root record page containing all B+tree roots and counters. */
+export function encodeRootRecord(record: RootRecord): Uint8Array {
+  return encodeRootRecordWithCrc(record).page
 }
 
 /**

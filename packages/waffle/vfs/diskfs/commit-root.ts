@@ -1,5 +1,6 @@
+import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE, type CommitReceipt } from "../types.js"
-import { crc32 } from "./crc32.js"
+import type { AllocatorSnapshot } from "./allocator.js"
 import type { ExtentDisk } from "./disk.js"
 import {
   EXTENT_SIZE,
@@ -11,7 +12,7 @@ import {
   SUPPORTED_RO_COMPAT_FEATURES,
   encodeSuperblockSlot,
 } from "./format.js"
-import { cloneRoots, encodeRootRecord, type DiskfsRoots } from "./root-record.js"
+import { encodeRootRecordWithCrc, type DiskfsRoots } from "./root-record.js"
 
 export interface DiskfsCommitRootInput {
   readonly uuid: Uint8Array
@@ -39,19 +40,17 @@ export interface DiskfsCommitRoot {
 
 /** Encode the next RootRecord and the superblock slot that publishes it into the inactive slot. */
 export function encodeDiskfsCommitRoot(input: DiskfsCommitRootInput): DiskfsCommitRoot {
-  const rootPage = new Uint8Array(
-    encodeRootRecord({
-      version: FORMAT_MAJOR_V1,
-      incarnation: input.rootIncarnation,
-      nextIno: input.nextIno,
-      nextIncarnation: input.nextIncarnation,
-      mutationSeq: input.mutationSeq,
-      ownerEpoch: input.ownerEpoch,
-      allocatedBlocks: input.allocatedBlocks,
-      highWaterMark: input.highWaterMark,
-      roots: cloneRoots(input.roots),
-    }),
-  )
+  const { page: rootPage, crc } = encodeRootRecordWithCrc({
+    version: FORMAT_MAJOR_V1,
+    incarnation: input.rootIncarnation,
+    nextIno: input.nextIno,
+    nextIncarnation: input.nextIncarnation,
+    mutationSeq: input.mutationSeq,
+    ownerEpoch: input.ownerEpoch,
+    allocatedBlocks: input.allocatedBlocks,
+    highWaterMark: input.highWaterMark,
+    roots: input.roots,
+  })
   const nextSequence = input.commitSequence + 1n
   const slotBytes = encodeSuperblockSlot({
     majorVersion: FORMAT_MAJOR_V1,
@@ -61,7 +60,7 @@ export function encodeDiskfsCommitRoot(input: DiskfsCommitRootInput): DiskfsComm
     rootRef: {
       pbn: input.rootPbn,
       incarnation: input.rootIncarnation,
-      crc: crc32(rootPage, 0, BLOCK_SIZE - 4),
+      crc,
     },
     blockSize: BLOCK_SIZE,
     extentSize: EXTENT_SIZE,
@@ -124,4 +123,104 @@ export function openEpoch(): Epoch {
 export interface CommitBarrier {
   readonly epoch: Epoch
   readonly receipt: CommitReceipt
+}
+
+export interface CommittedSnapshot {
+  readonly activeSlot: 0 | 1
+  readonly commitSequence: bigint
+  readonly nextIno: bigint
+  readonly nextIncarnation: bigint
+  readonly mutationSeq: bigint
+  readonly ownerEpoch: bigint
+  readonly allocator: AllocatorSnapshot
+  readonly roots: DiskfsRoots
+  readonly openOrphanCount: number
+  readonly persistedStageCount: number
+}
+
+type SyncStep =
+  | { readonly kind: "done"; readonly receipt: CommitReceipt }
+  | { readonly kind: "join"; readonly epoch: Epoch }
+  | { readonly kind: "wait"; readonly barrier: CommitBarrier; readonly target: Epoch }
+
+export interface DiskfsSyncHost {
+  readonly readOnlyDriver: boolean
+  readonly working: () => Epoch
+  readonly barrier: () => CommitBarrier | undefined
+  readonly dirty: () => boolean
+  readonly rollbacks: () => number
+  readonly faultRollbackPending: () => boolean
+  assertSyncable(): void
+  durableReceipt(): CommitReceipt
+  rollbackIfFaulted(): void
+  freezeCommit(): Promise<CommitBarrier>
+  runSerializedCommit<T>(fn: () => Promise<T>): Promise<T>
+}
+
+/**
+ * Single commit coordinator. Freezes the dirty epoch on the commit chain, then waits for its
+ * root barrier off the chain, so mutations keep running while storage flushes. A concrete write
+ * waits for its own epoch. A whole-volume sync picks its target when it reaches the chain.
+ */
+export async function runDiskfsSync(
+  host: DiskfsSyncHost,
+  writeWatermark?: Promise<CommitReceipt>,
+): Promise<CommitReceipt> {
+  if (writeWatermark && writeWatermark !== host.working().outcome) {
+    return awaitEpochOutcome(host, writeWatermark)
+  }
+  if (!writeWatermark) host.assertSyncable()
+  if (host.readOnlyDriver) return host.durableReceipt()
+  const rollbacksAtCall = host.rollbacks()
+  let target: Epoch | undefined = writeWatermark && host.working()
+  for (;;) {
+    const pending = target
+    const turn = host.runSerializedCommit(() => executeSyncStep(host, rollbacksAtCall, pending))
+    const step = await unlessEpochRetired(turn, pending)
+    if (step.kind === "done") return step.receipt
+    if (step.kind === "join") return awaitEpochOutcome(host, step.epoch.outcome)
+    target = step.target
+    // Wake when the barrier ahead settles, or as soon as another turn freezes the target.
+    await Promise.race([step.barrier.epoch.outcome.catch(() => undefined), step.target.retired])
+  }
+}
+
+function unlessEpochRetired(turn: Promise<SyncStep>, target: Epoch | undefined): Promise<SyncStep> {
+  if (!target) return turn
+  const join: SyncStep = { kind: "join", epoch: target }
+  return Promise.race([turn, target.retired.then(() => join)])
+}
+
+async function executeSyncStep(
+  host: DiskfsSyncHost,
+  rollbacksAtCall: number,
+  pending: Epoch | undefined,
+): Promise<SyncStep> {
+  const working = host.working()
+  if (pending && pending !== working) return { kind: "join", epoch: pending }
+  host.rollbackIfFaulted()
+  if (!pending && host.rollbacks() !== rollbacksAtCall) {
+    throw new VfsErrnoError(Errno.EIO, "Commit failed; the writes this sync covers rolled back")
+  }
+  host.assertSyncable()
+  const barrier = host.barrier()
+  const target = pending ?? (host.dirty() ? working : barrier?.epoch)
+  if (!target) return { kind: "done", receipt: host.durableReceipt() }
+  if (target !== working) return { kind: "join", epoch: target }
+  if (barrier) return { kind: "wait", barrier, target }
+  return { kind: "join", epoch: (await host.freezeCommit()).epoch }
+}
+
+async function awaitEpochOutcome(
+  host: DiskfsSyncHost,
+  outcome: Promise<CommitReceipt>,
+): Promise<CommitReceipt> {
+  try {
+    return await outcome
+  } catch (err) {
+    if (host.faultRollbackPending()) {
+      await host.runSerializedCommit(async () => host.rollbackIfFaulted())
+    }
+    throw err
+  }
 }

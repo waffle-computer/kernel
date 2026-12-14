@@ -1,3 +1,5 @@
+import { copyBytes, type ReadonlyBytes } from "./format.js"
+
 // Canonical big-endian fixed-width numeric + length-delimited byte key codecs (Spec Section 6).
 // Unsigned lexicographic comparison never collides across namespaces or variable-length names.
 
@@ -56,10 +58,23 @@ export function encodeDirEntryPrefix(dirIno: bigint): Uint8Array {
   return encodeU64Key(KeyTag.DIR_ENTRY, dirIno)
 }
 
-export function decodeDirEntryName(key: Uint8Array): Uint8Array {
-  const view = new DataView(key.buffer, key.byteOffset, key.byteLength)
-  const len = view.getUint32(DIR_NAME_LENGTH_OFFSET, false)
-  return key.slice(DIR_NAME_OFFSET, DIR_NAME_OFFSET + len)
+function readU32BE(bytes: ReadonlyBytes, offset: number): number {
+  return (
+    ((bytes[offset]! << 24) |
+      (bytes[offset + 1]! << 16) |
+      (bytes[offset + 2]! << 8) |
+      bytes[offset + 3]!) >>>
+    0
+  )
+}
+
+function readU64BE(bytes: ReadonlyBytes, offset: number): bigint {
+  return (BigInt(readU32BE(bytes, offset)) << 32n) | BigInt(readU32BE(bytes, offset + 4))
+}
+
+export function decodeDirEntryName(key: ReadonlyBytes): Uint8Array {
+  const len = readU32BE(key, DIR_NAME_LENGTH_OFFSET)
+  return copyBytes(key, DIR_NAME_OFFSET, DIR_NAME_OFFSET + len)
 }
 
 export function encodeFileBlockKey(ino: bigint, logicalPage: bigint): Uint8Array {
@@ -75,11 +90,8 @@ export function encodeFileBlockPrefix(ino: bigint): Uint8Array {
   return encodeU64Key(KeyTag.FILE_BLOCK, ino)
 }
 
-export function decodeFileBlockPage(key: Uint8Array): bigint {
-  return new DataView(key.buffer, key.byteOffset, key.byteLength).getBigUint64(
-    BLOCK_PAGE_OFFSET,
-    false,
-  )
+export function decodeFileBlockPage(key: ReadonlyBytes): bigint {
+  return readU64BE(key, BLOCK_PAGE_OFFSET)
 }
 
 export function encodeReverseLinkKey(
@@ -101,14 +113,13 @@ export function encodeReverseLinkPrefix(childIno: bigint): Uint8Array {
   return encodeU64Key(KeyTag.REVERSE_LINK, childIno)
 }
 
-export function decodeReverseLinkKey(key: Uint8Array): {
+export function decodeReverseLinkKey(key: ReadonlyBytes): {
   readonly parentIno: bigint
   readonly name: Uint8Array
 } {
-  const view = new DataView(key.buffer, key.byteOffset, key.byteLength)
-  const parentIno = view.getBigUint64(LINK_PARENT_OFFSET, false)
-  const len = view.getUint32(LINK_NAME_LENGTH_OFFSET, false)
-  return { parentIno, name: key.slice(LINK_NAME_OFFSET, LINK_NAME_OFFSET + len) }
+  const parentIno = readU64BE(key, LINK_PARENT_OFFSET)
+  const len = readU32BE(key, LINK_NAME_LENGTH_OFFSET)
+  return { parentIno, name: copyBytes(key, LINK_NAME_OFFSET, LINK_NAME_OFFSET + len) }
 }
 
 export function encodeBytesKey(tag: number, payload: Uint8Array): Uint8Array {
