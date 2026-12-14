@@ -492,7 +492,13 @@ test("a release wake prunes a retired fatal signal even with no new process or b
   table.insert(record, true)
   const retirement = new ProcessRetirement(
     table,
-    {},
+    {
+      commandPrograms: () => undefined,
+      startFailed() {},
+      canConfirmExit: () => true,
+      quiesce() {},
+      retire() {},
+    },
     {
       disposed: () => false,
       recordKill() {},

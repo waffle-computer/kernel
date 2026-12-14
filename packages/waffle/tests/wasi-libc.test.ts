@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { detachKernelDescriptors } from "./fixtures/kernel-less-filesystem.js"
 import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.js"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -18,7 +19,6 @@ import { bootstrap, type RuntimeWorkerMessage } from "../browser/worker.ts"
 import { revokeVfsIdentity, VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { createWorkerProcessTransport } from "../proc/worker-client.ts"
 import { ProcessABI } from "../proc/abi.ts"
-import { ProcessSupervisor } from "../proc/supervisor.ts"
 import { ExecutableRegistry } from "../proc/registry.ts"
 import { pipeWriteRights } from "./fixtures/pipe-filestat-guest.ts"
 import { runCommandCwdIntegration } from "./fixtures/command-cwd-integration.js"
@@ -173,12 +173,12 @@ describe.skipIf(!fixtures)("real wasi-sdk 34 libc preopen discovery (bun run tes
       const fs = new MemFS()
       fs.writeFile("/fixture", "fixture")
       const parents = new DescriptorTable()
-      const supervisor = new ProcessSupervisor({
+      const supervisor = createWiredSupervisor({
         registry: new ExecutableRegistry(),
         launch() {
           throw new Error("not started")
         },
-      })
+      }).supervisor
       const wasi = new Wasi({
         args: ["fixture"],
         env: {},

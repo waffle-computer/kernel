@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { resolvePath } from "../../core/embedder-paths.js"
 import { FilesystemError, type FileSystem, type RetainIntent } from "../../core/filesystem.js"
 import { Wasi } from "../../core/wasi.js"
@@ -5,7 +6,6 @@ import { LOOKUP_SYMLINK_FOLLOW } from "../../core/wasi/constants.js"
 import { TestVfs as MemFS } from "../vfs-test-fs.js"
 import { ProcessABI } from "../../proc/abi.js"
 import { ExecutableRegistry } from "../../proc/registry.js"
-import { ProcessSupervisor } from "../../proc/supervisor.js"
 import { guestFunction, guestModule } from "./publication-wasm.js"
 
 const READ = 2n,
@@ -36,12 +36,12 @@ function fixture(fs: FdReopenFileSystem = new MemFS(), reservedFds: number[] = [
     sleep() {},
     trace: (line) => traces.push(line),
   })
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     registry: new ExecutableRegistry(),
     launch() {
       throw new Error("unexpected launch")
     },
-  })
+  }).supervisor
   const pid = supervisor.createRoot({ descriptors: wasi.descriptors })
   const abi = new ProcessABI({
     processIdentity: supervisor.get(pid)!.processIdentity,

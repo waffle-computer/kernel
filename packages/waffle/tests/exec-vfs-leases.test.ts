@@ -1,3 +1,4 @@
+import { createWiredSupervisor, ownedSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, expect, test } from "bun:test"
 import { createRuntime, Errno, type Runtime } from "../index.js"
 import { createRuntimeNetImports } from "../browser/worker/socket-abi.js"
@@ -22,8 +23,8 @@ import { ForkPrecommitCache } from "../browser/process-broker/fork-precommit.js"
 import { EXEC_COMPLETION_BYTES, readExecCompletion } from "../proc/exec.js"
 import { ProcessABI } from "../proc/abi.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
-import { createWorkerProcessTransport } from "../proc/worker-client.js"
+import { controlLoad } from "../proc/control.js"
+import { workerProcessState, createWorkerProcessTransport } from "../proc/worker-client.js"
 import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { VfsEngine } from "../vfs/engine.js"
@@ -863,7 +864,7 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
   //     on the EXACT SAME live process succeeds!
   let installedImages = 0
   let discardedCalls = 0
-  const execSupervisor = new ProcessSupervisor({
+  const replacement = ownedSupervisor({
     registry: badRegistry,
     stopImage: async () => {},
     launch: (ctx) => {
@@ -871,14 +872,22 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
       return { terminate() {} }
     },
   })
-  cleanups.push(() => execSupervisor.dispose())
-  const callerPid = execSupervisor.createRoot()
+  const { supervisor: execSupervisor, root: callerPid } = replacement
+  cleanups.push(replacement.dispose)
+  const callerTransport = replacement.transport(callerPid)
+  const callerRow = workerProcessState(callerTransport)
   const initialGen = execSupervisor.get(callerPid)!.image.generation
+  const sourceImage = replacement.owner.registerLaunchedImage(
+    callerTransport,
+    initialGen,
+    controlLoad(callerRow.context),
+  )
   execSupervisor.stageReplacement(callerPid, Promise.resolve())
   const badExecDone = Promise.withResolvers<number>()
   const badFds = new DescriptorTable()
   cleanups.push(() => badFds.dispose())
   execSupervisor.beginReplacement(callerPid, {
+    caller: { key: sourceImage.key, generation: initialGen },
     populate: async () => undefined,
     request: {
       executable: "/tmp/bad-sig.wasm",
@@ -897,6 +906,8 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
     },
   })
   expect(await badExecDone.promise).toBe(-45)
+  expect(controlLoad(callerRow.imageAdmission)).toBe(initialGen)
+  expect(controlLoad(callerRow.execCommitted)).toBe(0)
   expect(installedImages).toBe(0)
   expect(discardedCalls).toBe(1)
   // Original caller image is STILL live and unchanged!
@@ -910,6 +921,7 @@ test("precommit static Preview 1 ABI validation rejects invalid raw VFS Wasm wit
   const okFds = new DescriptorTable()
   cleanups.push(() => okFds.dispose())
   execSupervisor.beginReplacement(callerPid, {
+    caller: { key: sourceImage.key, generation: initialGen },
     populate: async () => undefined,
     request: {
       executable: "/tmp/ok-after-bad.wasm",
@@ -997,10 +1009,10 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
   installLibcProfile(wasi)
 
   const registry = new ExecutableRegistry()
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     registry,
     launch: () => ({ terminate() {} }),
-  })
+  }).supervisor
   cleanups.push(() => supervisor.dispose())
   const pid = supervisor.createRoot()
   const rec = supervisor.get(pid)!

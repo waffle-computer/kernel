@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { GuestClose } from "./fixtures/guest-close.js"
@@ -40,7 +41,6 @@ import {
 import type { OwnerSpawnStep } from "../proc/owner/spawn.js"
 import { PipePublicationRegistry } from "../proc/pipes.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import {
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
@@ -76,7 +76,7 @@ import { ROOT_CALLER } from "../vfs/types.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
-import { createOwnerHarness, reserveOwnerChild } from "./owner-harness.js"
+import { reserveOwnerChild } from "./owner-harness.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
 
 useGlobalWorkerRestore(afterEach)
@@ -970,7 +970,7 @@ function createSimpleBroker(root: WorkerProcessTransport) {
   const registry = new ExecutableRegistry()
   registry.register("source", { module, adapter: "preview1" })
   registry.register("child", { module, adapter: "preview1" })
-  const supervisor = new ProcessSupervisor({
+  const { supervisor, attachRoot } = createWiredSupervisor({
     registry,
     launch: () => ({ terminate() {} }),
   })
@@ -998,13 +998,13 @@ function createSimpleBroker(root: WorkerProcessTransport) {
     broker.dispose()
     supervisor.dispose()
   })
-  return { broker, codec }
+  return { broker, codec, attachRoot }
 }
 
 async function setupJobKillSource(barrier?: (step: OwnerSpawnStep) => Promise<void> | void) {
   const root = createWorkerProcessTransport({ capacity: 16 })
-  const { broker, codec } = createSimpleBroker(root)
-  const owner = createOwnerHarness({ broker, root, ...(barrier ? { barrier } : {}) })
+  const { broker, codec, attachRoot } = createSimpleBroker(root)
+  const owner = attachRoot(root, broker, { barrier })
   cleanup.push(() => owner.dispose())
 
   const descriptors = new DescriptorTable()

@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
 import { Wasi } from "../core/wasi.js"
@@ -61,7 +62,6 @@ import {
   SignalDisposition,
   SIGNAL_PENDING,
 } from "../proc/signals.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
@@ -1124,12 +1124,12 @@ describe("S1a: I10 both-sides-of-commit semantics on current ABI", () => {
 
   test("wait_job(CLEANUP) preserves pending caught signal without EINTR while parking on SIGSTOP/SIGCONT", () => {
     const registry = new ExecutableRegistry()
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry,
       launch: () => {
         throw new Error("unused")
       },
-    })
+    }).supervisor
     const root = supervisor.createRoot()
     const childJob = supervisor.jobOf(root) + 1
     const transport = createWorkerProcessTransport({ capacity: 4 })
@@ -1278,12 +1278,12 @@ describe("S1a: I10 both-sides-of-commit semantics on current ABI", () => {
     if (tcget.kind === "done") expect(tcget.result).toBe(0)
 
     // 4. wait_pid: committed child exit collected intact; empty wait with pending signal returns EINTR.
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry: new ExecutableRegistry(),
       launch: () => {
         throw new Error("unused")
       },
-    })
+    }).supervisor
     cleanups.push(() => supervisor.dispose())
     const root = supervisor.createRoot()
     const record = supervisor.get(root)!

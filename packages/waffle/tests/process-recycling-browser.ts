@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { runExecIntegration, type ExecIntegrationMode } from "./fixtures/exec-integration.js"
 import { standaloneRuntimeProcess } from "./fixtures/standalone-runtime-process.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
@@ -67,7 +68,6 @@ import { claimOutcome, markStarted, readOutcome, startStatus } from "../proc/out
 import { ProcessTable } from "../proc/table.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessErrno, ProcessError, type ProcessExit, type SpawnRequest } from "../proc/types.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import {
@@ -80,7 +80,7 @@ import {
   type WorkerProcessOwner,
   type WorkerProcessTransport,
 } from "../proc/worker-client.js"
-import { createOwnerHarness, type OwnerHarness } from "./owner-harness.js"
+import { type OwnerHarness } from "./owner-harness.js"
 import { noRootRecord } from "./fixtures/unused-process-filesystem.js"
 import { SignalClaim } from "../proc/signals.js"
 
@@ -730,7 +730,7 @@ class ProcessFixture {
   readonly releases = new Set<() => void>()
   readonly fences = new Map<number, Promise<void>>()
   readonly registry = new ExecutableRegistry()
-  readonly supervisor = new ProcessSupervisor({
+  private readonly wired = createWiredSupervisor({
     registry: this.registry,
     quiesce: (pid) => this.fences.get(pid),
     launch: async (context) => {
@@ -742,6 +742,7 @@ class ProcessFixture {
       return { terminate() {} }
     },
   })
+  readonly supervisor = this.wired.supervisor
   readonly broker = new WorkerProcessBroker({
     supervisor: async () => this.supervisor,
     codec: emptyCodec,
@@ -764,7 +765,7 @@ class ProcessFixture {
       ...state.signals,
     })
     this.broker.adoptRoot(this.root)
-    this.owner = createOwnerHarness({ broker: this.broker, root: this.root })
+    this.owner = this.wired.attachRoot(this.root, this.broker)
     await this.worker(this.root)
   }
   private async worker(transport: WorkerProcessTransport): Promise<ProcessWorker> {

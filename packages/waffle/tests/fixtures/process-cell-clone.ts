@@ -11,6 +11,8 @@ import {
   DescriptorTable,
   ExecutableRegistry,
   ProcessSupervisor,
+  ProcessTable,
+  ProcessIdentityAllocator,
   WorkerProcessBroker,
   ProcessErrno,
   ProcessError,
@@ -46,6 +48,7 @@ import {
   reserveDirectoryProcess,
 } from "../../dist/proc/directory.js"
 import { allocateOwnerRequestArea, OWNER_DOORBELL_BYTES } from "../../dist/proc/owner/lane.js"
+import { OwnerControlType, OwnerPageType } from "../../dist/proc/owner/message-types.js"
 import { ProcessOwnerService } from "../../dist/proc/owner/service.js"
 import { PipePublicationRegistry } from "../../dist/proc/pipe/registry.js"
 import { SpawnReceipts } from "../../dist/browser/process-broker/spawn-receipts.js"
@@ -332,8 +335,11 @@ function nodeOwner(root: WorkerProcessTransport, broker: () => WorkerProcessBrok
     report: (error) => errors.push(error),
   }
   const receipts = new SpawnReceipts(host)
+  let nextId = 1
+  const results = new Map<number, Extract<OwnerPageMessage, { type: "signal-result" }>>()
   const service = new ProcessOwnerService({
     postMessage(message: OwnerPageMessage) {
+      if (message.type === OwnerPageType.SIGNAL_RESULT) results.set(message.id, message)
       if (message.type === "launch") receipts.receive(message.payload)
       if (message.type === "fault") errors.push(new Error(message.message))
     },
@@ -372,6 +378,17 @@ function nodeOwner(root: WorkerProcessTransport, broker: () => WorkerProcessBrok
   })
   return {
     errors,
+    signal(
+      target: { type: "signal-pid"; pid: number } | { type: "signal-job"; job: number },
+      signal: number,
+    ) {
+      const id = nextId++
+      service.handle({ ...target, id, root: 1, signal })
+      const reply = results.get(id)
+      results.delete(id)
+      assert(reply?.ok, `owner rejected signal: ${reply?.errno}`)
+      return reply.pids
+    },
     channel: {
       ...area,
       doorbell,
@@ -399,8 +416,35 @@ async function broker(): Promise<void> {
   })
   let guest: Guest | undefined
   let processes: WorkerProcessBroker | undefined
+  const owner = nodeOwner(transport, () => processes!)
+  function unexpectedCommand(): never {
+    throw new Error("unexpected command or exec in clone fixture")
+  }
+  function observe(pids: readonly number[], signal: number) {
+    for (const pid of pids) if (supervisor.get(pid)) supervisor.observeSignal(pid, signal)
+  }
   const supervisor = new ProcessSupervisor({
     registry,
+    table: new ProcessTable(new ProcessIdentityAllocator(transport.identity)),
+    commandGraphics: unexpectedCommand,
+    commandPrograms: () => undefined,
+    launchCommand: unexpectedCommand,
+    stopImage: unexpectedCommand,
+    reserveReplacement: unexpectedCommand,
+    commitReplacement: unexpectedCommand,
+    commitExec: unexpectedCommand,
+    replacementFailed: unexpectedCommand,
+    staleImage: unexpectedCommand,
+    imageResolved() {},
+    startFailed() {},
+    canConfirmExit: () => true,
+    assertProgramsCoherent() {},
+    retire() {},
+    onError: (error) => owner.errors.push(error),
+    deliverSignal: (pid, signal) =>
+      observe(owner.signal({ type: OwnerControlType.SIGNAL_PID, pid }, signal), signal),
+    deliverJobSignal: (job, signal) =>
+      observe(owner.signal({ type: OwnerControlType.SIGNAL_JOB, job }, signal), signal),
     launch(context) {
       const child = processes!.get(context.pid)!
       // Generic transports contain directory handles only. Consumers additionally
@@ -420,8 +464,7 @@ async function broker(): Promise<void> {
       return { terminate: () => guest!.close() }
     },
     quiesce: () => guest?.close(),
-  })
-  const owner = nodeOwner(transport, () => processes!)
+  } satisfies Required<ConstructorParameters<typeof ProcessSupervisor>[0]>)
   const client = new WorkerProcessClient({
     signalClaim: SignalClaim.MAIN,
     transport,

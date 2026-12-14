@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { expect, test } from "bun:test"
 import { createNullDevice } from "../core/devices.js"
 import { descriptorKernelFd } from "../core/descriptors.js"
@@ -20,7 +21,6 @@ import {
 } from "../proc/filesystem-codec.js"
 import { ProcessABI } from "../proc/abi.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import {
   WorkerProcessClient,
   createWorkerProcessTransport,
@@ -700,12 +700,12 @@ test("I1/I3: DescriptorTable pinSlot/unpinSlot publishes WORD_PIN_DESC_ID and re
 test("ProcessABI dup, fd_dup, and fd_cloexec mirror into the kernel slot table and propagate EBADF on closed slots", () => {
   withWasiHarness((h) => {
     const fd = h.openFile("/abi.txt", "process-abi")
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry: new ExecutableRegistry(),
       launch() {
         throw new Error("not launched by descriptor-cache test")
       },
-    })
+    }).supervisor
     const pid = supervisor.createRoot({ descriptors: h.wasi.descriptors })
     const row = supervisor.get(pid)!
     const abi = new ProcessABI({

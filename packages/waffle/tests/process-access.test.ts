@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { testReservations } from "./fixtures/shared-memory-platform.js"
 import { afterEach, expect, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
@@ -16,7 +17,6 @@ import { MAX_ACTIVE_EXEC_ACCESS } from "../proc/exec-access.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { requestSignal } from "../proc/signals.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessTable } from "../proc/table.js"
 import { ProcessErrno, Signal } from "../proc/types.js"
 import {
@@ -171,14 +171,14 @@ async function createAsyncVfsFixture(options?: {
   transport.data = { filesystem: fsIdentity }
   await broker.adoptRuntimeRoot(transport, { memory: [] })
 
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     registry,
     ...(options?.commandPrograms ? { commandPrograms: () => options.commandPrograms } : {}),
     launch() {
       launches++
       throw new Error("query must not launch processes")
     },
-  })
+  }).supervisor
   const supervisorRoot = supervisor.createRoot()
 
   const descriptors = new DescriptorTable()
@@ -590,10 +590,10 @@ test("standalone sync ProcessABI evaluates exec_access synchronously while unmig
     adapter: "s",
     script: { interpreter: "/bin/loop-a", prepare: async () => {} },
   })
-  const syncSup = new ProcessSupervisor({
+  const syncSup = createWiredSupervisor({
     registry: syncRegistry,
     launch: () => ({ terminate() {} }),
-  })
+  }).supervisor
   const syncPid = syncSup.createRoot()
   const syncRec = syncSup.get(syncPid)!
   const syncMem = new WebAssembly.Memory({ initial: 1 })

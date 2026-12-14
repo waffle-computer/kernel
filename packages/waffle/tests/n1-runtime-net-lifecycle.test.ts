@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, expect, test } from "bun:test"
 import { KernelSocketTable, NetProtocol, NetType } from "../browser/net/endpoints.js"
 import { SocketState } from "../browser/net/net-constants.js"
@@ -67,7 +68,6 @@ import { writeOwnerForkReserveFixed } from "../proc/owner/request-codec.js"
 import { ProcessOwnerService, type OwnerPageMessage } from "../proc/owner/service.js"
 import { PipePublicationRegistry } from "../proc/pipes.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessTable } from "../proc/table.js"
 import {
   requestSignal,
@@ -329,13 +329,13 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
       protocol: 0,
     })
     const standaloneTable = new ProcessTable()
-    const standaloneSupervisor = new ProcessSupervisor({
+    const standaloneSupervisor = createWiredSupervisor({
       table: standaloneTable,
       registry: executables,
       launch: () => {
         throw new Error("unused in test")
       },
-    })
+    }).supervisor
     const sJob = standaloneTable.createJob(0, false)
     const record = {
       pid: 42,

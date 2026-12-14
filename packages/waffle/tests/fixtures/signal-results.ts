@@ -1,7 +1,7 @@
+import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { SignalDispatch } from "../../browser/process-broker/signal-dispatch.js"
 import type { OwnerSignalResult } from "../../browser/process-broker/process-owner.js"
 import { ExecutableRegistry } from "../../proc/registry.js"
-import { ProcessSupervisor } from "../../proc/supervisor.js"
 import { type WorkerProcessTransport, workerProcessState } from "../../proc/worker-client.js"
 
 /** Hold publication and inject failures through the broker's normal owner and host contracts. */
@@ -9,13 +9,13 @@ export function signalResults(root: WorkerProcessTransport) {
   const roots = new Map([[root.pid, root]])
   const job = workerProcessState(root).job
   const failures: unknown[] = []
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     onError: (error) => failures.push(error),
     registry: new ExecutableRegistry(),
     launch() {
       throw new Error("unexpected launch")
     },
-  })
+  }).supervisor
   const attempted: number[] = []
   const wakes: [number, string][] = []
   const observations: number[] = []

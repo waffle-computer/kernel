@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { claimArbiterExecing, MAIN_THREAD_ID } from "../proc/directory/arbiter.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
@@ -29,7 +30,6 @@ import {
 } from "../proc/owner/lane.js"
 import { decodeOwnerRequestFrame, OwnerRequestKind } from "../proc/owner/request-codec.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import {
   claimOutcome,
@@ -1029,12 +1029,12 @@ describe("S2a: SIGCHLD, zero-window auto-reap, startup receipts, and canonical w
   })
 
   function makeSupervisorWithRoot(env: ReturnType<typeof makeS2a2OwnerEnv>) {
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry: new ExecutableRegistry(),
       launch() {
         throw new Error("unused")
       },
-    })
+    }).supervisor
     cleanups.push(() => supervisor.dispose())
     const rootState = directoryState(env.root)
     supervisor.createRoot({

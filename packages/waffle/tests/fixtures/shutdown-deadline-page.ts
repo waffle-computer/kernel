@@ -1,6 +1,6 @@
+import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { FilesystemStartupStopError } from "../../browser/shared-fs.js"
 import { createRuntime, type Runtime, type RuntimeOptions } from "../../index.js"
-import { ProcessSupervisor } from "../../proc/supervisor.js"
 import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
 import { VfsOwnerLostError } from "../../vfs/transport/lane-layout.js"
 import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
@@ -159,11 +159,11 @@ function processHost(
   } = () => ({ suspend() {}, quiesce: async () => {} }),
 ): NonNullable<RuntimeOptions["processHost"]> {
   return (options) => {
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry: options.registry,
       table: options.table,
       launch: options.launch,
-    })
+    }).supervisor
     const fenced = fence(options)
     return {
       ready: async () => supervisor,

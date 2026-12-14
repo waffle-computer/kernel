@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import {
   OWNER_DOORBELL_BYTES,
   OwnerLaneView,
@@ -14,7 +15,6 @@ import { createSpawnStartReceiptStore } from "../../proc/owner/sigchld.js"
 import { createLogicalStopStore } from "../../proc/owner/stop.js"
 import { PipePublicationRegistry } from "../../proc/pipe/registry.js"
 import type { ExecutableRegistry } from "../../proc/registry.js"
-import { ProcessSupervisor } from "../../proc/supervisor.js"
 import { ProcessTable } from "../../proc/table.js"
 import { TtyController } from "../../proc/tty/controller.js"
 import { allocateTtyTable } from "../../proc/tty/table.js"
@@ -122,7 +122,7 @@ export function createS2a2BrokerAndSupervisor(
   launch: (context: ProcessContext) => ProcessHandle | Promise<ProcessHandle>,
 ) {
   const table = new ProcessTable()
-  const supervisor = new ProcessSupervisor({ table, registry, launch })
+  const supervisor = createWiredSupervisor({ table, registry, launch }).supervisor
   const broker = new WorkerProcessBroker({
     supervisor: async () => supervisor,
     codec: {

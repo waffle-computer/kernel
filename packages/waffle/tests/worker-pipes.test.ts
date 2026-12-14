@@ -1,3 +1,4 @@
+import { createWiredSupervisor, isolatedRealm } from "./support/owned-supervisor.js"
 import { fixtureSpawnRequest as request } from "./fixtures/spawn-request.ts"
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { collectGarbage } from "./collect-garbage.ts"
@@ -5,7 +6,7 @@ import { Worker } from "node:worker_threads"
 import { DescriptorTable, type Stream } from "../core/descriptors.js"
 import { createTestVfsConnection, stageTestVfsSuccessor } from "./vfs-test-fs.js"
 import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
-import { createOwnerHarness } from "./owner-harness.js"
+import type { OwnerHarness } from "./owner-harness.js"
 
 import type {
   PipeEndpointHandle,
@@ -27,6 +28,7 @@ import { SignalClaim } from "../proc/signals.js"
 setDefaultTimeout(30_000)
 
 const isolated = await isolatedProcess()
+const realm = isolatedRealm(isolated)
 const Atomics = isolated.atomics
 const { createFilesystemDescriptorCodec } =
   isolated.load<typeof import("../proc/filesystem-codec.js")>("filesystem-codec")
@@ -34,7 +36,6 @@ const { PipeController, PipeEndpoint, PipeErrno, PipePublicationRegistry, attach
   isolated.load<typeof import("../proc/pipes.js")>("pipes")
 const { directoryJobs } = isolated.load<typeof import("../proc/directory.js")>("directory")
 const { ExecutableRegistry } = isolated.load<typeof import("../proc/registry.js")>("registry")
-const { ProcessSupervisor } = isolated.load<typeof import("../proc/supervisor.js")>("supervisor")
 const { WorkerProcessBroker } =
   isolated.load<typeof import("../proc/worker-broker.js")>("worker-broker")
 const {
@@ -137,13 +138,16 @@ function processFixture(cellsPerProcess = 32, processCapacity = 16) {
   const executableRegistry = new ExecutableRegistry()
   executableRegistry.register("fixture", { module: emptyModule, adapter: "preview1" })
   const contexts = new Map<number, ProcessContext>()
-  const supervisor = new ProcessSupervisor({
-    registry: executableRegistry,
-    launch(context) {
-      contexts.set(context.pid, context)
-      return { terminate() {} }
+  const { supervisor, attachRoot } = createWiredSupervisor(
+    {
+      registry: executableRegistry,
+      launch(context) {
+        contexts.set(context.pid, context)
+        return { terminate() {} }
+      },
     },
-  })
+    realm,
+  )
   const rootState = workerProcessState(pair.transport)
   supervisor.createRoot({
     pid: rootState.pid,
@@ -164,9 +168,7 @@ function processFixture(cellsPerProcess = 32, processCapacity = 16) {
     processes.dispose()
     supervisor.dispose()
   })
-  const owner = createOwnerHarness({
-    broker: processes,
-    root: pair.transport,
+  const owner = attachRoot(pair.transport, processes, {
     pipes: pair.broker,
   })
   cleanups.push(() => owner.dispose())
@@ -558,7 +560,7 @@ function rootRuntime(
     wake: rootState.wake,
   })
   registry.registerProcess(rootState.pid)
-  const forward: { to?: ReturnType<typeof createOwnerHarness>["pipeForward"] } = {}
+  const forward: { to?: OwnerHarness["pipeForward"] } = {}
   const pipes = new WorkerPipeBroker({
     relay: "manual",
     forward: {
@@ -571,21 +573,24 @@ function rootRuntime(
   executables.register("fixture", { module: emptyModule, adapter: "preview1" })
   const diagnostics: unknown[] = []
   let terminated = 0
-  const supervisor = new ProcessSupervisor({
-    registry: executables,
-    launch(context) {
-      context.registerRevocation(() => registry.revoke(context.pid))
-      return {
-        terminate() {
-          terminated++
-        },
-      }
+  const { supervisor, attachRoot } = createWiredSupervisor(
+    {
+      registry: executables,
+      launch(context) {
+        context.registerRevocation(() => registry.revoke(context.pid))
+        return {
+          terminate() {
+            terminated++
+          },
+        }
+      },
+      // The real host completes its resource fence here. Collection is independent of the
+      // physical guest handle and is also required for ordinary (not just signaled) exits.
+      quiesce: (pid) => registry.collectProcess(pid),
+      onError: (error) => diagnostics.push(error),
     },
-    // The real host completes its resource fence here. Collection is independent of the
-    // physical guest handle and is also required for ordinary (not just signaled) exits.
-    quiesce: (pid) => registry.collectProcess(pid),
-    onError: (error) => diagnostics.push(error),
-  })
+    realm,
+  )
   supervisor.createRoot({
     pid: rootState.pid,
     job: rootState.job,
@@ -602,7 +607,7 @@ function rootRuntime(
   })
   transport.data = { pipeRegistry: registry.handle() }
   processes.adoptRoot(transport)
-  const owner = createOwnerHarness({ broker: processes, root: transport, pipes })
+  const owner = attachRoot(transport, processes, { pipes })
   forward.to = owner.pipeForward
   const descriptors = new DescriptorTable()
   const postMessage = (message: WorkerProcessMessage) => messages.push(structuredClone(message))

@@ -1,9 +1,10 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, expect, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { omittedOr } from "../core/control/omitted.js"
 import { MemoryGroups } from "../group/state.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
+import type { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessErrno, ROOT_PROCESS_CWD } from "../proc/types.js"
 import { createWorkerProcessTransport } from "../proc/worker-client.js"
 import { revokeVfsIdentity as revokeFilesystem } from "../vfs/runtime-bridge.js"
@@ -20,10 +21,10 @@ afterEach(() => {
 const invalidCwd = { errno: ProcessErrno.INVAL, message: "invalid process cwd" }
 
 function supervisor(): ProcessSupervisor {
-  const owned = new ProcessSupervisor({
+  const owned = createWiredSupervisor({
     registry: new ExecutableRegistry(),
     launch: () => ({ terminate() {} }),
-  })
+  }).supervisor
   cleanups.push(() => owned.dispose())
   return owned
 }

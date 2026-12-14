@@ -1,11 +1,11 @@
 // Compare-exchange races in signal delivery. The process graph is bundled with a test-owned
 // Atomics, so a test can run a competing write at the exact compare-exchange it races.
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import type { ProcessContext, SpawnRequest } from "../proc/index.js"
 import { isolatedProcess } from "./fixtures/isolated-process.js"
 import { emptyWasm } from "./interrupt-admitted-fixture.ts"
-import { adoptDirectoryChild, isolatedRealm } from "./support/owned-supervisor.ts"
+import { ownedSupervisor, adoptDirectoryChild, isolatedRealm } from "./support/owned-supervisor.ts"
 
 const isolated = await isolatedProcess()
 const Atomics = isolated.atomics
@@ -16,7 +16,6 @@ const {
   createWorkerProcessTransport,
   workerProcessState,
   ProcessIdentityAllocator,
-  ProcessSupervisor,
   ProcessTable,
   Signal,
   SignalDisposition,
@@ -28,6 +27,10 @@ const { reserveDirectoryProcess } =
   isolated.load<typeof import("../proc/directory.js")>("directory")
 const { publishSignal } = isolated.load<typeof import("../proc/signals.js")>("signals")
 
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  for (const dispose of cleanups.splice(0)) dispose()
+})
 const realm = isolatedRealm(isolated)
 const module = new WebAssembly.Module(emptyWasm())
 const request = (): SpawnRequest => ({
@@ -46,29 +49,28 @@ const sharedWords = (cells: ControlCells) => (cells instanceof TaggedCells ? cel
 /**
  * A directory root whose children are admitted the way the page broker admits them: the
  * directory row is reserved first, then the supervisor adopts it with `adoptDirectoryChild`.
- * The process owner is outside this bundle, so the fixture reserves the row itself.
  */
 function fixture() {
   const registry = new ExecutableRegistry()
   registry.register("fixture", { module, adapter: "preview1" })
   const contexts = new Map<number, ProcessContext>()
   const identities = new ProcessIdentityAllocator()
-  const rootTransport = createWorkerProcessTransport({ identity: identities.buffer })
-  const rootState = workerProcessState(rootTransport)
-  const supervisor = new ProcessSupervisor({
-    registry,
-    table: new ProcessTable(identities),
-    launch(context) {
-      contexts.set(context.pid, context)
-      return { terminate() {} }
+  const owned = ownedSupervisor(
+    {
+      registry,
+      table: new ProcessTable(identities),
+      launch(context) {
+        contexts.set(context.pid, context)
+        return { terminate() {} }
+      },
     },
-  })
-  const root = supervisor.createRoot({
-    pid: rootTransport.pid,
-    job: rootState.job,
-    observation: rootTransport,
-    ...rootState.signals,
-  })
+    64,
+    realm,
+  )
+  const { supervisor, root } = owned
+  const rootTransport = owned.transport(root)
+  const rootState = workerProcessState(rootTransport)
+  cleanups.push(owned.dispose)
   async function admitChild() {
     const pid = identities.pid()
     const transport = reserveDirectoryProcess(
@@ -92,6 +94,8 @@ for (const word of ["requestedSignal", "interrupt"] as const) {
     const { pid, context } = await admitChild()
     setSignalDisposition(context.signalState, Signal.SIGINT, SignalDisposition.HANDLE)
     const original = Atomics.compareExchange
+    const target = sharedWords(context[word])
+    const targetByteOffset = target.byteOffset
     let raced = false
     Atomics.compareExchange = ((
       array: Int32Array,
@@ -99,7 +103,11 @@ for (const word of ["requestedSignal", "interrupt"] as const) {
       expected: number,
       replacement: number,
     ) => {
-      if (!raced && array === sharedWords(context[word])) {
+      if (
+        !raced &&
+        array.buffer === target.buffer &&
+        array.byteOffset + index * array.BYTES_PER_ELEMENT === targetByteOffset
+      ) {
         raced = true
         controlStore(context.requestedSignal, 0, Signal.SIGKILL)
         controlStore(context.interrupt, 0, Signal.SIGKILL)
@@ -123,6 +131,8 @@ test("persistent SIGKILL wins when its pending interrupt was consumed before a s
   const { pid, context } = await admitChild()
   const original = Atomics.compareExchange
   setSignalDisposition(context.signalState, Signal.SIGINT, SignalDisposition.HANDLE)
+  const target = sharedWords(context.interrupt)
+  const targetByteOffset = target.byteOffset
   let raced = false
   Atomics.compareExchange = ((
     array: Int32Array,
@@ -130,7 +140,11 @@ test("persistent SIGKILL wins when its pending interrupt was consumed before a s
     expected: number,
     replacement: number,
   ) => {
-    if (!raced && array === sharedWords(context.interrupt)) {
+    if (
+      !raced &&
+      array.buffer === target.buffer &&
+      array.byteOffset + index * array.BYTES_PER_ELEMENT === targetByteOffset
+    ) {
       raced = true
       controlStore(context.requestedSignal, 0, Signal.SIGKILL)
       controlStore(context.interrupt, 0, Signal.SIGKILL)

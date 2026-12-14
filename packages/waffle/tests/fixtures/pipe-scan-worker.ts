@@ -1,9 +1,9 @@
+import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { DescriptorTable } from "../../core/descriptors.js"
 import { TestVfs } from "../vfs-test-fs.js"
 import { ProcessABI } from "../../proc/abi.js"
 import type { PipeEndpointHandle } from "../../proc/pipes.js"
 import { ExecutableRegistry } from "../../proc/registry.js"
-import { ProcessSupervisor } from "../../proc/supervisor.js"
 
 /** A reader's readiness scan in its own thread. With `stop` it stops once at one atomic load of
  * the pipe buffer (its byte offset and index, and whether to stop before or after the load) so
@@ -43,12 +43,12 @@ function publish(gate: Int32Array, state: number): void {
 function pollThenRead(reader: Parameters<DescriptorTable["open"]>[0]): [number, number] {
   const descriptors = new DescriptorTable()
   const fs = new TestVfs()
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     registry: new ExecutableRegistry(),
     launch() {
       throw new Error("not launched by this test")
     },
-  })
+  }).supervisor
   try {
     const pid = supervisor.createRoot({ descriptors })
     const memory = new WebAssembly.Memory({ initial: 1 })

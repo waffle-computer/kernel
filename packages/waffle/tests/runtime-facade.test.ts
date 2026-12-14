@@ -1,10 +1,10 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { collectGarbage } from "./collect-garbage.ts"
 import { posix } from "node:path"
 import { createRuntime, type Runtime, type RuntimeOptions } from "../index.js"
 import { type RuntimeConsumer } from "../adapter/host.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { supervisedHost } from "./support/process-host.ts"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { moduleMemoryDeclarations, parseModuleMemory } from "../memory/declarations.js"
@@ -60,11 +60,11 @@ function create(options: RuntimeOptions = {}): Runtime {
 function processHost(dispose?: () => Promise<void>): NonNullable<RuntimeOptions["processHost"]> {
   return (options) => {
     events.push("process:start")
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry: options.registry,
       table: options.table,
       launch: options.launch,
-    })
+    }).supervisor
     let suspended = false
     return {
       ready: async () => supervisor,

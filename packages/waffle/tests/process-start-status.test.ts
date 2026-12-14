@@ -18,8 +18,6 @@ const { controlLoad, controlStore } = isolated.load<typeof import("../proc/contr
 const { claimOutcome, markStarted, readOutcome, startStatus } =
   isolated.load<typeof import("../proc/outcome.js")>("outcome")
 const { ExecutableRegistry } = isolated.load<typeof import("../proc/registry.js")>("registry")
-const { ProcessSupervisor } = isolated.load<typeof import("../proc/supervisor.js")>("supervisor")
-const { ProcessTable } = isolated.load<typeof import("../proc/table.js")>("table")
 const { ProcessError } = isolated.load<typeof import("../proc/types.js")>("types")
 const {
   createWorkerProcessTransport,
@@ -451,9 +449,21 @@ for (const winner of ["failed-executor", "guest-exit"] as const)
 for (const adapter of ["worker", "supervisor"] as const)
   for (const operation of ["query", "poll"] as const)
     test(`${adapter} ${operation} reports ECHILD when another observer collects during its outcome read`, async () => {
-      const transport = createWorkerProcessTransport(),
-        descriptors = new DescriptorTable(),
-        owner = createOwnerCommits(transport)
+      const owned = ownedSupervisor(
+        {
+          registry: new ExecutableRegistry(),
+          launch() {
+            throw new Error("unused")
+          },
+        },
+        64,
+        realm,
+      )
+      const { owner, supervisor } = owned
+      const table = supervisor.table
+      const transport = owned.transport(owned.root)
+      const descriptors = new DescriptorTable()
+      owner.hold()
       const parent = new WorkerProcessClient({
         signalClaim: SignalClaim.MAIN,
         transport,
@@ -465,16 +475,6 @@ for (const adapter of ["worker", "supervisor"] as const)
       const pid = await publishHostSpawn(parent, parent.pid, request),
         childTransport = owner.transport(pid),
         state = workerProcessState(childTransport)
-      const registry = new ExecutableRegistry(),
-        table = new ProcessTable(),
-        supervisor = new ProcessSupervisor({
-          registry,
-          table,
-          launch() {
-            throw new Error("unused")
-          },
-        })
-      supervisor.createRoot({ pid: parent.pid })
       adoptDirectoryChild(supervisor, parent.pid, request, childTransport, {}, realm)
       claimOutcome(state.signals.outcome, { kind: "exited", code: 0 })
       controlStore(state.confirmed, 0, 1)
@@ -519,8 +519,7 @@ for (const adapter of ["worker", "supervisor"] as const)
         // This fixture adopts shared state directly, so it owns the broker's reap notification.
         supervisor.get(pid)?.image.descriptors.dispose()
         table.remove(pid)
-        supervisor.dispose()
+        owned.dispose()
         descriptors.dispose()
-        owner.dispose()
       }
     })

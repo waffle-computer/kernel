@@ -8,13 +8,13 @@ import { reserveDirectoryProcess } from "../proc/directory.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../proc/identity.ts"
 import {
   claimOutcome,
+  readOutcome,
   createSignalState,
   ExecutableRegistry,
   outcomeWord,
   ProcessErrno,
   ProcessError,
   ProcessIdentityAllocator,
-  ProcessSupervisor,
   Signal,
   SIGNAL_PENDING,
   SignalDisposition,
@@ -31,6 +31,7 @@ import { publishSignal, requestSignal } from "../proc/signals.js"
 import { sourceGraphViolations } from "./helpers/source-graph.ts"
 import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 import {
+  createWiredSupervisor,
   adoptDirectoryChild,
   ownedSupervisor,
   type OwnedSupervisor,
@@ -458,6 +459,75 @@ test("dispose cancels pending starts and refuses later spawns", async () => {
   await expectRefused(spawn(request()), ProcessErrno.SRCH)
 })
 
+test("owner delivery distinguishes a missing PID from a refused signal", async () => {
+  const errors: unknown[] = []
+  const { owner, supervisor, root } = fixture({ onError: (error) => errors.push(error) })
+  owner.signalTargets([], Signal.SIGWINCH)
+  expect(await owner.signalPid(root + 1, Signal.SIGTERM)).toMatchObject({ ok: true, found: false })
+  owner.releaseRoot()
+  await owner.settle()
+  expect(owner.rootDropped()).toBe(true)
+  supervisor.kill(root, Signal.SIGTERM)
+  expect(errors).toMatchObject([{ errno: ProcessErrno.SRCH }])
+  expect(supervisor.get(root)?.result).toBeNull()
+})
+
+for (const ending of ["fault", "dispose"] as const)
+  test(`threaded owner ${ending} rejects every pending signal and exec reply`, async () => {
+    const { owner, root, transport } = fixture().addRoot(4, { thread: true })
+    await owner.ready()
+    const { slot, generation } = transport(root)
+    const pending = Promise.allSettled([
+      owner.signalPid(root, Signal.SIGWINCH),
+      owner.signalJob(1, Signal.SIGWINCH),
+      owner.sealExec(slot, root, generation, 1),
+      owner.commitExec(slot, root, generation, 2, true),
+    ])
+    if (ending === "fault") owner.faultOwner()
+    else owner.dispose()
+    const failure = ending === "fault" ? "owner faulted" : "harness disposed"
+    for (const result of await pending) {
+      expect(result).toMatchObject({ status: "rejected", reason: { message: failure } })
+    }
+    expect(() => owner.signalPid(root, Signal.SIGTERM)).toThrow(failure)
+    await expect(owner.sealExec(slot, root, generation, 1)).rejects.toThrow(failure)
+  })
+
+test("a nonzero signal reaches only the second directory root and its selected child", async () => {
+  const { supervisor, root, addRoot, spawn } = fixture()
+  const second = addRoot()
+  const unrelated = await spawn(request())
+  const target = await second.spawn(request())
+  supervisor.kill(target, Signal.SIGTERM)
+  expect(supervisor.get(target)?.result?.status).toBe(143)
+  expect(supervisor.get(second.root)?.result).toBeNull()
+  supervisor.kill(second.root, Signal.SIGTERM)
+  expect(supervisor.get(second.root)?.result?.status).toBe(143)
+  expect(supervisor.get(unrelated)?.result).toBeNull()
+  expect(supervisor.get(root)?.result).toBeNull()
+})
+
+test("a job signal reaches a live peer and prevents a held child from launching", async () => {
+  const errors: unknown[] = []
+  const { supervisor, owner, spawn, publish, contexts } = fixture({
+    onError: (error) => errors.push(error),
+  })
+  const peer = await spawn(request({ job: -1 }))
+  await supervisor.start(peer)
+  const job = supervisor.jobOf(peer)
+  owner.hold()
+  const held = await publish(request({ job }))
+  expect(supervisor.get(held)).toBeUndefined()
+  supervisor.killJob(job, Signal.SIGTERM)
+  expect(supervisor.get(peer)?.result?.status).toBe(143)
+  expect(readOutcome(workerProcessState(owner.transport(held)).signals.outcome)?.status).toBe(143)
+  owner.deliver()
+  await owner.admitted(held)
+  expect(contexts.has(held)).toBe(false)
+  expect(owner.errors).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test("job teardown tolerates exit observers reaping another target synchronously", async () => {
   const { supervisor, root, spawn } = fixture()
   const a = await spawn(request())
@@ -817,10 +887,10 @@ test("shared request does not replay handled root delivery on supervisor adoptio
   expect(requestSignal(transport, 2)).toEqual({ action: "handled", outcome: null })
   expect(takeSignal(transport.signalState)).toBe(2)
   setSignalDisposition(transport.signalState, 2, SignalDisposition.DEFAULT)
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     registry: new ExecutableRegistry(),
     launch: () => ({ terminate() {} }),
-  })
+  }).supervisor
   const root = supervisor.createRoot(transport)
   supervisor.observeSignal(root, 2)
   expect(supervisor.get(root)!.result).toBeNull()

@@ -1,3 +1,6 @@
+import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
+import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
+import { OwnerReplies } from "./support/owner-replies.js"
 import type { ProcessFilesystem, StagedSuccessor } from "../browser/process-broker/contracts.js"
 import { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
 import { AttachmentJoins } from "../browser/process-broker/spawn-attachments.js"
@@ -38,6 +41,7 @@ import {
   type WorkerProcessTransport,
 } from "../proc/worker-client.js"
 import type { VfsIdentity } from "../vfs/runtime-bridge.js"
+import { IdentityCounter } from "../vfs/transport/lane-layout.js"
 import type { CallerContext } from "../vfs/types.js"
 import { initializeCommandExec } from "../proc/command-transfer.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
@@ -49,6 +53,7 @@ import { watchOwner, type OwnerWatch } from "./owner-watch.js"
 type OwnerHarnessKernel = FakeKernel
 
 export interface OwnerHarnessOptions {
+  readonly service?: typeof ProcessOwnerService
   readonly broker: WorkerProcessBroker
   readonly root: WorkerProcessTransport
   readonly kernel?: OwnerHarnessKernel
@@ -107,16 +112,18 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
   const admissions = new Map<number, Promise<void>>()
   const ports: MessagePort[] = []
   const fault = new SharedArrayBuffer(4)
+  let disposed = false
   let open = true
   let holding = false
   const held: OwnerLaunchPayload[] = []
   /** Images the owner settled while one of their payloads was still held. */
   const deferredSettles = new Set<number>()
   let nextKey = 2
-  let nextContextKey = 1000
   const pipeRegistry = ensurePipeRegistry(root)
   const vfsAllocator = new SharedArrayBuffer(8)
-  Atomics.store(new Int32Array(vfsAllocator), 1, nextContextKey)
+  const counters = new Int32Array(vfsAllocator)
+  Atomics.store(counters, IdentityCounter.NEXT_CONTEXT, 1000)
+  const allocateContextKey = () => Atomics.add(counters, IdentityCounter.NEXT_CONTEXT, 1)
   const filesystem = {
     attachSpawned:
       options.attachSpawned ??
@@ -176,25 +183,35 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
   /** Root keys the owner reported dropped. */
   const retiredRoots: number[] = []
   const keys = new Map<WorkerProcessOwner, number>()
+  const replies = new OwnerReplies()
+  function signalNotice(
+    message: Extract<OwnerPageMessage, { type: typeof OwnerPageType.SIGNAL_NOTICE }>,
+  ) {
+    options.onSignalNotice?.(message)
+    const id = message.ack
+    if (id === undefined) return
+    const reply = (ok: boolean, errno?: number) =>
+      send({ type: OwnerControlType.SIGNAL_ACK, id, ok, ...(errno === undefined ? {} : { errno }) })
+    if (options.onSignalAck) return options.onSignalAck(message, reply)
+    reply(true)
+  }
   const page = {
     postMessage(message: OwnerPageMessage) {
-      if (message.type === "fault") errors.push(new Error(message.message))
-      if (message.type === "refused") joins.refused(message.key, message.id)
-      if (message.type === "signal-notice") {
-        options.onSignalNotice?.(message)
-        if (message.ack !== undefined) {
-          const ackId = message.ack
-          const reply = (ok: boolean, errno?: number) =>
-            send({
-              type: "signal-ack",
-              id: ackId,
-              ok,
-              ...(errno === undefined ? {} : { errno }),
-            })
-          if (options.onSignalAck) options.onSignalAck(message, reply)
-          else reply(true)
-        }
+      if (message.type === OwnerPageType.FAULT) {
+        const error = new Error(message.message)
+        errors.push(error)
+        replies.fail(error)
+        return
       }
+      if (
+        message.type === OwnerPageType.SIGNAL_RESULT ||
+        message.type === OwnerPageType.EXEC_SEALED ||
+        message.type === OwnerPageType.EXEC_COMMITTED
+      )
+        return replies.receive(message)
+      if (message.type === "refused") joins.refused(message.key, message.id)
+      if (message.type === OwnerPageType.SIGNAL_NOTICE)
+        return queueMicrotask(() => signalNotice(message))
       if (message.type === "image-settled") {
         retired.push(message.key)
         // The owner's channel is FIFO: a held payload reaches the page before this settles.
@@ -226,6 +243,7 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
     joins.stopSettled(key)
   }
   function faultOwner() {
+    replies.fail(new Error("owner faulted"))
     Atomics.store(new Int32Array(fault), 0, 1)
     wakeDirectory(root.directory)
   }
@@ -241,7 +259,12 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
         options.ownerWorker,
       )
     : inProcessOwner(
-        new ProcessOwnerService(page, options.barrier, undefined, options.fenceRecheckMs),
+        new (options.service ?? ProcessOwnerService)(
+          page,
+          options.barrier,
+          undefined,
+          options.fenceRecheckMs,
+        ),
       )
   const service = owner.service
   const send = owner.send
@@ -290,7 +313,7 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
         slot: transport.slot,
         pid: transport.pid,
         generation: transport.generation,
-        contextKey: nextContextKey++,
+        contextKey: allocateContextKey(),
         caller,
         ...(transport.cgroup === undefined ? {} : { cgroup: transport.cgroup }),
         ...(transport.commandTransfer ? { commandTransfer: transport.commandTransfer } : {}),
@@ -311,11 +334,89 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
     return processOwner
   }
 
-  let nextControlId = 1
+  const images = new Map<number, { pid: number; generation: number }>()
+  function launchedImageKey(pid: number, generation: number) {
+    for (const [key, image] of images) {
+      if (image.pid === pid && image.generation === generation) return key
+    }
+    return undefined
+  }
+  function retireAndStopImage(key: number) {
+    const image = images.get(key)
+    if (!image) return
+    images.delete(key)
+    send({ type: OwnerControlType.RETIRE_IMAGE, key })
+    send({ type: OwnerControlType.IMAGE_STOPPED, key, root: 1, logicalPid: image.pid, ...image })
+  }
+  const request = (publish: (id: number) => void) =>
+    replies.request(options.thread ?? false, publish)
   return {
+    signalPid(pid: number, signal: number) {
+      return request((id) => send({ type: OwnerControlType.SIGNAL_PID, id, root: 1, pid, signal }))
+    },
+    signalJob(job: number, signal: number) {
+      return request((id) => send({ type: OwnerControlType.SIGNAL_JOB, id, root: 1, job, signal }))
+    },
+    allocateContextKey,
+    registerLaunchedImage(
+      transport: WorkerProcessTransport,
+      generation: number,
+      contextKey: number,
+    ) {
+      replies.checkOpen()
+      const key = nextKey++
+      const { directory, slot, pid } = transport
+      const { lane, body } = allocateOwnerRequestArea()
+      send({
+        type: OwnerControlType.IMAGE,
+        key,
+        root: 1,
+        directory,
+        slot,
+        pid,
+        generation,
+        contextKey,
+        caller: { ...caller, contextKey },
+        lane,
+        body,
+        parkLane: new SharedArrayBuffer(PARK_LANE_BYTES),
+      })
+      images.set(key, { pid, generation })
+      return { key, retire: () => retireAndStopImage(key) }
+    },
+    launchedImageKey,
+    retireAndStopImage,
+    async sealExec(slot: number, pid: number, generation: number, key: number) {
+      const reply = await request((id) =>
+        send({ type: OwnerControlType.EXEC_SEAL, id, root: 1, slot, pid, generation, key }),
+      )
+      if (reply.type !== OwnerPageType.EXEC_SEALED) throw new Error("unexpected seal reply")
+    },
+    async commitExec(
+      slot: number,
+      pid: number,
+      generation: number,
+      contextKey: number,
+      guest: boolean,
+    ) {
+      const reply = await request((id) =>
+        send({
+          type: OwnerControlType.EXEC_COMMIT,
+          id,
+          root: 1,
+          slot,
+          pid,
+          generation,
+          contextKey,
+          guest,
+        }),
+      )
+      if (reply.type !== OwnerPageType.EXEC_COMMITTED) throw new Error("unexpected commit reply")
+      return reply.fatal
+    },
     /** Deliver captured terminal targets (e.g. SIGWINCH) through the process owner. */
     signalTargets(targets: readonly OwnerSignalTarget[], signal: number) {
-      send({ type: "signal-targets", id: nextControlId++, root: 1, targets, signal })
+      send({ type: OwnerControlType.SIGNAL_TARGETS, id: replies.id(), root: 1, targets, signal })
     },
     service,
     receipts,
@@ -462,7 +563,10 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
      * whose spawn hung or whose owner failed fails with them.
      */
     dispose() {
+      if (disposed) return
+      disposed = true
       open = false
+      replies.fail(new Error("harness disposed"))
       joins.releaseAll(new Error("harness disposed"))
       if (!options.pipes) pipes.dispose()
       owner.terminate()

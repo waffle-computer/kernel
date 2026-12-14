@@ -3,8 +3,18 @@
 // it with `reserveAdmittedSpawn`.
 import { DescriptorTable } from "../../core/descriptors.js"
 import { controlLoad } from "../../proc/control.js"
-import { directoryJobIdentity, type DirectoryHandle } from "../../proc/directory.js"
-import { ProcessIdentityAllocator } from "../../proc/identity.js"
+import {
+  directoryProcesses,
+  findDirectoryJob,
+  findDirectoryProcess,
+  directoryJobIdentity,
+  type DirectoryHandle,
+} from "../../proc/directory.js"
+import { epochAdmits } from "../../proc/directory/arbiter.js"
+import { ProcessOwnerService } from "../../proc/owner/service.js"
+import { OwnerPageType } from "../../proc/owner/message-types.js"
+import { FIRST_IMAGE_GENERATION } from "../../proc/types.js"
+import type { ProcessIdentityAllocator } from "../../proc/identity.js"
 import { publishHostSpawn } from "../../proc/owner/host-spawn.js"
 import { SignalClaim } from "../../proc/signals.js"
 import { ProcessSupervisor } from "../../proc/supervisor.js"
@@ -19,7 +29,11 @@ import {
   workerProcessState,
   type WorkerProcessTransport,
 } from "../../proc/worker-client.js"
-import { createOwnerHarness, type OwnerHarness } from "../owner-harness.js"
+import {
+  createOwnerHarness,
+  type OwnerHarnessOptions,
+  type OwnerHarness,
+} from "../owner-harness.js"
 
 const unusedCodec = {
   export(): never {
@@ -48,7 +62,8 @@ interface OwnedRoot {
 export interface OwnedSupervisor extends OwnedRoot {
   readonly supervisor: ProcessSupervisor
   /** Another directory root in the same table, with its own process owner. */
-  addRoot(): OwnedRoot
+  addRoot(capacity?: number, options?: RootOptions): OwnedRoot
+  drainSignals(): Promise<void>
   /** Idempotent, so a test's cleanup list can hold it beside an explicit call. */
   dispose(): void
 }
@@ -60,7 +75,8 @@ export interface OwnedSupervisor extends OwnedRoot {
 export interface ProcessRealm {
   readonly ProcessSupervisor: typeof ProcessSupervisor
   readonly ProcessTable: typeof ProcessTable
-  readonly ProcessIdentityAllocator: typeof ProcessIdentityAllocator
+  readonly ProcessOwnerService: typeof ProcessOwnerService
+  readonly epochAdmits: typeof epochAdmits
   readonly WorkerProcessBroker: typeof WorkerProcessBroker
   readonly WorkerProcessClient: typeof WorkerProcessClient
   readonly createWorkerProcessTransport: typeof createWorkerProcessTransport
@@ -72,7 +88,8 @@ export interface ProcessRealm {
 const mainRealm: ProcessRealm = {
   ProcessSupervisor,
   ProcessTable,
-  ProcessIdentityAllocator,
+  ProcessOwnerService,
+  epochAdmits,
   WorkerProcessBroker,
   WorkerProcessClient,
   createWorkerProcessTransport,
@@ -109,8 +126,12 @@ export function isolatedRealm(isolated: { load<T>(name: string): T }): ProcessRe
     ProcessSupervisor:
       isolated.load<typeof import("../../proc/supervisor.js")>("supervisor").ProcessSupervisor,
     ProcessTable: isolated.load<typeof import("../../proc/table.js")>("table").ProcessTable,
-    ProcessIdentityAllocator:
-      isolated.load<typeof import("../../proc/identity.js")>("identity").ProcessIdentityAllocator,
+    ProcessOwnerService:
+      isolated.load<typeof import("../../proc/owner/service.js")>("owner/service")
+        .ProcessOwnerService,
+    epochAdmits:
+      isolated.load<typeof import("../../proc/directory/arbiter.js")>("directory/arbiter")
+        .epochAdmits,
     WorkerProcessBroker:
       isolated.load<typeof import("../../proc/worker-broker.js")>("worker-broker")
         .WorkerProcessBroker,
@@ -126,74 +147,276 @@ export function isolatedRealm(isolated: { load<T>(name: string): T }): ProcessRe
   }
 }
 
-/** `options.table` is replaced: the owners and the table share one identity space. */
+type FixtureOptions = Pick<SupervisorOptions, "registry" | "launch"> & Partial<SupervisorOptions>
+type RootOptions = Omit<OwnerHarnessOptions, "broker" | "root" | "service">
+interface Attachment {
+  root: WorkerProcessTransport
+  broker: WorkerProcessBroker
+  owner: OwnerHarness
+}
+
+function participates({ root }: Attachment, job: number) {
+  if (findDirectoryJob(root.directory, job)) return true
+  for (const row of directoryProcesses(root.directory)) if (row.job === job) return true
+  return false
+}
+
+function signalDelivery(
+  supervisor: () => ProcessSupervisor,
+  onError: SupervisorOptions["onError"],
+) {
+  const pending = new Set<Promise<void>>()
+  type Result = ReturnType<OwnerHarness["signalPid"]>
+  function observe(reply: Awaited<Result>, signal: number) {
+    if (reply.type !== OwnerPageType.SIGNAL_RESULT) throw new Error("unexpected signal reply")
+    for (const target of reply.pids) {
+      // An earlier exit listener can reap a peer. Held children consume the outcome at admission.
+      if (supervisor().get(target)) supervisor().observeSignal(target, signal)
+    }
+  }
+  function report(owner: OwnerHarness, error: unknown) {
+    owner.errors.push(error)
+    onError?.(error)
+  }
+  function publish(roots: Attachment[], send: (owner: OwnerHarness) => Result, signal: number) {
+    const results: { owner: OwnerHarness; reply: Result }[] = []
+    for (const { owner } of roots) {
+      try {
+        results.push({ owner, reply: send(owner) })
+      } catch (error) {
+        report(owner, error)
+      }
+    }
+    // Publish to the whole job before even a synchronous exit listener can run.
+    for (const { owner, reply } of results) {
+      if (!(reply instanceof Promise)) {
+        observe(reply, signal)
+        continue
+      }
+      const done = reply
+        .then((result) => observe(result, signal))
+        .catch((error) => report(owner, error))
+        .finally(() => pending.delete(done))
+      pending.add(done)
+    }
+  }
+  async function drainSignals() {
+    while (pending.size) await Promise.all(pending)
+  }
+  return { publish, drainSignals }
+}
+
+/** Physical image registration is lazy for the source: most tests only need a page channel. */
+function execLifecycle(
+  options: FixtureOptions,
+  attachment: (pid: number) => Attachment,
+  realm: ProcessRealm,
+) {
+  const stop = options.stopImage ?? (async () => {})
+  const successors = new Map<number, { generation: number; contextKey: number }>()
+  function transport(pid: number) {
+    const { broker, owner } = attachment(pid)
+    return broker.get(pid) ?? owner.transport(pid)
+  }
+  return {
+    commitReplacement(pid, generation, _resolved, caller) {
+      const { owner } = attachment(pid)
+      const source = transport(pid)
+      const state = realm.workerProcessState(source)
+      const key =
+        owner.launchedImageKey(pid, generation) ??
+        owner.registerLaunchedImage(source, generation, realm.controlLoad(state.context)).key
+      return {
+        rollback() {},
+        sealed: () => !realm.epochAdmits(state.signals.arbiter, state.imageAdmission, generation),
+        seal: () => owner.sealExec(source.slot, pid, generation, caller?.key ?? key),
+        stopSiblings: async () => {},
+      }
+    },
+    async stopImage(pid, generation, signal) {
+      await stop(pid, generation, signal)
+      const { owner } = attachment(pid)
+      const key = owner.launchedImageKey(pid, generation)
+      if (key === undefined) throw new Error(`missing launched image for ${pid}`)
+      owner.retireAndStopImage(key)
+    },
+    async commitExec(pid, generation, guest) {
+      const { owner, broker } = attachment(pid)
+      const successor = broker.execSuccessor(pid) ?? transport(pid)
+      const contextKey = owner.allocateContextKey()
+      const fatal = await owner.commitExec(successor.slot, pid, generation, contextKey, guest)
+      if (guest && !fatal) successors.set(pid, { generation: generation + 1, contextKey })
+      return fatal
+    },
+    launch(context) {
+      const { pid, generation } = context
+      const successor = successors.get(pid)
+      if (generation > FIRST_IMAGE_GENERATION && successor?.generation === generation) {
+        successors.delete(pid)
+        attachment(pid).owner.registerLaunchedImage(
+          transport(pid),
+          generation,
+          successor.contextKey,
+        )
+      }
+      return options.launch(context)
+    },
+  } satisfies Required<
+    Pick<SupervisorOptions, "commitReplacement" | "stopImage" | "commitExec" | "launch">
+  >
+}
+
+/** Start empty so external roots and caller-owned brokers retain their own PID and directory. */
+export function createWiredSupervisor(options: FixtureOptions, realm: ProcessRealm = mainRealm) {
+  const table = options.table ?? new realm.ProcessTable()
+  const roots = new Map<number, Attachment>()
+  const disposers: (() => void)[] = []
+  function attachment(pid: number): Attachment {
+    const known = roots.get(table.get(pid)?.rootPid ?? pid)
+    if (known) return known
+    for (const entry of roots.values()) if (findDirectoryProcess(entry.root, pid)) return entry
+    throw new Error(`no owner for pid ${pid}`)
+  }
+
+  const onError = options.onError ?? (() => {})
+  const { publish, drainSignals } = signalDelivery(() => supervisor, options.onError)
+  const exec = execLifecycle(options, attachment, realm)
+  const wired: Required<SupervisorOptions> = {
+    table,
+    registry: options.registry,
+    launch: exec.launch,
+    launchCommand:
+      options.launchCommand ??
+      (() => {
+        throw new Error("unexpected command launch")
+      }),
+    commandGraphics: options.commandGraphics ?? (() => undefined),
+    commandPrograms: options.commandPrograms ?? (() => undefined),
+    assertProgramsCoherent: options.assertProgramsCoherent ?? (() => {}),
+    startFailed: options.startFailed ?? (() => {}),
+    canConfirmExit: options.canConfirmExit ?? (() => true),
+    quiesce: options.quiesce ?? (() => {}),
+    retire: options.retire ?? (() => {}),
+    onError,
+    imageResolved: options.imageResolved ?? (() => {}),
+    staleImage: options.staleImage ?? (() => {}),
+    replacementFailed: options.replacementFailed ?? (() => {}),
+    reserveReplacement: options.reserveReplacement ?? (() => undefined),
+    commitReplacement: options.commitReplacement ?? exec.commitReplacement,
+    stopImage: exec.stopImage,
+    commitExec: options.commitExec ?? exec.commitExec,
+    deliverSignal:
+      options.deliverSignal ??
+      ((pid, signal) =>
+        publish([attachment(pid)], (owner) => owner.signalPid(pid, signal), signal)),
+    deliverJobSignal:
+      options.deliverJobSignal ??
+      ((job, signal) =>
+        publish(
+          Array.from(roots.values()).filter((entry) => participates(entry, job)),
+          (owner) => owner.signalJob(job, signal),
+          signal,
+        )),
+  }
+  const supervisor = new realm.ProcessSupervisor(wired)
+  let broker: WorkerProcessBroker | undefined
+  let disposed = false
+
+  function attachRoot(
+    root: WorkerProcessTransport,
+    broker: WorkerProcessBroker,
+    options: RootOptions = {},
+  ) {
+    if (roots.has(root.pid)) throw new Error(`root ${root.pid} already attached`)
+    const owner = createOwnerHarness({
+      ...options,
+      service: realm.ProcessOwnerService,
+      root,
+      broker,
+    })
+    roots.set(root.pid, { root, broker, owner })
+    return owner
+  }
+  function addRoot(capacity = 64, options?: RootOptions): OwnedRoot {
+    broker ??= new realm.WorkerProcessBroker({
+      supervisor: async () => supervisor,
+      codec: unusedCodec,
+    })
+    const root = adoptRoot(realm, supervisor, broker, table.identities, capacity)
+    const owner = attachRoot(root, broker, options)
+    disposers.push(owner.dispose)
+    return ownedRoot(realm, root, owner, disposers)
+  }
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    try {
+      broker?.dispose()
+      supervisor.dispose()
+    } finally {
+      while (disposers.length) disposers.pop()!()
+    }
+  }
+  return { supervisor, attachRoot, addRoot, drainSignals, dispose }
+}
+
+function ownedRoot(
+  realm: ProcessRealm,
+  rootTransport: WorkerProcessTransport,
+  owner: OwnerHarness,
+  disposers: (() => void)[],
+): OwnedRoot {
+  const clients = new Map<number, WorkerProcessClient>()
+  const descriptors: DescriptorTable[] = []
+  disposers.push(() => {
+    for (const table of descriptors) table.dispose()
+  })
+  const transport = (pid: number) =>
+    pid === rootTransport.pid ? rootTransport : owner.transport(pid)
+  const client = (pid: number, channel: OwnerHarness["channel"]): WorkerProcessClient => {
+    const existing = clients.get(pid)
+    if (existing) return existing
+    const table = new DescriptorTable()
+    descriptors.push(table)
+    const created = new realm.WorkerProcessClient({
+      signalClaim: SignalClaim.MAIN,
+      transport: transport(pid),
+      descriptors: table,
+      codec: unusedCodec,
+      postMessage: () => {},
+      processOwner: channel(transport(pid)),
+    })
+    clients.set(pid, created)
+    return created
+  }
+  function publish(spec: SpawnRequest, parentPid = rootTransport.pid) {
+    const submit = (channel: OwnerHarness["channel"]) =>
+      realm.publishHostSpawn(client(parentPid, channel), parentPid, spec)
+    return owner.service ? submit(owner.channel) : owner.ready().then(submit)
+  }
+  return {
+    root: rootTransport.pid,
+    owner,
+    transport,
+    publish,
+    async spawn(spec, parentPid = rootTransport.pid) {
+      const pid = await publish(spec, parentPid)
+      await owner.admitted(pid)
+      return pid
+    },
+  }
+}
+
 export function ownedSupervisor(
-  options: Omit<SupervisorOptions, "table">,
+  options: FixtureOptions,
   capacity = 64,
   realm: ProcessRealm = mainRealm,
 ): OwnedSupervisor {
-  const identities = new realm.ProcessIdentityAllocator()
-  const supervisor = new realm.ProcessSupervisor({
-    ...options,
-    table: new realm.ProcessTable(identities),
-  })
-  const broker = new realm.WorkerProcessBroker({
-    supervisor: async () => supervisor,
-    codec: unusedCodec,
-  })
-  const disposers: (() => void)[] = []
-  let disposed = false
-  function addRoot(): OwnedRoot {
-    const rootTransport = adoptRoot(realm, supervisor, broker, identities, capacity)
-    const owner = createOwnerHarness({ broker, root: rootTransport })
-    const clients = new Map<number, WorkerProcessClient>()
-    const descriptors: DescriptorTable[] = []
-    disposers.push(() => {
-      for (const table of descriptors) table.dispose()
-      owner.dispose()
-    })
-    const transport = (pid: number) =>
-      pid === rootTransport.pid ? rootTransport : owner.transport(pid)
-    const client = (pid: number): WorkerProcessClient => {
-      const existing = clients.get(pid)
-      if (existing) return existing
-      const table = new DescriptorTable()
-      descriptors.push(table)
-      const created = new realm.WorkerProcessClient({
-        signalClaim: SignalClaim.MAIN,
-        transport: transport(pid),
-        descriptors: table,
-        codec: unusedCodec,
-        postMessage: () => {},
-        processOwner: owner.channel(transport(pid)),
-      })
-      clients.set(pid, created)
-      return created
-    }
-    return {
-      root: rootTransport.pid,
-      owner,
-      transport,
-      publish: (spec, parentPid = rootTransport.pid) =>
-        realm.publishHostSpawn(client(parentPid), parentPid, spec),
-      async spawn(spec, parentPid = rootTransport.pid) {
-        const pid = await realm.publishHostSpawn(client(parentPid), parentPid, spec)
-        await owner.admitted(pid)
-        return pid
-      },
-    }
-  }
+  const wired = createWiredSupervisor(options, realm)
   return {
-    ...addRoot(),
-    supervisor,
-    addRoot,
-    dispose() {
-      if (disposed) return
-      disposed = true
-      for (const dispose of disposers.splice(0)) dispose()
-      broker.dispose()
-      supervisor.dispose()
-    },
+    ...wired,
+    ...wired.addRoot(capacity),
+    addRoot: (size = capacity, config) => wired.addRoot(size, config),
   }
 }
 
@@ -206,47 +429,35 @@ export interface ThreadedRoot {
   readonly supervisor: ProcessSupervisor
   readonly root: number
   readonly owner: OwnerHarness
+  drainSignals(): Promise<void>
   readonly client: WorkerProcessClient
   readonly descriptors: DescriptorTable
   /** Idempotent; throws the owner watchdog's record when a spawn hung. */
   dispose(): void
 }
 
-/** `options.table` is replaced, as in `ownedSupervisor`. */
 export async function threadedOwnedSupervisor(
-  options: Omit<SupervisorOptions, "table">,
+  options: FixtureOptions,
   capacity = 64,
 ): Promise<ThreadedRoot> {
-  const identities = new ProcessIdentityAllocator()
-  const supervisor = new ProcessSupervisor({ ...options, table: new ProcessTable(identities) })
-  const broker = new WorkerProcessBroker({ supervisor: async () => supervisor, codec: unusedCodec })
-  const transport = adoptRoot(mainRealm, supervisor, broker, identities, capacity)
-  const owner = createOwnerHarness({ broker, root: transport, thread: true })
+  const { supervisor, addRoot, drainSignals, dispose: close } = createWiredSupervisor(options)
+  const { root, owner, transport } = addRoot(capacity, { thread: true })
   const descriptors = new DescriptorTable()
-  let disposed = false
   const dispose = () => {
-    if (disposed) return
-    disposed = true
-    try {
-      descriptors.dispose()
-      broker.dispose()
-      supervisor.dispose()
-    } finally {
-      // Last, because it throws the watchdog record; it still terminates the owner Worker on failure.
-      owner.dispose()
-    }
+    descriptors.dispose()
+    close()
   }
   try {
     const channel = await owner.ready()
     const client = new WorkerProcessClient({
       signalClaim: SignalClaim.MAIN,
-      transport,
+      transport: transport(root),
       descriptors,
       codec: unusedCodec,
       postMessage: () => {},
-      processOwner: channel(transport),
+      processOwner: channel(transport(root)),
     })
-    return { supervisor, root: transport.pid, owner, client, descriptors, dispose }
+    return { supervisor, root, owner, client, descriptors, drainSignals, dispose }
   } catch (error) {
     dispose()
     throw error

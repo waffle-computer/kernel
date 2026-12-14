@@ -6,7 +6,11 @@ type ProcessSignalExit = import("../proc/abi").ProcessSignalExit
 type ProcessError = import("../proc/types").ProcessError
 
 import { isolatedProcess } from "./fixtures/isolated-process.js"
-import { isolatedRealm, ownedSupervisor } from "./support/owned-supervisor.js"
+import {
+  createWiredSupervisor,
+  isolatedRealm,
+  ownedSupervisor,
+} from "./support/owned-supervisor.js"
 
 const isolated = await isolatedProcess()
 // Directory signal cells belong to the isolated graph, so its control module reads them.
@@ -16,7 +20,6 @@ const { TaggedCells } =
 const Atomics = isolated.atomics
 const { ProcessABI, ProcessSignalExit } = isolated.load<typeof import("../proc/abi")>("abi")
 const { ExecutableRegistry } = isolated.load<typeof import("../proc/registry")>("registry")
-const { ProcessSupervisor } = isolated.load<typeof import("../proc/supervisor")>("supervisor")
 const { claimOutcome, readOutcome } = isolated.load<typeof import("../proc/outcome")>("outcome")
 const { createSignalState, requestSignal, setSignalDisposition, SIGNAL_PENDING, takeSignal } =
   isolated.load<typeof import("../proc/signals")>("signals")
@@ -42,12 +45,15 @@ function fixture(
   const owned = options.children ? ownerRoot() : undefined
   const supervisor =
     owned?.supervisor ??
-    new ProcessSupervisor({
-      registry: new ExecutableRegistry(),
-      launch() {
-        throw new Error("not launched")
+    createWiredSupervisor(
+      {
+        registry: new ExecutableRegistry(),
+        launch() {
+          throw new Error("not launched")
+        },
       },
-    })
+      realm,
+    ).supervisor
   const pid = owned?.root ?? supervisor.createRoot(),
     record = supervisor.get(pid)!
   /** A child in the root's job, spawned through the owner and admitted by the page. */
@@ -86,7 +92,7 @@ const fatal = Array.from({ length: 64 }, (_, index) => index + 1).filter(
 
 for (const signal of ignored)
   test(`Linux default-ignore signal ${signal} stays alive, handles explicitly, and resets pending delivery safely`, () => {
-    const f = fixture()
+    const f = fixture(undefined, { children: true })
     try {
       f.supervisor.kill(f.pid, signal)
       expect(f.record.result).toBeNull()

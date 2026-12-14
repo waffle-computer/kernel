@@ -118,6 +118,10 @@ test("a throwing startup diagnostic reports its error without replacing typed EI
     launch: () => {
       throw startupError
     },
+    // The host also fails to retire the refused acquisition. Both diagnostics must survive.
+    retire() {
+      throw startupError
+    },
     startFailed() {
       reports++
       throw diagnosticError

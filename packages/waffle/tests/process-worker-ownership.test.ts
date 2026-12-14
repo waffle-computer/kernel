@@ -21,12 +21,17 @@ import type {
 
 import type { ProcessContext, ProcessHandle } from "../proc/types.js"
 import { isolatedProcess } from "./fixtures/isolated-process.js"
-import { OutcomeCell } from "../proc/outcome.js"
-import { createOwnerCommits, createOwnerHarness } from "./owner-harness.js"
+type OutcomeCell = import("../proc/outcome.js").OutcomeCell
+import { createOwnerCommits } from "./owner-harness.js"
 import { SignalClaim } from "../proc/signals.js"
-import { adoptDirectoryChild } from "./support/owned-supervisor.js"
+import {
+  createWiredSupervisor,
+  isolatedRealm,
+  adoptDirectoryChild,
+} from "./support/owned-supervisor.js"
 
 const isolated = await isolatedProcess()
+const realm = isolatedRealm(isolated)
 const Atomics = isolated.atomics
 const { ProcessABI } = isolated.load<typeof import("../proc/abi.js")>("abi")
 const {
@@ -59,12 +64,12 @@ const {
   controlNotify,
 } = isolated.load<typeof import("../proc/control.js")>("control")
 const { ExecutableRegistry } = isolated.load<typeof import("../proc/registry.js")>("registry")
-const { ProcessSupervisor } = isolated.load<typeof import("../proc/supervisor.js")>("supervisor")
 const { SignalDisposition, setSignalDisposition } =
   isolated.load<typeof import("../proc/signals.js")>("signals")
 const { captureNativeReturn } =
   isolated.load<typeof import("../proc/observation.js")>("observation")
-const { claimOutcome, readOutcome } = isolated.load<typeof import("../proc/outcome.js")>("outcome")
+const { claimOutcome, readOutcome, OutcomeCell } =
+  isolated.load<typeof import("../proc/outcome.js")>("outcome")
 const { WorkerProcessBroker } =
   isolated.load<typeof import("../proc/worker-broker.js")>("worker-broker")
 const {
@@ -199,6 +204,8 @@ async function fixture(
     quiesce?(pid: number): void | Promise<void>
     onError?(error: unknown): void
     rejectedQuiesce?(pid: number): void | Promise<void>
+    retire?(pid: number): void
+    nativeReturn?(transport: WorkerProcessTransport): () => void
     thread?: boolean
     /** The supervisor's registry; the fixture registers its guest in it. */
     registry?: InstanceType<typeof ExecutableRegistry>
@@ -213,24 +220,37 @@ async function fixture(
   const pipeRegistry = new PipePublicationRegistry({ wake: state.wake })
   pipeRegistry.registerProcess(state.pid)
   transport.data = { pipeRegistry: pipeRegistry.handle() }
-  const supervisor = new ProcessSupervisor({
-    registry,
-    onError: options.onError,
-    quiesce(pid) {
-      pipeRegistry.collectProcess(pid)
-      return options.quiesce?.(pid)
-    },
-    launch(context) {
-      contexts.set(context.pid, context)
-      return (
-        options.launch?.(context) ?? {
-          terminate() {
-            return options.terminate?.()
-          },
+  const refused = new Map<number, unknown>()
+  function refuse(pid: number, error: unknown): never {
+    refused.set(pid, error)
+    throw error
+  }
+  const { supervisor, attachRoot, drainSignals } = createWiredSupervisor(
+    {
+      registry,
+      onError: options.onError,
+      quiesce(pid) {
+        pipeRegistry.collectProcess(pid)
+        return options.quiesce?.(pid)
+      },
+      launch(context) {
+        contexts.set(context.pid, context)
+        if (!options.launch) return { terminate: () => options.terminate?.() }
+        try {
+          const handle = options.launch(context)
+          if (handle instanceof Promise) return handle.catch((error) => refuse(context.pid, error))
+          return handle
+        } catch (error) {
+          return refuse(context.pid, error)
         }
-      )
+      },
+      retire(pid) {
+        if (options.retire) return options.retire(pid)
+        if (refused.has(pid)) throw refused.get(pid)
+      },
     },
-  })
+    realm,
+  )
   supervisor.createRoot({
     pid: state.pid,
     job: state.job,
@@ -245,6 +265,7 @@ async function fixture(
     supervisor: () => options.activate?.(supervisor) ?? Promise.resolve(supervisor),
     codec,
     quiesce: options.rejectedQuiesce,
+    nativeReturn: options.nativeReturn,
   })
   broker.adoptRoot(transport)
   cleanups.push(() => {
@@ -252,9 +273,7 @@ async function fixture(
     supervisor.dispose()
   })
   // The owner runs on its own thread so these guest clients keep the blocking `spawn`.
-  const owner = createOwnerHarness({
-    broker,
-    root: transport,
+  const owner = attachRoot(transport, broker, {
     thread: options.thread ?? true,
     onSignalNotice(notice) {
       revoked.push(...notice.fatalPids)
@@ -291,6 +310,7 @@ async function fixture(
     client,
     codec,
     revoked,
+    drainSignals,
     owner,
     /** Registers a guest image with the threaded owner. */
     channel,
@@ -636,19 +656,22 @@ test("supervisor failStart reports staged cleanup once and reaches its fence wit
     finishFence = resolve
   })
   let fences = 0
-  const supervisor = new ProcessSupervisor({
-    registry: new ExecutableRegistry(),
-    launch() {
-      throw new Error("must not launch")
+  const supervisor = createWiredSupervisor(
+    {
+      registry: new ExecutableRegistry(),
+      launch() {
+        throw new Error("must not launch")
+      },
+      onError(error) {
+        diagnostics.push(error)
+      },
+      quiesce() {
+        fences++
+        return fence
+      },
     },
-    onError(error) {
-      diagnostics.push(error)
-    },
-    quiesce() {
-      fences++
-      return fence
-    },
-  })
+    realm,
+  ).supervisor
   const pid = supervisor.createRoot({ descriptors })
   try {
     expect(() => installWorkerBindings(transport, descriptors, failure.codec)).toThrow(
@@ -686,19 +709,22 @@ test("broker import and staged release failures finish admission with typed outc
     diagnostics: unknown[] = []
   let launches = 0,
     fences = 0
-  const supervisor = new ProcessSupervisor({
-    registry: new ExecutableRegistry(),
-    launch() {
-      launches++
-      return { terminate() {} }
+  const { supervisor, attachRoot } = createWiredSupervisor(
+    {
+      registry: new ExecutableRegistry(),
+      launch() {
+        launches++
+        return { terminate() {} }
+      },
+      onError(error) {
+        diagnostics.push(error)
+      },
+      quiesce() {
+        fences++
+      },
     },
-    onError(error) {
-      diagnostics.push(error)
-    },
-    quiesce() {
-      fences++
-    },
-  })
+    realm,
+  )
   supervisor.createRoot({
     pid: state.pid,
     job: state.job,
@@ -715,7 +741,7 @@ test("broker import and staged release failures finish admission with typed outc
     },
   })
   broker.adoptRoot(transport)
-  const owner = createOwnerHarness({ broker, root: transport })
+  const owner = attachRoot(transport, broker)
   const client = new WorkerProcessClient({
     signalClaim: SignalClaim.MAIN,
     transport,
@@ -2174,8 +2200,9 @@ test("an internal readiness SRCH race cannot skip physical termination or orphan
   expect(f.supervisor.get(child)).toBeUndefined()
 })
 
-test("host collective signaling ignores collection between its retained-record check and outcome snapshot", async () => {
-  const f = await fixture({ capacity: 3 })
+test("host collective signaling tolerates a peer collected during owner reconciliation", async () => {
+  const errors: unknown[] = []
+  const f = await fixture({ capacity: 3, onError: (error) => errors.push(error) })
   const leader = f.root.spawn(1, request())
   await f.flush()
   const job = f.root.jobOf(leader)
@@ -2183,33 +2210,19 @@ test("host collective signaling ignores collection between its retained-record c
   await f.flush()
   const transport = f.broker.get(member)!,
     state = workerProcessState(transport)
+  let collected = false
   f.supervisor.onChildExit((event) => {
-    if (event.pid === leader) f.supervisor.exit(member, 4)
+    if (event.pid !== leader) return
+    f.supervisor.exit(member, 4)
+    expect(controlLoad(state.jobConfirmed)).toBe(1)
+    expect(f.supervisor.get(member)?.result?.status).toBe(143)
+    collectDirectoryProcess(transport)
+    collected = true
   })
-  const original = Atomics.load
-  let raced = false
-  Atomics.load = ((array: BigInt64Array, index: number) => {
-    const value = original(array, index)
-    if (
-      !raced &&
-      array instanceof BigInt64Array &&
-      array.buffer.byteLength === state.signals.outcome.buffer.byteLength &&
-      array.byteOffset === state.signals.outcome.byteOffset &&
-      index === 0 &&
-      f.supervisor.get(member)?.result &&
-      controlLoad(state.jobConfirmed) === 1
-    ) {
-      raced = true
-      collectDirectoryProcess(transport)
-    }
-    return value
-  }) as typeof Atomics.load
-  try {
-    expect(() => f.supervisor.killJob(job, 15)).not.toThrow()
-  } finally {
-    Atomics.load = original
-  }
-  expect(raced).toBe(true)
+  f.supervisor.killJob(job, Signal.SIGTERM)
+  await f.drainSignals()
+  expect(errors).toEqual([])
+  expect(collected).toBe(true)
   expect(f.supervisor.get(leader)?.result?.status).toBe(143)
   expect(f.supervisor.get(member)?.result?.status).toBe(143)
   f.broker.pump()
@@ -2573,21 +2586,24 @@ test("failed executable spawns release their slots through individual waits beyo
 })
 
 /** A supervisor holding `transport` as its root that must never launch a child. */
-function launchlessSupervisor(transport: WorkerProcessTransport): ProcessSupervisor {
+function launchlessSupervisor(transport: WorkerProcessTransport) {
   const state = workerProcessState(transport)
-  const supervisor = new ProcessSupervisor({
-    registry: new ExecutableRegistry(),
-    launch() {
-      throw new Error("must not launch")
+  const { supervisor, attachRoot } = createWiredSupervisor(
+    {
+      registry: new ExecutableRegistry(),
+      launch() {
+        throw new Error("must not launch")
+      },
     },
-  })
+    realm,
+  )
   supervisor.createRoot({
     pid: state.pid,
     job: state.job,
     observation: transport,
     ...state.signals,
   })
-  return supervisor
+  return { supervisor, attachRoot }
 }
 
 for (const [error, name, code] of [
@@ -2612,7 +2628,7 @@ for (const [error, name, code] of [
         release = resolve
       })
     // Admission activates the supervisor before it builds the child's codec.
-    const supervisor = launchlessSupervisor(transport)
+    const { supervisor, attachRoot } = launchlessSupervisor(transport)
     const broker = new WorkerProcessBroker({
       supervisor: () => Promise.resolve(supervisor),
       codec() {
@@ -2624,7 +2640,7 @@ for (const [error, name, code] of [
       },
     })
     broker.adoptRoot(transport)
-    const owner = createOwnerHarness({ broker, root: transport })
+    const owner = attachRoot(transport, broker)
     const client = new WorkerProcessClient({
       signalClaim: SignalClaim.MAIN,
       transport,
@@ -2676,7 +2692,7 @@ for (const phase of ["before disposal", "after disposal", "failed fence"] as con
       started = new Promise<void>((resolve) => {
         entered = resolve
       })
-    const supervisor = launchlessSupervisor(transport)
+    const { supervisor, attachRoot } = launchlessSupervisor(transport)
     const broker = new WorkerProcessBroker({
       supervisor: () => Promise.resolve(supervisor),
       codec() {
@@ -2692,7 +2708,7 @@ for (const phase of ["before disposal", "after disposal", "failed fence"] as con
       },
     })
     broker.adoptRoot(transport)
-    const owner = createOwnerHarness({ broker, root: transport })
+    const owner = attachRoot(transport, broker)
     const client = new WorkerProcessClient({
       signalClaim: SignalClaim.MAIN,
       transport,
@@ -2936,6 +2952,34 @@ test("a sealed pending job reports ECHILD while its header remains live", async 
   expect(readOutcome(group.outcome)).toMatchObject({ kind: "exited", code: 23 })
   helpDirectoryJobs(f.transport.directory)
   await f.flush()
+})
+
+test("refused launch can retire through the host without publishing a native return", async () => {
+  const retired: number[] = []
+  const errors: unknown[] = []
+  let returns = 0
+  const f = await fixture({
+    launch() {
+      throw new Error("adapter refused acquisition")
+    },
+    retire(pid) {
+      retired.push(pid)
+    },
+    nativeReturn: () => () => {
+      returns++
+    },
+    onError: (error) => errors.push(error),
+  })
+  const pid = f.root.spawn(1, request())
+  await f.flush()
+  await f.supervisor.start(pid)
+  const record = f.supervisor.get(pid)!
+  await record.stopping!.complete
+  expect(record.result).toMatchObject({ kind: "start-failed", error: "EIO" })
+  expect(record.retirement?.kind).toBe("complete")
+  expect(retired).toEqual([pid])
+  expect(returns).toBe(0)
+  expect(errors).toEqual([])
 })
 
 for (const boundary of ["load", "compareExchange"] as const) {
@@ -3203,7 +3247,7 @@ test("a caller-fatal job published past a settle's slot mark closes in the next 
 
 test("a job sealed behind the pump's group walk is finished by the next pump", async () => {
   const transport = createWorkerProcessTransport({ capacity: 16 })
-  const supervisor = launchlessSupervisor(transport)
+  const { supervisor } = launchlessSupervisor(transport)
   cleanups.push(() => supervisor.dispose())
   const broker = new WorkerProcessBroker({
     supervisor: async () => supervisor,
