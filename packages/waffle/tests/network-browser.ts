@@ -13,9 +13,8 @@ import { preview1ListenerBrowserCases } from "./preview1-listener-browser.js"
 import { networkFlowCases } from "./network-flow-cases.js"
 import { createRing } from "../browser/net/ring.js"
 import { PreviewRouter } from "../browser/preview.js"
-import { activated } from "../browser/service-worker.js"
+import { activated } from "../browser/service-worker-activation.js"
 import type { NetworkCommand, NetworkWorkerMessage } from "./network-browser-worker.js"
-import type { PreviewMessage } from "../browser/preview-protocol.js"
 
 const bytes = (value: string) => new TextEncoder().encode(value)
 function check(value: unknown, message: string): asserts value {
@@ -518,11 +517,11 @@ export async function networkBrowserCases(
     lookup: network.lookup,
     createHelper: ({ ring, fetch, hooks }) => new NetHelper(ring, fetch, hooks, isolatedNamespace),
   }
-  const router = new PreviewRouter({ baseURL: location.origin, prefix: "/_net" })
+  const router = new PreviewRouter({
+    originForPort: (port) => `https://p${port}.preview.test`,
+  })
   const guests: Guest[] = []
   let registration: ServiceWorkerRegistration | undefined
-  const route = (event: MessageEvent<PreviewMessage>) => router.onMessage(event)
-  navigator.serviceWorker.addEventListener("message", route)
   const make = (
     space = network,
     startupFailurePort = 0,
@@ -594,6 +593,7 @@ export async function networkBrowserCases(
         Promise.resolve(serviceWorker.controls(registration!, navigator.serviceWorker.controller)),
       (value) => value === true,
     )
+    const relay = await router.bindHost({ port: 32132 })
     const serving = http.call({ op: "serve", listener })
     void serving.catch(() => {})
     const payload = `request-${crypto.randomUUID()}`
@@ -601,12 +601,15 @@ export async function networkBrowserCases(
       serviceWorker.controls(registration, navigator.serviceWorker.controller),
       "Preview controller identity changed",
     )
-    const response = await fetch("/_net/32132/render?version=1", { method: "POST", body: payload })
+    const response = await relay.fetch(
+      relay.authorization,
+      new Request(router.url(32132, "/render?version=1"), { method: "POST", body: payload }),
+    )
     check(response.status === 200, `Preview returned ${response.status}`)
     const result = await response.json()
     check(
       result.first === "POST /render?version=1 HTTP/1.1" && result.body === payload,
-      "Service-worker HTTP did not reach the guest",
+      "Root preview HTTP did not reach the guest",
     )
     const received = await serving
     check(
@@ -677,7 +680,7 @@ export async function networkBrowserCases(
       "real worker duplex, peer identity and half-close",
       "bind conflict and namespace isolation",
       "failed startup, abrupt owner exit and unrelated socket survival",
-      "HTTP over service-worker preview and cross-worker TCP",
+      "HTTP over root preview and cross-worker TCP",
     ]
   } catch (error) {
     primary = { error }
@@ -691,7 +694,7 @@ export async function networkBrowserCases(
           async () => {
             if (registration) await serviceWorker.unregister(registration)
           },
-          () => navigator.serviceWorker.removeEventListener("message", route),
+          () => router.close(),
           () => isolatedNamespace.dispose(),
           () => runtime.dispose(),
         ]),

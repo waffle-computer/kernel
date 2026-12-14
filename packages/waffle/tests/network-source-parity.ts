@@ -101,9 +101,9 @@ const substitutions = [
   ],
 ] as const
 const finalizer =
-  '{ await finishNetworkCase(primary, guests.map((item) => () => item.retire()).concat([async () => { if (registration) await serviceWorker.unregister(registration); }, () => navigator.serviceWorker.removeEventListener("message", route), () => isolatedNamespace.dispose(), () => runtime.dispose()])); }'
+  "{ await finishNetworkCase(primary, guests.map((item) => () => item.retire()).concat([async () => { if (registration) await serviceWorker.unregister(registration); }, () => router.close(), () => isolatedNamespace.dispose(), () => runtime.dispose()])); }"
 const originalFinalizer =
-  '{ for (const item of guests) item.retire(); await registration?.unregister(); navigator.serviceWorker.removeEventListener("message", route); isolatedNamespace.dispose(); await runtime.dispose(); }'
+  "{ for (const item of guests) item.retire(); await registration?.unregister(); router.close(); isolatedNamespace.dispose(); await runtime.dispose(); }"
 const signatures: Record<string, [string, string]> = {
   networkBrowserCases: [
     "{ serviceWorker }: NetworkBrowserEnvironment = { serviceWorker: directServiceWorker }",

@@ -9,7 +9,6 @@ const publicExports = [
   "./workspaces",
   "./programs",
   "./preview",
-  "./preview/sw",
   "./network",
   "./vite",
   "./adapter/host",

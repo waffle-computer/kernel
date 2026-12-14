@@ -22,7 +22,9 @@ export async function startPreviewReferenceHost(options: {
     port: 0,
     fetch: (request) =>
       relay
-        ? referenceRequest(relay, relay.authorization, request)
+        ? referenceRequest(relay, relay.authorization, request).catch(
+            (error) => new Response(String(error), { status: 502 }),
+          )
         : new Response("Not bound", { status: 503 }),
   })
   try {

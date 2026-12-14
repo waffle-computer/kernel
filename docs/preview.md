@@ -1,176 +1,202 @@
 # Preview a guest HTTP server
 
-## Mount a preview in the browser
+Waffle previews run on dedicated, separate HTTP(S) origins, one origin per
+runtime owner and virtual port. Waffle does not provide a same-origin path
+prefix preview mode. Any document served under a path on the host page's origin
+shares that origin's browser authority, so preview scripts can read or wipe host
+OPFS storage, open host IndexedDB and `localStorage`, join host
+`BroadcastChannel` and Web Locks protocols, and script `window.parent`.
 
-Use the same prefix in the page router and service worker. The page owns
-the runtime and forwards messages to the router. Bundle the following as
-`/preview-worker.js` and serve it from the app's origin.
+## Root previews
 
-```ts
-import { createPreviewServiceWorker } from "@waffle-os/runtime/preview/sw";
-
-declare const self: ServiceWorkerGlobalScope;
-const preview = createPreviewServiceWorker({
-  scope: new URL("/preview/", self.location.origin).href,
-  clients: self.clients,
-  fetch: (request) => fetch(request),
-});
-self.addEventListener("fetch", (event) => {
-  const response = preview.fetch(event.request, event.clientId);
-  if (response) event.respondWith(response);
-});
-```
-
-`PreviewClient` is the interface the bridge needs from a window client,
-with `url` and `postMessage`. Browser `clients` supplies those objects.
-On the page, pick the live listener and register a server for that binding.
+Each live virtual port binds to a preallocated origin root. Waffle provisions no
+DNS, TLS, host routes, or native proxy. The host authenticates its connection to
+the runtime owner before installing the private grant below. The preview
+application never receives that grant.
 
 ```ts
-import { PreviewRouter, type PreviewMessage, type PreviewServer } from "@waffle-os/runtime/preview";
-
-const router = new PreviewRouter({ baseURL: location.origin, prefix: "/preview" });
-const route = (event: MessageEvent<PreviewMessage>) => router.onMessage(event);
-navigator.serviceWorker.addEventListener("message", route);
-await navigator.serviceWorker.register("/preview-worker.js", { type: "module" });
-await navigator.serviceWorker.ready;
+import {
+  PreviewRouter,
+  type PreviewHostAuthorization,
+  type PreviewHostExchange,
+  type PreviewHostInput,
+  type PreviewHostOpen,
+  type PreviewHostOutput,
+  type PreviewRequestOptions,
+  type PreviewServer,
+  type PreviewSocketRequest,
+} from "@waffle-os/runtime/preview";
 
 const network = await runtime.network();
 const port = 3000;
 const listener = network.getListenerSnapshot().find((item) => item.route.port === port);
 const binding = listener && network.resolveListener(listener.route);
 if (!binding) throw new Error("Start the guest server on port 3000 first");
+
 const server: PreviewServer = {
-  request: (_, request, sink, options) => binding.request(request, sink, options),
+  request: (_, request, sink, options?: PreviewRequestOptions) =>
+    binding.request(request, sink, options),
   connect: (_, sink) => binding.connect(sink),
 };
-router.register(port, server);
-console.log(router.url(port, "/"));
-```
-
-Open the printed URL while the owning page stays open. On shutdown, call
-`router.unregister(port, server)` and remove the `message` listener. Register
-a fresh binding when a listener restarts. For a site that expects to own `/`,
-use a separate origin as described below.
-
-## Root previews
-
-Root previews use a dedicated, preallocated HTTP(S) origin for each runtime owner
-and virtual port. Waffle provisions no DNS, TLS, host routes, or native proxy.
-The native host authenticates its connection to the runtime owner before it
-installs the private grant below. The preview app never receives that grant.
-
-```ts
-import {
-  PreviewRouter,
-  type PreviewHostAuthorization,
-  type PreviewHostOpen,
-  type PreviewSocketRequest,
-  type PreviewHostInput,
-  type PreviewHostOutput,
-  type PreviewHostExchange,
-} from "@waffle-os/runtime/preview";
 
 const previews = new PreviewRouter({
-  mode: "root",
-  originForPort: (port) => {
-    const origin = preallocatedOrigins.get(port);
+  originForPort: (boundPort) => {
+    const origin = preallocatedOrigins.get(boundPort);
     if (!origin) throw new Error("No allocated preview origin");
     return origin;
   },
 });
-previews.register(port, existingPreviewServer);
-const relay = await previews.bindHost({ port, signal: ownerLifetime.signal });
-const privateGrant = relay.authorization;
+
+previews.register(port, server);
+const relay = await previews.bindHost({
+  port,
+  signal: ownerLifetime.signal,
+  headTimeoutMs: 180_000,
+});
+const privateGrant: PreviewHostAuthorization = relay.authorization;
 const appURL = previews.url(port, "/?value=query#section");
 ```
 
-`originForPort(port): string` returns only an origin root. Paths, query, fragment,
-credentials, and non-HTTP(S) schemes are rejected. Binding captures the origin
-once. `url` throws until a live relay exists and never falls back to a mounted
-path. Each live origin can identify only one virtual port on a router.
+`originForPort(port): string` must return only an HTTP(S) origin root. Paths,
+queries, fragments, credentials, and non-HTTP(S) schemes are rejected.
+`bindHost` captures the origin once and lazily loads the host relay module on
+first call. `url(port, path)` throws until a live relay exists for that port,
+rejects paths that escape the bound origin, and never falls back to a path
+prefix.
 
-The concrete direct relay API is:
+`PreviewRouter` allocates one `owner` UUID and enforces that each live origin
+identifies only one virtual port on that router. Callers that invoke
+`createPreviewHostRelay` directly supply their own `owner` and `originPort`
+lookup without a global registry.
 
-- `relay.fetch(authorization: unknown, request: Request): Promise<Response>`.
-  It forwards the unchanged pathname and query, method, headers, and buffered body
-  over the existing virtual server's raw connection, using the public Host header.
-  Response bodies stream. Redirect locations retain their application meaning.
-  Request abort and response cancellation close the virtual connection.
+## Server transport and request options
+
+`PreviewServer` separates HTTP requests from raw duplex socket upgrades:
+
+- `request(port, request, sink, options?: PreviewRequestOptions)` delivers one
+  HTTP/1.1 request. `PreviewRequestOptions` accepts an optional `signal` to
+  cancel the guest connection and an optional `host` authority string for the
+  HTTP `Host` header (defaulting to `localhost:${port}` when omitted).
+  `PreviewRequestOptions` is exported from both `@waffle-os/runtime/preview` and
+  `@waffle-os/runtime/adapter/net`. Root previews pass `{ signal, host: url.host }`
+  so guest servers see the public preview `Host` while keeping non-draining
+  completion on normal HTTP responses and immediate reset on abort, timeout, or
+  revocation.
+- `connect(port, sink)` opens a raw duplex stream for protocol upgrades. Closing
+  a raw connection drains queued writes before EOF.
+
+## Direct relay API
+
+- `relay.fetch(authorization: unknown, request: Request): Promise<Response>`
+  validates the grant and exact request origin, reads any request body with
+  cancellation on `request.signal` and relay lifetime, and forwards the
+  unchanged pathname, query, method, headers, and public `Host` header through
+  `PreviewServer.request`. Response bodies stream. Final bodyless responses
+  (`HEAD`, `204`, `205`, `304`) return a `null` body; `200` with
+  `Content-Length: 0` returns an empty readable stream. Redirect locations keep
+  their application meaning. Request abort, response cancellation, and relay
+  closure reset the virtual connection.
+- `headTimeoutMs` on `PreviewHostOptions` sets the hang cap in milliseconds
+  while waiting for final response headers (default `180_000`; `0` disables the
+  timer; negative, `NaN`, or non-finite values throw `TypeError`). Interim
+  `100` and `103` responses leave the timer armed until a final status line and
+  header block arrive.
 - `relay.connect(authorization: unknown, request: PreviewSocketRequest, sink: ConnectionSink)`
   returns `PreviewConnection | null`. The request contains `url`, `method`, and
-  header pairs. Waffle validates and writes the upgrade head before returning the
-  connection. The native host then sends only trailing upgrade bytes and later
-  duplex data. Waffle does not implement the native WebSocket server.
-- `relay.close()` revokes the grant and closes outstanding connections. The owner
-  AbortSignal, a replacement binding, server unregister, or registration of a different
-  server at the same port also revokes it. Registering the same server again preserves
-  its live binding. A new server requires a fresh `bindHost` grant. Retirement
-  attempts every connection close and notification before reporting callback failures
-  as an `AggregateError`. Replacement registration and unregister complete their routing
-  transition before reporting those errors. A failed rebind leaves no live binding.
-- `relay.authorization` is immutable `{owner, port, origin, capability}`. It is
-  specific to one router owner, port, origin, and lifetime. Wrong grant fields or
-  another request/socket origin fail before a virtual connection opens.
+  header pairs. Waffle validates and writes the upgrade head before returning
+  the connection. The host then sends only trailing upgrade bytes and later
+  duplex data. Waffle does not implement a native WebSocket server.
+- `relay.close()` revokes the grant and closes outstanding HTTP requests and
+  raw connections. The owner `AbortSignal`, a replacement `bindHost` call,
+  `unregister`, or registering a different server at the same port also revokes
+  it. Registering the same server instance again preserves its live binding. A
+  new server requires a fresh `bindHost` grant. Retirement attempts every
+  connection close and notification before reporting callback failures as an
+  `AggregateError`. Replacement registration and `unregister` complete their
+  routing transition before reporting those errors. A failed rebind leaves no
+  live binding.
+- `PreviewRouter.close()` retires every active bound host relay owned by the
+  router while leaving registered servers intact, so the caller can bind fresh
+  hosts later without re-registering servers. Multiple synchronous relay close
+  errors are collected into an `AggregateError`.
+- `relay.authorization` is immutable `{ owner, port, origin, capability }`. It
+  is bound to one router owner, port, origin, and lifetime. Wrong grant fields
+  or a mismatched request or socket origin fail before opening a virtual
+  connection.
+
+## Wire dispatcher
 
 `PreviewHostDispatcher.dispatch(open: PreviewHostOpen, exchange: PreviewHostExchange): Promise<void>`
-is implemented by the same returned relay. The native transport adapts its
-framing to `PreviewHostExchange`; Waffle does not open a native listener.
+is implemented by the same returned relay. The host transport adapts its framing
+to `PreviewHostExchange`; Waffle does not open a native listener.
 
 The exported wire shapes are `PreviewHostOpen`, `PreviewHostInput`,
-`PreviewHostOutput`, and `PreviewHostExchange`. Each HTTP open includes a URL,
-method, header pairs, and `ArrayBuffer | null` body. Socket opens include the URL,
-method, and header pairs.
-Both carry the private authorization on the authenticated owner connection.
+`PreviewHostOutput`, and `PreviewHostExchange`. Each HTTP open carries a URL,
+method, header pairs, and `ArrayBuffer | null` body. Socket opens carry the URL,
+method, and header pairs. Both carry the private authorization on the
+authenticated owner connection.
+
 Outputs carry acceptance, response head, data, end, or error. HTTP acceptance
 precedes the response head; socket acceptance precedes all raw output.
-`dispatch` resolves when that exchange ends and clears/closes its exchange.
-An HTTP end input cancels its request. Host lifetime revocation also interrupts
-a response waiting for pull credit. Inputs carry pull,
-data, or end. One pull acknowledges one HTTP data chunk. Socket data is raw
-trailing upgrade bytes and later TCP bytes, not decoded WebSocket messages. Body buffers can transfer
-ownership; native wire adapters must copy or encode bytes when transfer is not
-available. Request/Response/ReadableStream objects do not cross the wire.
-Request bodies are buffered; response chunks stream with pull credit. Raw sockets
-rely on the authenticated native transport to bound its send queue and propagate
-disconnect. Waffle restricts request URLs to the grant before serializing an
-upgrade. The host must not interpret arbitrary browser input as a host-control message.
+`dispatch` resolves when that exchange ends and clears and closes its exchange.
+An HTTP `end` input cancels its request. Host lifetime revocation also
+interrupts a response waiting for pull credit. Inputs carry `pull`, `data`, or
+`end`. One `pull` acknowledges one HTTP data chunk. Socket data carries raw
+trailing upgrade bytes and later TCP bytes, not decoded WebSocket messages.
+Body buffers can transfer ownership; native wire adapters must copy or encode
+bytes when transfer is unavailable. `Request`, `Response`, and `ReadableStream`
+objects do not cross the wire.
 
-Upgrades use the guest authority `localhost:<target port>` for Host. An exact
-Origin lookup in the same router's live host bindings supplies the source port,
-so Origin becomes `http://localhost:<source port>`. A same-owner sibling keeps
-its own port. The lookup never normalizes the Origin or derives a port from a
-header. HTTP Host and Origin retain their public values.
-
-| Socket input                                                                | Relay behavior before connecting         |
-| --------------------------------------------------------------------------- | ---------------------------------------- |
-| Exact target Origin                                                         | Translate to the target's guest origin   |
-| Live same-router sibling Origin                                             | Translate to that sibling's guest origin |
-| No Origin                                                                   | Keep Origin absent                       |
-| Foreign, cross-owner, closed, unregistered, or replaced Origin              | Reject                                   |
-| `null`, guest-shaped Origin, or non-exact spelling such as a trailing slash | Reject                                   |
-| Duplicate Host or Origin pairs, invalid header syntax, or invalid method    | Reject                                   |
-
-Other upgrade header pairs retain their case, order, and values, including
-Connection and Upgrade. Rejection emits an error without acceptance or a virtual
-connection. Unregister, rebind, and source closure affect the next lookup.
-Retiring a source binding does not close sockets already admitted to another target.
-
-The host maps initial navigation, nested routes, assets, and browser reload by
-origin to the same authenticated grant. It cannot depend on a previous clientId,
-pathname prefix, opener, or browser-supplied owner/port. Private access, CSP,
-COOP/COEP, cross-origin isolation, native transport authentication, and disconnect
-revocation remain host policy. Host disconnect must abort the binding lifetime.
-
-## Explicit mounted previews
-
-`new PreviewRouter({baseURL, prefix})` remains an explicit path-mounted mode for
-applications designed for that mount. Its service worker removes the mount and
-port before forwarding HTTP. The browser keeps that pathname. An unchanged SSR
-client router that owns `/` cannot hydrate under this mount. An HTML base element
-cannot change `window.location.pathname`.
+Request bodies are buffered; response chunks stream with pull credit. Raw
+sockets rely on the authenticated host transport to bound its send queue and
+propagate disconnect. Waffle restricts request URLs to the grant before
+serializing an upgrade. The host must not interpret arbitrary browser input as a
+host-control message.
 
 The authenticated HTTP dispatcher preserves validated wire header pairs directly
-through the shared raw connection and parser. It does not reconstruct a DOM Request
-or Response, so native Origin, Cookie, and repeated Set-Cookie fields survive a
-browser-owned relay. The public `relay.fetch` still uses ordinary DOM objects and
-their header guards. Native adapters must consume raw `head.headers` as pairs.
+through `PreviewServer.request` without constructing a DOM `Request` or
+`Response`, so `Origin`, `Cookie`, and repeated `Set-Cookie` fields survive a
+browser-owned relay. Public `relay.fetch` uses ordinary DOM `Request` and
+`Response` objects and their header guards. Native adapters must consume raw
+`head.headers` as pairs.
+
+## Upgrade Origin translation
+
+Upgrades use the guest authority `localhost:<target port>` for `Host`. An exact
+`Origin` lookup in the live host bindings (same router for `PreviewRouter`, or
+the caller-supplied `originPort` callback for direct `createPreviewHostRelay`)
+supplies the source port, so `Origin` becomes `http://localhost:<source port>`.
+A same-owner sibling keeps its own port. The lookup never normalizes `Origin` or
+derives a port from a header. HTTP `Host` and `Origin` retain their public
+values.
+
+| Socket input | Relay behavior before connecting |
+| --- | --- |
+| Exact target Origin | Translate to the target's guest origin |
+| Live same-router sibling Origin | Translate to that sibling's guest origin |
+| No Origin | Keep Origin absent |
+| Foreign, cross-owner, closed, unregistered, or replaced Origin | Reject |
+| `null`, guest-shaped Origin, or non-exact spelling such as a trailing slash | Reject |
+| Duplicate Host or Origin pairs, invalid header syntax, or invalid method | Reject |
+
+Other upgrade header pairs retain their case, order, and values, including
+`Connection` and `Upgrade`. Rejection emits an error without acceptance or a
+virtual connection. Unregister, rebind, and source closure affect the next
+lookup. Retiring a source binding does not close sockets already admitted to
+another target.
+
+The host maps initial navigation, nested routes, assets, and browser reload by
+origin to the same authenticated grant. It must not depend on a previous
+`clientId`, pathname prefix, opener, or browser-supplied owner or port. Private
+access, CSP, COOP/COEP, cross-origin isolation, host transport authentication,
+and disconnect revocation remain host policy. Host disconnect must abort the
+binding lifetime.
+
+## Service worker activation helper
+
+`@waffle-os/runtime/preview` exports `activated(registration)` for consumer
+preview-origin service workers and engine workers. It awaits activation when a
+registration has an `installing` or `waiting` worker and resolves immediately
+when a non-redundant worker already occupies the `active` slot, avoiding a
+WebKit hang where a concurrent `register()` call returns an active worker whose
+`state` remains `"installing"` and never fires `statechange`.

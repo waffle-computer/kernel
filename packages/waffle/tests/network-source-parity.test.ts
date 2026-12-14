@@ -13,7 +13,7 @@ for (const [file, original] of Object.entries(baseline))
     expect(Object.keys(actual)).toEqual(Object.keys(original))
   })
 for (const [from, to] of [
-  ['"HTTP over service-worker preview and cross-worker TCP"', '"partial"'],
+  ['"HTTP over root preview and cross-worker TCP"', '"partial"'],
   ["response.status === 200", "response.status === 201"],
   ["n < 300", "n < 301"],
   ["setTimeout(resolve, 5)", "setTimeout(resolve, 6)"],
@@ -22,7 +22,7 @@ for (const [from, to] of [
     "if (registration) await serviceWorker.unregister(registration)",
     "if (registration) await serviceWorker.unregister(registration).catch(() => {})",
   ],
-  ['() => navigator.serviceWorker.removeEventListener("message", route),', ""],
+  ["() => router.close(),", ""],
   ["() => isolatedNamespace.dispose(),", ""],
   ["() => runtime.dispose(),", ""],
   ["primary = { error }", "primary = undefined"],
@@ -72,7 +72,10 @@ test("parity rejects moving controller identity check after the original POST", 
       "Preview controller identity changed",
     )
 `
-  const post = `    const response = await fetch("/_net/32132/render?version=1", { method: "POST", body: payload })
+  const post = `    const response = await relay.fetch(
+      relay.authorization,
+      new Request(router.url(32132, "/render?version=1"), { method: "POST", body: payload }),
+    )
 `
   expect(text).toContain(guard)
   expect(text).toContain(post)

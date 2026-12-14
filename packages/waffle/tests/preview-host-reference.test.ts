@@ -18,7 +18,6 @@ test("reference host routes initial requests, queries, POST bodies and assets th
   const native = nativePreviewFixture(app.port!)
   const origins = new Map<number, string>()
   const router = new PreviewRouter({
-    mode: "root",
     originForPort: (port) => origins.get(port) ?? "",
   })
   router.register(3137, native.server)

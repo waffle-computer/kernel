@@ -221,19 +221,19 @@ async function drainReader(
   }
 }
 
-async function readRequestBody(
-  stream: ReadableStream<Uint8Array>,
+async function raceAbort<T>(
+  start: () => Promise<T>,
   requestSignal: AbortSignal,
   lifetimeSignal: AbortSignal,
-): Promise<Uint8Array> {
-  const reader = stream.getReader()
+  onAbortAction?: (error: Error) => void,
+): Promise<T> {
   let abortError: Error | undefined
   const aborted = Promise.withResolvers<never>()
   void aborted.promise.catch(() => {})
   const onAbort = (error: Error) => {
     if (abortError) return
     abortError = error
-    void reader.cancel(error).catch(() => {})
+    onAbortAction?.(error)
     aborted.reject(error)
   }
   const onRequestAbort = () =>
@@ -245,16 +245,45 @@ async function readRequestBody(
     if (requestSignal.aborted) onRequestAbort()
     else if (lifetimeSignal.aborted) onLifetimeAbort()
     if (abortError) throw abortError
-    const reading = drainReader(reader)
-    void reading.catch(() => {})
-    const drained = await Promise.race([aborted.promise, reading])
+    const work = start()
+    void work.catch(() => {})
+    const result = await Promise.race([aborted.promise, work])
     if (abortError) throw abortError
-    return concatChunks(drained.chunks, drained.total)
+    return result
   } finally {
     requestSignal.removeEventListener("abort", onRequestAbort)
     lifetimeSignal.removeEventListener("abort", onLifetimeAbort)
+  }
+}
+
+async function readRequestBody(
+  stream: ReadableStream<Uint8Array>,
+  requestSignal: AbortSignal,
+  lifetimeSignal: AbortSignal,
+): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  try {
+    const drained = await raceAbort(
+      () => drainReader(reader),
+      requestSignal,
+      lifetimeSignal,
+      (error) => {
+        void reader.cancel(error).catch(() => {})
+      },
+    )
+    return concatChunks(drained.chunks, drained.total)
+  } finally {
     releaseReader(reader)
   }
+}
+
+async function readOpaqueRequestBody(
+  request: Request,
+  requestSignal: AbortSignal,
+  lifetimeSignal: AbortSignal,
+): Promise<Uint8Array> {
+  const buffer = await raceAbort(() => request.arrayBuffer(), requestSignal, lifetimeSignal)
+  return new Uint8Array(buffer)
 }
 
 function tryPost(
@@ -400,13 +429,16 @@ export function createPreviewHostRelay(
     check(input, request.url)
     request.signal.throwIfAborted()
     const method = typeof request.method === "string" ? request.method.toUpperCase() : ""
-    if ((method === HttpMethod.Get || method === HttpMethod.Head) && request.body !== null)
+    const isBodylessMethod = method === HttpMethod.Get || method === HttpMethod.Head
+    const requestBody = request.body
+    if (isBodylessMethod && requestBody !== null && requestBody !== undefined)
       throw new TypeError("Preview GET/HEAD requests cannot have a body")
     if (request.bodyUsed) throw new TypeError("Preview request body has already been used")
-    const body =
-      request.body === null
-        ? null
-        : await readRequestBody(request.body, request.signal, lifetime.signal)
+    let body: Uint8Array | null = null
+    if (requestBody !== null && requestBody !== undefined)
+      body = await readRequestBody(requestBody, request.signal, lifetime.signal)
+    else if (requestBody === undefined && !isBodylessMethod)
+      body = await readOpaqueRequestBody(request, request.signal, lifetime.signal)
     const result = await readResponse(input, {
       url: request.url,
       method: request.method,

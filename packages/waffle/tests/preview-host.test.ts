@@ -33,7 +33,6 @@ function fixture(reply?: string) {
     [3138, "https://second.example.test"],
   ])
   const router = new PreviewRouter({
-    mode: "root",
     originForPort: (port) => origins.get(port) ?? "",
   })
   let received = ""
@@ -263,8 +262,6 @@ test("root host setup rejects non-root origins, invalid ports, missing servers a
   const lifetime = new AbortController()
   lifetime.abort()
   await expect(f.router.bindHost({ port: 3137, signal: lifetime.signal })).rejects.toThrow()
-  const mount = new PreviewRouter({ baseURL: origin, prefix: "/preview" })
-  await expect(mount.bindHost({ port: 3137 })).rejects.toThrow("root preview mode")
 })
 
 test("two virtual ports have distinct root origins and cannot reuse each other's grants", async () => {
@@ -1021,7 +1018,6 @@ async function realLoopbackFixture(headTimeoutMs?: number) {
     ns,
   )
   const router = new PreviewRouter({
-    mode: "root",
     originForPort: (port) => (port === REAL_PORT ? origin : ""),
   })
   const started = Promise.withResolvers<void>()
@@ -1279,7 +1275,6 @@ test("real NetHelper preserves public HTTP Host vs translated upgrade Host and d
 
 test("immediate server.request(...) === false fails promptly even with headTimeoutMs: 0", async () => {
   const router = new PreviewRouter({
-    mode: "root",
     originForPort: () => origin,
   })
   let calls = 0
@@ -1545,7 +1540,7 @@ test("dispatchHTTP and dispatchSocket handle malformed exchange.onmessage inputs
 
 for (const mode of ["accepted", "mid-drain", "post-ready"] as const) {
   test(`dispatchSocket settles once and closes once on ${mode} postMessage failure`, async () => {
-    const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+    const router = new PreviewRouter({ originForPort: () => origin })
     let closes = 0
     let peerSink: ConnectionSink | undefined
     router.register(3137, {
@@ -1603,7 +1598,7 @@ for (const mode of ["accepted", "mid-drain", "post-ready"] as const) {
 
 test("fetch rejects a consumed Request after timeout without opening another server call", async () => {
   let calls = 0
-  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  const router = new PreviewRouter({ originForPort: () => origin })
   router.register(3138, {
     request(_port, _req, _sink, options) {
       calls++
@@ -1627,7 +1622,7 @@ test("fetch rejects a consumed Request after timeout without opening another ser
 
 test("fetch rejects a partially read unlocked Request body without opening a server call", async () => {
   let calls = 0
-  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  const router = new PreviewRouter({ originForPort: () => origin })
   router.register(3139, {
     request() {
       calls++
@@ -1659,7 +1654,7 @@ test("fetch rejects a partially read unlocked Request body without opening a ser
 
 test("fetch preserves ArrayBuffer and offset Uint16Array stream chunks and rejects non-binary chunks", async () => {
   const received: Uint8Array[] = []
-  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  const router = new PreviewRouter({ originForPort: () => origin })
   router.register(3140, {
     request(_port, req, sink) {
       received.push(new Uint8Array(req.body ?? new Uint8Array(0)))
@@ -1712,6 +1707,66 @@ test("fetch preserves ArrayBuffer and offset Uint16Array stream chunks and rejec
       ),
     ).rejects.toThrow(TypeError)
     expect(received.length).toBe(2)
+  } finally {
+    host.close()
+  }
+})
+
+test("fetch handles Request implementations where request.body is undefined (Firefox)", async () => {
+  const received: (string | null)[] = []
+  const router = new PreviewRouter({ originForPort: () => origin })
+  router.register(3141, {
+    request(_port, req, sink) {
+      received.push(req.body ? decoder.decode(req.body) : null)
+      sink.head({ status: 204, statusText: "No Content", headers: [] })
+      sink.end()
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3141 })
+  try {
+    const firefoxGet = {
+      url: `${origin}/get`,
+      method: "GET",
+      headers: new Headers(),
+      body: undefined,
+      bodyUsed: false,
+      signal: new AbortController().signal,
+      arrayBuffer: () => Promise.reject(new Error("GET must not call arrayBuffer")),
+    } as unknown as Request
+    const getResponse = await host.fetch(host.authorization, firefoxGet)
+    expect(getResponse.status).toBe(204)
+    expect(received).toEqual([null])
+
+    const firefoxPost = {
+      url: `${origin}/post`,
+      method: "POST",
+      headers: new Headers(),
+      body: undefined,
+      bodyUsed: false,
+      signal: new AbortController().signal,
+      arrayBuffer: () => Promise.resolve(encoder.encode("gecko-body").buffer),
+    } as unknown as Request
+    const postResponse = await host.fetch(host.authorization, firefoxPost)
+    expect(postResponse.status).toBe(204)
+    expect(received).toEqual([null, "gecko-body"])
+
+    const abortController = new AbortController()
+    const stalledPost = {
+      url: `${origin}/stalled`,
+      method: "POST",
+      headers: new Headers(),
+      body: undefined,
+      bodyUsed: false,
+      signal: abortController.signal,
+      arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+    } as unknown as Request
+    const pending = host.fetch(host.authorization, stalledPost)
+    await Bun.sleep(5)
+    abortController.abort()
+    await expect(pending).rejects.toThrow("Preview request aborted")
+    expect(received).toHaveLength(2)
   } finally {
     host.close()
   }

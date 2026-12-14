@@ -285,7 +285,7 @@ async function packedConsumerSuite(
     for (const specifier of ${JSON.stringify(nodeSpecifiers)}) await import(specifier);
     const { createRuntime } = await import("@waffle-os/runtime");
     if (typeof createRuntime !== "function") throw new Error("packed runtime entry failed");
-    for (const removed of ["runtime", "fs", "command", "browser/shared-fs"]) {
+    for (const removed of ["runtime", "fs", "command", "browser/shared-fs", "preview/sw"]) {
       try {
         await import("@waffle-os/runtime/" + removed);
         throw new Error("packed package exposes removed subpath " + removed);

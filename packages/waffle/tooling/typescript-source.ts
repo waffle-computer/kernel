@@ -18,7 +18,6 @@ const runtimeSource =
 const dedicatedTransports = new Set([
   "packages/waffle/browser/display/service.ts",
   "packages/waffle/browser/gpu/service.ts",
-  "packages/waffle/browser/service-worker.ts",
   "packages/waffle/vfs/ownership/runtime-view.ts",
   "packages/waffle/vfs/worker/kernel-worker.ts",
 ])

@@ -138,7 +138,7 @@ Read [Processes and IPC](docs/processes.md), [Threads and fork](docs/guides/thre
 ### Networking, previews, and display
 
 - **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` lazily loads a JavaScript translation of the Rust `wasm32-unknown-unknown` network module (a separate standalone Wasm loader build is also available). Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
-- **Browser preview router:** `@waffle-os/runtime/preview` and `@waffle-os/runtime/preview/sw` route HTTP requests from a browser tab or iframe straight to a dev server listening inside a guest process.
+- **Browser preview router:** `@waffle-os/runtime/preview` routes HTTP requests and raw TCP upgrades from separate preview origins to a dev server listening inside a guest process.
 - **Authenticated outbound relay:** `@waffle-os/relay` provides a host-injected connector for the native relay server (TCP over WebSocket and optionally WebTransport; UDP over WebSocket) while keeping credentials on the page.
 - **Display, WebGPU, and Wayland clients:** `await runtime.display()` loads the display owner and starts its service worker on first surface presentation (`presentShm()`), supporting WebGL2 shared-pixel surfaces and WebGPU command replay. The static Wayland C SDK builds Wayland clients (such as `weston-simple-shm`); a desktop compositor lives in the OS layer.
 

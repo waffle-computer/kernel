@@ -161,7 +161,7 @@
       // Package conditions (package.json exports), not directory globs, define the externally consumed API.
       "packages/waffle/{index,workspaces,vite}.ts": ["exports", "types"],
       "packages/waffle/programs/index.ts": ["exports", "types"],
-      "packages/waffle/preview/{index,sw}.ts": ["exports", "types"],
+      "packages/waffle/preview/index.ts": ["exports", "types"],
       "packages/waffle/adapter/{host,worker,net,node}.ts": ["exports", "types"],
       "packages/waffle/browser/{fs,preview1,notification,process-owner}-worker.ts": [
         "exports",
@@ -182,12 +182,10 @@
       "packages/waffle/browser/net/network.buffer.d.ts": ["exports", "types"],
       // tooling/runtime-size.ts measures this aggregation as the core size entry.
       "packages/waffle/core/index.ts": ["exports", "types"],
-      // Fixtures whose exports are reached by module name or served path: the routed service-worker
-      // entry, the routed GPU native module, the split-build entry that keeps every lazy chunk, the
-      // CLI runner's aggregate entry and the spawn-latency page.
-      "packages/waffle/tests/{network-browser-service-worker,gpu-async-browser-runner}.ts": [
-        "exports"
-      ],
+      // Fixtures whose exports are reached by module name or served path: the routed GPU native
+      // module, the split-build entry that keeps every lazy chunk, the CLI runner's aggregate
+      // entry and the spawn-latency page.
+      "packages/waffle/tests/gpu-async-browser-runner.ts": ["exports"],
       "packages/waffle/tests/fixtures/{spawn-latency,gpu/async-native,size-flows/entry}.ts": [
         "exports"
       ]

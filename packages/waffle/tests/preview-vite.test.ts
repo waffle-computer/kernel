@@ -5,16 +5,11 @@ import { join } from "node:path"
 import { build, createServer, preview, type ViteDevServer, type PreviewServer } from "vite"
 import { createRuntime, type Runtime } from "../index.js"
 import { PreviewRouter } from "../browser/preview.js"
-import { createPreviewServiceWorker } from "../browser/service-worker.js"
-import type { PreviewReply } from "../browser/preview-protocol.js"
 import type { PreviewHostRelay } from "../browser/preview-host.js"
 import { previewNetworkFixture } from "./preview-network-fixture.js"
 import { startPreviewReferenceHost } from "./preview-host-reference.js"
 
-const encoder = new TextEncoder()
 const decoder = new TextDecoder()
-const baseURL = "https://playground.example.test/playground/"
-const scope = `${baseURL}__preview/`
 
 async function deadline<T>(work: Promise<T>, label: string): Promise<T> {
   const expired = Promise.withResolvers<never>()
@@ -26,51 +21,18 @@ async function deadline<T>(work: Promise<T>, label: string): Promise<T> {
   }
 }
 
-function mountedWorker(router: PreviewRouter, port: number) {
-  const owner = {
-    url: baseURL,
-    postMessage: (data: Parameters<PreviewRouter["onMessage"]>[0]["data"], ports: MessagePort[]) =>
-      router.onMessage({ data, ports }),
-  }
-  return createPreviewServiceWorker({
-    scope,
-    clients: {
-      async get() {
-        return { ...owner, url: `${scope}${port}/` }
-      },
-      async matchAll() {
-        return [owner]
-      },
-    },
-    fetch: async () => {
-      throw Error("Preview escaped to external fetch")
-    },
-  })
-}
-
 function nativePort(server: ViteDevServer["httpServer"]): number {
   const address = server?.address()
   if (!address || typeof address === "string") throw Error("No native Vite listener")
   return address.port
 }
 
-async function checkRoutes(
-  worker: ReturnType<typeof mountedWorker>,
-  router: PreviewRouter,
-  hostURL: string,
-  port: number,
-  path: string,
-  content: string,
-) {
-  for (const client of ["", "embedded"]) {
-    const url = client ? new URL(path, scope).href : router.url(port, path)
-    const response = await deadline(Promise.resolve(worker.fetch(new Request(url), client)), url)
-    expect(response?.status).toBe(200)
-    expect(await deadline(Promise.resolve(response?.text()), `body ${url}`)).toContain(content)
-  }
+async function checkRoute(hostURL: string, path: string, content: string): Promise<string> {
   const response = await fetch(new URL(path, hostURL), { signal: AbortSignal.timeout(5000) })
   expect(response.status).toBe(200)
-  expect(await response.text()).toContain(content)
+  const body = await response.text()
+  expect(body).toContain(content)
+  return body
 }
 
 async function checkUpgrade(relay: PreviewHostRelay, token: string): Promise<void> {
@@ -114,35 +76,6 @@ async function checkUpgrade(relay: PreviewHostRelay, token: string): Promise<voi
   }
 }
 
-async function checkMountedUpgrade(worker: ReturnType<typeof mountedWorker>, port: number) {
-  const channel = new MessageChannel()
-  const received = Promise.withResolvers<string>()
-  let output = ""
-  channel.port1.onmessage = ({ data }: MessageEvent<PreviewReply>) => {
-    if (data.type === "accepted")
-      channel.port1.postMessage({
-        type: "data",
-        chunk: encoder.encode(
-          `GET / HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n`,
-        ),
-      })
-    if (data.type === "data") output += decoder.decode(data.chunk)
-    if (output.includes('"type":"connected"')) received.resolve(output)
-    if (data.type === "error") received.reject(Error(data.message))
-  }
-  try {
-    await worker.socket(port, `${scope}${port}/`, channel.port2)
-    expect(await deadline(received.promise, "mounted upgrade")).toStartWith(
-      "HTTP/1.1 101 Switching Protocols\r\n",
-    )
-    channel.port1.postMessage({ type: "end" })
-    await new Promise<void>((resolve) => setImmediate(resolve))
-  } finally {
-    channel.port1.close()
-    channel.port2.close()
-  }
-}
-
 type Cleanup = () => void | Promise<void>
 
 async function cleanup(operations: readonly Cleanup[]): Promise<void> {
@@ -165,13 +98,11 @@ async function closePreview(server: PreviewServer | undefined) {
   )
 }
 
-test("stock Vite 8 dev and preview use virtual listeners through standalone, embedded and root routes", async () => {
+test("stock Vite 8 dev and preview use virtual listeners through separate-origin root routes", async () => {
   const root = await mkdtemp(join(process.env.NETWORK_SCRATCH_ROOT ?? tmpdir(), "waffle-vite-"))
   let runtime: Runtime | undefined
-  const mounted = new PreviewRouter({ baseURL, prefix: "__preview" })
   const origins = new Map<number, string>()
   const roots = new PreviewRouter({
-    mode: "root",
     originForPort: (port) => origins.get(port) ?? "",
   })
   const bridges: ReturnType<typeof previewNetworkFixture>[] = []
@@ -201,12 +132,7 @@ test("stock Vite 8 dev and preview use virtual listeners through standalone, emb
     dev = await createServer({ root, logLevel: "silent", server: { host: "127.0.0.1", port: 0 } })
     await dev.listen()
     const network = await runtime.network()
-    const development = previewNetworkFixture(
-      network,
-      [mounted, roots],
-      nativePort(dev.httpServer),
-      5173,
-    )
+    const development = previewNetworkFixture(network, [roots], nativePort(dev.httpServer), 5173)
     bridges.push(development)
     development.listen()
     expect(development.events).toEqual(["listening 5173"])
@@ -216,19 +142,18 @@ test("stock Vite 8 dev and preview use virtual listeners through standalone, emb
       allocated: (origin) => origins.set(5173, origin),
     })
     hosts.push(host)
-    const worker = mountedWorker(mounted, 5173)
-    await checkRoutes(worker, mounted, host.url.href, 5173, "/?value=a%2Bb", "Vite transport")
-    await checkRoutes(worker, mounted, host.url.href, 5173, "/@vite/client", "WebSocket")
-    await checkRoutes(worker, mounted, host.url.href, 5173, "/main.ts", "stock-vite")
+    await checkRoute(host.url.href, "/?value=a%2Bb", "Vite transport")
+    await checkRoute(host.url.href, "/@vite/client", "WebSocket")
+    await checkRoute(host.url.href, "/main.ts", "stock-vite")
     const relay = await roots.bindHost({ port: 5173 })
     await checkUpgrade(relay, dev.config.webSocketToken)
-    await checkMountedUpgrade(worker, 5173)
     development.stopListening()
     expect(development.events).toEqual(["listening 5173", "stopped 5173"])
-    expect(mounted.serves(5173)).toBe(false)
     expect(roots.serves(5173)).toBe(false)
     expect(relay.closed).toBe(true)
-    expect((await worker.fetch(new Request(mounted.url(5173)), ""))?.status).toBe(502)
+    expect(() => roots.url(5173)).toThrow("No authenticated preview host")
+    await expect(relay.fetch(relay.authorization, new Request(host.url))).rejects.toThrow("closed")
+    expect((await fetch(host.url, { signal: AbortSignal.timeout(5000) })).status).toBe(502)
     await dev.close()
     dev = undefined
     await build({ root, logLevel: "silent" })
@@ -237,12 +162,7 @@ test("stock Vite 8 dev and preview use virtual listeners through standalone, emb
       logLevel: "silent",
       preview: { host: "127.0.0.1", port: 0 },
     })
-    const built = previewNetworkFixture(
-      network,
-      [mounted, roots],
-      nativePort(production.httpServer),
-      4173,
-    )
+    const built = previewNetworkFixture(network, [roots], nativePort(production.httpServer), 4173)
     bridges.push(built)
     built.listen()
     const previewHost = await startPreviewReferenceHost({
@@ -251,29 +171,19 @@ test("stock Vite 8 dev and preview use virtual listeners through standalone, emb
       allocated: (origin) => origins.set(4173, origin),
     })
     hosts.push(previewHost)
-    const previewWorker = mountedWorker(mounted, 4173)
-    await checkRoutes(previewWorker, mounted, previewHost.url.href, 4173, "/", "Vite transport")
-    const html = await (await previewWorker.fetch(new Request(mounted.url(4173)), ""))?.text()
+    const html = await checkRoute(previewHost.url.href, "/", "Vite transport")
     const assets = Array.from(
-      html?.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g) ?? [],
+      html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g),
       (match) => match[1]!,
     )
     expect(assets).toHaveLength(2)
     for (const asset of assets)
-      await checkRoutes(
-        previewWorker,
-        mounted,
-        previewHost.url.href,
-        4173,
-        asset,
-        asset.endsWith(".css") ? "body" : "stock-vite",
-      )
+      await checkRoute(previewHost.url.href, asset, asset.endsWith(".css") ? "body" : "stock-vite")
     await built.close()
     expect(built.events).toEqual(["listening 4173", "stopped 4173"])
-    expect(mounted.serves(4173)).toBe(false)
-    expect((await previewWorker.fetch(new Request(mounted.url(4173)), "embedded"))?.status).toBe(
-      502,
-    )
+    expect(roots.serves(4173)).toBe(false)
+    expect(() => roots.url(4173)).toThrow("No authenticated preview host")
+    expect((await fetch(previewHost.url, { signal: AbortSignal.timeout(5000) })).status).toBe(502)
     for (const bridge of bridges) {
       await bridge.close()
       expect(bridge.connections).toBe(0)
