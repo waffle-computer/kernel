@@ -448,6 +448,7 @@ export function publishSelected(word: OutcomeWord): boolean {
 export function selectOutcome(
   word: OutcomeWord,
   result: Pick<ProcessExit, "kind" | "code">,
+  onClaim?: () => void,
 ): ProcessExit | null {
   const arbiter = arbiterOf(word)
   if (!arbiter) return null
@@ -455,7 +456,10 @@ export function selectOutcome(
   if ((current & OUTCOME_TAG_MASK) !== 0n) return decodeOutcome(current)
   const value = terminalValue(result, false)
   const { selection, own } = selectArbiterExit(arbiter, selectionOf(value))
-  if (own) return decodeOutcome(value)
+  if (own) {
+    onClaim?.()
+    return decodeOutcome(value)
+  }
   return decodeOutcome(
     selection === OVERSIZED_SELECTION ? awaitOversized(word) : BigIntConstructor(selection),
   )
