@@ -1,22 +1,6 @@
 import { cleanupServiceWorker } from "./service-worker-page.js"
 import { removeOpfsDirectoryEntry, type StorageEntry } from "../storage-allocation.js"
-async function deleteDatabase(name: string, timeout: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(name)
-    const timer = setTimeout(() => reject(new Error(`Database delete blocked: ${name}`)), timeout)
-    request.onsuccess = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    request.onerror = () => {
-      clearTimeout(timer)
-      reject(request.error)
-    }
-    // A blocked request may still finish when its consumer exits. Do not reopen it.
-  })
-  if ((await indexedDB.databases()).some((database) => database.name === name))
-    throw new Error(`Database remains: ${name}`)
-}
+
 export async function cleanupStorage(
   entries: readonly StorageEntry[],
   timeout = 8000,
@@ -40,7 +24,7 @@ export async function cleanupStorage(
 async function boundedDelete(entry: StorageEntry, timeout: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const operation = deleteEntry(entry, timeout)
+    const operation = deleteEntry(entry)
     await Promise.race([
       operation,
       new Promise<never>((_, reject) => {
@@ -52,10 +36,8 @@ async function boundedDelete(entry: StorageEntry, timeout: number): Promise<void
   }
 }
 
-function deleteEntry(entry: StorageEntry, timeout: number): Promise<void> {
+function deleteEntry(entry: StorageEntry): Promise<void> {
   switch (entry.kind) {
-    case "indexeddb":
-      return deleteDatabase(entry.name, timeout)
     case "opfs-directory":
       return removeOpfsDirectoryEntry(entry.name)
     case "service-worker":

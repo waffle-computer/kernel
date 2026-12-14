@@ -27,7 +27,12 @@ import {
 } from "../../testing/page-runner/suite-host.js"
 import { bounded } from "../../testing/page-runner/driver.js"
 import { storageWorker } from "../../testing/page-runner/storage-worker.js"
-import { withStorageCleanup } from "../../testing/storage-allocation.js"
+import {
+  encodeOpfsDirectory,
+  OPFS_TEST_PREFIX,
+  STORAGE_ALLOCATION_PREFIX,
+  withStorageCleanup,
+} from "../../testing/storage-allocation.js"
 import { type engines, browserBundle } from "../../testing/browser-runner-lifecycle.js"
 import {
   BROWSER_TMPDIR_MAX_BYTES,
@@ -219,8 +224,8 @@ async function malformedAllocationControl(
   )
   const scratch = await mkdtemp(join(defaultScratchRoot(RUNNER_TMP_PREFIX), "prb-"))
   const driver = new PlaywrightDriver(engine, scratch)
-  const logical = `bun-wasm-opfs-test-${run}-foreign`
-  const name = `foreign!!${btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`
+  const logical = `${OPFS_TEST_PREFIX}${run}-foreign`
+  const name = encodeOpfsDirectory(logical).replace(STORAGE_ALLOCATION_PREFIX, "foreign")
   await withStorageCleanup(
     async () => {
       const signal = AbortSignal.timeout(20_000),

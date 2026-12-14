@@ -9,7 +9,12 @@ import {
   validateWorkerLabel,
   type Body,
 } from "../../testing/page-runner/protocol.js"
-import { storageInventory } from "../../testing/page-runner/storage-host.js"
+import {
+  encodeOpfsDirectory,
+  STORAGE_ALLOCATION_PREFIX,
+  OPFS_TEST_PREFIX,
+} from "../../testing/storage-allocation.js"
+import { storageAdapter, storageInventory } from "../../testing/page-runner/storage-host.js"
 import { opfsStorageTests } from "../../testing/storage-browser.js"
 const first = "opfs: first",
   second = "opfs: second"
@@ -218,69 +223,46 @@ test("fake monotonic clock separates live-heartbeat case deadline and reporting 
   terminal.clock(300_000)
   expect(terminal.collector.deadline(budgets, 0)).toBe("run-timeout")
 })
-test("exact run allocation ledger includes derived names and rejects foreign allocations", () => {
+test("OPFS host names round-trip through the allocation ledger only for their run", () => {
   const f = fixture()
   f.send({ kind: "case-start", caseId: first })
-  const encodeOpfs = (logical: string) =>
-    `bun-wasm-${btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`
-  for (const suffix of ["x", "x-0", "x-1"])
-    f.send({
-      kind: "allocation",
-      entry: { kind: "opfs-directory", name: encodeOpfs(`bun-wasm-opfs-test-run-${suffix}`) },
-    })
-  expect(f.collector.ledger).toHaveLength(3)
+  const { allocationPrefix } = storageAdapter.inventory()[0]!.request("run")
+  expect(allocationPrefix).toBe("waffle-opfs-test-run")
+  const entries = ["x", "x-0", "x-1"].map((suffix) => {
+    const logical = `${allocationPrefix}-${suffix}`
+    const name = encodeOpfsDirectory(logical)
+    expect(name).toBe(`waffle-${Buffer.from(JSON.stringify(logical)).toString("base64url")}`)
+    return { kind: "opfs-directory", name } as const
+  })
+  for (const entry of entries) f.send({ kind: "allocation", entry })
+  expect(f.collector.ledger).toEqual(entries)
+  const foreign = encodeOpfsDirectory(`${OPFS_TEST_PREFIX}foreign-x`)
   expect(() =>
-    f.send({
-      kind: "allocation",
-      entry: { kind: "opfs-directory", name: encodeOpfs("bun-wasm-opfs-test-foreign") },
-    }),
-  ).toThrow()
+    f.send({ kind: "allocation", entry: { kind: "opfs-directory", name: foreign } }),
+  ).toThrow("not owned by this run and backend")
+  expect(f.collector.ledger).toEqual(entries)
 })
 
-function opfsAllocation(name: string) {
-  const collector = new Collector("run", [second], [second], storagePolicy)
-  collector.expect(
-    { id: "opfs", role: "case", caseIds: [second] },
-    "token",
-    "http://runner/",
-    "root",
-  )
-  collector.receive({
-    run: "run",
-    doc: "opfs-doc",
-    seq: 0,
-    kind: "hello",
-    token: "token",
-    group: "opfs",
-  })
-  collector.receive({ run: "run", doc: "opfs-doc", seq: 1, kind: "case-start", caseId: second })
-  return {
-    collector,
-    report: {
-      run: "run",
-      doc: "opfs-doc",
-      seq: 2,
-      kind: "allocation",
-      entry: { kind: "opfs-directory", name },
-    },
-  }
-}
-function malformedOpfsName(variant: string, logical: string, canonical: string): string {
-  if (variant === "foreign-prefix") return `foreign!!${canonical}`
-  if (variant === "padding") return `bun-wasm-${canonical}=`
-  return `bun-wasm-${btoa(` ${JSON.stringify(logical)}`).replaceAll("=", "")}`
-}
-for (const variant of ["foreign-prefix", "padding", "noncanonical-json"]) {
+const logical = `${OPFS_TEST_PREFIX}run-own`
+const canonical = Buffer.from(JSON.stringify(logical)).toString("base64url")
+const spaced = Buffer.from(` ${JSON.stringify(logical)}`).toString("base64url")
+for (const [variant, name, reason] of [
+  ["foreign prefix", `foreign${canonical}`, "Invalid OPFS directory prefix"],
+  ["padding", `${STORAGE_ALLOCATION_PREFIX}${canonical}=`, "Noncanonical OPFS directory name"],
+  [
+    "noncanonical JSON",
+    `${STORAGE_ALLOCATION_PREFIX}${spaced}`,
+    "Noncanonical OPFS directory name",
+  ],
+] as const) {
   test(`OPFS ledger rejects ${variant} before accepting cleanup authority`, () => {
-    const logical = "bun-wasm-opfs-test-run-own"
-    const canonical = btoa(JSON.stringify(logical))
-      .replaceAll("+", "-")
-      .replaceAll("/", "_")
-      .replaceAll("=", "")
-    const name = malformedOpfsName(variant, logical, canonical)
-    const { collector, report } = opfsAllocation(name)
-    expect(() => collector.receive(report)).toThrow()
-    expect(collector.ledger).toHaveLength(0)
+    const f = fixture()
+    f.send({ kind: "case-start", caseId: first })
+    expect(() => f.send({ kind: "allocation", entry: { kind: "opfs-directory", name } })).toThrow(
+      reason,
+    )
+    expect(f.collector.ledger).toHaveLength(0)
+    expect(f.state.messages).toHaveLength(2)
   })
 }
 test("malformed retired-document reports respect cutoff rather than failing the next group", () => {

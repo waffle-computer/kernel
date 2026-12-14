@@ -1,10 +1,19 @@
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 
+export const STORAGE_ALLOCATION_PREFIX = "waffle-"
+export const OPFS_TEST_PREFIX = `${STORAGE_ALLOCATION_PREFIX}opfs-test-`
+
+/** The OPFS storage suite uses unpadded base64url of the JSON workspace name. */
+export function encodeOpfsDirectory(logical: string): string {
+  const encoded = btoa(JSON.stringify(logical))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "")
+  return `${STORAGE_ALLOCATION_PREFIX}${encoded}`
+}
+
 /** Optional runner bookkeeping. The acknowledgement must precede every storage open. */
-export type StorageEntry =
-  | { kind: "indexeddb"; name: string }
-  | { kind: "opfs-directory"; name: string }
-  | ServiceWorkerEntry
+export type StorageEntry = { kind: "opfs-directory"; name: string } | ServiceWorkerEntry
 export interface ServiceWorkerEntry {
   readonly kind: "service-worker"
   readonly name: string

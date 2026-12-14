@@ -108,6 +108,13 @@ short writes, drain output and resize a PTY. The process owner maintains
 the line discipline and foreground process group. A [runtime view](guides/runtime-views.md)
 can carry the terminal ID to another realm. The page retains the master handle.
 
+Keep the unwritten suffix after a short write and wait for `tty.writable()`
+before retrying. Close the master when the session ends. `terminal: true`
+selects terminal-style stdio without giving the page a PTY master.
+To share access across realms, grant a terminal capability through
+`createViewPort`. The connected `RuntimeView` exposes the granted terminals
+and releases its connection with `disconnect()`.
+
 ## WASI threads, shared-memory groups, and dynamic linking
 
 - **WASI threads:** Waffle implements a bounded `wasi_threads` host (thread spawn, join, TLS, shared progress, and aggregate stop over one declared backing). A pthread uses `wasi.thread-spawn` and shares linear memory. The runtime supervises Wasm atomic waits so a signal can interrupt a blocked thread.

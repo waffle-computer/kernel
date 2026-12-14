@@ -169,7 +169,7 @@ for (const pauseMs of [0, 900]) {
 test("command allocations are rejected and interrupted finish grants no cleanup authority", async () => {
   const result = await control(guest, {
     result: { early: 100, late: 100, relay: { iterations: 200_000 } },
-    allocation: { kind: "indexeddb", name: "foreign" },
+    allocation: { kind: "opfs-directory", name: "foreign" },
   })
   expect(result.exit).toBe(2)
   expect(result.runComplete).toBe(true)
