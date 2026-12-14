@@ -1,22 +1,22 @@
-import type { ConnectionSink, PreviewConnection } from "./net/helper.js"
+import type { ConnectionSink, PreviewConnection, PreviewSink } from "./net/helper.js"
 import {
-  ResponseParser,
-  serializeRequest,
+  isBodylessHttpResponse,
   serializeUpgrade,
+  validateHeaderPairs,
   type ResponseHead,
 } from "./net/http1.js"
 import type { PreviewServer } from "./preview.js"
 import { HttpMethod } from "./net/net-constants.js"
-import {
-  isBodylessPreviewResponse,
-  isPreviewFramingHeader,
-  PreviewFrame,
-} from "./preview-protocol.js"
+import { isPreviewFramingHeader, PreviewFrame } from "./preview-protocol.js"
 import { NodeKinds } from "../core/node-kinds.js"
+
+const DEFAULT_HEAD_TIMEOUT_MS = 180_000
 
 export interface PreviewHostOptions {
   port: number
   signal?: AbortSignal
+  /** Hang cap waiting for final response headers (ms). Default 180_000; 0 disables. */
+  headTimeoutMs?: number
 }
 
 /** Private control-plane grant. Never send this to the preview application. */
@@ -152,23 +152,6 @@ interface RelayResponse {
 
 type ReadResponse = (authorization: unknown, request: RelayRequest) => Promise<RelayResponse>
 
-function headerPairs(headers: readonly [string, string][]): [string, string][] {
-  if (!Array.isArray(headers)) throw new TypeError("Invalid preview HTTP headers")
-  return headers.map((pair) => {
-    if (!Array.isArray(pair) || pair.length !== 2)
-      throw new TypeError("Invalid preview HTTP header pair")
-    const [name, value] = pair
-    if (
-      typeof name !== "string" ||
-      typeof value !== "string" ||
-      !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
-      !/^[\t\x20-\x7e\x80-\xff]*$/.test(value)
-    )
-      throw new TypeError("Invalid preview HTTP header")
-    return [name, value]
-  })
-}
-
 function upgradeHeaders(
   headers: [string, string][],
   originPort: (origin: string) => number | undefined,
@@ -194,8 +177,103 @@ function responseHead(head: ResponseHead): ResponseHead {
     !/^[\t\x20-\x7e\x80-\xff]*$/.test(head.statusText)
   )
     throw new TypeError("Invalid preview HTTP response status")
-  const headers = headerPairs(head.headers).filter(([name]) => !isPreviewFramingHeader(name))
+  const headers = validateHeaderPairs(head.headers).filter(
+    ([name]) => !isPreviewFramingHeader(name),
+  )
   return { status: head.status, statusText: head.statusText, headers }
+}
+
+function releaseReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  try {
+    reader.releaseLock()
+  } catch {}
+}
+
+function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+async function readRequestBody(
+  stream: ReadableStream<Uint8Array>,
+  requestSignal: AbortSignal,
+  lifetimeSignal: AbortSignal,
+): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  let abortError: Error | undefined
+  const aborted = Promise.withResolvers<never>()
+  void aborted.promise.catch(() => {})
+  const onAbort = (error: Error) => {
+    if (abortError) return
+    abortError = error
+    void reader.cancel(error).catch(() => {})
+    aborted.reject(error)
+  }
+  const onRequestAbort = () =>
+    onAbort(new Error("Preview request aborted", { cause: requestSignal.reason }))
+  const onLifetimeAbort = () => onAbort(new Error("Preview host relay closed"))
+  requestSignal.addEventListener("abort", onRequestAbort, { once: true })
+  lifetimeSignal.addEventListener("abort", onLifetimeAbort, { once: true })
+  try {
+    if (requestSignal.aborted) onRequestAbort()
+    else if (lifetimeSignal.aborted) onLifetimeAbort()
+    for (;;) {
+      if (abortError) throw abortError
+      const read = reader.read()
+      void read.catch(() => {})
+      const step = await Promise.race([aborted.promise, read])
+      if (abortError) throw abortError
+      if (step.done) break
+      chunks.push(step.value)
+      total += step.value.byteLength
+    }
+  } finally {
+    requestSignal.removeEventListener("abort", onRequestAbort)
+    lifetimeSignal.removeEventListener("abort", onLifetimeAbort)
+    releaseReader(reader)
+  }
+  return concatChunks(chunks, total)
+}
+
+function tryPost(
+  exchange: PreviewHostExchange,
+  message: PreviewHostOutput,
+  transfer?: ArrayBuffer[],
+): boolean {
+  try {
+    if (transfer === undefined) exchange.postMessage(message)
+    else exchange.postMessage(message, transfer)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function tryClose(exchange: PreviewHostExchange): void {
+  try {
+    exchange.close()
+  } catch {}
+}
+
+function postSocketMessage(exchange: PreviewHostExchange, message: PreviewHostOutput): boolean {
+  return tryPost(
+    exchange,
+    message,
+    message.type === PreviewFrame.Data ? [message.chunk.buffer] : [],
+  )
+}
+
+function closeConnection(connection: PreviewConnection | null): void {
+  try {
+    connection?.close()
+  } catch {}
 }
 
 function writeUpgradeHead(
@@ -206,31 +284,34 @@ function writeUpgradeHead(
     connection?.write(head)
     return connection
   } catch (error) {
-    try {
-      connection?.close()
-    } catch {}
+    closeConnection(connection)
     throw error
   }
 }
 
 /** The router calls this lazily; it opens only its existing virtual network connections. */
 export function createPreviewHostRelay(
-  server: Pick<PreviewServer, "connect">,
+  server: PreviewServer,
   owner: string,
   options: PreviewHostOptions & { origin: string; originPort(origin: string): number | undefined },
 ): PreviewHostRelay {
-  if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535)
+  const port = options.port
+  const signal = options.signal
+  const headTimeoutMs = options.headTimeoutMs ?? DEFAULT_HEAD_TIMEOUT_MS
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new TypeError("Invalid preview port")
-  options.signal?.throwIfAborted()
+  if (typeof headTimeoutMs !== "number" || !Number.isFinite(headTimeoutMs) || headTimeoutMs < 0)
+    throw new TypeError("Invalid preview head timeout")
+  signal?.throwIfAborted()
   const origin = rootOrigin(options.origin)
   const authorization = Object.freeze({
     owner,
-    port: options.port,
+    port,
     origin,
     capability: crypto.randomUUID(),
   })
   const active = new Set<ActiveConnection>()
-  const signal = options.signal
+  const activeRequests = new Set<() => void>()
   const lifetime = new AbortController()
   let closed = false
 
@@ -292,9 +373,7 @@ export function createPreviewHostRelay(
     sink: ConnectionSink,
   ): PreviewConnection | null {
     const url = check(input, request.url)
-    const headers = upgradeHeaders(headerPairs(request.headers), options.originPort)
-    if (typeof request.method !== "string" || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(request.method))
-      throw new TypeError("Invalid preview HTTP method")
+    const headers = upgradeHeaders(validateHeaderPairs(request.headers), options.originPort)
     const head = serializeUpgrade(
       { method: request.method, target: url.pathname + url.search, headers },
       `localhost:${authorization.port}`,
@@ -305,7 +384,13 @@ export function createPreviewHostRelay(
   async function fetchResponse(input: unknown, request: Request): Promise<Response> {
     check(input, request.url)
     request.signal.throwIfAborted()
-    const body = request.body ? new Uint8Array(await request.arrayBuffer()) : null
+    const method = typeof request.method === "string" ? request.method.toUpperCase() : ""
+    if ((method === HttpMethod.Get || method === HttpMethod.Head) && request.body !== null)
+      throw new TypeError("Preview GET/HEAD requests cannot have a body")
+    const body =
+      request.body === null
+        ? null
+        : await readRequestBody(request.body, request.signal, lifetime.signal)
     const result = await readResponse(input, {
       url: request.url,
       method: request.method,
@@ -313,105 +398,129 @@ export function createPreviewHostRelay(
       body,
       signal: request.signal,
     })
-    return new Response(result.body, result.head)
+    try {
+      return new Response(result.body, result.head)
+    } catch (error) {
+      void result.body?.cancel().catch(() => {})
+      throw error
+    }
   }
 
   function readResponse(input: unknown, request: RelayRequest): Promise<RelayResponse> {
     const url = check(input, request.url)
     request.signal.throwIfAborted()
-    if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(request.method))
-      throw new TypeError("Invalid preview HTTP method")
-    const method = request.method.toUpperCase()
+    const method = typeof request.method === "string" ? request.method.toUpperCase() : ""
     if ((method === HttpMethod.Get || method === HttpMethod.Head) && request.body !== null)
       throw new TypeError("Preview GET/HEAD requests cannot have a body")
-    const headers = headerPairs(request.headers)
-    return new Promise((resolve, reject) => {
-      let connection: PreviewConnection | null = null
-      let controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>
-      let finished = false
-      let credit: { promise: Promise<void>; release(): void } | undefined
-      const resume = () => {
-        credit?.release()
-        credit = undefined
-      }
-      const cleanup = () => {
-        finished = true
-        resume()
-        request.signal.removeEventListener("abort", abort)
-        connection?.close()
-      }
-      const fail = (error: Error) => {
-        if (finished) return
-        controller.error(error)
-        reject(error)
-        cleanup()
-      }
-      const abort = () =>
-        fail(new Error("Preview request aborted", { cause: request.signal.reason }))
-      const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
-        start(value) {
-          controller = value
-        },
-        pull: resume,
-        cancel: cleanup,
-      })
-      const parser = new ResponseParser(
-        {
-          head: (head) =>
-            resolve({
-              head: responseHead(head),
-              body: isBodylessPreviewResponse(request.method, head.status) ? null : stream,
-            }),
-          data: (chunk) => {
-            if (finished) return
-            controller.enqueue(chunk)
-            if ((controller.desiredSize ?? 0) > 0 || credit) return
-            let release = () => {}
-            const promise = new Promise<void>((resolve) => {
-              release = resolve
-            })
-            credit = { promise, release }
-          },
-          end: () => {
-            if (!finished) controller.close()
-            cleanup()
-          },
-          error: (message) => fail(new Error(message)),
-        },
-        request.method === HttpMethod.Head,
-      )
-      request.signal.addEventListener("abort", abort, { once: true })
-      try {
-        connection = open(input, request.url, {
-          data: (bytes) => {
-            parser.push(bytes)
-            return credit?.promise
-          },
-          end: () => parser.end(),
-          error: (message) => fail(new Error(message)),
-        })
-        if (!connection) throw new Error("No preview server is listening")
-        connection.write(
-          serializeRequest(
-            {
-              method: request.method,
-              target: url.pathname + url.search,
-              headers,
-              body: request.body,
-            },
-            url.host,
-          ),
-        )
-      } catch (error) {
-        fail(error instanceof Error ? error : new Error(String(error)))
-      }
+    const outcome = Promise.withResolvers<RelayResponse>()
+    const transportAbort = new AbortController()
+    let controller!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>
+    let finished = false
+    let resolved = false
+    let streamHandedOut = false
+    let credit: ReturnType<typeof Promise.withResolvers<void>> | undefined
+    let headTimer: ReturnType<typeof setTimeout> | undefined
+    const clearHeadTimer = () => {
+      if (headTimer === undefined) return
+      clearTimeout(headTimer)
+      headTimer = undefined
+    }
+    const resume = () => {
+      credit?.resolve()
+      credit = undefined
+    }
+    const cleanup = () => {
+      finished = true
+      clearHeadTimer()
+      resume()
+      request.signal.removeEventListener("abort", onRequestAbort)
+      activeRequests.delete(retire)
+    }
+    const abortTransport = () => {
+      cleanup()
+      if (!transportAbort.signal.aborted) transportAbort.abort()
+    }
+    const fail = (error: Error) => {
+      if (finished) return
+      abortTransport()
+      if (streamHandedOut) controller.error(error)
+      if (!resolved) outcome.reject(error)
+    }
+    const onRequestAbort = () =>
+      fail(new Error("Preview request aborted", { cause: request.signal.reason }))
+    const retire = () => fail(new Error("Preview host relay closed"))
+    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(value) {
+        controller = value
+      },
+      pull: resume,
+      cancel() {
+        if (!finished) abortTransport()
+      },
     })
+    const sink: PreviewSink = {
+      head: (head) => {
+        if (finished) return
+        clearHeadTimer()
+        let validated: ResponseHead
+        try {
+          validated = responseHead(head)
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)))
+          return
+        }
+        const bodyless = isBodylessHttpResponse(method, validated.status)
+        resolved = true
+        streamHandedOut = !bodyless
+        outcome.resolve({ head: validated, body: bodyless ? null : stream })
+      },
+      data: (chunk) => {
+        if (finished || !streamHandedOut) return
+        controller.enqueue(chunk)
+        if ((controller.desiredSize ?? 0) > 0) return
+        credit ??= Promise.withResolvers<void>()
+        return credit.promise
+      },
+      end: () => {
+        if (finished) return
+        if (!resolved) {
+          fail(new Error("the server closed the connection without a response"))
+          return
+        }
+        if (streamHandedOut) controller.close()
+        cleanup()
+      },
+      error: (message) => fail(new Error(message)),
+    }
+    activeRequests.add(retire)
+    request.signal.addEventListener("abort", onRequestAbort, { once: true })
+    if (headTimeoutMs > 0) {
+      headTimer = setTimeout(() => {
+        fail(new Error("Preview server timed out waiting for response headers"))
+      }, headTimeoutMs)
+    }
+    try {
+      const accepted = server.request(
+        authorization.port,
+        {
+          method: request.method,
+          target: url.pathname + url.search,
+          headers: request.headers,
+          body: request.body,
+        },
+        sink,
+        { signal: transportAbort.signal, host: url.host },
+      )
+      if (!accepted) fail(new Error(`No preview server on port ${authorization.port}`))
+    } catch (error) {
+      fail(error instanceof Error ? error : new Error(String(error)))
+    }
+    return outcome.promise
   }
 
   function close(): void {
     if (closed) return
     closed = true
-    lifetime.abort()
     signal?.removeEventListener("abort", close)
     const errors: unknown[] = []
     for (const item of active) {
@@ -421,6 +530,14 @@ export function createPreviewHostRelay(
         errors.push(error)
       }
     }
+    for (const retire of Array.from(activeRequests)) {
+      try {
+        retire()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    lifetime.abort()
     if (errors.length) throw new AggregateError(errors, "Preview host retirement failed")
   }
   signal?.addEventListener("abort", close, { once: true })
@@ -461,13 +578,13 @@ async function dispatchPreviewHost(
       }
     }
   } catch (error) {
-    exchange.postMessage({
+    tryPost(exchange, {
       type: PreviewFrame.Error,
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
     exchange.onmessage = null
-    exchange.close()
+    tryClose(exchange)
   }
 }
 
@@ -479,6 +596,7 @@ async function dispatchHTTP(
 ): Promise<void> {
   const cancelled = new AbortController()
   let acknowledge = () => {}
+  let body: ReadableStream<Uint8Array<ArrayBuffer>> | null = null
   let reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined
   const abort = () => {
     cancelled.abort()
@@ -486,8 +604,11 @@ async function dispatchHTTP(
   }
   lifetime.addEventListener("abort", abort, { once: true })
   exchange.onmessage = (message) => {
-    if (message.type === PreviewFrame.End) abort()
-    else if (message.type === PreviewFrame.Pull) acknowledge()
+    if (!message || typeof message !== "object") {
+      abort()
+      return
+    }
+    if (message.type === PreviewFrame.Pull) acknowledge()
     else abort()
   }
   try {
@@ -500,20 +621,27 @@ async function dispatchHTTP(
       body: open.body === null ? null : new Uint8Array(open.body),
       signal: cancelled.signal,
     })
+    body = result.body
     cancelled.signal.throwIfAborted()
-    exchange.postMessage({ type: PreviewFrame.Accepted })
-    exchange.postMessage({
-      type: PreviewFrame.Head,
-      ...result.head,
-    })
-    reader = result.body?.getReader()
-    await sendBody(reader, exchange, cancelled.signal, (ready) => {
+    if (!tryPost(exchange, { type: PreviewFrame.Accepted })) return
+    if (
+      !tryPost(exchange, {
+        type: PreviewFrame.Head,
+        ...result.head,
+      })
+    )
+      return
+    reader = body?.getReader()
+    const completed = await sendBody(reader, exchange, cancelled.signal, (ready) => {
       acknowledge = ready
     })
-    exchange.postMessage({ type: PreviewFrame.End })
+    if (completed) tryPost(exchange, { type: PreviewFrame.End })
   } finally {
+    cancelled.abort()
     lifetime.removeEventListener("abort", abort)
-    await reader?.cancel()
+    try {
+      await (reader ? reader.cancel() : body?.cancel())
+    } catch {}
   }
 }
 
@@ -522,8 +650,8 @@ async function sendBody(
   exchange: PreviewHostExchange,
   signal: AbortSignal,
   ready: (acknowledge: () => void) => void,
-): Promise<void> {
-  if (!reader) return
+): Promise<boolean> {
+  if (!reader) return true
   // One error handler per response. A reset releases the current pull so read() reports the
   // error, including if it happened just before we installed that pull. FIN still needs credit.
   let failed = false
@@ -536,13 +664,13 @@ async function sendBody(
     signal.throwIfAborted()
     const chunk = await reader.read()
     signal.throwIfAborted()
-    if (chunk.done) return
-    const pulled = new Promise<void>((resolve) => {
-      resume = resolve
-      ready(resolve)
-    })
-    exchange.postMessage({ type: PreviewFrame.Data, chunk: chunk.value }, [chunk.value.buffer])
-    if (!failed) await pulled
+    if (chunk.done) return true
+    const pulled = Promise.withResolvers<void>()
+    resume = pulled.resolve
+    ready(pulled.resolve)
+    if (!tryPost(exchange, { type: PreviewFrame.Data, chunk: chunk.value }, [chunk.value.buffer]))
+      return false
+    if (!failed) await pulled.promise
   }
 }
 
@@ -552,69 +680,89 @@ function dispatchSocket(
   exchange: PreviewHostExchange,
   lifetime: AbortSignal,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let connection: PreviewConnection | null = null
-    let ready = false
-    let ended = false
-    const pending: PreviewHostOutput[] = []
-    const fail = (error: unknown) => {
-      ended = true
-      lifetime.removeEventListener("abort", abort)
-      connection?.close()
-      reject(error)
+  const outcome = Promise.withResolvers<void>()
+  let connection: PreviewConnection | null = null
+  let ready = false
+  let ended = false
+  let settled = false
+  const pending: PreviewHostOutput[] = []
+  const settleResolve = () => {
+    if (settled) return
+    settled = true
+    outcome.resolve()
+  }
+  const fail = (error: unknown) => {
+    if (settled) return
+    settled = true
+    ended = true
+    pending.length = 0
+    lifetime.removeEventListener("abort", abort)
+    const activeConnection = connection
+    connection = null
+    closeConnection(activeConnection)
+    outcome.reject(error)
+  }
+  const send = (message: PreviewHostOutput) => {
+    if (settled) return
+    if (!ready) {
+      pending.push(message)
+      return
     }
-    const send = (message: PreviewHostOutput) => {
-      if (!ready) {
-        pending.push(message)
-        return
+    if (!postSocketMessage(exchange, message))
+      fail(new Error("Preview socket exchange post failed"))
+  }
+  const finish = (message: PreviewHostOutput) => {
+    if (ended) return
+    ended = true
+    lifetime.removeEventListener("abort", abort)
+    send(message)
+    const activeConnection = connection
+    connection = null
+    closeConnection(activeConnection)
+    if (ready) settleResolve()
+  }
+  const abort = () => finish({ type: PreviewFrame.Error, message: "Preview host relay closed" })
+  exchange.onmessage = (message) => {
+    if (ended) return
+    if (!message || typeof message !== "object") {
+      finish({ type: PreviewFrame.Error, message: "Invalid preview socket input" })
+      return
+    }
+    if (message.type === PreviewFrame.End) finish({ type: PreviewFrame.End })
+    else if (message.type === PreviewFrame.Data && message.chunk instanceof Uint8Array)
+      connection?.write(message.chunk)
+    else finish({ type: PreviewFrame.Error, message: "Invalid preview socket input" })
+  }
+  lifetime.addEventListener("abort", abort, { once: true })
+  try {
+    connection = relay.connect(open.authorization, open, {
+      data: (bytes) => {
+        if (!ended) send({ type: PreviewFrame.Data, chunk: bytes.slice() })
+      },
+      end: () => finish({ type: PreviewFrame.End }),
+      error: (message) => finish({ type: PreviewFrame.Error, message }),
+    })
+    if (!connection) throw new Error("No preview server is listening")
+    if (!tryPost(exchange, { type: PreviewFrame.Accepted })) {
+      fail(new Error("Preview socket exchange post failed"))
+      return outcome.promise
+    }
+    for (let i = 0; i < pending.length; i++) {
+      if (!postSocketMessage(exchange, pending[i]!)) {
+        fail(new Error("Preview socket exchange post failed"))
+        return outcome.promise
       }
-      try {
-        exchange.postMessage(
-          message,
-          message.type === PreviewFrame.Data ? [message.chunk.buffer] : [],
-        )
-      } catch (error) {
-        fail(error)
-      }
     }
-    const finish = (message: PreviewHostOutput) => {
-      if (ended) return
-      ended = true
-      lifetime.removeEventListener("abort", abort)
-      send(message)
-      connection?.close()
-      if (ready) resolve()
+    pending.length = 0
+    ready = true
+    if (ended) {
+      const activeConnection = connection
+      connection = null
+      closeConnection(activeConnection)
+      settleResolve()
     }
-    const abort = () => finish({ type: PreviewFrame.Error, message: "Preview host relay closed" })
-    exchange.onmessage = (message) => {
-      if (ended) return
-      if (message.type === PreviewFrame.End) finish({ type: PreviewFrame.End })
-      else if (message.type === PreviewFrame.Data && message.chunk instanceof Uint8Array)
-        connection?.write(message.chunk)
-      else finish({ type: PreviewFrame.Error, message: "Invalid preview socket input" })
-    }
-    lifetime.addEventListener("abort", abort, { once: true })
-    try {
-      connection = relay.connect(open.authorization, open, {
-        data: (bytes) => {
-          if (!ended) send({ type: PreviewFrame.Data, chunk: bytes.slice() })
-        },
-        end: () => finish({ type: PreviewFrame.End }),
-        error: (message) => finish({ type: PreviewFrame.Error, message }),
-      })
-      if (!connection) throw new Error("No preview server is listening")
-      exchange.postMessage({ type: PreviewFrame.Accepted })
-      for (const message of pending)
-        exchange.postMessage(
-          message,
-          message.type === PreviewFrame.Data ? [message.chunk.buffer] : [],
-        )
-      pending.length = 0
-      ready = true
-      if (ended) connection.close()
-      if (ended) resolve()
-    } catch (error) {
-      fail(error)
-    }
-  })
+  } catch (error) {
+    fail(error)
+  }
+  return outcome.promise
 }

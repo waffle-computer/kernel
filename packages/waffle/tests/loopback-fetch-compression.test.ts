@@ -135,7 +135,7 @@ test("large decoded output finishes intact across many Fetch windows", async () 
   expect(client.counts()).toEqual({ jobs: 0, sockets: 0, connections: 0, inFlight: [] })
 })
 
-test.each([204, 304])(
+test.each([204, 205, 304])(
   "status %s with Content-Encoding has no compressed body to decode",
   async (status) => {
     const { server, client, listener, url } = await openPairs()()

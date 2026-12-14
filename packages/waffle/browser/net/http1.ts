@@ -6,6 +6,15 @@ import { HttpMethod } from "./net-constants.js"
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+const HTTP_FIELD_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/
+const RESPONSE_FIELD_VALUE = /^[\t\x20-\x7e\u0080-\u{10ffff}]*$/u
+const ORIGIN_FORM_TARGET = /^\/[\x21-\x7e]*$/
+const HTTP_VISIBLE_ASCII = /^[\x21-\x7e]+$/
+const HTTP_HOST_FORBIDDEN = /[/?#@\\]/
+const OPTIONS_METHOD = "OPTIONS"
+const ASTERISK_TARGET = "*"
+
 /** Headers the bridge sets itself (framing and connection management). */
 const HOP_BY_HOP = new Set([
   "host",
@@ -24,13 +33,72 @@ export interface PreviewRequest {
   body: Uint8Array | null
 }
 
+function validateMethod(method: string): void {
+  if (typeof method !== "string" || !HTTP_TOKEN.test(method))
+    throw new TypeError("Invalid HTTP method")
+}
+
+function validateOriginFormTarget(target: string): void {
+  if (typeof target !== "string" || !ORIGIN_FORM_TARGET.test(target) || target.includes("#"))
+    throw new TypeError("Invalid HTTP request target")
+}
+
+function validateRequestTarget(method: string, target: string): void {
+  if (method === OPTIONS_METHOD && target === ASTERISK_TARGET) return
+  validateOriginFormTarget(target)
+}
+
+function validateHost(host: string): void {
+  if (typeof host !== "string" || host.length === 0) throw new TypeError("Invalid HTTP host")
+  if (!HTTP_VISIBLE_ASCII.test(host) || HTTP_HOST_FORBIDDEN.test(host))
+    throw new TypeError("Invalid HTTP host")
+  let url: URL
+  try {
+    url = new URL(`http://${host}/`)
+  } catch {
+    throw new TypeError("Invalid HTTP host")
+  }
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/" ||
+    url.port === "0"
+  )
+    throw new TypeError("Invalid HTTP host")
+  const lower = host.toLowerCase()
+  const normalized = url.port === "" && lower.endsWith(":80") ? `${url.host}:80` : url.host
+  if (lower !== normalized) throw new TypeError("Invalid HTTP host")
+}
+
+export function validateHeaderPairs(headers: readonly [string, string][]): [string, string][] {
+  if (!Array.isArray(headers)) throw new TypeError("Invalid HTTP headers")
+  return headers.map((pair) => {
+    if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError("Invalid HTTP header pair")
+    const [name, value] = pair
+    if (
+      typeof name !== "string" ||
+      typeof value !== "string" ||
+      !HTTP_TOKEN.test(name) ||
+      !HTTP_FIELD_VALUE.test(value)
+    )
+      throw new TypeError("Invalid HTTP header")
+    return [name, value]
+  })
+}
+
 /** `GET /path HTTP/1.1` + headers + body. One request per connection (`Connection: close`). */
 export function serializeRequest(req: PreviewRequest, host: string): Uint8Array {
+  validateMethod(req.method)
+  validateRequestTarget(req.method, req.target)
+  validateHost(host)
+  const headers = validateHeaderPairs(req.headers)
   const lines = [`${req.method} ${req.target} HTTP/1.1`, `host: ${host}`]
-  for (const [name, value] of req.headers) {
+  for (const [name, value] of headers) {
     if (!HOP_BY_HOP.has(name.toLowerCase())) lines.push(`${name}: ${value}`)
   }
-  const body = req.body ?? new Uint8Array()
+  const body = req.body ?? EMPTY
   if (body.length > 0 || (req.method !== HttpMethod.Get && req.method !== HttpMethod.Head))
     lines.push(`content-length: ${body.length}`)
   lines.push("connection: close", "", "")
@@ -46,8 +114,12 @@ export function serializeUpgrade(
   request: Pick<PreviewRequest, "method" | "target" | "headers">,
   host: string,
 ): Uint8Array {
+  validateMethod(request.method)
+  validateOriginFormTarget(request.target)
+  validateHost(host)
+  const headers = validateHeaderPairs(request.headers)
   const lines = [`${request.method} ${request.target} HTTP/1.1`, `Host: ${host}`]
-  for (const [name, value] of request.headers) {
+  for (const [name, value] of headers) {
     if (name.toLowerCase() !== "host") lines.push(`${name}: ${value}`)
   }
   lines.push("", "")
@@ -85,7 +157,12 @@ const ParserState = {
 } as const
 type State = (typeof ParserState)[keyof typeof ParserState]
 
-const NO_BODY = new Set([204, 304])
+const NO_BODY = new Set([204, 205, 304])
+
+/** Whether a final HTTP response has no body per RFC 9110 (HEAD, 204, 205, 304). */
+export function isBodylessHttpResponse(method: string, status: number): boolean {
+  return method.toUpperCase() === HttpMethod.Head || NO_BODY.has(status)
+}
 const MAX_HEAD_BYTES = 64 * 1024
 const MAX_CHUNK_LINE_BYTES = 8 * 1024
 const MAX_TRAILER_BYTES = 64 * 1024
@@ -262,22 +339,21 @@ export class ResponseParser {
     const match = /^HTTP\/1\.[01] (\d{3})(?: (.*))?$/.exec(statusLine)
     if (!match) throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const status = Number(match[1])
+    const statusText = match[2] ?? ""
+    if (!RESPONSE_FIELD_VALUE.test(statusText))
+      throw new Error(`malformed status line: ${JSON.stringify(statusLine.slice(0, 80))}`)
     const headers: [string, string][] = []
     for (const line of headerLines) {
       const colon = line.indexOf(":")
       const name = line.slice(0, colon)
       const value = line.slice(colon + 1)
-      if (
-        colon <= 0 ||
-        !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
-        !/^[\t\x20-\x7e\u0080-\u{10ffff}]*$/u.test(value)
-      )
+      if (colon <= 0 || !HTTP_TOKEN.test(name) || !RESPONSE_FIELD_VALUE.test(value))
         throw new Error("malformed response header")
       headers.push([name.toLowerCase(), value.replace(/^[ \t]+|[ \t]+$/g, "")])
     }
     // Interim responses (100 Continue, 103 Early Hints) precede the real one.
     if (status >= 100 && status < 200 && status !== 101) return true
-    this.sink.head({ status, statusText: match[2] ?? "", headers })
+    this.sink.head({ status, statusText, headers })
     this.state = this.bodyFraming(status, headers)
     if (this.state === ParserState.Done) this.finish()
     return true

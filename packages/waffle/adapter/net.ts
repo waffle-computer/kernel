@@ -5,6 +5,7 @@ export {
   type NetFetch,
   type ConnectionSink,
   type PreviewConnection,
+  type PreviewRequestOptions,
   type PreviewSink,
   type NetConnect,
   type NetLookup,
