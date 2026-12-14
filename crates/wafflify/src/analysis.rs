@@ -18,7 +18,7 @@ pub struct AnalyzeOptions {
     /// name section. `None` means the `wafflify.suspend` import.
     pub leaf: Option<String>,
     pub side: Side,
-    /// Admission profile (ordinary vs. non-threaded shared-memory).
+    /// Admission profile for the input.
     pub profile: Profile,
     /// Word operations the liveness solver may perform over the whole module.
     pub solve_work: u64,
@@ -164,6 +164,7 @@ pub fn analyze(bytes: &[u8], options: &AnalyzeOptions) -> Result<Analysis, Analy
     let leaf = resolve_leaf(&module, options.leaf.as_deref())?;
     let leaf_function = leaf.as_ref().map_or(u32::MAX, |leaf| leaf.function);
     let closure = Closure::compute(&module, leaf_function, Refinement::Canonical);
+    crate::threaded::admit(bytes, &mut module, &closure, options.profile);
     let (asyncify, type_index) = match &leaf {
         Some(leaf) => (
             row(&module, leaf.function, Refinement::Asyncify),

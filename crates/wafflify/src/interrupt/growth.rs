@@ -2,8 +2,8 @@
 //! can size its bodies as the engine finally sees them. Instrumentation is local and
 //! deterministic ([`super::code`]): a checkpoint after each `loop` header and at each body's
 //! entry, and function indices shifted past the added imports. Everything else it copies byte for
-//! byte, except a supervised wait, which a module the fork transform admits never holds: fork
-//! admission refuses shared memory and atomics.
+//! byte, except supervised waits. Their appended wrappers have no index until outlining
+//! finishes, so count the call index at its widest, as for a call to an outlined region.
 
 use super::{InterruptOptions, Policy, code};
 use wasm_encoder::Instruction;
@@ -15,6 +15,7 @@ pub struct Growth {
     pub checkpoint: u32,
     /// Bytes added at each body's entry.
     pub entry: u32,
+    pub start_gate: u32,
     /// The module's imported functions: their indices stay, every other index moves past the
     /// added imports.
     pub imported_functions: u32,
@@ -34,15 +35,26 @@ impl Growth {
         Growth {
             checkpoint: checkpoint as u32,
             entry: entry as u32,
+            start_gate: code::host_check(imported_functions).len() as u32,
             imported_functions,
             added_imports: options.profile.added_imports(),
         }
     }
 
     /// The bytes instrumentation adds to `instruction`, written as the shortest encoding.
-    pub fn instruction(&self, instruction: &Instruction<'_>) -> usize {
+    pub fn instruction(&self, instruction: &Instruction<'_>, widest: &mut u32) -> usize {
         match instruction {
             Instruction::Loop(_) => self.checkpoint as usize,
+            Instruction::MemoryAtomicWait32(arg) | Instruction::MemoryAtomicWait64(arg) => {
+                // wait prefix, opcode, alignment and unsigned offset become
+                // i32.const, signed offset, call and a not-yet-placed wrapper.
+                *widest += 1;
+                let offset = arg.offset as u32;
+                let signed = offset as i32;
+                let significant = if signed < 0 { !offset } else { offset };
+                let signed_bytes = (33 - significant.leading_zeros()).div_ceil(7) as usize;
+                2 + signed_bytes + crate::emit::CALL_INDEX_BYTES - (3 + index_bytes(offset))
+            }
             Instruction::Call(function)
             | Instruction::ReturnCall(function)
             | Instruction::RefFunc(function) => {
@@ -81,13 +93,16 @@ mod tests {
     fn indices_grow_where_the_shift_crosses_a_width() {
         let growth = Growth::of(&InterruptOptions::default(), 3, 10);
         assert_eq!(growth.added_imports, 1);
-        assert_eq!(growth.instruction(&Instruction::Call(126)), 0);
-        assert_eq!(growth.instruction(&Instruction::Call(127)), 1);
-        assert_eq!(growth.instruction(&Instruction::ReturnCall(16_383)), 1);
-        assert_eq!(growth.instruction(&Instruction::RefFunc(128)), 0);
+        assert_eq!(growth.instruction(&Instruction::Call(126), &mut 0), 0);
+        assert_eq!(growth.instruction(&Instruction::Call(127), &mut 0), 1);
+        assert_eq!(
+            growth.instruction(&Instruction::ReturnCall(16_383), &mut 0),
+            1
+        );
+        assert_eq!(growth.instruction(&Instruction::RefFunc(128), &mut 0), 0);
         let imports = Growth::of(&InterruptOptions::default(), 3, 200);
-        assert_eq!(imports.instruction(&Instruction::Call(127)), 0);
-        assert_eq!(imports.instruction(&Instruction::Call(200)), 0);
+        assert_eq!(imports.instruction(&Instruction::Call(127), &mut 0), 0);
+        assert_eq!(imports.instruction(&Instruction::Call(200), &mut 0), 0);
     }
 
     /// The checkpoint's countdown global widens at 128 globals; the entry is the checkpoint, or
@@ -98,7 +113,10 @@ mod tests {
         let wide = Growth::of(&InterruptOptions::default(), 128, 0);
         assert_eq!(wide.checkpoint, narrow.checkpoint + 4);
         assert_eq!(narrow.entry, narrow.checkpoint);
-        assert_eq!(narrow.instruction(&Instruction::Loop(BlockType::Empty)), 24);
+        assert_eq!(
+            narrow.instruction(&Instruction::Loop(BlockType::Empty), &mut 0),
+            24
+        );
         let entry = InterruptOptions {
             policy: Policy::Entry,
             ..InterruptOptions::default()

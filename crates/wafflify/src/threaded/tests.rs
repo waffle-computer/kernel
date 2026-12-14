@@ -3,7 +3,7 @@
 
 extern crate std;
 
-use super::{Placement, Reason, Shape, Template, analyze};
+use super::{Placement, Reason, Shape, ShapeError, Template};
 use crate::admit::Rule;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -11,103 +11,25 @@ use std::path::PathBuf;
 
 /// `wasm-opt -Oz` output: constant addresses, the TLS base set before its address is pushed,
 /// and `__wasi_thread_start_C` inlined so the start routine is a `call_indirect` in the root.
-const OPTIMIZED: &str = r#"
-(module
-  (type $routine (func (param i32) (result i32)))
-  (import "env" "memory" (memory 2 16 shared))
-  (import "wafflify" "suspend" (func $suspend (param i32 i32) (result i32)))
-  (global $sp (mut i32) (i32.const 65536))
-  (global $tls (mut i32) (i32.const 0))
-  (global $memory_base i32 (i32.const 0))
-  (table 2 2 funcref)
-  (elem (i32.const 1) func $routine)
-  (export "_start" (func $_start))
-  (export "wasi_thread_start" (func $wasi_thread_start))
-  (start $init)
-  (func $init
-    block
-      block
-        block
-          i32.const 70000
-          i32.const 0
-          i32.const 1
-          i32.atomic.rmw.cmpxchg
-          br_table 0 1 2
-        end
-        i32.const 65536
-        i32.const 0
-        i32.const 4
-        memory.init $rodata
-        i32.const 65600
-        global.set $tls
-        i32.const 65600
-        i32.const 0
-        i32.const 8
-        memory.init $tdata
-        i32.const 65616
-        i32.const 0
-        i32.const 64
-        memory.fill
-        i32.const 70000
-        i32.const 2
-        i32.atomic.store
-        i32.const 70000
-        i32.const -1
-        memory.atomic.notify
-        drop
-        br 1
-      end
-      i32.const 70000
-      i32.const 1
-      i64.const -1
-      memory.atomic.wait32
-      drop
-    end
-    data.drop $rodata)
-  (func $fork (result i32)
-    i32.const 0
-    i32.const 0
-    call $suspend)
-  (func $routine (type $routine) (param i32) (result i32)
-    call $fork)
-  (func $copy_tls (param i32)
-    local.get 0
-    global.set $tls
-    local.get 0
-    i32.const 0
-    i32.const 8
-    memory.init $tdata)
-  (func $wasi_thread_start (param i32 i32)
-    local.get 1
-    i32.load
-    global.set $sp
-    local.get 1
-    i32.load offset=4
-    global.set $tls
-    local.get 1
-    i32.load offset=12
-    local.get 1
-    i32.load offset=8
-    call_indirect (type $routine)
-    drop)
-  (func $_start
-    i32.const 65680
-    i32.const 0
-    i32.const 1
-    i32.atomic.rmw.cmpxchg
-    if
-      unreachable
-    end
-    call $main
-    drop)
-  (func $main (result i32)
-    call $fork)
-  (data $rodata "abcd")
-  (data $tdata "\07\00\00\00\00\00\00\00"))
-"#;
+const OPTIMIZED: &str = include_str!("../../tests/fixtures/threaded.wat");
 
 fn module(wat: &str) -> Vec<u8> {
     wat::parse_str(wat).expect("fixture parses")
+}
+
+fn analyze(bytes: &[u8]) -> Result<Shape, ShapeError> {
+    let module = crate::module::scan_with_profile(
+        bytes,
+        crate::admit::Side::Input,
+        super::Profile::Threaded,
+    )?;
+    let leaf = module
+        .imports
+        .iter()
+        .position(|import| import.module == crate::abi::INTRINSIC_MODULE)
+        .map_or(u32::MAX, |i| i as u32);
+    let closure = super::Closure::compute(&module, leaf, crate::closure::Refinement::Canonical);
+    super::analyze(bytes, &module, &closure)
 }
 
 fn shape(wat: &str) -> Shape {
@@ -115,7 +37,14 @@ fn shape(wat: &str) -> Shape {
 }
 
 fn rejected(wat: &str) -> Reason {
-    analyze(&module(wat)).expect_err("rejected").reason
+    let input = module(wat);
+    let mut options = crate::ProcessOptions::default();
+    options.interrupt.profile = crate::interrupt::Profile::Supervised;
+    assert!(matches!(
+        crate::process(&input, &options),
+        Err(crate::ProcessError::Fork(_))
+    ));
+    analyze(&input).expect_err("rejected").reason
 }
 
 /// Replaces exactly one occurrence, so a mutation can't silently miss.
@@ -148,7 +77,7 @@ fn optimized_initializer_and_both_roots() {
     assert_eq!(shape.template, Some(template));
     assert_eq!(shape.dropped, [0]);
     // $copy_tls: pthread_create's copy of the template for a new thread.
-    assert_eq!(shape.template_copies, [4]);
+    assert_eq!(shape.template_copies, [5]);
     assert!(shape.main.reaches_leaf);
     assert_eq!(shape.main.sites.len(), 1);
     let thread = &shape.thread;
@@ -189,7 +118,7 @@ fn roots_without_a_leaf() {
     assert!(!shape.thread.root.reaches_leaf && shape.thread.root.sites.is_empty());
 }
 
-/// Analysis leaves admission alone: the image is still rejected by the existing rules.
+/// The ordinary profile still rejects the threaded image.
 #[test]
 fn admission_unchanged() {
     let analysis =
@@ -278,9 +207,9 @@ fn rejects_later_segment_changes() {
         "    call $fork)\n  (func $copy_tls",
         "    data.drop $rodata\n    call $fork)\n  (func $copy_tls",
     );
-    assert_eq!(rejected(&dropped), Reason::DropOutsideStart(3));
+    assert_eq!(rejected(&dropped), Reason::DropOutsideStart(4));
     let reinit = edit("    memory.init $tdata)", "    memory.init $rodata)");
-    assert_eq!(rejected(&reinit), Reason::InitOutsideStart(4));
+    assert_eq!(rejected(&reinit), Reason::InitOutsideStart(5));
 }
 
 #[test]
@@ -307,6 +236,48 @@ fn rejects_roots() {
     assert_eq!(rejected(&prefix), Reason::ThreadPrefix);
 }
 
+#[test]
+fn requires_supervision_and_one_typed_spawn() {
+    let spawn = r#"(import "wasi" "thread-spawn" (func (param i32) (result i32)))"#;
+    assert_eq!(rejected(&edit(spawn, "")), Reason::Spawn);
+    assert_eq!(rejected(&edit(spawn, &spawn.repeat(2))), Reason::Spawn);
+    assert_eq!(
+        rejected(&edit(spawn, &spawn.replace("param i32", "param i64"))),
+        Reason::Spawn
+    );
+    assert_eq!(
+        rejected(&edit(
+            "(start $init)",
+            "(start $init) (export \"again\" (func $init))"
+        )),
+        Reason::ReenteredStart
+    );
+    assert!(crate::process(&module(OPTIMIZED), &crate::ProcessOptions::default()).is_err());
+}
+
+#[test]
+fn ordinary_rules_still_apply_to_threaded_fork() {
+    let mut options = crate::ProcessOptions::default();
+    options.interrupt.profile = crate::interrupt::Profile::Supervised;
+    for wat in [
+        edit(
+            "(table 2 2 funcref)",
+            "(table (export \"mutable\") 2 2 funcref)",
+        ),
+        edit(
+            "    call $main",
+            "    i32.const 0 ref.null func table.set 0 call $main",
+        ),
+        edit(r#""env" "memory""#, r#""bad" "memory""#),
+        edit("    call $main", "    return_call $_start call $main"),
+    ] {
+        assert!(matches!(
+            crate::process(&module(&wat), &options),
+            Err(crate::ProcessError::Fork(_))
+        ));
+    }
+}
+
 /// Reads the fixture `tools/wafflify-threaded-fixture.ts` built in `WAFFLIFY_THREADED_FIXTURE`.
 fn fixture(name: &str) -> Vec<u8> {
     let directory = std::env::var_os("WAFFLIFY_THREADED_FIXTURE")
@@ -324,6 +295,12 @@ fn real_shape(name: &str) -> Shape {
             .iter()
             .any(|r| r.rule == Rule::SharedMemory)
     );
+    let mut options = crate::ProcessOptions::default();
+    options.interrupt.profile = crate::interrupt::Profile::Supervised;
+    let result = crate::process(&bytes, &options).unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(result.cutoff_breaches, 0);
+    assert!(result.interrupt.waits > 0);
+    assert!(result.fork.is_some());
     let shape = analyze(&bytes).unwrap_or_else(|error| panic!("{name}: {error:?}"));
     std::eprintln!("{name}: {shape:#?}");
     let template = shape.template.expect("a TLS template");

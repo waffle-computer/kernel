@@ -33,7 +33,6 @@ mod module;
 mod outline;
 mod process;
 pub mod runtime;
-#[cfg(test)]
 mod threaded;
 pub mod transform;
 

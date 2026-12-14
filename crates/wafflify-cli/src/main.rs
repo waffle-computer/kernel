@@ -487,6 +487,7 @@ fn abi_json() -> Value {
             "state": abi::STATE_EXPORT,
             "arena": abi::ARENA_EXPORT,
             "rewind": abi::REWIND_EXPORT,
+            "rewind_thread": abi::THREAD_REWIND_EXPORT,
             "abi_global": abi::ABI_GLOBAL_EXPORT,
         },
         "modes": modes,

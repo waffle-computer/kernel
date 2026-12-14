@@ -12,18 +12,18 @@
 //! - `_start` takes no arguments, and `wasi_thread_start(i32, i32)` begins with the stack and TLS
 //!   setup from libc's `wasi_thread_start.s`. Each root's sites are the calls that can reach the
 //!   suspend leaf, found by the existing closure.
-//!
-//! Nothing here is admission yet. It runs only in tests, against hand-written modules and the
-//! real SDK fixture that `tools/wafflify-threaded-fixture.ts` builds.
 
 mod initializer;
+#[cfg(test)]
 mod tests;
 
 use crate::abi;
-use crate::admit::Side;
-use crate::closure::{Closure, Refinement};
+use crate::admit::{Profile, Rule};
+use crate::closure::Closure;
 use crate::ir::func_type;
-use crate::module::{self, Module, ScanError};
+use crate::module::{Callee, Module, ScanError};
+use alloc::collections::BTreeSet;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use initializer::{Effect, Initializer, Op};
@@ -34,7 +34,7 @@ use wasmparser::{
 const PAGE_BYTES: u64 = 65_536;
 /// The guard is one aligned i32.
 const GUARD_BYTES: i64 = 4;
-pub(crate) const THREAD_ROOT_EXPORT: &str = "wasi_thread_start";
+use crate::abi::THREAD_ROOT_EXPORT;
 
 /// Why a module is not a threaded image a fork can copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +72,8 @@ pub(crate) enum Reason {
     RootSignature(&'static str),
     /// `wasi_thread_start` does not begin with the stack and TLS setup.
     ThreadPrefix,
+    Spawn,
+    ReenteredStart,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,10 +264,10 @@ fn body<'m, 'a>(module: &'m Module<'a>, function: u32) -> Option<&'m FunctionBod
         .map(|pending| &pending.body)
 }
 
-fn operators<'a>(body: &FunctionBody<'a>) -> Result<Vec<Op<'a>>, ShapeError> {
+fn operators<'a>(body: &FunctionBody<'a>, limit: usize) -> Result<Vec<Op<'a>>, ShapeError> {
     let mut reader = body.get_operators_reader()?;
     let mut ops = Vec::new();
-    while !reader.eof() {
+    while !reader.eof() && ops.len() < limit {
         let (op, offset) = reader.read_with_offset()?;
         ops.push(Op { op, offset });
     }
@@ -306,12 +308,16 @@ struct LayoutCheck<'s> {
     initial_bytes: i64,
     offset: u64,
     layout: Layout,
+    placed: BTreeSet<u32>,
 }
 
 impl LayoutCheck<'_> {
     /// A range inside the initial memory, as (address, len).
     fn range(&self, address: i64, len: i64) -> Option<(u32, u32)> {
-        let inside = address >= 0 && len >= 0 && address + len <= self.initial_bytes;
+        let inside = address >= 0
+            && len >= 0
+            && len <= self.initial_bytes
+            && address <= self.initial_bytes - len;
         inside.then_some((address as u32, len as u32))
     }
 
@@ -327,11 +333,7 @@ impl LayoutCheck<'_> {
         };
         let whole = self.segments.get(segment as usize).map(|data| data.len);
         let range = self.range(dest, len);
-        let fresh = self
-            .layout
-            .placements
-            .iter()
-            .all(|placed| placed.segment != segment);
+        let fresh = self.placed.insert(segment);
         match range {
             Some((address, len)) if whole == Some(len) && fresh => {
                 let placement = Placement {
@@ -553,7 +555,10 @@ fn thread_root(
         &[ValType::I32; 2],
     )?;
     let body = body(module, root.function);
-    let ops = body.map(operators).transpose()?.unwrap_or_default();
+    let ops = body
+        .map(|body| operators(body, 7))
+        .transpose()?
+        .unwrap_or_default();
     let prefix = thread_prefix(&ops, sections);
     let base_matches = |tls: u32| template.is_none_or(|template| template.base == tls);
     let Some((stack_pointer, tls_base, prefix_end)) = prefix.filter(|p| base_matches(p.1)) else {
@@ -568,32 +573,72 @@ fn thread_root(
     })
 }
 
-fn leaf(module: &Module<'_>) -> u32 {
-    let suspend = module.imports.iter().position(|import| {
-        import.module == abi::INTRINSIC_MODULE && import.name == abi::SUSPEND_IMPORT
-    });
-    suspend.map_or(u32::MAX, |index| index as u32)
+/// Admission and emission share the canonical closure. A Start function must have
+/// no other entry: calling it later could change the dropped segment state.
+pub(crate) fn admit(
+    bytes: &[u8],
+    module: &mut Module<'_>,
+    closure: &Closure,
+    profile: Profile,
+) -> Option<Shape> {
+    if profile != Profile::Threaded || !module.admission.is_admitted() {
+        return None;
+    }
+    match analyze(bytes, module, closure) {
+        Ok(shape) => Some(shape),
+        Err(error) => {
+            module.admission.reject(
+                Rule::Threads,
+                format!("threaded fork: {:?}", error.reason),
+                None,
+                error.offset,
+            );
+            None
+        }
+    }
 }
 
-/// Reads a threaded image's shape, or names the first rule it breaks.
-pub(crate) fn analyze(bytes: &[u8]) -> Result<Shape, ShapeError> {
-    let module = module::scan(bytes, Side::Input)?;
+fn analyze(bytes: &[u8], module: &Module<'_>, closure: &Closure) -> Result<Shape, ShapeError> {
+    let mut spawns = module.imports.iter().enumerate().filter(|(_, import)| {
+        import.module == crate::module::WASI_THREADS_MODULE
+            && import.name == crate::module::WASI_THREAD_SPAWN
+    });
+    let spawn = spawns
+        .next()
+        .and_then(|(index, _)| signature(module, index as u32));
+    if spawn != Some((&[ValType::I32], &[ValType::I32])) || spawns.next().is_some() {
+        return Err(error(Reason::Spawn, 0));
+    }
     let sections = Sections::read(bytes)?;
     let (initial_pages, maximum_pages) = shared_memory(&sections)?;
     if let Some(active) = sections.segments.iter().find(|segment| !segment.passive) {
         return Err(error(Reason::ActiveData, active.offset));
     }
     let (start, start_offset) = sections.start.ok_or_else(|| error(Reason::Start, 0))?;
-    let body = body(&module, start);
-    let body = body.filter(|_| signature(&module, start) == Some((&[], &[])));
+    if module.referenced.binary_search(&start).is_ok()
+        || module
+            .calls
+            .iter()
+            .flatten()
+            .any(|call| call.callee == Callee::Direct(start))
+    {
+        return Err(error(Reason::ReenteredStart, start_offset));
+    }
+    let body = body(module, start);
+    let body = body.filter(|_| signature(module, start) == Some((&[], &[])));
     let body = body.ok_or_else(|| error(Reason::Start, start_offset))?;
-    let initializer = initializer::match_initializer(&operators(body)?, &sections.constants)?;
+    if body.range().end - body.range().start > u64::from(crate::OPTIMIZING_TIER_MAX_BODY_BYTES) {
+        return Err(error(Reason::Initializer, start_offset));
+    }
+    let initializer =
+        initializer::match_initializer(&operators(body, usize::MAX)?, &sections.constants)?;
     let initial_bytes = (initial_pages * PAGE_BYTES) as i64;
     let check = LayoutCheck {
         segments: &sections.segments,
         sections: &sections,
         initial_bytes,
         offset: body.range().start,
+        placed: BTreeSet::new(),
         layout: Layout {
             placements: Vec::new(),
             fills: Vec::new(),
@@ -602,10 +647,10 @@ pub(crate) fn analyze(bytes: &[u8]) -> Result<Shape, ShapeError> {
     };
     let offset = check.offset;
     let layout = check.check(&initializer)?;
-    let unplaced = (0..sections.segments.len() as u32)
-        .find(|&segment| layout.placements.iter().all(|p| p.segment != segment));
-    if let Some(segment) = unplaced {
-        return Err(error(Reason::Segment(segment), offset));
+    if layout.placements.len() != sections.segments.len() {
+        let placed: BTreeSet<_> = layout.placements.iter().map(|p| p.segment).collect();
+        let missing = (0..sections.segments.len() as u32).find(|s| !placed.contains(s));
+        return Err(error(Reason::Segment(missing.unwrap_or_default()), offset));
     }
     let guard = check_ranges(&layout, initializer.guard, initial_bytes, offset)?;
     let dropped = check_drops(
@@ -615,10 +660,9 @@ pub(crate) fn analyze(bytes: &[u8]) -> Result<Shape, ShapeError> {
         offset,
     )?;
     let kept = layout.template.map(|template| template.placement.segment);
-    let template_copies = template_copies(&module, start, kept)?;
-    let closure = Closure::compute(&module, leaf(&module), Refinement::Canonical);
-    let main = root(&module, module.root, &closure, abi::ROOT_EXPORT, &[])?;
-    let thread = thread_root(&module, &sections, &closure, layout.template)?;
+    let template_copies = template_copies(module, start, kept)?;
+    let main = root(module, module.root, closure, abi::ROOT_EXPORT, &[])?;
+    let thread = thread_root(module, &sections, closure, layout.template)?;
     Ok(Shape {
         initial_pages,
         maximum_pages,

@@ -142,6 +142,8 @@ pub struct PassFunctions {
     pub pop: u32,
     /// The first layout helper: helpers come in pairs, save then restore.
     pub layouts: u32,
+    /// The optional thread wrapper, immediately followed by its rewind adapter.
+    pub thread: Option<u32>,
 }
 
 /// Each layout has a save helper and then a restore helper.
@@ -159,6 +161,7 @@ pub const FUNCTION_NAMES: [&str; 7] = [
 ];
 /// Names of the shared record helpers, which follow those functions with `record_helpers`.
 pub const RECORD_HELPER_NAMES: [&str; 2] = ["__wafflify_push", "__wafflify_pop"];
+const THREAD_NAMES: [&str; 2] = ["__wafflify_thread_root", abi::THREAD_REWIND_EXPORT];
 const ALWAYS: u32 = FUNCTION_NAMES.len() as u32;
 
 /// Every name the pass gives its functions starts with this.
@@ -195,7 +198,14 @@ impl PassFunctions {
             push: functions + ALWAYS,
             pop: functions + ALWAYS + 1,
             layouts: functions + ALWAYS + record,
+            thread: None,
         }
+    }
+
+    pub fn with_thread(mut self) -> Self {
+        self.thread = Some(self.layouts);
+        self.layouts += THREAD_NAMES.len() as u32;
+        self
     }
 
     /// Layout `layout`'s save helper; its restore helper follows. With the layout count, the
@@ -211,7 +221,8 @@ impl PassFunctions {
         } else {
             &[]
         };
-        (self.leaf..).zip(FUNCTION_NAMES.iter().chain(record).copied())
+        let thread = self.thread.map_or(&[][..], |_| &THREAD_NAMES[..]);
+        (self.leaf..).zip(FUNCTION_NAMES.iter().chain(record).chain(thread).copied())
     }
 }
 
@@ -771,7 +782,7 @@ pub fn leaf(shared: &Shared) -> Function {
     function(0, code)
 }
 
-/// The `_start` wrapper. In REWIND it pops the globals image and restores the globals first.
+/// The wrapper for either WASI root. In REWIND it pops the globals image and restores the globals first.
 /// It marks the instance started and calls the root: in REWIND its rewind copy, given as (index,
 /// type), and otherwise `original`. A root outside the closure has no copy and is never rewound
 /// into. Afterwards:
@@ -846,6 +857,11 @@ pub fn root(
             Instruction::Else,
         ]);
     }
+    // Never fall through to ordinary setup when this root has no saved route.
+    if copy.is_none() && shared.functions.thread.is_some() {
+        mode_is(&mut code, g, Mode::Rewind, true);
+        trap_if(&mut code);
+    }
     code.push(Instruction::Call(original));
     if copy.is_some() {
         code.push(Instruction::End);
@@ -914,6 +930,21 @@ pub fn root(
         code.push(zero(*ty)?);
     }
     Ok(function(1, code))
+}
+
+/// Enter through the same wrapper with the launch arguments. Its copy routes to
+/// the saved call before any instructions in the stack/TLS prefix can execute.
+pub fn rewind_thread(shared: &Shared, thread: u32) -> Function {
+    function(
+        0,
+        vec![
+            Instruction::LocalGet(0),
+            Instruction::Call(shared.functions.rewind),
+            Instruction::LocalGet(1),
+            Instruction::LocalGet(2),
+            Instruction::Call(thread),
+        ],
+    )
 }
 
 /// `__wafflify_rewind(arena)`: checks the header and that a rewind is legal here (the parent in

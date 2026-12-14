@@ -144,13 +144,8 @@ fn features() -> WasmFeatures {
 
 const ENV_MODULE: &str = "env";
 const MEMORY_NAME: &str = "memory";
-const WASI_THREADS_MODULE: &str = "wasi";
-const WASI_THREAD_SPAWN: &str = "thread-spawn";
-const WASI_THREAD_START: &str = "wasi_thread_start";
-
-pub fn scan(bytes: &[u8], side: Side) -> Result<Module<'_>, ScanError> {
-    scan_with_profile(bytes, side, Profile::Ordinary)
-}
+pub(crate) const WASI_THREADS_MODULE: &str = "wasi";
+pub(crate) const WASI_THREAD_SPAWN: &str = "thread-spawn";
 
 pub fn scan_with_profile(
     bytes: &[u8],
@@ -291,7 +286,7 @@ impl<'a> Scanner<'a> {
             Payload::GlobalSection(reader) => self.global_section(reader),
             Payload::ExportSection(reader) => self.export_section(reader),
             Payload::StartSection { range, .. } => {
-                if self.profile == Profile::SharedNonThreaded {
+                if self.profile != Profile::Ordinary {
                     self.start_section = Some(range.start);
                 } else {
                     self.reject(
@@ -386,6 +381,18 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for import in reader.into_imports_with_offsets() {
             let (offset, import) = import?;
+            if self.profile == Profile::Threaded
+                && !matches!(import.ty, TypeRef::Func(_) | TypeRef::Memory(_))
+            {
+                self.reject(
+                    Rule::Threads,
+                    format!(
+                        "unsupported threaded import {}.{}",
+                        import.module, import.name
+                    ),
+                    offset,
+                );
+            }
             match import.ty {
                 TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) => {
                     if self.profile == Profile::SharedNonThreaded
@@ -528,7 +535,7 @@ impl<'a> Scanner<'a> {
         if memory.memory64 {
             self.reject(Rule::Memory64, String::from("64-bit memory"), offset);
         }
-        if self.profile == Profile::SharedNonThreaded {
+        if self.profile != Profile::Ordinary {
             let valid_shared_import = memory.shared
                 && memory.maximum.is_some()
                 && imported == Some((ENV_MODULE, MEMORY_NAME));
@@ -609,7 +616,7 @@ impl<'a> Scanner<'a> {
             }
             if self.profile == Profile::SharedNonThreaded
                 && export.kind == ExternalKind::Func
-                && export.name == WASI_THREAD_START
+                && export.name == abi::THREAD_ROOT_EXPORT
             {
                 self.reject(
                     Rule::Threads,
@@ -710,8 +717,7 @@ impl<'a> Scanner<'a> {
     fn data_section(&mut self, reader: wasmparser::DataSectionReader<'a>) -> Result<(), ScanError> {
         for data in reader {
             let data = data?;
-            if matches!(data.kind, DataKind::Passive) && self.profile != Profile::SharedNonThreaded
-            {
+            if matches!(data.kind, DataKind::Passive) && self.profile == Profile::Ordinary {
                 self.reject(
                     Rule::PassiveData,
                     String::from("passive data segment"),
@@ -736,7 +742,7 @@ impl<'a> Scanner<'a> {
 
     /// What the pass needs from a module it will rewrite: one that imports `wafflify.suspend`.
     fn pass_requirements(&mut self) {
-        if self.profile == Profile::SharedNonThreaded && self.memories == 0 {
+        if self.profile != Profile::Ordinary && self.memories == 0 {
             self.reject(
                 Rule::SharedMemory,
                 String::from(
@@ -748,7 +754,10 @@ impl<'a> Scanner<'a> {
         let Some((suspend, offset)) = self.suspend else {
             return;
         };
-        if let Some(start_offset) = self.start_section {
+        if let Some(start_offset) = self
+            .start_section
+            .filter(|_| self.profile != Profile::Threaded)
+        {
             self.reject(
                 Rule::StartSection,
                 String::from("start section"),
