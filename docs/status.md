@@ -26,7 +26,7 @@ An older binary that imports `runtime_proc.cwd` cannot run against this checkout
 | [Sockets](unix-sockets.md) | Pathname and abstract Unix streams, `SCM_RIGHTS` for files and pipe ends, `SO_PEERCRED` and host listeners. |
 | [Network](network.md) | Virtual IPv4 and IPv6, TCP, UDP, DNS forwarding and optional relay egress. [Previews](preview.md) route to guest servers. |
 | [Embedding](concepts.md) | Scoped `RuntimeView` ports, [Node 26](getting-started.md#run-on-node) worker factories and Linux host directory mounts. |
-| [Display](host-abi.md#webgpu-presentation) | WebGL2 shared-pixel presentation and WebGPU command replay. The static Wayland SDK builds clients. A desktop compositor belongs to the OS. |
+| [Display](host-abi.md#webgpu-presentation) | WebGL2 or Canvas 2D shared-pixel presentation and WebGPU command replay. The static Wayland SDK builds clients. A desktop compositor belongs to the OS. |
 | [Guest tools](programs.md) | C, [C++20](cpp.md), Rust targets, upstream Git 2.56.0 via `git-wasi` and CPython 3.15.2 with an archived standard library. |
 
 ## Host coverage

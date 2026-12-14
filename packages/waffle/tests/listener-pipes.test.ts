@@ -8,6 +8,13 @@ import { Errno } from "../vfs/errno.js"
 import { createTransferPipe } from "../vfs/worker/host/service-pipes.js"
 import type { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 
+// The page ledger also tracks disposed runtimes until their buffers are collected.
+// Pipe charges stay live until the relay releases them, even while I/O is blocked.
+function activeReservedBytes(runtime: Runtime) {
+  const { reservedBytes, awaitingReleaseBytes } = runtime.sharedMemory.snapshot()
+  return reservedBytes - awaitingReleaseBytes
+}
+
 async function refused(result: Promise<unknown>, errno: number) {
   expect(await result.catch((error) => error)).toMatchObject({ errno })
 }
@@ -31,10 +38,9 @@ test("listener pipe transfers are bounded, directional and scoped, with independ
   try {
     const listener = await bind(runtime)
     const peer = await bind(runtime, "peer")
-    const reserved = () => runtime.sharedMemory.snapshot().reservedBytes
-    const baseline = reserved()
+    const baseline = activeReservedBytes(runtime)
     const { read, write } = await listener.createPipe()
-    expect(reserved()).toBeGreaterThan(baseline)
+    expect(activeReservedBytes(runtime)).toBeGreaterThan(baseline)
     await refused(peer.readPipe(read, 1), EBADF)
     await refused(listener.retainReadFileHandle(read), EINVAL)
     await refused(listener.readPipe(write, 1), EACCES)
@@ -49,7 +55,7 @@ test("listener pipe transfers are bounded, directional and scoped, with independ
     expect(await listener.readPipe(read, 1)).toHaveLength(0)
     await listener.release(read)
     await refused(listener.retainReadFileHandle(read), EBADF)
-    expect(reserved()).toBe(baseline)
+    expect(activeReservedBytes(runtime)).toBe(baseline)
     await listener.close()
     await peer.close()
   } finally {
@@ -193,14 +199,15 @@ test("closing both ends of a blocked pipe cancels I/O cleanly and releases reser
   const runtime = createRuntime()
   try {
     const listener = await bind(runtime)
-    const baseline = runtime.sharedMemory.snapshot().reservedBytes
+    const baseline = activeReservedBytes(runtime)
     const { read, write } = await listener.createPipe()
+    expect(activeReservedBytes(runtime)).toBeGreaterThan(baseline)
     const pending = refused(listener.readPipe(read, 1), ECANCELED)
     // Round trip proves the read reached the worker before releasing both ends.
     await refused(listener.readPipe(write, 1), EACCES)
     await Promise.all([listener.release(read), listener.release(write)])
     await pending
-    expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baseline)
+    expect(activeReservedBytes(runtime)).toBe(baseline)
     await listener.close()
   } finally {
     await runtime.dispose()

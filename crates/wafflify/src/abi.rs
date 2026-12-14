@@ -38,10 +38,20 @@ pub const STATE_EXPORT: &str = "__wafflify_state";
 pub const ARENA_EXPORT: &str = "__wafflify_arena";
 /// `__wafflify_rewind(i32 arena)`: starts a rewind from a captured arena.
 pub const REWIND_EXPORT: &str = "__wafflify_rewind";
+/// The WASI secondary entry and its combined rewind-and-enter adapter.
+pub const THREAD_ROOT_EXPORT: &str = "wasi_thread_start";
+/// `__wafflify_rewind_thread(arena, tid, start_arg)` resumes the saved thread root.
+pub const THREAD_REWIND_EXPORT: &str = "__wafflify_rewind_thread";
 /// Exported immutable i32 global holding [`ABI_REVISION`].
 pub const ABI_GLOBAL_EXPORT: &str = "__wafflify_abi";
 /// Every export the pass adds. An input that already exports one of these names is rejected.
-pub const PASS_EXPORTS: [&str; 4] = [STATE_EXPORT, ARENA_EXPORT, REWIND_EXPORT, ABI_GLOBAL_EXPORT];
+pub const PASS_EXPORTS: [&str; 5] = [
+    THREAD_REWIND_EXPORT,
+    STATE_EXPORT,
+    ARENA_EXPORT,
+    REWIND_EXPORT,
+    ABI_GLOBAL_EXPORT,
+];
 
 /// The pass's mode, held in a private global and read through `__wafflify_state`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

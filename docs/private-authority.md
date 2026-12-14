@@ -211,7 +211,7 @@ through physical process cleanup and follows the existing conservative ledger li
 collection access and waits use the existing reviewed intrinsic captures. No payload exception
 is added for GPU control buffers.
 
-The display owner runs only on the page. Display surface ownership, the shared WebGL2 software
+The display owner runs only on the page. Display surface ownership, the shared software
 presenter, and lazy-loaded GPU replay (service, scheduler, replay, object table, completion
 owner, descriptor lowering and native presenters) run only in the dedicated responsive display
 service Worker. Guest bundle-graph tests reject paths to those implementations, including dynamic paths.

@@ -1,9 +1,17 @@
-import { IMAGE_INACTIVE, ParkLaneWord, parkLaneUserTicks } from "../../core/control/park-lane.js"
+import {
+  IMAGE_INACTIVE,
+  ParkLaneWord,
+  parkLaneUserTicks,
+  parkLaneStopAck,
+} from "../../core/control/park-lane.js"
+import { epochAdmits } from "../../proc/directory/arbiter.js"
+import { WorkerCopyFence } from "./copy-fence.js"
 import { clockTicks, MAX_USER_TICKS } from "../../core/control/clock-ticks.js"
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
 import type { GroupMember, GroupMemberHooks } from "../../group/member.js"
 import {
   controlLoad,
+  isOwnerFaulted,
   controlStore,
   controlWait,
   OWNER_DOORBELL_KICK_ARMED,
@@ -17,13 +25,19 @@ import {
   atomicsNotify,
   atomicsWait,
   observeWorkerParks,
+  observeWorkerWrites,
   Int32ArrayConstructor,
   postCoalescedPortKick,
 } from "../../proc/intrinsics.ts"
 import { JOB_STOP_ACK_FUTEX, jobStopToken } from "../../proc/signals.js"
 import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { fsErrno, type VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
-import type { RuntimeWorkerRequest, WorkerBindingsContext, WorkerExecutor } from "../worker.js"
+import type {
+  RuntimeWorkerRequest,
+  RuntimeWorkerState,
+  WorkerBindingsContext,
+  WorkerExecutor,
+} from "../worker.js"
 
 interface JobStopState {
   jobStop?: ControlCells
@@ -40,11 +54,55 @@ export interface JobStopController {
     parkWord?: Int32Array,
   ): void
   clear(): void
+  acknowledgeDrain(): void
   isStopped(): boolean
   parkWhileStopped(): void
   /** Publishes futex sentinel and rechecks stop; returns false if a stop raced entry. */
   onFutexWaitEnter(): boolean
   onFutexWaitExit(): void
+}
+
+/** Bind both private pause reasons before a granted bootstrap can instantiate. */
+export function bindImageParks(
+  request: RuntimeWorkerRequest,
+  row: RuntimeWorkerState,
+  stop: JobStopController,
+  park: Int32Array | undefined,
+  checkFatal: () => void,
+  unwindRetired: () => never,
+): void {
+  const { processOwner: owner, parkLane, copyControl } = request
+  stop.bind(
+    row.signals.jobStop,
+    parkLane && owner ? parkLaneStopAck(parkLane) : row.signals.jobStopAck,
+    row.wake,
+    park,
+  )
+  const generation = request.runtimeProcess?.generation
+  if (!copyControl || !park || !owner || generation === undefined) return
+  const bell = new Int32ArrayConstructor(owner.doorbell)
+  const check = () => {
+    checkFatal()
+    if (
+      isOwnerFaulted(owner.fault) ||
+      !epochAdmits(row.signals.arbiter, row.imageAdmission, generation)
+    )
+      unwindRetired()
+  }
+  const resume = () => {
+    check()
+    stop.parkWhileStopped()
+    check()
+  }
+  observeWorkerWrites(
+    new WorkerCopyFence(
+      copyControl,
+      park,
+      () => ringDoorbell(bell, owner.kick),
+      resume,
+      stop.acknowledgeDrain,
+    ),
+  )
 }
 
 function ringDoorbell(doorbell: Int32Array | undefined, kickPort: MessagePort | undefined): void {
@@ -168,6 +226,14 @@ export function createJobStopController(
       state.directoryWake = undefined
       state.parkWord = undefined
     },
+    // A VFS frame pump can be waiting indefinitely for input. It may drain
+    // host bytes while stopped, but must pass parkWhileStopped before scatter.
+    acknowledgeDrain() {
+      if (!canAcknowledgeStop() || !state.jobStop || !state.jobStopAck) return
+      const word = controlLoad(state.jobStop, 0)
+      if (word !== 0) ackStopToken(state.jobStopAck, jobStopToken(word), doorbell, kickPort)
+      else controlStore(state.jobStopAck, 0, 0)
+    },
     isStopped() {
       return (
         canAcknowledgeStop() && state.jobStop !== undefined && controlLoad(state.jobStop, 0) !== 0
@@ -180,6 +246,9 @@ export function createJobStopController(
         parkOneStopCycle(state.jobStop, state.jobStopAck, waitWord, doorbell, kickPort, checkFatal)
         checkFatal()
       }
+      // Continue may have arrived after the last drain acknowledgement, before
+      // this call entered the loop. The native futex owns its negative sentinel.
+      if (controlLoad(state.jobStopAck, 0) > 0) controlStore(state.jobStopAck, 0, 0)
     },
     onFutexWaitEnter() {
       if (!state.jobStop || !state.jobStopAck) return true

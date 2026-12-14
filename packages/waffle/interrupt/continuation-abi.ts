@@ -18,6 +18,7 @@ export const ContinuationAbi = Object.freeze({
     state: "__wafflify_state",
     arena: "__wafflify_arena",
     rewind: "__wafflify_rewind",
+    rewind_thread: "__wafflify_rewind_thread",
     abi_global: "__wafflify_abi",
   } as const),
   modes: Object.freeze({ NORMAL: 0, CAPTURE: 1, REWIND: 2, CAPTURED: 3, FAILED: 4 } as const),

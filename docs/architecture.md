@@ -57,7 +57,7 @@ Keep the page's service objects out of guest callbacks. See
   [Unix sockets](unix-sockets.md) stay local. [Preview](preview.md) routes
   browser requests to a virtual listener.
 - `runtime.display()` starts the display service. A surface can present shared
-  pixels through WebGL2. The WebGPU bridge uses per-surface credit and tickets
+  pixels through WebGL2 or Canvas 2D. The WebGPU bridge uses per-surface credit and tickets
   to control outstanding presents. [Presentation](host-abi.md#webgpu-presentation)
   describes the guest protocol.
 - [Memory groups](memory-groups.md) share one linear memory across participating

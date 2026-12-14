@@ -6,6 +6,7 @@ import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
 import { Wasi } from "../core/wasi.ts"
 import { rewriteInterrupts } from "../interrupt/rewriter.ts"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.ts"
+import { installSharedControlAllocator } from "../memory/control.ts"
 import { SharedMemoryLedger } from "../memory/reservations.ts"
 import {
   ArbiterState,
@@ -38,6 +39,7 @@ import { reserveOwnerChild } from "./owner-harness.ts"
 import { PipePublicationRegistry } from "../proc/pipe/registry.ts"
 import {
   awaitStartPermit,
+  COPY_CONTROL_BYTES,
   PARK_LANE_BYTES,
   readWaitRegistration,
   ParkLaneWord,
@@ -946,10 +948,33 @@ describe("thread attachment lifecycle", () => {
     let unbound = 0
     const epoch = new ThreadAttachmentEpoch(
       1,
-      [parkAttachment(hold, () => () => unbound++), fakeProvider("fs", { refuse: true }).provider],
+      [
+        parkAttachment(
+          hold,
+          () => {
+            expect(hold.copyControl).not.toBe(hold.sab)
+            expect(hold.copyControl?.byteLength).toBe(COPY_CONTROL_BYTES)
+            expect(reservations.snapshot().reservedBytes).toBe(
+              baseline + PARK_LANE_BYTES + COPY_CONTROL_BYTES,
+            )
+            return () => unbound++
+          },
+          true,
+        ),
+        fakeProvider("fs", { refuse: true }).provider,
+      ],
       () => {},
     )
-    expect(() => epoch.attach({ tid: MAIN_THREAD_ID })).toThrow("fs refused")
+    // Cross-Worker controls belong to the park's page ledger even with a different
+    // realm allocator installed (as in an embedded process broker).
+    const restore = installSharedControlAllocator(() => {
+      throw new Error("park attachment used the realm allocator")
+    })
+    try {
+      expect(() => epoch.attach({ tid: MAIN_THREAD_ID })).toThrow("fs refused")
+    } finally {
+      restore()
+    }
     expect(unbound).toBe(1)
     expect(hold.isReleased).toBe(true)
     expect(reservations.snapshot().reservedBytes).toBe(baseline)

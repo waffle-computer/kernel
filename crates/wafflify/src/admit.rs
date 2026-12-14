@@ -149,7 +149,7 @@ impl fmt::Display for Rejection {
     }
 }
 
-/// Admission profile: ordinary unshared modules or non-threaded shared-memory modules.
+/// Admission profile for the module scan and closure analysis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Profile {
     /// Ordinary guest module with private memory and no passive data or atomics.
@@ -159,6 +159,8 @@ pub enum Profile {
     /// passive data segments and linear-memory atomics, with no `wasi.thread-spawn` or
     /// `wasi_thread_start`.
     SharedNonThreaded,
+    /// A supervised fork image with the guarded initializer and both WASI roots.
+    Threaded,
 }
 
 /// Which side of the pass a module is on. The intrinsic rules differ.
@@ -308,7 +310,7 @@ pub fn classify_with_profile(op: &Operator<'_>, profile: Profile) -> OperatorCla
         | Proposal::reference_types
         | Proposal::simd
         | Proposal::exceptions => return OperatorClass::Admitted,
-        Proposal::threads if profile == Profile::SharedNonThreaded => {
+        Proposal::threads if profile != Profile::Ordinary => {
             return OperatorClass::Admitted;
         }
         Proposal::legacy_exceptions => Rule::LegacyExceptions,

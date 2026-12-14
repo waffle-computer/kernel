@@ -1,9 +1,11 @@
+import { workerWrites } from "../proc/intrinsics/core.js"
 import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
   WasmForkImport,
   WasmImportModule,
   WasmJsKind,
+  WasmWaitImport,
 } from "../memory/wasm-format.js"
 import { isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
@@ -608,9 +610,16 @@ export class Wasi {
       return resolved
     }
     const fn = resolved as (...args: unknown[]) => unknown
+    // Supervised waits own their resume gate. Their terminal sentinel must reach
+    // the Wasm trap instruction without another, guest-catchable host callback.
+    const supervisedWait =
+      imp.module === WasmImportModule.RuntimeProc &&
+      (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
     return (...args: unknown[]) => {
       guard(imp.name)
-      return fn(...args)
+      const result = fn(...args)
+      if (!supervisedWait) workerWrites?.checkpoint()
+      return result
     }
   }
 
@@ -632,6 +641,7 @@ export class Wasi {
         return EIO
       } finally {
         this.inImport = outer
+        workerWrites?.checkpoint()
       }
     }
     return (...args: never[]) => {
@@ -754,6 +764,7 @@ export class Wasi {
         if (result === -EINTR && this.interruptPending()) {
           throw new RestartError(RestartClass.SYS)
         }
+        workerWrites?.checkpoint()
         return wasiWriteResult(this.state, result, outPtr)
       },
       () => EINTR,
@@ -796,6 +807,7 @@ export class Wasi {
         if (typeof chunks === "number") return chunks
         const result = op(chunks)
         if (result < 0) return -result
+        workerWrites?.checkpoint()
         if (flagsOut !== undefined) this.view().setUint16(flagsOut >>> 0, roflags(), true)
         return wasiWriteResult(this.state, result, out >>> 0)
       },

@@ -16,6 +16,7 @@ async function buildDisplayShmRoutes(): Promise<SplitBundle> {
     entrypoints: [
       fileURLToPath(new URL("./fixtures/display/shm-browser-page.ts", import.meta.url)),
       fileURLToPath(new URL("../browser/display/service-worker.ts", import.meta.url)),
+      fileURLToPath(new URL("../browser/fs-worker.ts", import.meta.url)),
       fileURLToPath(new URL("./fixtures/display/shm-tight-worker.ts", import.meta.url)),
     ],
     target: "browser",
@@ -87,6 +88,8 @@ async function runEngine(
       throw new Error(`${engine} fetched GPU replay modules on SHM path: ${gpuInputs.join(", ")}`)
     if (errors.length > 0) throw new Error(`${engine} page errors: ${errors.join("; ")}`)
     return { engine, result, requestedPaths: Array.from(new Set(requestedPaths)), gpuInputs }
+  } catch (error) {
+    throw new Error(`${engine} display SHM test failed`, { cause: error })
   } finally {
     await context.close()
     await runner.closeBrowser(browser)

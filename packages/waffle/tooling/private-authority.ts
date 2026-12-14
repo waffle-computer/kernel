@@ -41,7 +41,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Dedicated display service coordinator, never a guest implementation.",
   "browser/display/surfaces.ts":
     "Dedicated display-owned visible canvases, SHM staging and frame clock.",
-  "browser/display/shm-presenter.ts": "Dedicated display-worker shared WebGL2 SHM presenter.",
+  "browser/display/shm-presenter.ts": "Dedicated display-worker SHM presenter.",
   "browser/gpu/service.ts": "Dedicated GPU service loaded lazily by the display worker.",
   "browser/gpu/surfaces.ts": "Dedicated GPU bindings, private WebGPU canvases and frame textures.",
   "browser/gpu/scheduler.ts": "Dedicated resumable service scheduler.",
@@ -104,6 +104,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker logical job-control stop/continue state; guests never import it.",
   "proc/owner/threads.ts":
     "Process-owner Worker thread membership and start permits; guests never import it.",
+  "proc/owner/continuation/thread-copy.ts":
+    "The process owner borrows private image controls while copying a threaded epoch.",
   "proc/owner/thread-spawns.ts":
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
   "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",
@@ -200,6 +202,7 @@ export const enforcedModules = [
   "browser/worker/contracts.ts",
   "browser/worker/completion.ts",
   "browser/worker/job-stop.ts",
+  "browser/worker/copy-fence.ts",
   "browser/worker/process-bindings.ts",
   "browser/worker/preview1.ts",
   "browser/worker/memory.ts",

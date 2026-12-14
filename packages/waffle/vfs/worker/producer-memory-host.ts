@@ -1,3 +1,4 @@
+import { CopyWord, ProducerState } from "../../core/control/park-lane.js"
 import type { SharedGuestBacking, SharedGuestMapper } from "../../memory/shared-guest.js"
 import type { ContextKey } from "../types.js"
 import type { ProducerMemoryAttachment } from "../shared/mappings.js"
@@ -5,6 +6,7 @@ import type { ProducerMemoryAttachment } from "../shared/mappings.js"
 interface RegisteredProducer {
   readonly memory: WebAssembly.Memory
   readonly backing: SharedGuestBacking
+  readonly copy?: Int32Array
   activeMapper: SharedGuestMapper | undefined
   activeAttachSeq: number
 }
@@ -46,10 +48,16 @@ export class ProducerMemoryRegistry {
     }
   }
 
-  register(contextKey: ContextKey, memory: WebAssembly.Memory, backing: SharedGuestBacking): void {
+  register(
+    contextKey: ContextKey,
+    memory: WebAssembly.Memory,
+    backing: SharedGuestBacking,
+    copyControl?: SharedArrayBuffer,
+  ): void {
     this.registered.set(contextKey, {
       memory,
       backing,
+      copy: copyControl ? new Int32Array(copyControl) : undefined,
       activeMapper: undefined,
       activeAttachSeq: 0,
     })
@@ -74,11 +82,21 @@ export class ProducerMemoryRegistry {
     if (entry.activeMapper) {
       return { memory: entry.memory, attachSeq: entry.activeAttachSeq }
     }
+    // Acquire before transfer, including the interval before the first extent is
+    // installed. A stale detach must never reopen a later attachment's admission.
+    const { copy } = entry
+    if (
+      copy &&
+      Atomics.compareExchange(copy, CopyWord.PRODUCER, ProducerState.FREE, ProducerState.MAPPED) !==
+        ProducerState.FREE
+    )
+      return undefined
     let mapper: SharedGuestMapper
     try {
       mapper = entry.backing.mapper("waffle-fs")
       mapper.transfer()
     } catch {
+      if (copy) Atomics.store(copy, CopyWord.PRODUCER, ProducerState.FREE)
       return undefined
     }
     const attachSeq = this.nextAttachSeq++
@@ -95,6 +113,7 @@ export class ProducerMemoryRegistry {
     entry.activeMapper = undefined
     entry.activeAttachSeq = 0
     mapper.detached()
+    if (entry.copy) Atomics.store(entry.copy, CopyWord.PRODUCER, ProducerState.FREE)
   }
 
   /**
@@ -110,6 +129,7 @@ export class ProducerMemoryRegistry {
     entry.activeMapper = undefined
     entry.activeAttachSeq = 0
     mapper.detached()
+    if (entry.copy) Atomics.store(entry.copy, CopyWord.PRODUCER, ProducerState.FREE)
   }
 
   /** Record a failed/unproven detach so the backing stays charged as `Debt`. */

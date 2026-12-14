@@ -63,7 +63,7 @@ for (const entry of ["browser/worker.ts", "browser/gpu/guest.ts", "browser/displ
     ).toEqual([])
     expect(
       Object.keys(result.metafile.inputs).filter((path) =>
-        /browser\/(?:display\/(?:owner|eligibility|gpu-bindings|graphics-session|revision-latch|service-readers|launch-retention|service|service-worker|surfaces|shm-presenter)|gpu\/(?:access|frame-slot|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
+        /browser\/(?:display\/(?:owner|eligibility|gpu-bindings|graphics-session|revision-latch|service-readers|launch-retention|service|service-worker|surfaces|shm-presenter|shm-software-backend)|gpu\/(?:access|frame-slot|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
           path,
         ),
       ),
@@ -81,6 +81,7 @@ test("separate display service entry reaches real WebGPU service lazily without 
   const inputs = Object.keys(result.metafile.inputs)
   expect(inputs.some((path) => path.endsWith("display/surfaces.ts"))).toBe(true)
   expect(inputs.some((path) => path.endsWith("display/shm-presenter.ts"))).toBe(true)
+  expect(inputs.some((path) => path.endsWith("display/shm-software-backend.ts"))).toBe(true)
   expect(inputs.some((path) => path.endsWith("gpu/replay.ts"))).toBe(true)
   expect(inputs.some((path) => path.endsWith("gpu/surfaces.ts"))).toBe(true)
   expect(inputs.filter((path) => /proc\/(?:supervisor|table|registry)\.ts$/.test(path))).toEqual([])

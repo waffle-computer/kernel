@@ -68,6 +68,7 @@ import { startPermitted } from "./worker/start-permit.js"
 import {
   attachGroupMember,
   createJobStopController,
+  bindImageParks,
   startWorkerClock,
   entryMemory,
   instantiateGuestModule,
@@ -172,6 +173,8 @@ async function prepareGraphics(
 }
 import {
   closePort,
+  observeWorkerWrites,
+  workerWrites,
   Int32ArrayConstructor,
   SharedArrayBufferConstructor,
   typedArrayLength,
@@ -181,7 +184,6 @@ import {
 } from "../proc/intrinsics.ts"
 import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operations/protocol.js"
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
-import { parkLaneStopAck } from "../core/control/park-lane.ts"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
 import { NodeKinds } from "../core/node-kinds.js"
@@ -376,6 +378,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
   try {
     await bootstrapAllocated(req, executor, host, hooks, allocateShared, operations, loads)
   } finally {
+    if (req.copyControl) observeWorkerWrites(undefined)
     restoreAllocator()
   }
 }
@@ -467,7 +470,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     req.processOwner?.kick,
   )
   const isJobStopped = () => jobStop.isStopped()
-  const parkWhileJobStopped = () => jobStop.parkWhileStopped()
+  const parkWhileJobStopped = () => {
+    workerWrites?.checkpoint()
+    jobStop.parkWhileStopped()
+  }
   const detachCollectedProcess = (error: unknown): void => {
     if (!isCollectedProcess(error)) throw error
     if (observer) {
@@ -579,6 +585,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (done) return
     done = true
     stopClock?.()
+    // Terminal output and descriptor teardown can still block after guest execution ends.
+    if (req.copyControl) observeWorkerWrites(undefined)
     cancellation.abort()
     cancelStartup()
     pendingFinish = finishOwned(result)
@@ -909,15 +917,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       isThreadMember = runtimeState.processKind === "thread"
       outcome = runtimeState.signals.outcome
       requestedSignal = runtimeState.signals.requestedSignal
-      jobStop.bind(
-        runtimeState.signals.jobStop,
-        // An image the owner registered acknowledges in its own word, which its stop quorum reads.
-        req.parkLane && req.processOwner
-          ? parkLaneStopAck(req.parkLane)
-          : runtimeState.signals.jobStopAck,
-        runtimeState.wake,
-        threadPark,
-      )
+      bindImageParks(req, runtimeState, jobStop, threadPark, checkFatal, unwindRetired)
     }
     return { runtimeState, interrupt }
   }
@@ -1510,7 +1510,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
               entry: req.threadEntry,
               parkLane: req.parkLane!,
               reportStarted: () => postToHost({ type: WorkerMessageType.THREAD_STARTED }),
-              checkFatal,
+              checkActive,
               entering: () => {
                 startClock()
                 parkWhileJobStopped()
@@ -1534,6 +1534,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const instantiating = perfNow()
       const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
       if (instanceImports === undefined) return
+      workerWrites?.checkpoint()
       const instance = await instantiateGuestModule(
         req.module,
         continuation?.imports(activeWasi.state.rootedSnapshot) ?? instanceImports,

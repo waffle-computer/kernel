@@ -16,7 +16,7 @@
 //! The output is validated in full and scanned as the pass's output before it is returned.
 
 use crate::abi;
-use crate::admit::{Admission, Rejection, Rule, Side};
+use crate::admit::{Admission, Profile, Rejection, Rule, Side};
 use crate::closure::{Closure, Refinement};
 use crate::emit::{self, Copies, Remap, Rewind};
 use crate::functions::FunctionMap;
@@ -299,6 +299,8 @@ pub struct Target {
 enum Sizing {
     /// It was not rewritten: no live site, or not in the closure.
     Untouched,
+    /// The guarded Start has no sites, but still receives a gate and wait replacement.
+    Initializer,
     /// It has too many values to outline, so none of its bodies is held to a limit.
     Wide,
     /// Its bodies were held to the limits.
@@ -575,10 +577,17 @@ fn emit_code(
                 &module.types,
             )?;
             let allowance = Allowance::normal(input_bytes, false);
-            pending
-                .normal
-                .push((reencoded(remap, &body)?, None, allowance));
-            sizing.push(Sizing::Untouched);
+            let start = limits.start == Some(function);
+            let normal = reencoded(remap, &body, start.then_some(limits.growth))?;
+            if start {
+                sized.insert(remap.function(function), (normal.sized(), normal.widest));
+            }
+            pending.normal.push((normal, None, allowance));
+            sizing.push(if start {
+                Sizing::Initializer
+            } else {
+                Sizing::Untouched
+            });
             continue;
         }
         let (ir, returned) = ir::build(
@@ -604,7 +613,7 @@ fn emit_code(
             let allowance = Allowance::normal(input_bytes, false);
             pending
                 .normal
-                .push((reencoded(remap, &body)?, None, allowance));
+                .push((reencoded(remap, &body, None)?, None, allowance));
             let copy = unreachable_body();
             measure_rewind_body(&mut stats, copy.len(), Allowance::None);
             copy_bodies.push((ty, copy));
@@ -726,13 +735,21 @@ impl Pending {
 fn reencoded(
     remap: &mut Remap,
     body: &wasmparser::FunctionBody<'_>,
+    start: Option<Growth>,
 ) -> Result<emit::Patched, TransformError> {
-    let mut function = remap.new_function_with_parsed_locals(body)?;
+    let mut output = emit::Patched::plain(remap.new_function_with_parsed_locals(body)?);
+    if let Some(growth) = start {
+        output.grown = (growth.start_gate + growth.entry) as usize;
+    }
     let mut reader = body.get_operators_reader()?;
     while !reader.eof() {
-        function.instruction(&remap.parse_instruction(&mut reader)?);
+        let instruction = remap.parse_instruction(&mut reader)?;
+        if let Some(growth) = start {
+            output.grown += growth.instruction(&instruction, &mut output.widest);
+        }
+        output.body.instruction(&instruction);
     }
-    Ok(emit::Patched::plain(function))
+    Ok(output)
 }
 
 /// Places the resume bodies from `resume_base`, after every other function, then each
@@ -890,10 +907,42 @@ impl Generated {
     }
 }
 
+struct Roots {
+    main: Root,
+    thread: Option<Root>,
+}
+
+struct Root {
+    input: u32,
+    output: u32,
+    copy: Option<u32>,
+}
+
+impl Root {
+    fn wrapper(
+        &self,
+        module: &Module<'_>,
+        shared: &Shared,
+        saved: &[(u32, ValType)],
+    ) -> Result<Typed<Function>, RuntimeError> {
+        let ty = module.function_types[self.input as usize];
+        let (params, results) = ir::callee_signature(module, module::Callee::Direct(self.input));
+        let wrapper = runtime::root(
+            shared,
+            self.output,
+            self.copy.map(|copy| (copy, ty)),
+            &params,
+            &results,
+            saved,
+        )?;
+        Ok((ty, wrapper))
+    }
+}
+
 fn generate(
     module: &Module<'_>,
     shared: &mut Shared,
-    root: (u32, u32, Option<u32>),
+    roots: Roots,
     copies: Vec<Typed<Vec<u8>>>,
     resumes: Vec<Typed<Vec<u8>>>,
     saved_globals: &[(u32, ValType)],
@@ -904,13 +953,10 @@ fn generate(
         types: Vec::new(),
         bodies: Vec::new(),
     };
-    let (root_input, root_output, root_copy) = root;
     let copy_count = copies.len();
     for (ty, body) in copies {
         stats.copy_bytes += generated.push_encoded(ty, body);
     }
-    let (params, results) = ir::callee_signature(module, module::Callee::Direct(root_input));
-    let root_type = module.function_types[root_input as usize];
     let image: Vec<ValType> = saved_globals.iter().map(|(_, ty)| *ty).collect();
     // Every layout exists by now, so the chunk class covers every record.
     let largest = shared.largest_record(&image)?;
@@ -919,17 +965,7 @@ fn generate(
             shared.types.index(&[I32, I32], &[I32])?,
             runtime::leaf(shared),
         ),
-        (
-            root_type,
-            runtime::root(
-                shared,
-                root_output,
-                root_copy.map(|copy| (copy, root_type)),
-                &params,
-                &results,
-                saved_globals,
-            )?,
-        ),
+        roots.main.wrapper(module, shared, saved_globals)?,
         (shared.types.index(&[I32], &[])?, runtime::rewind(shared)),
         (
             shared.types.index(&[], &[I32])?,
@@ -960,6 +996,12 @@ fn generate(
         for (ty, body) in [push, pop] {
             stats.record_helper_bytes += generated.push(ty, body);
         }
+    }
+    if let (Some(root), Some(thread)) = (roots.thread, shared.functions.thread) {
+        let (ty, body) = root.wrapper(module, shared, saved_globals)?;
+        stats.runtime_bytes += generated.push(ty, body);
+        let ty = shared.types.index(&[I32; 3], &[])?;
+        stats.runtime_bytes += generated.push(ty, runtime::rewind_thread(shared, thread));
     }
     let layouts = shared.layouts.clone();
     for layout in &layouts {
@@ -996,6 +1038,7 @@ struct Limits {
     compact_captures_up_to: u32,
     /// What instrumentation adds to each body.
     growth: Growth,
+    start: Option<u32>,
 }
 
 impl Limits {
@@ -1027,7 +1070,11 @@ pub(crate) fn transform_before(
     options: &TransformOptions,
     instrumentation: Option<&InterruptOptions>,
 ) -> Result<Transformed, TransformError> {
-    let mut module = module::scan(bytes, Side::Input)?;
+    let profile = match instrumentation.map(|options| options.profile) {
+        Some(crate::interrupt::Profile::Supervised) => Profile::Threaded,
+        _ => Profile::Ordinary,
+    };
+    let mut module = module::scan_with_profile(bytes, Side::Input, profile)?;
     let suspend = module
         .imports
         .iter()
@@ -1036,12 +1083,16 @@ pub(crate) fn transform_before(
         })
         .ok_or(TransformError::NoSuspend)? as u32;
     let facts = facts(bytes)?;
-    let mut admission = core::mem::take(&mut module.admission);
     let closure = Closure::compute(&module, suspend, Refinement::Canonical);
+    let threaded = crate::threaded::admit(&mut module, &closure);
+    let mut admission = core::mem::take(&mut module.admission);
     let levers = options.levers;
     let originals = module.function_count() - 1;
     let copies = copies_of(&module, &closure, originals, facts.tables);
-    let functions = PassFunctions::after(originals + copies.ordinal.len() as u32, &levers);
+    let mut functions = PassFunctions::after(originals + copies.ordinal.len() as u32, &levers);
+    if threaded.is_some() {
+        functions = functions.with_thread();
+    }
     let globals = PassGlobals::after(module.globals);
     // The output's last global is the pass's ABI revision.
     let growth = instrumentation.map_or(Growth::default(), |options| {
@@ -1066,6 +1117,7 @@ pub(crate) fn transform_before(
             outline_above: options.outline_above,
             compact_captures_up_to: options.compact_captures_up_to,
             growth,
+            start: threaded.as_ref().map(|shape| shape.start),
         },
     )?;
     let globals_image: Vec<ValType> = facts.saved_globals.iter().map(|(_, ty)| *ty).collect();
@@ -1078,17 +1130,22 @@ pub(crate) fn transform_before(
         });
     };
     code.stats.globals_image_bytes = image_bytes;
+    let entry = |input| Root {
+        input,
+        output: remap.function(input),
+        copy: copies
+            .ordinal
+            .get(&input)
+            .map(|ordinal| copies.base + ordinal),
+    };
+    let roots = Roots {
+        main: entry(root),
+        thread: threaded.map(|shape| entry(shape.thread.root.function)),
+    };
     let generated = generate(
         &module,
         &mut shared,
-        (
-            root,
-            remap.function(root),
-            copies
-                .ordinal
-                .get(&root)
-                .map(|ordinal| copies.base + ordinal),
-        ),
+        roots,
         core::mem::take(&mut code.copies),
         core::mem::take(&mut code.placed.bodies),
         &facts.saved_globals,
@@ -1120,7 +1177,7 @@ pub(crate) fn transform_before(
     code.stats.copy_count = copies.ordinal.len() as u32;
     code.stats.copy_table = (code.stats.indirect_sites > 0).then_some(copies.table);
     let output = writer.write(bytes, code.section, &code.hints)?;
-    verify(&output)?;
+    verify(&output, profile)?;
     let mut stats = code.stats;
     stats.branch_hint_bytes = hints::encoded_len(&code.hints);
     stats.input_bytes = bytes.len();
@@ -1157,14 +1214,18 @@ fn targets(
     for run in sources.runs() {
         for offset in 0..run.count {
             let (output, position) = (run.output + offset, run.source + offset - imported);
-            let Sizing::Held { compact, split } = sizing[position as usize] else {
-                continue;
+            let limit = match sizing[position as usize] {
+                Sizing::Held { compact, split } => {
+                    target_bytes(output, (compact, split), stats, options)
+                }
+                Sizing::Initializer => OPTIMIZING_TIER_MAX_BODY_BYTES,
+                _ => continue,
             };
             let (bytes, widest) = sized[&output];
             targets.push(Target {
                 body: output - (imported - DROPPED_IMPORTS),
                 position,
-                bytes: target_bytes(output, (compact, split), stats, options),
+                bytes: limit,
                 sized: bytes as u32,
                 widest,
             });
@@ -1235,8 +1296,8 @@ fn code_section_bytes(bytes: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-fn verify(output: &[u8]) -> Result<(), TransformError> {
-    let scanned = module::scan(output, Side::Output)
+fn verify(output: &[u8], profile: Profile) -> Result<(), TransformError> {
+    let scanned = module::scan_with_profile(output, Side::Output, profile)
         .map_err(|error| TransformError::Output(error.message))?;
     if let Some(rejection) = scanned.admission.rejections().first() {
         return Err(TransformError::Output(format!("{rejection}")));
@@ -1262,6 +1323,7 @@ enum Order {
     Tag,
     Global,
     Export,
+    Start,
     Element,
     DataCount,
     Code,
@@ -1348,6 +1410,12 @@ impl Writer<'_, '_> {
                 Payload::ExportSection(reader) => {
                     self.before(Order::Export)?;
                     self.exports(Some(reader))?;
+                }
+                Payload::StartSection { func, .. } => {
+                    self.before(Order::Start)?;
+                    self.out.section(&wasm_encoder::StartSection {
+                        function_index: self.remap.function(func),
+                    });
                 }
                 Payload::ElementSection(reader) => {
                     self.before(Order::Element)?;
@@ -1513,6 +1581,11 @@ impl Writer<'_, '_> {
             let kind = self.remap.export_kind(export.kind)?;
             let index = match export.kind {
                 ExternalKind::Func if export.name == abi::ROOT_EXPORT => self.root,
+                ExternalKind::Func if export.name == abi::THREAD_ROOT_EXPORT => self
+                    .shared
+                    .functions
+                    .thread
+                    .unwrap_or_else(|| self.remap.function(export.index)),
                 ExternalKind::Func | ExternalKind::FuncExact => self.remap.function(export.index),
                 _ => export.index,
             };
@@ -1522,6 +1595,9 @@ impl Writer<'_, '_> {
         section.export(abi::STATE_EXPORT, ExportKind::Func, functions.state);
         section.export(abi::ARENA_EXPORT, ExportKind::Func, functions.arena);
         section.export(abi::REWIND_EXPORT, ExportKind::Func, functions.rewind);
+        if let Some(thread) = functions.thread {
+            section.export(abi::THREAD_REWIND_EXPORT, ExportKind::Func, thread + 1);
+        }
         section.export(
             abi::ABI_GLOBAL_EXPORT,
             ExportKind::Global,

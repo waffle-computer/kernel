@@ -7,6 +7,7 @@ import {
   type SignalDispatcherHandle,
   type SignalDispatchResult,
 } from "../../core/control/signal-restart.js"
+import { workerWrites } from "../intrinsics/core.js"
 import { controlLoad } from "../control.js"
 import {
   deliverableSignalSet,
@@ -224,6 +225,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     this.criticalDepth = savedCritical + 1
     this.hostDispatchDepth++
     try {
+      workerWrites?.checkpoint()
       return dispatch() | 0
     } finally {
       this.hostDispatchDepth--

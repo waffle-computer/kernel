@@ -102,6 +102,7 @@ pub struct Module<'a> {
     pub code_section: Range<u64>,
     pub module_bytes: usize,
     pub admission: Admission,
+    pub(crate) threaded: Option<crate::threaded::Sections>,
 }
 
 impl Module<'_> {
@@ -144,13 +145,8 @@ fn features() -> WasmFeatures {
 
 const ENV_MODULE: &str = "env";
 const MEMORY_NAME: &str = "memory";
-const WASI_THREADS_MODULE: &str = "wasi";
-const WASI_THREAD_SPAWN: &str = "thread-spawn";
-const WASI_THREAD_START: &str = "wasi_thread_start";
-
-pub fn scan(bytes: &[u8], side: Side) -> Result<Module<'_>, ScanError> {
-    scan_with_profile(bytes, side, Profile::Ordinary)
-}
+pub(crate) const WASI_THREADS_MODULE: &str = "wasi";
+pub(crate) const WASI_THREAD_SPAWN: &str = "thread-spawn";
 
 pub fn scan_with_profile(
     bytes: &[u8],
@@ -185,6 +181,8 @@ pub fn scan_with_profile(
         type_count: 0,
         code_section: 0..0,
         admission: Admission::default(),
+        threaded: (profile == Profile::Threaded && side == Side::Input)
+            .then(crate::threaded::Sections::default),
         types: None,
         memories: 0,
         start_section: None,
@@ -226,6 +224,7 @@ pub fn scan_with_profile(
         code_section: scanner.code_section,
         module_bytes: bytes.len(),
         admission: scanner.admission,
+        threaded: scanner.threaded,
     })
 }
 
@@ -249,6 +248,7 @@ struct Scanner<'a> {
     type_count: u32,
     code_section: Range<u64>,
     admission: Admission,
+    threaded: Option<crate::threaded::Sections>,
     types: Option<Types>,
     memories: u32,
     start_section: Option<u64>,
@@ -290,8 +290,11 @@ impl<'a> Scanner<'a> {
             Payload::MemorySection(reader) => self.memory_section(reader),
             Payload::GlobalSection(reader) => self.global_section(reader),
             Payload::ExportSection(reader) => self.export_section(reader),
-            Payload::StartSection { range, .. } => {
-                if self.profile == Profile::SharedNonThreaded {
+            Payload::StartSection { func, range } => {
+                if let Some(sections) = &mut self.threaded {
+                    sections.start = Some((func, range.start));
+                }
+                if self.profile != Profile::Ordinary {
                     self.start_section = Some(range.start);
                 } else {
                     self.reject(
@@ -386,6 +389,16 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for import in reader.into_imports_with_offsets() {
             let (offset, import) = import?;
+            if self.profile == Profile::Threaded && !crate::threaded::supported_import(&import) {
+                self.reject(
+                    Rule::Threads,
+                    format!(
+                        "unsupported threaded import {}.{}",
+                        import.module, import.name
+                    ),
+                    offset,
+                );
+            }
             match import.ty {
                 TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) => {
                     if self.profile == Profile::SharedNonThreaded
@@ -416,6 +429,9 @@ impl<'a> Scanner<'a> {
                     self.table(table, offset);
                 }
                 TypeRef::Memory(memory) => {
+                    if let Some(sections) = &mut self.threaded {
+                        sections.memories.push(memory);
+                    }
                     self.memory(memory, Some((import.module, import.name)), offset);
                 }
                 TypeRef::Global(global) => {
@@ -528,7 +544,7 @@ impl<'a> Scanner<'a> {
         if memory.memory64 {
             self.reject(Rule::Memory64, String::from("64-bit memory"), offset);
         }
-        if self.profile == Profile::SharedNonThreaded {
+        if self.profile != Profile::Ordinary {
             let valid_shared_import = memory.shared
                 && memory.maximum.is_some()
                 && imported == Some((ENV_MODULE, MEMORY_NAME));
@@ -555,6 +571,9 @@ impl<'a> Scanner<'a> {
         &mut self,
         reader: wasmparser::MemorySectionReader<'a>,
     ) -> Result<(), ScanError> {
+        if let Some(sections) = &mut self.threaded {
+            sections.defined_memories = reader.count();
+        }
         for memory in reader.into_iter_with_offsets() {
             let (offset, memory) = memory?;
             self.memory(memory, None, offset);
@@ -568,6 +587,9 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for global in reader.into_iter_with_offsets() {
             let (offset, global) = global?;
+            if let Some(sections) = &mut self.threaded {
+                sections.global(&global);
+            }
             self.globals += 1;
             let functions = self.constant_functions(&global.init_expr)?;
             if let Some(functions) = &functions {
@@ -600,6 +622,12 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for export in reader.into_iter_with_offsets() {
             let (offset, export) = export?;
+            if export.kind == ExternalKind::Func
+                && export.name == abi::THREAD_ROOT_EXPORT
+                && let Some(sections) = &mut self.threaded
+            {
+                sections.thread_entry = Some(export.index);
+            }
             match export.kind {
                 ExternalKind::Table => {
                     self.reject(Rule::ExportedTable, String::from(export.name), offset);
@@ -609,7 +637,7 @@ impl<'a> Scanner<'a> {
             }
             if self.profile == Profile::SharedNonThreaded
                 && export.kind == ExternalKind::Func
-                && export.name == WASI_THREAD_START
+                && export.name == abi::THREAD_ROOT_EXPORT
             {
                 self.reject(
                     Rule::Threads,
@@ -710,8 +738,10 @@ impl<'a> Scanner<'a> {
     fn data_section(&mut self, reader: wasmparser::DataSectionReader<'a>) -> Result<(), ScanError> {
         for data in reader {
             let data = data?;
-            if matches!(data.kind, DataKind::Passive) && self.profile != Profile::SharedNonThreaded
-            {
+            if let Some(sections) = &mut self.threaded {
+                sections.data(&data);
+            }
+            if matches!(data.kind, DataKind::Passive) && self.profile == Profile::Ordinary {
                 self.reject(
                     Rule::PassiveData,
                     String::from("passive data segment"),
@@ -736,7 +766,7 @@ impl<'a> Scanner<'a> {
 
     /// What the pass needs from a module it will rewrite: one that imports `wafflify.suspend`.
     fn pass_requirements(&mut self) {
-        if self.profile == Profile::SharedNonThreaded && self.memories == 0 {
+        if self.profile != Profile::Ordinary && self.memories == 0 {
             self.reject(
                 Rule::SharedMemory,
                 String::from(
@@ -748,7 +778,10 @@ impl<'a> Scanner<'a> {
         let Some((suspend, offset)) = self.suspend else {
             return;
         };
-        if let Some(start_offset) = self.start_section {
+        if let Some(start_offset) = self
+            .start_section
+            .filter(|_| self.profile != Profile::Threaded)
+        {
             self.reject(
                 Rule::StartSection,
                 String::from("start section"),
