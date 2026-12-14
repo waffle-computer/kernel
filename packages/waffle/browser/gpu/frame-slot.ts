@@ -6,13 +6,14 @@ interface Submission {
   readonly bitmap: StagedGpuBitmap
   readonly ticket: number
   ready: boolean
+  settled: boolean
   committed?: (published: boolean) => void
 }
 
 /** A page tick publishes a ready bitmap once its binding authorizes the frame. */
 export class FrameSlot implements DisplayFrameListener {
   #pending?: Submission
-  #published?: object
+  readonly #published = new Set<object>()
 
   constructor(
     private readonly live: () => boolean,
@@ -30,10 +31,15 @@ export class FrameSlot implements DisplayFrameListener {
     validation: Promise<readonly (GPUError | null)[]>,
   ): void {
     const identity = {}
-    this.#published = undefined
     // A direct frame already has page authorization. Native scopes can settle behind
     // unrelated queue submissions, so keep reporting their errors asynchronously.
-    this.#pending = { ticket, bitmap, identity, ready: ticket === NO_PRESENT_TICKET }
+    this.#pending = {
+      ticket,
+      bitmap,
+      identity,
+      ready: ticket === NO_PRESENT_TICKET,
+      settled: false,
+    }
     const slot = new WeakRef(this)
     const validated = (error?: string) => {
       const owner = slot.deref()
@@ -47,12 +53,12 @@ export class FrameSlot implements DisplayFrameListener {
 
   #validated(identity: object, error: string | undefined): void {
     const pending = this.#pending
-    if (this.#published === identity) {
-      this.#published = undefined
+    if (this.#published.delete(identity)) {
       if (error !== undefined && this.live()) this.failed(error)
       return
     }
     if (!pending || pending.identity !== identity) return
+    pending.settled = true
     if (error === undefined) {
       pending.ready = true
       return
@@ -79,7 +85,7 @@ export class FrameSlot implements DisplayFrameListener {
   }
 
   drop(): boolean {
-    this.#published = undefined
+    this.#published.clear()
     const pending = this.#pending
     if (!pending) return false
     this.#pending = undefined
@@ -98,7 +104,7 @@ export class FrameSlot implements DisplayFrameListener {
     this.#pending = undefined
     try {
       pending.bitmap.publish()
-      this.#published = pending.identity
+      if (!pending.settled) this.#published.add(pending.identity)
       pending.committed?.(true)
     } catch (error) {
       this.failed(String(error))

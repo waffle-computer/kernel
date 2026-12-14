@@ -83,9 +83,9 @@ export class GpuBindings {
 
   #remove(reservation: Reservation): Promise<void> {
     if (this.#active.get(reservation.key.id) !== reservation) return Promise.resolve()
-    reservation.removing ??= this.#send(reservation, { type: ServiceMessageType.gpuUnbind }).then(
-      () => this.#forget(reservation),
-    )
+    reservation.removing ??= this.#send(reservation, {
+      type: ServiceMessageType.gpuUnbind,
+    }).finally(() => this.#forget(reservation))
     return reservation.removing
   }
 

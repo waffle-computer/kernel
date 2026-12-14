@@ -332,6 +332,7 @@ export class SurfaceConnection implements SurfaceTarget {
         device.popErrorScope(),
         device.popErrorScope(),
       ])
+      void validation.catch(() => {})
       frame.texture.destroy()
     }
     const bitmap = this.surfaceOwner.presentation.stage(

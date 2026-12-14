@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
+import { GpuBindings } from "../browser/display/gpu-bindings.js"
+import type { DisplaySurface } from "../browser/display/owner.js"
 import { DisplaySurfaces } from "../browser/display/surfaces.js"
 import { ServiceMessageType, type GpuBindingRequest } from "../browser/display/service-protocol.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
+import { FrameSlot } from "../browser/gpu/frame-slot.js"
 import { GpuSurfaces, type SurfaceConnection } from "../browser/gpu/surfaces.js"
 import { GpuConnection } from "../browser/gpu/scheduler.js"
-import { GpuCallError, ServiceCredit } from "../browser/gpu/protocol.js"
+import { GpuCallError, NO_PRESENT_TICKET, ServiceCredit } from "../browser/gpu/protocol.js"
 import { LogicalAppend } from "../browser/gpu/transport.js"
 import { WireReader } from "../browser/gpu/codec.js"
 import { gpuStream } from "../browser/gpu/generated/tables.js"
@@ -318,4 +321,51 @@ test("an uncommitted frame cannot stall a sibling present, compute or map readba
   expect(f.visible.transfers).toHaveLength(0)
   expect(f.sibling.transfers).toHaveLength(1)
   expect(f.surfaces.acquire(f.main).status).toBe(3)
+})
+
+test("rejected gpu-unbind releases page-side reservation for immediate rebind", async () => {
+  const sent: GpuBindingRequest[] = []
+  let nextId = 10
+  const bindings = new GpuBindings(
+    (request) => sent.push(request),
+    () => nextId++,
+  )
+  const surface = { id: 1 } as DisplaySurface
+  const bind1 = bindings.bind(1, 1, surface, 1)
+  bindings.reply(sent[0]!.requestId, true)
+  const binding = await bind1
+  expect(bindings.holds(1)).toBe(true)
+  const dispose1 = binding.dispose()
+  bindings.reply(sent[1]!.requestId, false)
+  await expect(dispose1).rejects.toThrow("GPU binding or frame unavailable")
+  expect(bindings.holds(1)).toBe(false)
+  await expect(binding.dispose()).resolves.toBeUndefined()
+  const bind2 = bindings.bind(2, 1, surface, 1)
+  bindings.reply(sent[2]!.requestId, true)
+  await expect(bind2).resolves.toMatchObject({ id: 11, resizeGeneration: 1 })
+})
+
+test("late direct-frame validation error still reports after a second direct frame stages", async () => {
+  const failures: string[] = []
+  let credits = 0
+  const slot = new FrameSlot(
+    () => true,
+    () => {
+      credits++
+    },
+    (message) => failures.push(message),
+  )
+  const firstValidation = Promise.withResolvers<readonly (GPUError | null)[]>()
+  const secondValidation = Promise.withResolvers<readonly (GPUError | null)[]>()
+  const bitmap = () => ({ publish() {}, discard() {} })
+  slot.stage(NO_PRESENT_TICKET, bitmap(), firstValidation.promise)
+  slot.onFrameTick()
+  expect(credits).toBe(1)
+  slot.stage(NO_PRESENT_TICKET, bitmap(), secondValidation.promise)
+  firstValidation.resolve([{ message: "first frame failed" } as GPUError])
+  await settle()
+  expect(failures).toEqual(["first frame failed"])
+  secondValidation.resolve([null])
+  await settle()
+  expect(failures).toEqual(["first frame failed"])
 })
