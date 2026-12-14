@@ -3,7 +3,7 @@ import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.j
 import type { RestoreRegistration } from "../../../proc/owner/service-messages.js"
 import type { RestoreSource } from "../../worker/contracts.js"
 import { filesystemIdentity } from "../descriptor-transport.js"
-import { registerOwnerWithThreadPark } from "./park.js"
+import { registerOwnerWithThreadPark, ThreadParkRecipient } from "./park.js"
 import { transferSharedGuest } from "./shared-memory.js"
 import type { WorkerAdmission } from "../worker-plan.js"
 import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
@@ -214,6 +214,7 @@ export class MainImageLauncher {
       network: options.network?.connection,
       socketLane: this.images.socketLanes.connectionOf(child.socketLane),
       parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
+      copyControl: threadPark.copyControl,
       graphics: options.graphics?.connection,
       ...(sharedGuest
         ? { sharedMemory: transferSharedGuest(sharedGuest), threaded: sharedGuest.threaded }
@@ -227,9 +228,18 @@ export class MainImageLauncher {
         filesystem.contextKey,
         sharedGuest.memory,
         sharedGuest.backing,
+        threadPark.copyControl,
       )
-      sharedGuest.vfsDetach = () =>
-        this.options.filesystem.detachProducerMemory?.(filesystem.contextKey) ?? Promise.resolve()
+      if (threadPark.copyControl) threadPark.retain(ThreadParkRecipient.PRODUCER)
+      sharedGuest.vfsDetach = async () => {
+        let proven = false
+        try {
+          await this.options.filesystem.detachProducerMemory?.(filesystem.contextKey)
+          proven = true
+        } finally {
+          if (threadPark.copyControl) threadPark.settle(ThreadParkRecipient.PRODUCER, proven)
+        }
+      }
     }
     this.images.socketLanes.publish(
       child.socketLane,
@@ -257,7 +267,11 @@ export class MainImageLauncher {
     const wait = waitAttachment(park.sab, () => imageSharedMemory(child), report)
     if (child.sharedGuest) child.sharedGuest.wakeSignalWait = wait.wakeSignal
     const mainProviders: ThreadAttachmentProvider[] = [
-      parkAttachment(park, (view) => this.owners.signals.registerPark(transport.pid, view)),
+      parkAttachment(
+        park,
+        (view) => this.owners.signals.registerPark(transport.pid, view),
+        child.sharedGuest?.threaded,
+      ),
       socketAttachment(this.images.socketLanes, () => {
         child.socketLane = this.images.socketLanes.prepare(options, transport, filesystem)
         return child.socketLane

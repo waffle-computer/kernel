@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { waitAttachment, DetachWitness } from "../browser/process-broker/threads/attachments.js"
 import { MAIN_THREAD } from "../browser/process-broker/threads/main-revocation.js"
 import { signalResults } from "./fixtures/signal-results.js"
-import { parkLaneStopAck } from "../core/control/park-lane.js"
+import { CopyWord, NO_COPY, WriterState, parkLaneStopAck } from "../core/control/park-lane.js"
 import { DispatchFlags, RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad, controlStore } from "../proc/control.js"
-import { jobStopToken, requestSignal } from "../proc/signals.js"
+import { jobStopToken, requestSignal, wakeParkWord } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
+import { ATTEMPT } from "./fixtures/thread-copy.js"
 import { successorPath } from "./fixtures/thread-exec.js"
 import { LaunchObserver } from "./fixtures/launch-observer.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
@@ -238,6 +239,73 @@ test(
       expect(backing.fence).toBe("passed")
       expect(backing.aliases).toMatchObject({ reserved: 0, retained: 0, transferred: 0 })
     }
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a copy-paused main acknowledges a new job stop and dispatches only after both releases",
+  async () => {
+    const command = await parkedPair()
+    const main = launch.main!
+    const writer = new Int32Array(main.copyControl!)
+    const park = new Int32Array(main.parkLane!, 0, 1)
+    const ack = parkLaneStopAck(main.parkLane!)
+    await eventually(() => Atomics.load(writer, CopyWord.WRITER), WriterState.QUIET)
+    Atomics.store(writer, CopyWord.REQUEST, ATTEMPT)
+    try {
+      await command.signal(winch)
+      await eventually(() => Atomics.notify(park, 0), 1)
+      await command.signal(Signal.SIGSTOP)
+      const token = jobStopToken(controlLoad(launch.signals.jobStop!, 0))
+      await eventually(() => Atomics.load(ack, 0), token)
+      await command.signal(Signal.SIGCONT)
+      await eventually(() => Atomics.load(ack, 0), 0)
+      await eventually(() => Atomics.notify(park, 0), 1)
+      expect(Atomics.load(writer, CopyWord.REQUEST)).toBe(ATTEMPT)
+      expect(word(calls)).toBe(0)
+      expect(word(atReturn)).toBe(0)
+    } finally {
+      Atomics.store(writer, CopyWord.REQUEST, NO_COPY)
+      wakeParkWord(park)
+    }
+    await finish(command)
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a late futex wake cannot reenter a growing Wasm thread during the copy",
+  async () => {
+    const source = await threaded(
+      [spawnThread(), awaitWord(DONE)].join("\n"),
+      [
+        keep(0, `(memory.atomic.wait32 (i32.const ${GO}) (i32.const 0) (i64.const -1))`),
+        keep(1, "(memory.grow (i32.const 1))"),
+      ].join("\n"),
+    )
+    const command = await launch.start(source)
+    const sibling = launch.sibling!
+    const writer = new Int32Array(sibling.copyControl!)
+    const park = new Int32Array(sibling.parkLane!, 0, 1)
+    await eventually(() => launch.waitOf(sibling)?.address, GO)
+    await eventually(() => Atomics.load(writer, CopyWord.WRITER), WriterState.QUIET)
+    const bytes = launch.images.memory.buffer.byteLength
+    Atomics.store(writer, CopyWord.REQUEST, ATTEMPT)
+    try {
+      await eventually(() => launch.images.wake32(GO), 1)
+      await eventually(() => Atomics.notify(park, 0), 1)
+      expect(launch.images.memory.buffer.byteLength).toBe(bytes)
+      expect(word(answer(1))).toBe(0)
+      expect(word(DONE)).toBe(0)
+    } finally {
+      Atomics.store(writer, CopyWord.REQUEST, NO_COPY)
+      wakeParkWord(park)
+    }
+    expect((await launch.program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(word(answer(0))).toBe(0)
+    expect(word(answer(1))).toBe(2)
+    expect(launch.images.memory.buffer.byteLength).toBeGreaterThan(bytes)
   },
   TEST_CAP_MS,
 )

@@ -229,7 +229,7 @@ export class ProcessOwnerService {
 
   /** The realm is ending (a test's in-process owner): stop scanning lanes. */
   stop(): void {
-    this.cancelSpawns()
+    this.cancelPendingWork()
     this.continuations?.dispose()
     this.doorbell?.stop()
     this.doorbell = undefined
@@ -269,10 +269,12 @@ export class ProcessOwnerService {
         return
       case OwnerControlType.VFS_OWNER_LOST:
         this.kernel?.notifyOwnerLost()
+        for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
         return
       case OwnerControlType.KERNEL_STOPPED:
         this.kernelStopped = true
+        for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
         if (this.kernel) this.releaseKernel(this.kernel)
         return
@@ -330,6 +332,7 @@ export class ProcessOwnerService {
           jobControl: createLogicalStopStore((imageKey) => this.resolveLiveImageRow(imageKey)),
           threads: new OwnerThreads({
             allocateTaskId: () => root.identities.pid(),
+            holdForCopy: (key, released) => this.track(key, released),
             jobStopped: (logicalPid) => {
               const owner = this.roots.get(message.key)
               return owner ? isLogicalProcessStopped(owner, logicalPid) : false
@@ -616,6 +619,7 @@ export class ProcessOwnerService {
         handle: image.handle,
         generation: message.generation,
         parkLane: message.parkLane,
+        copyControl: message.copyControl,
         ...(row ? { row } : {}),
       })
       // A deferred successor is already quiescent. It cannot ring the doorbell
@@ -642,7 +646,11 @@ export class ProcessOwnerService {
       this.refuseImage(message)
       return
     }
-    const admission = { key: message.key, parkLane: message.parkLane }
+    const admission = {
+      key: message.key,
+      parkLane: message.parkLane,
+      copyControl: message.copyControl,
+    }
     let initialMask: bigint | undefined
     try {
       initialMask = this.threadSpawns.bind(message.ticket, main.handle.pid, admission)
@@ -695,12 +703,14 @@ export class ProcessOwnerService {
     for (const root of this.roots.values()) {
       if (root.ttys.parkedWaiterCount > 0) root.ttys.pruneCancelledWaiters()
       reconcilePendingLogicalStops(root)
+      root.threads?.reconcileCopies()
       this.continuations?.reconcile(root)
     }
   }
 
   private reconcileRootLifecycles(root: OwnerRoot): void {
     reconcileOwnerGroupLifecycles(root, (outcome) => this.postSignalNotice(root.key, outcome))
+    root.threads?.reconcileCopies()
     this.continuations?.reconcile(root)
     if (!this.kernel?.hasPendingStages) return
     for (const image of this.images.values()) {
@@ -813,7 +823,7 @@ export class ProcessOwnerService {
   private releaseRoot(key: number): void {
     const root = this.roots.get(key)
     if (root) {
-      this.cancelSpawns(root)
+      this.cancelPendingWork(root)
       this.continuations?.dispose(root)
     }
     root?.pipeDirectory.clear()
@@ -923,7 +933,9 @@ export class ProcessOwnerService {
     return this.roots.get(root.key) === root
   }
 
-  private cancelSpawns(root?: OwnerRoot): void {
+  private cancelPendingWork(root?: OwnerRoot): void {
+    if (root) root.threads?.cancelCopies()
+    else for (const active of this.roots.values()) active.threads?.cancelCopies()
     for (const image of this.images.values()) {
       if (root && image.root !== root) continue
       const cancel = (image.spawnCancel ??= new AbortController())
@@ -1482,7 +1494,7 @@ export class ProcessOwnerService {
   private faultOwner(error: unknown): void {
     if (this.faulted) return
     this.faulted = true
-    this.cancelSpawns()
+    this.cancelPendingWork()
     this.continuations?.dispose()
     this.doorbell?.stop()
     this.tick?.stop()

@@ -297,6 +297,7 @@ function publishThreadImage(
     terminalOutput: record.output!.connection,
     socketLane: host.socketLanes.connectionOf(record.socketLane),
     parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
+    copyControl: record.threadPark.copyControl,
     sharedMemory: record.alias.transfer().memory,
     threaded: true,
     threadEntry: { tid: record.tid, startArg, rooted },
@@ -519,7 +520,7 @@ function threadAttachment(
   const pid = main.context.pid
   switch (name) {
     case AttachmentName.PARK:
-      return parkAttachment(record.threadPark, (view) => host.registerPark(pid, view))
+      return parkAttachment(record.threadPark, (view) => host.registerPark(pid, view), true)
     case AttachmentName.WAIT:
       return waitAttachment(record.threadPark.sab, () => main.sharedGuest?.memory?.buffer, report)
     case AttachmentName.SOCKET:

@@ -6,6 +6,7 @@ import {
   Int32ArrayConstructor,
   typedArrayLength,
   typedArrayBuffer,
+  workerWrites,
 } from "../proc/intrinsics/core.js"
 import {
   isSharedArrayBuffer,
@@ -114,6 +115,8 @@ export function createSupervisedWaitImports(
     atomicsStore(cells, WaitCell.Width, width)
     atomicsStore(cells, WaitCell.Generation, current)
     let result: number
+    const writer = workerWrites
+    let parked = false
     try {
       const sleeps = lifecycle.registered({
         generation: current,
@@ -126,6 +129,9 @@ export function createSupervisedWaitImports(
       else {
         // Let the native comparison decide mismatch even if a pending handler prevents sleep.
         const pending = signals?.dispatcher.shouldInterruptWait(signals.park)
+        // The native wait may finish inside a copy pause. Keep the result local
+        // and retire its registration before any park on the image wake word.
+        parked = writer?.park() ?? false
         result = nativeWait(buffer, effective, expected, pending ? 0n : timeout)
         if (pending && timeout !== 0n && result === WaitResult.TIMED_OUT) result = WaitResult.OK
       }
@@ -133,17 +139,34 @@ export function createSupervisedWaitImports(
       atomicsStore(cells, WaitCell.Generation, NO_WAIT_GENERATION)
       lifecycle.cleared(current)
     }
-    if (terminal() || result === TRAP) return TRAP
-    if (lifecycle.resumed()) {
-      if (terminal()) return TRAP
-      result = WaitResult.OK
-    }
+    result = resumeWait(result, parked ? writer : undefined)
+    if (result === TRAP) return TRAP
     // Guest reentry can itself wait, stop or unwind. Only a stop at the native boundary
     // overrides the result. A later stop still parks before we return to the caller.
     if (!signals) return result
     signals.dispatcher.dispatchAfterWait(signals.park)
     lifecycle.resumed()
     return terminal() ? TRAP : result
+  }
+
+  function resumeWait(result: number, writer: typeof workerWrites): number {
+    // A fatal wake traps in the Wasm wrapper. Calling the ordinary resume hook
+    // first would throw a JS exception that guest catch_all can intercept.
+    let resumed = false
+    try {
+      if (terminal() || result === TRAP) return TRAP
+      const stopped = lifecycle.resumed()
+      writer?.resume()
+      resumed = true
+      if ((stopped || writer) && terminal()) return TRAP
+      return stopped ? WaitResult.OK : result
+    } catch (error) {
+      // Death can also win while resume is parked on a copy or job stop.
+      if (writer && terminal()) return TRAP
+      throw error
+    } finally {
+      if (!resumed) writer?.leavePark()
+    }
   }
 
   function nativeWait(

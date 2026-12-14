@@ -13,6 +13,7 @@ import {
   atomicsLoad,
   atomicsStore,
   atomicsWait,
+  workerWrites,
   closePort,
   Int32ArrayConstructor,
   isSharedArrayBuffer,
@@ -872,7 +873,7 @@ export class KernelSocketClient {
       atomicsStore(this.words, NET_WORD_STATE, NET_STATE_PENDING)
       this.post({ type: "request", seq })
       const waitWord = op === NetOp.POLL_READINESS ? this.lanePark : this.park
-      const waited = this.waitReply(seq, interruptible, waitWord)
+      const waited = this.receiveReply(seq, interruptible, waitWord)
       if (waited.stoppedByJob && waited.reply.kind !== NET_REPLY_DONE) {
         this.parkIfJobStopped?.()
         if (interruptible && this.interruptPending()) return waited.reply
@@ -928,6 +929,19 @@ export class KernelSocketClient {
       hasFatal,
       fatalError,
       doneNow: atomicsLoad(this.words, NET_WORD_STATE) === NET_STATE_DONE,
+    }
+  }
+
+  /** Each request owns a fixed reply slot. Drain DONE to IDLE while QUIET.
+   * Only this Worker can reuse the payload, address and rights, and it cannot
+   * issue another request until it has resumed and consumed this reply. */
+  private receiveReply(seq: number, interruptible: boolean, waitWord: Int32Array) {
+    const writer = workerWrites
+    const parked = writer?.park()
+    try {
+      return this.waitReply(seq, interruptible, waitWord)
+    } finally {
+      if (parked) writer?.resume()
     }
   }
 

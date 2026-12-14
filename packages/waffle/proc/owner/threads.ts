@@ -16,7 +16,8 @@ import {
   THREAD_ID_LIMIT,
 } from "../directory/arbiter.js"
 import { atomicsLoad, atomicsStore, objectFreeze } from "../intrinsics.ts"
-import { ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
+import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
+import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 
@@ -43,6 +44,8 @@ export interface ThreadImage {
   /** The page retired the image: it reports no more readiness but stays in the stop quorum. */
   retired: boolean
   /** Park-lane views, dropped on retirement: the owner stops mapping the lane before it acks. */
+  copy?: Int32Array
+  entryPending?: boolean
   permit?: Int32Array
   park?: Int32Array
   /** The image's own job-stop acknowledgement word in its park lane (quorum data). */
@@ -80,6 +83,7 @@ export interface ThreadImageRegistration {
   readonly handle: DirectoryHandle
   readonly generation: number
   readonly parkLane: SharedArrayBuffer
+  readonly copyControl?: SharedArrayBuffer
   /** The row the registering turn already loaded, if any. */
   readonly row?: DirectoryProcess
 }
@@ -88,6 +92,7 @@ export interface ThreadImageRegistration {
 export interface ThreadAdmission {
   readonly key: number
   readonly parkLane: SharedArrayBuffer
+  readonly copyControl?: SharedArrayBuffer
 }
 
 /** An image asking about its own thread set: its owner key and the row incarnation it runs in. */
@@ -101,6 +106,9 @@ export interface ThreadCaller {
 export interface ThreadGate {
   allocateTaskId(): number
   jobStopped(logicalPid: number): boolean
+  armCopyTimeout?(expire: () => void): () => void
+  /** Hold the image's settlement even if its physical stop arrives before retirement. */
+  holdForCopy?(key: number, released: Promise<void>): void
 }
 
 function laneWord(lane: SharedArrayBuffer | undefined, index: number): Int32Array | undefined {
@@ -176,8 +184,87 @@ export function installExecGeneration(row: DirectoryProcess, generation: number)
 export class OwnerThreads {
   readonly #processes = new Map<number, ProcessThreadSet>()
   readonly #byKey = new Map<number, ProcessThreadSet>()
+  readonly #copies = new Map<ProcessThreadSet, ThreadCopy>()
 
   constructor(private readonly gate: ThreadGate) {}
+
+  /**
+   * The caller has handed off CAPTURED. Hold write admission until the copy or its
+   * cancellation has settled. Only this owner's current, granted caller is excluded.
+   */
+  async withCopyFence<T>(
+    caller: ThreadCaller,
+    id: number,
+    signal: AbortSignal,
+    copy: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    signal.throwIfAborted()
+    const set = this.#byKey.get(caller.key)
+    if (
+      !set ||
+      this.#copies.has(set) ||
+      !sameRow(set.handle, caller.handle) ||
+      set.epoch !== caller.generation
+    )
+      throw cannotCopy()
+    const current = set.images.get(caller.key)
+    const main = this.mainImage(set.handle.pid)
+    const row = liveRow(set.handle)
+    if (
+      !current?.copy ||
+      !main?.copy ||
+      !row ||
+      !epochOpen(row, set.epoch) ||
+      this.#boundTask(set, current, row) === undefined ||
+      this.#boundTask(set, main, row) === undefined
+    )
+      throw cannotCopy()
+
+    const fence = new ThreadCopy(id)
+    this.#copies.set(set, fence)
+    let result: T
+    let accepted: boolean
+    try {
+      for (const image of set.images.values()) {
+        if (image.epoch !== set.epoch || image.phase !== ThreadImagePhase.GRANTED) continue
+        if (image.retired) throw cannotCopy()
+        this.gate.holdForCopy?.(image.key, fence.released)
+        if (image !== current) fence.request(image.copy, image.park)
+      }
+      const validate = () => {
+        signal.throwIfAborted()
+        if (!epochOpen(liveRow(set.handle), set.epoch)) throw cannotCopy()
+      }
+      result = await fence.run(
+        main.copy,
+        signal,
+        (cancel) => {
+          validate()
+          return copy(cancel)
+        },
+        this.gate.armCopyTimeout,
+      )
+      validate()
+    } finally {
+      this.#copies.delete(set)
+      accepted = fence.release()
+      if (this.#processes.get(set.handle.pid) === set) this.settlePermits(set.handle.pid)
+    }
+    if (!accepted) throw cannotCopy()
+    return result
+  }
+
+  reconcileCopies(): void {
+    if (!this.#copies.size) return
+    for (const [set, fence] of this.#copies) {
+      if (epochOpen(liveRow(set.handle), set.epoch)) fence.reconcile()
+      else fence.cancel()
+    }
+  }
+
+  cancelCopies(): void {
+    for (const fence of this.#copies.values()) fence.cancel()
+  }
 
   /**
    * Register the initial image of a process incarnation. It becomes `mainImage` with tid 1,
@@ -225,6 +312,7 @@ export class OwnerThreads {
     }
     if (!claimArbiterExecing(row.signals.arbiter, caller.tid))
       throw new ProcessError(ProcessErrno.SRCH, "process is exiting")
+    this.#copies.get(set)?.cancel()
     fenceSignalClaims(row.signals.signalState)
     set.reserved.clear()
     this.settlePermits(handle.pid, row)
@@ -351,19 +439,27 @@ export class OwnerThreads {
    * Its phase stays `GRANTED`: it is still in the stop quorum and teardown's join set.
    */
   enter(image: ThreadImage): void {
-    if (image.phase !== ThreadImagePhase.GRANTED || !image.permit) return
+    const set = this.#byKey.get(image.key)
+    if (!set || image.phase !== ThreadImagePhase.GRANTED || !image.permit) return
+    if (this.#copies.has(set) || this.gate.jobStopped(set.logicalPid)) {
+      image.entryPending = true
+      return
+    }
+    image.entryPending = false
     atomicsStore(image.permit, 0, PermitState.ENTERED)
     wakeParkWord(image.park)
   }
 
   /**
-   * The page retired the image. A permit still pending is refused, and every park-lane view is
-   * dropped before this turn returns, so the owner's settlement can report the lane unmapped. A
-   * granted image keeps only its quorum entry until its stop witness.
+   * Refuse a pending permit and drop the image's lane views. The settlement must
+   * also join a copy that borrowed the lane before reporting it unmapped. A granted
+   * image stays in the stop quorum until its physical stop witness.
    */
   retire(key: number): void {
-    const image = this.image(key)
-    if (!image) return
+    const set = this.#byKey.get(key)
+    const image = set?.images.get(key)
+    if (!image || !set) return
+    this.#lostWriter(set, image)
     if (image.phase === ThreadImagePhase.STARTING)
       writePermit(image, PermitState.REVOKED, ThreadImagePhase.REVOKED)
     this.#unpublish(key)
@@ -371,12 +467,20 @@ export class OwnerThreads {
     image.permit = undefined
     image.park = undefined
     image.ack = undefined
+    image.copy = undefined
+  }
+
+  #lostWriter(set: ProcessThreadSet, image: ThreadImage): void {
+    if (image.epoch !== set.epoch || image.phase !== ThreadImagePhase.GRANTED) return
+    this.#copies.get(set)?.cancel()
   }
 
   /** The image's physical stop witness: it leaves the stop quorum and the thread set. */
   imageStopped(key: number): void {
     const set = this.#byKey.get(key)
     if (!set) return
+    const image = set.images.get(key)
+    if (image) this.#lostWriter(set, image)
     this.#unpublish(key)
     this.#byKey.delete(key)
     set.images.delete(key)
@@ -487,7 +591,10 @@ export class OwnerThreads {
       return existing
     }
     // The predecessor can still owe a stop witness when the successor registers.
-    if (existing) for (const key of existing.images.keys()) this.#unpublish(key)
+    if (existing) {
+      this.#copies.get(existing)?.cancel()
+      for (const key of existing.images.keys()) this.#unpublish(key)
+    }
     const set: ProcessThreadSet = {
       handle,
       logicalPid: row?.processIdentity.pid ?? handle.pid,
@@ -501,12 +608,7 @@ export class OwnerThreads {
     return set
   }
 
-  #add(
-    set: ProcessThreadSet,
-    tid: number,
-    epoch: number,
-    source: { readonly key: number; readonly parkLane: SharedArrayBuffer },
-  ): ThreadImage {
+  #add(set: ProcessThreadSet, tid: number, epoch: number, source: ThreadAdmission): ThreadImage {
     const key = source.key
     if (this.#byKey.has(key)) throw new ProcessError(ProcessErrno.INVAL, "image already joined")
     const permit = laneWord(source.parkLane, ParkLaneWord.PERMIT)
@@ -521,6 +623,9 @@ export class OwnerThreads {
           ? ThreadImagePhase.REVOKED
           : ThreadImagePhase.STARTING,
       retired: false,
+      ...(source.copyControl?.byteLength === COPY_CONTROL_BYTES
+        ? { copy: new Int32Array(source.copyControl) }
+        : {}),
       ...(permit ? { permit } : {}),
       ...(park ? { park } : {}),
       ...(ack ? { ack } : {}),
@@ -540,10 +645,11 @@ export class OwnerThreads {
   }
 
   #grantPermit(set: ProcessThreadSet, image: ThreadImage, row: DirectoryProcess | undefined): void {
+    if (image.entryPending && epochOpen(row, image.epoch)) this.enter(image)
     if (image.phase !== ThreadImagePhase.STARTING) return
     if (!epochOpen(row, image.epoch))
       writePermit(image, PermitState.REVOKED, ThreadImagePhase.REVOKED)
-    else if (!this.gate.jobStopped(set.logicalPid))
+    else if (!this.#copies.has(set) && !this.gate.jobStopped(set.logicalPid))
       writePermit(image, PermitState.GRANTED, ThreadImagePhase.GRANTED)
   }
 

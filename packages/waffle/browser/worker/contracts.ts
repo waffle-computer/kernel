@@ -93,6 +93,8 @@ export interface RuntimeWorkerRequest {
   socketLane?: SocketLaneConnection
   /** The full image park lane, including wake, start, wait and activity words. */
   parkLane?: SharedArrayBuffer
+  /** Private threaded writer control. Never part of guest linear memory. */
+  copyControl?: SharedArrayBuffer
   graphics?: GraphicsConnection
   /** Supplied by the owning page or broker, never read from guest env. */
   hostIdentity?: RuntimeHostIdentity | null

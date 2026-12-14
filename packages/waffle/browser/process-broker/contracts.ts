@@ -191,6 +191,7 @@ export interface ProcessFilesystem {
     contextKey: ContextKey,
     memory: WebAssembly.Memory,
     backing: SharedGuestBacking,
+    copyControl?: SharedArrayBuffer,
   ): void
   /**
    * Quiesce and detach `waffle-fs`'s reference to `contextKey`'s shared guest memory, copying any
