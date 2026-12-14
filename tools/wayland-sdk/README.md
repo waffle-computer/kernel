@@ -11,9 +11,13 @@ PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_PATH="$PWD/.build/wayland-sdk/wasm32-wasip1/
 
 Add `-lwasi-emulated-mman` after the SDK libraries. Compile xdg-shell clients with the generated `xdg-shell-client-protocol.c`. See [build.ts](build.ts) for the full link recipe.
 
-Compile each library with its target sysroot. Both final links use the atomics-enabled libc, process and socket objects from `wasm32-wasip1-threads`. The ordinary `wasm32-wasip1` objects lack atomics. Only the threaded command imports `wasi.thread-spawn` and exports `wasi_thread_start`.
+Use the same target for headers, archives, libc and the final link. The `wasm32-wasip1` libraries work with private memory and the Rust `wasm32-unknown-waffle` target. For pthreads or writable `MAP_SHARED` buffers, select `wasm32-wasip1-threads`. See [the link instructions](../../docs/sdk/wayland.md#compile-and-link).
 
 ## Design and prior art
+
+The [WASI SDK](https://github.com/WebAssembly/wasi-sdk/blob/5a0bf653a1a06e1c18867567c5937006d3394a69/cmake/wasi-sdk-sysroot.cmake#L265-L272) selects `-pthread` by target. Waffle's C build configuration does the same. The keyboard, listener and roundtrip tests each link against the same target they compile for. This catches an accidental dependency on the threaded libc.
+
+[Weston](https://gitlab.freedesktop.org/wayland/weston/-/blob/98bca6c281526815dc76e6b6dc1dce3c06ea14a5/clients/simple-shm.c#L259) and the cursor theme loader write through shared mappings. Compile those clients once against the shared-memory libraries. Link each with and without the thread entry points to test both launch modes. Only the pthread command imports `wasi.thread-spawn` and exports `wasi_thread_start`.
 
 The Rust SDK already uses the repository's sysroot recipes and guest verifier. The C SDK uses those same pins and keeps the scanner, generated headers and per-target static libraries in `.build/wayland-sdk`. The host owns compilation. Waffle owns sockets, descriptor passing, memory and signals. Only the test peer understands Wayland on the host.
 
@@ -29,4 +33,4 @@ Verify archive digests before extraction. Reject unsupported call descriptions a
 
 ## Verification
 
-Check pkg-config paths, versions and static dependencies against each target. Run key translation with and without Shift and compose a character from an in-memory table. The tests check linked symbols and imports, run every listener arity and verify the server credentials through the cursor client. [Weston's unchanged simple-shm](https://gitlab.freedesktop.org/wayland/weston/-/tree/98bca6c281526815dc76e6b6dc1dce3c06ea14a5) exercises the full path. Compare pixels across two commits, close the window and check descriptor and memory retirement. No runtime hot path or package payload changes.
+Check the private archives for atomic instructions and the linked client for the atomics target feature. Run a Wayland roundtrip with all four libraries and verify the guest owns its memory. Check pkg-config paths, versions and static dependencies against each target. Run key translation with and without Shift and compose a character from an in-memory table. The tests check linked symbols and imports, run every listener arity and verify the server credentials through the cursor client. [Weston's unchanged simple-shm](https://gitlab.freedesktop.org/wayland/weston/-/tree/98bca6c281526815dc76e6b6dc1dce3c06ea14a5) exercises the full path. Compare pixels across two commits, close the window and check descriptor and memory retirement. No runtime hot path or package payload changes.

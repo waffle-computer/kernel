@@ -1,5 +1,9 @@
 import { beforeAll, test } from "bun:test"
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { join } from "node:path"
+import { untilObserved } from "../../packages/waffle/testing/page-wait.ts"
+import { parseModuleMemory } from "../../packages/waffle/memory/declarations.ts"
 import { ChargeState, type SharedGuestSnapshot } from "../../packages/waffle/memory/shared-guest.ts"
 import { ProcessAdmissionStage } from "../../packages/waffle/proc/admission.ts"
 import { Signal, ProcessExitKind } from "../../packages/waffle/proc/types.ts"
@@ -10,10 +14,23 @@ import { VfsReadRectsClient } from "../../packages/waffle/vfs/worker/read-rects-
 import { loadWafflify } from "../../packages/waffle/interrupt/wafflify.ts"
 import { rewriteInterrupts } from "../../packages/waffle/interrupt/rewriter.ts"
 import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
-import { WASI_TARGETS } from "../wasi-libc-install.ts"
-import { build, command } from "./build.ts"
+import {
+  DEFAULT_WASI_TARGET,
+  WASI_TARGETS,
+  readWasiLibcPin,
+  resolveWasiSdk,
+} from "../wasi-libc-install.ts"
+import { output, root } from "./sources.ts"
+import { build, command, type Command } from "./build.ts"
 import { accept } from "./wire.ts"
-import { registry, configure, createPool, checkCursor, checkFrames } from "./compositor.ts"
+import {
+  roundtrip,
+  registry,
+  configure,
+  createPool,
+  checkCursor,
+  checkFrames,
+} from "./compositor.ts"
 
 const env = { XDG_RUNTIME_DIR: "/run/user/1000", WAYLAND_DISPLAY: "wayland-0" }
 const deadlineMs = 30_000
@@ -39,9 +56,11 @@ async function listen(runtime: Runtime) {
 async function serve(
   runtime: Runtime,
   listener: Awaited<ReturnType<typeof listen>>,
-  cursor: boolean,
+  name: Command,
 ) {
   const peer = await accept(listener)
+  if (name === command.roundtrip) return roundtrip(peer)
+  const cursor = name === command.cursor
   const { shm, compositor, shell } = await registry(peer, cursor)
   const window = cursor ? undefined : await configure(peer, compositor!, shell!)
   const port = new VfsReadRectsClient(await runtime.filesystem.createReadRectsPort())
@@ -94,7 +113,7 @@ async function testCallbacks(runtime: Runtime, path: string) {
   }
 }
 
-async function testClient(runtime: Runtime, path: string, cursor: boolean) {
+async function testClient(runtime: Runtime, path: string, name: Command) {
   const listener = await listen(runtime)
   // Both upstream allocators fall back to a named temporary here if memfd fails.
   const changes: (string | null)[] = []
@@ -106,8 +125,8 @@ async function testClient(runtime: Runtime, path: string, cursor: boolean) {
   })
   try {
     await Promise.all([
-      serve(runtime, listener, cursor),
-      run(runtime, path, cursor ? "" : "simple-shm exiting\n"),
+      serve(runtime, listener, name),
+      run(runtime, path, name === command.weston ? "simple-shm exiting\n" : ""),
     ])
     assert.deepEqual(changes, [])
   } finally {
@@ -117,8 +136,10 @@ async function testClient(runtime: Runtime, path: string, cursor: boolean) {
   }
 }
 
-async function exercise(name: string, bytes: Uint8Array<ArrayBuffer>) {
-  const profile = InterruptProfile.Supervised
+async function exercise(name: Command, bytes: Uint8Array<ArrayBuffer>) {
+  const [memory] = parseModuleMemory(bytes)
+  const profile =
+    memory.kind === "private" ? InterruptProfile.Ordinary : InterruptProfile.Supervised
   assert.ok(WebAssembly.validate(rewriteInterrupts(bytes, { profile })))
   assert.ok(WebAssembly.validate(wafflify(bytes, profile).bytes))
   // Finalization can remove a retired backing before dispose() returns. Observe each launch
@@ -142,16 +163,26 @@ async function exercise(name: string, bytes: Uint8Array<ArrayBuffer>) {
     ])
     if (name === command.callbacks) await testCallbacks(runtime, path)
     else if (name === command.keyboard) await run(runtime, path, "")
-    else await testClient(runtime, path, name === command.cursor)
+    else await testClient(runtime, path, name)
   } finally {
     await runtime.dispose()
   }
   assert.ok(launches.length > 0)
   for (const backing of launches) {
+    if (memory.kind === "private") {
+      assert.equal(backing, undefined)
+      continue
+    }
     assert.ok(backing && !earlier.has(backing.id), "expected a new shared guest backing at launch")
     assert.equal(backing.phase, ChargeState.Live)
     assert.ok(backing.aliases.transferred > 0)
   }
+  // Private guest tickets settle on Bun's Worker close event, which can follow disposal.
+  if (memory.kind === "private")
+    await untilObserved(
+      async () => ledger.snapshot().debtBytes === 0,
+      "private guest memory release",
+    )
   const snapshot = ledger.snapshot()
   assert.equal(snapshot.debtBytes, 0)
   assert.deepEqual(snapshot.contradictions, [])
@@ -168,7 +199,46 @@ let guests: Awaited<ReturnType<typeof build>>
 beforeAll(async () => {
   guests = await build()
 }, 300000)
+test("wasm32-wasip1 archives and linked client use no atomics or shared memory", () => {
+  const { sdk } = resolveWasiSdk(readWasiLibcPin(join(root, "packages/waffle")))
+  const dir = join(output, DEFAULT_WASI_TARGET)
+  const client = guests[WASI_TARGETS.indexOf(DEFAULT_WASI_TARGET)].roundtrip
+  const [memory] = parseModuleMemory(client)
+  assert.equal(memory.kind, "private")
+  assert.equal(memory.origin, "defined")
+  // Clang advertises -matomics even when a source uses no atomic instructions.
+  const features = WebAssembly.Module.customSections(
+    new WebAssembly.Module(client),
+    "target_features",
+  )
+  assert.equal(features.length, 1)
+  assert.doesNotMatch(new TextDecoder().decode(features[0]), /atomics/)
+  for (const file of [
+    "libwayland-client.a",
+    "libwayland-cursor.a",
+    "libffi.a",
+    "libxkbcommon.a",
+    "roundtrip.wasm",
+  ]) {
+    const code = execFileSync(
+      join(sdk, "bin/llvm-objdump"),
+      ["-d", "--no-show-raw-insn", join(dir, file)],
+      {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    )
+    assert.match(code, /Disassembly of section CODE/, file)
+    assert.doesNotMatch(code, /\batomic\.|<unknown>/, file)
+  }
+})
+
 for (const [index, target] of WASI_TARGETS.entries()) {
+  test(
+    target + " completes a Wayland roundtrip with all four static libraries",
+    () => exercise(command.roundtrip, guests[index].roundtrip),
+    60000,
+  )
   test(
     target + " translates shifted keys and composes UTF-8 with static xkbcommon",
     () => exercise(command.keyboard, guests[index].keyboard),
