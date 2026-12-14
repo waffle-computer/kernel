@@ -5,8 +5,8 @@ import { publishHostSpawn } from "../proc/owner/host-spawn.js"
 
 // docs/host-abi.md, "Stop polling": the broker selects SIGKILL, waits a bounded time for the
 // guest to unwind, and only then calls terminate(). On WebKit, terminate() landing while a
-// guest still calls host imports in a loop crashes the page (plans/group-futex-retirement.md,
-// gap 1), so for a polling guest every terminate() must come after the worker reported exit.
+// guest still calls host imports in a loop crashes the page. For polling guests,
+// terminate() must follow the exit report. See docs/memory-groups.md#lifetime-and-physical-stop.
 
 export interface StopOrderOptions {
   readonly repetitions: number
