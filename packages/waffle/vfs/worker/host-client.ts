@@ -53,12 +53,6 @@ import {
   type HostResolvedPath,
   type HostWatchNotification,
   type HostWriteFileResult,
-  type PeerCredentials,
-  type LocalBind,
-  type CancelTransfer,
-  type RetainTransfer,
-  type ReceiveTransfer,
-  type ReceivedTransfer,
   type InstalledSocketFd,
   isCellEvent,
   isPipeRingEvent,
@@ -1184,46 +1178,11 @@ export class VfsWorkerHostClient {
     }
   }
 
-  socketCredentials(params: ProcessContextRef): Promise<PeerCredentials> {
-    return this.call({
-      type: KernelRequestType.SOCKET_CREDENTIALS,
-      params,
-    }) as Promise<PeerCredentials>
+  /** Send a typed kernel worker request and await its response. */
+  callKernel<T>(body: DistributiveOmit<KernelWorkerRequest, "id">): Promise<T> {
+    return this.call(body) as Promise<T>
   }
-  openTransferFile(params: LocalBind): Promise<string> {
-    return this.call({ type: KernelRequestType.OPEN_TRANSFER_FILE, params }) as Promise<string>
-  }
-  bindLocalSocket(params: LocalBind): Promise<PosixBoundSocketPath> {
-    return this.call({
-      type: KernelRequestType.BIND_LOCAL_SOCKET,
-      params,
-    }) as Promise<PosixBoundSocketPath>
-  }
-  retainTransferFds(params: RetainTransfer): Promise<void> {
-    return this.call({ type: KernelRequestType.RETAIN_TRANSFER_FDS, params }) as Promise<void>
-  }
-  releaseTransferFds(params: string): Promise<void> {
-    return this.call({ type: KernelRequestType.RELEASE_TRANSFER_FDS, params }) as Promise<void>
-  }
-  installReceivedFds(params: ReceiveTransfer): Promise<ReceivedTransfer> {
-    return this.call({
-      type: KernelRequestType.INSTALL_RECEIVED_FDS,
-      params,
-    }) as Promise<ReceivedTransfer>
-  }
-  cancelReceivedFds(params: CancelTransfer): Promise<void> {
-    return this.call({ type: KernelRequestType.CANCEL_RECEIVED_FDS, params }) as Promise<void>
-  }
-  readTransferFile(params: {
-    readonly id: string
-    readonly offset: bigint
-    readonly length: number
-  }): Promise<Uint8Array> {
-    return this.call({ type: KernelRequestType.READ_TRANSFER_FILE, params }) as Promise<Uint8Array>
-  }
-  closeTransferHandle(params: string): Promise<void> {
-    return this.call({ type: KernelRequestType.CLOSE_TRANSFER_HANDLE, params }) as Promise<void>
-  }
+
   async getProcessContext(contextKey: ContextKey): Promise<ProcessContextRef> {
     const result = await this.call({
       type: KernelRequestType.GET_PROCESS_CONTEXT,
