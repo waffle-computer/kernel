@@ -560,7 +560,9 @@ test("pre-ready restore failure posts unmarked RESTORE_FAILED before flipping co
       control,
       snapshot: {
         id: 7,
-        arena: new ArrayBuffer(0),
+        arena: 0,
+        top: 0,
+        topChunk: 0,
         memory: new ArrayBuffer(PAGE_BYTES),
         generation: 1,
         rooted: "invalid" as unknown as boolean,
