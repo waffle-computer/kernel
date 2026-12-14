@@ -1,0 +1,152 @@
+import { expect, test } from "bun:test"
+import { createRuntime, type Runtime } from "../runtime.js"
+import { EACCES, EAGAIN, EBADF, ECANCELED, EINVAL, EPIPE } from "../core/control/errno.js"
+import { NET_LANE_PAYLOAD_BYTES } from "../core/control/socket-limits.js"
+
+async function refused(result: Promise<unknown>, errno: number) {
+  expect(await result.catch((error) => error)).toMatchObject({ errno })
+}
+
+async function bind(runtime: Runtime, name = "service") {
+  const directory = await runtime.filesystem.directoryHandle("/")
+  try {
+    const net = await runtime.network()
+    return await net.listenLocal({
+      directory: directory.handle,
+      name,
+      credentials: { pid: 0, uid: 1000, gid: 1000 },
+    })
+  } finally {
+    directory.release()
+  }
+}
+
+test("listener pipe transfers are bounded, directional and scoped, with independent closes", async () => {
+  const runtime = createRuntime()
+  try {
+    const listener = await bind(runtime)
+    const peer = await bind(runtime, "peer")
+    const reserved = () => runtime.sharedMemory.snapshot().reservedBytes
+    const baseline = reserved()
+    const { read, write } = await listener.createPipe()
+    expect(reserved()).toBeGreaterThan(baseline)
+    await refused(peer.readPipe(read, 1), EBADF)
+    await refused(listener.retainReadFileHandle(read), EINVAL)
+    await refused(listener.readPipe(write, 1), EACCES)
+    await refused(listener.writePipe(read, Uint8Array.of(1)), EACCES)
+    for (const length of [0, -1, NaN, 1.5, NET_LANE_PAYLOAD_BYTES + 1])
+      await refused(listener.readPipe(read, length), EINVAL)
+    await refused(listener.writePipe(write, new Uint8Array(NET_LANE_PAYLOAD_BYTES + 1)), EINVAL)
+    const pending = listener.readPipe(read, 3)
+    expect(await listener.writePipe(write, Uint8Array.of(2, 3))).toBe(2)
+    expect(await pending).toEqual(Uint8Array.of(2, 3))
+    await listener.release(write)
+    expect(await listener.readPipe(read, 1)).toHaveLength(0)
+    await listener.release(read)
+    await refused(listener.retainReadFileHandle(read), EBADF)
+    expect(reserved()).toBe(baseline)
+    await listener.close()
+    await peer.close()
+  } finally {
+    await runtime.dispose()
+  }
+}, 60000)
+
+test("abort interrupts an empty read and a full write, then the same ends work again", async () => {
+  const runtime = createRuntime()
+  try {
+    const listener = await bind(runtime)
+    const { read, write } = await listener.createPipe()
+    const empty = new AbortController()
+    const pending = listener.readPipe(read, 1, empty.signal)
+    // A round trip on the same channel proves the read reached the worker.
+    await refused(listener.readPipe(write, 1), EACCES)
+    empty.abort()
+    await refused(pending, ECANCELED)
+    // The previous empty read may have posted delivery demand. A fresh pipe has none.
+    await listener.release(read)
+    await listener.release(write)
+    const pipe = await listener.createPipe()
+    const chunk = new Uint8Array(NET_LANE_PAYLOAD_BYTES).fill(13)
+    expect(await listener.writePipe(pipe.write, chunk)).toBe(chunk.length)
+    const full = new AbortController()
+    const blocked = listener.writePipe(pipe.write, Uint8Array.of(14), full.signal)
+    await refused(listener.writePipe(pipe.write, Uint8Array.of(15)), EAGAIN)
+    full.abort()
+    await refused(blocked, ECANCELED)
+    expect(await listener.readPipe(pipe.read, chunk.length)).toEqual(chunk)
+    expect(await listener.writePipe(pipe.write, Uint8Array.of(16))).toBe(1)
+    expect(await listener.readPipe(pipe.read, 1)).toEqual(Uint8Array.of(16))
+    await listener.release(pipe.read)
+    await refused(listener.writePipe(pipe.write, chunk), EPIPE)
+    await listener.close()
+  } finally {
+    await runtime.dispose()
+  }
+}, 60000)
+
+test("release, listener close and runtime disposal interrupt pending pipe operations", async () => {
+  const runtime = createRuntime()
+  try {
+    const listener = await bind(runtime)
+    const pipe = await listener.createPipe()
+    const reading = refused(listener.readPipe(pipe.read, 1), ECANCELED)
+    await listener.release(pipe.read)
+    await reading
+    const full = await listener.createPipe()
+    const chunk = new Uint8Array(NET_LANE_PAYLOAD_BYTES)
+    expect(await listener.writePipe(full.write, chunk)).toBe(chunk.length)
+    const blocked = refused(listener.writePipe(full.write, chunk), ECANCELED)
+    const second = await listener.createPipe()
+    const pending = refused(listener.readPipe(second.read, 1), ECANCELED)
+    await listener.close()
+    await pending
+    await blocked
+    const another = await bind(runtime)
+    const last = await another.createPipe()
+    const lastFull = await another.createPipe()
+    expect(await another.writePipe(lastFull.write, chunk)).toBe(chunk.length)
+    const blockedAtExit = refused(another.writePipe(lastFull.write, chunk), ECANCELED)
+    const ending = refused(another.readPipe(last.read, 1), ECANCELED)
+    await runtime.dispose()
+    await ending
+    await blockedAtExit
+  } finally {
+    await runtime.dispose()
+  }
+}, 60000)
+
+test("the transferred service port cancels by request and can reuse the same pipe", async () => {
+  const runtime = createRuntime()
+  try {
+    const listener = await bind(runtime)
+    const port = structuredClone(listener.port, { transfer: [listener.port] })
+    try {
+      const calls = new Map<number, (reply: Reply) => void>()
+      type Reply = Extract<import("../index.js").LocalSocketEvent, { op: "reply" }>
+      port.onmessage = ({ data }: MessageEvent<Reply>) => calls.get(data.id)?.(data)
+      function call(request: import("../index.js").LocalSocketRequest) {
+        const result = Promise.withResolvers<Reply>()
+        calls.set(request.id, result.resolve)
+        port.postMessage(request)
+        return result.promise
+      }
+      const { pipe } = await call({ op: "createPipe", id: 1 })
+      const { read, write } = pipe!
+      const pending = call({ op: "readPipe", id: 2, handle: read, maxBytes: 1 })
+      expect((await call({ op: "cancelPipe", id: 3, request: 2 })).errno).toBe(0)
+      expect((await pending).errno).toBe(ECANCELED)
+      expect(
+        await call({ op: "writePipe", id: 4, handle: write, data: Uint8Array.of(9) }),
+      ).toMatchObject({ count: 1, errno: 0 })
+      expect((await call({ op: "readPipe", id: 5, handle: read, maxBytes: 1 })).data).toEqual(
+        Uint8Array.of(9),
+      )
+    } finally {
+      port.close()
+      await listener.close()
+    }
+  } finally {
+    await runtime.dispose()
+  }
+}, 60000)

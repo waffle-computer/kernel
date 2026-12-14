@@ -339,6 +339,10 @@ export const KernelRequestType = objectFreeze({
   CLOSE_SOCKET_SCOPE: "closeSocketScope",
   SOCKET_CREDENTIALS: "socketCredentials",
   OPEN_TRANSFER_FILE: "openTransferFile",
+  RETAIN_TRANSFER_FILE: "retainTransferFile",
+  CREATE_TRANSFER_PIPE: "createTransferPipe",
+  TRANSFER_PIPE: "transferPipe",
+  CANCEL_TRANSFER_PIPE: "cancelTransferPipe",
   BIND_LOCAL_SOCKET: "bindLocalSocket",
   RETAIN_TRANSFER_FDS: "retainTransferFds",
   RELEASE_TRANSFER_FDS: "releaseTransferFds",
@@ -381,7 +385,22 @@ export const KernelRequestType = objectFreeze({
   DISPOSE: "dispose",
 } as const)
 
+export interface TransferPipe {
+  readonly read: string
+  readonly write: string
+}
+
+export type TransferPipeIO = { readonly id: string; readonly token: string } & (
+  | { readonly length: number }
+  | { readonly data: Uint8Array<ArrayBuffer> }
+)
+
 export interface SocketTransferBridge {
+  retainTransferFile(params: string, closed: (handle: number) => void): Promise<number>
+  closeReadFileHandle(handle: number): Promise<void>
+  createTransferPipe(): Promise<TransferPipe>
+  transferPipe(params: TransferPipeIO): Promise<Uint8Array | number>
+  cancelTransferPipe(params: Pick<TransferPipeIO, "id" | "token">): Promise<void>
   socketCredentials(params: ProcessContextRef): Promise<PeerCredentials>
   openTransferFile(params: LocalBind): Promise<string>
   bindLocalSocket(params: LocalBind): Promise<PosixBoundSocketPath>
@@ -398,6 +417,26 @@ export interface SocketTransferBridge {
 }
 
 export type KernelWorkerRequest =
+  | {
+      readonly type: typeof KernelRequestType.RETAIN_TRANSFER_FILE
+      readonly id: number
+      readonly params: string
+    }
+  | {
+      readonly type: typeof KernelRequestType.CREATE_TRANSFER_PIPE
+      readonly id: number
+      readonly params: import("../../proc/pipes.js").PipeSharedHandle
+    }
+  | {
+      readonly type: typeof KernelRequestType.TRANSFER_PIPE
+      readonly id: number
+      readonly params: TransferPipeIO
+    }
+  | {
+      readonly type: typeof KernelRequestType.CANCEL_TRANSFER_PIPE
+      readonly id: number
+      readonly params: Pick<TransferPipeIO, "id" | "token">
+    }
   | {
       readonly type: typeof KernelRequestType.OPEN_TRANSFER_FILE
       readonly id: number

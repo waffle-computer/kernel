@@ -12,12 +12,32 @@ export function createSocketKernelBridge(
   ready: Promise<void>,
   host: VfsWorkerHostClient,
   onKernelStopped: (listener: () => void) => () => boolean,
+  reservations: import("../../memory/reservations.js").RuntimeReservations | undefined,
 ): SocketKernelBridge {
   const afterReady = async <T>(run: () => Promise<T>): Promise<T> => {
     await ready
     return run()
   }
   return {
+    retainTransferFile: (params, closed) =>
+      afterReady(() => host.retainTransferFile(params, closed)),
+    closeReadFileHandle: (handle) => afterReady(() => host.closeReadFileHandle(handle)),
+    createTransferPipe: () =>
+      afterReady(async () => {
+        const { createTransferPipe } = await import("./host/service-pipes.js")
+        return createTransferPipe(host, reservations, onKernelStopped)
+      }),
+    transferPipe: (params) =>
+      afterReady(() =>
+        host.callKernel<Uint8Array | number>(
+          { type: KernelRequestType.TRANSFER_PIPE, params },
+          "data" in params ? [params.data.buffer] : undefined,
+        ),
+      ),
+    cancelTransferPipe: (params) =>
+      afterReady(() =>
+        host.callKernel<void>({ type: KernelRequestType.CANCEL_TRANSFER_PIPE, params }),
+      ),
     socketCredentials: (params) =>
       afterReady(() =>
         host.callKernel<PeerCredentials>({ type: KernelRequestType.SOCKET_CREDENTIALS, params }),

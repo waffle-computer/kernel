@@ -682,6 +682,11 @@ test("I13 pagePinWords (4 KiB) reservation: exact delta, pre-construction refusa
     const stubFs: SocketKernelBridge = {
       socketCredentials: unused,
       openTransferFile: unused,
+      retainTransferFile: unused,
+      closeReadFileHandle: unused,
+      createTransferPipe: unused,
+      transferPipe: unused,
+      cancelTransferPipe: unused,
       bindLocalSocket: unused,
       retainTransferFds: unused,
       releaseTransferFds: unused,

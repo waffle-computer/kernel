@@ -1,3 +1,4 @@
+import { unlinkPath } from "./host-file-io.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath } from "../bytes.js"
@@ -36,6 +37,9 @@ import { NodeKinds } from "../../core/node-kinds.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 
 const SOCKET_SCOPE_REQUESTS = [
+  KernelRequestType.BIND_SOCKET_PATH,
+  KernelRequestType.CONNECT_SOCKET_PATH,
+  KernelRequestType.UNBIND_SOCKET_PATH,
   KernelRequestType.OPEN_DIR_HANDLE,
   KernelRequestType.CLOSE_DIR_HANDLE,
   KernelRequestType.OPEN_SOCKET_SCOPE,
@@ -536,8 +540,64 @@ export class SocketScopeRegistry {
   }
 
   /** Dispatch socket-scope and POSIX socket-path control RPCs owned by this registry. */
+  private async bindSocketPath(id: number, path: string): Promise<HandledRequest> {
+    const { parentRoot, leaf, mountId, trailingSlash } = await this.engine.openParentRootForPath(
+      path,
+      ROOT_CALLER,
+    )
+    try {
+      if (trailingSlash) throw new VfsErrnoError(Errno.ENOTDIR, "Trailing '/' on socket bind")
+      const { ino } = await this.engine.createSocketNode(
+        leaf,
+        ROOT_CALLER,
+        { mountId, dirIno: parentRoot.rootInode },
+        true,
+      )
+      return {
+        response: { id, ok: true, result: Number(ino) },
+        settle: async (delivered) => {
+          try {
+            if (!delivered) await unlinkSocketEntry(parentRoot, leaf, ino)
+          } finally {
+            await parentRoot.close()
+          }
+        },
+      }
+    } catch (error) {
+      await parentRoot.close()
+      throw error
+    }
+  }
+
+  private async unbindSocketPath(path: string, expectedIno?: number): Promise<void> {
+    if (expectedIno === undefined) {
+      await unlinkPath(this.engine, path)
+      return
+    }
+    const parent = await this.engine.openParentRootForPath(encodeBytePath(path), ROOT_CALLER)
+    try {
+      if (parent.trailingSlash) {
+        throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
+      }
+      const removed = await unlinkSocketEntry(parent.parentRoot, parent.leaf, BigInt(expectedIno))
+      if (!removed) throw new VfsErrnoError(Errno.ENOENT, "Socket binding no longer matches path")
+    } finally {
+      await parent.parentRoot.close()
+    }
+  }
+
   async dispatch(req: SocketScopeRequest): Promise<HandledRequest> {
     switch (req.type) {
+      case KernelRequestType.BIND_SOCKET_PATH:
+        return this.bindSocketPath(req.id, req.path)
+      case KernelRequestType.CONNECT_SOCKET_PATH: {
+        const resolved = await this.engine.resolveSocketNode(encodeBytePath(req.path), ROOT_CALLER)
+        return { response: { id: req.id, ok: true, result: Number(resolved.ino) } }
+      }
+      case KernelRequestType.UNBIND_SOCKET_PATH: {
+        await this.unbindSocketPath(req.path, req.expectedIno)
+        return { response: { id: req.id, ok: true } }
+      }
       case KernelRequestType.OPEN_DIR_HANDLE: {
         const result = await this.openDirHandle(req.path)
         return {

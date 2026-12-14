@@ -1,5 +1,5 @@
 import type { PipeRing } from "../../core/filesystem.js"
-import type { PipeDirection } from "../../core/slot-kind.js"
+import { PipeDirection } from "../../core/slot-kind.js"
 import { ProcessError } from "../../core/control/errors.js"
 import {
   PipeErrno,
@@ -11,7 +11,13 @@ import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import { SharedPipe } from "../../proc/pipe/shared-pipe.js"
 import type { FifoPipe, FifoReservation } from "../kernel/fifo.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
-import type { PipeEndRetirement } from "../kernel/endpoint-holds.js"
+import { notify, waitChanged } from "../../proc/pipe/control.js"
+import {
+  HeldEndpointKind,
+  type HeldPipeRing,
+  type PipeEndRetirement,
+} from "../kernel/endpoint-holds.js"
+import { allocateDescriptionId } from "../kernel/ofd.js"
 import {
   ENDPOINT_POLL_NBYTES_SHIFT,
   EndpointIoOp,
@@ -158,9 +164,59 @@ export class PipeRingRelay {
    */
   adoptFifo(handle: PipeSharedHandle, user: bigint): FifoPipe {
     const pipe = new SharedPipe(handle)
-    this.pipes.set(handle.id, { pipe: Promise.resolve(pipe), users: new Set([user]) })
-    this.users.set(user, handle.id)
+    this.adopt(pipe, [user])
     return fifoPipe(pipe)
+  }
+
+  private adopt(pipe: SharedPipe, users: readonly bigint[]) {
+    this.pipes.set(pipe.id, { pipe: Promise.resolve(pipe), users: new Set(users) })
+    for (const user of users) this.users.set(user, pipe.id)
+  }
+
+  /** Publish both ends at once. Until adoption the page can dispose the entire pipe on failure. */
+  adoptServicePipe(handle: PipeSharedHandle): readonly [HeldPipeRing, HeldPipeRing] {
+    const pipe = new SharedPipe(handle)
+    const hold = (direction: PipeDirection): HeldPipeRing => ({
+      ...ringBinding(pipe.reserve(KERNEL_FIFO_HOLDER_PID, direction)),
+      installer: KERNEL_FIFO_HOLDER_PID,
+      kind: HeldEndpointKind.PIPE_RING,
+      kernelOwned: true,
+      holdId: allocateDescriptionId(),
+    })
+    const reader = hold(PipeDirection.READ)
+    const writer = hold(PipeDirection.WRITE)
+    this.adopt(pipe, [reader.holdId, writer.holdId])
+    return [reader, writer]
+  }
+
+  /** Retry only on EAGAIN. An abort wakes the actual atomic wait, leaving no orphan waiter. */
+  async serviceIO(
+    target: PipeRelayTarget,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<number> {
+    const pipe = await this.adopted(target.user)
+    if (!pipe) throw new VfsErrnoError(Errno.EBADF, "Pipe mapping ended")
+    const end = pipe.view(pipeReservation(target))
+    const writerOpen = target.adopted ? target.writerOpen : undefined
+    const wake = () => notify(end.notification)
+    signal.addEventListener("abort", wake, { once: true })
+    try {
+      for (;;) {
+        if (signal.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Pipe transfer canceled")
+        const observed = Atomics.load(end.notification, 0)
+        const result =
+          target.direction === PipeDirection.READ
+            ? Number(read(end, bytes, writerOpen).res)
+            : end.tryWrite([bytes])
+        if (result >= 0) return result
+        if (result !== -PipeErrno.AGAIN)
+          throw new VfsErrnoError(KERNEL_ERRNO[-result] ?? Errno.EIO, "Pipe transfer failed")
+        await waitChanged(end.notification, observed)
+      }
+    } finally {
+      signal.removeEventListener("abort", wake)
+    }
   }
 
   /**
@@ -312,7 +368,7 @@ export function fifoPipe(pipe: SharedPipe): FifoPipe {
     async reserve(direction, signal) {
       try {
         const reservation = await pipe.reopenHolderSlot(KERNEL_FIFO_HOLDER_PID, direction, signal)
-        return reservation && fifoReservation(reservation)
+        return reservation && ringBinding(reservation)
       } catch (error) {
         throw kernelError(error)
       }
@@ -348,7 +404,7 @@ function reserveError(error: unknown): unknown {
   return new VfsErrnoError(Errno.EBADF, message)
 }
 
-function fifoReservation(reservation: PipeReservation): FifoReservation {
+function ringBinding(reservation: PipeReservation): FifoReservation {
   return {
     ring: {
       pipeId: reservation.pipeId,

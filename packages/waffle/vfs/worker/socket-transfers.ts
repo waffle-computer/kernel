@@ -2,13 +2,27 @@ import { NET_SCM_MAX_FD, NET_LANE_PAYLOAD_BYTES } from "../../core/control/socke
 import { OpenAccess } from "../../core/open-access.js"
 import { UNRESTRICTED_GRANT } from "../kernel/grant.js"
 import type { SocketScopeRegistry } from "./socket-scopes.js"
-import { RIGHT_FD_READ, RIGHT_FD_SEEK } from "../../core/rights.js"
+import { PipeDirection } from "../../core/slot-kind.js"
+import { allocatePipeId, pipeEndResource } from "../kernel/endpoint-resource.js"
+import type { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
+import type { ReadFileHandleTable } from "../shared/read-rects.js"
+import type { PipeRelayTarget } from "./pipe-ring-relay.js"
+import {
+  RIGHT_FD_WRITE,
+  RIGHT_FD_FILESTAT_GET,
+  RIGHT_FD_FDSTAT_SET_FLAGS,
+  RIGHT_POLL_FD_READWRITE,
+  RIGHT_FD_READ,
+  RIGHT_FD_SEEK,
+} from "../../core/rights.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
-import type { EndpointHoldHooks, HeldPipeRing } from "../kernel/endpoint-holds.js"
+import type { HeldPipeRing } from "../kernel/endpoint-holds.js"
 import {
   allocateDescriptionId,
   FD_RIGHT_READ,
+  FD_RIGHT_WRITE,
+  endpointInstallOptions,
   FD_RIGHT_SEEK,
   MAX_OPEN_FDS_PER_PROCESS,
   OfdResourceKind,
@@ -19,7 +33,7 @@ import {
   type FdSlotReservation,
 } from "../kernel/ofd.js"
 import type { FsContextTable } from "../kernel/process-table.js"
-import type { HandledRequest } from "./page-replies.js"
+import { okResponse, type HandledRequest } from "./page-replies.js"
 import {
   KernelRequestType,
   kernelRequestGuard,
@@ -30,10 +44,15 @@ import {
   type CancelTransfer,
   type ReceivedTransfer,
   type RetainTransfer,
+  type TransferPipeIO,
 } from "./protocol.js"
 
 const operations = [
   KernelRequestType.OPEN_TRANSFER_FILE,
+  KernelRequestType.RETAIN_TRANSFER_FILE,
+  KernelRequestType.CREATE_TRANSFER_PIPE,
+  KernelRequestType.TRANSFER_PIPE,
+  KernelRequestType.CANCEL_TRANSFER_PIPE,
   KernelRequestType.SOCKET_CREDENTIALS,
   KernelRequestType.RETAIN_TRANSFER_FDS,
   KernelRequestType.RELEASE_TRANSFER_FDS,
@@ -78,6 +97,8 @@ function sourceEntry(table: ProcessFdTable, slot: InstalledSocketFd): Held {
 }
 
 function readable(file: Held): boolean {
+  if (file.ofd.resource.kind === OfdResourceKind.PIPE_END)
+    return Boolean(file.rights & FD_RIGHT_READ && file.grant.base & RIGHT_FD_READ)
   const required = FD_RIGHT_READ | FD_RIGHT_SEEK
   const wasi = RIGHT_FD_READ | RIGHT_FD_SEEK
   return (
@@ -85,6 +106,38 @@ function readable(file: Held): boolean {
     (file.rights & required) === required &&
     (file.grant.base & wasi) === wasi
   )
+}
+
+function pipeEnd(pipeId: number, ring: HeldPipeRing): Held {
+  const resource = pipeEndResource(pipeId, ring.direction)
+  const access = ring.direction === PipeDirection.READ ? RIGHT_FD_READ : RIGHT_FD_WRITE
+  const base = access | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE
+  const { rights, grant } = endpointInstallOptions(resource, { base, inheriting: 0n }, false)
+  return { ofd: new CanonicalOfd(resource), ring, rights: rights!, grant: grant! }
+}
+
+function pipeTarget(held: Held, direction: PipeDirection): PipeRelayTarget {
+  const resource = held.ofd.resource
+  if (resource.kind !== OfdResourceKind.PIPE_END)
+    throw new VfsErrnoError(Errno.EINVAL, "Expected a pipe")
+  const reading = direction === PipeDirection.READ
+  const right = reading ? FD_RIGHT_READ : FD_RIGHT_WRITE
+  const grant = reading ? RIGHT_FD_READ : RIGHT_FD_WRITE
+  if (!(held.rights & right) || !(held.grant.base & grant))
+    throw new VfsErrnoError(Errno.EACCES, "Missing pipe grant")
+  const fifo = resource.fifo
+  const ring = fifo?.ring(direction)
+  if (fifo && ring)
+    return {
+      adopted: true,
+      ring,
+      direction,
+      user: fifo.mappingUser,
+      writerOpen: () => fifo.node.present(PipeDirection.WRITE),
+    }
+  if (!held.ring || held.ring.direction !== direction)
+    throw new VfsErrnoError(Errno.EBADF, "Invalid pipe end")
+  return { ...held.ring, user: held.ring.holdId }
 }
 
 function reserveSlots(table: ProcessFdTable, count: number): FdSlotReservation[] {
@@ -104,15 +157,16 @@ function reserveSlots(table: ProcessFdTable, count: number): FdSlotReservation[]
   return slots
 }
 
-/** All lookups and slot publication run in the filesystem worker. Only ring acquisition yields. */
+/** Transfer IDs own references independently of sender slots and queued messages. */
 export class SocketTransfers {
   private readonly batches = new Map<string, Batch>()
   private readonly handles = new Map<string, Held>()
   private readonly pending = new Map<string, AbortController>()
   constructor(
     private readonly processes: FsContextTable,
-    private readonly hooks: EndpointHoldHooks,
+    private readonly hooks: KernelEndpointHolds,
     private readonly scopes: SocketScopeRegistry,
+    private readonly readHandles: ReadFileHandleTable,
   ) {}
 
   private process(ref: ProcessContextRef) {
@@ -302,7 +356,64 @@ export class SocketTransfers {
     return id
   }
 
+  private async retainFile(id: string) {
+    const held = this.handle(id)
+    const resource = held.ofd.resource
+    if (
+      resource.kind !== OfdResourceKind.VFS ||
+      resource.file.directory ||
+      resource.file.device ||
+      resource.file.fifo ||
+      resource.file.control
+    )
+      throw new VfsErrnoError(Errno.EINVAL, "Expected a regular file")
+    if (!readable(held)) throw new VfsErrnoError(Errno.EACCES, "Missing positioned read grant")
+    return this.readHandles.retainFile(resource.file)
+  }
+
+  private async createPipe(req: KernelRequestOf<typeof KernelRequestType.CREATE_TRANSFER_PIPE>) {
+    const pipeId = allocatePipeId()
+    const read = crypto.randomUUID(),
+      write = crypto.randomUUID()
+    const relay = await this.hooks.server()
+    const [reader, writer] = relay.adoptServicePipe(req.params)
+    this.handles.set(read, pipeEnd(pipeId, reader))
+    this.handles.set(write, pipeEnd(pipeId, writer))
+    return okResponse(req.id, { read, write }, async () => {
+      await Promise.all([this.closeHandle(read), this.closeHandle(write)])
+    })
+  }
+
+  private readonly pipeWaits = new Map<string, { token: string; controller: AbortController }>()
+  private stopped = false
+  endPipeWaits() {
+    this.stopped = true
+    for (const wait of this.pipeWaits.values()) wait.controller.abort()
+  }
+
+  private async transferPipe(req: TransferPipeIO) {
+    const held = this.handle(req.id)
+    const reading = "length" in req
+    const target = pipeTarget(held, reading ? PipeDirection.READ : PipeDirection.WRITE)
+    const length = reading ? req.length : req.data.length
+    if (!Number.isSafeInteger(length) || length <= 0 || length > NET_LANE_PAYLOAD_BYTES)
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid pipe chunk")
+    if (this.stopped) throw new VfsErrnoError(Errno.ECANCELED, "Pipe service stopped")
+    if (this.pipeWaits.has(req.id)) throw new VfsErrnoError(Errno.EAGAIN, "Pipe transfer pending")
+    const controller = new AbortController()
+    this.pipeWaits.set(req.id, { controller, token: req.token })
+    try {
+      const bytes = reading ? new Uint8Array(length) : req.data
+      const relay = await this.hooks.server()
+      const count = await relay.serviceIO(target, bytes, controller.signal)
+      return reading ? bytes.subarray(0, count) : count
+    } finally {
+      this.pipeWaits.delete(req.id)
+    }
+  }
+
   private async closeHandle(id: string) {
+    this.pipeWaits.get(id)?.controller.abort()
     const held = this.handles.get(id)
     if (!held) return
     this.handles.delete(id)
@@ -331,45 +442,45 @@ export class SocketTransfers {
   }
 
   async dispatch(req: SocketTransferRequest): Promise<HandledRequest> {
-    const result = await this.run(req)
-    const response = { id: req.id, ok: true as const, result }
-    if (req.type === KernelRequestType.OPEN_TRANSFER_FILE && typeof result === "string")
-      return {
-        response,
-        settle: async (delivered) => {
-          if (!delivered) await this.closeHandle(result)
-        },
-      }
-    if (req.type === KernelRequestType.RETAIN_TRANSFER_FDS)
-      return {
-        response,
-        settle: async (delivered) => {
-          if (!delivered) await this.releaseTransferFds(req.params.token)
-        },
-      }
-    return { response }
-  }
-
-  private async run(req: SocketTransferRequest) {
+    if (req.type === KernelRequestType.CREATE_TRANSFER_PIPE) return this.createPipe(req)
+    if (req.type === KernelRequestType.RETAIN_TRANSFER_FILE) {
+      const handle = await this.retainFile(req.params)
+      return okResponse(req.id, handle, () => this.readHandles.close(handle))
+    }
+    if (req.type === KernelRequestType.TRANSFER_PIPE) {
+      const result = await this.transferPipe(req.params)
+      const reply = okResponse(req.id, result)
+      if (typeof result === "number") return reply
+      return { ...reply, transfer: [result.buffer] }
+    }
+    if (req.type === KernelRequestType.CANCEL_TRANSFER_PIPE) {
+      const wait = this.pipeWaits.get(req.params.id)
+      if (wait?.token === req.params.token) wait.controller.abort()
+      return okResponse(req.id)
+    }
+    const { id } = req
     switch (req.type) {
-      case KernelRequestType.OPEN_TRANSFER_FILE:
-        return this.openHandle(req.params)
+      case KernelRequestType.OPEN_TRANSFER_FILE: {
+        const file = await this.openHandle(req.params)
+        return okResponse(id, file, () => this.closeHandle(file))
+      }
       case KernelRequestType.SOCKET_CREDENTIALS: {
         const { taskPid, caller } = this.process(req.params)
-        return { pid: taskPid, uid: caller.uid, gid: caller.gid }
+        return okResponse(id, { pid: taskPid, uid: caller.uid, gid: caller.gid })
       }
       case KernelRequestType.RETAIN_TRANSFER_FDS:
-        return this.retainTransferFds(req.params)
+        await this.retainTransferFds(req.params)
+        return okResponse(id, undefined, () => this.releaseTransferFds(req.params.token))
       case KernelRequestType.RELEASE_TRANSFER_FDS:
-        return this.releaseTransferFds(req.params)
+        return okResponse(id, await this.releaseTransferFds(req.params))
       case KernelRequestType.INSTALL_RECEIVED_FDS:
-        return this.installReceivedFds(req.params)
+        return okResponse(id, await this.installReceivedFds(req.params))
       case KernelRequestType.CANCEL_RECEIVED_FDS:
-        return this.cancelReceivedFds(req.params)
+        return okResponse(id, this.cancelReceivedFds(req.params))
       case KernelRequestType.CLOSE_TRANSFER_HANDLE:
-        return this.closeHandle(req.params)
+        return okResponse(id, await this.closeHandle(req.params))
       case KernelRequestType.READ_TRANSFER_FILE:
-        return this.readFile(req.params)
+        return okResponse(id, await this.readFile(req.params))
     }
   }
 }

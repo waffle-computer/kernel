@@ -373,17 +373,20 @@ export class WorkerPipeBroker {
     return controller.bind(reservation, lifetime, fdflags).handle()
   }
   /**
-   * A new pipe for the fs kernel's FIFO holder, charged to root `root` and enrolled in `registry`,
-   * the root's pipe registry. No process holds an end: the kernel reserves every end under the
-   * holder pid, and no process owner reserves on it. Writers may come back after the last one
-   * closed, so its relay restarts a held reader's delivery.
+   * The kernel reserves every end under the holder pid. A FIFO belongs to a root's registry
+   * and can reopen after the last writer closes. An anonymous service pipe has no process
+   * root and closes permanently when its last reference goes.
    */
-  createKernelPipe(root: number, registry: PipePublicationRegistry): PipeSharedHandle {
+  createKernelPipe(
+    ...owner: [] | [root: number, registry: PipePublicationRegistry]
+  ): PipeSharedHandle {
+    // Anonymous service pipes have only kernel-owned reservations. No process can revoke them.
+    const [root, registry] = owner
     if (this.disposed) throw new Error("worker pipe broker is disposed")
     let controller: PipeController | undefined = undefined
     controller = new PipeController({
       registry,
-      reopenable: true,
+      reopenable: registry !== undefined,
       relay: "manual",
       allocateShared: this.options.allocateShared,
       relayYield: this.options.relayYield,
