@@ -1,7 +1,7 @@
 import type { BrowserProcessBroker } from "../browser/process-broker.js"
 import type { SharedFilesystem } from "../browser/shared-fs.js"
 import type { ProcessSupervisor } from "../proc/supervisor.js"
-import type { ReadRectsRequest } from "../vfs/read-rects.js"
+import type { ReadRectsRequest } from "../vfs/shared/read-rects.js"
 
 /** Filesystem authority is borrowed. Only the page runtime can close its service. */
 export type RuntimeFilesystem = Omit<

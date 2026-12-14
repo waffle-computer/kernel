@@ -7,6 +7,15 @@ import {
   mmapSharedDetachViaClient,
   statAtCachedViaClient,
 } from "./adapter-shared.js"
+import {
+  appendHandleAsync,
+  closeFreedSlotAsync,
+  openHandleAsync,
+  readHandleAsync,
+  seekHandleAsync,
+  statHandleAsync,
+  writeHandleAsync,
+} from "./adapter-async.js"
 import type { CellPublisher } from "../../core/relay/description-cell.js"
 import {
   FilesystemError,
@@ -36,7 +45,7 @@ import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EINVAL, EROFS, ESTALE } from "../../core/control/errno.js"
+import { EACCES, EBADF, EROFS, ESTALE } from "../../core/control/errno.js"
 import { STATUS_FLAG_APPEND, STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
 import { decodePathStat, encodeTwoPaths } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
@@ -79,7 +88,6 @@ import {
   preopenPath,
   querySystemInfo,
   splitParentAndLeaf,
-  wasiErrors,
   type OpenedFd,
   type RelativeOpenOptions,
 } from "./adapter-helpers.js"
@@ -392,24 +400,14 @@ export class VfsWasiFileSystem implements FileSystem {
     path: string,
     options: { readonly access: GuestOpenOptions["access"]; readonly directory?: boolean },
   ): Promise<FileHandle> {
-    if (!canonical(path)) throw new FilesystemError(EINVAL, "Noncanonical pathname")
-    const directory = options.directory === true
-    const fd = await wasiErrors(
-      this.client.open(encodePathBytes(path), { access: options.access, directory }),
+    return openHandleAsync(
+      {
+        client: this.client,
+        registerOpen: (fd, kind) => this.registerOpen(fd, kind),
+      },
+      path,
+      options,
     )
-    const kind = directory ? NodeKinds.DIRECTORY : await this.openedKind(fd)
-    return this.registerOpen(fd, kind)
-  }
-
-  /** The kind of node the just-opened `fd` names. If that cannot be read, `fd` is closed. */
-  private async openedKind(fd: number): Promise<FileStat["kind"]> {
-    try {
-      return pathStatToFileStat(await wasiErrors(this.client.fstat(fd))).kind
-    } catch (err) {
-      // The stat's failure is the one to report; the descriptor is closed either way it can be.
-      await this.client.closeFd(fd).catch(() => undefined)
-      throw err
-    }
   }
 
   /**
@@ -423,68 +421,46 @@ export class VfsWasiFileSystem implements FileSystem {
     }
     const freed = this.dropReference(handle)
     if (!freed) return
-    try {
-      await this.client.closeFd(freed.fd, freed.incarnation)
-    } catch (err) {
-      if (!isLaneCloseError(err)) throw err
-    }
+    await closeFreedSlotAsync(this.client, freed.fd, freed.incarnation)
   }
 
-  async statAsync(handle: FileHandle, client: VfsGuestClient = this.client): Promise<FileStat> {
-    const fd = this.requireOpenFd(handle)
-    if (fd === null) throw new FilesystemError(8, "Invalid file handle")
-    const st = await client.fstat(fd)
-    return pathStatToFileStat(st)
+  statAsync(handle: FileHandle, client: VfsGuestClient = this.client): Promise<FileStat> {
+    return statHandleAsync(client, (h) => this.requireOpenFd(h), handle)
   }
 
-  async readAsync(
+  readAsync(
     handle: FileHandle,
     count: number,
     offset?: number,
     client: VfsGuestClient = this.client,
   ): Promise<Uint8Array> {
-    const fd = this.requireOpenFd(handle)
-    if (fd === null) throw new FilesystemError(8, "Invalid file handle")
-    const buf = new Uint8Array(Math.max(0, count))
-    const n = await client.readv(fd, [buf], offset !== undefined ? BigInt(offset) : undefined)
-    return n === buf.byteLength ? buf : buf.subarray(0, n)
+    return readHandleAsync(client, (h) => this.requireOpenFd(h), handle, count, offset)
   }
 
-  async writeAsync(
+  writeAsync(
     handle: FileHandle,
     bytes: Uint8Array,
     offset?: number,
     client: VfsGuestClient = this.client,
   ): Promise<number> {
-    const fd = this.requireOpenFd(handle)
-    if (fd === null) throw new FilesystemError(8, "Invalid file handle")
-    return client.writev(fd, [bytes], offset !== undefined ? BigInt(offset) : undefined)
+    return writeHandleAsync(client, (h) => this.requireOpenFd(h), handle, bytes, offset)
   }
 
-  async seekAsync(
+  seekAsync(
     handle: FileHandle,
     offset: bigint,
     whence: "set" | "current" | "end",
     client: VfsGuestClient = this.client,
   ): Promise<bigint> {
-    const fd = this.requireOpenFd(handle)
-    if (fd === null) throw new FilesystemError(8, "Invalid file handle")
-    try {
-      return await client.seek(fd, offset, whence)
-    } catch (err) {
-      if (err instanceof VfsErrnoError) throw new FilesystemError(posixToWasiErrno(err.errno))
-      throw err
-    }
+    return seekHandleAsync(client, (h) => this.requireOpenFd(h), handle, offset, whence)
   }
 
-  async appendAsync(
+  appendAsync(
     handle: FileHandle,
     bytes: Uint8Array,
     client: VfsGuestClient = this.client,
   ): Promise<{ readonly written: number; readonly offset: number }> {
-    const fd = this.requireOpenFd(handle)
-    if (fd === null) throw new FilesystemError(8, "Invalid file handle")
-    return client.appendFd(fd, bytes)
+    return appendHandleAsync(client, (h) => this.requireOpenFd(h), handle, bytes)
   }
 
   close(): void {

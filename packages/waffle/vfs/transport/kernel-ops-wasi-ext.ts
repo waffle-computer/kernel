@@ -565,8 +565,9 @@ async function handleMmapSharedAttach(
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
     throw new VfsErrnoError(Errno.ENODEV, "MAP_SHARED requires a regular file")
   }
-  if ((entry.rights & FD_RIGHT_WRITE) === 0n) {
-    throw new VfsErrnoError(Errno.EACCES, "MAP_SHARED requires a writable descriptor")
+  const requiredRights = FD_RIGHT_READ | FD_RIGHT_WRITE
+  if ((entry.rights & requiredRights) !== requiredRights) {
+    throw new VfsErrnoError(Errno.EACCES, "MAP_SHARED requires a readable and writable descriptor")
   }
   const file = entry.ofd.resource.file
   entry.ofd.pinIo()

@@ -1,11 +1,11 @@
 import type { VfsEngine } from "../engine.js"
 import type { FsContextTable } from "../kernel/index.js"
-import { executeReadRects, ReadFileHandleTable } from "../read-rects.js"
+import { executeReadRects, ReadFileHandleTable } from "../shared/read-rects.js"
 import type {
   ProducerMemoryAttachment,
   SharedMappingHost,
   SharedMappingManager,
-} from "../shared-mappings.js"
+} from "../shared/mappings.js"
 import { ROOT_CALLER, type ContextKey } from "../types.js"
 import {
   KernelRequestType,

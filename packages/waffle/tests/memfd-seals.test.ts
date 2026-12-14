@@ -6,9 +6,11 @@ import {
   MemfdFlag,
   MMAP_SHARED_PAGE_BYTES,
 } from "../core/wasi/memfd-seals.js"
+import { RIGHT_FD_READ } from "../core/rights.js"
 import { Errno } from "../vfs/errno.js"
 import { OpenAccess } from "../core/open-access.js"
 import { FcntlFdCmd } from "../vfs/transport/index.js"
+import { NarrowGrantFlag, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import {
   guestFdAddSeals,
   guestFdGetSeals,
@@ -95,6 +97,20 @@ describe("memfd_create, Linux file seals, and /dev/shm", () => {
     // Unknown seal bit -> EINVAL.
     await expectVfsErrno(guestFdAddSeals(guest, fd, 0x20), Errno.EINVAL)
 
+    // Read-only FD on a sealable memfd: fd_get_seals succeeds, fd_add_seals fails with EPERM.
+    const roFd = await guest.dup(fd)
+    const narrowed = await guest.invokeAsync(
+      VfsOpcode.NARROW_GRANT,
+      NarrowGrantFlag.KERNEL_RIGHTS,
+      BigInt(roFd),
+      RIGHT_FD_READ,
+      0n,
+    )
+    expect(narrowed.errno).toBe(0)
+    expect(await guestFdGetSeals(guest, roFd)).toBe(0)
+    await expectVfsErrno(guestFdAddSeals(guest, roFd, FileSeal.SHRINK), Errno.EPERM)
+    await guest.closeFd(roFd)
+
     // Verify F_SEAL_WRITE returns EBUSY while a writable MAP_SHARED mapping is active.
     const mapId = await guestMmapSharedAttach(guest, fd, 0, MMAP_SHARED_PAGE_BYTES, 0n)
     await expectVfsErrno(guestFdAddSeals(guest, fd, FileSeal.WRITE), Errno.EBUSY)
@@ -131,10 +147,12 @@ describe("memfd_create, Linux file seals, and /dev/shm", () => {
     expect((await guest.fstat(fd)).size).toBe(16n)
     await guest.write(fd, enc.encode("Z"), 0n)
 
-    // F_SEAL_GROW: blocks growing truncate and writes past EOF, allows in-range overwrites.
+    // F_SEAL_GROW: blocks growing truncate and non-empty writes past EOF, allows zero-byte writes
+    // past EOF and in-range overwrites.
     await guestFdAddSeals(guest, fd, FileSeal.GROW)
     await expectVfsErrno(guest.ftruncate(fd, 32n), Errno.EPERM)
     await expectVfsErrno(guest.write(fd, enc.encode("overflow"), 12n), Errno.EPERM)
+    expect(await guest.write(fd, new Uint8Array(0), 64n)).toBe(0)
     await guest.write(fd, enc.encode("ok"), 10n)
     expect((await guest.fstat(fd)).size).toBe(16n)
 

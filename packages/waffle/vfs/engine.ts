@@ -19,10 +19,12 @@ import {
   computeEntryVersionForDir,
   createIntermediateDirectory,
   createMemfdMountNode,
+  createMountNode,
   createSpecialNodeOnEngine,
   getTmpfsFileSeals,
   releaseDirectoryRef,
   retainDirectoryTarget,
+  retainTmpfsMountNode,
   retireHostMountNodes,
   unlinkMountNode,
   type SpecialNodeKind,
@@ -416,6 +418,16 @@ export class VfsEngine {
   resolveTmpfsDriver(mountId: MountId): TmpfsDriver | undefined {
     const driver = this.findMount(mountId)?.driver
     return driver instanceof TmpfsDriver ? driver : undefined
+  }
+
+  /** Retain a mount reference for an active `MAP_SHARED` mapping on an already-open tmpfs file. */
+  retainTmpfsMountRef(mountId: MountId): TmpfsDriver | undefined {
+    return retainTmpfsMountNode(this.findMount(mountId))
+  }
+
+  /** Release a mount reference previously retained by `retainTmpfsMountRef`. */
+  releaseTmpfsMountRef(mountId: MountId): Promise<void> {
+    return this.releaseMountRef(mountId)
   }
 
   /** Create an anonymous unlinked tmpfs file (`memfd_create`) sharing this engine's tmpfs budget. */
@@ -1105,24 +1117,18 @@ export class VfsEngine {
     if (this.rootMount) throw new VfsErrnoError(Errno.EBUSY, "Root filesystem is already mounted")
     const mountKey = this.nextMountSeq++
     const id = `mnt-${mountKey}`
-    const driverRef = this.retainDriverAttachment(driver)
-    const node: MountNode = {
+    const node = createMountNode({
       id,
       mountKey,
       type,
-      driverRef,
-      driver,
+      driverRef: this.retainDriverAttachment(driver),
       rootInode: driver.rootInode,
       retainsRootInode: false,
       flags,
       mountPath: new Uint8Array([0x2f]),
       parentMount: undefined,
       coveredInode: undefined,
-      children: new Map(),
-      detached: false,
-      unmounting: false,
-      refCount: 0,
-    }
+    })
     this.rootMount = node
     this.mounts.set(id, node)
     this.notifyNamespaceChange()
@@ -1141,23 +1147,18 @@ export class VfsEngine {
   ): MountInfo {
     const mountKey = this.nextMountSeq++
     const id = `mnt-${mountKey}`
-    const node: MountNode = {
+    const node = createMountNode({
       id,
       mountKey,
       type,
       driverRef,
-      driver: driverRef.driver,
       rootInode,
       retainsRootInode,
       flags,
       mountPath,
       parentMount,
       coveredInode,
-      children: new Map(),
-      detached: false,
-      unmounting: false,
-      refCount: 0,
-    }
+    })
     parentMount.children.set(coveredInode, node)
     parentMount.refCount++
     incrementCoveredCount(parentMount.driverRef.coveredInodes, coveredInode)

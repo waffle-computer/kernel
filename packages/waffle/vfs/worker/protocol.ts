@@ -21,7 +21,7 @@ import { type WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
-import type { ReadRectsRequest } from "../read-rects.js"
+import type { ReadRectsRequest } from "../shared/read-rects.js"
 
 export const REPLY_SEND_FAILED = "REPLY_SEND_FAILED"
 

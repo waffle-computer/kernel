@@ -68,6 +68,7 @@ const FILESTAT_EXT_RDEV = 16
 const ACCESS_X_OK = 1
 const ACCESS_W_OK = 2
 const ACCESS_R_OK = 4
+const MMAP_SHARED_REQUIRED_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE
 
 /**
  * {@link encodeFilestat}, then flags, permission bits, owner uid/gid, 512-byte blocks, and a
@@ -280,7 +281,9 @@ function runtimeMmapSharedAttach(
   const entry = state.descriptors.get(fd >>> 0)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.FILE) return ENODEV
-  if ((entry.rightsBase & RIGHT_FD_WRITE) === 0n) return EACCES
+  if ((entry.rightsBase & MMAP_SHARED_REQUIRED_RIGHTS) !== MMAP_SHARED_REQUIRED_RIGHTS) {
+    return EACCES
+  }
   const result = attach.call(state.opts.fs, entry.resource.handle, addr, length, offset)
   if (typeof result === "object") return result.error
   state.memory.view().setUint32(outIdPtr, result >>> 0, true)

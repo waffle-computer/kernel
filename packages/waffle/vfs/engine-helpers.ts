@@ -1054,6 +1054,49 @@ export function buildMemfdOfdState(
   return buildSharedOfdState(ofdId, mount, inode, { access: OpenAccess.READWRITE }, undefined)
 }
 
+export function createMountNode(params: {
+  readonly id: MountId
+  readonly mountKey: number
+  readonly type: MountType
+  readonly driverRef: DriverAttachment
+  readonly rootInode: InodeId
+  readonly retainsRootInode: boolean
+  readonly flags: MountFlags
+  readonly mountPath: Uint8Array
+  readonly parentMount: MountNode | undefined
+  readonly coveredInode: InodeId | undefined
+}): MountNode {
+  return {
+    id: params.id,
+    mountKey: params.mountKey,
+    type: params.type,
+    driverRef: params.driverRef,
+    driver: params.driverRef.driver,
+    rootInode: params.rootInode,
+    retainsRootInode: params.retainsRootInode,
+    flags: params.flags,
+    mountPath: params.mountPath,
+    parentMount: params.parentMount,
+    coveredInode: params.coveredInode,
+    children: new Map(),
+    detached: false,
+    unmounting: false,
+    refCount: 0,
+  }
+}
+
+export function retainTmpfsMountNode(mount: MountNode | undefined): TmpfsDriver | undefined {
+  if (!mount || !(mount.driver instanceof TmpfsDriver)) return undefined
+  if (mount.unmounting && !mount.detached) {
+    throw new VfsErrnoError(Errno.EBUSY, "Mount is unmounting")
+  }
+  if (mount.detached && mount.refCount === 0) {
+    throw new VfsErrnoError(Errno.ESTALE, "Mount is no longer active")
+  }
+  mount.refCount++
+  return mount.driver
+}
+
 export function getTmpfsFileSeals(driver: TmpfsDriver | undefined, inode: InodeId): number {
   if (!driver) throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
   return driver.getSeals(inode)

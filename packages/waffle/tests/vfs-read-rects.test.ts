@@ -7,7 +7,7 @@ import {
   MAX_READ_RECTS_OUTPUT_BYTES,
   ReadFileHandleTable,
   validateReadRectsRequest,
-} from "../vfs/read-rects.js"
+} from "../vfs/shared/read-rects.js"
 import { VfsReadRectsPortHost } from "../vfs/worker/read-rects-port.js"
 import {
   guestMemfdCreate,
@@ -213,7 +213,7 @@ describe("Generic file-scoped VFS readRects and private VFS port", () => {
       { ...base, height: -2 },
       { ...base, stride: 60 }, // < width * bpp (64)
       { ...base, bytesPerPixel: 0 },
-      { ...base, width: 100_000 }, // > MAX_DIMENSION
+      { ...base, width: 0x8000_0000, stride: 0x8000_0000 * 4 }, // > MAX_DIMENSION with valid stride
       { ...base, rects: [{ x: -1, y: 0, width: 2, height: 2 }] },
       { ...base, rects: [{ x: 15, y: 0, width: 2, height: 2 }] }, // x + rw > width
       { ...base, rects: [{ x: 0, y: 15, width: 2, height: 2 }] }, // y + rh > height
@@ -234,6 +234,9 @@ describe("Generic file-scoped VFS readRects and private VFS port", () => {
     for (const bad of badCases) {
       expect(() => validateReadRectsRequest(bad)).toThrow(VfsErrnoError)
     }
+    expect(() =>
+      validateReadRectsRequest({ ...base, width: 0x8000_0000, stride: 0x8000_0000 * 4 }),
+    ).toThrow("Invalid readRects width")
   })
 
   test("private VFS MessagePort transfers ArrayBuffer zero-copy and runtime.filesystem.readRects works end-to-end", async () => {

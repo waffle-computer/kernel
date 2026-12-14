@@ -74,21 +74,19 @@ import {
   type PosixSocketKey,
   type ProcessContextRef,
   readProcessContext,
-  RemoteMethod,
-  RemoteValueKind,
-  type RemoteObjectRef,
   type RemoteValue,
   type ReservedSocketSlot,
   type SocketInstallSpec,
 } from "./protocol.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { postSendsOrThrows } from "../../core/worker-post.js"
-import type { ReadRectsRequest } from "../read-rects.js"
+import type { ReadRectsRequest } from "../shared/read-rects.js"
 import {
   handleProducerMemoryEvent,
   openReadRectsChannel,
   type ProducerMemoryHandler,
 } from "./host-client-shared.js"
+import { definedOptions, RemoteObjectClient } from "./remote-client.js"
 
 type PageValue = PipeSharedHandle | SharedArrayBuffer | OpfsLease | number | undefined
 
@@ -178,7 +176,15 @@ export class VfsWorkerHostClient {
   private readonly pipeEvents = new Map<string, Promise<void>>()
   private readonly watchWakeListeners = new Set<(laneId: number) => void>()
   /** Page proxies of kernel objects, mapped back to their kernel handle. */
-  private readonly remoteHandles = new WeakMap<object, number>()
+  private readonly remotes = new RemoteObjectClient(
+    (handle, method, args) =>
+      this.call({
+        type: KernelRequestType.OBJECT_CALL,
+        handle,
+        method,
+        args,
+      }) as Promise<RemoteValue>,
+  )
   private nextId = 1
   private disposed = false
   private initSent = false
@@ -390,7 +396,11 @@ export class VfsWorkerHostClient {
         this.producerMemoryHandler,
         () => !this.disposed && !this.fatal,
         (request, value) =>
-          this.call({ type: KernelRequestType.ANSWER_PAGE_REQUEST, request, value }),
+          this.call({
+            type: KernelRequestType.ANSWER_PAGE_REQUEST,
+            request,
+            answer: { ok: true, value },
+          }),
         isolate,
       )
       return
@@ -1393,7 +1403,7 @@ export class VfsWorkerHostClient {
       path,
       ...(options ? { options } : {}),
     })) as RemoteValue
-    return this.revive(value) as RootedFilesystem
+    return this.remotes.revive(value) as RootedFilesystem
   }
 
   reconcile(volume: VolumeId, operation: OperationId): Promise<ReconcileResult> {
@@ -1414,7 +1424,7 @@ export class VfsWorkerHostClient {
     bind: (source, at, options) =>
       this.mountCall({
         type: KernelRequestType.MOUNT_BIND,
-        source: this.handleOf(source),
+        source: this.remotes.handleOf(source),
         at,
         readOnly: options.readOnly,
       }),
@@ -1432,7 +1442,7 @@ export class VfsWorkerHostClient {
    * to the granted owner-issued root, or a refusal `connectRuntimeView` rejects with.
    */
   createViewPort(grants: RuntimeViewGrants): MessagePort {
-    const root = grants.filesystem ? this.handleOf(grants.filesystem.root) : undefined
+    const root = grants.filesystem ? this.remotes.handleOf(grants.filesystem.root) : undefined
     // The caller's end stays answerable here: the kernel answers once, on its own channel, and
     // that answer is relayed. A request that fails unanswered is refused on the caller's end.
     const view = new MessageChannelConstructor()
@@ -1526,132 +1536,6 @@ export class VfsWorkerHostClient {
         this.fail(new VfsOwnerLostError("Could not reconcile the filesystem worker mount table")),
       )
     }
-  }
-
-  private handleOf(value: unknown): number {
-    const handle =
-      typeof value === "object" && value !== null ? this.remoteHandles.get(value) : undefined
-    if (handle === undefined) {
-      throw new VfsErrnoError(Errno.EBADF, "Handle is not an owner-issued RootedFilesystem")
-    }
-    return handle
-  }
-
-  private revive(value: RemoteValue): unknown {
-    if (value.kind === RemoteValueKind.VALUE) return value.value
-    if (value.kind === RemoteValueKind.READ) return value.bytes
-    return this.remoteObject(value.ref)
-  }
-
-  /** A page proxy whose methods call the kernel object; `then` stays absent so it never awaits. */
-  private remoteObject(ref: RemoteObjectRef): object {
-    const props: Record<string, unknown> = {}
-    for (const [name, value] of Object.entries(ref.props)) props[name] = this.revive(value)
-    const methods = new Map<string, (...args: unknown[]) => unknown>()
-    const proxy: object = new Proxy(props, {
-      get: (target, key) => {
-        if (typeof key === "symbol") return undefined
-        if (key in target) return target[key]
-        if (key === "then") return undefined
-        let method = methods.get(key)
-        if (!method) {
-          method = this.remoteMethod(ref.handle, key)
-          methods.set(key, method)
-        }
-        return method
-      },
-    })
-    this.remoteHandles.set(proxy, ref.handle)
-    return proxy
-  }
-
-  private remoteMethod(handle: number, name: string): (...args: unknown[]) => unknown {
-    if (name === RemoteMethod.WATCH || name === RemoteMethod.READDIR) {
-      return (...args: unknown[]) => this.remoteIterable(handle, name, args)
-    }
-    if (name === RemoteMethod.READ) {
-      return async (into: unknown, ...rest: unknown[]) => {
-        const target = into as Uint8Array
-        const bytes = (await this.callRemote(
-          handle,
-          name,
-          [{ remoteReadLength: target.byteLength }].concat(rest as never[]),
-        )) as Uint8Array
-        target.set(bytes)
-        return bytes.byteLength
-      }
-    }
-    return (...args: unknown[]) => this.callRemote(handle, name, args)
-  }
-
-  /** `readdir`/`watch` return synchronously; the kernel iterator opens on the first `next`. */
-  private remoteIterable(handle: number, name: string, args: readonly unknown[]): object {
-    const options = (args[args.length - 1] ?? {}) as { readonly signal?: AbortSignal }
-    const signal = name === RemoteMethod.WATCH ? options.signal : undefined
-    const sent =
-      name === RemoteMethod.WATCH
-        ? [{ ...options, signal: undefined }].map(definedOptions)
-        : Array.from(args)
-    // A kernel that ended its watches answers a later watch with no iterator: it ends at once.
-    let opened: Promise<number | undefined> | undefined
-    let closing: Promise<{ readonly done: true; readonly value: undefined }> | undefined
-    const open = () => {
-      if (opened) return opened
-      // Publish before sending so teardown reentered during postMessage awaits the same open.
-      let resolveOpen!: (value: PromiseLike<number | undefined> | number | undefined) => void
-      opened = new Promise<number | undefined>((resolve) => {
-        resolveOpen = resolve
-      })
-      resolveOpen(
-        this.callRemote(handle, name, sent).then((it) =>
-          it === undefined ? undefined : this.handleOf(it),
-        ),
-      )
-      return opened
-    }
-    const onAbort = () => void finish()
-    // All teardown paths share one close promise. An open that failed reported it to the read
-    // that started it, and one never started has nothing to close.
-    const finish = () => {
-      if (closing) return closing
-      signal?.removeEventListener("abort", onAbort)
-      closing = (async () => {
-        const it = await opened?.catch(() => undefined)
-        if (it !== undefined) await this.callRemote(it, "return", []).catch(() => undefined)
-        return { done: true as const, value: undefined }
-      })()
-      return closing
-    }
-    if (signal && !signal.aborted) signal.addEventListener("abort", onAbort, { once: true })
-    const iterator = {
-      next: async () => {
-        const it = closing || signal?.aborted ? undefined : await open()
-        if (it === undefined || closing || signal?.aborted) return finish()
-        return this.callRemote(it, "next", [])
-      },
-      return: finish,
-      [Symbol.asyncIterator]: () => iterator,
-    }
-    return iterator
-  }
-
-  private async callRemote(
-    handle: number,
-    method: string,
-    args: readonly unknown[],
-  ): Promise<unknown> {
-    const wire = Array.from(args, (arg) => {
-      const remote =
-        typeof arg === "object" && arg !== null ? this.remoteHandles.get(arg) : undefined
-      return remote === undefined ? arg : { remoteHandle: remote }
-    })
-    const value = (await this.call({
-      type: KernelRequestType.OBJECT_CALL,
-      handle,
-      method,
-      args: wire,
-    })) as RemoteValue
-    return this.revive(value)
   }
 
   private async callPaged<T>(
@@ -1815,13 +1699,4 @@ function isAcquiredLeaseResult(value: unknown): value is { readonly leaseId: num
     "leaseId" in value &&
     typeof (value as { readonly leaseId: unknown }).leaseId === "number"
   )
-}
-
-/** Copy only the options a caller set, so absent keys never cross the Worker boundary. */
-function definedOptions<T extends object>(options: T): Partial<T> {
-  const out: Partial<T> = {}
-  for (const key of Object.keys(options) as (keyof T)[]) {
-    if (options[key] !== undefined) out[key] = options[key]
-  }
-  return out
 }

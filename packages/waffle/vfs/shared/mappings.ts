@@ -1,10 +1,10 @@
-import { FileSeal, MMAP_SHARED_PAGE_MASK } from "../core/wasi/memfd-seals.js"
-import { NodeKinds } from "../core/node-kinds.js"
-import type { VfsEngine } from "./engine.js"
-import { Errno, VfsErrnoError } from "./errno.js"
-import type { VfsOpenFile } from "./ofd.js"
-import { type TmpfsActiveMapping, type TmpfsDriver } from "./tmpfs.js"
-import type { ContextKey, InodeId } from "./types.js"
+import { FileSeal, MMAP_SHARED_PAGE_MASK } from "../../core/wasi/memfd-seals.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import type { VfsEngine } from "../engine.js"
+import { Errno, VfsErrnoError } from "../errno.js"
+import type { VfsOpenFile } from "../ofd.js"
+import { type TmpfsActiveMapping, type TmpfsDriver } from "../tmpfs.js"
+import type { ContextKey, InodeId, MountId } from "../types.js"
 
 const MappingState = Object.freeze({
   ACTIVE: 0,
@@ -53,6 +53,7 @@ class ManagedSharedMapping implements TmpfsActiveMapping {
   constructor(
     readonly id: number,
     readonly producer: ContextKey,
+    readonly mountId: MountId,
     readonly driver: TmpfsDriver,
     readonly inode: InodeId,
     readonly addr: number,
@@ -181,11 +182,23 @@ export class SharedMappingManager {
     if (!driver) {
       throw new VfsErrnoError(Errno.ENOTSUP, "MAP_SHARED requires a tmpfs or memfd regular file")
     }
-    return this.runProducerSerialized(contextKey, async () => {
-      const producer = this.ensureProducer(contextKey)
-      if (producer.retiring) {
-        throw new VfsErrnoError(Errno.ECANCELED, "Producer process is retiring")
-      }
+    return this.runProducerSerialized(contextKey, () =>
+      this.attachSerialized(contextKey, driver, file, addr, length),
+    )
+  }
+
+  private async attachSerialized(
+    contextKey: ContextKey,
+    driver: TmpfsDriver,
+    file: VfsOpenFile,
+    addr: number,
+    length: number,
+  ): Promise<number> {
+    const producer = this.ensureProducer(contextKey)
+    if (producer.retiring) {
+      throw new VfsErrnoError(Errno.ECANCELED, "Producer process is retiring")
+    }
+    try {
       const memory = await this.ensureProducerMemory(contextKey, producer)
       const view = new Uint8Array(memory.buffer)
       if (addr + length > view.byteLength) {
@@ -195,10 +208,21 @@ export class SharedMappingManager {
       const existing = asManagedMapping(inspected.activeMapping)
       assertNoAddressOverlap(this.activeById, producer.activeIds, addr, length, existing?.id)
       if (!existing) {
-        return this.attachFresh(contextKey, producer, driver, file.inode, addr, length, view)
+        return await this.attachFresh(
+          contextKey,
+          producer,
+          file.mountId,
+          file.inode,
+          addr,
+          length,
+          view,
+        )
       }
-      return this.copyOnGrow(contextKey, producer, driver, file.inode, existing, addr, length)
-    })
+      return await this.copyOnGrow(contextKey, producer, driver, file.inode, existing, addr, length)
+    } catch (error) {
+      this.maybeDropProducerMemory(contextKey, producer)
+      throw error
+    }
   }
 
   /** Detach a `mappingId` (retiring superseded handles silently or copying out active bytes). */
@@ -217,8 +241,11 @@ export class SharedMappingManager {
       if (!mapping || mapping.producer !== contextKey) {
         throw new VfsErrnoError(Errno.EINVAL, "Unknown shared mapping id")
       }
-      await this.detachActiveMapping(producer, mapping)
-      this.maybeDropProducerMemory(contextKey, producer)
+      try {
+        await this.detachActiveMapping(producer, mapping)
+      } finally {
+        this.maybeDropProducerMemory(contextKey, producer)
+      }
     })
   }
 
@@ -230,21 +257,34 @@ export class SharedMappingManager {
     const existing = this.producers.get(contextKey)
     if (!existing) return
     existing.retiring = true
-    await this.runProducerSerialized(contextKey, async () => {
-      const producer = this.producers.get(contextKey)
-      if (!producer) return
-      producer.retiring = true
-      for (const id of Array.from(producer.activeIds)) {
-        const mapping = this.activeById.get(id)
-        if (mapping) await this.detachActiveMapping(producer, mapping)
-      }
+    await this.runProducerSerialized(contextKey, () => this.retireProducerSerialized(contextKey))
+  }
+
+  private async retireProducerSerialized(contextKey: ContextKey): Promise<void> {
+    const producer = this.producers.get(contextKey)
+    if (!producer) return
+    producer.retiring = true
+    try {
+      await this.detachAllActiveMappings(producer)
+    } finally {
       for (const id of Array.from(producer.supersededIds)) {
         this.supersededOwner.delete(id)
       }
       producer.supersededIds.clear()
       this.dropProducerMemory(contextKey, producer)
       this.producers.delete(contextKey)
-    })
+    }
+  }
+
+  private async detachAllActiveMappings(producer: ProducerMemoryState): Promise<void> {
+    for (const id of Array.from(producer.activeIds)) {
+      const mapping = this.activeById.get(id)
+      if (!mapping) {
+        producer.activeIds.delete(id)
+        continue
+      }
+      await this.detachActiveMapping(producer, mapping).catch(() => undefined)
+    }
   }
 
   /** Retire every active producer on VFS kernel shutdown/disposal. */
@@ -261,7 +301,7 @@ export class SharedMappingManager {
    */
   async pinForRead(driver: TmpfsDriver, inode: InodeId): Promise<PinnedSharedMapping | undefined> {
     for (;;) {
-      const mapping = asManagedMapping(driver.inspectSharedMapping(inode).activeMapping)
+      const mapping = asManagedMapping(driver.tryInspectSharedMapping(inode)?.activeMapping)
       if (!mapping) return undefined
       if (!mapping.fenced) return mapping.pin()
       await mapping.waitStateChange()
@@ -271,15 +311,21 @@ export class SharedMappingManager {
   private async attachFresh(
     contextKey: ContextKey,
     producer: ProducerMemoryState,
-    driver: TmpfsDriver,
+    mountId: MountId,
     inode: InodeId,
     addr: number,
     length: number,
     view: Uint8Array,
   ): Promise<number> {
+    const driver = this.engine.retainTmpfsMountRef(mountId)
+    if (!driver) {
+      throw new VfsErrnoError(Errno.ENOTSUP, "MAP_SHARED requires a tmpfs or memfd regular file")
+    }
     const budget = driver.getBudget()
-    budget.reserve(length)
+    let budgetReserved = false
     try {
+      budget.reserve(length)
+      budgetReserved = true
       driver.copyInitialToMapping(
         inode,
         length,
@@ -290,6 +336,7 @@ export class SharedMappingManager {
       const mapping = new ManagedSharedMapping(
         id,
         contextKey,
+        mountId,
         driver,
         inode,
         addr,
@@ -304,7 +351,8 @@ export class SharedMappingManager {
       producer.activeIds.add(id)
       return id
     } catch (error) {
-      budget.release(length)
+      if (budgetReserved) budget.release(length)
+      await this.engine.releaseTmpfsMountRef(mountId).catch(() => undefined)
       throw error
     }
   }
@@ -352,6 +400,7 @@ export class SharedMappingManager {
         const nextMapping = new ManagedSharedMapping(
           id,
           contextKey,
+          existing.mountId,
           driver,
           inode,
           addr,
@@ -392,25 +441,38 @@ export class SharedMappingManager {
         await mapping.waitUnpinned()
       }
       if (mapping.state !== MappingState.ACTIVE) return
-      const currentSize = mapping.driver.inspectSharedMapping(mapping.inode).record.size
-      const liveLen = currentSize < BigInt(mapping.length) ? Number(currentSize) : mapping.length
-      if (producer.memory) {
+      await this.finishActiveDetach(producer, mapping)
+    } finally {
+      mapping.detaching = false
+      mapping.notifyStateChange()
+    }
+  }
+
+  private async finishActiveDetach(
+    producer: ProducerMemoryState,
+    mapping: ManagedSharedMapping,
+  ): Promise<void> {
+    let budgetAccounted = false
+    try {
+      const inspected = mapping.driver.tryInspectSharedMapping(mapping.inode)
+      if (inspected && producer.memory) {
+        const currentSize = inspected.record.size
+        const liveLen = currentSize < BigInt(mapping.length) ? Number(currentSize) : mapping.length
+        budgetAccounted = true
         mapping.driver.copyInFromMapping(
           mapping.inode,
           liveLen,
           (offset, into, len) => mapping.readBytes(offset, into, len),
           mapping.reservedBytes,
         )
-      } else {
-        mapping.driver.getBudget().release(mapping.reservedBytes)
       }
+    } finally {
+      if (!budgetAccounted) mapping.driver.getBudget().release(mapping.reservedBytes)
       mapping.state = MappingState.DETACHED
       mapping.driver.setActiveMapping(mapping.inode, undefined)
       this.activeById.delete(mapping.id)
       producer.activeIds.delete(mapping.id)
-    } finally {
-      mapping.detaching = false
-      mapping.notifyStateChange()
+      await this.engine.releaseTmpfsMountRef(mapping.mountId).catch(() => undefined)
     }
   }
 

@@ -50,6 +50,7 @@ import {
   buildFreshCowPages,
   buildTmpInodeRecord,
   bumpTmpfsDirectoryMeta,
+  cloneSealedSubtree,
   copyInNodeFromMapping,
   copyPagesRangeToMapping,
   createFreshTmpInodeFields,
@@ -62,8 +63,8 @@ import {
   writeNodeBytesWithMapping,
   writeSparsePages,
   zeroShrunkMappedRange,
-} from "./tmpfs-shared.js"
-export type { TmpfsActiveMapping } from "./tmpfs-shared.js"
+} from "./shared/tmpfs-shared.js"
+export type { TmpfsActiveMapping } from "./shared/tmpfs-shared.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const INODE_OVERHEAD_BYTES = 128
@@ -513,6 +514,16 @@ export class TmpfsDriver implements FilesystemDriver {
     }
   }
 
+  tryInspectSharedMapping(inode: InodeId) {
+    const node = this.inodes.get(inode)
+    if (!node) return undefined
+    return {
+      record: this.toRecord(node),
+      fileSeals: node.fileSeals,
+      activeMapping: node.activeMapping,
+    }
+  }
+
   copyInitialToMapping(
     inode: InodeId,
     length: number,
@@ -845,103 +856,32 @@ export class TmpfsDriver implements FilesystemDriver {
       readonly target: TmpInode
     }[],
   ): TmpInode {
-    const srcDir = source.requireInode(srcDirIno)
-    this.budget.reserve(INODE_OVERHEAD_BYTES)
-    const dstDir = this.createInode("directory", srcDir.mode, srcDir.uid, srcDir.gid)
-    dstDir.inodeSealed = true
-    dstDir.treeSealed = true
-    allocated.push(dstDir)
-    for (const entry of srcDir.sortedEntries) {
-      const childCopy = this.cloneSealedNodeFrom(
-        source,
-        entry.inode,
-        allocated,
-        clonedBySrcIno,
-        externalLinks,
-        attachedExternal,
-      )
-      const nameCopy = new Uint8Array(entry.name)
-      const key = bytesToKey(nameCopy)
-      this.budget.reserve(ENTRY_OVERHEAD_BYTES + nameCopy.byteLength)
-      this.attachEntry(dstDir, key, nameCopy, childCopy)
-      if (externalLinks?.has(entry.inode.ino)) {
-        attachedExternal?.push({ parent: dstDir, key, target: childCopy })
-      }
-    }
-    return dstDir
-  }
-
-  private cloneSealedNodeFrom(
-    source: TmpfsDriver,
-    srcNode: TmpInode,
-    allocated: TmpInode[],
-    clonedBySrcIno: Map<InodeId, TmpInode>,
-    externalLinks?: ReadonlyMap<
-      InodeId,
-      { readonly targetIno: InodeId; readonly fileIdentity: string }
-    >,
-    attachedExternal?: {
-      readonly parent: TmpInode
-      readonly key: string
-      readonly target: TmpInode
-    }[],
-  ): TmpInode {
-    if (srcNode.kind === NodeKinds.DIRECTORY) {
-      return this.cloneSealedSubtreeFrom(
-        source,
-        srcNode.ino,
-        allocated,
-        clonedBySrcIno,
-        externalLinks,
-        attachedExternal,
-      )
-    }
-    const existing = clonedBySrcIno.get(srcNode.ino)
-    if (existing) return existing
-    const ext = externalLinks?.get(srcNode.ino)
-    if (ext) {
-      const target = this.inodes.get(ext.targetIno)
-      if (!target || this.toRecord(target).fileIdentity !== ext.fileIdentity) {
-        throw new VfsErrnoError(Errno.ESTALE, "Linked sealed store inode no longer exists")
-      }
-      if (target.kind === NodeKinds.DIRECTORY || !target.inodeSealed) {
-        throw new VfsErrnoError(Errno.EPERM, "TreeStage linkFrom requires an inode-sealed file")
-      }
-      clonedBySrcIno.set(srcNode.ino, target)
-      return target
-    }
-    if (srcNode.kind === NodeKinds.SYMLINK) {
-      const targetCopy = new Uint8Array(srcNode.symlinkTarget ?? new Uint8Array(0))
-      this.budget.reserve(INODE_OVERHEAD_BYTES + targetCopy.byteLength)
-      const dst = this.createInode("symlink", srcNode.mode, srcNode.uid, srcNode.gid)
-      dst.symlinkTarget = targetCopy
-      dst.size = BigInt(targetCopy.byteLength)
-      dst.inodeSealed = true
-      allocated.push(dst)
-      clonedBySrcIno.set(srcNode.ino, dst)
-      return dst
-    }
-    this.budget.reserve(INODE_OVERHEAD_BYTES)
-    const dst = this.createInode(srcNode.kind, srcNode.mode, srcNode.uid, srcNode.gid)
-    allocated.push(dst)
-    if (srcNode.kind === NodeKinds.FILE) {
-      // Clone ONLY allocated sparse pages so sparse holes stay unallocated within tmpfs budget!
-      const pages = new Map<number, CowPage>()
-      try {
-        for (const [pageIdx, cow] of srcNode.pages) {
-          this.budget.reserve(BLOCK_SIZE)
-          pages.set(pageIdx, { bytes: new Uint8Array(cow.bytes), refs: 1 })
-        }
-      } catch (err) {
-        for (const cow of pages.values()) this.releaseCowPage(cow)
-        throw err
-      }
-      dst.pages = pages
-      dst.size = srcNode.size
-    }
-    dst.inodeSealed = true
-    clonedBySrcIno.set(srcNode.ino, dst)
-    return dst
+    return cloneSealedSubtree(
+      {
+        budget: this.budget,
+        inodeOverheadBytes: INODE_OVERHEAD_BYTES,
+        entryOverheadBytes: ENTRY_OVERHEAD_BYTES,
+        requireSourceDir: (ino) => source.requireInode(ino),
+        createInode: (kind, mode, uid, gid) => this.createInode(kind, mode, uid, gid),
+        attachEntry: (parent, key, name, child) => this.attachEntry(parent, key, name, child),
+        resolveExternal: (targetIno, fileIdentity) => {
+          const target = this.inodes.get(targetIno)
+          if (!target || this.toRecord(target).fileIdentity !== fileIdentity) {
+            throw new VfsErrnoError(Errno.ESTALE, "Linked sealed store inode no longer exists")
+          }
+          if (target.kind === NodeKinds.DIRECTORY || !target.inodeSealed) {
+            throw new VfsErrnoError(Errno.EPERM, "TreeStage linkFrom requires an inode-sealed file")
+          }
+          return target
+        },
+        releaseCowPage: (cow) => this.releaseCowPage(cow),
+      },
+      srcDirIno,
+      allocated,
+      clonedBySrcIno,
+      externalLinks,
+      attachedExternal,
+    )
   }
 
   async release(): Promise<void> {
@@ -1410,7 +1350,7 @@ export class TmpfsDriver implements FilesystemDriver {
     const startOffset = tx.append ? node.size : tx.offset
     const len = tx.bytes.byteLength
     const endOffset = assertValidRange(startOffset, BigInt(len))
-    if (endOffset > node.size && (node.fileSeals & FileSeal.GROW) !== 0) {
+    if (len > 0 && endOffset > node.size && (node.fileSeals & FileSeal.GROW) !== 0) {
       throw new VfsErrnoError(Errno.EPERM, "File is sealed against growing")
     }
     if (len === 0) {

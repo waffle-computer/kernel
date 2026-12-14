@@ -1,6 +1,6 @@
 import type { SharedGuestBacking, SharedGuestMapper } from "../../memory/shared-guest.js"
 import type { ContextKey } from "../types.js"
-import type { ProducerMemoryAttachment } from "../shared-mappings.js"
+import type { ProducerMemoryAttachment } from "../shared/mappings.js"
 
 interface RegisteredProducer {
   readonly memory: WebAssembly.Memory

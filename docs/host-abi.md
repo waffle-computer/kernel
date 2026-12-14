@@ -2651,7 +2651,9 @@ for `EBADF` or `ENOTDIR`. The stock host returns `ENOSYS` for host cwd changes.
   until detached.
 - `runtime_fs.mmap_shared_attach(fd, addr, length, offset, out_id_ptr) -> errno` attaches a single
   active writable `MAP_SHARED` extent inside a shared-memory guest's linear memory (`env.memory`)
-  to a writable regular tmpfs or memfd inode. `offset` must be `0`, `length > 0`, and both `addr`
+  to a regular tmpfs or memfd inode. `fd` must carry both read and write rights
+  (`RIGHT_FD_READ | RIGHT_FD_WRITE`); descriptors missing either right (such as `O_RDONLY` or
+  `O_WRONLY`) fail with `EACCES`. `offset` must be `0`, `length > 0`, and both `addr`
   and `length` must be 65,536-byte aligned within guest linear memory. It reserves tmpfs copy-out
   space before switching authority, copies existing file bytes into `addr` and zeroes any tail.
   Re-attaching from the same producer with `length >= old_length` performs atomic copy-on-grow

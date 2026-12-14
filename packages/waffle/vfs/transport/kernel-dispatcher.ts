@@ -99,7 +99,7 @@ import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover } from "./release-handover.js"
-import { SharedMappingManager, type SharedMappingHost } from "../shared-mappings.js"
+import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
 
 export interface KernelDispatcherOptions {
   readonly maxFusedReadBytes?: number

@@ -1,7 +1,7 @@
 export { createRuntime } from "./runtime.js"
 export { connectRuntimeView } from "./vfs/public/view.js"
 export { Errno, VfsErrnoError, type ErrnoCode } from "./vfs/errno.js"
-export type { ReadRect, ReadRectsRequest } from "./vfs/read-rects.js"
+export type { ReadRect, ReadRectsRequest } from "./vfs/shared/read-rects.js"
 export { VfsReadRectsClient } from "./vfs/worker/read-rects-port.js"
 export type {
   Durability,

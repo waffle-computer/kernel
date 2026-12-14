@@ -42,7 +42,7 @@ import { decodePathBytes, writePathBytes } from "../../core/path-bytes.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { LaneDescriptors } from "./lane-descriptors.js"
 import type { EndpointRelease, PipeRingBinding, TerminalBinding } from "../kernel/endpoint-holds.js"
-import type { SharedMappingManager } from "../shared-mappings.js"
+import type { SharedMappingManager } from "../shared/mappings.js"
 
 export interface Phase2OpRequest {
   readonly opcode: number

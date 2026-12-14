@@ -1,5 +1,6 @@
-import { FILE_SEAL_ALL, FileSeal } from "../core/wasi/memfd-seals.js"
-import { Errno, VfsErrnoError } from "./errno.js"
+import { FILE_SEAL_ALL, FileSeal } from "../../core/wasi/memfd-seals.js"
+import { bytesToKey } from "../bytes.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 import {
   BLOCK_SIZE,
   type ContextKey,
@@ -7,9 +8,9 @@ import {
   type InodeId,
   type InodeRecord,
   type NodeKind,
-} from "./types.js"
-import { NodeKinds } from "../core/node-kinds.js"
-import { readSparsePages, type CowPage, type TmpfsBudget } from "./tmpfs-budget.js"
+} from "../types.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { readSparsePages, type CowPage, type TmpfsBudget } from "../tmpfs-budget.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 
@@ -181,23 +182,37 @@ export function copyInNodeFromMapping(
   const pageCount = liveLen === 0 ? 0 : Math.ceil(liveLen / BLOCK_SIZE)
   let consumed = 0
   const scratch = new Uint8Array(BLOCK_SIZE)
-  for (let p = 0; p < pageCount; p++) {
-    const byteOffset = p * BLOCK_SIZE
-    const chunkLen = Math.min(BLOCK_SIZE, liveLen - byteOffset)
-    scratch.fill(0)
-    readSrc(byteOffset, scratch, chunkLen)
-    const existing = node.pages.get(p)
-    if (existing) {
-      node.pages.delete(p)
-      releaseCowPage(existing)
+  try {
+    for (let p = 0; p < pageCount; p++) {
+      consumed += copyInSinglePage(node, p, liveLen, scratch, readSrc, releaseCowPage)
     }
-    if (isAllZero(scratch, chunkLen)) continue
-    consumed += BLOCK_SIZE
-    node.pages.set(p, { bytes: new Uint8Array(scratch), refs: 1 })
+  } finally {
+    const leftover = preReservedBytes - consumed
+    if (leftover > 0) budget.release(leftover)
+    else if (leftover < 0) budget.reserve(-leftover)
   }
-  const leftover = preReservedBytes - consumed
-  if (leftover > 0) budget.release(leftover)
-  else if (leftover < 0) budget.reserve(-leftover)
+}
+
+function copyInSinglePage(
+  node: TmpfsSharedNode,
+  pageIndex: number,
+  liveLen: number,
+  scratch: Uint8Array,
+  readSrc: (offset: number, into: Uint8Array, length: number) => void,
+  releaseCowPage: (cow: CowPage) => void,
+): number {
+  const byteOffset = pageIndex * BLOCK_SIZE
+  const chunkLen = Math.min(BLOCK_SIZE, liveLen - byteOffset)
+  scratch.fill(0)
+  readSrc(byteOffset, scratch, chunkLen)
+  const existing = node.pages.get(pageIndex)
+  if (existing) {
+    node.pages.delete(pageIndex)
+    releaseCowPage(existing)
+  }
+  if (isAllZero(scratch, chunkLen)) return 0
+  node.pages.set(pageIndex, { bytes: new Uint8Array(scratch), refs: 1 })
+  return BLOCK_SIZE
 }
 
 function reserveSparsePages(
@@ -487,6 +502,138 @@ export function applyTmpfsChmod(
   node.mode = mode & 0o7777
   node.ctimeNs = now
   node.metadataSeq++
+}
+
+export interface CloneableTmpNode {
+  readonly ino: InodeId
+  readonly kind: NodeKind
+  readonly mode: number
+  readonly uid: number
+  readonly gid: number
+  size: bigint
+  pages: Map<number, CowPage>
+  symlinkTarget: Uint8Array | undefined
+  inodeSealed: boolean
+  treeSealed: boolean
+  readonly sortedEntries: readonly { readonly name: Uint8Array; readonly inode: CloneableTmpNode }[]
+}
+
+export interface CloneSealedHost<TNode extends CloneableTmpNode> {
+  readonly budget: TmpfsBudget
+  readonly inodeOverheadBytes: number
+  readonly entryOverheadBytes: number
+  readonly requireSourceDir: (ino: InodeId) => TNode
+  readonly createInode: (kind: NodeKind, mode: number, uid: number, gid: number) => TNode
+  readonly attachEntry: (parent: TNode, key: string, name: Uint8Array, child: TNode) => void
+  readonly resolveExternal: (targetIno: InodeId, fileIdentity: string) => TNode
+  readonly releaseCowPage: (cow: CowPage) => void
+}
+
+export function cloneSealedSubtree<TNode extends CloneableTmpNode>(
+  host: CloneSealedHost<TNode>,
+  srcDirIno: InodeId,
+  allocated: TNode[],
+  clonedBySrcIno: Map<InodeId, TNode>,
+  externalLinks?: ReadonlyMap<
+    InodeId,
+    { readonly targetIno: InodeId; readonly fileIdentity: string }
+  >,
+  attachedExternal?: { readonly parent: TNode; readonly key: string; readonly target: TNode }[],
+): TNode {
+  const srcDir = host.requireSourceDir(srcDirIno)
+  host.budget.reserve(host.inodeOverheadBytes)
+  const dstDir = host.createInode(NodeKinds.DIRECTORY, srcDir.mode, srcDir.uid, srcDir.gid)
+  dstDir.inodeSealed = true
+  dstDir.treeSealed = true
+  allocated.push(dstDir)
+  for (const entry of srcDir.sortedEntries) {
+    const childCopy = cloneSealedNode(
+      host,
+      entry.inode as TNode,
+      allocated,
+      clonedBySrcIno,
+      externalLinks,
+      attachedExternal,
+    )
+    const nameCopy = new Uint8Array(entry.name)
+    const key = bytesToKey(nameCopy)
+    host.budget.reserve(host.entryOverheadBytes + nameCopy.byteLength)
+    host.attachEntry(dstDir, key, nameCopy, childCopy)
+    if (externalLinks?.has(entry.inode.ino)) {
+      attachedExternal?.push({ parent: dstDir, key, target: childCopy })
+    }
+  }
+  return dstDir
+}
+
+function cloneSealedNode<TNode extends CloneableTmpNode>(
+  host: CloneSealedHost<TNode>,
+  srcNode: TNode,
+  allocated: TNode[],
+  clonedBySrcIno: Map<InodeId, TNode>,
+  externalLinks?: ReadonlyMap<
+    InodeId,
+    { readonly targetIno: InodeId; readonly fileIdentity: string }
+  >,
+  attachedExternal?: { readonly parent: TNode; readonly key: string; readonly target: TNode }[],
+): TNode {
+  if (srcNode.kind === NodeKinds.DIRECTORY) {
+    return cloneSealedSubtree(
+      host,
+      srcNode.ino,
+      allocated,
+      clonedBySrcIno,
+      externalLinks,
+      attachedExternal,
+    )
+  }
+  const existing = clonedBySrcIno.get(srcNode.ino)
+  if (existing) return existing
+  const ext = externalLinks?.get(srcNode.ino)
+  if (ext) {
+    const target = host.resolveExternal(ext.targetIno, ext.fileIdentity)
+    clonedBySrcIno.set(srcNode.ino, target)
+    return target
+  }
+  if (srcNode.kind === NodeKinds.SYMLINK) {
+    const targetCopy = new Uint8Array(srcNode.symlinkTarget ?? new Uint8Array(0))
+    host.budget.reserve(host.inodeOverheadBytes + targetCopy.byteLength)
+    const dst = host.createInode(NodeKinds.SYMLINK, srcNode.mode, srcNode.uid, srcNode.gid)
+    dst.symlinkTarget = targetCopy
+    dst.size = BigInt(targetCopy.byteLength)
+    dst.inodeSealed = true
+    allocated.push(dst)
+    clonedBySrcIno.set(srcNode.ino, dst)
+    return dst
+  }
+  host.budget.reserve(host.inodeOverheadBytes)
+  const dst = host.createInode(srcNode.kind, srcNode.mode, srcNode.uid, srcNode.gid)
+  allocated.push(dst)
+  if (srcNode.kind === NodeKinds.FILE) {
+    dst.pages = cloneSparseFilePages(srcNode.pages, host.budget, host.releaseCowPage)
+    dst.size = srcNode.size
+  }
+  dst.inodeSealed = true
+  clonedBySrcIno.set(srcNode.ino, dst)
+  return dst
+}
+
+function cloneSparseFilePages(
+  sourcePages: ReadonlyMap<number, CowPage>,
+  budget: TmpfsBudget,
+  releaseCowPage: (cow: CowPage) => void,
+): Map<number, CowPage> {
+  const pages = new Map<number, CowPage>()
+  try {
+    for (const [pageIdx, cow] of sourcePages) {
+      budget.reserve(BLOCK_SIZE)
+      pages.set(pageIdx, { bytes: new Uint8Array(cow.bytes), refs: 1 })
+    }
+  } catch (err) {
+    for (const cow of pages.values()) releaseCowPage(cow)
+    throw err
+  }
+  return pages
 }
 
 function isAllZero(bytes: Uint8Array, length: number): boolean {

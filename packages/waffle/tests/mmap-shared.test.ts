@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { EACCES as WASI_EACCES } from "../core/control/errno.js"
+import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
+import { installLibcProfile } from "../core/wasi/libc-profile.js"
 import { MemfdFlag, MMAP_SHARED_PAGE_BYTES } from "../core/wasi/memfd-seals.js"
 import { OpenAccess } from "../core/open-access.js"
 import { Errno } from "../vfs/errno.js"
@@ -19,7 +22,10 @@ import {
   type ProcessPlan,
 } from "../memory/reservations.js"
 import { ProducerMemoryRegistry } from "../vfs/worker/producer-memory-host.js"
+import { guestFunction, guestModule } from "./fixtures/publication-wasm.js"
 import { expectVfsErrno } from "./fixtures/shared-mmap-harness.js"
+import { createPathOpenHost } from "./fixtures/wasi-path-open-host.js"
+import { TestVfs } from "./vfs-test-fs.js"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -334,5 +340,162 @@ describe("MAP_SHARED single-active-mapping copy-on-grow and retirement", () => {
     await p2.backing.fence({ kind: "images", revoked: Promise.resolve() })
     expect(p2.backing.retire()).toEqual({ kind: "awaiting-collection" })
     expect(reservations.snapshot().sharedGuests.every((g) => g.mappers.active === 0)).toBe(true)
+  })
+
+  test("retains mount ref across FD close so unmount returns EBUSY and lazy detach keeps driver alive until munmap or retirement", async () => {
+    const { engine, budget, dispatcher, reservations, detachEvents, addProducer } =
+      await createShmFixture()
+    const p1 = addProducer(4)
+    const p2 = addProducer(4)
+
+    await p1.guest.mkdir("/shm")
+    const budgetBeforeShm = budget.used
+    const shmDriver = new TmpfsDriver({ volumeId: "shm-sub", budget })
+    const shmMount = await engine.mount({ at: "/shm", driver: shmDriver, type: "tmpfs" })
+
+    const fd1 = await p1.guest.open("/shm/surface.bin", {
+      access: OpenAccess.READWRITE,
+      create: true,
+    })
+    await p1.guest.ftruncate(fd1, 4096n)
+    const mapId = await guestMmapSharedAttach(p1.guest, fd1, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+    // Close the only FD on /shm while MAP_SHARED stays active.
+    await p1.guest.closeFd(fd1)
+
+    // Non-detached unmount must fail EBUSY even though zero FDs remain open.
+    await expectVfsErrno(engine.unmount(shmMount.id), Errno.EBUSY)
+
+    // Lazy detach unlinks /shm from namespace while keeping TmpfsDriver alive for the mapping.
+    await engine.unmount(shmMount.id, { detach: true })
+    p1.bytes.set(enc.encode("still-mapped-after-lazy-unmount"), 32)
+
+    // Clean munmap succeeds, drops TmpfsDriver once mount ref hits 0, and reclaims all budget!
+    await guestMmapSharedDetach(p1.guest, mapId)
+    expect(budget.used).toBe(budgetBeforeShm)
+    expect(detachEvents.some((ev) => ev.contextKey === p1.contextKey)).toBe(true)
+    expect(p1.backing.retire()).toEqual({ kind: "pending" })
+
+    // Second sub-mount: lazy detach followed by producer retirement (without explicit munmap).
+    const shm2Driver = new TmpfsDriver({ volumeId: "shm-sub-2", budget })
+    const shm2Mount = await engine.mount({ at: "/shm", driver: shm2Driver, type: "tmpfs" })
+    const fd2 = await p2.guest.open("/shm/retire.bin", {
+      access: OpenAccess.READWRITE,
+      create: true,
+    })
+    await p2.guest.ftruncate(fd2, 4096n)
+    await guestMmapSharedAttach(p2.guest, fd2, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+    await p2.guest.closeFd(fd2)
+
+    await expectVfsErrno(engine.unmount(shm2Mount.id), Errno.EBUSY)
+    await engine.unmount(shm2Mount.id, { detach: true })
+
+    p2.backing.seal("exit")
+    await p2.alias.stop({ idle: () => {}, terminate: () => {}, cleanup: () => {} })
+    const fenceP2 = p2.backing.fence({ kind: "images", revoked: Promise.resolve() })
+    await dispatcher.detachProducerMemory(p2.contextKey)
+    await fenceP2
+
+    expect(budget.used).toBe(budgetBeforeShm)
+    expect(p2.backing.retire()).toEqual({ kind: "awaiting-collection" })
+    expect(reservations.snapshot().sharedGuests.every((g) => g.mappers.active === 0)).toBe(true)
+
+    p1.backing.seal("exit")
+    await p1.alias.stop({ idle: () => {}, terminate: () => {}, cleanup: () => {} })
+    await dispatcher.detachProducerMemory(p1.contextKey)
+    await p1.backing.fence({ kind: "images", revoked: Promise.resolve() })
+    expect(p1.backing.retire()).toEqual({ kind: "awaiting-collection" })
+
+    // Even if a backing driver's inodes vanish unexpectedly before detach/retire, reserved budget,
+    // mount refs, and producer memory still release cleanly without stranding in Debt.
+    const p3 = addProducer(4)
+    const shm3Driver = new TmpfsDriver({ volumeId: "shm-sub-3", budget })
+    const shm3Mount = await engine.mount({ at: "/shm", driver: shm3Driver, type: "tmpfs" })
+    const fd3 = await p3.guest.open("/shm/vanished.bin", {
+      access: OpenAccess.READWRITE,
+      create: true,
+    })
+    await p3.guest.ftruncate(fd3, 4096n)
+    await guestMmapSharedAttach(p3.guest, fd3, 0, MMAP_SHARED_PAGE_BYTES, 0n)
+    await p3.guest.closeFd(fd3)
+    await shm3Driver.release()
+    p3.backing.seal("exit")
+    await p3.alias.stop({ idle: () => {}, terminate: () => {}, cleanup: () => {} })
+    const fenceP3 = p3.backing.fence({ kind: "images", revoked: Promise.resolve() })
+    await dispatcher.detachProducerMemory(p3.contextKey)
+    await fenceP3
+    expect(p3.backing.retire()).toEqual({ kind: "awaiting-collection" })
+    await engine.unmount(shm3Mount.id)
+    expect(budget.used).toBe(budgetBeforeShm)
+    expect(reservations.snapshot().sharedGuests.every((g) => g.mappers.active === 0)).toBe(true)
+  })
+
+  test("rejects O_WRONLY and O_RDONLY descriptors with EACCES on both VFS opcode and WASI import paths without leaking contents", async () => {
+    // 1. VFS opcode path (handleMmapSharedAttach)
+    const { addProducer } = await createShmFixture()
+    const p1 = addProducer(4)
+
+    const seedFd = await p1.guest.open("/secret.bin", {
+      access: OpenAccess.READWRITE,
+      create: true,
+    })
+    await p1.guest.write(seedFd, enc.encode("top-secret-bytes"), 0n)
+    await p1.guest.closeFd(seedFd)
+
+    const wrOnlyFd = await p1.guest.open("/secret.bin", { access: OpenAccess.WRITE })
+    p1.bytes.fill(0x55, 0, 64)
+    await expectVfsErrno(
+      guestMmapSharedAttach(p1.guest, wrOnlyFd, 0, MMAP_SHARED_PAGE_BYTES, 0n),
+      Errno.EACCES,
+    )
+    // Existing file bytes must NOT have been copied into producer linear memory.
+    expect(p1.bytes.subarray(0, 16)).toEqual(new Uint8Array(16).fill(0x55))
+    await p1.guest.closeFd(wrOnlyFd)
+
+    const rdOnlyFd = await p1.guest.open("/secret.bin", { access: OpenAccess.READ })
+    await expectVfsErrno(
+      guestMmapSharedAttach(p1.guest, rdOnlyFd, 0, MMAP_SHARED_PAGE_BYTES, 0n),
+      Errno.EACCES,
+    )
+    await p1.guest.closeFd(rdOnlyFd)
+
+    // 2. WASI runtime_fs.mmap_shared_attach import path (libc-profile)
+    const mmapModule = guestModule("runtime_fs", [
+      { name: "mmap_shared_attach", parameters: ["i32", "i32", "i32", "i64", "i32"] },
+    ])
+    const fs = new TestVfs()
+    fs.writeFile("/secret.bin", enc.encode("top-secret-bytes"))
+    let attachCalls = 0
+    fs.mmapSharedAttach = () => {
+      attachCalls++
+      return 77
+    }
+    const { wasi, memory, openRaw, close } = createPathOpenHost(fs)
+    try {
+      installLibcProfile(wasi)
+      const guest = new WebAssembly.Instance(mmapModule, wasi.imports(mmapModule))
+      const attachImport = guestFunction(guest, "mmap_shared_attach")
+      const outPtr = 256
+      const wrOnly = openRaw(3, "secret.bin", { base: RIGHT_FD_WRITE })
+      expect(wrOnly.errno).toBe(0)
+      expect(attachImport(wrOnly.fd, 0, MMAP_SHARED_PAGE_BYTES, 0n, outPtr)).toBe(WASI_EACCES)
+      expect(attachCalls).toBe(0)
+      expect(close(wrOnly.fd)).toBe(0)
+
+      const rdOnly = openRaw(3, "secret.bin", { base: RIGHT_FD_READ })
+      expect(rdOnly.errno).toBe(0)
+      expect(attachImport(rdOnly.fd, 0, MMAP_SHARED_PAGE_BYTES, 0n, outPtr)).toBe(WASI_EACCES)
+      expect(attachCalls).toBe(0)
+      expect(close(rdOnly.fd)).toBe(0)
+
+      const rw = openRaw(3, "secret.bin", { base: RIGHT_FD_READ | RIGHT_FD_WRITE })
+      expect(rw.errno).toBe(0)
+      expect(attachImport(rw.fd, 0, MMAP_SHARED_PAGE_BYTES, 0n, outPtr)).toBe(0)
+      expect(attachCalls).toBe(1)
+      expect(new DataView(memory.buffer).getUint32(outPtr, true)).toBe(77)
+      expect(close(rw.fd)).toBe(0)
+    } finally {
+      wasi.descriptors.dispose()
+      fs.close()
+    }
   })
 })

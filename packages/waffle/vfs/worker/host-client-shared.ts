@@ -1,5 +1,5 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
-import type { ProducerMemoryAttachment } from "../shared-mappings.js"
+import type { ProducerMemoryAttachment } from "../shared/mappings.js"
 import type { ContextKey } from "../types.js"
 import { ProducerMemoryEventType, type ProducerMemoryEvent } from "./protocol.js"
 

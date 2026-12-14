@@ -30,7 +30,7 @@ import type {
   HostWatchNotification,
   KernelWorkerMountConfig,
 } from "./protocol.js"
-import type { ReadRectsRequest } from "../read-rects.js"
+import type { ReadRectsRequest } from "../shared/read-rects.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 
