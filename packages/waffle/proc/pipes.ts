@@ -15,6 +15,7 @@ import {
   atomicsOr,
   atomicsStore,
   atomicsWait,
+  workerWrites,
   typedArrayBuffer,
   pipePause,
   typedArrayLength,
@@ -191,7 +192,9 @@ function awaitHandoff(generation: Int32Array, seen: number): void {
   if (!handoffWaits) return
   try {
     atomicsWait(generation, 0, seen, HANDOFF_WAIT)
-  } catch {
+  } catch (error) {
+    // A supervised Worker can block. A failed resume is an image unwind.
+    if (workerWrites) throw error
     handoffWaits = false
   }
 }

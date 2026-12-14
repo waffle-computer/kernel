@@ -1,4 +1,4 @@
-import { atomicsLoad, atomicsStore, atomicsWait } from "../../proc/intrinsics/core.js"
+import { atomicsLoad, atomicsStore, atomicsWait, workerWrites } from "../../proc/intrinsics/core.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ReadScatter } from "./read-scatter.js"
 import { LaneWaitEnd, pollActive, type SyncWaitControl } from "./guest-client-encoding.js"
@@ -99,6 +99,7 @@ export function waitForNonActiveSync(
   const index = park ? 0 : WORD_WAIT_SEQ
   for (;;) {
     const seq = atomicsLoad(word, index)
+    if (scatter) workerWrites?.acknowledgeDrain()
     scatter?.flushIfReleased()
     const state = settledLaneState(lane)
     if (state !== undefined) return state

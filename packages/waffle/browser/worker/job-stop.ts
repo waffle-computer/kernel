@@ -5,7 +5,6 @@ import {
   parkLaneStopAck,
 } from "../../core/control/park-lane.js"
 import { epochAdmits } from "../../proc/directory/arbiter.js"
-import { observeWorkerWrites, workerWrites } from "../../proc/intrinsics/core.js"
 import { WorkerCopyFence } from "./copy-fence.js"
 import { clockTicks, MAX_USER_TICKS } from "../../core/control/clock-ticks.js"
 import { WASM_MEMORY_NAME, WasmJsKind } from "../../memory/wasm-format.js"
@@ -26,6 +25,7 @@ import {
   atomicsNotify,
   atomicsWait,
   observeWorkerParks,
+  observeWorkerWrites,
   Int32ArrayConstructor,
   postCoalescedPortKick,
 } from "../../proc/intrinsics.ts"
@@ -54,6 +54,7 @@ export interface JobStopController {
     parkWord?: Int32Array,
   ): void
   clear(): void
+  acknowledgeDrain(): void
   isStopped(): boolean
   parkWhileStopped(): void
   /** Publishes futex sentinel and rechecks stop; returns false if a stop raced entry. */
@@ -94,7 +95,13 @@ export function bindImageParks(
     check()
   }
   observeWorkerWrites(
-    new WorkerCopyFence(copyControl, park, () => ringDoorbell(bell, owner.kick), resume),
+    new WorkerCopyFence(
+      copyControl,
+      park,
+      () => ringDoorbell(bell, owner.kick),
+      resume,
+      stop.acknowledgeDrain,
+    ),
   )
 }
 
@@ -219,13 +226,20 @@ export function createJobStopController(
       state.directoryWake = undefined
       state.parkWord = undefined
     },
+    // A VFS frame pump can be waiting indefinitely for input. It may drain
+    // host bytes while stopped, but must pass parkWhileStopped before scatter.
+    acknowledgeDrain() {
+      if (!canAcknowledgeStop() || !state.jobStop || !state.jobStopAck) return
+      const word = controlLoad(state.jobStop, 0)
+      if (word !== 0) ackStopToken(state.jobStopAck, jobStopToken(word), doorbell, kickPort)
+      else controlStore(state.jobStopAck, 0, 0)
+    },
     isStopped() {
       return (
         canAcknowledgeStop() && state.jobStop !== undefined && controlLoad(state.jobStop, 0) !== 0
       )
     },
     parkWhileStopped() {
-      workerWrites?.checkpoint()
       if (!canAcknowledgeStop() || !state.jobStop || !state.jobStopAck) return
       const waitWord = state.parkWord ?? state.directoryWake
       while (controlLoad(state.jobStop, 0) !== 0) {

@@ -60,8 +60,8 @@ export interface ThreadEntrySteps {
   readonly parkLane: SharedArrayBuffer
   /** Tell the page the start section ran; the owner answers the spawn and lets the image enter. */
   reportStarted(): void
-  /** Polled while the image waits to enter; throws once the process is ending. */
-  checkFatal(): void
+  /** The granted bootstrap already participates in stops and copy pauses. */
+  checkActive(): void
   /** The image is about to run guest code of its own: from here a failure is the process's. */
   entering(): void
 }
@@ -74,7 +74,7 @@ export interface ThreadEntrySteps {
 export function runThreadEntry(steps: ThreadEntrySteps): WorkerResult {
   steps.reportStarted()
   const stopped = () => {
-    steps.checkFatal()
+    steps.checkActive()
     return false
   }
   if (!awaitThreadEnter(steps.parkLane, stopped)) return { threadReturned: true }

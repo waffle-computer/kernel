@@ -1,6 +1,7 @@
 import {
   atomicsLoad,
   atomicsWait,
+  workerWrites,
   Int32ArrayConstructor,
   objectFreeze,
 } from "../../proc/intrinsics/core.js"
@@ -162,6 +163,7 @@ export function createSlotTableCells(sab: SharedArrayBuffer | undefined): Int32A
  * server runtimes may. A zero-timeout wait on the lane's wait word answers without waiting.
  */
 export function laneCanBlock(ctrl: Int32Array): boolean {
+  if (workerWrites) return true
   try {
     atomicsWait(ctrl, WORD_WAIT_SEQ, atomicsLoad(ctrl, WORD_WAIT_SEQ), 0)
     return true

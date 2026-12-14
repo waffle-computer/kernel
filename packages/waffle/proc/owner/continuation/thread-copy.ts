@@ -36,21 +36,25 @@ export class ThreadCopy {
     wakeParkWord(park)
   }
 
-  cancel(reason: unknown = cannotCopy()): Promise<void> {
+  get released(): Promise<void> {
+    return this.#released.promise
+  }
+
+  cancel(reason: unknown = cannotCopy()): void {
     this.#cancel.abort(reason)
     this.#ready.resolve()
-    return this.#released.promise
   }
 
   /** Called after publication and by the same doorbell scans as job-stop acknowledgements. */
   reconcile(): void {
     let quiet = true
     for (const { control } of this.#peers) {
-      if (Atomics.load(control, CopyWord.REQUEST) !== this.id) {
-        void this.cancel()
+      const writer = Atomics.load(control, CopyWord.WRITER)
+      if (writer === WriterState.ATTACHING || Atomics.load(control, CopyWord.REQUEST) !== this.id) {
+        this.cancel()
         return
       }
-      if (Atomics.load(control, CopyWord.WRITER) !== WriterState.QUIET) quiet = false
+      if (writer !== WriterState.QUIET) quiet = false
     }
     if (quiet) this.#ready.resolve()
   }
@@ -61,10 +65,10 @@ export class ThreadCopy {
     copy: (signal: AbortSignal) => Promise<T>,
     arm = armTimeout,
   ): Promise<T> {
-    const abort = () => void this.cancel(signal.reason)
+    const abort = () => this.cancel(signal.reason)
     signal.addEventListener("abort", abort, { once: true })
     try {
-      const disarm = arm(() => void this.cancel())
+      const disarm = arm(() => this.cancel())
       try {
         this.reconcile()
         await this.#ready.promise
@@ -89,7 +93,7 @@ export class ThreadCopy {
     }
   }
 
-  release(): void {
+  release(): boolean {
     if (this.#producer) Atomics.store(this.#producer, CopyWord.PRODUCER, ProducerState.FREE)
     let refused = false
     for (const { control, park } of this.#peers) {
@@ -99,6 +103,6 @@ export class ThreadCopy {
       wakeParkWord(park)
     }
     this.#released.resolve()
-    if (refused && !this.#cancel.signal.aborted) throw cannotCopy()
+    return !refused && !this.#cancel.signal.aborted
   }
 }

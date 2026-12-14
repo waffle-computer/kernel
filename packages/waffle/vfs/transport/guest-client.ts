@@ -1193,6 +1193,9 @@ export class VfsGuestClient {
     while (true) {
       let retryForStop = false
       const reply = this.withLaneSync((inc) => {
+        // An attach in flight can enable guest writes from a different realm.
+        // Reject the copy before the page can ever refuse the parent's mapping.
+        if (opcode === VfsOpcode.MMAP_SHARED_ATTACH) workerWrites?.park(true)
         this.writeSingleRequest(inc, opcode, flags, arg0, arg1, arg2, payload)
         if (!control) {
           const st = waitForNonActiveSync(this, this.park)
@@ -1453,8 +1456,8 @@ export class VfsGuestClient {
       LaneState.IN_PROGRESS,
     )
     if (prev !== LaneState.FRAME_TO_GUEST) return false
-    onChunk(copy)
     this.ringDoorbell()
+    onChunk(copy)
     return true
   }
 

@@ -19,7 +19,12 @@ export function threadCopy() {
   let next = 20
   let stopped = false
   let expiry: (() => void) | undefined
+  const holds = new Map<number, Promise<void>>()
   const threads = new OwnerThreads({
+    holdForCopy(key, released) {
+      holds.set(key, released)
+      void released.then(() => holds.delete(key))
+    },
     allocateTaskId: () => next++,
     jobStopped: () => stopped,
     armCopyTimeout: (expire) => {
@@ -60,6 +65,7 @@ export function threadCopy() {
     threads.withCopyFence(caller, ATTEMPT, abort.signal, operation)
   return {
     main,
+    holds,
     row,
     add,
     threads,

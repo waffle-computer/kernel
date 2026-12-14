@@ -1,5 +1,4 @@
 import { EBADF, EINTR, EINVAL, EIO, EMSGSIZE, EPIPE, ESTALE } from "../../core/control/errno.js"
-import { workerWrites } from "../../proc/intrinsics/core.js"
 import { socketPollState } from "../../core/wasi/poll-state.js"
 import { FT_SOCKET, FT_SOCKET_DGRAM } from "../../core/wasi/constants.js"
 import type { Readiness, Stream } from "../../core/descriptors.js"
@@ -14,6 +13,7 @@ import {
   atomicsLoad,
   atomicsStore,
   atomicsWait,
+  workerWrites,
   closePort,
   Int32ArrayConstructor,
   isSharedArrayBuffer,

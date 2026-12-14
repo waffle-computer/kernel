@@ -6,6 +6,7 @@ import {
   Int32ArrayConstructor,
   typedArrayLength,
   typedArrayBuffer,
+  workerWrites,
 } from "../proc/intrinsics/core.js"
 import {
   isSharedArrayBuffer,
@@ -114,6 +115,9 @@ export function createSupervisedWaitImports(
     atomicsStore(cells, WaitCell.Width, width)
     atomicsStore(cells, WaitCell.Generation, current)
     let result: number
+    const writer = workerWrites
+    let parked = false
+    let stopped = false
     try {
       const sleeps = lifecycle.registered({
         generation: current,
@@ -126,15 +130,23 @@ export function createSupervisedWaitImports(
       else {
         // Let the native comparison decide mismatch even if a pending handler prevents sleep.
         const pending = signals?.dispatcher.shouldInterruptWait(signals.park)
+        // The native wait may finish inside a copy pause. Keep the result local
+        // and retire its registration before any park on the image wake word.
+        parked = writer?.park() ?? false
         result = nativeWait(buffer, effective, expected, pending ? 0n : timeout)
         if (pending && timeout !== 0n && result === WaitResult.TIMED_OUT) result = WaitResult.OK
       }
     } finally {
       atomicsStore(cells, WaitCell.Generation, NO_WAIT_GENERATION)
-      lifecycle.cleared(current)
+      try {
+        lifecycle.cleared(current)
+        if (parked && !terminal()) stopped = lifecycle.resumed()
+      } finally {
+        if (parked) writer?.resume()
+      }
     }
     if (terminal() || result === TRAP) return TRAP
-    if (lifecycle.resumed()) {
+    if (stopped || (!parked && lifecycle.resumed())) {
       if (terminal()) return TRAP
       result = WaitResult.OK
     }

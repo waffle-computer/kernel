@@ -8,6 +8,8 @@ export {
   atomicsNotify,
   atomicsWait,
   observeWorkerParks,
+  workerWrites,
+  observeWorkerWrites,
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
   numberIsSafeInteger,

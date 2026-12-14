@@ -229,7 +229,7 @@ export class ProcessOwnerService {
 
   /** The realm is ending (a test's in-process owner): stop scanning lanes. */
   stop(): void {
-    this.cancelSpawns()
+    this.cancelPendingWork()
     this.continuations?.dispose()
     this.doorbell?.stop()
     this.doorbell = undefined
@@ -332,6 +332,7 @@ export class ProcessOwnerService {
           jobControl: createLogicalStopStore((imageKey) => this.resolveLiveImageRow(imageKey)),
           threads: new OwnerThreads({
             allocateTaskId: () => root.identities.pid(),
+            holdForCopy: (key, released) => this.track(key, released),
             jobStopped: (logicalPid) => {
               const owner = this.roots.get(message.key)
               return owner ? isLogicalProcessStopped(owner, logicalPid) : false
@@ -822,7 +823,7 @@ export class ProcessOwnerService {
   private releaseRoot(key: number): void {
     const root = this.roots.get(key)
     if (root) {
-      this.cancelSpawns(root)
+      this.cancelPendingWork(root)
       this.continuations?.dispose(root)
     }
     root?.pipeDirectory.clear()
@@ -932,7 +933,7 @@ export class ProcessOwnerService {
     return this.roots.get(root.key) === root
   }
 
-  private cancelSpawns(root?: OwnerRoot): void {
+  private cancelPendingWork(root?: OwnerRoot): void {
     if (root) root.threads?.cancelCopies()
     else for (const active of this.roots.values()) active.threads?.cancelCopies()
     for (const image of this.images.values()) {
@@ -947,13 +948,12 @@ export class ProcessOwnerService {
     const image = this.images.get(key)
     if (image?.retired) return
     const rollback = this.continuations?.retire(key)
-    let copy: Promise<void> | undefined
     if (image) {
       image.lane.sampleUsage?.()
       image.lane.sampleUsage = undefined
       image.retired = true
       image.spawnCancel?.abort()
-      copy = image.root.threads?.retire(key)
+      image.root.threads?.retire(key)
       this.threadSpawns?.retired(key)
       clearImagePark(image, true)
     }
@@ -972,7 +972,6 @@ export class ProcessOwnerService {
     }
     const requests = Array.from(this.inflight.get(key) ?? [])
     if (rollback) requests.push(rollback)
-    if (copy) requests.push(copy)
     void Promise.allSettled(requests)
       .then(() => this.settleRetiredFork(image))
       .then((settled) => {
@@ -1495,7 +1494,7 @@ export class ProcessOwnerService {
   private faultOwner(error: unknown): void {
     if (this.faulted) return
     this.faulted = true
-    this.cancelSpawns()
+    this.cancelPendingWork()
     this.continuations?.dispose()
     this.doorbell?.stop()
     this.tick?.stop()

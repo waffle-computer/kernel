@@ -23,7 +23,8 @@ interface ParkObserver {
 
 interface WorkerWrites {
   /** Nested host-only waits never reclaim the outer writer's permission. */
-  park(): boolean
+  park(attaching?: boolean): boolean
+  acknowledgeDrain(): void
   resume(): void
   tryResume(): boolean
   checkpoint(): void

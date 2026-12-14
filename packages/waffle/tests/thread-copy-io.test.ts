@@ -1,10 +1,10 @@
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
 import { Worker } from "node:worker_threads"
-import { CopyWord, WriterState } from "../core/control/park-lane.js"
+import { CopyWord, WriterState, parkLaneStopAck } from "../core/control/park-lane.js"
 import { Roflags } from "../core/sock-flags.js"
 import { allocateSharedControl } from "../memory/control.js"
-import { wakeParkWord } from "../proc/signals.js"
-import { ProcessErrno } from "../proc/types.js"
+import { encodeJobStop, wakeParkWord } from "../proc/signals.js"
+import { ProcessErrno, Signal } from "../proc/types.js"
 import {
   NET_LANE_BYTES,
   NET_LANE_HEADER_BYTES,
@@ -52,7 +52,9 @@ function start(kind: CopyIoInput["kind"]) {
   if (kind === "read") Atomics.store(words, WORD_OWNER_EPOCH, 1)
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true })
   const checks = new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT))
+  const job = new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT))
   const input: CopyIoInput = {
+    job,
     kind,
     lane,
     memory,
@@ -72,13 +74,14 @@ function start(kind: CopyIoInput["kind"]) {
     worker.once("error", result.reject)
     cleanups.push(async () => {
       owner.abort.abort()
+      Atomics.store(job, 0, 0)
       wakeParkWord(peer.park)
       await worker.terminate()
     })
   }
   const output = new Uint8Array(memory.buffer, 0, 16)
   const quiet = () => Atomics.load(peer.control, CopyWord.WRITER) === WriterState.QUIET
-  return { owner, peer, launch, lane, words, output, quiet, checks, result: result.promise }
+  return { owner, peer, launch, lane, words, output, quiet, checks, job, result: result.promise }
 }
 
 async function blockedRead() {
@@ -134,10 +137,31 @@ test("a blocked VFS read needs no input to fence and only scatters its retained 
   expect(Atomics.load(ctrl, WORD_CANCEL)).toBe(0)
 })
 
+test("a paused VFS reader acknowledges a stop without input and waits for continue after release", async () => {
+  const { owner, peer, job, output, frame, ack, done, result } = await blockedRead()
+  const stopAck = parkLaneStopAck(peer.parkLane)
+  const token = 23
+  await owner.copy(async () => {
+    Atomics.store(job, 0, encodeJobStop(Signal.SIGSTOP, token))
+    wakeParkWord(peer.park)
+    await eventually(() => Atomics.load(stopAck, 0), token)
+    frame(1, [31])
+    await ack(1)
+  })
+  await eventually(() => Atomics.notify(peer.park, 0), 1)
+  expect(output[0]).toBe(0)
+  Atomics.store(job, 0, 0)
+  wakeParkWord(peer.park)
+  await eventually(() => output[0], 31)
+  done(1, [])
+  expect(await result).toBe(1)
+})
+
 test("a full retention slot refuses before the next frame ACK, preserving the completed prefix", async () => {
   const { owner, peer, output, ctrl, frame, ack, done, result, quiet } = await blockedRead()
   frame(1, [1, 2, 3])
   await ack(1)
+  await eventually(() => output[8], 3)
   await eventually(quiet, true)
   const copying = owner.copy(async (signal) => {
     frame(2, [4])

@@ -62,7 +62,6 @@ import { NotificationWaitScope } from "./notification-wait.js"
 import type { NotificationConnection } from "./notification-relay.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
-import { observeWorkerWrites, workerWrites } from "../proc/intrinsics/core.js"
 import { ArbiterState, readArbiter } from "../proc/directory/arbiter.js"
 import { directoryState, isCollectedProcess, wakeDirectory } from "../proc/directory.js"
 import { startPermitted } from "./worker/start-permit.js"
@@ -174,6 +173,8 @@ async function prepareGraphics(
 }
 import {
   closePort,
+  observeWorkerWrites,
+  workerWrites,
   Int32ArrayConstructor,
   SharedArrayBufferConstructor,
   typedArrayLength,
@@ -469,7 +470,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     req.processOwner?.kick,
   )
   const isJobStopped = () => jobStop.isStopped()
-  const parkWhileJobStopped = () => jobStop.parkWhileStopped()
+  const parkWhileJobStopped = () => {
+    workerWrites?.checkpoint()
+    jobStop.parkWhileStopped()
+  }
   const detachCollectedProcess = (error: unknown): void => {
     if (!isCollectedProcess(error)) throw error
     if (observer) {
@@ -1504,7 +1508,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
               entry: req.threadEntry,
               parkLane: req.parkLane!,
               reportStarted: () => postToHost({ type: WorkerMessageType.THREAD_STARTED }),
-              checkFatal,
+              checkActive,
               entering: () => {
                 startClock()
                 parkWhileJobStopped()

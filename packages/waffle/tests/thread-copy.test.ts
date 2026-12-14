@@ -92,7 +92,7 @@ test("timeout wakes each peer and respects a job stop that postponed admission",
 })
 
 test("retirement joins cancellation before releasing a live reader or its lane", async () => {
-  const { add, copy, threads } = threadCopy()
+  const { add, copy, threads, holds } = threadCopy()
   const peer = add()
   Atomics.store(peer.control, CopyWord.WRITER, WriterState.QUIET)
   const entered = Promise.withResolvers<AbortSignal>()
@@ -102,12 +102,15 @@ test("retirement joins cancellation before releasing a live reader or its lane",
     await joined.promise
   })
   const signal = await entered.promise
-  const retired = threads.retire(peer.key)
+  threads.retire(peer.key)
+  const retired = holds.get(peer.key)
+  expect(retired).toBeDefined()
   expect(signal.aborted).toBeTrue()
   expect(peer.request()).toBe(ATTEMPT)
   joined.resolve()
   await expect(result).rejects.toMatchObject(refused)
   await retired
+  expect(holds.size).toBe(0)
   expect(peer.request()).toBe(NO_COPY)
 })
 
@@ -125,7 +128,9 @@ test("caller cancellation and peer loss settle acquisition without leaving a hol
   const image = lost.add()
   const result = lost.copy(shouldNotCopy)
   lost.threads.imageStopped(image.key)
+  expect(lost.holds.has(image.key)).toBeTrue()
   await expect(result).rejects.toMatchObject(refused)
+  expect(lost.holds.size).toBe(0)
   expect(image.request()).toBe(NO_COPY)
   expect(lost.armed()).toBeFalse()
 })
@@ -141,4 +146,28 @@ test("the last exchange catches a refusal before the doorbell scan", async () =>
   ).rejects.toMatchObject(refused)
   expect(peer.request()).toBe(NO_COPY)
   expect(Atomics.load(main.control, CopyWord.PRODUCER)).toBe(ProducerState.FREE)
+})
+
+test("an attaching producer refuses the copy before its pending map reaches the page", async () => {
+  const { add, copy, armed } = threadCopy()
+  const peer = add()
+  Atomics.store(peer.control, CopyWord.WRITER, WriterState.ATTACHING)
+  await expect(copy(shouldNotCopy)).rejects.toMatchObject(refused)
+  expect(peer.request()).toBe(NO_COPY)
+  expect(armed()).toBeFalse()
+})
+
+test("a stale caller and an exec seal can never authorize a snapshot", async () => {
+  const { add, main, threads, copy, abort } = threadCopy()
+  const peer = add()
+  const stale = { ...main, generation: main.generation + 1 }
+  await expect(
+    threads.withCopyFence(stale, ATTEMPT, abort.signal, shouldNotCopy),
+  ).rejects.toMatchObject(refused)
+  const result = copy(shouldNotCopy)
+  const pending = add()
+  threads.sealExec(main.handle, peer.key, main.generation)
+  await expect(result).rejects.toMatchObject(refused)
+  expect(pending.permit()).toBe(PermitState.REVOKED)
+  expect(peer.request()).toBe(NO_COPY)
 })

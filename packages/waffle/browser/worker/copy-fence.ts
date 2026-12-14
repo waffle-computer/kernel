@@ -21,20 +21,21 @@ export class WorkerCopyFence {
     private readonly wake: Int32Array,
     private readonly notifyOwner: () => void,
     private readonly checkResume: () => void,
+    readonly acknowledgeDrain: () => void,
   ) {
     this.cells = new Int32ArrayConstructor(control)
   }
 
   checkpoint(): void {
-    if (this.quiet || atomicsLoad(this.cells, CopyWord.REQUEST) === NO_COPY) return
+    if (!this.quiet && atomicsLoad(this.cells, CopyWord.REQUEST) === NO_COPY) return
     this.park()
     this.resume()
   }
 
-  park(): boolean {
+  park(attaching = false): boolean {
     if (this.quiet) return false
     this.quiet = true
-    atomicsStore(this.cells, CopyWord.WRITER, WriterState.QUIET)
+    atomicsStore(this.cells, CopyWord.WRITER, attaching ? WriterState.ATTACHING : WriterState.QUIET)
     if (atomicsLoad(this.cells, CopyWord.REQUEST) !== NO_COPY) this.notifyOwner()
     return true
   }
@@ -43,6 +44,7 @@ export class WorkerCopyFence {
   tryResume(): boolean {
     if (!this.quiet) return true
     if (atomicsLoad(this.cells, CopyWord.REQUEST) !== NO_COPY) return false
+    this.checkResume()
     this.quiet = false
     atomicsStore(this.cells, CopyWord.WRITER, WriterState.ACTIVE)
     if (atomicsLoad(this.cells, CopyWord.REQUEST) === NO_COPY) return true
@@ -51,14 +53,14 @@ export class WorkerCopyFence {
   }
 
   resume(): void {
-    if (this.tryResume()) return
+    if (!this.quiet) return
     for (;;) {
       const seq = atomicsLoad(this.wake, 0)
       // Includes the job stop. A continue never clears REQUEST. Its own nested
       // waits stay QUIET and the next iteration rechecks the incarnation.
-      this.checkResume()
       if (this.tryResume()) return
-      atomicsWait(this.wake, 0, seq)
+      this.checkResume()
+      if (atomicsLoad(this.cells, CopyWord.REQUEST) !== NO_COPY) atomicsWait(this.wake, 0, seq)
     }
   }
 

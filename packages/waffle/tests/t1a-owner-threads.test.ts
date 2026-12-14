@@ -38,6 +38,7 @@ import { reserveOwnerChild } from "./owner-harness.ts"
 import { PipePublicationRegistry } from "../proc/pipe/registry.ts"
 import {
   awaitStartPermit,
+  COPY_CONTROL_BYTES,
   PARK_LANE_BYTES,
   readWaitRegistration,
   ParkLaneWord,
@@ -946,7 +947,21 @@ describe("thread attachment lifecycle", () => {
     let unbound = 0
     const epoch = new ThreadAttachmentEpoch(
       1,
-      [parkAttachment(hold, () => () => unbound++), fakeProvider("fs", { refuse: true }).provider],
+      [
+        parkAttachment(
+          hold,
+          () => {
+            expect(hold.copyControl).not.toBe(hold.sab)
+            expect(hold.copyControl?.byteLength).toBe(COPY_CONTROL_BYTES)
+            expect(reservations.snapshot().reservedBytes).toBe(
+              baseline + PARK_LANE_BYTES + COPY_CONTROL_BYTES,
+            )
+            return () => unbound++
+          },
+          true,
+        ),
+        fakeProvider("fs", { refuse: true }).provider,
+      ],
       () => {},
     )
     expect(() => epoch.attach({ tid: MAIN_THREAD_ID })).toThrow("fs refused")

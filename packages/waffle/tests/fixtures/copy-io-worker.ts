@@ -1,4 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads"
+import { createJobStopController } from "../../browser/worker/job-stop.js"
 import { WorkerCopyFence } from "../../browser/worker/copy-fence.js"
 import { NET_MSG_TRUNC } from "../../browser/net/socket-lane-layout.js"
 import { KernelSocketClient } from "../../browser/worker/socket-client.js"
@@ -6,7 +7,7 @@ import { OpenDescription, type Stream } from "../../core/descriptors.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_FD_READ } from "../../core/rights.js"
 import { Wasi } from "../../core/wasi.js"
-import { parkLaneWaitCells } from "../../core/control/park-lane.js"
+import { parkLaneWaitCells, parkLaneStopAck } from "../../core/control/park-lane.js"
 import { createSupervisedWaitImports } from "../../interrupt/wait.js"
 import { observeWorkerWrites } from "../../proc/intrinsics/core.js"
 import { VfsGuestClient } from "../../vfs/transport/guest-client.js"
@@ -21,15 +22,26 @@ export interface CopyIoInput {
   parkLane: SharedArrayBuffer
   memory: WebAssembly.Memory
   checks: Int32Array
+  job: Int32Array
 }
 
 const input: CopyIoInput = workerData
 const park = new Int32Array(input.parkLane, 0, 1)
+const stop = createJobStopController(
+  undefined,
+  () => true,
+  () => {},
+)
+stop.bind(input.job, parkLaneStopAck(input.parkLane), undefined, park)
 const writer = new WorkerCopyFence(
   input.copyControl,
   park,
   () => parentPort!.postMessage(null),
-  () => Atomics.add(input.checks, 0, 1),
+  () => {
+    Atomics.add(input.checks, 0, 1)
+    stop.parkWhileStopped()
+  },
+  stop.acknowledgeDrain,
 )
 
 function read(): number {
