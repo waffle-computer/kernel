@@ -1,3 +1,4 @@
+import { workerWrites } from "../proc/intrinsics/core.js"
 import { writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
@@ -610,7 +611,9 @@ export class Wasi {
     const fn = resolved as (...args: unknown[]) => unknown
     return (...args: unknown[]) => {
       guard(imp.name)
-      return fn(...args)
+      const result = fn(...args)
+      workerWrites?.checkpoint()
+      return result
     }
   }
 
@@ -632,6 +635,7 @@ export class Wasi {
         return EIO
       } finally {
         this.inImport = outer
+        workerWrites?.checkpoint()
       }
     }
     return (...args: never[]) => {
@@ -754,6 +758,7 @@ export class Wasi {
         if (result === -EINTR && this.interruptPending()) {
           throw new RestartError(RestartClass.SYS)
         }
+        workerWrites?.checkpoint()
         return wasiWriteResult(this.state, result, outPtr)
       },
       () => EINTR,
@@ -796,6 +801,7 @@ export class Wasi {
         if (typeof chunks === "number") return chunks
         const result = op(chunks)
         if (result < 0) return -result
+        workerWrites?.checkpoint()
         if (flagsOut !== undefined) this.view().setUint16(flagsOut >>> 0, roflags(), true)
         return wasiWriteResult(this.state, result, out >>> 0)
       },

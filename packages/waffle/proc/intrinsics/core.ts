@@ -21,6 +21,22 @@ interface ParkObserver {
   resume(): void
 }
 
+interface WorkerWrites {
+  /** Nested host-only waits never reclaim the outer writer's permission. */
+  park(): boolean
+  resume(): void
+  tryResume(): boolean
+  checkpoint(): void
+  refuse(): void
+}
+
+export let workerWrites: WorkerWrites | undefined
+
+/** Independent of CPU accounting, which starts only after bootstrap. */
+export function observeWorkerWrites(writer: WorkerWrites | undefined): void {
+  workerWrites = writer
+}
+
 let parks: ParkObserver | undefined
 
 /** A guest realm executes one image. Observers see no wait arguments or private cells. */
@@ -35,12 +51,15 @@ export const atomicsWait: typeof Atomics.wait = (
   timeout?: number,
 ) => {
   const observer = parks
-  if (!observer) return nativeWait(view, index, expected, timeout)
-  observer.park()
+  const writer = workerWrites
+  if (!observer && !writer) return nativeWait(view, index, expected, timeout)
+  observer?.park()
+  const parked = writer?.park()
   try {
     return nativeWait(view, index, expected, timeout)
   } finally {
-    observer.resume()
+    observer?.resume()
+    if (parked) writer?.resume()
   }
 }
 

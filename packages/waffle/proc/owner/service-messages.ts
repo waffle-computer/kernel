@@ -158,6 +158,7 @@ export type ServiceControlMessage =
       readonly body: SharedArrayBuffer
       readonly ttyTransfers?: readonly number[]
       readonly parkLane?: SharedArrayBuffer
+      readonly copyControl?: SharedArrayBuffer
       readonly kickPort?: MessagePort
     }
   | {
@@ -173,6 +174,7 @@ export type ServiceControlMessage =
       readonly lane: SharedArrayBuffer
       readonly body: SharedArrayBuffer
       readonly parkLane: SharedArrayBuffer
+      readonly copyControl?: SharedArrayBuffer
       readonly kickPort?: MessagePort
     }
   | { readonly type: typeof OwnerControlType.RETIRE_IMAGE; readonly key: number }

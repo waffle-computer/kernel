@@ -217,6 +217,7 @@ export interface OwnerImageRegistration {
   readonly continuation?: true
   readonly restore?: import("../../proc/owner/service-messages.js").RestoreRegistration
   readonly parkLane?: SharedArrayBuffer
+  readonly copyControl?: SharedArrayBuffer
   readonly onAccepted?: () => void
   readonly onSettled?: (proven: boolean) => void
   /**
@@ -771,6 +772,7 @@ export class ProcessOwnerHost {
               lane: area.lane,
               body: area.body,
               parkLane: extra.thread.parkLane,
+              copyControl: extra.copyControl,
               kickPort: kickChannel.port1,
             }
           : {
@@ -778,7 +780,9 @@ export class ProcessOwnerHost {
               ...(holder === ImageHolder.COMMAND ? { hostCommand: true } : {}),
               lane: area.lane,
               body: area.body,
-              ...(extra?.parkLane ? { parkLane: extra.parkLane } : {}),
+              ...(extra?.parkLane
+                ? { parkLane: extra.parkLane, copyControl: extra.copyControl }
+                : {}),
               kickPort: kickChannel.port1,
             },
         [kickChannel.port1],

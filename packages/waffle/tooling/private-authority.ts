@@ -104,6 +104,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Process-owner Worker logical job-control stop/continue state; guests never import it.",
   "proc/owner/threads.ts":
     "Process-owner Worker thread membership and start permits; guests never import it.",
+  "proc/owner/continuation/thread-copy.ts":
+    "The process owner borrows private image controls while copying a threaded epoch.",
   "proc/owner/thread-spawns.ts":
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
   "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",
@@ -200,6 +202,7 @@ export const enforcedModules = [
   "browser/worker/contracts.ts",
   "browser/worker/completion.ts",
   "browser/worker/job-stop.ts",
+  "browser/worker/copy-fence.ts",
   "browser/worker/process-bindings.ts",
   "browser/worker/preview1.ts",
   "browser/worker/memory.ts",

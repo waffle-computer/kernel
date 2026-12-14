@@ -3,7 +3,11 @@ import { initializeBootstrapClaim } from "../../../core/control/bootstrap-claim.
 import { reportWithCauses } from "../../../core/control/error-causes.js"
 import { allocateSharedControl } from "../../../memory/control.js"
 import { bytes, type BufferCharge, type RuntimeReservations } from "../../../memory/reservations.js"
-import { PARK_LANE_BYTES, ParkLaneWord } from "../../../core/control/park-lane.js"
+import {
+  COPY_CONTROL_BYTES,
+  PARK_LANE_BYTES,
+  ParkLaneWord,
+} from "../../../core/control/park-lane.js"
 import { wakeWorkerProcess, type WorkerProcessTransport } from "../../../proc/worker-client.js"
 import type { ParkKernelHold, ProcessFilesystem } from "../contracts.js"
 import { START_PROGRESS_INITIAL } from "../../worker/memory.js"
@@ -14,6 +18,7 @@ export const ThreadParkRecipient = objectFreeze({
   OWNER: "owner",
   VFS: "vfs",
   SOCKET: "socket",
+  PRODUCER: "producer",
 })
 export type ThreadParkRecipient = (typeof ThreadParkRecipient)[keyof typeof ThreadParkRecipient]
 
@@ -28,6 +33,7 @@ export type ThreadParkRecipient = (typeof ThreadParkRecipient)[keyof typeof Thre
  */
 export class ThreadParkHold {
   readonly sab: SharedArrayBuffer
+  copyControl?: SharedArrayBuffer
   readonly view: Int32Array
   private readonly charge: BufferCharge | undefined
   private readonly additional: BufferCharge[] = []
@@ -40,7 +46,7 @@ export class ThreadParkHold {
   private unregisterSignal: (() => void) | undefined
 
   constructor(
-    reservations: RuntimeReservations,
+    private readonly reservations: RuntimeReservations,
     public pid: number,
     initiallyExposed: boolean,
     private readonly onRetired?: (hold: ThreadParkHold) => void,
@@ -53,6 +59,16 @@ export class ThreadParkHold {
     this.charge = reservations.charge("control", this.sab)
     this.pinnedSab = this.sab
     if (initiallyExposed) this.expose()
+  }
+
+  /** Only threaded images can be asked to pause writers. This allocation shares
+   * the park lane's retirement witnesses, never its storage. */
+  attachCopyControl(): void {
+    const buffer = allocateSharedControl(COPY_CONTROL_BYTES, (length) =>
+      this.reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
+    )
+    this.retainControl(this.reservations.charge("control", buffer))
+    this.copyControl = buffer
   }
 
   get isReleased(): boolean {
@@ -318,6 +334,7 @@ export function registerOwnerWithThreadPark<T>(
   threadPark: ThreadParkHold | undefined,
   register: (extra?: {
     readonly parkLane: SharedArrayBuffer
+    readonly copyControl?: SharedArrayBuffer
     readonly onAccepted: () => void
     readonly onSettled: (proven: boolean) => void
   }) => T | undefined,
@@ -328,6 +345,7 @@ export function registerOwnerWithThreadPark<T>(
     const extra = threadPark
       ? {
           parkLane: threadPark.sab,
+          copyControl: threadPark.copyControl,
           onAccepted: () => {
             accepted = true
           },

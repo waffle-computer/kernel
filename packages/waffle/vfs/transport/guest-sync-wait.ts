@@ -1,5 +1,7 @@
 import { atomicsLoad, atomicsStore, atomicsWait } from "../../proc/intrinsics/core.js"
-import { pollActive, type SyncWaitControl } from "./guest-client-encoding.js"
+import { Errno, VfsErrnoError } from "../errno.js"
+import type { ReadScatter } from "./read-scatter.js"
+import { LaneWaitEnd, pollActive, type SyncWaitControl } from "./guest-client-encoding.js"
 import {
   LaneState,
   WORD_OWNER_EPOCH,
@@ -85,4 +87,46 @@ function settledLaneState(lane: CancellableLane): number | undefined {
   }
   if (atomicsLoad(ctrl, WORD_OWNER_EPOCH) !== lane.ownerEpoch) return LaneState.OWNER_LOST
   return undefined
+}
+
+/** Read the sequence before flushing so release cannot strand a completed prefix. */
+export function waitForNonActiveSync(
+  lane: CancellableLane,
+  park: Int32Array | undefined,
+  scatter?: ReadScatter,
+): number {
+  const word = park ?? lane.view.ctrl
+  const index = park ? 0 : WORD_WAIT_SEQ
+  for (;;) {
+    const seq = atomicsLoad(word, index)
+    scatter?.flushIfReleased()
+    const state = settledLaneState(lane)
+    if (state !== undefined) return state
+    atomicsWait(word, index, seq)
+  }
+}
+
+/** Park until the kernel acknowledges attachment, preserving the caller's interrupt policy. */
+export function waitUntilSync(
+  ctrl: Int32Array,
+  park: Int32Array | undefined,
+  ready: () => boolean,
+  control: SyncWaitControl | undefined,
+  ends: LaneWaitEnd,
+): void {
+  const word = park ?? ctrl
+  const index = park ? 0 : WORD_WAIT_SEQ
+  for (;;) {
+    const seq = atomicsLoad(word, index)
+    if (ready()) return
+    const unwind = control && pollActive(control)
+    if (unwind) throw unwind.error
+    if (control?.isJobStopped?.()) {
+      control.parkIfJobStopped?.()
+      continue
+    }
+    if (ends === LaneWaitEnd.INTERRUPTIBLE && control?.interruptPending?.())
+      throw new VfsErrnoError(Errno.EINTR, "VFS call interrupted while awaiting lane attach")
+    atomicsWait(word, index, seq)
+  }
 }

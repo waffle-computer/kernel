@@ -148,3 +148,14 @@ export function awaitThreadEnter(lane: SharedArrayBuffer, stopped: () => boolean
     atomicsWait(words, ParkLaneWord.PARK, parked)
   }
 }
+
+/**
+ * A separate, private control attached to a threaded park lane. The owner writes a
+ * positive attempt ID, the Worker can negate it to refuse, and only the owner clears it.
+ * The main lane also excludes the page's external MAP_SHARED writer.
+ */
+export const CopyWord = objectFreeze({ REQUEST: 0, WRITER: 1, PRODUCER: 2 } as const)
+export const COPY_CONTROL_BYTES = (CopyWord.PRODUCER + 1) * Int32ArrayConstructor.BYTES_PER_ELEMENT
+export const NO_COPY = 0
+export const WriterState = objectFreeze({ ACTIVE: 0, QUIET: 1 } as const)
+export const ProducerState = objectFreeze({ FREE: 0, MAPPED: 1, COPYING: 2 } as const)

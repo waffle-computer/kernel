@@ -23,6 +23,8 @@ import {
 } from "../memory/reservations.js"
 import { ProducerMemoryRegistry } from "../vfs/worker/producer-memory-host.js"
 import { guestFunction, guestModule } from "./fixtures/publication-wasm.js"
+import { threadCopy } from "./fixtures/thread-copy.js"
+import { ProcessErrno } from "../proc/types.js"
 import { expectVfsErrno } from "./fixtures/shared-mmap-harness.js"
 import { createPathOpenHost } from "./fixtures/wasi-path-open-host.js"
 import { TestVfs } from "./vfs-test-fs.js"
@@ -85,7 +87,7 @@ async function createShmFixture(
   const guests: VfsGuestClient[] = []
   let nextContext = 1
 
-  const addProducer = (maxPages = options.producerPages ?? 8) => {
+  const addProducer = (maxPages = options.producerPages ?? 8, copyControl?: SharedArrayBuffer) => {
     const contextKey = nextContext++ as ContextKey
     const owner = { directory: "mmap-test", pid: contextKey, generation: 1 }
     const backing = reservations.sharedGuests.create({
@@ -106,7 +108,7 @@ async function createShmFixture(
     const ticket = reservations.admit(plan)
     ticket.launched()
     const { memory } = alias.transfer()
-    registry.register(contextKey, memory, backing)
+    registry.register(contextKey, memory, backing, copyControl)
 
     const lane = supervisor.admitLane()
     const ch = new MessageChannel()
@@ -142,6 +144,28 @@ async function createShmFixture(
 }
 
 describe("MAP_SHARED single-active-mapping copy-on-grow and retirement", () => {
+  test("a writable external mapper excludes copying through its exact detach receipt", async () => {
+    const { main, copy } = threadCopy()
+    const { addProducer, registry } = await createShmFixture()
+    const producer = addProducer(4, main.copyControl)
+    const fd = await guestMemfdCreate(producer.guest, "external-writer")
+    await producer.guest.ftruncate(fd, BigInt(MMAP_SHARED_PAGE_BYTES))
+    const mapping = await guestMmapSharedAttach(producer.guest, fd, 0, MMAP_SHARED_PAGE_BYTES)
+    registry.handleDetached(producer.contextKey, 999)
+    await expect(copy(async () => producer.bytes[0])).rejects.toMatchObject({
+      errno: ProcessErrno.AGAIN,
+    })
+    await producer.guest.write(fd, new Uint8Array([17]), 0n)
+    expect(producer.bytes[0]).toBe(17)
+    await guestMmapSharedDetach(producer.guest, mapping)
+    await copy(async () => {
+      expect(registry.handleRequest(producer.contextKey)).toBeUndefined()
+    })
+    const next = await guestMmapSharedAttach(producer.guest, fd, 0, MMAP_SHARED_PAGE_BYTES)
+    await guestMmapSharedDetach(producer.guest, next)
+    await producer.guest.closeFd(fd)
+  })
+
   test("direct linear-memory stores are visible to VFS reads even after sender closes fd", async () => {
     const { addProducer } = await createShmFixture()
     const p1 = addProducer()

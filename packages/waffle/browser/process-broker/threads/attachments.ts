@@ -328,10 +328,12 @@ function witnessProven(witness: DetachWitness): boolean {
 export function parkAttachment(
   hold: ThreadParkHold,
   bindSignalWake: (view: Int32Array) => () => void,
+  threaded = false,
 ): ThreadAttachmentProvider<SharedArrayBuffer> {
   return {
     name: AttachmentName.PARK,
     attach: () => {
+      if (threaded) hold.attachCopyControl()
       hold.bindSignalWake(bindSignalWake(hold.view))
       hold.retainGuest()
       return hold.sab

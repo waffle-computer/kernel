@@ -4,7 +4,7 @@ import {
   atomicsLoad,
   atomicsNotify,
   atomicsStore,
-  atomicsWait,
+  workerWrites,
 } from "../../proc/intrinsics/core.js"
 import {
   afterNativePromise,
@@ -18,6 +18,7 @@ import {
   scheduleTimeout,
   setPortMessageHandler,
 } from "../../proc/intrinsics/host.js"
+import { ReadScatter } from "./read-scatter.js"
 import { concatBytes, encodeBytePath } from "../bytes.js"
 import { LaneReleaseSection } from "./release-section.js"
 import { dupSlot } from "./slot-description.js"
@@ -46,7 +47,6 @@ import {
   encodeFcntlGetLockFlags,
   encodeFcntlLockFlags,
   encodeOpenFlags,
-  pollActive,
   type AppendResult,
   type FcntlGetLockOptions,
   type FcntlLockConflict,
@@ -130,7 +130,7 @@ import {
   READDIR_HAS_MORE_BIT,
 } from "./lane-layout.js"
 import { OpenAccess } from "../../core/open-access.js"
-import { waitCancellableSync } from "./guest-sync-wait.js"
+import { waitCancellableSync, waitUntilSync, waitForNonActiveSync } from "./guest-sync-wait.js"
 import { SLOT_CLOSED, type SlotClosed } from "../../core/slot-closed.js"
 import { CallScope } from "./call-scope.js"
 
@@ -314,7 +314,13 @@ export class VfsGuestClient {
       // A lane attached without a target generation sends requests at once, which the kernel
       // serves once attached; its slot reads still see nothing until the kernel acknowledges.
       if (this.attachGeneration === ATTACH_GENERATION_UNSET)
-        this.waitUntilSync(() => this.acknowledgedAny(), control, LaneWaitEnd.KILLABLE)
+        waitUntilSync(
+          this.view.ctrl,
+          this.park,
+          () => this.acknowledgedAny(),
+          control,
+          LaneWaitEnd.KILLABLE,
+        )
       else this.waitForAttachSync(control, LaneWaitEnd.KILLABLE)
       return true
     } catch (error) {
@@ -1083,6 +1089,8 @@ export class VfsGuestClient {
       return fn(inc)
     } finally {
       this.inFlight = false
+      // Framed transfers can drain their lane while a copy is in progress.
+      workerWrites?.resume()
     }
   }
 
@@ -1106,37 +1114,7 @@ export class VfsGuestClient {
     ends: LaneWaitEnd = LaneWaitEnd.INTERRUPTIBLE,
   ): void {
     if (this.attachReady) return
-    this.waitUntilSync(() => this.checkAttachReady(), control, ends)
-  }
-
-  /** Park on this lane's wake word until `ready` holds; the kernel wakes it on every attach. */
-  private waitUntilSync(
-    ready: () => boolean,
-    control: SyncWaitControl | undefined,
-    ends: LaneWaitEnd = LaneWaitEnd.INTERRUPTIBLE,
-  ): void {
-    const ctrl = this.view.ctrl
-    const park = this.park
-    while (true) {
-      const seq = park ? atomicsLoad(park, 0) : atomicsLoad(ctrl, WORD_WAIT_SEQ)
-      if (ready()) return
-      if (control) {
-        const unwind = pollActive(control)
-        if (unwind) throw unwind.error
-        if (control.isJobStopped?.() === true) {
-          control.parkIfJobStopped?.()
-          continue
-        }
-        if (ends === LaneWaitEnd.INTERRUPTIBLE && control.interruptPending?.() === true) {
-          throw new VfsErrnoError(Errno.EINTR, "VFS call interrupted while awaiting lane attach")
-        }
-      }
-      if (park) {
-        atomicsWait(park, 0, seq)
-      } else {
-        atomicsWait(ctrl, WORD_WAIT_SEQ, seq)
-      }
-    }
+    waitUntilSync(this.view.ctrl, this.park, () => this.checkAttachReady(), control, ends)
   }
 
   private async waitForAttachAsync(): Promise<void> {
@@ -1217,10 +1195,13 @@ export class VfsGuestClient {
       const reply = this.withLaneSync((inc) => {
         this.writeSingleRequest(inc, opcode, flags, arg0, arg1, arg2, payload)
         if (!control) {
-          const st = this.waitForNonActiveSync()
+          const st = waitForNonActiveSync(this, this.park)
           if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
           return this.collectTerminalReply(inc)
         }
+        // Keep cancellation and retry owned by the signal/job protocol. A copy
+        // only delays return after the original operation has settled.
+        workerWrites?.park()
         const waited = waitCancellableSync(this, this.park, control)
         if (waited.state === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
         const terminal = this.collectTerminalReply(inc)
@@ -1346,24 +1327,6 @@ export class VfsGuestClient {
       KickFlag.ARMED
     ) {
       postPortMessage(this.port, 0)
-    }
-  }
-
-  private waitForNonActiveSync(): number {
-    const ctrl = this.view.ctrl
-    const park = this.park
-    while (true) {
-      const seq = park ? atomicsLoad(park, 0) : atomicsLoad(ctrl, WORD_WAIT_SEQ)
-      const st = atomicsLoad(ctrl, WORD_STATE)
-      if (st === LaneState.DONE || st === LaneState.FRAME_TO_GUEST || st === LaneState.OWNER_LOST) {
-        return st
-      }
-      if (atomicsLoad(ctrl, WORD_OWNER_EPOCH) !== this.ownerEpoch) return LaneState.OWNER_LOST
-      if (park) {
-        atomicsWait(park, 0, seq)
-      } else {
-        atomicsWait(ctrl, WORD_WAIT_SEQ, seq)
-      }
     }
   }
 
@@ -1496,10 +1459,11 @@ export class VfsGuestClient {
   }
 
   private collectReadChunksSync(inc: number): Uint8Array[] {
+    workerWrites?.park()
     const chunks: Uint8Array[] = []
     let seq = 1
     while (true) {
-      const st = this.waitForNonActiveSync()
+      const st = waitForNonActiveSync(this, this.park)
       if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
       if (st !== LaneState.FRAME_TO_GUEST) break
       if (!this.ackReadFrame(inc, seq++, (chunk) => chunks.push(chunk))) continue
@@ -1536,18 +1500,21 @@ export class VfsGuestClient {
   }
 
   private collectReadIovecsSync(inc: number, iovecs: readonly Uint8Array[]): number {
-    const cursor: IovecCursor = { index: 0, offset: 0 }
+    const scatter = new ReadScatter(iovecs)
     let seq = 1
-    while (true) {
-      const st = this.waitForNonActiveSync()
-      if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
-      if (st !== LaneState.FRAME_TO_GUEST) break
-      const acked = this.ackReadFrame(inc, seq++, (chunk) =>
-        scatterIntoIovecs(chunk, chunk.byteLength, iovecs, cursor),
-      )
-      if (!acked) continue
+    try {
+      while (true) {
+        workerWrites?.park()
+        const st = waitForNonActiveSync(this, this.park, scatter)
+        if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
+        if (st !== LaneState.FRAME_TO_GUEST) break
+        scatter.reserve()
+        this.ackReadFrame(inc, seq++, scatter.accept)
+      }
+    } finally {
+      scatter.finish()
     }
-    return this.finishReadIovecs(inc, iovecs, cursor)
+    return this.finishReadIovecs(inc, iovecs, scatter.cursor)
   }
 
   private async collectReadIovecsAsync(
@@ -1616,8 +1583,9 @@ export class VfsGuestClient {
   ): { readonly res: bigint; readonly payload: Uint8Array } {
     const cursor = this.beginWriteStream(inc, opcode, fd, offset, iovecs, total)
     let seq = 2
+    workerWrites?.park()
     while (true) {
-      const st = this.waitForNonActiveSync()
+      const st = waitForNonActiveSync(this, this.park)
       if (st === LaneState.OWNER_LOST) throw new VfsOwnerLostError()
       if (st !== LaneState.FRAME_TO_GUEST) break
       if (!this.sendNextWriteFrame(inc, seq++, iovecs, cursor)) continue
