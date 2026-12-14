@@ -21,7 +21,7 @@
 
 Waffle is a browser and Node.js kernel written directly for WebAssembly programs. A page creates one runtime with `createRuntime()`. Every guest process borrows its shared filesystem, process table, pipes, Unix sockets, terminal control, loopback network, and display bridge instead of carrying its own isolated sandbox.
 
-Most "OS in the browser" runtimes take one of two paths. Whole-machine emulators (v86, QEMU) emulate a full PC and pay for every instruction. Linux-in-Wasm kernels compile Linux itself to WebAssembly and emulate an ARM64 CPU on top, giving real Linux syscalls at the cost of a multi-megabyte Linux image and an emulated user space. Waffle takes the native WebAssembly path: a WASI core with lazy VFS, process, network, and display services and zero CPU emulation, running compiled WebAssembly programs directly on the host engine.
+Most "OS in the browser" runtimes take one of a few paths. Whole-machine emulators (v86, QEMU) emulate a full PC and execute guest x86 or ARM binaries on an emulated CPU. Linux-in-Wasm kernels compile Linux itself to WebAssembly, pairing it either with an emulated user CPU (as in unkernel) or with Wasm user binaries (as in WasmLinux). Waffle takes the native browser kernel path: POSIX services implemented in the host with a VFS kernel worker, lazy process, network, and display services, and zero CPU emulation, running compiled WebAssembly programs directly on the host engine.
 
 [Waffle OS](https://github.com/waffle-computer/os), shells ([Bash Web](https://github.com/waffle-computer/bash-web), unmodified `dash`), languages (CPython 3.15.2 with `os.fork()`, [Bun in the browser](https://bun.waffleos.dev/)), developer tools (unmodified Git 2.56.0, ripgrep, jq, bsdtar, coreutils), and C, C++20, Rust, and Wayland programs run as ordinary processes on the same kernel, hosted inside applications such as [Sprockt](https://sprockt.dev/).
 
@@ -32,18 +32,19 @@ Most "OS in the browser" runtimes take one of two paths. Whole-machine emulators
 
 ## Why native WebAssembly
 
-| Approach | Kernel | User space | Execution cost | Trade-off |
+| Approach | Kernel | User space | Execution | Trade-off |
 | --- | --- | --- | --- | --- |
-| Whole-machine emulators (v86, QEMU) | Linux, emulated | Unmodified x86/ARM, emulated | Emulated kernel and user CPU | Slow syscalls and compute, large disk images |
-| Linux-in-Wasm + CPU emulator | Linux, native Wasm | Unmodified ARM64, emulated + JIT | Native kernel syscalls, emulated user code | CPU-heavy userland lags native, full OS image download |
-| Per-tool WASI shims | None | Rebuilt for Wasm | Native Wasm | No shared PIDs, pipes, signals, or VFS |
-| **Waffle** | **Native browser OS kernel** | **Native Wasm / WASI** | **Native Wasm speed, zero CPU emulation** | **Continuation `fork()` requires a prepared single-threaded WASI command with private memory** |
+| Whole-machine emulators (v86, QEMU) | Guest OS, emulated | Unmodified x86/ARM binaries | Emulated kernel and user CPU | Boots a full guest image on an emulated CPU |
+| Linux-in-Wasm + CPU emulator (such as unkernel) | Linux compiled to Wasm | Unmodified ARM64 binaries | Native Wasm kernel, emulated + JIT user CPU | Translates user-space CPU instructions |
+| Linux-in-Wasm with Wasm userland (such as WasmLinux) | Linux compiled to Wasm | Programs compiled for Wasm | Native Wasm kernel and user code | Ships a full Linux kernel inside Wasm |
+| Per-tool WASI shims | Host imports | Isolated Wasm modules | Host Wasm engine | No shared PIDs, pipes, signals, or VFS |
+| **Waffle** | **POSIX kernel in the host** | **Wasm / WASI processes** | **Host Wasm engine, zero CPU emulation** | **Compile programs for Wasm; continuation `fork()` requires a prepared single-threaded command with private memory** |
 
 Waffle skips hardware emulation completely. Guest code executes directly on V8, SpiderMonkey, or JavaScriptCore. Blocking POSIX and WASI calls stay synchronous inside guest workers via `Atomics.wait` on shared memory, so unmodified WASI Preview 1 binaries using supported imports run without Asyncify or JSPI today.
 
 ## Performance and footprint
 
-Every service loads on first use. A page that only opens the filesystem never downloads or parses the process supervisor, the Rust network stack, or WebGPU replay.
+`createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the translated network module, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
 
 Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a), `bun run size`, `bun run size:gpu`, and `bun run size:network`). Split paths count reachable chunks and overlap, so rows are not additive, and figures exclude guest programs.
 
@@ -58,9 +59,10 @@ Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](h
 | Process implementation alone | 157,580 B | Loaded when the process service starts |
 | Runtime entry through first spawn | 261,948 B | Split entry plus first process path |
 | Network module (translated browser chunk) | 39,314 B | Loaded on `runtime.network()` (27,634 B standalone Wasm) |
-| Display service (split / with replay) | 12,467 B / 50,294 B | Loaded on `runtime.display()`; guest bridge is 6,784 B |
+| Display owner | 9,086 B | Loaded on `runtime.display()` |
+| Display service worker (split before replay / single-file with replay) | 12,467 B / 50,294 B | Alternative service builds, started when presenting a surface (such as `presentShm()`); guest bridge is 6,784 B |
 
-A complete Vite 8.3.4 build of the minimal filesystem app (`vite build --base ./`) sums to 1,416,966 gzip bytes across all emitted workers and lazy chunks, including ones the page never loads. See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full table, method, and `bun run bench:vfs` OPFS filesystem benchmark suite.
+See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full component table, measurement method, and the `bun run bench:vfs` OPFS filesystem benchmark suite.
 
 ## Quick start
 
@@ -100,7 +102,7 @@ try {
 
 Every program in `base` installs as a lightweight marker and fetches or compiles on first run.
 
-- **Non-Vite bundlers (`Bun.build`, `esbuild`) or production headers:** Pass explicit worker URLs (`fs`, `processOwner`, `preview1`, `notification`, and optional `display` or `opfsIo`) and serve cross-origin isolation headers. See [Bundlers and production headers](docs/guides/bundlers.md).
+- **Bundlers that do not rewrite internal worker URLs (`Bun.build`, `esbuild`) and production headers:** Pass explicit worker URLs or factories for `fs`, `processOwner`, `preview1`, `notification`, and optional `display`, and serve cross-origin isolation headers. For OPFS, an `fs` URL reuses that URL with `#opfs-io`, while an `fs` factory requires a separate `opfsIo: () => Worker` factory. See [Bundlers and production headers](docs/guides/bundlers.md).
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
 - **Node 26:** Pass `nodeWorkers()` with memory storage and optional Linux host directory mounts. See [Run Waffle on Node](docs/guides/node-host.md).
 
@@ -135,10 +137,10 @@ Read [Processes and IPC](docs/processes.md), [Threads and fork](docs/guides/thre
 
 ### Networking, previews, and display
 
-- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` lazily loads a Rust `wasm32-unknown-unknown` network stack. Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with DNS forwarding and runtime-owned listener snapshots.
+- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` lazily loads a JavaScript translation of the Rust `wasm32-unknown-unknown` network module (a separate standalone Wasm loader build is also available). Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
 - **Browser preview router:** `@waffle-os/runtime/preview` and `@waffle-os/runtime/preview/sw` route HTTP requests from a browser tab or iframe straight to a dev server listening inside a guest process.
-- **Authenticated outbound relay:** `@waffle-os/relay` provides a host-injected TCP/UDP connector for the native WebSocket and WebTransport relay while keeping credentials on the page.
-- **Display, WebGPU, and Wayland clients:** `await runtime.display()` provides lazy WebGL2 shared-pixel surfaces and WebGPU command replay. The static Wayland C SDK builds Wayland clients (such as `weston-simple-shm`); a desktop compositor lives in the OS layer.
+- **Authenticated outbound relay:** `@waffle-os/relay` provides a host-injected connector for the native relay server (TCP over WebSocket and optionally WebTransport; UDP over WebSocket) while keeping credentials on the page.
+- **Display, WebGPU, and Wayland clients:** `await runtime.display()` loads the display owner and starts its service worker on first surface presentation (`presentShm()`), supporting WebGL2 shared-pixel surfaces and WebGPU command replay. The static Wayland C SDK builds Wayland clients (such as `weston-simple-shm`); a desktop compositor lives in the OS layer.
 
 Read [Networking](docs/network.md), [Preview URL contract](docs/preview.md), [Display and GPU](docs/guides/display-and-gpu.md), and [Wayland SDK](docs/sdk/wayland.md).
 
@@ -152,7 +154,9 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 ## Upstream userland and ecosystem
 
-Waffle builds real upstream Unix tools to `wasm32-wasip1` and publishes versioned program releases under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm. `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
+Waffle builds real upstream Unix tools to `wasm32-wasip1`. [Program releases](docs/program-release.md) can publish versioned assets under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm. `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
+
+The table below reflects the **source checkout** (where `@waffle-os/base` has 36 commands including threaded `dd`; see [Release status](docs/status.md) for the published npm snapshot):
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
@@ -171,7 +175,7 @@ Waffle builds real upstream Unix tools to `wasm32-wasip1` and publishes versione
 | `@waffle-os/diffutils` | `diff`, `cmp` (opt-in) | GNU diffutils | `MIT AND GPL-3.0-or-later` |
 | `@waffle-os/relay` | Outbound TCP/UDP relay client | Waffle relay transport | `MIT` |
 
-Exact SPDX closures and third-party notices travel with each package archive and `sources.lock.json` under `packages/`.
+Check the notices and effective SPDX expression in the exact archive you distribute, plus the source adaptation ledger in [docs/bun-patches.md](docs/bun-patches.md).
 
 Built on top of Waffle in separate repositories:
 
