@@ -4,7 +4,6 @@ import { isSocketKernelFdToken } from "../../proc/filesystem-codec.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../vfs/runtime-bridge.js"
-import type { NetworkEgress } from "../net/outbound.js"
 import {
   closeSocketLane,
   NET_LANE_BYTES,
@@ -13,11 +12,15 @@ import {
 } from "../net/socket-lane-layout.js"
 import type {
   AttachedSocketLaneHandle,
+  AttachSocketLaneOptions,
   KernelSocketRouter,
   SocketForkResumeTarget,
 } from "../net/socket-router.js"
 import type { WorkerLaunchOptions } from "./contracts.js"
 import { ThreadParkRecipient, type ThreadParkHold } from "./threads/park.js"
+
+/** What a lane's process brings to the router: outbound authority and image identity. */
+export type LaneProcess = Pick<AttachSocketLaneOptions, "egress" | "image">
 
 /** Tracks a 68 KiB socket lane SAB and its guest + router I13 release witnesses. */
 export interface SocketLaneHold {
@@ -105,7 +108,7 @@ function attachSocketLane(
   hold: SocketLaneHold,
   filesystem: FilesystemIdentity,
   imageKey: number | undefined,
-  egress: NetworkEgress | undefined,
+  process: LaneProcess,
 ): void {
   const activate = host.activateSocketRouter
   if (!activate || !filesystem.slotTable || hold.detached) {
@@ -133,7 +136,8 @@ function attachSocketLane(
         port: hold.pagePort,
         ...(hold.threadPark ? { park: hold.threadPark.sab } : {}),
         ...(imageKey !== undefined ? { imageKey } : {}),
-        ...(egress ? { egress } : {}),
+        ...(process.egress ? { egress: process.egress } : {}),
+        ...(process.image ? { image: process.image } : {}),
       })
       if (hold.detached) {
         closeSocketLane(hold.lane, "canceled")
@@ -213,7 +217,7 @@ export class SocketLaneManager {
     failed: boolean,
     filesystem: FilesystemIdentity,
     imageKey: number | undefined,
-    egress: NetworkEgress | undefined,
+    process: LaneProcess,
     threadPark?: ThreadParkHold,
   ): void {
     if (hold && !failed && imageKey !== undefined) {
@@ -225,7 +229,7 @@ export class SocketLaneManager {
       }
       set.add(hold)
     }
-    publishSocketLane(this.host, hold, failed, filesystem, imageKey, egress, threadPark)
+    publishSocketLane(this.host, hold, failed, filesystem, imageKey, process, threadPark)
   }
 
   detach(hold: SocketLaneHold | undefined): Promise<void> {
@@ -283,7 +287,7 @@ function publishSocketLane(
   failed: boolean,
   filesystem: FilesystemIdentity,
   imageKey: number | undefined,
-  egress: NetworkEgress | undefined,
+  process: LaneProcess,
   threadPark?: ThreadParkHold,
 ): void {
   if (!hold || failed) return
@@ -292,7 +296,7 @@ function publishSocketLane(
     hold.threadPark = threadPark
     threadPark.retain(ThreadParkRecipient.SOCKET)
   }
-  attachSocketLane(host, hold, filesystem, imageKey, egress)
+  attachSocketLane(host, hold, filesystem, imageKey, process)
 }
 
 function settleSocketLaneGuest(

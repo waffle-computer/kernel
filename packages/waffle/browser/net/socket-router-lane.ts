@@ -2,7 +2,7 @@
 // cancellation, the reply write, the claim around an op, and the endpoint waits.
 import type { ProcessContextRef } from "../../vfs/worker/protocol.js"
 import { EAGAIN, ECANCELED } from "../../core/control/errno.js"
-import type { KernelSocketEndpoint, KernelSocketTable } from "./endpoints.js"
+import type { KernelSocketEndpoint, KernelSocketTable, PeerImage } from "./endpoints.js"
 import { EndpointWake, OpInterrupt } from "./net-constants.js"
 import type { NetworkEgress } from "./outbound.js"
 import {
@@ -19,6 +19,7 @@ import {
   restartReply,
   writeLaneReply,
   type CallDeadline,
+  type LaneImage,
   type ReplySpec,
   type SocketKernelBridge,
 } from "./socket-router-helpers.js"
@@ -26,6 +27,18 @@ import {
 export interface ActiveProcessContext extends ProcessContextRef {
   /** Read at each operation that captures outbound authority (a TCP connect). */
   readonly egress: NetworkEgress | undefined
+  /** Absent while a fork child borrows the parent's image before exec or exit. */
+  readonly image?: LaneImage
+}
+
+/** The lane image's identity at this moment, or none. */
+export function snapshotImage(lane: AttachedLane): PeerImage | undefined {
+  const image = lane.activeContext.image
+  if (!image) return undefined
+  return Object.freeze({
+    generation: image.generation,
+    graphicsEligible: image.graphicsEligible(),
+  })
 }
 
 export function contextRef(lane: AttachedLane): ProcessContextRef {

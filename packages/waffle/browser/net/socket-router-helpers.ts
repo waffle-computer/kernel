@@ -141,6 +141,13 @@ export interface KernelSocketRouterOptions {
   releaseControl(buffer: SharedArrayBuffer): void
 }
 
+/** The process image a lane serves. A Unix connect snapshots it into `PeerImage`. */
+export interface LaneImage {
+  readonly generation: number
+  /** Read at each Unix connect, so a revoked graphics session shows on the next connect. */
+  graphicsEligible(): boolean
+}
+
 export interface AttachSocketLaneOptions {
   readonly contextKey: ProcessContextRef["contextKey"]
   readonly slotTable: SharedArrayBuffer
@@ -151,6 +158,8 @@ export interface AttachSocketLaneOptions {
   readonly imageKey?: number
   /** The attaching process's outbound authority; fork resume keeps it for the child. */
   readonly egress?: NetworkEgress
+  /** The attaching image; a fork child's resume leaves it with the parent. */
+  readonly image?: LaneImage
 }
 
 export interface AttachedSocketLaneHandle {

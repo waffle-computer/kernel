@@ -235,6 +235,7 @@ export class KernelSocketRouter {
       contextKey: ctxRef.contextKey,
       contextIncarnation: ctxRef.contextIncarnation,
       egress: options.egress,
+      ...(options.image ? { image: options.image } : {}),
     }
     const lanePark = new Int32Array(options.lane, netWordByteOffset(NET_WORD_PARK), 1)
     const lane: AttachedLane = {
@@ -353,14 +354,15 @@ export class KernelSocketRouter {
   async resumeForkContext(imageKey: number, target: SocketForkResumeTarget): Promise<void> {
     const lanes = this.lanesByImageKey.get(imageKey)
     if (!lanes || lanes.size === 0) return
-    let child: Omit<ActiveProcessContext, "egress"> | undefined
+    let child: Omit<ActiveProcessContext, "egress" | "image"> | undefined
     if (target.kind === "child") {
       const { contextKey } = target
       child = readProcessContext(await this.services.fs.getProcessContext(contextKey), contextKey)
     }
     for (const lane of Array.from(lanes)) {
       if (lane.detached || this.disposed || !lane.forkFenced) continue
-      // A fork child runs with its parent's outbound authority.
+      // A fork child runs with its parent's outbound authority. It has no image of its own
+      // until exec, so its Unix connects carry no image identity.
       lane.activeContext = child
         ? { ...child, egress: lane.parentContext.egress }
         : lane.parentContext

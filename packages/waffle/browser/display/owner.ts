@@ -140,6 +140,8 @@ interface GrantOwner {
   readonly revocation: Int32Array
   readonly surfaces: SurfaceOwner[]
   readonly opens: Map<number, GraphicsOpen>
+  /** One controller per primary client the page saw, aborted when that connection ends. */
+  readonly clients: Map<number, AbortController>
   state: "live" | "revoking" | "retired"
   readonly retire: () => void
   readonly retired: Promise<void>
@@ -241,10 +243,19 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     ensureAttachedForDisplay([owned])
     return nextSurface++
   })
+  /** End the grant's bindings and abort the signal of each client on `connection`, or all. */
+  const revokeClients = (grant: GrantOwner, connection?: number) => {
+    bindings.revoke(grant.id, connection)
+    for (const [id, client] of grant.clients) {
+      if (connection !== undefined && id !== connection) continue
+      grant.clients.delete(id)
+      client.abort()
+    }
+  }
   const finish = (grant: GrantOwner) => {
     if (grant.state === "retired") return
     grant.state = "retired"
-    bindings.revoke(grant.id)
+    revokeClients(grant)
     Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(grant.revocation, GrantRevocation.flag)
     for (const surface of grant.surfaces) {
@@ -300,7 +311,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           surface.state = SurfaceState.lost
       }
       for (const [grant, opens] of owner.exposed) {
-        bindings.revoke(grant.id)
+        revokeClients(grant)
         revokeExposed(grant, opens)
       }
       begin()
@@ -338,12 +349,18 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       return
     const image = grant.primary
     if (!image.active()) return revoke(grant)
+    const lifetime = new AbortController()
+    grant.clients.set(connection, lifetime)
     try {
-      image.opened({
-        pid: image.pid,
-        generation: image.generation,
-        bind: (surface, resizeGeneration) => bind(grant, connection, surface, resizeGeneration),
-      })
+      image.opened(
+        Object.freeze({
+          pid: image.pid,
+          generation: image.generation,
+          signal: lifetime.signal,
+          bind: (surface: DisplaySurface, resizeGeneration: number) =>
+            bind(grant, connection, surface, resizeGeneration),
+        }),
+      )
     } catch {
       revoke(grant)
     }
@@ -407,7 +424,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           finish(grant)
         else if (data.type === ServiceMessageType.closed) {
           grant.opens.delete(data.id)
-          bindings.revoke(grant.id, data.id)
+          revokeClients(grant, data.id)
         }
         return
       }
@@ -557,7 +574,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   const revoke = (grant: GrantOwner) => {
     if (grant.state !== "live") return
     grant.state = "revoking"
-    bindings.revoke(grant.id)
+    revokeClients(grant)
     Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(grant.revocation, GrantRevocation.flag)
     for (const open of grant.opens.values())
@@ -636,6 +653,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       surfaces: selected,
       state: "live",
       opens: new Map(),
+      clients: new Map(),
       retire,
       retired,
     }

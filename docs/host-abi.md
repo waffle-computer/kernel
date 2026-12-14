@@ -37,9 +37,10 @@ Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` opt
 outlives the command. An eligible single-threaded Preview 1 image that imports `runtime_gpu`
 gets a private open port. Its first `open(0, out)` writes a connection ID to guest memory.
 The display admits one primary connection at a time for that image. The page receives
-`onOpen({ pid, generation, bind })` after admission. Spawn passes eligibility to children.
-Exec retires the old connection and rechecks eligibility. Session revocation closes all of
-its images' ports, including pending opens.
+`onOpen({ pid, generation, signal, bind })` after admission. `signal` aborts when that
+connection ends: on guest close, exit or exec, on revocation and on display shutdown.
+Spawn passes eligibility to children. Exec retires the old connection and rechecks
+eligibility. Session revocation closes all of its images' ports, including pending opens.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that

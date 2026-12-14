@@ -339,6 +339,18 @@ function socketProtocol(domain: number, type: number): number {
 }
 
 /**
+ * The connecting process image a Unix stream socket records at connect time, beside its POSIX
+ * credentials. A socket inherited across exec keeps this snapshot; a successor's fresh connect
+ * records its own generation.
+ */
+export interface PeerImage {
+  /** The image generation, as `DisplayGpuClient.generation` reports it. */
+  readonly generation: number
+  /** The image held a live graphics session's command authority when it connected. */
+  readonly graphicsEligible: boolean
+}
+
+/**
  * Runtime-wide Page-owned POSIX socket endpoint.
  * Lives independently of individual Worker processes so inherited sockets outlive their creator
  * until the fs-kernel fires `onLastFdClosed` (waking parked waiters) and `onLastRef` (destruction).
@@ -346,14 +358,27 @@ function socketProtocol(domain: number, type: number): number {
 export class KernelSocketEndpoint {
   localCredentials: import("../../vfs/worker/protocol.js").PeerCredentials | undefined
   peerCredentials: import("../../vfs/worker/protocol.js").PeerCredentials | undefined
+  localImage: PeerImage | undefined
+  peerImage: PeerImage | undefined
   unixPeer: KernelSocketEndpoint | undefined
   rights: import("./socket-rights.js").IncomingRights | undefined
+
+  /** Record the connecting process's credentials and image before a Unix connect pairs it. */
+  recordConnector(
+    credentials: import("../../vfs/worker/protocol.js").PeerCredentials,
+    image: PeerImage | undefined,
+  ): void {
+    this.localCredentials = credentials
+    this.localImage = image
+  }
 
   pairUnix(peer: KernelSocketEndpoint): void {
     this.unixPeer = peer
     peer.unixPeer = this
     this.peerCredentials = peer.localCredentials
     peer.peerCredentials = this.localCredentials
+    this.peerImage = peer.localImage
+    peer.peerImage = this.localImage
   }
 
   private discardInput(): void {

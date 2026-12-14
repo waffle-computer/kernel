@@ -71,6 +71,13 @@ export type LocalSocketEvent =
       readonly op: typeof LocalOp.Accepted
       readonly client: number
       readonly credentials: PeerCredentials
+      /**
+       * The connecting image's generation at connect time, as `DisplayGpuClient.generation`
+       * reports it. Absent for a fork child before exec.
+       */
+      readonly generation?: number
+      /** Whether that image held a live graphics session's command authority at connect time. */
+      readonly graphicsEligible?: boolean
     }
   | {
       readonly op: typeof LocalOp.Reply
@@ -314,7 +321,12 @@ class LocalService {
       }),
     }
     this.clients.set(endpoint.id, client)
-    this.post({ op: LocalOp.Accepted, client: endpoint.id, credentials: endpoint.peerCredentials })
+    this.post({
+      op: LocalOp.Accepted,
+      client: endpoint.id,
+      credentials: endpoint.peerCredentials,
+      ...endpoint.peerImage,
+    })
     return true
   }
 

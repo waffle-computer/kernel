@@ -22,6 +22,7 @@ import {
   contextRef,
   interruptOf,
   isOpCancelled,
+  snapshotImage,
   type ActiveOpControl,
   type AttachedLane,
   type SocketOpServices,
@@ -126,7 +127,7 @@ async function connectUnixLoop(
     if (lane.detached) return doneReply(ECANCELED)
     if (isOpCancelled(lane, control)) return restartReply(true)
     if (endpoint.state === SocketState.Unbound || endpoint.state === SocketState.Bound)
-      endpoint.localCredentials = credentials
+      endpoint.recordConnector(credentials, snapshotImage(lane))
     const res: ConnectResult = resolvedKey
       ? services.sockets.connectUnixPath(endpoint, resolvedKey, addr.path)
       : services.sockets.connectUnixAbstract(endpoint, addr.path, addr.pathBytes)

@@ -15,13 +15,17 @@ import { KernelMappedPipes, MappedDirectories } from "./mapped-directories.js"
 import { joinStarted, type StartedPart } from "../../proc/supervisor/join-started.js"
 import { WorkerStartError } from "../../proc/start-diagnostic.ts"
 import { requireGroupPlan } from "../../link/issuance.js"
-import { commandImageGraphics, rememberOriginalGraphicsGrant } from "./graphics-launch.js"
+import {
+  commandImageGraphics,
+  laneImage,
+  rememberOriginalGraphicsGrant,
+} from "./graphics-launch.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import { bytes } from "../../memory/reservations.js"
 import { WorkerAdmissions } from "./worker-plan.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
-import { SocketLaneManager } from "./socket-lanes.js"
+import { SocketLaneManager, type LaneProcess } from "./socket-lanes.js"
 import {
   sharedMemoryModuleDeclaration,
   moduleMemoryDeclarations,
@@ -195,6 +199,14 @@ export class ProcessImages {
       suspended: () => host.suspended(),
       report: (error) => host.report(error),
     })
+  }
+
+  /** The process record and image identity each socket lane of image `generation` serves. */
+  laneProcess(pid: number, generation: number, module: WebAssembly.Module): LaneProcess {
+    return {
+      egress: this.egress.of(pid),
+      image: laneImage(this.options.table, pid, generation, module),
+    }
   }
 
   /** Transports `handOut` gave away: a lane attached to one later has left the runtime too. */
@@ -982,6 +994,7 @@ export class ProcessImages {
       threadParks: this.threadParks,
       socketLanes: this.socketLanes,
       egress: this.egress,
+      laneProcess: (pid, generation, module) => this.laneProcess(pid, generation, module),
       filesystem: this.options.filesystem,
       workers: this.owners.workers,
       pipes: this.owners.pipes,
