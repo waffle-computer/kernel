@@ -172,11 +172,19 @@ function before<T>(value: Promise<T>, running: { readonly result: Promise<unknow
 
 function controlledStdin() {
   let controller!: ReadableStreamDefaultController<Uint8Array>
-  const stream = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) })
+  let closed = false
+  const stream = new ReadableStream<Uint8Array>({
+    start: (c) => void (controller = c),
+    cancel: () => void (closed = true),
+  })
   return {
     stream,
     step: () => controller.enqueue(Uint8Array.of(1)),
-    close: () => controller.close(),
+    close: () => {
+      if (closed || controller.desiredSize === null) return
+      closed = true
+      controller.close()
+    },
   }
 }
 
