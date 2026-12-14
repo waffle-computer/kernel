@@ -1,6 +1,9 @@
 import { UnsupportedFormatError, type VfsErrorCode } from "../runtime-error.js"
-import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
-import type { ExecSelection } from "../kernel/exec-successor.js"
+import { isContextKey, type CreatorLane, type LanePortMessage } from "../transport/lane-layout.js"
+import type { PipeRing } from "../../core/filesystem.js"
+import type { PipeDirection } from "../../core/slot-kind.js"
+import type { PipeSharedHandle } from "../../proc/pipes.js"
+import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
 import type { WorkerLifetimeReply } from "../../core/worker-exit-lock.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
 import type {
@@ -22,6 +25,32 @@ import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
 import type { ReadRectsRequest } from "../shared/read-rects.js"
+
+/** Shared backing and its origin, as authenticated by the page. */
+export type ServedPipe = PipeSharedHandle & { readonly rootPid?: number | undefined }
+
+/** Borrowed data for one slot. The kernel keeps the only reference for the table. */
+export interface InitialPipeMap {
+  readonly type: typeof LanePortMessage.MAP_PIPE
+  readonly attachGeneration: number
+  readonly fd: number
+  readonly slotIncarnation: number
+  readonly descId: number
+  readonly handle: PipeSharedHandle
+  readonly ring: PipeRing
+  readonly direction: PipeDirection
+  readonly fdflags: SharedArrayBuffer | undefined
+}
+
+export interface SpawnedLaneReply {
+  readonly stagedCwd: string | null | undefined
+  readonly initialPipeMaps: readonly InitialPipeMap[] | undefined
+}
+
+export interface PopulatedExec {
+  readonly snapshot: ExecSnapshot | undefined
+  readonly initialPipeMaps: readonly InitialPipeMap[] | undefined
+}
 
 export const REPLY_SEND_FAILED = "REPLY_SEND_FAILED"
 
@@ -507,6 +536,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.ATTACH_LANE
+      readonly rootPid?: number | undefined
       readonly creator?: CreatorLane
       readonly laneId: number
       readonly contextKey: ContextKey
@@ -605,6 +635,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.POPULATE_EXEC
+      readonly laneId: number
       readonly contextKey: ContextKey
     }
   /**
@@ -614,6 +645,7 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.ATTACH_SPAWNED_LANE
+      readonly rootPid?: number | undefined
       readonly laneId: number
       readonly contextKey: ContextKey
       readonly sab: SharedArrayBuffer

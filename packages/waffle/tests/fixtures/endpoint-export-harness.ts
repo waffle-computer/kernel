@@ -11,7 +11,7 @@ import {
 import { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
 import { PIPE_WRITE_RIGHTS, RelayLaneOp } from "./relay-lane-ops.js"
-import type { RelayLanes, RemoteLane, WriteResult } from "./relay-lanes.js"
+import { LANES_ROOT, type RelayLanes, type RemoteLane, type WriteResult } from "./relay-lanes.js"
 
 // How an endpoint a lane reaches through the kernel's relay crosses into another process: a
 // spawned child staged on the page's spawn lane, its exec successor staged through the page's exec
@@ -77,6 +77,7 @@ export async function spawnKeeping(
   const attached = await sharedFs.attachSpawned(parent, {
     contextKey: childContextKey,
     cloned: true,
+    rootPid: LANES_ROOT,
     parentContextKey: parent.contextKey,
     parentCaller: parent.caller,
     task,
@@ -183,6 +184,7 @@ export async function execFromFork(
   const attached = await lanes.sharedFs.attachSpawned(child.identity, {
     contextKey: successorContextKey,
     cloned: true,
+    rootPid: LANES_ROOT,
     parentContextKey: forkKey,
     parentCaller: child.identity.caller,
     task: { taskPid: FORK_PID },

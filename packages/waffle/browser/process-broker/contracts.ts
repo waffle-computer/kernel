@@ -54,6 +54,8 @@ export interface ReservedSuccessor extends Omit<StagedSuccessor, "publish"> {
 }
 /** What the page knows of a spawned child's filesystem when the process owner hands it over. */
 export interface SpawnedFilesystem {
+  /** The page's adopted root for this launch, even before the child image exists. */
+  readonly rootPid?: number | undefined
   /** The filesystem context key the owner drew from the shared allocator. */
   readonly contextKey: ContextKey
   /** SPAWN_FDS or STAGE_CONTEXT created the record, so the attach adopts it. */

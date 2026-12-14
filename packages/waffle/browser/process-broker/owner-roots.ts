@@ -202,6 +202,7 @@ export class OwnerRoots {
     this.receipts = new SpawnReceipts({
       filesystem: options.filesystem,
       template: (root) => this.templates.get(root),
+      rootPid: (root) => this.rootKeyToPid.get(root),
       open: () => !broker.suspended() && this.failure === undefined,
       allocateLifetime: (directory, pid) => broker.allocateLifetime(directory, pid),
       releaseLifetime: (lifetime) => broker.releaseLifetime(lifetime),

@@ -50,6 +50,7 @@ export interface SpawnReceiptsHost {
   readonly filesystem: ProcessFilesystem
   /** The adopted root's filesystem identity, the template for its children's identities. */
   template(root: number): FilesystemIdentity | undefined
+  rootPid?(root: number): number | undefined
   /** False once process admission closed: after a process-owner fault or suspension. */
   open(): boolean
   /** Page-side 16-byte lifetime SAB ticketing and initialization. Throws on budget refusal. */
@@ -928,6 +929,7 @@ export class SpawnReceipts {
           cloned: payload.cloned,
           parentContextKey: payload.parentContextKey,
           task: { taskPid: payload.transport.pid },
+          rootPid: this.host.rootPid?.(payload.root),
           // Only a record the attach creates takes it; an adopted one was staged with its own.
           ...(payload.cloned
             ? {}

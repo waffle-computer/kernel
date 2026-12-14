@@ -34,8 +34,7 @@ import {
   type RelayLaneRequest,
 } from "./relay-lane-ops.js"
 
-// Lane A runs on the test's thread and lane B in a Worker: two lanes of one process in separate
-// realms. B cannot map a pipe ring A created, so it reaches A's pipe ends through the kernel.
+// Two lanes in separate realms. B can receive A's anonymous pipe views over its doorbell.
 
 /** The pid every relay test pipe's ends are retained for. */
 export const PIPE_PID = 4242
@@ -119,6 +118,7 @@ interface RelayPipe {
 }
 
 interface PipeOptions {
+  readonly pid?: number
   readonly readBase?: bigint
   readonly writeBase?: bigint
   /**
@@ -238,6 +238,8 @@ export interface RelayLaneOptions {
    * makes is charged to its root, and lane A, in `LANES_ROOT`, opens it across roots.
    */
   readonly foreignRoot?: boolean
+  /** Provenance of anonymous pipes served to the kernel, when different from A's. */
+  readonly pipeRoot?: number | null
 }
 
 /** What a Worker lane's start carries besides its connection and wait cells. */
@@ -302,7 +304,7 @@ export async function withRelayLanes(
   let heldNotices: (() => void)[] | undefined
   // The root's one image counts each notice it holds back; nothing else is in flight.
   const roots = {
-    rootOf: () => LANES_ROOT,
+    rootOf: () => options.pipeRoot ?? LANES_ROOT,
     noticesArrived: () => heldNotices === undefined,
   }
   const cells = new ServedCells(roots)
@@ -311,7 +313,10 @@ export async function withRelayLanes(
   const pipes = new ServedPipes(
     {
       sharedHandle: (id) => attached.get(id)?.sharedHandle(),
-      rootOf: (id) => (attached.has(id) ? LANES_ROOT : undefined),
+      rootOf: (id) => {
+        if (!attached.has(id) || options.pipeRoot === null) return undefined
+        return options.pipeRoot ?? LANES_ROOT
+      },
     },
     roots,
   )
@@ -340,7 +345,17 @@ export async function withRelayLanes(
   const directories = new MappedDirectories()
   try {
     await sharedFs.ready()
-    const identity = sharedFs.createIdentity()
+    const template = sharedFs.createIdentity()
+    const attachedLane = await sharedFs.attachSpawned(template, {
+      contextKey: sharedFs.createIdentity().contextKey,
+      cloned: false,
+      parentContextKey: template.contextKey,
+      parentCaller: template.caller,
+      task: { taskPid: PIPE_PID },
+      rootPid: LANES_ROOT,
+    })
+    attachedLane.publish()
+    const identity = attachedLane.identity
     const bIdentity = options.foreignRoot ? sharedFs.createIdentity() : identity
     const rootOf = (contextKey: number) =>
       adopted(contextKey === bIdentity.contextKey && options.foreignRoot ? B_ROOT : LANES_ROOT)
@@ -363,6 +378,7 @@ export async function withRelayLanes(
       (error) => faults.push(error as Error),
     )
     await sharedFs.serveKernelEndpoints({
+      rootOf: (key) => (options.foreignRoot && key === bIdentity.contextKey ? B_ROOT : LANES_ROOT),
       map: (id, installer) => {
         mapped.push(id)
         pipeInstallers.push(installer)
@@ -475,8 +491,8 @@ export async function withRelayLanes(
     const pipe = (options: PipeOptions = {}, lane = first): RelayPipe => {
       const controller = servedPipe(options.ownWake)
       const [read, write] = lane.wasi.descriptors.addPipe(
-        describeResource(controller.retain(PIPE_PID, "read")),
-        describeResource(controller.retain(PIPE_PID, "write")),
+        describeResource(controller.retain(options.pid ?? PIPE_PID, "read")),
+        describeResource(controller.retain(options.pid ?? PIPE_PID, "write")),
         {
           readBase: options.readBase ?? PIPE_READ_RIGHTS,
           writeBase: options.writeBase ?? PIPE_WRITE_RIGHTS,
@@ -615,6 +631,18 @@ export async function eventually<T>(probe: () => T, expected: T): Promise<void> 
       throw new Error(`expected ${String(expected)}, got ${String(probe())}`)
     await new Promise((resolve) => setTimeout(resolve, POLL_MS))
   }
+}
+
+/** A zero-length WASI read can bypass the stream. Use a real, non-consuming poll instead. */
+export async function warmPipe({ b, control }: RelayLanes, fd: number): Promise<void> {
+  const deadline = Date.now() + HANG_CAP_MS
+  do {
+    const before = Atomics.load(control, RelayControl.ENDPOINT_IO)
+    const reply = await b.run<{ error?: number }>(RelayLaneOp.GRANTED_POLL, fd)
+    if (reply.error) throw new Error("pipe poll failed " + reply.error)
+    if (Atomics.load(control, RelayControl.ENDPOINT_IO) === before) return
+  } while (Date.now() < deadline)
+  throw new Error("no direct pipe delivery")
 }
 
 /** Let a blocked lane show it stays blocked. */

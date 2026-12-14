@@ -1,6 +1,9 @@
 import {
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
+  mathCeil,
+  mathMin,
+  mathMax,
   Uint8ArrayConstructor,
   Uint32ArrayConstructor,
   atomicsAdd,
@@ -8,6 +11,7 @@ import {
   atomicsCompareExchange,
   atomicsLoad,
   atomicsOr,
+  mathClz32,
   atomicsStore,
   objectFreeze,
   pipePause,
@@ -34,11 +38,12 @@ import {
 import { CELL_INDEX, CELL_TAG_SHIFT, CellWord, type PipePublicationRegistry } from "./registry.js"
 
 // Pipe control words (0-23), write sequence (24), source selection (32), relay handoff
-// generation (40, see PipeState.handoff) and the layout word (44).
-export const HEADER = 48
+// generation (40), layout word (44), writer mask (48) and padding for 64-bit ring alignment.
+export const WRITER_MASK_AT = 48
+export const HEADER = 56
 /** Bump with any change to the pipe header or ring layout. Version 1 was the unversioned
  * 40-byte header, which had no layout word. */
-const PIPE_LAYOUT_VERSION = 5
+const PIPE_LAYOUT_VERSION = 6
 const LAYOUT_MAGIC = 0x5750_0000 // "WP"
 const LAYOUT_AT = 44
 export const RING_HEADER = 56
@@ -110,10 +115,10 @@ const PAGE_MAPS = 2
 const DELIVERY_RESERVE = 2
 const PAGE_IDS = 0xfffe
 function records(capacity: number): number {
-  return Math.min(capacity, 1024)
+  return mathMin(capacity, 1024)
 }
 function log2(power: number): number {
-  return 31 - Math.clz32(power)
+  return 31 - mathClz32(power)
 }
 function align8(value: number): number {
   return (value + 7) & ~7
@@ -122,7 +127,7 @@ function align8(value: number): number {
 let scratch = new Uint8ArrayConstructor(256)
 function scratchFor(count: number): Uint8Array {
   if (typedArrayLength(scratch) < count)
-    scratch = new Uint8ArrayConstructor(Math.max(count, typedArrayLength(scratch) * 2))
+    scratch = new Uint8ArrayConstructor(mathMax(count, typedArrayLength(scratch) * 2))
   return scratch
 }
 
@@ -146,9 +151,9 @@ export interface PipeLayout {
 }
 /** Deterministic layout from the handle's capacity and slot counts. */
 export function pipeLayout(capacity: number, maxWriters: number, maxReaders: number): PipeLayout {
-  const pageBytes = Math.min(PAGE_LIMIT, capacity),
+  const pageBytes = mathMin(PAGE_LIMIT, capacity),
     pages = capacity / pageBytes
-  const recordPage = Math.min(RECORD_PAGE_LIMIT, records(capacity)),
+  const recordPage = mathMin(RECORD_PAGE_LIMIT, records(capacity)),
     recordPages = records(capacity) / recordPage
   // Header, then 64-bit page entries (8-aligned, since the header is), then reserved-page hints.
   const ringBytes = align8(
@@ -157,7 +162,7 @@ export function pipeLayout(capacity: number, maxWriters: number, maxReaders: num
   let at = HEADER + (maxWriters + maxReaders) * ringBytes
   const pool = (shared: number): PoolLayout => {
     const control = at
-    at += Int32ArrayConstructor.BYTES_PER_ELEMENT * (1 + Math.ceil(shared / 32))
+    at += Int32ArrayConstructor.BYTES_PER_ELEMENT * (1 + mathCeil(shared / 32))
     return { control, shared, ids: shared + RESERVED_PAGES * maxWriters, base: 0 }
   }
   const bytePool = pool(pages + DELIVERY_RESERVE),
@@ -248,7 +253,7 @@ class PagePool {
     this.bits = new Int32ArrayConstructor(
       buffer,
       layout.control + Int32ArrayConstructor.BYTES_PER_ELEMENT,
-      Math.ceil(layout.shared / 32),
+      mathCeil(layout.shared / 32),
     )
     const tail = layout.shared % 32
     this.lastMask = tail ? (1 << tail) - 1 : -1
@@ -280,7 +285,7 @@ class PagePool {
     while ((~word & mask) !== 0) {
       const bit = ~word & mask & -(~word & mask)
       const previous = atomicsCompareExchange(this.bits, index, word, word | bit)
-      if (previous === word) return index * 32 + 31 - Math.clz32(bit)
+      if (previous === word) return index * 32 + 31 - mathClz32(bit)
       word = previous
     }
     return -1
@@ -364,7 +369,7 @@ class PageMap {
       if (!this.map(at, covered + room >= count)) break
       covered += room
     }
-    return Math.min(covered, count)
+    return mathMin(covered, count)
   }
   private map(position: number, last: boolean): boolean {
     const page = this.page(position),
@@ -934,7 +939,7 @@ export class Ring {
   }
   get available(): number {
     const consumed = this.load(1)
-    return Math.min(this.capacity, distance(this.load(0), consumed))
+    return mathMin(this.capacity, distance(this.load(0), consumed))
   }
   get writable(): boolean {
     for (;;) {
@@ -991,8 +996,7 @@ export class Ring {
   }
   request(count: number): boolean {
     return (
-      atomicsCompareExchange(this.demand, 0, NO_DEMAND, Math.min(count, this.capacity)) ===
-      NO_DEMAND
+      atomicsCompareExchange(this.demand, 0, NO_DEMAND, mathMin(count, this.capacity)) === NO_DEMAND
     )
   }
   head(): PipeRecord | undefined {
@@ -1057,7 +1061,7 @@ export class Ring {
     const free = this.capacity - ((position - consumedWords[LOW]!) >>> 0)
     const usedRecords = (record - (consumedWords[HIGH]! >>> 2)) & RECORD_MASK
     const requested = length(chunks)
-    const whole = atomic && requested <= Math.min(4096, this.capacity)
+    const whole = atomic && requested <= mathMin(4096, this.capacity)
     if (usedRecords >= this.recordCapacity || (whole && free < requested)) return -PipeErrno.AGAIN
     pipePause("write.loaded")
     let idle = false
@@ -1065,7 +1069,7 @@ export class Ring {
       idle = this.bytes.releaseIdle(position, true)
       idle = this.records.releaseIdle(record, true) || idle
     }
-    const count = this.reserve(position, record, Math.min(requested, free), whole ? requested : 1)
+    const count = this.reserve(position, record, mathMin(requested, free), whole ? requested : 1)
     if (!count) {
       if (idle) this.wake()
       return -PipeErrno.AGAIN
@@ -1116,11 +1120,11 @@ export class Ring {
     let copied = 0
     for (let index = 0; index < chunks.length; index++) {
       const chunk = chunks[index]!
-      const take = Math.min(typedArrayLength(chunk), count - copied)
+      const take = mathMin(typedArrayLength(chunk), count - copied)
       for (let at = 0; at < take;) {
         const target = (position + copied + at) >>> 0,
           offset = target & (unit - 1)
-        const piece = Math.min(take - at, unit - offset)
+        const piece = mathMin(take - at, unit - offset)
         const base = this.bytes.find(target) * unit + offset
         typedArrayCopy(this.space.payload, base, chunk, at, at + piece)
         at += piece
@@ -1137,7 +1141,7 @@ export class Ring {
         offset = source & (unit - 1)
       const id = this.bytes.find(source)
       if (id < 0) return false
-      const piece = Math.min(count - at, unit - offset),
+      const piece = mathMin(count - at, unit - offset),
         base = id * unit + offset
       typedArrayCopy(copy, at, this.space.payload, base, base + piece)
       at += piece
@@ -1176,7 +1180,7 @@ export class Ring {
     const remaining =
       (this.space.ends[slot * RecordStride.Words + RecordWord.End]! - position) >>> 0
     // A stale view can read a reused record; clamp so it never copies past committed bytes.
-    const count = Math.min(length(chunks), remaining, (written - position) >>> 0)
+    const count = mathMin(length(chunks), remaining, (written - position) >>> 0)
     if (!count) return -PipeErrno.AGAIN
     pipePause("read.loaded")
     // Copy before the CAS: a consumer that loses the race must leave the caller's buffer alone.
@@ -1195,7 +1199,7 @@ export class Ring {
     let at = 0
     for (let index = 0; index < chunks.length; index++) {
       const chunk = chunks[index]!
-      const take = Math.min(typedArrayLength(chunk), count - at)
+      const take = mathMin(typedArrayLength(chunk), count - at)
       typedArrayCopy(chunk, 0, copy, at, at + take)
       at += take
       if (at === count) break

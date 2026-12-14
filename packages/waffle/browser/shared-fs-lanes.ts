@@ -1,3 +1,6 @@
+import { FilesystemError } from "../core/filesystem.js"
+import { isVfsErrnoError } from "../vfs/errno.js"
+import type { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 import type { ContextKey } from "../vfs/types.js"
 import type { OwnedKernelInit } from "../vfs/worker/protocol.js"
 import { reservationUpdates, runtimeBudgetBytes } from "../memory/runtime-budget.js"
@@ -8,6 +11,9 @@ import {
   VFS_LANE_BYTES,
   VFS_SLOT_TABLE_BYTES,
   VfsBacking,
+  fsErrno,
+  laneTargetGeneration,
+  type VfsConnection,
   type SharedBufferAllocator,
   type VfsIdentity,
   type VfsIdentityBackings,
@@ -364,4 +370,59 @@ function deferLane(entry: ChargedLane | undefined): void {
   if (!entry) return
   entry.deferred = true
   entry.charge.defer()
+}
+
+/** The unposted guest half of a spawn or exec attachment. The port and pipe views
+ * leave together, either in one bootstrap or on cancellation. */
+export class StagedGuestLanes {
+  private readonly lanes = new Map<
+    number,
+    {
+      readonly port: MessagePort
+      initialPipeMaps?: VfsConnection["initialPipeMaps"]
+    }
+  >()
+
+  get empty(): boolean {
+    return this.lanes.size === 0
+  }
+
+  stage(laneId: number, port: MessagePort): void {
+    this.lanes.set(laneId, { port })
+  }
+
+  mapped(laneId: number, maps: VfsConnection["initialPipeMaps"]): void {
+    const staged = this.lanes.get(laneId)
+    if (staged) staged.initialPipeMaps = maps
+  }
+
+  async populate(host: VfsWorkerHostClient, identity: VfsIdentity) {
+    try {
+      const { snapshot, initialPipeMaps } = await host.populateExec(
+        identity.contextKey,
+        identity.laneId,
+      )
+      this.mapped(identity.laneId, initialPipeMaps)
+      return snapshot
+    } catch (error) {
+      throw isVfsErrnoError(error) ? new FilesystemError(fsErrno(error), error.message) : error
+    }
+  }
+
+  take(identity: VfsIdentity): VfsConnection | undefined {
+    const staged = this.lanes.get(identity.laneId)
+    if (!staged) return
+    this.lanes.delete(identity.laneId)
+    return { ...identity, ...staged, attachGeneration: laneTargetGeneration(identity.sab) }
+  }
+
+  drop(laneId: number): boolean {
+    this.lanes.get(laneId)?.port.close()
+    return this.lanes.delete(laneId)
+  }
+
+  close(): void {
+    for (const { port } of this.lanes.values()) port.close()
+    this.lanes.clear()
+  }
 }

@@ -465,6 +465,8 @@ export interface SlotCacheSnapshot {
 /** A WASI right kernel requests run under: `handle`'s slot must hold every bit of `right`, or
  * with `anyOf` at least one. */
 export interface GrantRightCheck {
+  /** The slot generation at which the binding held this right, for direct IO only. */
+  readonly generation?: number | undefined
   readonly handle: FileHandle
   readonly right: bigint
   readonly anyOf?: boolean

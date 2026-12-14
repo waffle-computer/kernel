@@ -1,3 +1,4 @@
+import type { ServedPipe } from "./protocol.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { ProcessError } from "../../core/control/errors.js"
@@ -30,7 +31,7 @@ export interface PipeRingSource {
    * The pipe's shared state, once the root of fs context `installer`, which installed an end of
    * it, attached it; `undefined` once nothing serves it.
    */
-  map(pipeId: string, installer: number): Promise<PipeSharedHandle | undefined>
+  map(pipeId: string, installer: number): Promise<ServedPipe | undefined>
   /** The kernel no longer maps the pipe. */
   unmap(pipeId: string): void
 }
@@ -85,6 +86,7 @@ class PipeRingFault extends Error {
 }
 
 interface MappedPipe {
+  handle?: ServedPipe
   readonly pipe: Promise<SharedPipe | undefined>
   /** Holds and FIFO nodes that may still relay through or release by this mapping. */
   readonly users: Set<bigint>
@@ -107,6 +109,12 @@ export class PipeRingRelay {
   /** Pipes the relay maps now. */
   get mapped(): number {
     return this.pipes.size
+  }
+
+  /** Only borrow a mapping this hold already acquired. Never add a new user. */
+  mappedHandle(user: bigint): ServedPipe | undefined {
+    const pipeId = this.users.get(user)
+    return pipeId === undefined ? undefined : this.pipes.get(pipeId)?.handle
   }
 
   /** One nonblocking transfer on `target`'s ring. */
@@ -285,11 +293,15 @@ export class PipeRingRelay {
   private map(pipeId: string, installer: number): MappedPipe {
     const users = new Set<bigint>()
     const pipe = this.source.map(pipeId, installer).then((handle) => {
-      if (handle) return new SharedPipe(handle)
+      if (handle) {
+        const pipe = new SharedPipe(handle)
+        mapped.handle = handle
+        return pipe
+      }
       this.refused(pipeId, users)
       return undefined
     })
-    const mapped = { pipe, users }
+    const mapped: MappedPipe = { pipe, users }
     this.pipes.set(pipeId, mapped)
     return mapped
   }

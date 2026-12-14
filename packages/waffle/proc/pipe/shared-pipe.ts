@@ -1,4 +1,9 @@
-import { atomicsLoad, atomicsWaitAsyncFor } from "../intrinsics.ts"
+import {
+  ArrayBufferConstructor,
+  atomicsLoad,
+  atomicsWaitAsyncFor,
+  objectHasOwn,
+} from "../intrinsics.ts"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { ENDPOINT_CELL_BYTES } from "./control.js"
 import {
@@ -21,8 +26,24 @@ const HOLDER_REOPEN_RECHECK = 10
  */
 export class SharedPipe {
   private readonly state: PipeState
-  constructor(handle: PipeSharedHandle, options: Pick<PipeOptions, "allocateShared"> = {}) {
-    this.state = new PipeState(handle, options.allocateShared)
+  constructor(
+    handle: PipeSharedHandle,
+    options: Pick<PipeOptions, "allocateShared"> & {
+      readonly bootstrapClaim?: SharedArrayBuffer | undefined
+    } = {},
+  ) {
+    // Port delivery can run after guest code. Missing optional fields must not invoke
+    // inherited accessors with a shared handle or the image's claim as receiver.
+    const claim = objectHasOwn(options, "bootstrapClaim") ? options.bootstrapClaim : undefined
+    const registry = objectHasOwn(handle, "registry") ? handle.registry : undefined
+    const claimed = {
+      __proto__: null,
+      ...handle,
+      ...(claim ? { bootstrapClaim: claim } : {}),
+      ...(registry && claim ? { registry: { ...registry, bootstrapClaim: claim } } : {}),
+    }
+    const allocate = objectHasOwn(options, "allocateShared") ? options.allocateShared : undefined
+    this.state = new PipeState(claimed, allocate)
   }
   get id(): string {
     return this.state.id
@@ -68,10 +89,10 @@ export class SharedPipe {
   ): Promise<PipeReservation | undefined> {
     for (;;) {
       signal.throwIfAborted()
-      const observed = atomicsLoad(this.state.changed, 0)
+      const observed = atomicsLoad(this.state.wake, 0)
       const result = this.state.reserveHolder(holder, mode)
       if (result !== REOPEN_REFUSED) return result
-      await atomicsWaitAsyncFor(this.state.changed, 0, observed, HOLDER_REOPEN_RECHECK).value
+      await atomicsWaitAsyncFor(this.state.wake, 0, observed, HOLDER_REOPEN_RECHECK).value
     }
   }
   /**
@@ -82,8 +103,8 @@ export class SharedPipe {
   view(reservation: PipeReservation): PipeEndpoint {
     return this.state.bind(
       reservation,
-      new ArrayBuffer(ENDPOINT_CELL_BYTES),
-      new ArrayBuffer(ENDPOINT_CELL_BYTES),
+      new ArrayBufferConstructor(ENDPOINT_CELL_BYTES),
+      new ArrayBufferConstructor(ENDPOINT_CELL_BYTES),
     )
   }
 }

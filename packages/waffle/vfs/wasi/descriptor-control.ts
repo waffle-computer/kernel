@@ -18,6 +18,7 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import { FD_FLAG_CLOEXEC } from "../fcntl-fd-flags.js"
 import type { GenerationStep, SlotDescription } from "../kernel/ofd.js"
 import type { SharedSlotSnapshot, SlotKindValue } from "../kernel/slot-table.js"
+import { arrayAppend } from "../../proc/intrinsics/core.js"
 import type { GrantRequirement } from "../transport/grant-requirements.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import { laneCanBlock } from "../transport/guest-client-encoding.js"
@@ -241,12 +242,13 @@ export function createVfsDescriptorControl(
       return info ? bindingFor(handle, info.fd, info.slotIncarnation, info.description) : undefined
     },
     withGrantRights: (checks, run) => {
-      let requirements: readonly GrantRequirement[] = []
+      const requirements: GrantRequirement[] = []
       for (let i = 0; i < checks.length; i++) {
-        const { handle, right, anyOf } = checks[i]!
+        const { handle, right, anyOf, generation } = checks[i]!
         const info = host.inspectOpenHandle(handle)
         if (!info) continue
-        requirements = requirements.concat({
+        arrayAppend(requirements, {
+          generation,
           fd: info.fd,
           right,
           anyOf: anyOf === true,

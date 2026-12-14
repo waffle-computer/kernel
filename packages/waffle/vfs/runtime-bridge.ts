@@ -169,6 +169,7 @@ export interface VfsIdentity {
  * Replaces legacy `FilesystemConnection`. Note: `port` is transferred by `worker-image.ts`.
  */
 export interface VfsConnection extends VfsIdentity {
+  readonly initialPipeMaps?: readonly import("./worker/protocol.js").InitialPipeMap[] | undefined
   readonly port: MessagePort
   /** Monotonic attachment generation this connection waits for before publishing on the lane. */
   readonly attachGeneration?: number
@@ -590,7 +591,8 @@ export class VfsRuntimeClient extends VfsWasiFileSystem {
    */
   async relayedEndpoints(): Promise<(...install: RelayedEndpointInstall) => void> {
     const { installRelayedEndpoints } = await loadRelayChunk(this.loadRelay)
-    return (...install) => installRelayedEndpoints(this.client, this.descriptorControl, ...install)
+    return (table, wait) =>
+      installRelayedEndpoints(this.client, this.descriptorControl, this.connection, table, wait)
   }
 
   /**

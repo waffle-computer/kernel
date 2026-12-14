@@ -18,6 +18,7 @@ import {
   readText,
   tryReadA,
   TEST_CAP_MS,
+  warmPipe,
   withRelayLanes,
   writeText,
   type ReadResult,
@@ -79,8 +80,11 @@ for (const operation of ["close", "dup2"] as const) {
   test(
     `a blocked read keeps the original pipe across ${operation} until it returns`,
     async () => {
-      await withRelayLanes(async ({ a, b, control, pipe }) => {
+      await withRelayLanes(async (lanes) => {
+        const { a, b, control, pipe } = lanes
         const first = pipe()
+        await warmPipe(lanes, first.read)
+        const relays = Atomics.load(control, RelayControl.ENDPOINT_IO)
         const next = pipe()
         expect(writeText(a, next.write, "next")).toBe(0)
         const before = Atomics.load(control, RelayControl.SERVED)
@@ -91,6 +95,7 @@ for (const operation of ["close", "dup2"] as const) {
         else expect(await a.fs.client.dup2(next.read, first.read)).toBe(first.read)
         expect(writeText(a, first.write, "old")).toBe(0)
         expect(await reading).toEqual({ errno: 0, text: "old" })
+        expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBeGreaterThanOrEqual(relays + 2)
         const writer = a.wasi.descriptors.get(first.write)!.resource as Stream
         await eventually(() => writer.tryWrite!([Uint8Array.of(1)]), -EPIPE)
         expect(readText(a, next.read, 4)).toEqual({ errno: 0, text: "next" })
@@ -142,7 +147,7 @@ test(
 test(
   "the kernel authorizes a relayed transfer against the caller's slot grant",
   async () => {
-    await withRelayLanes(async ({ b, pipe }) => {
+    await withRelayLanes(async ({ b, pipe, control }) => {
       // A read end without the poll right, beside its write end with every pipe right.
       const { read, write } = pipe({ readBase: RIGHT_FD_READ })
       const readSlot = await b.run<RelaySlotRef>(RelayLaneOp.SLOT, read)
@@ -155,6 +160,7 @@ test(
       expect((await relay(RelayIo.READ, readSlot)).result).toBe(-EAGAIN)
       expect((await relay(RelayIo.READ, writeSlot)).result).toBe(-ENOTCAPABLE)
       expect((await relay(RelayIo.POLL, writeSlot)).error).toBe(0)
+      expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(5)
     })
   },
   TEST_CAP_MS,
@@ -201,6 +207,29 @@ test(
       expect(endpoints(execed)).toBe(2)
       expect(a.call("fd_close", read)).toBe(0)
       expect(a.call("fd_close", write)).toBe(0)
+    })
+  },
+  TEST_CAP_MS,
+)
+
+test(
+  "a warm blocking read uses the borrow through its retry and returns to direct IO next call",
+  async () => {
+    await withRelayLanes(async (lanes) => {
+      const { a, b, control } = lanes
+      const { read, write } = lanes.pipe()
+      await warmPipe(lanes, read)
+      const served = Atomics.load(control, RelayControl.SERVED)
+      const before = Atomics.load(control, RelayControl.ENDPOINT_IO)
+      const pending = b.run<ReadResult>(RelayLaneOp.READ, read, { count: 1 })
+      await eventually(() => Atomics.load(control, RelayControl.SERVED) !== served, true)
+      expect(writeText(a, write, "x")).toBe(0)
+      expect(await pending).toEqual({ errno: 0, text: "x" })
+      const borrowed = Atomics.load(control, RelayControl.ENDPOINT_IO)
+      expect(borrowed).toBeGreaterThanOrEqual(before + 2)
+      expect(writeText(a, write, "y")).toBe(0)
+      expect(await b.run(RelayLaneOp.READ, read, { count: 1 })).toEqual({ errno: 0, text: "y" })
+      expect(Atomics.load(control, RelayControl.ENDPOINT_IO)).toBe(borrowed)
     })
   },
   TEST_CAP_MS,

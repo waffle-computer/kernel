@@ -9,7 +9,12 @@ import {
 } from "../kernel/endpoint-holds.js"
 import type { PipeRingRelay, PipeRingSource } from "./pipe-ring-relay.js"
 import type { PageRequests } from "./page-request.js"
-import { PipeRingEventType, TerminalEventType, type KernelEventSink } from "./protocol.js"
+import {
+  PipeRingEventType,
+  TerminalEventType,
+  type KernelEventSink,
+  type ServedPipe,
+} from "./protocol.js"
 
 /**
  * The fs kernel's endpoint holds. Once the page serves the kernel's endpoint requests, lanes hand
@@ -115,8 +120,8 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
     }
   }
 
-  private request(pipeId: string, installer: number): Promise<PipeSharedHandle | undefined> {
-    return this.page.ask<PipeSharedHandle>((request) => ({
+  private request(pipeId: string, installer: number): Promise<ServedPipe | undefined> {
+    return this.page.ask<ServedPipe>((request) => ({
       type: PipeRingEventType.REQUEST,
       pipeId,
       installer,

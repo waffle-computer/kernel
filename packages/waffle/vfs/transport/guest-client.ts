@@ -10,6 +10,7 @@ import {
   afterNativePromise,
   cancelTimeout,
   hasAtomicsWaitAsync,
+  messageEventData,
   KickFlag,
   closePort,
   createDeferredVoid,
@@ -101,6 +102,7 @@ import {
   WORD_FLAGS,
   WORD_FRAME_LEN,
   WORD_FRAME_SEQ,
+  LanePortMessage,
   WORD_GUEST_FRAME_SEQ,
   WORD_KICK_ARMED,
   WORD_NAMESPACE_EPOCH,
@@ -167,6 +169,8 @@ export class VfsGuestClient {
   private attachCancelled = false
   private replyWake: (() => void) | undefined
   private portListening = false
+  private onPipeMap: ((data: unknown) => void) | undefined
+  private clearPipeMaps: (() => void) | undefined
   private ownerLost = false
   private caller: CallerContext
   private callerGeneration = 1
@@ -365,6 +369,9 @@ export class VfsGuestClient {
     this.statCache.clear()
     this.ownerLost = true
     this.replyWake?.()
+    this.clearPipeMaps?.()
+    this.clearPipeMaps = undefined
+    this.onPipeMap = undefined
     if (this.portListening) {
       setPortMessageHandler(this.port, null)
       this.portListening = false
@@ -1348,11 +1355,20 @@ export class VfsGuestClient {
     }
   }
 
+  listenForPipeMaps(onPipeMap: (data: unknown) => void, clear: () => void): void {
+    this.clearPipeMaps?.()
+    this.onPipeMap = onPipeMap
+    this.clearPipeMaps = clear
+    this.ensurePortListener()
+  }
+
   private ensurePortListener(): void {
     if (this.portListening) return
     this.portListening = true
-    setPortMessageHandler(this.port, () => {
-      this.replyWake?.()
+    setPortMessageHandler(this.port, (event) => {
+      const data = messageEventData(event)
+      if (data === LanePortMessage.KICK) this.replyWake?.()
+      else this.onPipeMap?.(data)
     })
   }
 
@@ -1620,12 +1636,11 @@ export class VfsGuestClient {
     return atomicsLoad(this.view.ctrl, WORD_NAMESPACE_EPOCH)
   }
 
-  /** Low-level synchronous SAB RPC hook for companion frontends (e.g. WASI FileSystem adapter). */
-  /**
-   * Run `run` with every request it makes authorized under `requirements` (at most
-   * `GRANT_REQUIREMENT_SLOTS`): the kernel refuses a request unless each named slot's exact grant
-   * holds its right. Slot bookkeeping requests are exempt (`carriesGrantRequirements`).
-   */
+  validatedSlotGeneration(fd: number, right: bigint): number | undefined {
+    return this.calls.validatedSlotGeneration(fd, right)
+  }
+
+  /** The kernel checks the exact rights again whenever this call publishes a request. */
   withGrantRights<T>(requirements: readonly GrantRequirement[], run: () => T): T {
     return this.calls.withGrantRights(requirements, run)
   }

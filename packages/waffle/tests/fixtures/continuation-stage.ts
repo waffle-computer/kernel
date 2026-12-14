@@ -24,7 +24,7 @@ export async function withForkLane<T>(
   }
 }
 
-export async function attachFork(fs: SharedFilesystem, parent: VfsIdentity) {
+export async function attachFork(fs: SharedFilesystem, parent: VfsIdentity, rootPid?: number) {
   return withForkLane(fs, parent, async (kernel, request) => {
     await kernel.stageContext(request)
     const attached = await fs.attachSpawned(parent, {
@@ -33,6 +33,7 @@ export async function attachFork(fs: SharedFilesystem, parent: VfsIdentity) {
       parentCaller: parent.caller,
       task: request.task,
       cloned: true,
+      rootPid,
     })
     attached.publish()
     return attached.identity as VfsIdentity

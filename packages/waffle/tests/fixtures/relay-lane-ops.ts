@@ -15,6 +15,7 @@ export const RelayLaneOp = {
   CLOSE: "close",
   DUP: "dup",
   READINESS: "readiness",
+  GRANTED_POLL: "granted-poll",
   /** The kernel slot (`fd`, incarnation) the lane's descriptor `fd` binds. */
   SLOT: "slot",
   /** One `ENDPOINT_IO` on `slot`, straight through the relay client. */

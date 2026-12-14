@@ -22,6 +22,8 @@ import {
  * and zero mutable shared filesystem pages.
  */
 
+export const LanePortMessage = objectFreeze({ KICK: 0, MAP_PIPE: "map-pipe" } as const)
+
 export const LANE_CONTROL_BYTES = 4096
 /** The control header in int32 words; the payload starts at this word. */
 export const LANE_CONTROL_WORDS = LANE_CONTROL_BYTES / Int32Array.BYTES_PER_ELEMENT

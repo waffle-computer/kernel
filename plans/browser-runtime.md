@@ -6,18 +6,6 @@ A Worker can stop between a PagePool admission or claim and the page map store,
 or between clearing an entry and returning the page with `give`. Track these
 debits so recovery can return pages even when no map entry identifies them.
 
-## Small pipe writes
-
-Each read and write sends two notify pairs, allocates a 64-bit ticket and scans
-16 writer slots in `PipeState.source`. Benchmark an occupied-slot count or a
-single notify word. Preserve the scan's ceiling rule.
-
-`PageMap.find` and `reservedBusy` read halves of 64-bit entries with 32-bit
-atomic loads. Writers use 64-bit stores and CAS. Producers read stable entries
-and a reader copying through a torn view loses its consuming CAS, but ECMA-262
-classifies the overlap as a data race. When checking the pipe memory model,
-compare 64-bit loads and measure the extra BigInt cost per lookup.
-
 ## Exec admission
 
 Pause a spawning thread after row publication, before its second admission

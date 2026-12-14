@@ -43,6 +43,27 @@ export function ownValue(object: object, key: string): unknown {
   return property.value
 }
 
+/** Return the kernel fd bound to `entry` by its owning `DescriptorTable`, if any. */
+export function descriptorKernelFd(entry: Descriptor): number | undefined {
+  const fd = ownValue(entry, "kernelFd")
+  return typeof fd === "number" ? fd : undefined
+}
+/** Return the cached kernel slot access mask for `entry`, if any. */
+export function descriptorSlotAccess(entry: Descriptor): number | undefined {
+  const access = ownValue(entry, "slotAccess")
+  return typeof access === "number" ? access : undefined
+}
+/** Return the cached kernel slot incarnation for `entry`, if any. */
+export function descriptorSlotIncarnation(entry: Descriptor): number | undefined {
+  const inc = ownValue(entry, "slotIncarnation")
+  return typeof inc === "number" ? inc : undefined
+}
+/** Return the cached kernel description id (`descId`) for `entry`, if any. */
+export function descriptorSlotDescId(entry: Descriptor): number | undefined {
+  const descId = ownValue(entry, "slotDescId")
+  return typeof descId === "number" ? descId : undefined
+}
+
 export function resourceHandle(resource: Resource): FileHandle | undefined {
   if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
     return resource.handle

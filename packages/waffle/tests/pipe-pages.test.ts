@@ -1,3 +1,4 @@
+import { PipeControl } from "../proc/pipe/control.js"
 import * as fc from "@shaulavo/standards/dist/fast-check.js"
 import { afterEach, expect, test } from "bun:test"
 import {
@@ -309,3 +310,42 @@ function drainRelay(pipe: PipeController, readers: readonly PipeEndpoint[], stre
   }
   expect(streams.pending).toBe(0)
 }
+
+test("sparse and overflow writer slots preserve order and queued bytes after close", () => {
+  for (const high of [30, 31, 48]) {
+    const pipe = controller({ maxWriters: 64 })
+    const reader = pipe.retain(1, "read")
+    const first = pipe.retain(high, "write")
+    const second = pipe.retain(64, "write")
+    expect(first.tryWrite([Uint8Array.of(1, 2)])).toBe(2)
+    expect(second.tryWrite([Uint8Array.of(3)])).toBe(1)
+    first.close()
+    second.close()
+    const byte = new Uint8Array(1)
+    for (const expected of [1, 2, 3]) {
+      expect(reader.readiness().nbytes).toBe(4 - expected)
+      expect(reader.tryRead([byte])).toBe(1)
+      expect(byte[0]).toBe(expected)
+    }
+    expect(reader.tryRead([byte])).toBe(0)
+  }
+})
+
+test("one transfer wakes only its standalone pipe and leaves the reader epoch unchanged", () => {
+  const pipe = controller()
+  const other = controller()
+  const reader = pipe.retain(1, "read")
+  const writer = pipe.retain(2, "write")
+  const control = new Int32Array(writer.handle().buffer, 0, 2)
+  const before = Atomics.load(pipe.notification, 0)
+  const unrelated = Atomics.load(other.notification, 0)
+  const epoch = Atomics.load(control, PipeControl.READER_EPOCH)
+  const bytes = [Uint8Array.of(42)]
+  expect(writer.tryWrite(bytes)).toBe(1)
+  expect(reader.tryRead(bytes)).toBe(1)
+  expect(Atomics.load(pipe.notification, 0)).toBe(before + 2)
+  expect(Atomics.load(other.notification, 0)).toBe(unrelated)
+  expect(Atomics.load(control, PipeControl.READER_EPOCH)).toBe(epoch)
+  reader.close()
+  expect(Atomics.load(control, PipeControl.READER_EPOCH)).toBeGreaterThan(epoch)
+})

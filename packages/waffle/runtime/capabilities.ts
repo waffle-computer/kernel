@@ -13,6 +13,7 @@ export type RuntimeFilesystem = Omit<
   | "socketKernelBridge"
   | "serveKernelEndpoints"
   | "kernelPipeCount"
+  | "hasPrimaryLanes"
   | "onWatchWake"
   | "onOwnerLost"
   | "contextForLane"

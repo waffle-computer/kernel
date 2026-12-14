@@ -2,20 +2,32 @@ import type { DescriptorTable } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
 import { installRelayedPipes, type RelayedPipeWait } from "../../core/relay/pipe.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
+import type { VfsConnection } from "../runtime-bridge.js"
+import { DirectPipeCache } from "./direct-pipe-cache.js"
 import { endpointRelayClient } from "./endpoint-relay-client.js"
 
 /** What a lane's relayed pipe ends need: the table that adopts them and how they wait. */
 export type RelayedEndpointInstall = [table: DescriptorTable, wait: RelayedPipeWait]
 
 /**
- * Serve the pipe ends `table` adopts from another realm through the kernel, over `client`, naming
- * the slots `control` holds handles for: a FIFO end, or another lane's pipe end whose ring the
- * kernel holds. Every process Worker installs this before guest code runs.
+ * Install the launch views before adopting slots. Later offers share the same cache.
+ * The kernel holds every reference and handles misses, FIFO operations and blocking calls.
  */
 export function installRelayedEndpoints(
   client: VfsGuestClient,
   control: DescriptorControl,
-  ...[table, wait]: RelayedEndpointInstall
+  connection: VfsConnection,
+  table: DescriptorTable,
+  wait: RelayedPipeWait,
 ): void {
-  installRelayedPipes(table, endpointRelayClient(client, control), wait)
+  const direct = new DirectPipeCache(connection.attachGeneration, connection.bootstrapClaim)
+  const initial = connection.initialPipeMaps
+  if (initial) {
+    for (let i = 0; i < initial.length; i++) direct.receive(initial[i])
+  }
+  client.listenForPipeMaps(
+    (data) => direct.receive(data),
+    () => direct.clear(),
+  )
+  installRelayedPipes(table, endpointRelayClient(client, control, direct), wait)
 }

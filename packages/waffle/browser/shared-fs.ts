@@ -27,6 +27,7 @@ import { FilesystemError, type FileHandle } from "../core/filesystem.js"
 import {
   ContextLaneCharges,
   FilesystemBuffers,
+  StagedGuestLanes,
   chargeContext,
   ledgerBackings,
   ownCells,
@@ -287,8 +288,7 @@ export class SharedFilesystem {
   private readonly lanes = new Map<number, VfsIdentity>()
   /** Per-image park lane holds and owner-loss listeners. */
   private readonly parks = new SharedFsParkRegistry()
-  /** Guest doorbells of staged successor lanes, already attached, until `connect` takes them. */
-  private readonly stagedPorts = new Map<number, MessagePort>()
+  private readonly staged = new StagedGuestLanes()
   /** Thread lanes per process, keyed by lane id (callers pass copies, never the original). */
   private readonly siblingLanes = new SiblingLaneMap()
   /** Admitted host operations; `drain` joins them and sealing refuses new ones. */
@@ -825,11 +825,10 @@ export class SharedFilesystem {
       throw new FilesystemError(11, "Filesystem is revoked or disposed")
     }
     if (identity.contextKey !== this.rootIdentity.contextKey) this.charges.deferGuest(identity)
-    const staged = this.stagedPorts.get(identity.laneId)
+    const staged = this.staged.take(identity)
     if (staged) {
       park?.release()
-      this.stagedPorts.delete(identity.laneId)
-      return { ...identity, port: staged, attachGeneration: laneTargetGeneration(identity.sab) }
+      return staged
     }
     const channel = new MessageChannelConstructor()
     const attachGeneration = beginLaneAttach(identity.sab)
@@ -852,6 +851,8 @@ export class SharedFilesystem {
       attachGeneration,
       identity.slotTable,
       parkSab,
+      undefined,
+      this.kernelEndpoints?.rootOf(identity.contextKey),
     )
     this.parks.bindGuestAttach(attach, identity.laneId, park, previousPark, (error) => {
       const releasable = this.canReleaseRefusedAttach(error)
@@ -933,13 +934,12 @@ export class SharedFilesystem {
     if (this.charges.exposed(source.contextKey)) this.exposeProcess(identity.contextKey)
     const channel = new MessageChannelConstructor()
     this.lanes.set(identity.laneId, identity)
-    this.stagedPorts.set(identity.laneId, channel.port2)
+    this.staged.stage(identity.laneId, channel.port2)
     let attaching = false
     const rollback = async () => {
       revokeVfsIdentity(identity)
       // A lane no image connected to is reachable only from here and the kernel's released view.
-      const unclaimed = this.stagedPorts.has(identity.laneId)
-      this.dropStagedPort(identity.laneId)
+      const unclaimed = this.staged.drop(identity.laneId)
       if (!attaching) {
         channel.port1.close()
         park?.release()
@@ -975,6 +975,8 @@ export class SharedFilesystem {
         cwd,
         parkSab,
         image,
+        undefined,
+        this.kernelEndpoints?.rootOf(source.contextKey),
       )
       if (this.ownershipLost) wakeVfsLaneLost(identity, this.parks.viewFor(identity.laneId))
       const publish = () => this.track(this.host.publishProcess(identity.contextKey))
@@ -982,13 +984,8 @@ export class SharedFilesystem {
         identity,
         kernelFds,
         // A stale explicit source refuses the exec with the kernel's errno, as a reserve does.
-        populate: () =>
-          this.host.populateExec(identity.contextKey).catch((error: unknown) => {
-            throw isVfsErrnoError(error)
-              ? new FilesystemError(fsErrno(error), error.message)
-              : error
-          }),
-        ...(attached !== undefined ? { stagedCwd: attached.stagedCwd } : {}),
+        populate: () => this.staged.populate(this.host, identity),
+        ...(attached.stagedCwd !== undefined ? { stagedCwd: attached.stagedCwd } : {}),
         publish,
         rollback,
       }
@@ -1035,12 +1032,11 @@ export class SharedFilesystem {
     }
     const channel = new MessageChannelConstructor()
     this.lanes.set(identity.laneId, identity)
-    this.stagedPorts.set(identity.laneId, channel.port2)
+    this.staged.stage(identity.laneId, channel.port2)
     let attaching = false
     const rollback = async (spare = true) => {
       revokeVfsIdentity(identity)
-      const unclaimed = this.stagedPorts.has(identity.laneId)
-      this.dropStagedPort(identity.laneId)
+      const unclaimed = this.staged.drop(identity.laneId)
       if (!attaching) {
         channel.port1.close()
         park?.release()
@@ -1054,7 +1050,7 @@ export class SharedFilesystem {
       const attachGeneration = beginLaneAttach(identity.sab)
       const parkSab = this.postingPark(identity.contextKey, identity.laneId, park)
       this.postingLane(identity)
-      await this.host.attachSpawnedLane(
+      const attached = await this.host.attachSpawnedLane(
         identity.laneId,
         identity.contextKey,
         identity.sab,
@@ -1069,7 +1065,9 @@ export class SharedFilesystem {
         parkSab,
         child.image,
         child.task,
+        child.rootPid,
       )
+      this.staged.mapped(identity.laneId, attached.initialPipeMaps)
       if (this.ownershipLost) wakeVfsLaneLost(identity, this.parks.viewFor(identity.laneId))
       const publish = () =>
         void this.track(this.host.publishProcess(identity.contextKey)).catch(() => {})
@@ -1183,11 +1181,6 @@ export class SharedFilesystem {
     )
   }
 
-  private dropStagedPort(laneId: number): void {
-    this.stagedPorts.get(laneId)?.close()
-    this.stagedPorts.delete(laneId)
-  }
-
   connectSibling(
     identity: VfsIdentity,
     park?: ParkKernelHold,
@@ -1221,6 +1214,7 @@ export class SharedFilesystem {
       sibling.slotTable,
       parkSab,
       creator,
+      this.kernelEndpoints?.rootOf(identity.contextKey),
     )
     this.parks.bindSiblingAttach(attach, sibling.laneId, park, (error) => {
       const releasable = this.canReleaseRefusedAttach(error)
@@ -1244,7 +1238,7 @@ export class SharedFilesystem {
   async retirePredecessor(identity: VfsIdentity, successor: number): Promise<void> {
     reapVfsIdentity(identity)
     if (this.lanes.has(identity.laneId)) await this.detachLane(identity)
-    this.dropStagedPort(identity.laneId)
+    this.staged.drop(identity.laneId)
     await this.track(
       this.kernelReleasing(
         identity.contextKey,
@@ -1298,7 +1292,7 @@ export class SharedFilesystem {
     this.parks.wakeLane(identity.laneId)
     this.siblingLanes.takeAll(identity.contextKey, this.parks)
     this.lanes.delete(identity.laneId)
-    this.dropStagedPort(identity.laneId)
+    this.staged.drop(identity.laneId)
     const exit = this.kernelReleasing(
       identity.contextKey,
       this.host.exitProcess(identity.contextKey, undefined, {
@@ -1324,7 +1318,7 @@ export class SharedFilesystem {
     const siblings = this.siblingLanes.takeAll(identity.contextKey, this.parks)
     await waitForVfsQuiescence(identity)
     this.lanes.delete(identity.laneId)
-    this.dropStagedPort(identity.laneId)
+    this.staged.drop(identity.laneId)
     if (this.ownershipLost || this._state.status !== SharedFilesystemStatus.Ready) return
     const detach = async () => {
       await Promise.all(
@@ -1452,8 +1446,7 @@ export class SharedFilesystem {
 
   /** Once the kernel Worker has stopped, the disposed facade keeps no guest lanes or staged ports. */
   private clearLanes(): void {
-    for (const port of this.stagedPorts.values()) port.close()
-    this.stagedPorts.clear()
+    this.staged.close()
     this.lanes.clear()
     this.siblingLanes.clear()
   }
@@ -1919,6 +1912,11 @@ export class SharedFilesystem {
     if (this.kernelStopped) ledger.stop()
     this.kernelEndpoints = ledger
     return this.host.serveKernelEndpoints(ledger.serving())
+  }
+
+  /** Whether a primary lane or an unclaimed launch port still reaches the page. */
+  get hasPrimaryLanes(): boolean {
+    return this.lanes.size > 0 || !this.staged.empty
   }
 
   /** Pipes the kernel maps now. */

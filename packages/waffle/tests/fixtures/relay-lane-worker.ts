@@ -6,6 +6,8 @@ import {
   descriptorSlotIncarnation,
   type Stream,
 } from "../../core/descriptors.js"
+import { RIGHT_POLL_FD_READWRITE } from "../../core/rights.js"
+import { withDescriptor } from "../../core/wasi/descriptor-call.js"
 import type { EndpointRelay } from "../../core/relay/endpoint.js"
 import type { TerminalOutputConnection } from "../../browser/terminal-output.js"
 import {
@@ -422,6 +424,10 @@ function run(target: KernelLane, request: RelayLaneRequest): unknown {
         kernelFd: descriptorKernelFd(target.wasi.descriptors.peek(fd)!),
       }
     }
+    case RelayLaneOp.GRANTED_POLL:
+      return withDescriptor(target.wasi.descriptors, request.fd, RIGHT_POLL_FD_READWRITE, (entry) =>
+        (entry.resource as Stream).readiness(),
+      )
     case RelayLaneOp.READINESS:
       return (target.wasi.descriptors.get(request.fd)!.resource as Stream).readiness()
     case RelayLaneOp.SLOT:

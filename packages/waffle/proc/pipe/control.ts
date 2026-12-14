@@ -1,6 +1,8 @@
+import { allocateSharedControl } from "../../memory/allocator.ts"
 import { EAGAIN, EBADF, EINTR, EINVAL, ENFILE, EPIPE } from "../../core/control/errno.ts"
 import {
   Int32ArrayConstructor,
+  numberIsInteger,
   SharedArrayBufferConstructor,
   atomicsAdd,
   atomicsNotify,
@@ -20,6 +22,7 @@ export const PipeErrno = objectFreeze({
 /** Word indexes of a pipe's control array (`PipeState.control`). */
 export const PipeControl = objectFreeze({
   RELAY: 0,
+  READER_EPOCH: 1,
   SUPERVISOR: 2,
   DISPOSED: 3,
   STAGED: 4,
@@ -41,11 +44,10 @@ export const NO_STAGED = 0
 /** Bytes of one endpoint cell: its int32 lifetime word, or its descriptor flags word. */
 export const ENDPOINT_CELL_BYTES = 4
 
-let defaultWake: Int32Array | undefined
-export function defaultPipeWake(): Int32Array {
-  return (defaultWake ??= new Int32ArrayConstructor(
-    new SharedArrayBufferConstructor(Int32ArrayConstructor.BYTES_PER_ELEMENT),
-  ))
+/** A standalone controller must not wake every unrelated relay in its realm.
+ * Controllers in one process directory already share their registry's wake. */
+export function defaultPipeWake(allocate = allocateSharedControl): Int32Array {
+  return new Int32ArrayConstructor(allocate(Int32ArrayConstructor.BYTES_PER_ELEMENT))
 }
 export function waitChanged(word: Int32Array, observed: number): Promise<unknown> {
   const result = atomicsWaitAsync(word, 0, observed)
@@ -56,7 +58,7 @@ export function notify(word: Int32Array): void {
   atomicsNotify(word, 0)
 }
 export function validLimit(value: number): boolean {
-  return Number.isInteger(value) && value > 0 && value <= 65536
+  return numberIsInteger(value) && value > 0 && value <= 65536
 }
 
 export function allocatePipeBuffer(length: number, maxByteLength?: number): SharedArrayBuffer {

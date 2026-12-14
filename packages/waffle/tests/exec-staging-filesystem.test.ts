@@ -422,10 +422,6 @@ async function fixture(
     exec,
     openKernelFile,
     readFile: (path: string) => fs.readText(path),
-    /** Lanes the page facade still reaches, attached or staged. */
-    pageLanes: () =>
-      (Reflect.get(fs, "lanes") as Map<number, unknown>).size +
-      (Reflect.get(fs, "stagedPorts") as Map<number, unknown>).size,
     spareLanes: () => Reflect.get(fs, "spareLanes") as readonly SharedArrayBuffer[],
     alive: (pid: number) => processTable.getProcess(pid) !== undefined,
   }
@@ -486,7 +482,7 @@ async function execOnce(f: Fixture, outcome: Outcome, exposed = false) {
 async function expectExecReleased(f: Fixture, outcome: Outcome): Promise<void> {
   const successor = await execOnce(f, outcome)
   expect(f.alive(successor.contextKey)).toBe(false)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
   expect(f.diagnostics).toEqual([])
@@ -904,7 +900,7 @@ test("a failed exec reports its result only after the successor's kernel exit se
   await f.fs.drain()
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   expect(f.diagnostics).toEqual([])
 })
 
@@ -1046,7 +1042,7 @@ test("a host-command successor appends to an inherited file through its own lane
   expect(f.alive(watch.successor())).toBe(false)
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   expect(f.diagnostics).toEqual([])
 })
 
@@ -1106,7 +1102,7 @@ test("stopping a host-command successor during a pending stdin read releases its
   expect(f.alive(watch.successor())).toBe(false)
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   expect(await f.readFile("/out")).toBe("zero\none\n")
   expect(watch.attaches).toEqual(["attachSpawnedLane"])
   expect(f.diagnostics).toEqual([])
@@ -1152,7 +1148,7 @@ test("a source killed while its successor's attach is held finishes retiring onl
   await f.fs.drain()
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
 })
 
 /** Observe the first pooled spare lane in its own frame so the caller never holds the buffer. */
@@ -1192,7 +1188,7 @@ test("disposal empties the spare lanes, and a rollback that settles later does n
   await late.admitted
   await disposed
   expect(f.spareLanes()).toHaveLength(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   f.hooks.onRequest = undefined
   f.supervisor.kill(image.pid, 9)
   image.unwound()
@@ -1218,7 +1214,7 @@ test("disposal releases an idle spare lane", async () => {
   const spare = weakSpare(f)
   await f.fs.dispose()
   expect(f.spareLanes()).toHaveLength(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   f.supervisor.kill(image.pid, 9)
   image.unwound()
   await image.exit
@@ -1319,7 +1315,7 @@ test("a second exec from an image whose first exec is resolving is refused befor
   expect(f.alive(run.successors[0]!)).toBe(false)
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
   expect(f.diagnostics).toEqual([])
 })
 
@@ -1344,7 +1340,7 @@ test("a source killed while its first exec resolves retires after every staged h
   await f.fs.drain()
   expect(f.lanes()).toBe(0)
   expect(f.dispatcherLanes()).toBe(0)
-  expect(f.pageLanes()).toBe(0)
+  expect(f.fs.hasPrimaryLanes).toBe(false)
 })
 
 test("a refused replay of a command exec leaves its handoff, so quiescence waits for rollback", async () => {

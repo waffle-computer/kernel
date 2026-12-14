@@ -1,3 +1,4 @@
+import type { DirectPipeCache } from "./direct-pipe-cache.js"
 import { EAGAIN } from "../../core/control/errno.js"
 import type { Readiness } from "../../core/descriptors.js"
 import type { DescriptorControl } from "../../core/filesystem.js"
@@ -55,13 +56,13 @@ function gather(chunks: readonly Uint8Array[]): Uint8Array {
 }
 
 /**
- * The kernel's endpoint relay over `client`'s lane, one `ENDPOINT_IO` per operation, naming the
- * slots `control` holds handles for. Only a lane that installs relayed pipe ends
- * (`installRelayedEndpoints`) or synthetic files (`installRelayedSyntheticEndpoints`) loads it.
+ * Use an authorized, pinned pipe view when possible. A direct miss drops its pin
+ * before asking the kernel to authorize and serve the transfer through ENDPOINT_IO.
  */
 export function endpointRelayClient(
   client: VfsGuestClient,
   control: Pick<DescriptorControl, "inspectHandle">,
+  directPipes?: DirectPipeCache,
 ): EndpointRelay {
   const invoke = (
     op: EndpointIoOp,
@@ -94,6 +95,8 @@ export function endpointRelayClient(
       return live && { fd: binding.kernelFd, incarnation: live.slotIncarnation }
     },
     read(slot, chunks, immediate) {
+      const direct = directPipes?.tryIo(client, slot, EndpointIoOp.READ, chunks, immediate)
+      if (direct !== undefined) return direct
       const count = Math.min(totalLength(chunks), LANE_PAYLOAD_BYTES)
       const reply = invoke(EndpointIoOp.READ, slot, count, undefined, immediate)
       const countRead = transferResult(reply, immediate)
@@ -102,12 +105,16 @@ export function endpointRelayClient(
       return countRead
     },
     write(slot, chunks, immediate) {
+      const direct = directPipes?.tryIo(client, slot, EndpointIoOp.WRITE, chunks, immediate)
+      if (direct !== undefined) return direct
       return transferResult(
         invoke(EndpointIoOp.WRITE, slot, 0, gather(chunks), immediate),
         immediate,
       )
     },
     readiness(slot): Readiness {
+      const direct = directPipes?.tryIo(client, slot, EndpointIoOp.POLL)
+      if (direct !== undefined) return direct
       const reply = invoke(EndpointIoOp.POLL, slot, 0)
       if (reply.errno !== 0) {
         return {

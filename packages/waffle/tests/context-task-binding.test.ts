@@ -85,7 +85,7 @@ async function attachSpawned(
     0,
   )
   if (env.processTable.requireProcess(contextKey).exec)
-    await env.spawns.handle({ id: 0, type: "populateExec", contextKey }, 0)
+    await env.spawns.handle({ id: 0, type: "populateExec", laneId, contextKey }, 0)
   await env.spawns.handle({ id: 0, type: "publishProcess", contextKey }, 0)
   return new VfsGuestClient({
     laneId,

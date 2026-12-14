@@ -1,7 +1,7 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
 import { StorageUnavailableError, VfsError } from "../runtime-error.js"
-import type { ExecSelection, ExecSnapshot } from "../kernel/exec-successor.js"
+import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
   bunWorkers,
@@ -42,6 +42,9 @@ import {
   ReplySendError,
   UnsupportedFormatError,
   type AdmittedGuestLane,
+  type ServedPipe,
+  type SpawnedLaneReply,
+  type PopulatedExec,
   type HostWatchNotification,
   isCellEvent,
   isPipeRingEvent,
@@ -753,10 +756,12 @@ export class VfsWorkerHostClient extends HostPathRequests {
     slotTable?: SharedArrayBuffer,
     park?: SharedArrayBuffer,
     creator?: CreatorLane,
+    rootPid?: number,
   ): Promise<void> {
     return this.call(
       {
         type: KernelRequestType.ATTACH_LANE,
+        rootPid,
         ...(creator ? { creator } : {}),
         laneId,
         contextKey,
@@ -895,10 +900,12 @@ export class VfsWorkerHostClient extends HostPathRequests {
     }) as Promise<readonly number[]>
   }
 
-  populateExec(contextKey: ContextKey): Promise<ExecSnapshot | undefined> {
-    return this.call({ type: KernelRequestType.POPULATE_EXEC, contextKey }) as Promise<
-      ExecSnapshot | undefined
-    >
+  populateExec(contextKey: ContextKey, laneId: number): Promise<PopulatedExec> {
+    return this.call({
+      type: KernelRequestType.POPULATE_EXEC,
+      contextKey,
+      laneId,
+    }) as Promise<PopulatedExec>
   }
 
   attachSpawnedLane(
@@ -916,10 +923,12 @@ export class VfsWorkerHostClient extends HostPathRequests {
     park?: SharedArrayBuffer,
     image?: ImageRecord,
     task?: TaskBinding,
-  ): Promise<{ readonly stagedCwd: string | null } | undefined> {
+    rootPid?: number,
+  ): Promise<SpawnedLaneReply> {
     return this.call(
       {
         type: KernelRequestType.ATTACH_SPAWNED_LANE,
+        rootPid,
         laneId,
         contextKey,
         sab,
@@ -936,7 +945,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
         ...(park ? { park } : {}),
       },
       [doorbellPort],
-    ) as Promise<{ readonly stagedCwd: string | null } | undefined>
+    ) as Promise<SpawnedLaneReply>
   }
 
   publishProcess(contextKey: ContextKey): Promise<void> {
@@ -1316,11 +1325,12 @@ function disposedError(): VfsErrnoError {
 
 /** What the page serves the kernel for the endpoints it relays: pipe rings and description cells. */
 export interface KernelEndpointServer {
+  rootOf?(contextKey: ContextKey): number | undefined
   /**
    * Pipe `pipeId`'s shared state, once a lane of fs context `installer`, which installed an end of
    * it, attached it; held for the kernel until `unmap`. `undefined` once nothing will serve it.
    */
-  map(pipeId: string, installer: number): Promise<PipeSharedHandle | undefined>
+  map(pipeId: string, installer: number): Promise<ServedPipe | undefined>
   /**
    * A new FIFO pipe for an opener in fs context `opener`, held for the kernel until `unmap`, under
    * the kernel FIFO holder row of that context's root; `undefined` when the root is not adopted.
