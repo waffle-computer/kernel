@@ -9,8 +9,12 @@ import { SharedMemoryLedger } from "../memory/reservations.js"
 import {
   declareSharedMemoryModule,
   inspectSharedMemorySource,
+  inspectStaticCommand,
   threadModuleDeclaration,
 } from "../memory/declarations.js"
+import { WasmElemSegment, WasmOp, WasmSection, WasmValType } from "../memory/wasm-format.js"
+import { inspectInitializer } from "../interrupt/threaded-initializer.js"
+import { i32Const, uleb } from "./fixtures/n1-wasm-programs.js"
 import { ExecutableFormatError } from "../proc/start-errno.js"
 import { threadedForkSource } from "./fixtures/wafflify-threaded.js"
 
@@ -169,6 +173,16 @@ test("a raw intrinsic or an unsupervised receipt cannot enter threaded restore",
 })
 
 const changes = [
+  {
+    name: "TLS base set to a pass global",
+    before: i32Const(65600).concat(WasmOp.GlobalSet, 1),
+    after: i32Const(65600).concat(WasmOp.GlobalSet, 3),
+  },
+  {
+    name: "TLS base set to the countdown",
+    before: i32Const(65600).concat(WasmOp.GlobalSet, 1),
+    after: i32Const(65600).concat(WasmOp.GlobalSet, 10),
+  },
   { name: "guard publication", before: [0x41, 2, 0xfe, 0x17], after: [0x41, 3, 0xfe, 0x17] },
   { name: "active segment", before: [1, 4, 97, 98, 99, 100], after: [0, 0x41, 0, 0x0b, 1, 100] },
   {
@@ -198,3 +212,84 @@ test.each(changes)("refuses $name even with a matching receipt", async ({ before
     ExecutableFormatError,
   )
 })
+
+// Exercise the declaration scanner independently of the engine's support for
+// typed references. All other sections come from the real prepared fixture.
+function inspectSection(id: number, replace: (section: number[], start: number[]) => number[]) {
+  const command = inspectStaticCommand(output.bytes, true)!
+  const section = Array.from(command.sections.get(id)!)
+  const start = Array.from(command.sections.get(WasmSection.Start)!)
+  command.sections.set(id, new Uint8Array(replace(section, start)))
+  return inspectInitializer(command, command.thread!.initialPages)
+}
+
+function addEntry(section: readonly number[], entry: readonly number[]) {
+  // The fixture's table and element counts each fit in one byte.
+  return uleb(section[0]! + 1).concat(section.slice(1), entry)
+}
+
+test("table initializers may name ordinary functions but never Start", () => {
+  // (table 1 1 funcref (ref.func $start))
+  const table = [0x40, 0, WasmValType.FuncRef, 1, 1, 1, WasmOp.RefFunc]
+  const ordinary = inspectSection(WasmSection.Table, (section) =>
+    addEntry(section, table.concat(0, WasmOp.End)),
+  )
+  expect(ordinary).toEqual({ address: guard, complete: 2 })
+  expect(() =>
+    inspectSection(WasmSection.Table, (section, start) =>
+      addEntry(section, table.concat(start, WasmOp.End)),
+    ),
+  ).toThrow("re-entered initializer")
+})
+
+test.each([
+  { name: "externref", table: [WasmValType.ExternRef, 0, 1] },
+  { name: "shared", table: [WasmValType.FuncRef, 3, 1, 1] },
+  { name: "64-bit", table: [WasmValType.FuncRef, 4, 1] },
+])("rejects a $name table", ({ table }) => {
+  expect(() => inspectSection(WasmSection.Table, (section) => addEntry(section, table))).toThrow(
+    ExecutableFormatError,
+  )
+})
+
+test("rejects unknown element flags", () => {
+  expect(() =>
+    inspectSection(WasmSection.Element, (section) =>
+      addEntry(section, [WasmElemSegment.DeclarativeExprs + 1, 0, 0]),
+    ),
+  ).toThrow(ExecutableFormatError)
+})
+
+test.each([WasmValType.Ref, WasmValType.RefNull])(
+  "rejects typed element and global declarations (%i) before reading the initializer",
+  (type) => {
+    expect(() =>
+      inspectSection(WasmSection.Element, (section, start) =>
+        addEntry(
+          section,
+          [WasmElemSegment.DeclarativeExprs, type, WasmValType.FuncRef, 1, WasmOp.RefFunc].concat(
+            start,
+            WasmOp.End,
+          ),
+        ),
+      ),
+    ).toThrow("unsupported typed reference")
+    expect(() =>
+      inspectSection(WasmSection.Global, (section, start) => {
+        // Replace the unused memory-base global without shifting the ABI index.
+        const base = [WasmValType.I32, 0, WasmOp.I32Const, 0, WasmOp.End]
+        const at = Buffer.from(section).indexOf(new Uint8Array(base))
+        expect(at).toBeGreaterThan(0)
+        const typed = [type, WasmValType.FuncRef, 0, WasmOp.RefFunc].concat(start, WasmOp.End)
+        return section.slice(0, at).concat(typed, section.slice(at + base.length))
+      }),
+    ).toThrow("unsupported typed reference")
+  },
+)
+
+test.each([WasmSection.Table, WasmSection.Element, WasmSection.Global, WasmSection.Data])(
+  "requires complete consumption of section %i",
+  (id) => {
+    expect(() => inspectSection(id, (section) => section.concat(0))).toThrow(ExecutableFormatError)
+  },
+)

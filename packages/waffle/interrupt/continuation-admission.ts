@@ -54,7 +54,8 @@ function validRevision(global: Globals | undefined): boolean {
   const { index, body } = global
   if (body.u32() <= index) return false
   for (let i = 0; i < index; i++) {
-    body.byte()
+    const type = body.byte()
+    if (type === WasmValType.Ref || type === WasmValType.RefNull) return false
     body.byte()
     for (let op = body.byte(); op !== WasmOp.End; op = body.byte()) skipImmediate(body, op)
   }

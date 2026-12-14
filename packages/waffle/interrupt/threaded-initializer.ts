@@ -1,5 +1,6 @@
 import type { InitializerGuard, inspectStaticCommand } from "../memory/declarations.js"
 import { Cursor, instruction, skipLocals } from "../memory/code.js"
+import { decodeWasmLimits } from "../memory/limits.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import {
   WASM_BLOCK_VOID,
@@ -29,6 +30,10 @@ const Guard = { Empty: 0, Copying: 1, Complete: 2 } as const
 const WordBytes = 4
 const WakeAll = 0xffff_ffff
 const WaitWrappers = 2
+const TableInitializer = 0x40
+const TableHasMaximum = 1
+// PassGlobals::after appends mode, top, chunk, limit, started and arena before the ABI revision.
+const PassMutableGlobals = 6
 const InfiniteTimeout = 0x7f // Canonical signed LEB for i64.const -1
 
 function check(condition: boolean): asserts condition {
@@ -48,6 +53,7 @@ function dataLengths(command: Command): number[] {
     data.skip(length)
     lengths.push(length)
   }
+  check(data.at === data.bytes.length)
   return lengths
 }
 
@@ -59,43 +65,76 @@ function expression(reader: Cursor, start: number) {
 
 /** Start must be unreachable through indirect calls too. Table mutation and
  * imported tables are refused, so only initializer entries can be called. */
+function checkTables(command: Command, start: number) {
+  const tables = section(command, WasmSection.Table)
+  for (let count = tables.leb(); count > 0; count--) {
+    const initialized = tables.bytes[tables.at] === TableInitializer
+    if (initialized) tables.expect(TableInitializer, 0)
+    tables.expect(WasmValType.FuncRef)
+    decodeWasmLimits(
+      () => tables.leb(),
+      (flags) => check(flags <= TableHasMaximum),
+    )
+    if (initialized) expression(tables, start)
+  }
+  check(tables.at === tables.bytes.length)
+}
+
+// Ref and RefNull carry an additional heap type, outside the continuation profile.
+function singleByteType(reader: Cursor): number {
+  const type = reader.byte()
+  if (type === WasmValType.Ref || type === WasmValType.RefNull)
+    invalid("unsupported typed reference")
+  return type
+}
+
 function checkElements(command: Command, start: number) {
   const elements = section(command, WasmSection.Element)
   for (let count = elements.leb(); count > 0; count--) {
     const flags = elements.leb()
+    check(flags <= WasmElemSegment.DeclarativeExprs)
     const explicit =
       flags === WasmElemSegment.ActiveTableFuncs || flags === WasmElemSegment.ActiveTableExprs
     const implicit = flags === WasmElemSegment.ActiveFuncs || flags === WasmElemSegment.ActiveExprs
     if (explicit) elements.leb()
     if (implicit || explicit) expression(elements, start)
-    if (!implicit) elements.byte()
+    if (!implicit) singleByteType(elements)
     for (let entries = elements.leb(); entries > 0; entries--) {
       if (flags >= WasmElemSegment.ActiveExprs) expression(elements, start)
       else check(elements.leb() !== start)
     }
   }
+  check(elements.at === elements.bytes.length)
 }
 
 function globalFacts(command: Command, start: number) {
   const globals = section(command, WasmSection.Global)
   const count = globals.leb()
+  const countdown = count - 1
+  const revision = command.global(ContinuationAbi.exports.abi_global)?.index
+  check(revision !== undefined && revision === countdown - 1 && revision >= PassMutableGlobals)
+  const guestGlobals = revision - PassMutableGlobals
+  const mutableI32 = new Set<number>()
   const constants = new Map<number, number>()
   for (let index = 0; index < count; index++) {
-    const type = globals.byte()
+    const type = singleByteType(globals)
     const mutable = globals.byte() === WasmMutability.Var
-    if (type === WasmValType.I32 && !mutable && globals.bytes[globals.at] === Op.I32Const) {
+    const guestI32 = index < guestGlobals && type === WasmValType.I32
+    if (guestI32 && mutable) mutableI32.add(index)
+    if (guestI32 && !mutable && globals.bytes[globals.at] === Op.I32Const) {
       globals.skip(1)
       const value = globals.i32()
       if (globals.bytes[globals.at] === Op.End) constants.set(index, value)
     }
-    if (index === count - 1) {
+    if (index === countdown) {
       check(type === WasmValType.I32 && mutable)
       globals.expect(Op.I32Const)
       check(globals.i32() === INTERRUPT_INTERVAL && globals.bytes[globals.at] === Op.End)
     }
     expression(globals, start)
   }
-  return { constants, countdown: count - 1 }
+  check(globals.at === globals.bytes.length)
+  return { constants, countdown, mutableI32 }
 }
 
 function fatalGate(body: Cursor, fatal: number): void {
@@ -187,6 +226,7 @@ function atomic(body: Cursor, sub: number, stack: number[], value: number) {
 }
 
 interface Layout {
+  readonly mutableI32: ReadonlySet<number>
   lengths: number[]
   copied: Set<number>
   ranges: { start: number; end: number }[]
@@ -221,8 +261,7 @@ function placements(body: Cursor, constants: Map<number, number>, layout: Layout
     const op = operands(body, constants, stack)
     if (op === Op.PrefixMisc) write(body, stack, layout)
     else if (op === Op.GlobalSet) {
-      check(layout.tls === undefined)
-      body.leb()
+      check(layout.tls === undefined && layout.mutableI32.has(body.leb()))
       layout.tls = operand(stack)
     } else {
       check(op === Op.PrefixAtomic)
@@ -304,8 +343,9 @@ function functionBodies(command: Command) {
 export function inspectInitializer(command: Command, initialPages: number): InitializerGuard {
   const start = section(command, WasmSection.Start).leb()
   for (const index of command.definitions.values()) check(index !== start)
+  checkTables(command, start)
   checkElements(command, start)
-  const { constants, countdown } = globalFacts(command, start)
+  const { constants, countdown, mutableI32 } = globalFacts(command, start)
   const fatal = imports(command)
   const { first, wait, body } = functionBodies(command)
   waitWrapper(body(wait), fatal + 1)
@@ -320,7 +360,12 @@ export function inspectInitializer(command: Command, initialPages: number): Init
   skipLocals(init)
   fatalGate(init, fatal)
   checkpoint(init, fatal, countdown)
-  const layout: Layout = { lengths: dataLengths(command), copied: new Set(), ranges: [] }
+  const layout: Layout = {
+    mutableI32,
+    lengths: dataLengths(command),
+    copied: new Set(),
+    ranges: [],
+  }
   const address = initializer(init, constants, layout, wait)
   let end = 0
   layout.ranges.sort((a, b) => a.start - b.start || a.end - b.end)
