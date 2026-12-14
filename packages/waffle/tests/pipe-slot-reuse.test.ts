@@ -3,9 +3,11 @@ import {
   pipeSpace,
   Ring,
   RING_EPOCH_AT,
+  EPOCH_NEEDS_SWEEP,
   EPOCH_WRITING,
   OTHER_SECTION_MASK,
 } from "../proc/pipe/ring.js"
+import { pack } from "../proc/pipe/cursor-word.js"
 import { isolatedPipes } from "./fixtures/pipes-intrinsics.ts"
 import type { PipeEndpointHandle } from "../proc/pipes.js"
 
@@ -519,4 +521,54 @@ test("the pre-reopen reservation window retains the existing fresh-slot EOF cont
     A.compareExchange = cas
   }
   expect(observed).toBe(true)
+})
+
+test("stale sweepAbandonedWriter does not advance a reclaimed same-pid incarnation", () => {
+  const { pipe, reader, writer } = fixture(1)
+  const handle = writer.handle()
+  const state = words(handle)
+  const reservation = new BigInt64Array(handle.buffer, pipes.pipeRingOffset(handle) + 40, 1)
+  writer.close()
+  Atomics.store(state.epoch, 0, pack(EPOCH_NEEDS_SWEEP, 0))
+  const cas = A.compareExchange
+  let reclaimed: ReturnType<typeof pipe.retain> | undefined
+  A.compareExchange = ((array: BigInt64Array, index: number, old: bigint, next: bigint) => {
+    if (!reclaimed && sameWord(array, reservation) && old === 0n) {
+      // Before the stale sweep reserves, another writer cycles the slot and pid 2 reclaims it live.
+      A.compareExchange = cas
+      pipe.retain(3, "write").close()
+      reclaimed = pipe.retain(2, "write")
+      expect(reclaimed.incarnation).toBe(2)
+      Atomics.store(state.epoch, 0, pack((2 << 8) | EPOCH_NEEDS_SWEEP, 0))
+    }
+    return cas(array, index, old, next)
+  }) as typeof A.compareExchange
+  try {
+    pipe.pumpRelay()
+  } finally {
+    A.compareExchange = cas
+  }
+  expect(reclaimed).toBeDefined()
+  expect(Atomics.load(state.epoch, 0)).toBe(pack((2 << 8) | EPOCH_NEEDS_SWEEP, 0))
+  expect(reclaimed!.tryWrite([byte])).toBe(1)
+  readByte(reader)
+})
+
+test("acknowledgeWorkerStopped finishes an interrupted last reader release without advancing", () => {
+  const pipe = new PipeController({ maxReaders: 1, capacity: 8, relay: "manual" })
+  controllers.push(pipe)
+  const writer = pipe.retain(1, "write")
+  const reader = pipe.retain(2, "read")
+  const state = words(reader.handle())
+  const deadImageId = 77
+  Atomics.store(state.refs, 0, 0)
+  Atomics.store(state.epoch, 0, pack(0, (1 << 28) | deadImageId))
+  expect(pipe.acknowledgeWorkerStopped(deadImageId)).toBe(true)
+  expect(Atomics.load(state.epoch, 0)).toBe(0n)
+  expect(Atomics.load(state.published, 0) & STOP).toBe(STOP)
+  expect(Atomics.load(state.consumed, 0) & STOP).toBe(STOP)
+  expect(writer.tryWrite([byte])).toBe(-PipeErrno.PIPE)
+  const replacement = pipe.retain(3, "read")
+  expect(replacement.slot).toBe(reader.slot)
+  expect(replacement.incarnation).toBe(1)
 })

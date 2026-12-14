@@ -953,8 +953,11 @@ export class PipeState {
     if (!deadImageId) return false
     let cleared = false
     for (let index = 0; index < this.readers.length; index++) {
+      const ring = this.readers[index]!
       // Only the relay can recover an unread delivery. Keep its incarnation and cursors.
-      if (this.readers[index]!.clearStoppedOwner(deadImageId, false)) cleared = true
+      if (!ring.clearStoppedOwner(deadImageId, false)) continue
+      cleared = true
+      this.finishAbandonedRelease(ring, PipeDirection.READ, ring.incarnation)
     }
     for (let index = 0; index < this.writers.length; index++) {
       const ring = this.writers[index]!
@@ -969,34 +972,40 @@ export class PipeState {
     for (let index = 0; index < this.writers.length; index++)
       this.sweepPendingWriter(this.writers[index]!)
   }
+  private finishAbandonedRelease(ring: Ring, mode: PipeDirection, incarnation: number): void {
+    const owner = ring.owner
+    if (owner <= 0 || ring.references !== RingRefs.NONE || ring.closed) return
+    const section = ring.enter(incarnation, this.reservationOwner)
+    if (section === Section.NONE) return
+    try {
+      if (ring.owner === owner && ring.references === RingRefs.NONE && !ring.closed)
+        this.freezeRing(ring, mode)
+    } finally {
+      ring.leave(section)
+    }
+  }
   private sweepPendingWriter(ring: Ring): void {
     const epoch = atomicsLoad(ring.epoch, 0)
     const lo = low(epoch)
     if (!(lo & EPOCH_NEEDS_SWEEP)) return
     const owner = ring.owner
     if (owner <= 0) return
+    const incarnation = incarnationOf(lo)
     // Finish a last release even when another section still prevents the fenced sweep.
-    if (ring.references === RingRefs.NONE && !ring.closed) {
-      const section = ring.enter(incarnationOf(lo), this.reservationOwner)
-      if (section === Section.NONE) return
-      try {
-        ring.freezeWriter()
-      } finally {
-        ring.leave(section)
-      }
-    }
-    if (activeSections(lo, high(epoch)) || incarnationOf(lo) === LAST_INCARNATION) return
+    this.finishAbandonedRelease(ring, PipeDirection.WRITE, incarnation)
+    if (activeSections(lo, high(epoch)) || incarnation === LAST_INCARNATION) return
     if (!ring.closed || (ring.references > 0 && !this.registry?.isRevoked(owner))) return
-    this.sweepAbandonedWriter(ring, owner)
+    this.sweepAbandonedWriter(ring, owner, incarnation)
   }
-  private sweepAbandonedWriter(ring: Ring, owner: number): void {
+  private sweepAbandonedWriter(ring: Ring, owner: number, incarnation: number): void {
     const reservation = ring.beginReservation(this.reservationOwner, owner, true)
     if (reservation === undefined) return
     try {
       // A reclaim may have won before the reservation. Never advance its replacement.
       const lo = low(atomicsLoad(ring.epoch, 0))
-      if (!(lo & EPOCH_NEEDS_SWEEP) || ring.owner !== owner) return
-      if (!this.advanceReserved(ring, owner, incarnationOf(lo))) return
+      if (!(lo & EPOCH_NEEDS_SWEEP) || ring.owner !== owner || incarnationOf(lo) !== incarnation)
+        return
+      if (!this.advanceReserved(ring, owner, incarnation)) return
       try {
         ring.sweep(true)
       } finally {
