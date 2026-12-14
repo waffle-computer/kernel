@@ -301,6 +301,7 @@ export class BrowserProcessBroker {
       attachPipe: (handle, rootPid) => this.served.attachPipe(handle, rootPid),
       postCell: (rootPid, cellId, cell) => this.served.cells.post(rootPid, cellId, cell),
       withdrawCell: (cellId) => this.served.cells.withdrawn(cellId),
+      cell: (cellId, installer) => this.served.cells.cell(cellId, installer),
       attachmentsNoticed: (rootPid) => this.served.noticed(rootPid),
       bindPipe: (reservation, fdflags) => this.pipes.bind(reservation, fdflags),
       releasePipe: (reservation) => this.pipes.release(reservation),

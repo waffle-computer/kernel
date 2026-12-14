@@ -436,6 +436,8 @@ export const StageContextFlagBit = objectFreeze({
   WITH_ENDPOINT_FDS: 1 << 10,
   /** Only spawn can release its turn while an open waits for a FIFO partner. */
   MAY_PEND: 1 << 11,
+  /** Authoritative full-fork snapshot: clone committed table synchronously and return every slot. */
+  FORK_SNAPSHOT: 1 << 12,
 } as const)
 
 export const SpawnFdsFlagBit = objectFreeze({
@@ -662,6 +664,8 @@ export const ReplyFlagBit = objectFreeze({
   STAGE_PENDING: 1 << 3,
   /** ENDPOINT_IO hit EAGAIN on a nonblocking anonymous pipe end. */
   PIPE_NONBLOCK: 1 << 4,
+  /** STAGE_CONTEXT reply carries authoritative fork snapshot slots. */
+  FORK_SNAPSHOT: 1 << 5,
 } as const)
 
 export const ProbeFlagBit = objectFreeze({

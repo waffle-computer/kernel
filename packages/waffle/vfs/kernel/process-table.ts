@@ -14,7 +14,6 @@ import {
   type BytePath,
   type CallerContext,
   type ExecutableCwdContext,
-  type OpenOptions,
 } from "../types.js"
 import {
   CanonicalOfd,
@@ -42,18 +41,46 @@ import {
   collectStagedVfsEntries,
   deleteKfdRightsFrom,
   openInStagedNamespace,
+  StageForkResourceKind,
   StageGuestFdFlag,
+  type StageForkResource,
+  type StageForkSlot,
   type StageGuestFdSpec,
   type StageVfsEntry,
   type StagedVirtualOfdMeta,
 } from "./staged-open.js"
+import {
+  cloneStageFds,
+  isPrivateForkStage,
+  joinReleases,
+  rejectStage,
+  runStageForkSnapshot,
+  stagedEndpointFds,
+  type StageContextRequest,
+  type StageContextResult,
+  type StageExpectedGrant,
+  type StageFileAction,
+  type StagePreopenSpec,
+} from "./stage-context.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { ForkExitMode } from "./fork-exit-mode.js"
 import { StageActionKind } from "./stage-action-kind.js"
 import { workerClock, type KernelClock } from "./kernel-clock.js"
 import { lockOwnerOf, NO_TASK, NO_TASK_BINDING, type TaskBinding } from "./task-binding.js"
 import { checkImage, resolvedImage, type ImageRecord } from "./image-record.js"
-export { StageGuestFdFlag, type StageGuestFdSpec, type StageVfsEntry }
+export {
+  StageForkResourceKind,
+  StageGuestFdFlag,
+  type StageContextRequest,
+  type StageContextResult,
+  type StageExpectedGrant,
+  type StageFileAction,
+  type StageForkResource,
+  type StageForkSlot,
+  type StageGuestFdSpec,
+  type StagePreopenSpec,
+  type StageVfsEntry,
+}
 
 const KERNEL_RELEASE = "6.12.0"
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
@@ -122,92 +149,6 @@ export interface FsContextTableOptions {
   readonly fifoPipes?: () => FifoPipes | undefined
   /** What stamps a new process's start time. Absent: the kernel Worker's own clock. */
   readonly clock?: KernelClock
-}
-
-/** Ordered `posix_spawn` file action applied to a staged successor context (I6). */
-export type StageFileAction =
-  | {
-      readonly kind: "open"
-      readonly targetFd: number
-      readonly path: string
-      readonly options: OpenOptions
-      readonly cloexec: boolean
-      readonly nonBlock: boolean
-      readonly rights?: bigint
-      /** Requested WASI base rights for the opened descriptor (capped by root inheriting rights). */
-      readonly wasiRightsBase?: bigint
-      /** Requested WASI inheriting rights for the opened descriptor. */
-      readonly wasiRightsInheriting?: bigint
-      /** Live staged kernel fd proving root (`/`) namespace authority at this action. */
-      readonly rootFd?: number
-      /** Guest number to hide during lookup and rebind on success in exact descriptor mode. */
-      readonly guestFd?: number
-    }
-  | { readonly kind: "close"; readonly fd: number }
-  | { readonly kind: "dup2"; readonly oldFd: number; readonly newFd: number }
-  | { readonly kind: "chdir"; readonly path: string; readonly rootFd?: number }
-  | { readonly kind: "fchdir"; readonly fd: number; readonly rootFd?: number }
-  | { readonly kind: "closefrom"; readonly lowFd: number }
-  | { readonly kind: "guestClose"; readonly fd: number }
-  | {
-      readonly kind: "guestDup2"
-      readonly oldFd: number
-      readonly newFd: number
-      readonly kernelFd?: number
-    }
-  | { readonly kind: "guestCloseFrom"; readonly lowFd: number }
-
-/** Implicit runtime-managed preopen installed after `FD_CLOEXEC` descriptors drop. */
-export interface StagePreopenSpec {
-  readonly path: string
-  readonly minFd?: number
-  readonly rights?: bigint
-}
-
-/** Expected parent grant `(fd, slotIncarnation)` verified atomically before `stageContext` clones. */
-export interface StageExpectedGrant {
-  readonly fd: number
-  readonly slotIncarnation: number
-}
-
-/** Full context staging request: snapshot all descriptors, apply file actions, drop CLOEXEC, install preopens. */
-export interface StageContextRequest {
-  readonly parentContextKey: ContextKey
-  readonly childContextKey: ContextKey
-  /** The new task a spawned child runs for; `sameTask` successors keep their parent's. */
-  readonly task?: TaskBinding
-  readonly sameTask?: boolean
-  /** The image the child runs; absent, it keeps its parent's. */
-  readonly image?: ImageRecord
-  readonly dropCloexec?: boolean
-  readonly actions?: readonly StageFileAction[]
-  readonly preopens?: readonly StagePreopenSpec[]
-  /** When set, clone ONLY these parent kernel fds at their original numbers (exact staging). */
-  readonly sourceFds?: readonly number[]
-  /** `sourceFds` are fds to keep: any kind, and one the parent does not hold is skipped. */
-  readonly heldFds?: boolean
-  /**
-   * The parent fds the child keeps by slot: each held pipe end among them gets the child's own ring
-   * reference (`inheritHolds`). Absent, exact staging's `sourceFds`, and otherwise none: an end the
-   * child's bindings carry by ring transfer replaces its slot, so it needs no reference.
-   */
-  readonly endpointFds?: readonly number[]
-  /** Initial staged guest-fd table for `/dev/fd/N` and `/dev/std*` open-action resolution. */
-  readonly guestFds?: readonly StageGuestFdSpec[]
-  /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
-  readonly hasMachineId?: boolean
-  /** Whether to reconstruct and return `stagedCwd` (defaults to `true`; omit when unused). */
-  readonly includeCwd?: boolean
-  readonly expectedGrants?: readonly StageExpectedGrant[]
-  readonly port: number
-}
-
-export interface StageContextResult {
-  readonly childContextKey: ContextKey
-  readonly preopenFds: readonly number[]
-  readonly vfsEntries: readonly StageVfsEntry[]
-  /** Canonical post-action child working directory, omitted when unlinked/unreconstructible. */
-  readonly stagedCwd?: string
 }
 
 export interface EnterForkChildResult {
@@ -609,6 +550,7 @@ export class FsContextTable {
     req: StageContextRequest,
     suspend?: SuspendStage,
   ): Promise<StageContextResult> {
+    if (req.forkSnapshot) return this.stageForkSnapshot(req)
     this.admitImage(req.image)
     const parent = this.requireProcess(req.parentContextKey)
     this.assertUnusedContext(req.childContextKey)
@@ -695,6 +637,37 @@ export class FsContextTable {
       if (staged.continuation) throw err
       return rejectStage(err, this.retireContext(staged.contextKey), fork)
     }
+  }
+
+  private stageForkSnapshot(req: StageContextRequest): Promise<StageContextResult> {
+    return runStageForkSnapshot(
+      {
+        requireParent: (key) => this.requireProcess(key),
+        assertUnusedAndAvailable: (key) => {
+          this.assertUnusedContext(key)
+          this.assertContextAvailable(key)
+        },
+        lockOwnerFor: (key, task) => spawnLineage(key, task).lockOwner,
+        cloneCwd: (cwdRef) => (cwdRef ? this.engine.cloneRetainedDirectory(cwdRef) : undefined),
+        releaseCwd: (cwdRef) => this.releaseCwdSnapshot(cwdRef),
+        createStagedFork: (request, parent, childFds, childCwd) =>
+          this.createStaged(
+            {
+              contextKey: request.childContextKey,
+              ...spawnLineage(request.childContextKey, request.task),
+              caller: parent.caller,
+              image: parent.image,
+              cwdRef: childCwd,
+            },
+            childFds,
+            parent.contextKey,
+          ),
+        inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true),
+        reconstructCwd: (staged) => this.reconstructStagedCwd(staged),
+        retireContext: (key) => this.retireContext(key),
+      },
+      req,
+    )
   }
 
   private async applyStageAction(
@@ -1688,23 +1661,6 @@ export class FsContextTable {
   }
 }
 
-async function joinReleases(releases: readonly Promise<void>[]): Promise<void> {
-  const settled = await Promise.allSettled(releases)
-  const failed = settled.find((result) => result.status === "rejected")
-  if (failed) throw failed.reason
-}
-
-/** Spawn reports the operation's errno. A fork cannot report a recoverable error
- * without proof of rollback. Failed retirements stay joinable by context key. */
-async function rejectStage(error: unknown, cleanup: Promise<void>, fork: boolean): Promise<never> {
-  try {
-    await cleanup
-  } catch (failure) {
-    if (fork) throw failure
-  }
-  throw error
-}
-
 /** The task a context runs for, the owner of its POSIX locks, and a kept start time. */
 interface Lineage {
   readonly task: TaskBinding
@@ -1728,38 +1684,4 @@ function spawnLineage(contextKey: ContextKey, task: TaskBinding = NO_TASK_BINDIN
 /** The task a context runs for, as its exec successor inherits it. */
 function taskOf(proc: FsContext): TaskBinding {
   return { taskPid: proc.taskPid }
-}
-
-/** Only a new task keeping its whole table and close-on-exec flags continues the same image. */
-function isPrivateForkStage(req: StageContextRequest): boolean {
-  return (
-    req.dropCloexec === false &&
-    !req.sameTask &&
-    req.task !== undefined &&
-    req.image === undefined &&
-    !req.actions?.length &&
-    !req.preopens?.length &&
-    req.sourceFds === undefined &&
-    req.endpointFds === undefined
-  )
-}
-
-/** The fds whose held pipe ends a staged child keeps by slot (`StageContextRequest.endpointFds`). */
-function stagedEndpointFds(req: StageContextRequest): readonly number[] {
-  if (req.endpointFds !== undefined) return req.endpointFds
-  if (req.heldFds || req.sourceFds === undefined) return []
-  return req.sourceFds
-}
-
-/** The staged child's first descriptor table: the selected parent fds, or all of them for a fork. */
-function cloneStageFds(
-  parentFds: ProcessFdTable,
-  req: StageContextRequest,
-  lockOwnerPid: number,
-  keepReservations: boolean,
-): ProcessFdTable {
-  const options = { lockOwnerPid, keepReservations }
-  if (req.sourceFds === undefined) return parentFds.cloneForFork(options)
-  if (req.heldFds) return parentFds.cloneHeld(req.sourceFds, options)
-  return parentFds.cloneSelectedExact(req.sourceFds, options)
 }

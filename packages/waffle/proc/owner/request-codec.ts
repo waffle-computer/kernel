@@ -307,7 +307,8 @@ const FLAGS =
   FLAG_OBSERVE_START
 const FLAG_PREOPEN = 1
 const FLAG_CLOEXEC = 2
-const BINDING_FLAGS = FLAG_PREOPEN | FLAG_CLOEXEC
+const FLAG_SOURCE_SLOT = 4
+const BINDING_FLAGS = FLAG_PREOPEN | FLAG_CLOEXEC | FLAG_SOURCE_SLOT
 
 const ACTION_OPEN = 1
 const ACTION_CLOSE = 2
@@ -898,12 +899,39 @@ function writeOwnerBinding(writer: Writer, binding: OwnerWireBinding): void {
   const preopen = own(binding, "preopen") as string | undefined
   const cloexec = own(binding, "cloexec")
   if (cloexec !== undefined && typeof cloexec !== "boolean") throw malformed()
-  writer.u32((preopen === undefined ? 0 : FLAG_PREOPEN) | (cloexec === true ? FLAG_CLOEXEC : 0))
+  const source = own(binding, "sourceSlot")
+  let sourceFd: number | undefined
+  let sourceIncarnation: number | undefined
+  if (source !== undefined) {
+    if (!source || typeof source !== "object") throw malformed()
+    const fd = own(source, "fd")
+    const incarnation = own(source, "incarnation")
+    if (
+      !isInteger(fd) ||
+      fd < 0 ||
+      fd > 0xffff_ffff ||
+      !isInteger(incarnation) ||
+      incarnation < 0 ||
+      incarnation > 0xffff_ffff
+    )
+      throw malformed()
+    sourceFd = fd
+    sourceIncarnation = incarnation
+  }
+  writer.u32(
+    (preopen === undefined ? 0 : FLAG_PREOPEN) |
+      (cloexec === true ? FLAG_CLOEXEC : 0) |
+      (sourceFd === undefined ? 0 : FLAG_SOURCE_SLOT),
+  )
   writer.u32(binding.fd)
   writer.u32(binding.reference)
   writeRights(writer, binding.rightsBase)
   writeRights(writer, binding.rightsInheriting)
   if (preopen !== undefined) writer.string(preopen)
+  if (sourceFd !== undefined && sourceIncarnation !== undefined) {
+    writer.u32(sourceFd)
+    writer.u32(sourceIncarnation)
+  }
 }
 
 function writeBindingsAndTail(
@@ -1512,6 +1540,8 @@ function readBinding(reader: Reader): OwnerWireBinding {
   const rightsBase = readRights(reader)
   const rightsInheriting = readRights(reader)
   const preopen = flags & FLAG_PREOPEN ? reader.string() : undefined
+  const sourceSlot =
+    flags & FLAG_SOURCE_SLOT ? { fd: reader.u32(), incarnation: reader.u32() } : undefined
   return {
     fd,
     reference,
@@ -1519,5 +1549,6 @@ function readBinding(reader: Reader): OwnerWireBinding {
     rightsInheriting,
     ...(preopen === undefined ? {} : { preopen }),
     ...(flags & FLAG_CLOEXEC ? { cloexec: true } : {}),
+    ...(sourceSlot === undefined ? {} : { sourceSlot }),
   }
 }

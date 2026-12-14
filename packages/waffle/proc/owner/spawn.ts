@@ -64,6 +64,7 @@ import {
 } from "./attachment.js"
 import {
   finalizeExactStage,
+  finalizeForkSnapshot,
   kernelRightsToWasiMask,
   planExactStage,
   type ExactStagePlan,
@@ -288,6 +289,8 @@ export interface PreparedStage {
   /** A FIFO handed off this request before returning the stage result. */
   suspended?: true
   exactPlan?: ExactStagePlan
+  /** Authoritative finish-time fork snapshot: child bindings come directly from `staged.forkSlots`. */
+  forkSnapshot?: true
 }
 
 interface ArmedRowRollback {
@@ -333,10 +336,10 @@ export async function runStagePhase(
   cwdStaged: boolean,
   host: Pick<OwnerSpawnHost, "kernel" | "barrier">,
   out: PreparedStage,
-  options?: Pick<LaneStageContextOptions, "dropCloexec">,
+  options?: Pick<LaneStageContextOptions, "dropCloexec" | "forkSnapshot">,
 ): Promise<void> {
   if (
-    options?.dropCloexec === false &&
+    (options?.dropCloexec === false || options?.forkSnapshot) &&
     (!prepared.exactDescriptors ||
       forkChild ||
       prepared.stageActions?.length ||
@@ -344,6 +347,15 @@ export async function runStagePhase(
   )
     throw fail(ProcessErrno.INVAL, "fork requires the unchanged descriptor table")
   await host.barrier?.("prepared")
+  if (options?.forkSnapshot) {
+    out.forkSnapshot = true
+    out.staged = await stageKernelContext(image, prepared, undefined, cwdStaged, host.kernel, out, {
+      dropCloexec: false,
+      forkSnapshot: true,
+    })
+    await host.barrier?.("cloned")
+    return
+  }
   if (prepared.exactDescriptors) {
     const exactPlan = planExactStage(
       prepared.bindings,
@@ -512,10 +524,20 @@ function stageKernelContext(
   out: PreparedStage,
   options: Pick<
     LaneStageContextOptions,
-    "actions" | "sourceFds" | "guestFds" | "heldFds" | "dropCloexec"
+    "actions" | "sourceFds" | "guestFds" | "heldFds" | "dropCloexec" | "forkSnapshot"
   >,
 ): Promise<StageContextResult> {
   if (!kernel) throw fail(ProcessErrno.BADF, "runtime has no filesystem kernel")
+  if (options.forkSnapshot) {
+    return kernel.stageContext({
+      parentContextKey: image.contextKey,
+      childContextKey: prepared.contextKey,
+      task: spawnTask(prepared),
+      dropCloexec: false,
+      includeCwd,
+      forkSnapshot: true,
+    })
+  }
   const expectedGrants: StageExpectedGrant[] = []
   for (let i = 0; i < prepared.kernelFds.length; i++) {
     const slotIncarnation = prepared.kernelIncarnations[i] ?? 0
@@ -731,6 +753,7 @@ export function prepareSpawnResources(
   cwd: string,
   cgroup: string | undefined,
   request: OwnerSpawnRequest,
+  options?: { readonly deferValidation?: boolean },
 ): PreparedSpawn {
   const root = image.root
   if (request.hostGraphics !== undefined && !image.hostCommand)
@@ -753,7 +776,7 @@ export function prepareSpawnResources(
     resources: [],
   }
   try {
-    retainResources(image, pid, request, retained)
+    retainResources(image, pid, request, retained, options?.deferValidation === true)
     const usesStageContext =
       request.exactDescriptors === true ||
       image.activeChildContext !== undefined ||
@@ -846,6 +869,7 @@ function retainResource(
   index: number,
   resource: WireResource,
   deferExact: boolean,
+  deferValidation: boolean,
   into: Retained,
   request: OwnerSpawnRequest,
 ): void {
@@ -864,7 +888,7 @@ function retainResource(
   }
   if (resource.kind === NodeKinds.PIPE) {
     if (deferExact) {
-      validatePipeHold(image, resource)
+      if (!deferValidation) validatePipeHold(image, resource)
       into.resources.push({ kind: "deferred-pipe", end: resource })
       return
     }
@@ -875,7 +899,7 @@ function retainResource(
     return
   }
   if (resource.kind === ResourceKind.TTY) {
-    retainTtyResource(image, resource, deferExact, into, request)
+    retainTtyResource(image, resource, deferExact, deferValidation, into, request)
     return
   }
   if (resource.kind === ResourceKind.SYNTHETIC_FILE) {
@@ -930,6 +954,7 @@ function retainResources(
   pid: number,
   request: OwnerSpawnRequest,
   into: Retained,
+  deferValidation: boolean,
 ): void {
   const deferExact = request.exactDescriptors === true
   if (request.hostTerminalMaster !== undefined) {
@@ -942,7 +967,16 @@ function retainResources(
     into.hostTerminalCtty = image.root.ttys.reserveHostSessionAttach(request.hostTerminalMaster)
   }
   for (let index = 0; index < request.resources.length; index++) {
-    retainResource(image, pid, index, request.resources[index]!, deferExact, into, request)
+    retainResource(
+      image,
+      pid,
+      index,
+      request.resources[index]!,
+      deferExact,
+      deferValidation,
+      into,
+      request,
+    )
   }
 }
 
@@ -950,6 +984,7 @@ function retainTtyResource(
   image: OwnerImage,
   resource: Extract<WireResource, { readonly kind: typeof ResourceKind.TTY }>,
   deferExact: boolean,
+  deferValidation: boolean,
   into: Retained,
   request: OwnerSpawnRequest,
 ): void {
@@ -976,7 +1011,7 @@ function retainTtyResource(
     return
   }
   if (deferExact) {
-    image.root.ttys.checkTransfer(image.holder, resource.endpointId)
+    if (!deferValidation) image.root.ttys.checkTransfer(image.holder, resource.endpointId)
     into.resources.push({
       kind: "deferred-tty",
       endpointId: resource.endpointId,
@@ -1052,6 +1087,17 @@ function commitExactResources(
         kind: ResourceKind.TTY,
         ...transfer,
         ...(resource.viaCtty && transfer.role === TtyRole.SLAVE ? { viaCtty: true } : {}),
+      })
+      continue
+    }
+    if (resource.kind === "deferred-tty-staged") {
+      const transfer = image.root.ttys.retainTransfer(image.holder, resource.endpointId)
+      prepared.ttyTransfers.push(transfer.transferId)
+      committed.push({
+        kind: ResourceKind.TTY_STAGED,
+        ...transfer,
+        ...(resource.viaCtty && transfer.role === TtyRole.SLAVE ? { viaCtty: true } : {}),
+        fdflags: resource.fdflags,
       })
       continue
     }
@@ -1315,10 +1361,27 @@ export function materializeStagedBindings(
   prepared: PreparedSpawn,
   stage: PreparedStage,
 ): { readonly bindings: WorkerDescriptorBinding[]; readonly resources: unknown[] } {
-  const { cloned, staged, exactPlan } = stage
+  const { cloned, staged, exactPlan, forkSnapshot } = stage
   const stagePreopens = prepared.stagePreopens
   if (staged && stagePreopens?.length && staged.preopenFds.length !== stagePreopens.length) {
     throw fail(ProcessErrno.INVAL, "staged preopen count mismatch")
+  }
+  if (forkSnapshot) {
+    const finalized = finalizeForkSnapshot(
+      prepared.bindings,
+      prepared.resources,
+      staged,
+      image.root.machineId,
+      {
+        kernelFds: prepared.kernelFds,
+        kernelIncarnations: prepared.kernelIncarnations,
+        kernelResources: prepared.kernelResources,
+      },
+    )
+    return {
+      bindings: finalized.bindings,
+      resources: commitExactResources(image, prepared, finalized.resources),
+    }
   }
   if (exactPlan) {
     const finalized = finalizeExactStage(

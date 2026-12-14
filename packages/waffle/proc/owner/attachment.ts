@@ -6,7 +6,9 @@ import {
 import { allocateSharedControl } from "../../memory/allocator.js"
 import {
   arrayAppend,
+  atomicsStore,
   cryptoRandomUUID,
+  Int32ArrayConstructor,
   isSharedArrayBuffer,
   objectGetOwnPropertyDescriptor,
   objectGetPrototypeOf,
@@ -104,6 +106,12 @@ export type WireResource =
   /** A placeholder for a slot kept only through ordered file actions (never transferred). */
   | { readonly kind: typeof ResourceKind.UNTRANSFERABLE; readonly reason: UntransferableReason }
 
+/** Shared offset cell reference carried for a sibling-opened synthetic file in a fork snapshot. */
+export interface StagedCellRef {
+  readonly id: string
+  readonly installer: number
+}
+
 /** A wire resource after the owner's turn: the child's reservations and cloned kernel fds. */
 export type CommittedResource =
   | {
@@ -121,6 +129,9 @@ export type CommittedResource =
         | typeof ResourceKind.SOCKET
         | typeof ResourceKind.ENDPOINT
       readonly kernelFd: number
+      readonly fdflags?: number
+      /** Original attachment entry index carrying a shared directory cursor (`ofd`). */
+      readonly ofdFrom?: number
     }
   | { readonly kind: typeof ResourceKind.NULL_DEVICE_STAGED; readonly fdflags: number }
   | {
@@ -128,6 +139,23 @@ export type CommittedResource =
       readonly file: SyntheticFileName
       readonly text: string
       readonly fdflags: number
+      /** Shared offset cell published by the opening lane; absent allocates a fresh offset. */
+      readonly cursor?: StagedCellRef
+    }
+  | {
+      readonly kind: typeof ResourceKind.TTY_STAGED
+      readonly transferId: number
+      readonly slot: number
+      readonly generation: number
+      readonly endpointId: number
+      readonly role: TtyRole
+      readonly viaCtty?: boolean
+      readonly fdflags: number
+    }
+  | {
+      readonly kind: typeof ResourceKind.RUNTIME_TERMINAL_STAGED
+      readonly target: HostTerminalTarget
+      readonly pipe?: true
     }
   | { readonly kind: typeof ResourceKind.PIPE; readonly reservation: PipeReservation }
   | {
@@ -605,7 +633,9 @@ function isOwnerSynthesized(resource: CommittedResource): boolean {
   return (
     resource.kind === ResourceKind.VFS_STAGED ||
     resource.kind === ResourceKind.NULL_DEVICE_STAGED ||
-    resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED
+    resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED ||
+    resource.kind === ResourceKind.TTY_STAGED ||
+    resource.kind === ResourceKind.RUNTIME_TERMINAL_STAGED
   )
 }
 
@@ -623,9 +653,20 @@ function countAttachedResources(committed: readonly CommittedResource[]): {
   return { attachedCount, hasDropped }
 }
 
-function appendSynthesizedResource(tokens: unknown[], resource: CommittedResource): boolean {
+function stagedTtyFdflags(initial: number): SharedArrayBuffer {
+  const buffer = allocateSharedControl(Int32ArrayConstructor.BYTES_PER_ELEMENT)
+  atomicsStore(new Int32ArrayConstructor(buffer, 0, 1), 0, initial | 0)
+  return buffer
+}
+
+function appendSynthesizedResource(
+  tokens: unknown[],
+  resource: CommittedResource,
+  entries: readonly (AttachmentEntry | null)[] | undefined,
+  resolveCursor: ((cursor: StagedCellRef) => SharedArrayBuffer | undefined) | undefined,
+): boolean {
   if (resource.kind === ResourceKind.VFS_STAGED) {
-    arrayAppend(tokens, stagedSlotToken(resource.resource, resource.kernelFd))
+    arrayAppend(tokens, stagedSlotToken(resource, entries))
     return true
   }
   if (resource.kind === ResourceKind.NULL_DEVICE_STAGED) {
@@ -633,13 +674,50 @@ function appendSynthesizedResource(tokens: unknown[], resource: CommittedResourc
     return true
   }
   if (resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED) {
+    let offset: SharedArrayBuffer
+    if (resource.cursor) {
+      const resolved = resolveCursor?.(resource.cursor)
+      if (!resolved) {
+        throw new ProcessError(
+          ProcessErrno.NOTSUP,
+          "staged synthetic file cursor cell is unavailable",
+        )
+      }
+      offset = checkedCell(resolved, BigInt64Array.BYTES_PER_ELEMENT, "synthetic file offset")
+    } else {
+      offset = allocateSharedControl(BigInt64Array.BYTES_PER_ELEMENT)
+    }
     arrayAppend(tokens, {
       kind: ResourceKind.SYNTHETIC_FILE,
       file: resource.file,
       text: resource.text,
       fdflags: resource.fdflags,
-      offset: allocateSharedControl(BigInt64Array.BYTES_PER_ELEMENT),
+      offset,
     } satisfies SyntheticFileToken)
+    return true
+  }
+  if (resource.kind === ResourceKind.TTY_STAGED) {
+    arrayAppend(tokens, {
+      kind: ResourceKind.TTY,
+      slot: resource.slot,
+      generation: resource.generation,
+      endpointId: resource.endpointId,
+      role: resource.role,
+      ...(resource.viaCtty ? { viaCtty: true } : {}),
+      transferId: resource.transferId,
+      fdflags: stagedTtyFdflags(resource.fdflags),
+    })
+    return true
+  }
+  if (resource.kind === ResourceKind.RUNTIME_TERMINAL_STAGED) {
+    arrayAppend(
+      tokens,
+      markInlinePlainToken({
+        kind: "web-terminal",
+        target: resource.target,
+        ...(resource.pipe ? { pipe: true as const } : {}),
+      }),
+    )
     return true
   }
   return false
@@ -647,13 +725,27 @@ function appendSynthesizedResource(tokens: unknown[], resource: CommittedResourc
 
 /** The child's token for a kernel slot staging left at `kernelFd`. */
 function stagedSlotToken(
-  resource: Extract<CommittedResource, { kind: typeof ResourceKind.VFS_STAGED }>["resource"],
-  kernelFd: number,
+  resource: Extract<CommittedResource, { kind: typeof ResourceKind.VFS_STAGED }>,
+  entries: readonly (AttachmentEntry | null)[] | undefined,
 ): unknown {
-  if (resource === NodeKinds.SOCKET || resource === ResourceKind.ENDPOINT) {
-    return { kind: resource, kernelFd }
+  if (resource.resource === NodeKinds.SOCKET || resource.resource === ResourceKind.ENDPOINT) {
+    return { kind: resource.resource, kernelFd: resource.kernelFd }
   }
-  return { kind: "filesystem", resource, kernelFd }
+  const fdflags = resource.fdflags === undefined ? undefined : checkedFdflags(resource.fdflags)
+  let ofd: SharedArrayBuffer | undefined
+  if (resource.ofdFrom !== undefined) {
+    const source = entries?.[resource.ofdFrom]
+    if (source?.kind === ResourceKind.VFS && source.ofd !== undefined) {
+      ofd = checkedCell(source.ofd, Int32Array.BYTES_PER_ELEMENT, "ofd")
+    }
+  }
+  return {
+    kind: "filesystem",
+    resource: resource.resource,
+    kernelFd: resource.kernelFd,
+    ...(fdflags !== undefined ? { fdflags } : {}),
+    ...(ofd ? { ofd } : {}),
+  }
 }
 
 function remapBindingReferences(bindings: { reference: number }[], remap: readonly number[]): void {
@@ -677,6 +769,7 @@ export function joinSpawnResources(
   attachment: SpawnAttachment | undefined,
   bind: (reservation: PipeReservation, fdflags: SharedArrayBuffer) => PipeEndpointHandle,
   bindings?: { reference: number }[],
+  resolveCursor?: (cursor: StagedCellRef) => SharedArrayBuffer | undefined,
 ): unknown[] {
   const entries = attachment?.entries
   const { attachedCount, hasDropped } = countAttachedResources(committed)
@@ -693,7 +786,7 @@ export function joinSpawnResources(
       continue
     }
     if (remap) remap[index] = tokens.length
-    if (appendSynthesizedResource(tokens, resource)) continue
+    if (appendSynthesizedResource(tokens, resource, entries, resolveCursor)) continue
     arrayAppend(
       tokens,
       joinResource(
@@ -704,6 +797,8 @@ export function joinSpawnResources(
               | typeof ResourceKind.VFS_STAGED
               | typeof ResourceKind.NULL_DEVICE_STAGED
               | typeof ResourceKind.SYNTHETIC_FILE_STAGED
+              | typeof ResourceKind.TTY_STAGED
+              | typeof ResourceKind.RUNTIME_TERMINAL_STAGED
               | typeof ResourceKind.DROPPED
           }
         >,
@@ -733,6 +828,8 @@ function joinResource(
         | typeof ResourceKind.VFS_STAGED
         | typeof ResourceKind.NULL_DEVICE_STAGED
         | typeof ResourceKind.SYNTHETIC_FILE_STAGED
+        | typeof ResourceKind.TTY_STAGED
+        | typeof ResourceKind.RUNTIME_TERMINAL_STAGED
         | typeof ResourceKind.DROPPED
     }
   >,
@@ -811,7 +908,9 @@ export function committedReservations(committed: readonly CommittedResource[]): 
 export function committedTtyTransfers(committed: readonly CommittedResource[]): number[] {
   const transfers: number[] = []
   for (const resource of committed) {
-    if (resource.kind === ResourceKind.TTY) transfers.push(resource.transferId)
+    if (resource.kind === ResourceKind.TTY || resource.kind === ResourceKind.TTY_STAGED) {
+      transfers.push(resource.transferId)
+    }
   }
   return transfers
 }

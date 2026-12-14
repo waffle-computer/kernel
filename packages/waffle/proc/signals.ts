@@ -575,6 +575,53 @@ function execTransitionUpdatedCell(signal: number, cell: number): number {
   return keepsPending(signal, newDisposition) ? newDisposition | SIGNAL_PENDING : newDisposition
 }
 
+/** Process dispositions, `SIGCHLD` flags, and calling thread's logical mask captured at a fork cut. */
+export interface ForkSignalSnapshot {
+  readonly signalIgnore: bigint
+  readonly signalHandle: bigint
+  readonly signalMask: bigint
+  readonly sigchldFlags: number
+}
+
+/** Capture process signal dispositions, `SIGCHLD` flags, and caller mask at a fenced fork cut. */
+export function snapshotForkSignals(
+  parentState: ControlCells,
+  callerMask: bigint,
+  sigchldFlags: number,
+): ForkSignalSnapshot {
+  let signalIgnore = 0n
+  let signalHandle = 0n
+  for (let signal = 1; signal <= 64; signal++) {
+    if (!signalCell(signal) || !isCatchableSignal(signal)) continue
+    const disposition = controlLoad(parentState, signal) & DISPOSITION_MASK
+    const bit = signalBit(signal)
+    if (disposition === SignalDisposition.IGNORE) signalIgnore |= bit
+    else if (disposition === SignalDisposition.HANDLE) signalHandle |= bit
+  }
+  return {
+    signalIgnore,
+    signalHandle,
+    signalMask: callerMask & CATCHABLE_SIGNALS_MASK,
+    sigchldFlags,
+  }
+}
+
+/** Populate an unpublished fork child's signal cells from a cut-time snapshot, with zero pending bits. */
+export function initializeForkChildSignals(
+  childState: ControlCells,
+  snapshot: ForkSignalSnapshot,
+): void {
+  for (let signal = 1; signal <= 64; signal++) {
+    if (!signalCell(signal) || !isCatchableSignal(signal)) continue
+    const bit = signalBit(signal)
+    let cell: number = SignalDisposition.DEFAULT
+    if ((snapshot.signalIgnore & bit) !== 0n) cell = SignalDisposition.IGNORE
+    else if ((snapshot.signalHandle & bit) !== 0n) cell = SignalDisposition.HANDLE
+    if ((snapshot.signalMask & bit) !== 0n) cell |= SIGNAL_BLOCKED
+    if (cell !== 0) controlStore(childState, signal, cell)
+  }
+}
+
 /** Copy parent dispositions and mask into a fresh fork-child signal table with empty pending bits. */
 export function copyForkChildSignals(parentState: ControlCells, childState: ControlCells): void {
   const inherited = DISPOSITION_MASK | SIGNAL_BLOCKED

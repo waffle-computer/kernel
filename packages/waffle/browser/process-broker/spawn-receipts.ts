@@ -17,6 +17,7 @@ import {
   joinSpawnResources,
   type CommittedResource,
   type SpawnAttachment,
+  type StagedCellRef,
 } from "../../proc/owner/attachment.js"
 import { claimOutcome, readOutcome } from "../../proc/outcome.js"
 import {
@@ -91,6 +92,8 @@ export interface SpawnReceiptsHost {
   registered(pid: number): boolean
   /** The payload's launch attachment; rejects when the page refuses the payload. */
   join(payload: RestorePayload): Promise<SpawnAttachment | undefined>
+  /** Resolve a shared description offset cell published by a lane of the source's root. */
+  cell?(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined>
   /** The child's endpoint for one reservation, with a lifetime cell charged to it. */
   bindPipe(reservation: PipeReservation, fdflags: SharedArrayBuffer): PipeEndpointHandle
   /** Drop a reservation that no endpoint owns. */
@@ -297,12 +300,18 @@ export class SpawnReceipts {
       if (staged) await this.host.rollback(pid, staged)
     }
     try {
-      const attachment = await joined
+      const [attachment, cursors] = await Promise.all([
+        joined,
+        this.resolveStagedCursors(committed),
+      ])
       transport.resources = joinSpawnResources(
         committed,
         attachment,
         (reservation, flags) => this.host.bindPipe(reservation, flags),
         transport.bindings,
+        cursors
+          ? (cursor: StagedCellRef) => cursors.get(`${cursor.installer}:${cursor.id}`)
+          : undefined,
       )
       staged = await this.attach(payload, transport)
       transport.data = {
@@ -357,6 +366,28 @@ export class SpawnReceipts {
       return settled
     }
     return { transport, egress, adopt, rollback }
+  }
+
+  private async resolveStagedCursors(
+    committed: readonly CommittedResource[],
+  ): Promise<Map<string, SharedArrayBuffer> | undefined> {
+    let resolved: Map<string, SharedArrayBuffer> | undefined
+    for (const resource of committed) {
+      if (resource.kind !== ResourceKind.SYNTHETIC_FILE_STAGED || !resource.cursor) continue
+      const { id, installer } = resource.cursor
+      const key = `${installer}:${id}`
+      if (resolved?.has(key)) continue
+      const cell = await this.host.cell?.(id, installer)
+      if (!cell) {
+        throw new ProcessError(
+          ProcessErrno.NOTSUP,
+          "staged synthetic file cursor cell is unavailable",
+        )
+      }
+      resolved ??= new Map()
+      resolved.set(key, cell)
+    }
+    return resolved
   }
 
   private receiveSpawn(payload: OwnerSpawnLaunchPayload): void {

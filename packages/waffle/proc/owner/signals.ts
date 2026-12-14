@@ -23,14 +23,21 @@ import { installExecGeneration } from "./threads.js"
 import { readArbiter, ArbiterState } from "../directory/arbiter.js"
 import { failures } from "../start-errno.js"
 import {
+  CATCHABLE_SIGNALS_MASK,
   checkedSignalNumber,
+  claimedSignalPending,
   isCatchableSignal,
   isJobControlSignal,
+  processKillPending,
   requestSignal,
   resetImageSignalsWithStop,
   SIGNAL_PENDING,
+  SignalClaim,
+  signalMask,
+  snapshotForkSignals,
   terminateSignal,
   wakeParkWord,
+  type ForkSignalSnapshot,
   type SignalRequestResult,
   type SignalTransport,
   SignalAction,
@@ -42,6 +49,7 @@ import {
   addLogicalMember,
   removeLogicalMember,
   deliverLogicalJobControlSignal,
+  isLogicalProcessStopped,
   isOrphanedProcessGroupLive,
   requestLogicalStop,
 } from "./stop.js"
@@ -172,6 +180,56 @@ export function checkSignalCaller(image: OwnerImage): number[] {
  */
 export function checkImageCaller(image: OwnerImage): void {
   checkCallerAlive(image, currentCallerRow(image))
+}
+
+/**
+ * Signal claim for an owner image: only the leader's main image claims catchable signals;
+ * shared secondaries observe process-wide kills/stops only, and own-memory members take none.
+ */
+export function imageSignalClaim(
+  image: Pick<OwnerImage, "key" | "holder">,
+  row: Pick<DirectoryProcess, "pid" | "processIdentity">,
+): SignalClaim {
+  if (row.processIdentity.pid !== row.pid) return SignalClaim.MEMBER
+  return image.holder === image.key ? SignalClaim.MAIN : SignalClaim.PROCESS_WIDE
+}
+
+/**
+ * Whether `caller` is interrupted for a fork transition: always on job stop or process kill,
+ * and on catchable signals only when the caller claims them and has not deferred them.
+ */
+export function forkCallerInterrupted(
+  caller: Pick<OwnerImage, "key" | "holder" | "root">,
+  row: DirectoryProcess,
+  signalsDeferred = false,
+): boolean {
+  if (isLogicalProcessStopped(caller.root, row.pid)) return true
+  if (signalsDeferred) return processKillPending(row.signals)
+  return claimedSignalPending(imageSignalClaim(caller, row), row.signals)
+}
+
+function forkCallerMask(
+  caller: Pick<OwnerImage, "key" | "holder" | "signalMask">,
+  row: DirectoryProcess,
+): bigint {
+  if (caller.signalMask !== undefined) return caller.signalMask
+  if (caller.key !== caller.holder || row.processKind === "thread") return CATCHABLE_SIGNALS_MASK
+  return signalMask(row.signals.signalState)
+}
+
+/**
+ * Capture process dispositions, `SIGCHLD` flags, and the calling thread's logical signal mask
+ * at a fenced fork cut (preserving a shared secondary's own mask when it differs from main's).
+ */
+export function captureForkSignalSnapshot(
+  caller: Pick<OwnerImage, "key" | "holder" | "handle" | "signalMask">,
+): ForkSignalSnapshot {
+  const row = directoryState(caller.handle)
+  return snapshotForkSignals(
+    row.signals.signalState,
+    forkCallerMask(caller, row),
+    controlLoad(row.sigchldFlags),
+  )
 }
 
 function findLiveTarget(handle: DirectoryHandle, pid: number): DirectoryProcess {

@@ -1,4 +1,5 @@
 import type { FifoPipes } from "../../vfs/kernel/fifo.js"
+import type { KernelClock } from "../../vfs/kernel/kernel-clock.js"
 import { LaneKernel, type KernelLaneStep } from "../../proc/owner/kernel-lane.js"
 import { VfsEngine } from "../../vfs/engine.js"
 import type { EndpointHoldHooks } from "../../vfs/kernel/endpoint-holds.js"
@@ -26,6 +27,7 @@ export async function createKernelEnv(
     readonly fifoPipes?: FifoPipes
     readonly locks?: VfsLockManager
     readonly endpointHolds?: EndpointHoldHooks
+    readonly clock?: KernelClock
   } = {},
 ) {
   const engine = new VfsEngine(options)
@@ -35,6 +37,7 @@ export async function createKernelEnv(
     pinRegistry,
     endpointHolds: options.endpointHolds,
     fifoPipes: () => options.fifoPipes,
+    clock: options.clock,
   })
   const supervisor = new LaneSupervisor({ ownerEpoch: 1 })
   const dispatcher = new VfsKernelDispatcher(engine, supervisor, {

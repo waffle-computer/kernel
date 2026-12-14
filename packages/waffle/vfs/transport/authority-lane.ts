@@ -1,12 +1,15 @@
 import type { PendingStage, StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import type {
-  StageContextResult,
-  StageExpectedGrant,
-  StageFileAction,
-  StageGuestFdSpec,
-  StagePreopenSpec,
-  StageVfsEntry,
+import {
+  StageForkResourceKind,
+  type StageContextResult,
+  type StageExpectedGrant,
+  type StageFileAction,
+  type StageForkResource,
+  type StageForkSlot,
+  type StageGuestFdSpec,
+  type StagePreopenSpec,
+  type StageVfsEntry,
 } from "../kernel/process-table.js"
 import { forkExitModeFromWire, ForkExitMode } from "../kernel/fork-exit-mode.js"
 import { unpackTaskBinding, type TaskBinding } from "../kernel/task-binding.js"
@@ -32,7 +35,7 @@ import {
   WORD_WAIT_SEQ,
 } from "./lane-layout.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
+import { ENDPOINT_RESOURCE, PipeDirection } from "../../core/slot-kind.js"
 import { SyntheticKind } from "../../core/synthetic-names.js"
 import { syntheticFileCode, syntheticFileFromCode } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../kernel/stage-action-kind.js"
@@ -62,6 +65,31 @@ const StageReplyResourceTag = {
   /** A pipe end whose ring the child holds a reference of its own to. */
   ENDPOINT: 6,
 } as const
+
+const StageForkResourceTag = {
+  FILE: 0,
+  DIRECTORY: 1,
+  SOCKET: 2,
+  ENDPOINT: 3,
+  PIPE: 4,
+  TTY: 5,
+  NULL_DEVICE: 6,
+  SYNTHETIC_FILE: 7,
+  HOST_STREAM: 8,
+} as const
+
+const ForkSlotFlag = {
+  CLOEXEC: 1 << 0,
+  HAS_PREOPEN: 1 << 1,
+  SECONDARY_OR_CURSOR: 1 << 2,
+  TTY_VIA_CTTY: 1 << 3,
+} as const
+
+const FORK_SLOT_FLAGS_ALL =
+  ForkSlotFlag.CLOEXEC |
+  ForkSlotFlag.HAS_PREOPEN |
+  ForkSlotFlag.SECONDARY_OR_CURSOR |
+  ForkSlotFlag.TTY_VIA_CTTY
 
 /**
  * A `SPAWN_FDS` frame's fds, with their expected incarnations and child targets when carried, and
@@ -153,6 +181,7 @@ export type AuthorityRequest =
       readonly hasMachineId?: boolean
       readonly includeCwd?: boolean
       readonly expectedGrants?: readonly StageExpectedGrant[]
+      readonly forkSnapshot?: boolean
       /** The program the child runs; absent, it keeps its parent's. */
       readonly image?: ImageRecord
     }
@@ -798,12 +827,201 @@ function encodeStageContextReply(
   return cursor.offset
 }
 
-/** Decode `STAGE_CONTEXT` reply payload (`preopenFds` + final `vfsEntries` + optional `stagedCwd`). */
-export function decodeStageContextReply(payload: Uint8Array): {
+function forkSlotFlags(slot: StageForkSlot): number {
+  let flags = 0
+  if (slot.cloexec) flags |= ForkSlotFlag.CLOEXEC
+  if (slot.grant.preopen !== undefined) flags |= ForkSlotFlag.HAS_PREOPEN
+  const res = slot.resource
+  if (res.kind === StageForkResourceKind.PIPE && res.direction === PipeDirection.WRITE) {
+    flags |= ForkSlotFlag.SECONDARY_OR_CURSOR
+  } else if (res.kind === StageForkResourceKind.TTY) {
+    if (res.role === "slave") flags |= ForkSlotFlag.SECONDARY_OR_CURSOR
+    if (res.viaCtty) flags |= ForkSlotFlag.TTY_VIA_CTTY
+  } else if (res.kind === StageForkResourceKind.SYNTHETIC_FILE && res.cursor !== undefined) {
+    flags |= ForkSlotFlag.SECONDARY_OR_CURSOR
+  }
+  return flags
+}
+
+function writeStageForkResource(cursor: BinaryCursor, resource: StageForkResource): void {
+  switch (resource.kind) {
+    case StageForkResourceKind.FILE:
+      cursor.writeU8(StageForkResourceTag.FILE)
+      return
+    case StageForkResourceKind.DIRECTORY:
+      cursor.writeU8(StageForkResourceTag.DIRECTORY)
+      return
+    case StageForkResourceKind.SOCKET:
+      cursor.writeU8(StageForkResourceTag.SOCKET)
+      return
+    case StageForkResourceKind.ENDPOINT:
+      cursor.writeU8(StageForkResourceTag.ENDPOINT)
+      return
+    case StageForkResourceKind.PIPE:
+      cursor.writeU8(StageForkResourceTag.PIPE)
+      cursor.writeU32(resource.endpointId)
+      return
+    case StageForkResourceKind.TTY:
+      cursor.writeU8(StageForkResourceTag.TTY)
+      cursor.writeU32(resource.endpointId)
+      return
+    case StageForkResourceKind.NULL_DEVICE:
+      cursor.writeU8(StageForkResourceTag.NULL_DEVICE)
+      return
+    case StageForkResourceKind.SYNTHETIC_FILE:
+      cursor.writeU8(StageForkResourceTag.SYNTHETIC_FILE)
+      cursor.writeU8(syntheticFileCode(resource.file))
+      if (resource.cursor) {
+        cursor.writeI32(resource.cursor.installer)
+        cursor.writeString(resource.cursor.id)
+      }
+      return
+    case StageForkResourceKind.HOST_STREAM:
+      cursor.writeU8(StageForkResourceTag.HOST_STREAM)
+      cursor.writeU32(resource.unit)
+      return
+  }
+}
+
+function readStageForkResource(cursor: BinaryCursor, flags: number): StageForkResource {
+  const tag = cursor.readU8()
+  switch (tag) {
+    case StageForkResourceTag.FILE:
+      return { kind: StageForkResourceKind.FILE }
+    case StageForkResourceTag.DIRECTORY:
+      return { kind: StageForkResourceKind.DIRECTORY }
+    case StageForkResourceTag.SOCKET:
+      return { kind: StageForkResourceKind.SOCKET }
+    case StageForkResourceTag.ENDPOINT:
+      return { kind: StageForkResourceKind.ENDPOINT }
+    case StageForkResourceTag.PIPE:
+      return {
+        kind: StageForkResourceKind.PIPE,
+        endpointId: cursor.readU32(),
+        direction:
+          (flags & ForkSlotFlag.SECONDARY_OR_CURSOR) !== 0
+            ? PipeDirection.WRITE
+            : PipeDirection.READ,
+      }
+    case StageForkResourceTag.TTY:
+      return {
+        kind: StageForkResourceKind.TTY,
+        endpointId: cursor.readU32(),
+        role: (flags & ForkSlotFlag.SECONDARY_OR_CURSOR) !== 0 ? "slave" : "master",
+        ...((flags & ForkSlotFlag.TTY_VIA_CTTY) !== 0 ? { viaCtty: true as const } : {}),
+      }
+    case StageForkResourceTag.NULL_DEVICE:
+      return { kind: StageForkResourceKind.NULL_DEVICE }
+    case StageForkResourceTag.SYNTHETIC_FILE: {
+      const code = cursor.readU8()
+      const file = syntheticFileFromCode(code)
+      if (file === undefined) {
+        throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot synthetic file ${code}`)
+      }
+      if ((flags & ForkSlotFlag.SECONDARY_OR_CURSOR) === 0) {
+        return { kind: StageForkResourceKind.SYNTHETIC_FILE, file }
+      }
+      const installer = cursor.readI32()
+      const id = cursor.readString()
+      return { kind: StageForkResourceKind.SYNTHETIC_FILE, file, cursor: { id, installer } }
+    }
+    case StageForkResourceTag.HOST_STREAM:
+      return { kind: StageForkResourceKind.HOST_STREAM, unit: cursor.readU32() }
+    default:
+      throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot resource tag ${tag}`)
+  }
+}
+
+function encodeForkSnapshotReply(
+  forkSlots: readonly StageForkSlot[],
+  stagedCwd: string | undefined,
+  out: Uint8Array,
+): number {
+  if (forkSlots.length > 0xffff) {
+    throw new VfsErrnoError(Errno.E2BIG, "STAGE_CONTEXT fork snapshot exceeds wire bounds")
+  }
+  const cursor = new BinaryCursor(out)
+  cursor.writeU16(forkSlots.length)
+  for (let i = 0; i < forkSlots.length; i++) {
+    const slot = forkSlots[i]!
+    cursor.writeI32(slot.fd)
+    cursor.writeU32(slot.slotIncarnation)
+    cursor.writeU32(slot.description)
+    cursor.writeU8(forkSlotFlags(slot))
+    cursor.writeU32(slot.fdflags)
+    cursor.writeU64(slot.grant.base)
+    cursor.writeU64(slot.grant.inheriting)
+    if (slot.grant.preopen !== undefined) cursor.writeString(slot.grant.preopen)
+    writeStageForkResource(cursor, slot.resource)
+  }
+  const hasCwd = stagedCwd !== undefined
+  cursor.writeU8(hasCwd ? 1 : 0)
+  if (hasCwd) cursor.writeString(stagedCwd)
+  return cursor.offset
+}
+
+function decodeForkSnapshotReply(payload: Uint8Array): {
   readonly preopenFds: number[]
   readonly vfsEntries: StageVfsEntry[]
+  readonly forkSlots: StageForkSlot[]
   readonly stagedCwd?: string
 } {
+  if (payload.byteLength === 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Empty fork snapshot STAGE_CONTEXT reply")
+  }
+  const cursor = new BinaryCursor(payload)
+  const count = cursor.readU16()
+  const forkSlots: StageForkSlot[] = []
+  for (let i = 0; i < count; i++) {
+    const fd = cursor.readI32()
+    const slotIncarnation = cursor.readU32()
+    const description = cursor.readU32()
+    const flags = cursor.readU8()
+    if ((flags & ~FORK_SLOT_FLAGS_ALL) !== 0) {
+      throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot slot flags ${flags}`)
+    }
+    const fdflags = cursor.readU32()
+    const base = cursor.readU64()
+    const inheriting = cursor.readU64()
+    const preopen = (flags & ForkSlotFlag.HAS_PREOPEN) !== 0 ? cursor.readString() : undefined
+    const resource = readStageForkResource(cursor, flags)
+    forkSlots.push({
+      fd,
+      slotIncarnation,
+      description,
+      cloexec: (flags & ForkSlotFlag.CLOEXEC) !== 0,
+      grant: { base, inheriting, ...(preopen === undefined ? {} : { preopen }) },
+      resource,
+      fdflags,
+    })
+  }
+  const hasCwd = cursor.readU8()
+  if (hasCwd > 1) {
+    throw new VfsErrnoError(Errno.EINVAL, `Invalid fork snapshot reply cwd flag ${hasCwd}`)
+  }
+  const stagedCwd = hasCwd === 1 ? cursor.readString() : undefined
+  if (cursor.offset !== payload.byteLength) {
+    throw new VfsErrnoError(Errno.EINVAL, "Trailing bytes in fork snapshot STAGE_CONTEXT reply")
+  }
+  return {
+    preopenFds: [],
+    vfsEntries: [],
+    forkSlots,
+    ...(stagedCwd === undefined ? {} : { stagedCwd }),
+  }
+}
+
+/** Decode `STAGE_CONTEXT` reply payload (`preopenFds` + final `vfsEntries` + optional `stagedCwd`, or `forkSlots`). */
+export function decodeStageContextReply(
+  payload: Uint8Array,
+  forkSnapshot = false,
+): {
+  readonly preopenFds: number[]
+  readonly vfsEntries: StageVfsEntry[]
+  readonly forkSlots?: StageForkSlot[]
+  readonly stagedCwd?: string
+} {
+  if (forkSnapshot) return decodeForkSnapshotReply(payload)
   if (payload.byteLength === 0) return { preopenFds: [], vfsEntries: [] }
   const cursor = new BinaryCursor(payload)
   const preopenCount = cursor.readU16()
@@ -877,40 +1095,8 @@ async function serveAuthorityFrame(
       reply.set(cloned)
       return { res: BigInt(count), replyBytes: count * 4 }
     }
-    case AuthorityOpcode.STAGE_CONTEXT: {
-      const childContextKey = decodeContextKey(frame.arg1)
-      const sameTask = (frame.flags & StageContextFlagBit.SAME_TASK) !== 0
-      const dropCloexec = (frame.flags & StageContextFlagBit.DROP_CLOEXEC) !== 0
-      const hasMachineId = (frame.flags & StageContextFlagBit.HAS_MACHINE_ID) !== 0
-      const includeCwd = (frame.flags & StageContextFlagBit.INCLUDE_CWD) !== 0
-      const heldFds = (frame.flags & StageContextFlagBit.HELD_FDS) !== 0
-      const mayPend = (frame.flags & StageContextFlagBit.MAY_PEND) !== 0
-      if (mayPend && (sameTask || !dropCloexec))
-        throw new VfsErrnoError(Errno.EINVAL, "Only a new spawn may wait for a FIFO")
-      const { actions, preopens, sourceFds, guestFds, expectedGrants, endpointFds, image } =
-        decodeStageContextPayload(frame.payload, frame.flags)
-      const task = unpackTaskBinding(frame.arg2)
-      const staged = await serve({
-        type: "stageContext",
-        ...(mayPend ? { completions: stages } : {}),
-        parentContextKey: decodeContextKey(frame.arg0),
-        childContextKey,
-        ...(task ? { task } : {}),
-        sameTask,
-        dropCloexec,
-        actions,
-        preopens,
-        ...(sourceFds !== undefined ? { sourceFds } : {}),
-        ...(heldFds ? { heldFds: true } : {}),
-        ...(endpointFds !== undefined ? { endpointFds } : {}),
-        ...(guestFds !== undefined ? { guestFds } : {}),
-        ...(hasMachineId ? { hasMachineId: true } : {}),
-        includeCwd,
-        ...(expectedGrants !== undefined ? { expectedGrants } : {}),
-        ...(image === undefined ? {} : { image }),
-      })
-      return stageReply(serve, staged, childContextKey, replyPayload, mayPend ? stages : undefined)
-    }
+    case AuthorityOpcode.STAGE_CONTEXT:
+      return serveStageContextFrame(serve, frame, replyPayload, stages)
     case AuthorityOpcode.STAGED_READY:
       return () => writeReadyStages(stages, replyPayload)
     case AuthorityOpcode.COLLECT_STAGED: {
@@ -968,6 +1154,53 @@ async function serveAuthorityFrame(
   }
 }
 
+async function serveStageContextFrame(
+  serve: AuthorityServer,
+  frame: AuthorityFrame,
+  replyPayload: Uint8Array,
+  stages: StageCompletions,
+): Promise<AuthorityFrameResult> {
+  const childContextKey = decodeContextKey(frame.arg1)
+  const sameTask = (frame.flags & StageContextFlagBit.SAME_TASK) !== 0
+  const dropCloexec = (frame.flags & StageContextFlagBit.DROP_CLOEXEC) !== 0
+  const hasMachineId = (frame.flags & StageContextFlagBit.HAS_MACHINE_ID) !== 0
+  const includeCwd = (frame.flags & StageContextFlagBit.INCLUDE_CWD) !== 0
+  const heldFds = (frame.flags & StageContextFlagBit.HELD_FDS) !== 0
+  const mayPend = (frame.flags & StageContextFlagBit.MAY_PEND) !== 0
+  const forkSnapshot = (frame.flags & StageContextFlagBit.FORK_SNAPSHOT) !== 0
+  if (mayPend && (sameTask || !dropCloexec || forkSnapshot))
+    throw new VfsErrnoError(Errno.EINVAL, "Only a new spawn may wait for a FIFO")
+  if (
+    forkSnapshot &&
+    (sameTask || dropCloexec || heldFds || (frame.flags & STAGE_PAYLOAD_SECTIONS) !== 0)
+  )
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid fork snapshot STAGE_CONTEXT flags")
+  const { actions, preopens, sourceFds, guestFds, expectedGrants, endpointFds, image } =
+    decodeStageContextPayload(frame.payload, frame.flags)
+  const task = unpackTaskBinding(frame.arg2)
+  const staged = await serve({
+    type: "stageContext",
+    ...(mayPend ? { completions: stages } : {}),
+    parentContextKey: decodeContextKey(frame.arg0),
+    childContextKey,
+    ...(task ? { task } : {}),
+    sameTask,
+    dropCloexec,
+    actions,
+    preopens,
+    ...(sourceFds !== undefined ? { sourceFds } : {}),
+    ...(heldFds ? { heldFds: true } : {}),
+    ...(endpointFds !== undefined ? { endpointFds } : {}),
+    ...(guestFds !== undefined ? { guestFds } : {}),
+    ...(hasMachineId ? { hasMachineId: true } : {}),
+    includeCwd,
+    ...(expectedGrants !== undefined ? { expectedGrants } : {}),
+    ...(forkSnapshot ? { forkSnapshot: true } : {}),
+    ...(image === undefined ? {} : { image }),
+  })
+  return stageReply(serve, staged, childContextKey, replyPayload, mayPend ? stages : undefined)
+}
+
 function isStageResult(
   value: unknown,
   key: ContextKey,
@@ -985,6 +1218,7 @@ function isStageResult(
     Array.isArray(value.preopenFds) &&
     "vfsEntries" in value &&
     Array.isArray(value.vfsEntries) &&
+    (!("forkSlots" in value) || Array.isArray(value.forkSlots)) &&
     (!("stagedCwd" in value) || typeof value.stagedCwd === "string")
   )
 }
@@ -1004,6 +1238,10 @@ async function stageReply(
     if ("pending" in staged) {
       if (!stages) throw new VfsErrnoError(Errno.EIO, "Unexpected pending stage")
       return { res, replyBytes: 0, flags: ReplyFlagBit.STAGE_PENDING }
+    }
+    if (staged.forkSlots !== undefined) {
+      const replyBytes = encodeForkSnapshotReply(staged.forkSlots, staged.stagedCwd, payload)
+      return { res, replyBytes, flags: ReplyFlagBit.FORK_SNAPSHOT }
     }
     const replyBytes = encodeStageContextReply(
       staged.preopenFds,

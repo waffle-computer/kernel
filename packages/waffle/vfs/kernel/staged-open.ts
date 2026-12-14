@@ -29,11 +29,19 @@ import {
   type OpenOptions,
   DriverKind,
 } from "../types.js"
-import { CanonicalOfd, type LastRefDrop, type ProcessFdTable, OfdResourceKind } from "./ofd.js"
+import {
+  CanonicalOfd,
+  type LastRefDrop,
+  type ProcessFdEntry,
+  type ProcessFdTable,
+  OfdResourceKind,
+} from "./ofd.js"
+import type { SlotGrant } from "./grant.js"
+import type { DescriptionCellBinding } from "./endpoint-resource.js"
 import type { PinWordRegistry } from "./slot-table.js"
 import { socketKernelRightsToWasiMask, socketWasiRightsToKernelMask } from "./socket-rights.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
+import { DeviceEndpoint, ENDPOINT_RESOURCE, type PipeDirection } from "../../core/slot-kind.js"
 import {
   finalLinkErrno,
   refusesDirectoryOpen,
@@ -1123,4 +1131,143 @@ export function deleteKfdRightsFrom(
   for (const fd of Array.from(wasiRightsByKfd.keys())) {
     if (fd >= lowFd) wasiRightsByKfd.delete(fd)
   }
+}
+
+/** Resource kind reported for one committed slot in an authoritative fork snapshot. */
+export const StageForkResourceKind = objectFreeze({
+  FILE: NodeKinds.FILE,
+  DIRECTORY: NodeKinds.DIRECTORY,
+  SOCKET: NodeKinds.SOCKET,
+  ENDPOINT: ENDPOINT_RESOURCE,
+  PIPE: NodeKinds.PIPE,
+  TTY: "tty",
+  NULL_DEVICE: SyntheticKind.NULL_DEVICE,
+  SYNTHETIC_FILE: SyntheticKind.SYNTHETIC_FILE,
+  HOST_STREAM: "host-stream",
+} as const)
+
+/** Resource metadata for one committed slot in an authoritative fork snapshot. */
+export type StageForkResource =
+  | {
+      readonly kind:
+        | typeof StageForkResourceKind.FILE
+        | typeof StageForkResourceKind.DIRECTORY
+        | typeof StageForkResourceKind.SOCKET
+        | typeof StageForkResourceKind.ENDPOINT
+    }
+  | {
+      readonly kind: typeof StageForkResourceKind.PIPE
+      readonly endpointId: number
+      readonly direction: PipeDirection
+    }
+  | {
+      readonly kind: typeof StageForkResourceKind.TTY
+      readonly endpointId: number
+      readonly role: "master" | "slave"
+      readonly viaCtty?: true
+    }
+  | { readonly kind: typeof StageForkResourceKind.NULL_DEVICE }
+  | {
+      readonly kind: typeof StageForkResourceKind.SYNTHETIC_FILE
+      readonly file: SyntheticFileName
+      readonly cursor?: DescriptionCellBinding
+    }
+  | { readonly kind: typeof StageForkResourceKind.HOST_STREAM; readonly unit: number }
+
+/** Authoritative snapshot of one committed guest descriptor slot cloned by `STAGE_CONTEXT`. */
+export interface StageForkSlot {
+  readonly fd: number
+  readonly slotIncarnation: number
+  /** Dense 1-based description id shared by cloned slots backed by the same `CanonicalOfd`. */
+  readonly description: number
+  readonly cloexec: boolean
+  readonly grant: SlotGrant
+  readonly resource: StageForkResource
+  readonly fdflags: number
+}
+
+function forkSlotFdflags(entry: ProcessFdEntry): number {
+  let flags = entry.ofd.nonBlock ? FDFLAG_NONBLOCK : 0
+  if (entry.ofd.resource.kind !== OfdResourceKind.VFS || entry.ofd.resource.file.directory) {
+    return flags
+  }
+  if (entry.ofd.resource.file.append) flags |= FDFLAG_APPEND
+  if (entry.ofd.resource.file.syncOnWrite) flags |= FDFLAG_SYNC
+  return flags
+}
+
+function forkSlotResource(fds: ProcessFdTable, entry: ProcessFdEntry): StageForkResource {
+  const resource = entry.ofd.resource
+  if (resource.kind === OfdResourceKind.VFS) {
+    return {
+      kind: resource.file.directory ? StageForkResourceKind.DIRECTORY : StageForkResourceKind.FILE,
+    }
+  }
+  if (resource.kind === OfdResourceKind.SOCKET_END) {
+    return { kind: StageForkResourceKind.SOCKET }
+  }
+  if (resource.kind === OfdResourceKind.PIPE_END) {
+    if (fds.relaysBySlot(entry.ofd)) return { kind: StageForkResourceKind.ENDPOINT }
+    return {
+      kind: StageForkResourceKind.PIPE,
+      endpointId: resource.endpointId,
+      direction: resource.direction,
+    }
+  }
+  if (resource.kind === OfdResourceKind.TTY) {
+    return {
+      kind: StageForkResourceKind.TTY,
+      endpointId: resource.endpointId,
+      role: resource.role,
+      ...(resource.viaCtty ? { viaCtty: true } : {}),
+    }
+  }
+  if (resource.deviceKind === DeviceEndpoint.NULL) {
+    return { kind: StageForkResourceKind.NULL_DEVICE }
+  }
+  if (resource.deviceKind === DeviceEndpoint.SYNTHETIC_FILE) {
+    const file = syntheticFileFromCode(resource.unit)
+    if (file === undefined) {
+      throw new VfsErrnoError(Errno.EINVAL, `Unknown synthetic file unit ${resource.unit}`)
+    }
+    return {
+      kind: StageForkResourceKind.SYNTHETIC_FILE,
+      file,
+      ...(resource.cursor ? { cursor: resource.cursor } : {}),
+    }
+  }
+  if (resource.deviceKind === DeviceEndpoint.HOST_STREAM) {
+    return { kind: StageForkResourceKind.HOST_STREAM, unit: resource.unit }
+  }
+  throw new VfsErrnoError(Errno.ENOTSUP, `Fork cannot snapshot device kind ${resource.deviceKind}`)
+}
+
+/**
+ * Synchronously snapshot every committed guest descriptor slot in `fds` after cloning and hold
+ * inheritance, excluding runtime-band slots, provisional reservations, and per-call borrows.
+ */
+export function collectForkSnapshotEntries(fds: ProcessFdTable): StageForkSlot[] {
+  const entries = fds.listEntries()
+  const descriptions = new Map<bigint, number>()
+  let nextDescription = 1
+  const slots: StageForkSlot[] = []
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!
+    let description = descriptions.get(entry.ofd.id)
+    if (description === undefined) {
+      description = nextDescription++
+      descriptions.set(entry.ofd.id, description)
+    }
+    slots.push({
+      fd: entry.fd,
+      slotIncarnation: entry.slotIncarnation,
+      description,
+      cloexec: entry.cloexec,
+      grant: entry.grant,
+      resource: forkSlotResource(fds, entry),
+      fdflags: forkSlotFdflags(entry),
+    })
+  }
+  slots.sort((a, b) => a.fd - b.fd)
+  return slots
 }

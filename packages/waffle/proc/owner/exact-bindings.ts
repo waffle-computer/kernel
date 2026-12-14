@@ -335,6 +335,7 @@ export function exportExactSpawnBindings(
       rightsInheriting: entry.descriptor.rightsInheriting,
       ...(entry.descriptor.preopen === undefined ? {} : { preopen: entry.descriptor.preopen }),
       ...(entry.cloexec ? { cloexec: true } : {}),
+      ...(stage?.dropCloexec === false ? sourceSlot(entry.descriptor) : {}),
     })
   }
   return { bindings, resources }

@@ -34,10 +34,13 @@ import {
   RIGHT_SOCK_SHUTDOWN,
 } from "../../core/rights.js"
 import {
+  StageForkResourceKind,
   StageGuestFdFlag,
   type StageContextRequest,
   type StageContextResult,
   type StageFileAction,
+  type StageForkResource,
+  type StageForkSlot,
   type StageGuestFdSpec,
   type StageVfsEntry,
 } from "../../vfs/kernel/process-table.js"
@@ -55,7 +58,7 @@ import {
 } from "../../vfs/kernel/slot-table.js"
 import { socketKernelRightsToWasiMask } from "../../vfs/kernel/socket-rights.js"
 import type { OpenOptions } from "../../vfs/types.js"
-import { PipeDirection } from "../../core/slot-kind.js"
+import { PipeDirection, runtimeTerminalOf } from "../../core/slot-kind.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import type { WorkerDescriptorBinding } from "../worker-client.js"
 import {
@@ -80,6 +83,12 @@ export type ExactStageResource =
   | CommittedResource
   | { readonly kind: "deferred-pipe"; readonly end: WirePipe }
   | { readonly kind: "deferred-tty"; readonly endpointId: number; readonly viaCtty?: boolean }
+  | {
+      readonly kind: "deferred-tty-staged"
+      readonly endpointId: number
+      readonly viaCtty?: boolean
+      readonly fdflags: number
+    }
 
 /**
  * Map a kernel `FD_RIGHT_*` mask additively to its exact WASI rights mask so nonzero restricted
@@ -1015,6 +1024,293 @@ export function finalizeExactStage(
   const bindings: WorkerDescriptorBinding[] = []
   for (const [fd, slot] of table.entries()) {
     bindings.push(buildExactBinding(fd, slot, ctx))
+  }
+  bindings.sort((a, b) => a.fd - b.fd)
+  return { bindings, resources }
+}
+
+/** Optional kernel `(fd, incarnation) -> originalIndex` fallback when bindings omit `sourceSlot`. */
+export interface ForkKernelFallback {
+  readonly kernelFds: readonly number[]
+  readonly kernelIncarnations: readonly number[]
+  readonly kernelResources: readonly number[]
+}
+
+function slotMatchKey(fd: number, incarnation: number): string {
+  return `${fd}:${incarnation}`
+}
+
+function buildReserveSlotMap(
+  reserveBindings: readonly OwnerWireBinding[],
+  kernelFallback: ForkKernelFallback | undefined,
+): Map<string, number> {
+  const bySlot = new Map<string, number>()
+  for (let i = 0; i < reserveBindings.length; i++) {
+    const binding = reserveBindings[i]!
+    const source = binding.sourceSlot
+    if (source && source.incarnation > 0) {
+      bySlot.set(slotMatchKey(source.fd, source.incarnation), binding.reference)
+    }
+  }
+  if (!kernelFallback) return bySlot
+  for (let i = 0; i < kernelFallback.kernelFds.length; i++) {
+    const inc = kernelFallback.kernelIncarnations[i] ?? 0
+    if (inc <= 0) continue
+    const key = slotMatchKey(kernelFallback.kernelFds[i]!, inc)
+    if (!bySlot.has(key)) bySlot.set(key, kernelFallback.kernelResources[i]!)
+  }
+  return bySlot
+}
+
+function isCompatibleForkOriginal(
+  resource: StageForkResource,
+  original: ExactStageResource | undefined,
+): boolean {
+  if (!original) return false
+  switch (resource.kind) {
+    case StageForkResourceKind.DIRECTORY:
+      return original.kind === ResourceKind.VFS && original.resource === NodeKinds.DIRECTORY
+    case StageForkResourceKind.PIPE:
+      return (
+        (original.kind === "deferred-pipe" && original.end.mode === resource.direction) ||
+        (original.kind === NodeKinds.PIPE && original.reservation.mode === resource.direction)
+      )
+    case StageForkResourceKind.TTY:
+      return (
+        (original.kind === "deferred-tty" || original.kind === ResourceKind.TTY) &&
+        original.endpointId === resource.endpointId &&
+        Boolean(original.viaCtty) === Boolean(resource.viaCtty)
+      )
+    case StageForkResourceKind.SYNTHETIC_FILE:
+      return original.kind === ResourceKind.SYNTHETIC_FILE && original.file === resource.file
+    case StageForkResourceKind.HOST_STREAM:
+      return original.kind === ResourceKind.PLAIN || original.kind === ResourceKind.PLAIN_ATTACHED
+    case StageForkResourceKind.FILE:
+    case StageForkResourceKind.SOCKET:
+    case StageForkResourceKind.ENDPOINT:
+    case StageForkResourceKind.NULL_DEVICE:
+      return false
+  }
+}
+
+interface ForkSnapshotMatch {
+  readonly matchedByDesc: Map<number, number>
+  readonly matchedDirSlotByFd: Map<number, number>
+}
+
+function matchForkSnapshotOriginals(
+  forkSlots: readonly StageForkSlot[],
+  bySlot: ReadonlyMap<string, number>,
+  originalResources: readonly ExactStageResource[],
+): ForkSnapshotMatch {
+  const matchedByDesc = new Map<number, number>()
+  const matchedDirSlotByFd = new Map<number, number>()
+  const claimedOriginals = new Set<number>()
+  for (let i = 0; i < forkSlots.length; i++) {
+    const slot = forkSlots[i]!
+    if (slot.slotIncarnation <= 0) continue
+    const origIdx = bySlot.get(slotMatchKey(slot.fd, slot.slotIncarnation))
+    if (origIdx === undefined) continue
+    const original = originalResources[origIdx]
+    if (!isCompatibleForkOriginal(slot.resource, original)) continue
+    if (!matchedByDesc.has(slot.description) && !claimedOriginals.has(origIdx)) {
+      matchedByDesc.set(slot.description, origIdx)
+      claimedOriginals.add(origIdx)
+    }
+    if (
+      slot.resource.kind === StageForkResourceKind.DIRECTORY &&
+      original?.kind === ResourceKind.VFS &&
+      original.kernelFd === slot.fd
+    ) {
+      matchedDirSlotByFd.set(slot.fd, origIdx)
+    }
+  }
+  return { matchedByDesc, matchedDirSlotByFd }
+}
+
+interface ForkFinalizeContext {
+  readonly originalResources: readonly ExactStageResource[]
+  readonly resources: ExactStageResource[]
+  readonly matchedByDesc: ReadonlyMap<number, number>
+  readonly matchedDirSlotByFd: ReadonlyMap<number, number>
+  readonly refByDesc: Map<number, number>
+  readonly rootMachineId: string | undefined
+}
+
+function resolveForkStreamReference(slot: StageForkSlot, ctx: ForkFinalizeContext): number {
+  const existing = ctx.refByDesc.get(slot.description)
+  if (existing !== undefined) return existing
+  const reference = materializeForkStream(slot, ctx)
+  ctx.refByDesc.set(slot.description, reference)
+  return reference
+}
+
+function materializeForkStream(slot: StageForkSlot, ctx: ForkFinalizeContext): number {
+  const { resource } = slot
+  const matched = ctx.matchedByDesc.get(slot.description)
+  if (resource.kind === StageForkResourceKind.PIPE) {
+    if (matched === undefined) {
+      throw new ProcessError(ProcessErrno.NOTSUP, "fork cannot inherit unattached pipe end")
+    }
+    ctx.resources[matched] = ctx.originalResources[matched]!
+    return matched
+  }
+  if (resource.kind === StageForkResourceKind.TTY) {
+    if (matched !== undefined) {
+      ctx.resources[matched] = ctx.originalResources[matched]!
+      return matched
+    }
+    const index = ctx.resources.length
+    ctx.resources.push({
+      kind: "deferred-tty-staged",
+      endpointId: resource.endpointId,
+      ...(resource.viaCtty ? { viaCtty: true } : {}),
+      fdflags: slot.fdflags,
+    })
+    return index
+  }
+  if (resource.kind === StageForkResourceKind.NULL_DEVICE) {
+    const index = ctx.resources.length
+    ctx.resources.push({ kind: ResourceKind.NULL_DEVICE_STAGED, fdflags: slot.fdflags })
+    return index
+  }
+  if (resource.kind === StageForkResourceKind.SYNTHETIC_FILE) {
+    if (matched !== undefined) {
+      const orig = ctx.originalResources[matched] as Extract<
+        CommittedResource,
+        { readonly kind: typeof ResourceKind.SYNTHETIC_FILE }
+      >
+      ctx.resources[matched] = { ...orig, fdflags: slot.fdflags }
+      return matched
+    }
+    if (!resource.cursor) {
+      throw new ProcessError(
+        ProcessErrno.NOTSUP,
+        "fork cannot inherit synthetic file without shared cursor",
+      )
+    }
+    const text = syntheticFileText(resource.file, ctx.rootMachineId)
+    if (text === undefined) {
+      throw new ProcessError(ProcessErrno.NOTSUP, `root does not serve /etc/${resource.file}`)
+    }
+    const index = ctx.resources.length
+    ctx.resources.push({
+      kind: ResourceKind.SYNTHETIC_FILE_STAGED,
+      file: resource.file,
+      text,
+      fdflags: slot.fdflags,
+      cursor: resource.cursor,
+    })
+    return index
+  }
+  if (matched !== undefined) {
+    ctx.resources[matched] = ctx.originalResources[matched]!
+    return matched
+  }
+  if (resource.kind === StageForkResourceKind.HOST_STREAM) {
+    const terminal = runtimeTerminalOf(resource.unit)
+    if (terminal) {
+      const index = ctx.resources.length
+      ctx.resources.push({
+        kind: ResourceKind.RUNTIME_TERMINAL_STAGED,
+        target: terminal.target,
+        ...(terminal.pipe ? { pipe: true as const } : {}),
+      })
+      return index
+    }
+  }
+  throw new ProcessError(ProcessErrno.NOTSUP, "fork cannot inherit opaque host stream")
+}
+
+function resolveForkSlotReference(slot: StageForkSlot, ctx: ForkFinalizeContext): number {
+  const { resource } = slot
+  if (resource.kind === StageForkResourceKind.FILE) {
+    const index = ctx.resources.length
+    ctx.resources.push({
+      kind: ResourceKind.VFS_STAGED,
+      resource: NodeKinds.FILE,
+      kernelFd: slot.fd,
+      fdflags: slot.fdflags,
+    })
+    return index
+  }
+  if (resource.kind === StageForkResourceKind.DIRECTORY) {
+    const dirOrig = ctx.matchedDirSlotByFd.get(slot.fd)
+    if (dirOrig !== undefined && ctx.resources[dirOrig]!.kind === ResourceKind.DROPPED) {
+      ctx.resources[dirOrig] = ctx.originalResources[dirOrig]!
+      return dirOrig
+    }
+    const descOrig = ctx.matchedByDesc.get(slot.description)
+    const index = ctx.resources.length
+    ctx.resources.push({
+      kind: ResourceKind.VFS_STAGED,
+      resource: NodeKinds.DIRECTORY,
+      kernelFd: slot.fd,
+      ...(descOrig !== undefined ? { ofdFrom: descOrig } : {}),
+    })
+    return index
+  }
+  if (
+    resource.kind === StageForkResourceKind.SOCKET ||
+    resource.kind === StageForkResourceKind.ENDPOINT
+  ) {
+    const index = ctx.resources.length
+    ctx.resources.push({
+      kind: ResourceKind.VFS_STAGED,
+      resource: resource.kind,
+      kernelFd: slot.fd,
+    })
+    return index
+  }
+  return resolveForkStreamReference(slot, ctx)
+}
+
+/**
+ * Build child bindings directly from an authoritative `STAGE_CONTEXT` fork snapshot: discard
+ * stale reserve-time exports while keeping `DROPPED` attachment accounting intact, match
+ * surviving host attachments by `(fd, slotIncarnation)` and shared description without stripping
+ * `CLOEXEC` or compacting preopens, and refuse unrepresentable transfers cleanly.
+ */
+export function finalizeForkSnapshot(
+  reserveBindings: readonly OwnerWireBinding[],
+  originalResources: readonly ExactStageResource[],
+  staged: StageContextResult | undefined,
+  rootMachineId?: string,
+  kernelFallback?: ForkKernelFallback,
+): ExactStageFinalized {
+  const forkSlots = staged?.forkSlots
+  if (forkSlots === undefined) {
+    throw new ProcessError(EIO, "missing authoritative fork snapshot slots in kernel result")
+  }
+  const bySlot = buildReserveSlotMap(reserveBindings, kernelFallback)
+  const { matchedByDesc, matchedDirSlotByFd } = matchForkSnapshotOriginals(
+    forkSlots,
+    bySlot,
+    originalResources,
+  )
+  const resources: ExactStageResource[] = Array.from(originalResources, () => ({
+    kind: ResourceKind.DROPPED,
+  }))
+  const ctx: ForkFinalizeContext = {
+    originalResources,
+    resources,
+    matchedByDesc,
+    matchedDirSlotByFd,
+    refByDesc: new Map(),
+    rootMachineId,
+  }
+  const bindings: WorkerDescriptorBinding[] = []
+  for (let i = 0; i < forkSlots.length; i++) {
+    const slot = forkSlots[i]!
+    const reference = resolveForkSlotReference(slot, ctx)
+    bindings.push({
+      fd: slot.fd,
+      reference,
+      ...(slot.cloexec ? { cloexec: true } : {}),
+      rightsBase: slot.grant.base,
+      rightsInheriting: slot.grant.inheriting,
+      ...(slot.grant.preopen === undefined ? {} : { preopen: slot.grant.preopen }),
+    })
   }
   bindings.sort((a, b) => a.fd - b.fd)
   return { bindings, resources }

@@ -22,5 +22,7 @@ export const ResourceKind = objectFreeze({
   VFS_STAGED: "vfs-staged",
   NULL_DEVICE_STAGED: "null-device-staged",
   SYNTHETIC_FILE_STAGED: "synthetic-file-staged",
+  TTY_STAGED: "tty-staged",
+  RUNTIME_TERMINAL_STAGED: "runtime-terminal-staged",
   DROPPED: "dropped",
 })
