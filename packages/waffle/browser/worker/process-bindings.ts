@@ -497,10 +497,13 @@ export function detachTerminalListeners(
  * `proc_exit` selects its exit code before descriptors, locks and watches go; the outcome is
  * published once the Worker finishes and drains its output. A collected row has nothing to order.
  */
-export function selectRowExit(state: RuntimeWorkerState): (code: number) => void {
+export function selectRowExit(
+  state: RuntimeWorkerState,
+  onClaim?: () => void,
+): (code: number) => void {
   return (code) => {
     try {
-      selectOutcome(state.signals.outcome, { kind: ProcessExitKind.EXITED, code })
+      selectOutcome(state.signals.outcome, { kind: ProcessExitKind.EXITED, code }, onClaim)
     } catch (error) {
       if (!isCollectedProcess(error)) throw error
     }
@@ -508,6 +511,7 @@ export function selectRowExit(state: RuntimeWorkerState): (code: number) => void
 }
 
 export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
+  readonly onClaim: () => void
   readonly req: R
   readonly env: Record<string, string>
   readonly fs: FilesystemClient
@@ -558,7 +562,9 @@ export function createWorkerWasi<R extends RuntimeWorkerRequest>(options: {
       options.post(OutputStream.STDERR, data)
     },
     sleep: (ms) => parkWorkerSleep(ms, options.sleepCell, options.perfNow, checkActive),
-    ...(options.runtimeState ? { exiting: selectRowExit(options.runtimeState) } : {}),
+    ...(options.runtimeState
+      ? { exiting: selectRowExit(options.runtimeState, options.onClaim) }
+      : {}),
     threaded: isThreadedWorkerRequest(req),
     checkActive,
     checkFatal: options.checkFatal,

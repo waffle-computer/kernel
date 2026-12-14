@@ -154,6 +154,7 @@ export interface ThreadImageRecord {
   readonly claim: Int32Array<SharedArrayBuffer>
   socketLane?: SocketLaneHold
   sibling?: FilesystemConnection
+  wakeSignalWait?: () => void
   ownerImage?: number
   output?: TerminalOutputReader
   posted: boolean

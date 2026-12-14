@@ -136,6 +136,13 @@ export interface RuntimeWorkerRequest {
 }
 
 export type SleepMode = "atomics" | "busy-wait"
+interface WorkerCompletion {
+  /** For threaded images, whether this Worker selected the process outcome. */
+  claimed?: boolean
+  code: number
+  sleep?: SleepMode
+  cleanupErrors?: string[]
+}
 export type RuntimeWorkerMessage =
   | {
       type: typeof WorkerMessageType.PAUSE_FORK
@@ -159,31 +166,20 @@ export type RuntimeWorkerMessage =
   | { type: OutputStream; data: Uint8Array }
   /** The page drained terminalOutput and waits for this before reading it again. */
   | { type: typeof WorkerMessageType.TERMINAL_OUTPUT }
-  | {
-      type: typeof WorkerMessageType.EXIT
-      code: number
-      signal?: number
-      sleep?: SleepMode
-      cleanupErrors?: string[]
-    }
-  | {
+  | (WorkerCompletion & { type: typeof WorkerMessageType.EXIT; signal?: number })
+  | (WorkerCompletion & {
       type: typeof WorkerMessageType.ERROR
-      code: number
       errno?: StartFailure
       message: string
       diagnostic: string
-      sleep?: SleepMode
-      cleanupErrors?: string[]
-    }
+    })
   /** Owned-resource release failed: diagnostic only, never a quiescence acknowledgement. */
-  | {
+  | (WorkerCompletion & {
       type: typeof WorkerMessageType.CLEANUP_ERROR
-      code: number
       signal?: number
       message: string
       cleanupErrors: string[]
-      sleep?: SleepMode
-    }
+    })
   | { type: typeof WorkerMessageType.OBSERVATION_ERROR; message: string; cleanupErrors: string[] }
   | { type: typeof WorkerMessageType.DEFAULT_SIGNAL; signal: number }
   /** A secondary thread image ran its start section and waits for the owner to let it enter. */

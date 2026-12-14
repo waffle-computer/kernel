@@ -78,7 +78,7 @@ export interface ThreadLaunchHost {
   enrollOperations(main: RuntimeChild, tid: number): GuestOperationBinding | undefined
   /** A runtime-proc message one of `main`'s thread images sent for its process. */
   processMessage(main: RuntimeChild, record: ThreadImageRecord, data: WorkerProcessMessage): void
-  /** A thread image claimed its process's exit or failure (`EXIT`, `ERROR`, `CLEANUP_ERROR`). */
+  /** A thread image reported its process's exit or failure (`EXIT`, `ERROR`, `CLEANUP_ERROR`). */
   processEnded(main: RuntimeChild, data: ThreadProcessEnd): void
   /** A thread image's Worker failed outside guest code: its process fails. */
   processFailed(main: RuntimeChild, error: unknown): void
@@ -536,8 +536,15 @@ function threadAttachment(
   switch (name) {
     case AttachmentName.PARK:
       return parkAttachment(record.threadPark, (view) => host.registerPark(pid, view), true)
-    case AttachmentName.WAIT:
-      return waitAttachment(record.threadPark.sab, () => main.sharedGuest?.memory?.buffer, report)
+    case AttachmentName.WAIT: {
+      const wait = waitAttachment(
+        record.threadPark.sab,
+        () => main.sharedGuest?.memory?.buffer,
+        report,
+      )
+      record.wakeSignalWait = wait.wakeSignal
+      return wait
+    }
     case AttachmentName.SOCKET:
       return socketAttachment(host.socketLanes, () => {
         record.socketLane = host.socketLanes.prepare(

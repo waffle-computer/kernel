@@ -499,12 +499,17 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       throw error
     }
   }
+  // proc_exit can win the arbiter before claimOutcome publishes the selection.
+  let claimed = false
+  const onClaim = () => {
+    claimed = true
+  }
   const claim = (result: Pick<ProcessExit, "kind" | "code">, diagnostic?: string): ProcessExit => {
     const selected = observedOutcome()
     if (selected) return selected
     try {
       if (outcome) {
-        localOutcome = claimOutcome(outcome, result, undefined, diagnostic)
+        localOutcome = claimOutcome(outcome, result, onClaim, diagnostic)
         if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
         return localOutcome
       }
@@ -635,7 +640,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     return {
       settled,
       observationFailure,
-      runtimeDiagnostic,
+      runtimeDiagnostic: runtimeDiagnostic && (!threaded || claimed),
       winner,
       ownCode,
       ownSignal,
@@ -713,6 +718,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       winner ??= claim(ownResult)
       postToHost({
         type: WorkerMessageType.CLEANUP_ERROR,
+        ...(threaded ? { claimed } : {}),
         code: winner ? waitStatus(winner) : 126,
         signal: winner?.kind === ProcessExitKind.SIGNALED ? winner.code : undefined,
         message: cleanupErrors.join("\n"),
@@ -730,7 +736,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     postToHost(
       workerCompletionMessage(result, completed, {
         legacy: executor.complete !== undefined,
-        settled: settled !== null,
+        settled: settled !== null || (threaded && !claimed),
+        claimed: threaded ? claimed : undefined,
         runtime: req.runtimeProcess !== undefined,
         startupFailure,
         replacementFailure,
@@ -1241,6 +1248,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         signalDispatcher,
       })
       wasi = createWorkerWasi({
+        onClaim,
         signalClaim,
         req,
         env,
