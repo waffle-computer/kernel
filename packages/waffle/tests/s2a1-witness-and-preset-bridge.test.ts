@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test"
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
+import { afterEach, expect, test } from "bun:test"
 import { AttachmentJoins } from "../browser/process-broker/spawn-attachments.js"
 import { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
 import { DescriptorTable } from "../core/descriptors.js"
@@ -32,7 +33,7 @@ import { PipeController, type PipeReservation } from "../proc/pipes.js"
 import { PipePublicationRegistry } from "../proc/pipe/registry.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
+import type { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessTable } from "../proc/table.js"
 import { TtyController } from "../proc/tty/controller.js"
 import { createLogicalStopStore } from "../proc/owner/stop.js"
@@ -406,6 +407,11 @@ test("Gate 4: directory-preset observation allocates 0 B SAB, refuses cross-Work
   ch.port2.close()
 })
 
+const owners: (() => void)[] = []
+afterEach(() => {
+  for (const close of owners.splice(0)) close()
+})
+
 function createPresetBrokerFixture(
   capacity: number,
   launchOrError: string | ((context: ProcessContext) => { terminate(): void }),
@@ -415,7 +421,7 @@ function createPresetBrokerFixture(
   const rootState = workerProcessState(root)
   const registry = new ExecutableRegistry()
   const table = new ProcessTable(identities)
-  const supervisor = new ProcessSupervisor({
+  const { supervisor, attachRoot } = createWiredSupervisor({
     table,
     registry,
     launch(context) {
@@ -442,6 +448,7 @@ function createPresetBrokerFixture(
     },
   })
   broker.adoptRoot(root)
+  owners.push(attachRoot(root, broker).dispose)
   return { identities, root, rootState, registry, table, supervisor, broker }
 }
 
@@ -1560,7 +1567,7 @@ for (const scenario of [
     const retireEntered = Promise.withResolvers<void>()
     const launched: ProcessContext[] = []
     const table = new ProcessTable(identities)
-    const supervisor = new ProcessSupervisor({
+    const { supervisor, attachRoot } = createWiredSupervisor({
       table,
       registry,
       retire:
@@ -1596,6 +1603,7 @@ for (const scenario of [
       },
     })
     broker.adoptRoot(root)
+    owners.push(attachRoot(root, broker).dispose)
 
     const childPid = identities.pid()
     const childJob = identities.job()

@@ -3,12 +3,10 @@ import { afterEach, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { createTestVfsIdentity as createFilesystemIdentity } from "./vfs-test-fs.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { checkedProcessCwd, ProcessErrno, type SpawnRequest } from "../proc/types.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { noDescriptors as codec } from "./owner-page-helpers.js"
-import { createOwnerHarness } from "./owner-harness.js"
 import { revokeVfsIdentity as revokeFilesystem } from "../vfs/runtime-bridge.js"
 import {
   createWorkerProcessTransport,
@@ -19,7 +17,7 @@ import {
 import { noRootRecord } from "./fixtures/unused-process-filesystem.js"
 import { SignalClaim } from "../proc/signals.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
-import { ownedSupervisor } from "./support/owned-supervisor.js"
+import { createWiredSupervisor, ownedSupervisor } from "./support/owned-supervisor.js"
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -29,11 +27,14 @@ const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 
 function fixture(cwd = "/tmp/spec") {
   const registry = new ExecutableRegistry()
   registry.register("fixture", { module, adapter: "fixture" })
-  const supervisor = new ProcessSupervisor({ registry, launch: () => ({ terminate() {} }) })
+  const { supervisor, attachRoot } = createWiredSupervisor({
+    registry,
+    launch: () => ({ terminate() {} }),
+  })
   cleanups.push(() => supervisor.dispose())
   const options = { cwd }
   const pid = supervisor.createRoot(options)
-  return { supervisor, options, pid }
+  return { supervisor, attachRoot, options, pid }
 }
 function request(cwd: string): SpawnRequest {
   return { executable: "fixture", argv: [], env: { PWD: "/different" }, cwd, job: 0, fds: [] }
@@ -80,7 +81,7 @@ test("shared worker root and spawned child retain their own cwd through broker a
   const broker = new WorkerProcessBroker({ supervisor: async () => f.supervisor, codec })
   broker.adoptRoot(transport)
   cleanups.push(() => broker.dispose())
-  const owner = createOwnerHarness({ broker, root: transport })
+  const owner = f.attachRoot(transport, broker)
   cleanups.push(() => owner.dispose())
   const client = new WorkerProcessClient({
     signalClaim: SignalClaim.MAIN,

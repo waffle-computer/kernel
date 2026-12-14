@@ -1,3 +1,4 @@
+import { createWiredSupervisor, isolatedRealm } from "./support/owned-supervisor.js"
 import { expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { reserveDirectoryProcess } from "../proc/directory.js"
@@ -11,9 +12,10 @@ import { TestVfs as MemFS } from "./vfs-test-fs.js"
 import { isolatedProcess } from "./fixtures/isolated-process.js"
 
 const isolated = await isolatedProcess()
+const realm = isolatedRealm(isolated)
 const Atomics = isolated.atomics
+const { controlLoad } = isolated.load<typeof import("../proc/control.js")>("control")
 const { ExecutableRegistry } = isolated.load<typeof import("../proc/registry.js")>("registry")
-const { ProcessSupervisor } = isolated.load<typeof import("../proc/supervisor.js")>("supervisor")
 const { WorkerProcessBroker } =
   isolated.load<typeof import("../proc/worker-broker.js")>("worker-broker")
 const { WorkerProcessClient, createWorkerProcessTransport, workerProcessState } =
@@ -155,20 +157,23 @@ function createFixture(options: FixtureOptions = {}) {
   const successorReady = gate()
   let launchedGenerations = 0
   let stopFence: { entered: ReturnType<typeof gate>; release: ReturnType<typeof gate> } | undefined
-  const supervisor = new ProcessSupervisor({
-    registry,
-    stopImage: async () => {
-      if (!stopFence) return
-      stopFence.entered.resolve()
-      await stopFence.release.promise
+  const { supervisor, attachRoot } = createWiredSupervisor(
+    {
+      registry,
+      stopImage: async () => {
+        if (!stopFence) return
+        stopFence.entered.resolve()
+        await stopFence.release.promise
+      },
+      launch(ctx) {
+        launchedGenerations++
+        ctx.started()
+        if (ctx.generation === 2) successorReady.resolve()
+        return { terminate() {} }
+      },
     },
-    launch(ctx) {
-      launchedGenerations++
-      ctx.started()
-      if (ctx.generation === 2) successorReady.resolve()
-      return { terminate() {} }
-    },
-  })
+    realm,
+  )
   const transport = createWorkerProcessTransport()
   const state = workerProcessState(transport)
   supervisor.createRoot({
@@ -198,6 +203,7 @@ function createFixture(options: FixtureOptions = {}) {
       : { filesystemContextKey: () => options.filesystemContextKey }),
   })
   broker.adoptRoot(transport)
+  const owner = attachRoot(transport, broker)
   const client = new WorkerProcessClient({
     transport,
     descriptors,
@@ -281,6 +287,7 @@ function createFixture(options: FixtureOptions = {}) {
       Promise.all(messages.splice(0).map((message) => broker.handle(message, client.pid))),
     close() {
       lookupGate?.resolve()
+      owner.dispose()
       broker.dispose()
       supervisor.dispose()
       descriptors.dispose()
@@ -643,6 +650,10 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     await f.broker.handle(execMsg, childPid)
     const execWords = new Int32Array(execCompletion)
     await stopFence.entered
+    const row = workerProcessState(childTransport)
+    expect(controlLoad(row.imageAdmission)).toBe(-1)
+    expect(controlLoad(row.execCommitted)).toBe(0)
+    expect(f.launchedGenerations()).toBe(1)
     expect(Atomics.load(execWords, 0)).toBe(0)
     // Before stopImage releases (and before install()'s revoke runs), both the direct supervisor
     // query and every uncancelled transport ticket must already settle to -ESRCH (never -EIO).
@@ -653,6 +664,8 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
     }
     stopFence.release()
     await f.successorReady
+    expect(controlLoad(row.imageAdmission)).toBe(2)
+    expect(f.launchedGenerations()).toBe(2)
     expect(Atomics.load(execWords, 0)).toBe(0)
     expect(Atomics.load(childClient.wake, 0)).toBeGreaterThan(wakeBeforeReplace)
     for (let i = 2; i < oldCount; i++) {

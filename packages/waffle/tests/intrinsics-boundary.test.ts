@@ -1,9 +1,9 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { describe, expect, test } from "bun:test"
 import { resolve } from "node:path"
 import { runInNewContext } from "node:vm"
 import { Int32Array as UnlistedView } from "./fixtures/intrinsics.ts"
 import { ExecutableRegistry } from "../proc/registry.ts"
-import { ProcessSupervisor } from "../proc/supervisor.ts"
 import { decodeOwnerRequest } from "../proc/owner/request-codec.ts"
 import type * as Intrinsics from "../proc/intrinsics.ts"
 import { afterNativePromise } from "../proc/intrinsics/host.ts"
@@ -887,12 +887,12 @@ test("page-side process validation accepts cross-realm shared signal words and w
   ) as unknown as Int32Array
 
   const registry = new ExecutableRegistry()
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     registry,
     launch() {
       throw new Error("unused")
     },
-  })
+  }).supervisor
   try {
     const pid = supervisor.createRoot({
       interrupt: foreignSab,

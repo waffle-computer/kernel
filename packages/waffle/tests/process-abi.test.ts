@@ -17,8 +17,12 @@ import { TestVfs, createTestVfsConnection } from "./vfs-test-fs.js"
 import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { ProcessABI, ProcessSignalExit, type ProcessABIOptions } from "../proc/abi.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
-import { ownedSupervisor, threadedOwnedSupervisor } from "./support/owned-supervisor.js"
+import type { ProcessSupervisor } from "../proc/supervisor.js"
+import {
+  createWiredSupervisor,
+  ownedSupervisor,
+  threadedOwnedSupervisor,
+} from "./support/owned-supervisor.js"
 import { ProcessTable, type ProcessRecord } from "../proc/table.js"
 import {
   ProcessErrno,
@@ -47,13 +51,13 @@ afterEach(() => {
 function fixture(overrides: Partial<ProcessABIOptions> = {}, table?: ProcessTable) {
   const fs = new TestVfs(),
     descriptors = new DescriptorTable()
-  const supervisor = new ProcessSupervisor({
+  const supervisor = createWiredSupervisor({
     ...(table ? { table } : {}),
     registry: new ExecutableRegistry(),
     launch() {
       throw new Error("not launched by synchronous tests")
     },
-  })
+  }).supervisor
   const pid = supervisor.createRoot({ descriptors })
   cleanups.push(() => {
     fs.close()

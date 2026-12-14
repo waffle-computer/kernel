@@ -8,7 +8,13 @@ const processRoot = fileURLToPath(new URL("../../proc/", import.meta.url))
 const controlCells = resolve(processRoot, "../core/control/cells.ts")
 const require = createRequire(import.meta.url)
 /** Nested modules a test takes from the isolated graph, so their instances match it. */
-const nestedModules = ["owner/host-spawn.ts", "owner/threads.ts", "../core/control/cells.ts"]
+const nestedModules = [
+  "owner/host-spawn.ts",
+  "owner/service.ts",
+  "directory/arbiter.ts",
+  "owner/threads.ts",
+  "../core/control/cells.ts",
+]
 const modules = readdirSync(processRoot)
   .filter((name) => name.endsWith(".ts") && name !== "intrinsics.ts")
   .concat(nestedModules)

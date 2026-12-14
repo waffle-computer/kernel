@@ -21,7 +21,6 @@ import {
   signalMask,
   SignalClaim,
 } from "../proc/signals.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessTable } from "../proc/table.js"
 import {
   ProcessErrno,
@@ -39,9 +38,12 @@ import {
   type WorkerProcessMessage,
   type WorkerProcessTransport,
 } from "../proc/worker-client.js"
-import { createOwnerHarness } from "./owner-harness.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
-import { adoptDirectoryChild, threadedOwnedSupervisor } from "./support/owned-supervisor.js"
+import {
+  createWiredSupervisor,
+  adoptDirectoryChild,
+  threadedOwnedSupervisor,
+} from "./support/owned-supervisor.js"
 
 const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
 const cleanups: (() => void)[] = []
@@ -75,7 +77,7 @@ function fixture(capacity = 16, barrier?: (step: OwnerSpawnStep) => Promise<void
   const registry = new ExecutableRegistry()
   registry.register("fixture", { module, adapter: "fixture" })
   const contexts: ProcessContext[] = []
-  const supervisor = new ProcessSupervisor({
+  const { supervisor, attachRoot } = createWiredSupervisor({
     table: new ProcessTable(identities),
     registry,
     launch(context) {
@@ -94,11 +96,7 @@ function fixture(capacity = 16, barrier?: (step: OwnerSpawnStep) => Promise<void
     codec,
   })
   broker.adoptRoot(root)
-  const owner = createOwnerHarness({
-    broker,
-    root,
-    ...(barrier ? { barrier } : {}),
-  })
+  const owner = attachRoot(root, broker, { barrier })
   const messages: WorkerProcessMessage[] = []
   function client(
     transport: WorkerProcessTransport,

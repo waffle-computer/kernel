@@ -8,7 +8,7 @@ import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { ProcessTable } from "../proc/table.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor, type SupervisorOptions } from "../proc/supervisor.js"
+import type { SupervisorOptions } from "../proc/supervisor.js"
 import {
   controlCas,
   controlLoad,
@@ -63,11 +63,15 @@ import {
   createFilesystemDescriptorCodec,
   isFilesystemKernelFdToken,
 } from "../proc/filesystem-codec.js"
-import { createOwnerHarness, type OwnerHarnessOptions } from "./owner-harness.js"
+import { type OwnerHarnessOptions } from "./owner-harness.js"
 import { inProcessOwner, spawnFromRoot, spawnableFilesystem } from "./owner-page-helpers.js"
 import type { ProcessController } from "../browser/process-broker/contracts.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
-import { ownedSupervisor, threadedOwnedSupervisor } from "./support/owned-supervisor.ts"
+import {
+  createWiredSupervisor,
+  ownedSupervisor,
+  threadedOwnedSupervisor,
+} from "./support/owned-supervisor.ts"
 import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { mainImageOwner } from "./fixtures/image-owner.js"
@@ -382,7 +386,11 @@ function sharedFixture(
   const rootState = workerProcessState(transport)
   const registry = new ExecutableRegistry()
   registry.register("fixture", { module, adapter: "fixture" })
-  const s = new ProcessSupervisor({ registry, launch: () => ({ terminate() {} }), ...options })
+  const { supervisor: s, attachRoot } = createWiredSupervisor({
+    registry,
+    launch: () => ({ terminate() {} }),
+    ...options,
+  })
   s.createRoot({
     pid: rootState.pid,
     job: rootState.job,
@@ -401,7 +409,7 @@ function sharedFixture(
   }
   const broker = new WorkerProcessBroker({ supervisor: async () => s, codec })
   broker.adoptRoot(transport)
-  const owner = createOwnerHarness({ broker, root: transport, ...harness })
+  const owner = attachRoot(transport, broker, harness)
   cleanups.push(() => {
     owner.dispose()
     broker.dispose()

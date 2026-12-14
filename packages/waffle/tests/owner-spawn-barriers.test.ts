@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
 import { controlLoad, controlStore } from "../proc/control.js"
@@ -19,7 +20,6 @@ import {
   type PipePublicationRegistryHandle,
 } from "../proc/pipes.js"
 import { ExecutableRegistry } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { ProcessTable } from "../proc/table.js"
 import { ProcessErrno, type ProcessContext, type SpawnRequest } from "../proc/types.js"
 import { WorkerProcessBroker } from "../proc/worker-broker.js"
@@ -31,7 +31,6 @@ import {
   type WorkerProcessOwner,
 } from "../proc/worker-client.js"
 import { WorkerPipeHost } from "../proc/worker-pipes.js"
-import { createOwnerHarness } from "./owner-harness.js"
 import { publishRaw } from "./owner-page-helpers.js"
 import { SignalClaim } from "../proc/signals.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
@@ -89,7 +88,7 @@ function fixture(
   const registry = new ExecutableRegistry()
   registry.register("fixture", { module, adapter: "fixture" })
   const launched: ProcessContext[] = []
-  const supervisor = new ProcessSupervisor({
+  const { supervisor, attachRoot } = createWiredSupervisor({
     table: new ProcessTable(identities),
     registry,
     launch(context) {
@@ -127,9 +126,7 @@ function fixture(
   }
   const steps: { at?: OwnerSpawnStep; event?: Event; hold?: Promise<void> } = {}
   const pageExited: number[] = []
-  const owner = createOwnerHarness({
-    broker,
-    root,
+  const owner = attachRoot(root, broker, {
     kernel: {
       async spawnFds(_parent, child, fds) {
         kernel.cloned.push(child)

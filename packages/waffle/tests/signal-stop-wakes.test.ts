@@ -1,3 +1,4 @@
+import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import type { RuntimeWorkerMessage } from "../browser/worker.js"
 import { createJobStopController, parkWorkerSleep } from "../browser/worker/job-stop.js"
@@ -18,7 +19,6 @@ import { claimOutcome, outcomeWord, readOutcome, startStatus } from "../proc/out
 import { attachPipeEndpoint, PipeController } from "../proc/pipes.js"
 import { ExecutableRegistry } from "../proc/registry.js"
 import { encodeJobStop, JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { Signal } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import type { WorkerPipeDescriptorToken } from "../proc/worker-pipes.js"
@@ -689,12 +689,12 @@ describe("JobStopController, parkWorkerSleep, PipeEndpoint, ProcessABI.poll, and
   }, 15_000)
 
   test("ProcessABI.poll caps wait at <=10ms and wait_job(2) runs parkIfStopped and unregisters on unwind", () => {
-    const supervisor = new ProcessSupervisor({
+    const supervisor = createWiredSupervisor({
       registry: new ExecutableRegistry(),
       launch() {
         throw new Error("not launched")
       },
-    })
+    }).supervisor
     cleanup.push(() => supervisor.dispose())
     const root = supervisor.createRoot()
     const record = supervisor.get(root)!

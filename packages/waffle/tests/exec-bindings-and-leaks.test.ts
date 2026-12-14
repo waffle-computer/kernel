@@ -12,7 +12,6 @@ import {
   type ExecutableLeaseHandle,
   type VfsExecutableProvider,
 } from "../proc/registry.js"
-import { ProcessSupervisor } from "../proc/supervisor.js"
 import { Signal } from "../proc/types.js"
 import { createWorkerProcessTransport } from "../proc/worker-client.js"
 import { normalizeHostPathKey, ROOT_CALLER } from "../vfs/types.js"
@@ -935,7 +934,7 @@ test("zero lease leaks across caller abort during paused loader, abandoned acqui
   tokKill.dispose()
 
   // 5. Replacement resolution that fails after acquiring a lease (commitReplacement throw) releases lease immediately.
-  const replaceSupervisor = new ProcessSupervisor({
+  const replacement = ownedSupervisor({
     registry,
     stopImage: async () => {},
     commitReplacement: () => {
@@ -946,7 +945,8 @@ test("zero lease leaks across caller abort during paused loader, abandoned acqui
       return { terminate() {} }
     },
   })
-  const replaceVictim = replaceSupervisor.createRoot()
+  const { supervisor: replaceSupervisor, root: replaceVictim } = replacement
+  cleanups.push(replacement.dispose)
   replaceSupervisor.stageReplacement(replaceVictim, Promise.resolve())
   const completed = Promise.withResolvers<{ result: number; error: unknown }>()
   const stagedDescriptors = new DescriptorTable()
@@ -970,7 +970,7 @@ test("zero lease leaks across caller abort during paused loader, abandoned acqui
   await fs.drain()
   expect(fs.activeExecutableLeaseCount).toBe(0)
   expect(getHost().activeExecutableLeaseCount).toBe(0)
-  replaceSupervisor.dispose()
+  replacement.dispose()
 
   // 6. Failed Worker reply send (`handled.settle` throws) releases kernel executable lease immediately.
   await expect(
