@@ -149,7 +149,6 @@ test("policy covers every program family and leaves non-Wasm packages explicit",
     sed: "wasm",
     ripgrep: "wasm",
     python: "wasm",
-    git: "already-minified-javascript",
     base: "aggregate-without-binary",
   })
   assert.deepEqual(programCOptimizationFlags, ["-Oz", "-flto"])
