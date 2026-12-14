@@ -243,6 +243,44 @@ hostTest("a host append still invalidates an executable lease", async (path) => 
   }
 })
 
+hostTest("readFile follows successive replacements during revision reads", async (path) => {
+  const index = join(path, "index")
+  writeFileSync(index, "old")
+  const replacements = ["next", "final"]
+  const replaceIndex = () => {
+    const replacement = replacements.shift()
+    if (replacement === undefined) return
+    const lock = join(path, "index.lock")
+    writeFileSync(lock, replacement)
+    renameSync(lock, index)
+  }
+  const calls = hostCallsWith(({ base }) => ({
+    // Make the unlink visible even when both host operations land in one clock tick.
+    fstat: async (handle) => {
+      const stat = await base.fstat(handle)
+      return stat.nlink === 0n ? { ...stat, ctimeNs: stat.ctimeNs + 1n } : stat
+    },
+    read: async (handle, into, position) => {
+      const count = await base.read(handle, into, position)
+      if (position === 0n) replaceIndex()
+      return count
+    },
+  }))
+  const host = await mountHost(path, { calls })
+  try {
+    const root = await host.engine.openRoot(inHost(""))
+    try {
+      const { bytes, version } = await root.readFile("index")
+      expect(dec.decode(bytes)).toBe("final")
+      expect(version.file).toBe((await root.stat("index")).version.file)
+    } finally {
+      await root.close()
+    }
+  } finally {
+    await host.close()
+  }
+})
+
 hostTest("a host change fails a revision read with ESTALE", async (path) => {
   writeFileSync(join(path, "f.txt"), "captured")
   const host = await mountHost(path)

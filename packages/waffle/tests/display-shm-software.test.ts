@@ -1,21 +1,35 @@
 import { expect, test } from "bun:test"
 import {
   DisplayPixelFormat,
+  DisplayShmError,
   DisplayShmErrorCode,
   type DisplayShmFrame,
 } from "../browser/display/protocol.js"
 import { ShmPresenter } from "../browser/display/shm-presenter.js"
-import { makeShmFrame } from "./fixtures/display/mock-display.js"
+import { DisplayService } from "../browser/display/service.js"
+import {
+  ServiceMessageType,
+  type DisplayServiceReply,
+} from "../browser/display/service-protocol.js"
+import { serviceAccess } from "./fixtures/gpu/service-access.js"
+import {
+  createMockWebGl2Factory,
+  createVisibleOffscreen,
+  makeShmFrame,
+} from "./fixtures/display/mock-display.js"
 
 const { Xrgb8888, Argb8888 } = DisplayPixelFormat
 
-function softwarePresenter(available = true) {
-  const contexts: string[] = []
-  const images: ImageData[] = []
+function budgetedPresenter(
+  createCanvas: (width: number, height: number) => OffscreenCanvas,
+  limit = 1024,
+) {
   const memory = {
     used: 0,
-    limit: 1024,
-    reserve(bytes: number) {
+    limit,
+    reserve(bytes: number, protectedSurfaceId?: number) {
+      // Under pressure, ask for the whole allocation even if a smaller eviction suffices.
+      if (this.used + bytes > this.limit) presenter.reclaim(bytes, protectedSurfaceId)
       if (this.used + bytes > this.limit) throw new RangeError("Over budget")
       this.used += bytes
     },
@@ -23,6 +37,13 @@ function softwarePresenter(available = true) {
       this.used -= bytes
     },
   }
+  const presenter = new ShmPresenter({ memory, createCanvas })
+  return { presenter, memory }
+}
+
+function softwareCanvas(available = true) {
+  const contexts: string[] = []
+  const images: ImageData[] = []
   const context = {
     failDraw: false,
     createImageData(width: number, height: number) {
@@ -48,8 +69,12 @@ function softwarePresenter(available = true) {
     }
     return canvas as unknown as OffscreenCanvas
   }
-  const presenter = new ShmPresenter({ memory, createCanvas })
-  return { presenter, memory, contexts, images, context }
+  return { createCanvas, contexts, images, context }
+}
+
+function softwarePresenter() {
+  const canvas = softwareCanvas()
+  return { ...canvas, ...budgetedPresenter(canvas.createCanvas) }
 }
 
 function patch(): DisplayShmFrame {
@@ -172,14 +197,87 @@ test("2D reclaims the least recently used base, honors protection and refunds re
   expect(memory.used).toBe(0)
 })
 
-test("2D refunds allocations on failure and reports when neither context exists", () => {
-  const { presenter, contexts, memory } = softwarePresenter(false)
-  expect(() => presenter.render(1, makeShmFrame(2, 2, Xrgb8888))).toThrow(
-    "Neither WebGL2 nor Canvas 2D",
-  )
+for (const [backend, factory] of [
+  ["Canvas 2D", softwareCanvas],
+  ["WebGL2", createMockWebGl2Factory],
+] as const) {
+  test(`${backend} keeps the 3x3 scratch canvas when allocation evicts the last base`, () => {
+    const { presenter, memory } = budgetedPresenter(factory().createCanvas, 72)
+    presenter.render(1, makeShmFrame(2, 2, Xrgb8888)).close()
+    const bitmap = presenter.render(2, makeShmFrame(3, 3, Xrgb8888))
+    expect([bitmap.width, bitmap.height]).toEqual([3, 3])
+    bitmap.close()
+    expect(presenter.snapshot()).toMatchObject({
+      shmEvictions: 1,
+      shmScratchBytes: 36,
+      shmTextureBytes: 36,
+    })
+    expect(memory.used).toBe(72)
+    expect(presenter.reclaim(72)).toBe(68)
+    expect(memory.used).toBe(4)
+    presenter.dispose()
+    expect(memory.used).toBe(0)
+  })
+
+  test(`${backend} rejects a 3x3 frame when only a shrunken scratch would fit`, () => {
+    const { presenter, memory } = budgetedPresenter(factory().createCanvas, 68)
+    const frame = makeShmFrame(3, 3, Xrgb8888)
+    expect(() => presenter.render(1, frame)).toThrow("Over budget")
+    expect(presenter.snapshot()).toMatchObject({ shmScratchBytes: 4, shmTextureBytes: 0 })
+    expect(memory.used).toBe(4)
+    presenter.render(1, makeShmFrame(2, 2, Xrgb8888)).close()
+    const version = presenter.textureVersion(1)
+    expect(() => presenter.render(1, frame)).toThrow("Over budget")
+    expect(presenter.textureVersion(1)).toBe(version)
+    expect(presenter.snapshot()).toMatchObject({ shmScratchBytes: 36, shmTextureBytes: 16 })
+    expect(memory.used).toBe(52)
+    presenter.dispose()
+    expect(memory.used).toBe(0)
+  })
+}
+
+test("missing display contexts refund scratch and report surface-unavailable", () => {
+  const { createCanvas, contexts } = softwareCanvas(false)
+  const { presenter, memory } = budgetedPresenter(createCanvas)
+  try {
+    presenter.render(1, makeShmFrame(2, 2, Xrgb8888))
+    throw new Error("Expected missing display contexts to reject the frame")
+  } catch (error) {
+    expect(error).toBeInstanceOf(DisplayShmError)
+    expect(error).toMatchObject({ code: DisplayShmErrorCode.surfaceUnavailable })
+  }
   expect(contexts).toEqual(["webgl2", "2d"])
   expect(memory.used).toBe(0)
   presenter.dispose()
+})
+
+test("DisplayService reports surface-unavailable when both scratch contexts are missing", async () => {
+  const replies: DisplayServiceReply[] = []
+  const service = new DisplayService((message) => replies.push(message), {
+    access: serviceAccess(),
+    createScratchCanvas: softwareCanvas(false).createCanvas,
+  })
+  try {
+    service.receive({ type: ServiceMessageType.surfaceRegister, id: 1 })
+    service.receive({
+      type: ServiceMessageType.surfaceAttach,
+      surfaces: [{ id: 1, canvas: createVisibleOffscreen(1).canvas }],
+    })
+    service.receive({
+      type: ServiceMessageType.shmPresent,
+      id: 1,
+      frame: makeShmFrame(2, 2, Xrgb8888),
+    })
+    expect(replies).toMatchObject([
+      {
+        type: ServiceMessageType.shmPresentFailed,
+        code: DisplayShmErrorCode.surfaceUnavailable,
+      },
+    ])
+    expect(service.snapshot().pixelMemoryBytes).toBe(0)
+  } finally {
+    await service.dispose()
+  }
 })
 
 test("2D drops a failed partial draw and accepts a complete packed refresh", () => {
