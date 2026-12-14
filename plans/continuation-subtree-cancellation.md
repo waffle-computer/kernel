@@ -103,21 +103,10 @@ Use these read-only commands from a fresh exclusive Waffle checkout:
 
 ## Historical reproducer and prerequisites
 
-The executed command was the following. It is retained for reproduction, not commissioned
-by this plan entry.
-
-```sh
-	cd /work/worktrees/bun-wasm/t3-6fd0f910
-	source env.sh
-	bun /work/heavy-runner/current/run.js --host local --class light package-phase-retirement-controls -- bash /work/reports/goals/safari-memory/package-phase-retirement/run.sh
-```
-
-`run.sh` hard-codes that checkout and sources its `env.sh`; there is no report-local
-`env.sh`. `controls.test.ts` reads the existing producer payload at
-`/work/worktrees/bun-wasm/t3-df0aa989/dist`. Before a future run, confirm those inputs and
-their current retention owner with Safari memory. If retired, retarget a copy of the report
-runner and controls to a fresh exact-source checkout and an explicitly retained producer.
-Do not infer availability from this historical command or use different guest bytes silently.
+Copy the report's `run.sh` and `controls.test.ts` before reproducing the failure.
+Point the runner at an exact-source bun-wasm checkout and source its `env.sh`.
+Point the controls at the retained producer's `dist` directory. Both historical
+checkout paths are obsolete. Verify the guest bytes before running the controls.
 
 The report records these producer hashes, which future setup must verify:
 

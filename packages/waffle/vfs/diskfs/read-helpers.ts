@@ -20,7 +20,13 @@ import {
   type DiskInode,
 } from "./codec.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
-import { NULL_PHYSICAL_REF, packPbn, unpackPbn, type PhysicalRef } from "./format.js"
+import {
+  CorruptDiskError,
+  NULL_PHYSICAL_REF,
+  packPbn,
+  unpackPbn,
+  type PhysicalRef,
+} from "./format.js"
 import {
   KeyTag,
   decodeDirEntryName,
@@ -42,11 +48,16 @@ import { NodeKinds } from "../../core/node-kinds.js"
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const WARM_METADATA_PREFETCH_LIMIT = 96
 
+export interface CachedDataBlock {
+  readonly bytes: Uint8Array
+  verifiedCrc: number | undefined
+}
+
 export interface DiskReadHelperHost {
   readonly disk: ExtentDisk
   readonly btree: CowBTree
   readonly pendingBlocks: ReadonlyMap<bigint, Uint8Array>
-  readonly dataCache: Map<bigint, Uint8Array>
+  readonly dataCache: Map<bigint, CachedDataBlock>
   readonly dataCacheLimit: number
   syncDiskFault(): void
 }
@@ -81,13 +92,34 @@ export function revertPendingBlockUndo(
   }
 }
 
-export function cacheDiskDataBlock(host: DiskReadHelperHost, pbn: bigint, bytes: Uint8Array): void {
+function verifyCachedDataBlock(entry: CachedDataBlock, ref: PhysicalRef): Uint8Array {
+  const expectedCrc = ref.crc >>> 0
+  if (entry.verifiedCrc !== undefined) {
+    if (entry.verifiedCrc === expectedCrc) return entry.bytes
+    throw new CorruptDiskError("CORRUPT_DISK", "Data block CRC mismatch")
+  }
+  verifyDataBlock(entry.bytes, ref)
+  entry.verifiedCrc = expectedCrc
+  return entry.bytes
+}
+
+export function cacheDiskDataBlock(
+  host: DiskReadHelperHost,
+  pbn: bigint,
+  bytes: Uint8Array,
+): CachedDataBlock {
+  const entry: CachedDataBlock = { bytes, verifiedCrc: undefined }
+  if (host.dataCacheLimit <= 0) {
+    host.dataCache.delete(pbn)
+    return entry
+  }
   if (host.dataCache.has(pbn)) host.dataCache.delete(pbn)
   else if (host.dataCache.size >= host.dataCacheLimit) {
     const oldest = host.dataCache.keys().next().value
     if (oldest !== undefined) host.dataCache.delete(oldest)
   }
-  host.dataCache.set(pbn, bytes)
+  host.dataCache.set(pbn, entry)
+  return entry
 }
 
 export async function readDiskRawBlock(
@@ -103,7 +135,7 @@ export async function readDiskRawBlock(
   if (cached) {
     host.dataCache.delete(pbn)
     host.dataCache.set(pbn, cached)
-    return cached
+    return cached.bytes
   }
   const buf = new Uint8Array(BLOCK_SIZE)
   try {
@@ -135,8 +167,7 @@ export async function readDiskDataBlock(
   if (cached) {
     host.dataCache.delete(ref.pbn)
     host.dataCache.set(ref.pbn, cached)
-    verifyDataBlock(cached, ref)
-    return cached
+    return verifyCachedDataBlock(cached, ref)
   }
   if (host.disk.readAhead) {
     const addr = unpackPbn(ref.pbn)
@@ -147,26 +178,33 @@ export async function readDiskDataBlock(
       host.syncDiskFault()
       throw err
     }
-    let target: Uint8Array | undefined
+    let target: CachedDataBlock | undefined
     for (const entry of entries) {
       const pbn = packPbn({ extent: addr.extent, block: entry.block })
-      if (entry.block === addr.block) target = entry.bytes
-      if (!host.pendingBlocks.has(pbn)) cacheDiskDataBlock(host, pbn, entry.bytes)
+      const cachedEntry = host.pendingBlocks.has(pbn)
+        ? { bytes: entry.bytes, verifiedCrc: undefined }
+        : cacheDiskDataBlock(host, pbn, entry.bytes)
+      if (entry.block === addr.block) target = cachedEntry
     }
     if (target) {
-      verifyDataBlock(target, ref)
-      return target
+      return verifyCachedDataBlock(target, ref)
     }
   }
-  const raw = await readDiskRawBlock(host, ref.pbn, pinnedPending)
-  verifyDataBlock(raw, ref)
-  return raw
+  const buf = new Uint8Array(BLOCK_SIZE)
+  try {
+    await host.disk.read(unpackPbn(ref.pbn), buf)
+  } catch (err) {
+    host.syncDiskFault()
+    throw err
+  }
+  const entry = cacheDiskDataBlock(host, ref.pbn, buf)
+  return verifyCachedDataBlock(entry, ref)
 }
 
 async function prefetchDiskBlocks(
   host: DiskReadHelperHost,
   pbns: readonly bigint[],
-): Promise<Map<bigint, Uint8Array> | undefined> {
+): Promise<Map<bigint, CachedDataBlock> | undefined> {
   if (!host.disk.readBatch || pbns.length < 2) return undefined
   const missingPbns: bigint[] = []
   const seen = new Set<bigint>()
@@ -185,12 +223,11 @@ async function prefetchDiskBlocks(
     host.syncDiskFault()
     throw err
   }
-  const local = new Map<bigint, Uint8Array>()
+  const local = new Map<bigint, CachedDataBlock>()
   for (let i = 0; i < missingPbns.length; i++) {
     const pbn = missingPbns[i]!
     const block = fetched[i]!
-    local.set(pbn, block)
-    cacheDiskDataBlock(host, pbn, block)
+    local.set(pbn, cacheDiskDataBlock(host, pbn, block))
   }
   return local
 }
@@ -243,7 +280,7 @@ async function readDiskPagedRange(
   const pageCount = Number(endPage - startPage + 1n)
   const prefix = encodeFileBlockPrefix(ino)
   const afterKey = startPage > 0n ? encodeFileBlockKey(ino, startPage - 1n) : undefined
-  const scanned = await host.btree.scanPrefix(fileBlocksRoot, prefix, afterKey, pageCount)
+  const scanned = await host.btree.scanPrefixBorrowed(fileBlocksRoot, prefix, afterKey, pageCount)
   const pageRefs = new Map<bigint, PhysicalRef>()
   const pbnsToPrefetch: bigint[] = []
   for (const entry of scanned) {
@@ -270,7 +307,7 @@ async function readDiskPagedRange(
     }
     const fastBlock = prefetched?.get(ref.pbn)
     const block = fastBlock
-      ? (verifyDataBlock(fastBlock, ref), fastBlock)
+      ? verifyCachedDataBlock(fastBlock, ref)
       : await readDiskDataBlock(host, ref)
     into.set(block.subarray(pageOff, pageOff + chunk), written)
     written += chunk
@@ -594,19 +631,21 @@ export async function readDiskDirectoryPage(
 ): Promise<DirectoryPage> {
   const maxItems = clampDirPageLimit(limit)
   const afterKey = cursor.afterName ? encodeDirEntryKey(inode, cursor.afterName) : undefined
-  const rawEntries = await btree.scanPrefix(
+  const rawEntries = await btree.scanPrefixBorrowed(
     dirEntriesRoot,
     encodeDirEntryPrefix(inode),
     afterKey,
     maxItems + 1,
   )
   const done = rawEntries.length <= maxItems
-  const pageItems = done ? rawEntries : rawEntries.slice(0, maxItems)
-  const entries: DirectoryEntry[] = pageItems.map((item) => {
+  const count = done ? rawEntries.length : maxItems
+  const entries: DirectoryEntry[] = []
+  for (let i = 0; i < count; i++) {
+    const item = rawEntries[i]!
     const decoded = decodeDirEntry(item.value)
-    return { name: decodeDirEntryName(item.key), ino: decoded.targetIno, kind: decoded.kind }
-  })
-  const last = entries[entries.length - 1]
+    entries.push({ name: decodeDirEntryName(item.key), ino: decoded.targetIno, kind: decoded.kind })
+  }
+  const last = entries[count - 1]
   return {
     entries,
     nextCursor: !done && last ? { afterName: new Uint8Array(last.name) } : undefined,
@@ -621,17 +660,18 @@ export async function readDiskParentLinks(
   inode: InodeId,
   limit: number,
 ): Promise<{ readonly links: readonly ParentLink[]; readonly truncated: boolean }> {
-  const raw = await btree.scanPrefix(
+  const raw = await btree.scanPrefixBorrowed(
     reverseLinksRoot,
     encodeReverseLinkPrefix(inode),
     undefined,
     limit + 1,
   )
   const truncated = raw.length > limit
-  const slice = truncated ? raw.slice(0, limit) : raw
-  const links = slice.map((entry) => {
-    const decoded = decodeReverseLinkKey(entry.key)
-    return { parent: decoded.parentIno, name: decoded.name }
-  })
+  const count = truncated ? limit : raw.length
+  const links: ParentLink[] = []
+  for (let i = 0; i < count; i++) {
+    const decoded = decodeReverseLinkKey(raw[i]!.key)
+    links.push({ parent: decoded.parentIno, name: decoded.name })
+  }
   return { links, truncated }
 }

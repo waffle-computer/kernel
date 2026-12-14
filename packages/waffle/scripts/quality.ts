@@ -65,6 +65,7 @@ const STREAM_STDERR = 1
 
 export const defaultSteps: readonly QualityStep[] = [
   { gate: "check:gpu-stream", command: ["bun", "run", "check:gpu-stream"], standardsNative: false },
+  { gate: "check:docs", command: ["bun", "run", "check:docs"], standardsNative: false },
   { gate: "check:source", command: ["bun", "run", "check:source"], standardsNative: false },
   { gate: "check:exports", command: ["bun", "run", "check:exports"], standardsNative: false },
   { gate: "oxlint", command: ["bun", "run", "lint"], standardsNative: true },

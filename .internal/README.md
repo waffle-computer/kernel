@@ -1,3 +1,6 @@
 # Internal notes
 
-Working notes for the people and agents who build Waffle. Nothing here is user documentation, and the public docs and the README never link into this folder. The files are test-run narratives, proof limits, triage, owner-machine runbooks and design for code that is not wired into `createRuntime()` (dirty admission, checkpoint pressure, startup memory admission, staged storage, local publication, workspace archive and export, the IndexedDB export design) that were once under `docs/`. Notes that open by naming the legacy `packages/waffle/fs/` filesystem describe code the VFS kernel cutover deleted. An item leaves when it becomes an ADR or a public doc, or when the owner deletes it. Git history keeps everything that is deleted.
+Use the [machine notes](owner-machine.md) for build prerequisites and the
+[site runbook](site-runbook.md) for site checks. Browser investigations cover
+[CI package mirrors](ci-browser-install.md) and [WebKit navigation](webkit-navigation.md).
+Keep public documentation independent of these working notes.

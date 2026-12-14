@@ -28,6 +28,7 @@
     "test:browser": "bun run --cwd packages/waffle test:browser",
     "check:nodenext": "bun run --cwd packages/waffle check:nodenext",
     "check:dom-consumer": "bun run --cwd packages/waffle check:dom-consumer",
+    "check:docs": "bun run --cwd packages/waffle check:docs",
     "check:tooling": "bun run --cwd packages/waffle check:tooling",
     "lint": "bun run --cwd packages/waffle lint",
     "lint:structure": "bun run --cwd packages/waffle lint:structure",
