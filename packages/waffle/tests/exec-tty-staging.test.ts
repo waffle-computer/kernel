@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { ProcessErrno } from "../proc/types.js"
 import { ExecStaging } from "../browser/process-broker/exec-staging.js"
 import { exportExactExecBindings } from "../proc/owner/exact-bindings.js"
 import { OwnerControlType } from "../proc/owner/message-types.js"
@@ -17,7 +18,11 @@ import { eventually, LANES_ROOT, openPath, readText, TEST_CAP_MS } from "./fixtu
 import { withTtyLanes, type TtyLanes } from "./fixtures/tty-lanes.js"
 
 /** An exact exec's page staging over lane A's process, which records each terminal transfer. */
-function execStaging(lanes: TtyLanes, refused: () => number | undefined = () => undefined) {
+function execStaging(
+  lanes: TtyLanes,
+  refused: () => number | undefined = () => undefined,
+  resolveCells = true,
+) {
   const source = createWorkerProcessTransport({ pid: lanes.pid, capacity: 4 })
   source.data = { filesystem: lanes.identity }
   const target: WorkerProcessTransport = {
@@ -54,7 +59,7 @@ function execStaging(lanes: TtyLanes, refused: () => number | undefined = () => 
       },
     },
     undefined,
-    lanes.cells,
+    resolveCells ? lanes.cells : undefined,
   )
   return { source, target, codec, retained, released, pipes, staging }
 }
@@ -264,6 +269,31 @@ async function exerciseRefusedTransfer(lanes: TtyLanes) {
   }
 }
 
+test(
+  "an advertised terminal flags cell requires a resolver",
+  () =>
+    withTtyLanes(async (lanes) => {
+      const { source, target, staging, pipes, retained, released } = execStaging(
+        lanes,
+        undefined,
+        false,
+      )
+      try {
+        for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
+        const reservation = await staging.reserve(target, source, [], () => true)
+        const { masterId } = lanes.openPty()
+        const error = await reservation.populate().catch((cause: unknown) => cause)
+        expect(error).toMatchObject({ errno: ProcessErrno.NOTSUP })
+        await staging.discard(target)
+        expect(released).toEqual([retained.get(masterId)!])
+      } finally {
+        await staging.discard(target)
+        pipes.dispose()
+      }
+    }),
+  TEST_CAP_MS,
+)
+
 async function exerciseTransfer(lanes: TtyLanes) {
   // Leave only the two terminals as page streams in this exact table.
   for (const fd of [0, 1, 2]) expect(lanes.a.call("fd_close", fd)).toBe(0)
@@ -309,6 +339,8 @@ async function exerciseTransfer(lanes: TtyLanes) {
         })
       },
     },
+    undefined,
+    lanes.cells,
   )
   try {
     const reservation = await staging.reserve(target, source, described, () => true)
