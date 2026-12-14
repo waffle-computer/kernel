@@ -183,7 +183,6 @@ const processCapabilities = {
   runtimeMessage: CapabilityKind.async,
   rejectRuntimeMessage: CapabilityKind.method,
   transportFor: CapabilityKind.method,
-  releaseLegacyJob: CapabilityKind.method,
   launchWorker: CapabilityKind.method,
   networkPathScope: CapabilityKind.method,
   outputDrained: CapabilityKind.method,
