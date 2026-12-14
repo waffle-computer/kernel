@@ -1086,13 +1086,13 @@ async function realLoopbackFixture(headTimeoutMs?: number) {
 }
 
 test("blocked >1 MiB POST upload resets peer immediately on headTimeoutMs expiry", async () => {
-  const f = await realLoopbackFixture(25)
+  const f = await realLoopbackFixture(50)
   try {
     const pending = f.host.fetch(
       f.host.authorization,
       new Request(`${origin}/upload`, { method: "POST", body: new Uint8Array(WINDOW + 1) }),
     )
-    await f.started
+    await f.fullWindow
     await expect(pending).rejects.toThrow("timed out waiting for response headers")
     await f.closed
     expect(f.resets).toEqual([true])
@@ -1109,7 +1109,7 @@ test("blocked >1 MiB POST upload resets peer immediately on relay.close() revoca
       f.host.authorization,
       new Request(`${origin}/upload`, { method: "POST", body: new Uint8Array(WINDOW + 1) }),
     )
-    await f.started
+    await f.fullWindow
     f.host.close()
     await expect(pending).rejects.toThrow("Preview host relay closed")
     await f.closed
@@ -1132,7 +1132,7 @@ test("blocked >1 MiB POST upload resets peer immediately on request.signal abort
         signal: controller.signal,
       }),
     )
-    await f1.started
+    await f1.fullWindow
     controller.abort()
     await expect(pending).rejects.toThrow("aborted")
     await f1.closed
@@ -1163,7 +1163,7 @@ test("blocked >1 MiB POST upload resets peer immediately on request.signal abort
       },
       exchange,
     )
-    await f2.started
+    await f2.fullWindow
     exchange.onmessage?.({ type: "end" })
     await dispatched
     await f2.closed
@@ -1187,7 +1187,7 @@ for (const [status, raw, expectNullBody] of [
         f.host.authorization,
         new Request(`${origin}/upload`, { method: "POST", body: new Uint8Array(WINDOW + 1) }),
       )
-      await f.started
+      await f.fullWindow
       const replyBytes = encoder.encode(raw)
       expect(f.server().write(replyBytes)).toBe(replyBytes.length)
       const response = await pending
@@ -1600,3 +1600,59 @@ for (const mode of ["accepted", "mid-drain", "post-ready"] as const) {
     }
   })
 }
+
+test("fetch rejects a consumed Request after timeout without opening another server call", async () => {
+  let calls = 0
+  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  router.register(3138, {
+    request(_port, _req, _sink, options) {
+      calls++
+      options?.signal?.addEventListener("abort", () => {}, { once: true })
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3138, headTimeoutMs: 15 })
+  try {
+    const req = new Request(`${origin}/resource`, { method: "PUT", body: "payload" })
+    await expect(host.fetch(host.authorization, req)).rejects.toThrow("timed out")
+    expect(calls).toBe(1)
+    expect(req.bodyUsed).toBe(true)
+    await expect(host.fetch(host.authorization, req)).rejects.toThrow(TypeError)
+    expect(calls).toBe(1)
+  } finally {
+    host.close()
+  }
+})
+
+test("fetch rejects a partially read unlocked Request body without opening a server call", async () => {
+  let calls = 0
+  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  router.register(3139, {
+    request() {
+      calls++
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3139 })
+  try {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("first-"))
+        controller.enqueue(encoder.encode("second"))
+        controller.close()
+      },
+    })
+    const req = new Request(`${origin}/resource`, { method: "PUT", body: stream })
+    const reader = req.body!.getReader()
+    await reader.read()
+    reader.releaseLock()
+    expect(req.bodyUsed).toBe(true)
+    expect(req.body!.locked).toBe(false)
+    await expect(host.fetch(host.authorization, req)).rejects.toThrow(TypeError)
+    expect(calls).toBe(0)
+  } finally {
+    host.close()
+  }
+})

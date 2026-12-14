@@ -90,16 +90,17 @@ export function validateHeaderPairs(headers: readonly [string, string][]): [stri
 
 /** `GET /path HTTP/1.1` + headers + body. One request per connection (`Connection: close`). */
 export function serializeRequest(req: PreviewRequest, host: string): Uint8Array {
-  validateMethod(req.method)
-  validateRequestTarget(req.method, req.target)
+  const { method, target } = req
+  validateMethod(method)
+  validateRequestTarget(method, target)
   validateHost(host)
   const headers = validateHeaderPairs(req.headers)
-  const lines = [`${req.method} ${req.target} HTTP/1.1`, `host: ${host}`]
+  const lines = [`${method} ${target} HTTP/1.1`, `host: ${host}`]
   for (const [name, value] of headers) {
     if (!HOP_BY_HOP.has(name.toLowerCase())) lines.push(`${name}: ${value}`)
   }
   const body = req.body ?? EMPTY
-  if (body.length > 0 || (req.method !== HttpMethod.Get && req.method !== HttpMethod.Head))
+  if (body.length > 0 || (method !== HttpMethod.Get && method !== HttpMethod.Head))
     lines.push(`content-length: ${body.length}`)
   lines.push("connection: close", "", "")
   const head = encoder.encode(lines.join("\r\n"))
@@ -114,11 +115,12 @@ export function serializeUpgrade(
   request: Pick<PreviewRequest, "method" | "target" | "headers">,
   host: string,
 ): Uint8Array {
-  validateMethod(request.method)
-  validateOriginFormTarget(request.target)
+  const { method, target } = request
+  validateMethod(method)
+  validateOriginFormTarget(target)
   validateHost(host)
   const headers = validateHeaderPairs(request.headers)
-  const lines = [`${request.method} ${request.target} HTTP/1.1`, `Host: ${host}`]
+  const lines = [`${method} ${target} HTTP/1.1`, `Host: ${host}`]
   for (const [name, value] of headers) {
     if (name.toLowerCase() !== "host") lines.push(`${name}: ${value}`)
   }

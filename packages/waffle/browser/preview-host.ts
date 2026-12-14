@@ -199,14 +199,23 @@ function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array 
   return out
 }
 
+async function drainReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const step = await reader.read()
+    if (step.done) return concatChunks(chunks, total)
+    chunks.push(step.value)
+    total += step.value.byteLength
+  }
+}
+
 async function readRequestBody(
   stream: ReadableStream<Uint8Array>,
   requestSignal: AbortSignal,
   lifetimeSignal: AbortSignal,
 ): Promise<Uint8Array> {
   const reader = stream.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
   let abortError: Error | undefined
   const aborted = Promise.withResolvers<never>()
   void aborted.promise.catch(() => {})
@@ -224,22 +233,17 @@ async function readRequestBody(
   try {
     if (requestSignal.aborted) onRequestAbort()
     else if (lifetimeSignal.aborted) onLifetimeAbort()
-    for (;;) {
-      if (abortError) throw abortError
-      const read = reader.read()
-      void read.catch(() => {})
-      const step = await Promise.race([aborted.promise, read])
-      if (abortError) throw abortError
-      if (step.done) break
-      chunks.push(step.value)
-      total += step.value.byteLength
-    }
+    if (abortError) throw abortError
+    const reading = drainReader(reader)
+    void reading.catch(() => {})
+    const body = await Promise.race([aborted.promise, reading])
+    if (abortError) throw abortError
+    return body
   } finally {
     requestSignal.removeEventListener("abort", onRequestAbort)
     lifetimeSignal.removeEventListener("abort", onLifetimeAbort)
     releaseReader(reader)
   }
-  return concatChunks(chunks, total)
 }
 
 function tryPost(
@@ -387,6 +391,7 @@ export function createPreviewHostRelay(
     const method = typeof request.method === "string" ? request.method.toUpperCase() : ""
     if ((method === HttpMethod.Get || method === HttpMethod.Head) && request.body !== null)
       throw new TypeError("Preview GET/HEAD requests cannot have a body")
+    if (request.bodyUsed) throw new TypeError("Preview request body has already been used")
     const body =
       request.body === null
         ? null
