@@ -899,7 +899,7 @@ new file mode 100644
 index 0000000..1ee32ea
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,144 @@
 +use crate::prelude::*;
 +use crate::{dev_t, mode_t, off_t, size_t, timeval};
 +
@@ -996,11 +996,28 @@ index 0000000..1ee32ea
 +pub const MAP_ANONYMOUS: c_int = MAP_ANON;
 +pub const MAP_FAILED: *mut c_void = !0 as *mut c_void;
 +
++pub const MS_ASYNC: c_int = 1;
++pub const MS_INVALIDATE: c_int = 2;
++pub const MS_SYNC: c_int = 4;
++
++pub const POSIX_MADV_NORMAL: c_int = 0;
++pub const POSIX_MADV_RANDOM: c_int = 1;
++pub const POSIX_MADV_SEQUENTIAL: c_int = 2;
++pub const POSIX_MADV_WILLNEED: c_int = 3;
++pub const POSIX_MADV_DONTNEED: c_int = 4;
++
++pub const MADV_NORMAL: c_int = 0;
++pub const MADV_RANDOM: c_int = 1;
++pub const MADV_SEQUENTIAL: c_int = 2;
++pub const MADV_WILLNEED: c_int = 3;
++pub const MADV_DONTNEED: c_int = 4;
++
 +extern "C" {
 +    pub fn mknod(pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
 +    pub fn mknodat(dirfd: c_int, pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
 +    pub fn utimes(filename: *const c_char, times: *const timeval) -> c_int;
 +    pub fn mkstemp(template: *mut c_char) -> c_int;
++    pub fn mkostemp(template: *mut c_char, flags: c_int) -> c_int;
 +    pub fn statvfs(path: *const c_char, buf: *mut statvfs) -> c_int;
 +    pub fn fstatvfs(fd: c_int, buf: *mut statvfs) -> c_int;
 +    pub fn mkdtemp(template: *mut c_char) -> *mut c_char;
@@ -1021,6 +1038,11 @@ index 0000000..1ee32ea
 +    ) -> *mut c_void;
 +    pub fn munmap(addr: *mut c_void, len: size_t) -> c_int;
 +    pub fn mprotect(addr: *mut c_void, len: size_t, prot: c_int) -> c_int;
++    pub fn msync(addr: *mut c_void, len: size_t, flags: c_int) -> c_int;
++    pub fn madvise(addr: *mut c_void, len: size_t, advice: c_int) -> c_int;
++    pub fn posix_madvise(addr: *mut c_void, len: size_t, advice: c_int) -> c_int;
++    pub fn mlock(addr: *const c_void, len: size_t) -> c_int;
++    pub fn munlock(addr: *const c_void, len: size_t) -> c_int;
 +}
 diff --git a/src/new/waffle/identity.rs b/src/new/waffle/identity.rs
 new file mode 100644
@@ -1104,7 +1126,7 @@ new file mode 100644
 index 0000000..977c792
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,92 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
@@ -1150,6 +1172,7 @@ index 0000000..977c792
 +}
 +
 +pub const PATH_MAX: c_int = 4096;
++pub const PIPE_BUF: usize = 4096;
 +pub const IOV_MAX: c_int = 1024;
 +pub const UIO_MAXIOV: c_int = IOV_MAX;
 +pub const O_CLOEXEC: c_int = 0x20000000;
@@ -1173,6 +1196,7 @@ index 0000000..977c792
 +pub const LOCK_EX: c_int = 2;
 +pub const LOCK_NB: c_int = 4;
 +pub const LOCK_UN: c_int = 8;
++pub const TIOCSCTTY: c_int = 0x540e;
 +pub const TIOCGWINSZ: c_int = 0x5413;
 +pub const TIOCSWINSZ: c_int = 0x5414;
 +pub const POLLPRI: c_short = 0x0200;
@@ -1200,7 +1224,7 @@ new file mode 100644
 index 0000000..0b75fa1
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,133 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -1326,6 +1350,12 @@ index 0000000..0b75fa1
 +        timeout: *const crate::timespec,
 +        sigmask: *const crate::sigset_t,
 +    ) -> c_int;
++    pub fn ppoll(
++        fds: *mut crate::pollfd,
++        nfds: crate::nfds_t,
++        timeout: *const crate::timespec,
++        sigmask: *const crate::sigset_t,
++    ) -> c_int;
 +    pub fn gethostname(name: *mut c_char, len: size_t) -> c_int;
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
@@ -1333,11 +1363,13 @@ new file mode 100644
 index 0000000..93fc30b
 --- /dev/null
 +++ b/src/new/waffle/process.rs
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,226 @@
 +use crate::prelude::*;
-+use crate::{pid_t, timespec};
++use crate::{pid_t, timespec, uid_t};
 +
 +pub type sighandler_t = usize;
++pub type id_t = c_uint;
++pub type idtype_t = c_uint;
 +
 +s! {
 +    pub struct sigset_t {
@@ -1362,6 +1394,42 @@ index 0000000..93fc30b
 +        pub sa_mask: sigset_t,
 +        pub sa_flags: c_int,
 +        pub sa_restorer: Option<unsafe extern "C" fn()>,
++    }
++}
++
++impl siginfo_t {
++    const SI_PID_OFFSET: usize = 16;
++    const SI_UID_OFFSET: usize = 20;
++    const SI_STATUS_OFFSET: usize = 24;
++
++    pub unsafe fn si_pid(&self) -> pid_t {
++        unsafe {
++            core::ptr::from_ref(self)
++                .cast::<u8>()
++                .add(Self::SI_PID_OFFSET)
++                .cast::<pid_t>()
++                .read()
++        }
++    }
++
++    pub unsafe fn si_uid(&self) -> uid_t {
++        unsafe {
++            core::ptr::from_ref(self)
++                .cast::<u8>()
++                .add(Self::SI_UID_OFFSET)
++                .cast::<uid_t>()
++                .read()
++        }
++    }
++
++    pub unsafe fn si_status(&self) -> c_int {
++        unsafe {
++            core::ptr::from_ref(self)
++                .cast::<u8>()
++                .add(Self::SI_STATUS_OFFSET)
++                .cast::<c_int>()
++                .read()
++        }
 +    }
 +}
 +
@@ -1422,6 +1490,18 @@ index 0000000..93fc30b
 +pub const WCONTINUED: c_int = 8;
 +pub const WNOWAIT: c_int = 0x1000000;
 +
++pub const P_ALL: idtype_t = 0;
++pub const P_PID: idtype_t = 1;
++pub const P_PGID: idtype_t = 2;
++pub const P_PIDFD: idtype_t = 3;
++
++pub const CLD_EXITED: c_int = 1;
++pub const CLD_KILLED: c_int = 2;
++pub const CLD_DUMPED: c_int = 3;
++pub const CLD_TRAPPED: c_int = 4;
++pub const CLD_STOPPED: c_int = 5;
++pub const CLD_CONTINUED: c_int = 6;
++
 +const WAIT_STATUS: c_int = 0xffff;
 +const WAIT_SIGNAL: c_int = 0x7f;
 +const WAIT_CORE: c_int = 0x80;
@@ -1470,6 +1550,7 @@ index 0000000..93fc30b
 +    pub fn fork() -> pid_t;
 +    pub fn getpid() -> pid_t;
 +    pub fn getppid() -> pid_t;
++    pub fn gettid() -> pid_t;
 +    pub fn getpgid(pid: pid_t) -> pid_t;
 +    pub fn setpgid(pid: pid_t, pgid: pid_t) -> c_int;
 +    pub fn getpgrp() -> pid_t;
@@ -1488,6 +1569,7 @@ index 0000000..93fc30b
 +    pub fn killpg(group: pid_t, sig: c_int) -> c_int;
 +    pub fn wait(status: *mut c_int) -> pid_t;
 +    pub fn waitpid(pid: pid_t, status: *mut c_int, flags: c_int) -> pid_t;
++    pub fn waitid(idtype: idtype_t, id: id_t, infop: *mut siginfo_t, options: c_int) -> c_int;
 +    pub fn signal(sig: c_int, handler: sighandler_t) -> sighandler_t;
 +    pub fn raise(sig: c_int) -> c_int;
 +    pub fn sigaction(sig: c_int, act: *const sigaction, old: *mut sigaction) -> c_int;

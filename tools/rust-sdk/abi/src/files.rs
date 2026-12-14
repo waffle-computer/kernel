@@ -120,6 +120,13 @@ fn descriptors(fd: c_int) {
             1
         );
         assert!(FD_ISSET(reader, &ready));
+        let mut pfd = pollfd {
+            fd: reader,
+            events: POLLIN,
+            revents: 0,
+        };
+        assert_eq!(ppoll(&mut pfd, 1, &now, ptr::null()), 1);
+        assert_ne!(pfd.revents & POLLHUP, 0);
         assert_eq!(read(reader, (&raw mut byte).cast(), 1), 0);
         assert_eq!(close(reader), 0);
     }
@@ -152,6 +159,12 @@ fn temporary_file() {
         assert_eq!(*__errno_location(), ENOSYS);
         assert_eq!(close(fd), 0);
         assert_eq!(unlink(path), 0);
+        let mut otemp = *b"ofile-XXXXXX\0";
+        let opath = otemp.as_mut_ptr().cast();
+        let ofd = mkostemp(opath, O_CLOEXEC);
+        assert!(ofd >= 0 && check_fd(ofd, FD_CLOEXEC));
+        assert_eq!(close(ofd), 0);
+        assert_eq!(unlink(opath), 0);
     }
 }
 
@@ -198,21 +211,38 @@ fn shared_memory_files() {
             let mut got = [0u8; 11];
             assert_eq!(pread(fd, got.as_mut_ptr().cast(), got.len(), 0), 11);
             assert_eq!(&got, payload);
+            assert_eq!(madvise(mapped, PAGE, MADV_SEQUENTIAL), 0);
+            assert_eq!(posix_madvise(mapped, PAGE, POSIX_MADV_WILLNEED), 0);
             assert_eq!(munmap(mapped, PAGE), 0);
         } else {
             assert_eq!(mapped, MAP_FAILED);
             assert_eq!(*__errno_location(), ENOTSUP);
-            let anon = mmap(
-                ptr::null_mut(),
-                PAGE,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANON,
-                -1,
-                0,
-            );
-            assert_ne!(anon, MAP_FAILED);
-            assert_eq!(munmap(anon, PAGE), 0);
         }
+
+        let anon = mmap(
+            ptr::null_mut(),
+            PAGE,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANON,
+            -1,
+            0,
+        );
+        assert_ne!(anon, MAP_FAILED);
+        *anon.cast::<u8>() = 0x5a;
+        assert_eq!(msync(anon, PAGE, MS_SYNC), 0);
+        *__errno_location() = EAGAIN;
+        assert_eq!(posix_madvise(anon, PAGE, POSIX_MADV_DONTNEED), 0);
+        assert_eq!(*__errno_location(), EAGAIN);
+        assert_eq!(*anon.cast::<u8>(), 0x5a);
+        assert_eq!(madvise(anon, PAGE, MADV_DONTNEED), 0);
+        assert_eq!(*anon.cast::<u8>(), 0);
+        *__errno_location() = 0;
+        assert_eq!(mlock(anon, PAGE), -1);
+        assert_eq!(*__errno_location(), ENOSYS);
+        *__errno_location() = 0;
+        assert_eq!(munlock(anon, PAGE), -1);
+        assert_eq!(*__errno_location(), ENOSYS);
+        assert_eq!(munmap(anon, PAGE), 0);
 
         let seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL;
         assert_eq!(fcntl(fd, F_ADD_SEALS, seals), 0);

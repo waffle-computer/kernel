@@ -15,6 +15,11 @@ pub fn round_trip() {
         assert_eq!(sysconf(_SC_PAGE_SIZE), sysconf(_SC_PAGESIZE));
         assert_eq!(sleep(0), 0);
         assert_eq!(alarm(0), 0);
+        assert!(gettid() > 0);
+        let mut info: siginfo_t = core::mem::zeroed();
+        *__errno_location() = 0;
+        assert_eq!(waitid(P_ALL, 0, &mut info, WEXITED | WNOHANG), -1);
+        assert_eq!(*__errno_location(), ECHILD);
     }
     missing_command();
 }
