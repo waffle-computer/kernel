@@ -1,6 +1,8 @@
 import * as fc from "@shaulavo/standards/dist/fast-check.js"
 import { closeProcess } from "./fixtures/dispatcher-probes.js"
 import { mountDefaultEphemeral } from "./fixtures/ephemeral-mounts.js"
+import { createTestIdentity, localProcessFilesystem } from "./fixtures/vfs-test-identity.js"
+import { createKernelEnv } from "./helpers/authority-kernel-env.js"
 import { describe, expect, onTestFinished, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -14,6 +16,7 @@ import {
   F_GETLK,
   F_OFD_GETLK,
   F_OFD_SETLK,
+  F_OFD_SETLKW,
   F_RDLCK,
   F_SETLK,
   F_SETLKW,
@@ -483,6 +486,27 @@ describe("VfsLockManager semantics", () => {
     await fc.assert(fc.asyncProperty(changes, checkRangeChanges), { seed: 101, numRuns: 64 })
   })
 
+  test("chained downgrades wake readers but leave a conflicting writer interruptible", async () => {
+    const locks = new VfsLockManager()
+    const [reader, first, second, last] = [holder(1), holder(2), holder(3), holder(4)]
+    expect(await range(locks, 1, first, "exclusive", 0, 1)).toBe(0)
+    expect(await range(locks, 1, second, "exclusive", 1, 1)).toBe(0)
+    expect(await range(locks, 1, last, "exclusive", 2, 1)).toBe(0)
+    const abort = new AbortController()
+    const writer = range(locks, 1, holder(5), "exclusive", 0, 1, {
+      wait: true,
+      signal: abort.signal,
+    })
+    const read = range(locks, 1, reader, "shared", 0, 1, { wait: true })
+    const left = range(locks, 1, first, "shared", 0, 2, { wait: true })
+    const right = range(locks, 1, second, "shared", 1, 2, { wait: true })
+
+    expect(await range(locks, 1, last, "unlock", 2, 1)).toBe(0)
+    expect(conflict(locks, 1, first, "exclusive", 0, 1)?.pid).toBe(reader.pid)
+    abort.abort()
+    expect(await Promise.all([read, left, right, writer])).toEqual([0, 0, 0, Errno.EINTR])
+  })
+
   test("POSIX F_SETLKW detects 2-way and 3-way deadlocks with EDEADLK", async () => {
     const locks = new VfsLockManager()
     const [p11, p22, p33] = [holder(11), holder(22), holder(33)]
@@ -672,6 +696,75 @@ test.skipIf(process.platform !== "linux")(
       await workers.exited()
     }
     expect(workers.running).toBe(0)
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+async function downgradeFixture() {
+  let parked = Promise.withResolvers<void>()
+  const locks = new VfsLockManager({ onWaiterParked: () => parked.resolve() })
+  const kernel = await createKernelEnv({ locks })
+  const ports: MessagePort[] = []
+  const filesystem = localProcessFilesystem(kernel, ports)
+  const workers: GuestWorkerHandle[] = []
+  onTestFinished(async () => {
+    locks.interruptWaits()
+    for (const worker of workers) worker.terminate()
+    for (const port of ports) port.close()
+    await kernel.dispose()
+  })
+  const root = await kernel.engine.openRoot("/")
+  try {
+    const file = await root.open("lock.dat", { access: "readwrite", create: true })
+    await file.close()
+  } finally {
+    await root.close()
+  }
+
+  const parent = createTestIdentity()
+  async function openOwner(taskPid: number) {
+    const identity = createTestIdentity(parent)
+    const { contextKey, caller } = identity
+    kernel.processTable.createProcess({ contextKey, caller, task: { taskPid } })
+    const worker = await launchLockWorker(filesystem.connect(identity))
+    workers.push(worker)
+    const fd = await worker.open("lock.dat")
+    return (cmd: number, type: number, start: number, len: number) =>
+      worker.lock(fd, cmd, type, start, len)
+  }
+  async function waitUntilParked() {
+    await parked.promise
+    parked = Promise.withResolvers<void>()
+  }
+  return { openOwner, waitUntilParked }
+}
+
+test.each([
+  ["F_SETLKW", F_SETLK, F_SETLKW, F_GETLK],
+  ["F_OFD_SETLKW", F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK],
+] as const)(
+  "%s wakes an earlier reader when a queued downgrade succeeds",
+  async (_, set, wait, get) => {
+    const { openOwner, waitUntilParked } = await downgradeFixture()
+    const readerPid = 33
+    const a = await openOwner(11)
+    const b = await openOwner(22)
+    const c = await openOwner(readerPid)
+    expect(await a(set, F_WRLCK, 0, 1)).toEqual({ errno: 0 })
+    expect(await b(set, F_WRLCK, 1, 1)).toEqual({ errno: 0 })
+    const reader = c(wait, F_RDLCK, 0, 1)
+    await waitUntilParked()
+    const downgrade = a(wait, F_RDLCK, 0, 2)
+    await waitUntilParked()
+
+    expect(await b(set, F_UNLCK, 1, 1)).toEqual({ errno: 0 })
+    expect(await downgrade).toEqual({ errno: 0 })
+    // A ignores its own lock. Only C can now block A's write on byte zero.
+    expect(await a(get, F_WRLCK, 0, 1)).toMatchObject({
+      errno: 0,
+      conflict: { type: F_RDLCK, pid: get === F_GETLK ? readerPid : -1 },
+    })
+    expect(await reader).toEqual({ errno: 0 })
   },
   SUBPROCESS_TEST_MS,
 )
