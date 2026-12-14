@@ -1,0 +1,26 @@
+/* Expand a slot macro into comma-separated parameters or arguments. */
+#define SLOTS_2(X) X(0), X(1)
+#define SLOTS_3(X) SLOTS_2(X), X(2)
+#define SLOTS_4(X) SLOTS_3(X), X(3)
+#define SLOTS_5(X) SLOTS_4(X), X(4)
+#define SLOTS_6(X) SLOTS_5(X), X(5)
+#define SLOTS_7(X) SLOTS_6(X), X(6)
+#define SLOTS_8(X) SLOTS_7(X), X(7)
+#define SLOTS_9(X) SLOTS_8(X), X(8)
+#define SLOTS_10(X) SLOTS_9(X), X(9)
+#define SLOTS_11(X) SLOTS_10(X), X(10)
+#define SLOTS_12(X) SLOTS_11(X), X(11)
+#define SLOTS_13(X) SLOTS_12(X), X(12)
+#define SLOTS_14(X) SLOTS_13(X), X(13)
+#define SLOTS_15(X) SLOTS_14(X), X(14)
+#define SLOTS_16(X) SLOTS_15(X), X(15)
+#define SLOTS_17(X) SLOTS_16(X), X(16)
+#define SLOTS_18(X) SLOTS_17(X), X(17)
+#define SLOTS_19(X) SLOTS_18(X), X(18)
+#define SLOTS_20(X) SLOTS_19(X), X(19)
+#define SLOTS_21(X) SLOTS_20(X), X(20)
+#define SLOTS_22(X) SLOTS_21(X), X(21)
+#define FOR_EACH_ARITY(X)                                                      \
+  X(2)                                                                         \
+  X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) \
+      X(17) X(18) X(19) X(20) X(21) X(22)

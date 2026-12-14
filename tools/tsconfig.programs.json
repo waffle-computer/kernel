@@ -21,6 +21,7 @@
     "*.ts",
     "program-locales/**/*.ts",
     "rust-sdk/**/*.ts",
+    "wayland-sdk/**/*.ts",
     "wafflify/**/*.ts",
     "../packages/base/src",
     "../packages/coreutils/src/index.ts",

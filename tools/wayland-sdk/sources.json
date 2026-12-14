@@ -1,0 +1,14 @@
+{
+  "wayland": {
+    "url": "https://gitlab.freedesktop.org/wayland/wayland/-/archive/f2ecaa61a3a82944ae069de5413104ab7ba2109f/wayland-f2ecaa61a3a82944ae069de5413104ab7ba2109f.tar.gz",
+    "sha256": "6e6a6fb5093d5f6e2527cf715d459c4c0d567b1f1e9a61e08fc99ab44b8df95f"
+  },
+  "wayland-protocols": {
+    "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95/wayland-protocols-18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95.tar.gz",
+    "sha256": "f579224d97615aed243eb51fef0894f1a94bab280901917eaf9b9a98fdb47ccc"
+  },
+  "weston": {
+    "url": "https://gitlab.freedesktop.org/wayland/weston/-/archive/98bca6c281526815dc76e6b6dc1dce3c06ea14a5/weston-98bca6c281526815dc76e6b6dc1dce3c06ea14a5.tar.gz",
+    "sha256": "201f5cca349edb89b99f014b9d7f9d9f7d381f3acb66d5be01c9048c1d4d91a5"
+  }
+}
