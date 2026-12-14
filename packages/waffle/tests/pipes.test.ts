@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
+import { RING_HEADER } from "../proc/pipe/ring.js"
 import { ProcessError } from "../proc/types.js"
 import type { PipeController as ProductionPipeController } from "../proc/pipes.js"
 import { isolatedPipes } from "./fixtures/pipes-intrinsics.ts"
@@ -360,6 +361,35 @@ describe("supervisor-owned multi-reader relay", () => {
     expect(received.length).toBe(64)
     for (let round = 0; round < 8; round++) expect(received.split(String(round)).length - 1).toBe(8)
   })
+})
+
+test("readiness and transfer load whole 64-bit payload and record page entries", () => {
+  const { reader, writer } = pipe()
+  const handle = writer.handle()
+  const { pages, recordPages } = pipes.pipeLayoutOf(handle)
+  const payload = ringOffset(handle) + RING_HEADER
+  const records = payload + pages * BigInt64Array.BYTES_PER_ELEMENT
+  const end = records + recordPages * BigInt64Array.BYTES_PER_ELEMENT
+  const reads = new Set<number>()
+  const load = Atomics.load
+  Atomics.load = ((view: BigInt64Array, index: number) => {
+    const offset = view.byteOffset + index * view.BYTES_PER_ELEMENT
+    if (view.buffer === handle.buffer && offset >= payload && offset < end) {
+      expect(view).toBeInstanceOf(BigInt64Array)
+      reads.add(offset)
+    }
+    return load(view, index)
+  }) as typeof Atomics.load
+  try {
+    expect(writer.readiness().writable).toBe(true)
+    expect(reads).toEqual(new Set([payload, records]))
+    expect(writer.tryWrite([encode.encode("x")])).toBe(1)
+    reads.clear()
+    expect(output(reader)).toBe("x")
+    expect(reads).toEqual(new Set([payload, records]))
+  } finally {
+    Atomics.load = load
+  }
 })
 
 /** Probe the actual commit cell, not a duplicate flag, to exercise the final publish race. */
