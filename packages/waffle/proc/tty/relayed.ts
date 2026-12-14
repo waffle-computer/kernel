@@ -1,6 +1,6 @@
 import { markUnmappableEndpoint, UnmappableEndpoint } from "../../core/descriptor-adopt.js"
 import type { DescriptorTable, Stream } from "../../core/descriptors.js"
-import type { AdoptedSlot } from "../../core/filesystem.js"
+import type { AdoptedSlot, FileHandle } from "../../core/filesystem.js"
 import { SlotKind } from "../../core/slot-kind.js"
 import { ProcessError } from "../../core/control/errors.ts"
 import { isInstance } from "../intrinsics.ts"
@@ -36,14 +36,21 @@ function relayedTerminal(slot: AdoptedSlot, tty: RelayedTerminalTransport): Stre
   }
   // Opened through `/dev/tty` in another lane, it names that device here too.
   const described = slot.viaCtty ? { ...info, viaCtty: true } : info
-  return endpoint(tty.wrapEndpoint(described, 0).relayedView())
+  return relayedView(described, tty, slot.binding.handle)
 }
 
 /**
- * Its fdflags are this lane's own, as a relayed pipe end's are. Only the owner reaches the endpoint
- * by the process's hold, so spawn and an explicit exec cannot carry it; an exact exec's snapshot
+ * A relayed terminal reads and writes its opener's shared fdflags cell via F_GETFL/F_SETFL on its
+ * kernel slot handle, as a relayed pipe end does. Only the owner reaches the endpoint by the
+ * process's hold, so spawn and an explicit exec cannot carry it; an exact exec or fork snapshot
  * does.
  */
-function endpoint(view: TtyEndpoint): TtyEndpoint {
+function relayedView(
+  described: DecodedTtyEndpoint,
+  tty: RelayedTerminalTransport,
+  handle: FileHandle,
+): TtyEndpoint {
+  const view = tty.wrapEndpoint(described, 0).relayedView(handle)
+  view.withHandle = (next) => relayedView(described, tty, next)
   return markUnmappableEndpoint(view, UnmappableEndpoint.SNAPSHOT)
 }

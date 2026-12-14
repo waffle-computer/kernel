@@ -507,6 +507,8 @@ export const EndpointInstallFlag = objectFreeze({
   VIA_CTTY: 0x100,
   /** An exact install must leave a slot won by another lane untouched. */
   VACANT_ONLY: 0x200,
+  /** Initial `O_NONBLOCK` status flag on the installed endpoint description. */
+  NONBLOCK: 0x400,
 } as const)
 
 /**

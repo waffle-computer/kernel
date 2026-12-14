@@ -523,6 +523,8 @@ export interface KernelEndpoint {
   /** A pipe end's ring. */
   readonly ring?: PipeRing
   readonly pipeFlags?: PipeFlags
+  /** A terminal endpoint's shared 4-byte open-description fdflags cell. */
+  readonly ttyFlags?: SharedArrayBuffer
   /**
    * The kernel holds this endpoint's reference for the process now (a pipe end's ring, or a
    * terminal endpoint's hold): the endpoint's own close no longer releases it, and the returned
@@ -629,6 +631,7 @@ export interface DescriptorControl {
     cloexec: boolean,
     targetFd?: number,
     vacantOnly?: boolean,
+    nonBlock?: boolean,
   ): KernelBinding | number
   /**
    * Whether kernel slot `fd` is open, read without a kernel call once the kernel has acknowledged

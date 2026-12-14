@@ -235,6 +235,8 @@ export class ExecStaging {
     if (endpoint.kind === OfdResourceKind.TTY) {
       const transfer = await this.retainTransfer(source, endpoint.endpointId)
       this.recordTransfer(transport, transfer.transferId)
+      const flags = endpoint.flags
+      const sharedFlags = flags && (await this.cells?.cell(flags.id, flags.installer))
       return {
         kind: ResourceKind.TTY,
         slot: transfer.slot,
@@ -242,7 +244,7 @@ export class ExecStaging {
         endpointId: transfer.endpointId,
         role: transfer.role,
         ...(endpoint.viaCtty ? { viaCtty: true } : {}),
-        fdflags: allocateTtyFdflags(fdflags),
+        fdflags: sharedFlags ?? allocateTtyFdflags(fdflags),
         transferId: transfer.transferId,
       } satisfies WorkerTtyDescriptorToken
     }

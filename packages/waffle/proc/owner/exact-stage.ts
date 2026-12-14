@@ -65,6 +65,7 @@ import {
   isKernelSlotResource,
   UntransferableReason,
   type CommittedResource,
+  type StagedCellRef,
   type WirePipe,
 } from "./attachment.js"
 import type { OwnerWireBinding } from "./request-codec.js"
@@ -88,6 +89,7 @@ export type ExactStageResource =
       readonly endpointId: number
       readonly viaCtty?: boolean
       readonly fdflags: number
+      readonly flags?: StagedCellRef
     }
 
 /**
@@ -1166,6 +1168,7 @@ function materializeForkStream(slot: StageForkSlot, ctx: ForkFinalizeContext): n
       endpointId: resource.endpointId,
       ...(resource.viaCtty ? { viaCtty: true } : {}),
       fdflags: slot.fdflags,
+      ...(resource.flags ? { flags: resource.flags } : {}),
     })
     return index
   }

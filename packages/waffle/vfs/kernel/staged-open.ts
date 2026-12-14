@@ -1165,6 +1165,7 @@ export type StageForkResource =
       readonly endpointId: number
       readonly role: "master" | "slave"
       readonly viaCtty?: true
+      readonly flags?: DescriptionCellBinding
     }
   | { readonly kind: typeof StageForkResourceKind.NULL_DEVICE }
   | {
@@ -1186,7 +1187,11 @@ export interface StageForkSlot {
   readonly fdflags: number
 }
 
-function forkSlotFdflags(entry: ProcessFdEntry): number {
+function forkSlotFdflags(entry: ProcessFdEntry, ttyFlags?: ReadonlyMap<bigint, number>): number {
+  const liveTty = ttyFlags?.get(entry.ofd.id)
+  if (liveTty !== undefined) {
+    return liveTty & (FDFLAG_NONBLOCK | FDFLAG_APPEND)
+  }
   let flags = entry.ofd.nonBlock ? FDFLAG_NONBLOCK : 0
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS || entry.ofd.resource.file.directory) {
     return flags
@@ -1220,6 +1225,7 @@ function forkSlotResource(fds: ProcessFdTable, entry: ProcessFdEntry): StageFork
       endpointId: resource.endpointId,
       role: resource.role,
       ...(resource.viaCtty ? { viaCtty: true } : {}),
+      ...(resource.flags ? { flags: resource.flags } : {}),
     }
   }
   if (resource.deviceKind === DeviceEndpoint.NULL) {
@@ -1246,7 +1252,10 @@ function forkSlotResource(fds: ProcessFdTable, entry: ProcessFdEntry): StageFork
  * Synchronously snapshot every committed guest descriptor slot in `fds` after cloning and hold
  * inheritance, excluding runtime-band slots, provisional reservations, and per-call borrows.
  */
-export function collectForkSnapshotEntries(fds: ProcessFdTable): StageForkSlot[] {
+export function collectForkSnapshotEntries(
+  fds: ProcessFdTable,
+  ttyFlags?: ReadonlyMap<bigint, number>,
+): StageForkSlot[] {
   const entries = fds.listEntries()
   const descriptions = new Map<bigint, number>()
   let nextDescription = 1
@@ -1265,7 +1274,7 @@ export function collectForkSnapshotEntries(fds: ProcessFdTable): StageForkSlot[]
       cloexec: entry.cloexec,
       grant: entry.grant,
       resource: forkSlotResource(fds, entry),
-      fdflags: forkSlotFdflags(entry),
+      fdflags: forkSlotFdflags(entry, ttyFlags),
     })
   }
   slots.sort((a, b) => a.fd - b.fd)

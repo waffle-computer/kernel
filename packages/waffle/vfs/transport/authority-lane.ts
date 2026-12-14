@@ -83,13 +83,15 @@ const ForkSlotFlag = {
   HAS_PREOPEN: 1 << 1,
   SECONDARY_OR_CURSOR: 1 << 2,
   TTY_VIA_CTTY: 1 << 3,
+  TTY_HAS_FLAGS: 1 << 4,
 } as const
 
 const FORK_SLOT_FLAGS_ALL =
   ForkSlotFlag.CLOEXEC |
   ForkSlotFlag.HAS_PREOPEN |
   ForkSlotFlag.SECONDARY_OR_CURSOR |
-  ForkSlotFlag.TTY_VIA_CTTY
+  ForkSlotFlag.TTY_VIA_CTTY |
+  ForkSlotFlag.TTY_HAS_FLAGS
 
 /**
  * A `SPAWN_FDS` frame's fds, with their expected incarnations and child targets when carried, and
@@ -837,6 +839,7 @@ function forkSlotFlags(slot: StageForkSlot): number {
   } else if (res.kind === StageForkResourceKind.TTY) {
     if (res.role === "slave") flags |= ForkSlotFlag.SECONDARY_OR_CURSOR
     if (res.viaCtty) flags |= ForkSlotFlag.TTY_VIA_CTTY
+    if (res.flags !== undefined) flags |= ForkSlotFlag.TTY_HAS_FLAGS
   } else if (res.kind === StageForkResourceKind.SYNTHETIC_FILE && res.cursor !== undefined) {
     flags |= ForkSlotFlag.SECONDARY_OR_CURSOR
   }
@@ -864,6 +867,10 @@ function writeStageForkResource(cursor: BinaryCursor, resource: StageForkResourc
     case StageForkResourceKind.TTY:
       cursor.writeU8(StageForkResourceTag.TTY)
       cursor.writeU32(resource.endpointId)
+      if (resource.flags) {
+        cursor.writeI32(resource.flags.installer)
+        cursor.writeString(resource.flags.id)
+      }
       return
     case StageForkResourceKind.NULL_DEVICE:
       cursor.writeU8(StageForkResourceTag.NULL_DEVICE)
@@ -903,13 +910,20 @@ function readStageForkResource(cursor: BinaryCursor, flags: number): StageForkRe
             ? PipeDirection.WRITE
             : PipeDirection.READ,
       }
-    case StageForkResourceTag.TTY:
+    case StageForkResourceTag.TTY: {
+      const endpointId = cursor.readU32()
+      const ttyFlags =
+        (flags & ForkSlotFlag.TTY_HAS_FLAGS) !== 0
+          ? { installer: cursor.readI32(), id: cursor.readString() }
+          : undefined
       return {
         kind: StageForkResourceKind.TTY,
-        endpointId: cursor.readU32(),
+        endpointId,
         role: (flags & ForkSlotFlag.SECONDARY_OR_CURSOR) !== 0 ? "slave" : "master",
         ...((flags & ForkSlotFlag.TTY_VIA_CTTY) !== 0 ? { viaCtty: true as const } : {}),
+        ...(ttyFlags ? { flags: ttyFlags } : {}),
       }
+    }
     case StageForkResourceTag.NULL_DEVICE:
       return { kind: StageForkResourceKind.NULL_DEVICE }
     case StageForkResourceTag.SYNTHETIC_FILE: {

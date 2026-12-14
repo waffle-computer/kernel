@@ -179,6 +179,7 @@ export interface ForkSnapshotHost {
     childCwd: RetainedDirRef | undefined,
   ): FsContext
   inheritHolds(parent: FsContext, staged: FsContext): Promise<void>
+  readTtyFlags?(staged: FsContext): Promise<ReadonlyMap<bigint, number> | undefined>
   reconstructCwd(staged: FsContext): Promise<string | undefined>
   retireContext(contextKey: ContextKey): Promise<void>
 }
@@ -202,6 +203,7 @@ export async function runStageForkSnapshot(
     keepReservations: true,
   })
   childFds.setStaged(true)
+  childFds.pinForkTerminals()
   let childCwd: RetainedDirRef | undefined
   let staged: FsContext
   try {
@@ -214,7 +216,8 @@ export async function runStageForkSnapshot(
   }
   await host.inheritHolds(parent, staged)
   try {
-    const forkSlots = collectForkSnapshotEntries(staged.fds)
+    const ttyFlags = await host.readTtyFlags?.(staged)
+    const forkSlots = collectForkSnapshotEntries(staged.fds, ttyFlags)
     const stagedCwd = req.includeCwd === false ? undefined : await host.reconstructCwd(staged)
     if (!staged.alive) {
       throw new VfsErrnoError(

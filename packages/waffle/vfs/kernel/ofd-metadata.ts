@@ -5,7 +5,7 @@ import {
   type GrantTargetValue,
   type SlotGrant,
 } from "./grant.js"
-import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
+import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -44,6 +44,13 @@ export function statusFlags(ofd: CanonicalOfd, cell?: Int32Array): number {
   if (ofd.resource.kind === OfdResourceKind.PIPE_END && ofd.resource.flags) {
     if (!cell) throw new VfsErrnoError(Errno.EIO, "Pipe status cell is not mapped")
     return flags | (Atomics.load(cell, 0) & FDFLAG_NONBLOCK ? STATUS_FLAG_NONBLOCK : 0)
+  }
+  if (ofd.resource.kind === OfdResourceKind.TTY && ofd.resource.flags) {
+    if (!cell) throw new VfsErrnoError(Errno.EIO, "Terminal status cell is not mapped")
+    const live = Atomics.load(cell, 0)
+    if ((live & FDFLAG_NONBLOCK) !== 0) flags |= STATUS_FLAG_NONBLOCK
+    if ((live & FDFLAG_APPEND) !== 0) flags |= STATUS_FLAG_APPEND
+    return flags
   }
   if (ofd.nonBlock) flags |= STATUS_FLAG_NONBLOCK
   if (ofd.resource.kind === OfdResourceKind.VFS) {

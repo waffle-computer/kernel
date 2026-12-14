@@ -169,9 +169,7 @@ function exportReserveRequest(lanes: RelayLanes, pid: number) {
     descriptors,
     fallback: createWorkerPipeCodec({ fallback: createFilesystemDescriptorCodec(lanes.a.fs) }),
   })
-  const exported = exportExactSpawnBindings(descriptors, undefined, codec, pid, {
-    dropCloexec: false,
-  })
+  const exported = exportExactSpawnBindings(descriptors, undefined, codec, pid, FORK_SNAPSHOT)
   const { resources, launchData, attachment } = splitSpawnResources(exported.resources, undefined)
   const request = checkedRequest({
     executable: "/bin/sh",

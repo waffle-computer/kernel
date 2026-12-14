@@ -151,6 +151,8 @@ export type CommittedResource =
       readonly role: TtyRole
       readonly viaCtty?: boolean
       readonly fdflags: number
+      /** Shared fdflags cell published by the opening lane; absent allocates a fresh cell. */
+      readonly flags?: StagedCellRef
     }
   | {
       readonly kind: typeof ResourceKind.RUNTIME_TERMINAL_STAGED
@@ -697,6 +699,10 @@ function appendSynthesizedResource(
     return true
   }
   if (resource.kind === ResourceKind.TTY_STAGED) {
+    const resolved = resource.flags ? resolveCursor?.(resource.flags) : undefined
+    const fdflags = resolved
+      ? checkedCell(resolved, Int32ArrayConstructor.BYTES_PER_ELEMENT, "tty fdflags")
+      : stagedTtyFdflags(resource.fdflags)
     arrayAppend(tokens, {
       kind: ResourceKind.TTY,
       slot: resource.slot,
@@ -705,7 +711,7 @@ function appendSynthesizedResource(
       role: resource.role,
       ...(resource.viaCtty ? { viaCtty: true } : {}),
       transferId: resource.transferId,
-      fdflags: stagedTtyFdflags(resource.fdflags),
+      fdflags,
     })
     return true
   }

@@ -332,6 +332,18 @@ export class VfsKernelWorkerHost {
       onLastRef,
       endpointHolds: this.endpointHolds,
       fifoPipes: () => this.endpointHolds.fifoPipes(),
+      readFlagsCell: async (ofd, flags) =>
+        Atomics.load(
+          await (
+            await this.cells.server()
+          ).flags({
+            cellId: flags.id,
+            installer: flags.installer,
+            descriptionId: ofd.id,
+            open: () => !ofd.isClosed,
+          }),
+          0,
+        ),
       // A terminal table belongs to a context, so an exec predecessor's late retirement drops
       // only its own entry, never its successor's.
       onContextInherited: (sourceContextKey, childContextKey) => {

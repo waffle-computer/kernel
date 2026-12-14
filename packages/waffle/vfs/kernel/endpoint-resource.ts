@@ -30,6 +30,7 @@ export interface EndpointSlotRequest {
   /** A terminal opened through `/dev/tty`. */
   readonly viaCtty?: boolean
   readonly cloexec: boolean
+  readonly nonBlock?: boolean
   readonly grant: SlotGrant
   /** A pipe end's ring, which the table holds for the installing lane when it can. */
   readonly ring?: PipeRingBinding
@@ -38,6 +39,8 @@ export interface EndpointSlotRequest {
    * the process's last slot of it then decides when the process owner's hold goes.
    */
   readonly terminal?: TerminalBinding
+  /** A terminal endpoint's shared fdflags cell, by the id its installing lane published it under. */
+  readonly flags?: DescriptionCellBinding
   /** A synthetic file's shared cursor, by the id its installing lane published it under. */
   readonly cursor?: DescriptionCellBinding
 }
@@ -159,6 +162,7 @@ export function endpointResource(request: EndpointSlotRequest): CanonicalOfdReso
         endpointId: requireEndpointId(request.endpointId),
         role: request.secondary ? "slave" : "master",
         ...(request.viaCtty ? { viaCtty: true } : {}),
+        ...(request.flags ? { flags: request.flags } : {}),
       }
     case SlotKind.DEVICE:
       return deviceResource(request.endpointId, request.cursor)

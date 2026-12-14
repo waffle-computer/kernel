@@ -33,6 +33,7 @@ import type { VfsOpenFile } from "../ofd.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
+import type { DescriptionCellBinding } from "./endpoint-resource.js"
 import type { PinWordRegistry, SharedSlotTableWriter } from "./slot-table.js"
 import {
   applyGuestCloseFrom,
@@ -147,6 +148,8 @@ export interface FsContextTableOptions {
   readonly endpointHolds?: EndpointHoldHooks
   /** Where FIFO pipes come from, once a page serves them. */
   readonly fifoPipes?: () => FifoPipes | undefined
+  /** Read a description's shared 4-byte flags word (e.g. live TTY fdflags cell). */
+  readonly readFlagsCell?: (ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>
   /** What stamps a new process's start time. Absent: the kernel Worker's own clock. */
   readonly clock?: KernelClock
 }
@@ -241,6 +244,9 @@ export class FsContextTable {
   private readonly onContextRetired: ((contextKey: ContextKey) => void) | undefined
   private readonly endpointHolds: EndpointHoldHooks | undefined
   private readonly fifoPipes: (() => FifoPipes | undefined) | undefined
+  private readonly readFlagsCell:
+    | ((ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>)
+    | undefined
   private readonly clock: KernelClock
   /** Boot facts shared by the libc requests and every procfs mount. */
   readonly systemInfo: KernelSystemInfo
@@ -259,6 +265,7 @@ export class FsContextTable {
     this.onLastRef = options?.onLastRef
     this.endpointHolds = options?.endpointHolds
     this.fifoPipes = options?.fifoPipes
+    this.readFlagsCell = options?.readFlagsCell
     this.onContextInherited = options?.onContextInherited
     this.onContextRetired = options?.onContextRetired
     this.clock = options?.clock ?? workerClock
@@ -663,11 +670,31 @@ export class FsContextTable {
             parent.contextKey,
           ),
         inheritHolds: (parent, staged) => this.inheritHolds(parent, staged, undefined, true),
+        readTtyFlags: (staged) => this.readStagedTtyFlags(staged),
         reconstructCwd: (staged) => this.reconstructStagedCwd(staged),
         retireContext: (key) => this.retireContext(key),
       },
       req,
     )
+  }
+
+  private async readStagedTtyFlags(
+    staged: FsContext,
+  ): Promise<ReadonlyMap<bigint, number> | undefined> {
+    const readCell = this.readFlagsCell
+    if (!readCell) return undefined
+    let flags: Map<bigint, number> | undefined
+    const entries = staged.fds.listEntries()
+    for (let i = 0; i < entries.length; i++) {
+      const ofd = entries[i]!.ofd
+      if (ofd.resource.kind !== OfdResourceKind.TTY || !ofd.resource.flags) continue
+      if (flags?.has(ofd.id)) continue
+      const live = await readCell(ofd, ofd.resource.flags).catch(() => undefined)
+      if (live === undefined) continue
+      flags ??= new Map()
+      flags.set(ofd.id, live)
+    }
+    return flags
   }
 
   private async applyStageAction(

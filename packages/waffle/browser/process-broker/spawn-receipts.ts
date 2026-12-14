@@ -300,18 +300,13 @@ export class SpawnReceipts {
       if (staged) await this.host.rollback(pid, staged)
     }
     try {
-      const [attachment, cursors] = await Promise.all([
-        joined,
-        this.resolveStagedCursors(committed),
-      ])
+      const [attachment, cells] = await Promise.all([joined, this.resolveStagedCells(committed)])
       transport.resources = joinSpawnResources(
         committed,
         attachment,
         (reservation, flags) => this.host.bindPipe(reservation, flags),
         transport.bindings,
-        cursors
-          ? (cursor: StagedCellRef) => cursors.get(`${cursor.installer}:${cursor.id}`)
-          : undefined,
+        cells ? (ref: StagedCellRef) => cells.get(`${ref.installer}:${ref.id}`) : undefined,
       )
       staged = await this.attach(payload, transport)
       transport.data = {
@@ -368,21 +363,26 @@ export class SpawnReceipts {
     return { transport, egress, adopt, rollback }
   }
 
-  private async resolveStagedCursors(
+  private async resolveStagedCells(
     committed: readonly CommittedResource[],
   ): Promise<Map<string, SharedArrayBuffer> | undefined> {
     let resolved: Map<string, SharedArrayBuffer> | undefined
     for (const resource of committed) {
-      if (resource.kind !== ResourceKind.SYNTHETIC_FILE_STAGED || !resource.cursor) continue
-      const { id, installer } = resource.cursor
-      const key = `${installer}:${id}`
+      let ref: StagedCellRef | undefined
+      if (resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED) ref = resource.cursor
+      else if (resource.kind === ResourceKind.TTY_STAGED) ref = resource.flags
+      if (!ref) continue
+      const key = `${ref.installer}:${ref.id}`
       if (resolved?.has(key)) continue
-      const cell = await this.host.cell?.(id, installer)
+      const cell = await this.host.cell?.(ref.id, ref.installer)
       if (!cell) {
-        throw new ProcessError(
-          ProcessErrno.NOTSUP,
-          "staged synthetic file cursor cell is unavailable",
-        )
+        if (resource.kind === ResourceKind.SYNTHETIC_FILE_STAGED) {
+          throw new ProcessError(
+            ProcessErrno.NOTSUP,
+            "staged synthetic file cursor cell is unavailable",
+          )
+        }
+        continue
       }
       resolved ??= new Map()
       resolved.set(key, cell)
@@ -735,13 +735,25 @@ export class SpawnReceipts {
         if (vfsResult.status === "rejected") throw vfsResult.reason
       }))
     }
-    const ready = Promise.allSettled([joined, attached]).then(([attachment, filesystem]) => {
-      if (cancelled) return
-      const failure = filesystem.status === "rejected" ? filesystem : attachment
-      if (failure.status === "rejected") throw failure.reason
-      this.bind(entry, transport, attachment.status === "fulfilled" ? attachment.value : undefined)
-      bound = true
-    })
+    const cellsPromise = this.resolveStagedCells(entry.committed)
+    cellsPromise.catch(() => {})
+    const ready = Promise.allSettled([joined, attached, cellsPromise]).then(
+      ([attachment, filesystem, cells]) => {
+        if (cancelled) return
+        let failure: PromiseRejectedResult | undefined
+        if (filesystem.status === "rejected") failure = filesystem
+        else if (attachment.status === "rejected") failure = attachment
+        else if (cells.status === "rejected") failure = cells
+        if (failure) throw failure.reason
+        this.bind(
+          entry,
+          transport,
+          attachment.status === "fulfilled" ? attachment.value : undefined,
+          cells.status === "fulfilled" ? cells.value : undefined,
+        )
+        bound = true
+      },
+    )
     ready.catch(() => {})
     const parentPid = directoryState(transport).parentPid
     const request = {
@@ -817,6 +829,7 @@ export class SpawnReceipts {
     entry: SpawnReceived,
     transport: WorkerProcessTransport,
     attachment: SpawnAttachment | undefined,
+    cells?: ReadonlyMap<string, SharedArrayBuffer>,
   ): void {
     const bound: PipeEndpointHandle[] = []
     try {
@@ -833,6 +846,7 @@ export class SpawnReceipts {
           return handle
         },
         transport.bindings,
+        cells ? (ref: StagedCellRef) => cells.get(`${ref.installer}:${ref.id}`) : undefined,
       )
     } catch (error) {
       for (const handle of bound) this.closeBound(handle)

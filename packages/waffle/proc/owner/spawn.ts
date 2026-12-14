@@ -1098,6 +1098,7 @@ function commitExactResources(
         ...transfer,
         ...(resource.viaCtty && transfer.role === TtyRole.SLAVE ? { viaCtty: true } : {}),
         fdflags: resource.fdflags,
+        ...(resource.flags ? { flags: resource.flags } : {}),
       })
       continue
     }

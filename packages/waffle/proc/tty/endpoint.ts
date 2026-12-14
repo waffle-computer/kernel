@@ -4,6 +4,7 @@ import {
   ptsDeviceNumber,
   ReservedDevice,
   TtyDeviceKind,
+  type FileHandle,
   type FileStat,
   type KernelEndpoint,
 } from "../../core/filesystem.js"
@@ -295,6 +296,8 @@ export class TtyEndpoint implements Stream {
   readonly kind = "terminal" as const
   readonly notification: Int32Array
   readonly fdflagsBuffer: SharedArrayBuffer
+  kernelHandle?: FileHandle
+  withHandle?: (handle: FileHandle) => Stream
   /** The endpoint's kernel slot; a relayed view's carries no hold to hand over (`relayedView`). */
   private slotEndpoint: KernelEndpoint
   private readonly fdflagsCell: Int32Array
@@ -320,6 +323,7 @@ export class TtyEndpoint implements Stream {
     this.fdflagsCell = checkedFdflagsBuffer(this.fdflagsBuffer)
     this.slotEndpoint = {
       ...terminalSlot(endpointId, role, viaCtty),
+      ttyFlags: this.fdflagsBuffer,
       hold: () => this.handHold(),
     }
   }
@@ -466,8 +470,9 @@ export class TtyEndpoint implements Stream {
    * through the process's hold, and its close releases nothing. The process's last slot of the
    * endpoint decides when the hold goes, in whichever lane closes it.
    */
-  relayedView(): this {
+  relayedView(handle?: FileHandle): this {
     this.holdsNothing = true
+    if (handle !== undefined) this.kernelHandle = handle
     // The process holds the endpoint once, through the lane that installed it: a view installed
     // as a new slot must not hand the kernel a second hold.
     this.slotEndpoint = terminalSlot(this.endpointId, this.role, this.viaCtty)
