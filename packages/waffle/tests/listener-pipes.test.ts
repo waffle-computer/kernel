@@ -63,11 +63,11 @@ test("abort interrupts an empty read and a full write, then the same ends work a
     const listener = await bind(runtime)
     const { read, write } = await listener.createPipe()
     const empty = new AbortController()
-    const pending = listener.readPipe(read, 1, empty.signal)
+    const pending = refused(listener.readPipe(read, 1, empty.signal), ECANCELED)
     // A round trip on the same channel proves the read reached the worker.
     await refused(listener.readPipe(write, 1), EACCES)
     empty.abort()
-    await refused(pending, ECANCELED)
+    await pending
     // The previous empty read may have posted delivery demand. A fresh pipe has none.
     await listener.release(read)
     await listener.release(write)
@@ -75,10 +75,13 @@ test("abort interrupts an empty read and a full write, then the same ends work a
     const chunk = new Uint8Array(NET_LANE_PAYLOAD_BYTES).fill(13)
     expect(await listener.writePipe(pipe.write, chunk)).toBe(chunk.length)
     const full = new AbortController()
-    const blocked = listener.writePipe(pipe.write, Uint8Array.of(14), full.signal)
+    const blocked = refused(
+      listener.writePipe(pipe.write, Uint8Array.of(14), full.signal),
+      ECANCELED,
+    )
     await refused(listener.writePipe(pipe.write, Uint8Array.of(15)), EAGAIN)
     full.abort()
-    await refused(blocked, ECANCELED)
+    await blocked
     expect(await listener.readPipe(pipe.read, chunk.length)).toEqual(chunk)
     expect(await listener.writePipe(pipe.write, Uint8Array.of(16))).toBe(1)
     expect(await listener.readPipe(pipe.read, 1)).toEqual(Uint8Array.of(16))
@@ -192,11 +195,11 @@ test("closing both ends of a blocked pipe cancels I/O cleanly and releases reser
     const listener = await bind(runtime)
     const baseline = runtime.sharedMemory.snapshot().reservedBytes
     const { read, write } = await listener.createPipe()
-    const pending = listener.readPipe(read, 1)
+    const pending = refused(listener.readPipe(read, 1), ECANCELED)
     // Round trip proves the read reached the worker before releasing both ends.
     await refused(listener.readPipe(write, 1), EACCES)
     await Promise.all([listener.release(read), listener.release(write)])
-    await refused(pending, ECANCELED)
+    await pending
     expect(runtime.sharedMemory.snapshot().reservedBytes).toBe(baseline)
     await listener.close()
   } finally {
