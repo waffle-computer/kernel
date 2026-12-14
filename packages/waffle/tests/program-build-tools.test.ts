@@ -3,7 +3,7 @@ import type { PreparedReceipt } from "#prepared-receipt"
 import type { PreparedReceipt as PublicReceipt } from "@waffle-os/runtime/programs"
 import type { WafflifyProcessOperation } from "../../../tools/program-preparation.ts"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   cpSync,
@@ -11,9 +11,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
+import wabt from "wabt"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { createDeterministicTarGz } from "../../../tools/tar-gz.ts"
@@ -34,6 +36,7 @@ test("repository tools, packaged tools and public companions share the same rece
 const consumer = `
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,9 +45,45 @@ import {
   wasiCargoEnvironment, wasiBuildEnvironment, verifyWasiGuest, functionNames,
   type WasiBuildRecipe, type WasiGuestVerification, loadWafflifyPreparation, validateProgramDerivation,
   type ProgramPreparation, type WafflifyProcessOperation,
+  createWafflifyPreparation, validatePreparedProgram, runtimeBuildInputs, guestImportSignature,
+  stagedProgramFiles, wasiCommandPath, transformationProvenance, programBytesIdentity,
+  programReleaseEnvironment, programCOptimizationFlags, programOptimizerPath, programOptimizer,
+  programOptimizationEnvironment, programOptimizationFlags, programOptimizationPolicy,
+  parseWasiLibcPin, parseWasiTarget, findWasiSdk, resolveWasiSdk,
+  createDeterministicTarGz, readDeterministicTarGz, readDeterministicTarGzEntries,
+  readUpstreamTarGzRootFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
+  releaseDownload, type ReleaseDownloadOptions,
 } from "@waffle-os/runtime/tooling";
 const entry = import.meta.resolve("@waffle-os/runtime/tooling");
 assert.ok(entry.endsWith(process.env.EXPECTED_ENTRY_SUFFIX ?? "missing"), entry);
+const inputs = runtimeBuildInputs();
+assert.equal(inputs.root, resolve("node_modules/@waffle-os/runtime"));
+const manifestPath = resolve(inputs.root, "package.json");
+const manifestBytes = readFileSync(manifestPath);
+const manifest = JSON.parse(manifestBytes.toString());
+assert.equal(inputs.version, manifest.version);
+assert.equal(inputs.waffleHostInterface, manifest.waffleHostInterface);
+assert.deepEqual(inputs.transformer, transformationProvenance());
+try {
+  for (const waffleHostInterface of [0, 1.5, "1", Number.MAX_SAFE_INTEGER + 1]) {
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, waffleHostInterface }));
+    assert.throws(runtimeBuildInputs, /positive safe integer/);
+  }
+} finally { writeFileSync(manifestPath, manifestBytes); }
+const clock = guestImportSignature("wasi_snapshot_preview1", "clock_time_get");
+assert.ok(clock);
+clock.params.length = clock.results.length = 0;
+assert.deepEqual(guestImportSignature("wasi_snapshot_preview1", "clock_time_get"),
+  { params: [127, 126, 127], results: [127] });
+assert.deepEqual(guestImportSignature("runtime_proc", "getpid"), { params: [], results: [127] });
+assert.ok(guestImportSignature("runtime_net", "socket"));
+assert.ok(guestImportSignature("runtime_fs", "getcwd"));
+assert.equal(guestImportSignature("runtime_proc", "unknown"), undefined);
+assert.equal(guestImportSignature("unknown", "getpid"), undefined);
+const runner = wasiCommandPath();
+assert.equal(runner, resolve(inputs.root, "tooling/program/wasi-command.mjs"));
+assert.doesNotMatch(readFileSync(runner, "utf8"), /registerHooks|runtime-source/);
+execFileSync("node", [runner, "--clock-realtime-ns", "42", "--require-clock-read", "--", "clock.wasm"]);
 const root = resolve("fixture-" + process.env.RUNTIME);
 const waffle = resolve(root, "selected-waffle");
 const sdk = resolve(root, "sdk");
@@ -63,6 +102,13 @@ writeFileSync(resolve(waffle, "scripts/build-wasi-libc.sh"), builderLines.join("
 const recipe: WasiBuildRecipe = {
   root, waffle, env: { ...process.env, WAFFLE_DEV_SYSROOT: undefined, WASI_SDK_PATH: sdk, RUSTFLAGS: "discard" },
 };
+const pin = parseWasiLibcPin(pinJson);
+assert.equal(parseWasiTarget("wasm32-wasip1"), wasiTarget);
+assert.equal(findWasiSdk(pin, recipe.env)?.sdk, sdk);
+assert.equal(resolveWasiSdk(pin, recipe.env).sdk, sdk);
+assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_OPT_LEVEL, "z");
+assert.ok(programCOptimizationFlags.includes("-Oz"));
+assert.equal(programOptimizerPath(root, { WASM_OPT: process.execPath }), process.execPath);
 assert.equal(wasiTarget, "wasm32-wasip1");
 const config = wasiBuildConfiguration(recipe);
 assert.equal(config.builder, resolve(waffle, "scripts/build-wasi-libc.sh"));
@@ -105,7 +151,7 @@ const extension = process.env.RUNTIME === "node" ? ".js" : ".ts";
 const derivation = await import(pathToFileURL(resolve(directory, "program-derivation" + extension)).href);
 const optimizer = await import(pathToFileURL(resolve(directory, "program-optimize" + extension)).href);
 const sources = derivation.transformationSourceIdentity();
-const provenance = derivation.transformationProvenance();
+const provenance = transformationProvenance();
 assert.equal(provenance.commit, process.env.TRANSFORMER_COMMIT);
 assert.deepEqual(sources, {
   buildToolsSha256: createHash("sha256").update(readFileSync(resolve(directory, "program-build-tools.ts"))).digest("hex"),
@@ -115,11 +161,23 @@ const metadata = resolve(directory, "program-transformer.json");
 renameSync(metadata, metadata + ".held");
 try { assert.throws(() => derivation.transformationProvenance(), /ENOENT/); }
 finally { renameSync(metadata + ".held", metadata); }
-const identity = derivation.programBytesIdentity(bytes);
+const identity = programBytesIdentity(bytes);
+const tarEntry: TarEntry = { path: "fixture/guest", bytes, mode: 0o644 };
+const archive = createDeterministicTarGz([tarEntry]);
+const parsed: ParsedTarArchive = readDeterministicTarGzEntries(archive);
+assert.deepEqual(parsed.files, readDeterministicTarGz(archive));
+assert.deepEqual(readUpstreamTarGzRootFile(archive, "guest", "fixture"), Buffer.from(bytes));
+assertInternalRelativeSymlink("fixture/alias", "guest", "fixture");
+const download: ReleaseDownloadOptions = {
+  expectedSha256: identity.sha256,
+  fetch: async () => new Response(bytes),
+};
+const response: Response = await releaseDownload("https://example.invalid/guest", download);
+assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes);
 const policy = {
-  policy: optimizer.programOptimizationPolicy, version: optimizer.programOptimizer.version,
-  sha256: optimizer.programOptimizer.linuxX64Sha256,
-  flags: Array.from(optimizer.programOptimizationFlags), environment: optimizer.programOptimizationEnvironment,
+  policy: programOptimizationPolicy, version: programOptimizer.version,
+  sha256: programOptimizer.linuxX64Sha256,
+  flags: Array.from(programOptimizationFlags), environment: programOptimizationEnvironment,
 };
 const receipt = {
   operation: "optimize-and-strip-program", input: identity, output: identity, transformer: provenance,
@@ -134,7 +192,28 @@ const result = product.operation;
 assert.deepEqual(result.receipt.source, identity);
 assert.equal(result.receipt.profile, "ordinary");
 assert.equal(result.receipt.output.sha256, createHash("sha256").update(product.bytes).digest("hex"));
-const prepared = { ...receipt, output: result.output, operations: [...receipt.operations, result] };
+const operations: unknown[] = receipt.operations;
+const prepared = { ...receipt, output: result.output, operations: operations.concat(result) };
+assert.equal(inputs.revision, result.revision);
+assert.equal(inputs.interruptRevision, result.interruptRevision);
+const external: ProgramPreparation<WafflifyProcessOperation> = createWafflifyPreparation((input, profile) => {
+  assert.deepEqual(input, bytes);
+  assert.equal(profile, "ordinary");
+  return { wasm: product.bytes, receipt: JSON.parse(JSON.stringify(result.receipt)) };
+});
+assert.deepEqual(external.prepare(bytes), product);
+assert.throws(() => createWafflifyPreparation(() => ({ wasm: product.bytes, receipt: {} })).prepare(bytes),
+  /Invalid prepared program receipt/);
+assert.deepEqual(stagedProgramFiles("guest", { prepare: external, emitSymbols: true, emitReferences: false }),
+  ["guest.wasm", "guest.wasm.gz", "guest.wasm.br", "guest-program.json", "guest-symbols.json"]);
+const checked = validatePreparedProgram(prepared, product.bytes);
+assert.deepEqual(checked.receipt, result.receipt);
+assert.deepEqual(checked.imports, ["__waffle_fatal"]);
+const otherCommit = "0".repeat(40);
+const mixed = { ...prepared, transformer: { ...provenance, commit: otherCommit } };
+assert.throws(() => validatePreparedProgram(mixed, product.bytes), /transformer commit differs/);
+assert.deepEqual(validatePreparedProgram(mixed, product.bytes, undefined, undefined, otherCommit), checked);
+assert.throws(() => validatePreparedProgram(prepared, bytes), /Final program derivation identity/);
 validateProgramDerivation(prepared, product.bytes, undefined, undefined, prepare);
 const reference = prepare.companion!.render("guest", result);
 assert.ok(reference.includes(result.output.sha256));
@@ -191,11 +270,17 @@ function checkWorkspacePrepare(scratch: string, installed: string): void {
   for (const file of programToolSources)
     writeFileSync(join(scratch, "tools", file), "// foreign consumer helper\n")
   const receipt = readFileSync(join(installed, "tooling/program/program-transformer.json"))
-  execFileSync(process.execPath, [join(workspace, "prepare.ts")], {
-    cwd: workspace,
-    env: { ...process.env, CARGO: "/bin/false", WAFFLE_NETWORK_PREBUILT: "1" },
-    stdio: "pipe",
-  })
+  const prepare = () =>
+    execFileSync(process.execPath, [join(workspace, "prepare.ts")], {
+      cwd: workspace,
+      env: { ...process.env, CARGO: "/bin/false", WAFFLE_NETWORK_PREBUILT: "1" },
+      stdio: "pipe",
+    })
+  prepare()
+  const runner = "tooling/program/wasi-command.mjs"
+  assert.deepEqual(readFileSync(join(workspace, runner)), readFileSync(join(installed, runner)))
+  rmSync(join(workspace, runner))
+  assert.throws(prepare, /Missing packaged WASI command/)
   for (const directory of ["tooling/program", "dist/tooling/program"]) {
     assert.deepEqual(readFileSync(join(workspace, directory, "program-transformer.json")), receipt)
     for (const file of programToolSources)
@@ -206,9 +291,101 @@ function checkWorkspacePrepare(scratch: string, installed: string): void {
   }
 }
 
+function checkConsumerTypes(scratch: string) {
+  // Node's declarations omit WebAssembly. Check the packed downloader alone with only Node
+  // globals, in addition to the full public entry with Bun's Wasm globals.
+  writeFileSync(
+    join(scratch, "download.ts"),
+    `
+    import { releaseDownload, type ReleaseDownloadOptions } from "./node_modules/@waffle-os/runtime/tooling/program/ci-release-download.ts"
+    const options: ReleaseDownloadOptions = { fetch, signal: AbortSignal.timeout(1000) }
+    const response: Response = await releaseDownload("https://example.invalid/asset", options)
+    await response.arrayBuffer()
+  `,
+  )
+  const typeRoots = [
+    join(packageRoot, "node_modules/@types"),
+    join(repository, "packages/git/node_modules/@types"),
+  ]
+  for (const [types, file] of [
+    ["bun", "consumer.ts"],
+    ["node", "download.ts"],
+  ] as const) {
+    writeFileSync(
+      join(scratch, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "ESNext",
+          lib: ["ESNext"],
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          noEmit: true,
+          strict: true,
+          skipLibCheck: true,
+          allowImportingTsExtensions: true,
+          types: [types],
+          typeRoots,
+        },
+        files: [file],
+      }),
+    )
+    execFileSync(join(packageRoot, "node_modules/.bin/tsc"), ["-p", scratch], { stdio: "inherit" })
+  }
+}
+
+function checkLazyCompiler(scratch: string, installed: string, runtime: string) {
+  const compiler = join(
+    installed,
+    runtime === "node" ? "dist/interrupt/wafflify.js" : "interrupt/wafflify.ts",
+  )
+  const held = compiler + ".held"
+  renameSync(compiler, held)
+  try {
+    const probe = `
+      const tools = await import("@waffle-os/runtime/tooling")
+      tools.runtimeBuildInputs()
+      tools.guestImportSignature("runtime_proc", "getpid")
+      tools.createWafflifyPreparation(() => { throw Error("unexpected preparation") })
+    `
+    execFileSync(runtime, ["--eval", probe], { cwd: scratch, stdio: "pipe" })
+  } finally {
+    renameSync(held, compiler)
+  }
+}
+
+async function checkRunner(scratch: string, installed: string) {
+  const runner = join(installed, "tooling/program/wasi-command.mjs")
+  const imported = spawnSync(
+    "node",
+    [
+      "--input-type=module",
+      "--eval",
+      `await import(${JSON.stringify(runner)}); console.log("imported")`,
+    ],
+    { cwd: scratch, encoding: "utf8" },
+  )
+  assert.equal(imported.status, 0, imported.stderr)
+  assert.equal(imported.stdout, "imported\n")
+  const compiler = await wabt()
+  const module = compiler.parseWat(
+    "clock.wat",
+    `(module
+    (import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))
+    (memory (export "memory") 1)
+    (func (export "_start")
+      (if (call $clock (i32.const 0) (i64.const 1) (i32.const 0)) (then unreachable))
+      (if (i64.ne (i64.load (i32.const 0)) (i64.const 42)) (then unreachable))))`,
+  )
+  try {
+    writeFileSync(join(scratch, "clock.wasm"), module.toBinary({}).buffer)
+  } finally {
+    module.destroy()
+  }
+}
+
 test(
   "packed build tools work without the repository in Node, Bun and a typed consumer",
-  () => {
+  async () => {
     const head = assertPreparedForHead()
     const scratch = mkdtempSync(join(tmpdir(), "waffle-build-tools-"))
     try {
@@ -256,7 +433,9 @@ test(
         { cwd: scratch },
       )
       checkWorkspacePrepare(scratch, installed)
+      await checkRunner(scratch, installed)
       for (const runtime of ["node", "bun"]) {
+        checkLazyCompiler(scratch, installed, runtime)
         execFileSync(runtime, ["consumer.ts"], {
           cwd: scratch,
           env: {
@@ -271,28 +450,7 @@ test(
           stdio: "pipe",
         })
       }
-      writeFileSync(
-        join(scratch, "tsconfig.json"),
-        JSON.stringify({
-          compilerOptions: {
-            target: "ESNext",
-            // A program builder, like the release scripts, has no browser libraries.
-            lib: ["ESNext"],
-            module: "NodeNext",
-            moduleResolution: "NodeNext",
-            noEmit: true,
-            strict: true,
-            skipLibCheck: true,
-            allowImportingTsExtensions: true,
-            types: ["bun"],
-            typeRoots: [join(packageRoot, "node_modules/@types")],
-          },
-          files: ["consumer.ts"],
-        }),
-      )
-      execFileSync(join(packageRoot, "node_modules/.bin/tsc"), ["-p", scratch], {
-        stdio: "inherit",
-      })
+      checkConsumerTypes(scratch)
 
       // Standalone npm consumer (no Waffle checkout) runs packaged build-wasi-libc.sh with
       // GITHUB_ACTIONS=true, GITHUB_TOKEN, and cold CI_RELEASE_CACHE over GitHub-shaped fetch.
@@ -399,7 +557,7 @@ globalThis.fetch = async (input, init) => {
       rmSync(scratch, { recursive: true, force: true })
     }
   },
-  testCap(11),
+  testCap(17),
 )
 
 function workspaceFixture(scratch: string, name: string, origin: string): string {
@@ -436,12 +594,12 @@ test.each([
   "ssh://git@github.com/waffle-computer/kernel",
 ])(
   "the canonical repository packages its own tool sources (%s)",
-  (origin) => {
+  async (origin) => {
     const scratch = mkdtempSync(join(tmpdir(), "waffle-tool-canonical-"))
     try {
       const installed = workspaceFixture(scratch, "waffle-monorepo", origin)
       const staged = join(installed, "tooling/program")
-      packageProgramTools(installed)
+      await packageProgramTools(installed, async () => {})
       for (const file of programToolSources)
         assert.equal(readFileSync(join(staged, file), "utf8"), "source " + file)
       const receipt = JSON.parse(readFileSync(join(staged, "program-transformer.json"), "utf8"))
@@ -460,7 +618,7 @@ test.each([
   ["waffle-monorepo", "https://github.com/waffle-computer/kernel-fork.git"],
 ])(
   "workspace-shaped consumers preserve packaged tools (%s, %s)",
-  (name, origin) => {
+  async (name, origin) => {
     const scratch = mkdtempSync(join(tmpdir(), "waffle-tool-workspace-"))
     try {
       const installed = workspaceFixture(scratch, name, origin)
@@ -469,7 +627,8 @@ test.each([
       const metadata = join(staged, "program-transformer.json")
       const receipt = '{"commit":"' + "a".repeat(40) + '"}\n'
       writeFileSync(metadata, receipt)
-      packageProgramTools(installed)
+      writeFileSync(join(staged, "wasi-command.mjs"), "// packaged runner")
+      await packageProgramTools(installed)
       for (const file of programToolSources)
         assert.equal(readFileSync(join(staged, file), "utf8"), "packaged " + file)
       assert.equal(readFileSync(metadata, "utf8"), receipt)

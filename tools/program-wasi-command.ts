@@ -1,5 +1,6 @@
 import { stockPoll, type StockClock } from "./program-wasi-clock.ts"
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { WASI } from "node:wasi"
 import {
@@ -33,6 +34,7 @@ import { inspectDefaultLauncherAbi } from "../packages/waffle/core/preview1-abi.
 import { memoryViews } from "../packages/waffle/core/memory-views.ts"
 import { writeCwd } from "../packages/waffle/core/wasi/cwd-writer.ts"
 import {
+  SUCCESS,
   ENOTSUP,
   EFAULT,
   EINTR,
@@ -417,7 +419,46 @@ export function commandProcessImports(
   }
 }
 
+const CLOCK_REALTIME = 0
+const MAX_TIMESTAMP = 0xffff_ffff_ffff_ffffn
+const ClockFlag = { realtime: "clock-realtime-ns", requireRead: "require-clock-read" } as const
+
+function parseRealtime(value?: string): bigint | undefined {
+  if (value === undefined) return undefined
+  if (!/^\d+$/.test(value) || BigInt(value) > MAX_TIMESTAMP)
+    throw new Error(`--${ClockFlag.realtime} expects unsigned 64-bit nanoseconds`)
+  return BigInt(value)
+}
+
+function commandClock(host: StockClock, memory: () => WebAssembly.Memory, realtime?: bigint) {
+  let read = false
+  const clock: StockClock = {
+    poll_oneoff: host.poll_oneoff,
+    clock_time_get(id, precision, output) {
+      if (id !== CLOCK_REALTIME || realtime === undefined)
+        return host.clock_time_get(id, precision, output)
+      const view = new DataView(memory().buffer)
+      output >>>= 0
+      if (output + BigUint64Array.BYTES_PER_ELEMENT > view.byteLength) return EFAULT
+      view.setBigUint64(output, realtime, true)
+      return SUCCESS
+    },
+  }
+  return {
+    // A poll deadline uses the same time base but isn't a guest clock_time_get call.
+    poll_oneoff: stockPoll(clock, memory),
+    clock_time_get(id: number, precision: bigint, output: number) {
+      const status = clock.clock_time_get(id, precision, output)
+      if (id === CLOCK_REALTIME && status === SUCCESS) read = true
+      return status
+    },
+    wasRead: () => read,
+  }
+}
+
 interface WasiCommandOptions {
+  readonly realtime?: bigint
+  readonly requireClockRead?: boolean
   readonly cwd?: string
   readonly args: string[]
   readonly env: Readonly<Record<string, string>>
@@ -466,13 +507,15 @@ export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): 
   const preview1 = wasi.wasiImport as unknown as StockPreview1 & StockLockPreview1 & StockClock
   const locks = options.locks(() => preview1, guestMemory)
   const fs = stockRuntimeFs(() => preview1, guestMemory, cwd)
+  const clock = commandClock(preview1, guestMemory, options.realtime)
   const instance = instantiateCommand(
     module,
     {
       wasi_snapshot_preview1: {
         ...wasi.wasiImport,
         ...locks.preview1,
-        poll_oneoff: stockPoll(preview1, guestMemory),
+        poll_oneoff: clock.poll_oneoff,
+        clock_time_get: clock.clock_time_get,
       },
       runtime_proc: commandProcessImports(guestMemory, () => guest.dispatch),
       runtime_fs: { ...fs, ...locks.runtimeFs },
@@ -485,7 +528,10 @@ export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): 
   guest.memory = instance.exports.memory
   guest.dispatch = instance.exports.__waffle_signal_dispatch
   try {
-    return wasi.start(instance)
+    const status = wasi.start(instance)
+    if (status === SUCCESS && options.requireClockRead && !clock.wasRead())
+      throw new Error("Guest did not read the realtime clock")
+    return status
   } catch (error) {
     if (error instanceof CommandSignalExit) return error.status
     throw error
@@ -502,10 +548,12 @@ function assignments(values: readonly string[], option: string): Record<string, 
   )
 }
 
-if (import.meta.main) {
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      [ClockFlag.realtime]: { type: "string" },
+      [ClockFlag.requireRead]: { type: "boolean" },
       cwd: { type: "string", default: "/" },
       argv0: { type: "string" },
       env: { type: "string", multiple: true, default: [] },
@@ -515,6 +563,8 @@ if (import.meta.main) {
   const [path, ...args] = positionals
   if (!path) throw new Error("Pass -- COMMAND.wasm [ARG ...]")
   process.exitCode = runWasiCommand(readFileSync(path), {
+    realtime: parseRealtime(values[ClockFlag.realtime]),
+    requireClockRead: values[ClockFlag.requireRead],
     cwd: values.cwd,
     args: [values.argv0 ?? path].concat(args),
     env: assignments(values.env, "--env"),

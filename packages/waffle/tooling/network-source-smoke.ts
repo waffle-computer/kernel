@@ -16,7 +16,7 @@ async function rawNetworkInstall(root = join(import.meta.dir, "..")): Promise<vo
   try {
     assertNoAncestorDependencies(rawScratch)
     prepareWafflify(root)
-    packageProgramTools(root)
+    await packageProgramTools(root)
     const archive = join(rawScratch, "source.tgz")
     execFileSync(process.execPath, ["pm", "pack", "--ignore-scripts", "--filename", archive], {
       cwd: root,

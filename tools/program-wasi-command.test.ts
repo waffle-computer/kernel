@@ -1,10 +1,18 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
 import { test } from "node:test"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
-import { wasiBuildConfiguration, wasiSysrootCommand } from "./program-build-tools.ts"
+import {
+  createWafflifyPreparation,
+  stageProgram,
+  stagedProgramFiles,
+  validatePreparedProgram,
+  wasiBuildConfiguration,
+  wasiSysrootCommand,
+} from "./program-build-tools.ts"
+import { namedWasiFixture } from "./program-symbols-fixture.ts"
 import { preparedFixture } from "./program-derivation-fixture.ts"
 import { wasmFunctionImports } from "./wasm-function-imports.ts"
 import {
@@ -308,6 +316,98 @@ test("the stock process profile preserves descriptor errors and sleep fallback",
       ].concat(config.cLinkFlags, "-o", path),
     )
     execFileSync("node", [harness, "--", path], { timeout: 30000 })
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test("fixed realtime keeps nanosecond precision and requires a successful guest read", () => {
+  const [command, args] = wasiSysrootCommand(recipe)
+  execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
+  const config = wasiBuildConfiguration(recipe)
+  const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-clock-"))
+  try {
+    const program = resolve(scratch, "clock.wasm")
+    const source = resolve(scratch, "clock.c")
+    writeFileSync(
+      source,
+      `#include <wasi/api.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(int argc, char **argv) {
+  __wasi_timestamp_t now;
+  if (__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, &now)) return 1;
+  if (argc != 1) return atoi(argv[1]);
+  if (__wasi_clock_time_get(__WASI_CLOCKID_REALTIME, 1, &now)) return 2;
+  printf("%llu\\n", (unsigned long long)now);
+  return 0;
+}`,
+    )
+    execFileSync(config.linker, [
+      "--target=" + config.target,
+      "--sysroot=" + config.sysroot,
+      source,
+      "-o",
+      program,
+    ])
+    const run = (ns: string, ...args: string[]) =>
+      spawnSync(
+        "node",
+        [
+          "--disable-warning=ExperimentalWarning",
+          harness,
+          "--require-clock-read",
+          "--clock-realtime-ns=" + ns,
+          "--",
+          program,
+        ].concat(args),
+        { encoding: "utf8" },
+      )
+    for (const ns of ["0", "1740092272123456789", "18446744073709551615"]) {
+      const result = run(ns)
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout, ns + "\n")
+    }
+    const missed = run("0", "0")
+    assert.equal(missed.status, 1)
+    assert.match(missed.stderr, /did not read the realtime clock/)
+    assert.equal(run("0", "17").status, 17)
+    for (const ns of ["", "-1", "3.14", "18446744073709551616"])
+      assert.match(run(ns).stderr, /unsigned 64-bit nanoseconds/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test("JSON staging replaces both TypeScript references and retains validated symbols", () => {
+  mkdirSync(resolve(repoRoot, ".build"), { recursive: true })
+  const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-json-"))
+  try {
+    const input = resolve(scratch, "named.wasm")
+    const out = resolve(scratch, "dist")
+    mkdirSync(out)
+    const destination = resolve(out, "guest.wasm")
+    writeFileSync(input, namedWasiFixture(["guest"]))
+    const prepare = createWafflifyPreparation((bytes) => {
+      const product = preparedFixture(bytes)
+      return { wasm: product.bytes, receipt: product.operation.receipt }
+    })
+    for (const emitReferences of [true, false]) {
+      const options = { emitSymbols: true, emitReferences, prepare }
+      const staged = stageProgram(input, destination, {}, undefined, options)
+      const files = readdirSync(out).sort()
+      assert.deepEqual(files, stagedProgramFiles("guest", options).toSorted())
+      assert.equal(files.includes("guest-prepared.ts"), emitReferences)
+      assert.equal(files.includes("guest-symbols.ts"), emitReferences)
+      const symbols = readFileSync(resolve(out, "guest-symbols.json"))
+      const bytes = readFileSync(destination)
+      const { receipt } = validatePreparedProgram(staged, bytes, undefined, symbols)
+      assert.deepEqual(receipt.output, staged.output)
+      assert.throws(
+        () => validatePreparedProgram(staged, bytes),
+        /Missing declared program symbols/,
+      )
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

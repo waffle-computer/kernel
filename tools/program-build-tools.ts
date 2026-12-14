@@ -41,6 +41,9 @@ import {
 } from "./program-symbols.ts"
 import {
   preparationContract,
+  preparedModuleSuffix,
+  validatePreparation,
+  type WafflifyProcessOperation,
   type PreparationRuntime,
   type ProcessProgram,
 } from "./program-preparation.ts"
@@ -57,7 +60,37 @@ import {
   type WasiLibcPin,
   type WasiTarget,
 } from "./wasi-libc-install.ts"
-export { validateProgramDerivation, type ProgramPreparation }
+export {
+  programBytesIdentity,
+  transformationProvenance,
+  validateProgramDerivation,
+  type ProgramPreparation,
+}
+export {
+  programReleaseEnvironment,
+  programCOptimizationFlags,
+  programOptimizerPath,
+  programOptimizer,
+  programOptimizationEnvironment,
+  programOptimizationFlags,
+  programOptimizationPolicy,
+} from "./program-optimize.ts"
+export {
+  parseWasiLibcPin,
+  parseWasiTarget,
+  findWasiSdk,
+  resolveWasiSdk,
+} from "./wasi-libc-install.ts"
+export { releaseDownload, type ReleaseDownloadOptions } from "./ci-release-download.ts"
+export {
+  createDeterministicTarGz,
+  readDeterministicTarGz,
+  readDeterministicTarGzEntries,
+  readUpstreamTarGzRootFile,
+  assertInternalRelativeSymlink,
+  type ParsedTarArchive,
+  type TarEntry,
+} from "./tar-gz.ts"
 export type { WafflifyProcessOperation } from "./program-preparation.ts"
 export type { ForkProfileVerification, WasiLibcPin, WasiTarget }
 export { hasSysrootOutputs, readWasiLibcPin, wasiSysrootOutputs }
@@ -645,28 +678,136 @@ export function separateWasmNames(bytes: Uint8Array) {
   return { stripped, nameOffset }
 }
 
-/**
- * Resolve the runtime's own modules beside its selected entry (Bun source or Node dist).
- * The explicit load keeps imports and unprepared staging free of compiler work.
- */
-export async function loadWafflifyPreparation() {
-  const runtime = createRequire(import.meta.resolve("@waffle-os/runtime"))
-  const { loadWafflify }: { loadWafflify(): Promise<ProcessProgram> } =
-    runtime("./interrupt/wafflify.js")
-  const process = await loadWafflify()
-  const source: PreparationRuntime = {
+// Resolve beside the selected runtime entry (Bun source or Node dist) only on demand.
+function runtimeRequire() {
+  return createRequire(import.meta.resolve("@waffle-os/runtime"))
+}
+
+let installedRuntime: PreparationRuntime | undefined
+
+function preparingRuntime(): PreparationRuntime {
+  if (installedRuntime) return installedRuntime
+  const runtime = runtimeRequire()
+  installedRuntime = {
     format: runtime("./memory/wasm-format.js"),
     profiles: runtime("./core/interrupt-profile.js"),
     declarations: runtime("./memory/declarations.js"),
     prepared: runtime("./interrupt/prepared.js"),
     rewriter: runtime("./interrupt/rewriter-internal.js"),
   }
-  return preparationContract(() => source, process).wafflifyPreparation
+  return installedRuntime
+}
+
+/** Installed runtime identity for recipe inputs and preparation cache keys. */
+export function runtimeBuildInputs() {
+  const root = runtimeRoot()
+  const { version, waffleHostInterface }: Record<string, unknown> = JSON.parse(
+    readFileSync(resolve(root, "package.json"), "utf8"),
+  )
+  assert.ok(typeof version === "string" && version.length > 0, "Missing runtime version")
+  assert.ok(
+    typeof waffleHostInterface === "number" &&
+      Number.isSafeInteger(waffleHostInterface) &&
+      waffleHostInterface > 0,
+    "package.json.waffleHostInterface must be a positive safe integer",
+  )
+  const { prepared, rewriter } = preparingRuntime()
+  return {
+    root,
+    version,
+    waffleHostInterface,
+    transformer: transformationProvenance(),
+    revision: prepared.WAFFLIFY_REVISION,
+    interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
+  }
+}
+
+/** Absolute script path to pass to Node before the command options and guest arguments. */
+export function wasiCommandPath(): string {
+  return resolve(runtimeRoot(), "tooling/program/wasi-command.mjs")
+}
+
+type Signatures = ReadonlyMap<
+  string,
+  { readonly params: readonly number[]; readonly results: readonly number[] }
+>
+
+function guestSignatures() {
+  const abi: {
+    WASI_PREVIEW1_SIGNATURES: Signatures
+    RUNTIME_FS_SIGNATURES: Signatures
+    RUNTIME_PROC_SIGNATURES: Signatures
+    RUNTIME_NET_SIGNATURES: Signatures
+  } = runtimeRequire()("./core/preview1-abi.js")
+  return new Map<string, Signatures>([
+    [WasmImportModule.WasiPreview1, abi.WASI_PREVIEW1_SIGNATURES],
+    [WasmImportModule.RuntimeFs, abi.RUNTIME_FS_SIGNATURES],
+    [WasmImportModule.RuntimeProc, abi.RUNTIME_PROC_SIGNATURES],
+    [WasmImportModule.RuntimeNet, abi.RUNTIME_NET_SIGNATURES],
+  ])
+}
+
+let guestAbi: ReadonlyMap<string, Signatures> | undefined
+
+/** Copy a guest ABI signature without exposing the runtime's tables or their arrays. */
+export function guestImportSignature(module: string, name: string) {
+  guestAbi ??= guestSignatures()
+  const signature = guestAbi.get(module)?.get(name)
+  if (!signature) return undefined
+  return { params: signature.params.slice(), results: signature.results.slice() }
+}
+
+/** Bind a synchronous external processor to the installed runtime's receipt and profile rules. */
+export function createWafflifyPreparation(
+  process: (
+    bytes: Uint8Array,
+    profile: Parameters<ProcessProgram>[1],
+  ) => { readonly wasm: Uint8Array; readonly receipt: unknown },
+): ProgramPreparation<WafflifyProcessOperation> {
+  return preparationContract(preparingRuntime, (bytes, profile) => {
+    const result = process(bytes, profile)
+    const receipt = preparingRuntime().prepared.parsePreparedReceipt(result.receipt)
+    const wasm = result.wasm
+    return {
+      bytes:
+        wasm.buffer instanceof ArrayBuffer
+          ? (wasm as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(wasm),
+      receipt,
+    }
+  }).wafflifyPreparation
+}
+
+/** Load the packaged Wasm compiler only when requested. */
+export async function loadWafflifyPreparation() {
+  const { loadWafflify }: { loadWafflify(): Promise<ProcessProgram> } =
+    runtimeRequire()("./interrupt/wafflify.js")
+  return preparationContract(preparingRuntime, await loadWafflify()).wafflifyPreparation
+}
+
+/** Check all staged identities and return the parsed receipt and runtime_proc instrumentation. */
+export function validatePreparedProgram(
+  derivation: unknown,
+  finalBytes: Uint8Array,
+  producerBytes?: Uint8Array,
+  symbolBytes?: Uint8Array,
+  expectedCommit?: string,
+) {
+  return validatePreparation(
+    preparingRuntime,
+    derivation,
+    finalBytes,
+    producerBytes,
+    symbolBytes,
+    expectedCommit,
+  )
 }
 
 export interface StageProgramOptions {
   readonly optimizerExecutable?: string
-  /** Also publish `<name>-symbols.json` and its `<name>-symbols.ts` reference module. */
+  /** Omit generated TypeScript reference modules for JSON-only publications when false. */
+  readonly emitReferences?: boolean
+  /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
   readonly emitSymbols?: boolean
   /** A step after name stripping whose output is published instead of the stripped bytes. */
   readonly prepare?: ProgramPreparation
@@ -676,10 +817,11 @@ export interface StageProgramOptions {
  * included. tools/program-wafflify.test.ts checks the list against what staging writes. */
 export function stagedProgramFiles(
   base: string,
-  options: Pick<StageProgramOptions, "emitSymbols" | "prepare"> = {},
+  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare"> = {},
 ): readonly string[] {
-  const symbols = options.emitSymbols ? [`${base}-symbols.json`, `${base}-symbols.ts`] : []
-  const companion = options.prepare?.companion
+  const symbols = options.emitSymbols ? [`${base}-symbols.json`] : []
+  if (options.emitSymbols && options.emitReferences !== false) symbols.push(`${base}-symbols.ts`)
+  const companion = stagedCompanion(options)
   return [`${base}.wasm`, `${base}.wasm.gz`, `${base}.wasm.br`, `${base}-program.json`].concat(
     symbols,
     companion ? [`${base}${companion.suffix}`] : [],
@@ -770,7 +912,8 @@ export function stageProgram(
     const outputs = {
       ...compressedProgramOutputs(bytes),
       symbols,
-      companion: step && companionOutput(options.prepare, step.operation),
+      emitReferences: options.emitReferences !== false,
+      companion: step && companionOutput(options, step.operation),
     }
     const namedDirectory = process.env.WAFFLE_NAMED_PROGRAMS_DIR
     if (namedDirectory) {
@@ -798,7 +941,12 @@ function compressedProgramOutputs(bytes: Uint8Array) {
 }
 
 /** Write or remove the sidecar pair, so a program that stops opting in leaves none behind. */
-function publishSymbols(scratch: string, destination: string, symbols?: Uint8Array) {
+function publishSymbols(
+  scratch: string,
+  destination: string,
+  emitReferences: boolean,
+  symbols?: Uint8Array,
+) {
   const base = basename(destination, ".wasm")
   const sidecar = resolve(dirname(destination), `${base}-symbols.json`)
   const reference = resolve(dirname(destination), `${base}-symbols.ts`)
@@ -810,9 +958,11 @@ function publishSymbols(scratch: string, destination: string, symbols?: Uint8Arr
   const staged = resolve(scratch, "program-symbols.json")
   const module = resolve(scratch, "program-symbols.ts")
   writeFileSync(staged, symbols)
-  writeFileSync(module, programSymbolsReference(base, programBytesIdentity(symbols)))
+  if (emitReferences)
+    writeFileSync(module, programSymbolsReference(base, programBytesIdentity(symbols)))
   renameSync(staged, sidecar)
-  renameSync(module, reference)
+  if (emitReferences) renameSync(module, reference)
+  else rmSync(reference, { force: true })
 }
 
 interface CompanionOutput {
@@ -820,11 +970,18 @@ interface CompanionOutput {
   readonly render: (base: string) => string
 }
 
+function stagedCompanion(options: StageProgramOptions) {
+  const companion = options.prepare?.companion
+  if (options.emitReferences === false && companion?.suffix === preparedModuleSuffix)
+    return undefined
+  return companion
+}
+
 function companionOutput(
-  preparation: ProgramPreparation | undefined,
+  options: StageProgramOptions,
   operation: ProgramStepOperation,
 ): CompanionOutput | undefined {
-  const companion = preparation?.companion
+  const companion = stagedCompanion(options)
   if (!companion) return undefined
   return { suffix: companion.suffix, render: (base) => companion.render(base, operation) }
 }
@@ -842,6 +999,7 @@ function publishProgram(
   destination: string,
   outputs: ReturnType<typeof compressedProgramOutputs> & {
     symbols?: Uint8Array
+    emitReferences: boolean
     companion?: CompanionOutput
   },
   receipt: unknown,
@@ -856,8 +1014,13 @@ function publishProgram(
     writeFileSync(gzip, outputs.gzip)
     writeFileSync(brotli, outputs.brotli)
     writeFileSync(metadata, JSON.stringify(receipt, null, 2) + "\n")
-    publishSymbols(scratch, destination, outputs.symbols)
+    publishSymbols(scratch, destination, outputs.emitReferences, outputs.symbols)
     publishCompanion(scratch, destination, outputs.companion)
+    if (!outputs.emitReferences)
+      rmSync(
+        resolve(dirname(destination), `${basename(destination, ".wasm")}${preparedModuleSuffix}`),
+        { force: true },
+      )
     renameSync(
       metadata,
       resolve(dirname(destination), `${basename(destination, ".wasm")}-program.json`),
@@ -1122,14 +1285,17 @@ function verifyProgramMemory(
 }
 
 // Source tools live in tools/, packaged tools in [dist/]tooling/program/.
-function verificationSdk(): string {
+function runtimeRoot(): string {
   const directory = dirname(helper)
   const root =
     basename(directory) === "tools"
       ? resolve(directory, "../packages/waffle")
       : resolve(directory, "../..")
-  const waffle = basename(root) === "dist" ? dirname(root) : root
-  return resolveWasiSdk(readWasiLibcPin(waffle)).sdk
+  return basename(root) === "dist" ? dirname(root) : root
+}
+
+function verificationSdk(): string {
+  return resolveWasiSdk(readWasiLibcPin(runtimeRoot())).sdk
 }
 
 type Disassemble = (symbol: string) => string

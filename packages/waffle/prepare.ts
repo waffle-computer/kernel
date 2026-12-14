@@ -1,6 +1,11 @@
 import { copyFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
-import { prepareWafflify, WAFFLIFY_ASSETS } from "./tooling/program-tools-package.js"
+import {
+  prepareWafflify,
+  WAFFLIFY_ASSETS,
+  wasiCommandBundle,
+  programToolsDestination,
+} from "./tooling/program-tools-package.js"
 
 const root = import.meta.dir
 if (typeof Bun.Transpiler !== "function") {
@@ -17,6 +22,7 @@ const required = [
   "dist/index.js",
   `dist/interrupt/${WAFFLIFY_ASSETS.module}`,
   "tooling/program/program-build-tools.ts",
+  join(programToolsDestination, wasiCommandBundle),
   "dist/tooling/program/program-build-tools.js",
   "dist/browser/net/network.wasm",
   "dist/browser/net/network.buffer.js",

@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import type { PreparedReceipt } from "#prepared-receipt"
 import {
   programBytesIdentity,
+  transformationProvenance,
+  validateDerivation,
   type ProgramIdentity,
   type ProgramPreparation,
 } from "./program-derivation.ts"
@@ -76,10 +78,7 @@ export function preparedReference(base: string, receipt: PreparedReceipt): strin
   ].join("\n")
 }
 
-export function preparationContract(
-  preparingRuntime: () => PreparationRuntime,
-  process: ProcessProgram,
-) {
+function preparationValidation(preparingRuntime: () => PreparationRuntime) {
   /** The interrupt profile the runtime's loader infers for the program's bytes. */
   function programProfile(bytes: Uint8Array): InterruptRewriteProfile {
     const { declarations, profiles } = preparingRuntime()
@@ -89,34 +88,13 @@ export function preparationContract(
     return shared ? profiles.InterruptProfile.Supervised : profiles.InterruptProfile.Ordinary
   }
 
-  function processProgram(stripped: Uint8Array): {
-    readonly bytes: Uint8Array
-    readonly operation: WafflifyProcessOperation
-  } {
-    const profile = programProfile(stripped)
-    const { bytes, receipt } = process(stripped, profile)
-    verifyCommandTables(bytes, new WebAssembly.Module(bytes))
-    const { prepared, rewriter } = preparingRuntime()
-    return {
-      bytes,
-      operation: {
-        operation: wafflifyProcessOperation,
-        revision: prepared.WAFFLIFY_REVISION,
-        interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
-        input: programBytesIdentity(stripped),
-        output: programBytesIdentity(bytes),
-        receipt,
-      },
-    }
-  }
-
   /** Checks a recorded `wafflify-process` operation, whose identities the derivation already linked
    * to the strip and the final bytes: this tool and rewriter revision, and a well-formed receipt
    * naming the same bytes, with the profile the loader infers for them. */
   function validateWafflifyProcess(
     operation: Record<string, unknown>,
     finalBytes: Uint8Array,
-  ): ProgramFunctionLayout {
+  ): PreparedReceipt {
     const { prepared, rewriter } = preparingRuntime()
     assert.equal(
       operation.revision,
@@ -146,7 +124,7 @@ export function preparationContract(
       "Prepared receipt profile differs from the bytes",
     )
     assertInstrumentation(finalBytes, receipt.profile)
-    return definitionLayout(receipt)
+    return receipt
   }
 
   /** The `runtime_proc` imports `wafflify process` adds for a profile: the fatal checkpoint always,
@@ -179,10 +157,72 @@ export function preparationContract(
       )
   }
 
+  return { programProfile, preparedInstrumentationImports, validateWafflifyProcess }
+}
+
+/** Validate a published program without loading a compiler or running a preparation step. */
+export function validatePreparation(
+  preparingRuntime: () => PreparationRuntime,
+  derivation: unknown,
+  finalBytes: Uint8Array,
+  producerBytes?: Uint8Array,
+  symbolBytes?: Uint8Array,
+  expectedCommit?: string,
+) {
+  const { validateWafflifyProcess, preparedInstrumentationImports } =
+    preparationValidation(preparingRuntime)
+  const transformer = transformationProvenance()
+  let receipt: PreparedReceipt | undefined
+  validateDerivation(
+    derivation,
+    finalBytes,
+    producerBytes,
+    symbolBytes,
+    {
+      kind: wafflifyProcessOperation,
+      validate(operation, bytes) {
+        receipt = validateWafflifyProcess(operation, bytes)
+        return definitionLayout(receipt)
+      },
+    },
+    expectedCommit === undefined ? transformer : { ...transformer, commit: expectedCommit },
+  )
+  assert.ok(receipt, "Missing prepared program receipt")
+  return { receipt, imports: preparedInstrumentationImports(receipt.profile) }
+}
+
+export function preparationContract(
+  preparingRuntime: () => PreparationRuntime,
+  process: ProcessProgram,
+) {
+  const { programProfile, preparedInstrumentationImports, validateWafflifyProcess } =
+    preparationValidation(preparingRuntime)
+
+  function processProgram(stripped: Uint8Array): {
+    readonly bytes: Uint8Array
+    readonly operation: WafflifyProcessOperation
+  } {
+    const profile = programProfile(stripped)
+    const { bytes, receipt } = process(stripped, profile)
+    verifyCommandTables(bytes, new WebAssembly.Module(bytes))
+    const { prepared, rewriter } = preparingRuntime()
+    return {
+      bytes,
+      operation: {
+        operation: wafflifyProcessOperation,
+        revision: prepared.WAFFLIFY_REVISION,
+        interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
+        input: programBytesIdentity(stripped),
+        output: programBytesIdentity(bytes),
+        receipt,
+      },
+    }
+  }
+
   const wafflifyPreparation: ProgramPreparation<WafflifyProcessOperation> = {
     kind: wafflifyProcessOperation,
     prepare: processProgram,
-    validate: validateWafflifyProcess,
+    validate: (operation, bytes) => definitionLayout(validateWafflifyProcess(operation, bytes)),
     companion: {
       suffix: preparedModuleSuffix,
       render: (base, operation) => preparedReference(base, operation.receipt),

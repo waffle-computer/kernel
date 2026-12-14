@@ -8,6 +8,8 @@ import {
   programToolSources,
   programToolsDestination,
   programToolsSourceDirectory,
+  wasiCommandBundle,
+  wasiCommandSources,
 } from "../packages/waffle/tooling/program-tools-package.ts"
 
 // A pull request that changes a file a public package publishes must add a changeset naming that
@@ -42,6 +44,8 @@ export type PackageCopy = {
   /** Repository directory the files come from. */
   source: string
   files: readonly string[]
+  /** When several inputs produce a single published file. */
+  bundle?: string
 }
 export type CheckOptions = { copies?: readonly PackageCopy[] }
 export type MissingChangeset = { name: string; directory: string; files: string[] }
@@ -59,6 +63,13 @@ export const packageCopies: readonly PackageCopy[] = [
     destination: programToolsDestination,
     source: programToolsSourceDirectory,
     files: programToolSources,
+  },
+  {
+    directory: "packages/waffle",
+    destination: programToolsDestination,
+    source: programToolsSourceDirectory,
+    files: wasiCommandSources,
+    bundle: wasiCommandBundle,
   },
 ]
 type Manifest = { name?: unknown; private?: unknown; workspaces?: unknown; version?: unknown }
@@ -96,7 +107,7 @@ function changedFiles(repository: string, base: string, head: string): ChangedFi
 }
 
 function copyTarget(copy: PackageCopy, file: string): string {
-  return posix.join(copy.directory, copy.destination, file)
+  return posix.join(copy.directory, copy.destination, copy.bundle ?? file)
 }
 
 /** Adds each changed copy source again under the path its copy takes in the package. */
