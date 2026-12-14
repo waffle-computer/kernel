@@ -1704,8 +1704,7 @@ export function readScriptTemplates(sourceRoot: string, packageName: string): Sc
 
 /**
  * The licence markers in every script a package ships. A bundle or an upstream file can carry
- * code copied from a project its manifest never names, such as isomorphic-git's copy of ZenFS's
- * `path.join`; the markers are what such code keeps. A pinned script template is read only while
+ * code copied from a project its manifest never names. A pinned script template is read only while
  * its bytes match the pin, with each placeholder filled, through the same parse as every other
  * script. A pin whose file the package does not ship is refused.
  */

@@ -223,7 +223,7 @@ test("the step scan follows package scripts and package imports to the family in
     ["coreutils", "findutils", "grep", "ripgrep", "sed"].toSorted(),
   )
   expect(loads("node --test tools/program-family-manifest.test.ts").length).toBe(5)
-  expect(loads("bun run programs:prepare")).toEqual([])
+  expect(loads("bun run programs:check")).toEqual([])
   const staged = Object.values(stagingSteps).flatMap((families) => Object.keys(families))
   expect(staged.toSorted()).toEqual(Array.from(stagedFamilyIndexes.values()).toSorted())
 })
@@ -325,7 +325,7 @@ test("unsupported commands and unresolved targets name the offending step", () =
     "node --import=./tools/family-metadata.test.ts tools/family-browser.ts",
     "bun -r./tools/family-metadata.test.ts tools/family-browser.ts",
     'echo "NODE_OPTIONS=--import ./tools/family-metadata.test.ts" >> "$GITHUB_ENV"',
-    "bun run --cwd packages/git/node_modules/missing prepare",
+    "bun run --cwd packages/base/node_modules/missing prepare",
     "bun x playwright test",
     "npm test",
     'bash scripts/with-build-cache.sh "$BUN" test',

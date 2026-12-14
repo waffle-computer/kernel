@@ -147,7 +147,6 @@ function runFiles(args: string[], cwd: string, depth: number) {
   }
   const entry = args.shift()
   if (!entry || entry.startsWith("-")) unsupported(entry ?? "bun run")
-  if (cwd === "packages/git/node_modules/bun-wasm" && entry === "prepare" && !args.length) return []
   if (cwd === "packages/waffle" && entry === "tsc" && args[0] === "-p") return []
   if (SCRIPT_FILE.test(entry)) return entryFiles([entry].concat(args), cwd)
   if (args[0] === "--") args.shift()

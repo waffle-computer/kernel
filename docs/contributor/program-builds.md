@@ -2,8 +2,8 @@
 
 Use the upstream program recipe for compiler inputs. This page covers the steps between compiler output and
 [release](../program-release.md). For a local build, use the family directories
-present in this checkout. The [catalog](../programs.md) distinguishes Wasm
-programs, scripts and host commands.
+present in this checkout. The [catalog](../programs.md) lists the Wasm program
+packages and their dependency licenses.
 
 From the repository root, list the selected packages in dependency order.
 
@@ -14,7 +14,7 @@ bun scripts/program-release.ts --list --families base,git-wasi,python
 Run `bun run --cwd packages/<family> prepare:package` for each selected
 family with the inputs its recipe requires. Base combines coreutils,
 findutils, grep, ripgrep and sed. It contributes no guest bytes of its own.
-The `git-wasi` route builds C sources, while `git` produces JavaScript bundles.
+The `git-wasi` route builds upstream Git C sources into Wasm.
 Python staging takes `--receipt-sha256 HEX QUALIFIED_ARTIFACT` and verifies
 the interpreter and archived library together.
 
@@ -45,7 +45,7 @@ The optimizer strips DWARF but emits names until verification completes. It does
 not use fast-math, a closed-world assumption or disabled validation. Relocatable
 objects are rejected rather than carrying stale relocation offsets into changed
 code. Do not optimize dynamic payload modules without their own qualification.
-The `git` script bundle is already minified. Base has no binary of its own.
+Base has no binary of its own.
 
 ## Tool and receipts
 

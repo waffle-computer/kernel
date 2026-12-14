@@ -67,7 +67,6 @@ export const programOptimizationCoverage = {
   sed: "wasm",
   ripgrep: "wasm",
   python: "wasm",
-  git: "already-minified-javascript",
   base: "aggregate-without-binary",
 } as const
 

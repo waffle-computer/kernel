@@ -44,11 +44,10 @@ bun run size
 - `bun run test:ci` checks which paths trigger which CI jobs.
 - `bun run --cwd packages/waffle test:node-host` packs the runtime, installs the archive into a scratch project and runs the Node host conformance cases (`tests/node-host/cases.ts`) with Node 26. It reuses the process-group and TTY fixtures the Bun and browser suites run, so every service starts from the installed package's Worker entries.
 
-Prepare the JS inputs, source archives, and locked Cargo crates before running
+Prepare the source archives and locked Cargo crates before running
 `bun run programs:tools` on a fresh checkout.
 
 ```sh
-bun run programs:prepare
 bun tools/prepare-program-source-archive-tests.ts
 bun run programs:tools
 ```

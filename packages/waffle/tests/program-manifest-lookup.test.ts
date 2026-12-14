@@ -1,14 +1,14 @@
 // Script packages. The built program families run the same checks where they are staged:
 // tools/family-metadata.test.ts for the base families and packages/python/test/metadata.test.ts.
 import { afterEach, test } from "bun:test"
-import { createGitPackage } from "../../git/src/program.js"
+import { scriptPackage } from "./fixtures/script-package.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
 import { metadataOnly } from "./helpers/program-metadata.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 
 useGlobalWorkerRestore(afterEach)
 
-test("optional Git metadata requires an explicitly registered interpreter and never fetches either payload", async () => {
+test("script metadata requires an explicitly registered interpreter and never fetches either payload", async () => {
   await metadataOnly(async (owner, counts) => {
     owner.registerAdapter("explicit:bun", () => {
       counts.launch++
@@ -22,7 +22,7 @@ test("optional Git metadata requires an explicitly registered interpreter and ne
         return wasiCat()
       },
     })
-    return createGitPackage({
+    return scriptPackage({
       interpreter: "/bin/bun",
       source: async () => {
         counts.prepare++
@@ -32,6 +32,16 @@ test("optional Git metadata requires an explicitly registered interpreter and ne
   })
 })
 
-test("Git without its declared interpreter stays unavailable without creating or fetching one", async () => {
-  await metadataOnly(() => createGitPackage({ interpreter: "/bin/not-installed" }), -44)
+test("a script without its declared interpreter stays unavailable without creating or fetching one", async () => {
+  await metadataOnly(
+    (_, counts) =>
+      scriptPackage({
+        interpreter: "/bin/not-installed",
+        source: async () => {
+          counts.prepare++
+          return "unused"
+        },
+      }),
+    -44,
+  )
 })

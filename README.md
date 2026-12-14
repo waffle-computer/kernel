@@ -167,7 +167,6 @@ The table below reflects the **source checkout** (where `@waffle-os/base` has 36
 | `@waffle-os/ripgrep` | `rg` | ripgrep | `MIT` (plus upstream notices) |
 | `@waffle-os/sed` | `sed` | uutils sed | `MIT` |
 | `@waffle-os/git-wasi` | `git` (native WASI with fork-to-exec) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
-| `@waffle-os/git` | `git` (script implementation, opt-in) | isomorphic-git with adapted Git code | `GPL-2.0-only` |
 | `@waffle-os/python` | `python` (single archive with stdlib and `os.fork()`) | CPython 3.15.2 | `MIT AND PSF-2.0` |
 | `@waffle-os/awk` | `awk` | The One True Awk | `LicenseRef-Lucent-One-True-Awk` |
 | `@waffle-os/jq` | `jq` | jq 1.8.2 + Oniguruma | `MIT` (plus upstream notices) |
@@ -197,4 +196,4 @@ Read [Programs and userland](docs/programs.md) and [Runtime, program and sysroot
 
 ## License
 
-The runtime is [MIT](LICENSE). Program packages declare their own licenses; `@waffle-os/git` (`GPL-2.0-only`), `@waffle-os/git-wasi` (`GPL-2.0-only`), and `@waffle-os/diffutils` (`MIT AND GPL-3.0-or-later`) are GPL programs that Waffle runs as processes. Copied or adapted upstream code is documented in [docs/bun-patches.md](docs/bun-patches.md) with third-party notices in [LICENSES/](LICENSES/). Report security issues through [SECURITY.md](SECURITY.md).
+The runtime is [MIT](LICENSE). Program packages declare their own licenses. `@waffle-os/git-wasi` (`GPL-2.0-only`) and `@waffle-os/diffutils` (`MIT AND GPL-3.0-or-later`) are GPL programs that Waffle runs as processes. Copied or adapted upstream code is documented in [docs/bun-patches.md](docs/bun-patches.md) with third-party notices in [LICENSES/](LICENSES/). Report security issues through [SECURITY.md](SECURITY.md).

@@ -305,7 +305,7 @@ function checkConsumerTypes(scratch: string) {
   )
   const typeRoots = [
     join(packageRoot, "node_modules/@types"),
-    join(repository, "packages/git/node_modules/@types"),
+    join(repository, "node_modules/@types"),
   ]
   for (const [types, file] of [
     ["bun", "consumer.ts"],

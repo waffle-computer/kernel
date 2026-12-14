@@ -92,7 +92,7 @@ test("the program publish job retries from the qualified artifact without buildi
   )
 })
 
-test("program qualification fetches the full locked Cargo graph and prepares JS inputs before gate tests", () => {
+test("program qualification fetches the full locked Cargo graph and installs dependencies before gate tests", () => {
   const build = steps(record(programReleaseJobs().release).steps)
   const fixtures = build.findIndex(
     (step) => step.uses === "./.github/actions/program-source-archive-fixtures",
@@ -100,8 +100,8 @@ test("program qualification fetches the full locked Cargo graph and prepares JS 
   const fetch = build.findIndex(
     (step) => step.name === "Fetch locked Cargo sources for offline notices",
   )
-  const preflight = build.findIndex(
-    (step) => step.name === "Preflight JS program preparation before release-gate tests",
+  const install = build.findIndex(
+    (step) => step.run === "bun install --frozen-lockfile --ignore-scripts",
   )
   const gateTests = build.findIndex((step) => step.name === "Verify release gate tests")
   const prepare = build.findIndex(
@@ -113,8 +113,8 @@ test("program qualification fetches the full locked Cargo graph and prepares JS 
   expect(record(build[fixtures]?.with)["cache-scope"]).toBe(
     "release-python-${{ contains(env.FAMILIES, 'python') }}",
   )
-  expect(preflight).toBeGreaterThan(fetch)
-  expect(gateTests).toBeGreaterThan(preflight)
+  expect(install).toBeGreaterThan(fetch)
+  expect(gateTests).toBeGreaterThan(install)
   expect(prepare).toBeGreaterThan(gateTests)
   const fetchScript = String(build[fetch]?.run)
   const preTestPrepareChecksums = fetchScript.indexOf(
@@ -149,7 +149,6 @@ test("program qualification fetches the full locked Cargo graph and prepares JS 
   expect(preTestFetchUtilities).toBeGreaterThan(preTestPrepareUtilities)
   expect(preTestPrepareRipgrep).toBeGreaterThanOrEqual(0)
   expect(preTestFetchRipgrep).toBeGreaterThan(preTestPrepareRipgrep)
-  expect(String(build[preflight]?.run)).toContain("bun run programs:prepare")
   const script = String(build[prepare]?.run)
   const prepareChecksums = script.indexOf(
     "node packages/coreutils/scripts/prepare-checksum-source.ts",

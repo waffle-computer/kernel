@@ -347,8 +347,8 @@ test("hashDirectoryTree detects changes to bin/wasm-ld even when VERSION and cla
 test("coreutils staged cache key ignores unrelated workflow edits outside the producer slice", () => {
   const baseline = computeKey()
   const editedUnrelated = baseWorkflow.replace(
-    "bun run --cwd packages/git test:unit",
-    "bun run --cwd packages/git test:unit --bail",
+    "bun run programs:source",
+    "bun run programs:source --bail",
   )
   expect(editedUnrelated).not.toBe(baseWorkflow)
   expect(computeKey({ workflowText: editedUnrelated })).toBe(baseline)
