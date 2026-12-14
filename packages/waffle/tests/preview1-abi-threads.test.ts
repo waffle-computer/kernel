@@ -173,16 +173,42 @@ test("supervised wait imports must be rewritten bytes of a threaded image, in pa
       admitted(threadedModule({ imports: [spawn, { ...wait64, params: [I32, I32, I64, I32] }] })),
     ),
   ).toBe("invalid import signature for runtime_proc.__waffle_wait64")
-  // A process image (no thread-spawn) never takes supervised waits or an imported memory.
-  const unthreaded = threadedModule({ imports: [wait32, wait64], exportsMemory: true })
-  expect(reasonOf(admitted(unthreaded))).toBe("only a threaded guest may import env.memory")
+  // A non-threaded shared-memory image may import shared env.memory (and paired supervised waits
+  // after rewriting), but never exports wasi_thread_start.
+  const unthreadedWithThreadStart = threadedModule({
+    imports: [wait32, wait64],
+    exportsMemory: true,
+  })
+  expect(reasonOf(admitted(unthreadedWithThreadStart))).toBe(
+    "non-threaded shared-memory guest must not export wasi_thread_start",
+  )
+  const unthreadedShmWaits = threadedModule({
+    imports: [wait32, wait64],
+    threadStart: null,
+    exportsMemory: false,
+  })
+  expect(admitted(unthreadedShmWaits)).toEqual({ valid: true })
+  const unthreadedShmSingleWait = threadedModule({
+    imports: [wait32],
+    threadStart: null,
+    exportsMemory: false,
+  })
+  expect(reasonOf(admitted(unthreadedShmSingleWait))).toBe(
+    "supervised waits are imported as a pair",
+  )
+  const validNonThreadedShm = threadedModule({
+    imports: [],
+    threadStart: null,
+    exportsMemory: false,
+  })
+  expect(source(validNonThreadedShm)).toEqual({ valid: true })
   const ownMemory = threadedModule({
     imports: [wait32, wait64],
     memory: null,
     definesMemory: true,
     exportsMemory: true,
   })
-  expect(reasonOf(admitted(ownMemory))).toBe("supervised waits require a threaded guest")
+  expect(reasonOf(admitted(ownMemory))).toBe("supervised waits require a shared-memory guest")
 })
 
 test("each part of the threaded shape is checked exactly", () => {

@@ -6,7 +6,7 @@
 //! can be analyzed in the same walk that validates them.
 
 use crate::abi;
-use crate::admit::{self, Admission, OperatorClass, Rule, Side};
+use crate::admit::{self, Admission, OperatorClass, Profile, Rule, Side};
 use crate::runtime;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -142,7 +142,21 @@ fn features() -> WasmFeatures {
     WasmFeatures::all()
 }
 
+const ENV_MODULE: &str = "env";
+const MEMORY_NAME: &str = "memory";
+const WASI_THREADS_MODULE: &str = "wasi";
+const WASI_THREAD_SPAWN: &str = "thread-spawn";
+const WASI_THREAD_START: &str = "wasi_thread_start";
+
 pub fn scan(bytes: &[u8], side: Side) -> Result<Module<'_>, ScanError> {
+    scan_with_profile(bytes, side, Profile::Ordinary)
+}
+
+pub fn scan_with_profile(
+    bytes: &[u8],
+    side: Side,
+    profile: Profile,
+) -> Result<Module<'_>, ScanError> {
     if bytes.len() > MAX_INPUT_BYTES {
         return Err(ScanError {
             message: format!(
@@ -155,6 +169,7 @@ pub fn scan(bytes: &[u8], side: Side) -> Result<Module<'_>, ScanError> {
     let mut scanner = Scanner {
         validator: Validator::new_with_features(features()),
         side,
+        profile,
         suspend_imports: 0,
         imports: Vec::new(),
         function_types: Vec::new(),
@@ -172,6 +187,7 @@ pub fn scan(bytes: &[u8], side: Side) -> Result<Module<'_>, ScanError> {
         admission: Admission::default(),
         types: None,
         memories: 0,
+        start_section: None,
         suspend: None,
         root: None,
     };
@@ -216,6 +232,7 @@ pub fn scan(bytes: &[u8], side: Side) -> Result<Module<'_>, ScanError> {
 struct Scanner<'a> {
     validator: Validator,
     side: Side,
+    profile: Profile,
     suspend_imports: u32,
     imports: Vec<ImportedFunction<'a>>,
     function_types: Vec<u32>,
@@ -234,6 +251,7 @@ struct Scanner<'a> {
     admission: Admission,
     types: Option<Types>,
     memories: u32,
+    start_section: Option<u64>,
     /// The input's `wafflify.suspend` import: its function index and byte offset.
     suspend: Option<(u32, u64)>,
     root: Option<u32>,
@@ -273,11 +291,15 @@ impl<'a> Scanner<'a> {
             Payload::GlobalSection(reader) => self.global_section(reader),
             Payload::ExportSection(reader) => self.export_section(reader),
             Payload::StartSection { range, .. } => {
-                self.reject(
-                    Rule::StartSection,
-                    String::from("start section"),
-                    range.start,
-                );
+                if self.profile == Profile::SharedNonThreaded {
+                    self.start_section = Some(range.start);
+                } else {
+                    self.reject(
+                        Rule::StartSection,
+                        String::from("start section"),
+                        range.start,
+                    );
+                }
                 Ok(())
             }
             Payload::ElementSection(reader) => self.element_section(reader),
@@ -366,6 +388,18 @@ impl<'a> Scanner<'a> {
             let (offset, import) = import?;
             match import.ty {
                 TypeRef::Func(type_index) | TypeRef::FuncExact(type_index) => {
+                    if self.profile == Profile::SharedNonThreaded
+                        && import.module == WASI_THREADS_MODULE
+                        && import.name == WASI_THREAD_SPAWN
+                    {
+                        self.reject(
+                            Rule::Threads,
+                            String::from(
+                                "non-threaded shared-memory module imports wasi.thread-spawn",
+                            ),
+                            offset,
+                        );
+                    }
                     self.intrinsic(import.module, import.name, type_index, offset);
                     self.function_types.push(type_index);
                     self.imports.push(ImportedFunction {
@@ -381,7 +415,9 @@ impl<'a> Scanner<'a> {
                     );
                     self.table(table, offset);
                 }
-                TypeRef::Memory(memory) => self.memory(memory, offset),
+                TypeRef::Memory(memory) => {
+                    self.memory(memory, Some((import.module, import.name)), offset);
+                }
                 TypeRef::Global(global) => {
                     self.globals += 1;
                     self.global_functions.push(None);
@@ -479,7 +515,12 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
-    fn memory(&mut self, memory: wasmparser::MemoryType, offset: u64) {
+    fn memory(
+        &mut self,
+        memory: wasmparser::MemoryType,
+        imported: Option<(&str, &str)>,
+        offset: u64,
+    ) {
         self.memories += 1;
         if self.memories > 1 {
             self.reject(Rule::MultiMemory, String::from("second memory"), offset);
@@ -487,7 +528,18 @@ impl<'a> Scanner<'a> {
         if memory.memory64 {
             self.reject(Rule::Memory64, String::from("64-bit memory"), offset);
         }
-        if memory.shared {
+        if self.profile == Profile::SharedNonThreaded {
+            let valid_shared_import = memory.shared
+                && memory.maximum.is_some()
+                && imported == Some((ENV_MODULE, MEMORY_NAME));
+            if !valid_shared_import {
+                self.reject(
+                    Rule::SharedMemory,
+                    String::from("shared-memory profile requires one imported shared env.memory with a maximum"),
+                    offset,
+                );
+            }
+        } else if memory.shared {
             self.reject(Rule::SharedMemory, String::from("shared memory"), offset);
         }
         if memory.page_size_log2.is_some() {
@@ -505,7 +557,7 @@ impl<'a> Scanner<'a> {
     ) -> Result<(), ScanError> {
         for memory in reader.into_iter_with_offsets() {
             let (offset, memory) = memory?;
-            self.memory(memory, offset);
+            self.memory(memory, None, offset);
         }
         Ok(())
     }
@@ -554,6 +606,16 @@ impl<'a> Scanner<'a> {
                 }
                 ExternalKind::Func | ExternalKind::FuncExact => self.referenced.push(export.index),
                 _ => {}
+            }
+            if self.profile == Profile::SharedNonThreaded
+                && export.kind == ExternalKind::Func
+                && export.name == WASI_THREAD_START
+            {
+                self.reject(
+                    Rule::Threads,
+                    String::from("non-threaded shared-memory module exports wasi_thread_start"),
+                    offset,
+                );
             }
             if export.kind == ExternalKind::Func
                 && export.name == abi::ROOT_EXPORT
@@ -648,7 +710,8 @@ impl<'a> Scanner<'a> {
     fn data_section(&mut self, reader: wasmparser::DataSectionReader<'a>) -> Result<(), ScanError> {
         for data in reader {
             let data = data?;
-            if matches!(data.kind, DataKind::Passive) {
+            if matches!(data.kind, DataKind::Passive) && self.profile != Profile::SharedNonThreaded
+            {
                 self.reject(
                     Rule::PassiveData,
                     String::from("passive data segment"),
@@ -673,9 +736,25 @@ impl<'a> Scanner<'a> {
 
     /// What the pass needs from a module it will rewrite: one that imports `wafflify.suspend`.
     fn pass_requirements(&mut self) {
+        if self.profile == Profile::SharedNonThreaded && self.memories == 0 {
+            self.reject(
+                Rule::SharedMemory,
+                String::from(
+                    "shared-memory profile requires one imported shared env.memory with a maximum",
+                ),
+                0,
+            );
+        }
         let Some((suspend, offset)) = self.suspend else {
             return;
         };
+        if let Some(start_offset) = self.start_section {
+            self.reject(
+                Rule::StartSection,
+                String::from("start section"),
+                start_offset,
+            );
+        }
         if self.memories == 0 {
             self.reject(
                 Rule::NoMemory,
@@ -724,7 +803,9 @@ impl<'a> Scanner<'a> {
             if let Operator::RefFunc { function_index } = op {
                 self.referenced.push(function_index);
             }
-            if let OperatorClass::Rejected(rule, proposal) = admit::classify(&op) {
+            if let OperatorClass::Rejected(rule, proposal) =
+                admit::classify_with_profile(&op, self.profile)
+            {
                 self.admission
                     .reject(rule, String::from(proposal), Some(function), offset);
             }

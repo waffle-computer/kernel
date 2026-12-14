@@ -1,8 +1,22 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { FD_RIGHT_READ, type CanonicalOfd } from "../kernel/index.js"
+import {
+  CanonicalOfd,
+  FD_RIGHT_READ,
+  FD_RIGHT_WRITE,
+  openRightsForAccess,
+} from "../kernel/index.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath } from "../bytes.js"
 import { openNodeWatch } from "../node-watch.js"
+import {
+  FILE_SEAL_ALL,
+  MEMFD_KNOWN_FLAGS,
+  MEMFD_NAME_MAX,
+  MEMFD_WASI_RIGHTS,
+  MemfdFlag,
+} from "../../core/wasi/memfd-seals.js"
+import { OpenAccess } from "../../core/open-access.js"
+import { encodeSlotDescription } from "./slot-description.js"
 import {
   type ContextKey,
   WatchChangeKind,
@@ -433,9 +447,149 @@ export async function dispatchWasiExtOp(
       host.finishOk(resolved.ino, 0)
       return true
     }
+    case VfsOpcode.MEMFD_CREATE:
+      await handleMemfdCreate(host, contextKey, req)
+      return true
+    case VfsOpcode.FD_GET_SEALS:
+      handleFdGetSeals(host, contextKey, req)
+      return true
+    case VfsOpcode.FD_ADD_SEALS:
+      handleFdAddSeals(host, contextKey, req)
+      return true
+    case VfsOpcode.MMAP_SHARED_ATTACH:
+      await handleMmapSharedAttach(host, contextKey, req)
+      return true
+    case VfsOpcode.MMAP_SHARED_DETACH:
+      await handleMmapSharedDetach(host, contextKey, req)
+      return true
     default:
       return false
   }
+}
+
+async function handleMemfdCreate(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  if ((req.flags & ~MEMFD_KNOWN_FLAGS) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Unknown memfd_create flag")
+  }
+  if (req.payload.byteLength > MEMFD_NAME_MAX) {
+    throw new VfsErrnoError(Errno.EINVAL, "memfd_create name exceeds 249 bytes")
+  }
+  const proc = host.processTable.requireProcess(contextKey)
+  const cloexec = (req.flags & MemfdFlag.CLOEXEC) !== 0
+  const allowSealing = (req.flags & MemfdFlag.ALLOW_SEALING) !== 0
+  const slot = proc.fds.reserveSlot(0)
+  let openedOfd: CanonicalOfd | undefined
+  let committed = false
+  try {
+    const file = host.engine.createMemfd(req.caller, allowSealing)
+    openedOfd = new CanonicalOfd(
+      { kind: OfdResourceKind.VFS, file },
+      { label: `memfd:${file.inode}` },
+    )
+    if (!host.canAdmit() || !proc.alive) {
+      throw new VfsErrnoError(Errno.ESRCH, "Lane or process retired during memfd_create")
+    }
+    const requestedBase = req.arg0 === 0n ? MEMFD_WASI_RIGHTS : req.arg0
+    const fd = slot.commit(openedOfd, {
+      cloexec,
+      rights: openRightsForAccess(OpenAccess.READWRITE, true),
+      grant: { base: requestedBase & MEMFD_WASI_RIGHTS, inheriting: 0n },
+    })
+    committed = true
+    host.descriptors?.opened(fd)
+    const payloadLen = encodeSlotDescription(proc.fds.describe(fd), host.getPayloadView())
+    host.finishOk(BigInt(fd), payloadLen)
+  } catch (err) {
+    slot.release()
+    if (openedOfd && !committed) {
+      await openedOfd.drop().catch(() => {})
+    }
+    throw err
+  }
+}
+
+function handleFdGetSeals(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): void {
+  const proc = host.processTable.requireProcess(contextKey)
+  const entry = proc.fds.require(Number(req.arg0), undefined, host.descriptors)
+  if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
+  }
+  const seals = host.engine.getFileSeals(entry.ofd.resource.file)
+  host.finishOk(BigInt(seals >>> 0), 0)
+}
+
+function handleFdAddSeals(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): void {
+  const proc = host.processTable.requireProcess(contextKey)
+  const entry = proc.fds.require(Number(req.arg0), undefined, host.descriptors)
+  if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
+  }
+  // Check sealability and seal bit validity before writability (matching Linux memfd_add_seals).
+  host.engine.getFileSeals(entry.ofd.resource.file)
+  const seals = Number(BigInt.asUintN(32, req.arg1))
+  if ((seals & ~FILE_SEAL_ALL) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Unknown file seal bit")
+  }
+  if ((entry.rights & FD_RIGHT_WRITE) === 0n) {
+    throw new VfsErrnoError(Errno.EPERM, "F_ADD_SEALS requires a writable descriptor")
+  }
+  host.engine.addFileSeals(entry.ofd.resource.file, seals)
+  host.finishOk(0n, 0)
+}
+
+async function handleMmapSharedAttach(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  if (!host.sharedMappings) {
+    throw new VfsErrnoError(Errno.ENOTSUP, "Shared mappings are unavailable")
+  }
+  const proc = host.processTable.requireProcess(contextKey)
+  const fd = Number(BigInt.asUintN(32, req.arg0))
+  const addr = Number(BigInt.asUintN(32, req.arg1))
+  const length = Number(BigInt.asUintN(32, req.arg1 >> 32n))
+  const entry = proc.fds.require(fd, undefined, host.descriptors)
+  if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
+    throw new VfsErrnoError(Errno.ENODEV, "MAP_SHARED requires a regular file")
+  }
+  const requiredRights = FD_RIGHT_READ | FD_RIGHT_WRITE
+  if ((entry.rights & requiredRights) !== requiredRights) {
+    throw new VfsErrnoError(Errno.EACCES, "MAP_SHARED requires a readable and writable descriptor")
+  }
+  const file = entry.ofd.resource.file
+  entry.ofd.pinIo()
+  try {
+    const id = await host.sharedMappings.attach(contextKey, file, addr, length, req.arg2)
+    host.finishOk(BigInt(id), 0)
+  } finally {
+    await entry.ofd.unpinIo()
+  }
+}
+
+async function handleMmapSharedDetach(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  if (!host.sharedMappings) {
+    throw new VfsErrnoError(Errno.ENOTSUP, "Shared mappings are unavailable")
+  }
+  const mappingId = Number(BigInt.asUintN(32, req.arg0))
+  await host.sharedMappings.detach(contextKey, mappingId)
+  host.finishOk(0n, 0)
 }
 
 async function withSocketDirFd<T>(

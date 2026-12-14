@@ -3,7 +3,7 @@
 
 import { RECHECK_MS } from "../../../core/lifetime.js"
 import type { BrokerPumpClock } from "../../process-broker.js"
-import type { ThreadModuleDeclaration } from "../../../memory/declarations.js"
+import type { SharedMemoryModuleDeclaration } from "../../../memory/declarations.js"
 import type { RuntimeReservations } from "../../../memory/reservations.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
 import { readOutcome } from "../../../proc/outcome.js"
@@ -60,7 +60,7 @@ export class SharedMemoryHost {
 export function createSharedGuest(
   host: SharedMemoryHost,
   transport: WorkerProcessTransport,
-  declaration: ThreadModuleDeclaration,
+  declaration: SharedMemoryModuleDeclaration,
 ): SharedGuestImages {
   const backing = host.reservations.sharedGuests.create({
     ...declaration,
@@ -73,6 +73,7 @@ export function createSharedGuest(
   try {
     const alias = backing.alias(MAIN_THREAD_ID)
     return {
+      threaded: declaration.threaded,
       backing,
       alias,
       threads: new Map(),
@@ -95,11 +96,11 @@ export function bindSharedGuest(
   context.registerRevocation(() => sealSharedGuest(context, shared))
 }
 
-/** A selected outcome closes the backing to new images; an exec replacement selects none. */
+/** Both process exit (outcome selected) and exec replacement (outcome unset) seal the backing. */
 function sealSharedGuest(context: ProcessContext, shared: SharedGuestImages): void {
+  if (shared.sealed) return
   const winner = readOutcome(context.outcome)
-  if (!winner) return
-  shared.backing.seal()
+  shared.backing.seal(winner ? "exit" : "exec")
   shared.sealed = true
 }
 
@@ -165,11 +166,14 @@ async function fenceSharedGuest(
 ): Promise<void> {
   const threadStops = Array.from(shared.threads.values(), (record) => record.stopped.promise)
   await Promise.allSettled(threadStops)
+  const workersSettled = Promise.allSettled([child.revocation, aliasStop])
+  await workersSettled
   try {
-    if (!shared.sealed) throw new Error("a threaded process stopped without sealing admission")
+    if (!shared.sealed) throw new Error("a shared-memory process stopped without sealing admission")
+    await shared.vfsDetach?.()
     await shared.backing.fence({
       kind: "images",
-      revoked: Promise.allSettled([child.revocation, aliasStop]),
+      revoked: workersSettled,
     })
   } catch (error) {
     shared.backing.fail(error)

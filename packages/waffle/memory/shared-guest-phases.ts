@@ -17,3 +17,12 @@ export const AliasAdmission = {
   Settled: "settled",
 } as const
 export type AliasAdmission = (typeof AliasAdmission)[keyof typeof AliasAdmission]
+
+/** Lifecycle of a non-guest service mapper (such as `waffle-fs`) that maps a shared backing. */
+export const MapperPhase = {
+  Reserved: "reserved",
+  Attached: "attached",
+  Detached: "detached",
+  Retained: "retained",
+} as const
+export type MapperPhase = (typeof MapperPhase)[keyof typeof MapperPhase]

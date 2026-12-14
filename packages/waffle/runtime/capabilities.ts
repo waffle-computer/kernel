@@ -1,6 +1,7 @@
 import type { BrowserProcessBroker } from "../browser/process-broker.js"
 import type { SharedFilesystem } from "../browser/shared-fs.js"
 import type { ProcessSupervisor } from "../proc/supervisor.js"
+import type { ReadRectsRequest } from "../vfs/shared/read-rects.js"
 
 /** Filesystem authority is borrowed. Only the page runtime can close its service. */
 export type RuntimeFilesystem = Omit<
@@ -58,7 +59,14 @@ export type RuntimeFilesystem = Omit<
   | "matchFileContent"
   | "replaceFileIfMatches"
   | "removeFileIfMatches"
->
+  | "producerMemories"
+  | "readFiles"
+> & {
+  openReadFileHandle(path: string): Promise<number>
+  closeReadFileHandle(handle: number): Promise<void>
+  readRects(request: ReadRectsRequest): Promise<ArrayBuffer>
+  createReadRectsPort(): Promise<MessagePort>
+}
 export type RuntimeSupervisor = Omit<
   ProcessSupervisor,
   // Embedders spawn through the process owner (`runtime.spawn`, `runtime.run`). The page's
@@ -126,6 +134,10 @@ type CapabilityKind = (typeof CapabilityKind)[keyof typeof CapabilityKind]
 // decision here. TypeScript-private owner fields and future implementation details never leak.
 const filesystemCapabilities = {
   directoryHandle: CapabilityKind.async,
+  openReadFileHandle: CapabilityKind.async,
+  closeReadFileHandle: CapabilityKind.async,
+  readRects: CapabilityKind.async,
+  createReadRectsPort: CapabilityKind.async,
   createIdentity: CapabilityKind.method,
   fork: CapabilityKind.method,
   connect: CapabilityKind.method,
@@ -305,7 +317,17 @@ export function borrowFilesystem(
   owner: SharedFilesystem,
   assertLive: () => void,
 ): RuntimeFilesystem {
-  return borrow<RuntimeFilesystem>(owner, filesystemCapabilities, assertLive)
+  return borrow<RuntimeFilesystem>(
+    owner as unknown as RuntimeFilesystem,
+    filesystemCapabilities,
+    assertLive,
+    new Map<PropertyKey, unknown>([
+      ["openReadFileHandle", (path: string) => owner.readFiles.open(path)],
+      ["closeReadFileHandle", (handle: number) => owner.readFiles.close(handle)],
+      ["readRects", (request: ReadRectsRequest) => owner.readFiles.readRects(request)],
+      ["createReadRectsPort", () => owner.readFiles.createPort()],
+    ]),
+  )
 }
 
 /** The service's `ready()` hands out one borrowed view per supervisor, never the supervisor. */

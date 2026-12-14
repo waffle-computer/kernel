@@ -1,7 +1,7 @@
 import {
   moduleMemoryDeclarations,
-  threadModuleDeclaration,
-  type ThreadModuleDeclaration,
+  sharedMemoryModuleDeclaration,
+  type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
 import type { GroupMemoryShape } from "../../memory/charges.js"
 import {
@@ -59,7 +59,7 @@ export class WorkerAdmissions {
       executable,
       laneId,
       { request: { module } },
-      threadModuleDeclaration(module),
+      sharedMemoryModuleDeclaration(module),
     )
     this.reserved.set(transport, admission)
     return () => {
@@ -76,10 +76,10 @@ export class WorkerAdmissions {
     executable: string,
     laneId: number,
     options: WorkerLaunchOptions,
-    threaded: ThreadModuleDeclaration | undefined,
+    sharedMemory: SharedMemoryModuleDeclaration | undefined,
   ): WorkerAdmission {
     const reserved = this.reserved.get(transport)
-    if (!reserved) return this.admit(transport, executable, laneId, options, threaded)
+    if (!reserved) return this.admit(transport, executable, laneId, options, sharedMemory)
     if (options.graphics) retainGraphicsControls(reserved.ticket, options.graphics)
     return reserved
   }
@@ -94,9 +94,9 @@ export class WorkerAdmissions {
     executable: string,
     laneId: number,
     options: WorkerPlanOptions,
-    threaded: ThreadModuleDeclaration | undefined,
+    sharedMemory: SharedMemoryModuleDeclaration | undefined,
   ): WorkerAdmission {
-    const sharedGuest = threaded && createSharedGuest(this.host, transport, threaded)
+    const sharedGuest = sharedMemory && createSharedGuest(this.host, transport, sharedMemory)
     let ticket: Ticket | undefined
     try {
       ticket = this.host.reservations.admit(

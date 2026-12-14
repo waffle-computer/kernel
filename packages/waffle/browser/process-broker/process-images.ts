@@ -24,11 +24,11 @@ import type { NetworkEgress } from "../net/outbound.js"
 import { ProcessEgress } from "./network-egress.js"
 import { SocketLaneManager } from "./socket-lanes.js"
 import {
-  threadModuleDeclaration,
+  sharedMemoryModuleDeclaration,
   moduleMemoryDeclarations,
-  type ThreadModuleDeclaration,
+  type SharedMemoryModuleDeclaration,
 } from "../../memory/declarations.js"
-import { WasiThreads } from "../../memory/wasm-format.js"
+import { WASM_MEMORY_NAME, WasiThreads, WasmImportModule } from "../../memory/wasm-format.js"
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { ThreadLaunchHost, ThreadProcessEnd } from "./threads/launch.js"
 import {
@@ -696,22 +696,13 @@ export class ProcessImages {
         )
       if (readOutcome(context.outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
-      const threaded = threadModuleDeclaration(options.request.module)
-      if (threaded && (graphics || options.memoryGroup))
-        throw new Error("A threaded guest takes no graphics grant or memory group")
-      if (
-        !threaded &&
-        WebAssembly.Module.imports(options.request.module).some(
-          (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
-        )
-      )
-        throw new Error("Threaded Preview 1 requires validated source bytes")
+      const sharedMemory = validateSharedMemoryLaunch(options, graphics)
       return this.launchOwnedWorker(
         context,
         { ...options, network, graphics },
         options[preview1Launch] === true ? this.#operations : undefined,
         egress,
-        threaded,
+        sharedMemory,
       )
     } catch (error) {
       if (
@@ -754,7 +745,7 @@ export class ProcessImages {
     options: WorkerLaunchOptions<T>,
     diagnostics: OperationOwner | undefined,
     egress: NetworkEgress | undefined,
-    threaded?: ThreadModuleDeclaration,
+    sharedMemory?: SharedMemoryModuleDeclaration,
   ): ProcessHandle {
     if (this.host.suspended()) {
       options.network?.dispose()
@@ -778,7 +769,7 @@ export class ProcessImages {
       context.request.executable,
       filesystem.laneId,
       options,
-      threaded,
+      sharedMemory,
     )
     const launch = this.host.launchState(context)
     const start = launch.pending?.start ?? processStartRecord(context)
@@ -1639,6 +1630,50 @@ export class ProcessImages {
 }
 
 /** A command root's own buffers: its process directory, exec transfer buffer and pipe registry. */
+function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
+  options: WorkerLaunchOptions<T>,
+  graphics: GraphicsGrant | undefined,
+): ReturnType<typeof sharedMemoryModuleDeclaration> {
+  const sharedMemory = sharedMemoryModuleDeclaration(options.request.module)
+  if (sharedMemory?.threaded && (graphics || options.memoryGroup)) {
+    throw new Error("A threaded guest takes no graphics grant or memory group")
+  }
+  if (sharedMemory && options.memoryGroup) {
+    throw new Error("A shared-memory guest takes no memory group")
+  }
+  if (
+    sharedMemory &&
+    !sharedMemory.threaded &&
+    options[preview1Launch] !== true &&
+    "sharedMemory" in options.request &&
+    options.request.sharedMemory !== undefined
+  ) {
+    return undefined
+  }
+  if (sharedMemory) return sharedMemory
+  const moduleImports = WebAssembly.Module.imports(options.request.module)
+  if (
+    moduleImports.some(
+      (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
+    )
+  ) {
+    throw new Error("Threaded Preview 1 requires validated source bytes")
+  }
+  if (
+    options[preview1Launch] === true &&
+    !options.memoryGroup &&
+    moduleImports.some(
+      (entry) =>
+        entry.kind === "memory" &&
+        entry.module === WasmImportModule.Env &&
+        entry.name === WASM_MEMORY_NAME,
+    )
+  ) {
+    throw new Error("Shared-memory Preview 1 requires validated source bytes")
+  }
+  return undefined
+}
+
 function* commandRootBuffers(
   root: WorkerProcessTransport,
 ): Iterable<{ readonly label: "control" | "pipe-registry"; readonly buffer: SharedArrayBuffer }> {

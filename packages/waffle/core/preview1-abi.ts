@@ -141,6 +141,11 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["fchdir", fn([I32])],
   [CWD_ROUTE_IMPORT, fn([])],
   ["getcwd", fn([I32, I32, I32])],
+  ["memfd_create", fn([I32, I32, I32, I32])],
+  ["fd_get_seals", fn([I32, I32])],
+  ["fd_add_seals", fn([I32, I32])],
+  ["mmap_shared_attach", fn([I32, I32, I32, I64, I32])],
+  ["mmap_shared_detach", fn([I32])],
 ])
 
 export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
@@ -350,13 +355,24 @@ export function inspectDefaultLauncherAbi(
 
 function shapeFailure(scan: AbiScan): string | undefined {
   if (!scan.hasStart) return "guest does not export _start: () -> ()"
-  return scan.threadSpawn ? threadedShapeFailure(scan) : processShapeFailure(scan)
+  if (scan.threadSpawn) return threadedShapeFailure(scan)
+  if (scan.importedMemories) return sharedMemoryShapeFailure(scan)
+  return processShapeFailure(scan)
 }
 
 function processShapeFailure(scan: AbiScan): string | undefined {
-  if (scan.importedMemories) return "only a threaded guest may import env.memory"
-  if (scan.waits.size) return "supervised waits require a threaded guest"
+  if (scan.waits.size) return "supervised waits require a shared-memory guest"
   if (!scan.exportsMemory) return "guest does not export a linear memory"
+  return undefined
+}
+
+function sharedMemoryShapeFailure(scan: AbiScan): string | undefined {
+  if (scan.importedMemories !== 1 || scan.definesMemory)
+    return "shared-memory guest must import one shared env.memory and define no memory"
+  if (scan.threadStart !== undefined)
+    return "non-threaded shared-memory guest must not export wasi_thread_start"
+  if (scan.waits.size && scan.waits.size !== WAIT_SIGNATURES.size)
+    return "supervised waits are imported as a pair"
   return undefined
 }
 

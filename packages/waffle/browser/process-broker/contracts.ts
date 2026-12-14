@@ -8,6 +8,7 @@ import type {
 import type { MemoryGroupMemberRequest } from "../../group/protocol.js"
 import type { MemoryGroupHandle, MemoryGroupPolicyOptions } from "../../group/state.js"
 import type { MemoryDeclaration } from "../../memory/declarations.js"
+import type { SharedGuestBacking } from "../../memory/shared-guest.js"
 import type { RuntimeReservations } from "../../memory/reservations.js"
 import type { CommandCapabilities } from "../../proc/command-runner.js"
 import type { ProcessIdentityAllocator } from "../../proc/identity.js"
@@ -182,6 +183,20 @@ export interface ProcessFilesystem {
    * charges until their receipts.
    */
   releaseLanes?(identity: Pick<FilesystemIdentity, "contextKey">, unmapped: boolean): void
+  /**
+   * Register a shared-memory guest's `WebAssembly.Memory` and `SharedGuestBacking` so `waffle-fs`
+   * can lazily attach it for `MAP_SHARED` extents and account for its mapper reference.
+   */
+  registerSharedGuestMemory?(
+    contextKey: ContextKey,
+    memory: WebAssembly.Memory,
+    backing: SharedGuestBacking,
+  ): void
+  /**
+   * Quiesce and detach `waffle-fs`'s reference to `contextKey`'s shared guest memory, copying any
+   * active `MAP_SHARED` mappings back into tmpfs and acknowledging the `SharedGuestMapper` detach.
+   */
+  detachProducerMemory?(contextKey: ContextKey): Promise<void>
   /**
    * Serve the pipes `server` maps to the kernel, which then holds the rings of the pipe ends
    * lanes install: it relays them to lanes that cannot map them and releases them on the

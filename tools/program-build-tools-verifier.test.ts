@@ -220,6 +220,95 @@ test("a lower threaded cap is exact and cannot raise the program ceiling", () =>
   })
 })
 
+function nonThreadedSharedModuleBytes(options: {
+  readonly maximum?: number
+  readonly limits?: number
+  readonly withThreadSpawn?: boolean
+  readonly withThreadStart?: boolean
+} = {}): Uint8Array {
+  const functions = [
+    text("wasi_snapshot_preview1").concat(text("fd_prestat_get"), [0, 0]),
+    text("wasi_snapshot_preview1").concat(text("fd_fdstat_get"), [0, 0]),
+  ]
+  const extraImports = options.withThreadSpawn
+    ? [text("wasi").concat(text("thread-spawn"), [0, 0])]
+    : []
+  const memory = text("env").concat(
+    text("memory"),
+    [2, options.limits ?? SHARED_CAPPED_LIMITS, 1],
+    integer(options.maximum ?? 4096),
+  )
+  const allImports = [...functions, ...extraImports, memory]
+  const imports = [allImports.length].concat(...allImports)
+  const definedIdx = functions.length + extraImports.length
+  const names = [3].concat(
+    [0],
+    text("__wasi_fd_prestat_get"),
+    [1],
+    text("__wasi_fd_fdstat_get"),
+    [definedIdx],
+    text("__wasilibc_populate_preopens"),
+  )
+  const exports = options.withThreadStart
+    ? [1].concat(text("wasi_thread_start"), [0, definedIdx])
+    : []
+  return new Uint8Array(
+    [0, 97, 115, 109, 1, 0, 0, 0].concat(
+      section(1, [1, 0x60, 0, 0]),
+      section(2, imports),
+      section(3, [1, 0]),
+      exports.length ? section(7, exports) : [],
+      section(10, [1, 6, 0, 0x10, 0, 0x10, 1, 0x0b]),
+      section(0, text("name").concat(section(1, names))),
+    ),
+  )
+}
+
+test("non-threaded shared-memory guest imports one capped shared env.memory without threads ABI", () => {
+  fixture((path, sdk) => {
+    writeFileSync(path, nonThreadedSharedModuleBytes())
+    verifyWasiGuest(path, { sdk, sharedMemory: true })
+    assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory must not be imported/)
+
+    writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 1024 }))
+    verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 1024 })
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /guest memory cap changed/,
+    )
+
+    writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 8192 }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 8192 }),
+      /invalid shared-memory cap/,
+    )
+
+    writeFileSync(path, nonThreadedSharedModuleBytes({ limits: UNSHARED_CAPPED_LIMITS }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /shared-memory guest memory must be shared with a maximum/,
+    )
+
+    writeFileSync(path, nonThreadedSharedModuleBytes({ withThreadSpawn: true }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /must not import wasi\.thread-spawn/,
+    )
+
+    writeFileSync(path, nonThreadedSharedModuleBytes({ withThreadStart: true }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /must not export wasi_thread_start/,
+    )
+
+    writeFileSync(path, moduleBytes(4096))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /shared-memory guest must not define a memory/,
+    )
+  })
+})
+
 test("deadstripped libc is accepted only when no filesystem imports remain", () => {
   fixture((path, sdk) => {
     writeFileSync(

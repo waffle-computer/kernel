@@ -149,6 +149,18 @@ impl fmt::Display for Rejection {
     }
 }
 
+/// Admission profile: ordinary unshared modules or non-threaded shared-memory modules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    /// Ordinary guest module with private memory and no passive data or atomics.
+    #[default]
+    Ordinary,
+    /// Non-threaded `wasm32-wasip1` module importing one shared `env.memory` with a maximum,
+    /// passive data segments and linear-memory atomics, with no `wasi.thread-spawn` or
+    /// `wasi_thread_start`.
+    SharedNonThreaded,
+}
+
 /// Which side of the pass a module is on. The intrinsic rules differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -262,6 +274,11 @@ pub enum OperatorClass {
 
 /// The module-wide rule for an operator, wherever it appears.
 pub fn classify(op: &Operator<'_>) -> OperatorClass {
+    classify_with_profile(op, Profile::Ordinary)
+}
+
+/// The module-wide rule for an operator under a specific admission [`Profile`].
+pub fn classify_with_profile(op: &Operator<'_>, profile: Profile) -> OperatorClass {
     match op {
         Operator::TableSet { .. }
         | Operator::TableGrow { .. }
@@ -291,6 +308,9 @@ pub fn classify(op: &Operator<'_>) -> OperatorClass {
         | Proposal::reference_types
         | Proposal::simd
         | Proposal::exceptions => return OperatorClass::Admitted,
+        Proposal::threads if profile == Profile::SharedNonThreaded => {
+            return OperatorClass::Admitted;
+        }
         Proposal::legacy_exceptions => Rule::LegacyExceptions,
         Proposal::gc | Proposal::function_references | Proposal::custom_descriptors => Rule::Gc,
         Proposal::stack_switching => Rule::StackSwitching,

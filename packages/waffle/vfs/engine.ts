@@ -9,17 +9,27 @@ import {
   type ParsedBytePath,
 } from "./bytes.js"
 import {
+  addTmpfsFileSeals,
   applySymlinkTarget,
   assertDirectoryCreatable,
+  buildMemfdOfdState,
   buildSharedOfdState,
+  cloneDirectoryRef,
   admitDriverDescription,
   computeEntryVersionForDir,
   createIntermediateDirectory,
-  createSpecialInodeInParent,
+  createMemfdMountNode,
+  createMountNode,
+  createSpecialNodeOnEngine,
+  getTmpfsFileSeals,
+  releaseDirectoryRef,
+  retainDirectoryTarget,
+  retainTmpfsMountNode,
+  retireHostMountNodes,
+  unlinkMountNode,
   type SpecialNodeKind,
   validateResolvedSocketTarget,
   type SocketNodeIdentity,
-  decrementCoveredCount,
   incrementCoveredCount,
   reconstructCanonicalDirPath,
   rejectMagicSymlink,
@@ -84,7 +94,7 @@ import {
   type RootedRegistration,
   type VfsRootedFilesystem,
 } from "./rooted.js"
-import { TmpfsBudget } from "./tmpfs.js"
+import { TmpfsBudget, TmpfsDriver } from "./tmpfs.js"
 import {
   WatchChangeKind,
   MutationKind,
@@ -155,6 +165,7 @@ export class VfsEngine {
   private readonly namespaceListeners = new Set<() => void>()
   private readonly inodeWrites = new InodeWriteSerializer()
   private rootMount: MountNode | undefined
+  private memfdMount: MountNode | undefined
   private nextMountSeq = 1
   private nextFsSeq = 1
   private nextOfdId = 1n
@@ -379,35 +390,70 @@ export class VfsEngine {
   }
 
   private unlinkMount(node: MountNode): void {
-    node.detached = true
-    if (node.parentMount && node.coveredInode !== undefined) {
-      node.parentMount.children.delete(node.coveredInode)
-      node.parentMount.refCount = Math.max(0, node.parentMount.refCount - 1)
-      decrementCoveredCount(node.parentMount.driverRef.coveredInodes, node.coveredInode)
-    }
-    if (this.rootMount === node) this.rootMount = undefined
-    this.mounts.delete(node.id)
+    unlinkMountNode(node, this.mounts, (n) => {
+      if (this.rootMount === n) this.rootMount = undefined
+    })
   }
 
   /** Terminal cleanup after failed startup or after all users of this kernel have drained. */
-  async retireHostMounts(): Promise<void> {
-    for (const table of [this.mounts, this.detachedMounts]) {
-      for (const node of table.values()) {
-        if (node.driver.kind !== DriverKind.HOST) continue
-        if (node.detached) table.delete(node.id)
-        else this.unlinkMount(node)
-        await this.finalizeDetachedMount(node)
-      }
-    }
+  retireHostMounts(): Promise<void> {
+    return retireHostMountNodes(
+      this.mounts,
+      this.detachedMounts,
+      (n) => this.unlinkMount(n),
+      (n) => this.finalizeDetachedMount(n),
+    )
   }
 
   listMounts(): readonly MountInfo[] {
     return Array.from(this.mounts.values(), (node) => this.toMountInfo(node))
   }
 
-  /** Internal lookup of the backing driver for an active mount ID. */
+  /** Internal lookup of the backing driver for an active, detached, or anonymous memfd mount ID. */
   getDriverForMount(id: MountId): FilesystemDriver | undefined {
-    return this.mounts.get(id)?.driver
+    return this.findMount(id)?.driver
+  }
+
+  /** Return the `TmpfsDriver` backing `mountId` (including anonymous memfds), or `undefined`. */
+  resolveTmpfsDriver(mountId: MountId): TmpfsDriver | undefined {
+    const driver = this.findMount(mountId)?.driver
+    return driver instanceof TmpfsDriver ? driver : undefined
+  }
+
+  /** Retain a mount reference for an active `MAP_SHARED` mapping on an already-open tmpfs file. */
+  retainTmpfsMountRef(mountId: MountId): TmpfsDriver | undefined {
+    return retainTmpfsMountNode(this.findMount(mountId))
+  }
+
+  /** Release a mount reference previously retained by `retainTmpfsMountRef`. */
+  releaseTmpfsMountRef(mountId: MountId): Promise<void> {
+    return this.releaseMountRef(mountId)
+  }
+
+  /** Create an anonymous unlinked tmpfs file (`memfd_create`) sharing this engine's tmpfs budget. */
+  createMemfd(caller: CallerContext, allowSealing: boolean): VfsOpenFile {
+    const mount =
+      this.memfdMount ??
+      (this.memfdMount = createMemfdMountNode(this.tmpfsBudget, (d) =>
+        this.retainDriverAttachment(d),
+      ))
+    const shared = buildMemfdOfdState(this.nextOfdId++, mount, caller, allowSealing)
+    return createOpenFileHandle(this.ofdHost(), shared, caller)
+  }
+
+  /** Read the Linux `F_SEAL_*` bitmask for a sealable tmpfs file, or throw `EINVAL`. */
+  getFileSeals(file: VfsOpenFile): number {
+    return getTmpfsFileSeals(this.resolveTmpfsDriver(file.mountId), file.inode)
+  }
+
+  /** Add Linux `F_SEAL_*` bits to a sealable tmpfs file, enforcing `F_SEAL_SEAL` and `EBUSY`. */
+  addFileSeals(file: VfsOpenFile, seals: number): void {
+    addTmpfsFileSeals(this.resolveTmpfsDriver(file.mountId), file.inode, seals)
+  }
+
+  private findMount(mountId: MountId): MountNode | undefined {
+    if (this.memfdMount?.id === mountId) return this.memfdMount
+    return this.mounts.get(mountId) ?? this.detachedMounts.get(mountId)
   }
 
   /** Obtain a mount-confined RootedFilesystem capability (Spec Sections 4.1, 12). */
@@ -719,7 +765,6 @@ export class VfsEngine {
     return this.createSpecialNode(NodeKinds.SOCKET, rawPath, caller, cwd, confined, requestedMode)
   }
 
-  /** Create a FIFO inode at `rawPath` for POSIX `mkfifo` (throws EEXIST if the entry exists). */
   createFifoNode(
     rawPath: Uint8Array,
     caller: CallerContext,
@@ -738,18 +783,15 @@ export class VfsEngine {
     confined: boolean,
     requestedMode: number,
   ): Promise<SocketNodeIdentity> {
-    return this.runSerializedMutation(async () => {
-      const res = await this.resolveParentAndLeaf(rawPath, this.socketPolicy(caller, cwd, confined))
-      return createSpecialInodeInParent(
-        kind,
-        res.mount,
-        res.parent,
-        res.leaf,
-        res.trailingSlash,
-        caller,
-        (event) => this.emitMutationAndInvalidate(event),
-        requestedMode,
-      )
+    return createSpecialNodeOnEngine({
+      kind,
+      rawPath,
+      policy: this.socketPolicy(caller, cwd, confined),
+      caller,
+      requestedMode,
+      runSerialized: (op) => this.runSerializedMutation(op),
+      resolveParentAndLeaf: (p, pol) => this.resolveParentAndLeaf(p, pol),
+      emitMutation: (ev) => this.emitMutationAndInvalidate(ev),
     })
   }
 
@@ -765,7 +807,6 @@ export class VfsEngine {
     return validateResolvedSocketTarget(target, caller, accessMask)
   }
 
-  /** Retain a verified directory inode + mount reference for inode-bound process `cwd`. */
   async retainDirectory(
     rawPath: Uint8Array,
     caller: CallerContext = ROOT_CALLER,
@@ -775,30 +816,15 @@ export class VfsEngine {
       rawPath,
       this.unconfinedPolicy(this.requireRootMount(), caller, true, cwd),
     )
-    if (target.inode.kind !== NodeKinds.DIRECTORY) {
-      throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
-    }
-    checkInodeAccess(caller, target.inode, ACCESS_EXEC, target.mount.flags)
-    this.retainMountRef(target.mount.id)
-    target.mount.driver.retainOpen(target.inode.ino, target.inode)
-    return { mountId: target.mount.id, dirIno: target.inode.ino }
+    return retainDirectoryTarget(target, caller, (id) => this.retainMountRef(id))
   }
 
-  /** Synchronously retain an additional reference to an already-retained directory (e.g. fork). */
   cloneRetainedDirectory(ref: RetainedDirRef): RetainedDirRef {
-    const mount = this.mounts.get(ref.mountId) ?? this.detachedMounts.get(ref.mountId)
-    if (!mount) throw new VfsErrnoError(Errno.ENOENT, "Directory mount released")
-    this.retainMountRef(mount.id)
-    mount.driver.retainOpen(ref.dirIno)
-    return { mountId: ref.mountId, dirIno: ref.dirIno }
+    return cloneDirectoryRef(this.findMount(ref.mountId), ref, (id) => this.retainMountRef(id))
   }
 
-  /** Release a directory reference retained by `retainDirectory()` or `cloneRetainedDirectory()`. */
-  async releaseRetainedDirectory(ref: RetainedDirRef): Promise<void> {
-    const mount = this.mounts.get(ref.mountId) ?? this.detachedMounts.get(ref.mountId)
-    if (!mount) return
-    mount.driver.releaseOpen(ref.dirIno)
-    await this.releaseMountRef(ref.mountId)
+  releaseRetainedDirectory(ref: RetainedDirRef): Promise<void> {
+    return releaseDirectoryRef(this.findMount(ref.mountId), ref, (id) => this.releaseMountRef(id))
   }
 
   /** True iff `(mountId, inode)` is the active root mount's root directory inode (`/`). */
@@ -1091,24 +1117,18 @@ export class VfsEngine {
     if (this.rootMount) throw new VfsErrnoError(Errno.EBUSY, "Root filesystem is already mounted")
     const mountKey = this.nextMountSeq++
     const id = `mnt-${mountKey}`
-    const driverRef = this.retainDriverAttachment(driver)
-    const node: MountNode = {
+    const node = createMountNode({
       id,
       mountKey,
       type,
-      driverRef,
-      driver,
+      driverRef: this.retainDriverAttachment(driver),
       rootInode: driver.rootInode,
       retainsRootInode: false,
       flags,
       mountPath: new Uint8Array([0x2f]),
       parentMount: undefined,
       coveredInode: undefined,
-      children: new Map(),
-      detached: false,
-      unmounting: false,
-      refCount: 0,
-    }
+    })
     this.rootMount = node
     this.mounts.set(id, node)
     this.notifyNamespaceChange()
@@ -1127,23 +1147,18 @@ export class VfsEngine {
   ): MountInfo {
     const mountKey = this.nextMountSeq++
     const id = `mnt-${mountKey}`
-    const node: MountNode = {
+    const node = createMountNode({
       id,
       mountKey,
       type,
       driverRef,
-      driver: driverRef.driver,
       rootInode,
       retainsRootInode,
       flags,
       mountPath,
       parentMount,
       coveredInode,
-      children: new Map(),
-      detached: false,
-      unmounting: false,
-      refCount: 0,
-    }
+    })
     parentMount.children.set(coveredInode, node)
     parentMount.refCount++
     incrementCoveredCount(parentMount.driverRef.coveredInodes, coveredInode)
@@ -1192,14 +1207,14 @@ export class VfsEngine {
   }
 
   private retainMountRef(mountId: MountId): void {
-    const mount = this.mounts.get(mountId) ?? this.detachedMounts.get(mountId)
+    const mount = this.findMount(mountId)
     if (!mount) throw new VfsErrnoError(Errno.ESTALE, "Mount is no longer active")
     if (mount.unmounting) throw new VfsErrnoError(Errno.EBUSY, "Mount is unmounting")
     mount.refCount++
   }
 
   private async releaseMountRef(mountId: MountId): Promise<void> {
-    const mount = this.mounts.get(mountId) ?? this.detachedMounts.get(mountId)
+    const mount = this.findMount(mountId)
     if (!mount) return
     mount.refCount = Math.max(0, mount.refCount - 1)
     if (!mount.detached || mount.refCount > 0) return
@@ -1621,7 +1636,7 @@ export class VfsEngine {
       resolve: (rawPath, policy) => this.resolveUnified(rawPath, policy),
       openUnder: (rawPath, options, policy) => this.openUnderPolicy(rawPath, options, policy),
       policyFor,
-      getMount: (mountId) => this.mounts.get(mountId) ?? this.detachedMounts.get(mountId),
+      getMount: (mountId) => this.findMount(mountId),
       retainMountRef: (mountId) => this.retainMountRef(mountId),
       releaseMountRef: (mountId) => this.releaseMountRef(mountId),
       createOfd: (mount, inode, options, caller, description) =>

@@ -628,6 +628,9 @@ export interface FilesystemDriver {
   /** Optional device resource write hook (for /dev/null, /dev/zero, /dev/ptmx). */
   writeDevice?(context: CallerContext, inode: InodeId, bytes: Uint8Array): Promise<number>
 
+  /** Optional check that a file has no write-blocking seals (e.g. `F_SEAL_WRITE`) before no-op allocate. */
+  assertWriteUnsealed?(inode: InodeId): void
+
   /** Optional rollback notification hook for namespace-wide linearized walks. */
   onRollback?(listener: () => void): () => void
 

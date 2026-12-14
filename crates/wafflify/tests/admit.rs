@@ -512,3 +512,74 @@ fn record_too_large() {
     assert_admitted(&wat(fits));
     assert_eq!(rules(&wat(fits + 1)), ["record-too-large"]);
 }
+
+fn shared_rules(wat: &str) -> Vec<&'static str> {
+    let options = wafflify::AnalyzeOptions::shared_non_threaded(None);
+    wafflify::analyze(&common::module(wat), &options)
+        .unwrap_or_else(|error| panic!("analysis failed: {error}"))
+        .rejections
+        .iter()
+        .map(|rejection| rejection.rule.name())
+        .collect()
+}
+
+#[test]
+fn shared_non_threaded_profile_admits_single_shared_memory_and_passive_data() {
+    let valid = r#"(module
+        (import "env" "memory" (memory 1 16 shared))
+        (data $d "hello")
+        (func $init
+          (memory.init $d (i32.const 0) (i32.const 0) (i32.const 5))
+          (data.drop $d))
+        (start $init)
+        (func (export "_start")
+          (drop (i32.atomic.load (i32.const 0)))
+          (memory.atomic.notify (i32.const 0) (i32.const 1))
+          drop))"#;
+    assert_eq!(shared_rules(valid), Vec::<&str>::new());
+    // The ordinary profile still rejects the same module.
+    assert!(rules(valid).contains(&"shared-memory"));
+}
+
+#[test]
+fn shared_non_threaded_profile_rejects_threads_and_invalid_memory_shapes() {
+    let with_spawn = r#"(module
+        (import "env" "memory" (memory 1 16 shared))
+        (import "wasi" "thread-spawn" (func (param i32) (result i32)))
+        (func (export "_start")))"#;
+    assert!(shared_rules(with_spawn).contains(&"threads"));
+
+    let with_thread_start = r#"(module
+        (import "env" "memory" (memory 1 16 shared))
+        (func (export "wasi_thread_start") (param i32 i32))
+        (func (export "_start")))"#;
+    assert!(shared_rules(with_thread_start).contains(&"threads"));
+
+    let defined_shared = r#"(module
+        (memory 1 16 shared)
+        (func (export "_start")))"#;
+    assert!(shared_rules(defined_shared).contains(&"shared-memory"));
+
+    let unshared_import = r#"(module
+        (import "env" "memory" (memory 1 16))
+        (func (export "_start")))"#;
+    assert!(shared_rules(unshared_import).contains(&"shared-memory"));
+
+    let wrong_name = r#"(module
+        (import "env" "heap" (memory 1 16 shared))
+        (func (export "_start")))"#;
+    assert!(shared_rules(wrong_name).contains(&"shared-memory"));
+
+    let no_mem = r#"(module (func (export "_start")))"#;
+    assert!(shared_rules(no_mem).contains(&"shared-memory"));
+
+    let start_with_suspend = format!(
+        r#"(module {SUSPEND}
+            (import "env" "memory" (memory 1 16 shared))
+            (func $init)
+            (start $init)
+            (func (export "_start")
+              (drop (call $suspend (i32.const 0) (i32.const 0)))))"#
+    );
+    assert!(shared_rules(&start_with_suspend).contains(&"start-section"));
+}

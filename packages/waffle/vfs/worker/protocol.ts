@@ -21,6 +21,7 @@ import { type WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
+import type { ReadRectsRequest } from "../shared/read-rects.js"
 
 export const REPLY_SEND_FAILED = "REPLY_SEND_FAILED"
 
@@ -371,6 +372,12 @@ export const KernelRequestType = objectFreeze({
   END_PARKED_WAITS: "endParkedWaits",
   SERVE_KERNEL_ENDPOINTS: "serveKernelEndpoints",
   ANSWER_PAGE_REQUEST: "answerPageRequest",
+  DETACH_PRODUCER_MEMORY: "detachProducerMemory",
+  OPEN_READ_FILE_HANDLE: "openReadFileHandle",
+  RETAIN_READ_FILE_HANDLE: "retainReadFileHandle",
+  CLOSE_READ_FILE_HANDLE: "closeReadFileHandle",
+  READ_RECTS: "readRects",
+  OPEN_READ_RECTS_PORT: "openReadRectsPort",
   DISPOSE: "dispose",
 } as const)
 
@@ -520,6 +527,39 @@ export type KernelWorkerRequest =
       readonly type: typeof KernelRequestType.EXIT_PROCESS
       readonly contextKey: ContextKey
       readonly retiresChildContextKey?: ContextKey
+      /** Keep producer `MAP_SHARED` memory attached until `DETACH_PRODUCER_MEMORY` after physical stop. */
+      readonly keepProducerMemory?: boolean
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.DETACH_PRODUCER_MEMORY
+      readonly contextKey: ContextKey
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.OPEN_READ_FILE_HANDLE
+      readonly path: string
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.RETAIN_READ_FILE_HANDLE
+      readonly contextKey: ContextKey
+      readonly fd: number
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.CLOSE_READ_FILE_HANDLE
+      readonly handle: number
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.READ_RECTS
+      readonly request: ReadRectsRequest
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.OPEN_READ_RECTS_PORT
+      readonly port: MessagePort
     }
   /** The page reserves a same-task record, attaches its lane, then requests the snapshot. */
   | (ExecSelection & {
@@ -1084,6 +1124,26 @@ interface HostTerminalReleasedNotification {
   readonly installer: number
 }
 
+/** Notifications the kernel sends the page for `MAP_SHARED` producer memory attachment. */
+export const ProducerMemoryEventType = objectFreeze({
+  REQUEST: "producer-memory-request",
+  DETACHED: "producer-memory-detached",
+} as const)
+type ProducerMemoryEventType =
+  (typeof ProducerMemoryEventType)[keyof typeof ProducerMemoryEventType]
+
+interface HostProducerMemoryRequestNotification {
+  readonly type: typeof ProducerMemoryEventType.REQUEST
+  readonly contextKey: ContextKey
+  readonly request: number
+}
+
+interface HostProducerMemoryDetachedNotification {
+  readonly type: typeof ProducerMemoryEventType.DETACHED
+  readonly contextKey: ContextKey
+  readonly attachSeq: number
+}
+
 /** Watch notification for a lane parked on `directory.wake` with `WORD_WATCH_KICK_ARMED`. */
 interface HostWatchWakeNotification {
   readonly type: "watch-wake"
@@ -1114,6 +1174,8 @@ export type KernelWorkerNotification =
   | HostCellRequestNotification
   | HostCellReleasedNotification
   | HostTerminalReleasedNotification
+  | HostProducerMemoryRequestNotification
+  | HostProducerMemoryDetachedNotification
   | HostWatchWakeNotification
 
 /** A notification about the pipe rings the kernel holds. */
@@ -1141,6 +1203,20 @@ const TERMINAL_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(Terminal
 
 export function isTerminalEvent(data: KernelWorkerNotification): data is TerminalEvent {
   return TERMINAL_EVENT_TYPES.has(data.type)
+}
+
+/** A notification about `MAP_SHARED` producer `WebAssembly.Memory` attachment. */
+export type ProducerMemoryEvent = Extract<
+  KernelWorkerNotification,
+  { readonly type: ProducerMemoryEventType }
+>
+
+const PRODUCER_MEMORY_EVENT_TYPES: ReadonlySet<string> = new Set(
+  Object.values(ProducerMemoryEventType),
+)
+
+export function isProducerMemoryEvent(data: KernelWorkerNotification): data is ProducerMemoryEvent {
+  return PRODUCER_MEMORY_EVENT_TYPES.has(data.type)
 }
 
 /** Posts one notification to the page, moving `transfer` with it. */

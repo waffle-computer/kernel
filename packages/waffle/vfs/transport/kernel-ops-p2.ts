@@ -42,6 +42,7 @@ import { decodePathBytes, writePathBytes } from "../../core/path-bytes.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { LaneDescriptors } from "./lane-descriptors.js"
 import type { EndpointRelease, PipeRingBinding, TerminalBinding } from "../kernel/endpoint-holds.js"
+import type { SharedMappingManager } from "../shared/mappings.js"
 
 export interface Phase2OpRequest {
   readonly opcode: number
@@ -56,6 +57,7 @@ export interface Phase2OpRequest {
 export interface Phase2DispatchHost {
   readonly descriptors?: LaneDescriptors | undefined
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
+  readonly sharedMappings?: SharedMappingManager | undefined
   readonly engine: VfsEngine
   readonly processTable: FsContextTable
   canAdmit(): boolean
@@ -602,12 +604,14 @@ export function createPhase2HostAdapter(
   bumpNamespaceEpoch: () => void,
   descriptors?: LaneDescriptors,
   relayEndpoints?: Phase2DispatchHost["relayEndpoints"],
+  sharedMappings?: SharedMappingManager,
 ): Phase2DispatchHost {
   return {
     descriptors,
     engine,
     processTable,
     relayEndpoints,
+    sharedMappings,
     canAdmit,
     finishOk,
     finishReleasing,
