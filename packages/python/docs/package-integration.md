@@ -19,6 +19,27 @@ argv0).
 For explicit composition, `createPythonPackage` exports the exact `ProgramPackage` shape:
 lazy `source`, canonical `/usr/bin/python`, interpreter `argv0`, and payload disposal.
 
+## Read the library without installing it
+
+```ts
+import { PYTHON_STDLIB, readPythonStdlib } from "@waffle-os/python/archive"
+
+const files = await readPythonStdlib({ signal })
+const json = files.get("Lib/json/__init__.py")
+```
+
+`readPythonStdlib` fetches `pythonStdlibUrl()` by default. Pass `archiveUrl` to use another
+location or `archive` to supply compressed bytes. All three paths verify the compressed
+length and SHA-256 against the packaged `PYTHON_STDLIB` descriptor. The promise resolves
+only after the reader checks the complete tar inventory. The caller owns the returned
+map of relative paths to file bytes. Aborting the signal cancels download or inflation.
+The reader makes no filesystem changes.
+
+For a file installation, use `pythonWasmUrl()`, `PYTHON_ARGV0` and `PYTHON_PREPARED`
+from `@waffle-os/python`. Verify the interpreter against `PYTHON_PREPARED.output`, write
+it as an executable at `PYTHON_ARGV0` and preserve the archive paths under the same root.
+Supply `preparedReceipts: [PYTHON_PREPARED]` when creating the runtime.
+
 ## Stage an accepted producer artifact
 
 The producer's output directory is an intermediate artifact. The staging helper verifies
