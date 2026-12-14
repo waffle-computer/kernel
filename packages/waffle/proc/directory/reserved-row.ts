@@ -1,6 +1,10 @@
 import { type TaggedCells, controlLoad, packedControl } from "../control.js"
 import { atomicsStore, objectFreeze } from "../intrinsics.ts"
-import { copyForkChildSignals } from "../signals.js"
+import {
+  copyForkChildSignals,
+  initializeForkChildSignals,
+  type ForkSignalSnapshot,
+} from "../signals.js"
 import { ProcessExitKind, type ProcessExit } from "../types.js"
 import { ProcessRow, PROCESS_SIGCHLD_FLAGS, SIGNAL_STATE_WORDS } from "./admission.js"
 import { cells, type directoryState } from "./state.js"
@@ -18,6 +22,8 @@ export type ReservedRowPublishMode =
       /** Sticky failure record, read on each side of publication. */
       readonly failed: () => boolean
       readonly beforeObservation?: () => void
+      /** Cut-time signal dispositions, `SIGCHLD` flags, and caller mask; absent copies live parent row. */
+      readonly signals?: ForkSignalSnapshot
     }
   | {
       readonly kind: typeof RowPublishKind.PRESET_OUTCOME
@@ -52,6 +58,11 @@ export function initializeReservedRow(
   const signals = cells(raw, pid, ProcessRow.SIGNAL_STATE, SIGNAL_STATE_WORDS)
   atomicsStore(raw, ProcessRow.OUTCOME, BigInt(pid) << 3n)
   if (mode.kind === RowPublishKind.RESTORE) {
+    if (mode.signals) {
+      initializeForkChildSignals(signals, mode.signals)
+      atomicsStore(raw, PROCESS_SIGCHLD_FLAGS, packedControl(pid, mode.signals.sigchldFlags))
+      return 0
+    }
     copyForkChildSignals(parent.signals.signalState, signals)
     atomicsStore(raw, PROCESS_SIGCHLD_FLAGS, packedControl(pid, controlLoad(parent.sigchldFlags)))
     return 0

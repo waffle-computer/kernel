@@ -1086,7 +1086,6 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
   const wrappedImplArity = new Map<string, number>([
     ["wasi_snapshot_preview1.fd_advise", 1],
     ["wasi_snapshot_preview1.fd_allocate", 1],
-    ["wasi_snapshot_preview1.fd_fdstat_set_flags", 1],
     ["wasi_snapshot_preview1.fd_filestat_get", 1],
     ["wasi_snapshot_preview1.fd_filestat_set_size", 1],
     ["wasi_snapshot_preview1.fd_filestat_set_times", 1],

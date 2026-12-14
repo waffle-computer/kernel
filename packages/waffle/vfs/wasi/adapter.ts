@@ -979,9 +979,11 @@ export class VfsWasiFileSystem implements FileSystem {
     const open = rec?.kind === "open" ? rec : undefined
     const fd = open?.fd ?? this.requireOpenFd(handle)
     if (fd === null) return undefined
-    // Use the binding's kind, even if another slot now occupies the number. A pipe
-    // holder changes its shared word without republishing the slot table.
-    const slot = open?.description?.kind === SlotKind.PIPE ? undefined : this.client.readSlot(fd)
+    // Use the binding's kind, even if another slot now occupies the number. Pipes and terminals
+    // share a live flags cell (including APPEND on terminals) without republishing the slot table.
+    const kind = open?.description?.kind
+    const slot =
+      kind === SlotKind.PIPE || kind === SlotKind.TTY ? undefined : this.client.readSlot(fd)
     if (slot !== undefined) {
       // Match F_GETFL: never combine a replacement's flags with the previous binding's grant.
       if (open?.slotIncarnation && slot.slotIncarnation !== open.slotIncarnation)

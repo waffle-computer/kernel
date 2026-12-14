@@ -1,5 +1,5 @@
 import { workerWrites } from "../proc/intrinsics/core.js"
-import { writeFdstat } from "./wasi/fdstat.js"
+import { liveStreamFlags, setFdFlags, writeFdstat } from "./wasi/fdstat.js"
 import {
   CWD_ROUTE_IMPORT,
   WasmForkImport,
@@ -53,7 +53,7 @@ import {
   RestartError,
   runInterruptibleImport,
 } from "./control/signal-restart.js"
-import { descriptorFlagError, FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
+import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
 import { ExecutionUnwind } from "./unwind.js"
 import { releaseOriginOfd } from "./open-file.js"
@@ -1179,44 +1179,10 @@ export class Wasi {
           writeFdstat(entry, this.opts.fs, this.view(), ptr),
         )
       },
-      fd_fdstat_set_flags: this.descriptorCall(
-        RIGHT_FD_FDSTAT_SET_FLAGS,
-        (resource, flags: number) => {
-          const invalidFlags = descriptorFlagError(flags)
-          if (invalidFlags) return invalidFlags
-          if (resource.kind === NodeKinds.FILE) {
-            const err = this.opts.fs.setFileFlags?.(resource.handle, flags)
-            if (err) return err
-            resource.fdflags = flags
-            resource.append = (flags & FDFLAG_APPEND) !== 0
-            return SUCCESS
-          }
-          if (resource.kind === NodeKinds.DIRECTORY) return SUCCESS
-          if (resource.kind === NodeKinds.TERMINAL) {
-            if (flags & ~(FDFLAG_APPEND | FDFLAG_NONBLOCK)) return ENOTSUP
-            if (flags && resource.fdflags === undefined) return ENOTSUP
-            if ((flags & FDFLAG_NONBLOCK) !== 0 && (!resource.tryRead || !resource.tryWrite)) {
-              return ENOTSUP
-            }
-            if (resource.fdflags !== undefined) resource.fdflags = flags
-            return SUCCESS
-          }
-          if (flags & ~FDFLAG_NONBLOCK) return ENOTSUP
-          // A direct pipe has no kernel handle. A relay updates the holder's word via F_SETFL.
-          const kernelStatus =
-            resource.kind === NodeKinds.SOCKET || resource.kind === NodeKinds.PIPE
-          if (kernelStatus && resource.kernelHandle !== undefined) {
-            const err = this.opts.fs.setFileFlags?.(resource.kernelHandle, flags)
-            if (err) return err
-            if (resource.fdflags !== undefined) resource.fdflags = flags
-            return SUCCESS
-          }
-          if (flags && (resource.fdflags === undefined || !resource.tryRead || !resource.tryWrite))
-            return ENOTSUP
-          if (resource.fdflags !== undefined) resource.fdflags = flags
-          return SUCCESS
-        },
-      ),
+      fd_fdstat_set_flags: (fd: number, flags: number) =>
+        withDescriptor(this.descriptors, fd, RIGHT_FD_FDSTAT_SET_FLAGS, (entry) =>
+          setFdFlags(entry, this.opts.fs, flags),
+        ),
       fd_fdstat_set_rights: (fd: number, base: bigint, inheriting: bigint) =>
         this.descriptors.setRights(fd, BigInt.asUintN(64, base), BigInt.asUintN(64, inheriting)),
       fd_filestat_get: this.descriptorCall(RIGHT_FD_FILESTAT_GET, (resource, ptr: number) =>
@@ -1320,7 +1286,7 @@ export class Wasi {
           }
           return this.runInterruptibleIo(() => {
             const chunks = this.iovecs(iovs, count)
-            return (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
+            return liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
               ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
               : resource.read(chunks)
           }, nreadPtr)
@@ -1422,7 +1388,7 @@ export class Wasi {
             return this.finishStreamWrite(
               resource,
               chunks,
-              (resource.fdflags ?? 0) & FDFLAG_NONBLOCK
+              liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
                 ? (resource.tryWrite?.(chunks) ?? -ENOTSUP)
                 : resource.write(chunks),
             )

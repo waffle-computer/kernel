@@ -406,6 +406,12 @@ export interface EndpointInstallRequest {
   readonly viaCtty?: boolean
   /** A synthetic file's published shared cursor (`relay` in the reply). */
   readonly cursor?: string
+  /** A terminal endpoint's published shared fdflags cell. */
+  readonly ttyFlags?: string
+  /** Initial `O_NONBLOCK` status flag on the installed endpoint description. */
+  readonly nonBlock?: boolean
+  /** Initial `O_APPEND` status flag on the installed endpoint description. */
+  readonly append?: boolean
 }
 
 /** Install a pipe-end, terminal or device slot and describe it. */
@@ -419,6 +425,8 @@ export function installEndpointSlot(
   if (request.held) flags |= EndpointInstallFlag.HELD
   if (request.viaCtty) flags |= EndpointInstallFlag.VIA_CTTY
   if (request.vacantOnly) flags |= EndpointInstallFlag.VACANT_ONLY
+  if (request.nonBlock) flags |= EndpointInstallFlag.NONBLOCK
+  if (request.append) flags |= EndpointInstallFlag.APPEND
   let arg0 = BigInt(request.endpointId >>> 0)
   if (request.targetFd !== undefined) {
     flags |= EndpointInstallFlag.EXACT_FD
@@ -435,10 +443,11 @@ export function installEndpointSlot(
   return decodeSlotReply(Number(reply.res), reply)
 }
 
-/** The `INSTALL_ENDPOINT` payload: a pipe end's ring or a synthetic file's cursor, if any. */
+/** The `INSTALL_ENDPOINT` payload: a pipe end's ring, a synthetic file's cursor, or a TTY flags cell. */
 function installPayload(request: EndpointInstallRequest): Uint8Array | undefined {
   if (request.ring !== undefined) return encodePipeRings([request.ring])
-  return request.cursor === undefined ? undefined : encodeCursorId(request.cursor)
+  const cellId = request.cursor ?? request.ttyFlags
+  return cellId === undefined ? undefined : encodeCursorId(cellId)
 }
 
 /** Install both ends of a new pipe (`INSTALL_PIPE`) and describe them, read end first. */
