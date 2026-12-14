@@ -863,6 +863,7 @@ async function streamWriteToOfd(
   let totalAccepted = 0
   let lastApplied: StoredWrite | undefined
   const earlierPrefixes: EarlierWritePrefixes | undefined = shared.syncOnWrite ? [] : undefined
+  const watchStream: WriteWatchStream = { stream: Symbol("ofd-write"), hasPrior: false }
 
   while (true) {
     const afterWrite = earlierPrefixes ? lastApplied?.writeWatermark : undefined
@@ -872,7 +873,7 @@ async function streamWriteToOfd(
     try {
       chunk = await pullFrame()
       if (!chunk || chunk.byteLength === 0) break
-      applied = await applyWriteFrame(host, shared, caller, lastApplied?.mutationSeq, {
+      applied = await applyWriteFrame(host, shared, caller, watchStream, {
         kind: MutationKind.WRITE,
         inode: shared.inode,
         offset: baseOffset + BigInt(totalAccepted),
@@ -937,19 +938,32 @@ async function readAppendEnd(
   }
 }
 
+interface WriteWatchStream {
+  stream: symbol
+  watermark?: Promise<CommitReceipt>
+  hasPrior: boolean
+}
+
 async function applyWriteFrame(
   host: OfdHost,
   shared: SharedOfdState,
   caller: CallerContext,
-  previousFrame: bigint | undefined,
+  watchStream: WriteWatchStream,
   operation: Extract<PreparedMutation, { kind: typeof MutationKind.WRITE }>,
 ): Promise<StoredWrite | undefined> {
   return host.runSerializedMutation(async () => {
     const applied = await shared.mount.driver.apply(caller, operation)
     if (!storedBytes(applied)) return undefined
-    // A synchronous disk write can cross durability epochs between frames.
-    const coalesceWith = shared.syncOnWrite && applied.writeWatermark ? undefined : previousFrame
-    await emitWriteMutation(host, shared, applied, coalesceWith)
+    // Rotate stream identity across durability epochs or rollbacks so frames never merge across them.
+    if (watchStream.hasPrior && applied.writeWatermark !== watchStream.watermark) {
+      watchStream.stream = Symbol("ofd-write")
+    }
+    watchStream.watermark = applied.writeWatermark
+    watchStream.hasPrior = true
+    // A synchronous disk write retains per-frame delivery across durability epochs.
+    const coalesceStream =
+      shared.syncOnWrite && applied.writeWatermark ? undefined : watchStream.stream
+    await emitWriteMutation(host, shared, applied, coalesceStream)
     return applied
   })
 }
@@ -1055,11 +1069,11 @@ async function emitWriteMutation(
   host: OfdHost,
   shared: SharedOfdState,
   applied: StoredWrite,
-  previousFrame?: bigint,
+  coalesceStream?: symbol,
 ): Promise<void> {
   if (!applied.inode) return host.notifyNamespaceChange()
   await host.emitWatchMutation({
-    previousFrame,
+    coalesceStream,
     mountId: shared.mount.id,
     driver: shared.mount.driver,
     mutation: applied.mutationSeq,

@@ -55,13 +55,15 @@ interface WatchSubscription {
   queuedBytes: number
   closed: boolean
   overflowed: boolean
+  lastBatchEmitSeq: bigint | undefined
+  lastBatchStream: symbol | undefined
 }
 
 export interface MutationWatchEvent {
   readonly mountId: MountId
   readonly driver: FilesystemDriver
-  /** Mutation of the preceding frame of this write, if the two may share a batch. */
-  readonly previousFrame?: bigint
+  /** Stream token for consecutive frames in one durability epoch; enables unread tail coalescing. */
+  readonly coalesceStream?: symbol
   readonly mutation: bigint
   readonly kind: WatchChange["kind"]
   readonly entryKind: NodeKind
@@ -106,6 +108,9 @@ export class VfsWatchManager {
   private readonly subscriptions = new Map<number, WatchSubscription>()
   /** The newest durable commit emitted per volume driver. */
   private readonly durableEmitted = new WeakMap<FilesystemDriver, bigint>()
+  /** Monotonic per-manager emission counter so coalescing never trusts rewound driver sequences. */
+  private readonly lastDriverEmitSeq = new WeakMap<FilesystemDriver, bigint>()
+  private nextEmitSeq = 1n
   private nextId = 1
 
   /** Number of live subscriptions; every close, abort, expiry and mount retirement lowers it. */
@@ -145,6 +150,8 @@ export class VfsWatchManager {
       queuedBytes: 0,
       closed: false,
       overflowed: false,
+      lastBatchEmitSeq: undefined,
+      lastBatchStream: undefined,
     }
     const close = () => this.closeSubscription(sub)
     const onAbort = () => close()
@@ -174,7 +181,10 @@ export class VfsWatchManager {
    */
   async emitMutation(event: MutationWatchEvent): Promise<void> {
     if (this.subscriptions.size === 0) return
-    const targets = this.deliveryTargets(event.driver, event)
+    const emitSeq = this.nextEmitSeq++
+    const prevDriverSeq = this.lastDriverEmitSeq.get(event.driver)
+    this.lastDriverEmitSeq.set(event.driver, emitSeq)
+    const targets = this.collectMutationTargets(event, emitSeq, prevDriverSeq)
     if (targets.length === 0) return
 
     // A failed lookup loses a watch event, but the mutation has already applied.
@@ -199,7 +209,12 @@ export class VfsWatchManager {
         continue
       }
       if (changes.length === 0) continue
-      this.pushBatch(sub, { kind: "changes", mutation: event.mutation, changes })
+      this.pushBatch(
+        sub,
+        { kind: "changes", mutation: event.mutation, changes },
+        emitSeq,
+        event.coalesceStream,
+      )
     }
   }
 
@@ -212,7 +227,7 @@ export class VfsWatchManager {
     const emitted = this.durableEmitted.get(driver)
     if (emitted !== undefined && receipt.commit < emitted) return
     this.durableEmitted.set(driver, receipt.commit)
-    for (const sub of this.deliveryTargets(driver)) {
+    for (const sub of this.driverSubscriptions(driver)) {
       if (sub.closed) continue
       this.pushBatch(sub, { kind: "durable", receipt })
     }
@@ -244,6 +259,8 @@ export class VfsWatchManager {
     if (sub.closed) return
     sub.queue.length = 0
     sub.queuedBytes = 0
+    sub.lastBatchEmitSeq = undefined
+    sub.lastBatchStream = undefined
     this.pushBatch(sub, { kind: "gap", reason })
     this.closeSubscription(sub, true)
   }
@@ -254,6 +271,8 @@ export class VfsWatchManager {
     if (!preserveQueue) {
       sub.queue.length = 0
       sub.queuedBytes = 0
+      sub.lastBatchEmitSeq = undefined
+      sub.lastBatchStream = undefined
     }
     sub.cleanup()
     while (sub.waiters.length > 0) {
@@ -263,20 +282,34 @@ export class VfsWatchManager {
     wakeWatch(sub)
   }
 
-  /** Reuse an unread projection only when no mutation could have changed its aliases. */
-  private deliveryTargets(
-    driver: FilesystemDriver,
-    event?: MutationWatchEvent,
+  private driverSubscriptions(driver: FilesystemDriver): WatchSubscription[] {
+    const out: WatchSubscription[] = []
+    for (const sub of this.subscriptions.values()) {
+      if (sub.driver === driver) out.push(sub)
+    }
+    return out
+  }
+
+  /** Reuse an unread projection only when the prior emission on this driver was the same stream. */
+  private collectMutationTargets(
+    event: MutationWatchEvent,
+    emitSeq: bigint,
+    prevDriverSeq: bigint | undefined,
   ): WatchSubscription[] {
     const out: WatchSubscription[] = []
-    const prior = event?.previousFrame
-    const consecutive = prior !== undefined && prior + 1n === event?.mutation ? event : undefined
-    for (const sub of this.subscriptions.values()) {
-      if (sub.driver !== driver) continue
-      const tail = consecutive ? sub.queue.at(-1) : undefined
-      if (consecutive && tail?.kind === "changes" && tail.mutation === prior) {
+    const stream = event.coalesceStream
+    for (const sub of this.driverSubscriptions(event.driver)) {
+      const tail = sub.queue.at(-1)
+      if (
+        stream !== undefined &&
+        prevDriverSeq !== undefined &&
+        sub.lastBatchEmitSeq === prevDriverSeq &&
+        sub.lastBatchStream === stream &&
+        tail?.kind === "changes"
+      ) {
         // Same paths and byte charge. A watcher that read the prefix needs a new batch.
-        sub.queue[sub.queue.length - 1] = { ...tail, mutation: consecutive.mutation }
+        sub.queue[sub.queue.length - 1] = { ...tail, mutation: event.mutation }
+        sub.lastBatchEmitSeq = emitSeq
         continue
       }
       out.push(sub)
@@ -296,6 +329,10 @@ export class VfsWatchManager {
     if (sub.queue.length > 0) {
       const batch = sub.queue.shift()!
       sub.queuedBytes = Math.max(0, sub.queuedBytes - estimateBatchBytes(batch))
+      if (sub.queue.length === 0) {
+        sub.lastBatchEmitSeq = undefined
+        sub.lastBatchStream = undefined
+      }
       return Promise.resolve({ value: batch, done: false })
     }
     if (sub.closed) return Promise.resolve({ value: undefined, done: true })
@@ -318,11 +355,18 @@ export class VfsWatchManager {
       const gap: WatchBatch = { kind: "gap", reason: "overflow" }
       sub.queue.push(gap)
       sub.queuedBytes = estimateBatchBytes(gap)
+      sub.lastBatchEmitSeq = undefined
+      sub.lastBatchStream = undefined
     }
     wakeWatch(sub)
   }
 
-  private pushBatch(sub: WatchSubscription, batch: WatchBatch): void {
+  private pushBatch(
+    sub: WatchSubscription,
+    batch: WatchBatch,
+    emitSeq?: bigint,
+    coalesceStream?: symbol,
+  ): void {
     if (sub.closed) return
     const size = estimateBatchBytes(batch)
     if (batch.kind === "changes" && size > sub.maxQueuedBytes) {
@@ -345,6 +389,8 @@ export class VfsWatchManager {
     sub.overflowed = false
     sub.queue.push(batch)
     sub.queuedBytes += size
+    sub.lastBatchEmitSeq = batch.kind === "changes" ? emitSeq : undefined
+    sub.lastBatchStream = batch.kind === "changes" ? coalesceStream : undefined
     wakeWatch(sub)
   }
 

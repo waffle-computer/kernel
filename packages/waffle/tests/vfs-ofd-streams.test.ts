@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import type { ExtentDisk } from "../vfs/diskfs/disk.js"
 import { DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
@@ -111,3 +112,112 @@ for (const storage of storageKinds) {
     },
   )
 }
+
+async function openSyncedDiskFile(disk: ExtentDisk) {
+  const engine = new VfsEngine()
+  const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true })
+  const mount = await engine.mount({ at: "/", driver })
+  cleanup.push(() => engine.unmount(mount.id))
+  const root = await engine.openRoot("/")
+  cleanup.push(() => root.close())
+  const file = await root.open("before", { access: "readwrite", create: true, append: true })
+  cleanup.push(() => file.close())
+  await root.sync()
+  const watcher = root.watch()[Symbol.asyncIterator]()
+  cleanup.push(async () => watcher.return?.())
+  return { root, file, watcher }
+}
+
+test("diskfs preserves post-rename modify after rollback rewinds mutationSeq between frames", async () => {
+  const disk = new FaultingMemoryDisk()
+  const { root, file, watcher } = await openSyncedDiskFile(disk)
+
+  let frame = 0
+  const count = await file.writeFramed(async () => {
+    if (frame === 1) {
+      disk.faults.shortWriteNext = true
+      await expect(root.sync()).rejects.toThrow()
+      await root.rename("before", "after")
+    }
+    if (frame === 2) return undefined
+    return Uint8Array.of(++frame)
+  })
+  expect(count).toBe(2)
+  await root.mkdir("end")
+
+  const seen: string[] = []
+  const decoder = new TextDecoder()
+  while (true) {
+    const batch = await watcher.next()
+    if (batch.done || batch.value.kind !== "changes") throw new Error("Expected changes")
+    const entries = batch.value.changes.map((c) => `${c.kind} ${decoder.decode(c.path)}`)
+    if (entries.includes("create end")) break
+    seen.push(`mut=${batch.value.mutation} [${entries.join(", ")}]`)
+  }
+  expect(seen).toEqual(["mut=2 [modify before]", "mut=2 [rename after]", "mut=3 [modify after]"])
+})
+
+test("diskfs does not coalesce non-O_SYNC frames across a concurrent sync epoch freeze", async () => {
+  const baseDisk = new FaultingMemoryDisk()
+  let holdPublish = false
+  let publishEntered: (() => void) | undefined
+  let releasePublish: (() => void) | undefined
+  const publishStarted = new Promise<void>((resolve) => {
+    publishEntered = resolve
+  })
+  const publishGate = new Promise<void>((resolve) => {
+    releasePublish = resolve
+  })
+  const disk: ExtentDisk = {
+    backend: baseDisk.backend,
+    readOnly: baseDisk.readOnly,
+    provisionExtent: (extent) => baseDisk.provisionExtent(extent),
+    read: (address, into) => baseDisk.read(address, into),
+    write: (address, bytes) => baseDisk.write(address, bytes),
+    readMeta: (slot, into) => baseDisk.readMeta(slot, into),
+    publishRoot: async (expectedSequence, slot, bytes) => {
+      if (holdPublish) {
+        holdPublish = false
+        publishEntered?.()
+        await publishGate
+      }
+      return baseDisk.publishRoot(expectedSequence, slot, bytes)
+    },
+    truncateExtent: (extent, blockCount) => baseDisk.truncateExtent(extent, blockCount),
+    reclaimExtent: (extent) => baseDisk.reclaimExtent(extent),
+    close: () => baseDisk.close(),
+  }
+  const { root, file, watcher } = await openSyncedDiskFile(disk)
+
+  let frame = 0
+  let pendingSync: Promise<unknown> | undefined
+  const count = await file.writeFramed(async () => {
+    if (frame === 1) {
+      holdPublish = true
+      pendingSync = root.sync()
+      await publishStarted
+    }
+    if (frame === 2) return undefined
+    return Uint8Array.of(++frame)
+  })
+  expect(count).toBe(2)
+  releasePublish?.()
+  await pendingSync
+  await root.mkdir("end")
+
+  const seen: string[] = []
+  const decoder = new TextDecoder()
+  while (true) {
+    const batch = await watcher.next()
+    if (batch.done) throw new Error("Unexpected end of watch stream")
+    if (batch.value.kind === "durable") {
+      seen.push(`durable=${batch.value.receipt.throughMutation}`)
+      continue
+    }
+    if (batch.value.kind !== "changes") throw new Error("Expected changes or durable")
+    const entries = batch.value.changes.map((c) => `${c.kind} ${decoder.decode(c.path)}`)
+    if (entries.includes("create end")) break
+    seen.push(`mut=${batch.value.mutation} [${entries.join(", ")}]`)
+  }
+  expect(seen).toEqual(["mut=2 [modify before]", "mut=3 [modify before]", "durable=2"])
+})
