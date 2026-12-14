@@ -34,7 +34,7 @@ export type HostCase = HostWorkerObservation & {
   setTimeout(timeoutMs: number): void
   script(source: string): Promise<unknown>
   task(source: string): Promise<void>
-  /** Return the logical workspace name after its IndexedDB allocation is acknowledged. */
+  /** Return the workspace name once the host acknowledges its OPFS directory allocation. */
   allocateDatabase(prefix: string): Promise<string>
   sleep(ms: number): Promise<void>
 }
@@ -111,7 +111,6 @@ function storageEntry(value: unknown): value is StorageEntry {
   if (!record(value) || typeof value.name !== "string" || !value.name || value.name.length >= 4096)
     return false
   switch (value.kind) {
-    case "indexeddb":
     case "opfs-directory":
       return value.name.length < 1024
     case "service-worker":
@@ -123,7 +122,6 @@ function storageEntry(value: unknown): value is StorageEntry {
 export function sameStorageEntry(a: StorageEntry, b: StorageEntry): boolean {
   if (a.kind !== b.kind || a.name !== b.name) return false
   switch (a.kind) {
-    case "indexeddb":
     case "opfs-directory":
       return true
     case "service-worker":

@@ -37,7 +37,7 @@ test("navigation capture stays bounded and labels construction without claiming 
 
 test("a case keeps the newest browser log bytes and reports them after its events", () => {
   const diagnostics = new NavigationDiagnostics()
-  expect(diagnostics.report("webkit indexeddb: quiet case")).not.toContain("Browser log")
+  expect(diagnostics.report("webkit opfs: quiet case")).not.toContain("Browser log")
   diagnostics.record("case start")
   diagnostics.browserLog("pw:browser [pid=7][err] \x1b[33mFIRST\x1b[0m")
   const payload = "x".repeat(1024)
@@ -46,7 +46,7 @@ test("a case keeps the newest browser log bytes and reports them after its event
   diagnostics.browserLog("pw:browser [pid=7][err] WebProcess CRASHED")
   diagnostics.browserLog("pw:browser [pid=7] <process did exit: exitCode=null, signal=SIGKILL>")
 
-  const report = diagnostics.report("webkit indexeddb: labelled case")
+  const report = diagnostics.report("webkit opfs: labelled case")
 
   expect(report).not.toContain("FIRST")
   expect(report).toMatch(/\n\d+ earlier browser log line\(s\) dropped\n/)
@@ -71,7 +71,7 @@ test("the browser log keeps at most its cap of stored bytes, however many lines 
   const payload = "y".repeat(1000)
   for (let index = 0; index < 500; index++)
     diagnostics.browserLog(`pw:browser [pid=7][err] ${index} ${payload}`)
-  const kept = keptBrowserBytes(diagnostics.report("webkit indexeddb: chatty case"))
+  const kept = keptBrowserBytes(diagnostics.report("webkit opfs: chatty case"))
   expect(kept).toBeLessThanOrEqual(64 * 1024)
   // Eviction counts what it stored: it never frees more than it removes.
   expect(kept).toBeGreaterThan(62 * 1024)
@@ -82,7 +82,7 @@ test("a single browser log line longer than the cap keeps its newest bytes", () 
   diagnostics.browserLog("pw:browser [pid=7][err] EARLIER")
   // Multi-byte characters, so the cut must land on a character boundary.
   diagnostics.browserLog(`pw:browser [pid=7][err] HEAD ${"é€".repeat(30_000)} TAIL`)
-  const report = diagnostics.report("webkit indexeddb: huge line")
+  const report = diagnostics.report("webkit opfs: huge line")
   expect(report).not.toContain("EARLIER")
   expect(report).not.toContain("HEAD")
   expect(report).toContain(" TAIL")
@@ -273,7 +273,7 @@ test("successful navigation preserves the target and stays silent", async () => 
     context: fixture.context,
     browser: fixture.browser,
     target: "http://127.0.0.1:33049/",
-    caseName: "webkit indexeddb: labelled case",
+    caseName: "webkit opfs: labelled case",
     run: async () => {},
     report,
   })
@@ -301,7 +301,7 @@ test("a page that crashes under the case reports it before the listeners are rem
       context: fixture.context,
       browser: fixture.browser,
       target: "http://127.0.0.1:33049/",
-      caseName: "webkit indexeddb: labelled case",
+      caseName: "webkit opfs: labelled case",
       report,
       run: async () => {
         emitPageCallback(fixture, "crash", undefined)

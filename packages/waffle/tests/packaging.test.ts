@@ -13,7 +13,7 @@ import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 test("Node emission rewrites import syntax, never matching strings, comments or regexes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "bun-wasm-emission-"))
+  const root = await mkdtemp(join(tmpdir(), "waffle-emission-"))
   try {
     await mkdir(join(root, "nested"))
     await writeFile(join(root, "nested", "thing.with.dots.ts"), "export const value = 1;")

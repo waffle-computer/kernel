@@ -153,7 +153,6 @@ for (const entry of [
   { kind: "opfs-directory", name: "consumer-r-suffix" },
   { kind: "opfs-directory", name: "waffle-workspace" },
   { kind: "opfs-directory", name: "waffle-diskfs-consumer-r" },
-  { kind: "indexeddb", name: "consumer-r" },
 ] as const) {
   test(`exact policy rejects ${entry.kind} ${entry.name}`, () => {
     expect(() => ownedDatabase("consumer")(entry, [id], "r")).toThrow()
@@ -1323,7 +1322,7 @@ test("public entries expose authoritative host domain types without widening dri
   const run: HostPageRun<null> = {
     kind: "host",
     peer: async (_request, allocate) => {
-      await allocate({ kind: "indexeddb", name: "typed" })
+      await allocate({ kind: "opfs-directory", name: "typed" })
     },
     teardown: async (_request, body: HostVerdict) => body.status,
   }

@@ -62,7 +62,7 @@ test("process policy forbids durable allocations before ledger insertion or ackn
       doc: "doc",
       seq: 2,
       kind: "allocation",
-      entry: { kind: "indexeddb", name: "unowned" },
+      entry: { kind: "opfs-directory", name: "unowned" },
     }),
   ).toThrow("no durable allocations")
   expect(collector.ledger).toEqual([])

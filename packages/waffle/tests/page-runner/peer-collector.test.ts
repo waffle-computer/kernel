@@ -272,9 +272,9 @@ test("peer allocations use only their authorized case and exact duplicates are i
   f.add("owner")
   f.add("waiter")
   for (const doc of ["owner", "waiter"])
-    f.send(doc, { kind: "allocation", entry: { kind: "indexeddb", name: "exact" } })
+    f.send(doc, { kind: "allocation", entry: { kind: "opfs-directory", name: "exact" } })
   expect(f.calls).toEqual([["case"], ["case"]])
-  expect(f.collector.ledger).toEqual([{ kind: "indexeddb", name: "exact" }])
+  expect(f.collector.ledger).toEqual([{ kind: "opfs-directory", name: "exact" }])
 })
 test("a cutoff is not physical containment and cannot finalize coordinator pass", () => {
   const f = peersFixture()

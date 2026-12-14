@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Collector, type CollectorPolicy, type Group } from "../../testing/page-runner/collector.js"
 import { commandAdapter, commands } from "./command-suites.js"
+import { encodeOpfsDirectory, OPFS_TEST_PREFIX } from "../../testing/storage-allocation.js"
 import { storageAdapter } from "../../testing/page-runner/storage-host.js"
 import { storagePolicy } from "../../testing/page-runner/storage-policy.js"
 import { resultByteLimit, type Body } from "../../testing/page-runner/protocol.js"
@@ -125,15 +126,12 @@ for (const role of ["list", "case", "finish"] as const) {
     expect(() =>
       f.send({
         kind: "allocation",
-        entry: { kind: "indexeddb", name: "bun-wasm-storage-test-run-x" },
+        entry: { kind: "opfs-directory", name: encodeOpfsDirectory(`${OPFS_TEST_PREFIX}run-x`) },
       }),
     ).toThrow("no durable allocations")
     expect(f.collector.ledger).toEqual([])
     expect(f.state.messages).toHaveLength(role === "case" ? 2 : 1)
   })
-}
-function opfs(logical: string) {
-  return `bun-wasm-${btoa(JSON.stringify(logical)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`
 }
 test("concurrent running OPFS cases validate owned allocations and deduplicate exact entries", () => {
   const ids = ["opfs: control", "opfs: second"]
@@ -148,29 +146,33 @@ test("concurrent running OPFS cases validate owned allocations and deduplicate e
   const send = (body: Body) => collector.receive({ run: "run", doc: "doc", seq: seq++, ...body })
   send({ kind: "hello", token: "token", group: "both" })
   for (const id of ids) send({ kind: "case-start", caseId: id })
-  const first = { kind: "opfs-directory", name: opfs("bun-wasm-opfs-test-run-x") } as const
-  const second = { kind: "opfs-directory", name: opfs("bun-wasm-opfs-test-run-y") } as const
+  const first = {
+    kind: "opfs-directory",
+    name: encodeOpfsDirectory(`${OPFS_TEST_PREFIX}run-x`),
+  } as const
+  const second = {
+    kind: "opfs-directory",
+    name: encodeOpfsDirectory(`${OPFS_TEST_PREFIX}run-y`),
+  } as const
   send({ kind: "allocation", entry: first })
   send({ kind: "allocation", entry: second })
   send({ kind: "allocation", entry: first })
   expect(collector.ledger).toEqual([first, second])
   expect(state.messages).toHaveLength(6)
 })
-for (const entry of [
-  { kind: "indexeddb", name: "waffle-diskfs-bun-wasm-storage-test-other-x" },
-  { kind: "indexeddb", name: "waffle-diskfs-bun-wasm-opfs-test-run-x" },
-  { kind: "indexeddb", name: "bun-wasm-storage-test-run-x" },
-  { kind: "opfs-directory", name: opfs("bun-wasm-opfs-test-other-x") },
-  { kind: "opfs-directory", name: opfs("bun-wasm-storage-test-run-x") },
-  { kind: "opfs-directory", name: `${opfs("bun-wasm-opfs-test-run-x")}=` },
-] as const) {
-  test(`wrong run/backend/canonical allocation leaves ledger empty ${JSON.stringify(entry)}`, () => {
+for (const logical of [
+  `${OPFS_TEST_PREFIX}other-x`,
+  `${OPFS_TEST_PREFIX}runner-x`,
+  "waffle-storage-test-run-x",
+]) {
+  test(`foreign OPFS allocation leaves the ledger empty for ${logical}`, () => {
     const f = fixture(storagePolicy)
-    f.state.group.caseIds = ["indexeddb: control", "opfs: control"]
-    f.collector.outcomes["indexeddb: control"] = { status: "running", startedAt: 0 }
+    f.state.group.caseIds = ["opfs: control"]
     f.collector.outcomes["opfs: control"] = { status: "running", startedAt: 0 }
-    expect(() => f.send({ kind: "allocation", entry })).toThrow()
+    const entry = { kind: "opfs-directory", name: encodeOpfsDirectory(logical) } as const
+    expect(() => f.send({ kind: "allocation", entry })).toThrow("not owned by this run and backend")
     expect(f.collector.ledger).toEqual([])
+    expect(f.state.messages).toHaveLength(1)
   })
 }
 for (const command of commands) {
