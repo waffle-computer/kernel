@@ -1656,3 +1656,63 @@ test("fetch rejects a partially read unlocked Request body without opening a ser
     host.close()
   }
 })
+
+test("fetch preserves ArrayBuffer and offset Uint16Array stream chunks and rejects non-binary chunks", async () => {
+  const received: Uint8Array[] = []
+  const router = new PreviewRouter({ mode: "root", originForPort: () => origin })
+  router.register(3140, {
+    request(_port, req, sink) {
+      received.push(new Uint8Array(req.body ?? new Uint8Array(0)))
+      sink.head({ status: 204, statusText: "No Content", headers: [] })
+      sink.end()
+      return true
+    },
+    connect: () => null,
+  })
+  const host = await router.bindHost({ port: 3140 })
+  try {
+    const abStream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([65, 66]).buffer)
+        controller.close()
+      },
+    })
+    const abResponse = await host.fetch(
+      host.authorization,
+      new Request(`${origin}/ab`, { method: "PUT", body: abStream as BodyInit }),
+    )
+    expect(abResponse.status).toBe(204)
+    expect(Array.from(received[0]!)).toEqual([65, 66])
+
+    const backing = new Uint8Array([0x10, 0x20, 0x34, 0x12, 0x78, 0x56, 0x90, 0xa0]).buffer
+    const u16View = new Uint16Array(backing, 2, 2)
+    const u16Stream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue(u16View)
+        controller.close()
+      },
+    })
+    const u16Response = await host.fetch(
+      host.authorization,
+      new Request(`${origin}/u16`, { method: "PUT", body: u16Stream as BodyInit }),
+    )
+    expect(u16Response.status).toBe(204)
+    expect(Array.from(received[1]!)).toEqual([0x34, 0x12, 0x78, 0x56])
+
+    const badStream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue("not-binary")
+        controller.close()
+      },
+    })
+    await expect(
+      host.fetch(
+        host.authorization,
+        new Request(`${origin}/bad`, { method: "PUT", body: badStream as BodyInit }),
+      ),
+    ).rejects.toThrow(TypeError)
+    expect(received.length).toBe(2)
+  } finally {
+    host.close()
+  }
+})

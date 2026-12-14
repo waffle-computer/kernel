@@ -199,14 +199,25 @@ function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array 
   return out
 }
 
-async function drainReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<Uint8Array> {
+function toBodyChunk(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value
+  if (ArrayBuffer.isView(value))
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  throw new TypeError("Preview request body chunk must be binary data")
+}
+
+async function drainReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<{ readonly chunks: readonly Uint8Array[]; readonly total: number }> {
   const chunks: Uint8Array[] = []
   let total = 0
   for (;;) {
     const step = await reader.read()
-    if (step.done) return concatChunks(chunks, total)
-    chunks.push(step.value)
-    total += step.value.byteLength
+    if (step.done) return { chunks, total }
+    const chunk = toBodyChunk(step.value)
+    chunks.push(chunk)
+    total += chunk.byteLength
   }
 }
 
@@ -236,9 +247,9 @@ async function readRequestBody(
     if (abortError) throw abortError
     const reading = drainReader(reader)
     void reading.catch(() => {})
-    const body = await Promise.race([aborted.promise, reading])
+    const drained = await Promise.race([aborted.promise, reading])
     if (abortError) throw abortError
-    return body
+    return concatChunks(drained.chunks, drained.total)
   } finally {
     requestSignal.removeEventListener("abort", onRequestAbort)
     lifetimeSignal.removeEventListener("abort", onLifetimeAbort)
