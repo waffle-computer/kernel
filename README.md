@@ -34,7 +34,7 @@ Most "OS in the browser" runtimes take one of a few paths. Whole-machine emulato
 
 | Approach | Kernel | User space | Execution | Trade-off |
 | --- | --- | --- | --- | --- |
-| Whole-machine emulators (v86, QEMU) | Guest OS, emulated | Unmodified x86/ARM binaries | Emulated kernel and user CPU | Boots a full guest image on an emulated CPU |
+| Whole-machine emulators (v86, QEMU) | Guest OS, emulated | Unmodified x86/ARM binaries | Emulated kernel and user CPU | Emulates guest hardware, including memory and I/O devices |
 | Linux-in-Wasm + CPU emulator (such as unkernel) | Linux compiled to Wasm | Unmodified ARM64 binaries | Native Wasm kernel, emulated + JIT user CPU | Translates user-space CPU instructions |
 | Linux-in-Wasm with Wasm userland (such as WasmLinux) | Linux compiled to Wasm | Programs compiled for Wasm | Native Wasm kernel and user code | Ships a full Linux kernel inside Wasm |
 | Per-tool WASI shims | Host imports | Isolated Wasm modules | Host Wasm engine | No shared PIDs, pipes, signals, or VFS |
