@@ -476,7 +476,7 @@ const hostAdapter: SuiteAdapter<{ databaseName: string }> = {
   budgets: () => ({ hello: 20_000, heartbeat: 10_000, case: 60_000, operation: 15_000, teardown: 60_000, caseDocument: 150_000, group: 90_000, run: 2_160_000 }),
 };
 const hostRun: HostPageRun<{ databaseName: string }> = {
-  kind: "host", peer: async (request, allocate) => { await allocate({ kind: "indexeddb", name: request.databaseName }); }, teardown: async (request, verdict: HostVerdict) => ({ name: request.databaseName, status: verdict.status }),
+  kind: "host", peer: async (request, allocate) => { await allocate({ kind: "opfs-directory", name: request.databaseName }); }, teardown: async (request, verdict: HostVerdict) => ({ name: request.databaseName, status: verdict.status }),
 };
 const hostSuite: PageSuite<{ databaseName: string }> = {
   list: async () => ({ ids: [hostCase.id] }), run: hostRun, finish: async ledger => ledger.slice(),
@@ -515,7 +515,7 @@ void durable;
 const suite: PageSuite<{ databaseName: string }> = {
   list: async () => ({ ids: ["consumer"] }),
   run: async (request, allocate, context) => {
-    await allocate({ kind: "indexeddb", name: request.databaseName });
+    await allocate({ kind: "opfs-directory", name: request.databaseName });
     if (context.serviceWorker) {
       const registration = await context.serviceWorker.register();
       context.serviceWorker.controls(registration, navigator.serviceWorker.controller);

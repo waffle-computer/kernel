@@ -21,6 +21,7 @@ export type OpfsNotice =
   | { readonly type: typeof OpfsMessage.FAULTED; readonly message: string }
   | { readonly type: typeof OpfsMessage.STARTED | typeof OpfsMessage.PROGRESS; readonly id: number }
 
+export const META_ONLY_OPFS_HANDLES = 1
 export const MIN_RUNTIME_OPFS_HANDLES = 2
 export const MAX_RUNTIME_OPFS_HANDLES = 64
 export const DEFAULT_RUNTIME_OPFS_HANDLES = 32

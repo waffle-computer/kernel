@@ -1,6 +1,6 @@
 import { withStorageCleanup } from "../../testing/storage-allocation.js"
 /** @browserEntry */
-export function storageTests() {
+export function opfsStorageTests() {
   return [
     {
       label: "aggregate-error",
@@ -11,8 +11,4 @@ export function storageTests() {
         ),
     },
   ]
-}
-/** @browserEntry */
-export function opfsStorageTests() {
-  return []
 }

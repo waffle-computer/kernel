@@ -80,7 +80,7 @@ async function reporterControl(
   const result = await runStorage((scratch) => new PlaywrightDriver(engine, scratch), {
     resultPath: join(root, `${mode}.json`),
     scratchRoot: defaultScratchRoot(RUNNER_TMP_PREFIX),
-    filter: "IndexedDB diskfs commit survives",
+    filter: "OPFS diskfs commit survives",
     assets: {
       "/page.js": page,
       "/worker.js": `(${(mode === "aggregate-error" ? storageWorker : hangWorker).toString()})();`,
@@ -133,7 +133,7 @@ async function storageControl(
   root: string,
 ): Promise<void> {
   const run = crypto.randomUUID(),
-    ids = ["indexeddb: control", "opfs: control"]
+    ids = ["opfs: control"]
   const collector = new Collector(run, ids, ids, storagePolicy)
   const page = await fixtureBundle("storage-control-page.ts", {
     PAGE_RUNNER_STORAGE_FAILURE: String(failed),

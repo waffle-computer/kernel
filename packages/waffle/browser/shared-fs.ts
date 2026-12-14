@@ -34,6 +34,7 @@ import {
 } from "./shared-fs-lanes.js"
 import { bytes, type RuntimeReservations } from "../memory/reservations.js"
 import { REVOCATION_WORD, RevocationState } from "../core/shared-fs-cells.js"
+import { encodeBytePath, parseBytePath } from "../vfs/bytes.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import type {
   FilesystemRuntimeOptions,
@@ -396,13 +397,11 @@ export class SharedFilesystem {
       ? (sab) => reservations.release("control", sab)
       : undefined
     const rootIsDiskfs = options.mounts
-      ? options.mounts.some(
-          (spec) =>
-            spec.type === "diskfs" &&
-            (typeof spec.at === "string"
-              ? spec.at === "/"
-              : spec.at.byteLength === 1 && spec.at[0] === 0x2f),
-        )
+      ? options.mounts.some((spec) => {
+          if (spec.type !== "diskfs") return false
+          const parsed = parseBytePath(encodeBytePath(spec.at))
+          return parsed.absolute && parsed.components.length === 0
+        })
       : storage === StorageBackend.OPFS
     this.machineId = rootMachineId(options.machineId, rootIsDiskfs)
     this.embedderKernel = embedderKernel

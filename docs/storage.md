@@ -67,10 +67,11 @@ itself, unless its `signal` aborted meanwhile.
 `remove` and the sweep never delete a volume that a newer Waffle wrote. Under the workspace lock,
 `remove` opens the OPFS `meta` synchronous access handle exclusively and inspects its superblock
 slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
-changes. Once authorized across both catalog slots, `remove` closes `meta`, deletes the OPFS
-directory `<OPFS root>/waffle-disks/<id>` recursively, and records the terminal `deleted`
-tombstone in both slots. A malformed `meta` file counts as damage to a version 1 volume, so the
-removal goes ahead.
+changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
+`CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
+permits missing, zero, or torn `meta`. Once authorized across both catalog slots, `remove` closes
+`meta`, deletes the OPFS directory `<OPFS root>/waffle-disks/<id>` recursively, and records the
+terminal `deleted` tombstone in both slots.
 
 ## Consenting to a takeover
 

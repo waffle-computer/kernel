@@ -18,9 +18,9 @@ import { programBytesIdentity } from "./program-derivation.ts"
 export type FamilyBrowser = keyof typeof engines
 
 const shell = `<!doctype html><body><script type="module" src="${FamilyBrowserRoute.APP}"></script>`
-// Each of the workload's two rounds starts one filesystem and one process-owner Worker, and six
-// program Workers.
-const expectedWorkers = { created: 16, closed: 16, fs: 2, processOwner: 2, preview1: 12 }
+// Each of the workload's two rounds starts one filesystem, one OPFS I/O, one process-owner Worker,
+// and six program Workers.
+const expectedWorkers = { created: 18, closed: 18, fs: 2, opfsIo: 2, processOwner: 2, preview1: 12 }
 
 interface BrowserOptions {
   readonly entry: string
@@ -63,11 +63,12 @@ async function settlePage(page: Page, origin: string, workload: boolean) {
 
 async function runPage(page: Page, origin: string, workload: boolean) {
   const errors: string[] = []
-  const workers = { created: 0, closed: 0, fs: 0, processOwner: 0, preview1: 0 }
+  const workers = { created: 0, closed: 0, fs: 0, opfsIo: 0, processOwner: 0, preview1: 0 }
   const nativeWorkersClosed = Promise.withResolvers<void>()
   page.on("worker", (worker) => {
     workers.created++
     if (worker.url().endsWith(FamilyBrowserRoute.FS_WORKER)) workers.fs++
+    if (worker.url().endsWith(`${FamilyBrowserRoute.FS_WORKER}#opfs-io`)) workers.opfsIo++
     if (worker.url().endsWith(FamilyBrowserRoute.PROCESS_OWNER_WORKER)) workers.processOwner++
     if (worker.url().endsWith(FamilyBrowserRoute.PREVIEW1_WORKER)) workers.preview1++
     worker.once("close", () => {

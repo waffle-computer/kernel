@@ -6,6 +6,7 @@ import { CorruptDiskError, type BlockAddress } from "./format.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import {
+  META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
   OPFS_CLOSE_GRACE_MS,
@@ -116,9 +117,10 @@ export class OpfsExtentDisk implements ExtentDisk {
         : new VfsErrnoError(Errno.ECANCELED, "OPFS open cancelled")
     }
     const { maxHandles } = options
+    const minHandles = readOnly ? META_ONLY_OPFS_HANDLES : MIN_RUNTIME_OPFS_HANDLES
     if (
       !Number.isInteger(maxHandles) ||
-      maxHandles < MIN_RUNTIME_OPFS_HANDLES ||
+      maxHandles < minHandles ||
       maxHandles > MAX_RUNTIME_OPFS_HANDLES
     ) {
       throw new VfsErrnoError(Errno.EINVAL, "Invalid OPFS handle grant")

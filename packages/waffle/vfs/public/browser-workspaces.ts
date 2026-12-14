@@ -58,7 +58,7 @@ export interface OpfsWorkspacesTestOptions extends BrowserWorkspacesOptions {
   readonly opfsSource?: OpfsSource
   readonly catalogStorage?: OpfsCatalogStorage
   readonly onDraftStage?: (
-    stage: "after-draft-row" | "after-format",
+    stage: "after-draft-row" | "after-format" | "between-publish-slots",
     id: WorkspaceId,
   ) => Promise<void> | void
 }
@@ -215,8 +215,8 @@ function createCatalogStore(
       }
     })
 
-  const publishDraftRow = (info: WorkspaceInfo): Promise<void> =>
-    catalog.transact((rows) => {
+  const publishDraftRow = async (info: WorkspaceInfo): Promise<void> => {
+    await catalog.transact((rows) => {
       const existing = rows.get(info.id)
       if (!existing || existing.state !== CatalogRowState.DRAFT) {
         throw new VfsErrnoError(Errno.ENOENT, `Workspace draft ${info.id} is no longer valid`)
@@ -228,6 +228,22 @@ function createCatalogStore(
         result: undefined,
       }
     })
+    await onDraftStage?.("between-publish-slots", info.id)
+    // Write `active` to the second slot too so BOTH slots durably agree before acknowledging
+    // `create()` or `import()` or exposing the volume for writes.
+    await catalog.transact((rows) => {
+      const existing = rows.get(info.id)
+      if (!existing || existing.state !== CatalogRowState.ACTIVE) {
+        throw new VfsErrnoError(Errno.ENOENT, `Workspace ${info.id} is no longer active`)
+      }
+      return {
+        kind: "set",
+        id: info.id,
+        row: { state: CatalogRowState.ACTIVE, info: existing.info },
+        result: undefined,
+      }
+    })
+  }
 
   return {
     async createRecord(workspaceName, metadata) {
@@ -329,33 +345,6 @@ function createCatalogStore(
       }
     },
 
-    async createDraftRecord(workspaceName) {
-      const info = await newWorkspaceInfo(workspaceName, {})
-      const releaseLock = await lockWorkspace(info.id, { wait: false })
-      let opened: { close(): Promise<void> } | undefined
-      try {
-        await insertDraftRow(info)
-        const { openWorkspaceDisk } = await import("./browser-workspace-disk.js")
-        opened = await openWorkspaceDisk(info.id, {
-          create: true,
-          readOnly: false,
-          wait: false,
-          heldLock: true,
-          host,
-          source,
-        })
-        await opened.close()
-        opened = undefined
-        return info
-      } catch (error) {
-        if (opened) await opened.close().catch(() => undefined)
-        await cleanupDraftLocked(info.id, removalOps).catch(() => undefined)
-        throw error
-      } finally {
-        await releaseLock()
-      }
-    },
-
     updateRecord(id, change) {
       return catalog.transact((rows) => {
         const existing = rows.get(id)
@@ -394,17 +383,6 @@ function createCatalogStore(
       const snapshot = await catalog.readSnapshot()
       const row = snapshot.rows.get(id)
       return isVisibleRow(row) ? rowInfo(row) : undefined
-    },
-
-    publishImportedRecord: (info) => publishDraftRow(info),
-
-    async deleteDraftRecord(id) {
-      const releaseLock = await lockWorkspace(id, { wait: true })
-      try {
-        await cleanupDraftLocked(id, removalOps)
-      } finally {
-        await releaseLock()
-      }
     },
   }
 }
@@ -493,6 +471,7 @@ export function createBrowserCatalogStorage(
 ): OpfsCatalogStorage {
   return {
     readSlots: readOpfsCatalogSlots,
+    retirePending: () => host.retirePendingCatalog(),
     withCatalogLock: withOriginCatalogLock,
     withWriter: (run) => host.withCatalogWorker(run, source),
   }

@@ -39,13 +39,14 @@ async function openRawOpfsDisk(
   options: {
     readonly create: boolean
     readonly readOnly: boolean
+    readonly metaOnly?: boolean
     readonly signal?: AbortSignal
     readonly host: OpfsIoHost
     readonly source: OpfsSource
   },
 ): Promise<RawOpfsLease> {
   const owner = options.host.owner(options.source)
-  const lease = await owner.open()
+  const lease = options.metaOnly ? await owner.openMetadataOnly() : await owner.open()
   const lost = new AbortController()
   const combined = options.signal ? AbortSignal.any([options.signal, lost.signal]) : lost.signal
   let disk: OpfsExtentDisk | undefined
@@ -160,8 +161,15 @@ async function readMetaSlots(disk: OpfsExtentDisk): Promise<readonly [Uint8Array
   return [slot0, slot1]
 }
 
-function checkRemovalSuperblockFormat(slot0: Uint8Array, slot1: Uint8Array): void {
-  if (isAllZeroBytes(slot0) && isAllZeroBytes(slot1)) return
+function checkRemovalSuperblockFormat(
+  slot0: Uint8Array,
+  slot1: Uint8Array,
+  allowUnformatted: boolean,
+): void {
+  if (isAllZeroBytes(slot0) && isAllZeroBytes(slot1)) {
+    if (allowUnformatted) return
+    throw new CorruptDiskError("CORRUPT_DISK", "Workspace metadata superblocks are empty")
+  }
   try {
     const selection = selectSuperblock(slot0, slot1)
     if (selection.unsupported) {
@@ -172,7 +180,7 @@ function checkRemovalSuperblockFormat(slot0: Uint8Array, slot1: Uint8Array): voi
     if (error instanceof CorruptDiskError && error.code === "UNSUPPORTED_FORMAT") {
       throw new UnsupportedFormatError(error.message)
     }
-    if (error instanceof CorruptDiskError) return
+    if (error instanceof CorruptDiskError && allowUnformatted) return
     throw error
   }
 }
@@ -180,7 +188,8 @@ function checkRemovalSuperblockFormat(slot0: Uint8Array, slot1: Uint8Array): voi
 /**
  * Acquire exclusive physical `meta` SyncAccessHandle (`create: false`) under the caller's held
  * `workspace` Web Lock, verify v1 format via `selectSuperblock` (refusing `UNSUPPORTED_FORMAT`
- * without modifying anything), and keep `meta` held until the returned callback runs.
+ * without modifying anything, and failing closed on zero/torn `meta` unless `allowUnformatted`
+ * is set for an unissued `draft`), and keep `meta` held until the returned callback runs.
  */
 export async function authorizeWorkspaceMeta(
   id: WorkspaceId,
@@ -195,6 +204,7 @@ export async function authorizeWorkspaceMeta(
     raw = await openRawOpfsDisk(id, {
       create: false,
       readOnly: true,
+      metaOnly: true,
       host: options.host ?? runtimeOpfsIoHost,
       source: options.source ?? {},
     })
@@ -210,7 +220,7 @@ export async function authorizeWorkspaceMeta(
   }
   try {
     const [slot0, slot1] = await readMetaSlots(raw.disk)
-    checkRemovalSuperblockFormat(slot0, slot1)
+    checkRemovalSuperblockFormat(slot0, slot1, options.allowUnformatted)
     return () => raw.close()
   } catch (error) {
     await raw.close().catch(() => {})

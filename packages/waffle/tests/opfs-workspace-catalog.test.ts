@@ -7,6 +7,7 @@ import {
   WORKSPACE_CATALOG_DIR,
   workspaceCatalogSlotName,
 } from "../vfs/diskfs/opfs-layout.js"
+import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import {
   OpfsWorkspaceCatalog,
   WORKSPACE_CATALOG_LOCK_NAME,
@@ -19,7 +20,6 @@ import {
   type OpfsCatalogStorage,
 } from "../vfs/diskfs/workspace-catalog.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
-import { cleanupDraftLocked } from "../vfs/ownership/removal.js"
 import {
   createBrowserCatalogStorage,
   createOpfsWorkspacesApi,
@@ -30,6 +30,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 
 const encoder = new TextEncoder()
 
@@ -236,11 +237,23 @@ describe("two-slot OPFS workspace catalog format and selection", () => {
     trailing.set(s5)
     expect(decodeCatalogSlot(trailing)).toEqual({ kind: "torn" })
 
-    // Future version > 1 with valid magic & CRC throws UnsupportedFormatError without touching storage
+    // Future version > 1 with valid magic & CRC throws UnsupportedFormatError even beside a higher-seq v1 slot
     expect(() =>
       selectCatalogSlots([
         { kind: "present", bytes: s5 },
         { kind: "present", bytes: futureVersionSlot(7n) },
+      ]),
+    ).toThrow(UnsupportedFormatError)
+    expect(() =>
+      selectCatalogSlots([
+        { kind: "present", bytes: futureVersionSlot(2n) },
+        { kind: "present", bytes: s5 },
+      ]),
+    ).toThrow(UnsupportedFormatError)
+    expect(() =>
+      selectCatalogSlots([
+        { kind: "present", bytes: s5 },
+        { kind: "present", bytes: futureVersionSlot(2n) },
       ]),
     ).toThrow(UnsupportedFormatError)
   })
@@ -353,6 +366,73 @@ describe("FaultingOpfsCatalog Step 0 durable re-flush barrier & bootstrap recove
     expect(after.activeSeq).toBe(3n)
     expect(after.rows.get("ws-2")?.info.name).toBe("two")
   })
+
+  test("P0 #3: sequence reuse with differing bytes by another tab triggers Step 0 re-flush before slot rotation", async () => {
+    const backing = new FaultingOpfsCatalog()
+    const tabA = new OpfsWorkspaceCatalog(backing)
+    const tabB = new OpfsWorkspaceCatalog(backing)
+
+    // Bootstrap + seq 3 in slot 0, then seq 4 (bytes X) in slot 1 flushed by tabA
+    await tabA.transact(() => ({
+      kind: "set",
+      id: "ws-a",
+      row: { state: "active", info: sampleInfo("ws-a", "A") },
+      result: undefined,
+    }))
+    await tabA.transact(() => ({
+      kind: "set",
+      id: "ws-b",
+      row: { state: "active", info: sampleInfo("ws-b", "B-from-A") },
+      result: undefined,
+    }))
+    expect((await tabA.readSnapshot()).activeSeq).toBe(4n)
+
+    // Damage slot 1 (seq 4); tabB recovers from slot 0 (seq 3), writes DIFFERENT bytes Y at seq 4,
+    // and fails flush() so Y is visible in slot 1 but NOT yet durable!
+    backing.visible[1] = new Uint8Array(12)
+    backing.durable[1] = new Uint8Array(12)
+    backing.failNextWrite = {
+      kind: "after-write-before-flush",
+      error: new VfsErrnoError(Errno.EIO, "tabB flush failed"),
+    }
+    const tabBErr = await rejection(
+      tabB.transact(() => ({
+        kind: "set",
+        id: "ws-c",
+        row: { state: "active", info: sampleInfo("ws-c", "C-from-B") },
+        result: undefined,
+      })),
+    )
+    expect(tabBErr).toBeInstanceOf(VfsErrnoError)
+
+    // tabA now enters transact() while its cached proof is still (slot 1, seq 4, bytes X).
+    // Even though slot 1 has seq 4 again, bytes Y !== X, so tabA MUST Step 0 re-flush slot 1
+    // BEFORE overwriting slot 0 (which tears and crashes)!
+    backing.flushCalls.length = 0
+    backing.failNextWrite = {
+      kind: "torn",
+      error: new VfsErrnoError(Errno.EIO, "tabA torn write on slot 0"),
+    }
+    expect(
+      await rejection(
+        tabA.transact(() => ({
+          kind: "set",
+          id: "ws-d",
+          row: { state: "active", info: sampleInfo("ws-d", "D") },
+          result: undefined,
+        })),
+      ),
+    ).toBeInstanceOf(VfsErrnoError)
+    expect(backing.flushCalls).toEqual([1])
+
+    // Simulate power loss: durable slot 1 (Y from tabB) survives even though slot 0 tore!
+    backing.crash()
+    const recovered = await new OpfsWorkspaceCatalog(backing).readSnapshot()
+    expect(recovered.kind).toBe("ready")
+    expect(recovered.activeSeq).toBe(4n)
+    expect(recovered.rows.get("ws-c")?.info.name).toBe("C-from-B")
+    expect(recovered.rows.has("ws-b")).toBe(false)
+  })
 })
 
 describe("continuous creator lock, draft sweeps, and concurrent cross-page catalog mutations", () => {
@@ -374,16 +454,18 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
         stagesSeen.push(stage)
         // Creator MUST already hold the exclusive workspace lock at BOTH stages!
         expect(storage.locks.held(`waffle-diskfs-lock-${id}`)).toBe(true)
-        // A competing page running list() sees the draft row and launches an abandoned-draft sweep,
-        // which tries ifAvailable lock, gets EBUSY, and leaves the live draft untouched!
-        expect((await peer.list()).map((w) => w.id)).toEqual(expectedIds)
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        expect((await readCatalogRow(id))?.state).toBe("draft")
+        if (stage !== "between-publish-slots") {
+          // A competing page running list() sees the draft row and launches an abandoned-draft sweep,
+          // which tries ifAvailable lock, gets EBUSY, and leaves the live draft untouched!
+          expect((await peer.list()).map((w) => w.id)).toEqual(expectedIds)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          expect((await readCatalogRow(id))?.state).toBe("draft")
+        }
       },
     })
 
     const created = await creator.create({ name: "continuous-create" })
-    expect(stagesSeen).toEqual(["after-draft-row", "after-format"])
+    expect(stagesSeen).toEqual(["after-draft-row", "after-format", "between-publish-slots"])
     expect(await peer.list()).toEqual([created])
 
     // Same continuous-lock check for import()!
@@ -393,7 +475,7 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
     const imported = await creator.import(new Blob([new Uint8Array(archive)]).stream(), {
       name: "continuous-import",
     })
-    expect(stagesSeen).toEqual(["after-draft-row", "after-format"])
+    expect(stagesSeen).toEqual(["after-draft-row", "after-format", "between-publish-slots"])
     expect((await peer.list()).map((w) => w.name).toSorted()).toEqual([
       "continuous-create",
       "continuous-import",
@@ -401,52 +483,258 @@ describe("continuous creator lock, draft sweeps, and concurrent cross-page catal
     expect(storage.locks.held(`waffle-diskfs-lock-${imported.id}`)).toBe(false)
   })
 
-  test("dropped reply after import catalog flush: cleanupDraftLocked sees active row and preserves published data", async () => {
+  test("P0 #1: create and import publish active to BOTH slots; corrupting either slot never deletes saved files, and 2nd-slot failure rejects without deleting active data", async () => {
     const api = createOpfsWorkspacesApi()
-    const published = await api.create({ name: "already-published" })
-    const session = await api.open(published.id)
-    const f = await session.filesystem.open("kept.txt", {
+    const created = await api.create({ name: "dual-slot-create" })
+    const catDir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+    for (const slot of [0, 1] as const) {
+      const decoded = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(slot))!)
+      expect(decoded.kind).toBe("valid")
+      if (decoded.kind === "valid") expect(decoded.rows.get(created.id)?.state).toBe("active")
+    }
+
+    // Write a file, close, corrupt CRC of the higher-seq slot, call list() from a fresh API -> survives!
+    const session = await api.open(created.id)
+    const fh = await session.filesystem.open("saved.txt", {
       access: "write",
       create: true,
       truncate: true,
     })
-    await f.write(encoder.encode("precious"))
-    await f.close()
+    await fh.write(encoder.encode("survives-single-slot-corruption"))
+    await fh.close()
     await session.close()
 
-    // Invoke cleanupDraftLocked on the now-active workspace (simulating a dropped publish reply
-    // entering the catch block under the held workspace lock).
-    const catalog = new OpfsWorkspaceCatalog(createBrowserCatalogStorage())
-    let dirRemoved = false
-    await cleanupDraftLocked(published.id, {
-      lockExclusive: async () => async () => {},
-      readDurableEntry: async (id) => {
-        const snap = await catalog.readDurableSnapshot()
-        const row = snap.rows.get(id)
-        return row ? { row, bothSlotsDeleted: false } : undefined
+    const archive = await collect(api.export(created.id))
+    const s0 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(0))!)
+    const s1 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(1))!)
+    const activeSlot: 0 | 1 = s0.kind === "valid" && s1.kind === "valid" && s0.seq > s1.seq ? 0 : 1
+    const corrupted = catDir.peekFile(workspaceCatalogSlotName(activeSlot))!.slice()
+    corrupted[corrupted.byteLength - 1]! ^= 0xff
+    catDir.setFile(workspaceCatalogSlotName(activeSlot), corrupted)
+
+    const fresh = createOpfsWorkspacesApi()
+    expect((await fresh.list()).map((w) => w.id)).toEqual([created.id])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const reopened = await fresh.open(created.id, { writable: false })
+    expect(new TextDecoder().decode((await reopened.filesystem.readFile("saved.txt")).bytes)).toBe(
+      "survives-single-slot-corruption",
+    )
+    await reopened.close()
+
+    // Same dual-slot proof for import()
+    const imported = await fresh.import(new Blob([new Uint8Array(archive)]).stream(), {
+      name: "dual-slot-import",
+    })
+    for (const slot of [0, 1] as const) {
+      const decoded = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(slot))!)
+      expect(decoded.kind).toBe("valid")
+      if (decoded.kind === "valid") expect(decoded.rows.get(imported.id)?.state).toBe("active")
+    }
+    const imp0 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(0))!)
+    const imp1 = decodeCatalogSlot(catDir.peekFile(workspaceCatalogSlotName(1))!)
+    const impActive: 0 | 1 =
+      imp0.kind === "valid" && imp1.kind === "valid" && imp0.seq > imp1.seq ? 0 : 1
+    const badImp = catDir.peekFile(workspaceCatalogSlotName(impActive))!.slice()
+    badImp[badImp.byteLength - 1]! ^= 0xff
+    catDir.setFile(workspaceCatalogSlotName(impActive), badImp)
+    expect((await createOpfsWorkspacesApi().list()).map((w) => w.id)).toContain(imported.id)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const reopenedImp = await createOpfsWorkspacesApi().open(imported.id, { writable: false })
+    expect(
+      new TextDecoder().decode((await reopenedImp.filesystem.readFile("saved.txt")).bytes),
+    ).toBe("survives-single-slot-corruption")
+    await reopenedImp.close()
+
+    // Failure during the 2nd publication write rejects for both create() and import(),
+    // while cleanupDraftLocked sees the 1st slot's active row and leaves the volume intact!
+    let failSecondCreateId: string | undefined
+    const failingCreateApi = createOpfsWorkspacesApi({
+      onDraftStage: (stage, id) => {
+        if (stage === "between-publish-slots") {
+          failSecondCreateId = id
+          throw new VfsErrnoError(Errno.EIO, "2nd publish slot failed")
+        }
       },
-      authorizePhysicalMeta: async () => async () => {},
-      writeDeleting: async () => {
-        throw new Error("should not writeDeleting active row")
+    })
+    expect(
+      await rejection(failingCreateApi.create({ name: "half-published-create" })),
+    ).toMatchObject({ errno: Errno.EIO })
+    expect(failSecondCreateId).toBeDefined()
+    expect((await readCatalogRow(failSecondCreateId!))?.state).toBe("active")
+    expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(failSecondCreateId!)).toBe(
+      true,
+    )
+
+    let failSecondImportId: string | undefined
+    const failingImportApi = createOpfsWorkspacesApi({
+      onDraftStage: (stage, id) => {
+        if (stage === "between-publish-slots") {
+          failSecondImportId = id
+          throw new VfsErrnoError(Errno.EIO, "2nd import publish slot failed")
+        }
       },
-      writeDeleted: async () => {
-        throw new Error("should not writeDeleted active row")
-      },
-      deleteDraftRow: async () => {
-        throw new Error("should not deleteDraftRow active row")
-      },
-      removeVolumeDirectory: async () => {
-        dirRemoved = true
+    })
+    expect(
+      await rejection(
+        failingImportApi.import(new Blob([new Uint8Array(archive)]).stream(), {
+          name: "half-published-import",
+        }),
+      ),
+    ).toMatchObject({ errno: Errno.EIO })
+    expect(failSecondImportId).toBeDefined()
+    expect((await readCatalogRow(failSecondImportId!))?.state).toBe("active")
+    const preserved = await api.open(failSecondImportId!, { writable: false })
+    expect(new TextDecoder().decode((await preserved.filesystem.readFile("saved.txt")).bytes)).toBe(
+      "survives-single-slot-corruption",
+    )
+    await preserved.close()
+  })
+
+  test("dropped reply after real import() catalog flush: draft.abort() sees active row and preserves imported data", async () => {
+    const api = createOpfsWorkspacesApi()
+    const seed = await api.create({ name: "seed" })
+    const s = await api.open(seed.id)
+    const f = await s.filesystem.open("kept.txt", {
+      access: "write",
+      create: true,
+      truncate: true,
+    })
+    await f.write(encoder.encode("precious-import"))
+    await f.close()
+    await s.close()
+    const archive = await collect(api.export(seed.id))
+
+    // Wrap catalogStorage so the 1st active publication flushes to OPFS, then throws a synthetic
+    // dropped-reply error inside a REAL import() call!
+    const baseStorage = createBrowserCatalogStorage()
+    let dropPublishReply = true
+    let publishedId: string | undefined
+    const flakyApi = createOpfsWorkspacesApi({
+      catalogStorage: {
+        readSlots: () => baseStorage.readSlots(),
+        retirePending: () => baseStorage.retirePending?.() ?? Promise.resolve(),
+        withCatalogLock: (body) => baseStorage.withCatalogLock(body),
+        withWriter: (run) =>
+          baseStorage.withWriter((writer) =>
+            run({
+              flushSlot: (slot, bytes) => writer.flushSlot(slot, bytes),
+              async writeSlot(slot, bytes) {
+                await writer.writeSlot(slot, bytes)
+                const decoded = decodeCatalogSlot(bytes)
+                if (dropPublishReply && decoded.kind === "valid") {
+                  for (const [id, row] of decoded.rows) {
+                    if (id !== seed.id && row.state === "active") {
+                      dropPublishReply = false
+                      publishedId = id
+                      throw new VfsErrnoError(Errno.EIO, "dropped publish reply")
+                    }
+                  }
+                }
+              },
+            }),
+          ),
       },
     })
 
-    expect(dirRemoved).toBe(false)
-    expect((await readCatalogRow(published.id))?.state).toBe("active")
-    const reopened = await api.open(published.id, { writable: false })
+    expect(
+      await rejection(
+        flakyApi.import(new Blob([new Uint8Array(archive)]).stream(), {
+          name: "lost-reply-import",
+        }),
+      ),
+    ).toMatchObject({ errno: Errno.EIO })
+    expect(publishedId).toBeDefined()
+    expect((await readCatalogRow(publishedId!))?.state).toBe("active")
+    const reopened = await api.open(publishedId!, { writable: false })
     expect(new TextDecoder().decode((await reopened.filesystem.readFile("kept.txt")).bytes)).toBe(
-      "precious",
+      "precious-import",
     )
     await reopened.close()
+  })
+
+  test("P0 #2: timed-out catalog write with throwing terminate() keeps catalog lock & handle permit held until retirement retry succeeds", async () => {
+    const host = new OpfsIoHost(4, 30)
+    const rootGate = Promise.withResolvers<void>()
+    let getDirCalls = 0
+    storage.setGetDirectory(async () => {
+      getDirCalls++
+      // Call 1 is readOpfsCatalogSlots(); call 2 is the catalog worker's openCatalogHandle() during writeSlot!
+      if (getDirCalls === 2) {
+        await rootGate.promise
+      }
+      return storage.opfs
+    })
+
+    let refuseTerminate = true
+    let terminateAttempts = 0
+    const trackedSource = {
+      opfsIo: () => {
+        const w = testOpfsWorker()
+        const realTerminate = w.terminate.bind(w)
+        w.terminate = () => {
+          terminateAttempts++
+          if (refuseTerminate) throw new Error("terminate refused")
+          return realTerminate()
+        }
+        return w
+      },
+    }
+    const catalog = new OpfsWorkspaceCatalog(createBrowserCatalogStorage(host, trackedSource))
+
+    const err = await rejection(
+      catalog.transact(() => ({
+        kind: "set",
+        id: "ws-timeout",
+        row: { state: "active", info: sampleInfo("ws-timeout", "timed-out") },
+        result: undefined,
+      })),
+    )
+    expect(err).toBeInstanceOf(VfsErrnoError)
+    expect(terminateAttempts).toBe(1)
+    // BOTH the origin catalog Web Lock AND the catalog handle permit MUST remain held!
+    expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
+    expect(host.reservedHandles).toBe(1)
+
+    // Subsequent transaction while terminate() still throws retries retirement, rejects,
+    // and keeps lock + permit held without admitting a new worker!
+    const retryErr = await rejection(
+      catalog.transact(() => ({
+        kind: "set",
+        id: "ws-next",
+        row: { state: "active", info: sampleInfo("ws-next", "next") },
+        result: undefined,
+      })),
+    )
+    expect(retryErr).toBeInstanceOf(Error)
+    expect(terminateAttempts).toBe(2)
+    expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
+    expect(host.reservedHandles).toBe(1)
+
+    // Allow terminate() to succeed -> retirement retry stops the old worker, releases lock & permit,
+    // and admits the new transaction cleanly!
+    refuseTerminate = false
+    rootGate.resolve()
+    await catalog.transact(() => ({
+      kind: "set",
+      id: "ws-recovered",
+      row: { state: "active", info: sampleInfo("ws-recovered", "recovered") },
+      result: undefined,
+    }))
+    // 3 attempts on the timed-out worker (fail, fail, succeed) + 1 clean stop of the new worker
+    expect(terminateAttempts).toBe(4)
+    expect(storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(false)
+    expect(host.reservedHandles).toBe(0)
+    expect((await readCatalogRow("ws-recovered"))?.state).toBe("active")
+  })
+
+  test("P1 #4: non-empty catalog directory missing both slot files fails closed with CorruptDiskError", async () => {
+    const catDir = await storage.opfs.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create: true })
+    catDir.setFile("unexpected.tmp", encoder.encode("foreign"))
+    const api = createOpfsWorkspacesApi()
+    expect(await rejection(api.list())).toBeInstanceOf(CorruptDiskError)
+    expect(await rejection(api.create({ name: "blocked-by-nonempty-dir" }))).toBeInstanceOf(
+      CorruptDiskError,
+    )
   })
 
   test("killed creator before and after meta creation is cleaned up by list() abandoned-draft sweep", async () => {

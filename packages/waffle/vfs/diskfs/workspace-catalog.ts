@@ -1,7 +1,7 @@
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { WorkspaceId, WorkspaceInfo } from "../public/types.js"
-import { UnsupportedFormatError } from "../runtime-error.js"
+import { UnretiredCatalogWorkerError, UnsupportedFormatError } from "../runtime-error.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"
@@ -96,6 +96,8 @@ export interface OpfsCatalogWriter {
 export interface OpfsCatalogStorage {
   /** Read both physical slots without creating directories or files. */
   readSlots(): Promise<readonly [OpfsCatalogSlotRead, OpfsCatalogSlotRead] | undefined>
+  /** Retry stopping any previously unretired catalog OPFS I/O Worker before taking the lock. */
+  retirePending?(): Promise<void>
   /** Run `body` under the origin-wide exclusive `waffle-workspace-catalog-lock`. */
   withCatalogLock<T>(body: () => Promise<T>): Promise<T>
   /** Open a transient OPFS catalog worker (or test backing) to verify/flush and write slots. */
@@ -247,25 +249,20 @@ export function decodeCatalogSlot(bytes: Uint8Array): DecodedCatalogSlot {
   return { kind: "valid", seq, rows, raw: bytes }
 }
 
-type ValidOrUnsupported = Exclude<DecodedCatalogSlot, { kind: "torn" }>
+type ValidCatalogSlot = Extract<DecodedCatalogSlot, { kind: "valid" }>
 
-function unwrapWinner(
+function readySnapshot(
   activeSlot: 0 | 1,
-  winner: ValidOrUnsupported,
-  other: ValidOrUnsupported | undefined,
+  winner: ValidCatalogSlot,
+  other: ValidCatalogSlot | undefined,
 ): CatalogSnapshot {
-  if (winner.kind === "unsupported") {
-    throw new UnsupportedFormatError(
-      `Workspace catalog uses unsupported format version ${winner.version}`,
-    )
-  }
   return {
     kind: "ready",
     activeSlot,
     activeSeq: winner.seq,
     activeRaw: winner.raw,
     rows: winner.rows,
-    otherRows: other?.kind === "valid" ? other.rows : undefined,
+    otherRows: other?.rows,
     otherSeq: other?.seq,
   }
 }
@@ -285,8 +282,20 @@ export function selectCatalogSlots(
     r0.kind === "present" ? decodeCatalogSlot(r0.bytes) : undefined
   const d1: DecodedCatalogSlot | undefined =
     r1.kind === "present" ? decodeCatalogSlot(r1.bytes) : undefined
-  const v0 = d0 && d0.kind !== "torn" ? d0 : undefined
-  const v1 = d1 && d1.kind !== "torn" ? d1 : undefined
+  // Reject ANY CRC-valid future format version BEFORE selecting a winner so a higher-seq v1 slot
+  // can never overwrite a v2 slot.
+  if (d0?.kind === "unsupported") {
+    throw new UnsupportedFormatError(
+      `Workspace catalog uses unsupported format version ${d0.version}`,
+    )
+  }
+  if (d1?.kind === "unsupported") {
+    throw new UnsupportedFormatError(
+      `Workspace catalog uses unsupported format version ${d1.version}`,
+    )
+  }
+  const v0 = d0?.kind === "valid" ? d0 : undefined
+  const v1 = d1?.kind === "valid" ? d1 : undefined
 
   // Interrupted first bootstrap before slot-1.bin was ever created (zero rows ever issued).
   if (!v0 && !v1 && r0.kind === "present" && r1.kind === "missing") {
@@ -296,9 +305,9 @@ export function selectCatalogSlots(
   if (!v0 && !v1) {
     throw new CorruptDiskError("CORRUPT_DISK", "Workspace catalog slots are corrupted")
   }
-  if (v0 && !v1) return unwrapWinner(0, v0, undefined)
-  if (!v0 && v1) return unwrapWinner(1, v1, undefined)
-  // Both slots valid or unsupported: higher seq wins; equal seq must match byte-for-byte.
+  if (v0 && !v1) return readySnapshot(0, v0, undefined)
+  if (!v0 && v1) return readySnapshot(1, v1, undefined)
+  // Both slots valid: higher seq wins; equal seq must match byte-for-byte.
   const both0 = v0!
   const both1 = v1!
   if (both0.seq === both1.seq) {
@@ -308,9 +317,9 @@ export function selectCatalogSlots(
         "Workspace catalog slots have equal sequence with differing bytes",
       )
     }
-    return unwrapWinner(0, both0, both1)
+    return readySnapshot(0, both0, both1)
   }
-  return both0.seq > both1.seq ? unwrapWinner(0, both0, both1) : unwrapWinner(1, both1, both0)
+  return both0.seq > both1.seq ? readySnapshot(0, both0, both1) : readySnapshot(1, both1, both0)
 }
 
 const STORAGE_ERRNO: ReadonlyMap<string, ErrnoCode> = new Map([
@@ -322,6 +331,9 @@ const STORAGE_ERRNO: ReadonlyMap<string, ErrnoCode> = new Map([
  * corruption, and cancellation failures intact.
  */
 function catalogFailure(error: unknown): Error {
+  if (error instanceof UnretiredCatalogWorkerError) {
+    return catalogFailure(error.cause)
+  }
   if (
     isStorageUnavailableError(error) ||
     error instanceof UnsupportedFormatError ||
@@ -334,6 +346,25 @@ function catalogFailure(error: unknown): Error {
   if (unavailable) return unavailable
   const errno = error instanceof DOMException ? STORAGE_ERRNO.get(error.name) : undefined
   return new VfsErrnoError(errno ?? Errno.EIO, `Workspace catalog storage failed: ${String(error)}`)
+}
+
+interface IterableDirectory {
+  entries(): AsyncIterable<readonly [string, unknown]>
+}
+
+async function assertCatalogDirectoryEmpty(dir: FileSystemDirectoryHandle): Promise<void> {
+  const entries = (dir as unknown as IterableDirectory).entries()[Symbol.asyncIterator]()
+  try {
+    const first = await entries.next()
+    if (!first.done) {
+      throw new CorruptDiskError(
+        "CORRUPT_DISK",
+        `Workspace catalog directory is non-empty without slot files (found "${first.value[0]}")`,
+      )
+    }
+  } finally {
+    void entries.return?.()?.catch(() => {})
+  }
 }
 
 async function readSlotFile(
@@ -364,18 +395,44 @@ export async function readOpfsCatalogSlots(): Promise<
     throw error
   }
   const [slot0, slot1] = await Promise.all([readSlotFile(dir, 0), readSlotFile(dir, 1)])
+  if (slot0.kind === "missing" && slot1.kind === "missing") {
+    await assertCatalogDirectoryEmpty(dir)
+  }
   return [slot0, slot1]
 }
 
 export async function withOriginCatalogLock<T>(body: () => Promise<T>): Promise<T> {
   const locks = requireWebLocks("Web Locks API is unavailable for workspace catalog")
-  try {
-    return await locks.request(WORKSPACE_CATALOG_LOCK_NAME, { mode: "exclusive" }, () => body())
-  } catch (error) {
+  const outcome = Promise.withResolvers<T>()
+  const lockPromise = locks.request(
+    WORKSPACE_CATALOG_LOCK_NAME,
+    { mode: "exclusive" },
+    async () => {
+      try {
+        outcome.resolve(await body())
+      } catch (error) {
+        if (error instanceof UnretiredCatalogWorkerError) {
+          // Reject caller promptly while holding the exclusive catalog Web Lock until the
+          // unstopped catalog OPFS worker's exit is proven (e.g. via retirement retry).
+          outcome.reject(error.cause)
+          await error.untilRetired
+          return
+        }
+        outcome.reject(error)
+      }
+    },
+  )
+  void lockPromise.catch((error: unknown) => {
     const unavailable = classifyWebLockError(error, "Workspace catalog Web Lock is unavailable")
-    if (unavailable) throw unavailable
-    throw error
-  }
+    outcome.reject(unavailable ?? error)
+  })
+  return outcome.promise
+}
+
+interface FlushedCatalogSlot {
+  readonly slot: 0 | 1
+  readonly seq: bigint
+  readonly raw: Uint8Array
 }
 
 /**
@@ -383,14 +440,28 @@ export async function withOriginCatalogLock<T>(body: () => Promise<T>): Promise<
  * recoverable bootstrap, and serialized single-row transactions.
  */
 export class OpfsWorkspaceCatalog {
-  /** Process-local durable sequence proof; cleared on any write/flush error or external advance. */
-  private verifiedDurableSeq: bigint | undefined
+  /**
+   * Exact physical `(slot, seq, raw)` bytes last confirmed flushed by this process. Matching by
+   * slot, sequence, and exact bytes prevents sequence reuse by another tab after slot damage
+   * from bypassing the Step 0 durable re-flush barrier.
+   */
+  private lastFlushed: FlushedCatalogSlot | undefined
 
   constructor(private readonly storage: OpfsCatalogStorage) {}
 
   /** Reset process-local durability cache (used by crash-recovery tests). */
   resetDurabilityProof(): void {
-    this.verifiedDurableSeq = undefined
+    this.lastFlushed = undefined
+  }
+
+  private isLocallyFlushed(snapshot: Extract<CatalogSnapshot, { kind: "ready" }>): boolean {
+    const proof = this.lastFlushed
+    if (!proof) return false
+    return (
+      proof.slot === snapshot.activeSlot &&
+      proof.seq === snapshot.activeSeq &&
+      bytesEqual(proof.raw, snapshot.activeRaw)
+    )
   }
 
   /** Lock-free read of the current catalog snapshot (never creates or writes files). */
@@ -404,13 +475,14 @@ export class OpfsWorkspaceCatalog {
 
   /**
    * Read the catalog under exclusive `waffle-workspace-catalog-lock` and run the Step 0 durable
-   * re-flush barrier whenever the winning slot's `seq !== verifiedDurableSeq`.
+   * re-flush barrier whenever the winning physical slot does not match `lastFlushed`.
    */
   async readDurableSnapshot(): Promise<CatalogSnapshot> {
     try {
+      await this.storage.retirePending?.()
       return await this.storage.withCatalogLock(async () => {
         const snapshot = selectCatalogSlots(await this.storage.readSlots())
-        if (snapshot.kind !== "ready" || snapshot.activeSeq === this.verifiedDurableSeq) {
+        if (snapshot.kind !== "ready" || this.isLocallyFlushed(snapshot)) {
           return snapshot
         }
         await this.reverifyWinningSlot(snapshot)
@@ -429,6 +501,7 @@ export class OpfsWorkspaceCatalog {
     mutate: (rows: ReadonlyMap<WorkspaceId, CatalogRow>) => CatalogMutation<T>,
   ): Promise<T> {
     try {
+      await this.storage.retirePending?.()
       return await this.storage.withCatalogLock(() => this.runLockedTransaction(mutate))
     } catch (error) {
       throw catalogFailure(error)
@@ -452,16 +525,21 @@ export class OpfsWorkspaceCatalog {
           await this.bootstrapAndWrite(writer, nextRows)
           return
         }
-        if (snapshot.activeSeq !== this.verifiedDurableSeq) {
+        if (!this.isLocallyFlushed(snapshot)) {
           await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
-          this.verifiedDurableSeq = snapshot.activeSeq
+          this.lastFlushed = {
+            slot: snapshot.activeSlot,
+            seq: snapshot.activeSeq,
+            raw: snapshot.activeRaw,
+          }
         }
         const nextSeq = snapshot.activeSeq + 1n
         const targetSlot: 0 | 1 = snapshot.activeSlot === 0 ? 1 : 0
-        await writer.writeSlot(targetSlot, encodeCatalogSlot(nextSeq, nextRows))
-        this.verifiedDurableSeq = nextSeq
+        const encoded = encodeCatalogSlot(nextSeq, nextRows)
+        await writer.writeSlot(targetSlot, encoded)
+        this.lastFlushed = { slot: targetSlot, seq: nextSeq, raw: encoded }
       } catch (error) {
-        this.verifiedDurableSeq = undefined
+        this.lastFlushed = undefined
         throw error
       }
     })
@@ -474,10 +552,12 @@ export class OpfsWorkspaceCatalog {
   ): Promise<void> {
     const empty = new Map<WorkspaceId, CatalogRow>()
     await writer.writeSlot(0, encodeCatalogSlot(1n, empty))
-    await writer.writeSlot(1, encodeCatalogSlot(2n, empty))
-    this.verifiedDurableSeq = 2n
-    await writer.writeSlot(0, encodeCatalogSlot(3n, nextRows))
-    this.verifiedDurableSeq = 3n
+    const emptySlot1 = encodeCatalogSlot(2n, empty)
+    await writer.writeSlot(1, emptySlot1)
+    this.lastFlushed = { slot: 1, seq: 2n, raw: emptySlot1 }
+    const initialSlot0 = encodeCatalogSlot(3n, nextRows)
+    await writer.writeSlot(0, initialSlot0)
+    this.lastFlushed = { slot: 0, seq: 3n, raw: initialSlot0 }
   }
 
   private async reverifyWinningSlot(
@@ -486,9 +566,13 @@ export class OpfsWorkspaceCatalog {
     await this.storage.withWriter(async (writer) => {
       try {
         await writer.flushSlot(snapshot.activeSlot, snapshot.activeRaw)
-        this.verifiedDurableSeq = snapshot.activeSeq
+        this.lastFlushed = {
+          slot: snapshot.activeSlot,
+          seq: snapshot.activeSeq,
+          raw: snapshot.activeRaw,
+        }
       } catch (error) {
-        this.verifiedDurableSeq = undefined
+        this.lastFlushed = undefined
         throw error
       }
     })

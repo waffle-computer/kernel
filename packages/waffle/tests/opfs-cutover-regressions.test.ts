@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { createRuntime } from "../index.js"
+import { CorruptDiskError } from "../vfs/diskfs/format.js"
+import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import { diskVolumeId, workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
-import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import {
   installFakeBrowserStorage,
@@ -194,25 +196,29 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     storage.opfs.getFileHandle = origGetFile
 
     // 5. Permission denial before attach (`WorkerLifetimeReply.denied`) -> OpfsMessage.UNAVAILABLE
-    const host = new OpfsIoHost()
-    const deniedWorker = new EventTarget() as EventTarget & {
-      postMessage(msg: { type?: string; arm?: { exit: string } }): void
-      terminate(): void
-    }
-    deniedWorker.postMessage = (msg) => {
-      if (msg.type === WorkerLifetimeType.HOLD && msg.arm) {
-        queueMicrotask(() => {
-          deniedWorker.dispatchEvent(
-            new MessageEvent("message", {
-              data: { type: WorkerLifetimeType.REPORT, name: msg.arm!.exit, denied: true },
-            }),
-          )
-        })
+    //    AND preserved as StorageUnavailableError through grant() AND public runtime startup!
+    const makeDeniedWorker = () => {
+      const deniedWorker = new EventTarget() as EventTarget & {
+        postMessage(msg: { type?: string; arm?: { exit: string } }): void
+        terminate(): void
       }
+      deniedWorker.postMessage = (msg) => {
+        if (msg.type === WorkerLifetimeType.HOLD && msg.arm) {
+          queueMicrotask(() => {
+            deniedWorker.dispatchEvent(
+              new MessageEvent("message", {
+                data: { type: WorkerLifetimeType.REPORT, name: msg.arm!.exit, denied: true },
+              }),
+            )
+          })
+        }
+      }
+      deniedWorker.terminate = () => {}
+      return deniedWorker as unknown as Worker
     }
-    deniedWorker.terminate = () => {}
+    const host = new OpfsIoHost()
     const owner = host.owner({
-      opfsIo: () => deniedWorker as unknown as Worker,
+      opfsIo: makeDeniedWorker,
       locks: storage.locks as unknown as LockManager,
     })
     const [staged] = owner.prepare([
@@ -221,7 +227,86 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     const received = Promise.withResolvers<unknown>()
     staged!.opfs!.opfsControl.onmessage = (e) => received.resolve(e.data)
     expect(await received.promise).toBe(OpfsMessage.UNAVAILABLE)
+    // Even after worker exit removes the lease from active map, grant() preserves StorageUnavailableError!
+    expect(await rejection(owner.grant(staged!.opfs!.leaseId))).toBeInstanceOf(
+      StorageUnavailableError,
+    )
     await owner.stop(false)
+
+    // Public startup with a denied pre-attach OPFS worker surfaces VfsError("STORAGE_UNAVAILABLE")
+    const deniedKernel = createRuntime({
+      filesystem: { storage: "opfs", name: "denied-public-startup" },
+      workers: {
+        fs: () => new Kernel() as unknown as Worker,
+        opfsIo: () => {
+          const w = testOpfsWorker()
+          const origPost = w.postMessage.bind(w)
+          w.postMessage = (msg: unknown) => {
+            if (
+              msg &&
+              typeof msg === "object" &&
+              (msg as { type?: string }).type === OpfsMessage.ATTACH
+            ) {
+              const port = (msg as { port: MessagePort }).port
+              port.onmessage = (ev: MessageEvent<{ id: number }>) => {
+                port.postMessage({
+                  id: ev.data.id,
+                  ok: false,
+                  code: "STORAGE_UNAVAILABLE",
+                  message: "Web Locks denied before attach",
+                })
+              }
+              return
+            }
+            origPost(msg)
+          }
+          return w
+        },
+      },
+    })
+    cleanups.push(() => deniedKernel.dispose())
+    const startupErr = await rejection(deniedKernel.filesystem.ready())
+    expect(startupErr).toBeInstanceOf(VfsError)
+    expect((startupErr as VfsError).code).toBe("STORAGE_UNAVAILABLE")
+    await deniedKernel.dispose()
+  })
+
+  test("P1 #4 & P1 #7: active workspace with torn/zero meta fails closed on remove; idle removal succeeds at minimum budget = 2", async () => {
+    // P1 #4: active workspace with 42-byte torn meta or all-zero meta refuses removal with CorruptDiskError
+    const api = createOpfsWorkspacesApi()
+    const tornWs = await api.create({ name: "active-torn-meta" })
+    const tornDir = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!.peekDirectory(tornWs.id)!
+    tornDir.setFile(DISKFS_OPFS_META, new Uint8Array(42).fill(0xab))
+    expect(await rejection(api.remove(tornWs.id))).toBeInstanceOf(CorruptDiskError)
+    expect((await readCatalogRow(tornWs.id))?.state).toBe("active")
+    expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(tornWs.id)).toBe(true)
+
+    const zeroWs = await api.create({ name: "active-zero-meta" })
+    const zeroDir = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)!.peekDirectory(zeroWs.id)!
+    zeroDir.setFile(DISKFS_OPFS_META, new Uint8Array(8192))
+    expect(await rejection(api.remove(zeroWs.id))).toBeInstanceOf(CorruptDiskError)
+    expect((await readCatalogRow(zeroWs.id))?.state).toBe("active")
+    expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(zeroWs.id)).toBe(true)
+
+    // P1 #7: create -> open -> write -> close -> remove succeeds at minimum budget = 2!
+    const minHost = new OpfsIoHost(2)
+    const minApi = createOpfsWorkspacesApi({
+      opfsHost: minHost,
+      opfsSource: { opfsIo: testOpfsWorker },
+    })
+    const ws = await minApi.create({ name: "budget-two" })
+    const session = await minApi.open(ws.id)
+    const f = await session.filesystem.open("file.txt", {
+      access: "write",
+      create: true,
+      truncate: true,
+    })
+    await f.write(encoder.encode("min-budget"))
+    await f.close()
+    await session.close()
+    expect(await minApi.remove(ws.id)).toEqual({ status: "deleted" })
+    expect(minHost.reservedHandles).toBe(0)
+    expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory(ws.id)).toBe(false)
   })
 
   test("contradictory storage/mount settings and removed storage modes fail INVALID_VFS_SETTINGS; rootMachineId follows / only", async () => {
@@ -272,7 +357,7 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     await mixed.filesystem.writeFileDurable("/data/hello.txt", encoder.encode("mixed-opfs"))
     await mixed.dispose()
 
-    // OPFS `/` root gets no generated machine-id
+    // OPFS `/` and normalized `//` roots get no generated machine-id
     const opfsRoot = createRuntime({
       filesystem: { storage: "opfs", name: "root-no-machine-id" },
       workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
@@ -281,6 +366,15 @@ describe("PR 2 OPFS cutover regressions: takeover, STORAGE_UNAVAILABLE, storage 
     await opfsRoot.filesystem.ready()
     expect(opfsRoot.filesystem.machineId).toBeUndefined()
     await opfsRoot.dispose()
+
+    const doubleSlashRoot = createRuntime({
+      mounts: [{ at: "//", type: "diskfs", workspace: child.id }],
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+    })
+    cleanups.push(() => doubleSlashRoot.dispose())
+    await doubleSlashRoot.filesystem.ready()
+    expect(doubleSlashRoot.filesystem.machineId).toBeUndefined()
+    await doubleSlashRoot.dispose()
 
     // Verify dynamic mounting of the same OPFS catalog workspace on a memory runtime
     const dynamic = createRuntime({

@@ -33,3 +33,20 @@ export class UnsupportedFormatError extends Error {
     super(message)
   }
 }
+
+/**
+ * Raised when a catalog OPFS I/O Worker could not be proven stopped after a failed or timed-out
+ * transaction. Callers holding the origin catalog Web Lock keep holding it until `untilRetired`
+ * settles while immediately rejecting the caller with `cause`.
+ */
+export class UnretiredCatalogWorkerError extends Error {
+  override readonly name = "UnretiredCatalogWorkerError"
+  override readonly cause: unknown
+  readonly untilRetired: Promise<void>
+
+  constructor(cause: unknown, untilRetired: Promise<void>) {
+    super(cause instanceof Error ? cause.message : String(cause))
+    this.cause = cause
+    this.untilRetired = untilRetired
+  }
+}

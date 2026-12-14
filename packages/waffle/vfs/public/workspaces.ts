@@ -73,19 +73,16 @@ export interface WorkspaceCatalogStore {
     change: (info: WorkspaceInfo) => WorkspaceInfo,
   ): Promise<WorkspaceInfo>
   /**
-   * Optional continuous-lock draft session used by browser OPFS workspaces so no unlocked gap
-   * exists between draft insertion, formatting, archive import, publication, and draft cleanup.
+   * Continuous-lock draft session so no unlocked gap exists between draft insertion, formatting,
+   * archive import, publication, and draft cleanup.
    */
-  createDraftSession?(
+  createDraftSession(
     name: string,
     options?: { readonly signal?: AbortSignal },
   ): Promise<DraftWorkspaceSession>
-  createDraftRecord(name: string): Promise<WorkspaceInfo>
   /** The published records, plus unfinished removals and abandoned drafts found in the same read. */
   listRecords(): Promise<WorkspaceCatalogListing>
   getRecord(id: WorkspaceId): Promise<WorkspaceInfo | undefined>
-  publishImportedRecord(info: WorkspaceInfo): Promise<void>
-  deleteDraftRecord(id: WorkspaceId): Promise<void>
 }
 
 /** One read of the catalog. */
@@ -595,42 +592,16 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       if (options.signal?.aborted) {
         throw new archive.ArchiveError("ABORTED", "Archive import aborted")
       }
-      if (deps.catalog.createDraftSession) {
-        const draft = await deps.catalog.createDraftSession(
-          options.name,
-          options.signal ? { signal: options.signal } : {},
-        )
-        try {
-          await runImportOnLease(source, draft.lease, archive, options)
-          return await draft.publish()
-        } catch (err) {
-          await draft.abort().catch(() => undefined)
-          throw err
-        }
-      }
-      const draft = await deps.catalog.createDraftRecord(options.name)
-      let lease: AcquiredVolumeLease | undefined
-      let published = false
+      const draft = await deps.catalog.createDraftSession(
+        options.name,
+        options.signal ? { signal: options.signal } : {},
+      )
       try {
-        lease = await acquireWithSignal(draft.id, {
-          tryOnly: true,
-          readOnly: false,
-          ...(options.signal ? { signal: options.signal } : {}),
-        })
-        await runImportOnLease(source, lease, archive, options)
-        await deps.catalog.publishImportedRecord(draft)
-        published = true
-        return draft
+        await runImportOnLease(source, draft.lease, archive, options)
+        return await draft.publish()
       } catch (err) {
-        if (lease) {
-          const toRelease = lease
-          lease = undefined
-          await toRelease.releaseLease().catch(() => undefined)
-        }
-        await deps.catalog.deleteDraftRecord(draft.id).catch(() => undefined)
+        await draft.abort().catch(() => undefined)
         throw err
-      } finally {
-        if (lease && published) await lease.releaseLease()
       }
     },
   }

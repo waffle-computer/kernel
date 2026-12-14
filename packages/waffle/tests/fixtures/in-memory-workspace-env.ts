@@ -10,6 +10,7 @@ import {
 import type { CoordinationChannel, CoordinationMessage } from "../../vfs/ownership/index.js"
 import type {
   AcquiredVolumeLease,
+  DraftWorkspaceSession,
   VolumeLeaseProvider,
   WorkspaceRemover,
   WorkspaceTakeoverDeps,
@@ -71,12 +72,65 @@ export function makeInMemoryWorkspaceEnv() {
       rows.set(id, { row: { state: "active", info }, bothDeleted: false })
       return info
     },
-    async createDraftRecord(name: string): Promise<WorkspaceInfo> {
+    async createDraftSession(name: string): Promise<DraftWorkspaceSession> {
       const id = makeUuid(seq++)
       const info = makeInfo(id, name)
-      disks.set(id, new FaultingMemoryDisk())
+      const disk = new FaultingMemoryDisk()
+      disks.set(id, disk)
       rows.set(id, { row: { state: "draft", info }, bothDeleted: false })
-      return info
+      leased.add(id)
+      let driver: DiskfsDriver
+      try {
+        driver = await DiskfsDriver.open(disk, {
+          formatIfEmpty: true,
+          readOnly: false,
+          volumeId: id,
+        })
+      } catch (err) {
+        leased.delete(id)
+        rows.delete(id)
+        disks.delete(id)
+        throw err
+      }
+      let closed = false
+      const closeDisk = async (): Promise<void> => {
+        if (closed) return
+        closed = true
+        disks.set(id, disk.cloneAfterCrash())
+        await driver.release()
+      }
+      return {
+        info,
+        lease: {
+          volumeId: id,
+          driver,
+          async syncBeforeRelease(): Promise<bigint> {
+            const r = await driver.sync(0n)
+            return r.kind === "durable" ? r.commit : 0n
+          },
+          releaseLease: closeDisk,
+        },
+        async publish(): Promise<WorkspaceInfo> {
+          try {
+            await closeDisk()
+            rows.set(id, { row: { state: "active", info }, bothDeleted: false })
+            return info
+          } finally {
+            leased.delete(id)
+          }
+        },
+        async abort(): Promise<void> {
+          try {
+            await closeDisk().catch(() => undefined)
+            if (rows.get(id)?.row.state === "draft") {
+              rows.delete(id)
+              disks.delete(id)
+            }
+          } finally {
+            leased.delete(id)
+          }
+        },
+      }
     },
     async listRecords(): Promise<WorkspaceCatalogListing> {
       const records: WorkspaceInfo[] = []
@@ -101,13 +155,6 @@ export function makeInMemoryWorkspaceEnv() {
       const next = change(entry.row.info)
       rows.set(id, { row: { state: "active", info: next }, bothDeleted: false })
       return next
-    },
-    async publishImportedRecord(info: WorkspaceInfo): Promise<void> {
-      rows.set(info.id, { row: { state: "active", info }, bothDeleted: false })
-    },
-    async deleteDraftRecord(id: string): Promise<void> {
-      if (rows.get(id)?.row.state === "draft") rows.delete(id)
-      disks.delete(id)
     },
   }
 

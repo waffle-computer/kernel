@@ -35,6 +35,7 @@ const allocationRelease = Promise.withResolvers<void>()
 const lateAllocationSettled = Promise.withResolvers<string>()
 let taskEnds = 0
 let runtime: Runtime | undefined
+let openWaiter: (() => void) | undefined
 const channelName = `host-storage-${config.run}`
 const channel = new BroadcastChannel(channelName)
 const state: StorageControl = {
@@ -57,6 +58,8 @@ window.__storageControl = state
 channel.onmessage = (event: MessageEvent<unknown>) => {
   if (!record(event.data) || typeof event.data.name !== "string") return
   state.opens.push(event.data.name)
+  openWaiter?.()
+  openWaiter = undefined
   if (!state.returned || typeof event.data.at !== "number" || event.data.at < state.returnedAt)
     throw new Error("WORKER_OPEN_BEFORE_VALID_RETURN")
 }
@@ -130,16 +133,21 @@ async function exercise(name: string): Promise<void> {
     workers: {
       fs: `/storage-worker.js?channel=${encodeURIComponent(channelName)}&db=${encodeURIComponent(`waffle-diskfs-${name}`)}`,
     },
-    filesystem: { storage: "memory" },
+    filesystem: { storage: "opfs", name },
   })
   try {
-    await runtime.filesystem.writeFile(
+    await runtime.filesystem.writeFileDurable(
       "/owned-value",
-      new TextEncoder().encode("actual IndexedDB value"),
+      new TextEncoder().encode("actual OPFS value"),
     )
     const bytes = await runtime.filesystem.readFile("/owned-value")
-    if (!bytes || new TextDecoder().decode(bytes) !== "actual IndexedDB value")
-      throw new Error("INDEXEDDB_READ_MISMATCH")
+    if (!bytes || new TextDecoder().decode(bytes) !== "actual OPFS value")
+      throw new Error("OPFS_READ_MISMATCH")
+    while (state.opens.length < state.constructors) {
+      await new Promise<void>((resolve) => {
+        openWaiter = resolve
+      })
+    }
   } finally {
     await runtime.dispose()
     runtime = undefined
@@ -197,6 +205,12 @@ startPage<Request>({
 
     if (!remaining.length && (await indexedDB.databases()).some(({ name }) => name === owned))
       throw new Error("Owned workspace database survived ledger cleanup")
+    if (owned) {
+      const opfsName = owned.replace(/^waffle-diskfs-/, "")
+      const root = await navigator.storage.getDirectory()
+      const disks = await root.getDirectoryHandle("waffle-disks").catch(() => undefined)
+      await disks?.removeEntry(opfsName, { recursive: true }).catch(() => undefined)
+    }
     await checkSentinels()
     channel.close()
     return remaining

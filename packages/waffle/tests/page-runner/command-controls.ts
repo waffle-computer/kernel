@@ -151,7 +151,7 @@ export async function storagePageLabelControl(
   const result = await runStorage((scratch) => new PlaywrightDriver(engine, scratch), {
     resultPath: join(root, `production-storage-${label}-label.json`),
     scratchRoot: process.env.STORAGE_SCRATCH_ROOT,
-    filter: "IndexedDB diskfs commit survives",
+    filter: "OPFS diskfs commit survives",
     assets: {
       "/page.js": await browserBundle(
         join(import.meta.dir, "../../testing/page-runner/storage-page.ts"),

@@ -5,6 +5,7 @@ import {
 } from "../../core/worker-exit-lock.js"
 import {
   MAX_RUNTIME_OPFS_HANDLES,
+  META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
   OpfsMessage,
   type OpfsTrim,
@@ -409,12 +410,13 @@ export class OpfsIoWorkerEngine {
     maxHandles: number,
     incarnation: number,
   ): Promise<readonly [ArrayBuffer, ArrayBuffer]> {
+    const minHandles = readOnly ? META_ONLY_OPFS_HANDLES : MIN_RUNTIME_OPFS_HANDLES
     if (
       !Number.isInteger(maxHandles) ||
-      maxHandles < MIN_RUNTIME_OPFS_HANDLES ||
+      maxHandles < minHandles ||
       maxHandles > MAX_RUNTIME_OPFS_HANDLES
     ) {
-      throw new Error("OPFS maxHandles must be an integer >= 2 (1 meta + >= 1 extent)")
+      throw new Error("OPFS maxHandles out of bounds")
     }
     if (readOnly && create) {
       throw new Error("Cannot open read-only OPFS volume with create: true")
@@ -462,6 +464,9 @@ export class OpfsIoWorkerEngine {
       return existing
     }
     if (!this.dirHandle) throw new Error("OPFS volume is not open")
+    if (this.cap <= META_ONLY_OPFS_HANDLES) {
+      throw new VfsErrnoError(Errno.EMFILE, "OPFS handle cap 1 permits metadata access only")
+    }
     const fileName = opfsExtentFileName(extent)
     // Reserve permit strictly BEFORE opening a new sync handle (Spec Section 5.1 & 6.2).
     while (this.extentHandles.size + this.pendingOpens >= this.cap - 1) {

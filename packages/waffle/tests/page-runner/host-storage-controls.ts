@@ -159,8 +159,8 @@ async function drive(host: HostCase, mode: string, evidence: ControlEvidence): P
     "const s=window.__storageControl; return {constructors:s.constructors,workers:s.workers,opens:s.opens,attempts:s.attempts};",
   )
   check(
-    record(actual) && actual.constructors === 2 && actual.workers === 2,
-    "IndexedDB runtime constructors missing",
+    record(actual) && actual.constructors === 2 && actual.workers === 4,
+    "OPFS runtime constructors missing",
   )
   check(
     record(actual) &&
@@ -175,8 +175,6 @@ async function drive(host: HostCase, mode: string, evidence: ControlEvidence): P
   return actual
 }
 class StorageDriver extends PlaywrightDriver {
-  // The storage assertions span page navigations within one context.
-  protected override readonly contextPersistence = "ephemeral"
   observation: unknown
   admissionRejected = false
   terminalRejected = false
@@ -267,7 +265,10 @@ export async function hostStorageControl(
       allocation: ownedDatabase(mode === "policy" ? "not-host-storage" : ownedPrefix),
       check() {},
     },
-    assets: async () => ({ "/page.js": page, "/storage-worker.js": worker }),
+    assets: async () => ({
+      "/page.js": page,
+      "/storage-worker.js": worker,
+    }),
     budgets: () => ({
       hello: 4000,
       heartbeat: 2000,

@@ -1,11 +1,12 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { StorageUnavailableError, VfsError } from "../runtime-error.js"
+import { StorageUnavailableError, UnretiredCatalogWorkerError, VfsError } from "../runtime-error.js"
 import { DriverKind, StorageBackend } from "../types.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import {
   DEFAULT_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
+  META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
   OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
@@ -47,6 +48,7 @@ export interface PageOpfsIo {
   readonly retireFailed: Promise<void>
   trim(cap: number, timeout: number): Promise<boolean>
   readonly stopping: boolean
+  readonly storageUnavailable: boolean
 }
 
 /**
@@ -66,6 +68,7 @@ class PageOpfsWorker implements PageOpfsIo {
   private worker: Worker | undefined
   private portAttached = false
   private lifetimeLost = false
+  private unavailable = false
   private stopRequested = false
   private retiredSent = false
   private watchingClose = false
@@ -90,6 +93,10 @@ class PageOpfsWorker implements PageOpfsIo {
 
   get stopping(): boolean {
     return this.stopRequested || this.exitOutcome !== ExitOutcome.PENDING
+  }
+
+  get storageUnavailable(): boolean {
+    return this.unavailable
   }
 
   trim(newCap: number, timeout: number): Promise<boolean> {
@@ -281,6 +288,7 @@ class PageOpfsWorker implements PageOpfsIo {
   }
 
   private readonly reportLoss = (unavailable = false): void => {
+    if (unavailable) this.unavailable = true
     if (!this.worker) return
     this.control.port1.postMessage(unavailable ? OpfsMessage.UNAVAILABLE : OpfsMessage.LOST)
     try {
@@ -387,6 +395,9 @@ export class OpfsIoHost {
   private nextLease = 0
   private readonly volumes = new Set<Volume>()
   private catalog = 0
+  private retiringCatalog:
+    | { readonly io: PageOpfsWorker; readonly resolve: () => void; readonly done: Promise<void> }
+    | undefined
 
   constructor(
     private limit = DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -422,10 +433,35 @@ export class OpfsIoHost {
     return result
   }
 
+  /**
+   * Retry retirement of any catalog OPFS I/O Worker whose previous stop failed or remained
+   * unproven. Keeps the catalog handle permit charged until exit is verified.
+   */
+  retirePendingCatalog(): Promise<void> {
+    if (!this.retiringCatalog) return Promise.resolve()
+    return this.serialize(() => this.retryRetiringCatalogLocked())
+  }
+
+  private async retryRetiringCatalogLocked(): Promise<void> {
+    const pending = this.retiringCatalog
+    if (!pending) return
+    await pending.io.stop(false)
+    this.completeCatalogRetirement(pending.io)
+  }
+
+  private completeCatalogRetirement(io: PageOpfsWorker): void {
+    if (this.retiringCatalog?.io !== io) return
+    const pending = this.retiringCatalog
+    this.retiringCatalog = undefined
+    this.catalog = 0
+    pending.resolve()
+  }
+
   /** Origin catalog writes are exclusive. Release only once the writer has closed its handle. */
   async withCatalogHandle<T>(write: () => Promise<T>): Promise<T> {
     this.locked = true
     await this.serialize(async () => {
+      await this.retryRetiringCatalogLocked()
       if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
       await this.makeRoom(CATALOG_HANDLE)
       this.catalog = CATALOG_HANDLE
@@ -434,22 +470,69 @@ export class OpfsIoHost {
       return await write()
     } finally {
       await this.serialize(() => {
-        this.catalog = 0
+        if (!this.retiringCatalog) this.catalog = 0
       })
     }
   }
 
   /**
    * Run a catalog transaction on one transient OPFS I/O Worker under the host's catalog handle
-   * permit, keeping the permit held until the worker exits cleanly.
+   * permit, keeping both the permit and caller's catalog lock held until worker exit is proven.
    */
-  withCatalogWorker<T>(
+  async withCatalogWorker<T>(
     run: (client: OpfsCatalogWorkerClient) => Promise<T>,
     source: OpfsSource = {},
   ): Promise<T> {
-    return this.withCatalogHandle(() =>
-      runOnCatalogWorker(new PageOpfsWorker(launch(source), source.locks), this.trimTimeout, run),
-    )
+    this.locked = true
+    await this.serialize(async () => {
+      await this.retryRetiringCatalogLocked()
+      if (this.catalog) throw new VfsErrnoError(Errno.EBUSY, "Catalog handle already in use")
+      await this.makeRoom(CATALOG_HANDLE)
+      this.catalog = CATALOG_HANDLE
+    })
+    let workerExited = false
+    let worker: PageOpfsWorker
+    try {
+      worker = new PageOpfsWorker(launch(source), source.locks, () => {
+        workerExited = true
+        this.completeCatalogRetirement(worker)
+      })
+    } catch (error) {
+      await this.serialize(() => {
+        if (!this.retiringCatalog) this.catalog = 0
+      })
+      throw error
+    }
+    let result: T | undefined
+    let runError: unknown
+    let hasRunError = false
+    try {
+      result = await runOnCatalogWorker(worker, this.trimTimeout, run)
+    } catch (error) {
+      runError = error
+      hasRunError = true
+    }
+    worker.mount.opfsPort.close()
+    worker.mount.opfsControl.close()
+    try {
+      await worker.stop(false)
+    } catch (stopError) {
+      if (!workerExited) {
+        const retired = Promise.withResolvers<void>()
+        this.retiringCatalog = { io: worker, resolve: retired.resolve, done: retired.promise }
+        // Leave `this.catalog = CATALOG_HANDLE` charged until retirement succeeds or exit fires!
+        throw new UnretiredCatalogWorkerError(hasRunError ? runError : stopError, retired.promise)
+      }
+      await this.serialize(() => {
+        if (!this.retiringCatalog) this.catalog = 0
+      })
+      throw hasRunError ? runError : stopError
+    }
+    await this.serialize(() => {
+      if (!this.retiringCatalog) this.catalog = 0
+    })
+    if (hasRunError) throw runError
+    return result as T
   }
 
   stage(owner: OpfsOwner, source: OpfsSource): OpfsOffer {
@@ -467,6 +550,9 @@ export class OpfsIoHost {
   grant(owner: OpfsOwner, volume: Volume, limit?: number, requested?: number): Promise<number> {
     this.locked = true
     return this.serialize(async () => {
+      if (volume.io.storageUnavailable) {
+        throw new StorageUnavailableError("OPFS storage is unavailable")
+      }
       if (volume.cap || volume.io.stopping)
         throw new VfsErrnoError(Errno.EIO, "OPFS worker unavailable")
       const needed = requested ?? MIN_RUNTIME_OPFS_HANDLES
@@ -475,6 +561,9 @@ export class OpfsIoHost {
       if (limit !== undefined && limit - owner.reservedHandles < needed) throw this.exhausted()
       await this.makeRoom(needed, elastic)
       if (owner.stopped) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
+      if (volume.io.storageUnavailable) {
+        throw new StorageUnavailableError("OPFS storage is unavailable")
+      }
       if (volume.io.stopping) throw new VfsErrnoError(Errno.EIO, "OPFS worker retired")
       const free = this.limit - this.reservedHandles
       if (free < needed) throw this.exhausted()
@@ -523,6 +612,7 @@ export class OpfsIoHost {
 /** One kernel or standalone caller. Neither loss nor disposal crosses this boundary. */
 export class OpfsOwner {
   private readonly leases = new Map<number, Volume>()
+  private readonly unavailableLeases = new Set<number>()
   private readonly failed = new Set<PageOpfsIo>()
   private failure = Promise.withResolvers<void>()
   private ended = false
@@ -545,6 +635,18 @@ export class OpfsOwner {
 
   async open(requested?: number): Promise<OpfsLease> {
     if (requested !== undefined) checkLimit(requested)
+    return this.openWithPermits(requested)
+  }
+
+  /**
+   * Open a metadata-only OPFS lease reserving 1 handle permit (`meta` SAH only, zero extents),
+   * allowing idle workspace removal to coexist with a 1-handle catalog transaction at budget = 2.
+   */
+  openMetadataOnly(): Promise<OpfsLease> {
+    return this.openWithPermits(META_ONLY_OPFS_HANDLES)
+  }
+
+  private async openWithPermits(requested: number | undefined): Promise<OpfsLease> {
     if (this.ended) throw new VfsErrnoError(Errno.ECANCELED, "OPFS owner stopped")
     const offer = this.host.stage(this, this.source)
     try {
@@ -567,7 +669,12 @@ export class OpfsOwner {
 
   async grant(leaseId: number, requested?: number): Promise<number> {
     const volume = this.leases.get(leaseId)
-    if (!volume) throw new VfsErrnoError(Errno.EIO, "OPFS worker lost before open")
+    if (!volume) {
+      if (this.unavailableLeases.delete(leaseId)) {
+        throw new StorageUnavailableError("OPFS storage is unavailable")
+      }
+      throw new VfsErrnoError(Errno.EIO, "OPFS worker lost before open")
+    }
     return this.host.grant(this, volume, this.source.limit, requested)
   }
 
@@ -582,7 +689,10 @@ export class OpfsOwner {
 
   exited(id: number): void {
     const volume = this.leases.get(id)
-    if (volume) this.failed.delete(volume.io)
+    if (volume) {
+      if (volume.io.storageUnavailable) this.unavailableLeases.add(id)
+      this.failed.delete(volume.io)
+    }
     this.leases.delete(id)
   }
 
@@ -709,34 +819,28 @@ async function runOnCatalogWorker<T>(
     )
     if (!response.ok) throw decodeCatalogWorkerError(response)
   }
-  try {
-    return await run({
-      writeSlot: (slot, bytes) => {
-        const copy = new Uint8Array(bytes)
-        return send(
-          { id: 0, incarnation: 0, kind: OpfsIoKind.CATALOG_WRITE, slot, bytes: copy.buffer },
-          [copy.buffer],
-        )
-      },
-      flushSlot: (slot, expectedBytes) => {
-        const copy = new Uint8Array(expectedBytes)
-        return send(
-          {
-            id: 0,
-            incarnation: 0,
-            kind: OpfsIoKind.CATALOG_FLUSH,
-            slot,
-            expectedBytes: copy.buffer,
-          },
-          [copy.buffer],
-        )
-      },
-    })
-  } finally {
-    io.mount.opfsPort.close()
-    io.mount.opfsControl.close()
-    await io.stop(false)
-  }
+  return run({
+    writeSlot: (slot, bytes) => {
+      const copy = new Uint8Array(bytes)
+      return send(
+        { id: 0, incarnation: 0, kind: OpfsIoKind.CATALOG_WRITE, slot, bytes: copy.buffer },
+        [copy.buffer],
+      )
+    },
+    flushSlot: (slot, expectedBytes) => {
+      const copy = new Uint8Array(expectedBytes)
+      return send(
+        {
+          id: 0,
+          incarnation: 0,
+          kind: OpfsIoKind.CATALOG_FLUSH,
+          slot,
+          expectedBytes: copy.buffer,
+        },
+        [copy.buffer],
+      )
+    },
+  })
 }
 
 function sendCatalogRequest(

@@ -19,16 +19,11 @@ import { Sha256Hasher } from "../vfs/diskfs/crc32.js"
 import { CorruptDiskError, MAX_EXTENT_ID } from "../vfs/diskfs/format.js"
 import {
   DISKFS_OPFS_META,
-  DISKFS_OPFS_ROOT,
   isDiskfsOpfsExtentName,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
-import {
-  hasDiskfsOpfsVolume,
-  type ProbeDirectory,
-  type ProbeEntry,
-} from "../vfs/diskfs/opfs-probe.js"
-import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { hasExtentFile, type ProbeDirectory, type ProbeEntry } from "../vfs/diskfs/opfs-probe.js"
+import { Errno } from "../vfs/errno.js"
 import { formatErrorResponse } from "../vfs/worker/page-replies.js"
 import { memoryWorkspaces } from "./fixtures/workspace-memory.js"
 
@@ -116,51 +111,23 @@ describe("diskfs OPFS layout naming and direct volume probing", () => {
     }
   })
 
-  test("hasDiskfsOpfsVolume distinguishes absent, empty, present, damaged, wrong-kind, and aborted probes", async () => {
-    const emptyRoot = new FakeDirectory()
-    expect(await hasDiskfsOpfsVolume(emptyRoot, "ws")).toBe(false)
+  test("hasExtentFile distinguishes empty, extent-bearing, non-extent, and aborted directories", async () => {
+    const empty = new FakeDirectory()
+    expect(await hasExtentFile(empty)).toBe(false)
 
-    const noVolume = new FakeDirectory()
-    noVolume.directory(DISKFS_OPFS_ROOT)
-    expect(await hasDiskfsOpfsVolume(noVolume, "ws")).toBe(false)
-
-    const emptyVolume = new FakeDirectory()
-    emptyVolume.directory(DISKFS_OPFS_ROOT).directory("ws")
-    expect(await hasDiskfsOpfsVolume(emptyVolume, "ws")).toBe(false)
-
-    const present = new FakeDirectory()
-    present.directory(DISKFS_OPFS_ROOT).directory("ws").file(DISKFS_OPFS_META, "")
-    expect(await hasDiskfsOpfsVolume(present, "ws")).toBe(true)
+    const nonExtent = new FakeDirectory()
+    nonExtent.file("notes.txt", "hi")
+    nonExtent.directory(opfsExtentFileName(0))
+    expect(await hasExtentFile(nonExtent)).toBe(false)
 
     const damaged = new FakeDirectory()
-    damaged.directory(DISKFS_OPFS_ROOT).directory("ws").file(opfsExtentFileName(0), "blocks")
-    const damagedErr = await rejection(hasDiskfsOpfsVolume(damaged, "ws"))
-    expect(damagedErr).toBeInstanceOf(VfsErrnoError)
-    expect((damagedErr as VfsErrnoError).errno).toBe(Errno.EIO)
-    expect((damagedErr as Error).message).toBe(
-      `OPFS diskfs volume "ws" has extent files but no "${DISKFS_OPFS_META}" file`,
-    )
-
-    const wrongRoot = new FakeDirectory()
-    wrongRoot.file(DISKFS_OPFS_ROOT, "")
-    const wrongRootErr = await rejection(hasDiskfsOpfsVolume(wrongRoot, "ws"))
-    expect(wrongRootErr).toBeInstanceOf(VfsErrnoError)
-    expect((wrongRootErr as VfsErrnoError).errno).toBe(Errno.EIO)
-    expect((wrongRootErr as Error).message).toBe(
-      `OPFS entry "${DISKFS_OPFS_ROOT}" is not a directory`,
-    )
-
-    const wrongMeta = new FakeDirectory()
-    wrongMeta.directory(DISKFS_OPFS_ROOT).directory("ws").directory(DISKFS_OPFS_META)
-    const wrongMetaErr = await rejection(hasDiskfsOpfsVolume(wrongMeta, "ws"))
-    expect(wrongMetaErr).toBeInstanceOf(VfsErrnoError)
-    expect((wrongMetaErr as VfsErrnoError).errno).toBe(Errno.EIO)
-    expect((wrongMetaErr as Error).message).toBe(`OPFS entry "${DISKFS_OPFS_META}" is not a file`)
+    damaged.file(opfsExtentFileName(0), "blocks")
+    expect(await hasExtentFile(damaged)).toBe(true)
 
     const controller = new AbortController()
     const reason = new Error("probe aborted")
     controller.abort(reason)
-    expect(await rejection(hasDiskfsOpfsVolume(present, "ws", controller.signal))).toBe(reason)
+    expect(await rejection(hasExtentFile(damaged, controller.signal))).toBe(reason)
   })
 })
 
