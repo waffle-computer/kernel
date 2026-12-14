@@ -727,7 +727,8 @@ function classifyShmError(error: unknown): DisplayShmErrorCode {
   return DisplayShmErrorCode.internal
 }
 
-const WORKER_CLEAR_FLUSH_TIMEOUT_MS = 50
+// A suspended page may never deliver an animation frame.
+const WORKER_CLEAR_FLUSH_TIMEOUT_MS = 1000
 
 function flushWorkerPresentation(): Promise<void> {
   if (
@@ -737,15 +738,16 @@ function flushWorkerPresentation(): Promise<void> {
     return Promise.resolve()
   }
   return new Promise<void>((resolve) => {
-    let settled = false
+    // The page terminates this worker on acknowledgement. Give the canvas
+    // one complete rendering opportunity before sending it.
     const finish = () => {
-      if (settled) return
-      settled = true
       clearTimeout(timer)
       cancelAnimationFrame(frame)
       resolve()
     }
-    const frame = globalThis.requestAnimationFrame(finish)
+    let frame = globalThis.requestAnimationFrame(() => {
+      frame = globalThis.requestAnimationFrame(finish)
+    })
     const timer = setTimeout(finish, WORKER_CLEAR_FLUSH_TIMEOUT_MS)
   })
 }
