@@ -8,12 +8,19 @@ import type { FilesystemDriver, InodeRecord } from "./types.js"
  * the path again and gets whatever the entry names now.
  */
 class VanishedInodeError extends VfsErrnoError {
-  constructor() {
-    super(Errno.ESTALE, "Inode was freed between path lookup and use")
+  constructor(message = "Inode was freed between path lookup and use") {
+    super(Errno.ESTALE, message)
   }
 }
 
-/** Each retry needs a rename or unlink to land inside a microtask-sized gap, so a few suffice. */
+/** A pinned revision went stale as its inode lost a name. Only a path reader can walk again. */
+export class UnlinkedRevisionError extends VfsErrnoError {
+  constructor() {
+    super(Errno.ESTALE, "The file lost a link since the revision was captured")
+  }
+}
+
+/** Bound path walks even if a writer keeps replacing the target. */
 export const WALK_ATTEMPTS = 8
 
 /** Run a walk-then-use `attempt`, walking again while its inode vanishes before use. */
@@ -22,7 +29,11 @@ export async function retryVanishedInode<T>(attempt: () => Promise<T>): Promise<
     try {
       return await attempt()
     } catch (err) {
-      if (!(err instanceof VanishedInodeError) || tries >= WALK_ATTEMPTS) throw err
+      // Count a lost link against the walk budget, leaving ordinary revision retries
+      // (including reads through an already open descriptor) unchanged.
+      const failure =
+        err instanceof UnlinkedRevisionError ? new VanishedInodeError(err.message) : err
+      if (!(failure instanceof VanishedInodeError) || tries >= WALK_ATTEMPTS) throw failure
     }
   }
 }
