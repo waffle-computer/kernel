@@ -45,6 +45,7 @@ export function workerCompletionMessage(
   state: {
     legacy: boolean
     settled: boolean
+    claimed?: boolean
     runtime: boolean
     startupFailure: boolean
     replacementFailure: boolean
@@ -55,7 +56,10 @@ export function workerCompletionMessage(
 ): RuntimeWorkerMessage {
   const code = waitStatus(completed)
   const signal = completed.kind === ProcessExitKind.SIGNALED ? completed.code : undefined
-  const diagnostics = state.cleanupErrors.length ? { cleanupErrors: state.cleanupErrors } : {}
+  const report = {
+    ...(state.claimed === undefined ? {} : { claimed: state.claimed }),
+    ...(state.cleanupErrors.length ? { cleanupErrors: state.cleanupErrors } : {}),
+  }
   if (
     "error" in result &&
     (state.replacementFailure ||
@@ -69,10 +73,10 @@ export function workerCompletionMessage(
       message: describeStartError(result.error, false),
       diagnostic: state.startupDiagnostic ?? describeStartError(result.error),
       sleep: state.sleep,
-      ...diagnostics,
+      ...report,
     }
   }
-  return { type: WorkerMessageType.EXIT, code, signal, sleep: state.sleep, ...diagnostics }
+  return { type: WorkerMessageType.EXIT, code, signal, sleep: state.sleep, ...report }
 }
 
 /** `Name: message` plus the first stack frames. */

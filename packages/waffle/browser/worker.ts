@@ -12,9 +12,7 @@ import {
 export { preview1Executor } from "./worker/preview1.js"
 
 import {
-  captureProcessObserver,
   validateObservationOutcome,
-  validateObservationDirectory,
   checkProcessObservation,
   acquireObservedProcess,
   isProcessExecutionTerminated,
@@ -40,10 +38,12 @@ import {
   disposeKernelSockets,
   installProcessImports,
   inheritNamespace,
+  initialProcessOutcome,
   installWorkerLibcProfile,
   prepareKernelSockets,
   processBindingOptions,
   processPollWait,
+  requestProcessObserver,
   socketImporter,
   workerSignalProbe,
 } from "./worker/process-bindings.js"
@@ -62,8 +62,8 @@ import { NotificationWaitScope } from "./notification-wait.js"
 import type { NotificationConnection } from "./notification-relay.js"
 import { createProcessIdentity } from "./process-context.js"
 import { hostProgramContext } from "./worker/host-program.js"
-import { ArbiterState, readArbiter } from "../proc/directory/arbiter.js"
-import { directoryState, isCollectedProcess, wakeDirectory } from "../proc/directory.js"
+import { ArbiterState, MAIN_THREAD_ID, readArbiter } from "../proc/directory/arbiter.js"
+import { isCollectedProcess, wakeDirectory } from "../proc/directory.js"
 import { startPermitted } from "./worker/start-permit.js"
 import {
   attachGroupMember,
@@ -79,7 +79,6 @@ import {
 import { fatalInterrupt } from "../interrupt/check.js"
 import { type ControlCells, controlLoad, controlWait } from "../proc/control.js"
 import {
-  reviveOutcome,
   type OutcomeWord,
   claimOutcome,
   outcomeWord,
@@ -95,7 +94,6 @@ import {
   ProcessErrno,
   ProcessError,
   type ProcessExit,
-  ObservationSourceKind,
 } from "../proc/types.js"
 import { defaultSignalTerminates, SignalClaim, stopsByDefault } from "../proc/signals.js"
 import {
@@ -172,6 +170,7 @@ async function prepareGraphics(
   )
 }
 import {
+  atomicsStore,
   closePort,
   observeWorkerWrites,
   workerWrites,
@@ -264,37 +263,6 @@ function startupControl(connection: NotificationConnection | undefined, fs: File
     cancelStartup()
   })
   return { cancellation, notifications, startupCancelled, cancelStartup }
-}
-
-function initialProcessOutcome<R extends RuntimeWorkerRequest>(
-  request: R,
-  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
-  acquire: <T>(read: () => T) => T,
-): OutcomeWord | SharedArrayBuffer | undefined {
-  if (request.runtimeProcess)
-    return acquire(() => directoryState(request.runtimeProcess!)).signals.outcome
-  if (request.outcome !== undefined) return reviveOutcome(request.outcome)
-  if (executor.outcome !== undefined) return executor.outcome
-  if (request.observation?.kind === ObservationSourceKind.STANDALONE)
-    return reviveOutcome(request.observation.source)
-  const observation = request.observation
-  if (observation?.kind === NodeKinds.DIRECTORY)
-    return acquire(() => directoryState(observation)).signals.outcome
-  return undefined
-}
-
-function requestProcessObserver<R extends RuntimeWorkerRequest>(
-  request: R,
-  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
-): ProcessObserver | undefined {
-  const observation = request.observation ?? request.runtimeProcess
-  if (!observation) return
-  if (request.runtimeProcess) validateObservationDirectory(observation, request.runtimeProcess)
-  if (request.outcome !== undefined)
-    validateObservationOutcome(observation, reviveOutcome(request.outcome))
-  if (executor.outcome !== undefined)
-    validateObservationOutcome(observation, outcomeWord(executor.outcome))
-  return captureProcessObserver(observation)
 }
 
 function closeOptionalPort(port: MessagePort | undefined): void {
@@ -499,12 +467,20 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       throw error
     }
   }
+  // proc_exit can win the arbiter before claimOutcome publishes the selection.
+  const { exitClaimant } = req
+  const tid = req.threadEntry?.tid ?? MAIN_THREAD_ID
+  let claimed = false
+  const onClaim = () => {
+    if (exitClaimant) atomicsStore(exitClaimant, 0, tid)
+    claimed = true
+  }
   const claim = (result: Pick<ProcessExit, "kind" | "code">, diagnostic?: string): ProcessExit => {
     const selected = observedOutcome()
     if (selected) return selected
     try {
       if (outcome) {
-        localOutcome = claimOutcome(outcome, result, undefined, diagnostic)
+        localOutcome = claimOutcome(outcome, result, onClaim, diagnostic)
         if (req.runtimeProcess) wakeDirectory(req.runtimeProcess.directory)
         return localOutcome
       }
@@ -635,7 +611,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     return {
       settled,
       observationFailure,
-      runtimeDiagnostic,
+      runtimeDiagnostic: runtimeDiagnostic && (!threaded || claimed),
       winner,
       ownCode,
       ownSignal,
@@ -713,6 +689,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       winner ??= claim(ownResult)
       postToHost({
         type: WorkerMessageType.CLEANUP_ERROR,
+        ...(threaded ? { claimed } : {}),
         code: winner ? waitStatus(winner) : 126,
         signal: winner?.kind === ProcessExitKind.SIGNALED ? winner.code : undefined,
         message: cleanupErrors.join("\n"),
@@ -730,7 +707,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     postToHost(
       workerCompletionMessage(result, completed, {
         legacy: executor.complete !== undefined,
-        settled: settled !== null,
+        settled: settled !== null || (threaded && !claimed),
+        claimed: threaded ? claimed : undefined,
         runtime: req.runtimeProcess !== undefined,
         startupFailure,
         replacementFailure,
@@ -1241,6 +1219,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         signalDispatcher,
       })
       wasi = createWorkerWasi({
+        onClaim,
         signalClaim,
         req,
         env,
@@ -1483,17 +1462,19 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const { enter, bindMemory, bindingsContext, startClock, snapshotInherited } = binding
       const activeWasi = bindingsContext.wasi
       socketNetwork = await attachWorkerSockets(req.network, activeWasi, checkActive, checkIoActive)
+      if (executor.kind !== "host") {
+        await installWorkerLibcProfile(activeWasi, req.module, checkActive, req.threadEntry?.rooted)
+        snapshotInherited()
+      }
+      // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
+      if (!startPermitted(req, runtimeState, checkActive, binding.secondaryTask))
+        return finish(req.threadEntry ? { threadReturned: true } : { code: 0 })
       if (executor.kind === "host") {
-        if (!startPermitted(req, runtimeState, checkActive, binding.secondaryTask)) return
         // No realm error listeners: finish() reaps the identity, which only run() may allow
         // after it has stopped its helpers. Errors outside run() stay worker failures.
         finish({ code: await executor.run(hostProgramContext(bindingsContext, bindMemory, enter)) })
         return
       }
-      await installWorkerLibcProfile(activeWasi, req.module, checkActive, req.threadEntry?.rooted)
-      snapshotInherited()
-      // The last step before guest code: bootstrap above overlaps the owner's permit decision.
-      if (!startPermitted(req, runtimeState, checkActive, binding.secondaryTask)) return
       // From its grant a thread image's failure is its process's outcome, as any image's is.
       started = req.threadEntry !== undefined
       /** Run the guest: a thread image enters `wasi_thread_start`, a main image its command. */

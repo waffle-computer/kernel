@@ -276,6 +276,7 @@ export class MainImageLauncher {
       socketLane: this.images.socketLanes.connectionOf(child.socketLane),
       parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
       copyControl: threadPark.copyControl,
+      exitClaimant: sharedGuest?.exitClaimant,
       graphics: options.graphics?.connection,
       ...(sharedGuest
         ? { sharedMemory: transferSharedGuest(sharedGuest), threaded: sharedGuest.threaded }

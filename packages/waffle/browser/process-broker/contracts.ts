@@ -332,6 +332,7 @@ export interface WorkerLaunchOptions<T extends RuntimeWorkerRequest = RuntimeWor
     | "network"
     | "socketLane"
     | "parkLane"
+    | "exitClaimant"
     | "graphics"
   >
   /** Join a memory group. Admission is reserved before the Worker is constructed. */
