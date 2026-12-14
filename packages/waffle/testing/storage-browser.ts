@@ -528,6 +528,8 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
 }
 
 const PEER_COUNT = 8
+// Each writable catalog mount spawns one transient catalog durability-proof worker and one isolated volume worker.
+const WORKERS_PER_CATALOG_MOUNT = 2
 
 async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Promise<void> {
   let launches = 0
@@ -544,9 +546,17 @@ async function mountOpfsPeers(worker: string | URL, ids: readonly string[]): Pro
       fs.mounts.mount({ type: "diskfs", at: `/${workspace}`, workspace, createMountPoint: true })
     const pair = await Promise.all(ids.slice(0, 2).map(mount))
     await Promise.all(ids.slice(0, 2).map((id) => fs.writeFileDurable(`/${id}/peer`, "initial")))
-    check(launches === pair.length, "Both mounts must request page workers")
+    const pairExpected = pair.length * WORKERS_PER_CATALOG_MOUNT
+    check(
+      launches === pairExpected,
+      `Expected ${pairExpected} page workers for ${pair.length} catalog mounts, got ${launches}`,
+    )
     await Promise.all(ids.slice(2).map(mount))
-    check(launches === ids.length, "Expected one page worker per OPFS mount")
+    const allExpected = ids.length * WORKERS_PER_CATALOG_MOUNT
+    check(
+      launches === allExpected,
+      `Expected ${allExpected} page workers for ${ids.length} catalog mounts, got ${launches}`,
+    )
     await Promise.all(
       ids.map((id) => fs.host.writeFile(`/${id}/peer`, textEncoder.encode(id), { durable: false })),
     )
