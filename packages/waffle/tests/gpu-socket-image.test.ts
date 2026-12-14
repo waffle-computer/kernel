@@ -267,27 +267,37 @@ test("an image whose own grant was revoked connects ineligible while its session
   expect((await running.result).exit).toMatchObject({ code: 0 })
 
   const sibling = "/test/sibling"
-  await install(sibling, guest(connectAt(0), true))
-  const next = runtime.spawn(sibling, [], { graphics })
-  expect(await before(listener.accepted.next(), next)).toMatchObject({ graphicsEligible: true })
+  await install(sibling, guest(connectAt(0) + awaitStdin, true))
+  const siblingStdin = controlledStdin()
+  const next = runtime.spawn(sibling, [], { graphics, stdin: siblingStdin.stream })
+  try {
+    expect(await before(listener.accepted.next(), next)).toMatchObject({ graphicsEligible: true })
+  } finally {
+    siblingStdin.close()
+  }
   expect((await next.result).exit).toMatchObject({ code: 0 })
 })
 
 test("closing its GPU connection leaves an image eligible", async () => {
   const { runtime, graphics, clients, listener, install } = await setup()
   const program = "/test/reopen"
-  await install(program, guest(openGpu + closeGpu + connectAt(0), true))
-  const running = runtime.spawn(program, [], { graphics })
-  const client = await before(clients.next(), running)
-  const accepted = await before(listener.accepted.next(), running)
-  expect(accepted).toMatchObject({ generation: client.generation, graphicsEligible: true })
+  await install(program, guest(openGpu + closeGpu + connectAt(0) + awaitStdin, true))
+  const stdin = controlledStdin()
+  const running = runtime.spawn(program, [], { graphics, stdin: stdin.stream })
+  try {
+    const client = await before(clients.next(), running)
+    const accepted = await before(listener.accepted.next(), running)
+    expect(accepted).toMatchObject({ generation: client.generation, graphicsEligible: true })
+  } finally {
+    stdin.close()
+  }
   expect((await running.result).exit).toMatchObject({ code: 0 })
 })
 
 test("an adapter's direct grant does not make its image eligible under a session", async () => {
   const { runtime, display, graphics, clients, listener, install } = await setup()
   const program = "/test/direct"
-  const source = guest(connectAt(0), true)
+  const source = guest(connectAt(0) + awaitStdin, true)
   await install(program, source)
   runtime.registerAdapter("direct", (context, service) =>
     service.launchWorker(context, {
@@ -303,9 +313,14 @@ test("an adapter's direct grant does not make its image eligible under a session
     }),
   )
   runtime.registerProgram(program, { adapter: "direct", source })
-  const running = runtime.spawn(program, [], { graphics })
-  const accepted = await before(listener.accepted.next(), running)
-  expect(accepted.graphicsEligible).toBe(false)
+  const stdin = controlledStdin()
+  const running = runtime.spawn(program, [], { graphics, stdin: stdin.stream })
+  try {
+    const accepted = await before(listener.accepted.next(), running)
+    expect(accepted.graphicsEligible).toBe(false)
+  } finally {
+    stdin.close()
+  }
   expect((await running.result).exit).toMatchObject({ code: 0 })
   expect(clients.size()).toBe(0)
 })
