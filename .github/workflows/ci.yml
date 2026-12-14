@@ -615,7 +615,7 @@ jobs:
             # Broad runtime globs below include the smoke itself. Only skip family builds
             # when every changed file belongs to the SDK proof or its release wiring.
             outside_sdk_proof:
-              - "!{.github/workflows/ci.yml,.github/workflows/release.yml,packages/waffle/tooling/libc/program-sdk-smoke.ts,packages/waffle/tooling/fixtures/program-sdk-consumer.ts,packages/waffle/tooling/ci-paths.test.ts,tools/cargo-about.ts,tools/stage-wafflify-release.ts,packages/waffle-relay/scripts/stage-server.ts,packages/waffle-relay/tests/relay-image-workflow.test.ts,standards.json}"
+              - "!{.github/workflows/release.yml,packages/waffle/tooling/libc/program-sdk-smoke.ts,packages/waffle/tooling/fixtures/program-sdk-consumer.ts,packages/waffle/tooling/ci-paths.test.ts,tools/cargo-about.ts,tools/stage-wafflify-release.ts,packages/waffle-relay/scripts/stage-server.ts,packages/waffle-relay/tests/relay-image-workflow.test.ts,standards.json}"
             programs:
               - ".github/actions/program-source-archive-fixtures/**"
               - ".github/actions/rust-build-cache/action.yml"

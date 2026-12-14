@@ -1689,7 +1689,6 @@ test("SDK-only edits run the installed C build without selecting family suites",
   for (const path of [
     smoke,
     "packages/waffle/tooling/fixtures/program-sdk-consumer.ts",
-    ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",
     "tools/cargo-about.ts",
@@ -1721,6 +1720,8 @@ test("SDK-only edits run the installed C build without selecting family suites",
     ])
       expect(flags[key], path + " " + key).toBe("false")
   }
+  expect(selectChanges(".github/workflows/ci.yml").program_sdk).toBe("true")
+  expect(selectChanges(".github/workflows/ci.yml").programs).toBe("true")
   expect(selectChanges(smoke, "packages/jq/src/index.ts").jq).toBe("true")
   expect(selectChanges("packages/jq/src/index.ts").program_sdk).toBe("false")
   for (const path of [
