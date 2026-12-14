@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { Worker } from "node:worker_threads"
 import { waitAttachment } from "../browser/process-broker/threads/attachments.js"
+import { allocateSharedControl } from "../memory/control.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import {
+  COPY_CONTROL_BYTES,
+  CopyWord,
+  WriterState,
   NO_WAIT_GENERATION,
   PARK_LANE_BYTES,
   ParkLaneWord,
@@ -18,6 +22,7 @@ import { Delivery, type WaitDelivery } from "./fixtures/wait-delivery.js"
 import {
   createSignalState,
   requestSignal,
+  wakeParkWord,
   setSignalDisposition,
   SignalDisposition,
   encodeJobStop,
@@ -29,6 +34,7 @@ import type {
   FrontEndWaitReply,
 } from "./fixtures/supervised-wait-front-end-worker.ts"
 import { interruptWaitFixture } from "./fixtures/interrupt-wait-wasm.js"
+import { ATTEMPT } from "./fixtures/thread-copy.js"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 // T-I7: a supervised wait served by the process front-end takes part in stops without the guest.
@@ -62,6 +68,7 @@ interface Waiter {
 }
 
 interface WaitOptions {
+  copyControl?: SharedArrayBuffer
   window?: boolean
   stopped?: boolean
   delivery?: WaitDelivery["kind"]
@@ -90,10 +97,14 @@ function prepareDelivery(kind: WaitDelivery["kind"], lane: SharedArrayBuffer): W
 function startWaiter(width: 4 | 8, options: WaitOptions = {}): Waiter {
   const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
   const input: FrontEndWaitInput = {
-    bytes: rewriteInterrupts(interruptWaitFixture({ width }), {
-      profile: InterruptProfile.Supervised,
-      interval: 1,
-    }),
+    copyControl: options.copyControl,
+    bytes: rewriteInterrupts(
+      interruptWaitFixture({ width, catchTrap: Boolean(options.copyControl) }),
+      {
+        profile: InterruptProfile.Supervised,
+        interval: 1,
+      },
+    ),
     memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
     parkLane,
     ...(options.delivery ? { delivery: prepareDelivery(options.delivery, parkLane) } : {}),
@@ -225,8 +236,33 @@ function memoryValue(waiter: Waiter, width: 4 | 8): number | bigint {
     : Atomics.load(new BigInt64Array(buffer), ADDRESS / 8)
 }
 
+async function fatalCopyWake(width: 4 | 8, afterWake: boolean) {
+  const copyControl = allocateSharedControl(COPY_CONTROL_BYTES)
+  const control = new Int32Array(copyControl)
+  const waiter = await enterWait(width, { copyControl })
+  const park = new Int32Array(waiter.input.parkLane, 0, 1)
+  await until(() => Atomics.load(control, CopyWord.WRITER) === WriterState.QUIET, "writer park")
+  Atomics.store(control, CopyWord.REQUEST, ATTEMPT)
+  if (afterWake) {
+    await applicationWake(waiter, width)
+    await until(() => Atomics.notify(park, 0, 1) === 1, "copy pause after the native wake")
+  }
+  claimOutcome(waiter.input.outcome, { kind: "signaled", code: Signal.SIGKILL })
+  if (afterWake) wakeParkWord(park)
+  else await applicationWake(waiter, width)
+  expect(await waiter.reply).toEqual({ kind: "trapped", native: true, parks: 0 })
+  expect(readWaitRegistration(waiter.cells)).toBeNull()
+  expect(Atomics.load(waiter.ack, 0)).toBe(0)
+  expect(Atomics.load(control, CopyWord.WRITER)).toBe(WriterState.ACTIVE)
+}
+
 describe("T-I7: supervised waits on the process front-end", () => {
   for (const width of [4, 8] as const) {
+    test(`wait${width * 8}: a fatal wake bypasses catch_all and retires the writer park`, () =>
+      fatalCopyWake(width, false))
+    test(`wait${width * 8}: death during copy pause after native wake also traps in Wasm`, () =>
+      fatalCopyWake(width, true))
+
     test(`wait${width * 8}: a stop in the check-to-sleep window is acknowledged, and its kill's waker wakes the sleeper`, async () => {
       const waiter = await enterWait(width, { window: true })
       publishStop(waiter.input)

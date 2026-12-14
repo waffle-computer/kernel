@@ -585,6 +585,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     if (done) return
     done = true
     stopClock?.()
+    // Terminal output and descriptor teardown can still block after guest execution ends.
+    if (req.copyControl) observeWorkerWrites(undefined)
     cancellation.abort()
     cancelStartup()
     pendingFinish = finishOwned(result)

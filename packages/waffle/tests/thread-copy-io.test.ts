@@ -1,4 +1,5 @@
 import { afterEach, expect, test, setDefaultTimeout } from "bun:test"
+import { createJobStopController } from "../browser/worker/job-stop.js"
 import { Worker } from "node:worker_threads"
 import { CopyWord, WriterState, parkLaneStopAck } from "../core/control/park-lane.js"
 import { Roflags } from "../core/sock-flags.js"
@@ -118,6 +119,25 @@ async function blockedRead() {
   }
   return { ...state, ctrl, frame, ack, done, inc }
 }
+
+test("a continue between the last drain acknowledgement and guest resume clears the token", () => {
+  const peer = threadCopy().add()
+  const job = new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT))
+  const ack = parkLaneStopAck(peer.parkLane)
+  const stop = createJobStopController(
+    undefined,
+    () => true,
+    () => {},
+  )
+  stop.bind(job, ack, undefined, peer.park)
+  const token = 17
+  Atomics.store(job, 0, encodeJobStop(Signal.SIGSTOP, token))
+  stop.acknowledgeDrain()
+  expect(Atomics.load(ack, 0)).toBe(token)
+  Atomics.store(job, 0, 0)
+  stop.parkWhileStopped()
+  expect(Atomics.load(ack, 0)).toBe(0)
+})
 
 test("a blocked VFS read needs no input to fence and only scatters its retained frame once", async () => {
   const { owner, output, ctrl, inc, frame, ack, done, result } = await blockedRead()

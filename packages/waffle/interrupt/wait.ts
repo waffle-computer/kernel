@@ -117,7 +117,6 @@ export function createSupervisedWaitImports(
     let result: number
     const writer = workerWrites
     let parked = false
-    let stopped = false
     try {
       const sleeps = lifecycle.registered({
         generation: current,
@@ -138,24 +137,36 @@ export function createSupervisedWaitImports(
       }
     } finally {
       atomicsStore(cells, WaitCell.Generation, NO_WAIT_GENERATION)
-      try {
-        lifecycle.cleared(current)
-        if (parked && !terminal()) stopped = lifecycle.resumed()
-      } finally {
-        if (parked) writer?.resume()
-      }
+      lifecycle.cleared(current)
     }
-    if (terminal() || result === TRAP) return TRAP
-    if (stopped || (!parked && lifecycle.resumed())) {
-      if (terminal()) return TRAP
-      result = WaitResult.OK
-    }
+    result = resumeWait(result, parked ? writer : undefined)
+    if (result === TRAP) return TRAP
     // Guest reentry can itself wait, stop or unwind. Only a stop at the native boundary
     // overrides the result. A later stop still parks before we return to the caller.
     if (!signals) return result
     signals.dispatcher.dispatchAfterWait(signals.park)
     lifecycle.resumed()
     return terminal() ? TRAP : result
+  }
+
+  function resumeWait(result: number, writer: typeof workerWrites): number {
+    // A fatal wake traps in the Wasm wrapper. Calling the ordinary resume hook
+    // first would throw a JS exception that guest catch_all can intercept.
+    let resumed = false
+    try {
+      if (terminal() || result === TRAP) return TRAP
+      const stopped = lifecycle.resumed()
+      writer?.resume()
+      resumed = true
+      if ((stopped || writer) && terminal()) return TRAP
+      return stopped ? WaitResult.OK : result
+    } catch (error) {
+      // Death can also win while resume is parked on a copy or job stop.
+      if (writer && terminal()) return TRAP
+      throw error
+    } finally {
+      if (!resumed) writer?.leavePark()
+    }
   }
 
   function nativeWait(

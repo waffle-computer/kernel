@@ -40,13 +40,19 @@ export class WorkerCopyFence {
     return true
   }
 
+  /** Withdraw the quiescence claim. Only tryResume can authorize more guest
+   * writes. A terminal wait also withdraws the claim on its way to a Wasm trap. */
+  leavePark(): void {
+    this.quiet = false
+    atomicsStore(this.cells, CopyWord.WRITER, WriterState.ACTIVE)
+  }
+
   /** A streaming reader can defer scatter while it still owes frame acknowledgements. */
   tryResume(): boolean {
     if (!this.quiet) return true
     if (atomicsLoad(this.cells, CopyWord.REQUEST) !== NO_COPY) return false
     this.checkResume()
-    this.quiet = false
-    atomicsStore(this.cells, CopyWord.WRITER, WriterState.ACTIVE)
+    this.leavePark()
     if (atomicsLoad(this.cells, CopyWord.REQUEST) === NO_COPY) return true
     this.park()
     return false

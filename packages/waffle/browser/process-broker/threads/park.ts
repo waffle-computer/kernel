@@ -64,9 +64,10 @@ export class ThreadParkHold {
   /** Only threaded images can be asked to pause writers. This allocation shares
    * the park lane's retirement witnesses, never its storage. */
   attachCopyControl(): void {
-    const buffer = allocateSharedControl(COPY_CONTROL_BYTES, (length) =>
-      this.reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
-    )
+    const buffer = this.reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(COPY_CONTROL_BYTES),
+    })
     this.retainControl(this.reservations.charge("control", buffer))
     this.copyControl = buffer
   }

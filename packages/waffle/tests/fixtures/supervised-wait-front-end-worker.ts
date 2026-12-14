@@ -1,4 +1,8 @@
 import { bindDelivery, type WaitDelivery } from "./wait-delivery.js"
+import { WorkerCopyFence } from "../../browser/worker/copy-fence.js"
+import { observeWorkerWrites } from "../../proc/intrinsics/core.js"
+import { Wasi } from "../../core/wasi.js"
+import { TestVfs } from "../vfs-test-fs.js"
 import { parentPort, workerData } from "node:worker_threads"
 import { createJobStopController } from "../../browser/worker/job-stop.js"
 import { createFrontEndWaitImports } from "../../browser/worker/supervised-waits.js"
@@ -11,6 +15,7 @@ export interface FrontEndWaitInput {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly memory: WebAssembly.Memory
   readonly parkLane: SharedArrayBuffer
+  readonly copyControl?: SharedArrayBuffer
   readonly jobStop: SharedArrayBuffer
   readonly outcome: OutcomeWord
   /** `[0]` is set once the waiter sits between its terminal check and its sleep; `[1]` lets it on. */
@@ -72,11 +77,38 @@ const waits = createFrontEndWaitImports({
     },
   },
 })
-try {
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(input.bytes), {
-    env: { memory: input.memory, value: () => 17 },
-    runtime_proc: { __waffle_fatal: () => terminalInterrupt(input.outcome), ...waits },
+function instantiate() {
+  const module = new WebAssembly.Module(input.bytes)
+  const env = { memory: input.memory, value: () => 17 }
+  const runtime_proc = { __waffle_fatal: () => terminalInterrupt(input.outcome), ...waits }
+  if (!input.copyControl) return new WebAssembly.Instance(module, { env, runtime_proc })
+  const wasi = new Wasi({
+    args: [],
+    env: {},
+    preopens: {},
+    fs: new TestVfs(),
+    stdout() {},
+    stderr() {},
+    sleep() {},
+    namespaces: { runtime_proc },
+    guardImport() {},
   })
+  const writer = new WorkerCopyFence(
+    input.copyControl,
+    new Int32Array(input.parkLane, 0, 1),
+    () => {},
+    () => {
+      if (terminalInterrupt(input.outcome)) throw new Error("fatal wake re-entered the writer")
+      jobStop.parkWhileStopped()
+    },
+    jobStop.acknowledgeDrain,
+  )
+  observeWorkerWrites(writer)
+  return new WebAssembly.Instance(module, wasi.imports(module, { env }))
+}
+
+try {
+  const instance = instantiate()
   const run = instance.exports.run
   if (typeof run !== "function") throw new Error("missing test entry")
   let result = run(input.address, input.expected, -1n)
@@ -89,5 +121,6 @@ try {
   const native = error instanceof WebAssembly.RuntimeError
   port.postMessage({ kind: "trapped", native, parks } satisfies FrontEndWaitReply)
 } finally {
+  observeWorkerWrites(undefined)
   port.close()
 }

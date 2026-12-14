@@ -5,6 +5,7 @@ import {
   WasmForkImport,
   WasmImportModule,
   WasmJsKind,
+  WasmWaitImport,
 } from "../memory/wasm-format.js"
 import { isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
@@ -609,10 +610,15 @@ export class Wasi {
       return resolved
     }
     const fn = resolved as (...args: unknown[]) => unknown
+    // Supervised waits own their resume gate. Their terminal sentinel must reach
+    // the Wasm trap instruction without another, guest-catchable host callback.
+    const supervisedWait =
+      imp.module === WasmImportModule.RuntimeProc &&
+      (imp.name === WasmWaitImport.Wait32 || imp.name === WasmWaitImport.Wait64)
     return (...args: unknown[]) => {
       guard(imp.name)
       const result = fn(...args)
-      workerWrites?.checkpoint()
+      if (!supervisedWait) workerWrites?.checkpoint()
       return result
     }
   }

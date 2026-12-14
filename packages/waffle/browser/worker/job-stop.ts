@@ -246,6 +246,9 @@ export function createJobStopController(
         parkOneStopCycle(state.jobStop, state.jobStopAck, waitWord, doorbell, kickPort, checkFatal)
         checkFatal()
       }
+      // Continue may have arrived after the last drain acknowledgement, before
+      // this call entered the loop. The native futex owns its negative sentinel.
+      if (controlLoad(state.jobStopAck, 0) > 0) controlStore(state.jobStopAck, 0, 0)
     },
     onFutexWaitEnter() {
       if (!state.jobStop || !state.jobStopAck) return true

@@ -25,6 +25,7 @@ interface WorkerWrites {
   /** Nested host-only waits never reclaim the outer writer's permission. */
   park(attaching?: boolean): boolean
   acknowledgeDrain(): void
+  leavePark(): void
   resume(): void
   tryResume(): boolean
   checkpoint(): void

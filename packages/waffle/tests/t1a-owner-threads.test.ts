@@ -6,6 +6,7 @@ import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
 import { Wasi } from "../core/wasi.ts"
 import { rewriteInterrupts } from "../interrupt/rewriter.ts"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.ts"
+import { installSharedControlAllocator } from "../memory/control.ts"
 import { SharedMemoryLedger } from "../memory/reservations.ts"
 import {
   ArbiterState,
@@ -964,7 +965,16 @@ describe("thread attachment lifecycle", () => {
       ],
       () => {},
     )
-    expect(() => epoch.attach({ tid: MAIN_THREAD_ID })).toThrow("fs refused")
+    // Cross-Worker controls belong to the park's page ledger even with a different
+    // realm allocator installed (as in an embedded process broker).
+    const restore = installSharedControlAllocator(() => {
+      throw new Error("park attachment used the realm allocator")
+    })
+    try {
+      expect(() => epoch.attach({ tid: MAIN_THREAD_ID })).toThrow("fs refused")
+    } finally {
+      restore()
+    }
     expect(unbound).toBe(1)
     expect(hold.isReleased).toBe(true)
     expect(reservations.snapshot().reservedBytes).toBe(baseline)
