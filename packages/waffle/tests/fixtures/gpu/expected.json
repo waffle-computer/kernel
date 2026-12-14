@@ -226,14 +226,15 @@
       "hex": "0300000020000000 0300000000000000 0800000002000000 0100000000000000"
     },
     {
-      "name": "present C scalar status",
+      "name": "present C status and compositor ticket",
       "completion": "present",
       "token": 4,
       "status": 0,
       "input": {
-        "status": 1
+        "status": 1,
+        "ticket": 305419896
       },
-      "hex": "0400000018000000 0400000000000000 0100000000000000"
+      "hex": "0400000018000000 0400000000000000 0100000078563412"
     },
     {
       "name": "error-scope callback success and no error",

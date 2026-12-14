@@ -41,6 +41,10 @@ import {
 import type { RuntimeDisplay } from "./browser/display/owner.js"
 export type {
   RuntimeDisplay,
+  GraphicsSession,
+  DisplayGpuBinding,
+  DisplayGraphicsGrant,
+  DisplayGpuClient,
   DisplaySurface,
   DisplaySurfaceOptions,
   DisplayGroupSurfaceUpdate,

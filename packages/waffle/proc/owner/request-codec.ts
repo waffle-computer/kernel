@@ -99,6 +99,8 @@ export interface OwnerRequestBody {
   readonly setsid?: boolean
   /** Host-only: attach this host-held PTY master as the child session's controlling terminal. */
   readonly hostTerminalMaster?: number
+  /** Host command selector. The page checks the actual root and live session. */
+  readonly hostGraphics?: number
   /** Host-only: per-command program policy inherited by the child and its descendants. */
   readonly hostPrograms?: CommandPrograms
 }
@@ -284,6 +286,7 @@ const FLAG_SEARCH_PATH = 4096
 const FLAG_HOST_TERMINAL_MASTER = 8192
 const FLAG_HOST_PROGRAMS = 16384
 const FLAG_OBSERVE_START = 32768
+const FLAG_HOST_GRAPHICS = 65536
 const FLAGS =
   FLAG_PROCESS_KIND |
   FLAG_JOB_LIFETIME |
@@ -300,6 +303,7 @@ const FLAGS =
   FLAG_SEARCH_PATH |
   FLAG_HOST_TERMINAL_MASTER |
   FLAG_HOST_PROGRAMS |
+  FLAG_HOST_GRAPHICS |
   FLAG_OBSERVE_START
 const FLAG_PREOPEN = 1
 const FLAG_CLOEXEC = 2
@@ -786,16 +790,24 @@ interface SpawnOptionalFields {
   readonly signalDefault: unknown
   readonly searchPath: string | undefined
   readonly hostTerminalMaster: number | undefined
+  readonly hostGraphics: number | undefined
   readonly hostPrograms: CommandPrograms | undefined
   readonly flags: number
 }
 
 function readHostOptionalFields(request: OwnerRequestBody): {
   readonly hostTerminalMaster: number | undefined
+  readonly hostGraphics: number | undefined
   readonly hostPrograms: CommandPrograms | undefined
 } {
   const hostTerminalMaster = own(request, "hostTerminalMaster")
   const hostPrograms = own(request, "hostPrograms")
+  const hostGraphics = own(request, "hostGraphics")
+  if (
+    hostGraphics !== undefined &&
+    (!isInteger(hostGraphics) || hostGraphics <= 0 || hostGraphics > 0xffffffff)
+  )
+    throw malformed()
   if (
     hostTerminalMaster !== undefined &&
     (!isInteger(hostTerminalMaster) || hostTerminalMaster <= 0 || hostTerminalMaster > 0xffffffff)
@@ -809,6 +821,7 @@ function readHostOptionalFields(request: OwnerRequestBody): {
     throw malformed()
   return {
     hostTerminalMaster: hostTerminalMaster as number | undefined,
+    hostGraphics: hostGraphics as number | undefined,
     hostPrograms: hostPrograms as CommandPrograms | undefined,
   }
 }
@@ -833,6 +846,7 @@ function optionalSpawnFlags(
   if (fields.signalDefault !== undefined) flags |= FLAG_SIGNAL_DEFAULT
   if (fields.searchPath !== undefined) flags |= FLAG_SEARCH_PATH
   if (fields.hostTerminalMaster !== undefined) flags |= FLAG_HOST_TERMINAL_MASTER
+  if (fields.hostGraphics !== undefined) flags |= FLAG_HOST_GRAPHICS
   if (fields.hostPrograms !== undefined) flags |= FLAG_HOST_PROGRAMS
   return flags
 }
@@ -875,6 +889,7 @@ function readSpawnOptionalFields(request: OwnerRequestBody): SpawnOptionalFields
     searchPath,
     hostTerminalMaster: host.hostTerminalMaster,
     hostPrograms: host.hostPrograms,
+    hostGraphics: host.hostGraphics,
   }
   return { ...fields, flags: optionalSpawnFlags(fields, setsid, own(request, "launchData")) }
 }
@@ -917,6 +932,7 @@ function writeBindingsAndTail(
   if (optional.signalDefault !== undefined) writeStageRights(writer, optional.signalDefault)
   if (optional.searchPath !== undefined) writer.string(optional.searchPath)
   if (optional.hostTerminalMaster !== undefined) writer.u32(optional.hostTerminalMaster)
+  if (optional.hostGraphics !== undefined) writer.u32(optional.hostGraphics)
   if (optional.hostPrograms !== undefined)
     writer.u8(optional.hostPrograms === CommandPrograms.GUEST ? 1 : 0)
 }
@@ -1375,6 +1391,7 @@ function readSpawnTail(
   | "pgroup"
   | "setsid"
   | "hostTerminalMaster"
+  | "hostGraphics"
   | "hostPrograms"
 > {
   let stageActions: StageFileAction[] | undefined
@@ -1405,6 +1422,8 @@ function readSpawnTail(
     hostTerminalMaster = reader.u32()
     if (hostTerminalMaster === 0) throw malformed()
   }
+  const hostGraphics = flags & FLAG_HOST_GRAPHICS ? reader.u32() : undefined
+  if (hostGraphics === 0) throw malformed()
   const hostPrograms =
     flags & FLAG_HOST_PROGRAMS
       ? readEnum(reader, CommandPrograms.BYTE_BACKED, CommandPrograms.GUEST)
@@ -1420,6 +1439,7 @@ function readSpawnTail(
     ...(pgroup === undefined ? {} : { pgroup }),
     ...(setsid ? { setsid } : {}),
     ...(hostTerminalMaster === undefined ? {} : { hostTerminalMaster }),
+    ...(hostGraphics === undefined ? {} : { hostGraphics }),
     ...(hostPrograms === undefined ? {} : { hostPrograms }),
   }
 }

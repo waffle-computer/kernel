@@ -233,6 +233,16 @@ const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSi
     [WasmImportModule.RuntimeFs, RUNTIME_FS_SIGNATURES],
     [WasmImportModule.RuntimeProc, RUNTIME_PROC_SIGNATURES],
     [WasmImportModule.RuntimeNet, RUNTIME_NET_SIGNATURES],
+    [
+      WasmImportModule.RuntimeGpu,
+      new Map([
+        ["open", fn([I32, I32])],
+        ["append", fn([I32, I32, I32])],
+        ["completions", fn([I32, I32, I32, I64, I32])],
+        ["payload", fn([I32, I32, I32, I32])],
+        ["close", fn([I32])],
+      ]),
+    ],
     [WasiThreads.Module, WASI_THREADS_SIGNATURES],
   ],
 )
@@ -271,6 +281,7 @@ interface AbiScan {
   definesMemory: boolean
   /** Imported memories; each one was checked to be the shared `env.memory`. */
   importedMemories: number
+  gpu?: boolean
   cwdRoute?: boolean
   threadSpawn: boolean
   readonly waits: Set<string>
@@ -328,7 +339,10 @@ export function inspectDefaultLauncherAbi(
   }
   if (options.privateCommand && (scan.threadSpawn || scan.importedMemories))
     return { valid: false, reason: "stock commands require private, defined memory" }
+  if (scan.gpu && (options.privateCommand || scan.threadSpawn))
+    return { valid: false, reason: "WebGPU requires a single-threaded graphics launch" }
   const reason = shapeFailure(scan)
+  if (!reason && scan.gpu) return { valid: true, gpu: true }
   return reason === undefined ? { valid: true } : { valid: false, reason }
 }
 
@@ -524,6 +538,7 @@ function validateFunctionImport(
     if (scan.cwdRoute) return "duplicate runtime_fs.cwd_route"
     scan.cwdRoute = true
   }
+  if (mod === WasmImportModule.RuntimeGpu) scan.gpu = true
   if (mod === WasiThreads.Module) scan.threadSpawn = true
   else if (mod === WasmImportModule.RuntimeProc && WAIT_SIGNATURES.has(name)) scan.waits.add(name)
   return undefined

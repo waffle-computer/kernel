@@ -54,6 +54,7 @@ interface PendingForkResolve {
 export interface ForkPrecommitResolveContext {
   readonly registry: ExecutableRegistry
   readonly executableName: string
+  readonly graphicsEligible?: () => boolean
   readonly commandPrograms?: CommandPrograms
   readonly cwdContext?: ExecutableCwdContext
   readonly assertCoherent?: () => void
@@ -164,7 +165,7 @@ export class ForkPrecommitCache {
         context.commandPrograms,
         undefined,
         context.cwdContext,
-        { refuseHosted: true, signal: abort.signal },
+        { refuseHosted: true, signal: abort.signal, graphicsEligible: context.graphicsEligible },
       )
       const leaseHolder = new ExecutableLeaseHolder(resolved.lease)
       try {
@@ -289,6 +290,7 @@ export class ForkPrecommitCache {
       readonly sourceImage: number | undefined
       readonly registry: ExecutableRegistry
       readonly executableName: (pid: number, name: string) => string
+      readonly graphicsEligible?: () => boolean
       readonly commandPrograms: (rootPid: number) => CommandPrograms | undefined
       readonly assertCoherent?: () => void
       readonly suspended: () => boolean
@@ -309,6 +311,7 @@ export class ForkPrecommitCache {
     await this.handleResolve(message, sender, host.sourceImage, {
       registry: host.registry,
       executableName: host.executableName(senderPid, message.executable),
+      graphicsEligible: host.graphicsEligible,
       commandPrograms: sender.hostPrograms ?? host.commandPrograms(rootPid),
       cwdContext: { forkParentContextKey: fsIdentity.contextKey },
       assertCoherent: host.assertCoherent,

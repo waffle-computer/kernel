@@ -63,6 +63,7 @@ export function createGraphicsGuest(
   live: () => void,
 ) {
   const port = connection.port
+  const connectionLimit = connection.primary ? 1 : GPU_CONNECTION_LIMIT
   const revocation = new Int32ArrayConstructor(connection.revocation)
   const sendMethod = port.postMessage,
     closeMethod = port.close
@@ -102,7 +103,7 @@ export function createGraphicsGuest(
     const output = guestOutput(memory, ptr, Uint32ArrayConstructor.BYTES_PER_ELEMENT)
     if (flags !== 0) return GPU_ERRNO.invalid
     if (atomicsLoad(revocation, GrantRevocation.flag)) return GPU_ERRNO.terminal
-    if (mapSize(connections) >= GPU_CONNECTION_LIMIT || next > 0xffffffff) return -EMFILE
+    if (mapSize(connections) >= connectionLimit || next > 0xffffffff) return -EMFILE
     // Admission happens before each fixed backing is constructed. Failed partial opens
     // deliberately consume the incarnation's monotonic control grant.
     const control = allocateSharedControl(OPEN_CONTROL_BYTES)
@@ -205,7 +206,7 @@ export function createGraphicsGuest(
     }
   }
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports.runtime_window = createDisplayImports(connection, memory, live)
+  if (!connection.primary) imports.runtime_window = createDisplayImports(connection, memory, live)
   if (connection.gpu)
     imports.runtime_gpu = {
       open: (flags: number, ptr: number) => invoke(() => open(flags, ptr)),

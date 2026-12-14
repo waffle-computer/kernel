@@ -99,8 +99,8 @@ describe.skipIf(!directory)(
         surfaces: {
           create: () => ({}),
           configure() {},
-          acquire: () => ({ kind: "await" }),
-          present: () => ({ kind: "ready", status: 1 }),
+          acquire: () => ({ kind: "ready", texture: null, status: 3 }),
+          present: () => ({ ticket: 0, status: 1 }),
           unconfigure() {},
           release() {},
         },

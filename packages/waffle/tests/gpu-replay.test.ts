@@ -175,7 +175,6 @@ describe("generated-layout GPU replay", () => {
     const target = new RecordingTarget()
     const surface = { id: 7 }
     const calls: unknown[] = []
-    let creditAvailable = false
     let resultHandle: unknown
     const context = rig({
       root: target.root,
@@ -192,12 +191,10 @@ describe("generated-layout GPU replay", () => {
         },
         acquire(value) {
           expect(value).toBe(surface)
-          return creditAvailable
-            ? { kind: "ready", texture: target.texture, status: 1 }
-            : { kind: "await" }
+          return { kind: "ready", texture: target.texture, status: 1 }
         },
         present() {
-          return { kind: "ready", status: 1 }
+          return { ticket: 0x12345678, status: 1 }
         },
         unconfigure() {},
         release() {},
@@ -238,15 +235,7 @@ describe("generated-layout GPU replay", () => {
       ])
       context.connection.replay.handles.reserve(handle(8), "texture")
       context.connection.replay.handles.release(handle(8), "texture")
-      expect(
-        send(context.connection, vector("surface.get_current_texture"), {
-          stopAtSuspension: true,
-        }),
-      ).toBe("suspended")
-      expect(context.connection.replay.busy).toBe(true)
-      expect(drain(context.replies)).toEqual([])
-      creditAvailable = true
-      context.connection.slice()
+      send(context.connection, vector("surface.get_current_texture"))
       send(context.connection, vector("surface.present"))
       const replies = drain(context.replies)
       expect(replies).toEqual(expected.completions.slice(0, 2).map((entry) => hex(entry.hex)))

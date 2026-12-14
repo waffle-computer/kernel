@@ -57,6 +57,10 @@ import {
 import { NodeKinds } from "../../core/node-kinds.js"
 
 export interface SupervisorOptions extends ProcessRetirementOptions {
+  commandGraphics?(
+    rootPid: number,
+    selector: number,
+  ): { readonly id: number; active(): boolean } | undefined
   registry: ExecutableRegistry
   launch(context: ProcessContext): ProcessHandle | Promise<ProcessHandle>
   launchCommand?(context: CommandProcessContext): ProcessHandle | Promise<ProcessHandle>

@@ -258,6 +258,7 @@ export class ExecutableNotRunnable extends Error {
 type AdmissionPolicy = "execute" | CommandPrograms
 
 export interface ExecutableResolveOptions {
+  readonly graphicsEligible?: () => boolean
   readonly refuseHosted?: boolean
   readonly signal?: AbortSignal
 }
@@ -286,9 +287,15 @@ interface AdmitContext {
   readonly trackPendingVfs?: (pending: Promise<unknown>) => void
 }
 
-function validateResolvedModulePrecommit(name: string, resolved: ResolvedModule): void {
+function validateResolvedModulePrecommit(
+  name: string,
+  resolved: ResolvedModule,
+  options?: ExecutableResolveOptions,
+): void {
   if (resolved.rawVfsWasm) {
     const summary = defaultLauncherAbiSummary(resolved.module)
+    if (summary?.valid && summary.gpu && !options?.graphicsEligible?.())
+      throw new ExecutableFormatError("WebGPU requires an active graphics session")
     if (!summary || !summary.valid) {
       throw new ExecutableFormatError(
         `${name}: ${summary?.reason ?? "missing static Preview 1 ABI summary"}`,
@@ -431,7 +438,7 @@ export class ExecutableRegistry {
     const holder = new ExecutableLeaseHolder(resolved.lease)
     try {
       if (resolved.kind === "module") {
-        validateResolvedModulePrecommit(name, resolved)
+        validateResolvedModulePrecommit(name, resolved, options)
       }
       const lease = holder.take()
       return lease ? { ...resolved, lease } : resolved
