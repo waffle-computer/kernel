@@ -879,6 +879,7 @@ test("a pending guest exit proof does not retain WorkerImage or its launch buffe
     failed() {},
   }
   let workerRef!: WeakRef<object>
+  let pipesRef!: WeakRef<object>
   let imageRef!: WeakRef<WorkerImage>
   let memoryRef!: WeakRef<BigInt64Array>
   let claimRef!: WeakRef<Int32Array<SharedArrayBuffer>>
@@ -908,9 +909,9 @@ test("a pending guest exit proof does not retain WorkerImage or its launch buffe
     memoryRef = new WeakRef(memory)
     claimRef = new WeakRef(claim)
     outcomeRef = new WeakRef(outcome)
-    const image = new WorkerImage(start, memory, claim, outcome, {
-      recoverReservations() {},
-    })
+    const pipes = { recoverReservations() {}, acknowledgeWorkerStopped() {} }
+    pipesRef = new WeakRef(pipes)
+    const image = new WorkerImage(start, memory, claim, outcome, pipes)
     imageRef = new WeakRef(image)
     image.construct(
       pool,
@@ -941,6 +942,7 @@ test("a pending guest exit proof does not retain WorkerImage or its launch buffe
       await collectGarbage(
         () =>
           imageRef.deref() === undefined &&
+          pipesRef.deref() === undefined &&
           memoryRef.deref() === undefined &&
           claimRef.deref() === undefined &&
           startRef.deref() === undefined &&

@@ -6,8 +6,6 @@ import {
   isSharedArrayBuffer,
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
-  Uint8ArrayConstructor,
-  atomicsAdd,
   atomicsCompareExchange,
   atomicsExchange,
   atomicsLoad,
@@ -19,13 +17,12 @@ import {
   typedArrayBuffer,
   pipePause,
   typedArrayLength,
-  typedArraySet,
-  typedArraySubarray,
 } from "./intrinsics.ts"
 import type { Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
 import { PipeDirection, SlotKind } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
+import { PipeDelivery } from "./pipe/delivery.js"
 import { ProcessError } from "./types.js"
 import {
   clearPipeReservation,
@@ -51,15 +48,7 @@ import {
   allocatePipeBuffer,
   validLimit,
 } from "./pipe/control.js"
-import {
-  RECORD_MASK,
-  high,
-  low,
-  pack,
-  recordCounter,
-  stopped,
-  ticketOrder,
-} from "./pipe/cursor-word.js"
+import { RECORD_MASK, high, low, pack, recordCounter, ticketOrder } from "./pipe/cursor-word.js"
 import {
   type PipePublicationRegistry,
   attachPipePublicationRegistry,
@@ -67,10 +56,12 @@ import {
 } from "./pipe/registry.js"
 import {
   HEADER,
-  INCARNATION_SHIFT,
+  EPOCH_NEEDS_SWEEP,
   LAST_INCARNATION,
   RECLAIMING,
-  SECTION_MASK,
+  Section,
+  incarnationOf,
+  activeSections,
   Ring,
   RingBindKind,
   type PipeRecord,
@@ -171,7 +162,6 @@ export type PipeSharedHandle = Pick<
   "id" | "buffer" | "capacity" | "maxWriters" | "maxReaders" | "wake" | "registry"
 >
 
-const INFLIGHT = 1 << 30
 /** `PipeState.reserveHolder`: the home slot refuses a reopen for now; wait and try again. */
 export const REOPEN_REFUSED: unique symbol = Symbol("reopen refused")
 const RELAY_SELECTION = 1n << 62n
@@ -219,7 +209,7 @@ export class PipeState {
   readonly wake: Int32Array
   readonly registry?: PipePublicationRegistry
   private readonly bootstrap?: Int32Array
-  private readonly reservationOwner: number
+  readonly reservationOwner: number
   private lastReader = 0
   private lastWriter?: Ring
   readonly checkActive?: () => void
@@ -491,9 +481,6 @@ export class PipeState {
       if (!reader.live) return -1
     }
   }
-  nextTicket(): bigint {
-    return BigInt.asIntN(64, atomicsAdd(this.sequence, 0, 1n) + 1n)
-  }
   source(supervisor: boolean): { ring: Ring; record: PipeRecord; pin: bigint } | undefined {
     // Selection: bit 62 relay mode, bits 17 to 45 the pinned record, bits 0 to 16 slot + 1.
     const selection = atomicsLoad(this.selection, 0)
@@ -546,7 +533,7 @@ export class PipeState {
     chunks: readonly Uint8Array[],
     supervisor: boolean,
   ): number {
-    const result = source.ring.read(chunks, supervisor)
+    const result = source.ring.read(chunks, supervisor, source.record.index)
     // A successful read that ends the pinned record has moved its ring's head.
     const moved =
       result > 0
@@ -647,11 +634,12 @@ export class PipeState {
   /** Release one reference on a ring, freezing the ring when it was the last. */
   releaseSlot(mode: PipeDirection, slot: number, incarnation: number): void {
     const ring = (mode === PipeDirection.WRITE ? this.writers : this.readers)[slot]!
-    if (ring.enter(incarnation)) {
+    const section = ring.enter(incarnation, this.reservationOwner)
+    if (section !== Section.NONE) {
       try {
         this.dropReference(ring, mode)
       } finally {
-        ring.leave()
+        ring.leave(section)
       }
     }
     this.settle()
@@ -777,13 +765,13 @@ export class PipeState {
     mode: PipeDirection,
   ): number | typeof REOPEN_REFUSED | undefined {
     const epoch = atomicsLoad(ring.epoch, 0)
-    const incarnation = epoch >>> INCARNATION_SHIFT
+    const incarnation = incarnationOf(low(epoch))
     if (incarnation === LAST_INCARNATION)
       throw new ProcessError(
         PipeErrno.NFILE,
         `pipe ${mode} holder slot reopened ${LAST_INCARNATION} times`,
       )
-    if (epoch & SECTION_MASK || !ring.closed) return REOPEN_REFUSED
+    if (activeSections(low(epoch), high(epoch)) || !ring.closed) return REOPEN_REFUSED
     if (
       mode === PipeDirection.READ &&
       (ring.available !== 0 || recordCounter(ring.load(1)) !== recordCounter(ring.load(0)))
@@ -826,13 +814,13 @@ export class PipeState {
     })
   }
   private claimOwn(ring: Ring, pid: number): number | undefined {
-    const incarnation = ring.enterCurrent()
+    const { incarnation, mode: section } = ring.enterCurrent(this.reservationOwner)
     try {
       if (ring.owner !== pid) return undefined
       this.addReference(ring)
       return incarnation
     } finally {
-      ring.leave()
+      ring.leave(section)
     }
   }
   private addReference(ring: Ring): void {
@@ -859,8 +847,9 @@ export class PipeState {
   private reclaim(ring: Ring, pid: number, mode: PipeDirection): number | undefined {
     const owner = ring.owner
     const epoch = atomicsLoad(ring.epoch, 0)
-    const incarnation = epoch >>> INCARNATION_SHIFT
-    if (owner <= 0 || epoch & SECTION_MASK || incarnation === LAST_INCARNATION) return undefined
+    const incarnation = incarnationOf(low(epoch))
+    if (owner <= 0 || activeSections(low(epoch), high(epoch)) || incarnation === LAST_INCARNATION)
+      return undefined
     if (!ring.closed || (ring.references > 0 && !this.registry?.isRevoked(owner))) return undefined
     // Writers append after old committed records. The consumer keeps its cursor and pin;
     // counted sections exclude old producers even when committed bytes remain.
@@ -877,6 +866,15 @@ export class PipeState {
       ring.releaseReservation(reservation)
     }
   }
+  private advanceReserved(ring: Ring, owner: number, incarnation: number): boolean {
+    if (atomicsCompareExchange(ring.pid, 0, owner, RECLAIMING) !== owner) return false
+    if (!ring.advance(incarnation)) {
+      atomicsStore(ring.pid, 0, owner)
+      this.signal()
+      return false
+    }
+    return true
+  }
   private reclaimReserved(
     ring: Ring,
     owner: number,
@@ -885,12 +883,7 @@ export class PipeState {
     mode: PipeDirection,
     failed: (ring: Ring, pid: number, mode: PipeDirection) => void,
   ): number | undefined {
-    if (atomicsCompareExchange(ring.pid, 0, owner, RECLAIMING) !== owner) return undefined
-    if (!ring.advance(incarnation)) {
-      atomicsStore(ring.pid, 0, owner)
-      this.signal()
-      return undefined
-    }
+    if (!this.advanceReserved(ring, owner, incarnation)) return undefined
     try {
       pipePause("reclaim.advanced")
       // The advanced incarnation fences every earlier producer and the new one is not
@@ -930,7 +923,7 @@ export class PipeState {
     this.signal()
   }
   private revokeRing(ring: Ring, pid: number, readers: boolean): void {
-    ring.enterCurrent()
+    const { mode: section } = ring.enterCurrent(this.reservationOwner)
     try {
       if (Math.abs(ring.owner) !== pid || ring.references < 0) return
       ring.freezeWriter()
@@ -940,7 +933,7 @@ export class PipeState {
       }
       atomicsExchange(ring.refs, 0, RingRefs.FROZEN)
     } finally {
-      ring.leave()
+      ring.leave(section)
     }
   }
   revoke(pid: number, mode?: PipeDirection): void {
@@ -954,6 +947,65 @@ export class PipeState {
       revokeRings(this.readers, true)
     }
     this.signal()
+  }
+  /** Physical exit can precede or follow PID revocation. A live sibling may still write. */
+  acknowledgeWorkerStopped(deadImageId: number): boolean {
+    if (!deadImageId) return false
+    let cleared = false
+    for (let index = 0; index < this.readers.length; index++) {
+      // Only the relay can recover an unread delivery. Keep its incarnation and cursors.
+      if (this.readers[index]!.clearStoppedOwner(deadImageId, false)) cleared = true
+    }
+    for (let index = 0; index < this.writers.length; index++) {
+      const ring = this.writers[index]!
+      if (!ring.clearStoppedOwner(deadImageId, true)) continue
+      cleared = true
+      this.sweepPendingWriter(ring)
+    }
+    if (cleared) this.signal()
+    return cleared
+  }
+  sweepPendingWriters(): void {
+    for (let index = 0; index < this.writers.length; index++)
+      this.sweepPendingWriter(this.writers[index]!)
+  }
+  private sweepPendingWriter(ring: Ring): void {
+    const epoch = atomicsLoad(ring.epoch, 0)
+    const lo = low(epoch)
+    if (!(lo & EPOCH_NEEDS_SWEEP)) return
+    const owner = ring.owner
+    if (owner <= 0) return
+    // Finish a last release even when another section still prevents the fenced sweep.
+    if (ring.references === RingRefs.NONE && !ring.closed) {
+      const section = ring.enter(incarnationOf(lo), this.reservationOwner)
+      if (section === Section.NONE) return
+      try {
+        ring.freezeWriter()
+      } finally {
+        ring.leave(section)
+      }
+    }
+    if (activeSections(lo, high(epoch)) || incarnationOf(lo) === LAST_INCARNATION) return
+    if (!ring.closed || (ring.references > 0 && !this.registry?.isRevoked(owner))) return
+    this.sweepAbandonedWriter(ring, owner)
+  }
+  private sweepAbandonedWriter(ring: Ring, owner: number): void {
+    const reservation = ring.beginReservation(this.reservationOwner, owner, true)
+    if (reservation === undefined) return
+    try {
+      // A reclaim may have won before the reservation. Never advance its replacement.
+      const lo = low(atomicsLoad(ring.epoch, 0))
+      if (!(lo & EPOCH_NEEDS_SWEEP) || ring.owner !== owner) return
+      if (!this.advanceReserved(ring, owner, incarnationOf(lo))) return
+      try {
+        ring.sweep(true)
+      } finally {
+        atomicsStore(ring.pid, 0, owner)
+      }
+    } finally {
+      ring.releaseReservation(reservation)
+      this.signal()
+    }
   }
   recoverReservations(owner: number): void {
     const writers = ringReduce(
@@ -1089,8 +1141,9 @@ export class PipeEndpoint implements Stream {
     const result = this.ring.write(
       chunks,
       () => this.live,
-      this.state.nextTicket(),
+      this.state.sequence,
       this.incarnation,
+      this.state.reservationOwner,
     )
     if (result > 0) this.state.signal()
     return result
@@ -1112,7 +1165,8 @@ export class PipeEndpoint implements Stream {
   }
 
   private readDelivery(chunks: readonly Uint8Array[]): number {
-    if (!this.ring.enter(this.incarnation)) return -PipeErrno.BADF
+    const section = this.ring.enter(this.incarnation, this.state.reservationOwner)
+    if (section === Section.NONE) return -PipeErrno.BADF
     try {
       if (!this.live) return -PipeErrno.BADF
       const result = this.ring.read(chunks)
@@ -1123,7 +1177,7 @@ export class PipeEndpoint implements Stream {
       }
       return result
     } finally {
-      this.ring.leave()
+      this.ring.leave(section)
     }
   }
 
@@ -1225,11 +1279,7 @@ export class PipeController {
   private stopped = false
   private ownsRelay = false
   private runningRelay = false
-  private readerCursor = 0
-  private pending?: Uint8Array
-  private pendingAt = 0
-  private pendingTicket = 0n
-  private delivery?: { ring: Ring; incarnation: number }
+  private delivery?: PipeDelivery
   private readonly onClosed?: () => void
   private readonly relayYield?: () => Promise<void>
   private readonly reopenable: boolean
@@ -1341,241 +1391,22 @@ export class PipeController {
   recoverReservations(owner: number): void {
     this.state.recoverReservations(owner)
   }
+  acknowledgeWorkerStopped(deadImageId: number): boolean {
+    return this.state.acknowledgeWorkerStopped(deadImageId)
+  }
   /** Bounded supervisor batch. Only an actual empty read posts demand; readiness never
    * reserves bytes. One outstanding delivery keeps a source record's unread tail ahead of
    * later writes. Its canonical consumption cursor decides the guest/reclaimer CAS winner.
    */
   pumpRelay(): void {
-    if (this.stopped || this.state.disposed || !this.state.relayReady()) return
+    if (this.stopped || this.state.disposed) return
+    // Registry revocation wakes the supervisor even while the pipe is still direct.
+    this.state.sweepPendingWriters()
+    if (!this.state.relayReady()) return
     this.claimRelay()
-    // A writer returned after `endDelivery`, and may already have written and closed again:
-    // restart the held readers before delivering to them.
-    if (this.reopenable && !this.deliveryEnded())
-      ringForEach(this.state.readers, (ring) => this.restartDelivery(ring))
-    for (let step = 0; step < 64; step++) {
-      if (this.delivery && !this.recoverDelivery(this.delivery)) break
-      const destination = this.selectDelivery()
-      if (!destination) break
-      try {
-        if (!this.deliver(destination)) break
-      } finally {
-        destination.ring.leave()
-      }
-    }
-    if (this.deliveryEnded()) ringForEach(this.state.readers, (ring) => this.endDelivery(ring))
+    this.delivery ??= new PipeDelivery(this.state, this.reopenable)
+    this.delivery.pump()
   }
-  /** Every writer has closed and the relay holds nothing more to deliver. */
-  private deliveryEnded(): boolean {
-    return !this.pending && this.state.eof() && this.state.relayTotal() === 0
-  }
-  private recoverDelivery(delivery: { ring: Ring; incarnation: number }): boolean {
-    const ring = delivery.ring
-    if (!ring.enter(delivery.incarnation)) {
-      this.delivery = undefined
-      return true
-    }
-    try {
-      return this.recoverEntered(ring)
-    } finally {
-      ring.leave()
-    }
-  }
-  /** A delivery ring is done: the relay, its only producer, returns every page it holds. */
-  private retire(ring: Ring): boolean {
-    this.delivery = undefined
-    if (ring.sweep(true)) this.state.signal()
-    return true
-  }
-  private recoverEntered(ring: Ring): boolean {
-    if (!ring.available) return this.retire(ring)
-    const alive = this.state.readerAlive(ring)
-    const otherDemand = ringSome(
-      this.state.readers,
-      (candidate) =>
-        candidate !== ring &&
-        this.state.readerAlive(candidate) &&
-        atomicsLoad(candidate.demand, 0) > NO_DEMAND,
-    )
-    if (alive && !otherDemand) return false
-    pipePause("relay.recover")
-    if (!alive) {
-      ring.freezeWriter()
-      ring.freezeReader()
-    }
-    const head = ring.head()
-    if (!head) return this.retire(ring)
-    pipePause("relay.head")
-    const count = this.handoff(() => this.reclaimHead(ring, head))
-    // The owner won the race to this record. Retire a drained ring; otherwise keep it as the
-    // outstanding delivery, so no later delivery overtakes the bytes it still holds.
-    if (count <= 0) return ring.available ? false : this.retire(ring)
-    if (!ring.available) this.retire(ring)
-    this.state.signal()
-    return true
-  }
-  /** Take a delivery ring's head record back, ahead of any staged bytes. */
-  private reclaimHead(ring: Ring, head: NonNullable<ReturnType<Ring["head"]>>): number {
-    const copy = new Uint8ArrayConstructor(Math.min(head.remaining, 65536))
-    const count = ring.read([copy], true)
-    if (count <= 0) return count
-    const tail = this.pending
-      ? typedArraySubarray(this.pending, this.pendingAt)
-      : new Uint8ArrayConstructor()
-    const recovered = new Uint8ArrayConstructor(count + typedArrayLength(tail))
-    typedArraySet(recovered, typedArraySubarray(copy, 0, count))
-    typedArraySet(recovered, tail, count)
-    this.pending = recovered
-    this.pendingAt = 0
-    this.pendingTicket = head.ticket
-    atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(recovered))
-    return count
-  }
-  /** Run one move of bytes between the places `relayAvailable` sums as a handoff. Readers whose
-   * scans overlap it wait on the generation word until it ends. */
-  private handoff(move: () => number): number {
-    atomicsAdd(this.state.handoff, 0, 1)
-    try {
-      return move()
-    } finally {
-      atomicsAdd(this.state.handoff, 0, 1)
-      atomicsNotify(this.state.handoff, 0)
-    }
-  }
-  private selectDelivery(): { ring: Ring; incarnation: number; budget: number } | undefined {
-    for (let visited = 0; visited < this.state.readers.length; visited++) {
-      const index = (this.readerCursor + visited) % this.state.readers.length
-      const ring = this.state.readers[index]!
-      const incarnation = ring.incarnation
-      if (!ring.enter(incarnation)) continue
-      let budget: number
-      try {
-        budget = this.claimDemand(ring)
-      } catch (error) {
-        ring.leave()
-        throw error
-      }
-      if (!budget) {
-        ring.leave()
-        continue
-      }
-      this.readerCursor = (index + 1) % this.state.readers.length
-      return { ring, incarnation, budget }
-    }
-    return undefined
-  }
-  private claimDemand(ring: Ring): number {
-    const demand = atomicsLoad(ring.demand, 0)
-    if (
-      !this.state.readerAlive(ring) ||
-      ring.closed ||
-      ring.available ||
-      demand <= 0 ||
-      demand & INFLIGHT
-    )
-      return 0
-    return atomicsCompareExchange(ring.demand, 0, demand, demand | INFLIGHT) === demand ? demand : 0
-  }
-  private stageDelivery(budget: number): boolean {
-    if (this.pending) return true
-    const source = this.state.source(true)
-    if (!source) return false
-    const count = this.handoff(() => this.stage(source, budget))
-    if (count <= 0) return false
-    this.state.signal()
-    return true
-  }
-  private stage(source: NonNullable<ReturnType<PipeState["source"]>>, budget: number): number {
-    const chunk = new Uint8ArrayConstructor(Math.min(source.record.remaining, budget, 65536))
-    const count = this.state.consume(source, [chunk], true)
-    if (count <= 0) return count
-    pipePause("relay.staged")
-    this.pending = typedArraySubarray(chunk, 0, count)
-    this.pendingAt = 0
-    this.pendingTicket = source.record.ticket
-    atomicsStore(this.state.control, PipeControl.STAGED, count)
-    return count
-  }
-  private deliver(destination: { ring: Ring; incarnation: number; budget: number }): boolean {
-    const ring = destination.ring
-    if (!this.stageDelivery(destination.budget)) {
-      atomicsStore(ring.demand, 0, destination.budget)
-      return false
-    }
-    const pending = this.pending!
-    const piece = typedArraySubarray(
-      pending,
-      this.pendingAt,
-      this.pendingAt + Math.min(destination.budget, 65536),
-    )
-    pipePause("relay.deliver")
-    const delivered = this.handoff(() => this.publish(destination, pending, piece))
-    if (delivered <= 0) return delivered !== -PipeErrno.AGAIN
-    if (this.pendingAt === typedArrayLength(pending)) this.pending = undefined
-    this.delivery = { ring, incarnation: destination.incarnation }
-    this.state.signal()
-    return true
-  }
-  /** Publish a staged piece to a delivery ring, then uncount what it accepted. */
-  private publish(
-    destination: { ring: Ring; incarnation: number; budget: number },
-    pending: Uint8Array,
-    piece: Uint8Array,
-  ): number {
-    const ring = destination.ring
-    const delivered = ring.write(
-      [piece],
-      () => this.state.readerAlive(ring),
-      this.pendingTicket,
-      destination.incarnation,
-      false,
-    )
-    // The outer section also fences demand and delivery bookkeeping after Ring.write leaves.
-    // AGAIN means no shared page was free: keep the reader's demand and wait for a release.
-    atomicsStore(ring.demand, 0, delivered === -PipeErrno.AGAIN ? destination.budget : NO_DEMAND)
-    if (delivered <= 0) return delivered
-    this.pendingAt += delivered
-    atomicsStore(this.state.control, PipeControl.STAGED, typedArrayLength(pending) - this.pendingAt)
-    return delivered
-  }
-  private endDelivery(ring: Ring): void {
-    ring.enterCurrent()
-    try {
-      if (ring.owner <= 0 || ring.closed) return
-      ring.freezeWriter()
-      this.state.signal()
-    } finally {
-      ring.leave()
-    }
-  }
-  /**
-   * Undo `endDelivery` on a reopenable pipe's held reader once a writer is back. It clears STOP
-   * only by one CAS from the exact stopped-and-empty state: no unread delivery, no claimed
-   * demand, and the reader still holding references. Anything else is refused, and the next
-   * pump tries again. A reader sees the earlier EOF or the new bytes, never EOF after them.
-   */
-  private restartDelivery(ring: Ring): void {
-    if (!ring.enter(ring.incarnation)) return
-    try {
-      const published = ring.load(0)
-      const consumed = ring.load(1)
-      if (
-        !stopped(published) ||
-        stopped(consumed) ||
-        low(published) !== low(consumed) ||
-        recordCounter(published) !== recordCounter(consumed) ||
-        atomicsLoad(ring.demand, 0) & INFLIGHT ||
-        !this.state.readerAlive(ring)
-      )
-        return
-      if (!ring.restartWriter(published)) return
-      // A last close racing the restart freezes again here, so its STOP stands.
-      if (!this.state.readerAlive(ring)) ring.freezeWriter()
-      this.state.signal()
-    } finally {
-      ring.leave()
-    }
-  }
-
   private claimRelay(): void {
     if (this.ownsRelay) return
     if (
@@ -1620,7 +1451,6 @@ export class PipeController {
   dispose(): void {
     if (this.stopped) return
     this.stopped = true
-    this.pending = undefined
     this.delivery = undefined
     atomicsStore(this.state.control, PipeControl.STAGED, NO_STAGED)
     atomicsStore(this.state.control, PipeControl.DISPOSED, PipeFlag.SET)

@@ -1,3 +1,4 @@
+import { EPOCH_WRITING, RING_EPOCH_AT } from "../proc/pipe/ring.js"
 import { expect, test } from "bun:test"
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
@@ -146,7 +147,7 @@ for (const terminate of [false, true]) {
     const gate = new Int32Array(new SharedArrayBuffer(4))
     const handle = writer.handle()
     const offset = pipeRingOffset(handle)
-    const epoch = new Int32Array(handle.buffer, offset + 36, 1)
+    const epoch = new BigInt64Array(handle.buffer, offset + RING_EPOCH_AT, 1)
     const owner = new Int32Array(handle.buffer, offset, 1)
     const refs = new Int32Array(handle.buffer, offset + 4, 1)
     const child = worker()
@@ -154,7 +155,7 @@ for (const terminate of [false, true]) {
       const paused = message(child)
       child.postMessage({ handle: structuredClone(handle), gate, operation: "pause" })
       expect(await paused).toBe("paused")
-      expect(Atomics.load(epoch, 0)).toBe(1)
+      expect(Atomics.load(epoch, 0)).toBe(BigInt(EPOCH_WRITING | 1))
       pipe.revoke(2)
       expect(() => pipe.retain(4, "write")).toThrow("busy")
       expect(Atomics.load(owner, 0)).toBe(2)
@@ -166,7 +167,7 @@ for (const terminate of [false, true]) {
         Atomics.notify(gate, 0)
         expect(await done).toBe(-PipeErrno.BADF)
       }
-      expect(Atomics.load(epoch, 0)).toBe(terminate ? 1 : 0)
+      expect(Atomics.load(epoch, 0)).toBe(terminate ? BigInt(EPOCH_WRITING | 1) : 0n)
       other?.close()
       for (let pid = 4; pid < 24; pid++) {
         const next = pipe.retain(pid, "write")
@@ -176,7 +177,7 @@ for (const terminate of [false, true]) {
         expect(output[0]).toBe(123)
         next.close()
       }
-      expect(Atomics.load(epoch, 0)).toBe(terminate ? 1 : 20 * 256)
+      expect(Atomics.load(epoch, 0)).toBe(terminate ? BigInt(EPOCH_WRITING | 1) : 20n * 256n)
     } finally {
       if (!terminate) {
         Atomics.store(gate, 0, 1)

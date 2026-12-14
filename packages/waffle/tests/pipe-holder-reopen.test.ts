@@ -232,8 +232,8 @@ test("a home slot at its last incarnation refuses the next reopen with ENFILE", 
   const slot = writer.handle().slot
   writer.close()
   const offset = pipeRingOffset({ ...writer.handle(), mode: PipeDirection.WRITE, slot })
-  const epoch = new Int32Array(fifo.pipe.sharedHandle().buffer, offset + RING_EPOCH_AT, 1)
-  Atomics.store(epoch, 0, LAST_INCARNATION << INCARNATION_SHIFT)
+  const epoch = new BigInt64Array(fifo.pipe.sharedHandle().buffer, offset + RING_EPOCH_AT, 1)
+  Atomics.store(epoch, 0, BigInt(LAST_INCARNATION << INCARNATION_SHIFT))
   const error = await reopen(fifo, PipeDirection.WRITE).catch((caught: unknown) => caught)
   expect(error).toMatchObject({ errno: ENFILE })
   reader.close()
