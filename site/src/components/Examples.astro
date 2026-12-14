@@ -1,22 +1,14 @@
 ---
 import { Code } from "astro:components"
 import { codeTheme } from "../data/theme"
-import type { Example } from "../data/examples"
+import { embedding, native } from "../data/examples"
 import Copy from "./Copy.astro"
 
-interface Props {
-  title: string
-  examples: readonly Example[]
-}
-const { title, examples } = Astro.props
+const examples = embedding.concat(native)
 ---
 
 <div class="code-shell">
-  <h3>{title}</h3>
-  <p class="muted">
-    <slot />
-  </p>
-  <div class="code-tabs" role="tablist" aria-label={title} hidden>
+  <div class="code-tabs" role="tablist" aria-label="Embed and build examples" hidden>
     <span class="code-tabs__ind" aria-hidden="true"></span>
     {examples.map(({ id, label }, index) => (
       <button

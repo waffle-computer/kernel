@@ -1,23 +1,31 @@
-// Gzip bytes at the source revision below. The Vite total includes every output,
-// even lazy chunks. The other rows are separate builds and overlap.
+// Gzip response bodies for the Vite filesystem app. Bun's separate component
+// builds overlap each other and use a different bundler.
+const core = 34511
 export const measurement = {
-  revision: "1b6e7970dca136f00bb14b9014547d52762d479a",
+  revision: "7f02ca0198bd6dc68ea3ab624a4de8b82f6f121f",
   date: "2026-12-14",
   bun: "1.4.4",
   vite: "8.3.4",
-  filesystemApp: 1416966,
+  core,
+  initial: 313137,
+  wafflify: 428312,
   components: [
-    ["WASI core alone", 34511],
-    ["VFS guest adapter", 24670],
-    ["OPFS I/O worker", 7764],
+    ["WASI core", core],
     ["Filesystem worker", 209465],
+    ["Entry to first spawn", 261879],
+    ["Translated network", 39314],
+    ["Display owner", 9086],
+    ["Display service before replay", 12467],
+    ["Preview service worker", 1541],
+    ["OPFS I/O worker", 7764],
+    ["VFS guest adapter", 24670],
     ["Persistent VFS build", 273369],
     ["Process service alone", 157580],
-    ["Entry to first spawn", 261948],
-    ["Entry to first thread", 266289],
-    ["Preview worker", 1541],
-    ["Network (translated)", 39314],
-    ["Display before replay", 12467],
+    ["Entry to first thread", 266220],
     ["Display with WebGPU", 50294],
   ],
 } as const
+
+export function kilobytes(bytes: number): string {
+  return `${Number((bytes / 1000).toFixed(bytes < 100000 ? 1 : 0))} KB`
+}

@@ -20,24 +20,38 @@ export const footer = {
   "Font licenses": "/assets/FONTS-LICENSE.txt",
 } as const
 
-export const columns = ["Kernel", "User space", "Execution", "Shared state", "Trade-off"] as const
+export const columns = [
+  "Kernel",
+  "User space",
+  "Execution",
+  "Shared state",
+  "Footprint / model",
+] as const
 type Comparison = readonly [string, string, string, string, string, string]
 export const approaches: readonly Comparison[] = [
   [
-    "Whole machine",
+    "Whole-machine emulators (v86, QEMU)",
     "Guest OS",
     "Guest binaries",
-    "Emulate the machine",
+    "Emulated CPU and devices",
     "Inside the VM",
-    "Boot a disk image",
+    "Emulator and guest image",
   ],
   [
-    "Linux in Wasm",
+    "Linux in Wasm + CPU emulator (unkernel)",
     "Linux as Wasm",
-    "Guest binaries",
-    "Emulate the user CPU",
+    "ARM64 binaries",
+    "Emulated user CPU",
     "Linux processes",
-    "Translate instructions",
+    "Kernel, emulator and Linux files",
+  ],
+  [
+    "Linux in Wasm + Wasm userland (WasmLinux)",
+    "Linux as Wasm",
+    "Wasm programs",
+    "Host Wasm engine",
+    "Linux processes",
+    "Kernel and recompiled userland",
   ],
   [
     "Per-tool WASI shims",
@@ -45,7 +59,7 @@ export const approaches: readonly Comparison[] = [
     "Wasm modules",
     "Host Wasm engine",
     "Up to each shim",
-    "Integrate each tool",
+    "Shim and module per tool",
   ],
   [
     "Waffle",
@@ -53,38 +67,40 @@ export const approaches: readonly Comparison[] = [
     "Wasm processes",
     "Host Wasm engine",
     "One runtime per page",
-    "Compile for Wasm",
+    "Core plus services and programs on demand",
   ],
 ]
 
 export const systems = [
   {
-    diagram: "fork",
+    diagram: "A",
     title: "Processes and terminals",
-    text: "Wafflify lets prepared single-threaded programs resume on both sides of fork(). The kernel also runs pthreads and delivers signals to PTY foreground jobs.",
-    label: "fork() · pthreads · termios",
+    text: "Wafflify saves the continuation at fork() so a prepared single-threaded program resumes in both parent and child. Waffle also runs pthreads and delivers signals to foreground jobs on PTYs.",
+    label: "fork() · signals · PTYs",
     href: `${DOCS}/processes.md`,
   },
   {
-    diagram: "storage",
+    diagram: "B",
     title: "Files and shared memory",
-    text: "Web Locks give one tab a lease on an OPFS volume. Guests use flock and fcntl for files, memfd_create and MAP_SHARED for shared data.",
-    label: "OPFS · VFS · 68 KiB lanes",
+    text: "The kernel serves memory and OPFS volumes over 68 KiB shared buffers. Web Locks give one tab an exclusive OPFS lease. Guests lock files with flock or fcntl and share data with memfd_create and MAP_SHARED.",
+    label: "VFS · OPFS · locks",
     href: `${DOCS}/vfs.md`,
   },
   {
-    diagram: "socket",
-    title: "Sockets and networking",
-    text: "AF_UNIX sockets pass descriptors with SCM_RIGHTS. The Rust stack handles TCP, UDP and DNS forwarding. Add @waffle-os/relay for outbound connections.",
-    label: "AF_UNIX · TCP · UDP",
-    href: `${DOCS}/network.md`,
+    diagram: "C",
+    title: "Pipes and Unix sockets",
+    text: "Each pipe uses a 64 KiB shared-memory ring. Writers wait when it fills. AF_UNIX streams pass file descriptors with SCM_RIGHTS and report peer credentials through SO_PEERCRED.",
+    label: "Pipes · AF_UNIX",
+    href: `${DOCS}/unix-sockets.md`,
   },
   {
-    diagram: "display",
-    title: "Display and graphics",
-    text: "WebGL2 presents shared pixels. The WebGPU bridge replays guest commands. The static Wayland C SDK builds clients for a compositor supplied by the OS.",
-    label: "SHM · WebGL2 · WebGPU",
-    href: `${DOCS}/guides/display-and-gpu.md`,
+    diagram: "D",
+    title: "Network and display",
+    text: "Previews reach guest servers through a service worker. The translated Rust stack loads on demand for TCP, UDP and DNS. Add @waffle-os/relay for outbound connections.",
+    label: "TCP · WebGL2 · WebGPU",
+    href: `${DOCS}/network.md`,
+    display:
+      "WebGL2 presents pixels and WebGPU replays commands. The static Wayland C SDK builds clients for an OS compositor.",
   },
 ] as const
 
