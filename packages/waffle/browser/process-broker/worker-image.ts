@@ -351,8 +351,8 @@ export class WorkerImage {
       if (outcome && readOutcome(outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker publication")
       const ports: Transferable[] = [published.filesystem.port]
-      if (published.continuation?.restore)
-        ports.push(published.continuation.restore.snapshot.memory)
+      const snapshot = published.continuation?.restore?.snapshot
+      if (snapshot?.memory) ports.push(snapshot.memory)
       if (published.notifications) ports.push(published.notifications.port)
       if (published.network) ports.push(published.network.port)
       if (published.socketLane) ports.push(published.socketLane.port)

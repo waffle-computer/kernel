@@ -141,9 +141,16 @@ export interface OwnerForkReservation {
   readonly childTtyHolds: Map<number, number>
 }
 
+export const ContinuationKind = {
+  PRIVATE: "private",
+  THREADED: "threaded",
+  PRE_EXEC: "pre-exec",
+} as const
+
 /** One registered process image: a guest Worker image, or a page-hosted command root. */
 export interface OwnerImage {
-  readonly continuation?: true
+  readonly continuation?: (typeof ContinuationKind)[keyof typeof ContinuationKind]
+  readonly startArg?: number
   readonly key: number
   readonly root: OwnerRoot
   readonly handle: DirectoryHandle

@@ -119,8 +119,10 @@ and `fork_exit`. Build with `_WAFFLE_FORK_PROFILE`, `-mllvm -wasm-enable-sjlj`,
 `-lsetjmp` and `waffle-fork.o` alongside `waffle-process.o`. Keep these imports out
 of continuation builds.
 
-Continuation fork requires a prepared single-threaded Preview 1 command
-with private memory. Threaded commands, memory groups and graphics launches
-are excluded. Even a threaded command that has yet to start its first
-pthread cannot fork. Use `posix_spawn` for a new executable without copying
-the calling image.
+For a pthread command, use the threads sysroot with `-pthread`, import shared
+memory and link `waffle-continuation-fork.o` with `waffle-process.o`. Prepare
+the final module with Wafflify. The launcher checks both entry points and
+the shared-memory initializer. Only the caller resumes in the child.
+Follow the [pre-exec restrictions](../host-abi.md#continuation-fork).
+Use `posix_spawn` to start another executable without copying the calling image.
+Memory groups and graphics launches cannot fork.

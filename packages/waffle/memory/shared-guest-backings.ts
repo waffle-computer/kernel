@@ -172,6 +172,29 @@ export class SharedGuestBackings {
     return Object.freeze({
       id: record.id,
       owner: record.owner,
+      copyFrom: (
+        source: WebAssembly.Memory,
+        guard: import("./declarations.js").InitializerGuard,
+      ) => {
+        this.assertSharedGuestAdmission(record)
+        const target = record.memory!
+        if (
+          record.mappers.size ||
+          target === source ||
+          record.aliases.size !== 1 ||
+          record.aliases.values().next().value?.phase !== AliasPhase.Reserved
+        )
+          throw new Error("fork: destination backing is not hidden")
+        const bytes = new Uint8Array(source.buffer)
+        const delta = bytes.byteLength - target.buffer.byteLength
+        if (delta < 0) throw new Error("fork: invalid source extent")
+        if (delta) target.grow(delta / PAGE_BYTES)
+        const buffer = target.buffer
+        this.trackSharedGuestBuffer(record, buffer)
+        new Uint8Array(buffer).set(bytes)
+        if (Atomics.load(new Int32Array(buffer, guard.address, 1), 0) !== guard.complete)
+          throw new Error("fork: incomplete shared initializer")
+      },
       alias: (tid: number) => this.sharedGuestAlias(record, tid),
       mapper: (name: string) => this.sharedGuestMapper(record, name),
       seal: () => sealSharedGuest(record),

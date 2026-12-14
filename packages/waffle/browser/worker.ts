@@ -1504,7 +1504,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       ): Promise<void> => {
         if (req.threadEntry) {
           finish(
-            runThreadEntry({
+            await runThreadEntry({
+              continuation,
               wasi: guestWasi,
               instance,
               entry: req.threadEntry,
@@ -1537,7 +1538,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       workerWrites?.checkpoint()
       const instance = await instantiateGuestModule(
         req.module,
-        continuation?.imports(activeWasi.state.rootedSnapshot) ?? instanceImports,
+        continuation?.imports(activeWasi.state.rootedSnapshot, instanceImports) ?? instanceImports,
         executor,
         bindingsContext,
         groupMember.memory,

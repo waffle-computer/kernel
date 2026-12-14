@@ -27,6 +27,7 @@ import { OWNER_MAX_REQUEST_ID, type OwnerRequestArea } from "../lane.js"
 import type { OwnerRequestBody } from "../request-codec.js"
 import { ResourceKind } from "../resource-kind.js"
 import {
+  ContinuationKind,
   buildOwnerLaunchTransport,
   checkedRequest,
   checkLiveParent,
@@ -43,9 +44,9 @@ import {
   type PreparedSpawn,
   type PreparedStage,
 } from "../spawn.js"
-import { forkCallerInterrupted } from "../signals.js"
+import { forkCallerInterrupted, captureForkSignalSnapshot } from "../signals.js"
 import { isLogicalProcessStopped } from "../stop.js"
-import { ThreadImagePhase } from "../threads.js"
+import { ThreadImagePhase, type ThreadImage } from "../threads.js"
 
 export { RestoreTransport } from "./transport.js"
 
@@ -57,6 +58,10 @@ function armDeadline(expire: () => void): () => void {
 }
 
 export interface Reservation {
+  readonly threaded?: {
+    readonly task: number
+    readonly entry?: { readonly tid: number; readonly startArg: number }
+  }
   readonly parentPid: number
   readonly rootPid: number
   readonly root: number
@@ -70,6 +75,7 @@ export interface Reservation {
 
 /** The page supplies only the fresh image channels. Identity and credentials stay with the owner. */
 export interface RestoreImage extends OwnerRequestArea {
+  readonly copyControl?: SharedArrayBuffer
   readonly key: number
   readonly parkLane: SharedArrayBuffer
   readonly kickPort?: MessagePort
@@ -77,6 +83,10 @@ export interface RestoreImage extends OwnerRequestArea {
 }
 
 interface RestoreTicket {
+  readonly shared?: {
+    admitted: Promise<void>
+    copy(): Promise<void>
+  }
   prepare(
     transport: OwnerLaunchTransport,
     request: SpawnRequest,
@@ -105,6 +115,7 @@ interface ContinuationHost {
   readonly page: ContinuationPage
   readonly kernel: LaneKernel
   prepareMain(root: OwnerRoot, message: MainRegistration): () => void
+  discard(key: number, id: number): void
   refuse(image: RestoreImage): void
   failedCleanup(parent: OwnerImage, attempt: Reservation, error: AggregateError): void
   fault(error: unknown): void
@@ -133,14 +144,28 @@ function liveParent(parent: OwnerImage): boolean {
 }
 
 function eligible(parent: OwnerImage, row: ReturnType<typeof directoryState>): boolean {
-  if (!parent.park || parent.hostCommand) return false
+  if (!parent.park || parent.hostCommand || parent.continuation === ContinuationKind.PRE_EXEC)
+    return false
   const threads = parent.root.threads
   const main = threads?.mainImage(row.pid)
-  if (!threads || !main || main.key !== parent.key || main.retired) return false
+  if (!threads || !main || main.key !== parent.holder || main.retired) return false
   if (main.epoch !== parent.generation || main.phase !== ThreadImagePhase.GRANTED) return false
   if (row.processKind !== "process" || row.processIdentity.pid !== row.pid) return false
   if (!epochAdmits(row.signals.arbiter, row.imageAdmission, parent.generation)) return false
-  return !threads.hasSiblings(parent.key) && !directoryHasProcessSibling(parent.handle, row.pid)
+  if (directoryHasProcessSibling(parent.handle, row.pid)) return false
+  if (parent.continuation === ContinuationKind.THREADED) return true
+  return main.key === parent.key && !threads.hasSiblings(parent.key)
+}
+
+function threadedCaller(parent: OwnerImage): Reservation["threaded"] {
+  if (parent.continuation !== ContinuationKind.THREADED) return
+  const threads = parent.root.threads!
+  const caller = threads.image(parent.key)
+  if (!caller?.copy) throw new ProcessError(EAGAIN, "fork: caller has no writer lane")
+  const task = threads.publicTaskId(parent, caller.tid)
+  if (parent.key === parent.holder) return { task }
+  if (parent.startArg === undefined) throw new ProcessError(EAGAIN, "fork: missing thread entry")
+  return { task, entry: { tid: caller.tid, startArg: parent.startArg } }
 }
 
 function admittedBody(body: OwnerRequestBody, job: number): OwnerRequestBody {
@@ -190,17 +215,24 @@ class Attempt {
   private cancelDeadline?: () => void
   private abandoned = false
   private result = -EAGAIN
+  private readonly cancel = new AbortController()
+  private sent = false
+  private signals?: ReturnType<typeof captureForkSignalSnapshot>
+  private publishReply?: (pid: number) => void
+  private copying?: Promise<PreparedStage>
 
   constructor(
     readonly parent: OwnerImage,
     readonly id: number,
     rootPid: number,
+    threaded: Reservation["threaded"],
     private readonly child: DirectoryStampUnit,
     private readonly prepared: PreparedSpawn,
     private readonly host: ContinuationHost,
     private readonly remove: () => void,
   ) {
     this.reservation = {
+      ...(threaded ? { threaded } : {}),
       parentPid: parent.handle.pid,
       rootPid,
       root: parent.root.key,
@@ -221,12 +253,27 @@ class Attempt {
   }
 
   private async stage(): Promise<void> {
-    const { parent, prepared, host, child } = this
+    const { parent, prepared, host } = this
     this.ticket = host.page.begin(this.reservation, (error) => this.abort(error))
     if (this.phase !== Phase.STAGING) return
-    const stage: PreparedStage = {}
-    await runStagePhase(parent, prepared, undefined, true, host, stage, { dropCloexec: false })
+    if (this.reservation.threaded) {
+      if (!this.ticket.shared) throw new Error("fork: missing shared admission")
+      await this.ticket.shared.admitted
+    } else {
+      const stage: PreparedStage = {}
+      await runStagePhase(parent, prepared, undefined, true, host, stage, { dropCloexec: false })
+      await this.attach(stage, Phase.STAGING)
+    }
     if (this.phase !== Phase.STAGING) return
+    if (!liveParent(parent)) return void this.retire()
+    this.phase = Phase.CAPTURE
+    this.reply!.resolve(0)
+    this.reply = undefined
+  }
+
+  private async attach(stage: PreparedStage, phase: Phase): Promise<void> {
+    const { parent, prepared, host, child } = this
+    if (this.phase !== phase) return
     if (!liveParent(parent)) return void this.retire()
     const { bindings, resources } = materializeStagedBindings(parent, prepared, stage)
     const { effectiveCwd, publishedRequest } = resolveStagedCwd(prepared, stage.staged, true)
@@ -238,21 +285,43 @@ class Attempt {
       bindings,
       resources,
     )
-    this.attaching = this.ticket.prepare(transport, publishedRequest, parent)
+    this.attaching = this.ticket!.prepare(transport, publishedRequest, parent)
+    this.sent = true
     const registration = await this.attaching
     this.attaching = undefined
-    if (this.phase !== Phase.STAGING) return host.refuse(registration)
+    if (this.phase !== phase) return host.refuse(registration)
     this.registration = registration
     if (!liveParent(parent)) return void this.retire()
-    if (this.ticket.failed())
-      throw this.ticket.failure?.() ?? new Error("fork: child preparation failed")
-    this.phase = Phase.CAPTURE
-    this.reply!.resolve(0)
-    this.reply = undefined
+    if (this.ticket!.failed())
+      throw this.ticket!.failure?.() ?? new Error("fork: child preparation failed")
   }
 
-  finish(errno: number): Reply | Promise<Reply> {
+  private async copy(signal: AbortSignal): Promise<PreparedStage> {
+    const stage: PreparedStage = {}
+    await runStagePhase(this.parent, this.prepared, undefined, true, this.host, stage, {
+      forkSnapshot: true,
+    })
+    signal.throwIfAborted()
+    this.signals = captureForkSignalSnapshot(this.parent)
+    await this.ticket!.shared!.copy()
+    return stage
+  }
+
+  private async seal(expire: () => void): Promise<void> {
+    this.copying = this.parent.root.threads!.withCopyFence(
+      this.parent,
+      this.id,
+      this.cancel.signal,
+      (signal) => this.copy(signal),
+    )
+    const stage = await this.copying
+    await this.attach(stage, Phase.RESTORING)
+    if (this.phase === Phase.RESTORING) this.ticket!.restore(() => this.ready(), expire)
+  }
+
+  finish(errno: number, publishReply: (pid: number) => void): Reply | Promise<Reply> {
     if (this.reply) return -EAGAIN
+    this.publishReply = publishReply
     this.reply = Promise.withResolvers<Reply>()
     if (this.phase === Phase.CAPTURE) {
       if (errno) this.abort(new ProcessError(errno, "fork: snapshot transfer failed"))
@@ -270,7 +339,8 @@ class Attempt {
         if (this.phase === Phase.RESTORING) this.abort(new Error("fork: restore deadline expired"))
       }
       this.cancelDeadline = schedule(expire)
-      this.ticket!.restore(() => this.ready(), expire)
+      if (this.reservation.threaded) void this.seal(expire).catch((error) => this.abort(error))
+      else this.ticket!.restore(() => this.ready(), expire)
     } catch (error) {
       this.abort(error)
     }
@@ -302,6 +372,7 @@ class Attempt {
     const { parent, child, prepared } = this
     const { parkLane } = registration
     if (
+      Boolean(this.reservation.threaded) !== Boolean(registration.copyControl) ||
       parkLane.byteLength < PARK_LANE_BYTES ||
       Atomics.load(new Int32Array(parkLane), ParkLaneWord.PERMIT) !== PermitState.PENDING
     )
@@ -329,7 +400,11 @@ class Attempt {
     let install: () => void
     try {
       const row = checkSource(parent)
-      if (!eligible(parent, row)) throw new Error("fork: parent no longer eligible")
+      if (
+        !eligible(parent, row) ||
+        threadedCaller(parent)?.task !== this.reservation.threaded?.task
+      )
+        throw new Error("fork: parent no longer eligible")
       install = this.prepareRegistration(this.registration!)
       publishReservedDirectoryRow(
         parent.handle,
@@ -337,6 +412,7 @@ class Attempt {
         child.pid,
         {
           kind: RowPublishKind.RESTORE,
+          signals: this.signals,
           failed: () => ticket.failed(),
           beforeObservation: ticket.beforeObservation,
         },
@@ -350,8 +426,9 @@ class Attempt {
       return this.abort(ticket.failure?.() ?? error)
     }
     // LIVE is irreversible. End the attempt before registration can grant the permit.
-    this.close(child.pid)
+    this.close(undefined)
     try {
+      this.publishReply!(child.pid)
       parent.root.ttys.onSpawnProcess(parent.handle.pid, child.pid, false)
       install()
       ticket.adopt(child)
@@ -379,6 +456,7 @@ class Attempt {
     )
       return
     this.phase = Phase.RELEASING
+    this.cancel.abort(reason)
     this.disarm()
     if (this.registration) this.host.refuse(this.registration)
     this.result = refusal(reason)
@@ -389,6 +467,7 @@ class Attempt {
     const errors: unknown[] = []
     // A synchronous refusal from begin may still be returning the ticket to cancel.
     if (!this.ticket) await Promise.resolve()
+    if (!this.sent) this.host.discard(this.parent.key, this.id)
     // A failed page fence is debt too. Still join the kernel turn, including an in-flight clone.
     try {
       await this.ticket?.rollback(reason)
@@ -396,6 +475,7 @@ class Attempt {
       errors.push(error)
     }
     // The page fence must unblock prepare. Drop even a late image before freeing its identity.
+    if (this.copying) await Promise.allSettled([this.copying])
     if (this.attaching) await Promise.allSettled([this.attaching])
     this.attaching = undefined
     try {
@@ -432,15 +512,22 @@ class Attempt {
 }
 
 export class OwnerContinuations {
-  private readonly attempts = new Map<OwnerImage, Attempt>()
+  // The main membership is unique to this root, process incarnation and epoch.
+  private readonly attempts = new Map<ThreadImage, Attempt>()
 
   constructor(private readonly host: ContinuationHost) {}
 
   pending(parent: OwnerImage): boolean {
-    return this.attempts.has(parent)
+    const main = parent.root.threads?.mainImage(parent.handle.pid)
+    return main !== undefined && this.attempts.has(main)
   }
 
-  reserve(parent: OwnerImage, id: number, body: OwnerRequestBody): Reply | Promise<Reply> {
+  reserve(
+    parent: OwnerImage,
+    id: number,
+    body: OwnerRequestBody,
+    claimed: () => void,
+  ): Reply | Promise<Reply> {
     if (
       id >= OWNER_MAX_REQUEST_ID ||
       parent.forkReservation ||
@@ -450,7 +537,9 @@ export class OwnerContinuations {
       return -EAGAIN
     const row = checkSource(parent)
     if (!eligible(parent, row)) return -ENOSYS
-    if (forkCallerInterrupted(parent, row)) return -EINTR
+    const main = parent.root.threads!.mainImage(row.pid)!
+    const threaded = threadedCaller(parent)
+    if (forkCallerInterrupted(parent, row, Boolean(threaded))) return threaded ? -EAGAIN : -EINTR
     const request = admittedBody(body, row.job)
     let child: DirectoryStampUnit | undefined
     try {
@@ -464,11 +553,20 @@ export class OwnerContinuations {
         request.cwd,
         parent.cgroup,
         request,
+        { deferValidation: Boolean(threaded) },
       )
-      const attempt = new Attempt(parent, id, row.rootPid, child, prepared, this.host, () =>
-        this.attempts.delete(parent),
+      const attempt = new Attempt(
+        parent,
+        id,
+        row.rootPid,
+        threaded,
+        child,
+        prepared,
+        this.host,
+        () => this.attempts.delete(main),
       )
-      this.attempts.set(parent, attempt)
+      this.attempts.set(main, attempt)
+      claimed()
       return attempt.start()
     } catch (error) {
       if (child) abortDirectoryFork(child)
@@ -476,22 +574,30 @@ export class OwnerContinuations {
     }
   }
 
-  finish(parent: OwnerImage, id: number, errno: number): Reply | Promise<Reply> {
-    const attempt = this.attempts.get(parent)
-    if (attempt?.id !== id) return -EAGAIN
-    return attempt.finish(errno)
+  finish(
+    parent: OwnerImage,
+    id: number,
+    errno: number,
+    publishReply: (pid: number) => void,
+  ): Reply | Promise<Reply> {
+    const main = parent.root.threads?.mainImage(parent.handle.pid)
+    const attempt = main && this.attempts.get(main)
+    if (attempt?.id !== id || attempt.parent !== parent) return -EAGAIN
+    return attempt.finish(errno, publishReply)
   }
 
   reconcile(root: OwnerRoot, pid?: number): void {
-    for (const [parent, attempt] of this.attempts) {
+    for (const attempt of this.attempts.values()) {
+      const { parent } = attempt
       if (parent.root === root && (pid === undefined || parent.handle.pid === pid))
         attempt.reconcile()
     }
   }
 
   retire(key: number): Promise<void> | undefined {
-    for (const [parent, attempt] of this.attempts) {
-      if (parent.key === key) return attempt.retire()
+    for (const attempt of this.attempts.values()) {
+      const { parent } = attempt
+      if (parent.key === key || parent.holder === key) return attempt.retire()
       if (attempt.retiresChild(key)) attempt.abort(new Error("fork: restore image retired"))
     }
     return undefined
@@ -503,7 +609,7 @@ export class OwnerContinuations {
   }
 
   dispose(root?: OwnerRoot): void {
-    for (const [parent, attempt] of this.attempts)
-      if (!root || parent.root === root) void attempt.retire()
+    for (const attempt of this.attempts.values())
+      if (!root || attempt.parent.root === root) void attempt.retire()
   }
 }

@@ -556,7 +556,7 @@ export class WorkerProcessClient {
     parentPid: number,
     request: SpawnRequest,
     description?: WorkerSpawnDescription,
-    stage?: { readonly dropCloexec: false },
+    stage?: { readonly dropCloexec: false; readonly forkSnapshot?: true },
   ): OwnerSpawnPlan {
     this.admitTransfer()
     if (parentPid !== this.pid)
@@ -1166,12 +1166,14 @@ export class WorkerProcessClient {
   continuationReserve(
     request: SpawnRequest,
     dispatcher: import("../core/control/signal-restart.js").SignalDispatcherHandle,
+    threaded = false,
   ): number {
     return runContinuationReserve(
       this.continuationLane(false),
       () =>
         this.ownerRequest(this.pid, request, this.options.describeSpawn?.("process"), {
           dropCloexec: false,
+          ...(threaded ? { forkSnapshot: true } : {}),
         }),
       dispatcher,
     )

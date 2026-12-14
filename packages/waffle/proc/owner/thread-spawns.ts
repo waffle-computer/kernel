@@ -30,6 +30,7 @@ export interface ThreadSpawnCaller {
 }
 
 interface PendingThreadSpawn {
+  readonly startArg: number
   readonly ticket: number
   readonly caller: number
   readonly threads: OwnerThreads
@@ -68,6 +69,7 @@ export class OwnerThreadSpawns {
     const ticket = this.#nextTicket++
     const { promise, resolve } = PromiseConstructor.withResolvers<number>()
     this.#pending.set(ticket, {
+      startArg,
       ticket,
       caller: caller.key,
       threads,
@@ -88,11 +90,11 @@ export class OwnerThreadSpawns {
   }
 
   /**
-   * Bind the image and return its initial mask, absent for a member's thread. Throws `EAGAIN` when the
+   * Bind the image and return its launch argument and initial mask, absent for a member's thread. Throws `EAGAIN` when the
    * ticket names no unbound spawn. A pending spawn whose bind is refused, because `pid` is another
    * process or the reservation's epoch closed, ends with `EAGAIN` and its reservation dropped.
    */
-  bind(ticket: number, pid: number, admission: ThreadAdmission): bigint | undefined {
+  bind(ticket: number, pid: number, admission: ThreadAdmission) {
     const spawn = this.#pending.get(ticket)
     if (!spawn || spawn.image !== undefined)
       throw new ProcessError(ProcessErrno.AGAIN, "thread spawn ticket names no unbound spawn")
@@ -108,7 +110,7 @@ export class OwnerThreadSpawns {
     }
     spawn.image = image.key
     this.#byImage.set(image.key, spawn)
-    return spawn.signalMask
+    return { signalMask: spawn.signalMask, startArg: spawn.startArg }
   }
 
   /**

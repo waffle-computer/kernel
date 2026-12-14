@@ -1,16 +1,19 @@
+import { threadModuleDeclaration } from "../../../memory/declarations.js"
 import { probeFork } from "../continuation/hooks.js"
 import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.js"
 import type { RestoreRegistration } from "../../../proc/owner/service-messages.js"
 import type { RestoreSource } from "../../worker/contracts.js"
 import { filesystemIdentity } from "../descriptor-transport.js"
 import { registerOwnerWithThreadPark, ThreadParkRecipient } from "./park.js"
-import { transferSharedGuest } from "./shared-memory.js"
-import type { WorkerAdmission } from "../worker-plan.js"
+import { abandonSharedGuest, transferSharedGuest } from "./shared-memory.js"
+import type { RestoreLaunch } from "../continuation/launch.js"
+import { bytes } from "../../../memory/reservations.js"
+import type { WorkerAdmissions, WorkerAdmission } from "../worker-plan.js"
 import { lostImageReleases, MAIN_THREAD, settleExecLane } from "./main-revocation.js"
 import { MAIN_THREAD_ID } from "../../../proc/directory/arbiter.js"
 import { WorkerImage } from "../worker-image.js"
 import { claimBootstrapCapabilities, claimImageCapabilities } from "../bootstrap-claims.js"
-import type { ProcessStartRecord } from "../../process-start.js"
+import { processStartRecord, type ProcessStartRecord } from "../../process-start.js"
 import { createNotificationBridge } from "../../notification-relay.js"
 import type { ImageHost, RuntimeChild } from "../image-records.js"
 import type {
@@ -41,7 +44,7 @@ import {
   type ThreadAttachmentProvider,
 } from "./attachments.js"
 export type MainImage = Omit<RuntimeChild, "context"> & { context?: ProcessContext }
-export function liveImage(child: MainImage): child is RuntimeChild {
+function liveImage(child: MainImage): child is RuntimeChild {
   return child.context !== undefined
 }
 
@@ -60,7 +63,8 @@ export function supportsContinuation(
     options[preview1Launch] === true &&
     options.request.interruptible === true &&
     preparedContinuations.has(options.request.module) &&
-    !sharedGuest &&
+    (!sharedGuest ||
+      threadModuleDeclaration(options.request.module)?.initializerGuard !== undefined) &&
     !options.memoryGroup &&
     !options.graphics &&
     (!context || (context.module === options.request.module && context.interruptible))
@@ -85,6 +89,60 @@ export class MainImageLauncher {
       quiesce(child: RuntimeChild): void | Promise<void>
     },
   ) {}
+  prepareRestore(
+    launch: RestoreLaunch,
+    admissions: WorkerAdmissions,
+    unmap: (main: MainImage) => void,
+  ) {
+    const { parent, registration, transport } = launch
+    const { attempt } = registration
+    const request = parent.context.request
+    const options = parent.continuation!
+    const state = {
+      pid: transport.pid,
+      parentPid: attempt.parentPid,
+      rootPid: attempt.rootPid,
+      job: parent.context.job,
+    }
+    const start = processStartRecord({ ...state, generation: transport.generation, request })
+    const admission = admissions.admit(
+      transport,
+      request.executable,
+      filesystemIdentity(transport).laneId,
+      options,
+      launch.shared,
+    )
+    const main = this.prepare(transport, state, start, options, admission)
+    const { control, posted } = this.attachRestore(unmap, main, options, admission, registration)
+    return { main, options, admission, control, posted }
+  }
+  private attachRestore(
+    unmap: (main: MainImage) => void,
+    main: MainImage,
+    options: WorkerLaunchOptions,
+    admission: WorkerAdmission,
+    registration: Omit<RestoreRegistration, "control">,
+  ) {
+    try {
+      const control = this.options.reservations.buffer("control", {
+        kind: "fixed-buffer",
+        length: bytes(Int32Array.BYTES_PER_ELEMENT),
+      })
+      main.threadPark!.retainControl(this.options.reservations.charge("control", control))
+      const posted = this.attach(main, options, admission, { ...registration, control })
+      if (!main.ownerImage) throw new Error("restore registration refused")
+      return { control, posted }
+    } catch (error) {
+      admission.ticket.abort()
+      if (main.sharedGuest) abandonSharedGuest(this.owners.sharedGuests, main.sharedGuest)
+      unmap(main)
+      main.threadPark!.abortUnposted()
+      main.output?.retire()
+      void main.notifications?.dispose()
+      throw error
+    }
+  }
+
   prepare(
     transport: WorkerProcessTransport,
     state: Pick<RuntimeChild["identity"], "pid" | "parentPid" | "rootPid" | "job">,

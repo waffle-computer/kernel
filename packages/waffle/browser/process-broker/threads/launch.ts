@@ -1,3 +1,4 @@
+import { probeFork } from "../continuation/hooks.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import { MAX_PROCESS_THREADS } from "../../../proc/directory/admission.js"
 import { readOutcome, serializeOutcome } from "../../../proc/outcome.js"
@@ -169,6 +170,7 @@ async function buildThreadImage(
   })
   const record: ThreadImageRecord = {
     tid: payload.tid,
+    startArg: payload.startArg,
     spawnTicket: payload.ticket,
     creator: payload.creator,
     ticket,
@@ -282,6 +284,7 @@ function publishThreadImage(
     | { readonly channel: ProcessOwnerChannel }
     | undefined
   const sibling = record.sibling!
+  const continuation = main.continuation && { executable: main.context.request.executable }
   const request: RuntimeWorkerRequest = {
     ...shared.launch!.request,
     ...(owner ? { processOwner: owner.channel } : {}),
@@ -301,10 +304,11 @@ function publishThreadImage(
     sharedMemory: record.alias.transfer().memory,
     threaded: true,
     threadEntry: { tid: record.tid, startArg, rooted },
+    continuation,
   }
   const operations = host.enrollOperations(main, record.tid)
   if (operations) record.operationCapture = operations.captureId
-  record.workerImage.publish(request, undefined, operations, {
+  const events: Parameters<WorkerImage["publish"]>[3] = {
     message: (data) => threadMessage(host, main, record, data),
     error: (event) => {
       event.preventDefault()
@@ -319,7 +323,13 @@ function publishThreadImage(
       host.processFailed(main, error)
     },
     publicationFailed: () => abortThreadImage(host, main, record),
-  })
+  }
+  const hooks = main.continuation && host.images.continuationHooks?.()
+  if (hooks && continuation) {
+    const probe = probeFork(hooks, host.reservations, record.workerImage, record.threadPark, events)
+    Object.assign(continuation, { probe })
+  }
+  record.workerImage.publish(request, undefined, operations, events)
   record.posted = true
   host.socketLanes.publish(
     record.socketLane,
@@ -338,6 +348,10 @@ function threadMessage(
   data: RuntimeWorkerMessage,
 ): void {
   switch (data.type) {
+    case WorkerMessageType.CAPTURE:
+      if (main.continuation && record.ownerImage)
+        host.images.captured?.(record.ownerImage, data.snapshot)
+      return
     case WorkerMessageType.THREAD_STARTED:
       record.entered = true
       record.started.resolve(true)
@@ -370,8 +384,6 @@ function threadMessage(
     case WorkerLifetimeType.REPORT:
     case WorkerMessageType.PHASE:
     case WorkerMessageType.DEFAULT_SIGNAL:
-    // Only a private main image can participate in a continuation fork.
-    case WorkerMessageType.CAPTURE:
     case WorkerMessageType.PAUSE_FORK:
     case WorkerMessageType.RESTORE_READY:
     case WorkerMessageType.RESTORE_FAILED:

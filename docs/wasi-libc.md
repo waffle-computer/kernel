@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.21](https://github.com/waffle-computer/wasi-libc/tree/fcf3c2f56248da4b8064fa4efcda869249381b07)
+[Waffle libc 0.4.22](https://github.com/waffle-computer/wasi-libc/tree/01bd99b14f6b1b959a196ab34f8741ddff6b7961)
 with WASI SDK 34.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -28,13 +28,14 @@ Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat
 
 ## Choose a fork profile
 
-Both profiles require a single-threaded target. Choose one at compile time.
+Choose one profile at compile time. Only continuation fork supports pthreads.
 
 - For [continuation fork](host-abi.md#continuation-fork), define
   `_WAFFLE_CONTINUATION_FORK`, link `waffle-continuation-fork.o` and prepare
   the final module with Wafflify. Parent and child resume at the call site.
   `pthread_atfork` runs prepare handlers newest first, then parent or child
-  handlers oldest first.
+  handlers oldest first. For a threaded command, use the threads sysroot
+  with `-pthread` and follow the [child restrictions](host-abi.md#continuation-fork).
 - For the constrained [fork-to-exec path](host-abi.md#fork-phase-1), define
   `_WAFFLE_FORK_PROFILE`, enable `-mllvm -wasm-enable-sjlj` and link
   `waffle-fork.o` alongside `waffle-process.o`. The child can exec or exit

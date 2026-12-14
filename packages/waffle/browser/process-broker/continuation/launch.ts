@@ -31,6 +31,7 @@ import { watchFork, type ContinuationHooks, type ContinuationAttempt } from "./h
 
 type Events = Parameters<WorkerImage["publish"]>[3]
 export interface RestoreLaunch {
+  readonly shared?: RuntimeChild["sharedGuest"]
   readonly parent: RuntimeChild
   readonly transport: WorkerProcessTransport
   readonly registration: Omit<RestoreRegistration, "control">
@@ -53,7 +54,7 @@ export interface RestoringWorker {
 }
 
 interface LaunchHost {
-  readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore">
+  readonly images: Pick<ProcessImages, "restoreParent" | "prepareRestore" | "reserveRestore">
   readonly receipts: Pick<SpawnReceipts, "prepareRestore">
   hooks?(): ContinuationHooks | undefined
   send(event: RestoreControlMessage): void
@@ -67,6 +68,7 @@ function alreadyPublished(): never {
 }
 
 class PendingRestore {
+  private backing?: ReturnType<ProcessImages["reserveRestore"]>
   private parent?: RuntimeChild
   private prepared?: Prepared
   private preparing?: Promise<void>
@@ -98,7 +100,7 @@ class PendingRestore {
       ...key,
       signal: abort.signal,
       fail: (error) => this.fail(error),
-      wakeParent: () => this.parent?.threadPark?.wake(),
+      wakeParent: () => this.caller()?.threadPark?.wake(),
       expire: () => host.send({ kind: RestoreStep.EXPIRE, attempt: key }),
       forwardReady: () => this.forwardReady(),
       permit: () => {
@@ -107,7 +109,7 @@ class PendingRestore {
       },
       terminateParent: async () => {
         const parent = this.parent!
-        await parent.workerImage!.interrupt()
+        await this.caller()!.workerImage!.interrupt()
         parent.context.fail(new Error("fork: parent worker lost"))
       },
     }
@@ -118,11 +120,19 @@ class PendingRestore {
     this.host.send({ kind: RestoreStep.READY, attempt: this.key })
   }
 
+  private caller() {
+    const entry = this.key.threaded?.entry
+    return entry ? this.parent?.sharedGuest?.threads.get(entry.tid) : this.parent
+  }
+
   begin() {
-    const { parentPid, sourceImage, generation } = this.key
-    this.parent = this.host.images.restoreParent(parentPid, sourceImage, generation)
+    this.parent = this.host.images.restoreParent(this.key)
+    if (this.key.threaded) {
+      this.backing = this.host.images.reserveRestore(this.parent, this.key.pid)
+      this.host.send({ kind: RestoreStep.ADMITTED, attempt: this.key })
+    }
     if (!this.probe) return
-    watchFork(this.parent.workerImage!, this.probe.attempt)
+    watchFork(this.caller()!.workerImage!, this.probe.attempt)
     this.probe.hooks.begin?.(this.probe.attempt)
   }
 
@@ -131,6 +141,15 @@ class PendingRestore {
     switch (event.kind) {
       case RestoreStep.BEGIN:
         return this.begin()
+      case RestoreStep.COPY:
+        try {
+          this.backing!.copy()
+        } catch (error) {
+          this.preparationFailed(error)
+        } finally {
+          this.host.send({ kind: RestoreStep.COPIED, attempt: this.key })
+        }
+        return
       case RestoreStep.PREPARE:
         this.preparing = this.prepare(event.payload)
         void this.preparing.catch((error: unknown) => this.preparationFailed(error))
@@ -152,11 +171,12 @@ class PendingRestore {
     }
   }
 
-  private preparationFailed(error: unknown) {
+  preparationFailed(error: unknown) {
     let errno: number = ProcessErrno.AGAIN
     try {
       if (error instanceof RollbackError) this.rollbackFailure = error
-      if (error instanceof SharedMemoryAdmissionError) errno = ProcessErrno.NOMEM
+      if (error instanceof SharedMemoryAdmissionError || error instanceof RangeError)
+        errno = ProcessErrno.NOMEM
     } catch {
       // An unreadable thrown value still requires a rollback.
     }
@@ -165,18 +185,19 @@ class PendingRestore {
 
   private async prepare(payload: RestorePayload) {
     const { probe } = this
-    if (probe?.hooks.prepare) {
+    if (!this.parent) return
+    this.prepared = await this.host.receipts.prepareRestore(payload)
+    if (probe?.hooks.prepare && !this.closed) {
       const cancelled = new Promise<void>((resolve) =>
         probe.abort.signal.addEventListener("abort", () => resolve(), { once: true }),
       )
       await Promise.race([probe.hooks.prepare(probe.attempt), cancelled])
     }
-    if (this.closed || !this.parent) return
-    this.prepared = await this.host.receipts.prepareRestore(payload)
     if (this.closed) return
     const exitParent = probe?.hooks.exitParent
     const worker = this.host.images.prepareRestore({
       parent: this.parent,
+      shared: this.backing?.shared,
       ...this.prepared,
       registration: { attempt: this.key, exitParent },
     })
@@ -187,8 +208,12 @@ class PendingRestore {
   async captured(snapshot: CapturedImage) {
     if (this.snapshot || this.closed) return
     const { probe } = this
-    if (probe?.hooks.snapshot)
-      await probe.hooks.snapshot(probe.attempt, { ...snapshot, bytes: snapshot.memory.byteLength })
+    if (probe?.hooks.snapshot && snapshot.memory)
+      await probe.hooks.snapshot(probe.attempt, {
+        ...snapshot,
+        memory: snapshot.memory,
+        bytes: snapshot.memory.byteLength,
+      })
     if (this.closed) return
     this.snapshot = snapshot
     this.tryLaunch()
@@ -219,7 +244,8 @@ class PendingRestore {
       },
       publicationFailed: (error) => this.fail(error),
     }
-    worker.post({ control: this.control!.buffer, snapshot }, this.events)
+    const shared = this.backing && { guard: this.backing.guard, entry: this.key.threaded!.entry }
+    worker.post({ control: this.control!.buffer, snapshot, shared }, this.events)
   }
 
   private receiveWorker(data: RuntimeWorkerMessage) {
@@ -316,6 +342,8 @@ class PendingRestore {
     await this.preparing?.catch(() => {})
     if (this.rollbackFailure) failures.push(this.rollbackFailure.cleanup)
     await join(() => this.worker?.abort())
+    if (!this.worker && this.backing && !this.backing.shared.retiring)
+      await join(() => this.backing!.abandon())
     await join(() => this.prepared?.rollback())
     this.forget()
     if (failures.length)
@@ -356,7 +384,7 @@ export class RestoreLauncher {
       try {
         return entry.receive(event)
       } catch (error) {
-        entry.fail(error)
+        entry.preparationFailed(error)
       }
       return
     }

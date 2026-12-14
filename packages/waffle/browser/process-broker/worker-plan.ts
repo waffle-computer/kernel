@@ -54,12 +54,13 @@ export class WorkerAdmissions {
     laneId: number,
     module: WebAssembly.Module,
   ) {
+    const declaration = sharedMemoryModuleDeclaration(module)
     const admission = this.admit(
       transport,
       executable,
       laneId,
       { request: { module } },
-      sharedMemoryModuleDeclaration(module),
+      declaration && createSharedGuest(this.host, transport, declaration),
     )
     this.reserved.set(transport, admission)
     return () => {
@@ -79,7 +80,14 @@ export class WorkerAdmissions {
     sharedMemory: SharedMemoryModuleDeclaration | undefined,
   ): WorkerAdmission {
     const reserved = this.reserved.get(transport)
-    if (!reserved) return this.admit(transport, executable, laneId, options, sharedMemory)
+    if (!reserved)
+      return this.admit(
+        transport,
+        executable,
+        laneId,
+        options,
+        sharedMemory && createSharedGuest(this.host, transport, sharedMemory),
+      )
     if (options.graphics) retainGraphicsControls(reserved.ticket, options.graphics)
     return reserved
   }
@@ -89,14 +97,13 @@ export class WorkerAdmissions {
     this.reserved.delete(transport)
   }
 
-  private admit(
+  admit(
     transport: WorkerProcessTransport,
     executable: string,
     laneId: number,
     options: WorkerPlanOptions,
-    sharedMemory: SharedMemoryModuleDeclaration | undefined,
+    sharedGuest: SharedGuestImages | undefined,
   ): WorkerAdmission {
-    const sharedGuest = sharedMemory && createSharedGuest(this.host, transport, sharedMemory)
     let ticket: Ticket | undefined
     try {
       ticket = this.host.reservations.admit(

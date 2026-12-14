@@ -1,3 +1,4 @@
+import { allocateSharedControl } from "../memory/control.js"
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { CommandScopes } from "../browser/process-broker/command-scopes.js"
@@ -98,7 +99,7 @@ function launchProbe(point: Fault) {
       calls++
       if (point === Fault.POST) throw cause
       // One extra page exceeds the fixed module's maximum. The real memory.grow must fail.
-      const original = snapshot.memory
+      const original = snapshot.memory!
       const extended = new ArrayBuffer(original.byteLength + PAGE_BYTES)
       new Uint8Array(extended).set(new Uint8Array(original))
       snapshot.memory = extended
@@ -211,9 +212,9 @@ const onePageModule = new WebAssembly.Module(
   new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 5, 4, 1, 1, 1, 1]),
 )
 
-// The loader rejects shared memory and group launches require a link plan. Exercise the
+// Shared memory requires a validated initializer and groups require a link plan. Exercise the
 // launcher's independent checks with an otherwise eligible module, including on restore.
-test("only a private Preview 1 launch can use the prepared module's continuation", () => {
+test("shared continuation requires a supervised initializer on the prepared module", () => {
   preparedContinuations.add(onePageModule)
   const context = { module: onePageModule, interruptible: true }
   const options = {
@@ -410,6 +411,9 @@ async function runRestoreControlCase(mode: ControlFault) {
   const launcher = new RestoreLauncher({
     images: {
       restoreParent: () => parentChild,
+      reserveRestore: () => {
+        throw new Error("unexpected shared admission")
+      },
       prepareRestore: (launch) => images.prepareRestore(launch),
     },
     receipts: {
@@ -686,3 +690,57 @@ for (const checkInsideActivate of [true, false]) {
   test(`post-grant restore control failure aborts activation before resuming guest code (checkInsideActivate=${checkInsideActivate})`, () =>
     verifyPostGrantControlFailure(checkInsideActivate))
 }
+
+test("hidden threaded Start rejects an unfinished guard, waits, effects and cancellation", async () => {
+  const guard = { address: PAGE_BYTES, complete: 2 }
+  const initialized = guard.complete
+  for (const [word, call, cancelled, expected] of [
+    [1, "poll", false, ForkError.Protocol],
+    [initialized, "poll", true, ForkError.Lost],
+    [initialized, "wait", false, ForkError.Closed],
+    [initialized, "write", false, ForkError.Closed],
+  ] as const) {
+    const bytes = await compileWat(
+      "hidden-start.wat",
+      `(module
+      (import "env" "memory" (memory 2 2 shared))
+      (import "runtime_proc" "__waffle_fatal" (func $poll (result i32)))
+      (import "runtime_proc" "__waffle_wait32" (func $wait (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $write (result i32)))
+      (start $init)
+      (func $init (drop (call $${call})) unreachable))`,
+    )
+    const sharedMemory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true })
+    const { memory, ...cursor } = buildRestoreArenaMemory(1)
+    new Uint8Array(sharedMemory.buffer).set(new Uint8Array(memory))
+    Atomics.store(new Int32Array(sharedMemory.buffer, guard.address, 1), 0, word)
+    const parkLane = allocateSharedControl(PARK_LANE_BYTES)
+    if (cancelled) Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.REVOKED)
+    const request = {
+      module: new WebAssembly.Module(bytes),
+      sharedMemory,
+      threaded: true,
+      parkLane,
+      processOwner: { fault: allocateSharedControl(Int32Array.BYTES_PER_ELEMENT) },
+    } as unknown as RuntimeWorkerRequest
+    const posted: RuntimeWorkerMessage[] = []
+    const command = new CommandContinuation(request, (data) => posted.push(data))
+    await restoreCommand(
+      command,
+      {
+        control: allocateSharedControl(Int32Array.BYTES_PER_ELEMENT),
+        snapshot: { ...cursor, id: 1, generation: 1, rooted: true },
+        shared: { guard },
+      },
+      () => {
+        throw new Error("unexpected activation")
+      },
+    )
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({
+      type: WorkerMessageType.RESTORE_FAILED,
+      message: expect.stringContaining(expected),
+      marked: false,
+    })
+  }
+})

@@ -1,3 +1,5 @@
+import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
+import { WASI_THREADS_TARGET } from "../../../tools/program-build-tools.ts"
 import { test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -14,7 +16,7 @@ import {
 const output = process.env.WAFFLE_BUILD_CONTINUATION_FIXTURES
 
 test.skipIf(!output)(
-  "prepare private continuation fixtures after native and startup checks",
+  "prepare private and threaded continuation fixtures after native and startup checks",
   async () => {
     const sdk = process.env.WASI_SDK_PATH
     const sysroot = process.env.WASI_SYSROOT
@@ -26,7 +28,10 @@ test.skipIf(!output)(
       await runOwned(command, { cwd: root })
     }
     try {
-      await buildContinuationFixtures({ run, sdk, repo, root }, sysroot)
+      const threads =
+        developmentSysroot(WASI_THREADS_TARGET) ??
+        (await pinnedFixtureSysroot(WASI_THREADS_TARGET, new AbortController().signal))
+      await buildContinuationFixtures({ run, sdk, repo, root }, sysroot, threads.path)
       verifyLibcFixtureImports(root, continuationCachedArtifacts)
       await verifyNativeContinuations({ root, fixtures: root })
       mkdirSync(output!)

@@ -118,7 +118,7 @@ and releases its connection with `disconnect()`.
 ## WASI threads, shared-memory groups, and dynamic linking
 
 - **WASI threads:** Waffle implements a bounded `wasi_threads` host (thread spawn, join, TLS, shared progress, and aggregate stop over one declared backing). A pthread uses `wasi.thread-spawn` and shares linear memory. The runtime supervises Wasm atomic waits so a signal can interrupt a blocked thread.
-- Any WASI thread can [replace the process with `exec`](host-abi.md#process-image-replacement). The new program keeps the PID and starts with a single main thread. Threaded commands cannot call `fork()`, even before they start a second thread.
+- Any WASI thread can [replace the process with `exec`](host-abi.md#process-image-replacement). The new program keeps the PID and starts with a single main thread. In a prepared continuation command, any pthread can fork. Only that thread resumes in the child.
 - **Shared-memory groups:** Multiple position-independent (PIE) guest processes can share one `shared: true` `WebAssembly.Memory`, keeping independent stacks, statics, heaps, and descriptors while communicating via native `memory.atomic.wait32` / `notify`. See [Memory groups](memory-groups.md).
 - **Dynamic linking:** Optional `prepareLinkPlan` and `linkedWorkerHooks` (from `@waffle-os/runtime/adapter/host`) link a shared core with explicit PIC libraries on demand. See [Dynamic linking](linking.md).
 
@@ -127,12 +127,12 @@ and releases its connection with `disconnect()`.
 [Build and run a pthread or fork example](guides/threads-and-fork.md)
 to compare the memory and launch requirements.
 
-To use `fork()` in a single-threaded Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and register the output bytes and receipt together with `installPrograms()`. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
+To use `fork()` in a Preview 1 command, build with the [continuation fork profile](wasi-libc.md), run `wafflify process --receipt`, and register the output bytes and receipt together with `installPrograms()`. The built-in launcher enables [continuation fork](host-abi.md#continuation-fork) automatically for eligible commands.
 
 The parent and child resume at the same call site with separate copies of linear memory. The parent receives the child PID and the child receives zero. If the child will immediately run another executable, `posix_spawn()` avoids copying the parent's memory.
 
 The [fork-to-exec profile](host-abi.md#fork-phase-1) uses `fork_begin`,
 `fork_restore` and `fork_exit` for a constrained child path, as in
-`@waffle-os/git-wasi`. Choose continuation fork when both sides need to keep
-running the calling program. It requires private memory and excludes threaded
-commands, memory groups and graphics launches.
+`@waffle-os/git-wasi`. A threaded continuation child must stick to async-signal-safe
+operations until it calls `exec` or `_exit`. Neither profile supports memory
+groups or graphics launches.

@@ -490,7 +490,7 @@ export class OwnerThreads {
 
   /**
    * Whether image `key` shares its epoch with another image without a stop witness or with a
-   * reserved thread: a process with live sibling threads does not fork.
+   * reserved thread. Private continuation and Phase 1 fork exclude both.
    */
   hasSiblings(key: number): boolean {
     const set = this.#byKey.get(key)

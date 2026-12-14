@@ -224,14 +224,19 @@ The two owner channel unions in `proc/owner/service.ts` combine the process mess
 handles control messages and the page handles replies.
 
 For a continuation fork, `proc/owner/continuation/attempt.ts` owns the reservation,
-deadline, directory publication and rollback. Its private page connection in
+deadline, directory publication and rollback. Each main membership identifies one
+process incarnation and epoch. The owner binds the caller's task and entry to that
+membership. For a threaded command, `proc/owner/threads.ts` fences the other writers
+while the filesystem clones the table and the page copies the backing. The page
+reserves the child's maximum at admission. Its shared alias follows the usual
+Worker stop and filesystem detach witnesses even on hidden rollback. The private page connection in
 `proc/owner/continuation/transport.ts` associates one restore with the source image
 and request. The page joins the snapshot with the owner's authorization in
 `browser/process-broker/continuation/launch.ts`. The main Worker launcher in
 `browser/process-broker/threads/main-launch.ts` provides the same attachment,
 ticket and physical stop handling as for a fresh command. Only the restored
 leaf can report READY. Registration alone leaves the child hidden. The
-supervisor adopts the published Worker without resolving its pathname again.
+owner writes the parent reply before granting the child. The supervisor adopts the published Worker without resolving its pathname again.
 
 An operation set may leave this table only when its declaring file is gone.
 

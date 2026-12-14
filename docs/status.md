@@ -7,7 +7,7 @@ interfaces. Use the [version matrix](reference/compatibility.md) to match a prog
 | --- | --- | --- |
 | Runtime | [0.0.179](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.179), host interface 6 | Host interface 8 |
 | Base commands | [0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands | Interface 8, 36 commands including threaded `dd` |
-| C library | Waffle libc 0.4.10 | [0.4.21](wasi-libc.md) with WASI SDK 34.0 |
+| C library | Waffle libc 0.4.10 | [0.4.22](wasi-libc.md) with WASI SDK 34.0 |
 | Storage | Includes IndexedDB and automatic selection | Memory or OPFS only. [Export before upgrading](storage.md#before-you-upgrade). |
 
 The [Vite example](getting-started.md) printed `hello from waffle` and exited
@@ -22,7 +22,7 @@ An older binary that imports `runtime_proc.cwd` cannot run against this checkout
 | [Filesystem](vfs.md) | Hard links, byte paths, FIFOs, watches, `flock` and `fcntl` locks. Inodes store numeric owners. Guests cannot switch effective identity. |
 | [Shared files](vfs.md#shared-memory-files) | `memfd_create`, seals, `shm_open` and bounded writable `MAP_SHARED` with one active producer. |
 | [Processes](processes.md) | Jobs, sessions, PTYs, pthreads, signals and timers. `waitpid` selects a PID, any child, the caller's group or a named group. `waitid` can observe without reaping. |
-| [Fork](processes.md#fork-via-wafflify) | Prepared single-threaded commands with private memory can resume in both processes. Threaded, grouped and graphics launches cannot use continuation fork. |
+| [Fork](processes.md#fork-via-wafflify) | Prepared private and supervised pthread commands can fork. Only the caller resumes in the child. Memory groups and graphics launches are excluded. |
 | [Sockets](unix-sockets.md) | Pathname and abstract Unix streams, `SCM_RIGHTS` for files and pipe ends, `SO_PEERCRED` and host listeners. |
 | [Network](network.md) | Virtual IPv4 and IPv6, TCP, UDP, DNS forwarding and optional relay egress. [Previews](preview.md) route to guest servers. |
 | [Embedding](concepts.md) | Scoped `RuntimeView` ports, [Node 26](getting-started.md#run-on-node) worker factories and Linux host directory mounts. |

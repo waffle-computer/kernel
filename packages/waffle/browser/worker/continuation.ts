@@ -5,6 +5,8 @@ import { resumeCommand, type Wasi } from "../../core/wasi.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
   CWD_ROUTE_IMPORT,
+  WASM_MEMORY_NAME,
+  WasmWaitImport,
   WASM_FATAL_IMPORT,
   WasmForkImport,
   WasmImportModule,
@@ -37,14 +39,16 @@ export interface Runner {
   readonly memory: WebAssembly.Memory
   state(): number
   arena(): number
+  rewindThread(address: number, tid: number, startArg: number): void
   rewind(address: number): void
   start(): void
 }
 
-export function runner(instance: WebAssembly.Instance): Runner {
+function runner(instance: WebAssembly.Instance, shared?: WebAssembly.Memory): Runner {
   const exports = instance.exports
   return {
-    memory: exports.memory as WebAssembly.Memory,
+    memory: shared ?? (exports.memory as WebAssembly.Memory),
+    rewindThread: exports[abi.exports.rewind_thread] as Runner["rewindThread"],
     state: exports[abi.exports.state] as () => number,
     arena: exports[abi.exports.arena] as () => number,
     rewind: exports[abi.exports.rewind] as (address: number) => void,
@@ -80,6 +84,7 @@ type Imported = (...args: number[]) => unknown
  * and resumed leaf can run. A parent with a reservation is already inside libc's fork. */
 export class CommandContinuation {
   private injected = false
+  private startup?: WebAssembly.Imports
   private image!: Runner
   private live?: LiveBindings
   private id?: number
@@ -116,17 +121,29 @@ export class CommandContinuation {
     return this.id !== undefined
   }
 
-  imports(rooted: boolean | undefined): WebAssembly.Imports {
+  imports(rooted: boolean | undefined, startup?: WebAssembly.Imports): WebAssembly.Imports {
+    this.startup = startup
     const imports: WebAssembly.Imports = Object.create(null)
     const entries = wasmModuleImports(this.request.module)
     const observeRewind = Boolean(this.request.continuation?.probe?.rewindCheckpoint)
     for (let i = 0; i < entries.length; i++) {
       const { module, name } = entries[i]!
       const namespace = (imports[module] ??= Object.create(null))
+      if (
+        module === WasmImportModule.Env &&
+        name === WASM_MEMORY_NAME &&
+        this.request.sharedMemory
+      ) {
+        namespace[name] = this.request.sharedMemory
+        continue
+      }
       if (module === WasmImportModule.RuntimeFs && name === CWD_ROUTE_IMPORT) {
         if (typeof rooted !== "boolean") throw new ContinuationFailure(ForkError.Protocol)
         const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
-        namespace[name] = () => route
+        namespace[name] = () => {
+          if (this.hidden || this.reserved) this.fail(ForkError.Closed)
+          return route
+        }
         continue
       }
       const proc = module === WasmImportModule.RuntimeProc
@@ -144,21 +161,22 @@ export class CommandContinuation {
   }
 
   bind(instance: WebAssembly.Instance, live: LiveBindings): void {
-    this.image = runner(instance)
+    this.image = runner(instance, this.request.sharedMemory)
+    this.startup = undefined
     if (this.hidden) live.wasi[resumeCommand]()
     this.live = live
     this.hidden = undefined
     this.poison = undefined
   }
 
-  restore(
-    instance: WebAssembly.Instance,
-    gate: (resume: boolean) => number,
-    poison: (error: ContinuationFailure) => void,
-  ): void {
-    this.image = runner(instance)
+  restrict(gate: (resume: boolean) => number, poison: (error: ContinuationFailure) => void): void {
     this.hidden = gate
     this.poison = poison
+  }
+
+  restore(instance: WebAssembly.Instance): Runner {
+    this.image = runner(instance, this.request.sharedMemory)
+    return this.image
   }
 
   private invoke(module: string, name: string, proc: boolean, args: number[]): unknown {
@@ -167,13 +185,18 @@ export class CommandContinuation {
     const resume = proc && name === WasmForkImport.Resume
     if (this.hidden) {
       if (checkpoint) return this.hidden(false)
-      if (resume && this.image.state() === abi.modes.NORMAL) return this.hidden(true)
+      if (resume && this.image && this.image.state() === abi.modes.NORMAL) return this.hidden(true)
       return this.fail(ForkError.Closed)
     }
     if (resume) return this.resume()
     if (this.id !== undefined && !checkpoint) this.guardCriticalEnter(proc, name, args)
     if (proc && name === WasmForkImport.Reserve) return this.reserve()
-    const fn = this.live!.imports[module]![name] as Imported
+    if (!this.live) {
+      const wait = proc && (name === WasmWaitImport.Wait32 || name === WasmWaitImport.Wait64)
+      if (!this.startup || (!checkpoint && !wait)) return this.fail(ForkError.Closed)
+      return (this.startup[module]![name] as Imported)(...args)
+    }
+    const fn = this.live.imports[module]![name] as Imported
     this.depth++
     try {
       return fn(...args)
@@ -208,7 +231,9 @@ export class CommandContinuation {
   private reserve(): number {
     const { client, dispatcher, checkActive } = this.live!
     checkActive()
-    if (this.depth || dispatcher.dispatching || dispatcher.isInCriticalSection) return -ENOSYS
+    const threaded = this.request.threaded === true
+    const invalid = threaded ? !dispatcher.forkDeferred : dispatcher.isInCriticalSection
+    if (this.depth || dispatcher.dispatching || invalid) return -ENOSYS
     const { args, env, continuation, runtimeProcess } = this.request
     const request = {
       executable: continuation!.executable,
@@ -225,7 +250,7 @@ export class CommandContinuation {
     }
     let id: number
     try {
-      id = client.continuationReserve(request, dispatcher)
+      id = client.continuationReserve(request, dispatcher, threaded)
     } catch (error) {
       checkActive()
       if (isInstance(error, ProcessError) || error instanceof RangeError) {
@@ -236,6 +261,7 @@ export class CommandContinuation {
     }
     if (id < 0) return id
     this.id = id
+    this.deferred = threaded
     checkActive()
     return 0
   }
@@ -302,7 +328,7 @@ export class CommandContinuation {
     })
   }
 
-  private replayObserved(): void {
+  private replayObserved(run: () => void): void {
     this.rewindObserver = {
       id: this.id!,
       checkpoints: 0,
@@ -312,7 +338,7 @@ export class CommandContinuation {
     }
     let trapped = false
     try {
-      this.image.start()
+      run()
     } catch (error) {
       trapped = isInstance(error, WasmRuntimeError)
       throw error
@@ -326,14 +352,18 @@ export class CommandContinuation {
   replay(arena: number): void {
     this.live?.wasi[resumeCommand]()
     try {
-      this.image.rewind(arena)
+      const entry = this.request.threadEntry ?? this.request.continuation?.restore?.shared?.entry
+      if (!entry) this.image.rewind(arena)
+      const run = entry
+        ? () => this.image.rewindThread(arena, entry.tid, entry.startArg)
+        : this.image.start
       const probe = this.request.continuation?.probe
       if (this.live && probe) {
         this.pause(ForkPausePoint.REWINDING, this.id!, this.live.checkActive)
         if (probe.failParentRewind) this.fail(ForkError.Lost)
-        if (probe.rewindCheckpoint) return this.replayObserved()
+        if (probe.rewindCheckpoint) return this.replayObserved(run)
       }
-      this.image.start()
+      run()
     } finally {
       this.live?.wasi.descriptors.superviseKernelWaits(undefined)
     }
@@ -357,7 +387,14 @@ export class CommandContinuation {
       const beforeFinish = probe?.beforeFinish
         ? () => this.pause(ForkPausePoint.BEFORE_FINISH, id, live.checkActive)
         : undefined
-      const { arena, result } = capture(this.image, id, live, this.post, beforeFinish)
+      const { arena, result } = capture(
+        this.image,
+        id,
+        live,
+        this.post,
+        Boolean(this.request.threaded),
+        beforeFinish,
+      )
       this.result = result
       this.live!.checkActive()
       this.replay(arena)
