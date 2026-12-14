@@ -51,6 +51,24 @@ async function rollback(run: ForkRun) {
   await run.success(command, Guest.THREADED_ROLLBACK)
 }
 
+async function unstarted(run: ForkRun) {
+  let backing: symbol | undefined
+  const command = await run.launch(Guest.THREADED_ROLLBACK, {
+    construct({ pid }) {
+      backing = run.runtime.sharedMemory
+        .snapshot()
+        .sharedGuests.find(
+          ({ owner, phase }) => owner.pid === pid && phase === ChargeState.Live,
+        )?.id
+      throw new Error("refuse before Worker acquisition")
+    },
+  })
+  await run.success(command, Guest.THREADED_ROLLBACK)
+  check(backing, "missing unstarted child backing")
+  const child = run.runtime.sharedMemory.snapshot().sharedGuests.find(({ id }) => id === backing)
+  check(!child || child.phase === ChargeState.AwaitingCollection, "unstarted backing not retired")
+}
+
 async function killed(run: ForkRun) {
   const ready = run.gate("hidden pthread child")
   const command = await run.launch(Guest.THREADED_CALLER, { ready: ready.hold })
@@ -64,6 +82,7 @@ async function killed(run: ForkRun) {
 const options = { host: threadedHost }
 export const threadedRaces = [
   stopCase("threaded stop during restore", stopped, undefined, options),
+  stopCase("threaded rollback before acquisition", unstarted, ABORTED, options),
   stopCase("threaded rollback after transfer", rollback, ABORTED, options),
   stopCase("threaded exit during restore", killed, ABORTED, options),
 ]

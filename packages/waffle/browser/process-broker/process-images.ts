@@ -924,6 +924,7 @@ export class ProcessImages {
     const releases = await Promise.allSettled([
       revokeMainAttachments(main),
       main.notifications?.dispose(),
+      worker.acquired ? undefined : shared?.retiring,
     ])
     if (!worker.posted) this.detachAttachments(main, DetachWitness.UNPOSTED)
     try {

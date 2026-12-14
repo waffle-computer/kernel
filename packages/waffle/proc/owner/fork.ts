@@ -37,6 +37,7 @@ import {
 } from "../types.js"
 import { KernelLaneLost, type LaneKernel } from "./kernel-lane.js"
 import {
+  ContinuationKind,
   buildOwnerLaunchTransport,
   checkedRequest,
   checkLiveParent,
@@ -250,6 +251,7 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
     return forkFailure(error)
   }
   if (
+    image.continuation === ContinuationKind.PRE_EXEC ||
     parent.processKind === "thread" ||
     image.root.threads?.hasSiblings(image.key) ||
     directoryHasProcessSibling(image.handle, parent.processIdentity.pid)

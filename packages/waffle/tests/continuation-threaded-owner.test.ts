@@ -9,11 +9,21 @@ import {
   ProducerState,
   WriterState,
 } from "../core/control/park-lane.js"
+import { RIGHT_FD_WRITE } from "../core/rights.js"
+import { PipeDirection, SlotKind } from "../core/slot-kind.js"
+import { SharedPipe } from "../proc/pipe/shared-pipe.js"
+import { PipeController } from "../proc/pipes.js"
+import { committedReservations, type CommittedResource } from "../proc/owner/attachment.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { MAIN_THREAD_ID, claimArbiterExecing } from "../proc/directory/arbiter.js"
 import { allocateSharedControl } from "../memory/control.js"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
-import { encodeOwnerRequest, OwnerRequestKind } from "../proc/owner/request-codec.js"
+import {
+  encodeOwnerRequest,
+  OwnerRequestKind,
+  writeOwnerForkReserveFixed,
+} from "../proc/owner/request-codec.js"
 import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.js"
 import {
   requestSignal,
@@ -30,7 +40,7 @@ import {
   reserve,
   result,
 } from "./fixtures/continuation-owner.js"
-import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
+import { eventually, TEST_CAP_MS, tryReadStream } from "./fixtures/relay-lanes.js"
 
 setDefaultTimeout(TEST_CAP_MS)
 const cleanup: (() => Promise<void>)[] = []
@@ -111,6 +121,8 @@ test("only the granted caller can finish, with its entry and a cut after reserve
   const child = new OwnerRequestLane(ticket.child, f.doorbell)
   expect(await result(child, child.publish(encodeOwnerThreadSpawn(startArg, true)))).toBe(-EAGAIN)
   expect(await result(child, reserve(child))).toBe(-ENOSYS)
+  const phaseOne = child.publishFixed(writeOwnerForkReserveFixed(child.scratch), false)
+  expect(await result(child, phaseOne)).toBe(-ENOSYS)
 })
 
 test("an active external producer refuses finish and disposes the reserve attachment once", async () => {
@@ -167,4 +179,104 @@ test("a competing main exec seal revokes a hidden secondary restore before publi
   expect(lookup(attempt.reservation.pid)).toBeUndefined()
   expect(attempt.adoptions).toEqual([])
   expect(lane.result(reply)).toBeUndefined()
+})
+
+async function forkWithWriter() {
+  const f = await threadedOwner()
+  const { rootKey, leader, service, env, lane } = f
+  const pipe = new PipeController({ registry: f.pipes, capacity: 64 })
+  const reader = pipe.retain(leader.pid, PipeDirection.READ)
+  const writer = pipe.retain(leader.pid, PipeDirection.WRITE)
+  cleanup.push(async () => {
+    reader.close()
+    writer.close()
+    pipe.dispose()
+  })
+  const handle = pipe.sharedHandle()
+  const rings = new SharedPipe(handle)
+  service.handle({ type: OwnerControlType.PIPE_REGISTER, root: rootKey, pipe: handle })
+  // This slot is owned by the image. A relayed end would already have a kernel hold.
+  const table = env.processTable.requireProcess(rootKey).fds
+  const fd = table.installEndpoint({
+    kind: SlotKind.PIPE,
+    endpointId: 0,
+    secondary: true,
+    cloexec: false,
+    grant: { base: RIGHT_FD_WRITE, inheriting: 0n },
+  })
+  const body = encodeOwnerRequest(
+    {
+      ...continuationBody,
+      bindings: [
+        {
+          fd,
+          reference: 0,
+          rightsBase: RIGHT_FD_WRITE,
+          rightsInheriting: 0n,
+          sourceSlot: { fd, incarnation: table.require(fd).slotIncarnation },
+        },
+      ],
+      resources: [
+        {
+          kind: ResourceKind.PIPE,
+          pipeId: handle.id,
+          mode: writer.mode,
+          slot: writer.slot,
+          incarnation: writer.incarnation,
+        },
+      ],
+    },
+    OwnerRequestKind.CONTINUATION_RESERVE,
+  )
+  const id = lane.publish(body, () => {})
+  expect(await result(lane, id)).toBe(0)
+  const attempt = f.tickets[0]!
+  const held = () => rings.holderPresent(attempt.reservation.pid, PipeDirection.WRITE)
+  expect(held()).toBeFalse()
+  const closeParent = () => {
+    table.close(fd)
+    writer.close()
+  }
+  return { ...f, id, pipe, reader, attempt, held, closeParent }
+}
+
+test("a peer closing its last writer on fence release leaves the child writer intact", async () => {
+  const { lane, hooks, leaderControl, id, held, closeParent, reader, attempt, pipe } =
+    await forkWithWriter()
+  const request = () => Atomics.load(leaderControl, CopyWord.REQUEST)
+  let heldAtCopy = false
+  hooks.copy = async () => {
+    heldAtCopy = request() === id && held()
+  }
+  let releasedBeforePrepare = false
+  hooks.prepare = async () => {
+    releasedBeforePrepare = request() === NO_COPY
+    closeParent()
+  }
+  const reply = finish(lane, id)
+  const ready = await attempt.ready
+  expect(heldAtCopy).toBeTrue()
+  expect(releasedBeforePrepare).toBeTrue()
+  expect(tryReadStream(reader)).toBe(-EAGAIN)
+  ready()
+  expect(lane.result(reply)).toBe(attempt.reservation.pid)
+  const writers = committedReservations(attempt.transport!.resources as CommittedResource[])
+  expect(writers).toHaveLength(1)
+  pipe.release(writers[0]!)
+  await eventually(() => tryReadStream(reader), 0)
+})
+
+test("a failed copy releases the writer retained at the cut", async () => {
+  const { lane, hooks, id, held, closeParent, reader, attempt } = await forkWithWriter()
+  let retained = false
+  hooks.copy = async () => {
+    retained = held()
+    throw new Error("copy refused")
+  }
+  expect(await result(lane, finish(lane, id))).toBe(-EAGAIN)
+  expect(retained).toBeTrue()
+  expect(attempt.transport).toBeUndefined()
+  expect(held()).toBeFalse()
+  closeParent()
+  await eventually(() => tryReadStream(reader), 0)
 })

@@ -199,6 +199,11 @@ function refusal(error: unknown): number {
   return -EAGAIN
 }
 
+interface PreparedRestore {
+  readonly transport: OwnerLaunchTransport
+  readonly publishedRequest: SpawnRequest
+}
+
 type Reply = number | undefined
 
 /** A single owner turn makes each transition. Only the owner frame carries the parent's result. */
@@ -219,7 +224,7 @@ class Attempt {
   private sent = false
   private signals?: ReturnType<typeof captureForkSignalSnapshot>
   private publishReply?: (pid: number) => void
-  private copying?: Promise<PreparedStage>
+  private copying?: Promise<PreparedRestore>
 
   constructor(
     readonly parent: OwnerImage,
@@ -262,7 +267,9 @@ class Attempt {
     } else {
       const stage: PreparedStage = {}
       await runStagePhase(parent, prepared, undefined, true, host, stage, { dropCloexec: false })
-      await this.attach(stage, Phase.STAGING)
+      if (this.phase !== Phase.STAGING) return
+      if (!liveParent(parent)) return void this.retire()
+      await this.attach(this.materialize(stage), Phase.STAGING)
     }
     if (this.phase !== Phase.STAGING) return
     if (!liveParent(parent)) return void this.retire()
@@ -271,10 +278,10 @@ class Attempt {
     this.reply = undefined
   }
 
-  private async attach(stage: PreparedStage, phase: Phase): Promise<void> {
-    const { parent, prepared, host, child } = this
-    if (this.phase !== phase) return
-    if (!liveParent(parent)) return void this.retire()
+  /** A cloned slot can still name a parent-owned pipe or TTY. Retain its child
+   * reference before another writer can close the last parent reference. */
+  private materialize(stage: PreparedStage): PreparedRestore {
+    const { parent, prepared, child } = this
     const { bindings, resources } = materializeStagedBindings(parent, prepared, stage)
     const { effectiveCwd, publishedRequest } = resolveStagedCwd(prepared, stage.staged, true)
     const transport = buildOwnerLaunchTransport(
@@ -285,6 +292,14 @@ class Attempt {
       bindings,
       resources,
     )
+    return { transport, publishedRequest }
+  }
+
+  private async attach(
+    { transport, publishedRequest }: PreparedRestore,
+    phase: Phase,
+  ): Promise<void> {
+    const { parent, host } = this
     this.attaching = this.ticket!.prepare(transport, publishedRequest, parent)
     this.sent = true
     const registration = await this.attaching
@@ -296,15 +311,16 @@ class Attempt {
       throw this.ticket!.failure?.() ?? new Error("fork: child preparation failed")
   }
 
-  private async copy(signal: AbortSignal): Promise<PreparedStage> {
+  private async copy(signal: AbortSignal): Promise<PreparedRestore> {
     const stage: PreparedStage = {}
     await runStagePhase(this.parent, this.prepared, undefined, true, this.host, stage, {
       forkSnapshot: true,
     })
     signal.throwIfAborted()
+    const launch = this.materialize(stage)
     this.signals = captureForkSignalSnapshot(this.parent)
     await this.ticket!.shared!.copy()
-    return stage
+    return launch
   }
 
   private async seal(expire: () => void): Promise<void> {
@@ -314,8 +330,10 @@ class Attempt {
       this.cancel.signal,
       (signal) => this.copy(signal),
     )
-    const stage = await this.copying
-    await this.attach(stage, Phase.RESTORING)
+    const launch = await this.copying
+    if (this.phase !== Phase.RESTORING) return
+    if (!liveParent(this.parent)) return void this.retire()
+    await this.attach(launch, Phase.RESTORING)
     if (this.phase === Phase.RESTORING) this.ticket!.restore(() => this.ready(), expire)
   }
 
