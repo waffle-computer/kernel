@@ -156,6 +156,74 @@ test(
 )
 
 test(
+  "Waffle-only dependencies keep their native build dependencies on the host",
+  async () => {
+    const sample = input("gated")
+    const bridge = join(sample.cwd, "bridge")
+    const helper = join(bridge, "helper")
+    await project(
+      sample.cwd,
+      "gated",
+      `[target.'cfg(target_os = "waffle")'.dependencies]
+bridge = { path = "bridge" }`,
+      'fn main() { println!("{}", bridge::value()); }',
+    )
+    const buildDependencies = '[build-dependencies]\nhelper = { path = "helper" }'
+    await project(bridge, "bridge", buildDependencies)
+    await file(bridge, "src/lib.rs", 'pub fn value() -> &\'static str { env!("BUILT") }')
+    await file(
+      bridge,
+      "build.rs",
+      'fn main() { println!("cargo:rustc-env=BUILT={}", helper::value()); }',
+    )
+    await project(helper, "helper")
+    await file(helper, "src/lib.rs", "pub fn value() -> i32 { 42 }")
+    const plainBuild = await invoke({ ...sample, env: { ...env, CARGO_INCREMENTAL: "0" } }, [json])
+    assert.doesNotMatch(plainBuild.stderr, /environment variables may affect the loaded values/)
+    const [plain] = commands(plainBuild)
+    await execute(plain.executable, "42\n")
+    const linux = `[target.'cfg(target_os = "linux")'.dependencies]`
+    const inactive = 'libc = "=0.2.189"'
+    await project(bridge, "bridge", `${buildDependencies}\n${linux}\n${inactive}`)
+    await project(
+      helper,
+      "helper",
+      `[target.'cfg(target_os = "waffle")'.dependencies]\n${inactive}`,
+    )
+    await invoke(sample, [])
+    await project(bridge, "bridge", buildDependencies)
+    await project(helper, "helper", `${linux}\nlibc = "=0.2.191"`)
+    await file(helper, "src/lib.rs", "pub fn value() -> libc::c_int { 43 }")
+    const [bound] = commands(await invoke(sample, [json]))
+    await execute(bound.executable, "43\n")
+    await project(helper, "helper", `${linux}\nlibc = "=0.2.189"`)
+    await invoke(sample, [], /helper requires libc =0.2.189/)
+  },
+  cap,
+)
+
+test(
+  "boolean cfg flags honor Cargo conditions and configuration notes stay private",
+  async () => {
+    const sample = input("booleans")
+    await project(sample.cwd, "booleans")
+    const config = ".cargo/config.toml"
+    await file(sample.cwd, config, `[target.'cfg(true)']\nrustflags=["-g"]`)
+    await invoke(sample, [], /Remove target\.cfg\(true\)\.rustflags/)
+    await file(sample.cwd, config, `[target.'cfg(false)']\nrustflags=["-g"]`)
+    const result = await invoke(
+      { ...sample, env: { ...env, CARGO_INCREMENTAL: "0" } },
+      ["--locked"],
+      /lock file|lockfile/,
+    )
+    assert.doesNotMatch(result.stderr, /environment variables may affect the loaded values/)
+    await file(sample.cwd, config, "[malformed")
+    await invoke(sample, [], /TOML parse error/)
+  },
+  cap,
+)
+
+test(
   "libc requirements agree with Cargo on the pinned release",
   async () => {
     const sample = input("requirements")
@@ -175,7 +243,15 @@ test(
       "=0.2.191-alpha.1",
     ]
     await project(sample.cwd, "requirements", '[dependencies]\nlibc="=0.2.191"')
-    const metadata = ["rustup", "run", RUST_NIGHTLY, "cargo", "metadata", "--format-version=1"]
+    const metadata = [
+      "rustup",
+      "run",
+      RUST_NIGHTLY,
+      "cargo",
+      "metadata",
+      "--format-version=1",
+      "--color=never",
+    ]
     await run(sample, metadata)
     for (const req of cases) {
       await project(sample.cwd, "requirements", `[dependencies]\nlibc="${req}"`)

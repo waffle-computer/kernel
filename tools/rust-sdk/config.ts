@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process"
 import { cargoTargetVariables } from "../program-build-tools.ts"
 import { cargo, type Project } from "./cargo.ts"
 import { toolKeys } from "./environment.ts"
@@ -61,58 +60,10 @@ function checkEnvironment(
   }
 }
 
-function matchesCfg(text: string, cfg: Set<string>) {
-  const error = () =>
-    new Error(`Cannot evaluate Cargo target ${text}. Remove its linker or rustflags.`)
-  let rest = text.trim()
-  function take(pattern: RegExp) {
-    const match = rest.match(pattern)
-    if (!match) throw error()
-    rest = rest.slice(match[0].length).trimStart()
-    return match[0]
-  }
-  function expression(): boolean {
-    const key = take(/^[A-Za-z_]\w*/)
-    if (rest.startsWith("=")) {
-      take(/^=/)
-      return cfg.has(key + "=" + take(/^"[^"\\]*"/))
-    }
-    if (!rest.startsWith("(")) return cfg.has(key)
-    take(/^\(/)
-    const values: boolean[] = []
-    while (!rest.startsWith(")")) {
-      values.push(expression())
-      if (!rest.startsWith(")")) take(/^,/)
-    }
-    take(/^\)/)
-    if (key === "all") return values.every(Boolean)
-    if (key === "any") return values.some(Boolean)
-    if (key === "not" && values.length === 1) return !values[0]
-    throw error()
-  }
-  take(/^cfg\s*\(/)
-  const matched = expression()
-  take(/^\)/)
-  if (rest) throw error()
-  return matched
-}
-
 function checkTargets(project: Project, settings: Settings) {
-  let cfg: Set<string> | undefined
   for (const [key, entry] of Object.entries(settings.target ?? {})) {
     if (!entry.rustflags?.length && entry.linker === undefined) continue
-    if (/^cfg\s*\(/.test(key)) {
-      cfg ??= new Set(
-        execFileSync(
-          project.sdk.rustc,
-          ["-Zunstable-options", "--target", project.spec, "--print", "cfg"],
-          { env: project.env, encoding: "utf8" },
-        )
-          .trim()
-          .split("\n"),
-      )
-      if (!matchesCfg(key, cfg)) continue
-    } else if (key !== project.options.stem) continue
+    if (!project.platforms.guest(key)) continue
     reject(`target.${key}.${entry.linker === undefined ? "rustflags" : "linker"}`)
   }
 }
@@ -124,6 +75,7 @@ export async function validateConfig(project: Project) {
     await cargo(
       project,
       ["-Zunstable-options", "config", "get", "--format=json-value"].concat(config),
+      { diagnosticsOnFailureOnly: true },
     ),
   )
   checkEnvironment(stem, settings.env, true)

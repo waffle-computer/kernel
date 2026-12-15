@@ -7,6 +7,7 @@ import { stageLibrary, type Library } from "./library.ts"
 import { linkEnvironment, Profile, type Link } from "./link.ts"
 import { libcOverride } from "./metadata.ts"
 import { selection } from "./options.ts"
+import { platforms } from "./platform.ts"
 
 interface Request extends Link {
   cwd: string
@@ -25,7 +26,16 @@ export async function build(request: Request) {
   const spec = join(sdk.directory, options.stem + ".json")
   const env: NodeJS.ProcessEnv = { ...cleanEnvironment(), RUSTC: sdk.rustc }
   if (targetDirectory) env.CARGO_TARGET_DIR = targetDirectory
-  const project: Project = { cwd, env, sdk, spec, options, signal, diagnostics }
+  const project: Project = {
+    cwd,
+    env,
+    sdk,
+    spec,
+    options,
+    signal,
+    diagnostics,
+    platforms: platforms(sdk, env, spec, options),
+  }
   await validateConfig(project)
   project.env = await linkEnvironment(project, request)
   const override = await libcOverride(project)

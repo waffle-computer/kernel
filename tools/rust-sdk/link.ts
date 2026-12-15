@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { access, constants, copyFile, realpath } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import {
   developmentSysroot,
   pinnedFixtureSysroot,
@@ -13,7 +13,7 @@ import {
   wasiBuildConfiguration,
 } from "../program-build-tools.ts"
 import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
-import { cache, fingerprint, inventory, publish, root } from "./cache.ts"
+import { fingerprint, inventory, publish, root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
 
 export const Profile = { Std: "std", Core: "core", Mixed: "mixed" } as const
@@ -57,7 +57,8 @@ async function linker(project: Project, link: Link, identity: unknown, files: st
     { stage: project.sdk.directory, profile: link.profile, identity },
     recipe.concat(link.executable, files),
   )
-  const destination = join(cache, "linkers", key)
+  // Private ABI stages and their linker slots share the same scratch lifetime.
+  const destination = join(dirname(project.sdk.directory), "linkers", key)
   const path = (dir: string) => join(dir, "waffle-clang")
   await publish({
     destination,
@@ -79,7 +80,7 @@ function escapeFlag(flag: string) {
 export async function linkEnvironment(project: Project, link: Link) {
   const { config, installed, files } = await sysroot(project)
   const { target, stem } = project.options
-  const physical = (s: string) => s.replace(config.sysroot, installed.path)
+  const physical = (s: string) => s.replace(config.sysroot, () => installed.path)
   const args = [`--sysroot=${installed.path}`, "-Wl,--fatal-warnings"].concat(config.cLinkFlags)
   if (target !== WASI_THREADS_TARGET)
     args.push(join(installed.path, "lib", target, "waffle-continuation-fork.o"))

@@ -14,7 +14,7 @@ import { commands, invoke, json, project, type Project } from "./external-projec
 async function isolate(input: Project) {
   const { cwd } = input
   const sdk = join(cwd, "sdk")
-  const physical = join(cwd, "physical sysroot")
+  const physical = join(cwd, "physical $& $$ sysroot")
   const dev = join(cwd, "dev")
   await project(cwd, "cache")
   await cp(join(root, "tools"), join(sdk, "tools"), { recursive: true })

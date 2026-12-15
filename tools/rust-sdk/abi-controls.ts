@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFile, writeFile } from "node:fs/promises"
+import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
 import { commandBytes } from "./std.ts"
@@ -82,6 +82,10 @@ export async function checkNegativeControls(
     "request: c_int, arg: *const c_int",
     () => rejectPrototype(probe, /&ioctl differs from/),
   )
+  // Both the normal and missing-sockets links belong to this disposable SDK.
+  const slots = await readdir(join(directory, "linkers"), { withFileTypes: true })
+  assert.equal(slots.filter((entry) => entry.isDirectory()).length, 2)
+  assert.equal(slots.filter((entry) => entry.name.endsWith(".lock")).length, 2)
   const identity = join(root, "waffle/identity.rs")
   await alterBinding(identity, "getgroups(size: c_int", "getgroups(size: size_t", () =>
     rejectPrototype(probe, /&getgroups differs from/),

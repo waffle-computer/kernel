@@ -67,11 +67,12 @@ export async function compile(
     assert.ok(!paths.has(path), `Multiple commands share ${path}`)
     paths.add(path)
   }
-  await cargo(project, args, (chunk) => {
+  function onStdout(chunk: Uint8Array) {
     const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n")
     partial = lines.pop()!
     for (const line of lines) consume(line)
-  })
+  }
+  await cargo(project, args, { onStdout })
   assert.ok(success && !partial && !decoder.decode(), "Incomplete Cargo events")
   for (const path of paths) verify(path, project, requiredImports)
   if (json) process.stdout.write(success + "\n")

@@ -77,15 +77,6 @@ async function featureArgs(project: Project) {
   return ["--features", qualified.join(",")]
 }
 
-function graph(data: Metadata) {
-  return {
-    packages: new Map(data.packages.map((pkg) => [pkg.id, pkg])),
-    nodes: new Map(data.resolve.nodes.map((node) => [node.id, node.deps])),
-    seen: new Set<string>(),
-  }
-}
-type Graph = ReturnType<typeof graph>
-
 function checkBinding(parent: Package, child: Package, edge: Edge, active: Kind) {
   const deps = parent.dependencies.filter(
     (dep) =>
@@ -108,49 +99,80 @@ function checkBinding(parent: Package, child: Package, edge: Edge, active: Kind)
   }
 }
 
+interface Platform {
+  matches: Project["platforms"]["guest"]
+  seen: Set<string>
+}
+
 interface Visit {
-  graph: Graph
+  platform: Platform
   id: string
   dev: boolean
 }
-function visit({ graph: current, id, dev }: Visit, host: Graph, pending: Visit[]) {
-  if (current.seen.has(id)) return false
-  current.seen.add(id)
-  const parent = current.packages.get(id)
-  const deps = current.nodes.get(id)
+
+function graph(data: Metadata, project: Project) {
+  const guest: Platform = { matches: project.platforms.guest, seen: new Set() }
+  const host: Platform = { matches: project.platforms.host, seen: new Set() }
+  const pending: Visit[] = roots(data, project.options).map((pkg) => ({
+    id: pkg.id,
+    platform: isMacro(pkg) ? host : guest,
+    dev: project.options.development,
+  }))
+  if (!pending.length) throw new Error("No matching workspace packages")
+  return {
+    packages: new Map(data.packages.map((pkg) => [pkg.id, pkg])),
+    nodes: new Map(data.resolve.nodes.map((node) => [node.id, node.deps])),
+    host,
+    pending,
+  }
+}
+type Graph = ReturnType<typeof graph>
+
+function isMacro(pkg: Package) {
+  return pkg.targets.some((target) => target.kind.includes(kind.macro))
+}
+
+// A target condition belongs to the parent. Only after it matches do build
+// dependencies and procedural macros switch to the host for their own edges.
+function follow(graph: Graph, item: Visit, parent: Package, edge: Edge) {
+  const child = graph.packages.get(edge.pkg)
+  if (!child) throw new Error(`Unknown Cargo dependency ${edge.pkg}`)
+  let binding = false
+  for (const active of edge.dep_kinds) {
+    if (active.kind === kind.dev && !item.dev) continue
+    if (!item.platform.matches(active.target)) continue
+    if (child.name === libc) checkBinding(parent, child, edge, active)
+    binding ||= child.name === libc
+    const platform = active.kind === kind.build || isMacro(child) ? graph.host : item.platform
+    graph.pending.push({ platform, id: edge.pkg, dev: false })
+  }
+  return binding
+}
+
+function visit(graph: Graph, item: Visit) {
+  const { id, platform } = item
+  if (platform.seen.has(id)) return false
+  platform.seen.add(id)
+  const parent = graph.packages.get(id)
+  const deps = graph.nodes.get(id)
   if (!parent || !deps) throw new Error(`Incomplete Cargo metadata for ${id}`)
   let binding = false
   for (const edge of deps) {
-    const child = current.packages.get(edge.pkg)
-    if (!child) throw new Error(`Unknown Cargo dependency ${edge.pkg}`)
-    const macro = child.targets.some((target) => target.kind.includes(kind.macro))
-    for (const active of edge.dep_kinds) {
-      if (active.kind === kind.dev && !dev) continue
-      if (child.name === libc) checkBinding(parent, child, edge, active)
-      binding ||= child.name === libc
-      const graph = macro || active.kind === kind.build ? host : current
-      pending.push({ graph, id: edge.pkg, dev: false })
-    }
+    if (follow(graph, item, parent, edge)) binding = true
   }
   return binding
 }
 
 export async function libcOverride(project: Project) {
   const flags = await featureArgs(project)
-  const filtered = (platform: string) =>
-    metadata(project, flags.concat("--filter-platform", platform))
-  const data = await filtered(project.spec)
-  const guest = graph(data)
-  const host = graph(await filtered(project.sdk.host))
-  const pending = roots(data, project.options).map((pkg) => ({
-    id: pkg.id,
-    graph: pkg.targets.some((target) => target.kind.includes(kind.macro)) ? host : guest,
-    dev: project.options.development,
-  }))
-  if (!pending.length) throw new Error("No matching workspace packages")
+  const data = await metadata(
+    project,
+    flags.concat("--filter-platform", project.spec, "--filter-platform", project.sdk.host),
+  )
+  const dependencies = graph(data, project)
   let binding = false
-  for (const item of pending) {
-    if (visit(item, host, pending)) binding = true
+  for (const item of dependencies.pending) {
+    if (visit(dependencies, item)) binding = true
   }
   return binding ? ["--config", `paths=[${JSON.stringify(project.sdk.libc)}]`] : []
 }
