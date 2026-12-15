@@ -223,8 +223,21 @@ test("throwing transport.data getter rolls back booted root cwd, image, and task
   expect(afterFail.taskPid).toBe(0)
   expect(afterFail.fds.lockOwnerPid).toBe(initialLockOwner)
 
-  // 2. Retry with a second program and a single-read stop getter succeeds cleanly without double-reading stop.
+  // 2. Retry with a second program and single-read stop + signalDelegation.packages + package identity getters.
+  const PACKAGE_IDENTITY = Symbol.for("waffle.programPackage.identity")
+  const identityToken = Symbol("delegated-pkg")
   let stopReads = 0
+  let packagesReads = 0
+  let identityReads = 0
+  const delegatedPkg = {
+    get [PACKAGE_IDENTITY](): symbol {
+      identityReads++
+      if (identityReads > 1 || table.lastTaskPid() !== 0) {
+        throw new Error("package identity read after commit or more than once")
+      }
+      return identityToken
+    },
+  }
   const retryRoot = createWorkerProcessTransport({
     pid: 1,
     job: runtime.identities.job(),
@@ -236,6 +249,13 @@ test("throwing transport.data getter rolls back booted root cwd, image, and task
   await service.adoptRuntimeRoot(retryRoot, {
     memory: [],
     program: SHELL,
+    signalDelegation: {
+      get packages() {
+        packagesReads++
+        if (packagesReads > 1) throw new Error("signalDelegation.packages read more than once")
+        return [delegatedPkg as never]
+      },
+    },
     get stop() {
       stopReads++
       if (stopReads > 1) throw new Error("stop getter read more than once")
@@ -245,6 +265,8 @@ test("throwing transport.data getter rolls back booted root cwd, image, and task
 
   const committed = table.requireProcess(identity.contextKey)
   expect(stopReads).toBe(1)
+  expect(packagesReads).toBe(1)
+  expect(identityReads).toBe(1)
   expect(decoder.decode(await guest.getcwd())).toBe("/target")
   expect(committed.image).toEqual(requestedImage(SHELL.executable, SHELL.argv))
   expect(committed.taskPid).toBe(1)

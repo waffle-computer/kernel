@@ -79,6 +79,8 @@ interface RootHost {
   report(error: unknown): void
 }
 
+type PreparedSignalPolicy = { readonly policy: ReturnType<typeof captureSignalPolicy> }
+
 /** Owns root reservations, adopted directories, and their bootstrap allocations. */
 export class RootDirectories {
   #attachingRoot = false
@@ -219,7 +221,11 @@ export class RootDirectories {
   }
 
   /** Reserve an externally executed root without activating the optional supervisor. */
-  reserve(root: RootProcessOptions, controller: ProcessController = {}): number {
+  reserve(
+    root: RootProcessOptions,
+    controller: ProcessController = {},
+    preparedPolicy?: PreparedSignalPolicy,
+  ): number {
     if (this.host.suspended()) throw new Error("Process broker is disposed")
     this.options.assertProgramsCoherent?.()
     const cwd = checkedProcessCwd(omittedOr(root.cwd, ROOT_PROCESS_CWD))
@@ -243,7 +249,7 @@ export class RootDirectories {
     const observation = admitProcessObservation(pid, reserved.outcome, root.observation)
     const admitted = { ...reserved, observation }
     this.host.acquireObservation(observation)
-    const policy = captureSignalPolicy(controller)
+    const policy = preparedPolicy ? preparedPolicy.policy : captureSignalPolicy(controller)
     if (this.host.controllerFor(pid)) throw new Error(`Process ${pid} already has a controller`)
     this.host.supervisor()?.createRoot(admitted)
     this.host.registerController(pid, controller)
@@ -429,7 +435,7 @@ export class RootDirectories {
         directoryReaperPid(transport.directory) !== 0 ? { taskPid: state.pid } : undefined
       // The root's filesystem record exists before it can spawn: a spawn stages its child from it.
       cwdTx = await this.options.filesystem.initProcessCwd(identity, cwd, image, task)
-      const { bootstrap, controller } = this.prepareAdoptCommit(
+      const { bootstrap, controller, signalPolicy } = this.prepareAdoptCommit(
         transport,
         state,
         data,
@@ -450,9 +456,10 @@ export class RootDirectories {
       transport.data = bootstrap
       changedData = true
       this.host.acquireProcess(transport)
-      this.host.reserveRoot(
+      this.reserve(
         { pid: state.pid, job: state.job, cwd, observation: transport, ...state.signals },
         controller,
+        { policy: signalPolicy },
       )
       this.owners.transport.adoptRoot(transport)
       this.#roots.set(state.pid, transport)
@@ -489,6 +496,7 @@ export class RootDirectories {
       readonly ttyTable: { readonly buffer: SharedArrayBuffer }
     }
     readonly controller: ProcessController
+    readonly signalPolicy: ReturnType<typeof captureSignalPolicy>
   } {
     if (this.host.suspended()) throw new Error("Process broker is disposed")
     if (transport.generation !== 1) {
@@ -507,8 +515,8 @@ export class RootDirectories {
       pipeRegistry: registry.handle(),
       ttyTable: { buffer: ttyTable },
     }
-    const controller = snapshotRootController(options)
-    return { bootstrap, controller }
+    const { controller, signalPolicy } = snapshotRootController(options)
+    return { bootstrap, controller, signalPolicy }
   }
 
   bindPipeRegistry(transport: WorkerProcessTransport): void {
@@ -610,21 +618,24 @@ function invalidProgram(): ProcessError {
   return new ProcessError(ProcessErrno.INVAL, "invalid root program")
 }
 
+function copySignalDelegation(
+  delegation: ProcessController["signalDelegation"],
+): ProcessController["signalDelegation"] {
+  const packages = delegation?.packages
+  if (packages === undefined) return undefined
+  return { packages: Array.from(packages) }
+}
+
 /**
  * Snapshot `options`'s controller hooks once before committing adoption so no user getter runs
  * twice and no getter can throw after the kernel transaction has committed.
  */
-function snapshotRootController(options: RuntimeRootOptions): ProcessController {
+function snapshotRootController(options: RuntimeRootOptions): {
+  readonly controller: ProcessController
+  readonly signalPolicy: ReturnType<typeof captureSignalPolicy>
+} {
   const source = options as ProcessController
-  const signalDelegation = source.signalDelegation
-  const packages = signalDelegation?.packages
-  const copiedDelegation =
-    signalDelegation === undefined
-      ? undefined
-      : {
-          ...signalDelegation,
-          ...(packages !== undefined ? { packages: Array.from(packages) } : {}),
-        }
+  const copiedDelegation = copySignalDelegation(source.signalDelegation)
   const {
     filesystem,
     acknowledged,
@@ -652,6 +663,6 @@ function snapshotRootController(options: RuntimeRootOptions): ProcessController 
     ...(wake ? { wake: () => Reflect.apply(wake, source, []) } : {}),
     ...(retired ? { retired: () => Reflect.apply(retired, source, []) } : {}),
   }
-  captureSignalPolicy(controller)
-  return controller
+  const signalPolicy = captureSignalPolicy(controller)
+  return { controller, signalPolicy }
 }
