@@ -1,6 +1,7 @@
 import wabt from "wabt"
 import { RebootCommand } from "../../core/control/boot-types.js"
 import { EINVAL, ENOSYS } from "../../core/control/errno.ts"
+import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../../browser/net/socket-lane-layout.js"
 import { SigchldCode } from "../../proc/directory/admission.js"
 import { Signal, WaitIdOptions, WaitIdType } from "../../proc/types.js"
 
@@ -13,12 +14,17 @@ export const BOOT_GUEST_PATHS = Object.freeze({
   initLifecycle: "/sbin/init-lifecycle",
   initHalt: "/sbin/init-halt",
   initCrash: "/sbin/init-crash",
+  initLocalCreds: "/sbin/init-local-creds",
+  initLocalCredsNext: "/sbin/init-local-creds-next",
+  localCredsChild: "/bin/local-creds-child",
   midparent: "/bin/midparent",
   orphan: "/bin/orphan",
   sleeper: "/bin/sleeper",
   broadcaster: "/bin/broadcaster",
   libraryCheck: "/bin/library-check",
 } as const)
+
+export const BOOT_LOCAL_SOCKET_NAME = "boot-host.sock"
 
 export type BootBrowserGuests = Record<string, Uint8Array<ArrayBuffer>>
 
@@ -43,7 +49,7 @@ function sleepMsWat(ms: number): string {
 
 function initOpfsSyncWat(): string {
   const consolePath = "dev/console"
-  const procStatusPath = "proc/1/status"
+  const procStatusPath = "proc/self/status"
   const persistPath = "persisted.txt"
   const persistPayload = "synced-via-pid1\n"
   const consoleBanner = "opfs-console-ok\n"
@@ -339,6 +345,82 @@ const LIBRARY_CHECK_WAT = `(module
   )
 )`
 
+function localCredsGuests(): Record<string, string> {
+  const sockPath = `/${BOOT_LOCAL_SOCKET_NAME}`
+  const wireHex = `\\${NET_DOMAIN_UNIX.toString(16).padStart(2, "0")}${watEscape(sockPath)}`
+  const wireLen = 1 + sockPath.length
+  const dialSnippet = (errBase: number) => `
+    (if (i32.ne (call $socket (i32.const ${NET_DOMAIN_UNIX}) (i32.const ${NET_TYPE_STREAM}) (i32.const 0) (i32.const 32)) (i32.const 0))
+      (then (call $proc_exit (i32.const ${errBase}))))
+    (if (i32.ne (call $connect (i32.load (i32.const 32)) (i32.const 128) (i32.const ${wireLen})) (i32.const 0))
+      (then (call $proc_exit (i32.const ${errBase + 1}))))
+    (drop (call $fd_close (i32.load (i32.const 32))))
+  `
+  const spawnChild = JSON.stringify({
+    executable: BOOT_GUEST_PATHS.localCredsChild,
+    argv: [BOOT_GUEST_PATHS.localCredsChild],
+    env: {},
+    cwd: "/",
+    job: -1,
+    fds: [],
+  })
+  const execNext = JSON.stringify({
+    executable: BOOT_GUEST_PATHS.initLocalCredsNext,
+    argv: [BOOT_GUEST_PATHS.initLocalCredsNext],
+    env: {},
+    cwd: "/",
+    exactDescriptors: true,
+  })
+  return {
+    [BOOT_GUEST_PATHS.localCredsChild]: `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 128) "${wireHex}")
+      (func (export "_start") ${dialSnippet(81)} (call $proc_exit (i32.const 0)))
+    )`,
+    [BOOT_GUEST_PATHS.initLocalCreds]: `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 128) "${wireHex}")
+      (data (i32.const 512) "${watEscape(spawnChild)}")
+      (data (i32.const 1024) "${watEscape(execNext)}")
+      (func (export "_start")
+        (local $child i32)
+        ${dialSnippet(83)}
+        (local.set $child (call $spawn (i32.const 512) (i32.const ${spawnChild.length})))
+        (if (i32.le_s (local.get $child) (i32.const 1)) (then (call $proc_exit (i32.const 85))))
+        (if (i32.ne (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $child) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 2048)) (i32.const 0))
+          (then (call $proc_exit (i32.const 86))))
+        (drop (call $exec (i32.const 1024) (i32.const ${execNext.length})))
+        (call $proc_exit (i32.const 87))
+      )
+    )`,
+    [BOOT_GUEST_PATHS.initLocalCredsNext]: `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "reboot" (func $reboot (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 128) "${wireHex}")
+      (func (export "_start")
+        ${dialSnippet(88)}
+        (drop (call $reboot (i32.const ${RebootCommand.POWER_OFF | 0})))
+        (call $proc_exit (i32.const 0))
+      )
+    )`,
+  }
+}
+
 export async function compilePid1BootBrowserGuests(): Promise<BootBrowserGuests> {
   const compiler = await wabt()
   const sources: Record<string, string> = {
@@ -346,6 +428,7 @@ export async function compilePid1BootBrowserGuests(): Promise<BootBrowserGuests>
     [BOOT_GUEST_PATHS.initLifecycle]: initLifecycleWat(),
     [BOOT_GUEST_PATHS.initHalt]: initHaltWat(),
     [BOOT_GUEST_PATHS.initCrash]: initCrashWat(),
+    ...localCredsGuests(),
     [BOOT_GUEST_PATHS.midparent]: midparentWat(),
     [BOOT_GUEST_PATHS.orphan]: orphanWat(),
     [BOOT_GUEST_PATHS.sleeper]: SLEEPER_WAT,

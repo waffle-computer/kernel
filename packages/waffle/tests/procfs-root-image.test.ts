@@ -174,4 +174,101 @@ test("a failed adoption applies no image, so a retry can name another program", 
   expect(table.requireProcess(identity.contextKey).image).toEqual(
     requestedImage(SHELL.executable, SHELL.argv),
   )
+  // Library-mode roots (reaperPid === 0) stay unbound (NO_TASK).
+  expect(table.requireProcess(identity.contextKey).taskPid).toBe(0)
+})
+
+test("throwing transport.data getter rolls back booted root cwd, image, and taskPid, and retry reads stop getter once", async () => {
+  const { runtime, service, table } = await runtimeWithKernel()
+  await runtime.filesystem.mkdirp("/before")
+  await runtime.filesystem.mkdirp("/target")
+
+  const identity = runtime.filesystem.createIdentity()
+  const connection = runtime.filesystem.connect(identity)
+  const guest = new VfsGuestClient({
+    laneId: connection.laneId,
+    sab: connection.sab,
+    doorbellPort: connection.port,
+    ownerEpoch: connection.ownerEpoch,
+    caller: connection.caller,
+  })
+  cleanups.push(() => guest.close())
+  await guest.chdir("/before")
+  const initialLockOwner = table.requireProcess(identity.contextKey).fds.lockOwnerPid
+
+  // 1. Throwing enumerable getter on transport.data must roll back cwd, image, taskPid, and lockOwnerPid.
+  const failingRoot = createWorkerProcessTransport({
+    pid: 1,
+    job: runtime.identities.job(),
+    identity: runtime.identities.buffer,
+    cwd: "/target",
+    reaperPid: 1,
+  })
+  failingRoot.data = {
+    filesystem: identity,
+    get poison(): never {
+      throw new Error("transport.data getter failed")
+    },
+  }
+  await expect(
+    service.adoptRuntimeRoot(failingRoot, {
+      memory: [],
+      program: { executable: "/bin/first", argv: ["first"] },
+    }),
+  ).rejects.toThrow("transport.data getter failed")
+
+  const afterFail = table.requireProcess(identity.contextKey)
+  expect(decoder.decode(await guest.getcwd())).toBe("/before")
+  expect(afterFail.image).toBeUndefined()
+  expect(afterFail.taskPid).toBe(0)
+  expect(afterFail.fds.lockOwnerPid).toBe(initialLockOwner)
+
+  // 2. Retry with a second program and single-read stop + signalDelegation.packages + package identity getters.
+  const PACKAGE_IDENTITY = Symbol.for("waffle.programPackage.identity")
+  const identityToken = Symbol("delegated-pkg")
+  let stopReads = 0
+  let packagesReads = 0
+  let identityReads = 0
+  const delegatedPkg = {
+    get [PACKAGE_IDENTITY](): symbol {
+      identityReads++
+      if (identityReads > 1 || table.lastTaskPid() !== 0) {
+        throw new Error("package identity read after commit or more than once")
+      }
+      return identityToken
+    },
+  }
+  const retryRoot = createWorkerProcessTransport({
+    pid: 1,
+    job: runtime.identities.job(),
+    identity: runtime.identities.buffer,
+    cwd: "/target",
+    reaperPid: 1,
+  })
+  retryRoot.data = { filesystem: identity }
+  await service.adoptRuntimeRoot(retryRoot, {
+    memory: [],
+    program: SHELL,
+    signalDelegation: {
+      get packages() {
+        packagesReads++
+        if (packagesReads > 1) throw new Error("signalDelegation.packages read more than once")
+        return [delegatedPkg as never]
+      },
+    },
+    get stop() {
+      stopReads++
+      if (stopReads > 1) throw new Error("stop getter read more than once")
+      return () => {}
+    },
+  })
+
+  const committed = table.requireProcess(identity.contextKey)
+  expect(stopReads).toBe(1)
+  expect(packagesReads).toBe(1)
+  expect(identityReads).toBe(1)
+  expect(decoder.decode(await guest.getcwd())).toBe("/target")
+  expect(committed.image).toEqual(requestedImage(SHELL.executable, SHELL.argv))
+  expect(committed.taskPid).toBe(1)
+  expect(committed.fds.lockOwnerPid).toBe(1)
 })

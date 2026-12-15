@@ -69,7 +69,15 @@ import { OpenAccess } from "../../core/open-access.js"
 import { ForkExitMode } from "./fork-exit-mode.js"
 import { StageActionKind } from "./stage-action-kind.js"
 import { workerClock, type KernelClock } from "./kernel-clock.js"
-import { lockOwnerOf, NO_TASK, NO_TASK_BINDING, type TaskBinding } from "./task-binding.js"
+import {
+  assertTaskBindable as checkTaskBindable,
+  inheritedLineage,
+  lockOwnerOf,
+  NO_TASK,
+  NO_TASK_BINDING,
+  spawnLineage,
+  type TaskBinding,
+} from "./task-binding.js"
 import { checkImage, resolvedImage, type ImageRecord } from "./image-record.js"
 export {
   StageForkResourceKind,
@@ -95,7 +103,7 @@ export interface FsContext {
   /** The context key: the filesystem kernel's only identity for a context. Never a pid. */
   readonly contextKey: ContextKey
   /** The owner task this context runs for (process identity and lock owner only), or `NO_TASK`. */
-  readonly taskPid: number
+  taskPid: number
   readonly incarnation: bigint
   /** The program the context runs, for `/proc`; absent for a context that runs none. */
   image: ImageRecord | undefined
@@ -1170,6 +1178,35 @@ export class FsContextTable {
     if (image) checkImage(image)
   }
 
+  /** Reject rebinding an existing context that belongs to another task or holds POSIX locks. */
+  assertTaskBindable(proc: FsContext, task: TaskBinding): void {
+    checkTaskBindable(proc, task, (pid) => this.engine.locks.hasProcessLocks(pid))
+  }
+
+  /**
+   * Bind an unbound root record to its owner task on adoption commit, updating its POSIX lock
+   * owner and `liveLockOwners` count atomically. Throws if the context exited/changed incarnation,
+   * belongs to another task, or has active locks/pinned I/O under its old lock owner.
+   */
+  bindTask(contextKey: ContextKey, expectedIncarnation: bigint, task: TaskBinding): void {
+    if (task.taskPid === NO_TASK) return
+    const proc = this.processes.get(contextKey)
+    if (!proc?.alive || proc.incarnation !== expectedIncarnation) {
+      throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} is no longer live`)
+    }
+    this.assertTaskBindable(proc, task)
+    if (proc.taskPid === task.taskPid) return
+    const oldLockOwner = proc.fds.lockOwnerPid
+    const nextLockOwner = lockOwnerOf(contextKey, task.taskPid)
+    proc.taskPid = task.taskPid
+    if (oldLockOwner !== nextLockOwner) {
+      adjustCount(this.liveLockOwners, oldLockOwner, -1)
+      proc.fds.rebindLockOwner(nextLockOwner)
+      adjustCount(this.liveLockOwners, nextLockOwner, 1)
+    }
+    this.highestTaskPid = Math.max(this.highestTaskPid, task.taskPid)
+  }
+
   /** Replace the record: the old image may also belong to a fork child. */
   setComm(contextKey: ContextKey, comm: Uint8Array): void {
     const proc = this.requireProcess(contextKey)
@@ -1720,29 +1757,4 @@ export class FsContextTable {
       throw new VfsErrnoError(Errno.EEXIST, `Context ${contextKey} already exists`)
     }
   }
-}
-
-/** The task a context runs for, the owner of its POSIX locks, and a kept start time. */
-interface Lineage {
-  readonly task: TaskBinding
-  readonly lockOwner: number
-  readonly started?: number
-}
-
-/**
- * An exec successor keeps its source's task and lock owner, so the task's locks survive (I5),
- * and its start time, since it is the same process.
- */
-function inheritedLineage(source: FsContext): Lineage {
-  return { task: taskOf(source), lockOwner: source.fds.lockOwnerPid, started: source.started }
-}
-
-/** A spawn starts a new process, including when the caller has no owner task. */
-function spawnLineage(contextKey: ContextKey, task: TaskBinding = NO_TASK_BINDING): Lineage {
-  return { task, lockOwner: lockOwnerOf(contextKey, task.taskPid) }
-}
-
-/** The task a context runs for, as its exec successor inherits it. */
-function taskOf(proc: FsContext): TaskBinding {
-  return { taskPid: proc.taskPid }
 }

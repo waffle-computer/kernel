@@ -612,6 +612,16 @@ export class VfsLockManager {
     return removed
   }
 
+  /** Whether `pid` currently holds any POSIX range lock or has any queued lock waiter. */
+  hasProcessLocks(pid: number): boolean {
+    const ownerKey = `p:${pid}`
+    for (const state of this.inodes.values()) {
+      if (state.ranges.some((entry) => entry.ownerKey === ownerKey)) return true
+      if (state.waiters.some((waiter) => waiter.pid === pid)) return true
+    }
+    return false
+  }
+
   private applyRangeDelta(
     key: string,
     state: InodeLockState,

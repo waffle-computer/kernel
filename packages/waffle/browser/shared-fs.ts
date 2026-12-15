@@ -1,5 +1,6 @@
 import type { CreatorLane } from "../vfs/transport/lane-layout.js"
 import type { ExecSelection } from "../vfs/kernel/exec-successor.js"
+import type { TaskBinding } from "../vfs/kernel/task-binding.js"
 import { KernelEndpointLedger } from "../vfs/worker/kernel-endpoint-ledger.js"
 import { ProducerMemoryRegistry } from "../vfs/worker/producer-memory-host.js"
 import { MessageChannelConstructor } from "../proc/intrinsics/host.js"
@@ -828,11 +829,12 @@ export class SharedFilesystem {
     identity: VfsIdentity,
     cwd: string,
     image?: ImageRecord,
+    task?: TaskBinding,
   ): Promise<{ readonly commit: () => Promise<void>; readonly rollback: () => Promise<void> }> {
     if (this.disposed || isVfsIdentityRevoked(identity)) {
       return Promise.reject(new FilesystemError(11, "Filesystem is revoked or disposed"))
     }
-    return initProcessCwdOnHost(this.host, identity, cwd, () => this.disposed, image)
+    return initProcessCwdOnHost(this.host, identity, cwd, () => this.disposed, image, task)
   }
 
   /** Charge the lane, reserve the context and attach before any irreversible exec work. */

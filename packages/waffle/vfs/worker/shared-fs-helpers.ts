@@ -1,5 +1,6 @@
 import { FilesystemError, type FileHandle, type WatchBatch } from "../../core/filesystem.js"
 import type { ImageRecord } from "../kernel/image-record.js"
+import type { TaskBinding } from "../kernel/task-binding.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { Errno, isVfsErrnoError } from "../errno.js"
 import type { MountSpec } from "../public/types.js"
@@ -681,10 +682,11 @@ export async function initProcessCwdOnHost(
   cwd: string,
   isDisposed: () => boolean,
   image?: ImageRecord,
+  task?: TaskBinding,
 ): Promise<{ readonly commit: () => Promise<void>; readonly rollback: () => Promise<void> }> {
   let txId: number
   try {
-    txId = await host.initProcessCwd(identity.contextKey, cwd, identity.caller, image)
+    txId = await host.initProcessCwd(identity.contextKey, cwd, identity.caller, image, task)
   } catch (error) {
     if (isVfsErrnoError(error)) {
       throw new FilesystemError(fsErrno(error), error.message)
@@ -695,8 +697,19 @@ export async function initProcessCwdOnHost(
   return {
     commit: async () => {
       if (settled || isDisposed()) return
-      settled = true
-      await host.commitProcessCwd(txId).catch(() => {})
+      try {
+        await host.commitProcessCwd(txId)
+        settled = true
+      } catch (error) {
+        if (isDisposed()) {
+          settled = true
+          return
+        }
+        if (isVfsErrnoError(error)) {
+          throw new FilesystemError(fsErrno(error), error.message)
+        }
+        throw error
+      }
     },
     rollback: async () => {
       if (settled || isDisposed()) return

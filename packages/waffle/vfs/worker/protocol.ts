@@ -574,6 +574,8 @@ export type KernelWorkerRequest =
       readonly cwd: string
       /** The image of the program the root runs, applied when the adoption commits. */
       readonly image?: ImageRecord
+      /** The owner task a booted root runs for, applied when the adoption commits. */
+      readonly task?: TaskBinding
     }
   | {
       readonly id: number

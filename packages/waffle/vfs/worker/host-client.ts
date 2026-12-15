@@ -859,6 +859,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     cwd: string,
     caller?: CallerContext,
     image?: ImageRecord,
+    task?: TaskBinding,
   ): Promise<number> {
     return this.call({
       type: KernelRequestType.INIT_PROCESS_CWD,
@@ -866,6 +867,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       cwd,
       ...(caller ? { caller } : {}),
       ...(image ? { image } : {}),
+      ...(task ? { task } : {}),
     }) as Promise<number>
   }
 

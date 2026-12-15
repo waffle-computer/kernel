@@ -6,7 +6,12 @@ import { isInt32Array } from "../../proc/intrinsics/host.js"
 import type { MemoryDeclaration } from "../../memory/declarations.js"
 import { bytes, GroupPlan, type LaunchedTicket, type Ticket } from "../../memory/reservations.js"
 import { controlLoad, TaggedCells, type ControlCells } from "../../proc/control.js"
-import { directoryGroups, directoryProcesses, isCollectedProcess } from "../../proc/directory.js"
+import {
+  directoryGroups,
+  directoryProcesses,
+  directoryReaperPid,
+  isCollectedProcess,
+} from "../../proc/directory.js"
 import { admitProcessObservation, type ProcessObservationTransfer } from "../../proc/observation.js"
 import { outcomeWord, readOutcome } from "../../proc/outcome.js"
 import {
@@ -66,12 +71,15 @@ interface RootHost {
   retainObservation(pid: number): (() => void) | undefined
   retireReadyRoots(): void
   acquireProcess(transport: WorkerProcessTransport): void
+  validateProcessAcquisition(transport: WorkerProcessTransport): void
   acquireController(pid: number): void
   revokeController(pid: number): void
   revokeRuntimeProcess(pid: number): void
   descriptorCodec(transport: WorkerProcessTransport): WorkerDescriptorCodec
   report(error: unknown): void
 }
+
+type PreparedSignalPolicy = { readonly policy: ReturnType<typeof captureSignalPolicy> }
 
 /** Owns root reservations, adopted directories, and their bootstrap allocations. */
 export class RootDirectories {
@@ -213,7 +221,11 @@ export class RootDirectories {
   }
 
   /** Reserve an externally executed root without activating the optional supervisor. */
-  reserve(root: RootProcessOptions, controller: ProcessController = {}): number {
+  reserve(
+    root: RootProcessOptions,
+    controller: ProcessController = {},
+    preparedPolicy?: PreparedSignalPolicy,
+  ): number {
     if (this.host.suspended()) throw new Error("Process broker is disposed")
     this.options.assertProgramsCoherent?.()
     const cwd = checkedProcessCwd(omittedOr(root.cwd, ROOT_PROCESS_CWD))
@@ -237,7 +249,7 @@ export class RootDirectories {
     const observation = admitProcessObservation(pid, reserved.outcome, root.observation)
     const admitted = { ...reserved, observation }
     this.host.acquireObservation(observation)
-    const policy = captureSignalPolicy(controller)
+    const policy = preparedPolicy ? preparedPolicy.policy : captureSignalPolicy(controller)
     if (this.host.controllerFor(pid)) throw new Error(`Process ${pid} already has a controller`)
     this.host.supervisor()?.createRoot(admitted)
     this.host.registerController(pid, controller)
@@ -419,14 +431,20 @@ export class RootDirectories {
           kind: "fixed-buffer",
           length: bytes(TTY_TABLE_BYTES),
         })
+      const task =
+        directoryReaperPid(transport.directory) !== 0 ? { taskPid: state.pid } : undefined
       // The root's filesystem record exists before it can spawn: a spawn stages its child from it.
-      cwdTx = await this.options.filesystem.initProcessCwd(identity, cwd, image)
+      cwdTx = await this.options.filesystem.initProcessCwd(identity, cwd, image, task)
+      const { bootstrap, controller, signalPolicy } = this.prepareAdoptCommit(
+        transport,
+        state,
+        data,
+        registry,
+        ttyTable,
+        options,
+      )
+      await cwdTx.commit()
       if (this.host.suspended()) throw new Error("Process broker is disposed")
-      const bootstrap = {
-        ...data,
-        pipeRegistry: registry.handle(),
-        ttyTable: { buffer: ttyTable },
-      }
       // An embedder's root reads its registry and TTY table through bootstrap helpers.
       if (guestControls) {
         this.options.reservations.expose(bootstrap.pipeRegistry.buffer)
@@ -438,9 +456,10 @@ export class RootDirectories {
       transport.data = bootstrap
       changedData = true
       this.host.acquireProcess(transport)
-      this.host.reserveRoot(
+      this.reserve(
         { pid: state.pid, job: state.job, cwd, observation: transport, ...state.signals },
-        options,
+        controller,
+        { policy: signalPolicy },
       )
       this.owners.transport.adoptRoot(transport)
       this.#roots.set(state.pid, transport)
@@ -451,7 +470,6 @@ export class RootDirectories {
       this.#rootAdmissions.set(state.pid, ticket)
       this.#rootTickets.set(state.pid, ticket.launched())
       if (guestControls) this.#rootGrants.set(state.pid, ticket.control)
-      if (cwdTx) await cwdTx.commit()
     } catch (error) {
       if (changedData) transport.data = previousData
       registeredRegistry?.collectProcess(state.pid)
@@ -459,6 +477,46 @@ export class RootDirectories {
       if (cwdTx) await cwdTx.rollback()
       throw error
     }
+  }
+
+  /**
+   * Evaluate every fallible broker precondition, `transport.data` spread, and `options` getter
+   * once BEFORE committing the kernel cwd/image/task transaction so any failure rolls back cleanly.
+   */
+  private prepareAdoptCommit(
+    transport: WorkerProcessTransport,
+    state: ReturnType<typeof workerProcessState>,
+    data: ReturnType<RootDirectories["validateAdopt"]>["data"],
+    registry: PipePublicationRegistry,
+    ttyTable: SharedArrayBuffer,
+    options: RuntimeRootOptions,
+  ): {
+    readonly bootstrap: ReturnType<RootDirectories["validateAdopt"]>["data"] & {
+      readonly pipeRegistry: PipePublicationRegistryHandle
+      readonly ttyTable: { readonly buffer: SharedArrayBuffer }
+    }
+    readonly controller: ProcessController
+    readonly signalPolicy: ReturnType<typeof captureSignalPolicy>
+  } {
+    if (this.host.suspended()) throw new Error("Process broker is disposed")
+    if (transport.generation !== 1) {
+      throw new ProcessError(ProcessErrno.INVAL, "root image generation must be one")
+    }
+    if (this.host.controllerFor(state.pid)) {
+      throw new Error(`Process ${state.pid} already has a controller`)
+    }
+    this.options.assertProgramsCoherent?.()
+    checkedProcessCwd(transport.cwd)
+    workerProcessState(transport)
+    admitProcessObservation(state.pid, outcomeWord(state.signals.outcome), transport)
+    this.host.validateProcessAcquisition(transport)
+    const bootstrap = {
+      ...data,
+      pipeRegistry: registry.handle(),
+      ttyTable: { buffer: ttyTable },
+    }
+    const { controller, signalPolicy } = snapshotRootController(options)
+    return { bootstrap, controller, signalPolicy }
   }
 
   bindPipeRegistry(transport: WorkerProcessTransport): void {
@@ -558,4 +616,53 @@ function isArgument(value: unknown): value is string {
 
 function invalidProgram(): ProcessError {
   return new ProcessError(ProcessErrno.INVAL, "invalid root program")
+}
+
+function copySignalDelegation(
+  delegation: ProcessController["signalDelegation"],
+): ProcessController["signalDelegation"] {
+  const packages = delegation?.packages
+  if (packages === undefined) return undefined
+  return { packages: Array.from(packages) }
+}
+
+/**
+ * Snapshot `options`'s controller hooks once before committing adoption so no user getter runs
+ * twice and no getter can throw after the kernel transaction has committed.
+ */
+function snapshotRootController(options: RuntimeRootOptions): {
+  readonly controller: ProcessController
+  readonly signalPolicy: ReturnType<typeof captureSignalPolicy>
+} {
+  const source = options as ProcessController
+  const copiedDelegation = copySignalDelegation(source.signalDelegation)
+  const {
+    filesystem,
+    acknowledged,
+    launch,
+    startFailed,
+    canConfirmExit,
+    quiesce,
+    revoke,
+    stop,
+    wake,
+    retired,
+  } = source
+  const controller: ProcessController = {
+    ...(copiedDelegation !== undefined ? { signalDelegation: copiedDelegation } : {}),
+    ...(filesystem !== undefined ? { filesystem } : {}),
+    ...(acknowledged ? { acknowledged: () => Reflect.apply(acknowledged, source, []) } : {}),
+    ...(launch ? { launch: (ctx) => Reflect.apply(launch, source, [ctx]) } : {}),
+    ...(startFailed
+      ? { startFailed: (err, active) => Reflect.apply(startFailed, source, [err, active]) }
+      : {}),
+    ...(canConfirmExit ? { canConfirmExit: () => Reflect.apply(canConfirmExit, source, []) } : {}),
+    ...(quiesce ? { quiesce: () => Reflect.apply(quiesce, source, []) } : {}),
+    ...(revoke ? { revoke: () => Reflect.apply(revoke, source, []) } : {}),
+    ...(stop ? { stop: () => Reflect.apply(stop, source, []) } : {}),
+    ...(wake ? { wake: () => Reflect.apply(wake, source, []) } : {}),
+    ...(retired ? { retired: () => Reflect.apply(retired, source, []) } : {}),
+  }
+  const signalPolicy = captureSignalPolicy(controller)
+  return { controller, signalPolicy }
 }

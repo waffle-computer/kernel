@@ -2,6 +2,7 @@ import { MAX_OPEN_FDS_PER_PROCESS } from "../vfs/kernel/ofd.js"
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../vfs/errno.js"
 import { slotTableByteLength } from "../vfs/kernel/index.js"
+import { requestedImage } from "../vfs/kernel/image-record.js"
 import { NO_TASK, type TaskBinding } from "../vfs/kernel/task-binding.js"
 import { VfsLockManager } from "../vfs/locks.js"
 import { callersEqual } from "../vfs/transport/dispatcher-state.js"
@@ -377,4 +378,272 @@ test("equal numeric keys in separate filesystems have independent lifetimes", as
   await first.processTable.exitProcess(1)
   expect(taskOf(second, 1)).toEqual({ taskPid: 30 })
   await expect(b.client.chdir("/private")).rejects.toMatchObject({ errno: Errno.ENOENT })
+})
+
+test("initProcessCwd binds taskPid on commit for new and existing contexts and rolls back cleanly", async () => {
+  const env = await kernelEnv()
+
+  // 1. New context rolled back before commit leaves no record and never bumps lastTaskPid.
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
+  const rolledTx = (await env.spawns.handle(
+    {
+      id: 1,
+      type: "initProcessCwd",
+      contextKey: 121,
+      caller: caller(121),
+      cwd: "/",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  expect(env.processTable.requireProcess(121).taskPid).toBe(NO_TASK)
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
+  await env.spawns.handle({ id: 2, type: "rollbackProcessCwd", txId: rolledTx }, 0)
+  expect(env.processTable.getProcess(121)).toBeUndefined()
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
+
+  // 2. New context committed binds taskPid=1 and lockOwnerPid=1; locks survive exec and release on exit.
+  const committedTx = (await env.spawns.handle(
+    {
+      id: 3,
+      type: "initProcessCwd",
+      contextKey: 121,
+      caller: caller(121),
+      cwd: "/",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
+  await env.spawns.handle({ id: 4, type: "commitProcessCwd", txId: committedTx }, 0)
+  expect(env.processTable.lastTaskPid()).toBe(1)
+  expect(taskOf(env, 121)).toEqual({ taskPid: 1 })
+  expect(env.processTable.requireProcess(121).fds.lockOwnerPid).toBe(1)
+
+  const observer = guest(env, 120, { taskPid: 99 })
+  const observerFd = await observer.client.open("/root-locks", {
+    access: "readwrite",
+    create: true,
+  })
+
+  const bootedLane = env.attachGuest(caller(121))
+  const bootedFd = await bootedLane.client.open("/root-locks", { access: "readwrite" })
+  await bootedLane.client.fcntlLock(bootedFd, { ...RANGE, start: 0n })
+  expect(await lockPid(observer.client, observerFd, 0n)).toBe(1)
+
+  await env.processTable.reserveExec(121, 122, { fds: [bootedFd] }, 0)
+  const successor = await attachSpawned(env, 950, 122, 121, "adopt")
+  try {
+    expect(taskOf(env, 122)).toEqual({ taskPid: 1 })
+    await env.processTable.exitProcess(121)
+    expect(await lockPid(observer.client, observerFd, 0n)).toBe(1)
+    await env.processTable.exitProcess(122)
+    expect(await lockPid(observer.client, observerFd, 0n)).toBeUndefined()
+  } finally {
+    successor.close()
+  }
+
+  // 3. Existing unbound context: rollback leaves NO_TASK; commit rebinds taskPid and lockOwnerPid.
+  const existing = guest(env, 123, undefined)
+  const existingRollTx = (await env.spawns.handle(
+    {
+      id: 5,
+      type: "initProcessCwd",
+      contextKey: 123,
+      caller: caller(123),
+      cwd: "/",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  await env.spawns.handle({ id: 6, type: "rollbackProcessCwd", txId: existingRollTx }, 0)
+  expect(taskOf(env, 123)).toEqual({ taskPid: NO_TASK })
+
+  const existingCommitTx = (await env.spawns.handle(
+    {
+      id: 7,
+      type: "initProcessCwd",
+      contextKey: 123,
+      caller: caller(123),
+      cwd: "/",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  await env.spawns.handle({ id: 8, type: "commitProcessCwd", txId: existingCommitTx }, 0)
+  expect(taskOf(env, 123)).toEqual({ taskPid: 1 })
+  expect(env.processTable.requireProcess(123).fds.lockOwnerPid).toBe(1)
+  const existingFd = await existing.client.open("/root-locks", { access: "readwrite" })
+  await existing.client.fcntlLock(existingFd, { ...RANGE, start: 16n })
+  expect(await lockPid(observer.client, observerFd, 16n)).toBe(1)
+  await env.processTable.exitProcess(123)
+  expect(await lockPid(observer.client, observerFd, 16n)).toBeUndefined()
+
+  // 4. Rejects conflicting taskPid, invalid taskPid, and existing context holding POSIX locks.
+  guest(env, 124, { taskPid: 55 })
+  await expect(
+    env.spawns.handle(
+      {
+        id: 9,
+        type: "initProcessCwd",
+        contextKey: 124,
+        caller: caller(124),
+        cwd: "/",
+        task: { taskPid: 1 },
+      },
+      0,
+    ),
+  ).rejects.toMatchObject({ errno: Errno.EINVAL })
+  await expect(
+    env.spawns.handle(
+      {
+        id: 10,
+        type: "initProcessCwd",
+        contextKey: 125,
+        caller: caller(125),
+        cwd: "/",
+        task: { taskPid: -1 },
+      },
+      0,
+    ),
+  ).rejects.toMatchObject({ errno: Errno.EINVAL })
+  const locked = guest(env, 126, undefined)
+  const lockedFd = await locked.client.open("/root-locks", { access: "readwrite" })
+  await locked.client.fcntlLock(lockedFd, { ...RANGE, start: 32n })
+  await expect(
+    env.spawns.handle(
+      {
+        id: 11,
+        type: "initProcessCwd",
+        contextKey: 126,
+        caller: caller(126),
+        cwd: "/",
+        task: { taskPid: 1 },
+      },
+      0,
+    ),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+})
+
+test("commitProcessCwd rejects EBUSY on locks, waiters, or pinned I/O acquired after initProcessCwd and rolls back cleanly", async () => {
+  const parked = Promise.withResolvers<void>()
+  const env = await kernelEnv({ locks: new VfsLockManager({ onWaiterParked: parked.resolve }) })
+  const observer = guest(env, 130, { taskPid: 88 })
+  await observer.client.mkdir("/before", 0o755)
+  await observer.client.mkdir("/target", 0o755)
+  const observerFd = await observer.client.open("/commit-locks", {
+    access: "readwrite",
+    create: true,
+  })
+  const image = requestedImage("/sbin/init", ["/sbin/init"])
+
+  // 1. Lock acquired between initProcessCwd and commitProcessCwd rejects EBUSY, skips image, and rolls back.
+  const ctxA = guest(env, 131, undefined)
+  await ctxA.client.chdir("/before")
+  const fdA = await ctxA.client.open("/commit-locks", { access: "readwrite" })
+  const txA = (await env.spawns.handle(
+    {
+      id: 20,
+      type: "initProcessCwd",
+      contextKey: 131,
+      caller: caller(131),
+      cwd: "/target",
+      image,
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  await ctxA.client.fcntlLock(fdA, { ...RANGE, start: 0n })
+  await expect(
+    env.spawns.handle({ id: 21, type: "commitProcessCwd", txId: txA }, 0),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  expect(env.processTable.requireProcess(131).taskPid).toBe(NO_TASK)
+  expect(env.processTable.requireProcess(131).image).toBeUndefined()
+  await env.spawns.handle({ id: 22, type: "rollbackProcessCwd", txId: txA }, 0)
+  expect(decoder.decode(await ctxA.client.getcwd())).toBe("/before")
+  await env.processTable.exitProcess(131)
+  expect(await lockPid(observer.client, observerFd, 0n)).toBeUndefined()
+
+  // 2. In-progress blocking POSIX lock (parked waiter) between init and commit rejects EBUSY and releases cleanly.
+  const ctxB = guest(env, 132, undefined)
+  await ctxB.client.chdir("/before")
+  const fdB = await ctxB.client.open("/commit-locks", { access: "readwrite" })
+  await observer.client.fcntlLock(observerFd, { ...RANGE, start: 16n })
+  const txB = (await env.spawns.handle(
+    {
+      id: 23,
+      type: "initProcessCwd",
+      contextKey: 132,
+      caller: caller(132),
+      cwd: "/target",
+      image,
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  const pendingLock = ctxB.client.fcntlLock(fdB, { ...RANGE, start: 16n, wait: true })
+  await parked.promise
+  await expect(
+    env.spawns.handle({ id: 24, type: "commitProcessCwd", txId: txB }, 0),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  expect(env.processTable.requireProcess(132).taskPid).toBe(NO_TASK)
+  await env.spawns.handle({ id: 25, type: "rollbackProcessCwd", txId: txB }, 0)
+  expect(decoder.decode(await env.processTable.getcwd(132))).toBe("/before")
+  await observer.client.fcntlLock(observerFd, { ...RANGE, start: 16n, type: "unlock" })
+  await pendingLock
+  expect(decoder.decode(await ctxB.client.getcwd())).toBe("/before")
+  expect(await lockPid(observer.client, observerFd, 16n)).toBe(0)
+  await env.processTable.exitProcess(132)
+  expect(await lockPid(observer.client, observerFd, 16n)).toBeUndefined()
+
+  // 3. Pinned FD I/O or staged deferred lock release between init and commit rejects EBUSY.
+  const ctxC = guest(env, 133, undefined)
+  const fdC = await ctxC.client.open("/commit-locks", { access: "readwrite" })
+  const txC = (await env.spawns.handle(
+    {
+      id: 26,
+      type: "initProcessCwd",
+      contextKey: 133,
+      caller: caller(133),
+      cwd: "/target",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  const ofdC = env.processTable.requireProcess(133).fds.get(fdC)!.ofd
+  ofdC.pinIo()
+  try {
+    await expect(
+      env.spawns.handle({ id: 27, type: "commitProcessCwd", txId: txC }, 0),
+    ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  } finally {
+    await ofdC.unpinIo()
+  }
+  const fdsC = env.processTable.requireProcess(133).fds
+  fdsC.setStaged(true)
+  await fdsC.close(fdC)
+  await expect(
+    env.spawns.handle({ id: 28, type: "commitProcessCwd", txId: txC }, 0),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  fdsC.commitStaged()
+  await env.spawns.handle({ id: 29, type: "rollbackProcessCwd", txId: txC }, 0)
+  expect(env.processTable.requireProcess(133).taskPid).toBe(NO_TASK)
+
+  // 4. Exited / replaced context before commit with task binding rejects ESRCH instead of silently succeeding.
+  const txD = (await env.spawns.handle(
+    {
+      id: 30,
+      type: "initProcessCwd",
+      contextKey: 134,
+      caller: caller(134),
+      cwd: "/",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  await env.processTable.exitProcess(134)
+  await expect(
+    env.spawns.handle({ id: 31, type: "commitProcessCwd", txId: txD }, 0),
+  ).rejects.toMatchObject({ errno: Errno.ESRCH })
+  await env.spawns.handle({ id: 32, type: "rollbackProcessCwd", txId: txD }, 0)
 })

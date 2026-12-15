@@ -658,7 +658,8 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           reserveSuccessor: (...args) => filesystem.reserveSuccessor(...args),
           publishImage: (identity, argv, exePath) =>
             filesystem.publishImage(identity, argv, exePath),
-          initProcessCwd: (identity, cwd, image) => filesystem.initProcessCwd(identity, cwd, image),
+          initProcessCwd: (identity, cwd, image, task) =>
+            filesystem.initProcessCwd(identity, cwd, image, task),
           setTtyTable: (contextKey, buffer) => filesystem.setTtyTable(contextKey, buffer),
           setProcessDirectory: (root, directory) => filesystem.setProcessDirectory(root, directory),
           attachSpawned: (template, child, park) => filesystem.attachSpawned(template, child, park),
