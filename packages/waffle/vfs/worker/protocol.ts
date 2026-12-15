@@ -362,6 +362,7 @@ export const KernelRequestType = objectFreeze({
   CLOSE_SOCKET_SCOPE: "closeSocketScope",
   SOCKET_CREDENTIALS: "socketCredentials",
   OPEN_TRANSFER_FILE: "openTransferFile",
+  CREATE_TRANSFER_MEMFD: "createTransferMemfd",
   RETAIN_TRANSFER_FILE: "retainTransferFile",
   CREATE_TRANSFER_PIPE: "createTransferPipe",
   TRANSFER_PIPE: "transferPipe",
@@ -413,6 +414,11 @@ export interface TransferPipe {
   readonly write: string
 }
 
+export interface CreateTransferMemfd {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly name?: string
+}
+
 export type TransferPipeIO = { readonly id: string; readonly token: string } & (
   | { readonly length: number }
   | { readonly data: Uint8Array<ArrayBuffer> }
@@ -426,6 +432,7 @@ export interface SocketTransferBridge {
   cancelTransferPipe(params: Pick<TransferPipeIO, "id" | "token">): Promise<void>
   socketCredentials(params: ProcessContextRef): Promise<PeerCredentials>
   openTransferFile(params: LocalBind): Promise<string>
+  createTransferMemfd(params: CreateTransferMemfd): Promise<string>
   bindLocalSocket(params: LocalBind): Promise<PosixBoundSocketPath>
   retainTransferFds(params: RetainTransfer): Promise<void>
   releaseTransferFds(params: string): Promise<void>
@@ -464,6 +471,11 @@ export type KernelWorkerRequest =
       readonly type: typeof KernelRequestType.OPEN_TRANSFER_FILE
       readonly id: number
       readonly params: LocalBind
+    }
+  | {
+      readonly type: typeof KernelRequestType.CREATE_TRANSFER_MEMFD
+      readonly id: number
+      readonly params: CreateTransferMemfd
     }
   | {
       readonly type: typeof KernelRequestType.SOCKET_CREDENTIALS

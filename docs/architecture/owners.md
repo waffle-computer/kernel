@@ -118,7 +118,7 @@ The in-process filesystem injects memory disks after mount validation.
 Unix rights operations pair `browser/worker/socket-client.ts` with the page router for
 `SENDMSG` and `RECVMSG`. The router owns byte offsets, reservations and quota. Its
 `retainTransferFds`, `installReceivedFds`, `cancelReceivedFds`, `releaseTransferFds`,
-`openTransferFile`, `readTransferFile`, `closeTransferHandle` and `socketCredentials` requests run through
+`openTransferFile`, `createTransferMemfd`, `readTransferFile`, `closeTransferHandle` and `socketCredentials` requests run through
 `vfs/worker/socket-bridge.ts` and `host-client.ts` to `socket-transfers.ts`. The scope
 registry pairs `bindLocalSocket` with `rollbackSocketPath` for the listener lifetime.
 The broker keeps the kernel pipe holder enrolled while the filesystem maps a guest pipe.

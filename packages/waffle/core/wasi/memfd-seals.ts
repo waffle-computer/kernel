@@ -19,12 +19,20 @@ import {
 export const MemfdFlag = Object.freeze({
   CLOEXEC: 0x0001,
   ALLOW_SEALING: 0x0002,
+  HUGETLB: 0x0004,
+  NOEXEC_SEAL: 0x0008,
+  EXEC: 0x0010,
 } as const)
 
 /** All valid flag bits accepted by `runtime_fs.memfd_create`. */
-export const MEMFD_KNOWN_FLAGS = MemfdFlag.CLOEXEC | MemfdFlag.ALLOW_SEALING
+export const MEMFD_KNOWN_FLAGS =
+  MemfdFlag.CLOEXEC |
+  MemfdFlag.ALLOW_SEALING |
+  MemfdFlag.HUGETLB |
+  MemfdFlag.NOEXEC_SEAL |
+  MemfdFlag.EXEC
 
-/** Maximum UTF-8 byte length of a `memfd_create` name (matching Linux `NAME_MAX - 6`). */
+/** Maximum byte length of a `memfd_create` name (matching Linux `NAME_MAX - 6`). */
 export const MEMFD_NAME_MAX = 249
 
 /** `runtime_fs.fd_get_seals` / `runtime_fs.fd_add_seals` seal bitmask (matching Linux `F_SEAL_*`). */
@@ -34,11 +42,17 @@ export const FileSeal = Object.freeze({
   GROW: 0x0004,
   WRITE: 0x0008,
   FUTURE_WRITE: 0x0010,
+  EXEC: 0x0020,
 } as const)
 
 /** All valid seal bits accepted by `runtime_fs.fd_add_seals`. */
 export const FILE_SEAL_ALL =
-  FileSeal.SEAL | FileSeal.SHRINK | FileSeal.GROW | FileSeal.WRITE | FileSeal.FUTURE_WRITE
+  FileSeal.SEAL |
+  FileSeal.SHRINK |
+  FileSeal.GROW |
+  FileSeal.WRITE |
+  FileSeal.FUTURE_WRITE |
+  FileSeal.EXEC
 
 /** Alignment and granularity for `runtime_fs.mmap_shared_attach` (one Wasm page). */
 export const MMAP_SHARED_PAGE_BYTES = 65_536

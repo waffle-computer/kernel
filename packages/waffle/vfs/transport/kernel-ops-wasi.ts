@@ -538,14 +538,23 @@ async function handleReadlinkAt(
 ): Promise<void> {
   const dirFd = Number(req.arg0)
   const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-  const target = await withDirFd(host, contextKey, dirFd, (cwd) =>
+  const epochBefore = host.currentNamespaceEpoch()
+  const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
     readlinkAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
   )
-  if (target.byteLength > LANE_PAYLOAD_BYTES) {
+  if (res.target.byteLength > LANE_PAYLOAD_BYTES) {
     throw new VfsErrnoError(Errno.ENAMETOOLONG, "Symlink target exceeds lane payload")
   }
-  host.getPayloadView().set(target, 0)
-  host.finishOk(BigInt(target.byteLength), target.byteLength)
+  const epochAfter = host.currentNamespaceEpoch()
+  const cacheable =
+    res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
+  host.getPayloadView().set(res.target, 0)
+  host.finishOk(
+    BigInt(res.target.byteLength),
+    res.target.byteLength,
+    cacheable ? ReplyFlagBit.CACHEABLE : 0,
+    cacheable ? epochAfter : 0,
+  )
 }
 
 const SLASH = 0x2f

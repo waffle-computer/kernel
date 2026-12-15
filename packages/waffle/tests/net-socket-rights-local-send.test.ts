@@ -32,6 +32,7 @@ function createStubBridge(overrides: Partial<SocketKernelBridge> = {}): SocketKe
   return {
     socketCredentials: unusedRpc,
     openTransferFile: async () => "handle-1",
+    createTransferMemfd: async () => "memfd-1",
     retainTransferFile: unusedRpc,
     closeReadFileHandle: async () => {},
     createTransferPipe: unusedRpc,

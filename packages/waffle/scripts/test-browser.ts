@@ -52,6 +52,7 @@ const runners = [
   "tests/interrupt-admitted-browser-runner.ts",
   "tests/process-groups-browser-runner.ts",
   "tests/tty-browser-runner.ts",
+  "tests/memfd-parity-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,
 ]

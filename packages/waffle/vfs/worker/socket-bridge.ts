@@ -46,6 +46,13 @@ export function createSocketKernelBridge(
       afterReady(() =>
         host.callKernel<string>({ type: KernelRequestType.OPEN_TRANSFER_FILE, params }),
       ),
+    createTransferMemfd: (params) =>
+      afterReady(() =>
+        host.callKernel<string>(
+          { type: KernelRequestType.CREATE_TRANSFER_MEMFD, params },
+          params.bytes.byteLength > 0 ? [params.bytes.buffer] : undefined,
+        ),
+      ),
     bindLocalSocket: (params) =>
       afterReady(() =>
         host.callKernel<PosixBoundSocketPath>({

@@ -313,13 +313,22 @@ export async function readlinkAt(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
   } = {},
-): Promise<Uint8Array> {
+): Promise<{ readonly target: Uint8Array; readonly cacheable: boolean }> {
   const host = engine.wasiOpsHost()
   const caller = context.caller ?? ROOT_CALLER
-  const policy = host.policyFor(caller, false, context.cwd, context.rooted ?? true)
-  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  let cacheable = true
+  const onMountVisit = (kind: FilesystemDriver["kind"]): void => {
+    if (kind !== DriverKind.TMPFS && kind !== DriverKind.DISKFS) cacheable = false
+  }
+  const policy = {
+    ...host.policyFor(caller, false, context.cwd, context.rooted ?? true),
+    allowMissingLeaf: false,
+    onMountVisit,
+  }
+  const target = await host.resolve(rawPath, policy)
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
-  return (await target.mount.driver.readlink(caller, target.inode.ino)).target
+  const result = await target.mount.driver.readlink(caller, target.inode.ino)
+  return { target: result.target, cacheable: cacheable && !result.magicLink }
 }
 
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */

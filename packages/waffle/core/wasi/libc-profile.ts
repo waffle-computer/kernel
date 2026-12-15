@@ -227,12 +227,20 @@ function runtimeMemfdCreate(
   nameLen >>>= 0
   flags >>>= 0
   outFdPtr >>>= 0
-  if ((flags & ~MEMFD_KNOWN_FLAGS) !== 0 || nameLen > MEMFD_NAME_MAX) return EINVAL
+  if (
+    (flags & ~MEMFD_KNOWN_FLAGS) !== 0 ||
+    ((flags & MemfdFlag.EXEC) !== 0 && (flags & MemfdFlag.NOEXEC_SEAL) !== 0) ||
+    nameLen > MEMFD_NAME_MAX
+  ) {
+    return EINVAL
+  }
   const mem = state.memory.bytes()
   if (namePtr + nameLen > mem.length || outFdPtr + Uint32Array.BYTES_PER_ELEMENT > mem.length) {
     return EFAULT
   }
   const nameCopy = new Uint8Array(mem.subarray(namePtr, namePtr + nameLen))
+  if (nameCopy.includes(0)) return EINVAL
+  if ((flags & MemfdFlag.HUGETLB) !== 0) return ENOSYS
   const handle = memfdCreate.call(state.opts.fs, nameCopy, flags, MEMFD_WASI_RIGHTS)
   if (typeof handle === "object") return handle.error
   const cloexec = (flags & MemfdFlag.CLOEXEC) !== 0
