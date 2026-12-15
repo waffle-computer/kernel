@@ -1604,6 +1604,7 @@ for (const end of ["extended", "decreased", "cancelled", "operation"] as const) 
           expect(
             result.failures.some((failure) => failure.category === "page-task-unconfirmed"),
           ).toBe(true)
+          expect(result.runComplete).toBe(false)
           expect(result.outcomes.host?.status).not.toBe("pass")
         }
       } finally {

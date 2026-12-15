@@ -16,7 +16,7 @@ const ADMITTED_SETUP_MS = 4000
 function caseBudget(mode: string): number {
   if (mode.startsWith("query-deadline")) return 1000
   if (mode === "separate-hook") return SEPARATE_HOOK_CASE_MS
-  return ["admission-ack", "late-init"].includes(mode) ? 150 : 4000
+  return mode === "admission-ack" ? 150 : 4000
 }
 function teardownBudget(mode: string): number {
   if (["disposal-hang", "sync-hook", "deadline-teardown"].includes(mode)) return 60
@@ -108,16 +108,26 @@ function admittedAllowance(host: HostCase): void {
     throw new Error("Admission consumed original setup allowance")
   host.setTimeout(ADMITTED_SETUP_MS)
 }
+async function lateInit(host: HostCase): Promise<void> {
+  const task = host.task(
+    "await new Promise(resolve => { window.__releaseLateInit = resolve; }); window.__hostFixture = {value:7,disposed:0}; window.__lateWorker = new Worker(URL.createObjectURL(new Blob(['onmessage=()=>{}']))); window.__lateInitDone?.();",
+  )
+  while (!(await host.script("return typeof window.__releaseLateInit === 'function';")))
+    await host.sleep(10)
+  try {
+    host.setTimeout(1)
+  } catch (error) {
+    if (!host.signal.aborted || error !== host.signal.reason) throw error
+  }
+  await task
+}
 async function drive(host: HostCase, mode: string): Promise<unknown> {
   if (mode.startsWith("query-deadline")) return queryDeadline(host, mode)
   if (mode === "deadline-teardown") host.setTimeout(100_000)
   if (mode === "admission-ack") admittedAllowance(host)
   if (host.signal.aborted || host.remainingMs() <= 0) throw new Error("Host clock unavailable")
   if (mode === "setup-fail") await host.task("throw new Error('SETUP_FAILURE');")
-  if (mode === "late-init")
-    await host.task(
-      "await new Promise(resolve => setTimeout(resolve, 300)); window.__hostFixture = {value:7,disposed:0}; window.__lateWorker = new Worker(URL.createObjectURL(new Blob(['onmessage=()=>{}'])));",
-    )
+  if (mode === "late-init") await lateInit(host)
   else await host.task("window.__hostFixture = { value: 7, disposed: 0 }; await Promise.resolve();")
   if (mode === "disposal-twice") await host.task("window.__hostFixture.disposed++;")
   equal(await host.script("return window.__hostFixture.value;"), 7)
@@ -190,6 +200,11 @@ export function checkTeardownDeadline(result: DeadlineResult, evidence: unknown)
   )
     return
   throw new Error("Body timeout extension changed the independent teardown clock")
+}
+function checkLateInit(result: Awaited<ReturnType<typeof runPageSuite>>): void {
+  if (result.runComplete) throw new Error("Late module initialization resumed case work")
+  if (!result.failures.some((failure) => failure.category === "page-task-unconfirmed"))
+    throw new Error(`Late module initialization lost containment failure ${JSON.stringify(result)}`)
 }
 function sharedDeadlineControl(
   mode: string,
@@ -316,8 +331,7 @@ export async function hostControl(
     throw new Error("Interrupted command skipped settled original teardown")
   if (mode === "disposal-twice" && !JSON.stringify(result.results).includes('"disposed":2'))
     throw new Error("Repeated disposal was memoized")
-  if (mode === "late-init" && result.runComplete)
-    throw new Error("Late module initialization resumed case work")
+  if (mode === "late-init") checkLateInit(result)
   if (mode === "disposal-fail" && !JSON.stringify(result.results).includes("PRIMARY_ASSERTION"))
     throw new Error("Primary body failure lost")
   if (mode === "setup-fail" && !JSON.stringify(result.results).includes('"disposed":0'))
