@@ -228,10 +228,18 @@ test("attach-binaries repairs incomplete draft uploads, publishes draft, verifie
   const encodedTag = encodeURIComponent(tag)
   const releaseId = 123
 
+  const LIST_ASSETS_MODE = {
+    ok: "ok",
+    http503: "http-503",
+    nonArray: "non-array",
+  } as const
+  type ListAssetsMode = (typeof LIST_ASSETS_MODE)[keyof typeof LIST_ASSETS_MODE]
+
   let draft = true
   let targetCommitish = commit
   let nextAssetId = 100
   let remoteAssets: MockAsset[] = []
+  let listAssetsMode: ListAssetsMode = LIST_ASSETS_MODE.ok
   let requests: string[] = []
 
   const server = Bun.serve({
@@ -256,6 +264,12 @@ test("attach-binaries repairs incomplete draft uploads, publishes draft, verifie
         request.method === "GET" &&
         path === `/repos/waffle-computer/kernel/releases/${releaseId}/assets`
       ) {
+        if (listAssetsMode === LIST_ASSETS_MODE.http503) {
+          return new Response("unavailable", { status: 503 })
+        }
+        if (listAssetsMode === LIST_ASSETS_MODE.nonArray) {
+          return Response.json({ message: "unexpected object" })
+        }
         return Response.json(remoteAssets)
       }
       if (
@@ -383,6 +397,49 @@ test("attach-binaries repairs incomplete draft uploads, publishes draft, verifie
     const wrongCommit = await runAttach()
     expect(wrongCommit.exitCode).toBe(1)
     expect(requests).toEqual([])
+    targetCommitish = commit
+
+    // 5. Failed or malformed asset listing aborts before any upload, delete, or publish.
+    for (const mode of [LIST_ASSETS_MODE.http503, LIST_ASSETS_MODE.nonArray]) {
+      draft = true
+      requests = []
+      listAssetsMode = mode
+      remoteAssets = [
+        { id: 40, name: cliArchive, state: "uploaded", size: 9, digest: "sha256:wrong" },
+      ]
+      const failedListing = await runAttach()
+      expect(failedListing.exitCode, mode).toBe(1)
+      expect(requests, mode).toEqual([])
+      expect(draft, mode).toBe(true)
+    }
+    listAssetsMode = LIST_ASSETS_MODE.ok
+
+    // 6. Swapped checksum file fails closed before any write.
+    const armChecksumPath = join(assetsDir, `${armArchive}.sha256`)
+    const originalArmChecksum = readFileSync(armChecksumPath, "utf8")
+    writeFileSync(armChecksumPath, readFileSync(join(assetsDir, `${x86Archive}.sha256`), "utf8"))
+    draft = true
+    requests = []
+    remoteAssets = []
+    const swappedChecksum = await runAttach()
+    writeFileSync(armChecksumPath, originalArmChecksum)
+    expect(swappedChecksum.exitCode).toBe(1)
+    expect(swappedChecksum.stdout).toContain(`Checksum file ${armArchive}.sha256 does not match`)
+    expect(requests).toEqual([])
+    expect(draft).toBe(true)
+
+    // 7. Unexpected 9th file fails closed before any write.
+    const extraFile = join(assetsDir, "scratch.log")
+    writeFileSync(extraFile, "unrelated output\n")
+    draft = true
+    requests = []
+    remoteAssets = []
+    const unexpectedFile = await runAttach()
+    rmSync(extraFile, { force: true })
+    expect(unexpectedFile.exitCode).toBe(1)
+    expect(unexpectedFile.stdout).toContain("Expected 8 binary release assets, found 9")
+    expect(requests).toEqual([])
+    expect(draft).toBe(true)
   } finally {
     server.stop(true)
     rmSync(scratch, { recursive: true, force: true })

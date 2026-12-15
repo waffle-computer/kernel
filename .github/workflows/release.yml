@@ -453,6 +453,7 @@ jobs:
           EXPECTED_REPOSITORY: ${{ needs.qualify.outputs.expected_repository }}
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
           test "$GITHUB_REPOSITORY" = "$EXPECTED_REPOSITORY"
           test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
           expected_tag="@waffle-os/relay@${EXPECTED_VERSION}"
@@ -462,30 +463,59 @@ jobs:
           test "$release_tag" = "$expected_tag"
           test "$release_commit" = "$EXPECTED_COMMIT"
 
+          expected_payloads=(
+            waffle-relay-x86_64-unknown-linux-musl.tar.gz
+            waffle-relay-aarch64-unknown-linux-musl.tar.gz
+            waffle-relay-dependency-licenses.txt
+            wafflify-x86_64-unknown-linux-musl.tar.gz
+          )
+          files=()
+          for payload in "${expected_payloads[@]}"; do
+            files+=("$payload" "${payload}.sha256")
+          done
+
           cd "$RUNNER_TEMP/relay-release/assets"
-          shopt -s nullglob
-          files=(*)
-          if (( ${#files[@]} == 0 )); then
-            echo "::error::No binary release assets were downloaded."
+          shopt -s nullglob dotglob
+          downloaded=(*)
+          if (( ${#downloaded[@]} != ${#files[@]} )); then
+            echo "::error::Expected ${#files[@]} binary release assets, found ${#downloaded[@]}."
             exit 1
           fi
-          required_files=(
-            waffle-relay-x86_64-unknown-linux-musl.tar.gz
-            waffle-relay-x86_64-unknown-linux-musl.tar.gz.sha256
-            waffle-relay-aarch64-unknown-linux-musl.tar.gz
-            waffle-relay-aarch64-unknown-linux-musl.tar.gz.sha256
-            waffle-relay-dependency-licenses.txt
-            waffle-relay-dependency-licenses.txt.sha256
-            wafflify-x86_64-unknown-linux-musl.tar.gz
-            wafflify-x86_64-unknown-linux-musl.tar.gz.sha256
-          )
-          for required in "${required_files[@]}"; do
-            if [[ ! -f "$required" ]]; then
-              echo "::error::Missing required binary release asset $required."
+          for entry in "${downloaded[@]}"; do
+            if [[ -L "$entry" || ! -f "$entry" ]]; then
+              echo "::error::Binary release asset $entry is not a regular file."
+              exit 1
+            fi
+            allowed=false
+            for expected_file in "${files[@]}"; do
+              if [[ "$entry" == "$expected_file" ]]; then
+                allowed=true
+                break
+              fi
+            done
+            if [[ "$allowed" != true ]]; then
+              echo "::error::Unexpected binary release asset $entry."
               exit 1
             fi
           done
-          sha256sum --check ./*.sha256
+          for payload in "${expected_payloads[@]}"; do
+            checksum_file="${payload}.sha256"
+            if [[ -L "$payload" || ! -f "$payload" || -L "$checksum_file" || ! -f "$checksum_file" ]]; then
+              echo "::error::Missing required binary release asset pair for $payload."
+              exit 1
+            fi
+            actual_line=$(sha256sum "$payload")
+            actual_hex="${actual_line%% *}"
+            [[ "$actual_hex" =~ ^[0-9a-f]{64}$ ]]
+            expected_line="${actual_hex}  ${payload}"
+            line_count=$(wc -l < "$checksum_file")
+            content=$(cat "$checksum_file")
+            if [[ "$line_count" -ne 1 || "$content" != "$expected_line" ]]; then
+              echo "::error::Checksum file $checksum_file does not match $payload."
+              exit 1
+            fi
+            sha256sum --check "$checksum_file"
+          done
 
           api_url="${GITHUB_API_URL:-https://api.github.com}"
           api_url="${api_url%/}"
@@ -504,10 +534,11 @@ jobs:
             local all='[]'
             while true; do
               local batch
-              batch=$(api_get "$api_url/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100&page=$page")
+              batch=$(api_get "$api_url/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100&page=$page") || return 1
+              jq -e 'type == "array"' <<< "$batch" > /dev/null || return 1
               local count
-              count=$(jq 'length' <<< "$batch")
-              all=$(jq -c --argjson a "$all" --argjson b "$batch" '$a + $b' <<< 'null')
+              count=$(jq -er 'length' <<< "$batch") || return 1
+              all=$(jq -ce --argjson a "$all" --argjson b "$batch" '$a + $b' <<< 'null') || return 1
               if (( count < 100 )); then
                 printf '%s\n' "$all"
                 return 0
@@ -522,7 +553,10 @@ jobs:
           upload_base=$(jq -er '.upload_url | sub("\\{.*$"; "")' <<< "$release_json")
           is_draft=$(jq -r '.draft' <<< "$release_json")
 
-          existing=$(list_assets)
+          existing=$(list_assets) || {
+            echo "::error::Failed to list existing release assets for $expected_tag."
+            exit 1
+          }
           missing=()
           incomplete=()
           for file in "${files[@]}"; do
@@ -564,7 +598,10 @@ jobs:
               "${upload_base}?name=${encoded_file}" > /dev/null
           done
 
-          verified=$(list_assets)
+          verified=$(list_assets) || {
+            echo "::error::Failed to verify uploaded release assets for $expected_tag."
+            exit 1
+          }
           for file in "${files[@]}"; do
             expected=$(sha256sum "$file")
             if ! jq -e --arg name "$file" --arg digest "sha256:${expected%% *}" \

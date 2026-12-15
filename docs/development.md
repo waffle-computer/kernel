@@ -272,7 +272,7 @@ caught; add the changeset by hand.
 
 Cut a patch release from a clean checkout with `bun run release:version` (`standards release prepare`). It audits the Changesets release plan, versions `@waffle-os/runtime` and `@waffle-os/relay` together, updates the changelogs and `bun.lock`, and verifies the resulting tree against `HEAD`. Commit the result on a branch and open a pull request targeting `main`.
 
-Merge the pull request after **Complete CI gate** passes. When the merge parent already passed full CI on `main`, the release PR and merge commit qualify for the fast release smoke gate; otherwise CI falls back to normal path-filtered checks. Other pull requests can merge while the release PR runs CI, and changesets added after the cut stay available for the next release.
+Merge the pull request after **Complete CI gate** passes. When the merge parent already passed full CI on `main`, the release PR and merge commit qualify for the fast release smoke gate; otherwise CI falls back to normal path-filtered checks. Other pull requests can merge while the release PR runs CI, but if a new applicable changeset merges to `main` after preparing the release PR, regenerate the release PR with `bun run release:version` before merging so the consumed changesets match the actual merge parent.
 
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
@@ -283,7 +283,7 @@ On a versioned push to `main`, `.github/workflows/release.yml` runs six least-pr
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on `main` to repopulate it, then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on current `main` (or rerun the original `ci.yml` producer run if Wafflify inputs changed since the release commit, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 
