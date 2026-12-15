@@ -113,12 +113,14 @@ export class GpuService {
     })
   }
 
-  admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void {
+  admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): boolean {
+    let admitted = false
     this.options.access.run(() => {
       if (!this.#live || this.#disposing) return
-      this.#admitOpen(grantId, open, surfaceIds)
+      admitted = this.#admitOpen(grantId, open, surfaceIds)
       return undefined
     })
+    return admitted
   }
 
   closeConnection(grantId: number, id: number): void {
@@ -218,15 +220,17 @@ export class GpuService {
     return grant
   }
 
-  #admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void {
+  #admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): boolean {
     const grant = this.#grant(grantId)
-    if (grant.phase !== "live") return
+    if (grant.phase !== "live") return false
     grant.opening.add(open)
+    let admitted = false
     grant.access.run(() => {
-      this.#open(grantId, open, surfaceIds, grant)
+      admitted = this.#open(grantId, open, surfaceIds, grant)
       if (grant.access.live) grant.opening.delete(open)
       return undefined
     })
+    return admitted
   }
 
   #open(
@@ -234,7 +238,7 @@ export class GpuService {
     open: GraphicsOpen,
     surfaceIds: readonly number[],
     grant: GrantOwner,
-  ): void {
+  ): boolean {
     const valid = validGraphicsOpen(
       open,
       open.commands.byteLength - RECORD_RING_HEADER_BYTES,
@@ -242,32 +246,32 @@ export class GpuService {
     )
     if (!valid) {
       grant.opening.delete(open)
-      return
+      return false
     }
-    if (!grant.access.live) return
+    if (!grant.access.live) return false
     for (const id of surfaceIds) {
       if (!this.#surfaces.presentation.isLive(id)) {
         settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service, true)
-        return
+        return false
       }
     }
     const control = new Int32Array(open.control)
     if (Atomics.load(control, OpenControl.status) !== OpenStatus.pending) {
       settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked, true)
-      return
+      return false
     }
     if (!this.#root) {
       settleGraphicsOpen(open, -ENOTSUP, GPU_TERMINAL.service, true)
-      return
+      return false
     }
     if (
       this.#connections.size >= GPU_CONNECTION_LIMIT ||
       this.#connections.has(key(grantId, open.id))
     ) {
       settleGraphicsOpen(open, GPU_ERRNO.resource, GPU_TERMINAL.resource, true)
-      return
+      return false
     }
-    this.#createConnection(grantId, open, surfaceIds, grant, control)
+    return this.#createConnection(grantId, open, surfaceIds, grant, control)
   }
 
   #createConnection(
@@ -276,7 +280,7 @@ export class GpuService {
     surfaceIds: readonly number[],
     grant: GrantOwner,
     control: Int32Array,
-  ): void {
+  ): boolean {
     let connection: GpuConnection | undefined
     const access = new ConnectionAccess(grant.access, () => this.#schedule(), this.options.access)
     const retire = (reason: number) => this.#close(grantId, open.id, reason)
@@ -309,7 +313,7 @@ export class GpuService {
       this.#connections.set(key(grantId, open.id), owner)
       grant.opening.delete(open)
       this.#scheduler.add(connection)
-      if (!grant.access.live) return
+      if (!grant.access.live) return false
       if (
         Atomics.compareExchange(
           control,
@@ -319,10 +323,11 @@ export class GpuService {
         ) !== OpenStatus.pending
       ) {
         this.#seal(owner, GPU_TERMINAL.revoked)
-        return
+        return false
       }
       Atomics.notify(control, OpenControl.status)
       this.#schedule()
+      return true
     } catch {
       access.seal()
       access.settle(() => {
@@ -330,6 +335,7 @@ export class GpuService {
         return undefined
       })
       settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service, true)
+      return false
     }
   }
 

@@ -52,7 +52,7 @@ interface DisplayGpuSnapshot {
 }
 
 export interface DisplayGpuBackend {
-  admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): void
+  admitOpen(grantId: number, open: GraphicsOpen, surfaceIds: readonly number[]): boolean
   closeConnection(grantId: number, id: number): void
   revokeGrant(grantId: number): void
   binding(request: GpuBindingRequest, reply: (ok: boolean) => void): void
@@ -412,8 +412,8 @@ export class DisplayService {
     if (this.#gpu) {
       grant.opening.delete(open)
       grant.handedToGpu = true
-      this.#gpu.admitOpen(grantId, open, surfaceIds)
-      this.#notifyPrimary(grantId, grant, open)
+      const admitted = this.#gpu.admitOpen(grantId, open, surfaceIds)
+      this.#notifyPrimary(grantId, grant, open, admitted)
       return
     }
     this.#pendingGpu.push({ kind: "open", grant: grantId, open, surfaceIds })
@@ -457,14 +457,14 @@ export class DisplayService {
     if (!grant || grant.phase !== GrantPhase.live || !grant.opening.has(action.open)) return
     grant.opening.delete(action.open)
     grant.handedToGpu = true
-    this.#gpu.admitOpen(action.grant, action.open, action.surfaceIds)
-    this.#notifyPrimary(action.grant, grant, action.open)
+    const admitted = this.#gpu.admitOpen(action.grant, action.open, action.surfaceIds)
+    this.#notifyPrimary(action.grant, grant, action.open, admitted)
   }
 
-  #notifyPrimary(id: number, grant: DisplayGrant, open: GraphicsOpen): void {
+  #notifyPrimary(id: number, grant: DisplayGrant, open: GraphicsOpen, admitted: boolean): void {
     if (grant.primary !== open.id || grant.phase !== GrantPhase.live) return
     const status = Atomics.load(new Int32Array(open.control), OpenControl.status)
-    if (status === OpenStatus.open)
+    if (admitted || status === OpenStatus.open)
       this.send({ type: ServiceMessageType.gpuOpened, grant: id, id: open.id })
     if (status < OpenStatus.pending)
       this.send({ type: ServiceMessageType.closed, grant: id, id: open.id })
