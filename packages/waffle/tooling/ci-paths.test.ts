@@ -397,7 +397,7 @@ test("browser shards prepare Playwright and gate compiled fixtures on the select
   const browserSdk = "needs.artifacts.outputs.need_browser_wasi_sdk == 'true'"
   const fixturePredicates: Record<string, string> = {
     sdk: browserSdk,
-    "Install pinned wasi-sdk 34": `${browserSdk} && steps.sdk.outputs.cache-hit != 'true'`,
+    "Install pinned wasi-sdk 35": `${browserSdk} && steps.sdk.outputs.cache-hit != 'true'`,
     wasmtime: libcOrBrowser,
     "Add cached Wasmtime to PATH": libcOrBrowser,
     "group-fixture": libcOrBrowser,
@@ -601,7 +601,7 @@ test("the packed CMake gate runs with libc and its sysroot cache inputs", () => 
     (row) => row.run === "bun run --cwd packages/waffle test:cmake",
   )
   expect(step?.if).toBe("needs.artifacts.outputs.libc == 'true'")
-  expect(record(step?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  expect(record(step?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
   for (const path of [
     "packages/waffle/cmake/waffle-toolchain.cmake",
     "tools/wasi-cxx-sysroot-outputs.txt",
@@ -680,7 +680,7 @@ test("the native WASI command harness and libc profile inputs select libc qualif
   }
   const sdkToolTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(record(sdkToolTests?.env).WASI_SDK_PATH).toBe(
-    "${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux",
+    "${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux",
   )
   const fixturesCache = browserWebkitSteps.find((step) => step.id === "fixtures")
   const fixturesKey = String(record(fixturesCache?.with).key)
@@ -1684,7 +1684,7 @@ test("program-smoke runs for SDK, runtime, network and live smoke inputs", () =>
 
   const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
   expect(check).toBeDefined()
-  expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
   const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
   expect(liveSmoke).toBeDefined()
   const sdkTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
@@ -1991,7 +1991,7 @@ test("C++20 runs in the libc gate with both targets and the pinned yaml-cpp arch
   expect(step.if).toBe("needs.artifacts.outputs.libc == 'true'")
   expect(scratchVariables(step)).toEqual(["WASI_LIBC_SCRATCH_ROOT"])
   const env = record(step.env)
-  expect(env.WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  expect(env.WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
   const index = browserWebkitSteps.indexOf(step)
   expect(index).toBeGreaterThan(0)
   const before = browserWebkitSteps.slice(0, index)
@@ -2056,9 +2056,9 @@ test("the pthread matrix runs once in browser-webkit with its installed SDK and 
   expect(index).toBeGreaterThan(0)
   const before = browserWebkitSteps.slice(0, index)
   const sdk = before.find((item) => item.id === "sdk")
-  expect(record(sdk?.with).path).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  expect(record(sdk?.with).path).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
   expect(record(step.env).WASI_SDK_PATH).toBe(record(sdk?.with).path)
-  expect(before.some((item) => item.name === "Install pinned wasi-sdk 34")).toBe(true)
+  expect(before.some((item) => item.name === "Install pinned wasi-sdk 35")).toBe(true)
   const install = before.find((item) => item.uses === "./.github/actions/playwright-browsers")
   expect(record(install?.with).browsers).toBe("chromium firefox webkit")
 })
@@ -2969,7 +2969,7 @@ test("one composite action owns the patched libc cache for every job that restor
     new URL("../../../.github/actions/wasi-libc-cache/action.yml", import.meta.url),
     "utf8",
   )
-  expect(libcAction).toContain("key: wasi-libc-34.0-runner-temp-v1-")
+  expect(libcAction).toContain("key: wasi-libc-35.0-runner-temp-v1-")
   expect(libcAction).toContain("'packages/waffle/cmake/**'")
   expect(libcAction).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
   expect(selected("program_sdk", ".github/actions/wasi-libc-cache/action.yml")).toBe(true)

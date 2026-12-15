@@ -4,7 +4,7 @@ import { join, resolve } from "node:path"
 import { releaseDownload, saveReleaseResponse } from "../../../../tools/ci-release-download.ts"
 import { Program, exceptionFixtures, targets } from "./programs.js"
 import type { WasiTarget } from "../../../../tools/wasi-libc-install.ts"
-import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
+import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { run, withPackedToolchain } from "../../tooling/libc/packed-toolchain.ts"
 import upstream from "./upstream.json"
 import { verifyFixtures } from "./verify.js"
@@ -70,14 +70,15 @@ function checkMap(output: string, target: WasiTarget) {
 
 export function buildFixtures() {
   return withPackedToolchain(async (directory, flags, signal) => {
-    const cache = process.env.CPP_FIXTURE_CACHE
-    const reuse = process.env.CPP_FIXTURE_CACHE_HIT === "true"
+    const cache = process.env.WAFFLE_DEV_SYSROOT ? undefined : process.env.CPP_FIXTURE_CACHE
+    const reuse = cache !== undefined && process.env.CPP_FIXTURE_CACHE_HIT === "true"
     if (!reuse) await unpackYaml(directory, signal)
     const fixtures = new Map<string, Uint8Array<ArrayBuffer>>()
     for (const target of targets) {
       const output = join(cache ?? join(directory, "linked"), target)
       if (!reuse) {
-        const sysroot = await pinnedFixtureSysroot(target, signal, true)
+        const sysroot =
+          developmentSysroot(target, true) ?? (await pinnedFixtureSysroot(target, signal, true))
         const configure = flags.concat(
           `-DWAFFLE_TARGET=${target}`,
           `-DWAFFLE_SYSROOT=${sysroot.path}`,

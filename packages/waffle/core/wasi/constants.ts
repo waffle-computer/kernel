@@ -1,6 +1,14 @@
 import { type ControlCells } from "../control/cells.js"
-import { type DescriptorTable, type Readiness, type Resource, type Stream } from "../descriptors.js"
 import {
+  OpenDescription,
+  type Descriptor,
+  type DescriptorTable,
+  type Readiness,
+  type Resource,
+  type Stream,
+} from "../descriptors.js"
+import {
+  ROOT_HANDLE,
   FilesystemError,
   fileTimeNow,
   PROBE_PATH_LIMIT,
@@ -16,7 +24,7 @@ import type { SignalDispatcherHandle } from "../control/signal-restart.js"
 import { decodePathBytes, snapshotPathBytes } from "../path-bytes.js"
 import { RIGHT_FD_SEEK, RIGHT_FD_TELL, RIGHTS_ALL } from "../rights.js"
 
-import { EFAULT, EINVAL, SUCCESS } from "../control/errno.js"
+import { EFAULT, EINVAL, EPERM, SUCCESS } from "../control/errno.js"
 import { NodeKinds } from "../node-kinds.js"
 import { LOOKUP_SYMLINK_FOLLOW } from "./preview1-flags.js"
 import { WasiSize } from "./layout.js"
@@ -295,6 +303,7 @@ export interface WasiState {
   watches?: GuestWatchTable
   readonly posixLockedHandles: Set<FileHandle>
   rootedSnapshot?: boolean
+  profiledRoot?: boolean
   literalRoot?: number
   openTtyDevice?: TtyDeviceOpener
   readonly explicitMachineId?: string
@@ -320,17 +329,55 @@ export function wasiRooted(state: WasiState): boolean {
   return (state.rootedSnapshot ??= wasiRootNamespace(state))
 }
 
-/** Live authority may disappear after admission. Never reclassify the image on failure. */
-export function liveRoot(state: WasiState) {
-  if (!wasiRooted(state)) return undefined
+/** A non-owning directory view. Its sentinel never occupies a descriptor slot. */
+const rootDescription = new OpenDescription({ kind: NodeKinds.DIRECTORY, handle: ROOT_HANDLE })
+
+export function resolveRootAuthority(state: WasiState): Descriptor | undefined {
+  if (state.profiledRoot !== true) return undefined
   const root = state.descriptors.rootPreopen()
-  if (root?.resource.kind !== NodeKinds.DIRECTORY) return undefined
   try {
-    return state.opts.fs.isRootDirectory?.(root.resource.handle) ? root : undefined
+    if (
+      root &&
+      (root.resource.kind !== NodeKinds.DIRECTORY ||
+        !state.opts.fs.isRootDirectory?.(root.resource.handle))
+    )
+      return undefined
   } catch (error) {
     if (error instanceof FilesystemError) return undefined
     throw error
   }
+  if (root) return rootView(root.rightsBase, root.rightsInheriting)
+  const grant = state.descriptors.readRootGrant()
+  return grant && rootView(grant.base, grant.inheriting)
+}
+
+function rootView(rightsBase: bigint, rightsInheriting: bigint): Descriptor {
+  return {
+    description: rootDescription,
+    resource: rootDescription.resource,
+    rightsBase,
+    rightsInheriting,
+  }
+}
+
+/** An explicit fd reopen also works on plain Preview 1 with a live root preopen. */
+export function reopenRoot(state: WasiState): Descriptor | undefined {
+  return state.profiledRoot ? resolveRootAuthority(state) : state.descriptors.rootPreopen()
+}
+
+function allowsAbsolute(state: WasiState, fd: number): boolean {
+  return fd >>> 0 === WASI_AT_FDCWD && state.profiledRoot === true
+}
+
+export function checkPathOperand(state: WasiState, fd: number, name: string): void {
+  if (name.startsWith("/") && !allowsAbsolute(state, fd))
+    throw new FilesystemError(EPERM, "Absolute path requires an admitted process root")
+}
+
+export function readPathOperand(state: WasiState, fd: number, ptr: number, len: number): string {
+  const path = wasiReadPathname(state, ptr, len)
+  checkPathOperand(state, fd, path)
+  return path
 }
 
 export function wasiReadPathname(state: WasiState, ptr: number, len: number): string {

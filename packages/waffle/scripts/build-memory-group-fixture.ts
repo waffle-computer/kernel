@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
-// Builds the memory group browser fixture once, with wasi-sdk 34, and records a receipt that
+// Builds the memory group browser fixture once, with wasi-sdk 35, and records a receipt that
 // binds the wasm to its exact inputs. CI builds it in the libc job and the browser gate
 // consumes the artifact after verifying the receipt against the checked-out sources.
 //   bun scripts/build-memory-group-fixture.ts <outdir>           (needs WASI_SDK_PATH)
@@ -103,7 +103,7 @@ function run(command: string[]): void {
 }
 
 export function buildFixture(outdir: string, sdk = process.env.WASI_SDK_PATH): FixtureReceipt {
-  if (!sdk) throw new Error("WASI_SDK_PATH must name a wasi-sdk 34 installation")
+  if (!sdk) throw new Error("WASI_SDK_PATH must name a wasi-sdk 35 installation")
   mkdirSync(outdir, { recursive: true })
   const object = join(outdir, "memory-group-member.o"),
     linked = join(outdir, "memory-group-member.pie.wasm")

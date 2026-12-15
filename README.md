@@ -148,7 +148,7 @@ Read [Networking](docs/network.md), [Preview URL contract](docs/preview.md), [Di
 
 Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
-- **C and C++20:** Waffle `wasi-libc` with WASI SDK 34.0 ([Build C programs](docs/wasi-libc.md)) and CMake toolchain with Wasm exceptions ([Compile C++20](docs/cpp.md), tested against `yaml-cpp 0.9.0`).
+- **C and C++20:** Waffle `wasi-libc` with WASI SDK 35.0 ([Build C programs](docs/wasi-libc.md)) and CMake toolchain with Wasm exceptions ([Compile C++20](docs/cpp.md), tested against `yaml-cpp 0.9.0`).
 - **Rust and Wayland:** Rust WASI target helper ([Build a Rust command](docs/sdk/rust.md)) and static Wayland client SDK ([Wayland SDK](docs/sdk/wayland.md)).
 - **Preparation:** Inspect, validate, and transform Wasm binaries for interruption and `fork()` with [Wafflify](docs/contributor/wafflify.md).
 

@@ -1,3 +1,4 @@
+import { authorizeMutation } from "./mutation-authority.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import type { openedDevice } from "./devfs-device.js"
 import { retryStaleRevision } from "./walk-retry.js"
@@ -577,6 +578,7 @@ async function truncateOfd(
   }
   await host.runSerializedMutation(async () => {
     if (growOnly && (await isAlreadyAtLeastSize(shared, caller, size))) return
+    authorizeMutation(caller)
     const applied = await shared.mount.driver.apply(caller, {
       kind: MutationKind.TRUNCATE,
       inode: shared.inode,

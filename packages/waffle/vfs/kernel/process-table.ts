@@ -1,3 +1,4 @@
+import type { SlotGrant } from "./grant.js"
 import { onlineCpuCount } from "../../core/control/thread-limits.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
 import {
@@ -90,6 +91,7 @@ const ROOT_BYTES = new Uint8Array([0x2f])
 const DOT_BYTES = new Uint8Array([0x2e])
 
 export interface FsContext {
+  rootGrant?: SlotGrant | undefined
   /** The context key: the filesystem kernel's only identity for a context. Never a pid. */
   readonly contextKey: ContextKey
   /** The owner task this context runs for (process identity and lock owner only), or `NO_TASK`. */
@@ -120,6 +122,7 @@ export interface FsContext {
 }
 
 export interface CreateProcessOptions {
+  readonly rootGrant?: SlotGrant | undefined
   readonly contextKey: ContextKey
   /** Absent: the context runs for no task. */
   readonly task?: TaskBinding
@@ -348,6 +351,7 @@ export class FsContextTable {
       started: options.started ?? this.clock.sinceBoot(),
       caller,
       cwdRef: options.cwdRef,
+      rootGrant: options.rootGrant ? { ...options.rootGrant } : undefined,
       cwdGeneration: 0,
       fds:
         fds ??
@@ -362,6 +366,7 @@ export class FsContextTable {
       threadCancels: new Map(),
       alive: true,
     }
+    proc.fds.bindRootOwner(proc)
     return proc
   }
 
@@ -588,6 +593,7 @@ export class FsContextTable {
           ...lineage,
           caller: parent.caller,
           image: req.image ?? parent.image,
+          rootGrant: fork ? parent.rootGrant : undefined,
           cwdRef: childCwd,
         },
         childFds,
@@ -665,6 +671,7 @@ export class FsContextTable {
               ...spawnLineage(request.childContextKey, request.task),
               caller: parent.caller,
               image: parent.image,
+              rootGrant: parent.rootGrant,
               cwdRef: childCwd,
             },
             childFds,
@@ -1037,6 +1044,7 @@ export class FsContextTable {
           task: { taskPid: childTaskPid },
           caller: parent.caller,
           image: parent.image,
+          rootGrant: parent.rootGrant,
           cwdRef: childCwd,
         },
         childFds,
@@ -1336,8 +1344,8 @@ export class FsContextTable {
   }
 
   /** Change process current working directory by retaining the verified directory `(mountId, ino)`. */
-  async chdir(contextKey: ContextKey, path: BytePath): Promise<void> {
-    const { previousRef } = await this.swapCwd(contextKey, path)
+  async chdir(contextKey: ContextKey, path: BytePath, authorize?: () => void): Promise<void> {
+    const { previousRef } = await this.swapCwd(contextKey, path, authorize)
     await this.releaseCwdSnapshot(previousRef)
   }
 
@@ -1349,6 +1357,7 @@ export class FsContextTable {
   async swapCwd(
     contextKey: ContextKey,
     path: BytePath,
+    authorize?: () => void,
   ): Promise<{
     readonly incarnation: bigint
     readonly previousRef: RetainedDirRef | undefined
@@ -1359,9 +1368,13 @@ export class FsContextTable {
     const nextRef = await this.withCwdRef(contextKey, (cwd) =>
       this.engine.retainDirectory(raw, proc.caller, cwd),
     )
-    if (!proc.alive) {
+    try {
+      if (!proc.alive)
+        throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} exited during chdir`)
+      authorize?.()
+    } catch (error) {
       await this.engine.releaseRetainedDirectory(nextRef)
-      throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} exited during chdir`)
+      throw error
     }
     const previousRef = proc.cwdRef
     proc.cwdRef = nextRef
@@ -1386,7 +1399,12 @@ export class FsContextTable {
   }
 
   /** Change process current working directory to the directory referenced by `dirFd`. */
-  async fchdir(contextKey: ContextKey, dirFd: number, call?: DescriptorBorrow): Promise<void> {
+  async fchdir(
+    contextKey: ContextKey,
+    dirFd: number,
+    call?: DescriptorBorrow,
+    authorize?: () => void,
+  ): Promise<void> {
     const proc = this.requireProcess(contextKey)
     const entry = proc.fds.get(dirFd, call)
     if (!entry || entry.ofd.isClosed) {
@@ -1406,9 +1424,13 @@ export class FsContextTable {
     } finally {
       await entry.ofd.unpinIo()
     }
-    if (!proc.alive) {
+    try {
+      if (!proc.alive)
+        throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} exited during fchdir`)
+      authorize?.()
+    } catch (error) {
       await this.engine.releaseRetainedDirectory(nextRef)
-      throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} exited during fchdir`)
+      throw error
     }
     const prevRef = proc.cwdRef
     proc.cwdRef = nextRef
@@ -1544,6 +1566,7 @@ export class FsContextTable {
       return false
     }
     proc.alive = false
+    proc.rootGrant = undefined
     this.processes.delete(contextKey)
     this.onContextRetired?.(contextKey)
     for (const listener of Array.from(this.contextReleaseListeners)) {
@@ -1606,6 +1629,7 @@ export class FsContextTable {
     for (const listener of Array.from(this.leavingListeners))
       listener(contextKey, options?.successor ?? proc)
     proc.alive = false
+    proc.rootGrant = undefined
     if (proc.continuation) {
       proc.continuation.cancel.abort()
       await proc.continuation.task.catch(() => {})

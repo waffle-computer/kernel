@@ -18,6 +18,7 @@ import {
 } from "./adapter-async.js"
 import type { CellPublisher } from "../../core/relay/description-cell.js"
 import {
+  ROOT_HANDLE,
   FilesystemError,
   PROBE_PATH_LIMIT,
   permissionsFor,
@@ -69,6 +70,7 @@ import {
   grantOpenFlag,
   grantOpenPayload,
   NO_GRANT_AUTHORITY,
+  ROOT_GRANT_AUTHORITY,
   openRuntimeSlot,
   type OpenGrantRequestWire,
   type SlotClose,
@@ -83,6 +85,7 @@ import {
   encodeIntentOpenFlags,
   encodeRelativeOpenFlags,
   isLaneCloseError,
+  resolveTargetLocation,
   joinRel,
   mapErrno,
   preopenPath,
@@ -136,6 +139,7 @@ const PREVIEW1_DIRECTORY_MODE = 0o700
 
 export class VfsWasiFileSystem implements FileSystem {
   readonly cwdHandle: FileHandle = CWD_HANDLE
+  readonly rootHandle = ROOT_HANDLE
   readonly locks: FileLockSystem
   readonly watches: WatchFileSystem
   readonly descriptorControl: DescriptorControl
@@ -332,6 +336,7 @@ export class VfsWasiFileSystem implements FileSystem {
    * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor.
    */
   isRootDirectory(handle: FileHandle): boolean {
+    if (handle === ROOT_HANDLE) return true
     const record = this.handles.get(handle)
     if (record?.kind === "open" && record.openedRoot) return true
     const cachedRoot = this.preopens.get("/")
@@ -628,8 +633,14 @@ export class VfsWasiFileSystem implements FileSystem {
     followFinal = true,
     rooted = false,
     paired = false,
+    allowAbsolute = false,
   ): ResolvedPath | number {
-    if (path.startsWith("/")) return 63
+    if (path.startsWith("/") && !allowAbsolute) return 63
+    if (directory === ROOT_HANDLE) {
+      directory = CWD_HANDLE
+      path = "/" + path
+      rooted = true
+    }
     if (!canonical(path)) return 28
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return 8
@@ -706,7 +717,13 @@ export class VfsWasiFileSystem implements FileSystem {
     return resolveCooperativePath(this, directory, path, followFinal, options)
   }
 
-  realpath(directory: FileHandle, path: string, rooted = false): string | number {
+  realpath(
+    directory: FileHandle,
+    path: string,
+    rooted = false,
+    allowAbsolute = false,
+  ): string | number {
+    if (!allowAbsolute && path.startsWith("/")) return 63
     if (!canonical(path)) return 28
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return 8
@@ -717,7 +734,7 @@ export class VfsWasiFileSystem implements FileSystem {
     if (hit !== undefined) return hit
     const reply = this.client.invokeSync(
       VfsOpcode.REALPATH,
-      rooted ? 1 : 0,
+      (rooted ? ProbeFlagBit.ROOTED : 0) | (allowAbsolute ? ProbeFlagBit.ALLOW_ABSOLUTE : 0),
       BigInt(dirFd),
       0n,
       0n,
@@ -729,7 +746,13 @@ export class VfsWasiFileSystem implements FileSystem {
     return resolved
   }
 
-  probe(directory: FileHandle, paths: readonly string[], kind: ProbeKind, rooted = false): number {
+  probe(
+    directory: FileHandle,
+    paths: readonly string[],
+    kind: ProbeKind,
+    rooted = false,
+    allowAbsolute = false,
+  ): number {
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) throw new FilesystemError(8, "Invalid directory handle")
     if (paths.length === 0) return -1
@@ -745,6 +768,7 @@ export class VfsWasiFileSystem implements FileSystem {
     // The kernel reports a missing path naming a served synthetic /etc file as a file.
     const flags =
       (rooted ? ProbeFlagBit.ROOTED : 0) |
+      (allowAbsolute ? ProbeFlagBit.ALLOW_ABSOLUTE : 0) |
       (kind === NodeKinds.DIRECTORY ? ProbeFlagBit.DIRECTORY : 0) |
       (this.machineId !== undefined ? ProbeFlagBit.HAS_MACHINE_ID : 0)
     const reply = this.client.invokeSync(
@@ -764,7 +788,7 @@ export class VfsWasiFileSystem implements FileSystem {
 
   symlink(path: ResolvedPath, target: string): number {
     if (!canonical(path.name, target)) return 28
-    const loc = this.resolveTargetLocation(path)
+    const loc = resolveTargetLocation(this.handles, path)
     if (!loc) return 8
     const reply = this.client.invokeSync(
       VfsOpcode.SYMLINK_AT,
@@ -800,8 +824,8 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   stat(handle: FileHandle): FileStat {
-    if (handle === CWD_HANDLE) {
-      const res = this.statAtCached(CWD_HANDLE, ".", true, true)
+    if (handle === CWD_HANDLE || handle === ROOT_HANDLE) {
+      const res = this.statAtCached(CWD_HANDLE, handle === ROOT_HANDLE ? "/" : ".", true, true)
       if (typeof res === "number") throw new FilesystemError(res)
       if (res.kind === CachedStatKind.ENOENT) throw new FilesystemError(44)
       return pathStatToFileStat(res.stat)
@@ -867,8 +891,9 @@ export class VfsWasiFileSystem implements FileSystem {
     amode: number,
     follow = true,
     rooted = false,
+    allowAbsolute = false,
   ): { readonly errno: number; readonly isDirectory?: boolean } {
-    if (path.startsWith("/")) return { errno: 63 }
+    if (path.startsWith("/") && !allowAbsolute) return { errno: 63 }
     if (!canonical(path)) return { errno: 28 }
     if (!Number.isInteger(amode) || (amode & ~7) !== 0) return { errno: 28 }
     const dirFd = this.requireDirFd(directory)
@@ -1163,7 +1188,7 @@ export class VfsWasiFileSystem implements FileSystem {
     if (!canonical(path.name)) return { error: 28 }
     // Like mknod(S_IFSOCK): only an exclusive create names a socket, and an existing entry is EEXIST.
     if (kind === NodeKinds.SOCKET && !exclusive) return { error: 28 }
-    const loc = this.resolveTargetLocation(path)
+    const loc = resolveTargetLocation(this.handles, path)
     if (!loc) return { error: 8 }
     if (kind === NodeKinds.DIRECTORY) {
       const reply = this.client.invokeSync(
@@ -1246,7 +1271,7 @@ export class VfsWasiFileSystem implements FileSystem {
 
   createFifo(path: ResolvedPath, mode: number): number {
     if (!canonical(path.name)) return 28
-    const loc = this.resolveTargetLocation(path)
+    const loc = resolveTargetLocation(this.handles, path)
     if (!loc) return 8
     const reply = this.client.invokeSync(
       VfsOpcode.MKFIFO_AT,
@@ -1299,8 +1324,8 @@ export class VfsWasiFileSystem implements FileSystem {
 
   link(from: ResolvedPath, to: ResolvedPath): number {
     if (!canonical(from.name, to.name)) return 28
-    const src = this.resolveTargetLocation(from)
-    const dst = this.resolveTargetLocation(to)
+    const src = resolveTargetLocation(this.handles, from)
+    const dst = resolveTargetLocation(this.handles, to)
     if (!src || !dst) return 8
     const node = from.node === undefined ? undefined : this.handles.get(from.node)
     const follow = node?.kind === "transient" && node.follow
@@ -1348,7 +1373,7 @@ export class VfsWasiFileSystem implements FileSystem {
 
   removePath(path: ResolvedPath, directory: boolean): number {
     if (!canonical(path.name)) return 28
-    const loc = this.resolveTargetLocation(path)
+    const loc = resolveTargetLocation(this.handles, path)
     if (!loc) return 8
     const reply = this.client.invokeSync(
       directory ? VfsOpcode.RMDIR_AT : VfsOpcode.UNLINK_AT,
@@ -1363,8 +1388,8 @@ export class VfsWasiFileSystem implements FileSystem {
 
   rename(from: ResolvedPath, to: ResolvedPath): number {
     if (!canonical(from.name, to.name)) return 28
-    const src = this.resolveTargetLocation(from)
-    const dst = this.resolveTargetLocation(to)
+    const src = resolveTargetLocation(this.handles, from)
+    const dst = resolveTargetLocation(this.handles, to)
     if (!src || !dst) return 8
     const reply = this.client.invokeSync(
       VfsOpcode.RENAME_AT,
@@ -1483,35 +1508,6 @@ export class VfsWasiFileSystem implements FileSystem {
     return null
   }
 
-  private resolveTargetLocation(
-    resolved: ResolvedPath,
-  ): { readonly dirFd: number; readonly relPath: string; readonly rooted: boolean } | null {
-    const suffix = resolved.trailingSlash ? "/" : ""
-    if (resolved.parent !== undefined) {
-      const p = this.handles.get(resolved.parent)
-      if (p?.kind === "parent") {
-        const joined = joinRel(p.relPath, resolved.name)
-        const relPath = suffix && !joined.endsWith("/") ? `${joined}/` : joined
-        return {
-          dirFd: p.dirFd,
-          relPath,
-          rooted: p.rooted,
-        }
-      }
-      if (p?.kind === "open") {
-        const relPath = suffix && !resolved.name.endsWith("/") ? `${resolved.name}/` : resolved.name
-        return { dirFd: p.fd, relPath, rooted: false }
-      }
-    }
-    if (resolved.node !== undefined) {
-      const n = this.handles.get(resolved.node)
-      if (n?.kind === "transient") {
-        return { dirFd: n.dirFd, relPath: n.relPath, rooted: n.rooted }
-      }
-    }
-    return null
-  }
-
   private openForRetain(
     dirFd: number,
     relPath: string,
@@ -1580,7 +1576,7 @@ export class VfsWasiFileSystem implements FileSystem {
   private grantWire(grant: WasiGrantRequest | undefined): OpenGrantRequestWire | undefined {
     if (grant === undefined) return undefined
     const rec = grant.authority === undefined ? undefined : this.handles.get(grant.authority)
-    let authority = NO_GRANT_AUTHORITY
+    let authority = grant.authority === ROOT_HANDLE ? ROOT_GRANT_AUTHORITY : NO_GRANT_AUTHORITY
     if (rec?.kind === "open") {
       // A scoped open takes its authority from the entry the kernel bound on first use.
       const incarnation = this.client.holdsDescriptor(rec.fd) ? 0 : (rec.slotIncarnation ?? 0)

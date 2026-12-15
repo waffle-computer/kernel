@@ -12,6 +12,7 @@ import {
   EBADF,
   EINVAL,
   EISDIR,
+  EPERM,
   ENOTCAPABLE,
   ENOTDIR,
   ENOTSUP,
@@ -29,6 +30,7 @@ import type {
   TtyDeviceIdentity,
   WasiOpenRequest,
 } from "./filesystem.js"
+import { ROOT_HANDLE } from "./filesystem.js"
 import { releaseOriginOfd } from "./open-file.js"
 import { normalize } from "./path.js"
 import {
@@ -105,6 +107,7 @@ export function reopenDescriptor(
   inheriting = 0n,
   intersectCapabilities = false,
   cloexec = false,
+  authorityForRoot?: () => Descriptor | undefined,
 ): number {
   const source = table.get(fd)
   if (!source) return -EBADF
@@ -140,7 +143,35 @@ export function reopenDescriptor(
     })
   }
   if (oflags & O_DIRECTORY) return -ENOTDIR
-  const root = table.rootPreopen()
+  return reopenRegular(
+    table,
+    fs,
+    source,
+    source.resource.handle,
+    oflags,
+    fdflags,
+    base,
+    inheriting,
+    intersectCapabilities,
+    cloexec,
+    authorityForRoot,
+  )
+}
+
+function reopenRegular(
+  table: DescriptorTable,
+  fs: FileSystem,
+  source: Descriptor,
+  handle: number,
+  oflags: number,
+  fdflags: number,
+  base: bigint,
+  inheriting: bigint,
+  intersectCapabilities: boolean,
+  cloexec: boolean,
+  authorityForRoot?: () => Descriptor | undefined,
+): number {
+  const root = authorityForRoot ? authorityForRoot() : table.rootPreopen()
   if (!root || !(root.rightsBase & PATH_OPEN)) return -ENOTCAPABLE
   if ((base & root.rightsInheriting) !== base) return -ENOTCAPABLE
   if ((inheriting & root.rightsInheriting) !== inheriting) return -ENOTCAPABLE
@@ -157,7 +188,6 @@ export function reopenDescriptor(
   if (oflags & O_TRUNC && !(root.rightsBase & PATH_RESIZE)) return -ENOTCAPABLE
   const authority = root.resource.kind === NodeKinds.DIRECTORY ? root.resource.handle : undefined
   const grant = { base, inheriting, authority, cloexec }
-  const handle = source.resource.handle
   // Stat and reopen must name one file, authorized by the same root grant.
   return table.withGrantRights(
     [
@@ -405,13 +435,22 @@ function resolveOrdinaryPath(
   finalLink: FinalLinkPolicy,
   rooted: boolean,
   hasMachineId: boolean,
+  allowAbsolute: boolean,
 ): DescriptorPath | number | undefined {
   if (path.includes("dev") || path.includes("proc")) {
     const normalized = normalize(path)
     if (descriptorPath(normalized) !== undefined || devicePath(normalized) !== undefined)
       return undefined
   }
-  const resolved = resolvePath(fs, handle, path, finalLink === "follow", rooted)
+  const resolved = resolvePath(
+    fs,
+    handle,
+    path,
+    finalLink === "follow",
+    rooted,
+    false,
+    allowAbsolute,
+  )
   if (typeof resolved === "number") return resolved === 44 ? undefined : resolved
   if (virtualShadow(fs, root(), resolved)) return undefined
   const syntheticFile = syntheticFileMatch(fs, root(), resolved, hasMachineId)
@@ -591,6 +630,7 @@ class AliasWalk {
 /** The directory every `/` in a rooted lookup means: the root preopen, or the filesystem root
  * when the guest has closed it. */
 function rootHandle(table: DescriptorTable, fs: FileSystem, directory: Descriptor): number {
+  if (fs.rootHandle !== undefined) return fs.rootHandle
   if (directory.preopen === "/" && directory.resource.kind === NodeKinds.DIRECTORY)
     return directory.resource.handle
   const root = table.rootPreopen()?.resource
@@ -618,6 +658,8 @@ export function resolveDescriptorPath(
   startHandle?: number,
 ): DescriptorPath | number | undefined {
   if (directory.resource.kind !== NodeKinds.DIRECTORY) return undefined
+  const allowAbsolute = directory.resource.handle === ROOT_HANDLE
+  if (!allowAbsolute && path.startsWith("/")) return EPERM
   const handle = startHandle ?? directory.resource.handle
   if (!rooted && directory.preopen !== "/" && !isRootHandle(fs, handle)) {
     if (!mentionsSyntheticFile(path)) return undefined
@@ -627,12 +669,19 @@ export function resolveDescriptorPath(
   }
   let rootCache: number | undefined
   const root = () => (rootCache ??= rooted ? rootHandle(table, fs, directory) : handle)
-  const ordinary = resolveOrdinaryPath(fs, handle, root, path, finalLink, rooted, hasMachineId)
+  const ordinary = resolveOrdinaryPath(
+    fs,
+    handle,
+    root,
+    path,
+    finalLink,
+    rooted,
+    hasMachineId,
+    allowAbsolute,
+  )
   if (ordinary !== undefined || !path) return ordinary
   const rootEntry = { prefix: "", kind: NodeKinds.DIRECTORY, handle: root() } as const
-  if (!sameInode(fs, handle, rootEntry.handle)) {
-    // Preview1 paths are relative to their directory; only the root binding spells `/dev/...`.
-    if (path.startsWith("/")) return 63
+  if (!path.startsWith("/") && !sameInode(fs, handle, rootEntry.handle)) {
     const start: PathEntry = { prefix: undefined, kind: NodeKinds.DIRECTORY, handle }
     return new AliasWalk(table, fs, rootEntry, start, path, finalLink, rooted, hasMachineId).run()
   }

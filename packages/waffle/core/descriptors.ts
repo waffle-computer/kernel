@@ -1,3 +1,4 @@
+import { OpenDescription, describeResource } from "./open-file.js"
 import type { StreamReceive } from "./sock-flags.js"
 import type { SyntheticFileName } from "./synthetic-files.ts"
 import {
@@ -27,6 +28,7 @@ import {
   unmappableEndpoint,
 } from "./descriptor-adopt.js"
 import {
+  ROOT_HANDLE,
   FilesystemError,
   type AdoptedSlot,
   type DescriptorControl,
@@ -169,39 +171,7 @@ export type Resource =
   | { kind: "directory"; handle: FileHandle }
   | Stream
 
-export function describeResource(resource: Resource, release?: () => void): OpenDescription {
-  return new OpenDescription(
-    resource,
-    release ??
-      (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY
-        ? () => resource.close?.()
-        : undefined),
-  )
-}
-
-/** POSIX open description: offset, flags and lifetime shared by all descriptor references. */
-export class OpenDescription {
-  private count = 0
-  get references(): number {
-    return this.count
-  }
-  private released = false
-  constructor(
-    public readonly resource: Resource,
-    private readonly release?: () => void,
-  ) {}
-  retain(): void {
-    if (this.released) throw new ErrorConstructor("open description is closed")
-    this.count++
-  }
-  drop(): void {
-    if (this.count === 0) throw new ErrorConstructor("open description has no references")
-    if (--this.count === 0) {
-      this.released = true
-      this.release?.()
-    }
-  }
-}
+export { OpenDescription, describeResource }
 export interface Descriptor {
   description: OpenDescription
   readonly resource: Resource
@@ -211,6 +181,7 @@ export interface Descriptor {
 }
 /** A WASI right an operation on `entry` was checked for (with `anyOf`, any one of its bits). */
 export interface DescriptorRightCheck {
+  readonly inheriting?: boolean | undefined
   readonly entry: Descriptor
   readonly right: bigint
   readonly anyOf?: boolean
@@ -252,6 +223,23 @@ export class DescriptorTable {
   readonly #tableId = nextTableId++
   readonly #forkStack: ForkTableSnapshot[] = []
   #control?: DescriptorControl
+  #localRoot?: WasiOpenRequest
+
+  admitRootAuthority(): void {
+    const root = this.placementRoot()
+    if (!root) throw new TypeError("missing root preopen")
+    if (!this.#control) {
+      this.#localRoot ??= { base: root.rightsBase, inheriting: root.rightsInheriting }
+      return
+    }
+    const fd = descriptorKernelFd(root)
+    if (fd === undefined) throw new TypeError("unbound root preopen")
+    this.#control.admitRootAuthority(fd)
+  }
+
+  readRootGrant(): WasiOpenRequest | undefined {
+    return this.#control ? this.#control.readRootGrant() : this.#localRoot
+  }
   /**
    * The guest's wait control while it runs, for a descriptor lookup's kernel-internal wait: a fatal
    * signal unwinds it and a job stop parks it. Host setup and cleanup wait without it.
@@ -335,6 +323,7 @@ export class DescriptorTable {
     this.#control?.enterForkChild?.()
     const parentSnapshot: ForkTableSnapshot = {
       entries: this.entries,
+      rootGrant: this.#localRoot,
       boundHandles: this.boundHandles,
       boundDescriptions: this.boundDescriptions,
       next: this.next,
@@ -404,6 +393,7 @@ export class DescriptorTable {
       entry.description.drop()
     })
     control?.exitForkChild?.()
+    this.#localRoot = parentSnapshot.rootGrant
     this.entries = parentSnapshot.entries
     this.boundHandles = parentSnapshot.boundHandles
     this.boundDescriptions = parentSnapshot.boundDescriptions
@@ -1000,14 +990,18 @@ export class DescriptorTable {
     if (!control) return run()
     const kernelChecks: GrantRightCheck[] = []
     for (let i = 0; i < checks.length; i++) {
-      const { entry, right, anyOf } = checks[i]!
+      const { entry, right, anyOf, inheriting } = checks[i]!
       const handle = resourceHandle(entry.resource)
       const fd = descriptorKernelFd(entry)
+      if (handle === ROOT_HANDLE) {
+        arrayAppend(kernelChecks, { handle, right, inheriting, anyOf })
+        continue
+      }
       if (handle === undefined || fd === undefined) continue
       // A Phase 1 fork borrows the parent's table and rings under a different pid.
       const binding = mapGet(this.entries, fd)
       const generation = binding === entry && !this.inForkChild ? binding.slotGen : undefined
-      arrayAppend(kernelChecks, { handle, right, anyOf, generation })
+      arrayAppend(kernelChecks, { handle, right, inheriting, anyOf, generation })
     }
     return kernelChecks.length === 0 ? run() : control.withGrantRights(kernelChecks, run)
   }
@@ -1543,6 +1537,11 @@ export class DescriptorTable {
     }
     const handle = bindingHandle(entry)
     if (!this.#control || entry.kernelFd === undefined || handle === undefined) {
+      if (!this.#control && entry.preopen === "/" && this.#localRoot)
+        this.#localRoot = {
+          base: this.#localRoot.base & base,
+          inheriting: this.#localRoot.inheriting & inheriting,
+        }
       entry.rightsBase = base
       entry.rightsInheriting = inheriting
       return 0
@@ -1733,6 +1732,7 @@ export class DescriptorTable {
     for (let index = 0; index < pending.length; index++) arrayAppend(errors, pending[index])
   }
   dispose(): void {
+    this.#localRoot = undefined
     const errors = this.cleanupFailures
     this.cleanupFailures = []
     this.#batchReleases(() =>

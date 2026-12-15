@@ -1,3 +1,4 @@
+import { bindMutationAuthority } from "../mutation-authority.js"
 import { installFifo } from "../kernel/fifo-install.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { authorizeOpenGrant, type OpenGrantRequest, type SlotGrant } from "../kernel/grant.js"
@@ -15,6 +16,7 @@ import { decodeOpenOptions } from "./dispatcher-state.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import { OpenFlagBit, READDIR_HAS_MORE_BIT, VfsOpcode } from "./lane-layout.js"
 import {
+  ROOT_GRANT_AUTHORITY_FD,
   encodeSlotDescription,
   takeGrantOpenPayload,
   type GrantAuthority,
@@ -111,6 +113,14 @@ function openAuthorizer(
   grant: AuthorizedOpenRequest,
 ): () => SlotGrant {
   const { authority, request } = grant
+  if (authority.fd === ROOT_GRANT_AUTHORITY_FD) {
+    const authorize = () => {
+      if (!proc.rootGrant) throw new VfsErrnoError(Errno.ENOTCAPABLE, "No admitted root")
+      return authorizeOpenGrant(proc.rootGrant, request)
+    }
+    authorize()
+    return authorize
+  }
   if (authority.fd < 0) {
     throw new VfsErrnoError(Errno.ENOTCAPABLE, "No directory grant authorizes this open")
   }
@@ -138,13 +148,15 @@ async function handleOpenAt(
 ): Promise<void> {
   const proc = host.processTable.requireProcess(contextKey)
   const { req, grant } = takeGrantRequest(request)
+  const authorize = grant ? openAuthorizer(host, proc, grant) : undefined
+  if (authorize && (grant?.request.create || grant?.request.truncate))
+    bindMutationAuthority(req.caller, authorize)
   const dirFd = Number(req.arg0)
   const emptyPath = (req.flags & OpenFlagBit.EMPTY_PATH) !== 0
   if (dirFd < 0) {
     if (emptyPath) {
       throw new VfsErrnoError(Errno.EBADF, "O_EMPTY_PATH requires an open descriptor")
     }
-    const authorize = grant ? openAuthorizer(host, proc, grant) : undefined
     await handleOpenAtCwd(host, { contextKey, proc, req, authorize, signal })
     return
   }
@@ -155,7 +167,6 @@ async function handleOpenAt(
       `Descriptor ${dirFd} is not a VFS handle`,
     )
   }
-  const authorize = grant ? openAuthorizer(host, proc, grant) : undefined
   await handleOpenAtVfsDir(
     host,
     { contextKey, proc, req, authorize, signal },
@@ -175,9 +186,8 @@ interface OpenAtCall {
 }
 
 /**
- * Open the FIFO end `file` names, commit it into `slot` and reply. The grant is checked once,
- * before the open may park: a `close(dirfd)` during the wait cannot turn a committed rendezvous
- * into `EBADF`.
+ * Open the FIFO end `file` names, commit it into `slot` and reply. The grant is rechecked
+ * as the node matches the two ends. A later close cannot undo a committed rendezvous.
  */
 async function finishFifoOpen(
   host: Phase2DispatchHost,

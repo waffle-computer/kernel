@@ -121,6 +121,7 @@ function runScriptedStartupObs(
     dup: () => -ENOSYS,
     fd_dup: () => -ENOTSUP,
     fd_cloexec: () => -ENOSYS,
+    clock_nanosleep: () => -ENOSYS,
     fd_kind: () => -8,
     fd_reopen: () => ENOSYS,
     default_signal: () => 0,

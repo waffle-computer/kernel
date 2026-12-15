@@ -115,8 +115,10 @@ enum { KERNEL_ROUTE = 1 };
 static void *late_thread(void *nested) {
   assert(__waffle_cwd_route_hook() == KERNEL_ROUTE);
   expect_cwd("/");
-  assert(open("after/read", O_RDONLY) == -1 && errno == EBADF);
-  assert(chdir(".") == -1 && errno == ENOTCAPABLE);
+  read_note(AT_FDCWD, "after/read");
+  read_note(AT_FDCWD, "/after/read");
+  assert(open("/after/new", O_CREAT | O_RDONLY, 0600) == -1 && errno == ENOTCAPABLE);
+  assert(chdir(".") == 0);
   if (nested) {
     pthread_t child;
     assert(pthread_create(&child, NULL, late_thread, NULL) == 0);
@@ -139,7 +141,12 @@ static void follow_cwd(void) {
   assert(fchdir(root_fd) == 0);
   assert(close(root_fd) == 0);
   __wasi_fdstat_t cwd;
-  assert(__wasi_fd_fdstat_get(AT_FDCWD, &cwd) == __WASI_ERRNO_BADF);
+  assert(__wasi_fd_fdstat_get(AT_FDCWD, &cwd) == __WASI_ERRNO_SUCCESS);
+  assert(cwd.fs_filetype == __WASI_FILETYPE_DIRECTORY);
+  assert(!(cwd.fs_rights_base & __WASI_RIGHTS_PATH_CREATE_FILE));
+  assert(!(cwd.fs_rights_inheriting & __WASI_RIGHTS_FD_WRITE));
+  read_note(AT_FDCWD, "/after/read");
+  assert(open("/after/new", O_CREAT | O_RDONLY, 0600) == -1 && errno == ENOTCAPABLE);
 }
 #endif
 

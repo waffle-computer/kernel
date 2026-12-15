@@ -4,6 +4,7 @@ import {
   GRANT_RIGHT_ANY_OF,
   GRANT_RIGHT_NONE,
   GRANT_RIGHT_HOLD,
+  GRANT_RIGHT_INHERITING,
   GrantRequirementWord,
   VfsOpcode,
   WORD_GRANT_REQUIREMENTS,
@@ -19,6 +20,7 @@ export interface GrantRequirement {
   /** Local evidence only. The kernel always checks the grant itself. */
   readonly generation?: number | undefined
   readonly fd: number
+  readonly inheriting?: boolean
   readonly right: bigint
   readonly anyOf: boolean
 }
@@ -32,6 +34,7 @@ export const NO_GRANT_REQUIREMENTS: readonly GrantRequirement[] = []
  */
 export function carriesGrantRequirements(opcode: number): boolean {
   return (
+    opcode !== VfsOpcode.ROOT_GRANT &&
     opcode !== VfsOpcode.DESCRIBE_SLOT &&
     opcode !== VfsOpcode.NARROW_GRANT &&
     opcode !== VfsOpcode.CLOSE &&
@@ -63,8 +66,13 @@ export function storeGrantRequirements(
 }
 
 function encodedRights(requirement: GrantRequirement): bigint {
-  if (requirement.right === 0n && !requirement.anyOf) return GRANT_RIGHT_HOLD
-  return requirement.anyOf ? requirement.right | GRANT_RIGHT_ANY_OF : requirement.right
+  if (requirement.right === 0n && !requirement.anyOf && !requirement.inheriting) {
+    return GRANT_RIGHT_HOLD
+  }
+  const flags =
+    (requirement.inheriting ? GRANT_RIGHT_INHERITING : 0n) |
+    (requirement.anyOf ? GRANT_RIGHT_ANY_OF : 0n)
+  return requirement.right | flags
 }
 
 /** The requirements a lane header names. */
@@ -79,7 +87,9 @@ export function loadGrantRequirements(ctrl: Int32Array): readonly GrantRequireme
     if (rights === GRANT_RIGHT_NONE) continue
     requirements = requirements.concat({
       fd: atomicsLoad(ctrl, requirementWord(slot, GrantRequirementWord.FD)),
-      right: rights === GRANT_RIGHT_HOLD ? 0n : rights & ~GRANT_RIGHT_ANY_OF,
+      right:
+        rights === GRANT_RIGHT_HOLD ? 0n : rights & ~(GRANT_RIGHT_ANY_OF | GRANT_RIGHT_INHERITING),
+      ...((rights & GRANT_RIGHT_INHERITING) !== 0n ? { inheriting: true } : {}),
       anyOf: (rights & GRANT_RIGHT_ANY_OF) !== 0n,
     })
   }

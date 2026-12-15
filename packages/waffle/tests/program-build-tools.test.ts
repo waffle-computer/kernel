@@ -94,7 +94,7 @@ const sdk = resolve(root, "sdk");
 mkdirSync(resolve(waffle, "scripts"), { recursive: true });
 mkdirSync(resolve(sdk, "bin"), { recursive: true });
 writeFileSync(resolve(sdk, "bin/clang"), "#!/bin/sh\\nexit 1\\n", { mode: 0o755 });
-writeFileSync(resolve(sdk, "VERSION"), "34.0\\nwasi-libc: 2e6fb9d8ee0c\\n");
+writeFileSync(resolve(sdk, "VERSION"), "35.0+m\\nwasi-libc: 1b72a152edb3\\nllvm: 5b10d2d74929\\n");
 const pinJson = readFileSync(resolve("node_modules/@waffle-os/runtime/scripts/wasi-libc.json"), "utf8");
 writeFileSync(resolve(waffle, "scripts/wasi-libc.json"), pinJson);
 const outputs = ${JSON.stringify(wasiSysrootOutputs())};
@@ -468,7 +468,10 @@ test(
         mkdirSync(join(standaloneSdk, "bin"), { recursive: true })
         mkdirSync(releaseCache, { recursive: true })
         execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", standalonePkg])
-        writeFileSync(join(standaloneSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+        writeFileSync(
+          join(standaloneSdk, "VERSION"),
+          "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n",
+        )
         writeFileSync(join(standaloneSdk, "bin/clang"), "#!/bin/sh\n", { mode: 0o755 })
         const tarEntries = wasiSysrootOutputs()
           .map((rel) => ({

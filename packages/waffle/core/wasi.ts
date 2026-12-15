@@ -138,6 +138,7 @@ import {
   requestedTimes,
   wasiMachineId,
   wasiReadPathname,
+  readPathOperand,
   wasiRooted,
   wasiWriteResult,
   FinalLookup,
@@ -828,8 +829,9 @@ export class Wasi {
     final: FinalLookup,
     op: (path: ResolvedPath) => number,
   ): number {
+    const name = readPathOperand(this.state, dirfd, ptr, len)
     return withPathDir(this.state, dirfd, right, (target) => {
-      const path = this.resolveIn(target, { ptr, len, final })
+      const path = this.resolveIn(target, name, final)
       return typeof path === "number" ? path : op(path)
     })
   }
@@ -843,6 +845,8 @@ export class Wasi {
     to: PathOperand,
     op: (from: ResolvedPath, to: ResolvedPath) => number,
   ): number {
+    const oldName = readPathOperand(this.state, from.fd, from.ptr, from.len)
+    const newName = readPathOperand(this.state, to.fd, to.ptr, to.len)
     const source = resolvePathDir(this.state, from.fd)
     if (typeof source === "number") return source
     if ((source.entry.rightsBase & from.right) !== from.right) return ENOTCAPABLE
@@ -854,30 +858,27 @@ export class Wasi {
       { entry: target.entry, right: to.right },
     ]
     return this.descriptors.withGrantRights(checks, () => {
-      const fromPath = this.resolveIn(source, from)
+      const fromPath = this.resolveIn(source, oldName, from.final)
       if (typeof fromPath === "number") return fromPath
       // A pair that creates its second name is link(2), which looks its source up first.
       if (to.final === FinalLookup.CREATE && fromPath.node === undefined) return ENOENT
-      const toPath = this.resolveIn(target, to)
+      const toPath = this.resolveIn(target, newName, to.final)
       return typeof toPath === "number" ? toPath : op(fromPath, toPath)
     })
   }
 
-  private resolveIn(
-    target: PathDir,
-    operand: { readonly ptr: number; readonly len: number; readonly final: FinalLookup },
-  ): ResolvedPath | number {
-    const path = wasiReadPathname(this.state, operand.ptr, operand.len)
+  private resolveIn(target: PathDir, path: string, final: FinalLookup): ResolvedPath | number {
     const resolved = resolvePath(
       this.opts.fs,
       target.handle,
       path,
-      followsFinal(operand.final, path),
+      followsFinal(final, path),
       wasiRooted(this.state),
       true,
+      target.allowAbsolute,
     )
-    if (operand.final !== FinalLookup.CREATE) return resolved
-    return createTarget(this.state, target.handle, path, resolved)
+    if (final !== FinalLookup.CREATE) return resolved
+    return createTarget(this.state, target, path, resolved)
   }
 
   /** Readiness of this process's guest watches, when its filesystem can watch. */
@@ -933,7 +934,10 @@ export class Wasi {
    */
   private nullDeviceNode(): FileStat {
     const root = this.state.descriptors.rootPreopen()?.resource
-    const directory = root?.kind === NodeKinds.DIRECTORY ? root.handle : this.opts.fs.preopen("/")
+    const directory =
+      root?.kind === NodeKinds.DIRECTORY
+        ? root.handle
+        : (this.opts.fs.rootHandle ?? this.opts.fs.preopen("/"))
     // The name beneath the root directory, looked up as path_filestat_get looks it up.
     const name = NULL_DEVICE_PATH.slice(1)
     const path = resolvePath(this.opts.fs, directory, name, true, wasiRooted(this.state))
@@ -951,24 +955,31 @@ export class Wasi {
     buf: number,
     record: FilestatRecord,
   ): number {
+    const name = readPathOperand(this.state, fd, ptr, len)
     return withPathDir(this.state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
-      this.pathFilestatIn(target, flags, ptr, len, buf >>> 0, record),
+      this.pathFilestatIn(target, flags, name, buf >>> 0, record),
     )
   }
 
   private pathFilestatIn(
-    { entry, handle }: PathDir,
+    { entry, handle, allowAbsolute }: PathDir,
     flags: number,
-    ptr: number,
-    len: number,
+    name: string,
     buf: number,
     record: FilestatRecord,
   ): number {
     if (buf + record.bytes > this.bytes().length) return EFAULT
     const encode = record.encode
-    const name = wasiReadPathname(this.state, ptr, len)
     const follow = followsFinal(lookupFlags(flags), name)
-    const path = resolvePath(this.opts.fs, handle, name, follow, wasiRooted(this.state))
+    const path = resolvePath(
+      this.opts.fs,
+      handle,
+      name,
+      follow,
+      wasiRooted(this.state),
+      false,
+      allowAbsolute,
+    )
     if (typeof path === "number" || path.node === undefined) {
       if (typeof path === "number" && path !== ENOENT) return path
       const missed = resolveMissedPath(this.state, entry, name, follow, handle)
@@ -1017,8 +1028,9 @@ export class Wasi {
 
   /** `truncate`: see {@link truncatePathIn}. */
   truncatePath(fd: number, ptr: number, len: number, size: bigint): number {
+    const name = readPathOperand(this.state, fd, ptr, len)
     return withPathDir(this.state, fd, RIGHT_PATH_FILESTAT_SET_SIZE, (target) =>
-      truncatePathIn(this.state, target, ptr, len, size),
+      truncatePathIn(this.state, target, name, size),
     )
   }
 

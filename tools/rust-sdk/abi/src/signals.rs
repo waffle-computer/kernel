@@ -36,7 +36,9 @@ fn disposition(handler: sighandler_t) -> c_int {
 pub type InfoHandler = unsafe extern "C" fn(c_int, *mut siginfo_t, *mut c_void);
 
 pub fn round_trip(first: sighandler_t, info: InfoHandler) {
-    for value in [SIG_DFL, SIG_IGN, SIG_ERR, first] {
+    const FIRST_CALLABLE: sighandler_t = 1;
+    assert_eq!(disposition(FIRST_CALLABLE), 2);
+    for value in [SIG_DFL, SIG_IGN, SIG_ERR, FIRST_CALLABLE, first] {
         assert_eq!(disposition(value), unsafe { check_disposition(value) });
     }
     unsafe {

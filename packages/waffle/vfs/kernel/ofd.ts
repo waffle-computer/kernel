@@ -259,6 +259,12 @@ const EMPTY_DIRTY_SLOTS: ReadonlySet<number> = new Set()
 export class ProcessFdTable {
   readonly lockOwnerPid: number
 
+  private rootOwner?: { rootGrant?: SlotGrant | undefined }
+
+  bindRootOwner(owner: { rootGrant?: SlotGrant | undefined }): void {
+    this.rootOwner = owner
+  }
+
   private readonly entries = new Map<number, ProcessFdEntry>()
   private readonly borrowers = new Set<DescriptorBorrow>()
   private readonly reserved = new Set<number>()
@@ -1016,6 +1022,9 @@ export class ProcessFdTable {
       )
     }
     const narrowed = narrowGrant(entry.grant, base, inheriting)
+    const owner = this.rootOwner
+    if (entry.grant.preopen === "/" && owner?.rootGrant)
+      owner.rootGrant = narrowGrant(owner.rootGrant, base, inheriting)
     entry.grant = preopen === undefined ? narrowed : { ...narrowed, preopen }
     if (options?.kernelRights) {
       entry.rights &= wasiRightsToKernelMask(entry.grant.base, isSocketResource(entry.ofd))

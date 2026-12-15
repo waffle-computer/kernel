@@ -3906,6 +3906,10 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
       }
       const parentTable = new DescriptorTable()
       parentTable.attachKernelControl({
+        admitRootAuthority: () => {
+          throw new Error("not a root")
+        },
+        readRootGrant: () => undefined,
         inspectHandle: (handle) => ({
           handle,
           kernelFd: handle,

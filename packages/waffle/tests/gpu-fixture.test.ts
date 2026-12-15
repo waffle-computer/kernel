@@ -231,12 +231,12 @@ test("a compiler failure removes scratch and never replaces an earlier artifact"
   const failed = join(scratch, "failed")
   const fakeSdk = join(scratch, "failing-sdk")
   mkdirSync(join(fakeSdk, "bin"), { recursive: true })
-  writeFileSync(join(fakeSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFileSync(join(fakeSdk, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
   const clang = join(fakeSdk, "bin/clang")
   writeFileSync(
     clang,
     `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "clang version 23.1.0-wasi-sdk failure-test"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "clang version 23.1.6-wasi-sdk failure-test"; exit 0; fi
 printf '%s\\n' "$@" >&2
 echo "intentional compile failure" >&2
 exit 42
@@ -297,14 +297,14 @@ test("an interrupted compiler retires its process group before removing scratch"
   const directory = join(scratch, "interrupted")
   const fakeSdk = join(scratch, "interrupted-sdk")
   mkdirSync(join(fakeSdk, "bin"), { recursive: true })
-  writeFileSync(join(fakeSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFileSync(join(fakeSdk, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
   const clang = join(fakeSdk, "bin/clang")
   const pidFile = join(scratch, "interrupt-compiler.pid")
   const signalFile = join(scratch, "interrupt-compiler.signal")
   // The fake compiler never exits by itself, so only the builder's SIGTERM can stop it.
   writeFileSync(
     clang,
-    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clang version 23.1.0-wasi-sdk interrupt-test"; exit 0; fi\ntrap \'echo TERM > "$GPU_FIXTURE_INTERRUPT_SIGNAL"; exit 143\' TERM\necho "$$" > "$GPU_FIXTURE_INTERRUPT_PID"\nwhile :; do sleep 1 & wait $!; done\n',
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clang version 23.1.6-wasi-sdk interrupt-test"; exit 0; fi\ntrap \'echo TERM > "$GPU_FIXTURE_INTERRUPT_SIGNAL"; exit 143\' TERM\necho "$$" > "$GPU_FIXTURE_INTERRUPT_PID"\nwhile :; do sleep 1 & wait $!; done\n',
   )
   chmodSync(clang, 0o755)
   // The builder's deadline bounds the readiness wait too: if the compiler stalls before writing
@@ -337,13 +337,13 @@ test("a nested builder leaves staging to its owner while a linker without its to
   const directory = join(scratch, "unconfirmed")
   const fakeSdk = join(scratch, "unconfirmed-sdk")
   mkdirSync(join(fakeSdk, "bin"), { recursive: true })
-  writeFileSync(join(fakeSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFileSync(join(fakeSdk, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
   const pidFile = join(scratch, "unconfirmed-linker.pid")
   // The driver dies on SIGTERM. Its linker stand-in stays in the builder's group with a cleared
   // environment, so no token names it to the nested owner, only the group to the outer one.
   writeFileSync(
     join(fakeSdk, "bin/clang"),
-    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clang version 23.1.0-wasi-sdk unconfirmed-test"; exit 0; fi\nenv -i "$(command -v sleep)" 2999 & echo "$!" > "$GPU_FIXTURE_LINKER_PID"\nwait\n',
+    '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clang version 23.1.6-wasi-sdk unconfirmed-test"; exit 0; fi\nenv -i "$(command -v sleep)" 2999 & echo "$!" > "$GPU_FIXTURE_LINKER_PID"\nwait\n',
   )
   chmodSync(join(fakeSdk, "bin/clang"), 0o755)
   const run = budget.child("unconfirmed builder", 60_000)
@@ -390,12 +390,12 @@ describe.skipIf(!compiled)("compiled Preview 1 C fixture", () => {
       "runtime_window.surfaces",
       "wasi_snapshot_preview1.args_get",
       "wasi_snapshot_preview1.args_sizes_get",
-      "wasi_snapshot_preview1.clock_time_get",
       "wasi_snapshot_preview1.fd_close",
       "wasi_snapshot_preview1.fd_fdstat_get",
       "wasi_snapshot_preview1.fd_read",
       "wasi_snapshot_preview1.fd_seek",
       "wasi_snapshot_preview1.fd_write",
+      "wasi_snapshot_preview1.poll_oneoff",
       "wasi_snapshot_preview1.proc_exit",
     ])
   })
@@ -437,11 +437,11 @@ describe.skipIf(!compiled)("compiled Preview 1 C fixture", () => {
     const before = readdirSync(copy).map((name) => [name, readFileSync(join(copy, name))] as const)
     const fakeSdk = join(scratch, "second-command-sdk")
     mkdirSync(join(fakeSdk, "bin"), { recursive: true })
-    writeFileSync(join(fakeSdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+    writeFileSync(join(fakeSdk, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
     const clang = join(fakeSdk, "bin/clang")
     writeFileSync(
       clang,
-      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clang version 23.1.0-wasi-sdk producer-test"; exit 0; fi\nfor arg do case "$arg" in */scene.c) echo "intentional scene compile failure" >&2; exit 42;; esac; destination="$arg"; done\ncp "$GPU_FIXTURE_FIRST_COMMAND" "$destination"\n',
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "clang version 23.1.6-wasi-sdk producer-test"; exit 0; fi\nfor arg do case "$arg" in */scene.c) echo "intentional scene compile failure" >&2; exit 42;; esac; destination="$arg"; done\ncp "$GPU_FIXTURE_FIRST_COMMAND" "$destination"\n',
     )
     chmodSync(clang, 0o755)
     const run = budget.child("second command", 60_000)

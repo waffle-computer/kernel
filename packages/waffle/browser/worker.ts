@@ -1,3 +1,4 @@
+import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
 import { preview1Executor, resolvePreview1Executor } from "./worker/preview1.js"
@@ -1356,6 +1357,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           checkActive,
         })
         process = new ProcessABI({
+          reopenRoot: () => reopenRoot(wasi!.state),
           memory: () => {
             checkActive()
             if (!boundMemory) throw new ExecutableFormatError("process memory is not bound")

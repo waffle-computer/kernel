@@ -146,7 +146,7 @@ const GrantRequestLayout = {
 
 /**
  * The kernel slot whose grant authorizes a `path_open`: the WASI directory descriptor the path is
- * relative to (the root preopen for `AT_FDCWD`), with its incarnation (`0`: whichever is current).
+ * relative to (the process root grant for `AT_FDCWD`), with its incarnation (`0`: whichever is current).
  */
 export interface GrantAuthority {
   readonly fd: number
@@ -155,6 +155,9 @@ export interface GrantAuthority {
 
 /** The authority of a rights request that names no slot: the kernel refuses it (`ENOTCAPABLE`). */
 export const NO_GRANT_AUTHORITY: GrantAuthority = { fd: -1, incarnation: 0 }
+export const ROOT_GRANT_AUTHORITY_FD = -2
+export const ROOT_GRANT_AUTHORITY: GrantAuthority = { fd: ROOT_GRANT_AUTHORITY_FD, incarnation: 0 }
+export const ROOT_GRANT_BYTES = 2 * BigUint64Array.BYTES_PER_ELEMENT
 
 /** A rights request as `OPENAT` carries it. */
 export interface OpenGrantRequestWire {

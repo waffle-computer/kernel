@@ -16,14 +16,14 @@ const consumer = workflow.slice(browserIndex, relayServerIndex)
 test("the producer restores the pinned SDK even when every compiled fixture cache hits", () => {
   const steps = producer.split(/(?=      - )/)
   const sdk = steps.find((step) => step.includes("id: sdk"))
-  const install = steps.find((step) => step.includes("name: Install pinned wasi-sdk 34"))
+  const install = steps.find((step) => step.includes("name: Install pinned wasi-sdk 35"))
   expect(sdk).toBeDefined()
   expect(sdk).toContain("need_browser_wasi_sdk == 'true'")
   // The SDK digest is pinned once in the workflow env; the cache key and the check read it.
   expect(workflow).toContain(
-    "\n  WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4\n",
+    "\n  WASI_SDK_SHA256: 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72\n",
   )
-  expect(sdk).toContain("wasi-sdk-34-${{ env.WASI_SDK_SHA256 }}")
+  expect(sdk).toContain("wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}")
   expect(install).toContain('"$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status')
   expect(install).toContain("steps.sdk.outputs.cache-hit != 'true'")
   expect(install).not.toContain("steps.fixtures")
@@ -68,8 +68,8 @@ test("browser steps consume the verified producer fixture without recompiling", 
   )
   expect(parallelConsumer).toContain("GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture")
   expect(parallelConsumer).not.toContain("build-gpu-fixture.ts")
-  const producerKey = producer.match(/key: [^\n]*gpu-fixture-sdk34[^\n]*/)?.[0]
-  const parallelKey = parallelJob.match(/key: [^\n]*gpu-fixture-sdk34[^\n]*/)?.[0]
+  const producerKey = producer.match(/key: [^\n]*gpu-fixture-sdk35[^\n]*/)?.[0]
+  const parallelKey = parallelJob.match(/key: [^\n]*gpu-fixture-sdk35[^\n]*/)?.[0]
   expect(parallelKey).toBe(producerKey)
   const parallelGpuStep = parallelJob
     .split(/(?=      - )/)
@@ -92,7 +92,7 @@ test("GPU cache inputs match the fixture receipt and all generator freshness inp
       ).map((path) => `packages/waffle/${path}`),
     ),
   )
-  const key = producer.match(/key: [^\n]*gpu-fixture-sdk34[^\n]*/)?.[0]
+  const key = producer.match(/key: [^\n]*gpu-fixture-sdk35[^\n]*/)?.[0]
   if (!key) throw new Error("GPU fixture cache key missing")
   const patterns = Array.from(key.matchAll(/'([^']+)'/g), (match) => match[1]!)
   const inputs = patterns.flatMap((pattern) =>
@@ -242,7 +242,7 @@ test("the SDK source sentinel executes once in the producer regardless of fixtur
   expect(step).toBeDefined()
   expect(step).toContain("libc_or_browser == 'true'")
   expect(step).not.toContain("cache-hit")
-  expect(step).toContain("WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
+  expect(step).toContain("WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
   expect(step).toContain(`--test-name-pattern '^${sourceName}$'`)
   expect(step).toContain("--reporter=junit")
   expect(producer.split("bun test packages/waffle/tests/gpu-async-stream.test.ts")).toHaveLength(2)

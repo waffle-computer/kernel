@@ -9,6 +9,7 @@ import type {
   SlotCacheSnapshot,
   SlotGrantView,
 } from "../../core/filesystem.js"
+import { ROOT_HANDLE } from "../../core/filesystem.js"
 import { EBADF } from "../../core/control/errno.js"
 import { allocateSharedControl } from "../../memory/allocator.ts"
 import { NodeKinds } from "../../core/node-kinds.js"
@@ -22,8 +23,10 @@ import { arrayAppend } from "../../proc/intrinsics/core.js"
 import type { GrantRequirement } from "../transport/grant-requirements.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import { laneCanBlock } from "../transport/guest-client-encoding.js"
-import { FcntlFdCmd } from "../transport/lane-layout.js"
+import { FcntlFdCmd, VfsOpcode } from "../transport/lane-layout.js"
 import {
+  ROOT_GRANT_AUTHORITY_FD,
+  ROOT_GRANT_BYTES,
   describeSlot,
   dup2Slot,
   dupSlot,
@@ -214,6 +217,16 @@ function liveSnapshot(
   return toSlotCacheSnapshot(status)
 }
 
+function rootGrant(client: VfsGuestClient, fd: number) {
+  const reply = client.invokeSync(VfsOpcode.ROOT_GRANT, 0, BigInt(fd), 0n, 0n)
+  if (reply.errno !== 0 || reply.payload.byteLength !== ROOT_GRANT_BYTES) return undefined
+  const view = new DataView(reply.payload.buffer, reply.payload.byteOffset, ROOT_GRANT_BYTES)
+  return {
+    base: view.getBigUint64(0, true),
+    inheriting: view.getBigUint64(BigUint64Array.BYTES_PER_ELEMENT, true),
+  }
+}
+
 export function createVfsDescriptorControl(
   client: VfsGuestClient,
   host: VfsDescriptorControlHost,
@@ -237,6 +250,10 @@ export function createVfsDescriptorControl(
       description,
     )
   return {
+    admitRootAuthority: (fd) => {
+      if (!rootGrant(client, fd)) throw new TypeError("invalid root admission")
+    },
+    readRootGrant: () => rootGrant(client, ROOT_GRANT_AUTHORITY_FD),
     inspectHandle: (handle) => {
       const info = host.inspectOpenHandle(handle)
       return info ? bindingFor(handle, info.fd, info.slotIncarnation, info.description) : undefined
@@ -244,12 +261,22 @@ export function createVfsDescriptorControl(
     withGrantRights: (checks, run) => {
       const requirements: GrantRequirement[] = []
       for (let i = 0; i < checks.length; i++) {
-        const { handle, right, anyOf, generation } = checks[i]!
+        const { handle, right, anyOf, generation, inheriting } = checks[i]!
+        if (handle === ROOT_HANDLE) {
+          arrayAppend(requirements, {
+            fd: ROOT_GRANT_AUTHORITY_FD,
+            right,
+            inheriting,
+            anyOf: anyOf === true,
+          })
+          continue
+        }
         const info = host.inspectOpenHandle(handle)
         if (!info) continue
         arrayAppend(requirements, {
           generation,
           fd: info.fd,
+          inheriting,
           right,
           anyOf: anyOf === true,
         })

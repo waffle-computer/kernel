@@ -23,7 +23,7 @@ alone leaves out the Waffle libraries and linker settings.
 ## Install from the kernel checkout
 
 On Linux, install Bun, rustup, Git, Node, Python 3, GNU coreutils and
-util-linux for `flock`. Set `WASI_SDK_PATH` to WASI SDK 34.0 or put its
+util-linux for `flock`. Set `WASI_SDK_PATH` to WASI SDK 35.0 or put its
 `bin` directory on `PATH`. Keep Cargo's bin directory on `PATH` too.
 
 Run these commands at the root of a kernel checkout you plan to keep.

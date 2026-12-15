@@ -185,6 +185,10 @@ function withParentPair<T>(
   checkFrom?: (from: ParentAt) => Promise<void>,
 ): Promise<T> {
   const [fromPath, toPath] = decodeTwoPaths(req.payload)
+  if (rootOnly(fromPath) || rootOnly(toPath)) {
+    if (!checkFrom) throw new VfsErrnoError(Errno.EBUSY, "Cannot rename root")
+    throw new VfsErrnoError(rootOnly(toPath) ? Errno.EEXIST : Errno.EPERM, "Cannot link root")
+  }
   const rooted = (req.flags & RenameFlagBit.ROOTED) !== 0
   const follow = checkFrom !== undefined && (req.flags & RenameFlagBit.FOLLOW) !== 0
   const fromDirFd = Number(req.arg0)
@@ -271,7 +275,13 @@ async function handleProbe(
   const paths = decodeProbePaths(req.payload)
   const epochBefore = host.currentNamespaceEpoch()
   const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    probeAt(host.engine, paths, wanted, { caller: req.caller, cwd, rooted, hasMachineId }),
+    probeAt(host.engine, paths, wanted, {
+      caller: req.caller,
+      cwd,
+      rooted,
+      hasMachineId,
+      allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
+    }),
   )
   const epochAfter = host.currentNamespaceEpoch()
   const cacheable =
@@ -292,9 +302,14 @@ async function handleRealpath(
   req: Phase2OpRequest,
 ): Promise<void> {
   const dirFd = Number(req.arg0)
-  const rooted = (req.flags & 1) !== 0
+  const rooted = (req.flags & ProbeFlagBit.ROOTED) !== 0
   const canonical = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    realpathAt(host.engine, req.payload, { caller: req.caller, cwd, rooted }),
+    realpathAt(host.engine, req.payload, {
+      caller: req.caller,
+      cwd,
+      rooted,
+      allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
+    }),
   )
   if (canonical.byteLength > LANE_PAYLOAD_BYTES) {
     throw new VfsErrnoError(Errno.ENAMETOOLONG, "Resolved realpath exceeds lane payload")
@@ -394,6 +409,7 @@ async function handleMkdirAt(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
+  if (rootOnly(req.payload)) throw new VfsErrnoError(Errno.EEXIST, "Cannot mutate root entry")
   const mode = Number(req.arg1) & 0o7777
   await withParentAt(host, contextKey, req, req.payload, (parent) =>
     parent.parentRoot.mkdir(parent.leaf, { mode }),
@@ -418,6 +434,7 @@ async function handleUnlinkAt(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
+  if (rootOnly(req.payload)) throw new VfsErrnoError(Errno.EISDIR, "Cannot mutate root entry")
   await withParentAt(host, contextKey, req, req.payload, async (parent) => {
     if (parent.trailingSlash) {
       throw new VfsErrnoError(Errno.ENOTDIR, "Cannot unlink path with trailing slash")
@@ -434,6 +451,7 @@ async function handleRmdirAt(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
+  if (rootOnly(req.payload)) throw new VfsErrnoError(Errno.EBUSY, "Cannot mutate root entry")
   await withParentAt(host, contextKey, req, req.payload, (parent) =>
     parent.parentRoot.rmdir(parent.leaf),
   )
@@ -528,6 +546,11 @@ async function handleReadlinkAt(
   }
   host.getPayloadView().set(target, 0)
   host.finishOk(BigInt(target.byteLength), target.byteLength)
+}
+
+const SLASH = 0x2f
+function rootOnly(path: Uint8Array): boolean {
+  return path[0] === SLASH && path.every((byte) => byte === SLASH)
 }
 
 function isSelfOrRootPath(rawPath: Uint8Array): boolean {

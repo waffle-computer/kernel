@@ -624,11 +624,11 @@ access they do not cover fails with `EACCES` (2), so reopening never widens a de
 rights were narrowed. A write open (the libc's `O_WRONLY` or `O_RDWR`, which
 `path_open_mode` carries) or a `TRUNC` open of a directory fails with `EISDIR` (31) on any mount,
 by name or through a descriptor name. `O_DIRECTORY` on a regular file fails with `ENOTDIR` (54)
-before access is checked. The caller's
-live `/` preopen must carry `PATH_OPEN`, every requested right must fit the root preopen's
-inheriting rights, and `TRUNC` requires the root preopen's `PATH_FILESTAT_SET_SIZE` right.
+before access is checked. The caller needs `PATH_OPEN` in the process root grant or, for a
+plain Preview 1 image, on its live slash preopen. Every requested right must fit its inheriting
+rights. `TRUNC` also requires `PATH_FILESTAT_SET_SIZE`.
 The source descriptor must also carry any requested [mode-mutation rights](#inode-mode-mutation)
-in the corresponding base or inheriting mask. A missing root preopen or missing right returns
+in the corresponding base or inheriting mask. Missing root authority or a missing right returns
 `ENOTCAPABLE`, errno 76.
 
 Pipes, terminals, sockets and directories receive a new binding to the **same** description, like
@@ -692,7 +692,7 @@ A `wasi-libc` pathname open requests rights derived from the root preopen's inhe
 which includes both extended [mode-mutation rights](#inode-mode-mutation). When `path_open`
 reopens a regular-file descriptor alias, Waffle keeps requested mode-mutation bits that the
 source descriptor holds in the corresponding base or inheriting mask. The other requested
-rights still need authorization from the live root preopen and inode policy. Explicit
+rights still need authorization from the current process root grant and inode policy. Explicit
 `runtime_proc.fd_reopen` calls return `ENOTCAPABLE`, errno 76, when the source descriptor
 lacks a requested mode right.
 
@@ -813,8 +813,7 @@ returns `ENOTCAPABLE` (76). Alias continuation or a trailing slash returns `ENOT
 A backend without guarded lookup support returns `ENOTSUP` (58).
 
 After confirmation the guest resolves the logical number in its own table and passes the
-retained endpoint’s WASI descriptor to `fd_reopen_alias`. Reopen checks the live root
-preopen’s `PATH_OPEN` and inheriting rights, plus `PATH_FILESTAT_SET_SIZE` for truncation.
+retained endpoint’s WASI descriptor to `fd_reopen_alias`. Reopen checks the root grant’s `PATH_OPEN` and inheriting rights, plus `PATH_FILESTAT_SET_SIZE` for truncation.
 It rejects create and exclusive flags. Regular files reopen at offset zero with inode
 access checks. Streams and virtual files intersect rights with the source description.
 Standard Preview 1 `path_open` retains its four-byte result and process descriptor semantics.
@@ -2678,10 +2677,17 @@ fails admission. Libc traps on any other answer.
 - `0` (`PREOPENS`) selects real preopen descriptors. Scoped Waffle commands and stock Node
   read the host name until the first successful local `chdir`. Libc then owns the name. It selects
   the longest whole-component guest prefix and never retries a shorter grant on denial.
-- `1` (`KERNEL`) selects the retained kernel directory. Relative operations carry the original
-  spelling and `dirfd = 0xfffffffe` (`AT_FDCWD`). Renames follow the inode. Unlink makes
-  `getcwd` return `ENOENT`. A missing or replaced root gives `EBADF` for this operand.
-  The kernel checks the live root and its current rights for each operation.
+  Libc removes a prefix when it closes or overwrites its descriptor. Renumber moves the prefix.
+- `1` (`KERNEL`) passes the original path with `dirfd = 0xfffffffe` (`AT_FDCWD`, signed `-2`).
+  Relative names start at the retained working directory. Renaming it preserves its identity.
+  Removing it makes `getcwd` return `ENOENT`. Absolute names start at the filesystem root.
+  Only this route accepts a leading slash with `AT_FDCWD`. An explicit descriptor or an
+  unprofiled image gets `EPERM` even for device names such as `/dev/null`.
+
+The filesystem context records the root rights at admission. Narrowing the slash preopen
+also narrows that grant, even after renumbering. Closing it or overwriting its number leaves
+the grant intact. A different directory advertised as the slash preopen fails the identity check.
+Threads share the grant. Fork makes an independent copy. No extra root descriptor stays open.
 
 Waffle checks every live slash preopen after final placement. Duplicate slots or unknown identity
 fail admission. Only a directory backed by the filesystem root and a complete cwd adapter qualify
@@ -2705,9 +2711,9 @@ returns `EINVAL`. The host writes the UTF-8 length as a little-endian u32 at `us
 Insufficient capacity returns `ERANGE` without changing the path buffer. Success copies exactly
 that many bytes with no terminator, including when memory grew since the last call.
 
-On Waffle, `chdir` and `fchdir` require kernel routing and a live root with
+On Waffle, `chdir` and `fchdir` require kernel routing and a process root grant with
 `RIGHT_PATH_FILESTAT_GET` or return `ENOTCAPABLE`. First `fchdir` checks the supplied fd
-for `EBADF` or `ENOTDIR`. The stock host returns `ENOSYS` for host cwd changes.
+for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock host returns `ENOSYS` for host cwd changes.
 
 ### Anonymous memory files, seals and shared `MAP_SHARED` extents
 
@@ -2794,7 +2800,7 @@ spans return `EINVAL` before any lookup or write.
 Errors match `realpath(3)`: a missing component returns `ENOENT`, errno 44, a non-directory
 component or a trailing slash after a non-directory returns `ENOTDIR`, errno 54, too many link
 expansions return `ELOOP`, errno 32, and denied ancestor search returns `EACCES`, errno 2. An
-absolute pathname, or an escape from a capability outside the root namespace, returns `EPERM`,
+absolute pathname outside the kernel route, an absolute path with an explicit dirfd, or an escape from a confined capability returns `EPERM`,
 errno 63. A bad descriptor returns `EBADF`, errno 8, a descriptor that is not a directory returns
 `ENOTDIR`, and a missing right returns `ENOTCAPABLE`, errno 76. Invalid pointers return
 `EFAULT`, errno 21. The import never fetches file payloads.
@@ -2817,8 +2823,9 @@ lookups run in order, in one request, against one state of the tree, and stop at
 Success writes the index of the first pathname that names a `kind` node to the u32 at
 `found_ptr`, or `0xffffffff` when none does. A pathname that a stat could not resolve does not
 match and is not an error: a missing component, `ENOTDIR`, `ELOOP`, a denied ancestor search, an
-absolute pathname, an empty pathname and an escape from a capability outside the root namespace
-all just fail to match. A symbolic link to the wanted kind matches; a dangling link does not.
+empty pathname and an escape from a confined capability all fail to match.
+A kernel-routed batch may mix absolute names from the root with relative names from the same retained cwd.
+Any other batch containing an absolute name returns `EPERM` before lookup. A symbolic link to the wanted kind matches; a dangling link does not.
 
 A list that is empty, does not end in a NUL, or holds more than 64
 pathnames returns `EINVAL`, errno 28, as does any other `kind`, before any lookup or write. The

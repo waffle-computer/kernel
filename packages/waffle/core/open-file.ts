@@ -9,7 +9,8 @@ import {
 import type { Resource } from "./descriptors.js"
 import type { FileSystem } from "./filesystem.js"
 import type { VfsIdentity as FilesystemIdentity } from "../vfs/runtime-bridge.js"
-import { objectFreeze } from "../proc/intrinsics/core.js"
+import { NodeKinds } from "./node-kinds.js"
+import { ErrorConstructor, objectFreeze } from "../proc/intrinsics/core.js"
 
 const atomicsOr = Atomics.or
 const bigintConstructor = BigInt
@@ -182,4 +183,38 @@ export function shareDirectoryOfd(
     : initOfdCells(shared, resource, identity)
   reflectApply(weakMapSet, sharedOfds, [resource, { buffer: shared, cells, idPair, identity }])
   return shared
+}
+
+export function describeResource(resource: Resource, release?: () => void): OpenDescription {
+  return new OpenDescription(
+    resource,
+    release ??
+      (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY
+        ? () => resource.close?.()
+        : undefined),
+  )
+}
+
+/** POSIX open description: offset, flags and lifetime shared by all descriptor references. */
+export class OpenDescription {
+  private count = 0
+  get references(): number {
+    return this.count
+  }
+  private released = false
+  constructor(
+    public readonly resource: Resource,
+    private readonly release?: () => void,
+  ) {}
+  retain(): void {
+    if (this.released) throw new ErrorConstructor("open description is closed")
+    this.count++
+  }
+  drop(): void {
+    if (this.count === 0) throw new ErrorConstructor("open description has no references")
+    if (--this.count === 0) {
+      this.released = true
+      this.release?.()
+    }
+  }
 }

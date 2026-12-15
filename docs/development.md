@@ -126,7 +126,7 @@ Playwright WebKit is not actual Safari qualification.
 
 ### Run the threads fixture
 
-Set `WASI_SDK_PATH` to wasi-sdk 34 and install the pinned Rust toolchain's `wasm32-wasip1`
+Set `WASI_SDK_PATH` to wasi-sdk 35 and install the pinned Rust toolchain's `wasm32-wasip1`
 and `wasm32-wasip1-threads` targets. Build the fixtures once in a temporary directory.
 The runners verify the compiled files before launching the guests.
 

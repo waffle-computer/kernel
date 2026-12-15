@@ -22,13 +22,18 @@ export async function installFifo(table: FsContextTable, request: FifoInstall): 
   let open: typeof import("./fifo-open.js")
   let fifos: Awaited<ReturnType<FsContextTable["fifos"]>>
   try {
-    grant = request.authorize?.()
     ;[open, fifos] = await Promise.all([import("./fifo-open.js"), table.fifos()])
   } catch (error) {
     await request.file.close({ skipPosixRelease: true }).catch(() => {})
     throw error
   }
-  const ofd = await open.openFifoDescription({ ...request, table: fifos })
+  const ofd = await open.openFifoDescription({
+    ...request,
+    table: fifos,
+    authorize: () => {
+      grant = request.authorize?.()
+    },
+  })
   try {
     return request.commit(ofd, open.fifoInstallOptions(ofd, grant, request.cloexec))
   } catch (error) {

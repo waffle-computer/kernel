@@ -13,6 +13,7 @@ import type { ContextKey, OpenOptions } from "../types.js"
 
 /** What a FIFO open needs beyond the inode the engine opened. */
 export interface FifoOpenParams {
+  readonly authorize?: () => void
   readonly table: FifoTable
   /** The FIFO's inode, opened with the FIFO intent: the table owns it from here on. */
   readonly file: VfsOpenFile
@@ -48,6 +49,7 @@ export async function openFifoDescription(params: FifoOpenParams): Promise<Canon
     nonBlock: params.nonBlock,
     opener: params.contextKey,
     signal: params.signal,
+    authorize: params.authorize,
   })
   const ofd: CanonicalOfd = new CanonicalOfd(fifoEndResource(end), {
     label: `fifo:${params.file.mountId}:${params.file.inode}`,

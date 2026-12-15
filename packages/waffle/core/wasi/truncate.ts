@@ -10,7 +10,6 @@ import {
   FinalLookup,
   followsFinal,
   wasiMachineId,
-  wasiReadPathname,
   wasiRooted,
   type WasiState,
 } from "./constants.js"
@@ -27,14 +26,12 @@ import type { PathDir } from "./paths.js"
 export function truncatePathIn(
   state: WasiState,
   target: PathDir,
-  ptr: number,
-  len: number,
+  name: string,
   size: bigint,
 ): number {
   // The profile reads the u64 size as an `off_t`, so a size of 2^63 or more is negative here. As
   // Linux's `do_sys_truncate`, that is EINVAL before the name is looked up.
   if (size < 0n) return EINVAL
-  const name = wasiReadPathname(state, ptr, len)
   const alias = resolveDescriptorPath(
     state.descriptors,
     state.opts.fs,
@@ -53,6 +50,8 @@ export function truncatePathIn(
     name,
     followsFinal(FinalLookup.FOLLOW, name),
     wasiRooted(state),
+    false,
+    target.allowAbsolute,
   )
   if (typeof path === "number") return path
   return path.node === undefined ? ENOENT : truncateNode(state, path.node, size)

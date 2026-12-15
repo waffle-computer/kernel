@@ -1,3 +1,4 @@
+import { authorizeMutation } from "./mutation-authority.js"
 import {
   encodeBytePath,
   isDot,
@@ -1508,6 +1509,7 @@ export class VfsEngine {
       await this.inodeWrites.run(mount.driverRef.fsId, inode.ino, () =>
         this.runSerializedMutation(async () => {
           if (assertLive) await assertLive()
+          authorizeMutation(caller)
           const applied = await mount.driver.apply(caller, {
             kind: MutationKind.TRUNCATE,
             inode: inode.ino,

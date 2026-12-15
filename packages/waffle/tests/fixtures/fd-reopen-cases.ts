@@ -2,7 +2,8 @@ import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { resolvePath } from "../../core/embedder-paths.js"
 import { FilesystemError, type FileSystem, type RetainIntent } from "../../core/filesystem.js"
 import { Wasi } from "../../core/wasi.js"
-import { LOOKUP_SYMLINK_FOLLOW } from "../../core/wasi/constants.js"
+import { installLibcProfile } from "../../core/wasi/libc-profile.js"
+import { reopenRoot, WASI_AT_FDCWD, LOOKUP_SYMLINK_FOLLOW } from "../../core/wasi/constants.js"
 import { TestVfs as MemFS } from "../vfs-test-fs.js"
 import { ProcessABI } from "../../proc/abi.js"
 import { ExecutableRegistry } from "../../proc/registry.js"
@@ -44,6 +45,7 @@ function fixture(fs: FdReopenFileSystem = new MemFS(), reservedFds: number[] = [
   }).supervisor
   const pid = supervisor.createRoot({ descriptors: wasi.descriptors })
   const abi = new ProcessABI({
+    reopenRoot: () => reopenRoot(wasi.state),
     processIdentity: supervisor.get(pid)!.processIdentity,
     memory,
     descriptors: wasi.descriptors,
@@ -68,6 +70,7 @@ function fixture(fs: FdReopenFileSystem = new MemFS(), reservedFds: number[] = [
     { name: "fd_write", parameters: ["i32", "i32", "i32", "i32"] },
     { name: "fd_fdstat_get", parameters: ["i32", "i32"] },
   ])
+  installLibcProfile(wasi)
   const instance = new WebAssembly.Instance(wasiModule, wasi.imports(wasiModule))
   wasi.start(instance)
   const call = (name: string, ...args: (number | bigint)[]) =>
@@ -83,7 +86,14 @@ function fixture(fs: FdReopenFileSystem = new MemFS(), reservedFds: number[] = [
     return bytes.length
   }
   const root = reservedFds.includes(3) ? 4 : 3
-  const tryPath = (path: string, oflags = 0, base = READ, flags = 0, inherit = 0n, dir = root) =>
+  const tryPath = (
+    path: string,
+    oflags = 0,
+    base = READ,
+    flags = 0,
+    inherit = 0n,
+    dir = path.startsWith("/") ? WASI_AT_FDCWD : root,
+  ) =>
     call(
       "path_open",
       dir,
@@ -162,6 +172,12 @@ const cases: { label: string; run(createFs?: () => FdReopenFileSystem): void }[]
 function test(label: string, run: (f: Fixture) => void): void {
   cases.push({ label: `fd_reopen: ${label}`, run: (createFs) => using(run, createFs) })
 }
+
+test("an explicit reopen uses admitted rights after closing the root", (f) => {
+  const source = seed(f)
+  equal(f.wasi.descriptors.close(f.root), true)
+  equal(f.read(f.reopen(source)), "abcdef")
+})
 
 test("regular files start at zero and have independent offsets", (f) => {
   const source = seed(f)
