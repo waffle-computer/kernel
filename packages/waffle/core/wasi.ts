@@ -482,6 +482,7 @@ export class Wasi {
       throw err
     } finally {
       this.descriptors.superviseKernelWaits(undefined)
+      this.opts.fs.supervisePathWaits?.(undefined)
     }
   }
 
@@ -489,6 +490,7 @@ export class Wasi {
    * belong to the image, even if its descriptor table changed during the command. */
   [resumeCommand](): void {
     this.descriptors.superviseKernelWaits(this.guestWait)
+    this.opts.fs.supervisePathWaits?.(this.guestWait)
   }
 
   /** Bind one process memory before reactors, side modules or host callbacks execute. */
@@ -956,8 +958,19 @@ export class Wasi {
     record: FilestatRecord,
   ): number {
     const name = readPathOperand(this.state, fd, ptr, len)
-    return withPathDir(this.state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
-      this.pathFilestatIn(target, flags, name, buf >>> 0, record),
+    return runInterruptibleImport(
+      this.state.opts.signalDispatcher,
+      () => {
+        const res = withPathDir(this.state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
+          this.pathFilestatIn(target, flags, name, buf >>> 0, record),
+        )
+        if (res === EINTR && this.interruptPending()) {
+          throw new RestartError(RestartClass.SYS)
+        }
+        return res
+      },
+      () => EINTR,
+      { postEffect: false },
     )
   }
 

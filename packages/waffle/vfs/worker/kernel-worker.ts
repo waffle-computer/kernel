@@ -54,6 +54,7 @@ import {
   StorageBackend,
 } from "../types.js"
 import { ExecutableLeaseTable } from "./executable-leases.js"
+import { LazyPathRegistry } from "./lazy-paths.js"
 import { KernelCells } from "./kernel-cells.js"
 import { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
 import { PageRequests } from "./page-request.js"
@@ -150,6 +151,7 @@ const UNJOINED_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
   KernelRequestType.DRAIN,
   KernelRequestType.DISPOSE,
   KernelRequestType.END_PARKED_WAITS,
+  KernelRequestType.CANCEL_EXECUTABLE_REQUEST,
 ])
 
 /** The requests `dispatchSpecRequest` answers. */
@@ -254,6 +256,8 @@ export class VfsKernelWorkerHost {
   >()
   private nextHostWatchId = 1
   private readonly executableLeases: ExecutableLeaseTable
+  private readonly lazyPaths: LazyPathRegistry
+  private readonly activeExecutableRequests = new Map<number, AbortController>()
   private readonly sharedOps: KernelSharedOps
   private readonly emitEvent: KernelEventSink | undefined
   private readonly unsubAutoSync: () => void
@@ -355,10 +359,12 @@ export class VfsKernelWorkerHost {
         this.ttyTables.delete(contextKey)
       },
     })
+    this.lazyPaths = new LazyPathRegistry(this.page)
     this.executableLeases = new ExecutableLeaseTable(
       this.engine,
       (ctx, fn) => this.processTable.withCwdRefForContext(ctx, fn),
       HOST_CREATE_CALLER,
+      this.lazyPaths,
     )
     this.socketReservations = new SocketReservationTracker({
       processTable: this.processTable,
@@ -381,6 +387,7 @@ export class VfsKernelWorkerHost {
         emitDetached: (contextKey, attachSeq) =>
           this.emitEvent?.({ type: ProducerMemoryEventType.DETACHED, contextKey, attachSeq }),
       }),
+      lazyPaths: this.lazyPaths,
     })
     this.sharedOps = new KernelSharedOps(
       this.engine,
@@ -466,6 +473,9 @@ export class VfsKernelWorkerHost {
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
     this.transfers.endPipeWaits()
+    this.lazyPaths.endParkedWaits()
+    for (const ac of this.activeExecutableRequests.values()) ac.abort()
+    this.activeExecutableRequests.clear()
     this.lifetime.abort(new VfsErrnoError(Errno.ECANCELED, "VFS Kernel Worker disposed"))
     this.engine.locks.interruptWaits()
     this.takeover?.endConsent()
@@ -720,14 +730,41 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true, result: resolved } }
       }
       case KernelRequestType.ACQUIRE_EXECUTABLE_LEASE:
-        return this.executableLeases.acquire(req.id, req.path, req.cwd)
+        return this.runCancellableExecutableRequest(req.id, (signal) =>
+          this.executableLeases.acquire(req.id, req.path, req.cwd, signal),
+        )
       case KernelRequestType.READ_EXECUTABLE_LEASE:
         return this.executableLeases.read(req.id, req.leaseId, req.maxBytes)
       case KernelRequestType.RELEASE_EXECUTABLE_LEASE:
         await this.executableLeases.release(req.leaseId)
         return ok(req.id)
       case KernelRequestType.PROBE_EXECUTABLE:
-        return ok(req.id, await this.executableLeases.probe(req.path, req.cwd))
+        return ok(
+          req.id,
+          await this.runCancellableExecutableRequest(req.id, (signal) =>
+            this.executableLeases.probe(req.path, req.cwd, signal),
+          ),
+        )
+      case KernelRequestType.CANCEL_EXECUTABLE_REQUEST:
+        this.activeExecutableRequests.get(req.requestId)?.abort()
+        return ok(req.id)
+      case KernelRequestType.REGISTER_LAZY_PATHS:
+        this.lazyPaths.register(req.registrationId, {
+          paths: req.paths,
+          ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
+        })
+        this.supervisor.bumpNamespaceEpoch()
+        return ok(req.id)
+      case KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED:
+        this.lazyPaths.markMaterialized(req.registrationId, {
+          ...(req.paths !== undefined ? { paths: req.paths } : {}),
+          ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
+        })
+        this.supervisor.bumpNamespaceEpoch()
+        return ok(req.id)
+      case KernelRequestType.UNREGISTER_LAZY_PATHS:
+        this.lazyPaths.unregister(req.registrationId)
+        return ok(req.id)
       case KernelRequestType.STAT_FILE_IDENTITY:
         return ok(req.id, await this.engine.statFileIdentity(req.path))
       case KernelRequestType.MATCH_FILE_CONTENT:
@@ -1232,12 +1269,28 @@ export class VfsKernelWorkerHost {
     })
   }
 
+  private async runCancellableExecutableRequest<T>(
+    reqId: number,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const ac = new AbortController()
+    if (this.parkedWaitsEnded || this.disposed) ac.abort()
+    this.activeExecutableRequests.set(reqId, ac)
+    try {
+      return await run(ac.signal)
+    } finally {
+      this.activeExecutableRequests.delete(reqId)
+    }
+  }
+
   /** Revoked views stay revoked even when the takeover's commit then fails. */
   private async quiesceForTakeover(): Promise<void> {
     this.dispatcher.sealAdmission(true)
     await this.viewHost.revokeAll()
     await this.remote.closeWatches()
     this.takeoverLockWaits.abort(new VfsErrnoError(Errno.ECANCELED, "Workspace taken over"))
+    this.lazyPaths.abortActive(Errno.ECANCELED, "Workspace taken over")
+    for (const ac of this.activeExecutableRequests.values()) ac.abort()
     this.dispatcher.interruptActiveRequests()
     // A startup the takeover cancelled settles before anything commits.
     if (!this.initialized) await this.initPromise?.catch(() => {})

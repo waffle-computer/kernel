@@ -1,6 +1,6 @@
-import { bindMutationAuthority } from "../mutation-authority.js"
+import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { installFifo } from "../kernel/fifo-install.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { authorizeOpenGrant, type OpenGrantRequest, type SlotGrant } from "../kernel/grant.js"
 import {
   CanonicalOfd,
@@ -13,6 +13,7 @@ import type { ContextKey, OpenOptions } from "../types.js"
 import { openAtDir, readdirOpenDir, reopenOpenFile } from "../engine-wasi-ops.js"
 import { encodeDirectoryEntries } from "./codec.js"
 import { decodeOpenOptions } from "./dispatcher-state.js"
+import { resolveLogicalPathForDir, tryMaterializeOrShouldRetry } from "./kernel-lazy-paths.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import { OpenFlagBit, READDIR_HAS_MORE_BIT, VfsOpcode } from "./lane-layout.js"
 import {
@@ -23,6 +24,7 @@ import {
 } from "./slot-description.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { OfdResourceKind, type FdSlotReservation } from "../kernel/ofd.js"
+import type { RetainedDirRef } from "../engine-helpers.js"
 import type { VfsOpenFile } from "../ofd.js"
 
 /** Dispatch descriptor-relative opcodes (`OPENAT`, `READDIR_FD`). */
@@ -140,6 +142,43 @@ function openAuthorizer(
   }
 }
 
+async function openAtWithLazyRetry(
+  host: Phase2DispatchHost,
+  call: OpenAtCall,
+  dirRef: RetainedDirRef | undefined,
+  allowLazy: boolean,
+  openOnce: () => Promise<VfsOpenFile>,
+): Promise<VfsOpenFile | undefined> {
+  const { req, authorize, bindMutation, signal } = call
+  if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
+  const lazyPaths = allowLazy ? host.lazyPaths : undefined
+  if (!lazyPaths) return openOnce()
+  const lazyEpochBefore = lazyPaths.epoch
+  try {
+    return await openOnce()
+  } catch (err) {
+    if (!isVfsErrnoError(err) || err.errno !== Errno.ENOENT) throw err
+    releaseMutationAuthority(req.caller)
+    const logicalPath = lazyPaths.isEmpty
+      ? undefined
+      : await resolveLogicalPathForDir(host.engine, req.payload, dirRef, req.caller)
+    const retry = await tryMaterializeOrShouldRetry(
+      lazyPaths,
+      logicalPath,
+      lazyEpochBefore,
+      signal,
+      Errno.EINTR,
+    )
+    if (!retry) throw err
+    if (!host.canAdmit()) return undefined
+    if (!call.proc.alive) {
+      throw new VfsErrnoError(Errno.ESRCH, "Process exited during openat")
+    }
+    if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
+    return openOnce()
+  }
+}
+
 async function handleOpenAt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
@@ -149,15 +188,17 @@ async function handleOpenAt(
   const proc = host.processTable.requireProcess(contextKey)
   const { req, grant } = takeGrantRequest(request)
   const authorize = grant ? openAuthorizer(host, proc, grant) : undefined
-  if (authorize && (grant?.request.create || grant?.request.truncate))
-    bindMutationAuthority(req.caller, authorize)
+  const bindMutation = Boolean(
+    authorize && (grant?.request.create === true || grant?.request.truncate === true),
+  )
   const dirFd = Number(req.arg0)
   const emptyPath = (req.flags & OpenFlagBit.EMPTY_PATH) !== 0
+  const call: OpenAtCall = { contextKey, proc, req, authorize, bindMutation, signal }
   if (dirFd < 0) {
     if (emptyPath) {
       throw new VfsErrnoError(Errno.EBADF, "O_EMPTY_PATH requires an open descriptor")
     }
-    await handleOpenAtCwd(host, { contextKey, proc, req, authorize, signal })
+    await handleOpenAtCwd(host, call)
     return
   }
   const dirEntry = proc.fds.require(dirFd, FD_RIGHT_STAT, host.descriptors)
@@ -167,11 +208,11 @@ async function handleOpenAt(
       `Descriptor ${dirFd} is not a VFS handle`,
     )
   }
-  await handleOpenAtVfsDir(
-    host,
-    { contextKey, proc, req, authorize, signal },
-    { ofd: dirEntry.ofd, rights: dirEntry.rights, emptyPath },
-  )
+  await handleOpenAtVfsDir(host, call, {
+    ofd: dirEntry.ofd,
+    rights: dirEntry.rights,
+    emptyPath,
+  })
 }
 
 /** One `OPENAT` request and the opener it is for. */
@@ -181,7 +222,9 @@ interface OpenAtCall {
   readonly req: Phase2OpRequest
   /** Repeats the directory grant check at the commit; absent without a `WASI_GRANT` request. */
   readonly authorize: (() => SlotGrant) | undefined
-  /** Cancels a FIFO open parked for its partner. */
+  /** Whether `req` mutates (`create`/`truncate`) and binds `authorize` on `req.caller`. */
+  readonly bindMutation: boolean
+  /** Cancels a FIFO or lazy-path open parked for its partner/materializer. */
   readonly signal: AbortSignal
 }
 
@@ -238,17 +281,23 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
   let committed = false
   try {
     const file = await host.processTable.withCwdRef(contextKey, (cwd) =>
-      openAtDir(
-        host.engine,
-        req.payload,
-        { ...options, fifo: true },
-        {
-          caller: req.caller,
-          cwd,
-          rooted: (req.flags & OpenFlagBit.ROOTED) !== 0,
-        },
+      openAtWithLazyRetry(host, call, cwd, true, () =>
+        openAtDir(
+          host.engine,
+          req.payload,
+          { ...options, fifo: true },
+          {
+            caller: req.caller,
+            cwd,
+            rooted: (req.flags & OpenFlagBit.ROOTED) !== 0,
+          },
+        ),
       ),
     )
+    if (!file) {
+      slot.release()
+      return
+    }
     if (file.fifo) return await finishFifoOpen(host, call, options, file, slot)
     openedOfd = new CanonicalOfd(
       { kind: "vfs", file },
@@ -338,11 +387,24 @@ async function handleOpenAtVfsDir(
   }
   let openedOfd: CanonicalOfd | undefined
   let committed = false
+  const dirFile = dirOfd.resource.file
+  const dirRef: RetainedDirRef = { mountId: dirFile.mountId, dirIno: dirFile.inode }
   try {
-    const file = await openAtTargetFile(host, dirOfd, dirRights, req, options, emptyPath)
-    if (file.fifo) {
-      // The name is resolved: a parked open holds the FIFO's inode, never the directory.
+    const file = await openAtWithLazyRetry(host, call, dirRef, !emptyPath, () =>
+      openAtTargetFile(host, dirOfd, dirRights, req, options, emptyPath),
+    )
+    // The name is resolved (or admission closed): drop the directory pin before parking/committing.
+    try {
       await unpinDirectory()
+    } catch (unpinErr) {
+      if (file) await file.close({ skipPosixRelease: true }).catch(() => {})
+      throw unpinErr
+    }
+    if (!file) {
+      slot.release()
+      return
+    }
+    if (file.fifo) {
       return await finishFifoOpen(host, call, options, file, slot)
     }
     openedOfd = new CanonicalOfd(

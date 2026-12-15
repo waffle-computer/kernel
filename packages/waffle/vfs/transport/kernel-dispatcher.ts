@@ -99,6 +99,7 @@ import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover } from "./release-handover.js"
 import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
+import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 
 export interface KernelDispatcherOptions {
   readonly maxFusedReadBytes?: number
@@ -120,6 +121,8 @@ export interface KernelDispatcherOptions {
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   /** Host bridge for acquiring and detaching guest shared `WebAssembly.Memory` for `MAP_SHARED`. */
   readonly sharedMappingHost?: SharedMappingHost
+  /** Consumer-agnostic lazy path/prefix materializer registry. */
+  readonly lazyPaths?: LazyPathLookup
 }
 
 export interface AttachLaneOptions {
@@ -181,6 +184,7 @@ export class VfsKernelDispatcher {
   private readonly doorbellWait: LaneWordWait
   private readonly onWatchWake: ((laneId: number) => void) | undefined
   private readonly relayEndpoints: (() => Promise<EndpointRelayServer>) | undefined
+  private readonly lazyPaths: LazyPathLookup | undefined
   private closed = false
   private terminated: Promise<void> | undefined
   private admissionSealed = false
@@ -193,6 +197,7 @@ export class VfsKernelDispatcher {
     this.pinRegistry = options.pinRegistry
     this.onWatchWake = options.onWatchWake
     this.relayEndpoints = options.relayEndpoints
+    this.lazyPaths = options.lazyPaths
     this.doorbellWait =
       options.doorbellWait ??
       nativeLaneWordWait(
@@ -1004,11 +1009,12 @@ export class VfsKernelDispatcher {
           state.descriptors,
           this.relayEndpoints,
           this.sharedMappings,
+          this.lazyPaths,
         )
         const handled =
           (await dispatchPhase2Op(host, state.activeContextKey, req, signal)) ||
           (await dispatchPhase3Op(host, state.activeContextKey, req, signal)) ||
-          (await dispatchWasiOp(host, state.activeContextKey, req)) ||
+          (await dispatchWasiOp(host, state.activeContextKey, req, signal)) ||
           (await dispatchWasiExtOp(
             host,
             this.wasiExt,

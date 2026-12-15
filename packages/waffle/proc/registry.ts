@@ -107,7 +107,11 @@ export interface VfsExecutableProvider {
     cwdContext?: ExecutableCwdContext,
     signal?: AbortSignal,
   ): Promise<ExecutableLeaseHandle | undefined>
-  probe(path: string, cwdContext?: ExecutableCwdContext): Promise<HostExecutableProbe | undefined>
+  probe(
+    path: string,
+    cwdContext?: ExecutableCwdContext,
+    signal?: AbortSignal,
+  ): Promise<HostExecutableProbe | undefined>
   readonly bindings: ExecutableBindingStore<RegisteredExecutable | ScriptExecutable>
   compileRawWasm(lease: ExecutableLeaseHandle): Promise<WebAssembly.Module>
   readonly rawWasmAdapter: string
@@ -991,7 +995,7 @@ export class ExecutableRegistry {
   > {
     try {
       if (ctx.lookupOnly) {
-        const probePromise = vfs.probe(lookupPath, cwdContext)
+        const probePromise = vfs.probe(lookupPath, cwdContext, ctx.signal)
         ctx.trackPendingVfs?.(probePromise)
         const probe = await awaitAbortable(probePromise, ctx.signal)
         return probe ? { probe } : undefined

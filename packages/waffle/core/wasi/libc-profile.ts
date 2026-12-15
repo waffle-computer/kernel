@@ -13,6 +13,7 @@ import {
   MMAP_SHARED_PAGE_MASK,
 } from "./memfd-seals.js"
 import { ENODEV } from "../control/errno.js"
+import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
 import {
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_READ,
@@ -25,6 +26,7 @@ import {
   EACCES,
   EBADF,
   EFAULT,
+  EINTR,
   EINVAL,
   ENOENT,
   ENOSYS,
@@ -53,6 +55,7 @@ import {
   type FilestatWriter,
 } from "./filestat.js"
 import { pathOpen, resolveSyntheticFile, withPathDir, type PathDir } from "./paths.js"
+import { isInterruptPending } from "./poll-locks.js"
 import { NodeKinds } from "../node-kinds.js"
 
 /** Extended filestat flag: the mode word carries the inode's permission bits. */
@@ -133,8 +136,19 @@ function pathAccess(
   amode >>>= 0
   flags >>>= 0
   const name = readPathOperand(state, fd, ptr, len)
-  return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
-    accessIn(state, target, name, amode, flags),
+  return runInterruptibleImport(
+    state.opts.signalDispatcher,
+    () => {
+      const res = withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
+        accessIn(state, target, name, amode, flags),
+      )
+      if (res === EINTR && isInterruptPending(state.opts)) {
+        throw new RestartError(RestartClass.SYS)
+      }
+      return res
+    },
+    () => EINTR,
+    { postEffect: false },
   )
 }
 

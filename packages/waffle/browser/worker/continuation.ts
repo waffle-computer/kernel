@@ -366,6 +366,7 @@ export class CommandContinuation {
       run()
     } finally {
       this.live?.wasi.descriptors.superviseKernelWaits(undefined)
+      this.live?.wasi.state.opts.fs.supervisePathWaits?.(undefined)
     }
   }
 
