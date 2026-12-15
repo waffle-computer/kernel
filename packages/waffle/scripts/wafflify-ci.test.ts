@@ -120,7 +120,6 @@ test("each package preparation and parity job takes the verified Wafflify group 
   }
   expect(consumers).toEqual([
     "core",
-    "programs",
     "program-smoke",
     "browser-parallel",
     "browser-webkit",

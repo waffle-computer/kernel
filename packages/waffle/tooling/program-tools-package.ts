@@ -103,7 +103,7 @@ export async function packageProgramTools(root: string, bundle = bundleWasiComma
 }
 
 /** Only a producer has runner sources. An installed package keeps its prepared bundle. */
-export async function bundleWasiCommand(root: string, source: string): Promise<void> {
+async function bundleWasiCommand(root: string, source: string): Promise<void> {
   const output = join(root, programToolsDestination, wasiCommandBundle)
   const result = await Bun.build({
     entrypoints: [join(source, wasiCommandSources[0])],

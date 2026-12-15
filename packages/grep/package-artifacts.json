@@ -1,8 +1,0 @@
-{
-  "files": [
-    "dist/grep.wasm",
-    "dist/grep-program.json",
-    "dist/grep-prepared.ts",
-    "dist/THIRD_PARTY_NOTICES.txt"
-  ]
-}

@@ -12,9 +12,9 @@ export async function checkExamples(sources: readonly string[]): Promise<void> {
     const files = sources.map((_, index) => join(temp, `example-${index}.ts`))
     for (const [index, file] of files.entries()) await writeFile(file, sources[index]!)
     const config = {
-      extends: join(root, "tools/tsconfig.programs.json"),
+      extends: join(root, "tools/tsconfig.kernel-tools.json"),
       compilerOptions: { rootDirs: [root, temp] },
-      files: files.concat(join(root, "tools/prepared-module.d.ts")),
+      files: files.concat(join(import.meta.dir, "examples-packages.d.ts")),
       include: [],
     }
     await writeFile(join(temp, "tsconfig.json"), JSON.stringify(config))

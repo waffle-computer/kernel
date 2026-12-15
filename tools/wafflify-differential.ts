@@ -1,4 +1,3 @@
-import { materializePythonPayload } from "../packages/python/scripts/stdlib.ts"
 // Opt-in native differential. Build once with "node tools/wafflify-differential.ts build DIR".
 // Run against this checkout's CLI with "node tools/wafflify-differential.ts test DIR".
 import assert from "node:assert/strict"
@@ -18,7 +17,7 @@ import { gzipSync } from "node:zlib"
 import { wafflifyExecutable } from "./program-wafflify.ts"
 import { buildInputs, program, type Program } from "./wafflify-differential/build.ts"
 import { control, execute, intrinsic, suspend } from "./wafflify-differential/guest.ts"
-import { dashRows, pythonRows, type Row } from "./wafflify-differential/rows.ts"
+import { dashRows, type Row } from "./wafflify-differential/rows.ts"
 
 const [command, dir, selected] = process.argv.slice(2)
 // The Wasmtime test reads the dash control results directly from stdout.
@@ -105,10 +104,9 @@ function differential(inputs: string, work: string, name: Program, rows: readonl
   log(name)
   const { plain, transformed } = pair(resolve(inputs, `${name}.wasm`), work)
   const root = (arm: string) => {
-    const dir = resolve(work, name, arm)
-    mkdirSync(dir, { recursive: true })
-    if (name === program.Python) materializePythonPayload(inputs, dir)
-    return dir
+    const directory = resolve(work, name, arm)
+    mkdirSync(directory, { recursive: true })
+    return directory
   }
   const baseline = root("plain")
   const candidate = root("transformed")
@@ -135,10 +133,7 @@ function test(inputs: string) {
   try {
     const dash = differential(inputs, work, program.Dash, dashRows)
     assert.ok(dashRows.length >= 48)
-    if (dashOnly) return assert.equal(dash, dashRows.length)
-    const python = differential(inputs, work, program.Python, pythonRows)
-    assert.ok(pythonRows.length > 0)
-    assert.equal(dash + python, dashRows.length + pythonRows.length)
+    assert.equal(dash, dashRows.length)
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -147,9 +142,8 @@ function test(inputs: string) {
 assert.ok(dir, "Pass build or test and a fixture directory")
 switch (command) {
   case "build":
-    assert.ok(selected === undefined || selected === program.Dash || selected === program.Python)
-    for (const name of selected ? [selected] : Object.values(program))
-      await buildInputs(resolve(dir), name)
+    assert.ok(selected === undefined || selected === program.Dash)
+    await buildInputs(resolve(dir), program.Dash)
     break
   case "test":
     assert.ok(selected === undefined || dashOnly)

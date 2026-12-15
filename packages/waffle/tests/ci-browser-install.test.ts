@@ -245,10 +245,6 @@ test("Core fails if apt leaves the collector's /usr/bin/strace missing", () => {
 for (const [job, present, missing] of [
   ["core", ["strace"], ""],
   ["core", [], "strace"],
-  ["programs", ["bison", "ninja"], ""],
-  ["programs", ["bison"], "ninja-build"],
-  ["programs", ["ninja"], "bison"],
-  ["programs", [], "bison ninja-build"],
 ] as const) {
   test(`${job} installs only missing Ubuntu tools with [${present}] available`, () => {
     const result = runToolInstall(job, present)
@@ -257,10 +253,7 @@ for (const [job, present, missing] of [
   })
 }
 
-for (const [job, packages] of [
-  ["core", "strace"],
-  ["programs", "bison ninja-build"],
-] as const) {
+for (const [job, packages] of [["core", "strace"]] as const) {
   test(
     `${job} stops on Ubuntu update or install failure`,
     () => {

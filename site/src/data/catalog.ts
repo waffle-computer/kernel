@@ -1,27 +1,8 @@
-import { GITHUB, PROJECTS } from "../home"
-import base from "../../../packages/base/package.json"
-import coreutils from "../../../packages/coreutils/package.json"
-import findutils from "../../../packages/findutils/package.json"
-import grep from "../../../packages/grep/package.json"
-import ripgrep from "../../../packages/ripgrep/package.json"
-import sed from "../../../packages/sed/package.json"
-import gitWasi from "../../../packages/git-wasi/package.json"
-import python from "../../../packages/python/package.json"
-import awk from "../../../packages/awk/package.json"
-import jq from "../../../packages/jq/package.json"
-import tar from "../../../packages/tar/package.json"
-import diffutils from "../../../packages/diffutils/package.json"
+import { BUILD_RECIPES_URL, GITHUB, PROJECTS } from "../home"
 import relay from "../../../packages/waffle-relay/package.json"
-import utilities from "../../../packages/coreutils/package-artifacts.json"
-import searches from "../../../packages/findutils/package-artifacts.json"
-import patterns from "../../../packages/grep/package-artifacts.json"
-import recursive from "../../../packages/ripgrep/package-artifacts.json"
-import edits from "../../../packages/sed/package-artifacts.json"
 
-const commands = [utilities, searches, patterns, recursive, edits]
-export const baseCount = commands.flatMap(({ files }) =>
-  files.filter((file) => file.endsWith(".wasm")),
-).length
+// 31 coreutils + 2 findutils + grep + ripgrep + sed, built in waffle-computer/build-recipes.
+export const baseCount = 36
 
 export const groups = {
   base: `Base · ${baseCount} commands`,
@@ -37,35 +18,74 @@ type Entry = {
   group: keyof typeof groups
 }
 
-type Manifest = { name: string; repository: { directory: string }; license?: string }
-function entry(group: Entry["group"], pkg: Manifest, note: string, fallback?: string): Entry {
-  const license = pkg.license ?? fallback
-  if (!license) throw new Error(`Missing package license for ${pkg.name}`)
+function recipe(
+  group: "base" | "wasi",
+  name: string,
+  family: string | undefined,
+  license: string,
+  note: string,
+): Entry {
   return {
-    name: pkg.name,
+    name,
     license,
     note,
     group,
-    href: `${GITHUB}/tree/main/${pkg.repository.directory}`,
+    href: family ? `${BUILD_RECIPES_URL}/tree/main/packages/${family}` : BUILD_RECIPES_URL,
   }
 }
 
-// SPDX for the package itself. Where the manifest omits it, use the package's
-// LICENSE (LICENSE.integration for ripgrep). Archives carry additional notices.
-const packages = [
-  entry("base", base, `${baseCount} commands with permissive dependencies`, "MIT"),
-  entry("base", coreutils, "Unix utilities including threaded dd"),
-  entry("base", findutils, "Find paths and pass arguments with xargs"),
-  entry("base", grep, "FreeBSD grep"),
-  entry("base", ripgrep, "Recursive search with rg", "MIT"),
-  entry("base", sed, "Stream editing with uutils sed"),
-  entry("wasi", gitWasi, "Git 2.56.0 with fork-to-exec"),
-  entry("wasi", python, "CPython 3.15.2 and its standard library", "MIT AND PSF-2.0"),
-  entry("wasi", awk, "One True Awk", "LicenseRef-Lucent-One-True-Awk"),
-  entry("wasi", jq, "jq 1.8.2 with Oniguruma", "MIT"),
-  entry("wasi", tar, "bsdtar with gzip support"),
-  entry("wasi", diffutils, "GNU diff and cmp"),
-  entry("infra", relay, "Relay client for outbound connections"),
+// Program recipes live in waffle-computer/build-recipes and publish waffle-program-release/4
+// releases to packages.waffleos.dev. Archives carry full third-party notices.
+const packages: readonly Entry[] = [
+  recipe(
+    "base",
+    "@waffle-os/base",
+    undefined,
+    "MIT",
+    `${baseCount} commands with permissive dependencies`,
+  ),
+  recipe(
+    "base",
+    "@waffle-os/coreutils",
+    "coreutils",
+    "MIT AND X11-distribute-modifications-variant",
+    "Unix utilities including threaded dd",
+  ),
+  recipe(
+    "base",
+    "@waffle-os/findutils",
+    "findutils",
+    "MIT",
+    "Find paths and pass arguments with xargs",
+  ),
+  recipe("base", "@waffle-os/grep", "grep", "MIT AND BSD-2-Clause", "FreeBSD grep"),
+  recipe("base", "@waffle-os/ripgrep", "ripgrep", "MIT", "Recursive search with rg"),
+  recipe("base", "@waffle-os/sed", "sed", "MIT", "Stream editing with uutils sed"),
+  recipe("wasi", "@waffle-os/git-wasi", "git-wasi", "GPL-2.0-only", "Git 2.56.0 with fork-to-exec"),
+  recipe(
+    "wasi",
+    "@waffle-os/python",
+    "python",
+    "MIT AND PSF-2.0",
+    "CPython 3.15.2 and its standard library",
+  ),
+  recipe("wasi", "@waffle-os/awk", "awk", "LicenseRef-Lucent-One-True-Awk", "One True Awk"),
+  recipe("wasi", "@waffle-os/jq", "jq", "MIT", "jq 1.8.2 with Oniguruma"),
+  recipe("wasi", "@waffle-os/tar", "tar", "MIT", "bsdtar with gzip support"),
+  recipe(
+    "wasi",
+    "@waffle-os/diffutils",
+    "diffutils",
+    "MIT AND GPL-3.0-or-later",
+    "GNU diff and cmp",
+  ),
+  {
+    name: relay.name,
+    license: relay.license,
+    note: "Relay client for outbound connections",
+    group: "infra",
+    href: `${GITHUB}/tree/main/${relay.repository.directory}`,
+  },
 ]
 const projectNotes = {
   "Waffle OS": "Persistent browser workspace and shell",

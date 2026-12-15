@@ -42,32 +42,12 @@ bun run size
 - `bun run size:gpu` measures the gzip sizes of the display owner, split display service (static dependency closure without lazy WebGPU replay), GPU guest, and full display/GPU service bundles. CI combines the four measurements in the core job summary and compares each result with the pull request merge base.
 - `bun run --cwd packages/waffle format` rewrites files that `bun run format:check` rejects. The formatter covers every page in `docs/`, so run it after editing Markdown.
 - `bun run test:ci` checks which paths trigger which CI jobs.
+- `bun run check:tools` and `bun run test:tools` type-check and run the kernel tool and release script tests (`scripts/runtime-release.test.ts`, `scripts/npm-release-archive.test.ts`, `tools/node-scripts.test.ts`, `tools/linked-artifacts.test.ts`, `tools/program-build-tools*.test.ts`, `tools/wafflify-measure.test.ts`, and `tools/program-release-smoke.test.ts`).
+- `bun run test:program-sdk` runs the provisioned program SDK tests (optimizer, name-section stripping, derivation, Wafflify CLI, and WASI command harness) with `WASI_SDK_PATH` and `WASM_OPT`.
+- `bun run smoke:programs` runs the SHA-256-pinned live program release smoke (`tools/program-release-smoke.ts`) against published `waffle-program-release/4` artifacts on `packages.waffleos.dev` using the local runtime.
 - `bun run --cwd packages/waffle test:node-host` packs the runtime, installs the archive into a scratch project and runs the Node host conformance cases (`tests/node-host/cases.ts`) with Node 26. It reuses the process-group and TTY fixtures the Bun and browser suites run, so every service starts from the installed package's Worker entries.
 
-Prepare the source archives and locked Cargo crates before running
-`bun run programs:tools` on a fresh checkout.
-
-```sh
-bun tools/prepare-program-source-archive-tests.ts
-bun run programs:tools
-```
-
-The archive tests verify the cached files against the package pins and rebuild
-from the extracted archives offline. Set `WAFFLE_UPSTREAM_CACHE` to reuse an
-existing SHA-256-addressed source cache.
-
-A program family's index needs its built programs. Each `src/index.ts` imports the receipt its
-build writes beside every program through the package-private specifier `#prepared/<name>`.
-The family's `package.json` `imports` field resolves it to `dist/<name>-prepared.ts`
-(`assets/python-prepared.ts` for Python), so until the family is built the index fails to load.
-Build the family with `bun run --cwd packages/<family> prepare:package`. The build prepares each
-program with the `wafflify` CLI, built with Cargo from `crates/`, or the binary
-`WAFFLIFY_EXECUTABLE` names.
-
-`bun run programs:check` typechecks family sources before any family is built.
-The wildcard declaration in `tools/prepared-module.d.ts` gives each `#prepared/*` import its
-own module name and a `prepared` export of type `PreparedReceipt`. After a family is built,
-`bun run programs:check-prepared` checks its generated modules without the stub.
+Upstream WASI program recipes (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`, `awk`, `diffutils`, `jq`, `tar`, `git-wasi`, and `python`) live in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes), which consumes `@waffle-os/runtime/tooling` and the static `wafflify` CLI.
 
 ### Replay a property test
 
@@ -240,25 +220,25 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 
 ## Where things live
 
-| Path                         | Holds                                                                                      |
-| ---------------------------- | ------------------------------------------------------------------------------------------ |
-| `packages/waffle/core/`      | WASI adapter, descriptors, open-file state, memory helpers.                                |
-| `packages/waffle/vfs/`       | The VFS kernel, its drivers (tmpfs, diskfs, procfs, devfs), guest lanes and kernel Worker. |
-| `packages/waffle/proc/`      | Process ABI, supervisor, jobs, signals, pipes, worker transports.                          |
-| `packages/waffle/browser/`   | `SharedFilesystem`, process broker, worker bootstrap. `browser/net/` has the network code. |
-| `packages/waffle/interrupt/` | Interrupt admission, rewriting and supervised atomic waits.                            |
-| `packages/waffle/runtime.ts` | `createRuntime()`: page ownership, startup, process activation and disposal. |
-| `packages/waffle/runtime/` | The facade's parts: borrowed capability views, program definitions, the lazy network owner. |
-| `packages/waffle/tests/`     | Unit tests, browser runners and fixtures.                                                  |
-| `packages/waffle/testing/`   | The published `./testing/*` helpers and the files they need. `tests/` is never published.  |
-| `packages/waffle/tooling/`   | Size gate, quality probes, benchmark and storage tooling.                                  |
-| `crates/wafflify/` | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
-| `packages/waffle/network/` | Rust virtual sockets and native socket adapter. |
-| `packages/waffle-relay/` | Relay client and native server. |
-| `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge. |
-| `tools/rust-sdk/` and `tools/wayland-sdk/` | Guest toolchains and conformance tests. |
-| `site/`                      | The landing page. It has its own `package.json` and [README](../site/README.md).           |
-| `docs/`                      | These docs. [The index](README.md) maps them by kind.                                      |
+| Path                                                  | Holds                                                                                                    |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `packages/waffle/core/`                               | WASI adapter, descriptors, open-file state, memory helpers.                                              |
+| `packages/waffle/vfs/`                                | The VFS kernel, its drivers (tmpfs, diskfs, procfs, devfs), guest lanes and kernel Worker.               |
+| `packages/waffle/proc/`                               | Process ABI, supervisor, jobs, signals, pipes, worker transports.                                        |
+| `packages/waffle/browser/`                            | `SharedFilesystem`, process broker, worker bootstrap. `browser/net/` has the network code.               |
+| `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                              |
+| `packages/waffle/runtime.ts`                          | `createRuntime()`: page ownership, startup, process activation and disposal.                             |
+| `packages/waffle/runtime/`                            | The facade's parts: borrowed capability views, program definitions, the lazy network owner.              |
+| `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                |
+| `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                |
+| `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                |
+| `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
+| `packages/waffle/network/`                            | Rust virtual sockets and native socket adapter.                                                          |
+| `packages/waffle-relay/`                              | Relay client and native server.                                                                          |
+| `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                        |
+| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                  |
+| `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                         |
+| `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                    |
 
 ## Change the docs
 

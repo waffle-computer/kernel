@@ -4,6 +4,6 @@
   "files": [],
   "references": [
     { "path": "./packages/waffle/tsconfig.tooling.json" },
-    { "path": "./tools/tsconfig.programs.json" }
+    { "path": "./tools/tsconfig.kernel-tools.json" }
   ]
 }

@@ -154,9 +154,9 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 ## Upstream userland and ecosystem
 
-Waffle builds real upstream Unix tools to `wasm32-wasip1`. [Program releases](docs/program-release.md) can publish versioned assets under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm. `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
+Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/4` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
-The table below reflects the **source checkout** (where `@waffle-os/base` has 36 commands including threaded `dd`; see [Release status](docs/status.md) for the published npm snapshot):
+The table below reflects the **published program catalog** (36 base commands including threaded `dd`; see [Release status](docs/status.md) for the legacy npm snapshot):
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
