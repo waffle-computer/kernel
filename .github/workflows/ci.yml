@@ -18,7 +18,7 @@ concurrency:
 env:
   GITHUB_TOKEN: ${{ github.token }}
   BUN_VERSION: "1.4.4"
-  NODE_VERSION: "26.12.1"
+  NODE_VERSION: "26.14.0"
   WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
 
 jobs:
