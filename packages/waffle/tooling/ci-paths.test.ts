@@ -1863,6 +1863,8 @@ test("C++20 runs in the libc gate with both targets and the pinned yaml-cpp arch
 test("the pthread matrix selects the browser job for the native and Wasm fixture inputs", () => {
   const sources = [
     "packages/waffle/tests/pthread-conformance/fixture.h",
+    "packages/waffle/tests/pthread-conformance/exit.c",
+    "packages/waffle/tests/pthread-conformance/exit-only.c",
     "packages/waffle/tests/pthread-conformance/sync.c",
     "packages/waffle/tests/pthread-conformance/io.c",
     "packages/waffle/tests/pthread-conformance/process.c",

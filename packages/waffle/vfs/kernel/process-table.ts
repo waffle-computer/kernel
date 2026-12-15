@@ -1,3 +1,4 @@
+import { onlineCpuCount } from "../../core/control/thread-limits.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
 import {
   openRequestedWasiRights,
@@ -270,7 +271,7 @@ export class FsContextTable {
     this.onContextRetired = options?.onContextRetired
     this.clock = options?.clock ?? workerClock
     this.systemInfo = {
-      cpus: navigator.hardwareConcurrency,
+      cpus: onlineCpuCount(),
       release: KERNEL_RELEASE,
     }
   }

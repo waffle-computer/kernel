@@ -24,6 +24,7 @@ import {
 import {
   PROGRAM_MAX_MEMORY_BYTES,
   WASI_THREADS_TARGET,
+  ForkProfileMode,
   VerificationMode,
   verifyWasiGuest,
   wasiBuildConfiguration,
@@ -37,7 +38,6 @@ import {
 const root = resolve(import.meta.dirname, "..")
 const waffle = resolve(root, "packages/waffle")
 const source = "tools/fixtures/threaded-fork-roots.c"
-const continuationFlag = "-D_WAFFLE_CONTINUATION_FORK"
 const Output = {
   Object: "threaded-fork-roots.o",
   Linked: "linked.wasm",
@@ -56,7 +56,7 @@ const Placeholder = {
   Root: "$CHECKOUT",
 } as const
 // Imports the fixture exists to exercise: the suspend leaf and thread creation.
-const requiredImports = ["wafflify.suspend", "wasi.thread-spawn"]
+const requiredImports = ["wasi.thread-spawn"]
 /**
  * Symbols whose final definition decides which libc lock and fork paths the image keeps: weak
  * creation gates and thread-list fallbacks, the cwd and preopen hooks, stdio, the allocator, exit
@@ -184,7 +184,7 @@ async function build(output: string) {
     (await pinnedFixtureSysroot(WASI_THREADS_TARGET, undefined))
   const config = wasiBuildConfiguration(
     { root, waffle, target: WASI_THREADS_TARGET },
-    { profile: true },
+    { forkProfile: ForkProfileMode.Continuation },
   )
   const sdk = realpathSync(config.sdk)
   assert.equal(realpathSync(config.sysroot), sysroot.path, "sysroot path changed")
@@ -196,10 +196,9 @@ async function build(output: string) {
   ])
   const clang = join(sdk, "bin/clang")
   const target = [`--target=${WASI_THREADS_TARGET}`, `--sysroot=${sysroot.path}`]
-  const compileFlags = config.cFlags.concat(programCOptimizationFlags, continuationFlag)
+  const compileFlags = config.cFlags.concat(programCOptimizationFlags)
   const object = join(output, Output.Object)
   run(clang, target.concat(compileFlags, ["-c", source, "-o", object]))
-  const objects = [join(dirname(config.processObject), "waffle-continuation-fork.o")]
   const linkFlags = config.cLinkFlags.concat(
     "-Wl,--import-memory",
     "-Wl,--shared-memory",
@@ -213,7 +212,7 @@ async function build(output: string) {
     "-Wl,--print-gc-sections",
   ].concat(tracedSymbols.map((symbol) => `-Wl,--trace-symbol=${symbol}`))
   const linked = join(output, Output.Linked)
-  const linkArgs = target.concat(programCOptimizationFlags, [object], objects, linkFlags)
+  const linkArgs = target.concat(programCOptimizationFlags, [object], linkFlags)
   const { stdout, stderr } = link(clang, linkArgs.concat(evidence, ["-o", linked]))
   const lines = stdout.concat(stderr).split("\n")
   const collected = lines.filter((line) => line.includes("removing unused section"))
@@ -269,6 +268,7 @@ function verifyFixture(path: string) {
   verifyWasiGuest(path, {
     target: WASI_THREADS_TARGET,
     profile: VerificationMode.Shared,
+    forkProfile: ForkProfileMode.Continuation,
     requiredImports,
   })
   const exports = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(path)))

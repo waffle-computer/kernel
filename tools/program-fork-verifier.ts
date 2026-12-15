@@ -14,10 +14,21 @@ import {
   type FunctionCfg,
   type ModuleModel,
 } from "./program-fork-wasm.ts"
-import { WasmImportModule } from "./wasm-format.ts"
+import { WasmForkImport, WasmImportModule, WasmJsKind } from "./wasm-format.ts"
 
-export const ForkProfileMode = { Required: "required", None: "none" } as const
+export const ForkProfileMode = {
+  Required: "required",
+  None: "none",
+  Continuation: "continuation",
+} as const
 export type ForkProfileVerification = (typeof ForkProfileMode)[keyof typeof ForkProfileMode]
+
+export const WAFFLIFY_MODULE = "wafflify"
+const continuationImports = [
+  [WAFFLIFY_MODULE, "suspend"],
+  [WasmImportModule.RuntimeProc, WasmForkImport.Reserve],
+  [WasmImportModule.RuntimeProc, WasmForkImport.Resume],
+] as const
 
 function isCallInstr(instr: DecodedInstr): boolean {
   return (
@@ -1294,22 +1305,33 @@ function verifyForkCallGraph(
 export function verifyForkProfile(
   path: string,
   bytes: Uint8Array,
-  module: WebAssembly.Module,
+  imports: readonly WebAssembly.ModuleImportDescriptor[],
   mode?: ForkProfileVerification,
 ): void {
   if (mode === undefined) return
-  if (mode === ForkProfileMode.None) {
-    const imported = WebAssembly.Module.imports(module)
-      .filter((entry) => entry.module === WasmImportModule.RuntimeProc)
-      .map((entry) => entry.name)
+  const continuation = mode === ForkProfileMode.Continuation
+  const label = mode === ForkProfileMode.None ? "non-fork" : mode
+  if (mode !== ForkProfileMode.Required) {
     for (const name of forkProfileImports) {
-      assert.ok(
-        !imported.includes(name),
-        `${path}: non-fork guest must not import runtime_proc.${name}`,
+      const present = imports.some(
+        (entry) => entry.module === WasmImportModule.RuntimeProc && entry.name === name,
       )
+      assert.ok(!present, `${path}: ${label} guest must not import runtime_proc.${name}`)
     }
-    return
   }
+  for (const [moduleName, name] of continuationImports) {
+    const matches = imports.filter((entry) => entry.module === moduleName && entry.name === name)
+    const qualified = `${moduleName}.${name}`
+    if (continuation) {
+      assert.ok(
+        matches.length === 1 && matches[0]?.kind === WasmJsKind.Function,
+        `${path}: expected one function import ${qualified}`,
+      )
+      continue
+    }
+    assert.equal(matches.length, 0, `${path}: ${label} guest must not import ${qualified}`)
+  }
+  if (mode !== ForkProfileMode.Required) return
   const parsed = parseForkModule(path, bytes)
   const model: ModuleModel = {
     types: parsed.types,

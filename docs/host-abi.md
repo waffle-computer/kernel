@@ -166,9 +166,11 @@ the child's full effective shared memory maximum alongside the parent's, or rese
 Only the caller resumes in the child, as its main thread, with its own signal mask and no
 pending signals. Until successful `exec`, use only async-signal-safe operations and end with
 `exec` or `_exit`. The owner refuses thread creation and another continuation fork, including
-after failed `exec`. If the restored pthread routine returns, libc calls `_Exit(0)` without
-running thread destructors, flushing streams or notifying joiners. The parent keeps its
-threads and their ordinary return behavior.
+after failed `exec`. If the restored pthread routine returns or the caller invokes
+`pthread_exit`, libc calls `_Exit(0)` immediately. It skips copied cleanup handlers,
+thread destructors, stream flushing and join notifications. This also applies inside a
+cleanup handler or destructor that forked. Explicit `_exit` preserves the requested status.
+The parent keeps its threads and their ordinary cleanup and join behavior.
 
 On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
 the two functions alone does not qualify a command. A module registered with `cooperative: true`
@@ -2489,7 +2491,8 @@ runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_
 runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
 ```
 
-`nprocessors` writes the kernel's CPU count as a little-endian u32. Both
+`nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports one to four
+processors, capped at the per-process pthread limit regardless of current occupancy. Both
 `sysconf(_SC_NPROCESSORS_ONLN)` and `sysconf(_SC_NPROCESSORS_CONF)` use this count.
 The [memory group's](#memory-group-imports) `runtime_shm.parallelism` is a separate
 scheduling hint. Changing it leaves the kernel's CPU count alone.

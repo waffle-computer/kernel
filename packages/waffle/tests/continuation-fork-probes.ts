@@ -50,9 +50,29 @@ export function ordinaryStart() {
   )
 }
 
+/** Rebind a prepared function import without changing its type or function index. */
+export function residualIntrinsic(prepared: Uint8Array) {
+  const changed = Buffer.from(prepared)
+  const offset = changed.indexOf("\x0cruntime_proc\x0bfork_resume")
+  assert.ok(offset >= 0)
+  changed.write("\x08wafflify\x0fresidual_import", offset)
+  assert.ok(WebAssembly.validate(changed))
+  return changed
+}
+
+function missingRewind(prepared: Uint8Array) {
+  const changed = Buffer.from(prepared)
+  const offset = changed.indexOf(runner.rewind)
+  assert.ok(offset >= 0)
+  changed.write("X", offset)
+  return changed
+}
+
 export async function buildRawProbes(prepared: Uint8Array) {
   return {
     abi: wrongAbi(prepared),
+    missingRewind: missingRewind(prepared),
+    surviving: residualIntrinsic(prepared),
     baseline: await probe(),
     raw: await probe(calls, refused),
     threaded: await compileWat(

@@ -348,7 +348,7 @@ export interface FileSystem {
   ): { readonly errno: number; readonly isDirectory?: boolean }
   /** Change an inode's permission bits. Zero on success, positive WASI errno on failure. */
   setMode?(handle: FileHandle, mode: number): number
-  /** Host CPU count and kernel release, or a positive WASI errno. */
+  /** Online CPU count and kernel release, or a positive WASI errno. */
   systemInfo?(): KernelSystemInfo | number
   /** POSIX `umask`: set the calling process's file-creation mask and return the previous one.
    * Absent means the filesystem keeps no mask. */

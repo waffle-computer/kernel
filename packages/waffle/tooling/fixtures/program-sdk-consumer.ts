@@ -14,6 +14,13 @@ import { fileURLToPath } from "node:url"
 import { brotliDecompressSync, gunzipSync } from "node:zlib"
 import {
   createWafflifyPreparation,
+  ForkProfileMode,
+  programCOptimizationFlags,
+  readWasiLibcPin,
+  VerificationMode,
+  wasiTarget,
+  WASI_THREADS_TARGET,
+  type WasiTarget,
   loadWafflifyPreparation,
   programBytesIdentity,
   PROGRAM_MAX_MEMORY_BYTES,
@@ -79,18 +86,46 @@ function nativeCompiler(path: string, pin: string | undefined) {
   })
 }
 
-function compileHello() {
-  const recipe = { root: work, waffle: root }
+const threadedSource = `#include <pthread.h>
+#include <unistd.h>
+#include <sys/wait.h>
+static void *run(void *arg) {
+  pid_t pid = fork();
+  if (!pid) _exit(0);
+  if (pid < 0 || waitpid(pid, NULL, 0) != pid) return NULL;
+  pthread_exit(arg);
+}
+int main(void) {
+  pthread_t id;
+  void *result = NULL;
+  if (pthread_create(&id, NULL, run, &id)) return 1;
+  return pthread_join(id, &result) || result != &id;
+}
+`
+
+function compile(target: WasiTarget) {
+  const recipe = { root: work, waffle: root, target }
+  const archive = resolve(readWasiLibcPin(root).sysroots[target].asset)
   const [command, args] = wasiSysrootCommand(recipe)
-  execFileSync(command, args, { stdio: "inherit" })
-  const { linker, target, sysroot, cFlags, cLinkFlags } = wasiBuildConfiguration(recipe)
-  const source = resolve(work, "hello.c")
-  const wasm = resolve(work, "hello.wasm")
-  writeFileSync(source, '#include <stdio.h>\nint main(void) { puts("hello"); return 0; }\n')
+  execFileSync(command, args, {
+    stdio: "inherit",
+    env: { ...process.env, WAFFLE_WASI_LIBC_ARCHIVE: archive },
+  })
+  const threaded = target === WASI_THREADS_TARGET
+  const options = threaded ? { forkProfile: ForkProfileMode.Continuation } : {}
+  const { linker, sysroot, cFlags, cLinkFlags } = wasiBuildConfiguration(recipe, options)
+  const source = resolve(work, target + ".c")
+  const wasm = resolve(work, target + ".wasm")
+  const hello = '#include <stdio.h>\nint main(void) { puts("hello"); return 0; }\n'
+  writeFileSync(source, threaded ? threadedSource : hello)
   execFileSync(
     linker,
-    [`--target=${target}`, `--sysroot=${sysroot}`, "-Oz", ...cFlags, source].concat(
+    [`--target=${target}`, `--sysroot=${sysroot}`].concat(
+      programCOptimizationFlags,
+      cFlags,
+      source,
       cLinkFlags,
+      threaded ? ["-Wl,--import-memory,--shared-memory"] : [],
       `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
       "-o",
       wasm,
@@ -99,9 +134,16 @@ function compileHello() {
   return wasm
 }
 
-function checkStaged(source: string, base: string) {
+function checkStaged(source: string, base: string, threaded = false) {
   const output = resolve(work, base + ".wasm")
-  stageProgram(source, output, {}, undefined, {
+  const verification = threaded
+    ? {
+        target: WASI_THREADS_TARGET,
+        profile: VerificationMode.Shared,
+        forkProfile: ForkProfileMode.Continuation,
+      }
+    : {}
+  stageProgram(source, output, verification, undefined, {
     optimizerExecutable: optimizer,
     emitSymbols: true,
     emitReferences: false,
@@ -114,16 +156,18 @@ function checkStaged(source: string, base: string) {
     validatePreparedProgram(data, binary, undefined, symbols)
   const { receipt } = validate(derivation)
   const replay = wasm.prepare(readFileSync(resolve(work, "stripped.wasm")))
-  assert.equal(receipt.profile, "ordinary")
+  assert.equal(receipt.profile, threaded ? "supervised-thread" : "ordinary")
+  if (threaded) assert.equal(receipt.fork, ForkProfileMode.Continuation)
   assert.deepEqual(receipt, replay.operation.receipt)
   assert.deepEqual(bytes, Buffer.from(replay.bytes))
   assert.deepEqual(gunzipSync(readFileSync(output + ".gz")), bytes)
   assert.deepEqual(brotliDecompressSync(readFileSync(output + ".br")), bytes)
   assert.ok(JSON.parse(symbols.toString()).names.includes("_start"))
-  assert.equal(
-    execFileSync("node", [wasiCommandPath(), "--", output], { encoding: "utf8" }),
-    "hello\n",
-  )
+  if (!threaded)
+    assert.equal(
+      execFileSync("node", [wasiCommandPath(), "--", output], { encoding: "utf8" }),
+      "hello\n",
+    )
 
   assert.throws(() => validate(derivation, bytes.subarray(1)), /Final program derivation identity/)
   assert.throws(
@@ -172,5 +216,8 @@ const supervised = native.prepare(shared)
 assert.equal(supervised.operation.receipt.profile, "supervised-thread")
 assert.deepEqual(supervised, wasm.prepare(shared))
 checkRejections(shared)
-if (process.env.WASI_SDK_PATH) checkStaged(compileHello(), "compiled")
+if (process.env.WASI_SDK_PATH) {
+  checkStaged(compile(wasiTarget), "compiled")
+  checkStaged(compile(WASI_THREADS_TARGET), "threaded", true)
+}
 console.log(`${engine} passed installed program SDK checks`)
