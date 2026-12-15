@@ -7,7 +7,11 @@ import { join } from "node:path"
 import { execFileSync } from "node:child_process"
 import { buildNetwork, verifyNetwork, NETWORK_ASSETS } from "../tooling/build-network"
 import { buildFrameworkBootstrap, buildNodeModules, rewriteNodeImports } from "../build"
-import { assertWasiLibcBuildInputs } from "../tooling/package-inputs"
+import {
+  assertGpuSdkBuildInputs,
+  assertWasiLibcBuildInputs,
+  assertWaylandSdkBuildInputs,
+} from "../tooling/package-inputs"
 import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -92,6 +96,69 @@ test("WASI libc package-input check rejects a missing or invalid pin", async () 
     expect(() => assertWasiLibcBuildInputs(root)).toThrow("wasi-libc.json")
     await copyFile(join(packageRoot, "scripts/wasi-libc.json"), pinPath)
     expect(() => assertWasiLibcBuildInputs(root)).not.toThrow()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("GPU and Wayland SDK package-input checks validate pinned files and digests", async () => {
+  const root = await mkdtemp(join(tmpdir(), "waffle-sdk-inputs-"))
+  const packageRoot = fileURLToPath(new URL("../", import.meta.url))
+  try {
+    expect(() => assertGpuSdkBuildInputs(packageRoot)).not.toThrow()
+    expect(() => assertGpuSdkBuildInputs(root)).toThrow("browser/gpu/upstream/webgpu.h")
+    await mkdir(join(root, "browser/gpu/upstream"), { recursive: true })
+    await mkdir(join(root, "browser/gpu/generated"), { recursive: true })
+    await copyFile(
+      join(packageRoot, "browser/gpu/upstream/webgpu.h"),
+      join(root, "browser/gpu/upstream/webgpu.h"),
+    )
+    await copyFile(
+      join(packageRoot, "browser/gpu/upstream/LICENSE"),
+      join(root, "browser/gpu/upstream/LICENSE"),
+    )
+    await copyFile(
+      join(packageRoot, "browser/gpu/stream.json"),
+      join(root, "browser/gpu/stream.json"),
+    )
+    await copyFile(
+      join(packageRoot, "browser/gpu/generated/waffle_gpu_stream.h"),
+      join(root, "browser/gpu/generated/waffle_gpu_stream.h"),
+    )
+    await copyFile(
+      join(packageRoot, "browser/gpu/generated/waffle_gpu_wire.h"),
+      join(root, "browser/gpu/generated/waffle_gpu_wire.h"),
+    )
+    expect(() => assertGpuSdkBuildInputs(root)).not.toThrow()
+    await writeFile(join(root, "browser/gpu/upstream/webgpu.h"), "/* tampered */\n")
+    expect(() => assertGpuSdkBuildInputs(root)).toThrow("digest")
+
+    expect(() => assertWaylandSdkBuildInputs(root)).toThrow(
+      "tooling/program/wayland-sdk/sources.json",
+    )
+    await mkdir(join(root, "tooling/program/wayland-sdk"), { recursive: true })
+    await cp(
+      join(packageRoot, "../../tools/wayland-sdk/sources.json"),
+      join(root, "tooling/program/wayland-sdk/sources.json"),
+    )
+    await cp(
+      join(packageRoot, "../../tools/wayland-sdk/build-include"),
+      join(root, "tooling/program/wayland-sdk/build-include"),
+      { recursive: true },
+    )
+    await cp(
+      join(packageRoot, "../../tools/wayland-sdk/ffi"),
+      join(root, "tooling/program/wayland-sdk/ffi"),
+      { recursive: true },
+    )
+    await cp(
+      join(packageRoot, "../../tools/wayland-sdk/xkbcommon"),
+      join(root, "tooling/program/wayland-sdk/xkbcommon"),
+      { recursive: true },
+    )
+    expect(() => assertWaylandSdkBuildInputs(root)).not.toThrow()
+    await writeFile(join(root, "tooling/program/wayland-sdk/sources.json"), "{}\n")
+    expect(() => assertWaylandSdkBuildInputs(root)).toThrow("missing pinned entry")
   } finally {
     await rm(root, { recursive: true, force: true })
   }

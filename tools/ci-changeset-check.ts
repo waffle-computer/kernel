@@ -10,6 +10,9 @@ import {
   programToolsSourceDirectory,
   wasiCommandBundle,
   wasiCommandSources,
+  waylandSdkDestination,
+  waylandSdkSourceDirectory,
+  waylandSdkSources,
 } from "../packages/waffle/tooling/program-tools-package.ts"
 
 // A pull request that changes a file a public package publishes must add a changeset naming that
@@ -70,6 +73,12 @@ export const packageCopies: readonly PackageCopy[] = [
     source: programToolsSourceDirectory,
     files: wasiCommandSources,
     bundle: wasiCommandBundle,
+  },
+  {
+    directory: "packages/waffle",
+    destination: waylandSdkDestination,
+    source: waylandSdkSourceDirectory,
+    files: waylandSdkSources,
   },
 ]
 type Manifest = { name?: unknown; private?: unknown; workspaces?: unknown; version?: unknown }

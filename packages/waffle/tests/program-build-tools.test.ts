@@ -17,10 +17,14 @@ import {
 } from "node:fs"
 import wabt from "wabt"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { createDeterministicTarGz } from "../../../tools/tar-gz.ts"
 import { hasSysrootOutputs, wasiSysrootOutputs } from "../../../tools/wasi-libc-install.ts"
-import { packageProgramTools, programToolSources } from "../tooling/program-tools-package"
+import {
+  packageProgramTools,
+  programToolSources,
+  waylandSdkSources,
+} from "../tooling/program-tools-package"
 import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -587,6 +591,11 @@ function workspaceFixture(scratch: string, name: string, origin: string): string
   )
   for (const file of programToolSources)
     writeFileSync(join(scratch, "tools", file), "source " + file)
+  for (const file of waylandSdkSources) {
+    const target = join(scratch, "tools/wayland-sdk", file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, "wayland " + file)
+  }
   return installed
 }
 
@@ -605,6 +614,8 @@ test.each([
       await packageProgramTools(installed, async () => {})
       for (const file of programToolSources)
         assert.equal(readFileSync(join(staged, file), "utf8"), "source " + file)
+      for (const file of waylandSdkSources)
+        assert.equal(readFileSync(join(staged, "wayland-sdk", file), "utf8"), "wayland " + file)
       const receipt = JSON.parse(readFileSync(join(staged, "program-transformer.json"), "utf8"))
       assert.match(receipt.commit, /^[a-f0-9]{40}$/)
     } finally {

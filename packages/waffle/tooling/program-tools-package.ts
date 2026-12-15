@@ -10,12 +10,27 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 /** Repository directory the program tools come from, relative to the repository root. */
 export const programToolsSourceDirectory = "tools"
 /** Package directory prepare copies them into; the package's `files` publishes it. */
 export const programToolsDestination = "tooling/program"
+/** Repository directory the static Wayland SDK build inputs come from. */
+export const waylandSdkSourceDirectory = "tools/wayland-sdk"
+/** Package directory prepare copies Wayland SDK build inputs into. */
+export const waylandSdkDestination = "tooling/program/wayland-sdk"
+export const waylandSdkSources = [
+  "sources.json",
+  "build-include/config.h",
+  "build-include/linux/input-event-codes.h",
+  "build-include/linux/input.h",
+  "build-include/sys/epoll.h",
+  "ffi/arity.h",
+  "ffi/ffi.c",
+  "ffi/ffi.h",
+  "xkbcommon/config.h",
+] as const
 export const wasiCommandBundle = "wasi-command.mjs"
 export const wasiCommandSources = [
   "program-wasi-command.ts",
@@ -82,6 +97,13 @@ export async function packageProgramTools(root: string, bundle = bundleWasiComma
   const source = join(repository, programToolsSourceDirectory)
   mkdirSync(destination, { recursive: true })
   for (const file of programToolSources) copyFileSync(join(source, file), join(destination, file))
+  const waylandSource = join(repository, waylandSdkSourceDirectory)
+  const waylandDestination = join(root, waylandSdkDestination)
+  for (const file of waylandSdkSources) {
+    const target = join(waylandDestination, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(join(waylandSource, file), target)
+  }
   const hash = (file: string) =>
     createHash("sha256")
       .update(readFileSync(join(source, file)))
