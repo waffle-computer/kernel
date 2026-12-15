@@ -2,13 +2,11 @@ import {
   arrayAppend,
   dataViewGetBigUint64,
   dataViewGetUint32,
-  isSharedArrayBuffer,
+  dataViewSetBigUint64,
+  dataViewSetUint32,
   SetConstructor,
   setAdd,
   setHas,
-  typedArrayBuffer,
-  typedArrayByteOffset,
-  typedArrayLength,
 } from "../intrinsics.ts"
 import {
   type Descriptor,
@@ -17,10 +15,27 @@ import {
   type Stream,
 } from "../../core/descriptors.js"
 import { objectFreeze } from "../intrinsics/core.js"
+import type { ControlCells } from "../../core/control/cells.js"
 import { EFAULT, ENOSYS } from "../../core/control/errno.js"
-import { RestartClass, type RestartClassValue } from "../../core/control/signal-restart.js"
+import {
+  RestartClass,
+  RestartError,
+  type RestartClassValue,
+} from "../../core/control/signal-restart.js"
 import type { FileSystem } from "../../core/filesystem.js"
-import { ProcessErrno } from "../types.js"
+import {
+  isSharedSingleInt32,
+  PollWakeTracker,
+  runUnifiedWaitLoop,
+  sameSharedWord,
+  streamReportsLocalPending,
+  WaitLoopStatus,
+  WaitProbeKind,
+  WaitWordKind,
+  type SelectedWaitWord,
+} from "../../core/wasi/wait-loop.js"
+import { controlLoad } from "../control.js"
+import { ProcessErrno, ProcessError } from "../types.js"
 import type { ProcessService } from "../abi.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
@@ -50,11 +65,11 @@ function isDirectoryPollKind(kind: number): boolean {
 
 export type PollSubscription = { readonly kind: number; readonly id: number }
 export type Subscription = { kind: number; id: number; userdata: bigint }
-export type PollWatch = { readonly seen: Set<Stream>; readonly unregister: (() => void)[] }
+type PollWatch = { readonly seen: Set<Stream>; readonly unregister: (() => void)[] }
 
-export const READ_READY: Readiness = { readable: true, writable: false, hangup: false }
-export const RW_READY: Readiness = { readable: true, writable: true, hangup: false }
-export const NOT_READY: Readiness = { readable: false, writable: false, hangup: false }
+const READ_READY: Readiness = { readable: true, writable: false, hangup: false }
+const RW_READY: Readiness = { readable: true, writable: true, hangup: false }
+const NOT_READY: Readiness = { readable: false, writable: false, hangup: false }
 
 export interface PollCapabilities {
   readonly futexReady: boolean
@@ -118,7 +133,7 @@ export function parsePollSubscriptions(
 }
 
 /** Blocking child-wait polls (`waitpid`) use `SYS` (`SA_RESTART`), whereas generic poll is `NOHAND`. */
-export function pollRestartClass(
+function pollRestartClass(
   subscriptions: readonly Subscription[],
   timeout: number,
 ): RestartClassValue {
@@ -144,13 +159,13 @@ export const FilesystemWait = objectFreeze({
 } as const)
 export type FilesystemWait = (typeof FilesystemWait)[keyof typeof FilesystemWait]
 
-export interface PollScanCallbacks {
+interface PollScanCallbacks {
   checkFatal(): void
   readiness(sub: Subscription, timeout: number): Readiness | null
   pollFilesystemWait(sub: Subscription): FilesystemWait
 }
 
-export function scanPollSubscriptions(
+function scanPollSubscriptions(
   subscriptions: readonly Subscription[],
   timeout: number,
   hasFsSignal: boolean,
@@ -228,18 +243,11 @@ export function releasePollWakes(unregister: (() => void)[]): CleanupResult {
 }
 
 export function sameWord(first: Int32Array | undefined, second: Int32Array): boolean {
-  return (
-    first !== undefined &&
-    typedArrayBuffer(first) === typedArrayBuffer(second) &&
-    typedArrayByteOffset(first) === typedArrayByteOffset(second) &&
-    typedArrayLength(first) === 1
-  )
+  return sameSharedWord(first, second)
 }
 
-export function validWakeWord(word: Int32Array | undefined): Int32Array | undefined {
-  return word && isSharedArrayBuffer(typedArrayBuffer(word)) && typedArrayLength(word) === 1
-    ? word
-    : undefined
+function validWakeWord(word: Int32Array | undefined): Int32Array | undefined {
+  return isSharedSingleInt32(word) ? word : undefined
 }
 
 export interface PollWakeContext {
@@ -253,28 +261,159 @@ export interface PollWakeContext {
   descriptor(fd: number, rights: bigint): Descriptor
 }
 
-export function selectPollWake(
+function selectProcessPollWord(
+  ctx: PollWakeContext,
+  subscriptions: readonly PollSubscription[],
+  fallbackInterrupt: ControlCells,
+): SelectedWaitWord {
+  const dirWake = validWakeWord(ctx.wake)
+  const park = validWakeWord(ctx.park)
+  if (!dirWake && !park) {
+    return { kind: WaitWordKind.LEGACY, word: fallbackInterrupt, mixedSources: true }
+  }
+  if (dirWake) {
+    for (let i = 0; i < subscriptions.length; i++) {
+      const sub = subscriptions[i]!
+      if (isDirectoryPollKind(sub.kind)) return { kind: WaitWordKind.DIRECTORY, word: dirWake }
+      if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
+      const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
+      if (
+        resource &&
+        resource.kind !== NodeKinds.FILE &&
+        resource.kind !== NodeKinds.DIRECTORY &&
+        sameWord(resource.notification, dirWake)
+      ) {
+        return { kind: WaitWordKind.DIRECTORY, word: dirWake }
+      }
+    }
+  }
+  if (park) return { kind: WaitWordKind.PARK, word: park }
+  return { kind: WaitWordKind.DIRECTORY, word: dirWake! }
+}
+
+function findProcessPollNetNotify(
   ctx: PollWakeContext,
   subscriptions: readonly PollSubscription[],
 ): Int32Array | undefined {
-  const dirWake = ctx.wake
-  const park = ctx.park
-  if (!park) return dirWake
-  if (!dirWake) return park
   for (let i = 0; i < subscriptions.length; i++) {
     const sub = subscriptions[i]!
-    if (isDirectoryPollKind(sub.kind)) return dirWake
     if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
     const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
     if (
       resource &&
       resource.kind !== NodeKinds.FILE &&
       resource.kind !== NodeKinds.DIRECTORY &&
-      sameWord(resource.notification, dirWake)
-    )
-      return dirWake
+      resource.pollNotify
+    ) {
+      return resource.pollNotify
+    }
   }
-  return park
+  return undefined
+}
+
+function hasProcessPollParkLocalPending(
+  ctx: PollWakeContext,
+  subscriptions: readonly PollSubscription[],
+  park: Int32Array | undefined,
+): boolean {
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i]!
+    if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
+    const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
+    if (!resource || resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
+      continue
+    if (
+      streamReportsLocalPending(
+        resource,
+        sub.kind === PollKind.FD_READ,
+        () => {
+          const state = resource.readiness()
+          return Boolean(
+            (sub.kind === PollKind.FD_WRITE ? state.writable : state.readable) ||
+            state.hangup ||
+            state.error,
+          )
+        },
+        park,
+      )
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function collectProcessPollStreams(
+  ctx: PollWakeContext,
+  subscriptions: readonly PollSubscription[],
+): { readonly streams: Stream[]; readonly hasNonStreamFd: boolean } {
+  const streams: Stream[] = []
+  let hasNonStreamFd = false
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i]!
+    if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
+    const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
+    if (!resource) continue
+    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
+      hasNonStreamFd = true
+      continue
+    }
+    arrayAppend(streams, resource)
+  }
+  return { streams, hasNonStreamFd }
+}
+
+function registerNonStreamPollSub(
+  ctx: PollWakeContext,
+  sub: PollSubscription,
+  wake: Int32Array,
+  directory: boolean,
+  usingPark: boolean,
+  unregister: (() => void)[],
+  armWatchKicks: (() => void)[],
+): boolean {
+  if (
+    sub.kind === PollKind.CHILD_EXIT ||
+    sub.kind === PollKind.FUTEX ||
+    sub.kind === PollKind.CHILD_STOP ||
+    sub.kind === PollKind.CHILD_CONTINUE
+  ) {
+    return directory
+  }
+  if (sub.kind === PollKind.FS_COMPLETION) {
+    return registerWatchPollWake(ctx, directory, usingPark, unregister, armWatchKicks)
+  }
+  if (sub.kind !== PollKind.JOB_EMPTY && sub.kind !== PollKind.CHILD_START) return true
+  if (directory) return true
+  const release =
+    sub.kind === PollKind.JOB_EMPTY
+      ? ctx.service.registerJobWake?.(ctx.pid, sub.id, wake)
+      : ctx.service.registerChildStartWake?.(ctx.pid, sub.id, wake)
+  if (!release) return false
+  arrayAppend(unregister, release)
+  return true
+}
+
+function registerNonStreamProcessWakes(
+  ctx: PollWakeContext,
+  subscriptions: readonly PollSubscription[],
+  wake: Int32Array,
+  unregister: (() => void)[],
+  armWatchKicks: (() => void)[],
+): boolean {
+  const directory = sameWord(ctx.service.wake, wake)
+  const usingPark = ctx.park !== undefined && sameWord(ctx.park, wake)
+  let covered = directory || usingPark
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i]!
+    if (sub.kind === PollKind.FD_READ || sub.kind === PollKind.FD_WRITE) continue
+    if (
+      !registerNonStreamPollSub(ctx, sub, wake, directory, usingPark, unregister, armWatchKicks)
+    ) {
+      covered = false
+    }
+  }
+  return covered
 }
 
 export function sharedPollSource(
@@ -297,7 +436,7 @@ function registerWatchPollWake(
   armWatchKicks: (() => void)[],
 ): boolean {
   if (ctx.service.filesystemReady) return false
-  const armWatchKick = ctx.fs.watches?.armWatchKick
+  const armWatchKick = ctx.fs.events?.armWatchKick ?? ctx.fs.watches?.armWatchKick
   if (!armWatchKick) return false
   if (usingPark) return true
   if (!directory) return false
@@ -322,24 +461,8 @@ function registerOnePollWake(
   notified: Set<Stream>,
   armWatchKicks: (() => void)[],
 ): boolean {
-  if (
-    sub.kind === PollKind.CHILD_EXIT ||
-    sub.kind === PollKind.FUTEX ||
-    sub.kind === PollKind.CHILD_STOP ||
-    sub.kind === PollKind.CHILD_CONTINUE
-  )
-    return directory
-  if (sub.kind === PollKind.FS_COMPLETION)
-    return registerWatchPollWake(ctx, directory, usingPark, unregister, armWatchKicks)
-  if (sub.kind === PollKind.JOB_EMPTY || sub.kind === PollKind.CHILD_START) {
-    if (directory) return true
-    const release =
-      sub.kind === PollKind.JOB_EMPTY
-        ? ctx.service.registerJobWake?.(ctx.pid, sub.id, wake)
-        : ctx.service.registerChildStartWake?.(ctx.pid, sub.id, wake)
-    if (!release) return false
-    arrayAppend(unregister, release)
-    return true
+  if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) {
+    return registerNonStreamPollSub(ctx, sub, wake, directory, usingPark, unregister, armWatchKicks)
   }
   const resource = ctx.descriptor(sub.id, ctx.pollRight).resource
   if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) return false
@@ -383,4 +506,234 @@ export function registerPollWakes(
     if (!covered) fullyNotified = false
   }
   return fullyNotified
+}
+
+type ReadyPollEvent = { readonly sub: Subscription; readonly flags: number }
+
+interface PollFileSystem extends FileSystem {
+  readonly signal?: Int32Array
+  ioReadiness?(handle: number, writing: boolean): Readiness
+  ioPending?(handle: number, writing: boolean): boolean
+  readiness?(request: number): { ready: boolean } | undefined
+}
+
+function writePollEvents(output: DataView, ready: readonly ReadyPollEvent[]): void {
+  for (let index = 0; index < ready.length; index++) {
+    const { sub, flags } = ready[index]!
+    const at = index * 16
+    dataViewSetBigUint64(output, at, sub.userdata, true)
+    dataViewSetUint32(output, at + 8, sub.kind, true)
+    dataViewSetUint32(output, at + 12, flags, true)
+  }
+}
+
+export interface ProcessPollAttemptHost {
+  readonly ctx: PollWakeContext
+  readonly fsSignal: Int32Array | undefined
+  readonly fallbackInterrupt: ControlCells
+  readonly checkFatal: () => void
+  readonly parkIfStopped?: () => void
+  readonly isInterrupted: () => boolean
+  readonly now: () => number
+  readonly futexReady?: (id: number) => boolean | undefined
+  readonly pollWatch: PollWatch
+  readonly view: (ptr: number, length: number) => DataView
+  readonly outPtr: number
+  readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
+  readonly onCleanup?: () => void
+}
+
+function readDescriptorReadiness(
+  host: ProcessPollAttemptHost,
+  sub: Subscription,
+  timeout: number,
+): Readiness {
+  const { ctx } = host
+  const fs = ctx.fs as PollFileSystem
+  const resource = ctx.descriptor(sub.id, ctx.pollRight).resource
+  if (resource.kind === NodeKinds.FILE) {
+    if (sub.kind === PollKind.FD_READ && timeout === 0) return READ_READY
+    return fs.ioReadiness?.(resource.handle, sub.kind === PollKind.FD_WRITE) ?? RW_READY
+  }
+  if (resource.kind === NodeKinds.DIRECTORY) return RW_READY
+  if (
+    resource.kind === NodeKinds.TERMINAL &&
+    !(sub.kind === PollKind.FD_WRITE ? resource.tryWrite : resource.tryRead)
+  ) {
+    return NOT_READY
+  }
+  if (resource.unwatchReadiness && !setHas(host.pollWatch.seen, resource)) {
+    setAdd(host.pollWatch.seen, resource)
+    arrayAppend(host.pollWatch.unregister, () => resource.unwatchReadiness!())
+  }
+  return resource.readiness()
+}
+
+function readPollSubscriptionReadiness(
+  host: ProcessPollAttemptHost,
+  sub: Subscription,
+  timeout: number,
+): Readiness | null {
+  const { ctx } = host
+  if (sub.kind === PollKind.CHILD_STOP || sub.kind === PollKind.CHILD_CONTINUE) {
+    const ready =
+      sub.kind === PollKind.CHILD_STOP
+        ? ctx.service.childStopped?.(ctx.pid, sub.id)
+        : ctx.service.childContinued?.(ctx.pid, sub.id)
+    return ready ? READ_READY : null
+  }
+  if (sub.kind === PollKind.FUTEX) {
+    const ready = host.futexReady?.(sub.id)
+    if (ready === undefined) throw new ProcessError(ProcessErrno.BADF, "unknown futex watch")
+    return ready ? READ_READY : null
+  }
+  if (sub.kind === PollKind.CHILD_START) {
+    return ctx.service.startStatus(ctx.pid, sub.id) !== -ProcessErrno.AGAIN ? READ_READY : null
+  }
+  if (sub.kind === PollKind.JOB_EMPTY) {
+    return ctx.service.jobEmpty(ctx.pid, sub.id) ? READ_READY : null
+  }
+  if (sub.kind === PollKind.CHILD_EXIT) {
+    return ctx.service.childExited(ctx.pid, sub.id) ? READ_READY : null
+  }
+  if (sub.kind === PollKind.FS_COMPLETION) {
+    const fs = ctx.fs as PollFileSystem
+    const ready = ctx.service.filesystemReady
+      ? ctx.service.filesystemReady(ctx.pid, sub.id)
+      : fs.readiness?.(sub.id)?.ready
+    if (ready === undefined) {
+      throw new ProcessError(ENOSYS, "filesystem completion service is unavailable")
+    }
+    return ready ? READ_READY : null
+  }
+  return readDescriptorReadiness(host, sub, timeout)
+}
+
+function classifyPollFilesystemWait(ctx: PollWakeContext, sub: Subscription): FilesystemWait {
+  if (sub.kind === PollKind.FS_COMPLETION) {
+    return ctx.service.filesystemReady ? FilesystemWait.NONE : FilesystemWait.PENDING
+  }
+  if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) return FilesystemWait.NONE
+  const resource = ctx.descriptor(sub.id, ctx.pollRight).resource
+  if (resource.kind !== NodeKinds.FILE) return FilesystemWait.NONE
+  const fs = ctx.fs as PollFileSystem
+  return fs.ioPending?.(resource.handle, sub.kind === PollKind.FD_WRITE)
+    ? FilesystemWait.PENDING
+    : FilesystemWait.FILE
+}
+
+/** Execute one interruptible `runtime_proc.poll` attempt over the shared Dekker wait engine. */
+export function executeProcessPollAttempt(
+  host: ProcessPollAttemptHost,
+  subscriptions: readonly Subscription[],
+  timeout: number,
+  deadline: number,
+): number {
+  const { ctx } = host
+  const restartClass = pollRestartClass(subscriptions, timeout)
+  const unregister: (() => void)[] = []
+  const armWatchKicks: (() => void)[] = []
+  const wakeTracker = new PollWakeTracker()
+  const fsWord = validWakeWord(host.fsSignal)
+  const parkWord = validWakeWord(ctx.park)
+  const scanCallbacks: PollScanCallbacks = {
+    checkFatal: host.checkFatal,
+    readiness: (sub, waitMs) => readPollSubscriptionReadiness(host, sub, waitMs),
+    pollFilesystemWait: (sub) => classifyPollFilesystemWait(ctx, sub),
+  }
+  let registeredWord: Int32Array | undefined
+  let nonStreamCovered = false
+  let fullyNotified = false
+  let bindingsChangedDuringPass = false
+  let disarmDirectoryWatchKick: (() => void) | undefined
+  const clearNonStreamRegistrations = () => {
+    disarmDirectoryWatchKick?.()
+    disarmDirectoryWatchKick = undefined
+    releasePollWakes(unregister)
+    armWatchKicks.length = 0
+  }
+  const clearWakeRegistrations = () => {
+    clearNonStreamRegistrations()
+    wakeTracker.clear()
+  }
+  const selectWord = (): SelectedWaitWord => {
+    const selected = selectProcessPollWord(ctx, subscriptions, host.fallbackInterrupt)
+    if (selected.kind === WaitWordKind.LEGACY) return selected
+    if (registeredWord === undefined || !sameSharedWord(registeredWord, selected.word)) {
+      clearNonStreamRegistrations()
+      registeredWord = selected.word
+      nonStreamCovered = registerNonStreamProcessWakes(
+        ctx,
+        subscriptions,
+        selected.word,
+        unregister,
+        armWatchKicks,
+      )
+      bindingsChangedDuringPass = true
+    }
+    const { streams, hasNonStreamFd } = collectProcessPollStreams(ctx, subscriptions)
+    const synced = wakeTracker.sync(selected.word, streams)
+    if (synced.changed) bindingsChangedDuringPass = true
+    fullyNotified = nonStreamCovered && !hasNonStreamFd && !synced.hasUnregisteredAdapter
+    return selected
+  }
+  const outcome = runUnifiedWaitLoop<number>({
+    selectWord,
+    syncAfterProbe: () => bindingsChangedDuringPass,
+    armWatchKick: () => {
+      for (let i = 0; i < armWatchKicks.length; i++) armWatchKicks[i]!()
+      if (armWatchKicks.length === 0) {
+        const arm = ctx.fs.events?.armWatchKick ?? ctx.fs.watches?.armWatchKick
+        if (arm) disarmDirectoryWatchKick = arm()
+      }
+    },
+    eventNotifyWord: () => ctx.fs.events?.eventNotifyWord(),
+    netPollNotifyWord: () => findProcessPollNetNotify(ctx, subscriptions),
+    fsSignalWord: fsWord,
+    hasParkLocalPending: () => hasProcessPollParkLocalPending(ctx, subscriptions, parkWord),
+    checkFatal: host.checkFatal,
+    parkIfStopped: host.parkIfStopped,
+    isInterrupted: host.isInterrupted,
+    probe: (fsSequence) => {
+      bindingsChangedDuringPass = false
+      const { ready, waitOnFs, sawFile, allFs } = scanPollSubscriptions(
+        subscriptions,
+        timeout,
+        fsWord !== undefined,
+        scanCallbacks,
+      )
+      if (ready.length > 0) {
+        host.checkFatal()
+        writePollEvents(host.view(host.outPtr, ready.length * 16), ready)
+        return { kind: WaitProbeKind.READY, value: ready.length }
+      }
+      const remaining = deadline - host.now()
+      const useFsWake = allFs && waitOnFs && fsWord !== undefined
+      const checkFsWord = allFs && sawFile && fsWord !== undefined
+      const recheckChanged = checkFsWord && controlLoad(fsWord, 0) !== fsSequence
+      return {
+        kind: WaitProbeKind.PENDING,
+        waitMs: remaining,
+        hasUnregisteredAdapter: !fullyNotified,
+        ...(fsWord && (useFsWake || checkFsWord)
+          ? {
+              fsOverride: {
+                word: fsWord,
+                seq: fsSequence,
+                useFsWake,
+                checkFsWord,
+                recheckChanged,
+              },
+            }
+          : {}),
+      }
+    },
+    wait: host.wait ? (word, expected, ms) => host.wait!(ms, word, expected) : undefined,
+    cleanup: () => {
+      clearWakeRegistrations()
+      host.onCleanup?.()
+    },
+  })
+  if (outcome.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(restartClass)
+  return outcome.status === WaitLoopStatus.READY ? outcome.value : 0
 }

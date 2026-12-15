@@ -328,7 +328,11 @@ export class SpawnHost {
         req.mode === "adopt" && !proc.exec
           ? await dispatcher.initialPipeMaps(req.laneId, req.contextKey)
           : undefined
-      return { stagedCwd, initialPipeMaps }
+      return {
+        stagedCwd,
+        initialPipeMaps,
+        eventNotifySlot: dispatcher.eventNotifySlotOf(req.laneId),
+      }
     } catch (err) {
       supervisor.releaseLane(req.laneId)
       req.doorbellPort.close()

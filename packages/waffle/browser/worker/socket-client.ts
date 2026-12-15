@@ -1068,6 +1068,7 @@ export class KernelSocketStream implements Stream {
   readonly kind = "socket" as const
   readonly kernelHandle: FileHandle
   readonly notification: Int32Array
+  readonly pollNotify: Int32Array
   private readonly boundGrant: SocketDescriptorGrant | undefined
   /** Whether the socket is a datagram socket, once read. It never changes for its life. */
   private datagram: boolean | undefined
@@ -1081,6 +1082,7 @@ export class KernelSocketStream implements Stream {
   ) {
     this.kernelHandle = kernelHandle
     this.notification = client.pollNotify
+    this.pollNotify = client.pollNotify
     this.boundGrant = expectedGrant ?? resolveSocketGrant(host.descriptorControl, kernelHandle)
     this.datagram = datagram
   }

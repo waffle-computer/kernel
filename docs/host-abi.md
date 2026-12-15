@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -1714,6 +1714,33 @@ stop cancel every active timer handle.
   wakes and `SIGSTOP`/`SIGCONT` stops. When interrupted by a signal, relative sleeps snapshot the
   remaining time strictly before dispatching user handlers and write it to `rem_ptr` (if non-null)
   before returning `-EINTR`; `TIMER_ABSTIME` ignores `rem_ptr`.
+- `runtime_proc.eventfd(initval: i32, flags: i32) -> i32`: creates an `eventfd` kernel descriptor
+  with initial uint32 counter `initval` and canonical wire flags (`1` `CLOEXEC`, `2` `NONBLOCK`,
+  `4` `SEMAPHORE`). `read` requires at least 8 bytes (writing an 8-byte little-endian `uint64`);
+  `write` requires exactly 8 bytes and rejects `UINT64_MAX` with `-EINVAL`.
+- `runtime_proc.timerfd_create(clockid: i32, flags: i32) -> i32`: creates a `timerfd` kernel
+  descriptor for `CLOCK_REALTIME` (`0`), `CLOCK_MONOTONIC` (`1`), or `CLOCK_BOOTTIME` (`7`,
+  aliased to monotonic); alarm clocks (`8`, `9`) fail with `-EPERM` and unknown clocks or flags
+  (`1` `CLOEXEC`, `2` `NONBLOCK`) fail with `-EINVAL`.
+- `runtime_proc.timerfd_settime(fd: i32, flags: i32, new_ptr: u32, old_ptr: u32) -> i32`: arms or
+  disarms a `timerfd` using a 32-byte `waffle_raw_itimerspec` at `new_ptr` (with canonical wire
+  flags `1` `ABSTIME`, `2` `CANCEL_ON_SET` accepted on `REALTIME | ABSTIME`), optionally writing the
+  previous setting to `old_ptr`. Requires `RIGHT_FD_FDSTAT_SET_FLAGS` (`-ENOTCAPABLE` on narrowed
+  aliases).
+- `runtime_proc.timerfd_gettime(fd: i32, curr_ptr: u32) -> i32`: writes the current 32-byte
+  `waffle_raw_itimerspec` remaining time and interval of a `timerfd` to `curr_ptr`. Requires
+  `RIGHT_FD_READ` (`-ENOTCAPABLE` on narrowed aliases).
+- `runtime_proc.signalfd(fd: i32, mask_ptr: u32, flags: i32) -> i32`: creates (`fd == -1`) or
+  replaces the 64-bit signal mask (`fd >= 0`, preserving `O_NONBLOCK` and `O_CLOEXEC`) of a
+  `signalfd` kernel descriptor using the 8-byte little-endian mask at `mask_ptr` (`SIGKILL` and
+  `SIGSTOP` stripped) and canonical wire flags (`1` `CLOEXEC`, `2` `NONBLOCK`). Updating an existing
+  descriptor requires `RIGHT_FD_FDSTAT_SET_FLAGS`. `read` requires at least 128 bytes and returns
+  exact 128-byte Linux `struct signalfd_siginfo` records claimed from the calling process's pending
+  signals (main thread only; secondary threads observe neither readiness nor records).
+  All three event descriptor types are installed with WASI rights
+  `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
+  support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
+  `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, and `anon_inode:[signalfd]`.
   Its cells are initialized once, when it is published; adoption by the supervisor takes them
   as they are, so a signal sent to the child after publication stays pending.
 
@@ -3117,7 +3144,8 @@ The message imports use the address and length rules of `sendto` and `recvfrom`.
 `fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities
 are in descriptors. A successful receive writes the number delivered, including zero.
 Only Unix streams carry rights. Each batch requires a data byte and accepts at most
-253 regular files and pipe ends. A short send attaches the batch once, to the first
+253 regular files, pipe ends, and kernel event descriptors (`eventfd`, `timerfd`, `signalfd`).
+A short send attaches the batch once, to the first
 byte written. The router reserves up to 1,024 descriptors per sender and 4,096 in
 total before taking references. Exhaustion returns `ENOBUFS`.
 

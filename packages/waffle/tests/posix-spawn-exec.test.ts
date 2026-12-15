@@ -1800,7 +1800,7 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
         },
         0,
       )) as { readonly stagedCwd: string | null } | undefined
-      expect(res1).toEqual({ stagedCwd: "/real" })
+      expect(res1).toMatchObject({ stagedCwd: "/real" })
 
       // ExecStaging propagates stagedCwd into transport.cwd and ReservedExec.
       const staging = new ExecStaging(
@@ -1855,7 +1855,7 @@ describe("S1c Round 2 review coverage (exact cwd, long reply rollback, preopen c
         },
         0,
       )) as { readonly stagedCwd: string | null } | undefined
-      expect(res2).toEqual({ stagedCwd: null })
+      expect(res2).toMatchObject({ stagedCwd: null })
       const stagingNull = new ExecStaging(
         {
           reserveSuccessor: async () => ({
@@ -2856,7 +2856,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
         },
         0,
       )) as { readonly stagedCwd: string | null } | undefined
-      expect(attached).toEqual({ stagedCwd: "/exec-dir" })
+      expect(attached).toMatchObject({ stagedCwd: "/exec-dir" })
       const execStaging = new ExecStaging(
         {
           reserveSuccessor: async () => ({
@@ -3374,7 +3374,7 @@ describe("S1c Round 3 review coverage (retained-cwd admission, alias rights, raw
         },
         0,
       )) as { readonly stagedCwd: string | null } | undefined
-      expect(attachedRaw).toEqual({ stagedCwd: null })
+      expect(attachedRaw).toMatchObject({ stagedCwd: null })
       const execResolvedRel = await registry.resolve(
         "./run",
         null,

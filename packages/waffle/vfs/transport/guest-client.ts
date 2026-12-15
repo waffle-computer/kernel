@@ -135,6 +135,7 @@ import { OpenAccess } from "../../core/open-access.js"
 import { waitCancellableSync, waitUntilSync, waitForNonActiveSync } from "./guest-sync-wait.js"
 import { SLOT_CLOSED, type SlotClosed } from "../../core/slot-closed.js"
 import { CallScope } from "./call-scope.js"
+import { GuestEventNotify } from "./guest-client-events.js"
 
 /** Longest async park before a reply wait rechecks its lane, should a wake be lost. */
 const REPLY_RECHECK_MS = 50
@@ -152,6 +153,7 @@ export class VfsGuestClient {
   readonly ownerEpoch: number
   readonly slotTableCells: Int32Array | undefined
   readonly pinCtrl: Int32Array
+  readonly eventNotify: GuestEventNotify
 
   private readonly port: MessagePort
   private readonly park: Int32Array | undefined
@@ -189,6 +191,7 @@ export class VfsGuestClient {
     this.slotTableCells = createSlotTableCells(options.slotTable)
     this.port = options.doorbellPort
     this.park = options.park
+    this.eventNotify = new GuestEventNotify(options.eventNotify, options.eventNotifySlot)
     this.replyRecheckMs =
       options.replyRecheckMs === undefined ? REPLY_RECHECK_MS : options.replyRecheckMs
     this.replyWait =

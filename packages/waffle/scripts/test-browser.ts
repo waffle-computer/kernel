@@ -55,6 +55,7 @@ const runners = [
   "tests/tty-browser-runner.ts",
   "tests/pid1-boot-browser-runner.ts",
   "tests/memfd-parity-browser-runner.ts",
+  "tests/s2-event-fds-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,
 ]

@@ -37,6 +37,7 @@ import {
   ledgerBackings,
   ownCells,
   type ChargedLanes,
+  type SharedFilesystemCoreBackings,
 } from "./shared-fs-lanes.js"
 import { bytes, type RuntimeReservations } from "../memory/reservations.js"
 import { REVOCATION_WORD, RevocationState } from "../core/shared-fs-cells.js"
@@ -53,8 +54,6 @@ import {
   VFS_LANE_BYTES,
   allocateVfsIdentity,
   beginLaneAttach,
-  createIdentityAllocator,
-  createOwnerStatesBuffer,
   createProcessVfsIdentity,
   createSpawnedVfsIdentity,
   createSiblingVfsIdentity,
@@ -79,7 +78,6 @@ import {
   type VfsIdentity,
   type VfsIdentityBackings,
   type WriteFileOptions,
-  VFS_CELL_BYTES,
 } from "../vfs/runtime-bridge.js"
 import {
   type ContextKey,
@@ -100,6 +98,7 @@ import {
   kernelInitSent,
   VfsWorkerHostClient,
   type KernelEndpointServer,
+  type SignalfdMaskHandler,
 } from "../vfs/worker/host-client.js"
 import {
   ReplySendError,
@@ -215,10 +214,9 @@ export class SharedFilesystem {
   onOwnershipLost?: () => void
   onStateChange?: SharedFilesystemStateObserver
 
-  /** The identity counter, owner-state table and runtime revocation, charged like the lanes. */
+  /** The identity counter, owner-state table, runtime revocation, and event-notify slots. */
   private readonly allocator: SharedArrayBuffer
-  private readonly ownerStates: SharedArrayBuffer
-  private readonly rootRevocation: SharedArrayBuffer
+  private readonly coreBackings: SharedFilesystemCoreBackings
   /** Their ledger charges. Every Worker given an identity maps all three. */
   private readonly filesystemBuffers: FilesystemBuffers
   private readonly ownerEpoch = 1
@@ -364,9 +362,8 @@ export class SharedFilesystem {
     const buffers = new FilesystemBuffers(reservations, isEmbedderKernel(workerSource))
     this.filesystemBuffers = buffers
     try {
-      this.allocator = createIdentityAllocator(buffers.allocator("control"))
-      this.ownerStates = createOwnerStatesBuffer(buffers.allocator("owner-states"))
-      this.rootRevocation = buffers.allocator("control")(VFS_CELL_BYTES)
+      this.coreBackings = buffers.createCoreBackings()
+      this.allocator = this.coreBackings.allocator
       this.rootIdentity = this.mintIdentity()
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
@@ -389,6 +386,7 @@ export class SharedFilesystem {
         {
           mounts,
           devfsBootTimeNs: this.devfsBootTimeNs,
+          eventNotify: this.coreBackings.eventNotify,
           ...(options.filesystemBudget?.tmpfsBytes !== undefined
             ? { tmpfsBytes: options.filesystemBudget.tmpfsBytes }
             : {}),
@@ -614,8 +612,9 @@ export class SharedFilesystem {
     return allocateVfsIdentity({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
-      rootRevocation: this.rootRevocation,
-      ownerStates: this.ownerStates,
+      rootRevocation: this.coreBackings.rootRevocation,
+      ownerStates: this.coreBackings.ownerStates,
+      eventNotify: this.coreBackings.eventNotify,
       caller: { uid: 1000, gid: 1000, umask: 0o022 },
       ...(backings ? { backings } : {}),
       ...(this.machineId !== undefined ? { machineId: this.machineId } : {}),
@@ -732,31 +731,12 @@ export class SharedFilesystem {
    */
   releaseLanes(identity: Pick<VfsIdentity, "contextKey">, unmapped = true): void {
     if (identity.contextKey === this.rootIdentity.contextKey) return
-    const { charged, leftRuntime } = this.charges.take(identity.contextKey)
-    if (!unmapped) {
-      // Unproven exit: keep lanes and slot table in debt across disposal and wrapper collection,
-      // and the filesystem-wide buffers too, which that Worker also maps.
-      for (const lane of charged?.lanes.values() ?? []) lane.charge.unproven()
-      charged?.slotTable?.charge.unproven()
-      this.filesystemBuffers.unproven()
-      return
-    }
-    if (!charged) return
-    if (leftRuntime || charged.exposed) {
-      // Guest exit is proven, but an external wrapper may still exist: lift the guest hold so
-      // collection (or immediate refund if already collected) retires it without registering a
-      // kernel-retirement reaction.
-      for (const lane of charged.lanes.values()) lane.charge.undefer()
-      charged.slotTable?.charge.undefer()
-      // An embedder kernel received the lane and slot table, never the cells: unless the
-      // identity itself was handed out, which exposed them, they return now.
-      for (const cell of charged.cells ?? []) cell.release()
-      return
-    }
-    this.releaseChargeOnKernel(charged, () => {
-      for (const lane of charged.lanes.values()) lane.charge.release()
-      charged.slotTable?.charge.release()
-    })
+    this.charges.settleRelease(
+      identity.contextKey,
+      unmapped,
+      this.filesystemBuffers,
+      (charged, refund) => this.releaseChargeOnKernel(charged, refund),
+    )
   }
 
   /**
@@ -926,6 +906,7 @@ export class SharedFilesystem {
         undefined,
         this.kernelEndpoints?.rootOf(source.contextKey),
       )
+      this.staged.setEventNotifySlot(identity.laneId, attached.eventNotifySlot)
       if (this.ownershipLost) wakeVfsLaneLost(identity, this.parks.viewFor(identity.laneId))
       const publish = () => this.track(this.host.publishProcess(identity.contextKey))
       return {
@@ -1016,6 +997,7 @@ export class SharedFilesystem {
         child.rootPid,
       )
       this.staged.mapped(identity.laneId, attached.initialPipeMaps)
+      this.staged.setEventNotifySlot(identity.laneId, attached.eventNotifySlot)
       if (this.ownershipLost) wakeVfsLaneLost(identity, this.parks.viewFor(identity.laneId))
       const publish = () =>
         void this.track(this.host.publishProcess(identity.contextKey)).catch(() => {})
@@ -1301,7 +1283,11 @@ export class SharedFilesystem {
     this.cancelUnsentStartup()
     this.beginShutdown()
     this.sealed = true
-    Atomics.store(new Int32Array(this.rootRevocation), REVOCATION_WORD, RevocationState.REVOKED)
+    Atomics.store(
+      new Int32Array(this.coreBackings.rootRevocation),
+      REVOCATION_WORD,
+      RevocationState.REVOKED,
+    )
     this.stopWatches()
   }
 
@@ -1577,7 +1563,11 @@ export class SharedFilesystem {
     if (this.ownershipLost) return
     this.ownershipLost = true
     this.fatal ??= error
-    Atomics.store(new Int32Array(this.rootRevocation), REVOCATION_WORD, RevocationState.REVOKED)
+    Atomics.store(
+      new Int32Array(this.coreBackings.rootRevocation),
+      REVOCATION_WORD,
+      RevocationState.REVOKED,
+    )
     wakeVfsLaneLost(this.rootIdentity)
     for (const lane of this.lanes.values()) wakeVfsLaneLost(lane)
     this.siblingLanes.wakeAllLost()
@@ -1845,6 +1835,11 @@ export class SharedFilesystem {
   /** Subscribe to mixed-poll watch-wake notifications for guest lanes. */
   onWatchWake(listener: (laneId: number) => void): () => void {
     return this.host.onWatchWake(listener)
+  }
+
+  /** Bind the `ProcessOwner` bridge for `signalfd` mask commits and deletions. */
+  setSignalfdMaskHandler(handler: SignalfdMaskHandler | undefined): void {
+    this.host.setSignalfdMaskHandler(handler)
   }
 
   /** Subscribe to VFS owner loss notifications (fired after `OWNER_LOST` is published). */

@@ -165,6 +165,12 @@ export interface ProcessFilesystem {
   releaseSpawnLane?(laneId: number): void
   /** Subscribe to mixed-poll watch-wake notifications for guest lanes. */
   onWatchWake?(listener: (laneId: number) => void): () => void
+  /** Bind the `ProcessOwner` bridge for `signalfd` mask commits and deletions. */
+  setSignalfdMaskHandler?(
+    handler:
+      | { setMask(ofdId: bigint, mask: bigint): Promise<void>; deleteMask(ofdId: bigint): void }
+      | undefined,
+  ): void
   /** Subscribe to Page-side VFS owner loss notifications (fired after `OWNER_LOST` is published). */
   onOwnerLost?(listener: () => void): () => void
   /** Resolve the context owning an attached guest lane id, if still live. */

@@ -3,7 +3,6 @@ import { reopenDescriptor } from "../core/fd-reopen.js"
 import { createNullDevice } from "../core/devices.js"
 import { FIRST_PREOPEN_FD } from "../core/fd-numbering.js"
 import {
-  arrayAppend,
   atomicsAdd,
   atomicsLoad,
   atomicsNotify,
@@ -12,7 +11,6 @@ import {
   isSharedArrayBuffer,
   DataViewConstructor,
   Uint8ArrayConstructor,
-  dataViewSetBigUint64,
   dataViewSetInt32,
   dataViewSetUint32,
   objectFreeze,
@@ -23,30 +21,19 @@ import {
   typedArraySet,
   reflectApply,
   SetConstructor,
-  setHas,
-  setAdd,
 } from "./intrinsics.ts"
 import {
-  NOT_READY,
+  executeProcessPollAttempt,
   parsePollSubscriptions,
-  PollKind,
-  pollRestartClass,
-  READ_READY,
   registerPollWakes,
   releasePollWakes,
-  RW_READY,
   sameWord,
-  scanPollSubscriptions,
-  selectPollWake,
   sharedPollSource,
   validPollKind,
-  validWakeWord,
-  FilesystemWait,
   type PollCapabilities,
   type PollSubscription,
   type PollWakeContext,
   type PollWakeRegistration,
-  type PollWatch,
   type Subscription,
 } from "./abi/poll.js"
 export type { PollSubscription, PollWakeRegistration }
@@ -69,6 +56,17 @@ import { PipeDirection } from "../core/slot-kind.js"
 import { PipeController, type PipeEndpoint } from "./pipes.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
 import { runTtyIoctl, runTtyOpenPeer, runTtyOpenpt, type TtyAbiHost } from "./abi/tty.js"
+import {
+  installEventFdMaterializers,
+  runEventfd,
+  runSignalfd,
+  runTimerfdCreate,
+  runTimerfdGettime,
+  runTimerfdSettime,
+  type EventAbiHost,
+  type EventStreamHost,
+} from "./abi/event-streams.js"
+export { installEventFdMaterializers }
 import {
   runGetpgidImport,
   runGetsidImport,
@@ -185,6 +183,8 @@ export interface ProcessService extends TimerService {
   signalMask?(pid: number, how: number, set?: bigint): bigint
   /** Owner-serialized `SI_TIMER` claim for a pending POSIX timer signal. */
   claimTimerSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedTimerSignal | null
+  /** Owner-serialized `signalfd` claim dequeuing ordinary + POSIX timer signals for `ofdId`. */
+  claimSignalfd?(ofdId: bigint, maxRecords: number): Uint8Array
   startStatus(parentPid: number, pid: number): number
   spawnDiagnostic?(parentPid: number, pid: number): string | null
   registerChildStartWake?(parentPid: number, pid: number, wake: Int32Array): () => void
@@ -373,20 +373,6 @@ const clock = performance.now.bind(performance)
  * bounded regular-file RPCs on direct-disabled backends wait. FileSystem supplies immediate
  * nonblocking I/O whenever direct shared-memory access is enabled; streams with potentially
  * blocking read/write must expose tryRead/tryWrite. */
-/** Writes ready poll events as 16-byte WASI `event` records. */
-function writePollEvents(
-  output: DataView,
-  ready: readonly { readonly sub: Subscription; readonly flags: number }[],
-): void {
-  for (let index = 0; index < ready.length; index++) {
-    const { sub, flags } = ready[index]!
-    const at = index * 16
-    dataViewSetBigUint64(output, at, sub.userdata, true)
-    dataViewSetUint32(output, at + 8, sub.kind, true)
-    dataViewSetUint32(output, at + 12, flags, true)
-  }
-}
-
 export class ProcessABI {
   readonly imports: Readonly<Record<string, (...args: number[]) => number>>
   readonly signalView: SignalView
@@ -396,7 +382,6 @@ export class ProcessABI {
   /** Lazy because the service must not be touched until the first spawn; null means no owner. */
   private spawnOwner: OwnerSpawnRequester | null | undefined
   private readonly processIdentity: LogicalProcessIdentity
-  private pollWatch: PollWatch | undefined
   private childMode: ProcessChildMode | undefined
   private landingPending = false
   constructor(private readonly options: ProcessABIOptions) {
@@ -456,6 +441,7 @@ export class ProcessABI {
       },
     })
     const signalImports = createSignalHandlers(() => this.signalBackend)
+    installEventFdMaterializers(options.descriptors, () => this.eventStreamHost())
     this.imports = objectFreeze({
       getpid: () => {
         this.assertNotLanding()
@@ -613,8 +599,49 @@ export class ProcessABI {
       clock_nanosleep: (clockId, flags, reqPtr, remPtr) =>
         this.result(() => runClockNanosleep(this.timerHost(), clockId!, flags!, reqPtr!, remPtr!)),
       reboot: (cmd) => this.result(() => this.rebootImport(cmd!)),
+      eventfd: (initval, flags) =>
+        this.result(() => runEventfd(() => this.eventHost(), initval!, flags!)),
+      timerfd_create: (clockId, flags) =>
+        this.result(() => runTimerfdCreate(() => this.eventHost(), clockId!, flags!)),
+      timerfd_settime: (fd, flags, newPtr, oldPtr) =>
+        this.result(() => runTimerfdSettime(() => this.eventHost(), fd!, flags!, newPtr!, oldPtr!)),
+      timerfd_gettime: (fd, currPtr) =>
+        this.result(() => runTimerfdGettime(() => this.eventHost(), fd!, currPtr!)),
+      signalfd: (fd, maskPtr, flags) =>
+        this.result(() => runSignalfd(() => this.eventHost(), fd!, maskPtr!, flags!)),
       ...signalImports,
     })
+  }
+
+  /** Event-FD stream host shared by materialized descriptors and event-FD ABI imports. */
+  eventStreamHost(): EventStreamHost {
+    return {
+      fs: this.options.fs,
+      descriptors: this.options.descriptors,
+      ...(this.options.service.claimSignalfd
+        ? {
+            claimSignalfd: (ofdId: bigint, maxRecords: number) =>
+              this.options.service.claimSignalfd!(ofdId, maxRecords),
+          }
+        : {}),
+      signalView: this.signalView,
+      signalClaim: this.signalClaim,
+      wake: this.options.wake,
+      park: this.options.park,
+      wait: this.options.wait,
+      checkFatal: () => this.checkFatal(),
+      parkIfStopped: this.options.parkIfStopped,
+      checkActive: this.options.checkActive,
+      inChildMode: () => this.childMode !== undefined,
+      monotonicOriginNs: this.options.monotonicOriginNs,
+    }
+  }
+
+  private eventHost(): EventAbiHost {
+    return {
+      ...this.eventStreamHost(),
+      view: (ptr, length) => this.view(ptr, length),
+    }
   }
   /** Enter Phase 1 fork child mode on this ABI instance. */
   enterChildMode(mode: ProcessChildMode): void {
@@ -1179,8 +1206,15 @@ export class ProcessABI {
       resource = entry.resource
     if (resource.kind === NodeKinds.DIRECTORY) return -ISDIR
     const bytes = this.span(ptr, length)
-    // An empty socket write still sends, so it can report a pending error or raise SIGPIPE.
-    if (typedArrayLength(bytes) === 0 && (!write || resource.kind !== NodeKinds.SOCKET)) return 0
+    // An empty socket write still sends, and kernel event FDs require exact minimum byte sizes (EINVAL).
+    const kernelDevice = resource.kind === NodeKinds.DEVICE && resource.kernelHandle !== undefined
+    if (
+      typedArrayLength(bytes) === 0 &&
+      !kernelDevice &&
+      (!write || resource.kind !== NodeKinds.SOCKET)
+    ) {
+      return 0
+    }
     if (resource.kind === NodeKinds.FILE) return this.fileIO(write, resource, bytes)
     const stream: NonblockingStream = resource
     if (write && stream.tryWrite) {
@@ -1436,78 +1470,6 @@ export class ProcessABI {
     }
     return { wake, covered, dispose() {} }
   }
-  private readiness(sub: Subscription, timeout: number): Readiness | null {
-    if (sub.kind === PollKind.CHILD_STOP || sub.kind === PollKind.CHILD_CONTINUE)
-      return this.childStateReadiness(sub)
-    if (sub.kind === PollKind.FUTEX) return this.futexReadiness(sub.id)
-    if (sub.kind === PollKind.CHILD_START)
-      return this.options.service.startStatus(this.options.pid, sub.id) !== -ProcessErrno.AGAIN
-        ? READ_READY
-        : null
-    if (sub.kind === PollKind.JOB_EMPTY)
-      return this.options.service.jobEmpty(this.options.pid, sub.id) ? READ_READY : null
-    if (sub.kind === PollKind.CHILD_EXIT)
-      return this.options.service.childExited(this.options.pid, sub.id) ? READ_READY : null
-    if (sub.kind === PollKind.FS_COMPLETION) return this.filesystemCompletionReadiness(sub.id)
-    return this.descriptorReadiness(sub, timeout)
-  }
-  private childStateReadiness(sub: Subscription): Readiness | null {
-    const ready =
-      sub.kind === PollKind.CHILD_STOP
-        ? this.options.service.childStopped?.(this.options.pid, sub.id)
-        : this.options.service.childContinued?.(this.options.pid, sub.id)
-    return ready ? READ_READY : null
-  }
-  private futexReadiness(id: number): Readiness | null {
-    const ready = this.options.futexReady?.(id)
-    if (ready === undefined) throw new ProcessError(ProcessErrno.BADF, "unknown futex watch")
-    return ready ? READ_READY : null
-  }
-  private filesystemCompletionReadiness(id: number): Readiness | null {
-    const fs: NonblockingFileSystem = this.options.fs
-    const ready = this.options.service.filesystemReady
-      ? this.options.service.filesystemReady(this.options.pid, id)
-      : fs.readiness?.(id)?.ready
-    if (ready === undefined)
-      throw new ProcessError(NOSYS, "filesystem completion service is unavailable")
-    return ready ? READ_READY : null
-  }
-  private descriptorReadiness(sub: Subscription, timeout: number): Readiness {
-    const fs: NonblockingFileSystem = this.options.fs
-    const resource = this.descriptor(sub.id, POLL).resource
-    if (resource.kind === NodeKinds.FILE) {
-      // Zero-time read observation reports regular-file readiness, not whether
-      // a previous asynchronous I/O has completed.
-      // Waiting polls still follow those completions before retrying the I/O.
-      if (sub.kind === PollKind.FD_READ && timeout === 0) return READ_READY
-      return fs.ioReadiness?.(resource.handle, sub.kind === PollKind.FD_WRITE) ?? RW_READY
-    }
-    if (resource.kind === NodeKinds.DIRECTORY) return RW_READY
-    // Preview1 terminal callbacks may block. Availability there is not immediate ABI I/O:
-    // an unsupported direction must not report ready (including hangup) forever after EAGAIN.
-    if (
-      resource.kind === NodeKinds.TERMINAL &&
-      !(sub.kind === PollKind.FD_WRITE ? resource.tryWrite : resource.tryRead)
-    ) {
-      return NOT_READY
-    }
-    if (this.pollWatch && resource.unwatchReadiness && !setHas(this.pollWatch.seen, resource)) {
-      setAdd(this.pollWatch.seen, resource)
-      arrayAppend(this.pollWatch.unregister, () => resource.unwatchReadiness!())
-    }
-    return resource.readiness()
-  }
-  private pollFilesystemWait(sub: Subscription): FilesystemWait {
-    if (sub.kind === PollKind.FS_COMPLETION)
-      return this.options.service.filesystemReady ? FilesystemWait.NONE : FilesystemWait.PENDING
-    if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) return FilesystemWait.NONE
-    const resource = this.descriptor(sub.id, POLL).resource
-    if (resource.kind !== NodeKinds.FILE) return FilesystemWait.NONE
-    const fs: NonblockingFileSystem = this.options.fs
-    return fs.ioPending?.(resource.handle, sub.kind === PollKind.FD_WRITE)
-      ? FilesystemWait.PENDING
-      : FilesystemWait.FILE
-  }
   private poll(ptr: number, count: number, timeout: number, out: number): number {
     count >>>= 0
     if (!Number.isInteger(timeout) || timeout < -1) return -ProcessErrno.INVAL
@@ -1535,64 +1497,29 @@ export class ProcessABI {
     deadline: number,
     out: number,
   ): number {
-    const restartClass = pollRestartClass(subscriptions, timeout)
-    this.checkFatal()
-    this.options.parkIfStopped?.()
-    this.checkFatal()
-    if (this.pending()) throw new RestartError(restartClass)
-    const unregister: (() => void)[] = []
-    const armWatchKicks: (() => void)[] = []
-    const prevWatch = this.pollWatch
-    this.pollWatch = { seen: new SetConstructor<Stream>(), unregister }
-    const ctx = this.pollWakeContext()
-    const wake = selectPollWake(ctx, subscriptions)
-    const fsWord = validWakeWord((this.options.fs as NonblockingFileSystem).signal)
-    const scanCallbacks = {
-      checkFatal: () => this.checkFatal(),
-      readiness: (sub: Subscription, waitMs: number) => this.readiness(sub, waitMs),
-      pollFilesystemWait: (sub: Subscription) => this.pollFilesystemWait(sub),
-    }
-    try {
-      const fullyNotified = registerPollWakes(ctx, subscriptions, wake, unregister, armWatchKicks)
-      for (;;) {
-        for (let i = 0; i < armWatchKicks.length; i++) armWatchKicks[i]!()
-        // Observe sequence before state; publication racing scan makes Atomics.wait return immediately.
-        const word = wake ?? this.signalView.physicalInterrupt
-        const sequence = controlLoad(word, 0)
-        const fsSequence = fsWord ? controlLoad(fsWord, 0) : 0
-        this.checkFatal()
-        this.options.parkIfStopped?.()
-        this.checkFatal()
-        if (this.pending()) throw new RestartError(restartClass)
-        const { ready, waitOnFs, sawFile, allFs } = scanPollSubscriptions(
-          subscriptions,
-          timeout,
-          fsWord !== undefined,
-          scanCallbacks,
-        )
-        if (ready.length) {
-          this.checkFatal()
-          // Waiting/host services can grow memory; never retain a DataView across them.
-          writePollEvents(this.view(out, ready.length * 16), ready)
-          return ready.length
-        }
-        this.checkFatal()
-        if (this.pending()) throw new RestartError(restartClass)
-        const remaining = deadline - this.now()
-        if (remaining <= 0) return 0
-        if (allFs && sawFile && fsWord && controlLoad(fsWord, 0) !== fsSequence) continue
-        // Independent signals, early child startup, filesystem and legacy streams need a bounded
-        // rescan. A fully notified wait set can park until its actual deadline.
-        const useFsWake = allFs && waitOnFs && fsWord !== undefined
-        const waitWord = useFsWake ? fsWord : word
-        const expected = useFsWake ? fsSequence : sequence
-        const milliseconds = fullyNotified && !useFsWake ? remaining : Math.min(remaining, 10)
-        if (this.options.wait) this.options.wait(milliseconds, waitWord, expected)
-        else controlWait(waitWord, 0, expected, milliseconds)
-      }
-    } finally {
-      this.pollWatch = prevWatch
-      for (let index = unregister.length - 1; index >= 0; index--) unregister[index]!()
-    }
+    const watchUnregister: (() => void)[] = []
+    const pollWatch = { seen: new SetConstructor<Stream>(), unregister: watchUnregister }
+    return executeProcessPollAttempt(
+      {
+        ctx: this.pollWakeContext(),
+        fsSignal: (this.options.fs as NonblockingFileSystem).signal,
+        fallbackInterrupt: this.signalView.physicalInterrupt,
+        checkFatal: () => this.checkFatal(),
+        parkIfStopped: this.options.parkIfStopped,
+        isInterrupted: () => this.pending(),
+        now: () => this.now(),
+        futexReady: this.options.futexReady,
+        pollWatch,
+        view: (offset, length) => this.view(offset, length),
+        outPtr: out,
+        wait: this.options.wait,
+        onCleanup: () => {
+          releasePollWakes(watchUnregister)
+        },
+      },
+      subscriptions,
+      timeout,
+      deadline,
+    )
   }
 }

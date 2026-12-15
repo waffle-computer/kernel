@@ -1,6 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { ProcessFdEntry, ProcessFdTable } from "./ofd.js"
-import { OfdResourceKind } from "./ofd-resource-kind.js"
+import { isKernelEventResource, OfdResourceKind } from "./ofd-resource-kind.js"
 import { MAX_OPEN_FDS_PER_PROCESS } from "./slot-table.js"
 
 /** Validate a requested placement without taking references or allocating slots. */
@@ -49,11 +49,17 @@ function requireDistinctTargets(targets: readonly number[], count: number): void
 }
 
 /**
- * Whether a spawn or exec may clone `entry` by its slot: a VFS, socket, ring-held, or FIFO
- * description. Any other endpoint reaches a child only through the lane that bound it.
+ * Whether a spawn or exec may clone `entry` by its slot: a VFS, socket, kernel event FD, ring-held,
+ * or FIFO description. Any other endpoint reaches a child only through the lane that bound it.
  */
 export function exportsBySlot(source: ProcessFdTable, entry: ProcessFdEntry): boolean {
-  const kind = entry.ofd.resource.kind
-  if (kind === OfdResourceKind.VFS || kind === OfdResourceKind.SOCKET_END) return true
+  const res = entry.ofd.resource
+  if (
+    res.kind === OfdResourceKind.VFS ||
+    res.kind === OfdResourceKind.SOCKET_END ||
+    isKernelEventResource(res)
+  ) {
+    return true
+  }
   return source.relaysBySlot(entry.ofd)
 }

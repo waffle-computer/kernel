@@ -29,6 +29,7 @@ import {
   type OpenOptions,
   DriverKind,
 } from "../types.js"
+import { isKernelEventResource } from "./ofd-resource-kind.js"
 import {
   CanonicalOfd,
   type LastRefDrop,
@@ -1218,6 +1219,9 @@ function forkSlotResource(fds: ProcessFdTable, entry: ProcessFdEntry): StageFork
       endpointId: resource.endpointId,
       direction: resource.direction,
     }
+  }
+  if (isKernelEventResource(resource)) {
+    return { kind: StageForkResourceKind.ENDPOINT }
   }
   if (resource.kind === OfdResourceKind.TTY) {
     return {

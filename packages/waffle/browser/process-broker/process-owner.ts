@@ -350,6 +350,10 @@ export class ProcessOwnerHost {
     number,
     { resolve(value: unknown): void; reject(error: unknown): void }
   >()
+  private readonly pendingSignalfdMasks = new Map<
+    number,
+    { resolve(): void; reject(error: unknown): void }
+  >()
   /** Roots whose registration message has been sent (or attempted) to the owner Worker. */
   private readonly sentRoots = new Set<number>()
   /** Every guest image's lane, read by its attachment join. */
@@ -917,6 +921,28 @@ export class ProcessOwnerHost {
     }))
   }
 
+  /** Commit a `signalfd` mask in `ProcessOwner` and resolve once `ProcessOwner` acknowledges it. */
+  setSignalfdMask(ofdId: bigint, mask: bigint): Promise<void> {
+    if (this.faulted) return Promise.reject(this.faulted)
+    if (this.disposed)
+      return Promise.reject(new ProcessError(WASI_EIO, "process owner is disposed"))
+    const id = this.nextControlId++
+    return new Promise<void>((resolve, reject) => {
+      this.pendingSignalfdMasks.set(id, { resolve, reject })
+      try {
+        this.post({ type: OwnerControlType.SIGNALFD_SET_MASK, id, ofdId, mask })
+      } catch (error) {
+        this.pendingSignalfdMasks.delete(id)
+        reject(error)
+      }
+    })
+  }
+
+  /** Delete a finalized `signalfd` OFD mask from `ProcessOwner` (fire-and-forget after final release). */
+  deleteSignalfdMask(ofdId: bigint): void {
+    this.postQuietly({ type: OwnerControlType.SIGNALFD_DELETE_MASK, ofdId })
+  }
+
   /**
    * Record the guest's exit proof independently of the owner's drop. An unproven guest exit keeps
    * the charge until collection even after the owner has dropped the lane.
@@ -1088,6 +1114,7 @@ export class ProcessOwnerHost {
         this.pendingTtyRetains,
         this.pendingHostTty,
         this.pendingBootForceStops,
+        this.pendingSignalfdMasks,
       ],
       error,
     )
@@ -1427,6 +1454,11 @@ export class ProcessOwnerHost {
       this.pendingHostTty.delete(message.id)
       pending?.reject(new ProcessError(ProcessErrno.SRCH, "host tty request was not sent"))
     }
+    if (message.type === OwnerControlType.SIGNALFD_SET_MASK) {
+      const pending = this.pendingSignalfdMasks.get(message.id)
+      this.pendingSignalfdMasks.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "signalfd mask update was not sent"))
+    }
     // An owner that never received its lane never mapped it.
     if (message.type === OwnerControlType.KERNEL) this.releaseKernelLane()
     for (const item of transfer) if (item instanceof MessagePort) item.close()
@@ -1656,6 +1688,13 @@ export class ProcessOwnerHost {
       case OwnerPageType.HOST_TTY_READ_REPLY:
         settleHostTtyReply(this.pendingHostTty, message)
         return
+      case OwnerPageType.SIGNALFD_MASK_ACK: {
+        const pending = this.pendingSignalfdMasks.get(message.id)
+        if (!pending) return
+        this.pendingSignalfdMasks.delete(message.id)
+        pending.resolve()
+        return
+      }
     }
   }
 

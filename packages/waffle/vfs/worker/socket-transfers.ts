@@ -22,6 +22,7 @@ import {
 } from "../../core/rights.js"
 import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
+import { isKernelEventResource } from "../kernel/ofd-resource-kind.js"
 import type { HeldPipeRing } from "../kernel/endpoint-holds.js"
 import {
   allocateDescriptionId,
@@ -104,7 +105,11 @@ function sourceEntry(table: ProcessFdTable, slot: InstalledSocketFd): Held {
     const ring = table.heldRing(ofd)
     if (ring) return { ofd, grant, rights, ring }
   }
-  throw new VfsErrnoError(Errno.ENOTSUP, "Only files and served pipe ends may be transferred")
+  if (isKernelEventResource(res)) return { ofd, grant, rights }
+  throw new VfsErrnoError(
+    Errno.ENOTSUP,
+    "Only files, event descriptors, and served pipe ends may be transferred",
+  )
 }
 
 function readable(file: Held): boolean {

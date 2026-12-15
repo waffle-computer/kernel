@@ -158,6 +158,7 @@ export interface VfsIdentity {
   readonly sections: SharedArrayBuffer
   readonly revocations: readonly SharedArrayBuffer[]
   readonly allocator: SharedArrayBuffer
+  readonly eventNotify?: SharedArrayBuffer
   readonly caller: CallerContext
   readonly machineId?: string
   /** The Worker image's claim word on a bootstrap's own connection; see bootstrap-claim. */
@@ -173,6 +174,8 @@ export interface VfsConnection extends VfsIdentity {
   readonly port: MessagePort
   /** Monotonic attachment generation this connection waits for before publishing on the lane. */
   readonly attachGeneration?: number
+  /** Bounded slot (`0..31`) in `eventNotify` assigned on attach, if known ahead of launch. */
+  readonly eventNotifySlot?: number | undefined
 }
 
 const VFS_OWNER_STATE_SLOTS = 4096
@@ -325,6 +328,7 @@ export function allocateVfsIdentity(options: {
   readonly ownerEpoch: number
   readonly rootRevocation: SharedArrayBuffer
   readonly ownerStates?: SharedArrayBuffer
+  readonly eventNotify?: SharedArrayBuffer
   readonly machineId?: string
   readonly caller?: Partial<CallerContext>
   /** Supplies the lane, slot table and cells, e.g. from the runtime's shared-memory ledger. */
@@ -360,6 +364,7 @@ export function allocateVfsIdentity(options: {
     sections,
     revocations: [options.rootRevocation, ownRevocation],
     allocator: options.allocator,
+    ...(options.eventNotify !== undefined ? { eventNotify: options.eventNotify } : {}),
     caller,
     ...(options.machineId !== undefined ? { machineId: options.machineId } : {}),
   }
@@ -379,6 +384,7 @@ export function createProcessVfsIdentity(
     ownerEpoch: parent.ownerEpoch,
     rootRevocation: parent.revocations[0]!,
     ownerStates: parent.ownerStates,
+    ...(parent.eventNotify !== undefined ? { eventNotify: parent.eventNotify } : {}),
     ...(parent.machineId !== undefined ? { machineId: parent.machineId } : {}),
     caller: parent.caller,
   })
@@ -400,6 +406,7 @@ export function createSpawnedVfsIdentity(
     ownerEpoch: template.ownerEpoch,
     rootRevocation: template.revocations[0]!,
     ownerStates: template.ownerStates,
+    ...(template.eventNotify !== undefined ? { eventNotify: template.eventNotify } : {}),
     ...(template.machineId !== undefined ? { machineId: template.machineId } : {}),
     caller,
     contextKey,
@@ -425,6 +432,7 @@ export function createSiblingVfsIdentity(
     sections: parent.sections,
     revocations: parent.revocations,
     allocator: parent.allocator,
+    ...(parent.eventNotify !== undefined ? { eventNotify: parent.eventNotify } : {}),
     caller: parent.caller,
     ...(parent.machineId !== undefined ? { machineId: parent.machineId } : {}),
     // No image claim word: a word fences one image's own lane, and a thread's stop is not that
@@ -568,6 +576,10 @@ export class VfsRuntimeClient extends VfsWasiFileSystem {
       caller: connection.caller,
       attachGeneration: connection.attachGeneration,
       slotTable: connection.slotTable,
+      ...(connection.eventNotify !== undefined ? { eventNotify: connection.eventNotify } : {}),
+      ...(connection.eventNotifySlot !== undefined
+        ? { eventNotifySlot: connection.eventNotifySlot }
+        : {}),
       ...(park ? { park } : {}),
       bootstrapClaim: connection.bootstrapClaim,
       onRequest: hooks.onRequest,

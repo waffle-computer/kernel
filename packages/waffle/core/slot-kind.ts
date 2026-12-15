@@ -9,9 +9,19 @@ export const SlotKind = objectFreeze({
   SOCKET: 3,
   TTY: 4,
   DEVICE: 5,
+  EVENTFD: 6,
+  TIMERFD: 7,
+  SIGNALFD: 8,
 } as const)
 
 export type SlotKindValue = (typeof SlotKind)[keyof typeof SlotKind]
+
+/** True iff `slotKind` is a kernel-owned event FD served by `waffle-fs`. */
+export function isKernelEventSlotKind(slotKind: number): boolean {
+  return (
+    slotKind === SlotKind.EVENTFD || slotKind === SlotKind.TIMERFD || slotKind === SlotKind.SIGNALFD
+  )
+}
 
 /**
  * The resource kind of a kernel-backed endpoint a spawn or exec carries by its kernel slot, such

@@ -81,6 +81,11 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("timer_delete", &[I32]),
     import("clock_nanosleep", &[I32, I32, I32, I32]),
     import("reboot", &[I32]),
+    import("eventfd", &[I32, I32]),
+    import("timerfd_create", &[I32, I32]),
+    import("timerfd_settime", &[I32, I32, I32, I32]),
+    import("timerfd_gettime", &[I32, I32]),
+    import("signalfd", &[I32, I32, I32]),
 ];
 
 /// The signature of the `runtime_proc` import `name`, if a guest may import it.
