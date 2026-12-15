@@ -10,6 +10,7 @@ import {
 } from "./program-derivation.ts"
 import { verifyCommandTables } from "./program-optimize.ts"
 import type { ProgramFunctionLayout } from "./program-symbols.ts"
+import { WAFFLIFY_MODULE } from "./program-fork-verifier.ts"
 import { wasmFunctionImports } from "./wasm-function-imports.ts"
 
 type InterruptRewriteProfile = PreparedReceipt["profile"]
@@ -140,7 +141,7 @@ function preparationValidation(preparingRuntime: () => PreparationRuntime) {
   function assertInstrumentation(bytes: Uint8Array, profile: InterruptRewriteProfile): void {
     const { format } = preparingRuntime()
     const imported = new Set(
-      wasmFunctionImports(bytes, format)
+      wasmFunctionImports(bytes, format, WAFFLIFY_MODULE)
         .filter((entry) => entry.module === format.WasmImportModule.RuntimeProc)
         .map((entry) => entry.name),
     )

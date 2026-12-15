@@ -94,11 +94,16 @@ function skipDescriptor(cursor: Cursor, kind: number, format: WasmFormat): void 
   }
 }
 
-function importSection(section: Cursor, format: WasmFormat): readonly WasmFunctionImport[] {
+function importSection(
+  section: Cursor,
+  format: WasmFormat,
+  forbiddenModule?: string,
+): readonly WasmFunctionImport[] {
   const imports: WasmFunctionImport[] = []
   for (let remaining = section.leb(); remaining > 0; remaining--) {
     const module = section.text()
     const name = section.text()
+    assert.notEqual(module, forbiddenModule, `Unexpected import ${module}.${name}`)
     const kind = section.byte()
     if (kind === format.WasmImportKind.Function) imports.push({ module, name })
     skipDescriptor(section, kind, format)
@@ -111,12 +116,13 @@ function importSection(section: Cursor, format: WasmFormat): readonly WasmFuncti
 export function wasmFunctionImports(
   bytes: Uint8Array,
   format: WasmFormat,
+  forbiddenModule?: string,
 ): readonly WasmFunctionImport[] {
   const module = new Cursor(bytes, WASM_PREAMBLE_BYTES)
   while (!module.done) {
     const id = module.byte()
     const body = new Cursor(module.take(module.leb()))
-    if (id === format.WasmSection.Import) return importSection(body, format)
+    if (id === format.WasmSection.Import) return importSection(body, format, forbiddenModule)
   }
   return []
 }

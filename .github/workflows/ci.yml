@@ -241,7 +241,7 @@ jobs:
               - "packages/waffle/{package.json,Cargo.toml,Cargo.lock,rust-toolchain.toml}"
               - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,network,proc,programs,runtime,vfs}/**"
               - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts}"
-              - "packages/waffle/tests/threads-guest-module.ts"
+              - "packages/waffle/tests/{continuation-fork-probes,fixtures/preview1-runtime,threads-guest-module}.ts"
               - "packages/waffle/tooling/{build-network,ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/{network-translator,program}/**"
               - "tools/ci-*.ts"

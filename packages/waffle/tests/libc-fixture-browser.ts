@@ -1,3 +1,4 @@
+import { onlineCpuCount } from "../core/control/thread-limits.js"
 import { createRuntime } from "../runtime.js"
 import type { ProcessExit } from "../proc/types.js"
 
@@ -88,7 +89,7 @@ export async function runLibcFixture(
     recordPhase(name, "run")
     const result = await runtime.run(path, Array.from(args), {
       deadlineMs: 60_000,
-      env: { WAFFLE_TEST_CPUS: String(navigator.hardwareConcurrency) },
+      env: { WAFFLE_TEST_CPUS: String(onlineCpuCount()) },
     })
     return {
       stdout: decoder.decode(result.stdout.bytes),

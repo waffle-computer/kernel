@@ -12,8 +12,9 @@ import {
   WASI_THREADS_TARGET,
   stripWasmNames,
   wasiTarget,
-  wasiSjljCompileFlags,
-  wasiSjljLinkFlags,
+  type WasiTarget,
+  ForkProfileMode,
+  wasiBuildConfiguration,
 } from "../../../tools/program-build-tools.ts"
 import { InterruptProfile } from "../core/interrupt-profile.ts"
 import { ContinuationAbi } from "../interrupt/continuation-abi.ts"
@@ -60,27 +61,11 @@ export async function buildContinuationFixtures(
     ]),
   )
   await buildThreaded(ctx, threadsSysroot, flags)
-  const clang = [join(ctx.sdk, "bin/clang"), `--target=${wasiTarget}`, `--sysroot=${sysroot}`]
+  const config = continuationBuild(ctx.repo, sysroot, wasiTarget)
+  const clang = [config.linker, `--target=${config.target}`, `--sysroot=${sysroot}`]
   const object = join(ctx.root, "continuation-fork.o")
-  await ctx.run(
-    clang.concat(flags, "-D_WAFFLE_CONTINUATION_FORK", wasiSjljCompileFlags, [
-      "-c",
-      source,
-      "-o",
-      object,
-    ]),
-  )
-  const library = join(sysroot, "lib", wasiTarget)
-  const link = clang.concat(
-    [
-      object,
-      join(library, "waffle-process.o"),
-      join(library, "waffle-locks.o"),
-      join(library, "waffle-sockets.o"),
-      join(library, "waffle-continuation-fork.o"),
-    ],
-    wasiSjljLinkFlags,
-  )
+  await ctx.run(clang.concat(flags, config.cFlags, ["-c", source, "-o", object]))
+  const link = clang.concat(object, config.cLinkFlags)
   await ctx.run(
     link.concat([
       `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`,
@@ -98,6 +83,13 @@ export async function buildContinuationFixtures(
   )
 }
 
+function continuationBuild(waffle: string, sysroot: string, target: WasiTarget) {
+  return wasiBuildConfiguration(
+    { root: join(waffle, "../.."), waffle, sysroot, target },
+    { forkProfile: ForkProfileMode.Continuation, sockets: true, locks: true },
+  )
+}
+
 async function buildThreaded(
   ctx: Pick<ForkToolRunner, "run" | "sdk" | "repo" | "root">,
   sysroot: string,
@@ -112,33 +104,19 @@ async function buildThreaded(
       join(ctx.root, threadedNative),
     ]),
   )
-  const library = join(sysroot, "lib", WASI_THREADS_TARGET)
+  const config = continuationBuild(ctx.repo, sysroot, WASI_THREADS_TARGET)
   const linked = join(ctx.root, "threaded-linked.wasm")
-  const target = [
-    join(ctx.sdk, "bin/clang"),
-    "--target=" + WASI_THREADS_TARGET,
-    "--sysroot=" + sysroot,
-    "-pthread",
-  ]
   await ctx.run(
-    target.concat(
+    [config.linker, `--target=${config.target}`, `--sysroot=${sysroot}`].concat(
       flags,
       programCOptimizationFlags,
-      wasiSjljCompileFlags,
-      [
-        "-D_WAFFLE_CONTINUATION_FORK",
-        source,
-        join(library, "waffle-continuation-fork.o"),
-        join(library, "waffle-process.o"),
-        join(library, "waffle-locks.o"),
-        join(library, "waffle-sockets.o"),
-        "-Wl,--import-memory,--shared-memory,--export=__wasi_thread_spawn,--export=wasi_thread_start",
-        "-Wl,--max-memory=" + PROGRAM_MAX_MEMORY_BYTES,
-        "--no-wasm-opt",
-        "-o",
-        linked,
-      ],
-      wasiSjljLinkFlags,
+      config.cFlags,
+      source,
+      config.cLinkFlags,
+      "-Wl,--import-memory,--shared-memory",
+      "-Wl,--max-memory=" + PROGRAM_MAX_MEMORY_BYTES,
+      "-o",
+      linked,
     ),
   )
   const executable = programOptimizerPath(join(ctx.repo, "../.."), process.env, {

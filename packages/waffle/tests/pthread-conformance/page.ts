@@ -1,3 +1,4 @@
+import { ChargeState } from "../../memory/shared-guest.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { createThreadRuntime } from "../threads-runtime-host.js"
 import { deadline } from "../threads-runtime-regression-controls.js"
@@ -43,5 +44,9 @@ export async function execute(inputs: Input[], local?: Sources) {
     return { reports, errors }
   } finally {
     await deadline(runtime.dispose(), "pthread disposal hung")
+    if (
+      runtime.sharedMemory.snapshot().sharedGuests.some(({ phase }) => phase === ChargeState.Debt)
+    )
+      errors.push("pthread disposal left shared guest debt")
   }
 }

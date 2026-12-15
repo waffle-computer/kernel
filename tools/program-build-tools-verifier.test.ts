@@ -4,7 +4,7 @@ import { writeFixtureSdk } from "./wasi-sjlj-flags-fixture.ts"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
-import { verifyStandaloneWasiModule, verifyWasiGuest } from "./program-build-tools.ts"
+import { stageProgram, verifyStandaloneWasiModule, verifyWasiGuest } from "./program-build-tools.ts"
 
 const integer = (value: number): number[] => {
   const bytes: number[] = []
@@ -4389,5 +4389,50 @@ test("Layer 3 fork profile binary verifier validates real Wasm control flow, fra
       }),
       "required",
     )
+  })
+})
+
+test("continuation verification requires all three raw functions and excludes snapshot imports", () => {
+  fixture((path, sdk) => {
+    const suspend = text("wafflify").concat(text("suspend"))
+    const host = ["fork_reserve", "fork_resume"]
+    function guest(forkImports: string[], intrinsic = [0, 0]) {
+      const bytes = forkBinaryModule({
+        forkImports,
+        extraRawImports: intrinsic.length ? [suspend.concat(intrinsic)] : [],
+        includeTag: false,
+        definedTypes: [0],
+        bodies: [wasmFunctionBody([], [])],
+      })
+      assert.ok(WebAssembly.validate(bytes))
+      writeFileSync(path, bytes)
+    }
+    const verify = () => verifyWasiGuest(path, { sdk, forkProfile: "continuation" })
+    const none = () => verifyWasiGuest(path, { sdk, forkProfile: "none" })
+    guest(host)
+    verify()
+    assert.throws(none, /wafflify\.suspend/)
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, forkProfile: "required" }),
+      /wafflify\.suspend/,
+    )
+    assert.throws(
+      () => stageProgram(path, path + ".out", { sdk, forkProfile: "continuation" }),
+      /requires Wafflify preparation/,
+    )
+    guest(host, [])
+    assert.throws(verify, /wafflify\.suspend/)
+    guest(host, [3, 0x7f, 0])
+    assert.throws(verify, /function import wafflify\.suspend/)
+    for (const missing of host) {
+      guest(host.filter((name) => name !== missing))
+      assert.throws(verify, new RegExp(missing))
+      guest([missing], [])
+      assert.throws(none, new RegExp(missing))
+    }
+    for (const name of ["fork_begin", "fork_restore", "fork_exit"]) {
+      guest(host.concat(name))
+      assert.throws(verify, new RegExp(name))
+    }
   })
 })

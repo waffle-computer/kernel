@@ -48,7 +48,11 @@ import {
   type ProcessProgram,
 } from "./program-preparation.ts"
 import { verifyRouteType } from "./program-fork-wasm.ts"
-import { verifyForkProfile, type ForkProfileVerification } from "./program-fork-verifier.ts"
+import {
+  ForkProfileMode,
+  verifyForkProfile,
+  type ForkProfileVerification,
+} from "./program-fork-verifier.ts"
 import {
   resolveWasiSdk,
   DEFAULT_WASI_TARGET,
@@ -108,7 +112,7 @@ const helper = fileURLToPath(import.meta.url)
 /** The target Waffle programs build for unless a recipe names the threads sysroot. */
 export const rustProcessLink = "--config=" + resolve(import.meta.dirname, "waffle-process.cfg")
 export const wasiTarget = DEFAULT_WASI_TARGET
-export { WASI_THREADS_TARGET }
+export { ForkProfileMode, WASI_THREADS_TARGET }
 
 /** Default program limit. A threaded recipe can require a lower maximum. */
 export const PROGRAM_MAX_MEMORY_BYTES = 268_435_456
@@ -135,8 +139,8 @@ export interface WasiBuildRecipe {
 export interface WasiBuildOptions {
   /** Link the shared Preview 1 process and filesystem profile (`waffle-process.o`). */
   readonly profile?: boolean
-  /** Opt into Waffle's Phase 1 C fork-to-exec profile (`-D_WAFFLE_FORK_PROFILE`, `waffle-process.o`, `waffle-fork.o`). */
-  readonly forkProfile?: boolean
+  /** Use true for unthreaded Phase 1 fork-to-exec, or continuation for a prepared command. */
+  readonly forkProfile?: boolean | typeof ForkProfileMode.Continuation
   /** Link Waffle's opt-in POSIX sockets object (`waffle-sockets.o`) over `runtime_net`. */
   readonly sockets?: boolean
   readonly locks?: boolean
@@ -192,12 +196,13 @@ export interface WasiGuestVerification {
    */
   readonly runtimeNet?: RuntimeNetVerification
   /**
-   * Layer 3 verification for Waffle's opt-in C fork-to-exec profile:
+   * Check the linked guest before preparation:
    * - `"required"`: module imports `runtime_proc.fork_{begin,restore,exit}`, uses standard
    *   exnref exception handling (tag present, zero legacy EH opcodes), keeps `__stack_pointer`
    *   as the sole mutable global with no passive data segments or table mutations, and its
    *   landing path reads nothing from a frame allocated after the snapshot.
-   * - `"none"`: module imports none of `runtime_proc.fork_{begin,restore,exit}`.
+   * - `"continuation"`: require the suspend, reserve and resume functions without Phase 1 imports.
+   * - `"none"`: reject imports from either fork profile.
    */
   readonly forkProfile?: ForkProfileVerification
 }
@@ -242,7 +247,12 @@ function commandFlags(
   const threaded = target === WASI_THREADS_TARGET
   const cFlags = Array.from<string>(wasiSjljCompileFlags)
   if (threaded) cFlags.push(PTHREAD)
-  if (options.forkProfile) cFlags.push("-D_WAFFLE_FORK_PROFILE")
+  if (options.forkProfile === true) {
+    assert.ok(!threaded, "Phase 1 fork is unsupported on the threads target")
+    cFlags.push("-D_WAFFLE_FORK_PROFILE")
+  }
+  if (options.forkProfile === ForkProfileMode.Continuation)
+    cFlags.push("-D_WAFFLE_CONTINUATION_FORK")
   // Keep the name section until verification. Clang otherwise runs wasm-opt from PATH.
   const cLinkFlags = objects.concat(wasiSjljLinkFlags, "--no-wasm-opt")
   // Section GC can discard the spawn import even when the archive member was extracted.
@@ -290,7 +300,11 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
   const directory = dirname(sysroot)
   const linker = resolve(sdk, "bin/clang")
   const processObject = resolve(sysroot, "lib", target, "waffle-process.o")
-  const forkObject = resolve(sysroot, "lib", target, "waffle-fork.o")
+  const forkLibrary =
+    options.forkProfile === ForkProfileMode.Continuation
+      ? "waffle-continuation-fork.o"
+      : "waffle-fork.o"
+  const forkObject = resolve(sysroot, "lib", target, forkLibrary)
   const socketsObject = resolve(sysroot, "lib", target, "waffle-sockets.o")
   const locksObject = resolve(sysroot, "lib", target, "waffle-locks.o")
   const objects = (options.profile || options.forkProfile ? [processObject] : [])
@@ -858,6 +872,8 @@ export function stageProgram(
   producerReceipt?: string,
   options: StageProgramOptions = {},
 ) {
+  const continuation = verification.forkProfile === ForkProfileMode.Continuation
+  if (continuation) assert.ok(options.prepare, "Continuation fork requires Wafflify preparation")
   const destinations = typeof destination === "string" ? [destination] : destination
   for (const path of destinations) assertSeparateSource(realpathSync(source), resolve(path))
   const first = destinations[0]
@@ -871,7 +887,9 @@ export function stageProgram(
         source,
         destination: candidate,
         producerReceipt,
-        ...(verification.profile === VerificationMode.Shared ? { verifyInput: verify } : {}),
+        ...(continuation || verification.profile === VerificationMode.Shared
+          ? { verifyInput: verify }
+          : {}),
         verify,
       },
       { executable: options.optimizerExecutable },
@@ -902,13 +920,23 @@ export function stageProgram(
       output,
       ...symbolsReceipt(optimization.output, symbols),
     }
-    validateProgramDerivation(
-      receipt,
-      bytes,
-      producerReceipt === undefined ? undefined : readFileSync(producerReceipt),
-      symbols,
-      options.prepare,
-    )
+    const producer = producerReceipt === undefined ? undefined : readFileSync(producerReceipt)
+    if (continuation) {
+      // A caller-supplied preparation step cannot attest its own continuation support.
+      const validated = validatePreparedProgram(receipt, bytes, producer, symbols)
+      assert.equal(
+        validated.receipt.fork,
+        ForkProfileMode.Continuation,
+        "Expected continuation fork receipt",
+      )
+      if (verification.target === WASI_THREADS_TARGET)
+        assert.equal(
+          validated.receipt.profile,
+          preparingRuntime().profiles.InterruptProfile.Supervised,
+        )
+    } else {
+      validateProgramDerivation(receipt, bytes, producer, symbols, options.prepare)
+    }
     const outputs = {
       ...compressedProgramOutputs(bytes),
       symbols,
@@ -1493,7 +1521,7 @@ export function verifyWasiGuest(path: string, options: WasiGuestVerification = {
   const runtimeProc = options.runtimeProc ?? (commandAbort ? VerificationMode.Signals : undefined)
   verifyRuntimeProc(path, module, names, runtimeProc)
   verifyRuntimeNet(path, module, options.runtimeNet)
-  verifyForkProfile(path, bytes, module, options.forkProfile)
+  verifyForkProfile(path, bytes, imports, options.forkProfile)
   process.stdout.write(
     `Verified ${hasScanner ? "patched preopen scanner" : "no retained libc filesystem code"} and ${memory}: ${path}\n`,
   )
