@@ -159,10 +159,10 @@ test("sock_accept takes the listener and its rights from the same binding", () =
 
 test("reopening a descriptor name keeps the file selected by the first stat", () => {
   withFiles((b, fd, replace) => {
-    const path = `/dev/fd/${fd}`
+    const path = `dev/fd/${fd}`
     new Uint8Array(b.memory.buffer, PATH).set(encoder.encode(path))
     b.fs.writeFile("/invalidate", contents)
-    afterReply(b, VfsOpcode.FSTAT, replace)
+    afterReply(b, VfsOpcode.FSTAT, replace, fd)
     expect(
       b.call(
         "path_open",
@@ -252,12 +252,12 @@ test("a cooperative search keeps the nested parent when the guest root closes", 
 })
 
 /** Interleave a sibling operation immediately after a successful reply, still inside the call. */
-function afterReply(b: KernelLane, opcode: number, action: () => void): void {
+function afterReply(b: KernelLane, opcode: number, action: () => void, fd?: number): void {
   const client = b.fs.client
   const invoke = client.invokeSync.bind(client)
   client.invokeSync = (op, ...args) => {
     const reply = invoke(op, ...args)
-    if (op === opcode && reply.errno === 0) {
+    if (op === opcode && reply.errno === 0 && (fd === undefined || args[1] === BigInt(fd))) {
       client.invokeSync = invoke
       action()
     }

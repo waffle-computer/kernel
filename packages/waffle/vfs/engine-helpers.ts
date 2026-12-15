@@ -1,3 +1,4 @@
+import { authorizeMutation } from "./mutation-authority.js"
 import {
   encodeBytePath,
   isDot,
@@ -338,6 +339,7 @@ async function createSpecialInodeInParent(
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const attrs = computeCreationAttributes(caller, parent, requestedMode, kind)
   try {
+    authorizeMutation(caller)
     const applied = await mount.driver.apply(caller, {
       kind: MutationKind.CREATE,
       parent: parent.ino,
@@ -442,6 +444,7 @@ async function createFileInMissingParent(params: {
     params.options.mode ?? 0o666,
     "file",
   )
+  authorizeMutation(params.caller)
   const applied = await params.driver.apply(params.caller, {
     kind: MutationKind.CREATE,
     parent: params.parent.ino,
@@ -499,6 +502,7 @@ export async function createIntermediateDirectory(params: {
 }): Promise<{ readonly inode: InodeRecord; readonly entryVersion: string }> {
   assertDirectoryCreatable(params.caller, params.parent, params.name, params.flags)
   const attrs = computeCreationAttributes(params.caller, params.parent, params.mode, "directory")
+  authorizeMutation(params.caller)
   const applied = await params.driver.apply(params.caller, {
     kind: MutationKind.CREATE,
     parent: params.parent.ino,

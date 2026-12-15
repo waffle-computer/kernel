@@ -19,7 +19,7 @@ env:
   GITHUB_TOKEN: ${{ github.token }}
   BUN_VERSION: "1.4.4"
   NODE_VERSION: "26.14.0"
-  WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+  WASI_SDK_SHA256: 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
 
 jobs:
   classify:
@@ -1222,14 +1222,14 @@ jobs:
       - uses: actions/cache@v4
         id: sdk
         with:
-          path: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
-          key: ${{ runner.os }}-wasi-sdk-34-${{ env.WASI_SDK_SHA256 }}
-      - name: Install pinned wasi-sdk 34
+          path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}
+      - name: Install pinned wasi-sdk 35
         if: steps.sdk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
+          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
           printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
           tar -xzf wasi-sdk.tar.gz
           rm wasi-sdk.tar.gz
@@ -1251,11 +1251,11 @@ jobs:
       - uses: ./.github/actions/wafflify-cli
       - name: Test program optimizer, staging, derivation, wafflify and WASI command harness
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: bun run test:program-sdk
       - name: Build and run a C command with the installed program SDK
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
       - name: Run SHA-256-pinned live program release smoke
         run: bun run smoke:programs
@@ -1310,14 +1310,14 @@ jobs:
         id: sdk
         if: needs.artifacts.outputs.browser == 'true'
         with:
-          path: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
-          key: ${{ runner.os }}-wasi-sdk-34-${{ env.WASI_SDK_SHA256 }}
-      - name: Install pinned wasi-sdk 34
+          path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}
+      - name: Install pinned wasi-sdk 35
         if: needs.artifacts.outputs.browser == 'true' && steps.sdk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
+          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
           printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
           tar -xzf wasi-sdk.tar.gz
           rm wasi-sdk.tar.gz
@@ -1346,18 +1346,18 @@ jobs:
         if: needs.artifacts.outputs.browser == 'true'
         with:
           path: ${{ runner.temp }}/memory-group-fixture
-          key: ${{ runner.os }}-memory-group-fixture-sdk34-b761e3a0-${{ hashFiles('packages/waffle/tests/fixtures/memory-group-member.c', 'packages/waffle/scripts/build-memory-group-fixture.ts') }}
+          key: ${{ runner.os }}-memory-group-fixture-sdk35-92848e3c-${{ hashFiles('packages/waffle/tests/fixtures/memory-group-member.c', 'packages/waffle/scripts/build-memory-group-fixture.ts') }}
       - uses: actions/cache/restore@v4
         id: gpu-fixture
         if: needs.artifacts.outputs.browser == 'true'
         with:
           path: ${{ runner.temp }}/gpu-fixture
-          key: ${{ runner.os }}-gpu-fixture-sdk34-b761e3a0-${{ hashFiles('packages/waffle/tests/fixtures/gpu/triangle.c', 'packages/waffle/tests/fixtures/gpu/scene.c', 'packages/waffle/tests/fixtures/gpu/async.c', 'packages/waffle/tests/fixtures/gpu/async_encode.h', 'packages/waffle/tests/fixtures/gpu/async-expected.json', 'packages/waffle/tests/fixtures/gpu/scene_encode.h', 'packages/waffle/tests/fixtures/gpu/gpu_fixture.h', 'packages/waffle/tests/fixtures/gpu/gpu_encode.h', 'packages/waffle/tests/fixtures/gpu/waffle_gpu_stream.h', 'packages/waffle/tests/fixtures/gpu/expected.json', 'packages/waffle/tests/fixtures/gpu/enums.json', 'packages/waffle/browser/gpu/upstream/LICENSE', 'packages/waffle/browser/gpu/upstream/webgpu.yml', 'packages/waffle/browser/gpu/upstream/webgpu.h', 'packages/waffle/browser/gpu/stream.json', 'packages/waffle/browser/gpu/generated/tables.ts', 'packages/waffle/tooling/gpu-stream*.ts', 'packages/waffle/tooling/build-gpu-fixture.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/browser/gpu/metadata.ts', 'packages/waffle/browser/gpu/codec.ts', 'packages/waffle/browser/gpu/wire-names.ts', 'packages/waffle/tests/fixtures/gpu/scene-expected.json', 'packages/waffle/tests/fixtures/gpu/compute-expected.json', 'packages/waffle/tests/fixtures/gpu/bundle-query-expected.json', 'packages/waffle/tests/fixtures/gpu/copy-draw-expected.json', 'packages/waffle/tests/fixtures/gpu/label-expected.json', 'packages/waffle/browser/display/generated/graphics-layout.ts') }}
+          key: ${{ runner.os }}-gpu-fixture-sdk35-92848e3c-${{ hashFiles('packages/waffle/tests/fixtures/gpu/triangle.c', 'packages/waffle/tests/fixtures/gpu/scene.c', 'packages/waffle/tests/fixtures/gpu/async.c', 'packages/waffle/tests/fixtures/gpu/async_encode.h', 'packages/waffle/tests/fixtures/gpu/async-expected.json', 'packages/waffle/tests/fixtures/gpu/scene_encode.h', 'packages/waffle/tests/fixtures/gpu/gpu_fixture.h', 'packages/waffle/tests/fixtures/gpu/gpu_encode.h', 'packages/waffle/tests/fixtures/gpu/waffle_gpu_stream.h', 'packages/waffle/tests/fixtures/gpu/expected.json', 'packages/waffle/tests/fixtures/gpu/enums.json', 'packages/waffle/browser/gpu/upstream/LICENSE', 'packages/waffle/browser/gpu/upstream/webgpu.yml', 'packages/waffle/browser/gpu/upstream/webgpu.h', 'packages/waffle/browser/gpu/stream.json', 'packages/waffle/browser/gpu/generated/tables.ts', 'packages/waffle/tooling/gpu-stream*.ts', 'packages/waffle/tooling/build-gpu-fixture.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/browser/gpu/metadata.ts', 'packages/waffle/browser/gpu/codec.ts', 'packages/waffle/browser/gpu/wire-names.ts', 'packages/waffle/tests/fixtures/gpu/scene-expected.json', 'packages/waffle/tests/fixtures/gpu/compute-expected.json', 'packages/waffle/tests/fixtures/gpu/bundle-query-expected.json', 'packages/waffle/tests/fixtures/gpu/copy-draw-expected.json', 'packages/waffle/tests/fixtures/gpu/label-expected.json', 'packages/waffle/browser/display/generated/graphics-layout.ts') }}
       - name: Build the memory group fixture on cache miss
         if: needs.artifacts.outputs.browser == 'true' && steps.group-fixture.outputs.cache-hit != 'true'
         run: bun packages/waffle/scripts/build-memory-group-fixture.ts "$RUNNER_TEMP/memory-group-fixture"
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
       - name: Verify the memory group fixture
         if: needs.artifacts.outputs.browser == 'true'
         run: bun packages/waffle/scripts/build-memory-group-fixture.ts --verify "$RUNNER_TEMP/memory-group-fixture"
@@ -1365,7 +1365,7 @@ jobs:
         if: needs.artifacts.outputs.browser == 'true' && steps.gpu-fixture.outputs.cache-hit != 'true'
         run: bun packages/waffle/tooling/build-gpu-fixture.ts "$RUNNER_TEMP/gpu-fixture"
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
       - name: Verify the compiled GPU guest
         if: needs.artifacts.outputs.browser == 'true'
         run: bun packages/waffle/tooling/build-gpu-fixture.ts --verify "$RUNNER_TEMP/gpu-fixture"
@@ -1379,7 +1379,7 @@ jobs:
         if: needs.artifacts.outputs.browser == 'true' && steps.rust-sysroot-fixtures.outputs.cache-hit != 'true'
         run: bun packages/waffle/scripts/build-rust-sysroot-fixtures.ts "$RUNNER_TEMP/rust-sysroot-fixtures" >/dev/null
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
       - name: Verify the Rust sysroot fixtures
         if: needs.artifacts.outputs.browser == 'true'
         run: bun packages/waffle/scripts/build-rust-sysroot-fixtures.ts "$RUNNER_TEMP/rust-sysroot-fixtures" --verify
@@ -1401,7 +1401,7 @@ jobs:
       - name: Run the C pthread fixture in Chromium
         if: needs.artifacts.outputs.browser == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
         run: |
           c_thread_root=$(mktemp -d "$RUNNER_TEMP/c-threads.XXXXXX")
@@ -1485,14 +1485,14 @@ jobs:
         id: sdk
         if: needs.artifacts.outputs.need_browser_wasi_sdk == 'true'
         with:
-          path: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
-          key: ${{ runner.os }}-wasi-sdk-34-${{ env.WASI_SDK_SHA256 }}
-      - name: Install pinned wasi-sdk 34
+          path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}
+      - name: Install pinned wasi-sdk 35
         if: needs.artifacts.outputs.need_browser_wasi_sdk == 'true' && steps.sdk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
+          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
           printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
           tar -xzf wasi-sdk.tar.gz
           rm wasi-sdk.tar.gz
@@ -1544,28 +1544,28 @@ jobs:
         if: needs.artifacts.outputs.libc_or_browser == 'true'
         with:
           path: ${{ runner.temp }}/memory-group-fixture
-          key: ${{ runner.os }}-memory-group-fixture-sdk34-b761e3a0-${{ hashFiles('packages/waffle/tests/fixtures/memory-group-member.c', 'packages/waffle/scripts/build-memory-group-fixture.ts') }}
+          key: ${{ runner.os }}-memory-group-fixture-sdk35-92848e3c-${{ hashFiles('packages/waffle/tests/fixtures/memory-group-member.c', 'packages/waffle/scripts/build-memory-group-fixture.ts') }}
       - uses: actions/cache@v4
         id: gpu-fixture
         if: needs.artifacts.outputs.libc_or_browser == 'true'
         with:
           path: ${{ runner.temp }}/gpu-fixture
-          key: ${{ runner.os }}-gpu-fixture-sdk34-b761e3a0-${{ hashFiles('packages/waffle/tests/fixtures/gpu/triangle.c', 'packages/waffle/tests/fixtures/gpu/scene.c', 'packages/waffle/tests/fixtures/gpu/async.c', 'packages/waffle/tests/fixtures/gpu/async_encode.h', 'packages/waffle/tests/fixtures/gpu/async-expected.json', 'packages/waffle/tests/fixtures/gpu/scene_encode.h', 'packages/waffle/tests/fixtures/gpu/gpu_fixture.h', 'packages/waffle/tests/fixtures/gpu/gpu_encode.h', 'packages/waffle/tests/fixtures/gpu/waffle_gpu_stream.h', 'packages/waffle/tests/fixtures/gpu/expected.json', 'packages/waffle/tests/fixtures/gpu/enums.json', 'packages/waffle/browser/gpu/upstream/LICENSE', 'packages/waffle/browser/gpu/upstream/webgpu.yml', 'packages/waffle/browser/gpu/upstream/webgpu.h', 'packages/waffle/browser/gpu/stream.json', 'packages/waffle/browser/gpu/generated/tables.ts', 'packages/waffle/tooling/gpu-stream*.ts', 'packages/waffle/tooling/build-gpu-fixture.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/browser/gpu/metadata.ts', 'packages/waffle/browser/gpu/codec.ts', 'packages/waffle/browser/gpu/wire-names.ts', 'packages/waffle/tests/fixtures/gpu/scene-expected.json', 'packages/waffle/tests/fixtures/gpu/compute-expected.json', 'packages/waffle/tests/fixtures/gpu/bundle-query-expected.json', 'packages/waffle/tests/fixtures/gpu/copy-draw-expected.json', 'packages/waffle/tests/fixtures/gpu/label-expected.json', 'packages/waffle/browser/display/generated/graphics-layout.ts') }}
+          key: ${{ runner.os }}-gpu-fixture-sdk35-92848e3c-${{ hashFiles('packages/waffle/tests/fixtures/gpu/triangle.c', 'packages/waffle/tests/fixtures/gpu/scene.c', 'packages/waffle/tests/fixtures/gpu/async.c', 'packages/waffle/tests/fixtures/gpu/async_encode.h', 'packages/waffle/tests/fixtures/gpu/async-expected.json', 'packages/waffle/tests/fixtures/gpu/scene_encode.h', 'packages/waffle/tests/fixtures/gpu/gpu_fixture.h', 'packages/waffle/tests/fixtures/gpu/gpu_encode.h', 'packages/waffle/tests/fixtures/gpu/waffle_gpu_stream.h', 'packages/waffle/tests/fixtures/gpu/expected.json', 'packages/waffle/tests/fixtures/gpu/enums.json', 'packages/waffle/browser/gpu/upstream/LICENSE', 'packages/waffle/browser/gpu/upstream/webgpu.yml', 'packages/waffle/browser/gpu/upstream/webgpu.h', 'packages/waffle/browser/gpu/stream.json', 'packages/waffle/browser/gpu/generated/tables.ts', 'packages/waffle/tooling/gpu-stream*.ts', 'packages/waffle/tooling/build-gpu-fixture.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/browser/gpu/metadata.ts', 'packages/waffle/browser/gpu/codec.ts', 'packages/waffle/browser/gpu/wire-names.ts', 'packages/waffle/tests/fixtures/gpu/scene-expected.json', 'packages/waffle/tests/fixtures/gpu/compute-expected.json', 'packages/waffle/tests/fixtures/gpu/bundle-query-expected.json', 'packages/waffle/tests/fixtures/gpu/copy-draw-expected.json', 'packages/waffle/tests/fixtures/gpu/label-expected.json', 'packages/waffle/browser/display/generated/graphics-layout.ts') }}
       - uses: actions/cache@v4
         id: fixtures
         if: needs.artifacts.outputs.libc == 'true'
         with:
           path: ${{ runner.temp }}/libc-fixtures
-          key: ${{ runner.os }}-libc-sdk34-bun${{ env.BUN_VERSION }}-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/program-fork-verifier.ts', 'tools/program-fork-wasm.ts', 'packages/waffle/memory/wasm-format.ts', 'tools/program-optimize.ts', 'tools/linked-artifacts.ts', 'tools/linked-imports.ts', 'packages/waffle/tooling/vfs-guest.ts', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/tooling/test-wasi-libc.ts', 'packages/waffle/tooling/libc/socket-fixtures.ts', 'packages/waffle/tooling/libc/fixtures.ts', 'packages/waffle/tooling/libc/threads.ts', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'packages/waffle/cmake/**', 'packages/waffle/tests/fixtures/wasm-start-section.ts', 'packages/waffle/tests/signal-libc-runtime.ts', 'packages/waffle/tests/signal-libc-tooling.ts', 'packages/waffle/tests/fork-libc-tooling.ts', 'packages/waffle/tests/continuation-fork-tooling.ts', '.github/actions/program-optimizer/action.yml', 'packages/waffle/tests/fixtures/**/*.c', 'packages/waffle/tests/fixtures/**/*.h', 'packages/waffle/tests/fixtures/**/*.rs') }}
+          key: ${{ runner.os }}-libc-sdk35-bun${{ env.BUN_VERSION }}-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/program-fork-verifier.ts', 'tools/program-fork-wasm.ts', 'packages/waffle/memory/wasm-format.ts', 'tools/program-optimize.ts', 'tools/linked-artifacts.ts', 'tools/linked-imports.ts', 'packages/waffle/tooling/vfs-guest.ts', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/tooling/test-wasi-libc.ts', 'packages/waffle/tooling/libc/socket-fixtures.ts', 'packages/waffle/tooling/libc/fixtures.ts', 'packages/waffle/tooling/libc/threads.ts', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'packages/waffle/cmake/**', 'packages/waffle/tests/fixtures/wasm-start-section.ts', 'packages/waffle/tests/signal-libc-runtime.ts', 'packages/waffle/tests/signal-libc-tooling.ts', 'packages/waffle/tests/fork-libc-tooling.ts', 'packages/waffle/tests/continuation-fork-tooling.ts', '.github/actions/program-optimizer/action.yml', 'packages/waffle/tests/fixtures/**/*.c', 'packages/waffle/tests/fixtures/**/*.h', 'packages/waffle/tests/fixtures/**/*.rs') }}
       - uses: actions/cache@v4
         if: needs.artifacts.outputs.libc == 'true' && steps.fixtures.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/libc-sysroot
-          key: ${{ runner.os }}-libc-sysroot-receipted-v1-sdk34-${{ hashFiles('tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'packages/waffle/cmake/**') }}
+          key: ${{ runner.os }}-libc-sysroot-receipted-v1-sdk35-${{ hashFiles('tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'packages/waffle/cmake/**') }}
       - name: Test the wasm32 source sentinel with the pinned SDK
         if: needs.artifacts.outputs.libc_or_browser == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: |
           bun test packages/waffle/tests/gpu-async-stream.test.ts --test-name-pattern '^wasm32 C whole-map sentinel normalizes before widening against pinned header$' --reporter=junit --reporter-outfile "$RUNNER_TEMP/gpu-source-tests.xml"
           python3 - "$RUNNER_TEMP/gpu-source-tests.xml" <<'PYTHON'
@@ -1581,7 +1581,7 @@ jobs:
         if: needs.artifacts.outputs.libc_or_browser == 'true' && steps.group-fixture.outputs.cache-hit != 'true'
         run: bun packages/waffle/scripts/build-memory-group-fixture.ts "$RUNNER_TEMP/memory-group-fixture"
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
       - name: Verify the memory group fixture
         if: needs.artifacts.outputs.libc_or_browser == 'true'
         run: bun packages/waffle/scripts/build-memory-group-fixture.ts --verify "$RUNNER_TEMP/memory-group-fixture"
@@ -1589,7 +1589,7 @@ jobs:
         if: needs.artifacts.outputs.libc_or_browser == 'true' && steps.gpu-fixture.outputs.cache-hit != 'true'
         run: bun packages/waffle/tooling/build-gpu-fixture.ts "$RUNNER_TEMP/gpu-fixture"
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
       - name: Verify the compiled GPU guest
         if: needs.artifacts.outputs.libc_or_browser == 'true'
         run: bun packages/waffle/tooling/build-gpu-fixture.ts --verify "$RUNNER_TEMP/gpu-fixture"
@@ -1623,7 +1623,7 @@ jobs:
         if: needs.artifacts.outputs.browser == 'true' && steps.rust-sysroot-fixtures.outputs.cache-hit != 'true'
         run: bun packages/waffle/scripts/build-rust-sysroot-fixtures.ts "$RUNNER_TEMP/rust-sysroot-fixtures" >/dev/null
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
       - name: Verify the Rust sysroot fixtures
         if: needs.artifacts.outputs.browser == 'true'
         run: |
@@ -1655,7 +1655,7 @@ jobs:
       - name: Build and run C++ commands with the packed CMake toolchain
         if: needs.artifacts.outputs.libc == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
         run: bun run --cwd packages/waffle test:cmake
       # The release cache holds the SHA-checked yaml-cpp archive. Cache only raw links
@@ -1674,7 +1674,7 @@ jobs:
       - name: Run C++20 and yaml-cpp in Bun, Chromium, Firefox and WebKit
         if: needs.artifacts.outputs.libc == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
           CPP_FIXTURE_CACHE: ${{ runner.temp }}/cpp-fixtures
           CPP_FIXTURE_CACHE_HIT: ${{ steps.cpp-fixtures.outputs.cache-hit }}
@@ -1690,7 +1690,7 @@ jobs:
       - name: Run static Wayland clients on both shared memory profiles
         if: needs.artifacts.outputs.libc == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: |
           if ! command -v pkg-config || [ ! -f /usr/include/expat.h ]; then
             ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
@@ -1701,7 +1701,7 @@ jobs:
       - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
         if: needs.artifacts.outputs.libc == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: |
           bun tools/rust-sdk/install-nightly.ts
           bun run test:rust-sdk
@@ -1710,7 +1710,7 @@ jobs:
       - run: bun run test:libc
         if: needs.artifacts.outputs.libc == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
           WASMTIME: wasmtime
           WASI_LIBC_FIXTURE_CACHE: ${{ runner.temp }}/libc-fixtures
@@ -1718,7 +1718,7 @@ jobs:
       - name: Compare pthreads with Linux in Bun, Chromium, Firefox and WebKit
         if: needs.artifacts.outputs.browser == 'true'
         env:
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
         run: bun packages/waffle/tests/pthread-conformance/runner.ts
       - name: Escalate hung browser closes in the installed engines

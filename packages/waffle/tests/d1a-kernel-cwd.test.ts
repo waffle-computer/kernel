@@ -7,10 +7,13 @@ import { WASI_AT_FDCWD } from "../core/wasi/constants.js"
 import {
   RIGHT_FD_FILESTAT_GET,
   RIGHT_FD_READ,
+  RIGHT_FD_WRITE,
   RIGHT_FD_READDIR,
   RIGHT_FD_SEEK,
   RIGHT_FD_TELL,
   RIGHT_PATH_CREATE_FILE,
+  RIGHT_PATH_RENAME_SOURCE,
+  RIGHT_PATH_RENAME_TARGET,
   RIGHT_PATH_FILESTAT_GET,
   RIGHT_PATH_OPEN,
   RIGHTS_ALL,
@@ -37,10 +40,13 @@ import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
 import {
   LANE_TOTAL_BYTES,
   OpenFlagBit,
+  RenameFlagBit,
   StatFlagBit,
   VfsOpcode,
   WORD_OWNER_EPOCH,
 } from "../vfs/transport/lane-layout.js"
+import { encodeTwoPaths } from "../vfs/transport/codec.js"
+import { ROOT_GRANT_AUTHORITY, grantOpenPayload } from "../vfs/transport/slot-description.js"
 import { LaneSupervisor } from "../vfs/transport/supervisor.js"
 import { SpawnHost } from "../vfs/worker/spawn-host.js"
 import { guestFunction, guestModule } from "./fixtures/publication-wasm.js"
@@ -159,17 +165,14 @@ function createWasiCwdHarness(
 async function createKernelHarness() {
   const budget = new TmpfsBudget(32 * 1024 * 1024)
   const engine = new VfsEngine({ tmpfsBudget: budget })
-  await engine.mount({
-    at: "/",
-    driver: new TmpfsDriver({
-      volumeId: "d1a-cwd-test",
-      budget,
-      rootMode: 0o755,
-      uid: 1000,
-      gid: 1000,
-    }),
-    type: "tmpfs",
+  const driver = new TmpfsDriver({
+    volumeId: "d1a-cwd-test",
+    budget,
+    rootMode: 0o755,
+    uid: 1000,
+    gid: 1000,
   })
+  await engine.mount({ at: "/", driver, type: "tmpfs" })
   const supervisor = new LaneSupervisor()
   const processTable = new FsContextTable(engine)
   const dispatcher = new VfsKernelDispatcher(engine, supervisor, { processTable })
@@ -195,7 +198,7 @@ async function createKernelHarness() {
     return client
   }
 
-  return { engine, supervisor, processTable, dispatcher, spawnHost, attachGuest }
+  return { engine, driver, supervisor, processTable, dispatcher, spawnHost, attachGuest }
 }
 
 describe("D1a-4 kernel cwd, FCHDIR, AT_FDCWD, and WASI I9 invariants", () => {
@@ -293,15 +296,17 @@ describe("D1a-4 kernel cwd, FCHDIR, AT_FDCWD, and WASI I9 invariants", () => {
     expect(guestFunction(profile, "chdir")(PATH_PTR, 0)).toBe(76)
   })
 
-  test("losing the root before first use leaves kernel routing and denies operations", () => {
+  test("closing the root before first use preserves kernel routing and authority", () => {
     const h = createWasiCwdHarness()
     expect(h.p1Call("fd_close")(3)).toBe(0)
     expect(h.fsCall("cwd_route")()).toBe(1)
-    expect(h.chdir("/")).toBe(76)
+    expect(h.chdir("/")).toBe(0)
     expect(h.getcwd().value).toBe("/")
   })
   test("a directory below root mounted as slash remains scoped", () => {
     const h = createWasiCwdHarness({ preopens: { "/": "/sub" } })
+    expect(h.openAt(WASI_AT_FDCWD, "/etc/hosts").errno).toBe(63)
+    expect(h.openAt(3, "/dev/null").errno).toBe(63)
     expect(h.fsCall("cwd_route")()).toBe(0)
     expect(h.chdir("/")).toBe(76)
     expect(h.fchdir(900)).toBe(8)
@@ -1333,4 +1338,190 @@ describe("D1a-4 kernel cwd, FCHDIR, AT_FDCWD, and WASI I9 invariants", () => {
     expect(wasiStat.atime).toBe(highAtime)
     expect(wasiStat.mtime).toBe(highMtime)
   })
+})
+
+const rootContext = 710
+const forkContext = 711
+const childPid = 901
+const port = 9
+const laneId = 1
+const pathRight = { fd: ROOT_GRANT_AUTHORITY.fd, right: RIGHT_PATH_FILESTAT_GET, anyOf: false }
+
+async function admittedProcess() {
+  const harness = await createKernelHarness()
+  const client = harness.attachGuest(laneId, rootContext)
+  const fd = await client.open("/", { access: "read", directory: true })
+  const proc = harness.processTable.requireProcess(rootContext)
+  proc.fds.narrowGrant(fd, RIGHTS_ALL, RIGHTS_ALL, { preopen: "/" })
+  const reply = await client.invokeAsync(VfsOpcode.ROOT_GRANT, 0, BigInt(fd), 0n, 0n)
+  expect(reply.errno).toBe(0)
+  expect(proc.rootGrant).toEqual({ base: RIGHTS_ALL, inheriting: RIGHTS_ALL })
+  return { ...harness, client, fd, proc }
+}
+
+async function verifyCut(forkSnapshot: boolean, close: boolean) {
+  const { processTable, fd, proc } = await admittedProcess()
+  if (close) {
+    proc.fds.narrowGrant(fd, READONLY_DIR_RIGHTS, RIGHT_FD_READ)
+    proc.fds.close(fd)
+  }
+  const expected = proc.rootGrant
+  const stage = processTable.stageContext({
+    parentContextKey: rootContext,
+    childContextKey: forkContext,
+    dropCloexec: false,
+    task: { taskPid: childPid },
+    port,
+    forkSnapshot,
+  })
+  const child = processTable.requireProcess(forkContext)
+  expect(child.rootGrant).toEqual(expected)
+  expect(child.rootGrant).not.toBe(expected)
+  await stage
+  if (close) expect(child.fds.get(fd)).toBeUndefined()
+  else {
+    child.fds.narrowGrant(fd, READONLY_DIR_RIGHTS, RIGHT_FD_READ)
+    expect(child.rootGrant).toEqual({ base: READONLY_DIR_RIGHTS, inheriting: RIGHT_FD_READ })
+    expect(proc.rootGrant).toEqual(expected)
+  }
+  await processTable.retireContext(forkContext)
+  expect(child.rootGrant).toBeUndefined()
+  expect(proc.rootGrant).toBe(expected)
+  await processTable.exitProcess(rootContext)
+  expect(proc.rootGrant).toBeUndefined()
+}
+
+for (const threaded of [false, true]) {
+  test(`same-image fork inherits the closed root, threaded=${threaded}`, () =>
+    verifyCut(threaded, true))
+  test(`same-image fork narrows its live root independently, threaded=${threaded}`, () =>
+    verifyCut(threaded, false))
+}
+
+test("an exec stage starts unadmitted and rollback preserves the predecessor", async () => {
+  const { processTable, fd, proc } = await admittedProcess()
+  proc.fds.narrowGrant(fd, READONLY_DIR_RIGHTS, RIGHT_FD_READ)
+  const before = proc.rootGrant
+  expect(() =>
+    proc.fds.narrowGrant(fd, 0n, 0n, {
+      expectedIncarnation: proc.fds.require(fd).slotIncarnation + 1,
+    }),
+  ).toThrow()
+  expect(proc.rootGrant).toBe(before)
+  await processTable.stageContext({
+    parentContextKey: rootContext,
+    childContextKey: forkContext,
+    port,
+    sameTask: true,
+    sourceFds: [],
+  })
+  const staged = processTable.requireProcess(forkContext)
+  expect(staged.rootGrant).toBeUndefined()
+  await processTable.retireContext(forkContext)
+  expect(proc.rootGrant).toBe(before)
+})
+
+test("phase one fork child takes its own root grant before entering", async () => {
+  const { spawnHost, processTable, fd, proc } = await admittedProcess()
+  const before = proc.rootGrant
+  await spawnHost.handle(
+    {
+      type: "forkEnterChild",
+      parentLaneId: laneId,
+      childContextKey: forkContext,
+      childTaskPid: childPid,
+    },
+    port,
+  )
+  const child = processTable.requireProcess(forkContext)
+  expect(child.rootGrant).toEqual(before)
+  child.fds.narrowGrant(fd, READONLY_DIR_RIGHTS, RIGHT_FD_READ)
+  expect(child.rootGrant?.inheriting).toBe(RIGHT_FD_READ)
+  await spawnHost.handle(
+    { type: "forkExitChild", parentLaneId: laneId, childContextKey: forkContext, mode: "exit" },
+    port,
+  )
+  expect(proc.rootGrant).toBe(before)
+  expect(child.rootGrant).toBeUndefined()
+})
+
+for (const useFd of [true, false]) {
+  test(`cwd swap rechecks the grant after retaining the directory, fchdir=${useFd}`, async () => {
+    const { client, engine, proc, fd } = await admittedProcess()
+    await client.mkdir("/work")
+    const directory = await client.open("/work", { directory: true, access: "read" })
+    const retain = engine.retainDirectory.bind(engine)
+    let changed = false
+    engine.retainDirectory = async (...args) => {
+      const ref = await retain(...args)
+      proc.fds.narrowGrant(fd, RIGHT_PATH_OPEN, RIGHT_FD_READ)
+      changed = true
+      return ref
+    }
+    const op = useFd ? VfsOpcode.FCHDIR : VfsOpcode.CHDIR
+    const reply = await client.withGrantRights([pathRight], () =>
+      client.invokeAsync(op, 0, BigInt(directory), 0n, 0n, encoder.encode("/work")),
+    )
+    expect(changed).toBe(true)
+    expect(reply.errno).toBe(Errno.ENOTCAPABLE)
+    expect(decoder.decode(await client.getcwd())).toBe("/")
+  })
+}
+
+test("O_TRUNC rechecks the open grant after lookup and before changing the inode", async () => {
+  const { client, driver, proc, fd } = await admittedProcess()
+  const path = "/held"
+  const opened = await client.open(path, { access: "readwrite", create: true })
+  const text = "unchanged"
+  await client.writev(opened, [encoder.encode(text)], 0n)
+  const original = driver.getattr.bind(driver)
+  let changed = false
+  driver.getattr = async (...args) => {
+    const record = await original(...args)
+    if (!changed) {
+      proc.fds.narrowGrant(fd, READONLY_DIR_RIGHTS, RIGHT_FD_READ)
+      changed = true
+    }
+    return record
+  }
+  const flags =
+    OpenFlagBit.WASI_GRANT | OpenFlagBit.WRITE | OpenFlagBit.TRUNCATE | OpenFlagBit.ROOTED
+  const payload = grantOpenPayload(
+    { base: RIGHT_FD_WRITE, inheriting: 0n, authority: ROOT_GRANT_AUTHORITY },
+    encoder.encode(path),
+  )
+  const reply = await client.invokeAsync(VfsOpcode.OPENAT, flags, -1n, 0n, 0n, payload)
+  expect(changed).toBe(true)
+  expect(reply.errno).toBe(Errno.ENOTCAPABLE)
+  expect(decoder.decode((await client.readFile(path)).bytes)).toBe(text)
+})
+
+test("a mixed rename rechecks its real operand inside the mutation", async () => {
+  const { client, driver, proc } = await admittedProcess()
+  await client.mkdir("/dir")
+  const dir = await client.open("/dir", { directory: true, access: "read" })
+  const source = "/source"
+  await client.closeFd(await client.open(source, { create: true, access: "readwrite" }))
+  const lookup = driver.lookup.bind(driver)
+  let changed = false
+  driver.lookup = async (...args) => {
+    const found = await lookup(...args)
+    if (!changed && decoder.decode(args[2]) === "source") {
+      proc.fds.narrowGrant(dir, READONLY_DIR_RIGHTS, RIGHT_FD_READ)
+      changed = true
+    }
+    return found
+  }
+  const checks = [
+    { ...pathRight, right: RIGHT_PATH_RENAME_SOURCE },
+    { fd: dir, right: RIGHT_PATH_RENAME_TARGET, anyOf: false },
+  ]
+  const names = encodeTwoPaths(encoder.encode(source), encoder.encode("dest"))
+  const result = await client.withGrantRights(checks, () =>
+    client.invokeAsync(VfsOpcode.RENAME_AT, RenameFlagBit.ROOTED, -1n, BigInt(dir), 0n, names),
+  )
+  expect(changed).toBe(true)
+  expect(result.errno).toBe(Errno.ENOTCAPABLE)
+  expect((await client.stat(source)).size).toBe(0n)
+  await expect(client.stat("/dir/dest")).rejects.toMatchObject({ errno: Errno.ENOENT })
 })

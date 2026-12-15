@@ -6,8 +6,9 @@ import {
   type KernelEndpoint,
   type SlotCacheSnapshot,
   type SlotGrantView,
+  type WasiGrantRequest,
 } from "./filesystem.js"
-import { EMFILE, ENFILE } from "./control/errno.js"
+import { EMFILE, ENFILE, ENOTCAPABLE } from "./control/errno.js"
 import { NodeKinds } from "./node-kinds.js"
 import type { Descriptor, OpenDescription, Resource, Stream } from "./descriptors.js"
 
@@ -107,6 +108,7 @@ export function resourceWithHandle(resource: Resource, handle: FileHandle): Reso
   return resource
 }
 export interface ForkTableSnapshot {
+  readonly rootGrant?: WasiGrantRequest
   readonly entries: Map<number, Binding>
   readonly boundHandles: Map<FileHandle, number>
   readonly boundDescriptions: Map<OpenDescription, number>
@@ -173,6 +175,7 @@ export function pipeKernelEndpoints(
  * and a kernel out of pipe ids reaches the guest as ENFILE.
  */
 export function bindFailure(bound: number): Error {
+  if (bound === -ENOTCAPABLE) return new FilesystemError(ENOTCAPABLE, "Open grant was narrowed")
   if (bound === -EMFILE) return new RangeError("descriptor table is full")
   if (bound === -ENFILE) return new FilesystemError(ENFILE, "kernel open file limit reached")
   return new ErrorConstructor(`kernel descriptor bind failed (${bound})`)

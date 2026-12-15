@@ -37,8 +37,12 @@ function fifo() {
         return held ?? Promise.resolve()
       },
     }) as unknown as VfsOpenFile
-  const open = (access: FifoAccess, nonBlock = false, signal = new AbortController().signal) =>
-    table.open(inode(), { access, nonBlock, opener: 1, signal })
+  const open = (
+    access: FifoAccess,
+    nonBlock = false,
+    signal = new AbortController().signal,
+    authorize?: () => void,
+  ) => table.open(inode(), { access, nonBlock, opener: 1, signal, authorize })
   /** The next inode close waits for `until`, as a real close waits on its mount. */
   const holdNextClose = (until: Promise<void>) => {
     heldClose = until
@@ -221,5 +225,24 @@ test("a nonblocking writer whose reader leaves while it reserves fails ENXIO and
   await eventually(() => page.endedUsers.length === 1)
   reserving.resolve()
   expect(await within(writer, "the writer settled")).toBe(Errno.ENXIO)
+  await eventually(() => table.size === 0)
+})
+
+test("a parked writer loses its grant before rendezvous and cannot release a reader", async () => {
+  const { open, table } = fifo()
+  const parked = Promise.withResolvers<void>()
+  let allowed = true
+  const writer = open(OpenAccess.WRITE, false, undefined, () => {
+    if (!allowed) throw new VfsErrnoError(Errno.ENOTCAPABLE, "write withdrawn")
+    parked.resolve()
+  }).catch(errnoOf)
+  await within(parked.promise, "writer arrived")
+  allowed = false
+  const reader = open(OpenAccess.READ)
+  expect(await within(writer, "denied writer")).toBe(Errno.ENOTCAPABLE)
+  const replacement = await within(open(OpenAccess.WRITE, true), "replacement writer")
+  const peer = await within(reader, "reader met replacement")
+  close(replacement)
+  close(peer)
   await eventually(() => table.size === 0)
 })

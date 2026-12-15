@@ -40,7 +40,8 @@ import {
   O_NOCTTY,
   O_WRITE,
   wasiReadPathname,
-  liveRoot,
+  readPathOperand,
+  resolveRootAuthority,
   wasiRootNamespace,
   wasiRooted,
   type WasiState,
@@ -131,25 +132,32 @@ function pathAccess(
 ): number {
   amode >>>= 0
   flags >>>= 0
+  const name = readPathOperand(state, fd, ptr, len)
   return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
-    accessIn(state, target, ptr, len, amode, flags),
+    accessIn(state, target, name, amode, flags),
   )
 }
 
 function accessIn(
   state: WasiState,
-  { entry, handle }: PathDir,
-  ptr: number,
-  len: number,
+  { entry, handle, allowAbsolute }: PathDir,
+  name: string,
   amode: number,
   flags: number,
 ): number {
   if ((amode & ~7) !== 0 || (flags & ~1) !== 0) return EINVAL
   const access = state.opts.fs.access
   if (!access) return ENOSYS
-  const name = wasiReadPathname(state, ptr, len)
   const follow = followsFinal(lookupFlags(flags), name)
-  const result = access.call(state.opts.fs, handle, name, amode, follow, wasiRooted(state))
+  const result = access.call(
+    state.opts.fs,
+    handle,
+    name,
+    amode,
+    follow,
+    wasiRooted(state),
+    allowAbsolute,
+  )
   let isDirectory = result.isDirectory === true
   if (result.errno !== SUCCESS) {
     if (result.errno !== ENOENT) return result.errno
@@ -163,9 +171,9 @@ function accessIn(
   return dirfdAccessRightsError(entry.rightsInheriting, amode, isDirectory)
 }
 
-/** The root preopen whose grant authorizes a working-directory change, or `ENOTCAPABLE`. */
+/** The process grant that authorizes a working-directory change, or `ENOTCAPABLE`. */
 function cwdRootAuthority(state: WasiState): Descriptor | number {
-  const root = liveRoot(state)
+  const root = resolveRootAuthority(state)
   if (!root) return ENOTCAPABLE
   return (root.rightsBase & RIGHT_PATH_FILESTAT_GET) !== 0n ? root : ENOTCAPABLE
 }
@@ -176,7 +184,7 @@ function cwdChdir(state: WasiState, ptr: number, len: number): number {
   if (typeof root === "number") return root
   if (!chdir) return ENOTCAPABLE
   const name = wasiReadPathname(state, ptr, len)
-  // The kernel checks the root's right again against its slot's current grant.
+  // The kernel checks the grant again when it swaps the retained directory.
   return state.descriptors.withGrantRight(root, RIGHT_PATH_FILESTAT_GET, () =>
     chdir.call(state.opts.fs, name),
   )
@@ -191,8 +199,12 @@ function cwdFchdir(state: WasiState, fd: number): number {
   const root = cwdRootAuthority(state)
   if (typeof root === "number") return root
   if (!fchdir) return ENOTCAPABLE
-  return state.descriptors.withGrantRight(root, RIGHT_PATH_FILESTAT_GET, () =>
-    fchdir.call(state.opts.fs, resource.handle),
+  return state.descriptors.withGrantRights(
+    [
+      { entry: root, right: RIGHT_PATH_FILESTAT_GET },
+      { entry, right: RIGHT_PATH_FILESTAT_GET },
+    ],
+    () => fchdir.call(state.opts.fs, resource.handle),
   )
 }
 
@@ -306,6 +318,10 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
     throw new TypeError("conflicting image cwd route")
   if (rooted && (!fs.isRootDirectory || fs.cwdHandle === undefined || !fs.chdir || !fs.fchdir))
     throw new TypeError("incomplete kernel cwd adapter")
+  if (rooted && inherited === undefined) state.descriptors.admitRootAuthority()
+  if (inherited === true && !state.descriptors.readRootGrant())
+    throw new TypeError("missing inherited root grant")
+  state.profiledRoot = rooted
   state.rootedSnapshot = rooted
   const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
   const fdFilestatExt = wasi.descriptorCall(RIGHT_FD_FILESTAT_GET, (resource, ptr: number) =>

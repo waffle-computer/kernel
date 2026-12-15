@@ -361,7 +361,7 @@ test(
     ]) {
       await invoke(withEnv({ [key]: "unexpected" }), [], new RegExp(key))
     }
-    await invoke(withEnv({ WASI_SDK_PATH: sample.cwd }), [], /WASI SDK 34.0/)
+    await invoke(withEnv({ WASI_SDK_PATH: sample.cwd }), [], /WASI SDK 35.0/)
     await invoke(withEnv({ WAFFLE_SDK_ROOT: "relative" }), [], /WAFFLE_SDK_ROOT/)
     await invoke(sample, ["--target", "wasm32-wasip1"], /one Waffle/)
     await invoke(sample, ["--target", privateTarget, `--target=${privateTarget}`], /one Waffle/)

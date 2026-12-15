@@ -1,3 +1,5 @@
+import type { FsContext } from "../kernel/process-table.js"
+import { ROOT_GRANT_AUTHORITY_FD } from "./slot-description.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { DescriptorBorrow, ProcessFdEntry, ProcessFdTable } from "../kernel/ofd.js"
 import type { GrantRequirement } from "./grant-requirements.js"
@@ -28,21 +30,47 @@ export class LaneDescriptors implements DescriptorBorrow {
     return undefined
   }
 
-  authorize(fds: ProcessFdTable, requirements: readonly GrantRequirement[]): void {
-    if (!this.table) {
-      const entries = requirements.map(({ fd }) => fds.require(fd))
-      for (const entry of entries) {
-        if (!this.entries.includes(entry)) this.entries.push(entry)
+  authorize(
+    proc: Pick<FsContext, "fds" | "rootGrant">,
+    requirements: readonly GrantRequirement[],
+  ): void {
+    const { fds } = proc
+    if (!this.table) this.borrowOperands(fds, requirements)
+    for (const { fd, right, anyOf, inheriting } of requirements) {
+      const entry = fd === ROOT_GRANT_AUTHORITY_FD ? undefined : this.operand(fds, fd)
+      if (entry && !inheriting) {
+        fds.requireWasiRight(entry, right, anyOf)
+        continue
       }
-      this.table = fds
-      fds.borrow(this)
-      Atomics.store(this.ctrl, WORD_CALL_HOLD, CallHold.BORROWED)
+      const grant = entry?.grant ?? proc.rootGrant
+      if (!grant) throw new VfsErrnoError(Errno.ENOTCAPABLE, "Missing root grant")
+      const held = (inheriting ? grant.inheriting : grant.base) & right
+      if (anyOf ? held === 0n : held !== right)
+        throw new VfsErrnoError(Errno.ENOTCAPABLE, "Grant lacks the right")
     }
-    for (const { fd, right, anyOf } of requirements) {
-      const entry = this.entries.find((held) => held.fd === fd)
-      if (fds !== this.table || !entry) throw new VfsErrnoError(Errno.EBADF, "Invalid call operand")
-      fds.requireWasiRight(entry, right, anyOf)
+  }
+
+  private borrowOperands(fds: ProcessFdTable, requirements: readonly GrantRequirement[]): void {
+    // Resolve every real operand before publishing the borrow. A root-only call
+    // never acquires a slot or changes the lane's hold word.
+    try {
+      for (const { fd } of requirements) {
+        if (fd !== ROOT_GRANT_AUTHORITY_FD && !this.lookup(fd)) this.entries.push(fds.require(fd))
+      }
+    } catch (error) {
+      this.entries.length = 0
+      throw error
     }
+    if (!this.entries.length) return
+    this.table = fds
+    fds.borrow(this)
+    Atomics.store(this.ctrl, WORD_CALL_HOLD, CallHold.BORROWED)
+  }
+
+  private operand(fds: ProcessFdTable, fd: number): ProcessFdEntry {
+    const entry = this.entries.find((held) => held.fd === fd)
+    if (fds !== this.table || !entry) throw new VfsErrnoError(Errno.EBADF, "Invalid call operand")
+    return entry
   }
 
   /** Race the guest's release. If it already returned, no reference is needed. Otherwise

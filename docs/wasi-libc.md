@@ -1,14 +1,15 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.23](https://github.com/waffle-computer/wasi-libc/tree/6586453532c20c0ee68d0acf83ffc55b68e723ee)
-with WASI SDK 34.0 in `packages/waffle/scripts/wasi-libc.json`.
+[Waffle libc 0.4.24](https://github.com/waffle-computer/wasi-libc/tree/14247c6210c3eece5ef37af5a33a4b3e4fee10d1)
+with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
 | --- | --- |
 | `wasm32-wasip1` | Single-threaded Preview 1 commands |
 | `wasm32-wasip1-threads` with `-pthread` | Shared linear memory, pthreads and the libc profile |
 | `waffle-process.o` | Kernel working directory, [file modes](permissions.md), descriptor inheritance, jobs, terminals, signals and timers |
+| `waffle-main-envp.o` | Add at the final command link only for a three-argument `main(argc, argv, envp)` |
 | `waffle-locks.o` | Advisory byte-range locks |
 | `waffle-sockets.o` | TCP, UDP and [Unix sockets](unix-sockets.md) with descriptor passing |
 | `libwasi-emulated-mman.a` | Mapping operations including bounded [shared files](vfs.md#shared-memory-files) |
@@ -21,6 +22,12 @@ for search paths, waits and descriptor flags.
 Waffle preserves child binding numbers exactly. Before worker instantiation it reserves every incoming target, then places each filesystem preopen in the lowest free descriptor starting at 3. Root is fd 3 normally, fd 4 with an inherited fd 3, and fd 10 with inherited fds 3 through 9. A sparse target such as 1,000,000 does not move root above that target. Multiple preopens fill the remaining lowest gaps in declaration order.
 
 `fd_prestat_get` reports only actual preopens. Open inherited descriptors return `BADF`, not a fabricated preopen or `NOTSUP`. Rights and filesystem ownership remain attached to the moved preopen. Binding placement and installation finish before WebAssembly instantiation, including its start section. Direct `Wasi` callers that install inherited descriptors supply the same targets through `reservedFds` before calling `descriptors.inherit`.
+
+A profiled command with one preopen for the filesystem root sends both absolute and relative paths
+through `AT_FDCWD`. Closing or reusing the preopen number leaves the working directory and
+root grant intact. Dropping rights on the preopen narrows the shared grant for all threads.
+Scoped commands and stock Node use libc’s preopen table. Libc updates that table on close,
+duplication over a preopen and renumber. Raw Preview 1 descriptor changes bypass these updates.
 
 ## Why libc must be rebuilt
 
@@ -74,7 +81,7 @@ preopen. It returns zero on success or -1 with `errno` set on failure. A reserve
 
 `getpid` and `getppid` return the logical PIDs from `runtime_proc.process_id` and `parent_process_id`, not the execution handle. `getpgrp`, `getpgid`, `setpgid`, `setsid` and `getsid` call the matching `runtime_proc` imports (see [Process groups and sessions](host-abi.md#process-groups-and-sessions)). `kill` routes positive PIDs to `probe_process` (signal 0) or `runtime_proc.kill`, routes `pid == 0` and `pid < -1` (plus `killpg`) to `runtime_proc.kill_group`, returns `ESRCH` for `INT_MIN`, and returns `ENOSYS` for broadcast `kill(-1, sig)`. A fatal or deliverable handled signal reaching the caller through a single-process or group kill takes effect before `kill`/`killpg` returns (fatal signals unwind via `RP_SIGNAL_CHECK_FATAL`, and handled signals run through libc's `__waffle_signal_dispatch`). `<sys/wait.h>` includes `<signal.h>` under the standard POSIX/XOPEN/GNU/BSD feature-test guard without requiring `_WASI_EMULATED_SIGNAL`, while keeping `waitid` guarded.
 
-`wait`, `waitpid` (including `pid > 0`, `-1`, `0`, `<-1`, and `INT_MIN -> ECHILD`), and `waitid` (`P_ALL`, `P_PID`, `P_PGID`, `WNOHANG`, `WEXITED`, `WSTOPPED`/`WUNTRACED`, `WCONTINUED`, `WNOWAIT`) call `runtime_proc.waitid`. There is no `wait3` or `wait4`. `waitpid` and `wait` report statuses in Linux layout, so `WIFEXITED`, `WEXITSTATUS`, `WIFSIGNALED`, `WTERMSIG`, `WIFSTOPPED`, `WSTOPSIG` and `WIFCONTINUED` work; a child that never started reports exit status 127 (`ENOENT`) or 126 (other start failure). The status pointer may be null. With `WNOHANG`, a running matching child returns `0` (`waitpid`) or `0` with `si_pid == 0` and `si_signo == 0` (`waitid`). Blocking calls run under `RestartClass.SYS` inside `runtime_proc.waitid`: handlers with `SA_RESTART` restart automatically, while handlers without `SA_RESTART` return `EINTR` and leave the child waitable. When `SIGCHLD` is `SIG_IGN` or `SA_NOCLDWAIT` is set, exiting children auto-reap without zombies and a blocking wait returns `ECHILD` once no matching children remain. `posix_spawn` passes `"observeStart": true` and calls `runtime_proc.release_start_status(child)` on every exit path, preserving exact startup status across immediate auto-reap, and reaps `START_FAILED` children via `runtime_proc.waitid`.
+`wait`, `waitpid` (including `pid > 0`, `-1`, `0`, `<-1`, and `INT_MIN -> ECHILD`), and `waitid` (`P_ALL`, `P_PID`, `P_PGID`, `WNOHANG`, `WEXITED`, `WSTOPPED`/`WUNTRACED`, `WCONTINUED`, `WNOWAIT`) call `runtime_proc.waitid`. GNU and BSD builds also expose `wait3` and `wait4`. They report zeroed resource usage after a successful wait. `waitpid` and `wait` report statuses in Linux layout, so `WIFEXITED`, `WEXITSTATUS`, `WIFSIGNALED`, `WTERMSIG`, `WIFSTOPPED`, `WSTOPSIG` and `WIFCONTINUED` work; a child that never started reports exit status 127 (`ENOENT`) or 126 (other start failure). The status pointer may be null. With `WNOHANG`, a running matching child returns `0` (`waitpid`) or `0` with `si_pid == 0` and `si_signo == 0` (`waitid`). Blocking calls run under `RestartClass.SYS` inside `runtime_proc.waitid`: handlers with `SA_RESTART` restart automatically, while handlers without `SA_RESTART` return `EINTR` and leave the child waitable. When `SIGCHLD` is `SIG_IGN` or `SA_NOCLDWAIT` is set, exiting children auto-reap without zombies and a blocking wait returns `ECHILD` once no matching children remain. `posix_spawn` passes `"observeStart": true` and calls `runtime_proc.release_start_status(child)` on every exit path, preserving exact startup status across immediate auto-reap, and reaps `START_FAILED` children via `runtime_proc.waitid`.
 
 `pipe2` accepts only `O_CLOEXEC`; any other flag, `O_NONBLOCK` included, returns `EINVAL` before a pipe is created. `dup2(fd, fd)` checks `fd` and changes nothing, so close-on-exec stays as it was. `dup` and `dup2` clear close-on-exec on the new descriptor, and `dup3` sets it when asked. `fcntl(F_DUPFD)` returns `EMFILE` when no descriptor at or above the minimum is free.
 
@@ -108,15 +115,15 @@ Use `node_modules/@waffle-os/runtime` for an installed package or
 `packages/waffle` from the repository root. The installer reads its own
 sysroot pin. Choose a new output directory for each target.
 
-`scripts/build-wasi-libc.sh` needs wasi-sdk **34.0**, Node.js, Python 3, Linux `setsid` and GNU `timeout`. Set `WASI_SDK_PATH` to the SDK directory or put its `bin` directory on `PATH`. An explicit path takes precedence. The installer verifies the SDK and libc versions against the pin. In GitHub Actions (`GITHUB_ACTIONS=true`), a cold `CI_RELEASE_CACHE` requires `GITHUB_TOKEN`.
+`scripts/build-wasi-libc.sh` needs wasi-sdk **35.0**, Node.js, Python 3, Linux `setsid` and GNU `timeout`. Set `WASI_SDK_PATH` to the SDK directory or put its `bin` directory on `PATH`. An explicit path takes precedence. The 35.0 archive identifies its build as `35.0+m` on the first line of `VERSION`. The installer checks that line and the libc and LLVM revisions against the pin. In GitHub Actions (`GITHUB_ACTIONS=true`), a cold `CI_RELEASE_CACHE` requires `GITHUB_TOKEN`.
 
-By default the installer downloads only the C archive. Pass `--cpp` to add the matching libc++ headers and static libraries, built from LLVM `895aa2c896ada719451be2e3673c83da8ddf1141` against Waffle's C headers. This keeps `O_CLOEXEC` consistent across C and C++. With the process profile, `opendir` now opens directory streams close-on-exec, including those used by `std::filesystem::directory_iterator`.
+By default the installer downloads only the C archive. Pass `--cpp` to add the matching libc++ headers and static libraries, built from LLVM 23.1.6 at `5b10d2d74929eae78912771222c9855af97496f4` against Waffle's C headers. This keeps `O_CLOEXEC` consistent across C and C++. With the process profile, `opendir` now opens directory streams close-on-exec, including those used by `std::filesystem::directory_iterator`.
 
 For offline builds set `WAFFLE_WASI_LIBC_ARCHIVE` to the C tarball and, with `--cpp`, `WAFFLE_WASI_CXX_ARCHIVE` to the C++ tarball. The installer checks each SHA-256 digest, rejects overlapping files and verifies the files listed in `share/<target>/sysroot-outputs.txt` and, for C++, `cxx-sysroot-outputs.txt`. It stages all files in one sibling directory and publishes a single sysroot with `renameat2(RENAME_NOREPLACE)`.
 
 Each command runs in its own process group with a 600-second timeout (override `WASI_LIBC_COMMAND_TIMEOUT_SECONDS`). Scratch defaults to `${TMPDIR:-/tmp}` (override `WASI_LIBC_SCRATCH_ROOT`), confines `TMPDIR`/`TMP`/`TEMP` inside the owned scratch directory, and removes scratch after descendants stop. The output path must not already exist; the script never deletes an existing output directory.
 
-Set `WASI_SDK_PATH` to the wasi-sdk 34.0 directory and run:
+Set `WASI_SDK_PATH` to the wasi-sdk 35.0 directory and run:
 
 ```sh
 WAFFLE_PACKAGE="$PWD/packages/waffle" # or "$PWD/node_modules/@waffle-os/runtime"

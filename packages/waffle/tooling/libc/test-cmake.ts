@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdirSync, readFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import {
   VerificationMode,
@@ -10,7 +10,7 @@ import {
 } from "../../../../tools/program-build-tools.ts"
 import { THREAD_MAX_MEMORY_PAGES } from "../../memory/platform.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
-import { pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
+import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { run, withPackedToolchain } from "./packed-toolchain.ts"
 import { createThreadRuntime } from "../../tests/threads-runtime-host.js"
 
@@ -162,14 +162,16 @@ await withPackedToolchain(async (directory, flags, signal) => {
     "Set WAFFLE_SDK_PATH",
   )
   await run(configure.concat("-B", "missing"), directory, "Set WAFFLE_SYSROOT")
-  const c = await pinnedFixtureSysroot(wasiTarget, signal)
-  await run(
-    configure.concat("-B", "c-only", `-DWAFFLE_SYSROOT=${c.path}`),
-    directory,
-    "include/c++/v1",
-  )
+  const local = developmentSysroot(wasiTarget)
+  const c = local
+    ? join(directory, "c-sysroot")
+    : (await pinnedFixtureSysroot(wasiTarget, signal)).path
+  if (local)
+    cpSync(local.path, c, { recursive: true, filter: (path) => !path.endsWith("/include/c++") })
+  await run(configure.concat("-B", "c-only", `-DWAFFLE_SYSROOT=${c}`), directory, "include/c++/v1")
   for (const target of [wasiTarget, WASI_THREADS_TARGET]) {
-    const { path: sysroot } = await pinnedFixtureSysroot(target, signal, true)
+    const { path: sysroot } =
+      developmentSysroot(target, true) ?? (await pinnedFixtureSysroot(target, signal, true))
     const recipe = { root, waffle, cpp: true, target, sysroot }
     for (const exceptions of [true, false]) {
       const extras = target === wasiTarget && !exceptions

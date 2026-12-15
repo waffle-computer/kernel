@@ -140,8 +140,10 @@ Rows with more than one owner split the concept today:
   guest gives it a kernel-attached table.
 - Current directory: `FsContext.cwdRef` in `vfs/kernel/process-table.ts` retains the inode.
   After placement, `core/wasi/libc-profile.ts` binds `runtime_fs.cwd_route` once for the image.
-  Libc handles scoped prefixes and local changes. A kernel-relative call checks the current root
-  slot and its rights each time.
+  Libc handles scoped prefixes and local changes. For an admitted root, `FsContext.rootGrant`
+  holds the base and inheriting rights without retaining a descriptor. The kernel narrows it
+  with the slash preopen, including after renumber. Threads share the grant. Fork copies it
+  with the cwd and descriptor table. A new image qualifies independently after placement.
 - Command startup: the Worker installs exact bindings before loading the profile and binding
   imports. Thread launch and continuation restore carry the creator's choice with the image.
   The stock command host supplies the guest name and guards imports until memory is available.

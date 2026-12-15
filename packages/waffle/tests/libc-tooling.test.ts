@@ -94,7 +94,7 @@ function fixture() {
   const script = (path: string, body: string) =>
     writeFileSync(path, `#!/usr/bin/env bash\nset -eu\n${body}\n`, { mode: 0o755 })
   const marker = `waffle-tmp-probe-${root.split("/").at(-1)}`
-  writeFileSync(join(sdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFileSync(join(sdk, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
   script(join(sdk, "bin/clang"), ":")
   script(
     join(bin, "node"),
@@ -227,9 +227,9 @@ toolingTest("libc installation rejects an invalid SDK before reading the archive
     const env = { PATH: join(f.root, "sdk/bin"), WAFFLE_WASI_LIBC_ARCHIVE: join(f.root, "absent") }
     const install = (sdk: string) =>
       installWasiLibcSysroot(repo, output, { ...env, WASI_SDK_PATH: sdk })
-    const hint = /WASI_SDK_PATH.*wasi-sdk 34.0/
+    const hint = /WASI_SDK_PATH.*wasi-sdk 35.0/
     await expect(install(join(f.root, "missing"))).rejects.toThrow(hint)
-    writeFileSync(join(f.root, "sdk/VERSION"), "34.0\nwasi-libc: wrong\n")
+    writeFileSync(join(f.root, "sdk/VERSION"), "35.0+m\nwasi-libc: wrong\n")
     await expect(install(join(f.root, "sdk"))).rejects.toThrow(hint)
     expect(existsSync(output)).toBe(false)
   } finally {

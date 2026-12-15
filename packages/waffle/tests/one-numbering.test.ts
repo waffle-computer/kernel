@@ -477,8 +477,8 @@ test("a fresh sibling adopts the root, follows renumber and never downgrades aft
       expect(change()).toBe(0)
       expect(a.call("fd_close", target)).toBe(0)
       expect(b.profileCall("cwd_route")).toBe(CwdRoute.KERNEL)
-      expect(open()).toBe(-WASI_EBADF)
-      expect(change()).toBe(WASI_ENOTCAPABLE)
+      expect(open()).toBeGreaterThan(0)
+      expect(change()).toBe(0)
     },
     { b: { profile } },
   )

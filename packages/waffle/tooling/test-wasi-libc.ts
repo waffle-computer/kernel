@@ -835,17 +835,29 @@ async function verifySysWaitHeaderAndKillLinks(
     ]),
   )
 
-  const wait4Denied = join(root, "sys-wait-wait4-denied.c")
+  const waitExtensions = join(root, "sys-wait-extensions.c")
   writeFileSync(
-    wait4Denied,
-    ["#include <sys/wait.h>", "pid_t call_wait4(void) { return wait4(-1, 0, 0, 0); }", ""].join(
-      "\n",
-    ),
+    waitExtensions,
+    [
+      "#include <sys/wait.h>",
+      "pid_t call_wait4(void) { return wait4(-1, 0, 0, 0); }",
+      "pid_t call_wait3(void) { return wait3(0, 0, 0); }",
+      "",
+    ].join("\n"),
+  )
+  await run(
+    [clang].concat(base, ["-D_GNU_SOURCE", "-c", waitExtensions, "-o", join(root, "wait-gnu.o")]),
   )
   const wait4Result = await capture(
-    [clang].concat(base, ["-D_GNU_SOURCE", "-c", wait4Denied, "-o", join(root, "wait4.o")]),
+    [clang].concat(base, [
+      "-D_POSIX_C_SOURCE=200809L",
+      "-c",
+      waitExtensions,
+      "-o",
+      join(root, "wait4.o"),
+    ]),
   )
-  assert.notEqual(wait4Result.exitCode, 0, "wait4 must stay guarded in <sys/wait.h>")
+  assert.notEqual(wait4Result.exitCode, 0, "wait3 and wait4 require GNU or BSD extensions")
 
   const killOnly = join(root, "kill-only.c")
   writeFileSync(
@@ -1330,6 +1342,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "test",
           "./tests/wasi-libc.test.ts",
           "./tests/libc-cwd-routing.test.ts",
+          "./tests/libc-root-paths.test.ts",
           "./tests/preview1-socket-libc.test.ts",
           "./tests/signal-libc.test.ts",
           "./tests/posix-modes-libc.test.ts",

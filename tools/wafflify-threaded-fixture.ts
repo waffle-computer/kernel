@@ -1,6 +1,6 @@
 // Builds the threaded fork fixture that the Wafflify shape tests read:
 //
-//   WASI_SDK_PATH=<wasi-sdk 34> WASM_OPT=<Binaryen 133 wasm-opt> \
+//   WASI_SDK_PATH=<wasi-sdk 35> WASM_OPT=<Binaryen 133 wasm-opt> \
 //     bun tools/wafflify-threaded-fixture.ts OUTDIR
 //   WAFFLIFY_THREADED_FIXTURE=OUTDIR \
 //     cargo test --manifest-path crates/Cargo.toml -p wafflify --lib threaded -- --include-ignored

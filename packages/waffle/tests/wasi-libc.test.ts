@@ -71,7 +71,7 @@ function readPipeToEnd(stream: Stream): string {
   }
 }
 
-describe.skipIf(!fixtures)("real wasi-sdk 34 libc preopen discovery (bun run test:libc)", () => {
+describe.skipIf(!fixtures)("real wasi-sdk 35 libc preopen discovery (bun run test:libc)", () => {
   for (const start of [false, true])
     for (const reserved of layouts)
       test(`patched libc layout ${reserved.join(",") || "ordinary"}, start=${start}`, async () => {

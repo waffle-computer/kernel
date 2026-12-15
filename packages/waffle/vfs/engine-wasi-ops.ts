@@ -1,3 +1,4 @@
+import { authorizeMutation } from "./mutation-authority.js"
 import { clampDirPageLimit, joinPathComponents } from "./bytes.js"
 import type { VfsEngine } from "./engine.js"
 import {
@@ -37,6 +38,8 @@ import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 
 const DOT_BYTES = new Uint8Array([0x2e])
+
+const SLASH = 0x2f
 
 /**
  * Reopen `source`'s live inode as a fresh independent OFD (offset 0, independent flags).
@@ -201,6 +204,7 @@ export async function probeAt(
   options: {
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
+    readonly allowAbsolute?: boolean
     readonly rooted?: boolean
     /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
     readonly hasMachineId?: boolean
@@ -210,11 +214,13 @@ export async function probeAt(
   let allCacheable = true
   let matched = -1
   for (let i = 0; i < paths.length; i++) {
-    let res = await probeSinglePath(engine, paths[i]!, options)
+    const path = paths[i]!
+    const scope =
+      options.allowAbsolute && path[0] === SLASH ? { ...options, cwd: undefined } : options
+    let res = await probeSinglePath(engine, path, scope)
     // A missing path naming a served synthetic `/etc` file is a file whatever kind is wanted:
     // the client caches each status by path for both kinds of query.
-    if (res.status === ProbeStatus.ENOENT)
-      res = await probeSynthetic(engine, paths[i]!, res, options)
+    if (res.status === ProbeStatus.ENOENT) res = await probeSynthetic(engine, path, res, scope)
     if (!res.cacheable) allCacheable = false
     statuses[i] = res.status
     const isHit =
@@ -255,10 +261,14 @@ async function probeSinglePath(
   options: {
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
+    readonly allowAbsolute?: boolean
     readonly rooted?: boolean
   },
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
-  if (path.byteLength === 0 || (options.cwd !== undefined && path[0] === 0x2f)) {
+  if (
+    path.byteLength === 0 ||
+    (!options.allowAbsolute && options.cwd !== undefined && path[0] === SLASH)
+  ) {
     return { status: ProbeStatus.ERROR, cacheable: true }
   }
   try {
@@ -326,6 +336,7 @@ export async function fchmodOpenFile(
     const rec = await mount.driver.getattr(caller, file.inode)
     assertOwnerOrRoot(caller, rec)
     const normalized = normalizeChmodMode(caller, rec, mode)
+    authorizeMutation(caller)
     const applied = await mount.driver.apply(caller, {
       kind: MutationKind.CHMOD,
       inode: file.inode,
@@ -356,6 +367,7 @@ export async function fsetTimesOpenFile(
   await host.runMutation(async () => {
     const rec = await mount.driver.getattr(caller, file.inode)
     assertOwnerOrRoot(caller, rec)
+    authorizeMutation(caller)
     const applied = await mount.driver.apply(caller, {
       kind: MutationKind.SET_TIMES,
       inode: file.inode,
@@ -391,6 +403,7 @@ async function mutateDirAt(
     if (target.kind !== "existing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
     assertWritableMount(target.mount.flags)
     assertOwnerOrRoot(caller, target.inode)
+    authorizeMutation(caller)
     const applied = await apply(target)
     await host.emitMutation({
       mountId: target.mount.id,
@@ -475,17 +488,19 @@ export async function realpathAt(
   options: {
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
+    readonly allowAbsolute?: boolean
     readonly rooted?: boolean
   } = {},
 ): Promise<Uint8Array> {
   if (rawPath.byteLength === 0) throw new VfsErrnoError(Errno.ENOENT, "Empty path")
-  if (options.cwd !== undefined && rawPath[0] === 0x2f) {
+  const cwd = options.allowAbsolute && rawPath[0] === SLASH ? undefined : options.cwd
+  if (cwd !== undefined && rawPath[0] === SLASH) {
     throw new VfsErrnoError(Errno.EPERM, "Absolute path not permitted in relative realpath")
   }
   const host = engine.wasiOpsHost()
   const caller = options.caller ?? ROOT_CALLER
   const rooted = options.rooted ?? true
-  const target = await resolveRealpathTarget(host, rawPath, caller, options.cwd, rooted)
+  const target = await resolveRealpathTarget(host, rawPath, caller, cwd, rooted)
   const canonical = await formatCanonicalTarget(target, caller)
   if (rooted || !options.cwd) return canonical
   return stripConfinedPrefix(host, options.cwd, canonical, caller)
@@ -557,11 +572,11 @@ async function formatCanonicalTarget(
 ): Promise<Uint8Array> {
   const dirPath = await reconstructCanonicalDirPath(target.mount, target.dirIno, caller)
   if (!target.leaf) return dirPath
-  const isRoot = dirPath.byteLength === 1 && dirPath[0] === 0x2f
+  const isRoot = dirPath.byteLength === 1 && dirPath[0] === SLASH
   const out = new Uint8Array(dirPath.byteLength + (isRoot ? 0 : 1) + target.leaf.byteLength)
   out.set(dirPath, 0)
   let pos = dirPath.byteLength
-  if (!isRoot) out[pos++] = 0x2f
+  if (!isRoot) out[pos++] = SLASH
   out.set(target.leaf, pos)
   return out
 }
@@ -575,12 +590,12 @@ async function stripConfinedPrefix(
   const mount = requireMount(host, cwd.mountId)
   const base = await reconstructCanonicalDirPath(mount, cwd.dirIno, caller)
   if (bytesEqualSlice(canonical, base, 0, canonical.byteLength)) return DOT_BYTES
-  const isBaseRoot = base.byteLength === 1 && base[0] === 0x2f
+  const isBaseRoot = base.byteLength === 1 && base[0] === SLASH
   const prefixLen = isBaseRoot ? 1 : base.byteLength + 1
   if (canonical.byteLength < prefixLen || !bytesEqualSlice(canonical, base, 0, base.byteLength)) {
     throw new VfsErrnoError(Errno.EPERM, "Path escapes directory capability")
   }
-  if (!isBaseRoot && canonical[base.byteLength] !== 0x2f) {
+  if (!isBaseRoot && canonical[base.byteLength] !== SLASH) {
     throw new VfsErrnoError(Errno.EPERM, "Path escapes directory capability")
   }
   return joinPathComponents([canonical.subarray(prefixLen)], false)

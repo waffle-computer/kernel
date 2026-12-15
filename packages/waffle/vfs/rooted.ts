@@ -1,3 +1,4 @@
+import { authorizeMutation } from "./mutation-authority.js"
 import {
   clampDirPageLimit,
   copyBytesFrom,
@@ -420,6 +421,7 @@ export function createRootedHandle(
           throw new VfsErrnoError(Errno.ENOTDIR, "Hardlink destination cannot have trailing slash")
         }
         checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
+        authorizeMutation(caller)
         const applied = await mount.driver.apply(caller, {
           kind: MutationKind.LINK,
           parent: parent.ino,
@@ -466,6 +468,7 @@ export function createRootedHandle(
       await commitMutation(async () => {
         const target = await resolvePath(path, options?.follow ?? true)
         assertOwnerOrRoot(caller, target.inode)
+        authorizeMutation(caller)
         const applied = await mount.driver.apply(caller, {
           kind: MutationKind.SET_TIMES,
           inode: target.inode.ino,
@@ -825,6 +828,7 @@ async function applyMkdir(
   const { parent, leaf } = await resolveParent(path)
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const attrs = computeCreationAttributes(caller, parent, mode, "directory")
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.CREATE,
     parent: parent.ino,
@@ -863,6 +867,7 @@ async function applySymlink(
   }
   checkInodeAccess(caller, parent, ACCESS_WRITE | ACCESS_EXEC, mount.flags)
   const attrs = computeCreationAttributes(caller, parent, 0o777, "symlink")
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.SYMLINK,
     parent: parent.ino,
@@ -898,6 +903,7 @@ async function applyChmod(
   assertOwnerOrRoot(caller, target.inode)
   assertVersionMatches(toPathStat(target.inode, target.entryVersion).version, ifVersion)
   const normalizedMode = normalizeChmodMode(caller, target.inode, mode)
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.CHMOD,
     inode: target.inode.ino,
@@ -943,6 +949,7 @@ async function applyReplaceSymlink(
     ? matchAndUnwrapEntryCondition(existing.entryVersion, linkChainTag, options?.ifVersion)
     : undefined
   const attrs = computeCreationAttributes(caller, parent, 0o777, "symlink")
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.REPLACE_SYMLINK,
     parent: parent.ino,
@@ -1004,6 +1011,7 @@ async function applyRename(
     caller,
   )
 
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.RENAME,
     fromParent: src.parent.ino,
@@ -1093,6 +1101,7 @@ async function applyUnlink(
     linkChainTag,
     ifVersion,
   )
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.UNLINK,
     parent: parent.ino,
@@ -1130,6 +1139,7 @@ async function applyRmdir(
   if (mount.coveredBackingDirs.has(existing.inode.ino)) {
     throw new VfsErrnoError(Errno.EBUSY, "Cannot remove active mountpoint")
   }
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: MutationKind.RMDIR,
     parent: parent.ino,
@@ -1197,6 +1207,7 @@ async function removeTreeEntry(
   checkStickyRemoval(caller, parent, inode)
   const isDirectory = inode.kind === NodeKinds.DIRECTORY
   if (isDirectory) await removeTreeChildren(host, mount, inode, caller)
+  authorizeMutation(caller)
   const applied = await mount.driver.apply(caller, {
     kind: isDirectory ? MutationKind.RMDIR : MutationKind.UNLINK,
     parent: parent.ino,

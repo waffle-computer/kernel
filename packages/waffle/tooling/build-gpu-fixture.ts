@@ -71,7 +71,7 @@ const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`
 function contract(root: string) {
   return {
     target,
-    sdkVersion: "34.0",
+    sdkVersion: "35.0",
     flags,
     inputs: GPU_FIXTURE_INPUTS.map((path) => ({
       path,
@@ -111,14 +111,14 @@ async function compiler(
   signal: AbortSignal | undefined,
 ): Promise<string> {
   if (!sdkPath || !isAbsolute(sdkPath))
-    throw new Error("WASI_SDK_PATH must be an absolute path to wasi-sdk 34.0")
+    throw new Error("WASI_SDK_PATH must be an absolute path to wasi-sdk 35.0")
   const sdk = realpathSync(sdkPath)
   const version = readFileSync(join(sdk, "VERSION"), "utf8")
-  if (!version.startsWith("34.0\n") || !version.includes("wasi-libc: 2e6fb9d8ee0c"))
-    throw new Error("WASI_SDK_PATH must contain wasi-sdk 34.0 with its pinned wasi-libc")
+  if (!version.startsWith("35.0+m\n") || !version.includes("wasi-libc: 1b72a152edb3"))
+    throw new Error("WASI_SDK_PATH must contain wasi-sdk 35.0 with its pinned wasi-libc")
   const clang = join(sdk, "bin/clang")
-  if (!(await run([clang, "--version"], signal)).startsWith("clang version 23.1.0-wasi-sdk "))
-    throw new Error("Expected the wasi-sdk 34.0 clang 23.1.0 compiler")
+  if (!(await run([clang, "--version"], signal)).startsWith("clang version 23.1.6-wasi-sdk "))
+    throw new Error("Expected the wasi-sdk 35.0 clang 23.1.6 compiler")
   return clang
 }
 
@@ -171,12 +171,12 @@ function inspectImports(wasm: Uint8Array<ArrayBuffer>, name: string): void {
       json([
         "args_get",
         "args_sizes_get",
-        "clock_time_get",
         "fd_close",
         "fd_fdstat_get",
         "fd_read",
         "fd_seek",
         "fd_write",
+        "poll_oneoff",
         "proc_exit",
       ])
     )

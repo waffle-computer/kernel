@@ -28,7 +28,7 @@ const workspaceRoot = resolve(import.meta.dirname, "..")
 
 export function writeFixtureSdk(sdk: string) {
   mkdirSync(resolve(sdk, "bin"), { recursive: true })
-  writeFileSync(resolve(sdk, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+  writeFileSync(resolve(sdk, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
   writeFileSync(resolve(sdk, "bin/clang"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
 }
 
@@ -38,7 +38,7 @@ export interface ReceiptedWasiRecipeOptions {
 }
 
 /**
- * Temporary wasi-sdk 34.0 + pre-receipted patched sysroot so producer route tests exercise
+ * Temporary wasi-sdk 35.0 + pre-receipted patched sysroot so producer route tests exercise
  * the real `wasiBuildConfiguration` and `wasiBuildEnvironment` without building wasi-libc.
  */
 export function createReceiptedWasiRecipe(options: ReceiptedWasiRecipeOptions = {}) {

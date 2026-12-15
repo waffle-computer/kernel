@@ -56,6 +56,8 @@ export interface FifoPipes {
 
 /** What a FIFO open asks for. */
 export interface FifoOpenRequest {
+  /** Checked in the turn that admits this end and wakes its partners. */
+  readonly authorize?: () => void
   readonly access: FifoAccess
   readonly nonBlock: boolean
   /** The opener's fs context: a new pipe is charged to its root. */
@@ -80,6 +82,11 @@ interface FifoBacking {
 interface FifoReservations {
   readonly read?: FifoReservation
   readonly write?: FifoReservation
+}
+
+interface FifoWaiter {
+  readonly request: FifoOpenRequest
+  finish(error?: unknown): void
 }
 
 const NO_RESERVATIONS: FifoReservations = {}
@@ -188,7 +195,8 @@ export class FifoNode {
   /** Linux's `r_counter` and `w_counter`: they move on every open of that direction. */
   readerArrivals = 0
   writerArrivals = 0
-  private readonly waiters = new Set<() => void>()
+  private readonly waiters = new Map<FifoReservations, FifoWaiter>()
+  private readonly committed = new Set<FifoReservations>()
   private backing: FifoBacking | undefined
   /** A `CREATE` in flight. It belongs to the node, not to the opener that started it. */
   private creating: Promise<FifoBacking | undefined> | undefined
@@ -220,11 +228,7 @@ export class FifoNode {
     if (this.lacksReader(request)) throw noReader()
     const { backing, reservations } = await this.register(request)
     try {
-      // The last reader may have left while this writer reserved: it still fails, and never parks.
-      // `awaitPartner` checks again against the backing, for a backing that changed meanwhile.
-      if (this.lacksReader(request)) throw noReader()
-      this.arrived(request.access)
-      const hupBaseline = await this.awaitPartner(backing, request)
+      const hupBaseline = await this.rendezvous(request, reservations)
       return new FifoEnd(this, request.access, backing, reservations, hupBaseline)
     } catch (error) {
       this.release(backing, reservations, Promise.resolve())
@@ -235,7 +239,10 @@ export class FifoNode {
   /** A nonblocking writer that finds no reader, which Linux refuses with `ENXIO` and never parks. */
   private lacksReader(request: FifoOpenRequest): boolean {
     return (
-      request.access === OpenAccess.WRITE && request.nonBlock && !this.present(PipeDirection.READ)
+      request.access === OpenAccess.WRITE &&
+      request.nonBlock &&
+      !this.hasPartner(request.access) &&
+      !this.waiters.size
     )
   }
 
@@ -311,63 +318,60 @@ export class FifoNode {
     }
   }
 
-  private arrived(access: FifoAccess): void {
-    if (access !== OpenAccess.WRITE) this.readerArrivals++
-    if (access !== OpenAccess.READ) this.writerArrivals++
-    this.wake()
+  private hasPartner(access: FifoAccess): boolean {
+    const direction = access === OpenAccess.WRITE ? PipeDirection.READ : PipeDirection.WRITE
+    if (!this.present(direction)) return false
+    for (const end of this.committed) {
+      if (access === OpenAccess.WRITE ? end.read : end.write) return true
+    }
+    return false
   }
 
-  /**
-   * Wait for a partner when the rules say so, and return a nonblocking lone reader's hangup
-   * baseline. A partner is a reserved or live end of the other direction; a reader or writer that
-   * parks waits for the other side's arrival counter to move, so a partner that opens and closes
-   * again still releases it.
-   */
-  private async awaitPartner(
-    backing: FifoBacking,
-    request: FifoOpenRequest,
-  ): Promise<number | undefined> {
-    if (request.access === OpenAccess.READWRITE) return undefined
-    const partner = request.access === OpenAccess.READ ? PipeDirection.WRITE : PipeDirection.READ
-    if (this.present(partner) && this.backing === backing) return undefined
-    if (request.access === OpenAccess.READ && request.nonBlock) return this.writerArrivals
-    // Also covers a backing replaced between `register` and this commit, which the recheck in
-    // `openRegistered` does not see. Keep both checks.
-    if (request.nonBlock) throw noReader()
-    const counter = () =>
-      request.access === OpenAccess.READ ? this.writerArrivals : this.readerArrivals
-    const seen = counter()
-    await this.until(() => counter() !== seen, request.signal)
-    return undefined
+  private admit(reservations: FifoReservations): void {
+    this.committed.add(reservations)
+    if (reservations.read) this.readerArrivals++
+    if (reservations.write) this.writerArrivals++
   }
 
-  /** Resolve once `ready` holds; a cancel before then rejects with EINTR. */
-  private until(ready: () => boolean, signal: AbortSignal): Promise<void> {
-    if (ready()) return Promise.resolve()
-    if (signal.aborted) return Promise.reject(interrupted())
+  // A pipe reservation alone cannot authorize a peer. Reject attenuated waiters before
+  // deciding whether the arriving end can complete. Neither side awaits after this check.
+  private match(access: FifoAccess): void {
+    for (const [end, waiter] of this.waiters) {
+      if (access === waiter.request.access) continue
+      try {
+        waiter.request.authorize?.()
+        this.admit(end)
+        waiter.finish()
+      } catch (error) {
+        waiter.finish(error)
+      }
+    }
+  }
+
+  private rendezvous(request: FifoOpenRequest, end: FifoReservations): Promise<number | undefined> {
+    if (request.signal.aborted) throw interrupted()
+    request.authorize?.()
+    this.match(request.access)
+    if (request.access === OpenAccess.READWRITE || this.hasPartner(request.access)) {
+      this.admit(end)
+      return Promise.resolve(undefined)
+    }
+    if (request.nonBlock) {
+      if (request.access === OpenAccess.WRITE) throw noReader()
+      this.admit(end)
+      return Promise.resolve(this.writerArrivals)
+    }
     return new Promise((resolve, reject) => {
-      const check = () => {
-        if (!ready()) return
-        finish()
-        resolve()
+      const finish = (error?: unknown) => {
+        this.waiters.delete(end)
+        request.signal.removeEventListener("abort", cancel)
+        if (error) reject(error)
+        else resolve(undefined)
       }
-      const cancel = () => {
-        finish()
-        // An arrival that already happened commits the open, even with a signal pending.
-        if (ready()) resolve()
-        else reject(interrupted())
-      }
-      const finish = () => {
-        this.waiters.delete(check)
-        signal.removeEventListener("abort", cancel)
-      }
-      this.waiters.add(check)
-      signal.addEventListener("abort", cancel, { once: true })
+      const cancel = () => finish(interrupted())
+      this.waiters.set(end, { request, finish })
+      request.signal.addEventListener("abort", cancel, { once: true })
     })
-  }
-
-  private wake(): void {
-    for (const waiter of Array.from(this.waiters)) waiter()
   }
 
   /**
@@ -375,6 +379,7 @@ export class FifoNode {
    * mapping once the pipe retired, or when a release failed and the reference leaked.
    */
   release(backing: FifoBacking, reservations: FifoReservations, unpinned: Promise<void>): void {
+    this.committed.delete(reservations)
     const pipes = this.table.pipes()
     const list = reservationList(reservations)
     if (!pipes) {
@@ -393,7 +398,6 @@ export class FifoNode {
         pipes.fault(failed.reason)
       }
       if (failed || backing.pipe.closed) this.endMapping(backing)
-      this.wake()
       this.settle()
     })
   }

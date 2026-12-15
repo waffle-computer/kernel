@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { readWasiLibcPin, resolveWasiSdk } from "../../../tools/wasi-libc-install.ts"
 import {
   assertExactImports,
   digest,
@@ -30,8 +31,8 @@ const sourcePath = "packages/waffle/tests/fixtures/threads-c.c"
 const source = resolve(root, sourcePath)
 const sourceArgument = relative(packageRoot, source)
 const target = "wasm32-wasip1-threads"
-const sdkVersion = "34.0"
-const sdkLibcRevision = "2e6fb9d8ee0c"
+const pin = readWasiLibcPin(packageRoot)
+const { wasiSdkBuildVersion: sdkVersion, wasiSdkLibcRevision: sdkLibcRevision } = pin
 const initialPages = 17
 const maximumPages = 16384
 /**
@@ -64,6 +65,7 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "wasi_snapshot_preview1.fd_close:function",
   "wasi_snapshot_preview1.fd_fdstat_get:function",
   "wasi_snapshot_preview1.fd_fdstat_set_rights:function",
+  "wasi_snapshot_preview1.fd_filestat_get:function",
   "wasi_snapshot_preview1.fd_prestat_get:function",
   "wasi_snapshot_preview1.fd_prestat_dir_name:function",
   "wasi_snapshot_preview1.fd_read:function",
@@ -78,6 +80,7 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "runtime_fs.nprocessors:function",
   "runtime_fs.uname_release:function",
   "runtime_fs.path_open_mode:function",
+  "runtime_fs.fd_filestat_ext:function",
   "runtime_fs.path_filestat_ext:function",
   "runtime_fs.cwd_route:function",
   "runtime_fs.chdir:function",
@@ -201,19 +204,10 @@ async function run(command: readonly string[], signal: AbortSignal | undefined):
 
 function sdkPath(): string {
   const value = process.env.WASI_SDK_PATH
-  if (!value) throw new Error("WASI_SDK_PATH must name wasi-sdk 34.0")
+  if (!value) throw new Error(`WASI_SDK_PATH must name wasi-sdk ${sdkVersion}`)
   const path = realpathSync(value)
   if (!statSync(path).isDirectory()) throw new Error("WASI_SDK_PATH must be a directory")
   return path
-}
-
-function sdkVersionText(sdk: string): string {
-  const version = readFileSync(join(sdk, "VERSION"), "utf8").trim()
-  if (!version.includes(`\n${sdkVersion}\n`) && !version.startsWith(`${sdkVersion}\n`))
-    throw new Error(`WASI_SDK_PATH must contain wasi-sdk ${sdkVersion}`)
-  if (!version.includes(`wasi-libc: ${sdkLibcRevision}`))
-    throw new Error(`WASI_SDK_PATH must contain wasi-libc ${sdkLibcRevision}`)
-  return version
 }
 
 function contract(): FixtureReceipt["contract"] {
@@ -342,7 +336,7 @@ async function inventories(
 ): Promise<Inventories> {
   const clang = compilerPath(sdk, "clang")
   const linker = compilerPath(sdk, "wasm-ld")
-  const version = sdkVersionText(sdk)
+  const version = resolveWasiSdk(pin, { WASI_SDK_PATH: sdk }).version.trim()
   const flags = boundCompileFlags(sysroot)
   const output = join(scratch, "probe.wasm")
   const depfile = join(scratch, "dependencies.d")

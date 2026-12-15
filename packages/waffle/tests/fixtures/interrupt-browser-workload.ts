@@ -1,6 +1,6 @@
 /** Frozen original (not upstream) spike-5 workload.c, 2026-10-16.
  * Dependency-chain integer loop and in-place heapsort, compiled by wasi-sdk clang
- * 23.1.0, LLVM 895aa2c896ada719451be2e3673c83da8ddf1141, -O2 -nostdlib,
+ * from the original spike toolchain, -O2 -nostdlib,
  * --target=wasm32-wasip1 -Wl,--no-entry -Wl,--export-memory
  * -Wl,--max-memory=16777216. Source SHA256
  * d3eebbef9920faf0d12f3d2220e0425b80a9fc71f1919206103b3277724ec74c;

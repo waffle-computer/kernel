@@ -180,7 +180,7 @@ export interface RetainIntent {
 export interface WasiGrantRequest {
   readonly base: bigint
   readonly inheriting: bigint
-  /** The WASI directory descriptor's handle whose grant authorizes the open (the root preopen's
+  /** The WASI directory descriptor's handle whose grant authorizes the open (the process root grant
    * for `AT_FDCWD`); a kernel-backed filesystem refuses an open without one. */
   readonly authority?: FileHandle
 }
@@ -317,6 +317,7 @@ export interface FileSystem {
     followFinal?: boolean,
     rooted?: boolean,
     paired?: boolean,
+    allowAbsolute?: boolean,
   ): EmbedderResolvedPath | number
   /** Single guarded lookup. Returned inode handles are held until release. */
   resolveCooperative?(
@@ -328,11 +329,22 @@ export interface FileSystem {
   /** realpath(3) in one lookup: `path` from `directory` with every link followed. Rooted, an
    * absolute path from the root; otherwise relative to `directory` ("." for itself). Positive
    * WASI errno on failure. */
-  realpath(directory: FileHandle, path: string, rooted?: boolean): string | number
+  realpath(
+    directory: FileHandle,
+    path: string,
+    rooted?: boolean,
+    allowAbsolute?: boolean,
+  ): string | number
   /** The index of the first of `paths` that names a `kind` node, each looked up from `directory`
    * with every link followed (a stat with the follow flag), or -1 when none does. A path that
    * fails to resolve does not match. A bad `directory` throws a FilesystemError. */
-  probe(directory: FileHandle, paths: readonly string[], kind: ProbeKind, rooted?: boolean): number
+  probe(
+    directory: FileHandle,
+    paths: readonly string[],
+    kind: ProbeKind,
+    rooted?: boolean,
+    allowAbsolute?: boolean,
+  ): number
   symlink(path: ResolvedPath, target: string): number
   readlink(handle: FileHandle): string
   stat(handle: FileHandle): FileStat
@@ -345,6 +357,7 @@ export interface FileSystem {
     amode: number,
     follow?: boolean,
     rooted?: boolean,
+    allowAbsolute?: boolean,
   ): { readonly errno: number; readonly isDirectory?: boolean }
   /** Change an inode's permission bits. Zero on success, positive WASI errno on failure. */
   setMode?(handle: FileHandle, mode: number): number
@@ -355,6 +368,7 @@ export interface FileSystem {
   umask?(mask: number): number
   /** Reserved directory handle naming the process's kernel working directory (`AT_FDCWD`). */
   readonly cwdHandle?: FileHandle
+  readonly rootHandle?: FileHandle
   /** Change the calling process's kernel working directory. Zero on success, positive WASI errno on failure. */
   chdir?(path: string): number
   /** Change the calling process's kernel working directory to an open directory handle. Zero on success, positive WASI errno on failure. */
@@ -465,6 +479,7 @@ export interface SlotCacheSnapshot {
 /** A WASI right kernel requests run under: `handle`'s slot must hold every bit of `right`, or
  * with `anyOf` at least one. */
 export interface GrantRightCheck {
+  readonly inheriting?: boolean | undefined
   /** The slot generation at which the binding held this right, for direct IO only. */
   readonly generation?: number | undefined
   readonly handle: FileHandle
@@ -574,12 +589,17 @@ export interface KernelBinding {
   readonly grant?: SlotGrantView
 }
 
+/** Stateless namespace root, distinct from the cwd and every owned handle. */
+export const ROOT_HANDLE: FileHandle = -2
+
 /**
  * Kernel descriptor-control bridge exposed by a kernel-backed `FileSystem`.
  * Each filesystem binding in `DescriptorTable` owns a dedicated `FileHandle` backed by its own
  * kernel fd, so validation, I/O, path operations, locks, transfer, and close all act on one slot.
  */
 export interface DescriptorControl {
+  admitRootAuthority(fd: number): void
+  readRootGrant(): WasiGrantRequest | undefined
   /** Inspect an open `FileHandle`, or `undefined` if unmanaged. */
   inspectHandle(handle: FileHandle): KernelBinding | undefined
   /**

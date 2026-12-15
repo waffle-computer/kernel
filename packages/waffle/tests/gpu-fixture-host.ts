@@ -222,7 +222,7 @@ export class FixtureProtocolHost {
         }
         return 0
       },
-      clock_time_get: () => 0,
+      poll_oneoff: () => 0,
       fd_close: () => 0,
       fd_seek: () => 70,
       fd_fdstat_get: (_fd: number, ptr: number) => {

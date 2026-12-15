@@ -8,7 +8,7 @@ canvases. It doesn't accept Wayland connections or manage desktop windows.
 
 ## Build and locate the libraries
 
-Start in the kernel checkout with WASI SDK 34.0, a native C compiler,
+Start in the kernel checkout with WASI SDK 35.0, a native C compiler,
 `pkg-config` and Expat development headers. Set `WASI_SDK_PATH` to the SDK.
 The native scanner generates protocol headers and client code.
 

@@ -1,3 +1,4 @@
+import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { StageCompletions } from "../kernel/stage-completions.js"
 import { type AuthorityServer, dispatchAuthorityFrame } from "./authority-lane.js"
 import { KickFlag, atomicsWaitAsync } from "../../proc/intrinsics/host.js"
@@ -10,7 +11,6 @@ import {
   FD_RIGHT_LOCK,
   FD_RIGHT_READ,
   FD_RIGHT_SEEK,
-  FD_RIGHT_STAT,
   FD_RIGHT_SYNC,
   FD_RIGHT_WRITE,
   FsContextTable,
@@ -21,8 +21,7 @@ import {
 import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-table.js"
 import { FrameDelivery, type VfsOpenFile } from "../ofd.js"
 import { LockStyle } from "../locks.js"
-import { type ContextKey, ROOT_CALLER, type CallerContext, type PathStat } from "../types.js"
-import { encodePathStat } from "./codec.js"
+import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
 import {
   ScratchByteBudget,
   callersEqual,
@@ -96,7 +95,6 @@ import {
   type LaneWordWait,
 } from "./lane-layout.js"
 import type { LaneSupervisor } from "./supervisor.js"
-import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover } from "./release-handover.js"
@@ -907,7 +905,11 @@ export class VfsKernelDispatcher {
       const ac = new AbortController()
       state.cancelController = ac
       if (Atomics.load(ctrl, WORD_CANCEL) !== LaneCancel.NONE) ac.abort()
-      await this.dispatchOp(state, req, ac.signal)
+      try {
+        await this.dispatchOp(state, req, ac.signal)
+      } finally {
+        releaseMutationAuthority(caller)
+      }
     } catch (err) {
       if (this.canAdmit(state)) {
         const errno = isVfsErrnoError(err) ? err.errno : Errno.EIO
@@ -946,12 +948,18 @@ export class VfsKernelDispatcher {
       throw new VfsErrnoError(Errno.EBADF, "Only an authority lane may run authority opcodes")
     }
     if (req.grantRequirements.length > 0) {
-      const fds = this.processTable.requireProcess(state.activeContextKey).fds
-      state.descriptors.authorize(fds, req.grantRequirements)
+      const proc = this.processTable.requireProcess(state.activeContextKey)
+      state.descriptors.authorize(proc, req.grantRequirements)
+      if (
+        req.opcode !== VfsOpcode.STAT_AT &&
+        req.opcode !== VfsOpcode.OPENAT &&
+        req.opcode !== VfsOpcode.FSTAT
+      )
+        bindMutationAuthority(req.caller, () =>
+          state.descriptors.authorize(proc, req.grantRequirements),
+        )
     }
     switch (req.opcode) {
-      case VfsOpcode.FSTAT:
-        return this.handleFstat(state, req)
       case VfsOpcode.CLOSE:
         return this.handleClose(state, req)
       case VfsOpcode.DUP:
@@ -1012,25 +1020,6 @@ export class VfsKernelDispatcher {
           throw new VfsErrnoError(Errno.ENOTSUP, `Unknown VFS opcode ${req.opcode}`)
         }
       }
-    }
-  }
-
-  private async handleFstat(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const entry = this.requireFdEntry(state, Number(req.arg0), FD_RIGHT_STAT)
-    const file = statedFile(entry.ofd.resource)
-    if (file === undefined) {
-      const synth = endpointStat(entry.ofd, req.caller)
-      this.finishOk(state, 0n, encodePathStat(synth, state.view.payload))
-      return
-    }
-    entry.ofd.pinIo()
-    try {
-      const istat = await file.stat()
-      if (!this.canAdmit(state)) return
-      const stat: PathStat = { ...istat, version: { ...istat.version, entry: "" } }
-      this.finishOk(state, 0n, encodePathStat(stat, state.view.payload))
-    } finally {
-      await entry.ofd.unpinIo()
     }
   }
 

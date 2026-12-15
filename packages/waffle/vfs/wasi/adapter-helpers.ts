@@ -1,6 +1,8 @@
+import type { HandleRecord } from "./handle-records.js"
 import {
   FilesystemError,
   type FileHandle,
+  type ResolvedPath,
   type FileLockConflict,
   type FileLockSystem,
   type KernelSystemInfo,
@@ -464,4 +466,34 @@ export function createVfsWatchAdapter(
       client.invokeSync(VfsOpcode.WATCH_CLOSE, 0, BigInt(id), 0n, 0n)
     },
   }
+}
+
+export function resolveTargetLocation(
+  handles: ReadonlyMap<FileHandle, HandleRecord>,
+  resolved: ResolvedPath,
+): { readonly dirFd: number; readonly relPath: string; readonly rooted: boolean } | null {
+  const suffix = resolved.trailingSlash ? "/" : ""
+  if (resolved.parent !== undefined) {
+    const p = handles.get(resolved.parent)
+    if (p?.kind === "parent") {
+      const joined = joinRel(p.relPath, resolved.name)
+      const relPath = suffix && !joined.endsWith("/") ? `${joined}/` : joined
+      return {
+        dirFd: p.dirFd,
+        relPath,
+        rooted: p.rooted,
+      }
+    }
+    if (p?.kind === "open") {
+      const relPath = suffix && !resolved.name.endsWith("/") ? `${resolved.name}/` : resolved.name
+      return { dirFd: p.fd, relPath, rooted: false }
+    }
+  }
+  if (resolved.node !== undefined) {
+    const n = handles.get(resolved.node)
+    if (n?.kind === "transient") {
+      return { dirFd: n.dirFd, relPath: n.relPath, rooted: n.rooted }
+    }
+  }
+  return null
 }

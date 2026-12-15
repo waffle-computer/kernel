@@ -27,7 +27,12 @@ import {
 import { THREAD_MAX_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
 import { PAGE_BYTES } from "../packages/waffle/memory/wasm-pages.ts"
 import { fixtureArchives } from "./wasi-sysroot-fixture.ts"
-import { WASI_TARGETS, WASI_THREADS_TARGET, wasiSysrootOutputs } from "./wasi-libc-install.ts"
+import {
+  parseWasiLibcPin,
+  WASI_TARGETS,
+  WASI_THREADS_TARGET,
+  wasiSysrootOutputs,
+} from "./wasi-libc-install.ts"
 import {
   expectedSjljCompileFlags,
   expectedCLinkFlags,
@@ -552,7 +557,7 @@ test("SDK discovery uses the recipe PATH and keeps explicit configuration author
       wasiBuildConfiguration({ ...recipe, env: { ...env, WASI_SDK_PATH: sdk } }).identity,
       configured.identity,
     )
-    const hint = /WASI_SDK_PATH.*wasi-sdk 34.0.*wasi-libc.*bin\/clang.*PATH/
+    const hint = /WASI_SDK_PATH.*wasi-sdk 35.0.*wasi-libc.*bin\/clang.*PATH/
     assert.throws(() => wasiBuildConfiguration({ ...recipe, env: {} }), hint)
     rmSync(resolve(sdk, "bin/clang"))
     assert.throws(
@@ -564,10 +569,32 @@ test("SDK discovery uses the recipe PATH and keeps explicit configuration author
   })
 })
 
+test("the SDK archive and installed build have distinct version tokens", () => {
+  const pin = parseWasiLibcPin(realPinJson)
+  assert.equal(pin.wasiSdkVersion, "35.0")
+  assert.equal(pin.wasiSdkBuildVersion, "35.0+m")
+  for (const token of ["35.0", "35.0+other", "34.0+m", "35.0+m/extra"]) {
+    assert.throws(() => parseWasiLibcPin(realPinJson.replace(pin.wasiSdkBuildVersion, token)))
+  }
+})
+
 test("a stock or mismatched SDK is rejected before preparing any guest", () => {
   fixture((root, recipe) => {
-    writeFileSync(resolve(root, "sdk/VERSION"), "33.0\nwasi-libc: other\n")
-    assert.throws(() => wasiBuildConfiguration(recipe), /wasi-sdk 34.0/)
+    const version =
+      "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\nllvm-version: 23.1.6\nconfig: cd0673eeb91c\n"
+    const file = resolve(root, "sdk/VERSION")
+    writeFileSync(file, version)
+    assert.equal(wasiBuildConfiguration(recipe).sdk, resolve(root, "sdk"))
+    for (const invalid of [
+      version.replace("35.0+m", "35.0"),
+      version.replace("35.0+m", "34.0+m"),
+      version.replace("1b72a152edb3", "wrong"),
+      version.replace("5b10d2d74929", "wrong"),
+      "other\n" + version,
+    ]) {
+      writeFileSync(file, invalid)
+      assert.throws(() => wasiBuildConfiguration(recipe), /wasi-sdk 35.0/)
+    }
   })
 })
 

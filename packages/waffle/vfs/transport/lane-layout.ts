@@ -113,6 +113,8 @@ export const WORD_CALL_HOLD =
 export const CallHold = objectFreeze({ NONE: 0, BORROWED: 1, RETAINED: 2 } as const)
 /** The rights word of an unused requirement. */
 export const GRANT_RIGHT_NONE = 0n
+/** Check the inheriting mask instead of the base mask when authorizing an open. */
+export const GRANT_RIGHT_INHERITING = 1n << 61n
 /** A live operand whose operation needs no WASI rights (for example, fd_fdstat_get). */
 export const GRANT_RIGHT_HOLD = 1n << 62n
 /** Rights-word flag: any one of the named rights authorizes the request (rights use bits 0-33). */
@@ -343,6 +345,8 @@ export const VfsOpcode = {
   MMAP_SHARED_ATTACH: 85,
   /** Detach `MAP_SHARED` handle `arg0` (retiring superseded handle or copying out active bytes). */
   MMAP_SHARED_DETACH: 86,
+  /** Admit a unique slash preopen at arg0 or read the admitted grant with ROOT_GRANT_AUTHORITY_FD. */
+  ROOT_GRANT: 87,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
@@ -675,6 +679,7 @@ export const ReplyFlagBit = objectFreeze({
 } as const)
 
 export const ProbeFlagBit = objectFreeze({
+  ALLOW_ABSOLUTE: 1 << 3,
   /** Resolve relative to directory FD with POSIX root-namespace semantics. */
   ROOTED: 1 << 0,
   /** Probe for a directory rather than a file. */

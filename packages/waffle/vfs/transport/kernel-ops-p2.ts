@@ -1,3 +1,4 @@
+import { authorizeMutation } from "../mutation-authority.js"
 import type { EndpointRelayServer } from "./kernel-ops-relay.js"
 import { pipeFlags } from "./kernel-pipe-maps.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS } from "../../core/rights.js"
@@ -6,6 +7,7 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import {
   type CanonicalOfd,
   FD_RIGHT_LOCK,
+  FD_RIGHT_STAT,
   FD_RIGHT_POLL,
   PollEvent,
   pollDescriptors,
@@ -28,11 +30,14 @@ import {
   VfsOpcode,
   type LaneView,
 } from "./lane-layout.js"
-import { POLL_EVENTS_OFFSET, POLL_RECORD_BYTES } from "./codec.js"
+import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
+import { encodePathStat, POLL_EVENTS_OFFSET, POLL_RECORD_BYTES } from "./codec.js"
 import { decodeCellId, decodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
 
 import { SlotKind } from "../../core/slot-kind.js"
 import {
+  ROOT_GRANT_AUTHORITY_FD,
+  ROOT_GRANT_BYTES,
   assertDescriptionFits,
   decodeSlotCloses,
   encodePipeSlotDescriptions,
@@ -86,8 +91,14 @@ export async function dispatchPhase2Op(
   signal: AbortSignal,
 ): Promise<boolean> {
   switch (req.opcode) {
+    case VfsOpcode.FSTAT:
+      await handleFstat(host, contextKey, req)
+      return true
     case VfsOpcode.DUP2:
       handleDup2(host, contextKey, req)
+      return true
+    case VfsOpcode.ROOT_GRANT:
+      handleRootGrant(host, contextKey, Number(req.arg0))
       return true
     case VfsOpcode.DESCRIBE_SLOT:
       handleDescribeSlot(host, contextKey, req)
@@ -187,6 +198,59 @@ function expectedSlotIncarnation(value: number | bigint): number | undefined {
   return incarnation === 0 ? undefined : incarnation
 }
 
+async function handleFstat(
+  host: Phase2DispatchHost,
+  key: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  const { ofd } = host.processTable
+    .requireProcess(key)
+    .fds.require(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
+  const file = statedFile(ofd.resource)
+  if (!file) {
+    host.finishOk(0n, encodePathStat(endpointStat(ofd, req.caller), host.getPayloadView()))
+    return
+  }
+  ofd.pinIo()
+  try {
+    const stat = await file.stat()
+    if (!host.canAdmit()) return
+    host.finishOk(
+      0n,
+      encodePathStat({ ...stat, version: { ...stat.version, entry: "" } }, host.getPayloadView()),
+    )
+  } finally {
+    await ofd.unpinIo()
+  }
+}
+
+function handleRootGrant(host: Phase2DispatchHost, key: ContextKey, fd: number): void {
+  const proc = host.processTable.requireProcess(key)
+  if (fd !== ROOT_GRANT_AUTHORITY_FD) {
+    const entry = proc.fds.require(fd)
+    const resource = entry.ofd.resource
+    if (
+      entry.grant.preopen !== "/" ||
+      resource.kind !== OfdResourceKind.VFS ||
+      !host.engine.isRootDirectory(resource.file.mountId, resource.file.inode)
+    )
+      throw new VfsErrnoError(Errno.ENOTCAPABLE, "Invalid root preopen")
+    for (const other of proc.fds.heldEntries()) {
+      if (other !== entry && other.grant.preopen === "/")
+        throw new VfsErrnoError(Errno.ENOTCAPABLE, "Ambiguous root preopens")
+    }
+    const { base, inheriting } = entry.grant
+    proc.rootGrant ??= { base, inheriting }
+  }
+  const grant = proc.rootGrant
+  if (!grant) throw new VfsErrnoError(Errno.ENOTCAPABLE, "No admitted root")
+  const payload = host.getPayloadView()
+  const view = new DataView(payload.buffer, payload.byteOffset, ROOT_GRANT_BYTES)
+  view.setBigUint64(0, grant.base, true)
+  view.setBigUint64(BigUint64Array.BYTES_PER_ELEMENT, grant.inheriting, true)
+  host.finishOk(0n, ROOT_GRANT_BYTES)
+}
+
 function handleDescribeSlot(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
@@ -230,6 +294,7 @@ function handleInstallEndpoint(
   }
   const kind = (req.flags & EndpointInstallFlag.KIND_MASK) as SlotKindValue
   const endpointId = Number(BigInt.asUintN(32, req.arg0))
+  authorizeMutation(req.caller)
   const fd = proc.fds.installEndpoint(
     {
       kind,
@@ -518,7 +583,7 @@ async function handleChdir(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
-  await host.processTable.chdir(contextKey, req.payload)
+  await host.processTable.chdir(contextKey, req.payload, () => authorizeMutation(req.caller))
   host.bumpNamespaceEpoch()
   host.finishOk(0n, 0)
 }
@@ -528,7 +593,9 @@ async function handleFchdir(
   contextKey: ContextKey,
   req: Phase2OpRequest,
 ): Promise<void> {
-  await host.processTable.fchdir(contextKey, Number(req.arg0), host.descriptors)
+  await host.processTable.fchdir(contextKey, Number(req.arg0), host.descriptors, () =>
+    authorizeMutation(req.caller),
+  )
   host.bumpNamespaceEpoch()
   host.finishOk(0n, 0)
 }

@@ -17,6 +17,7 @@ import {
   type DescriptorPath,
 } from "../fd-reopen.js"
 import {
+  ROOT_HANDLE,
   FilesystemError,
   permissionsFor,
   TtyDeviceKind,
@@ -71,9 +72,11 @@ import {
   SUCCESS,
   WASI_AT_FDCWD,
   wasiMachineId,
-  wasiReadPathname,
+  readPathOperand,
+  checkPathOperand,
   wasiRooted,
-  liveRoot,
+  resolveRootAuthority,
+  reopenRoot,
   wasiWriteResult,
   type WasiState,
 } from "./constants.js"
@@ -87,24 +90,25 @@ import {
   type SyntheticFileName,
 } from "../synthetic-files.js"
 
-/** Resolve a WASI directory descriptor, mapping reserved `WASI_AT_FDCWD` to the root preopen's
- * rights paired with the filesystem's kernel cwd handle (preserving preopen attenuation). */
+/** Pair the retained cwd with the process grant for `WASI_AT_FDCWD`. */
 export function resolvePathDir(
   state: WasiState,
   fd: number,
-): { readonly entry: Descriptor; readonly handle: FileHandle } | number {
+):
+  | { readonly entry: Descriptor; readonly handle: FileHandle; readonly allowAbsolute: boolean }
+  | number {
   const ufd = fd >>> 0
   if (ufd === WASI_AT_FDCWD) {
     const cwdHandle = state.opts.fs.cwdHandle
     if (cwdHandle === undefined) return EBADF
-    const root = liveRoot(state)
+    const root = resolveRootAuthority(state)
     if (!root) return EBADF
-    return { entry: root, handle: cwdHandle }
+    return { entry: root, handle: cwdHandle, allowAbsolute: true }
   }
   const entry = state.descriptors.get(ufd)
   if (!entry) return EBADF
   if (entry.resource.kind !== NodeKinds.DIRECTORY) return ENOTDIR
-  return { entry, handle: entry.resource.handle }
+  return { entry, handle: entry.resource.handle, allowAbsolute: false }
 }
 
 const TRAILING_SLASHES = /\/+$/
@@ -124,7 +128,7 @@ function withoutTrailingSlashes(name: string): string | undefined {
  */
 export function createTarget(
   state: WasiState,
-  handle: FileHandle,
+  { handle, allowAbsolute }: PathDir,
   name: string,
   resolved: ResolvedPath | number,
 ): ResolvedPath | number {
@@ -132,7 +136,15 @@ export function createTarget(
   const bare = withoutTrailingSlashes(name)
   if (bare === undefined) return resolved
   if (bare === "") return EEXIST
-  const found = resolvePath(state.opts.fs, handle, bare, false, wasiRooted(state))
+  const found = resolvePath(
+    state.opts.fs,
+    handle,
+    bare,
+    false,
+    wasiRooted(state),
+    false,
+    allowAbsolute,
+  )
   if (typeof found === "number") return found
   return found.node === undefined ? resolved : EEXIST
 }
@@ -142,7 +154,7 @@ export type PathDir = Exclude<ReturnType<typeof resolvePathDir>, number>
 
 /**
  * Run `op` on directory `fd` once its binding holds WASI `right`, with the kernel requests `op`
- * makes authorized under `right` on the directory's slot (the root preopen's for `AT_FDCWD`).
+ * makes authorized under `right` on the directory's slot (the process grant for `AT_FDCWD`).
  */
 export function withPathDir(
   state: WasiState,
@@ -246,7 +258,15 @@ function openTtyDevice(
   const { amode, accessFlags } = ttyOpenAccessMode(grant.base)
   const access = state.opts.fs.access
   if (access) {
-    const checked = access.call(state.opts.fs, handle, name, amode, follow, wasiRooted(state))
+    const checked = access.call(
+      state.opts.fs,
+      handle,
+      name,
+      amode,
+      follow,
+      wasiRooted(state),
+      grant.authority === ROOT_HANDLE,
+    )
     if (checked.errno !== SUCCESS) return checked.errno
   }
   // Defer controlling-terminal acquisition until descriptor install and guest fdOut write succeed.
@@ -342,8 +362,30 @@ export function reopenFd(
     inheriting,
     intersectCapabilities,
     cloexec,
+    () => reopenRoot(state),
   )
   return wasiWriteResult(state, result, out >>> 0)
+}
+
+/** Endpoint installation uses the enclosing grant scope, including the rights
+ * requested before a device or alias limits its final grant. */
+function withOpenRights(
+  state: WasiState,
+  entry: Descriptor,
+  flags: number,
+  requested: bigint,
+  run: () => number,
+) {
+  let right = RIGHT_PATH_OPEN
+  if (flags & O_CREAT) right |= RIGHT_PATH_CREATE_FILE
+  if (flags & O_TRUNC) right |= RIGHT_PATH_FILESTAT_SET_SIZE
+  return state.descriptors.withGrantRights(
+    [
+      { entry, right },
+      { entry, right: requested, inheriting: true },
+    ],
+    run,
+  )
 }
 
 export function reopenAlias(
@@ -354,13 +396,15 @@ export function reopenAlias(
   base: bigint,
   out: number,
 ): number {
-  const root = liveRoot(state)
+  const root = resolveRootAuthority(state)
   if (!root || !(root.rightsBase & RIGHT_PATH_OPEN)) return ENOTCAPABLE
   if (oflags & (O_CREAT | O_EXCL)) return EINVAL
   base = BigInt.asUintN(64, base)
   if ((base & root.rightsInheriting) !== base) return ENOTCAPABLE
   if (oflags & O_TRUNC && !(root.rightsBase & RIGHT_PATH_FILESTAT_SET_SIZE)) return ENOTCAPABLE
-  return reopenFd(state, fd >>> 0, oflags, fdflags, base, 0n, out, true)
+  return withOpenRights(state, root, oflags, base, () =>
+    reopenFd(state, fd >>> 0, oflags, fdflags, base, 0n, out, true),
+  )
 }
 
 /** runtime_fs.path_realpath: realpath(3) of `path` from `fd` in one filesystem request. Writes
@@ -386,6 +430,7 @@ export function pathRealpath(
   // Either result would clobber the other.
   if (capacity > 0 && buf < used + 4 && used < buf + capacity) return EINVAL
   const path = guestPathname(bytes, ptr, len)
+  checkPathOperand(state, fd, path)
   return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
     realpathIn(state, target, path, buf, capacity, used),
   )
@@ -393,14 +438,14 @@ export function pathRealpath(
 
 function realpathIn(
   state: WasiState,
-  { entry, handle }: PathDir,
+  { entry, handle, allowAbsolute }: PathDir,
   path: string,
   buf: number,
   capacity: number,
   used: number,
 ): number {
   const rooted = wasiRooted(state)
-  let real = state.opts.fs.realpath(handle, path, rooted)
+  let real = state.opts.fs.realpath(handle, path, rooted, allowAbsolute)
   if (real === ENOENT) {
     const file = resolveSyntheticFile(state, entry, path, true, handle)
     if (typeof file === "number") return file
@@ -439,8 +484,9 @@ export function pathProbe(
   if (wanted === undefined) return EINVAL
   const paths = probePathnames(bytes.subarray(ptr, ptr + len))
   if (paths === undefined) return EINVAL
-  return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, ({ handle }) => {
-    const index = state.opts.fs.probe(handle, paths, wanted, wasiRooted(state))
+  for (const name of paths) checkPathOperand(state, fd, name)
+  return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, ({ handle, allowAbsolute }) => {
+    const index = state.opts.fs.probe(handle, paths, wanted, wasiRooted(state), allowAbsolute)
     // Reacquire after the service round trip; another thread may have grown shared memory.
     state.memory.view().setUint32(found, index < 0 ? 0xffffffff : index, true)
     return SUCCESS
@@ -463,6 +509,7 @@ export function pathPermissions(
   if (ptr + len > bytes.length || out + PathPermissionsRecord.Bytes > bytes.length) return 21
   const path = guestPathname(bytes, ptr, len)
   if (!path) return EINVAL
+  checkPathOperand(state, fd, path)
   const follow = followsFinal(lookupFlags(flags), path)
   return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, (target) =>
     permissionsIn(state, target, path, follow, out),
@@ -471,12 +518,20 @@ export function pathPermissions(
 
 function permissionsIn(
   state: WasiState,
-  { entry, handle }: PathDir,
+  { entry, handle, allowAbsolute }: PathDir,
   path: string,
   follow: boolean,
   out: number,
 ): number {
-  const resolved = resolvePath(state.opts.fs, handle, path, follow, wasiRooted(state))
+  const resolved = resolvePath(
+    state.opts.fs,
+    handle,
+    path,
+    follow,
+    wasiRooted(state),
+    false,
+    allowAbsolute,
+  )
   let result =
     typeof resolved !== "number" && resolved.node !== undefined
       ? state.opts.fs.permissions?.(resolved.node)
@@ -506,28 +561,23 @@ export function pathSetMode(
   mode: number,
 ): number {
   if (flags & ~1) return ENOTSUP
-  return withPathDir(state, fd, RIGHT_PATH_FILESTAT_SET_MODE, ({ handle }) =>
-    setModeIn(state, handle, ptr, len, flags, mode),
+  const path = readPathOperand(state, fd, ptr, len)
+  return withPathDir(state, fd, RIGHT_PATH_FILESTAT_SET_MODE, (target) =>
+    setModeIn(state, target, path, flags, mode),
   )
 }
 
 function setModeIn(
   state: WasiState,
-  dirHandle: FileHandle,
-  ptr: number,
-  len: number,
+  { handle: dirHandle, allowAbsolute }: PathDir,
+  path: string,
   flags: number,
   mode: number,
 ): number {
-  const bytes = state.memory.bytes()
-  ptr >>>= 0
-  len >>>= 0
-  if (ptr + len > bytes.length) return EFAULT
-  const path = guestPathname(bytes, ptr, len)
   if (!path) return EINVAL
   const follow = followsFinal(lookupFlags(flags), path)
   const fs = state.opts.fs
-  const resolved = resolvePath(fs, dirHandle, path, follow, wasiRooted(state))
+  const resolved = resolvePath(fs, dirHandle, path, follow, wasiRooted(state), false, allowAbsolute)
   if (typeof resolved === "number") return resolved
   const handle = resolved.node
   if (handle === undefined) return ENOENT
@@ -596,6 +646,7 @@ export function pathOpen(
   const write = (oflags & O_WRITE) !== 0
   const cloexec = (oflags & O_CLOEXEC) !== 0
   const baseOflags = oflags & PREVIEW1_OFLAGS
+  const name = readPathOperand(state, fd, ptr, len)
   const target = resolvePathDir(state, fd)
   if (typeof target === "number") return target
   const { entry: dir, handle } = target
@@ -611,13 +662,14 @@ export function pathOpen(
   if (baseOflags & O_TRUNC && !(dir.rightsBase & RIGHT_PATH_FILESTAT_SET_SIZE)) return ENOTCAPABLE
   const invalidFlags = descriptorFlagError(fdflags)
   if (invalidFlags) return invalidFlags
+  const authorize = (run: () => number) =>
+    withOpenRights(state, dir, baseOflags, rightsBase | rightsInheriting, run)
   fdOut >>>= 0
   if (
     expectedAlias !== undefined &&
     fdOut + CooperativeOpenRecord.Bytes > state.memory.bytes().length
   )
     return EFAULT
-  const name = wasiReadPathname(state, ptr, len)
   const exclusive = (baseOflags & O_CREAT && baseOflags & O_EXCL) !== 0
   const follow = !exclusive && followsFinal(lookupFlags(dirflags), name)
   if (expectedAlias !== undefined) {
@@ -636,17 +688,14 @@ export function pathOpen(
         expectedAlias,
         noctty,
       )
-    return restartableOpen(state, () =>
-      state.descriptors.withGrantRight(dir, RIGHT_PATH_OPEN, cooperative),
-    )
+    return restartableOpen(state, () => authorize(cooperative))
   }
   let finalLink: "exclusive-create" | "follow" | "nofollow" = "nofollow"
   if (exclusive) finalLink = "exclusive-create"
   else if (follow) finalLink = "follow"
   const authority = dir.resource.kind === NodeKinds.DIRECTORY ? dir.resource.handle : undefined
   const named = () => {
-    if (slashedCreate(baseOflags, name))
-      return slashedCreateOpen(state, dir, handle, name, baseOflags)
+    if (slashedCreate(baseOflags, name)) return slashedCreateOpen(state, target, name, baseOflags)
     const alias = resolveDescriptorPath(
       state.descriptors,
       state.opts.fs,
@@ -672,7 +721,7 @@ export function pathOpen(
       write,
     )
   }
-  return restartableOpen(state, () => state.descriptors.withGrantRight(dir, RIGHT_PATH_OPEN, named))
+  return restartableOpen(state, () => authorize(named))
 }
 
 /**
@@ -841,7 +890,16 @@ function openResolvedPath(
     )
   }
   const path =
-    alias?.resolved ?? resolvePath(state.opts.fs, handle, name, follow, wasiRooted(state))
+    alias?.resolved ??
+    resolvePath(
+      state.opts.fs,
+      handle,
+      name,
+      follow,
+      wasiRooted(state),
+      false,
+      grant.authority === ROOT_HANDLE,
+    )
   if (typeof path === "number") return path
   // An embedder's resolution may report the slash for a name that does not spell one.
   if (oflags & O_CREAT && path.trailingSlash) return EISDIR
@@ -935,15 +993,14 @@ function slashedCreateAnswer(bare: string, oflags: number): number {
  */
 function slashedCreateOpen(
   state: WasiState,
-  dir: Descriptor,
-  handle: FileHandle,
+  { entry: dir, handle, allowAbsolute }: PathDir,
   name: string,
   oflags: number,
 ): number {
   const bare = withoutTrailingSlashes(name)!
   const lookup = bare || "/"
   const rooted = wasiRooted(state)
-  const ordinary = resolvePath(state.opts.fs, handle, lookup, false, rooted)
+  const ordinary = resolvePath(state.opts.fs, handle, lookup, false, rooted, false, allowAbsolute)
   if (typeof ordinary !== "number") return slashedCreateAnswer(bare, oflags)
   const alias = resolveDescriptorPath(
     state.descriptors,

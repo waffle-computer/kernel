@@ -42,7 +42,7 @@ test("libc driver names missing tools before starting a fixture build", async ()
       return result.stderr
     }
     expect(await failure({})).toContain("WASI_SDK_PATH")
-    writeFileSync(join(root, "VERSION"), "34.0\nwasi-libc: 2e6fb9d8ee0c\n")
+    writeFileSync(join(root, "VERSION"), "35.0+m\nwasi-libc: 1b72a152edb3\nllvm: 5b10d2d74929\n")
     writeFileSync(join(bin, "clang"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
     expect(await failure({})).toContain("WASMTIME")
     expect(

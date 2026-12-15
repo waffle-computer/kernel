@@ -21,10 +21,9 @@ fn check(i: usize, actual: u32) {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn __main_argc_argv(argc: c_int, argv: *mut *mut c_char) -> c_int {
-    // Keep the first function-address relocation ahead of the libc symbol checks.
+    // The linker can place libc callbacks before the Rust handler.
     let first = signals::handler as *const () as usize;
-    const FIRST_CALLABLE: usize = 1;
-    assert_eq!(first, FIRST_CALLABLE);
+    assert!(![libc::SIG_DFL, libc::SIG_IGN, libc::SIG_ERR].contains(&first));
     include!(concat!(env!("OUT_DIR"), "/facts.rs"));
     assert!(argc > 0 && !argv.is_null());
     unsafe {

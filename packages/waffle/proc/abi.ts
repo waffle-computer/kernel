@@ -275,6 +275,7 @@ export class SecondaryTask {
 }
 
 export interface ProcessABIOptions {
+  readonly reopenRoot?: () => Descriptor | undefined
   processIdentity: LogicalProcessIdentity
   /** Only shared secondaries need a separate task. Each row's main image uses pid. */
   secondaryTask?: SecondaryTask
@@ -713,6 +714,10 @@ export class ProcessABI {
       oflags,
       fdflags,
       base,
+      0n,
+      false,
+      false,
+      this.options.reopenRoot,
     )
     if (result < 0) return result
     view.setUint32(0, result, true)

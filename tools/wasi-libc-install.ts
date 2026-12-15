@@ -50,6 +50,7 @@ export interface WasiLibcPin {
   readonly repository: string
   readonly upstreamRevision: string
   readonly wasiSdkVersion: string
+  readonly wasiSdkBuildVersion: string
   readonly wasiSdkLibcRevision: string
   readonly tag: string
   readonly commit: string
@@ -81,6 +82,7 @@ export function wasiSysrootOutputs(target: WasiTarget = DEFAULT_WASI_TARGET): re
     `lib/${target}/waffle-continuation-fork.o`,
     `lib/${target}/waffle-fork.o`,
     `lib/${target}/waffle-locks.o`,
+    `lib/${target}/waffle-main-envp.o`,
     `lib/${target}/waffle-process.o`,
     `lib/${target}/waffle-sockets.o`,
   ]
@@ -90,6 +92,7 @@ const SHA256_HEX = /^[a-f0-9]{64}$/
 const COMMIT_HEX = /^[a-f0-9]{40}$/
 const SHORT_HEX = /^[a-f0-9]{12}$/
 const REPO_SLUG = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+const SDK_BUILD = /^\d+\.\d+\+m$/
 const SIMPLE_TOKEN = /^[A-Za-z0-9._-]+$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -144,6 +147,8 @@ export function parseWasiLibcPin(
   const repository = requiredString(parsed, "repository", REPO_SLUG, label)
   const upstreamRevision = requiredString(parsed, "upstreamRevision", COMMIT_HEX, label)
   const wasiSdkVersion = requiredString(parsed, "wasiSdkVersion", SIMPLE_TOKEN, label)
+  const wasiSdkBuildVersion = requiredString(parsed, "wasiSdkBuildVersion", SDK_BUILD, label)
+  assert.equal(wasiSdkBuildVersion, `${wasiSdkVersion}+m`, `${label}: mismatched SDK build`)
   const wasiSdkLibcRevision = requiredString(parsed, "wasiSdkLibcRevision", SHORT_HEX, label)
   const tag = requiredString(parsed, "tag", SIMPLE_TOKEN, label)
   const commit = requiredString(parsed, "commit", COMMIT_HEX, label)
@@ -158,6 +163,7 @@ export function parseWasiLibcPin(
     repository,
     upstreamRevision,
     wasiSdkVersion,
+    wasiSdkBuildVersion,
     wasiSdkLibcRevision,
     tag,
     commit,
@@ -295,8 +301,9 @@ export function findWasiSdk(pin: WasiLibcPin, env: NodeJS.ProcessEnv = process.e
     if (!version) continue
     const lines = version.split("\n")
     if (
-      lines.includes(pin.wasiSdkVersion) &&
-      lines.includes(`wasi-libc: ${pin.wasiSdkLibcRevision}`)
+      lines[0] === pin.wasiSdkBuildVersion &&
+      lines[1] === `wasi-libc: ${pin.wasiSdkLibcRevision}` &&
+      lines[2] === `llvm: ${pin.llvmRevision.slice(0, 12)}`
     )
       return { sdk, version }
   }
