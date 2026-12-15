@@ -73,11 +73,13 @@ function checkBacking(value: unknown, stock: boolean): void {
     throw new Error("Runtime backing declaration or retirement changed")
 }
 function declaredBacking(value: Record<string, unknown>, stock: boolean): boolean {
+  const expectedPages = stock ? 4096 : 512
+  const expectedBytes = expectedPages * 65536
   return (
     value.phase === "awaiting-collection" &&
     value.fence === "passed" &&
-    value.chargedBytes === 33554432 &&
-    value.actualMaximumPages === 512 &&
+    value.chargedBytes === expectedBytes &&
+    value.actualMaximumPages === expectedPages &&
     (!stock || (value.initialPages === 17 && value.sourceMaximumPages === 16384))
   )
 }

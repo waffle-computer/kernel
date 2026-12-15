@@ -22,6 +22,7 @@ import {
   type ServiceSurface,
 } from "./service-protocol.js"
 import { settleGraphicsOpen, validGraphicsOpen } from "./open.js"
+import { GrantPortHub, grantPortHub, registerGrantPortHub } from "./threaded-grant.js"
 import { RevisionLatchController, type DisplayRevisionCommit } from "./revision-latch.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import {
@@ -136,7 +137,7 @@ interface GrantOwner {
   primary?: PrimaryImage
   binding: ServiceOwner | undefined
   readonly id: GrantId
-  readonly port: MessagePort
+  readonly hub: GrantPortHub
   readonly revocation: Int32Array
   readonly surfaces: SurfaceOwner[]
   readonly opens: Map<number, GraphicsOpen>
@@ -262,8 +263,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       if (surface.holder === grant.id) surface.holder = undefined
     }
     grant.primary = undefined
-    grant.port.onmessage = null
-    grant.port.close()
+    grant.hub.revokeAll(GPU_TERMINAL.revoked)
     grant.opens.clear()
     grants.delete(grant.id)
     grant.retire()
@@ -577,6 +577,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     revokeClients(grant)
     Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(grant.revocation, GrantRevocation.flag)
+    grant.hub.settleShared(GPU_TERMINAL.revoked)
     for (const open of grant.opens.values())
       settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
     for (const surface of grant.surfaces) {
@@ -644,10 +645,11 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     const retired = new Promise<void>((resolve) => {
       retire = resolve
     })
+    const hub = (launch && grantPortHub(launch)) ?? new GrantPortHub(port, connection.port)
     const grant: GrantOwner = {
       id,
       binding: undefined,
-      port,
+      hub,
       primary,
       revocation: new Int32Array(revocation),
       surfaces: selected,
@@ -667,6 +669,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       dispose: () => revoke(grant),
       retired: () => retired,
     })
+    if (!launch) registerGrantPortHub(publicGrant, hub)
     const open = (data: unknown) =>
       handleGrantMessage(
         data,
@@ -681,7 +684,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         post,
         failService,
       )
-    port.onmessage = ({ data }: MessageEvent<unknown>) => open(data)
+    hub.setHandler(open)
     return { grant: publicGrant, open }
   }
 
@@ -938,23 +941,30 @@ function handleGrantMessage(
 ): void {
   if (grant.state !== "live") return
   if (validGraphicsOpen(data, commandBytes, completionBytes)) {
+    const resolved = grant.hub.resolveSharedOpen(data)
     if (
       !gpu ||
+      !resolved ||
       (grant.primary && grant.opens.size) ||
-      grant.opens.has(data.id) ||
+      (grant.hub.hasSharedOpen && grant.opens.size) ||
+      grant.opens.has(resolved.id) ||
       grant.opens.size >= GPU_CONNECTION_LIMIT
     ) {
       settleGraphicsOpen(data, GPU_ERRNO.invalid, GPU_TERMINAL.protocol)
       return
     }
+    if (!grant.hub.claimSharedOpen()) {
+      settleGraphicsOpen(resolved, GPU_ERRNO.terminal, GPU_TERMINAL.closed)
+      return
+    }
     try {
       graphicsLaunchRetention(publicGrant)
     } catch {
-      settleGraphicsOpen(data, GPU_ERRNO.terminal, GPU_TERMINAL.service)
+      settleGraphicsOpen(resolved, GPU_ERRNO.terminal, GPU_TERMINAL.service)
       revoke(grant)
       return
     }
-    attach(grant, data)
+    attach(grant, resolved)
     return
   }
   const active = currentService()
@@ -1016,6 +1026,7 @@ function revokeExposed(grant: GrantOwner, opens: ReadonlySet<GraphicsOpen>): voi
   if (grant.state === "retired") return
   grant.state = "revoking"
   // Select service failure before revocation lets a guest select its generic reason.
+  grant.hub.settleShared(GPU_TERMINAL.service)
   for (const open of opens) settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service)
   Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
   Atomics.notify(grant.revocation, GrantRevocation.flag)

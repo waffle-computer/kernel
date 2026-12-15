@@ -30,9 +30,14 @@ import {
 } from "./threads-runtime-regression-controls.js"
 
 const EXECUTABLE = "/bin/threads"
-/** Every threaded source here declares a 512-page maximum; the backing is charged for all of it. */
+/** Generated threaded sources declare a 512-page maximum; stock declares 16384 capped at 4096. */
 const BACKING = { actualMaximumPages: 512, chargedBytes: 33554432 } as const
-const STOCK_BACKING = { initialPages: 17, sourceMaximumPages: 16384 } as const
+const STOCK_BACKING = {
+  initialPages: 17,
+  actualMaximumPages: 4096,
+  sourceMaximumPages: 16384,
+  chargedBytes: 268435456,
+} as const
 const decoder = new TextDecoder()
 
 function checkExit(
@@ -55,12 +60,13 @@ function checkExit(
 }
 
 function checkBacking(backing: SharedGuestSnapshot | undefined, stock: boolean): void {
+  const expected = stock ? STOCK_BACKING : BACKING
   check(
     backing &&
       backing.phase === "awaiting-collection" &&
       backing.fence === "passed" &&
-      backing.actualMaximumPages === BACKING.actualMaximumPages &&
-      backing.chargedBytes === BACKING.chargedBytes &&
+      backing.actualMaximumPages === expected.actualMaximumPages &&
+      backing.chargedBytes === expected.chargedBytes &&
       backing.aliases.reserved === 0 &&
       backing.aliases.transferred === 0 &&
       backing.aliases.retained === 0,

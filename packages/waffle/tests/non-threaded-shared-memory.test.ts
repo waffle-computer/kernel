@@ -10,7 +10,12 @@ import {
   type RuntimeReservations,
   type SharedGuestAlias,
 } from "../memory/reservations.js"
-import { PROGRAM_MAX_MEMORY_PAGES, THREAD_MAX_MEMORY_PAGES } from "../memory/platform.js"
+import {
+  PROGRAM_MAX_MEMORY_PAGES,
+  THREAD_ADMISSION_MAX_MEMORY_PAGES,
+  THREAD_DEFAULT_MEMORY_PAGES,
+  THREAD_MAX_MEMORY_PAGES,
+} from "../memory/platform.js"
 import {
   declareSharedMemoryModule,
   inspectSharedMemorySource,
@@ -116,9 +121,11 @@ afterEach(() => {
 })
 
 describe("Non-threaded shared-memory Wasm profile & admission", () => {
-  test("admits up to 256 MiB for non-threaded shared memory while keeping threaded cap at 32 MiB", () => {
+  test("admits up to 256 MiB for both non-threaded and threaded shared memory while preserving 32 MiB SDK default", () => {
     expect(Number(PROGRAM_MAX_MEMORY_PAGES)).toBe(4096)
+    expect(Number(THREAD_DEFAULT_MEMORY_PAGES)).toBe(512)
     expect(Number(THREAD_MAX_MEMORY_PAGES)).toBe(512)
+    expect(Number(THREAD_ADMISSION_MAX_MEMORY_PAGES)).toBe(4096)
 
     const nonThreaded256 = buildModuleBytes({
       memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4096 },
@@ -160,18 +167,29 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
     })
 
     const threadedOver32 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 513 },
+      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 1024 },
       threadSpawn: true,
       threadStart: true,
     })
     expect(inspectSharedMemorySource(threadedOver32)).toEqual({
       initialPages: pages(2),
-      actualMaximumPages: pages(512),
-      sourceMaximumPages: pages(513),
+      actualMaximumPages: pages(1024),
+      sourceMaximumPages: pages(1024),
+      threaded: true,
+    })
+    const threadedOver256 = buildModuleBytes({
+      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4097 },
+      threadSpawn: true,
+      threadStart: true,
+    })
+    expect(inspectSharedMemorySource(threadedOver256)).toEqual({
+      initialPages: pages(2),
+      actualMaximumPages: pages(4096),
+      sourceMaximumPages: pages(4097),
       threaded: true,
     })
     const threadedInitialOver = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 513, maximum: 513 },
+      memoryImport: { flags: SHARED_WITH_MAX, initial: 4097, maximum: 4097 },
       threadSpawn: true,
       threadStart: true,
     })
@@ -258,7 +276,8 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
     expect(isThreadedWorkerRequest(inferredThreadedReq)).toBe(true)
     expect(isThreadedWorkerRequest(inferredNonThreadedReq)).toBe(false)
 
-    // Verify BrowserProcessBroker rejects graphics grant on threaded image, NOT on non-threaded SHM.
+    // Verify BrowserProcessBroker accepts graphics grants on both threaded and non-threaded SHM
+    // images while still rejecting memory groups on both.
     const platform = declareSharedMemoryPlatform({
       kind: "bounded",
       budgetBytes: bytes(128 * 1024 ** 2),
@@ -294,15 +313,27 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
       outcome: record.outcome,
     } as never
 
-    expect(() =>
+    let threadedErr: unknown
+    try {
       broker.launchWorker(fakeContext, {
         worker: {} as never,
         request: { module: threadedMod } as never,
         graphics: fakeGraphics,
-      }),
-    ).toThrow(/threaded guest takes no graphics grant/)
+      })
+    } catch (err) {
+      threadedErr = err
+    }
+    expect(String(threadedErr)).not.toMatch(/graphics grant/)
 
-    // Non-threaded SHM passes the graphics guard (and only fails later at memoryGroup/launch).
+    expect(() =>
+      broker.launchWorker(fakeContext, {
+        worker: {} as never,
+        request: { module: threadedMod } as never,
+        memoryGroup: "new",
+      }),
+    ).toThrow(/memory group/)
+
+    // Non-threaded SHM passes the graphics guard (and only fails later at launch).
     let nonThreadedErr: unknown
     try {
       broker.launchWorker(fakeContext, {

@@ -16,9 +16,9 @@ const EXECUTABLE = "/bin/c-threads"
 const PAGE = 65_536
 const BACKING = {
   initialPages: 17,
-  actualMaximumPages: 512,
+  actualMaximumPages: 4096,
   sourceMaximumPages: 16_384,
-  chargedBytes: 33_554_432,
+  chargedBytes: 268_435_456,
 } as const
 
 const documentIdentity = Object.freeze({

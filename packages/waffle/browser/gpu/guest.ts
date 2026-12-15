@@ -3,16 +3,21 @@ import {
   GrantRevocation,
   GraphicsMessage,
   OPEN_CONTROL_BYTES,
+  OpenClaim,
   OpenControl,
   OpenStatus,
   RECORD_RING_HEADER_BYTES,
+  ReaderControl,
+  ReaderLock,
   type GraphicsConnection,
   type GraphicsOpen,
+  type SharedGraphicsBacking,
 } from "../display/protocol.js"
 import { createDisplayImports, guestOutput, guestSpan } from "../display/guest.js"
 import {
   atomicsLoad,
   atomicsCompareExchange,
+  atomicsExchange,
   atomicsStore,
   atomicsNotify,
   atomicsWait,
@@ -44,7 +49,7 @@ import { PayloadDirectory, terminalErrno } from "./payload.js"
 import { RecordRing, RingResultKind, type RingReadResult } from "./ring.js"
 import { LogicalAppend } from "./transport.js"
 import { ProcessError } from "../../core/control/errors.js"
-import { EBADF, EINVAL, EMFILE, ENOBUFS, EPIPE } from "../../core/control/errno.js"
+import { EBADF, EBUSY, EINVAL, EMFILE, ENOBUFS, EPIPE } from "../../core/control/errno.js"
 import { GPU_CONNECTION_LIMIT, GPU_ERRNO, GPU_TERMINAL, GpuResourceError } from "./protocol.js"
 
 interface GuestGpuConnection {
@@ -52,10 +57,46 @@ interface GuestGpuConnection {
   readonly commands: RecordRing
   readonly replies: RecordRing
   readonly payload: PayloadDirectory
+  readonly reader?: Int32Array
   closed: boolean
 }
+
+interface GpuConnectionRegistry {
+  open(flags: number, ptr: number): number
+  get(id: number): GuestGpuConnection
+  close(id: number, terminalReason?: number): number
+  dispose(reason: number): void
+}
+
+interface TransportContext {
+  readonly connection: GraphicsConnection
+  readonly revocation: Int32Array
+  readonly memory: () => WebAssembly.Memory
+  readonly live: () => void
+  readonly send: (message: unknown) => void
+  readonly synchronize: (entry: GuestGpuConnection) => void
+}
+
 const minimum = Math.min
 const now = performance.now.bind(performance)
+const WAIT_SLICE_MS = 10
+
+function terminalReasonOf(entry: GuestGpuConnection): number | undefined {
+  return entry.commands.terminal()?.reason
+}
+
+function terminalErrnoOf(reason: number | undefined): number {
+  return reason === GPU_TERMINAL.resource ? GPU_ERRNO.resource : GPU_ERRNO.terminal
+}
+
+function terminateEntry(entry: GuestGpuConnection, candidate: number): number {
+  const reason = entry.commands.terminate(candidate).reason
+  entry.replies.terminate(reason)
+  entry.payload.mirror(reason)
+  publishTerminal(entry, reason)
+  return reason
+}
+
 /** Capture the actual port hooks at bootstrap, before any executor/guest runs. */
 export function createGraphicsGuest(
   connection: GraphicsConnection,
@@ -63,42 +104,274 @@ export function createGraphicsGuest(
   live: () => void,
 ) {
   const port = connection.port
-  const connectionLimit = connection.primary ? 1 : GPU_CONNECTION_LIMIT
   const revocation = new Int32ArrayConstructor(connection.revocation)
-  const sendMethod = port.postMessage,
-    closeMethod = port.close
+  const sendMethod = port.postMessage
+  const closeMethod = port.close
   const send = (message: unknown) => reflectApply(sendMethod, port, [message])
-  const connections = new MapConstructor<number, GuestGpuConnection>()
-  let next = 1
-  const terminal = (entry: GuestGpuConnection) => entry.commands.terminal()?.reason
-  const errno = (reason: number | undefined) =>
-    reason === GPU_TERMINAL.resource ? GPU_ERRNO.resource : GPU_ERRNO.terminal
   const synchronize = (entry: GuestGpuConnection): void => {
     if (!atomicsLoad(revocation, GrantRevocation.flag)) return
-    const reason = entry.commands.terminate(GPU_TERMINAL.revoked).reason
-    entry.replies.terminate(reason)
-    entry.payload.mirror(reason)
-    publishTerminal(entry, reason)
+    terminateEntry(entry, GPU_TERMINAL.revoked)
   }
+  const context: TransportContext = { connection, revocation, memory, live, send, synchronize }
+  const registry = connection.shared
+    ? createSharedRegistry(context, connection.shared)
+    : createLocalRegistry(context)
+
+  const append = (id: number, ptr: number, length: number): number => {
+    const bytes = guestSpan(memory, ptr, length)
+    const entry = registry.get(id)
+    if (entry.closed || terminalReasonOf(entry)) return terminalErrnoOf(terminalReasonOf(entry))
+    const writer = new LogicalAppend(entry.commands, bytes)
+    for (;;) {
+      live()
+      synchronize(entry)
+      const seen = entry.commands.sequence()
+      const result = writer.advance()
+      if (result === "done") return 0
+      if (result === "terminal") return terminalErrnoOf(terminalReasonOf(entry))
+      if (result !== "progress") entry.commands.wait(seen, WAIT_SLICE_MS, live)
+    }
+  }
+
+  const completions = (
+    id: number,
+    ptr: number,
+    length: number,
+    ns: bigint,
+    written: number,
+  ): number => {
+    const destination = guestSpan(memory, ptr, length)
+    const output = guestOutput(memory, written, Uint32ArrayConstructor.BYTES_PER_ELEMENT)
+    const entry = registry.get(id)
+    const reader = entry.reader
+    if (
+      reader &&
+      atomicsCompareExchange(reader, ReaderControl.lock, ReaderLock.free, ReaderLock.held) !==
+        ReaderLock.free
+    ) {
+      return -EBUSY
+    }
+    try {
+      return awaitReplies(entry, destination, output, ns, live, synchronize)
+    } finally {
+      if (reader) atomicsStore(reader, ReaderControl.lock, ReaderLock.free)
+    }
+  }
+
+  const payload = (id: number, handle: number, ptr: number, length: number): number => {
+    const destination = guestSpan(memory, ptr, length)
+    const bytes = guestSpan(memory, handle, GPU_HANDLE_BYTES)
+    const view = new DataViewConstructor(
+      typedArrayBuffer(bytes),
+      typedArrayByteOffset(bytes),
+      GPU_HANDLE_BYTES,
+    )
+    const identity = {
+      id: dataViewGetUint32(view, 0, true),
+      generation: dataViewGetUint32(view, Uint32ArrayConstructor.BYTES_PER_ELEMENT, true),
+    }
+    const entry = registry.get(id)
+    if (entry.closed || terminalReasonOf(entry)) return terminalErrnoOf(terminalReasonOf(entry))
+    return entry.payload.copyOnce(
+      identity,
+      destination,
+      () => terminalReasonOf(entry),
+      (candidate) => terminateEntry(entry, candidate),
+    )
+  }
+
+  const invoke = (operation: () => number): number => {
+    live()
+    try {
+      return operation()
+    } catch (error) {
+      live()
+      if (error instanceof GpuResourceError) return GPU_ERRNO.resource
+      return error instanceof ProcessError ? -error.errno : -EINVAL
+    }
+  }
+
+  const imports: WebAssembly.Imports = objectCreate(null)
+  if (!connection.primary) imports.runtime_window = createDisplayImports(connection, memory, live)
+  if (connection.gpu) {
+    imports.runtime_gpu = {
+      open: (flags: number, ptr: number) => invoke(() => registry.open(flags, ptr)),
+      append: (id: number, ptr: number, length: number) => invoke(() => append(id, ptr, length)),
+      completions: (id: number, ptr: number, length: number, ns: bigint, written: number) =>
+        invoke(() => completions(id, ptr, length, ns, written)),
+      payload: (id: number, handle: number, ptr: number, length: number) =>
+        invoke(() => payload(id, handle, ptr, length)),
+      close: (id: number) => invoke(() => registry.close(id)),
+    }
+  }
+
+  return {
+    imports,
+    /** Close only this sibling Worker's local port without terminating shared process rings. */
+    detach() {
+      reflectApply(closeMethod, port, [])
+    },
+    dispose(signaled = false) {
+      const reason = signaled ? GPU_TERMINAL.revoked : GPU_TERMINAL.closed
+      try {
+        registry.dispose(reason)
+      } finally {
+        reflectApply(closeMethod, port, [])
+      }
+    },
+  }
+}
+
+function createSharedRegistry(
+  context: TransportContext,
+  shared: SharedGraphicsBacking,
+): GpuConnectionRegistry {
+  const { revocation, memory, live, send, synchronize } = context
+  const entry: GuestGpuConnection = {
+    control: new Int32ArrayConstructor(shared.control),
+    commands: new RecordRing(shared.commands, GPU_COMMAND_HEADER_BYTES),
+    replies: new RecordRing(shared.replies, GPU_COMPLETION_HEADER_BYTES),
+    payload: new PayloadDirectory(shared.arena),
+    reader: new Int32ArrayConstructor(shared.readerControl),
+    closed: false,
+  }
+
+  const contendingOpenErrno = (previous: number): number => {
+    if (atomicsLoad(revocation, GrantRevocation.flag)) return GPU_ERRNO.terminal
+    const status = atomicsLoad(entry.control, OpenControl.status)
+    if (previous === OpenClaim.closed) return GPU_ERRNO.terminal
+    if (previous === OpenClaim.failed) return status < 0 ? status : GPU_ERRNO.terminal
+    if (status < 0) return status
+    const reason = terminalReasonOf(entry)
+    return reason !== undefined ? terminalErrnoOf(reason) : -EMFILE
+  }
+
+  const waitOpenStatus = (): number => {
+    while (atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending) {
+      live()
+      synchronize(entry)
+      atomicsWait(entry.control, OpenControl.status, OpenStatus.pending, WAIT_SLICE_MS)
+    }
+    live()
+    return atomicsLoad(entry.control, OpenControl.status)
+  }
+
+  const retireShared = (reason: number, ignoreSendError: boolean): void => {
+    const previous = atomicsExchange(entry.control, OpenControl.claim, OpenClaim.closed)
+    terminateEntry(entry, reason)
+    if (previous === OpenClaim.closed) return
+    try {
+      send({ __proto__: null, type: GraphicsMessage.CLOSE, id: shared.id })
+    } catch (error) {
+      if (!ignoreSendError) throw error
+    }
+  }
+
+  const open = (flags: number, ptr: number): number => {
+    const output = guestOutput(memory, ptr, Uint32ArrayConstructor.BYTES_PER_ELEMENT)
+    if (flags !== 0) return GPU_ERRNO.invalid
+    if (atomicsLoad(revocation, GrantRevocation.flag)) {
+      synchronize(entry)
+      return GPU_ERRNO.terminal
+    }
+    const priorStatus = atomicsLoad(entry.control, OpenControl.status)
+    if (priorStatus < 0) return priorStatus
+    const previous = atomicsCompareExchange(
+      entry.control,
+      OpenControl.claim,
+      OpenClaim.unopened,
+      OpenClaim.opening,
+    )
+    if (previous !== OpenClaim.unopened) return contendingOpenErrno(previous)
+    const message: GraphicsOpen = {
+      type: GraphicsMessage.OPEN,
+      id: shared.id,
+      control: shared.control,
+      commands: shared.commands,
+      replies: shared.replies,
+      arena: shared.arena,
+    }
+    try {
+      send(message)
+    } catch {
+      terminateEntry(entry, GPU_TERMINAL.service)
+      atomicsCompareExchange(entry.control, OpenControl.claim, OpenClaim.opening, OpenClaim.failed)
+      return atomicsLoad(entry.control, OpenControl.status)
+    }
+    const status = waitOpenStatus()
+    if (status < 0) {
+      atomicsCompareExchange(entry.control, OpenControl.claim, OpenClaim.opening, OpenClaim.failed)
+      return status
+    }
+    atomicsCompareExchange(entry.control, OpenControl.claim, OpenClaim.opening, OpenClaim.open)
+    dataViewSetUint32(output, 0, shared.id, true)
+    return 0
+  }
+
   const get = (id: number): GuestGpuConnection => {
-    const entry = mapGet(connections, id)
-    if (!entry)
-      throw new ProcessError(id > 0 && id < next ? EPIPE : EBADF, "Unknown GPU connection")
+    if (id !== shared.id) throw new ProcessError(EBADF, "Unknown GPU connection")
+    const claim = atomicsLoad(entry.control, OpenControl.claim)
+    if (claim === OpenClaim.unopened || claim === OpenClaim.failed) {
+      throw new ProcessError(EBADF, "Unknown GPU connection")
+    }
+    if (
+      claim === OpenClaim.opening &&
+      atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending
+    ) {
+      throw new ProcessError(EBADF, "Unknown GPU connection")
+    }
     synchronize(entry)
     return entry
   }
+
+  const close = (id: number, terminalReason: number = GPU_TERMINAL.closed): number => {
+    if (id !== shared.id) return -EBADF
+    const claim = atomicsLoad(entry.control, OpenControl.claim)
+    if (claim === OpenClaim.unopened || claim === OpenClaim.failed) return -EBADF
+    if (claim === OpenClaim.closed) return 0
+    if (
+      claim === OpenClaim.opening &&
+      atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending
+    ) {
+      return -EBADF
+    }
+    retireShared(terminalReason, false)
+    return 0
+  }
+
+  const dispose = (reason: number): void => {
+    const claim = atomicsLoad(entry.control, OpenControl.claim)
+    if (claim === OpenClaim.open || claim === OpenClaim.opening) retireShared(reason, true)
+  }
+
+  return { open, get, close, dispose }
+}
+
+function createLocalRegistry(context: TransportContext): GpuConnectionRegistry {
+  const { connection, revocation, memory, live, send, synchronize } = context
+  const connectionLimit = connection.primary ? 1 : GPU_CONNECTION_LIMIT
+  const connections = new MapConstructor<number, GuestGpuConnection>()
+  let next = 1
+
+  const get = (id: number): GuestGpuConnection => {
+    const entry = mapGet(connections, id)
+    if (!entry) {
+      throw new ProcessError(id > 0 && id < next ? EPIPE : EBADF, "Unknown GPU connection")
+    }
+    synchronize(entry)
+    return entry
+  }
+
   const close = (id: number, terminalReason: number = GPU_TERMINAL.closed): number => {
     const entry = mapGet(connections, id)
     if (!entry) return id > 0 && id < next ? 0 : -EBADF
     entry.closed = true
-    const reason = entry.commands.terminate(terminalReason).reason
-    entry.replies.terminate(reason)
-    entry.payload.mirror(reason)
-    publishTerminal(entry, reason)
+    terminateEntry(entry, terminalReason)
     mapDelete(connections, id)
     send({ __proto__: null, type: GraphicsMessage.CLOSE, id })
     return 0
   }
+
   const open = (flags: number, ptr: number): number => {
     const output = guestOutput(memory, ptr, Uint32ArrayConstructor.BYTES_PER_ELEMENT)
     if (flags !== 0) return GPU_ERRNO.invalid
@@ -131,17 +404,14 @@ export function createGraphicsGuest(
       send(message)
     } catch {
       entry.closed = true
-      const reason = entry.commands.terminate(GPU_TERMINAL.service).reason
-      entry.replies.terminate(reason)
-      entry.payload.mirror(reason)
-      publishTerminal(entry, reason)
+      terminateEntry(entry, GPU_TERMINAL.service)
       mapDelete(connections, id)
       return atomicsLoad(entry.control, OpenControl.status)
     }
     while (atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending) {
       live()
       synchronize(entry)
-      atomicsWait(entry.control, OpenControl.status, OpenStatus.pending, 10)
+      atomicsWait(entry.control, OpenControl.status, OpenStatus.pending, WAIT_SLICE_MS)
     }
     live()
     const status = atomicsLoad(entry.control, OpenControl.status)
@@ -152,119 +422,48 @@ export function createGraphicsGuest(
     dataViewSetUint32(output, 0, id, true)
     return 0
   }
-  const append = (id: number, ptr: number, length: number): number => {
-    const bytes = guestSpan(memory, ptr, length)
-    const entry = get(id)
-    if (entry.closed || terminal(entry)) return errno(terminal(entry))
-    const append = new LogicalAppend(entry.commands, bytes)
-    for (;;) {
-      live()
-      synchronize(entry)
-      const seen = entry.commands.sequence()
-      const result = append.advance()
-      if (result === "done") return 0
-      if (result === "terminal") return errno(terminal(entry))
-      if (result !== "progress") entry.commands.wait(seen, 10, live)
-    }
-  }
-  const completions = (
-    id: number,
-    ptr: number,
-    length: number,
-    ns: bigint,
-    written: number,
-  ): number => {
-    const destination = guestSpan(memory, ptr, length)
-    const output = guestOutput(memory, written, Uint32ArrayConstructor.BYTES_PER_ELEMENT)
-    const entry = get(id)
-    const deadline = ns < 0n ? Infinity : now() + Number(ns) / 1e6
-    for (;;) {
-      live()
-      synchronize(entry)
-      const seen = entry.replies.sequence()
-      const result = drainReplies(entry, destination)
-      if (result !== 0) {
-        if (result > 0) dataViewSetUint32(output, 0, result, true)
-        return result > 0 ? 0 : result
-      }
-      const remaining = deadline - now()
-      if (remaining <= 0) {
-        dataViewSetUint32(output, 0, 0, true)
-        return 0
-      }
-      entry.replies.wait(seen, minimum(10, remaining), live)
-    }
-  }
-  const invoke = (operation: () => number): number => {
-    live()
-    try {
-      return operation()
-    } catch (error) {
-      live()
-      if (error instanceof GpuResourceError) return GPU_ERRNO.resource
-      return error instanceof ProcessError ? -error.errno : -EINVAL
-    }
-  }
-  const imports: WebAssembly.Imports = objectCreate(null)
-  if (!connection.primary) imports.runtime_window = createDisplayImports(connection, memory, live)
-  if (connection.gpu)
-    imports.runtime_gpu = {
-      open: (flags: number, ptr: number) => invoke(() => open(flags, ptr)),
-      append: (id: number, ptr: number, length: number) => invoke(() => append(id, ptr, length)),
-      completions: (id: number, ptr: number, length: number, ns: bigint, written: number) =>
-        invoke(() => completions(id, ptr, length, ns, written)),
-      payload: (id: number, handle: number, ptr: number, length: number) =>
-        invoke(() => {
-          const destination = guestSpan(memory, ptr, length)
-          const bytes = guestSpan(memory, handle, GPU_HANDLE_BYTES)
-          const view = new DataViewConstructor(
-            typedArrayBuffer(bytes),
-            typedArrayByteOffset(bytes),
-            GPU_HANDLE_BYTES,
-          )
-          const identity = {
-            id: dataViewGetUint32(view, 0, true),
-            generation: dataViewGetUint32(view, Uint32ArrayConstructor.BYTES_PER_ELEMENT, true),
-          }
-          const entry = get(id)
-          if (entry.closed || terminal(entry)) return errno(terminal(entry))
-          return entry.payload.copyOnce(
-            identity,
-            destination,
-            () => terminal(entry),
-            (candidate) => {
-              const reason = entry.commands.terminate(candidate).reason
-              entry.replies.terminate(reason)
-              entry.payload.mirror(reason)
-              atomicsStore(entry.control, OpenControl.reason, reason)
-              atomicsStore(entry.control, OpenControl.status, terminalErrno(reason))
-              atomicsNotify(entry.control, OpenControl.status)
-              return reason
-            },
-          )
-        }),
-      close: (id: number) => invoke(() => close(id)),
-    }
-  const retireConnection = (entry: GuestGpuConnection, id: number, reason: number): void => {
-    if (entry.closed) return
-    try {
-      close(id, reason)
-    } catch {
-      /* Continue retiring the remaining connections. */
-    }
-  }
-  return {
-    imports,
-    dispose(signaled = false) {
-      const reason = signaled ? GPU_TERMINAL.revoked : GPU_TERMINAL.closed
+
+  const dispose = (reason: number): void => {
+    mapForEach(connections, (entry, id) => {
+      if (entry.closed) return
       try {
-        mapForEach(connections, (entry, id) => retireConnection(entry, id, reason))
-      } finally {
-        reflectApply(closeMethod, port, [])
+        close(id, reason)
+      } catch {
+        /* Continue retiring the remaining connections. */
       }
-    },
+    })
+  }
+
+  return { open, get, close, dispose }
+}
+
+function awaitReplies(
+  entry: GuestGpuConnection,
+  destination: Uint8Array,
+  output: DataView,
+  ns: bigint,
+  live: () => void,
+  synchronize: (entry: GuestGpuConnection) => void,
+): number {
+  const deadline = ns < 0n ? Infinity : now() + Number(ns) / 1e6
+  for (;;) {
+    live()
+    synchronize(entry)
+    const seen = entry.replies.sequence()
+    const result = drainReplies(entry, destination)
+    if (result !== 0) {
+      if (result > 0) dataViewSetUint32(output, 0, result, true)
+      return result > 0 ? 0 : result
+    }
+    const remaining = deadline - now()
+    if (remaining <= 0) {
+      dataViewSetUint32(output, 0, 0, true)
+      return 0
+    }
+    entry.replies.wait(seen, minimum(WAIT_SLICE_MS, remaining), live)
   }
 }
+
 /**
  * Bytes drained, 0 while the connection is live and has nothing committed, or a negative errno.
  * Only the reply ring decides the terminal errno: the service terminates the command ring before
@@ -285,6 +484,7 @@ function drainReplies(entry: GuestGpuConnection, destination: Uint8Array): numbe
   }
   return written || -ENOBUFS
 }
+
 function emptyDrain(
   result: Exclude<RingReadResult, { kind: typeof RingResultKind.record }>,
 ): number {
@@ -294,8 +494,16 @@ function emptyDrain(
 
 function publishTerminal(entry: GuestGpuConnection, reason: number): void {
   atomicsStore(entry.control, OpenControl.reason, reason)
-  const previous = atomicsLoad(entry.control, OpenControl.status)
-  if (previous >= 0)
-    atomicsCompareExchange(entry.control, OpenControl.status, previous, terminalErrno(reason))
+  let previous = atomicsLoad(entry.control, OpenControl.status)
+  while (previous >= 0) {
+    const observed = atomicsCompareExchange(
+      entry.control,
+      OpenControl.status,
+      previous,
+      terminalErrno(reason),
+    )
+    if (observed === previous) break
+    previous = observed
+  }
   atomicsNotify(entry.control, OpenControl.status)
 }

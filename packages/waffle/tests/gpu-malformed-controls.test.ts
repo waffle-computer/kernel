@@ -610,18 +610,30 @@ test("original GPU imports expose protocol closure to append or to the draining 
   )
   const completions = source.slice(
     source.indexOf("  const completions ="),
-    source.indexOf("  const invoke ="),
+    source.indexOf("  const payload ="),
+  )
+  const awaitReplies = source.slice(
+    source.indexOf("function awaitReplies("),
+    source.indexOf("function drainReplies("),
   )
   expect(source).toContain(
-    "  const errno = (reason: number | undefined) =>\n    reason === GPU_TERMINAL.resource ? GPU_ERRNO.resource : GPU_ERRNO.terminal",
+    "function terminalErrnoOf(reason: number | undefined): number {\n  return reason === GPU_TERMINAL.resource ? GPU_ERRNO.resource : GPU_ERRNO.terminal\n}",
   )
-  expect(append).toContain("    if (entry.closed || terminal(entry)) return errno(terminal(entry))")
+  expect(append).toContain(
+    "    if (entry.closed || terminalReasonOf(entry)) return terminalErrnoOf(terminalReasonOf(entry))",
+  )
   expect(append).toContain('      if (result === "done") return 0')
-  expect(append).toContain('      if (result === "terminal") return errno(terminal(entry))')
-  expect(completions).toContain("      const result = drainReplies(entry, destination)")
-  expect(completions).toContain("        return result > 0 ? 0 : result")
+  expect(append).toContain(
+    '      if (result === "terminal") return terminalErrnoOf(terminalReasonOf(entry))',
+  )
+  expect(completions).toContain(
+    "      return awaitReplies(entry, destination, output, ns, live, synchronize)",
+  )
+  expect(awaitReplies).toContain("    const result = drainReplies(entry, destination)")
+  expect(awaitReplies).toContain("      return result > 0 ? 0 : result")
   // The command ring turns terminal before the closed reply exists; only the reply ring decides.
-  expect(completions).not.toContain("terminal(entry)")
+  expect(completions).not.toContain("terminalReasonOf(entry)")
+  expect(awaitReplies).not.toContain("terminalReasonOf(entry)")
   expect(source).toContain(
     "  return result.kind === RingResultKind.terminal ? terminalErrno(result.reason) : 0",
   )

@@ -7,14 +7,28 @@ import {
   type WaitWidth,
 } from "../../../core/control/park-lane.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
+import { bytes, type BufferCharge, type RuntimeReservations } from "../../../memory/reservations.js"
+import { gpuPayloadLayout } from "../../display/generated/graphics-layout.js"
+import {
+  GraphicsMessage,
+  OPEN_CONTROL_BYTES,
+  READER_CONTROL_BYTES,
+  RECORD_RING_HEADER_BYTES,
+  SHARED_GRAPHICS_CONNECTION_ID,
+  type GraphicsConnection,
+  type GraphicsGrant,
+  type SharedGraphicsBacking,
+} from "../../display/protocol.js"
+import type { GrantThreadPort } from "../../display/threaded-grant.js"
 import type { VfsConnection as FilesystemConnection } from "../../../vfs/runtime-bridge.js"
+import { attachGraphicsThreadPort, bindSharedGraphicsOpen } from "../graphics-launch.js"
 import type { ProcessOwnerChannel } from "../process-owner.js"
 import type { SocketLaneHold, SocketLaneManager } from "../socket-lanes.js"
 import type { ThreadParkHold } from "./park.js"
 
 /**
  * Per-thread attachments of one process epoch: the park word, the supervised-wait registration,
- * the fs lane, the owner request area, the socket lane and optional providers (graphics in W3).
+ * the fs lane, the owner request area, the socket lane and optional graphics attachment.
  * Every attachment follows the same four steps:
  *
  * - attach: on the page, before the thread's Worker is constructed; returns what the start
@@ -85,6 +99,7 @@ export const AttachmentName = Object.freeze({
   FS: "fs",
   SOCKET: "socket",
   OWNER: "owner",
+  GRAPHICS: "graphics",
 } as const)
 
 /** The attachments of one process epoch and the order of their steps. */
@@ -492,6 +507,139 @@ export function ownerAttachment(
       void host.retire(owner.key)
       // No Worker ever received the request area: its guest side is unmapped.
       host.stopped(owner.key, true)
+    },
+  }
+}
+
+interface AllocatedSharedGraphics {
+  readonly backing: SharedGraphicsBacking
+  readonly charges: BufferCharge[]
+}
+
+function allocateSharedGraphicsBacking(
+  grant: GraphicsGrant,
+  reservations: RuntimeReservations,
+): AllocatedSharedGraphics {
+  const connection = grant.connection
+  const allocated: BufferCharge[] = []
+  const allocate = (length: number): SharedArrayBuffer => {
+    const buffer = reservations.buffer("control", {
+      kind: "fixed-buffer",
+      length: bytes(length),
+    })
+    const charge = reservations.charge("control", buffer)
+    if (charge) {
+      charge.defer()
+      allocated.push(charge)
+    }
+    return buffer
+  }
+  try {
+    const control = allocate(OPEN_CONTROL_BYTES)
+    const commands = allocate(connection.commandBytes + RECORD_RING_HEADER_BYTES)
+    const replies = allocate(connection.completionBytes + RECORD_RING_HEADER_BYTES)
+    const arena = allocate(gpuPayloadLayout.byteLength)
+    const readerControl = allocate(READER_CONTROL_BYTES)
+    const backing: SharedGraphicsBacking = {
+      id: SHARED_GRAPHICS_CONNECTION_ID,
+      control,
+      commands,
+      replies,
+      arena,
+      readerControl,
+    }
+    bindSharedGraphicsOpen(grant, {
+      type: GraphicsMessage.OPEN,
+      id: backing.id,
+      control,
+      commands,
+      replies,
+      arena,
+    })
+    return { backing, charges: allocated }
+  } catch (error) {
+    for (const charge of allocated) {
+      charge.undefer()
+      charge.release()
+    }
+    throw error
+  }
+}
+
+/**
+ * Epoch-level graphics provider registered directly on `ThreadAttachmentEpoch` (outside
+ * `perThreadAttachment`): each thread gets a distinct transferable MessagePort on the single
+ * display grant plus the pre-shared connection backing (when `gpu === true`). Per-thread revoke
+ * and detach close only that thread's port and NEVER terminate the shared process rings; only
+ * image-wide grant retirement ends shared traffic, and `close(epoch)` releases the accounted
+ * SAB charges once every thread has provenly detached and display grant retirement settled.
+ */
+export function graphicsAttachment(
+  grant: GraphicsGrant,
+  reservations: RuntimeReservations,
+): ThreadAttachmentProvider<GraphicsConnection> {
+  const connection = grant.connection
+  const threadPorts = new Map<number, GrantThreadPort>()
+  let shared: SharedGraphicsBacking | undefined
+  let charges: BufferCharge[] = []
+  let everPosted = false
+  let unproven = false
+  let epochClosed = false
+  let grantRetired = false
+  let chargesReleased = false
+
+  const releaseChargesIfDue = (): void => {
+    if (chargesReleased || !epochClosed || unproven) return
+    if (everPosted && !grantRetired) return
+    chargesReleased = true
+    for (const charge of charges) {
+      charge.undefer()
+      charge.release()
+    }
+    charges = []
+  }
+
+  void grant.retired().then(() => {
+    grantRetired = true
+    releaseChargesIfDue()
+  })
+
+  return {
+    name: AttachmentName.GRAPHICS,
+    attach: (thread) => {
+      if (connection.gpu && !shared) {
+        const allocated = allocateSharedGraphicsBacking(grant, reservations)
+        shared = allocated.backing
+        charges = allocated.charges
+      }
+      const threadPort = attachGraphicsThreadPort(grant)
+      threadPorts.set(thread.tid, threadPort)
+      return {
+        ...connection,
+        port: threadPort.port,
+        ...(shared ? { shared } : {}),
+      }
+    },
+    revoke: (thread) => {
+      threadPorts.get(thread.tid)?.revoke()
+    },
+    detach: (thread, witness) => {
+      const threadPort = threadPorts.get(thread.tid)
+      threadPorts.delete(thread.tid)
+      if (witness === DetachWitness.UNPOSTED) {
+        threadPort?.closeUnposted()
+        return
+      }
+      everPosted = true
+      threadPort?.revoke()
+      if (witness === DetachWitness.UNPROVEN) {
+        unproven = true
+        for (const charge of charges) charge.unproven()
+      }
+    },
+    close: () => {
+      epochClosed = true
+      releaseChargesIfDue()
     },
   }
 }

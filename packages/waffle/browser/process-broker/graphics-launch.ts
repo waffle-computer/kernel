@@ -10,9 +10,13 @@ import type { ProcessContext } from "../../proc/types.js"
 import { ImagePhase, type ProcessTable } from "../../proc/table.js"
 import { readOutcome } from "../../proc/outcome.js"
 import { importsGpu } from "../../programs/preview1.js"
-import { threadModuleDeclaration } from "../../memory/declarations.js"
 import { bindGraphicsLaunch } from "../display/launch-retention.js"
-import type { GraphicsGrant } from "../display/protocol.js"
+import {
+  attachGrantThreadPort,
+  bindGrantSharedOpen,
+  type GrantThreadPort,
+} from "../display/threaded-grant.js"
+import type { GraphicsGrant, GraphicsOpen } from "../display/protocol.js"
 import type { Ticket } from "../../memory/reservations.js"
 import type { LaneImage } from "../net/socket-router-helpers.js"
 
@@ -26,13 +30,28 @@ export function rememberOriginalGraphicsGrant(
   originalGraphicsGrants.set(graphics, original)
 }
 
+/** Resolve the unwrapped display grant behind a launch wrapper. */
+function canonicalGraphicsGrant(graphics: GraphicsGrant): GraphicsGrant {
+  return originalGraphicsGrants.get(graphics) ?? graphics
+}
+
+/** Issue a distinct per-Worker MessagePort on the single underlying display grant. */
+export function attachGraphicsThreadPort(graphics: GraphicsGrant): GrantThreadPort {
+  return attachGrantThreadPort(canonicalGraphicsGrant(graphics))
+}
+
+/** Bind a threaded process's pre-shared open envelope to its single display grant. */
+export function bindSharedGraphicsOpen(graphics: GraphicsGrant, open: GraphicsOpen): void {
+  bindGrantSharedOpen(canonicalGraphicsGrant(graphics), open)
+}
+
 /**
  * Image `generation` as its socket lanes see it. It is graphics eligible while `graphics` is the
  * unrevoked primary grant a graphics session issued for this image: closing a connection keeps
  * it, while grant or session revocation, exit and exec end it. A direct grant never counts.
  */
 export function laneImage(generation: number, graphics: GraphicsGrant | undefined): LaneImage {
-  const grant = graphics && (originalGraphicsGrants.get(graphics) ?? graphics)
+  const grant = graphics && canonicalGraphicsGrant(graphics)
   return { generation, graphicsEligible: () => primaryGrantLive(grant) }
 }
 
@@ -120,7 +139,7 @@ export function commandImageGraphics(
     record.image === image &&
     image.generation === generation &&
     image.phase === ImagePhase.CURRENT
-  if (!active() || threadModuleDeclaration(module)) return
+  if (!active()) return
   const launch = command.session.launch({ pid, generation, active, signal: command.signal })
   context.registerRevocation(launch.dispose)
   return launch

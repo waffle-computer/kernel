@@ -1,6 +1,17 @@
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import { EINVAL, ENOMEM, EPIPE } from "../../core/control/errno.js"
 
+/** Pre-shared single-connection backing allocated once for an admitted threaded GPU process. */
+export interface SharedGraphicsBacking {
+  readonly id: number
+  readonly control: SharedArrayBuffer
+  readonly commands: SharedArrayBuffer
+  readonly replies: SharedArrayBuffer
+  readonly arena: SharedArrayBuffer
+  /** Separate 64-byte SAB guarding full-import reader exclusion in `runtime_gpu.completions()`. */
+  readonly readerControl: SharedArrayBuffer
+}
+
 /** Cloneable launch authority. Never supplied by a guest or inherited by its children. */
 export interface GraphicsConnection {
   readonly port: MessagePort
@@ -12,6 +23,8 @@ export interface GraphicsConnection {
   readonly surfaces: readonly { readonly id: number; readonly info: SharedArrayBuffer }[]
   readonly commandBytes: number
   readonly completionBytes: number
+  /** Present only for admitted threaded GPU processes; shared across every thread Worker of the epoch. */
+  readonly shared?: SharedGraphicsBacking
 }
 export interface GraphicsGrant {
   readonly connection: GraphicsConnection
@@ -44,10 +57,26 @@ export const OpenControl = Object.freeze({
   status: 0,
   /** Terminal reason selected by whichever side closes first. */
   reason: 1,
+  /** Atomic open-arbitration state for a threaded process's pre-shared connection. */
+  claim: 2,
 })
 export const OpenStatus = Object.freeze({ pending: 0, open: 1 })
+export const OpenClaim = Object.freeze({
+  unopened: 0,
+  opening: 1,
+  open: 2,
+  closed: 3,
+  failed: 4,
+})
 /** Byte length of `GraphicsOpen.control`. */
 export const OPEN_CONTROL_BYTES = 64
+/** Byte length of `SharedGraphicsBacking.readerControl`. */
+export const READER_CONTROL_BYTES = 64
+/** Int32 cells of `SharedGraphicsBacking.readerControl`. */
+export const ReaderControl = Object.freeze({ lock: 0 })
+export const ReaderLock = Object.freeze({ free: 0, held: 1 })
+/** Single connection id assigned to a threaded process's pre-shared graphics connection. */
+export const SHARED_GRAPHICS_CONNECTION_ID = 1
 /** Live graphics connections any one owner admits; each holds two rings and a 1 MiB payload arena. */
 export const GPU_CONNECTION_LIMIT = 8
 /** Active WebGPU surface bindings tracked by the GPU service. */
