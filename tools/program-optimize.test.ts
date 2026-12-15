@@ -13,7 +13,7 @@ import {
 } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
-import { THREAD_MAX_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
 import { verifyWasiGuest } from "./program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
@@ -490,9 +490,9 @@ test("shared atomic guests with a lower memory maximum optimize with pinned flag
     const verifyThreaded = (path: string) =>
       verifyWasiGuest(path, {
         target: WASI_THREADS_TARGET,
-        threadMaximumPages: THREAD_MAX_MEMORY_PAGES,
+        threadMaximumPages: THREAD_DEFAULT_MEMORY_PAGES,
       })
-    writeFileSync(source, sharedAtomicGuest(THREAD_MAX_MEMORY_PAGES, true))
+    writeFileSync(source, sharedAtomicGuest(THREAD_DEFAULT_MEMORY_PAGES, true))
     optimizeProgram({ source, destination, verifyInput: verifyThreaded, verify: verifyThreaded })
     const output = readFileSync(destination)
     const module = new WebAssembly.Module(output)
@@ -501,7 +501,7 @@ test("shared atomic guests with a lower memory maximum optimize with pinned flag
     assert.ok(new TextDecoder().decode(features).includes("atomics"))
     const memory = new WebAssembly.Memory({
       initial: 1,
-      maximum: THREAD_MAX_MEMORY_PAGES,
+      maximum: THREAD_DEFAULT_MEMORY_PAGES,
       shared: true,
     })
     const instance = new WebAssembly.Instance(module, {
@@ -515,7 +515,7 @@ test("shared atomic guests with a lower memory maximum optimize with pinned flag
     assert.equal(Atomics.load(new Int32Array(memory.buffer), 0), 12)
   })
   fixture((source, destination) => {
-    writeFileSync(source, sharedAtomicGuest(THREAD_MAX_MEMORY_PAGES, false))
+    writeFileSync(source, sharedAtomicGuest(THREAD_DEFAULT_MEMORY_PAGES, false))
     assert.throws(
       () =>
         optimizeProgram({
@@ -524,7 +524,7 @@ test("shared atomic guests with a lower memory maximum optimize with pinned flag
           verify: (path) =>
             verifyWasiGuest(path, {
               target: WASI_THREADS_TARGET,
-              threadMaximumPages: THREAD_MAX_MEMORY_PAGES,
+              threadMaximumPages: THREAD_DEFAULT_MEMORY_PAGES,
             }),
         }),
       /Atomic operations require threads/,

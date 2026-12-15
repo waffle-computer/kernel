@@ -8,7 +8,7 @@ import {
   wasiBuildConfiguration,
   wasiTarget,
 } from "../../../../tools/program-build-tools.ts"
-import { THREAD_MAX_MEMORY_PAGES } from "../../memory/platform.js"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../../memory/platform.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { run, withPackedToolchain } from "./packed-toolchain.ts"
@@ -55,7 +55,8 @@ async function compareGuest(build: string, config: Config, exceptions: boolean) 
     assert(map.includes(path), `Missing ${path} in ${build}/simple.map`)
   }
   assert(map.includes(config.processObject), `Missing process profile in ${build}/simple.map`)
-  const threadMaximumPages = target === WASI_THREADS_TARGET ? THREAD_MAX_MEMORY_PAGES : undefined
+  const threadMaximumPages =
+    target === WASI_THREADS_TARGET ? THREAD_DEFAULT_MEMORY_PAGES : undefined
   for (const output of ["pure.wasm", "simple.wasm", "sub/nest.wasm"]) {
     verifyWasiGuest(join(build, output), {
       target,

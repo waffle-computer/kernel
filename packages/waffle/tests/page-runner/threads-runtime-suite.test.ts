@@ -45,8 +45,8 @@ function resultFor(
       {
         initialPages: stock ? 17 : 2,
         sourceMaximumPages: stock ? 16384 : 512,
-        actualMaximumPages: stock ? 4096 : 512,
-        chargedBytes: stock ? 268435456 : 33554432,
+        actualMaximumPages: 512,
+        chargedBytes: 33554432,
         phase: "awaiting-collection",
         fence: "passed",
         aliases: { reserved: 0, transferred: 0, retained: 0 },

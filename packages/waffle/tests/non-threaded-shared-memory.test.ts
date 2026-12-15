@@ -14,7 +14,6 @@ import {
   PROGRAM_MAX_MEMORY_PAGES,
   THREAD_ADMISSION_MAX_MEMORY_PAGES,
   THREAD_DEFAULT_MEMORY_PAGES,
-  THREAD_MAX_MEMORY_PAGES,
 } from "../memory/platform.js"
 import {
   declareSharedMemoryModule,
@@ -124,7 +123,6 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
   test("admits up to 256 MiB for both non-threaded and threaded shared memory while preserving 32 MiB SDK default", () => {
     expect(Number(PROGRAM_MAX_MEMORY_PAGES)).toBe(4096)
     expect(Number(THREAD_DEFAULT_MEMORY_PAGES)).toBe(512)
-    expect(Number(THREAD_MAX_MEMORY_PAGES)).toBe(512)
     expect(Number(THREAD_ADMISSION_MAX_MEMORY_PAGES)).toBe(4096)
 
     const nonThreaded256 = buildModuleBytes({
@@ -177,6 +175,17 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
       sourceMaximumPages: pages(1024),
       threaded: true,
     })
+    const threaded256 = buildModuleBytes({
+      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4096 },
+      threadSpawn: true,
+      threadStart: true,
+    })
+    expect(inspectSharedMemorySource(threaded256)).toEqual({
+      initialPages: pages(2),
+      actualMaximumPages: pages(4096),
+      sourceMaximumPages: pages(4096),
+      threaded: true,
+    })
     const threadedOver256 = buildModuleBytes({
       memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4097 },
       threadSpawn: true,
@@ -184,10 +193,29 @@ describe("Non-threaded shared-memory Wasm profile & admission", () => {
     })
     expect(inspectSharedMemorySource(threadedOver256)).toEqual({
       initialPages: pages(2),
-      actualMaximumPages: pages(4096),
+      actualMaximumPages: pages(512),
       sourceMaximumPages: pages(4097),
       threaded: true,
     })
+    const threadedStock16384 = buildModuleBytes({
+      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 16384 },
+      threadSpawn: true,
+      threadStart: true,
+    })
+    expect(inspectSharedMemorySource(threadedStock16384)).toEqual({
+      initialPages: pages(2),
+      actualMaximumPages: pages(512),
+      sourceMaximumPages: pages(16384),
+      threaded: true,
+    })
+    const threadedStockInitialOver = buildModuleBytes({
+      memoryImport: { flags: SHARED_WITH_MAX, initial: 513, maximum: 16384 },
+      threadSpawn: true,
+      threadStart: true,
+    })
+    expect(() => inspectSharedMemorySource(threadedStockInitialOver)).toThrow(
+      /Unsupported threaded Preview 1/,
+    )
     const threadedInitialOver = buildModuleBytes({
       memoryImport: { flags: SHARED_WITH_MAX, initial: 4097, maximum: 4097 },
       threadSpawn: true,

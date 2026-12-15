@@ -8,7 +8,7 @@ import {
   readWaitRegistration,
 } from "../../packages/waffle/core/control/park-lane.ts"
 import { inspectThreadSource } from "../../packages/waffle/memory/declarations.ts"
-import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
 import { PAGE_BYTES } from "../../packages/waffle/memory/wasm-pages.ts"
 import type { SharedGuestSnapshot } from "../../packages/waffle/memory/reservations.ts"
 import { MAX_PROCESS_THREADS } from "../../packages/waffle/proc/directory/admission.ts"
@@ -124,8 +124,8 @@ async function exercise(runtime: Runtime, mode: Case, images: ThreadImageWorkers
   }
   expect(added()).toHaveLength(1)
   expect(added()[0]).toMatchObject({
-    actualMaximumPages: THREAD_MAX_MEMORY_PAGES,
-    chargedBytes: THREAD_MAX_MEMORY_PAGES * PAGE_BYTES,
+    actualMaximumPages: THREAD_DEFAULT_MEMORY_PAGES,
+    chargedBytes: THREAD_DEFAULT_MEMORY_PAGES * PAGE_BYTES,
   })
   expect(images.memories.size).toBe(1)
   expect(images.threadImages).toBe(count)
@@ -150,7 +150,7 @@ async function checkSharedStd(directory: string) {
     await testCwd(build, profile)
     await testMman(await build({ project: "process", bin: "mman", profile }))
     const bytes = await build({ project: "threads", bin: "waffle-threads", profile })
-    expect(inspectThreadSource(bytes)?.sourceMaximumPages).toBe(THREAD_MAX_MEMORY_PAGES)
+    expect(inspectThreadSource(bytes)?.sourceMaximumPages).toBe(THREAD_DEFAULT_MEMORY_PAGES)
     for (const mode of Object.values(Case)) await runCase(bytes, mode)
   }
 }

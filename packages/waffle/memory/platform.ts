@@ -16,8 +16,6 @@ export function pages(value: number): WasmPages {
 }
 /** Default maximum memory linked for an unchanged threaded SDK build (32 MiB). */
 export const THREAD_DEFAULT_MEMORY_PAGES = pages(512)
-/** Compatibility alias for SDK and test callers referencing the default 32 MiB threaded link size. */
-export const THREAD_MAX_MEMORY_PAGES = THREAD_DEFAULT_MEMORY_PAGES
 /** Maximum memory admitted for a non-threaded shared-memory command (256 MiB). */
 export const PROGRAM_MAX_MEMORY_PAGES = pages(4096)
 /** Runtime admission ceiling for a supervised threaded command, bounded by the page ledger (256 MiB). */
