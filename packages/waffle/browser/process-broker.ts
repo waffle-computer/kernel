@@ -407,6 +407,7 @@ export class BrowserProcessBroker {
         retainObservation: (pid) => this.observationOwners.get(pid)?.acquire(),
         retireReadyRoots: () => this.retireRoots(),
         acquireProcess: (transport) => this.acquireProcess(transport),
+        validateProcessAcquisition: (transport) => this.validateProcessAcquisition(transport),
         acquireController: (pid) => this.acquireController(pid),
         revokeController: (pid) => this.controllers.revoke(pid),
         revokeRuntimeProcess: (pid) => this.revokeRuntimeProcess(pid),
@@ -1043,6 +1044,15 @@ export class BrowserProcessBroker {
     if (!observation || observation.kind === ObservationSourceKind.DIRECTORY_PRESET)
       throw new ProcessError(ProcessErrno.SRCH, "Process is not admitted")
     return observation
+  }
+  private validateProcessAcquisition(transport: WorkerProcessTransport): void {
+    const lifetime = this.processLifetime(transport)
+    const acquired = this.acquiredProcesses.get(transport.pid)
+    if (acquired && acquired !== lifetime)
+      throw new Error("process consumer belongs to another lifetime")
+    const existing = this.observationOwners.get(transport.pid)
+    if (existing && !existing.matches(transport))
+      throw new ProcessError(ProcessErrno.INVAL, "Process observation owner differs from admission")
   }
   private acquireProcess(transport: WorkerProcessTransport): void {
     const lifetime = this.processLifetime(transport)

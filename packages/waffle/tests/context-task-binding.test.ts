@@ -382,13 +382,9 @@ test("equal numeric keys in separate filesystems have independent lifetimes", as
 
 test("initProcessCwd binds taskPid on commit for new and existing contexts and rolls back cleanly", async () => {
   const env = await kernelEnv()
-  const observer = guest(env, 120, { taskPid: 99 })
-  const observerFd = await observer.client.open("/root-locks", {
-    access: "readwrite",
-    create: true,
-  })
 
   // 1. New context rolled back before commit leaves no record and never bumps lastTaskPid.
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
   const rolledTx = (await env.spawns.handle(
     {
       id: 1,
@@ -401,8 +397,10 @@ test("initProcessCwd binds taskPid on commit for new and existing contexts and r
     0,
   )) as number
   expect(env.processTable.requireProcess(121).taskPid).toBe(NO_TASK)
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
   await env.spawns.handle({ id: 2, type: "rollbackProcessCwd", txId: rolledTx }, 0)
   expect(env.processTable.getProcess(121)).toBeUndefined()
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
 
   // 2. New context committed binds taskPid=1 and lockOwnerPid=1; locks survive exec and release on exit.
   const committedTx = (await env.spawns.handle(
@@ -416,9 +414,17 @@ test("initProcessCwd binds taskPid on commit for new and existing contexts and r
     },
     0,
   )) as number
+  expect(env.processTable.lastTaskPid()).toBe(NO_TASK)
   await env.spawns.handle({ id: 4, type: "commitProcessCwd", txId: committedTx }, 0)
+  expect(env.processTable.lastTaskPid()).toBe(1)
   expect(taskOf(env, 121)).toEqual({ taskPid: 1 })
   expect(env.processTable.requireProcess(121).fds.lockOwnerPid).toBe(1)
+
+  const observer = guest(env, 120, { taskPid: 99 })
+  const observerFd = await observer.client.open("/root-locks", {
+    access: "readwrite",
+    create: true,
+  })
 
   const bootedLane = env.attachGuest(caller(121))
   const bootedFd = await bootedLane.client.open("/root-locks", { access: "readwrite" })
