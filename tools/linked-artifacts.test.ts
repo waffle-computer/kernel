@@ -16,7 +16,9 @@ import {
 
 test("each cached guest has one linked artifact contract", () => {
   assert.equal(new Set(LINKED_ARTIFACTS.map((route) => route.id)).size, LINKED_ARTIFACTS.length)
-  assert.ok(KERNEL_LINKED_ARTIFACTS.every((route) => route.packageName === "waffle"))
+  assert.equal(LINKED_ARTIFACTS, KERNEL_LINKED_ARTIFACTS)
+  assert.equal(linkedImports, kernelLinkedImports)
+  assert.ok(LINKED_ARTIFACTS.every((route) => route.packageName === "waffle"))
   for (const file of cachedFixtureFiles())
     if (file.endsWith(".wasm")) {
       libcFixtureRoute(file)
@@ -43,26 +45,10 @@ test("parameterized route and import tables verify custom programs without globa
       imports: customImports,
     })
     assert.throws(
-      () =>
-        verifyLinkedInventoryArtifacts([{ routeId: "awk-onetrueawk-c", wasmPath: emptyWasm }], {
-          routes: KERNEL_LINKED_ARTIFACTS,
-          imports: kernelLinkedImports,
-        }),
+      () => verifyLinkedInventoryArtifacts([{ routeId: "awk-onetrueawk-c", wasmPath: emptyWasm }]),
       /unknown linked artifact/,
     )
   } finally {
     rmSync(scratch, { recursive: true, force: true })
-  }
-})
-
-test("every retained program route has one import set", () => {
-  for (const route of LINKED_ARTIFACTS) {
-    if (route.packageName === "waffle") continue
-    for (const command of route.commands) {
-      const key = route.id + "/" + command
-      const imports = linkedImports.get(key)
-      assert.ok(imports, key)
-      assert.equal(imports.filter((name) => name === "runtime_fs.cwd_route").length, 1, key)
-    }
   }
 })

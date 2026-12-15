@@ -1,8 +1,0 @@
-{
-  "files": [
-    "dist/rg.wasm",
-    "dist/rg-program.json",
-    "dist/rg-prepared.ts",
-    "dist/rg.NOTICES.txt"
-  ]
-}

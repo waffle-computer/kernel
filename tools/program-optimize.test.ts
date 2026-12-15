@@ -18,7 +18,6 @@ import { verifyWasiGuest } from "./program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
   optimizeProgram,
-  programOptimizationCoverage,
   programCOptimizationFlags,
   programOptimizationFlags,
   programOptimizer,
@@ -141,16 +140,7 @@ test("a table that reaches SIG_IGN cannot enter or leave optimization", () => {
   })
 })
 
-test("policy covers every program family and leaves non-Wasm packages explicit", () => {
-  assert.deepEqual(programOptimizationCoverage, {
-    coreutils: "wasm",
-    findutils: "wasm",
-    grep: "wasm",
-    sed: "wasm",
-    ripgrep: "wasm",
-    python: "wasm",
-    base: "aggregate-without-binary",
-  })
+test("optimization flags and Cargo release environment preserve preopen scanning and EH", () => {
   assert.deepEqual(programCOptimizationFlags, ["-Oz", "-flto"])
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_OPT_LEVEL, "z")
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_LTO, "fat")

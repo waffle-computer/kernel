@@ -10,15 +10,6 @@
       "paths": ["**/bun.lock", "packages/waffle/CHANGELOG.md", "packages/waffle/README.md"],
       "tools": ["oxfmt"]
     },
-    // Frozen family fixtures: tools/family-acceptance.test.ts pins their exact bytes.
-    {
-      "paths": [
-        "packages/findutils/provenance/bash/tests/helpers/find-cases.ts",
-        "packages/ripgrep/tests/helpers/rg-fixtures.ts",
-        "packages/sed/provenance/bash/tests/sed-installed-app.ts"
-      ],
-      "tools": ["oxfmt"]
-    },
     // The complexity scorecard keeps tests and fixtures visible, but not build output, staged
     // sources or third-party code.
     {
@@ -33,8 +24,6 @@
         "**/provenance/**",
         "**/upstream/**",
         "**/generated/**",
-        "packages/*/assets/**",
-        "packages/*/public/programs/**",
         "packages/waffle/tooling/program/**"
       ],
       "tools": ["codequality"]

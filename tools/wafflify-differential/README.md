@@ -1,17 +1,26 @@
-# Fork-free differential
+# Wafflify fork-pass differential
 
-Run this opt-in check on Linux x64 with Node 26, the [program build dependencies](../../docs/development.md), Python 3.13 or newer, GNU Make and a native C compiler. Set `WASI_SDK_PATH` to wasi-sdk 34 and `WASM_OPT` to the pinned Binaryen 133 executable.
+Opt-in check that runs real compiled C programs under Node's Wasm engine twice:
+
+- **plain**: `wafflify process` without the continuation-fork transform (the `wafflify.suspend` import is renamed away so only interrupt instrumentation runs),
+- **transformed**: `wafflify process` with the continuation-fork transform enabled.
+
+Both arms must match on exit status, stdout, and stderr across all dash shell cases and all seven CPython regression groups (`test_grammar`, `test_exceptions`, `test_generators`, `test_sys`, `test_int`, `test_string.test_string`, `test_yield_from`). Wholly skipped CPython groups fail.
+
+## Usage
+
+Build the dash fixture once (used by `crates/wafflify/tests/dash_round_trip.rs`):
 
 ```sh
-bun install --frozen-lockfile
-node tools/wafflify-differential.ts build .build/fork-free
-time node tools/wafflify-differential.ts test .build/fork-free
+node tools/wafflify-differential.ts build /tmp/wafflify-diff dash
+node tools/wafflify-differential.ts test /tmp/wafflify-diff dash
 ```
 
-The build downloads hash-pinned dash 0.5.12 and CPython 3.15.2 sources, links the continuation fork object and optimizes the guests once. Append `dash` or `python` to the build command to rebuild one input. The test prepares both variants with the checkout's native CLI each time. Set `WAFFLIFY_EXECUTABLE` to use a prebuilt CLI.
+To build and test both `dash` and the continuation-fork CPython variant (which appends `-D_WAFFLE_CONTINUATION_FORK`, links `waffle-continuation-fork.o` from this checkout's sysroot, and passes `guest.ts` as `--host-runner`), point `WAFFLE_BUILD_RECIPES_DIR` at a `waffle-computer/build-recipes` checkout:
 
-The dash build also compiles native dash from the same archive for the [Wasmtime round-trip test](../../crates/wafflify/tests/dash/README.md). That test invokes `test DIR dash` to run only the dash differential and read the without-pass results as JSON lines on stdout. Each line contains the script, exit status, stdout bytes and stderr bytes. Diagnostics go to stderr.
+```sh
+WAFFLE_BUILD_RECIPES_DIR=/path/to/build-recipes node tools/wafflify-differential.ts build /tmp/wafflify-diff
+node tools/wafflify-differential.ts test /tmp/wafflify-diff
+```
 
-Both variants trap at the fork gates. The control renames the suspend import so `wafflify process` adds only checkpoints. The other variant keeps the intrinsic and must report transformed functions and call sites.
-
-[The rows](rows.ts) use dash builtins and CPython's quiet regression test runner. Each row starts fresh instances and compares stdout and stderr as bytes and the exit status as a number. Dash also has expected results. A failing or entirely skipped Python group fails the check even if both variants agree.
+If you already built an unprepared continuation-fork `python.wasm` (importing `wafflify.suspend`) alongside `python-stdlib.tgz`, pass `WAFFLE_PYTHON_FIXTURE_DIR=/path/to/fixture` instead of `WAFFLE_BUILD_RECIPES_DIR`.

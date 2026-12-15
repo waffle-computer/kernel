@@ -1123,22 +1123,35 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
   }
 
   // 2. Independent guest/host typed declaration cross-checks using strict type allowlists:
-  //    a) Parse Rust `#[link(wasm_import_module = "runtime_proc")]` extern declarations in
-  //       `packages/process-consumer/src/wasi.rs` and verify exact Wasm param & result types.
-  const RUST_WASM_TYPES = new Map<string, number>([
-    ["i32", 0x7f],
-    ["u32", 0x7f],
-    ["usize", 0x7f],
-    ["isize", 0x7f],
-    ["*const u8", 0x7f],
-    ["*mut u8", 0x7f],
-    ["i64", 0x7e],
-    ["u64", 0x7e],
+  //    a) Parse C guest `runtime_proc` extern declarations in `tests/fixtures/*.c` and pair them
+  //       with explicit expected signatures for the remaining required imports so every original
+  //       process-consumer import keeps an independent parameter/result type check.
+  const WASM_I32 = 0x7f
+  const WASM_I64 = 0x7e
+  const C_WASM_TYPES = new Map<string, number>([
+    ["int", WASM_I32],
+    ["int32_t", WASM_I32],
+    ["uint32_t", WASM_I32],
+    ["size_t", WASM_I32],
+    ["int64_t", WASM_I64],
+    ["uint64_t", WASM_I64],
   ])
-  const mapRustType = (t: string): number => {
-    const wasmType = RUST_WASM_TYPES.get(t)
-    if (wasmType === undefined) throw new Error(`Unsupported Rust Wasm ABI type: ${t}`)
+  const mapCType = (raw: string): number => {
+    const cleaned = raw.trim().replace(/^extern\s+/, "")
+    if (cleaned.includes("*")) return WASM_I32
+    const base = cleaned.replace(/\s+[a-zA-Z_][a-zA-Z0-9_]*$/, "").trim()
+    const wasmType = C_WASM_TYPES.get(base)
+    if (wasmType === undefined) throw new Error(`Unsupported C Wasm ABI type: ${raw}`)
     return wasmType
+  }
+  const parseCParams = (raw: string): number[] => {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed === "void") return []
+    return trimmed
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map(mapCType)
   }
   const parseTypedParams = (raw: string, mapType: (t: string) => number): number[] => {
     const trimmed = raw.trim()
@@ -1149,32 +1162,82 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
       .filter(Boolean)
       .map((p) => mapType(p.split(":")[1]!.trim()))
   }
-  const wasiRs = await Bun.file(
-    new URL("../../process-consumer/src/wasi.rs", import.meta.url),
-  ).text()
-  const rustImportBlock = wasiRs.match(
-    /#\[link\(wasm_import_module\s*=\s*"runtime_proc"\)\][\s\S]*?unsafe extern "C"\s*\{([\s\S]*?)\}/,
-  )
-  expect(rustImportBlock).not.toBeNull()
-  const rustFnMatches = Array.from(
-    rustImportBlock![1]!.matchAll(/fn\s+([a-z0-9_]+)\s*\(([\s\S]*?)\)\s*->\s*([a-z0-9_]+)\s*;/g),
-  )
-  expect(rustFnMatches.length).toBeGreaterThanOrEqual(10)
-  for (const match of rustFnMatches) {
-    const fnName = match[1]!
-    const params = parseTypedParams(match[2]!, mapRustType)
-    const results = [mapRustType(match[3]!.trim())]
-    expect(RUNTIME_PROC_SIGNATURES.get(fnName), `process-consumer runtime_proc.${fnName}`).toEqual({
-      params,
-      results,
-    })
+  const cFixtureSpecs: readonly { readonly file: string; readonly pattern: RegExp }[] = [
+    {
+      file: "./fixtures/signal-members.c",
+      pattern: /IMPORT\(([a-z0-9_]+)\)\s+([a-z0-9_]+)\s+[a-z0-9_]+\s*\(([^)]*)\)\s*;/g,
+    },
+    {
+      file: "./fixtures/signal-guest.c",
+      pattern: /WAFFLE_IMPORT\(([a-z0-9_]+)\)\s+([a-z0-9_]+)\s+[a-z0-9_]+\s*\(([^)]*)\)\s*;/g,
+    },
+    {
+      file: "./fixtures/memory-group-member.c",
+      pattern:
+        /IMPORT\("runtime_proc",\s*"([a-z0-9_]+)"\)\s+([a-z0-9_]+)\s+[a-z0-9_]+\s*\(([^)]*)\)\s*;/g,
+    },
+    {
+      file: "./fixtures/libc-fork-start-command.c",
+      pattern:
+        /__attribute__\(\(import_module\("runtime_proc"\),\s*import_name\("([a-z0-9_]+)"\)\)\)\s+(?:extern\s+)?([a-z0-9_]+)\s+[a-z0-9_]+\s*\(([^)]*)\)\s*;/g,
+    },
+    {
+      file: "./fixtures/libc-socket-poll.c",
+      pattern:
+        /__attribute__\(\(import_module\("runtime_proc"\),\s*import_name\("([a-z0-9_]+)"\)\)\)\s+(?:extern\s+)?([a-z0-9_]+)\s+[a-z0-9_]+\s*\(([^)]*)\)\s*;/g,
+    },
+  ]
+  const verifiedProcNames = new Set<string>()
+  for (const spec of cFixtureSpecs) {
+    const source = await Bun.file(new URL(spec.file, import.meta.url)).text()
+    const matches = Array.from(source.matchAll(spec.pattern))
+    expect(matches.length, `${spec.file} runtime_proc declarations`).toBeGreaterThan(0)
+    for (const match of matches) {
+      const fnName = match[1]!
+      const results = [mapCType(match[2]!)]
+      const params = parseCParams(match[3]!)
+      expect(RUNTIME_PROC_SIGNATURES.get(fnName), `${spec.file} runtime_proc.${fnName}`).toEqual({
+        params,
+        results,
+      })
+      verifiedProcNames.add(fnName)
+    }
   }
+  const explicitProcSignatures: readonly [
+    string,
+    { readonly params: readonly number[]; readonly results: readonly number[] },
+  ][] = [
+    ["kill_job", { params: [WASM_I32, WASM_I32], results: [WASM_I32] }],
+    ["interrupted", { params: [], results: [WASM_I32] }],
+    ["fd_kind", { params: [WASM_I32], results: [WASM_I32] }],
+    ["inherited_fd", { params: [WASM_I32], results: [WASM_I32] }],
+    ["exec_access", { params: [WASM_I32, WASM_I32, WASM_I32, WASM_I32], results: [WASM_I32] }],
+  ]
+  for (const [fnName, expectedSig] of explicitProcSignatures) {
+    expect(RUNTIME_PROC_SIGNATURES.get(fnName), `explicit runtime_proc.${fnName}`).toEqual(
+      expectedSig,
+    )
+    verifiedProcNames.add(fnName)
+  }
+  for (const requiredName of [
+    "spawn",
+    "job_of",
+    "wait_job",
+    "kill",
+    "kill_job",
+    "poll",
+    "interrupted",
+    "fd_kind",
+    "inherited_fd",
+    "exec_access",
+  ])
+    expect(verifiedProcNames.has(requiredName), `verified runtime_proc.${requiredName}`).toBe(true)
 
   //    b) Parse TypeScript method signatures in `browser/worker/socket-abi.ts` and verify every
   //       `runtime_net` method's exact param types (`number` -> i32, `bigint` -> i64) and return type.
   const TS_WASM_TYPES = new Map<string, number>([
-    ["number", 0x7f],
-    ["bigint", 0x7e],
+    ["number", WASM_I32],
+    ["bigint", WASM_I64],
   ])
   const mapTsType = (t: string): number => {
     const wasmType = TS_WASM_TYPES.get(t)

@@ -1,5 +1,5 @@
-// Script packages. The built program families run the same checks where they are staged:
-// tools/family-metadata.test.ts for the base families and packages/python/test/metadata.test.ts.
+// Script packages. Built upstream program families run the same checks where they are staged
+// in waffle-computer/build-recipes.
 import { afterEach, test } from "bun:test"
 import { scriptPackage } from "./fixtures/script-package.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"

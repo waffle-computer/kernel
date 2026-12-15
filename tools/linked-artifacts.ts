@@ -250,68 +250,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   },
 ]
 
-export const PROGRAM_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
-  { id: "tar-libarchive-c", packageName: "tar", commands: ["tar"] },
-  { id: "git-wasi-upstream-c", packageName: "git-wasi", commands: ["git"] },
-  { id: "grep-freebsd-c", packageName: "grep", commands: ["grep"] },
-  { id: "awk-onetrueawk-c", packageName: "awk", commands: ["awk"] },
-  { id: "diffutils-gnu-c", packageName: "diffutils", commands: ["diff", "cmp"] },
-  { id: "python-cpython-c", packageName: "python", commands: ["python"] },
-  {
-    id: "coreutils-utilities-crate-rust",
-    packageName: "coreutils",
-    commands: ["cat", "head", "mkdir", "seq", "tail"],
-  },
-  {
-    id: "coreutils-dd-threads-rust",
-    packageName: "coreutils",
-    commands: ["dd"],
-    target: "wasm32-wasip1-threads",
-  },
-  {
-    id: "coreutils-file-ops-rust",
-    packageName: "coreutils",
-    commands: ["cp", "mv", "nl", "rm", "touch"],
-  },
-  { id: "coreutils-ls-rust", packageName: "coreutils", commands: ["ls"] },
-  { id: "coreutils-sort-uniq-rust", packageName: "coreutils", commands: ["sort", "uniq"] },
-  { id: "coreutils-which-rust", packageName: "coreutils", commands: ["which"] },
-  { id: "coreutils-env-rust", packageName: "coreutils", commands: ["env"] },
-  {
-    id: "coreutils-checksums-crate-rust",
-    packageName: "coreutils",
-    commands: [
-      "b2sum",
-      "cksum",
-      "md5sum",
-      "sha1sum",
-      "sha224sum",
-      "sha256sum",
-      "sha384sum",
-      "sha512sum",
-      "sum",
-    ],
-  },
-  { id: "coreutils-cut-crate-rust", packageName: "coreutils", commands: ["cut"] },
-  { id: "coreutils-wc-crate-rust", packageName: "coreutils", commands: ["wc"] },
-  { id: "coreutils-date-crate-rust", packageName: "coreutils", commands: ["date"] },
-  { id: "coreutils-clear-ncurses-c", packageName: "coreutils", commands: ["clear"] },
-  { id: "coreutils-stateless-crates-rust", packageName: "coreutils", commands: ["echo", "tr"] },
-  { id: "findutils-find-rust", packageName: "findutils", commands: ["find"] },
-  { id: "findutils-xargs-rust", packageName: "findutils", commands: ["xargs"] },
-  { id: "sed-uutils-rust", packageName: "sed", commands: ["sed"] },
-  { id: "ripgrep-rust", packageName: "ripgrep", commands: ["rg"] },
-  {
-    id: "ripgrep-threads-rust",
-    packageName: "ripgrep",
-    commands: ["rg"],
-    target: "wasm32-wasip1-threads",
-  },
-  { id: "jq-upstream-c", packageName: "jq", commands: ["jq"] },
-]
-
-export const LINKED_ARTIFACTS: readonly LinkedRoute[] =
-  KERNEL_LINKED_ARTIFACTS.concat(PROGRAM_LINKED_ARTIFACTS)
+export const LINKED_ARTIFACTS: readonly LinkedRoute[] = KERNEL_LINKED_ARTIFACTS
 
 /** The libc cache includes optimized variants and a second copy of the Rust command. */
 export function libcFixtureRoute(

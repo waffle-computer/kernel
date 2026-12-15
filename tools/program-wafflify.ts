@@ -177,10 +177,10 @@ export function preparedReceiptOf(derivation: unknown): PreparedReceipt {
 
 /**
  * Refuses a package whose programs were prepared under another wafflify revision than this tree's
- * runtime loads, so release and rebind never publish one. scripts/host-interface.test.ts pins a
- * snapshot of the (host interface, wafflify revision) pair, so changing either one makes the other
- * a deliberate decision; the binding refusal is still this check at release and rebind, and the
- * loader's at install and exec.
+ * runtime loads, so program release builds never publish one. `scripts/runtime-release.test.ts`
+ * pins a snapshot of the `(waffleHostInterface, WAFFLIFY_REVISION)` pair, so changing either one
+ * makes the other a deliberate decision; the binding refusal is still this check at release time,
+ * and the loader's at install and exec.
  */
 export function assertPreparedRevisions(root: string, source: string): void {
   const derivations = readdirSync(root, { recursive: true, encoding: "utf8" }).filter(

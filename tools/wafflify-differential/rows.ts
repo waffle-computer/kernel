@@ -1,11 +1,11 @@
-import { pythonSource } from "../../packages/python/scripts/python-source.ts"
-
 export interface Row {
   readonly label: string
   readonly args: string[]
   readonly status: number
   readonly stdout?: string
 }
+
+const PYTHON_ARGV0 = "/cross-build/wasm32-wasip1/python.wasm"
 
 function shell(script: string, stdout: string, status = 0): Row {
   return { label: script, args: ["dash", "-c", script], status, stdout }
@@ -80,7 +80,7 @@ sys.exit(0 if ran > 0 and result.wasSuccessful() else 1)
 function python(module: string, ...cases: string[]): Row {
   const prefix = `test.${module}`
   const names = cases.length ? cases.map((test) => `${prefix}.${test}`) : [prefix]
-  return { label: module, args: [pythonSource.argv0, "-c", regrtest].concat(names), status: 0 }
+  return { label: module, args: [PYTHON_ARGV0, "-c", regrtest].concat(names), status: 0 }
 }
 
 export const pythonRows = [

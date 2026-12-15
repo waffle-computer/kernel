@@ -1,6 +1,7 @@
-import { materializePythonPayload } from "../packages/python/scripts/stdlib.ts"
-// Opt-in native differential. Build once with "node tools/wafflify-differential.ts build DIR".
-// Run against this checkout's CLI with "node tools/wafflify-differential.ts test DIR".
+// Opt-in native differential. Build dash with "node tools/wafflify-differential.ts build DIR dash"
+// (or build both dash and an externally built unprepared CPython fixture with
+// WAFFLE_PYTHON_FIXTURE_DIR=... node tools/wafflify-differential.ts build DIR).
+// Run against this checkout's CLI with "node tools/wafflify-differential.ts test DIR [dash]".
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import {
@@ -13,10 +14,16 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { wafflifyExecutable } from "./program-wafflify.ts"
-import { buildInputs, program, type Program } from "./wafflify-differential/build.ts"
+import { readDeterministicTarGzEntries } from "./tar-gz.ts"
+import {
+  buildInputs,
+  program,
+  PYTHON_STDLIB_ARCHIVE,
+  type Program,
+} from "./wafflify-differential/build.ts"
 import { control, execute, intrinsic, suspend } from "./wafflify-differential/guest.ts"
 import { dashRows, pythonRows, type Row } from "./wafflify-differential/rows.ts"
 
@@ -78,6 +85,17 @@ function pair(source: string, work: string) {
   return { transformed, plain: prepare(bytes, work, false) }
 }
 
+function materializePythonStdlib(inputs: string, root: string) {
+  const archive = readFileSync(resolve(inputs, PYTHON_STDLIB_ARCHIVE))
+  const parsed = readDeterministicTarGzEntries(archive, PYTHON_STDLIB_ARCHIVE, false)
+  assert.equal(parsed.symlinks.size, 0, `${PYTHON_STDLIB_ARCHIVE} must not contain symlinks`)
+  for (const [entryPath, bytes] of parsed.files) {
+    const destination = resolve(root, entryPath)
+    mkdirSync(dirname(destination), { recursive: true })
+    writeFileSync(destination, bytes, { flag: "wx" })
+  }
+}
+
 function run(module: WebAssembly.Module, root: string, args: string[]) {
   const out = resolve(root, "../stdout")
   const err = resolve(root, "../stderr")
@@ -105,10 +123,10 @@ function differential(inputs: string, work: string, name: Program, rows: readonl
   log(name)
   const { plain, transformed } = pair(resolve(inputs, `${name}.wasm`), work)
   const root = (arm: string) => {
-    const dir = resolve(work, name, arm)
-    mkdirSync(dir, { recursive: true })
-    if (name === program.Python) materializePythonPayload(inputs, dir)
-    return dir
+    const directory = resolve(work, name, arm)
+    mkdirSync(directory, { recursive: true })
+    if (name === program.Python) materializePythonStdlib(inputs, directory)
+    return directory
   }
   const baseline = root("plain")
   const candidate = root("transformed")

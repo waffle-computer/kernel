@@ -11,9 +11,9 @@ import {
 test("rejects handwritten JavaScript in source, provenance, and fixture directories", () => {
   const paths = [
     "packages/waffle/core/new.js",
-    "packages/coreutils/scripts/new.mjs",
+    "packages/waffle-relay/scripts/new.mjs",
     "tools/new.cjs",
-    "packages/coreutils/provenance/new.js",
+    "packages/waffle/provenance/new.js",
     "packages/waffle/tests/fixtures/new.mjs",
   ]
   expect(findHandwrittenJavaScript(paths)).toEqual(paths)
