@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import {
   existsSync,
-  globSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -27,7 +26,7 @@ import {
   WasmValType,
 } from "../packages/waffle/memory/wasm-format.ts"
 import { guestModule } from "../packages/waffle/tests/threads-guest-module.ts"
-import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
+import { cappedWasiFixture } from "./wasi-artifact-fixture.ts"
 import {
   loadWafflifyPreparation,
   stagedProgramFiles,
@@ -84,54 +83,6 @@ function commandToolchain() {
   execFileSync(command, args)
   return wasiBuildConfiguration(recipe)
 }
-
-function signalFixture(directory: string) {
-  const { linker, sysroot, target } = commandToolchain()
-  const object = resolve(directory, "tee-signal.o")
-  const output = resolve(directory, "tee-signal.wasm")
-  const fixture = resolve(import.meta.dirname, "fixtures/tee-signal")
-  execFileSync("rustc", [
-    "--edition=2024",
-    "--crate-type=lib",
-    "--emit=obj",
-    "--target",
-    target,
-    "-O",
-    `${fixture}.rs`,
-    "-o",
-    object,
-  ])
-  execFileSync(linker, [
-    `--target=${target}`,
-    `--sysroot=${sysroot}`,
-    "-O2",
-    "-Wl,--max-memory=268435456",
-    `${fixture}.c`,
-    object,
-    "-o",
-    output,
-  ])
-  return staged(directory, readFileSync(output))
-}
-
-test(
-  "tee signal sentinels match signal.h and preserve a handler at slot 1",
-  { timeout: 300_000 },
-  async () => {
-    const { bytes, step } = scratch(signalFixture)
-    const program = { path: "/bin/signals", source: async () => bytes, prepared: step.receipt }
-    const runtime = createRuntime()
-    try {
-      await installPrograms(runtime, [
-        defineProgramPackage({ name: "signals", programs: [program] }),
-      ])
-      const result = await runtime.spawn(program.path, []).result
-      assert.equal(result.exit?.status, 0, new TextDecoder().decode(result.stderr.bytes))
-    } finally {
-      await runtime.dispose()
-    }
-  },
-)
 
 // Link the actual libc implementation and verify that a staged continuation fork runs end to end.
 function forkFixture(directory: string) {
@@ -429,7 +380,7 @@ test("staging runs the CLI where Cargo built it under a custom CARGO_TARGET_DIR"
     const script = `const { wafflifyExecutable, wafflifyPreparation } = await import(${JSON.stringify(
       new URL("./program-wafflify.ts", import.meta.url).href,
     )}); const { cappedWasiFixture } = await import(${JSON.stringify(
-      new URL("../packages/python/scripts/wasi-artifact-fixture.ts", import.meta.url).href,
+      new URL("./wasi-artifact-fixture.ts", import.meta.url).href,
     )}); wafflifyPreparation.prepare(cappedWasiFixture); console.log(wafflifyExecutable());`
     // Build instead of using a prebuilt CLI, so Cargo's own target directory is exercised.
     const inherited = Object.fromEntries(
@@ -465,90 +416,3 @@ test("the CLI's path comes from Cargo's artifact message, not a fixed target dir
 })
 
 const repository = resolve(import.meta.dirname, "..")
-// A value import or re-export (not `import type`), or a bare side-effect import.
-const staticImport =
-  /^\s*(?:(?:import|export)\s+(?!type\s)(?:[\w$*{},\s]|\bas\b)*?\sfrom\s+|import\s+)["']([^"']+)["']/gm
-
-/** The `.ts` files a package script hands to `node`, as `node [flags] <file>...`. */
-function nodeScriptEntries(directory: string, script: string): string[] {
-  return script.split(/&&|\|\||;/).flatMap((command) => {
-    const words = command.trim().split(/\s+/)
-    const node = words.findIndex((word) => word === "node")
-    if (node === -1 || words.slice(0, node).some((word) => !word.includes("="))) return []
-    return words
-      .slice(node + 1)
-      .filter((word) => word.endsWith(".ts"))
-      .flatMap((pattern) => globSync(pattern, { cwd: directory }))
-      .map((path) => resolve(directory, path))
-  })
-}
-
-function nodeRunFiles(): string[] {
-  const directories = [repository].concat(
-    readdirSync(resolve(repository, "packages")).map((name) =>
-      resolve(repository, "packages", name),
-    ),
-  )
-  return directories.flatMap((directory) => {
-    const manifest = resolve(directory, "package.json")
-    if (!existsSync(manifest)) return []
-    const { scripts = {} } = JSON.parse(readFileSync(manifest, "utf8")) as {
-      scripts?: Record<string, string>
-    }
-    return Object.values(scripts).flatMap((script) => nodeScriptEntries(directory, script))
-  })
-}
-
-/** Walk each entry's static graph the way Node resolves it: every relative specifier must name
- * an existing file as written, since Node maps no `.js` specifier to a `.ts` source. */
-function nodeStaticGraph(entries: readonly string[]): { files: string[]; unresolved: string[] } {
-  const seen = new Set<string>()
-  const unresolved: string[] = []
-  const pending = Array.from(entries)
-  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
-    if (seen.has(file)) continue
-    seen.add(file)
-    for (const [, specifier] of readFileSync(file, "utf8").matchAll(staticImport)) {
-      if (!specifier?.startsWith(".")) continue
-      const target = resolve(dirname(file), specifier)
-      // A package's build output exists only after its build, which runs before these scripts.
-      if (relative(repository, target).split("/").includes("dist")) continue
-      if (!existsSync(target)) {
-        unresolved.push(`${relative(repository, file)} -> ${specifier}`)
-        continue
-      }
-      if (target.endsWith(".ts")) pending.push(target)
-    }
-  }
-  return { files: Array.from(seen), unresolved }
-}
-
-test("every script the families run under Node loads there", () => {
-  const entries = nodeRunFiles()
-  assert.ok(
-    entries.some((entry) => entry.endsWith("packages/coreutils/scripts/checksum-artifact.test.ts")),
-    "the scan must find the family scripts Node runs",
-  )
-  const { files, unresolved } = nodeStaticGraph(entries)
-  assert.deepEqual(unresolved, [], "a script Node runs statically imports a path it cannot resolve")
-  // Node strips types without transforming them, so every module it loads must be erasable.
-  const check = `import { stripTypeScriptTypes } from "node:module"
-import { readFileSync } from "node:fs"
-const failed = []
-for (const file of JSON.parse(process.argv[1])) {
-  try { stripTypeScriptTypes(readFileSync(file, "utf8")) } catch (error) { failed.push(file + ": " + error.code) }
-}
-console.log(JSON.stringify(failed))`
-  const output = execFileSync(
-    "node",
-    [
-      "--disable-warning=ExperimentalWarning",
-      "--input-type=module",
-      "--eval",
-      check,
-      JSON.stringify(files),
-    ],
-    { encoding: "utf8" },
-  )
-  assert.deepEqual(JSON.parse(output), [])
-})

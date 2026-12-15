@@ -118,7 +118,14 @@ test("each package preparation and parity job takes the verified Wafflify group 
     )
     if (installRoot !== -1) expect(index, name).toBeLessThan(installRoot)
   }
-  expect(consumers).toEqual(["core", "programs", "browser-parallel", "browser-webkit", "wafflify"])
+  expect(consumers).toEqual([
+    "core",
+    "programs",
+    "program-smoke",
+    "browser-parallel",
+    "browser-webkit",
+    "wafflify",
+  ])
 })
 
 test("release restores the same exact Wafflify cache and cannot rebuild during publication", () => {

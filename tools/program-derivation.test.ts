@@ -15,7 +15,7 @@ import {
   programFunctionLayout,
   programSymbolsReference,
 } from "./program-symbols.ts"
-import { cappedWasiFixture } from "../packages/python/scripts/wasi-artifact-fixture.ts"
+import { cappedWasiFixture } from "./wasi-artifact-fixture.ts"
 import {
   exportedFunctions,
   functionNameMap,

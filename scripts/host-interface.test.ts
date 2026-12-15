@@ -18,9 +18,6 @@ import {
   runtimeReleaseUrl,
   type PackageArchive,
 } from "./program-release.ts"
-import { githubReleaseMissing } from "./publish-runtime.ts"
-import runtimeManifest from "../packages/waffle/package.json" with { type: "json" }
-import { WAFFLIFY_REVISION } from "../packages/waffle/interrupt/prepared.ts"
 
 const provided = parseHostInterface(1, "fixture")
 const manifest = {
@@ -29,39 +26,6 @@ const manifest = {
   peerDependencies: { "@waffle-os/runtime": "*" },
 }
 const control = { signal: undefined, timeoutMs: 30_000 }
-
-test("a versioned release retry distinguishes a missing release from an existing one", async () => {
-  const tag = "@waffle-os/runtime@0.0.161"
-  const context = {
-    GITHUB_API_URL: "https://api.example.test",
-    GITHUB_REPOSITORY: "owner/waffle",
-    GITHUB_TOKEN: "test-token",
-  }
-  for (const status of [404, 200, 503]) {
-    const result = githubReleaseMissing(tag, context, async (url, options) => {
-      expect(url).toBe(
-        "https://api.example.test/repos/owner/waffle/releases/tags/%40waffle-os%2Fruntime%400.0.161",
-      )
-      expect(new Headers(options.headers).get("Authorization")).toBe("Bearer test-token")
-      return new Response("{}", { status })
-    })
-    if (status === 503) {
-      await expect(result).rejects.toThrow("HTTP 503")
-      continue
-    }
-    expect(await result).toBe(status === 404)
-  }
-})
-
-// Release and rebind read a runtime's wafflify revision from its host interface, which carries no
-// field of its own: a new wafflify revision changes what the runtime loads, so it bumps the host
-// interface with it, and this pair moves together.
-test("the host interface pins the wafflify revision", () => {
-  expect({
-    waffleHostInterface: runtimeManifest.waffleHostInterface,
-    wafflifyRevision: WAFFLIFY_REVISION,
-  }).toEqual({ waffleHostInterface: 8, wafflifyRevision: 5 })
-})
 
 function ownedFixture(run: (root: string) => void) {
   const root = mkdtempSync(resolve(tmpdir(), "waffle-host-interface-"))

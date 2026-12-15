@@ -11,7 +11,7 @@ import {
   type WasiTarget,
 } from "./program-build-tools.ts"
 
-interface LinkedRoute {
+export interface LinkedRoute {
   readonly id: string
   readonly packageName: string
   readonly commands: readonly string[]
@@ -20,7 +20,12 @@ interface LinkedRoute {
   readonly admission?: string
 }
 
-export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
+export interface LinkedRouteSetOptions {
+  readonly routes?: readonly LinkedRoute[]
+  readonly imports?: ReadonlyMap<string, readonly string[]>
+}
+
+export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   {
     id: "waffle-proof-c-command-cwd",
     packageName: "waffle",
@@ -181,8 +186,6 @@ export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     commands: ["posix-modes-plain", "spawn-builders-stock", "libc-sjlj", "libc-sjlj-legacy"],
     admission: "patched-libc-capped",
   },
-  { id: "tar-libarchive-c", packageName: "tar", commands: ["tar"] },
-  { id: "git-wasi-upstream-c", packageName: "git-wasi", commands: ["git"] },
   {
     id: "waffle-reactor-cwd-control",
     packageName: "waffle",
@@ -245,6 +248,11 @@ export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     commands: ["network"],
     admission: "stock-wasi-no-runtime-proc",
   },
+]
+
+export const PROGRAM_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
+  { id: "tar-libarchive-c", packageName: "tar", commands: ["tar"] },
+  { id: "git-wasi-upstream-c", packageName: "git-wasi", commands: ["git"] },
   { id: "grep-freebsd-c", packageName: "grep", commands: ["grep"] },
   { id: "awk-onetrueawk-c", packageName: "awk", commands: ["awk"] },
   { id: "diffutils-gnu-c", packageName: "diffutils", commands: ["diff", "cmp"] },
@@ -301,10 +309,17 @@ export const LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   },
   { id: "jq-upstream-c", packageName: "jq", commands: ["jq"] },
 ]
+
+export const LINKED_ARTIFACTS: readonly LinkedRoute[] =
+  KERNEL_LINKED_ARTIFACTS.concat(PROGRAM_LINKED_ARTIFACTS)
+
 /** The libc cache includes optimized variants and a second copy of the Rust command. */
-export function libcFixtureRoute(file: string): LinkedRoute {
+export function libcFixtureRoute(
+  file: string,
+  routes: readonly LinkedRoute[] = KERNEL_LINKED_ARTIFACTS,
+): LinkedRoute {
   const command = basename(file, ".wasm")
-  const matches = LINKED_ARTIFACTS.filter(
+  const matches = routes.filter(
     (route) => route.packageName === "waffle" && route.commands.includes(command),
   )
   assert.equal(matches.length, 1, `${file}: expected exactly one libc artifact contract`)
@@ -315,14 +330,24 @@ export function libcFixtureRoute(file: string): LinkedRoute {
  * Check every cached link, including fork rejection cases and pthread fixtures with their own
  * memory limits. The producer's existing admission checks still verify each full profile.
  */
-export function verifyLibcFixtureImports(directory: string, files: readonly string[]): void {
+export function verifyLibcFixtureImports(
+  directory: string,
+  files: readonly string[],
+  options: LinkedRouteSetOptions = {},
+): void {
+  const routes = options.routes ?? KERNEL_LINKED_ARTIFACTS
+  const imports = options.imports ?? linkedImports
   for (const file of files) {
     if (file.endsWith(".wasm"))
-      verifyFixtureImports(libcFixtureRoute(file), resolve(directory, file))
+      verifyFixtureImports(libcFixtureRoute(file, routes), resolve(directory, file), imports)
   }
 }
 
-function verifyFixtureImports(route: LinkedRoute, file: string): void {
+function verifyFixtureImports(
+  route: LinkedRoute,
+  file: string,
+  expectedImports: ReadonlyMap<string, readonly string[]> = linkedImports,
+): void {
   const bytes = readFileSync(file)
   const module = new WebAssembly.Module(bytes)
   const declarations = WebAssembly.Module.imports(module)
@@ -336,7 +361,7 @@ function verifyFixtureImports(route: LinkedRoute, file: string): void {
   assert.deepEqual(other, importedMemory ? [expectedMemory] : [], "non-function imports of " + file)
   const command = route.commands.length === 1 ? route.commands[0]! : basename(file, ".wasm")
   const key = route.packageName === "waffle" ? command : route.id + "/" + command
-  const expected = linkedImports.get(key)
+  const expected = expectedImports.get(key)
   assert.ok(expected, "missing import contract for " + key)
   const actual = imports.map((entry) => entry.module + "." + entry.name)
   assert.deepEqual(actual.sort(), expected, "retained function imports of " + key)
@@ -369,13 +394,15 @@ export function verifyProgramImports(
   name: string,
   path: string,
   target?: WasiTarget,
+  options: LinkedRouteSetOptions = {},
 ) {
-  const route = LINKED_ARTIFACTS.find(
+  const routes = options.routes ?? LINKED_ARTIFACTS
+  const route = routes.find(
     (entry) =>
       entry.packageName === family && entry.commands.includes(name) && entry.target === target,
   )
   assert.ok(route, "unknown program contract " + family + "/" + name)
-  verifyFixtureImports(route, path)
+  verifyFixtureImports(route, path, options.imports ?? linkedImports)
 }
 
 export interface LinkedInventoryArtifact {
@@ -386,17 +413,19 @@ export interface LinkedInventoryArtifact {
 
 export function verifyLinkedInventoryArtifacts(
   artifacts: readonly LinkedInventoryArtifact[],
-  options: { readonly sdk?: string } = {},
+  options: LinkedRouteSetOptions & { readonly sdk?: string } = {},
 ) {
+  const routes = options.routes ?? LINKED_ARTIFACTS
+  const expectedImports = options.imports ?? linkedImports
   for (const artifact of artifacts) {
-    const route = LINKED_ARTIFACTS.find((r) => r.id === artifact.routeId)
+    const route = routes.find((r) => r.id === artifact.routeId)
     assert.ok(route, "unknown linked artifact " + artifact.routeId)
     const path = artifact.wasmPath
     if (route.admission === "stock-wasi-no-runtime-proc") {
       verifyStandaloneWasiModule(path)
       continue
     }
-    verifyFixtureImports(route, path)
+    verifyFixtureImports(route, path, expectedImports)
     if (route.packageName === "waffle" && route.target === WASI_THREADS_TARGET) continue
     const stock = route.admission !== undefined
     const checks = stock

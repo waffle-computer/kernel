@@ -39,6 +39,7 @@ const workflow = record(
 const jobs = record(workflow.jobs)
 const core = record(jobs.core)
 const programsJob = record(jobs.programs)
+const programSmokeJob = record(jobs["program-smoke"])
 const browserParallelJob = record(jobs["browser-parallel"])
 const browserWebkitJob = record(jobs["browser-webkit"])
 const gate = record(jobs.gate)
@@ -50,6 +51,7 @@ const packageTestsStepName = "Run package tests"
 if (!Array.isArray(sharedArtifacts.steps)) throw new Error("expected artifacts steps")
 if (!Array.isArray(core.steps)) throw new Error("expected core steps")
 if (!Array.isArray(programsJob.steps)) throw new Error("expected programs steps")
+if (!Array.isArray(programSmokeJob.steps)) throw new Error("expected program-smoke steps")
 if (!Array.isArray(browserParallelJob.steps)) throw new Error("expected browser-parallel steps")
 if (!Array.isArray(browserWebkitJob.steps)) throw new Error("expected browser-webkit steps")
 if (!Array.isArray(relayServer.steps)) throw new Error("expected relay-server steps")
@@ -59,6 +61,7 @@ if (!Array.isArray(publishReport.steps)) throw new Error("expected publish-repor
 const artifactSteps = sharedArtifacts.steps.map(record)
 const coreSteps = core.steps.map(record)
 const programsSteps = programsJob.steps.map(record)
+const programSmokeSteps = programSmokeJob.steps.map(record)
 const browserParallelSteps = browserParallelJob.steps.map(record)
 const browserWebkitSteps = browserWebkitJob.steps.map(record)
 const serverSteps = relayServer.steps.map(record)
@@ -101,6 +104,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     "artifacts",
     "core",
     "programs",
+    "program-smoke",
     "browser-parallel",
     "browser-webkit",
     "relay-server",
@@ -112,6 +116,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     sharedArtifacts,
     core,
     programsJob,
+    programSmokeJob,
     browserParallelJob,
     browserWebkitJob,
     relayServer,
@@ -123,6 +128,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   expect(sharedArtifacts.needs).toBeUndefined()
   expect(core.needs).toBe("artifacts")
   expect(programsJob.needs).toBe("artifacts")
+  expect(programSmokeJob.needs).toBe("artifacts")
   expect(browserParallelJob.needs).toBe("artifacts")
   expect(browserWebkitJob.needs).toBe("artifacts")
   expect(relayServer.needs).toBe("artifacts")
@@ -132,6 +138,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     "artifacts",
     "core",
     "programs",
+    "program-smoke",
     "browser-parallel",
     "browser-webkit",
     "relay-server",
@@ -142,6 +149,9 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
   expect(sharedArtifacts.if).toBe(readyGuard)
   expect(core.if).toBe(readyGuard)
   expect(programsJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.any_program == 'true'`)
+  expect(programSmokeJob.if).toBe(
+    `(${readyGuard}) && needs.artifacts.outputs.program_sdk == 'true'`,
+  )
   expect(browserParallelJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.browser == 'true'`)
   expect(browserWebkitJob.if).toBe(
     `(${readyGuard}) && (needs.artifacts.outputs.libc_or_browser == 'true' || needs.artifacts.outputs.python_browser == 'true')`,
@@ -198,6 +208,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
         SELECTION_VALID: "true",
         CORE: "success",
         PROGRAMS: "success",
+        PROGRAM_SMOKE: "success",
         BROWSER_PARALLEL: "success",
         BROWSER_WEBKIT: "success",
         RELAY_SERVER: "success",
@@ -208,6 +219,7 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     }).exitCode
   const allSkippedJobs = {
     PROGRAMS: "skipped",
+    PROGRAM_SMOKE: "skipped",
     BROWSER_PARALLEL: "skipped",
     BROWSER_WEBKIT: "skipped",
     RELAY_SERVER: "skipped",
@@ -226,9 +238,9 @@ test("CI runs core, programs, browser shards, relay-server and wafflify in paral
     NEED_WASI_LIBC: "true",
   }
   expect(runGate(jqOnly, allFalseFlags)).toBe(0)
-  const sdkOnly = { ...jqOnly, JQ: "false", PROGRAM_SDK: "true" }
+  const sdkOnly = { ...allSkippedJobs, PROGRAM_SMOKE: "success", PROGRAM_SDK: "true" }
   expect(runGate(sdkOnly, allFalseFlags)).toBe(0)
-  expect(runGate({ ...sdkOnly, NEED_WASI_LIBC: "false" }, allFalseFlags)).toBe(1)
+  expect(runGate({ ...sdkOnly, PROGRAM_SMOKE: "skipped" }, allFalseFlags)).toBe(1)
   expect(
     runGate(
       {
@@ -1600,25 +1612,26 @@ function selectChanges(...changes: string[]) {
   return runCentralSelect(env)
 }
 
-test("SDK-only edits run the installed C build without selecting family suites", () => {
+test("SDK-only edits run program-smoke without selecting family suites", () => {
   const smoke = "packages/waffle/tooling/libc/program-sdk-smoke.ts"
   for (const path of [
     smoke,
     "packages/waffle/tooling/fixtures/program-sdk-consumer.ts",
+    "tools/program-release-smoke.ts",
+    "tools/program-release-smoke.test.ts",
+    "tools/program-optimize.test.ts",
+    "tools/program-wafflify.test.ts",
+    "tools/wasi-artifact-fixture.ts",
+    "tools/fixtures/stock-locks.c",
+    "tools/tsconfig.kernel-tools.json",
     ".github/workflows/release.yml",
     "tools/stage-wafflify-release.ts",
     "tools/cargo-about.ts",
   ]) {
     const flags = selectChanges(path)
+    expect(flags.program_sdk, path + " program_sdk").toBe("true")
     for (const key of [
-      "program_sdk",
       "any_program",
-      "need_wasi_sdk",
-      "need_optimizer",
-      "need_wasi_libc",
-    ])
-      expect(flags[key], path + " " + key).toBe("true")
-    for (const key of [
       "programs",
       "family_acceptance",
       "coreutils",
@@ -1632,6 +1645,9 @@ test("SDK-only edits run the installed C build without selecting family suites",
       "tar",
       "git_wasi",
       "python_browser",
+      "need_wasi_sdk",
+      "need_optimizer",
+      "need_wasi_libc",
       "need_rust_wasip1",
     ])
       expect(flags[key], path + " " + key).toBe("false")
@@ -1641,21 +1657,142 @@ test("SDK-only edits run the installed C build without selecting family suites",
   expect(selectChanges(smoke, "packages/jq/src/index.ts").jq).toBe("true")
   expect(selectChanges("packages/jq/src/index.ts").program_sdk).toBe("false")
   for (const path of [
+    "packages/waffle/runtime.ts",
+    "packages/waffle/index.ts",
+    "packages/waffle/network/src/virtual_udp.rs",
+    "packages/waffle/tests/threads-guest-module.ts",
+    "tools/program-symbols-fixture.ts",
+    "tools/fixtures/stock-locks.c",
+    "tools/fixtures/stock-process.c",
+    "tools/fixtures/threaded-fork-roots.c",
     "tools/program-wasi-command.ts",
     "tools/program-optimize.ts",
     "tools/program-build-tools.ts",
+    "tools/program-release-smoke.ts",
     "packages/waffle/scripts/wasi-libc.json",
     "crates/wafflify-cli/src/main.rs",
     ".github/actions/wafflify-cli/action.yml",
     ".github/actions/program-optimizer/action.yml",
-  ])
+  ]) {
     expect(selected("program_sdk", path), path).toBe(true)
-  const check = programsSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
-  expect(check?.if).toBe("needs.artifacts.outputs.program_sdk == 'true'")
+    expect(selectChanges(path).program_sdk, `${path} selectChanges`).toBe("true")
+  }
+  const rootScripts = record(
+    record(JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"))).scripts,
+  )
+  const sdkSuites = String(rootScripts["test:program-sdk"])
+    .split(/\s+/)
+    .filter((token) => token.endsWith(".test.ts"))
+  const sdkClosure = importClosure(sdkSuites.concat([smoke, "tools/program-release-smoke.ts"]))
+  for (const path of sdkClosure) expect(selected("program_sdk", path), path).toBe(true)
+
+  const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
+  expect(check).toBeDefined()
   expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-34.0-x86_64-linux")
-  const cli = programsSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
+  const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
+  expect(liveSmoke).toBeDefined()
+  const sdkTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
+  expect(sdkTests).toBeDefined()
+  const cli = programSmokeSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
   expect(cli).toBeGreaterThan(0)
-  expect(programsSteps.indexOf(record(check))).toBeGreaterThan(cli)
+  expect(programSmokeSteps.indexOf(record(check))).toBeGreaterThan(cli)
+  expect(programSmokeSteps.indexOf(record(sdkTests))).toBeGreaterThan(cli)
+
+  const coreToolsStep = coreSteps.find((step) =>
+    stringField(step.run).includes("bun run test:tools"),
+  )
+  expect(stringField(coreToolsStep?.run)).toContain("bun run check:tools")
+  const kernelTsconfig = record(
+    JSON.parse(readFileSync(join(repositoryRoot, "tools/tsconfig.kernel-tools.json"), "utf8")),
+  )
+  const kernelIncludes = Array.isArray(kernelTsconfig.include)
+    ? kernelTsconfig.include.map(String)
+    : []
+  for (const required of [
+    "program-optimize.test.ts",
+    "program-release-smoke.ts",
+    "program-release-smoke.test.ts",
+    "../scripts/runtime-release.test.ts",
+    "../scripts/npm-release-archive.test.ts",
+  ])
+    expect(kernelIncludes, required).toContain(required)
+})
+
+function extractTestFiles(command: string): string[] {
+  return command
+    .split(/\s+/)
+    .filter((token) => /^(?:tools|scripts)\/\S+\.test\.ts$/.test(token) && !token.includes("*"))
+}
+
+function extractStepTestFiles(steps: readonly Record<string, unknown>[]): string[] {
+  return steps.flatMap((step) => {
+    const run = stringField(step.run)
+    if (!/\b(?:bun\s+test|node\b[^\n]*--test)\b/.test(run)) return []
+    return extractTestFiles(run)
+  })
+}
+
+test("tool and script test suites have disjoint, complete CI homes", () => {
+  const rootScripts = record(
+    record(JSON.parse(readFileSync(join(repositoryRoot, "package.json"), "utf8"))).scripts,
+  )
+  const ciPathsSource = readFileSync(new URL("./ci-paths.test.ts", import.meta.url), "utf8")
+  const coreCiImports = Array.from(
+    ciPathsSource.matchAll(/^import "\.\.\/\.\.\/\.\.\/((?:tools|scripts)\/[^"]+\.test\.ts)"/gm),
+    (match) => match[1]!,
+  )
+  const coreToolsStep = coreSteps.find((step) =>
+    stringField(step.run).includes("bun run test:tools"),
+  )
+  expect(coreToolsStep).toBeDefined()
+  expect(coreToolsStep?.if).toBeUndefined()
+  expect(core.if).toBe("github.event_name != 'pull_request' || !github.event.pull_request.draft")
+  const coreToolTests = extractTestFiles(String(rootScripts["test:tools"]))
+  // Package-only edits skip program_sdk, so Core's unconditional test:tools owns Node compatibility.
+  expect(selectChanges("packages/ripgrep/scripts/record-rg-threads.ts").program_sdk).toBe("false")
+  expect(coreToolTests).toContain("tools/node-scripts.test.ts")
+
+  const sdkStep = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
+  expect(sdkStep).toBeDefined()
+  const programSdkTests = extractTestFiles(String(rootScripts["test:program-sdk"]))
+  const wafflifyTests = extractStepTestFiles(wafflifySteps)
+  expect(wafflifyTests).toEqual(["tools/wafflify-wasm.test.ts"])
+
+  const programsToolsStep = programsSteps.find(
+    (step) => step.name === "Run shared program tool tests",
+  )
+  expect(programsToolsStep).toBeDefined()
+  const programsToolTests = extractTestFiles(String(rootScripts["programs:tools"])).concat(
+    extractTestFiles(stringField(programsToolsStep?.run)),
+  )
+  const programsDedicatedTests = extractStepTestFiles(
+    programsSteps.filter((step) => step !== programsToolsStep),
+  )
+  expect(programsDedicatedTests.length).toBeGreaterThan(0)
+
+  const buckets: readonly [string, readonly string[]][] = [
+    ["core:test:ci", coreCiImports],
+    ["core:test:tools", coreToolTests],
+    ["program-smoke", programSdkTests],
+    ["wafflify", wafflifyTests],
+    ["programs:tools", programsToolTests],
+    ["programs:dedicated", programsDedicatedTests],
+  ]
+  const owners = new Map<string, string>()
+  for (const [bucket, files] of buckets) {
+    for (const file of files) {
+      expect(owners.has(file), `${file} duplicated in ${owners.get(file)} and ${bucket}`).toBe(
+        false,
+      )
+      owners.set(file, bucket)
+    }
+  }
+  const trackedTests = ["tools", "scripts"].flatMap((dir) =>
+    readdirSync(join(repositoryRoot, dir))
+      .filter((name) => name.endsWith(".test.ts"))
+      .map((name) => `${dir}/${name}`),
+  )
+  expect(Array.from(owners.keys()).toSorted()).toEqual(trackedTests.toSorted())
 })
 
 test("Wafflify verifies the musl archive when its build or license inputs change", () => {
@@ -1935,7 +2072,7 @@ test("Programs restores only Bun timing data and keeps all shared tool tests sel
   expect(programsSteps[tests]?.if).toBe(programsSteps[cache]?.if)
   expect(record(programsSteps[cache]?.with).path).toBe(timingFile)
   expect(programsSteps[tests]?.run).toBe(
-    `bun run programs:tools -- --timings=${timingFile} --update-timings scripts/program-release.test.ts scripts/program-registry.test.ts scripts/program-rebind.test.ts scripts/host-interface.test.ts scripts/publish-programs-npm.test.ts scripts/npm-release-archive.test.ts`,
+    `bun run programs:tools -- --timings=${timingFile} --update-timings scripts/program-release.test.ts scripts/program-registry.test.ts scripts/program-rebind.test.ts scripts/host-interface.test.ts scripts/publish-programs-npm.test.ts`,
   )
 })
 
@@ -3203,6 +3340,7 @@ test("CI keeps reporting advisory, scopes report artifacts per attempt, and keep
     "artifacts",
     "core",
     "programs",
+    "program-smoke",
     "browser-parallel",
     "browser-webkit",
     "relay-server",
