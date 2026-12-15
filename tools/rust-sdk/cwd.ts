@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import type { Runtime } from "../../packages/waffle/runtime.ts"
 import { CWD_ROUTE_IMPORT, WasmImportModule } from "../wasm-format.ts"
 import { withCommand } from "./command.ts"
-import type { profiles, stdCommands } from "./std.ts"
+import type { profiles, stdFixture } from "./std.ts"
 
 const command = "/bin/command-cwd"
 const cwd = "/work/深"
@@ -53,7 +53,7 @@ async function exerciseCwd(runtime: Runtime, pwd: string | undefined) {
 }
 
 export async function testCwd(
-  build: Awaited<ReturnType<typeof stdCommands>>,
+  build: Awaited<ReturnType<typeof stdFixture>>,
   profile: (typeof profiles)[number],
 ) {
   const bytes = await build({

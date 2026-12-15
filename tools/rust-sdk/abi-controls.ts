@@ -2,35 +2,18 @@ import assert from "node:assert/strict"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
-import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
+import { commandBytes } from "./std.ts"
+import { privateLibrary, type Library } from "./library.ts"
 import { withCommand } from "./command.ts"
 
-interface Probe {
-  readonly project: { cwd: string; env: NodeJS.ProcessEnv }
-  readonly build: string[]
-  readonly lib: string
-  readonly sdk: { libc: string }
-  readonly bytes: Uint8Array<ArrayBuffer>
-  readonly output: string
-}
+type Probe = Parameters<typeof commandBytes>[0] & { sdk: Library }
 
-async function expectGuestFailure(output: string, diagnostic: RegExp) {
-  const bytes = new Uint8Array(await readFile(output))
+async function expectGuestFailure(bytes: Uint8Array<ArrayBuffer>, diagnostic: RegExp) {
   await withCommand("/bin/abi", bytes, async (runtime) => {
     const result = await runtime.run("/bin/abi", [], { cwd: "/work", deadlineMs: 60_000 })
     assert.notEqual(result.exit?.code, 0)
     assert.match(new TextDecoder().decode(result.stderr.bytes), diagnostic)
   })
-}
-
-async function checkWeakFallback({ build, project, output, lib }: Probe) {
-  const flags = project.env.CARGO_ENCODED_RUSTFLAGS!.split("\x1f")
-  const socket = `-Clink-arg=${lib}/waffle-sockets.o`
-  assert.ok(flags.includes(socket))
-  const without = flags.filter((flag) => flag !== socket)
-  const env = { ...project.env, CARGO_ENCODED_RUSTFLAGS: without.join("\x1f") }
-  await runOwned(build, { ...project, env })
-  await expectGuestFailure(output, /src\/sockets.rs line/)
 }
 
 async function alterBinding(
@@ -49,32 +32,48 @@ async function alterBinding(
   }
 }
 
-async function rejectPrototype({ project, build }: Probe, diagnostic: RegExp) {
-  const { result } = startOwned(build, { ...project, output: "pipe", timeoutMs: 300_000 })
-  const { stopped, exitCode, stderr } = await result
-  assert.ok(!stopped && exitCode !== 0)
+async function rejectPrototype(probe: Probe, diagnostic: RegExp) {
+  let stderr = ""
+  await assert.rejects(
+    commandBytes({
+      ...probe,
+      diagnostics: (chunk) => {
+        stderr += chunk
+      },
+    }),
+    /Cargo/,
+  )
   assert.match(stderr, /oracle\.c/)
   assert.match(stderr, diagnostic)
 }
 
-/** Corrupt only the private copy. The shared probe must still build from the original binding. */
-export async function checkNegativeControls(probe: Probe) {
-  const { bytes, project, sdk, build, output } = probe
+export async function checkNegativeControls(
+  request: Probe,
+  bytes: Uint8Array<ArrayBuffer>,
+  directory: string,
+) {
+  const sdk = await privateLibrary(request.sdk, join(directory, "negative-sdk"))
+  const probe = { ...request, sdk, targetDirectory: join(directory, "negative-target") }
   const stray = Buffer.from(bytes)
   const start = stray.indexOf("runtime_proc")
   assert.ok(start >= 0)
   stray.write("unknown_proc", start)
   const abi = inspectDefaultLauncherAbi(stray, { rewritten: false })
   assert.ok(!abi.valid && abi.reason.includes("unsupported import unknown_proc"))
-  await checkWeakFallback(probe)
+  await expectGuestFailure(
+    await commandBytes({ ...probe, omitSockets: true }),
+    /src\/sockets.rs line/,
+  )
   const root = join(sdk.libc, "src/new")
   await alterBinding(
     join(root, "waffle/process.rs"),
     "128 / size_of::<c_ulong>()",
     "1",
     async () => {
-      await runOwned(build, project)
-      await expectGuestFailure(output, /sizeof\(sigset_t\) differs, C 128, Rust 4/)
+      await expectGuestFailure(
+        await commandBytes(probe),
+        /sizeof\(sigset_t\) differs, C 128, Rust 4/,
+      )
     },
   )
   await alterBinding(

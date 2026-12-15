@@ -17,7 +17,7 @@ import { DEFAULT_WASI_TARGET } from "../wasi-libc-install.ts"
 import { testSockets } from "./sockets.ts"
 import { testCwd } from "./cwd.ts"
 import { testMman } from "./mman.ts"
-import { profiles, stdCommands } from "./std.ts"
+import { profiles, stdFixture } from "./std.ts"
 
 const args = ["", "café"]
 const options = { cwd: "/work", env: { PWD: "/forged" } }
@@ -141,19 +141,19 @@ async function testIpc(bytes: Uint8Array<ArrayBuffer>) {
 }
 
 async function verifyPrivateStd(directory: string) {
-  const build = await stdCommands(directory, DEFAULT_WASI_TARGET)
+  const build = await stdFixture(directory, DEFAULT_WASI_TARGET)
   for (const profile of profiles) {
     await testCwd(build, profile)
     const bytes = await build({ project: "unix", bin: "waffle-unix", profile })
     verifyPrivateImports(bytes)
     await testPrivateCommand(bytes)
     await testStartup(bytes)
-    const processBytes = await build({ project: "process", bin: "process", profile, libc: true })
+    const processBytes = await build({ project: "process", bin: "process", profile })
     verifyPrivateImports(processBytes)
     await testProcesses(processBytes)
-    await testFork(await build({ project: "process", bin: "fork", profile, libc: true }))
-    await testIpc(await build({ project: "process", bin: "ipc", profile, libc: true }))
-    await testMman(await build({ project: "process", bin: "mman", profile, libc: true }))
+    await testFork(await build({ project: "process", bin: "fork", profile }))
+    await testIpc(await build({ project: "process", bin: "ipc", profile }))
+    await testMman(await build({ project: "process", bin: "mman", profile }))
     await testSockets(await build({ project: "unix", bin: "sockets", profile }))
     if (profile !== "release") continue
     const preparation = await loadWafflifyPreparation()

@@ -275,6 +275,13 @@ async function checkControls(page: Page, label: string) {
   assert.ok(await page.locator("#panel-rust").isVisible())
   assert.ok(await page.locator("#panel-quickstart").isHidden())
 
+  const guide = readFileSync(resolve(repoRoot, "docs/sdk/rust.md"), "utf8")
+  const rust = guide.match(/\x60{3}sh\n(cargo waffle build[\s\S]*?)\n\x60{3}/)?.[1]
+  assert.ok(rust)
+  assert.equal(await page.locator("#panel-rust code").textContent(), rust)
+  await page.locator("#panel-rust button").click()
+  assert.equal(await page.locator("body").getAttribute("data-clipboard"), rust)
+
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", { value: undefined })
   })
@@ -458,7 +465,7 @@ async function checkStatic(browser: Browser, engine: string, compile: boolean) {
     assert.deepEqual(watch.foreign, [])
     if (compile) {
       const ts = await page.locator('pre[data-language="ts"] code').allTextContents()
-      assert.equal(ts.length, 6)
+      assert.equal(ts.length, 5)
       await checkExamples(ts)
       const card = await page.request.get(new URL("/og.png", url).href)
       assert.equal(card.status(), 200)

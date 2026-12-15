@@ -1,0 +1,113 @@
+import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
+import { access, constants, copyFile, realpath } from "node:fs/promises"
+import { join } from "node:path"
+import {
+  developmentSysroot,
+  pinnedFixtureSysroot,
+} from "../../packages/waffle/scripts/fixture-sysroot.ts"
+import {
+  cargoCommandEnvironment,
+  cargoTargetVariables,
+  rustProcessLink,
+  wasiBuildConfiguration,
+} from "../program-build-tools.ts"
+import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
+import { cache, fingerprint, inventory, publish, root } from "./cache.ts"
+import type { Project } from "./cargo.ts"
+
+export const Profile = { Std: "std", Core: "core", Mixed: "mixed" } as const
+export type Profile = (typeof Profile)[keyof typeof Profile]
+export interface Link {
+  executable: string
+  profile: Profile
+  omitSockets?: boolean
+}
+
+const waffle = join(root, "packages/waffle")
+async function sysroot({ options, signal }: Project) {
+  const { target, offline } = options
+  const pin = readWasiLibcPin(waffle)
+  try {
+    const local = developmentSysroot(target)
+    const config = wasiBuildConfiguration(
+      { root, waffle, target, sysroot: local?.path },
+      { profile: true, sockets: true, locks: true },
+    )
+    if (!local && offline && !existsSync(join(config.directory, "recipe.sha256")))
+      throw new Error(`Missing offline sysroot ${config.sysroot}`)
+    const installed = local ?? (await pinnedFixtureSysroot(target, signal))
+    assert.equal(installed.path, await realpath(config.sysroot))
+    return { config, installed, files: local ? inventory(local.path) : [] }
+  } catch (error) {
+    throw new Error(
+      `${target} needs WASI SDK ${pin.wasiSdkVersion} (libc ${pin.wasiSdkLibcRevision}) and ${pin.sysroots[target].asset}. Check WASI_SDK_PATH and WAFFLE_DEV_SYSROOT. ${error}`,
+    )
+  }
+}
+
+async function linker(project: Project, link: Link, identity: unknown, files: string[]) {
+  const recipe = [
+    "link.ts",
+    "artifacts.ts",
+    "../waffle-process.cfg",
+    "../program-build-tools.ts",
+  ].map((file) => join(import.meta.dir, file))
+  const key = fingerprint(
+    { stage: project.sdk.directory, profile: link.profile, identity },
+    recipe.concat(link.executable, files),
+  )
+  const destination = join(cache, "linkers", key)
+  const path = (dir: string) => join(dir, "waffle-clang")
+  await publish({
+    destination,
+    signal: project.signal,
+    create: (dir) => copyFile(link.executable, path(dir)),
+    check: async (dir) => {
+      await access(path(dir), constants.X_OK)
+      assert.ok(readFileSync(path(dir)).equals(readFileSync(link.executable)), "stale linker")
+    },
+  })
+  return path(destination)
+}
+
+function escapeFlag(flag: string) {
+  if (!/[\s'"\\]/.test(flag)) return flag
+  return "'" + flag.replaceAll("'", "'\\''") + "'"
+}
+
+export async function linkEnvironment(project: Project, link: Link) {
+  const { config, installed, files } = await sysroot(project)
+  const { target, stem } = project.options
+  const physical = (s: string) => s.replace(config.sysroot, installed.path)
+  const args = [`--sysroot=${installed.path}`, "-Wl,--fatal-warnings"].concat(config.cLinkFlags)
+  if (target !== WASI_THREADS_TARGET)
+    args.push(join(installed.path, "lib", target, "waffle-continuation-fork.o"))
+  const rustflags = args
+    .filter((arg) => !link.omitSockets || arg !== config.socketsObject)
+    .map((arg) => `-Clink-arg=${arg === config.processObject ? rustProcessLink : physical(arg)}`)
+  const env = cargoCommandEnvironment(project.env, "", { ...config, rustflags }, stem)
+  if (project.env.CARGO_TARGET_DIR === undefined) delete env.CARGO_TARGET_DIR
+  else env.CARGO_TARGET_DIR = project.env.CARGO_TARGET_DIR
+  const names = cargoTargetVariables(stem)
+  const cflags = [`--target=${target}`, args[0]].concat(config.cFlags).map(escapeFlag).join(" ")
+  env[names.cflags] = cflags
+  env.CC_SHELL_ESCAPED_FLAGS = "1"
+  const identity = {
+    sysroot: installed.identity,
+    recipe: config.identity,
+    clang: config.linker,
+    rustflags,
+    cflags,
+    files,
+  }
+  env[names.linker] = await linker(project, link, identity, files.concat(config.linker))
+  return {
+    ...env,
+    WAFFLE_C_SYSROOT: installed.path,
+    WAFFLE_CLANG: config.linker,
+    WAFFLE_C_TARGET: target,
+    WAFFLE_LINK_PROFILE: link.profile,
+    WAFFLE_LIBC_SOURCE: project.sdk.libc,
+  }
+}

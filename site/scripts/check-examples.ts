@@ -25,7 +25,6 @@ export async function checkExamples(sources: readonly string[]): Promise<void> {
         resolveJsonModule: true,
         noEmit: true,
         skipLibCheck: true,
-        rootDirs: [root, temp],
         paths: {
           "@waffle-os/base": [baseFixture],
         },

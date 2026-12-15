@@ -143,8 +143,8 @@ export const native: readonly Example[] = [
   {
     id: "rust",
     label: "Rust",
-    file: "rust.ts",
-    code: block(rust, "stdCommands"),
+    file: "rust.sh",
+    code: block(rust, "cargo waffle build"),
     guide: `${DOCS}/sdk/rust.md`,
   },
   {

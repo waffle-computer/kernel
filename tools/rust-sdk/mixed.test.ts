@@ -9,7 +9,8 @@ import {
   parseModuleMemory,
 } from "../../packages/waffle/memory/declarations.ts"
 import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
-import { buildMixed } from "./build.ts"
+import { commandBytes, fixture } from "./std.ts"
+import { Profile } from "./link.ts"
 
 const command = "/bin/mixed"
 
@@ -46,10 +47,11 @@ for (const target of WASI_TARGETS) {
     const scratch = await mkdtemp(join(tmpdir(), "waffle-mixed-"))
     try {
       const project = join(scratch, "mixed")
+      const base = await fixture(scratch, target)
       await cp(join(import.meta.dir, "mixed"), project, { recursive: true })
       for (const lock of ["Cargo.lock", "cc-1.2.62.lock"]) {
         await copyFile(join(import.meta.dir, "mixed", lock), join(project, "Cargo.lock"))
-        const bytes = await buildMixed(scratch, target, project)
+        const bytes = await commandBytes({ ...base, cwd: project, profile: Profile.Mixed })
         verifyCommand(bytes, target)
         await runCommand(bytes)
       }
