@@ -1686,6 +1686,11 @@ export class FsContextTable {
     await joinReleases(exits.concat(Array.from(this.exiting.values())))
   }
 
+  /** Return the raw `memfd_create` name bytes if `file` names an anonymous memfd inode. */
+  getMemfdName(file: VfsOpenFile): Uint8Array | undefined {
+    return this.engine.getMemfdName(file)
+  }
+
   /** Publish a fully built record: shared by create, fork and spawn. */
   private commitChild(proc: FsContext, sourceContextKey?: ContextKey): FsContext {
     this.processes.set(proc.contextKey, proc)

@@ -38,12 +38,13 @@ import {
   DriverKind,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
-import { FileSeal } from "../core/wasi/memfd-seals.js"
+import { FileSeal, MEMFD_NAME_MAX } from "../core/wasi/memfd-seals.js"
 import { allocateDeviceId } from "./device-ids.js"
 import {
   applyNodeSeals,
   applyTmpfsChmod,
   applyTmpfsSetTimes,
+  assertChmodAllowedBySeals,
   assertTmpfsPublishPreconditions,
   assertTruncateAllowedBySeals,
   assertWriteAllowedBySeals,
@@ -70,6 +71,13 @@ const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const INODE_OVERHEAD_BYTES = 128
 const ENTRY_OVERHEAD_BYTES = 64
 const DEFAULT_MAX_PARENT_LINKS = 1024
+const MEMFD_EXEC_MODE = 0o777
+const MEMFD_NOEXEC_MODE = 0o666
+
+function initialMemfdSeals(allowSealing: boolean, noexecSeal: boolean): number {
+  if (noexecSeal) return FileSeal.EXEC
+  return allowSealing ? 0 : FileSeal.SEAL
+}
 
 export { TmpfsBudget }
 
@@ -110,6 +118,7 @@ interface TmpInode {
   treeSealed: boolean
   readonly sealable: boolean
   fileSeals: number
+  readonly memfdName: Uint8Array | undefined
   activeMapping: TmpfsActiveMapping | undefined
   openRefs: number
   revisionRefs: number
@@ -192,6 +201,7 @@ export class TmpfsDriver implements FilesystemDriver {
       treeSealed: false,
       sealable: false,
       fileSeals: 0,
+      memfdName: undefined,
       activeMapping: undefined,
       openRefs: 0,
       revisionRefs: 0,
@@ -470,18 +480,32 @@ export class TmpfsDriver implements FilesystemDriver {
     return { links, truncated: false }
   }
 
-  createAnonymousFile(caller: CallerContext, allowSealing: boolean): InodeRecord {
-    this.budget.reserve(INODE_OVERHEAD_BYTES)
+  createAnonymousFile(
+    caller: CallerContext,
+    allowSealing: boolean,
+    name?: Uint8Array,
+    noexecSeal = false,
+  ): InodeRecord {
+    const nameCopy = name ? new Uint8Array(name) : new Uint8Array(0)
+    if (nameCopy.byteLength > MEMFD_NAME_MAX || nameCopy.includes(0)) {
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid memfd name")
+    }
+    this.budget.reserve(INODE_OVERHEAD_BYTES + nameCopy.byteLength)
     const node = this.createInode(
       NodeKinds.FILE,
-      0o600,
+      noexecSeal ? MEMFD_NOEXEC_MODE : MEMFD_EXEC_MODE,
       caller.uid,
       caller.gid,
       true,
-      allowSealing ? 0 : FileSeal.SEAL,
+      initialMemfdSeals(allowSealing, noexecSeal),
+      nameCopy,
     )
     this.mutationSeq++
     return this.toRecord(node)
+  }
+
+  getMemfdName(inode: InodeId): Uint8Array | undefined {
+    return this.inodes.get(inode)?.memfdName
   }
 
   getSeals(inode: InodeId): number {
@@ -1420,6 +1444,7 @@ export class TmpfsDriver implements FilesystemDriver {
   ): AppliedMutation {
     const node = this.requireInode(tx.inode)
     assertUnsealedForContent(this.toRecord(node))
+    assertChmodAllowedBySeals(node, tx.mode)
     applyTmpfsChmod(
       node,
       tx.mode,
@@ -1462,6 +1487,7 @@ export class TmpfsDriver implements FilesystemDriver {
     gid: number,
     sealable = false,
     fileSeals = 0,
+    memfdName?: Uint8Array,
   ): TmpInode {
     const ino = this.nextIno++
     const node: TmpInode = createFreshTmpInodeFields({
@@ -1475,6 +1501,7 @@ export class TmpfsDriver implements FilesystemDriver {
       now: nowNs(),
       sealable,
       fileSeals,
+      memfdName,
     })
     this.inodes.set(ino, node)
     return node

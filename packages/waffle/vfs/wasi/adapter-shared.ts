@@ -1,11 +1,11 @@
 import { EBADF } from "../../core/control/errno.js"
-import type { FileHandle } from "../../core/filesystem.js"
+import { FilesystemError, type FileHandle, type ProbeKind } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { encodePathBytes } from "../../core/path-bytes.js"
-import { Errno, isVfsErrnoError } from "../errno.js"
+import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import { decodePathStat } from "../transport/codec.js"
-import type { VfsGuestClient } from "../transport/guest-client.js"
+import type { SyncWaitControl, VfsGuestClient } from "../transport/guest-client.js"
 import {
   guestFdAddSealsSync,
   guestFdGetSealsSync,
@@ -13,11 +13,29 @@ import {
   guestMmapSharedAttachSync,
   guestMmapSharedDetachSync,
 } from "../transport/guest-client-shared.js"
-import { ReplyFlagBit, StatFlagBit, VfsOpcode } from "../transport/lane-layout.js"
-import { decodeSlotReply } from "../transport/slot-description.js"
-import { posixToWasiErrno } from "./errno-map.js"
+import {
+  NAMESPACE_EPOCH_DISABLED,
+  OpenFlagBit,
+  ProbeFlagBit,
+  ProbeStatus,
+  ReplyFlagBit,
+  StatFlagBit,
+  VfsOpcode,
+} from "../transport/lane-layout.js"
+import {
+  decodeSlotReply,
+  grantOpenFlag,
+  grantOpenPayload,
+  type OpenGrantRequestWire,
+} from "../transport/slot-description.js"
+import { encodeProbePayload, posixToWasiErrno } from "./errno-map.js"
 import { CachedStatKind, type CachedStatAt } from "./handle-records.js"
 import type { LookupCaches } from "./lookup-caches.js"
+import {
+  encodeRelativeOpenFlags,
+  type OpenedFd,
+  type RelativeOpenOptions,
+} from "./adapter-helpers.js"
 
 function mapAdapterErrno(err: unknown): number {
   if (isVfsErrnoError(err)) return posixToWasiErrno(err.errno)
@@ -110,20 +128,27 @@ export function statAtCachedViaClient(
   path: string,
   follow: boolean,
   rooted: boolean,
+  control?: SyncWaitControl,
 ): CachedStatAt | number {
   const epoch = lookups.sync()
   const key = `${follow ? 1 : 0}:${rooted ? 1 : 0}:${path}`
   const hit = lookups.hit(lookups.stat, scope, key, epoch)
   if (hit) return hit
   const flags = (follow ? StatFlagBit.FOLLOW : 0) | (rooted ? StatFlagBit.ROOTED : 0)
-  const reply = client.invokeSync(
-    VfsOpcode.STAT_AT,
-    flags,
-    BigInt(dirFd),
-    0n,
-    0n,
-    encodePathBytes(path),
-  )
+  let reply
+  try {
+    reply = client.invokeSync(
+      VfsOpcode.STAT_AT,
+      flags,
+      BigInt(dirFd),
+      0n,
+      0n,
+      encodePathBytes(path),
+      control,
+    )
+  } catch (err) {
+    return mapAdapterErrno(err)
+  }
   const cacheable = lookups.cacheable(reply)
   if (reply.errno === Errno.ENOENT) {
     const entry: CachedStatAt = {
@@ -138,4 +163,102 @@ export function statAtCachedViaClient(
   const entry: CachedStatAt = { kind: CachedStatKind.STAT, stat }
   if (cacheable) lookups.putStat(scope, key, entry, reply.replyEpoch)
   return entry
+}
+
+export function probeViaClient(
+  client: VfsGuestClient,
+  lookups: LookupCaches,
+  scope: number | undefined,
+  dirFd: number,
+  paths: readonly string[],
+  kind: ProbeKind,
+  rooted: boolean,
+  allowAbsolute: boolean,
+  hasMachineId: boolean,
+  control?: SyncWaitControl,
+): number {
+  const epoch = lookups.sync()
+  const wantedStatus = kind === NodeKinds.DIRECTORY ? ProbeStatus.DIRECTORY : ProbeStatus.FILE
+  if (epoch !== NAMESPACE_EPOCH_DISABLED) {
+    const cachedHit = lookups.probeHit(scope, paths, wantedStatus, rooted)
+    if (cachedHit !== undefined) return cachedHit
+  }
+  const flags =
+    (rooted ? ProbeFlagBit.ROOTED : 0) |
+    (allowAbsolute ? ProbeFlagBit.ALLOW_ABSOLUTE : 0) |
+    (kind === NodeKinds.DIRECTORY ? ProbeFlagBit.DIRECTORY : 0) |
+    (hasMachineId ? ProbeFlagBit.HAS_MACHINE_ID : 0)
+  let reply
+  try {
+    reply = client.invokeSync(
+      VfsOpcode.PROBE,
+      flags,
+      BigInt(dirFd),
+      0n,
+      0n,
+      encodeProbePayload(paths),
+      control,
+    )
+  } catch (err) {
+    if (err instanceof VfsErrnoError && err.errno === Errno.EINTR) {
+      throw new FilesystemError(posixToWasiErrno(err.errno))
+    }
+    throw err
+  }
+  if (reply.errno === Errno.EINTR) throw new FilesystemError(posixToWasiErrno(reply.errno))
+  if (reply.errno !== 0) return -1
+  if (lookups.cacheable(reply)) {
+    lookups.storeProbes(scope, paths, reply.payload, reply.replyEpoch, rooted)
+  }
+  return Number(reply.res)
+}
+
+export function accessAtViaClient(
+  client: VfsGuestClient,
+  dirFd: number,
+  path: string,
+  amode: number,
+  follow: boolean,
+  rooted: boolean,
+  control?: SyncWaitControl,
+): { readonly errno: number; readonly isDirectory?: boolean } {
+  let result
+  try {
+    result = client.accessAtSync(dirFd, encodePathBytes(path), amode, follow, rooted, control)
+  } catch (err) {
+    if (err instanceof VfsErrnoError) return { errno: posixToWasiErrno(err.errno) }
+    throw err
+  }
+  if (result.errno !== 0) return { errno: posixToWasiErrno(result.errno) }
+  return { errno: 0, isDirectory: result.isDirectory }
+}
+
+export function openRelativeViaClient(
+  client: VfsGuestClient,
+  dirFd: number,
+  relPath: string,
+  options: RelativeOpenOptions,
+  grant: OpenGrantRequestWire | undefined,
+  defaultControl: SyncWaitControl | undefined,
+): OpenedFd {
+  const flags = encodeRelativeOpenFlags(options, client.inGrantScope)
+  let reply
+  try {
+    reply = client.invokeSync(
+      VfsOpcode.OPENAT,
+      flags | grantOpenFlag(grant),
+      BigInt(dirFd),
+      BigInt(0o600),
+      0n,
+      grantOpenPayload(grant, encodePathBytes(relPath)),
+      options.control ?? defaultControl,
+    )
+  } catch (err) {
+    if (err instanceof VfsErrnoError) throw new FilesystemError(posixToWasiErrno(err.errno))
+    throw err
+  }
+  if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
+  const fd = Number(reply.res)
+  if (grant === undefined && (flags & OpenFlagBit.RUNTIME) === 0) return { fd }
+  return { fd, description: decodeSlotReply(fd, reply) }
 }

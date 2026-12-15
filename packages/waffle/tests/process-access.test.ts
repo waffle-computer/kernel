@@ -86,6 +86,7 @@ function execAccessWasmBytes(options?: {
 async function createAsyncVfsFixture(options?: {
   readonly commandPrograms?: "byte-backed" | "guest"
   readonly kernelCwd?: string
+  readonly onLookup?: (path: string, signal?: AbortSignal) => Promise<void> | void
 }) {
   const fs = testFilesystem()
   fs.writeFile("/bin/guest", new Uint8Array(), 0o755)
@@ -103,10 +104,11 @@ async function createAsyncVfsFixture(options?: {
   const lookups: { path: string; cwdContextKey?: number }[] = []
 
   const reg = createMockVfsExecutableRegistry({
-    lookup: async (path, cwdContext) => {
+    lookup: async (path, cwdContext, signal) => {
       const cwdContextKey =
         cwdContext && "contextKey" in cwdContext ? cwdContext.contextKey : undefined
       lookups.push({ path, ...(cwdContextKey === undefined ? {} : { cwdContextKey }) })
+      if (options?.onLookup) await options.onLookup(path, signal)
       if (deferred) {
         lookupStarted?.resolve()
         await deferred.promise
@@ -513,6 +515,77 @@ test("handled signal interrupts pending exec_access with -EINTR, leaves signal u
     expect(results[1]).toEqual({ result: 0, interrupted: 0, pid: f.transport.pid })
   } finally {
     deferred.release()
+    await f.close()
+  }
+})
+
+function waitForAbort(signal: AbortSignal | undefined, onAbort: () => void): Promise<void> {
+  if (signal?.aborted) {
+    onAbort()
+    return Promise.resolve()
+  }
+  const done = Promise.withResolvers<void>()
+  signal?.addEventListener(
+    "abort",
+    () => {
+      onAbort()
+      done.resolve()
+    },
+    { once: true },
+  )
+  return done.promise
+}
+
+test("10x handled SIGINT interrupts Wasm guest exec_access in a Worker, frees MAX_ACTIVE_EXEC_ACCESS slots, and allows a clean final query", async () => {
+  const totalInterrupted = 10
+  let abortedCount = 0
+  let pendingStarted = Promise.withResolvers<void>()
+  const f = await createAsyncVfsFixture({
+    onLookup: async (path, signal) => {
+      if (path !== "/bin/slow") return
+      pendingStarted.resolve()
+      await waitForAbort(signal, () => {
+        abortedCount++
+      })
+    },
+  })
+  const calls = Array.from({ length: totalInterrupted }, () => ({
+    path: "/bin/slow",
+    cwd: "/",
+  })).concat({ path: "/bin/guest", cwd: "/" })
+  try {
+    let sawExecAccess = 0
+    const results = await runWorkerExecAccess(f.broker, f.transport, calls, {
+      installHandledSignal: Signal.SIGINT,
+      readInterruptedAfter: true,
+      onMessage: async (message, forward) => {
+        if (message.operation === "exec-access" && sawExecAccess < totalInterrupted) {
+          sawExecAccess++
+          pendingStarted = Promise.withResolvers<void>()
+          const task = forward()
+          await pendingStarted.promise
+          requestSignal(f.client.signals, Signal.SIGINT)
+          wakeWorkerProcess(f.transport)
+          void task
+          return
+        }
+        await forward()
+      },
+    })
+    expect(abortedCount).toBe(totalInterrupted)
+    for (let i = 0; i < totalInterrupted; i++) {
+      expect(results[i]).toEqual({
+        result: -27,
+        interrupted: Signal.SIGINT,
+        pid: f.transport.pid,
+      })
+    }
+    expect(results[totalInterrupted]).toEqual({
+      result: 0,
+      interrupted: 0,
+      pid: f.transport.pid,
+    })
+  } finally {
     await f.close()
   }
 })

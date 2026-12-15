@@ -143,6 +143,9 @@ export type {
   RemoveCondition,
   StatOptions,
   PathStat,
+  LazyPathSpec,
+  LazyPathRegistration,
+  LazyPathMaterializer,
 } from "./browser/shared-fs.js"
 import type { ProcessAdmissionEvent, ProcessAdmissionObserver } from "./proc/admission.js"
 import {
@@ -466,7 +469,7 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
               (id) => filesystem.releaseExecutableLease(id),
             )
           },
-          probe: (path, cwdContext) => filesystem.probeExecutable(path, cwdContext),
+          probe: (path, cwdContext, signal) => filesystem.probeExecutable(path, cwdContext, signal),
           compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler, receipts),
         })
         return registry

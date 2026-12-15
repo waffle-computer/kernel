@@ -3,6 +3,7 @@ import { FilesystemError, type FileSystem } from "../../core/filesystem.js"
 // Optional FileSystem members, including the nonblocking extensions the process ABI probes.
 const optionalCapabilities = new Set<PropertyKey>([
   "descriptorControl",
+  "supervisePathWaits",
   "locks",
   "watches",
   "machineId",

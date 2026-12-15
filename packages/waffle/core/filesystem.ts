@@ -318,6 +318,11 @@ export interface FileSystem {
    * cancels it and runs it again once the process continues.
    */
   openFifo?(handle: FileHandle, intent: RetainIntent, control?: LockWaitControl): number
+  /**
+   * While guest code runs, path lookup/open operations that may park in the kernel (such as lazy
+   * path materialization) observe `control` so signals and job stops cancel the wait cleanly.
+   */
+  supervisePathWaits?(control: LockWaitControl | undefined): void
   release(handle: FileHandle): void
   /** `rooted` resolves in the guest's root namespace, as Linux does: an absolute link target
    * restarts at the filesystem root and `..` climbs above `directory`, stopping at the root.

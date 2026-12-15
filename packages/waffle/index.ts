@@ -95,6 +95,9 @@ export type {
   RemoveCondition,
   StatOptions,
   PathStat,
+  LazyPathSpec,
+  LazyPathRegistration,
+  LazyPathMaterializer,
 } from "./browser/shared-fs.js"
 export type {
   RuntimeNetworkListener,

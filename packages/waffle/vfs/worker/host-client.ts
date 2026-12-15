@@ -47,6 +47,7 @@ import {
   type PopulatedExec,
   type HostWatchNotification,
   isCellEvent,
+  isLazyPathEvent,
   isPipeRingEvent,
   isProducerMemoryEvent,
   isTerminalEvent,
@@ -73,6 +74,12 @@ import {
   type ProducerMemoryHandler,
 } from "./host-client-shared.js"
 import { RemoteObjectClient } from "./remote-client.js"
+import type {
+  LazyPathMaterializer,
+  LazyPathRegistration,
+  LazyPathSpec,
+} from "../transport/kernel-lazy-paths.js"
+import { LazyPathsHost } from "./lazy-paths-host.js"
 
 type PageValue = PipeSharedHandle | SharedArrayBuffer | OpfsLease | number | boolean | undefined
 
@@ -163,6 +170,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   /** Each pipe's last event still being served (`inPipeOrder`). */
   private readonly pipeEvents = new Map<string, Promise<void>>()
   private readonly watchWakeListeners = new Set<(laneId: number) => void>()
+  private readonly lazyPaths: LazyPathsHost
   /** Page proxies of kernel objects, mapped back to their kernel handle. */
   private readonly remotes = new RemoteObjectClient(
     (handle, method, args) =>
@@ -221,6 +229,37 @@ export class VfsWorkerHostClient extends HostPathRequests {
     super()
     this.worker = worker
     this.ownedLocks = ownsWorker ? (locks ?? (bunWorkers ? undefined : lifetimeLocks())) : undefined
+    this.lazyPaths = new LazyPathsHost({
+      register: (registrationId, paths, prefixes) => {
+        void this.call({
+          type: KernelRequestType.REGISTER_LAZY_PATHS,
+          registrationId,
+          paths,
+          ...(prefixes !== undefined ? { prefixes } : {}),
+        }).catch(() => {})
+      },
+      markMaterialized: (registrationId, paths, prefixes) => {
+        void this.call({
+          type: KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED,
+          registrationId,
+          ...(paths !== undefined ? { paths } : {}),
+          ...(prefixes !== undefined ? { prefixes } : {}),
+        }).catch(() => {})
+      },
+      unregister: (registrationId) => {
+        void this.call({
+          type: KernelRequestType.UNREGISTER_LAZY_PATHS,
+          registrationId,
+        }).catch(() => {})
+      },
+      answer: (request, answer) => {
+        void this.call({
+          type: KernelRequestType.ANSWER_PAGE_REQUEST,
+          request,
+          answer,
+        }).catch(() => {})
+      },
+    })
     this.worker.onmessage = (event: MessageEvent) => {
       const data = event.data as KernelWorkerResponse | KernelWorkerNotification
       if (typeof data === "object" && data !== null && "type" in data) {
@@ -304,6 +343,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
 
   private close(error: Error): void {
     this.fatal ??= error
+    this.lazyPaths.close()
     this.mountTable = []
     this.rejectPending(error)
     const listeners = Array.from(this.watchListeners)
@@ -403,6 +443,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
           }),
         isolate,
       )
+      return
+    }
+    if (isLazyPathEvent(data)) {
+      this.lazyPaths.handleEvent(data)
       return
     }
     if (data.type === "watch-wake") {
@@ -1053,6 +1097,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
     return this.callPaged<SyncResult[]>({ type: KernelRequestType.SYNC }, appendPage)
   }
 
+  registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {
+    return this.lazyPaths.register(spec, materialize)
+  }
+
   /**
    * Ask the kernel to end every parked wait: workspace and file lock waits, watch reads and
    * undecided takeover consent. The page's own release handlers still deciding are aborted with
@@ -1061,6 +1109,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
    */
   endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
+    this.lazyPaths.endParkedWaits()
     for (const answer of this.releaseAnswers) answer.abort()
     this.releaseAnswers.clear()
     try {
@@ -1238,6 +1287,29 @@ export class VfsWorkerHostClient extends HostPathRequests {
     if (result === undefined) return last
     append(result, last)
     return result
+  }
+
+  protected callAbortable(
+    body: DistributiveOmit<KernelWorkerRequest, "id">,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (!signal) return this.call(body)
+    if (signal.aborted) return Promise.resolve(undefined)
+    if (this.admission) {
+      return this.admission.then(() => this.callAbortable(body, signal))
+    }
+    if (this.fatal) return Promise.reject(this.fatal)
+    if (this.disposed) return Promise.reject(disposedError())
+    const requestId = this.nextId
+    const pending = this.call(body)
+    const onAbort = () => {
+      void this.call({
+        type: KernelRequestType.CANCEL_EXECUTABLE_REQUEST,
+        requestId,
+      }).catch(() => {})
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    return pending.finally(() => signal.removeEventListener("abort", onAbort))
   }
 
   protected call(

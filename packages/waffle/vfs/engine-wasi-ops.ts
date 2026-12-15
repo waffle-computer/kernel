@@ -116,9 +116,22 @@ export async function truncateOpenFile(
   }
 }
 
+export const StatAtResultKind = {
+  STAT: "stat",
+  ENOENT: "enoent",
+} as const
+
 export type StatAtResult =
-  | { readonly kind: "stat"; readonly stat: PathStat; readonly cacheable: boolean }
-  | { readonly kind: "enoent"; readonly parentExists: boolean; readonly cacheable: boolean }
+  | {
+      readonly kind: typeof StatAtResultKind.STAT
+      readonly stat: PathStat
+      readonly cacheable: boolean
+    }
+  | {
+      readonly kind: typeof StatAtResultKind.ENOENT
+      readonly parentExists: boolean
+      readonly cacheable: boolean
+    }
 
 /** Resolve and stat relative to an optional directory ref, reporting parent existence on ENOENT. */
 export async function statAtWithCacheability(
@@ -145,12 +158,16 @@ export async function statAtWithCacheability(
   try {
     const target = await host.resolve(rawPath, policy)
     if (target.kind === "missing") {
-      return { kind: "enoent", parentExists: true, cacheable }
+      return { kind: StatAtResultKind.ENOENT, parentExists: true, cacheable }
     }
-    return { kind: "stat", stat: toPathStat(target.inode, target.entryVersion), cacheable }
+    return {
+      kind: StatAtResultKind.STAT,
+      stat: toPathStat(target.inode, target.entryVersion),
+      cacheable,
+    }
   } catch (err) {
     if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) {
-      return { kind: "enoent", parentExists: false, cacheable }
+      return { kind: StatAtResultKind.ENOENT, parentExists: false, cacheable }
     }
     throw err
   }
@@ -273,7 +290,7 @@ async function probeSinglePath(
   }
   try {
     const res = await statAtWithCacheability(engine, path, { ...options, follow: true })
-    if (res.kind === "enoent") {
+    if (res.kind === StatAtResultKind.ENOENT) {
       return { status: ProbeStatus.ENOENT, cacheable: res.cacheable }
     }
     if (res.stat.kind === NodeKinds.FILE)
@@ -313,13 +330,22 @@ export async function readlinkAt(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
   } = {},
-): Promise<Uint8Array> {
+): Promise<{ readonly target: Uint8Array; readonly cacheable: boolean }> {
   const host = engine.wasiOpsHost()
   const caller = context.caller ?? ROOT_CALLER
-  const policy = host.policyFor(caller, false, context.cwd, context.rooted ?? true)
-  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  let cacheable = true
+  const onMountVisit = (kind: FilesystemDriver["kind"]): void => {
+    if (kind !== DriverKind.TMPFS && kind !== DriverKind.DISKFS) cacheable = false
+  }
+  const policy = {
+    ...host.policyFor(caller, false, context.cwd, context.rooted ?? true),
+    allowMissingLeaf: false,
+    onMountVisit,
+  }
+  const target = await host.resolve(rawPath, policy)
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
-  return (await target.mount.driver.readlink(caller, target.inode.ino)).target
+  const result = await target.mount.driver.readlink(caller, target.inode.ino)
+  return { target: result.target, cacheable: cacheable && !result.magicLink }
 }
 
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */

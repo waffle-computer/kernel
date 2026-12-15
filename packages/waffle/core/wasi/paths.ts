@@ -200,7 +200,10 @@ export function resolveSyntheticFile(
   startHandle?: FileHandle,
 ): SyntheticFileName | number | undefined {
   const alias = resolveMissedPath(state, entry, path, follow, startHandle)
-  if (typeof alias === "number") return alias
+  if (typeof alias === "number") {
+    if (alias === EINTR && isInterruptPending(state.opts)) throw new RestartError(RestartClass.SYS)
+    return alias
+  }
   if (alias !== undefined && "syntheticFile" in alias) return alias.syntheticFile
   return undefined
 }
@@ -485,12 +488,23 @@ export function pathProbe(
   const paths = probePathnames(bytes.subarray(ptr, ptr + len))
   if (paths === undefined) return EINVAL
   for (const name of paths) checkPathOperand(state, fd, name)
-  return withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, ({ handle, allowAbsolute }) => {
-    const index = state.opts.fs.probe(handle, paths, wanted, wasiRooted(state), allowAbsolute)
-    // Reacquire after the service round trip; another thread may have grown shared memory.
-    state.memory.view().setUint32(found, index < 0 ? 0xffffffff : index, true)
-    return SUCCESS
-  })
+  return runInterruptibleImport(
+    state.opts.signalDispatcher,
+    () =>
+      withPathDir(state, fd, RIGHT_PATH_FILESTAT_GET, ({ handle, allowAbsolute }) => {
+        try {
+          const index = state.opts.fs.probe(handle, paths, wanted, wasiRooted(state), allowAbsolute)
+          // Reacquire after the service round trip; another thread may have grown shared memory.
+          state.memory.view().setUint32(found, index < 0 ? 0xffffffff : index, true)
+          return SUCCESS
+        } catch (error) {
+          if (interruptedOpen(state, error)) throw new RestartError(RestartClass.SYS)
+          throw error
+        }
+      }),
+    () => EINTR,
+    { postEffect: false },
+  )
 }
 
 export function pathPermissions(
@@ -873,7 +887,10 @@ function openResolvedPath(
   noctty = false,
   write = false,
 ): number {
-  if (typeof alias === "number") return alias
+  if (typeof alias === "number") {
+    if (alias === EINTR && isInterruptPending(state.opts)) throw new RestartError(RestartClass.SYS)
+    return alias
+  }
   if (alias !== undefined && !("resolved" in alias)) {
     return openVirtualAlias(
       state,
@@ -900,7 +917,10 @@ function openResolvedPath(
       false,
       grant.authority === ROOT_HANDLE,
     )
-  if (typeof path === "number") return path
+  if (typeof path === "number") {
+    if (path === EINTR && isInterruptPending(state.opts)) throw new RestartError(RestartClass.SYS)
+    return path
+  }
   // An embedder's resolution may report the slash for a name that does not spell one.
   if (oflags & O_CREAT && path.trailingSlash) return EISDIR
   const node = path.node
@@ -960,7 +980,7 @@ function openExisting(
       fifoWait,
     )
   } catch (error) {
-    if (fifoWait && interruptedOpen(state, error)) throw new RestartError(RestartClass.SYS)
+    if (interruptedOpen(state, error)) throw new RestartError(RestartClass.SYS)
     throw error
   }
 }
@@ -1111,7 +1131,12 @@ function openCreatedFile(
   fdOut: number,
 ): number {
   const result = createFile(state, path, oflags, grant, fdflags, follow, mode)
-  if (typeof result !== "number") return result.error
+  if (typeof result !== "number") {
+    if (result.error === EINTR && isInterruptPending(state.opts)) {
+      throw new RestartError(RestartClass.SYS)
+    }
+    return result.error
+  }
   let createdStat: FileStat
   try {
     createdStat = state.opts.fs.stat(result)

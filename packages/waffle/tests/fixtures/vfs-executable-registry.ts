@@ -178,6 +178,7 @@ export function createMockVfsExecutableRegistry(options: {
   readonly lookup: (
     path: string,
     cwdContext?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ) => Promise<MockVfsFileSpec | undefined> | MockVfsFileSpec | undefined
   readonly read?: (
     path: string,
@@ -202,8 +203,9 @@ export function createMockVfsExecutableRegistry(options: {
   const toProbe = async (
     rawPath: string,
     cwdContext?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ): Promise<{ readonly probe: HostExecutableProbe; readonly bytes: Uint8Array } | undefined> => {
-    const spec = await options.lookup(rawPath, cwdContext)
+    const spec = await options.lookup(rawPath, cwdContext, signal)
     if (!spec) return undefined
     if (spec.kind !== "file" || !spec.executable) {
       const msg =
@@ -228,12 +230,12 @@ export function createMockVfsExecutableRegistry(options: {
   }
   const provider: VfsExecutableProvider = {
     bindings,
-    async probe(path, cwdContext) {
-      const hit = await toProbe(path, cwdContext)
+    async probe(path, cwdContext, signal) {
+      const hit = await toProbe(path, cwdContext, signal)
       return hit?.probe
     },
-    async acquireLease(path, cwdContext) {
-      const hit = await toProbe(path, cwdContext)
+    async acquireLease(path, cwdContext, signal) {
+      const hit = await toProbe(path, cwdContext, signal)
       if (!hit) return undefined
       return {
         path: hit.probe.path,

@@ -54,12 +54,11 @@ import {
 } from "./engine-helpers.js"
 export type { RetainedDirRef, WasiEngineHost } from "./engine-helpers.js"
 import { fenceUnmount, type UnmountOptions } from "./engine-unmount.js"
-import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
+import { Errno, VfsErrnoError } from "./errno.js"
 import { VfsLockManager } from "./locks.js"
 import {
   InodeWriteSerializer,
   createOpenFileHandle,
-  toPathStat,
   type OfdHost,
   type VfsOpenFile,
 } from "./ofd.js"
@@ -70,7 +69,10 @@ import {
   DEFAULT_EXEC_CALLER,
   matchFileContentOp,
   probeExecutableOp,
+  readlinkPathOp,
   statFileIdentityOp,
+  statPathOp,
+  statPathWithCacheabilityOp,
   type AcquireExecutableOptions,
   type EngineHostOpsBridge,
   type FileIdentityRevision,
@@ -119,7 +121,6 @@ import {
   type VfsExecutableLease,
   type VfsExecutableProbe,
   type VolumeId,
-  DriverKind,
   RootBinding,
 } from "./types.js"
 import { VfsWatchManager } from "./watch.js"
@@ -432,14 +433,31 @@ export class VfsEngine {
   }
 
   /** Create an anonymous unlinked tmpfs file (`memfd_create`) sharing this engine's tmpfs budget. */
-  createMemfd(caller: CallerContext, allowSealing: boolean): VfsOpenFile {
+  createMemfd(
+    caller: CallerContext,
+    allowSealing: boolean,
+    name?: Uint8Array,
+    noexecSeal = false,
+  ): VfsOpenFile {
     const mount =
       this.memfdMount ??
       (this.memfdMount = createMemfdMountNode(this.tmpfsBudget, (d) =>
         this.retainDriverAttachment(d),
       ))
-    const shared = buildMemfdOfdState(this.nextOfdId++, mount, caller, allowSealing)
+    const shared = buildMemfdOfdState(
+      this.nextOfdId++,
+      mount,
+      caller,
+      allowSealing,
+      name,
+      noexecSeal,
+    )
     return createOpenFileHandle(this.ofdHost(), shared, caller)
+  }
+
+  /** Return the raw `memfd_create` name bytes if `file` names an anonymous memfd inode. */
+  getMemfdName(file: VfsOpenFile): Uint8Array | undefined {
+    return this.resolveTmpfsDriver(file.mountId)?.getMemfdName(file.inode)
   }
 
   /** Read the Linux `F_SEAL_*` bitmask for a sealable tmpfs file, or throw `EINVAL`. */
@@ -528,17 +546,11 @@ export class VfsEngine {
   }
 
   /** Resolve and stat across mounts (ordinary guest VFS traversal, crosses mounts). */
-  async statPath(
+  statPath(
     path: BytePath,
     options: { readonly follow?: boolean; readonly caller?: CallerContext } = {},
   ): Promise<PathStat> {
-    const root = this.requireRootMount()
-    const caller = options.caller ?? ROOT_CALLER
-    const target = await this.resolveExisting(
-      encodeBytePath(path),
-      this.unconfinedPolicy(root, caller, options.follow ?? true),
-    )
-    return toPathStat(target.inode, target.entryVersion)
+    return statPathOp(this.hostOpsBridge(), path, options)
   }
 
   private hostOpsBridge(): EngineHostOpsBridge {
@@ -596,7 +608,7 @@ export class VfsEngine {
   }
 
   /** Resolve and stat across mounts while reporting whether all visited mounts are cacheable. */
-  async statPathWithCacheability(
+  statPathWithCacheability(
     path: BytePath,
     options: {
       readonly follow?: boolean
@@ -607,24 +619,7 @@ export class VfsEngine {
     | { readonly kind: "stat"; readonly stat: PathStat; readonly cacheable: boolean }
     | { readonly kind: "enoent"; readonly cacheable: boolean }
   > {
-    const root = this.requireRootMount()
-    const caller = options.caller ?? ROOT_CALLER
-    let cacheable = true
-    const onMountVisit = (kind: FilesystemDriver["kind"]): void => {
-      if (kind !== DriverKind.TMPFS && kind !== DriverKind.DISKFS) cacheable = false
-    }
-    try {
-      const target = await this.resolveExisting(encodeBytePath(path), {
-        ...this.unconfinedPolicy(root, caller, options.follow ?? true, options.cwd),
-        onMountVisit,
-      })
-      return { kind: "stat", stat: toPathStat(target.inode, target.entryVersion), cacheable }
-    } catch (err) {
-      if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) {
-        return { kind: "enoent", cacheable }
-      }
-      throw err
-    }
+    return statPathWithCacheabilityOp(this.hostOpsBridge(), path, options)
   }
 
   /** Open a single-revision stream for fused readFile without whole-file owner buffers (§10.2). */
@@ -652,19 +647,12 @@ export class VfsEngine {
   }
 
   /** Read symlink target across mounts (ordinary guest VFS traversal). */
-  async readlinkPath(
+  readlinkPath(
     path: BytePath,
     caller: CallerContext = ROOT_CALLER,
     cwd?: RetainedDirRef,
   ): Promise<Uint8Array> {
-    const root = this.requireRootMount()
-    return retryVanishedInode(async () => {
-      const target = await this.resolveExisting(
-        encodeBytePath(path),
-        this.unconfinedPolicy(root, caller, false, cwd),
-      )
-      return this.readResolvedLink(target, caller)
-    })
+    return readlinkPathOp(this.hostOpsBridge(), path, caller, cwd)
   }
 
   private async readResolvedLink({ mount, inode }: ExistingTarget, caller: CallerContext) {
