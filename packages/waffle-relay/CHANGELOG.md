@@ -1,5 +1,16 @@
 # @waffle-os/relay
 
+## 0.0.185
+
+### Patch Changes
+
+- 6b1bd93: Refresh pinned relay WebSocket (`ws` 8.23.2) and runtime Rust/dev dependencies (`socket2` 0.6.7).
+- Updated dependencies [588b410]
+- Updated dependencies [6b1bd93]
+- Updated dependencies [8eb21c9]
+- Updated dependencies [01cb2ac]
+  - @waffle-os/runtime@0.0.185
+
 ## 0.0.184
 
 ### Patch Changes
