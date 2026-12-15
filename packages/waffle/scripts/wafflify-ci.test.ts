@@ -13,6 +13,8 @@ interface Step {
   with?: Record<string, unknown>
 }
 interface Job {
+  needs?: string
+  if?: string
   steps: Step[]
 }
 
@@ -65,6 +67,12 @@ test("Wafflify has one cold producer and validates both build and cache hit befo
   const rustCache = exactlyOne(jobs.wafflify!.steps, (step) => step.uses === "actions/cache@v4")
   for (const member of ["wafflify", "wafflify-cli", "wafflify-wasm"])
     expect(rustCache.with?.key).toContain(`crates/${member}/**`)
+  // Dispatch must reach the cache producer even when the selected commit is a release.
+  expect(jobs.artifacts!.needs).toBe("classify")
+  expect(jobs.artifacts!.if).toContain("needs.classify.outputs.fast_path != 'true'")
+  const smoke = jobs["release-smoke"]!.steps
+  expect(smoke.some((step) => step.uses === install || step.run === build)).toBe(false)
+  expect(smoke.some((step) => step.run?.includes("prepare:package"))).toBe(false)
   const entry = cache(producer)
   expect(entry.id).toBe("wafflify-artifact")
   expect(entry.uses).toBe("actions/cache@v4")

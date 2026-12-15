@@ -22,11 +22,116 @@ env:
   WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
 
 jobs:
+  classify:
+    name: Verify release eligibility
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      fast_path: ${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}
+    steps:
+      # Never install dependencies or run local actions before the trusted verifier.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: history
+        if: >-
+          (github.event_name == 'pull_request' && github.base_ref == 'main') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install verified standards CLI
+        id: install-standards
+        if: steps.history.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        env: &standards-pin
+          GITHUB_TOKEN: ""
+          STANDARDS_VERSION: "0.2.21"
+          STANDARDS_INTEGRITY: "sha512-UHybTpnqdFFT7gNNontIPxm7Mc6E/oYL/vtvIbSeZJs+mzMC4y7dYFfDNIyOLKresJYsLXRIJ6WfY4RMnbWh9g=="
+        run: &install-standards |
+          set -euo pipefail
+          cli_dir="$RUNNER_TEMP/standards-cli"
+          tgz="$RUNNER_TEMP/standards-${STANDARDS_VERSION}.tgz"
+          rm -rf "$cli_dir" "$tgz"
+          mkdir -p "$cli_dir"
+          curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
+            "https://registry.npmjs.org/@shaulavo/standards/-/standards-${STANDARDS_VERSION}.tgz" \
+            -o "$tgz"
+          actual=$(node -e '
+            const { createHash } = require("node:crypto");
+            const { readFileSync } = require("node:fs");
+            process.stdout.write("sha512-" + createHash("sha512").update(readFileSync(process.argv[1])).digest("base64"));
+          ' "$tgz")
+          if [[ "$actual" != "$STANDARDS_INTEGRITY" ]]; then
+            rm -f "$tgz"
+            echo "::warning::standards CLI integrity mismatch (got $actual)"
+            exit 1
+          fi
+          tar -xzf "$tgz" -C "$cli_dir" --no-same-owner --no-same-permissions \
+            package/package.json package/dist/cli.js
+          rm -f "$tgz"
+          test -f "$cli_dir/package/package.json"
+          test -f "$cli_dir/package/dist/cli.js"
+      - name: Check the release diff and full CI on its first parent
+        id: verify
+        if: steps.install-standards.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          STANDARDS_CLI: ${{ runner.temp }}/standards-cli/package/dist/cli.js
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]] || exit 0
+          args=(--repo "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$GITHUB_SHA")
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) args+=(--pr-head "$PR_HEAD") ;;
+            push)
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+              args+=(--before "$BASE_SHA")
+              ;;
+            *) exit 0 ;;
+          esac
+          parent=$(git rev-parse --verify "$GITHUB_SHA^1")
+          [[ "$parent" == "$BASE_SHA" ]] || exit 0
+          if node "$STANDARDS_CLI" release verify --ci-proof "${args[@]}" --json |
+            jq -es 'length == 1 and (.[0] | .verdict == "pass" and .eligible == true and .versionChanged == true)' > /dev/null; then
+            echo 'fast_path=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  release-smoke:
+    name: Release package smoke
+    needs: classify
+    if: needs.classify.outputs.fast_path == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-downloads
+      - uses: ./.github/actions/setup-tools
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check host interfaces and inspect both unprepared archives
+        run: bun test scripts/runtime-release.test.ts
+      - uses: ./.github/actions/save-release-downloads
+        if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
+
   artifacts:
     name: Shared CI artifacts
+    needs: classify
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.classify.outputs.fast_path != 'true'
     outputs:
       paths_outcome: ${{ steps.paths.outcome }}
       selection_valid: ${{ steps.select.outputs.selection_valid }}
@@ -1794,6 +1899,8 @@ jobs:
     name: Complete CI gate
     needs:
       [
+        classify,
+        release-smoke,
         artifacts,
         core,
         program-smoke,
@@ -1812,8 +1919,12 @@ jobs:
           echo '::error::Mark this PR ready for review to run the required checks.'
           exit 1
       - name: Require complete CI gates
-        if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        id: required
+        if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
         env:
+          CLASSIFY: ${{ needs.classify.result }}
+          FAST_PATH: ${{ needs.classify.outputs.fast_path }}
+          RELEASE_SMOKE: ${{ needs.release-smoke.result }}
           ARTIFACTS: ${{ needs.artifacts.result }}
           PATHS_OUTCOME: ${{ needs.artifacts.outputs.paths_outcome }}
           SELECTION_VALID: ${{ needs.artifacts.outputs.selection_valid }}
@@ -1837,6 +1948,21 @@ jobs:
           WAFFLIFY: ${{ needs.wafflify.result }}
         run: |
           set -euo pipefail
+          if [[ "$CLASSIFY" != success ]]; then
+            echo "::error::Release classification did not succeed ($CLASSIFY)."
+            exit 1
+          fi
+          if [[ "$FAST_PATH" == true ]]; then
+            if [[ "$RELEASE_SMOKE" != success ]]; then
+              echo "::error::Release smoke did not succeed ($RELEASE_SMOKE)."
+              exit 1
+            fi
+            exit 0
+          fi
+          if [[ "$FAST_PATH" != false || "$RELEASE_SMOKE" != skipped ]]; then
+            echo "::error::Invalid release selection ($FAST_PATH, smoke $RELEASE_SMOKE)."
+            exit 1
+          fi
           if [[ "$ARTIFACTS" != success ]]; then
             echo "::error::Complete CI requires artifacts ($ARTIFACTS) to succeed."
             exit 1
@@ -1901,11 +2027,16 @@ jobs:
           check_conditional browser-webkit "$BROWSER_WEBKIT" "$LIBC_OR_BROWSER"
           check_conditional relay-server "$RELAY_SERVER" "$RELAY_SERVER_SELECTED"
           check_conditional wafflify "$WAFFLIFY" "$WAFFLIFY_SELECTED"
+      - name: Full CI verified
+        if: needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'
+        run: echo "All selected CI checks passed."
 
   publish-report:
     name: Publish CI report
     needs:
       [
+        classify,
+        release-smoke,
         artifacts,
         core,
         program-smoke,
@@ -1929,34 +2060,8 @@ jobs:
         id: install-standards
         continue-on-error: true
         timeout-minutes: 2
-        env:
-          GITHUB_TOKEN: ""
-          STANDARDS_VERSION: "0.2.20"
-          STANDARDS_INTEGRITY: "sha512-BdGFXBNKB8tbjQNVJlrvT//zhfxN1ru5MVBs+x+maK7v6T7AJtuYgY3PqmTPyfb72E+hcTeZqWz6M1oKUfyHgQ=="
-        run: |
-          set -euo pipefail
-          cli_dir="$RUNNER_TEMP/standards-cli"
-          tgz="$RUNNER_TEMP/standards-${STANDARDS_VERSION}.tgz"
-          rm -rf "$cli_dir" "$tgz"
-          mkdir -p "$cli_dir"
-          curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
-            "https://registry.npmjs.org/@shaulavo/standards/-/standards-${STANDARDS_VERSION}.tgz" \
-            -o "$tgz"
-          actual=$(node -e '
-            const { createHash } = require("node:crypto");
-            const { readFileSync } = require("node:fs");
-            process.stdout.write("sha512-" + createHash("sha512").update(readFileSync(process.argv[1])).digest("base64"));
-          ' "$tgz")
-          if [[ "$actual" != "$STANDARDS_INTEGRITY" ]]; then
-            rm -f "$tgz"
-            echo "::warning::standards publisher integrity mismatch (got $actual)"
-            exit 1
-          fi
-          tar -xzf "$tgz" -C "$cli_dir" --no-same-owner --no-same-permissions \
-            package/package.json package/dist/cli.js
-          rm -f "$tgz"
-          test -f "$cli_dir/package/package.json"
-          test -f "$cli_dir/package/dist/cli.js"
+        env: *standards-pin
+        run: *install-standards
       - name: Download standards report records
         if: steps.install-standards.outcome == 'success' && needs.core.outputs.report_artifact != ''
         continue-on-error: true
@@ -1975,6 +2080,8 @@ jobs:
           GITHUB_TOKEN: ""
           STANDARDS_CLI: ${{ runner.temp }}/standards-cli/package/dist/cli.js
           STANDARDS_REPORT_DIR: ${{ runner.temp }}/standards-report
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          RELEASE_SMOKE_RESULT: ${{ needs.release-smoke.result }}
           ARTIFACTS_RESULT: ${{ needs.artifacts.result }}
           CORE_RESULT: ${{ needs.core.result }}
           PROGRAM_SMOKE_RESULT: ${{ needs.program-smoke.result }}
@@ -1999,6 +2106,8 @@ jobs:
               --producer-job "$gate" \
               || echo "::warning::failed to record $gate ($result) in standards report"
           }
+          record_job "classify" "$CLASSIFY_RESULT"
+          record_job "release-smoke" "$RELEASE_SMOKE_RESULT"
           record_job "artifacts" "$ARTIFACTS_RESULT"
           record_job "core" "$CORE_RESULT"
           record_job "program-smoke" "$PROGRAM_SMOKE_RESULT"
@@ -2013,6 +2122,8 @@ jobs:
         env:
           STANDARDS_CLI: ${{ runner.temp }}/standards-cli/package/dist/cli.js
           GATE_RESULT: ${{ needs.gate.result }}
+          CLASSIFY_RESULT: ${{ needs.classify.result }}
+          RELEASE_SMOKE_RESULT: ${{ needs.release-smoke.result }}
           ARTIFACTS_RESULT: ${{ needs.artifacts.result }}
           CORE_RESULT: ${{ needs.core.result }}
           PROGRAM_SMOKE_RESULT: ${{ needs.program-smoke.result }}
@@ -2030,7 +2141,7 @@ jobs:
           set -euo pipefail
           any_cancelled=false
           for result in \
-            "$GATE_RESULT" "$ARTIFACTS_RESULT" "$CORE_RESULT" "$PROGRAM_SMOKE_RESULT" \
+            "$GATE_RESULT" "$CLASSIFY_RESULT" "$RELEASE_SMOKE_RESULT" "$ARTIFACTS_RESULT" "$CORE_RESULT" "$PROGRAM_SMOKE_RESULT" \
             "$BROWSER_PARALLEL_RESULT" "$BROWSER_WEBKIT_RESULT" "$RELAY_SERVER_RESULT" "$WAFFLIFY_RESULT"; do
             if [[ "$result" == cancelled ]]; then
               any_cancelled=true

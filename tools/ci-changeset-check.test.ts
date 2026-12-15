@@ -88,7 +88,8 @@ beforeAll(() => {
   repository = mkdtempSync(join(tmpdir(), "changeset-check-fixture-"))
   git(["init", "--quiet", "--initial-branch", base])
   write("package.json", json({ name: "fixture", private: true, workspaces: ["packages/*"] }))
-  write(".changeset/config.json", "{}\n")
+  write(".changeset/config.json", json({ fixed: [[corePackage.name, relayPackage.name]] }))
+  write(".changeset/empty.md", "---\n---\n")
   write(".changeset/README.md", "Changesets live here.\n")
   write(".changeset/pending.md", '---\n"@fixture/core": patch\n---\n\nA pending change.\n')
   write("packages/core/package.json", json(corePackage))
@@ -191,9 +192,11 @@ test("test, fixture, tool, docs and private package changes pass", () => {
   expect(check(head)).toEqual({ optedOut: false, missing: [] })
 })
 
-test("a Version Packages diff that consumes changesets passes", () => {
+test("full CI accepts a fixed pair consuming a single-package patch and an opt-out", () => {
   const head = branch("version-packages", () => {
     rmSync(join(repository, ".changeset/pending.md"))
+    rmSync(join(repository, ".changeset/empty.md"))
+    write("packages/relay/CHANGELOG.md", "# @fixture/relay\n\n## 1.0.1\n")
     write("packages/core/package.json", json({ ...corePackage, version: "1.0.1" }))
     write("packages/relay/package.json", json({ ...relayPackage, version: "1.0.1" }))
     write("packages/core/CHANGELOG.md", "# @fixture/core\n\n## 1.0.1\n\nA pending change.\n")

@@ -1,4 +1,11 @@
 import { expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import relayManifest from "../packages/waffle-relay/package.json" with { type: "json" }
+import { readDeterministicTarGz } from "../tools/tar-gz.ts"
+import { assertSourceWaffleMetadata } from "../tools/waffle-family-metadata.ts"
 import { WAFFLIFY_REVISION } from "../packages/waffle/interrupt/prepared.ts"
 import runtimeManifest from "../packages/waffle/package.json" with { type: "json" }
 import {
@@ -56,3 +63,47 @@ test("parseHostInterface and assertWaffleFamilyManifest enforce positive safe in
     expect(() => parseHostInterface(invalid, "fixture")).toThrow(/positive safe integer/)
   }
 })
+
+const root = resolve(import.meta.dir, "..")
+
+function inspectPack(directory: string, manifest: typeof runtimeManifest | typeof relayManifest) {
+  const scratch = mkdtempSync(join(tmpdir(), "waffle-release-smoke-"))
+  try {
+    const archive = join(scratch, "package.tgz")
+    execFileSync("bun", ["pm", "pack", "--ignore-scripts", "--quiet", "--filename", archive], {
+      cwd: join(root, directory),
+    })
+    const files = readDeterministicTarGz(readFileSync(archive), directory)
+    const packed = files.get("package/package.json")
+    if (!packed) throw new Error(`Missing manifest in ${directory}`)
+    expect(JSON.parse(packed.toString())).toEqual(manifest)
+    expect(manifest.repository.directory).toBe(directory)
+    for (const path of files.keys()) {
+      expect(path).toStartWith("package/")
+      expect(path).not.toMatch(
+        /\/(?:node_modules|\.npmrc)(?:\/|$)|^package\/tests\/|\.test\.ts$|\.pem$/,
+      )
+    }
+    for (const path of ["package/LICENSE", "package/README.md"]) expect(files.has(path)).toBe(true)
+    for (const [name, target] of Object.entries(manifest.exports)) {
+      // prepare copies the program tools and generates Node entries only for the final archives.
+      if (name === "./tooling") continue
+      expect(files.has(join("package", target.bun)), target.bun).toBe(true)
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+test("script-disabled packs preserve the fixed pair, host interface and source exports", () => {
+  expect(runtimeManifest.waffleHostInterface).toBe(assertSourceWaffleMetadata(root))
+  expect(relayManifest.version).toBe(runtimeManifest.version)
+  inspectPack("packages/waffle", runtimeManifest)
+  inspectPack("packages/waffle-relay", {
+    ...relayManifest,
+    devDependencies: {
+      ...relayManifest.devDependencies,
+      [runtimeManifest.name]: runtimeManifest.version,
+    },
+  })
+}, 60_000)
