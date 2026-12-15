@@ -14,6 +14,7 @@ export interface SignalFixtureBuildContext {
   readonly s2aSignalFixture: string
   readonly s2bSignalFixture: string
   readonly s3TimersFixture: string
+  readonly sigtimedwaitFixture: string
   readonly run: (command: string[], env?: NodeJS.ProcessEnv) => Promise<void>
   readonly capture: (command: string[], cwd?: string, timeoutMs?: number) => Promise<OwnedResult>
   readonly assertCompleted: (result: OwnedResult) => void
@@ -174,6 +175,31 @@ export async function buildSignalFixtures(
       ["-Wall", "-Werror", "-ffunction-sections", "-Wl,--gc-sections"],
       [sleepOnlySource],
       ["-o", join(root, "s3-sleep-stock.wasm")],
+    ),
+  )
+  const sigtimedwaitSource = join(repo, `tests/fixtures/${ctx.sigtimedwaitFixture}.c`)
+  await run(
+    clang.concat(
+      ["-Wall", "-Werror", "-ffunction-sections", "-Wl,--gc-sections"],
+      [sigtimedwaitSource, processObject],
+      ["-o", join(root, `${ctx.sigtimedwaitFixture}.wasm`)],
+    ),
+  )
+  await run([
+    process.env.CC ?? "cc",
+    "-O2",
+    "-Wall",
+    "-Werror",
+    sigtimedwaitSource,
+    "-o",
+    join(root, `${ctx.sigtimedwaitFixture}-native`),
+  ])
+  const sigprocmaskOnlySource = join(repo, "tests/fixtures/sigprocmask-only.c")
+  await run(
+    clang.concat(
+      ["-Wall", "-Werror", "-ffunction-sections", "-Wl,--gc-sections"],
+      [sigprocmaskOnlySource, processObject],
+      ["-o", join(root, "sigprocmask-only.wasm")],
     ),
   )
 }

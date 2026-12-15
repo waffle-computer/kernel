@@ -177,7 +177,7 @@ export interface ProcessService extends TimerService {
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
   /** Owner-serialized `SI_TIMER` claim for a pending POSIX timer signal. */
-  claimTimerSignal?(pid: number, signo: number): ClaimedTimerSignal | null
+  claimTimerSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedTimerSignal | null
   startStatus(parentPid: number, pid: number): number
   spawnDiagnostic?(parentPid: number, pid: number): string | null
   registerChildStartWake?(parentPid: number, pid: number, wake: Int32Array): () => void
@@ -421,6 +421,7 @@ export class ProcessABI {
       park: options.park,
       wake: options.wake,
       wait: options.wait,
+      nowNs: options.nowNs,
       signalClaim: this.signalClaim,
       inChildMode: () => this.childMode !== undefined,
       hasPendingLanding: () => this.landingPending,

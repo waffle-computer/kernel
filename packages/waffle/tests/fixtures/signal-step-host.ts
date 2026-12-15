@@ -38,6 +38,7 @@ const runtimeProc: Record<string, (...args: number[]) => number> = {
   signal_mask: signals.signal_mask,
   signal_pending: signals.signal_pending,
   sigsuspend: signals.sigsuspend,
+  sigtimedwait: signals.sigtimedwait,
   claim_signal(infoPtr: number): number {
     const taken = signals.claim_signal(infoPtr)
     if (taken !== SIGUSR1 || sent) return taken

@@ -75,6 +75,7 @@ export function createStandaloneProcImports(
     signalPending: () => -WASI_ENOSYS,
     claimSignal: () => -WASI_ENOSYS,
     sigsuspend: () => -WASI_ENOSYS,
+    sigtimedwait: () => -WASI_ENOSYS,
   }
   const signalHandlers = createSignalHandlers(() => signalBackend)
   const forkImports = forkController.buildForkImports(options.fatal)

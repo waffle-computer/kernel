@@ -55,7 +55,9 @@ export const SIGNAL_SEALED = 16
 export const SIGNAL_TIMER_PENDING = 32
 /** Exec bars handler claims without closing the cell to new publications. */
 const SIGNAL_CLAIM_FENCED = 64
-const SIGNAL_DISPOSITION_PRESERVED = SIGNAL_BLOCKED | SIGNAL_CLAIM_FENCED
+/** ProcessOwner bars consuming a pre-published exit `SIGCHLD` before `confirmed = 1`. */
+const SIGNAL_CONFIRM_FENCED = 128
+const SIGNAL_DISPOSITION_PRESERVED = SIGNAL_BLOCKED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
 export const SIGNAL_ANY_PENDING = SIGNAL_PENDING | SIGNAL_TIMER_PENDING
 const DISPOSITION_MASK = 3
 /** Sentinel in `jobStopAck` while a memory-group member is parked inside native `Atomics.wait`. */
@@ -483,6 +485,36 @@ export function fenceSignalClaims(state: ControlCells): void {
   }
 }
 
+/**
+ * Bar synchronous consumption of `signal` while ProcessOwner publishes a blocked exit
+ * notification ahead of `confirmed = 1`, without hiding it from `sigpending`.
+ */
+export function fenceSignalConfirm(state: ControlCells, signal: number): void {
+  checkedSignalNumber(signal)
+  for (;;) {
+    const cell = controlLoad(state, signal)
+    if (cell & (SIGNAL_SEALED | SIGNAL_CONFIRM_FENCED)) return
+    if (controlCasCommitted(state, signal, cell, cell | SIGNAL_CONFIRM_FENCED)) return
+  }
+}
+
+/** Release `fenceSignalConfirm` after `confirmed = 1` (or auto-reap) has published. */
+export function unfenceSignalConfirm(
+  state: ControlCells,
+  signal: number,
+  interrupt?: ControlCells,
+): void {
+  checkedSignalNumber(signal)
+  for (;;) {
+    const cell = controlLoad(state, signal)
+    if ((cell & SIGNAL_SEALED) !== 0 || (cell & SIGNAL_CONFIRM_FENCED) === 0) return
+    if (controlCasCommitted(state, signal, cell, cell & ~SIGNAL_CONFIRM_FENCED)) {
+      if (interrupt) rearmPendingSignal(state, interrupt)
+      return
+    }
+  }
+}
+
 export interface ExecSignalResetResult {
   readonly fatal: number
   readonly stop: number
@@ -771,7 +803,8 @@ export function takeSignalWithInfo(
 }
 /** A handled delivery the image dequeues: pending (standard or timer) and not blocked. */
 const DELIVERABLE_STATE_MASK =
-  DISPOSITION_MASK | SIGNAL_BLOCKED | SIGNAL_SEALED | SIGNAL_CLAIM_FENCED
+  DISPOSITION_MASK | SIGNAL_BLOCKED | SIGNAL_SEALED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
+const WAITABLE_EXCLUDED_MASK = SIGNAL_SEALED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
 const TAGGED_DELIVERABLE_STATE_MASK = BigInt(DELIVERABLE_STATE_MASK)
 const TAGGED_HANDLE = BigInt(SignalDisposition.HANDLE)
 const TAGGED_ANY_PENDING = BigInt(SIGNAL_ANY_PENDING)
@@ -780,6 +813,10 @@ export function isDeliverableCell(cell: number): boolean {
     (cell & DELIVERABLE_STATE_MASK) === SignalDisposition.HANDLE &&
     (cell & SIGNAL_ANY_PENDING) !== 0
   )
+}
+/** A pending timer signal `sigtimedwait` can claim regardless of blocked state or disposition. */
+export function isWaitableTimerCell(cell: number): boolean {
+  return (cell & WAITABLE_EXCLUDED_MASK) === 0 && (cell & SIGNAL_TIMER_PENDING) !== 0
 }
 /** The checked scans' predicate, without per-cell validity and identity decoding. Loads are
  * full-width atomics like every writer's CAS. Validity is checked again after the pass, so a
@@ -841,10 +878,14 @@ function clearPendingSignalWithInfo(
   state: ControlCells,
   signal: number,
   sigchldInfo?: BigInt64Array,
+  allowBlocked = false,
 ): { readonly source: "standard" | "timer"; readonly sigchldInfoWord: bigint } | undefined {
   for (;;) {
     const previous = controlLoad(state, signal)
-    if (!isDeliverableCell(previous)) return undefined
+    const eligible = allowBlocked
+      ? (previous & WAITABLE_EXCLUDED_MASK) === 0 && (previous & SIGNAL_ANY_PENDING) !== 0
+      : isDeliverableCell(previous)
+    if (!eligible) return undefined
     if ((previous & SIGNAL_PENDING) !== 0) {
       // Acquire of `previous` above observed SIGNAL_PENDING == 1; PROCESS_SIGCHLD_INFO is immutable
       // until our CAS clears SIGNAL_PENDING below.
@@ -858,6 +899,35 @@ function clearPendingSignalWithInfo(
       return { source: "timer", sigchldInfoWord: 0n }
     }
   }
+}
+/**
+ * Atomically dequeue the lowest pending catchable signal in `waitMask` regardless of blocked state
+ * or disposition (POSIX `sigtimedwait` / `sigwaitinfo`). Captures `PROCESS_SIGCHLD_INFO` strictly
+ * before clearing `SIGNAL_PENDING` for `SIGCHLD`, and leaves `SIGNAL_TIMER_PENDING` for the owner's
+ * serialized `claimTimerSignal` path.
+ */
+export function takeMaskedPendingSignalWithInfo(
+  state: ControlCells,
+  waitMask: bigint,
+  interrupt?: ControlCells,
+  sigchldInfo?: BigInt64Array,
+): ClaimedSignal {
+  const masked = waitMask & CATCHABLE_SIGNALS_MASK
+  if (masked === 0n) return { signal: 0, source: "standard", sigchldInfoWord: 0n }
+  for (let signal = 1; signal <= 64; signal++) {
+    if (!signalCell(signal) || !isCatchableSignal(signal)) continue
+    if ((masked & signalBit(signal)) === 0n) continue
+    const claimed = clearPendingSignalWithInfo(
+      state,
+      signal,
+      signal === Signal.SIGCHLD ? sigchldInfo : undefined,
+      true,
+    )
+    if (claimed === undefined) continue
+    if (interrupt && claimed.source === "standard") releaseHint(state, signal, interrupt)
+    return { signal, ...claimed }
+  }
+  return { signal: 0, source: "standard", sigchldInfoWord: 0n }
 }
 
 export interface SignalTransport {
@@ -979,9 +1049,13 @@ export function requestSignal(
   const action = publishSignal(transport.signalState, signal)
   if (action === SignalAction.SEALED)
     return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }
-  // A blocked signal stays pending with no wake and no outcome until its image unblocks it.
-  if (action === SignalAction.IGNORE || action === SignalAction.BLOCKED)
+  if (action === SignalAction.IGNORE) return { action, outcome: readOutcome(transport.outcome) }
+  // A blocked signal stays pending without setting `interrupt` or claiming an outcome,
+  // but wakes `park` so a caller blocked in `sigtimedwait` observes it immediately.
+  if (action === SignalAction.BLOCKED) {
+    wakeParkWord(transport.park)
     return { action, outcome: readOutcome(transport.outcome) }
+  }
   if (action === SignalAction.DEFAULT) {
     const outcome = claimOutcome(
       transport.outcome,

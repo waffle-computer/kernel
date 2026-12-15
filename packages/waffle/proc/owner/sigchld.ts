@@ -17,11 +17,13 @@ import {
 import { atomicsStore } from "../intrinsics.ts"
 import { readOutcome, startStatus, type OutcomeWord } from "../outcome.js"
 import {
+  fenceSignalConfirm,
   requestSignal,
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
   SIGNAL_SEALED,
   SignalDisposition,
+  unfenceSignalConfirm,
   wakeParkWord,
   type SignalRequestResult,
   SignalAction,
@@ -141,9 +143,14 @@ function coalescePendingSigchld(
   target: DirectoryProcess,
   blocked: boolean,
   disposition: number,
+  deferWake: boolean,
 ): SignalRequestResult | undefined {
-  if (blocked || disposition !== SignalDisposition.HANDLE) {
-    return { action: blocked ? SignalAction.BLOCKED : SignalAction.IGNORE, outcome: null }
+  if (blocked) {
+    if (!deferWake) wakeOwnerProcessParks(root, target.pid)
+    return { action: SignalAction.BLOCKED, outcome: null }
+  }
+  if (disposition !== SignalDisposition.HANDLE) {
+    return { action: SignalAction.IGNORE, outcome: null }
   }
   try {
     controlCas(target.signals.interrupt, 0, 0, Signal.SIGCHLD)
@@ -151,8 +158,10 @@ function coalescePendingSigchld(
     if (isCollectedProcess(error)) return undefined
     throw error
   }
-  wakeDirectory(root.directory)
-  wakeOwnerProcessParks(root, target.pid)
+  if (!deferWake) {
+    wakeDirectory(root.directory)
+    wakeOwnerProcessParks(root, target.pid)
+  }
   return { action: SignalAction.HANDLED, outcome: null }
 }
 
@@ -160,13 +169,15 @@ function coalescePendingSigchld(
  * Sole ProcessOwner writer of `SIGCHLD` `SIGNAL_PENDING` and `PROCESS_SIGCHLD_INFO`.
  * Coalesces without overwriting `PROCESS_SIGCHLD_INFO` while `SIGNAL_PENDING == 1`;
  * otherwise writes `PROCESS_SIGCHLD_INFO` strictly before setting `SIGNAL_PENDING = 1`
- * and wakes both `directory.wake` and all per-image parks for `target.pid`.
+ * and wakes both `directory.wake` and all per-image parks for `target.pid` unless `deferWake`
+ * defers wakes until the caller publishes child confirmation.
  */
 export function publishSigchld(
   root: OwnerRoot,
   target: DirectoryProcess,
   info: SigchldInfo,
   onPending?: () => void,
+  deferWake = false,
 ): SignalRequestResult | undefined {
   let cell: number
   try {
@@ -180,7 +191,7 @@ export function publishSigchld(
   const disposition = cell & DISPOSITION_MASK
   if ((cell & SIGNAL_PENDING) !== 0) {
     // Coalesce: never overwrite PROCESS_SIGCHLD_INFO while an earlier SIGCHLD is still pending.
-    return coalescePendingSigchld(root, target, blocked, disposition)
+    return coalescePendingSigchld(root, target, blocked, disposition, deferWake)
   }
   if (!blocked && disposition !== SignalDisposition.HANDLE) {
     return { action: SignalAction.IGNORE, outcome: null }
@@ -192,8 +203,10 @@ export function publishSigchld(
     if (result.action === SignalAction.HANDLED || result.action === SignalAction.BLOCKED) {
       onPending?.()
     }
-    if (result.action === SignalAction.HANDLED) {
+    if (!deferWake && result.action === SignalAction.HANDLED) {
       wakeDirectory(root.directory)
+      wakeOwnerProcessParks(root, target.pid)
+    } else if (!deferWake && result.action === SignalAction.BLOCKED) {
       wakeOwnerProcessParks(root, target.pid)
     }
     return result
@@ -291,6 +304,24 @@ function childExitPolicy(root: OwnerRoot, state: DirectoryProcess, outcome: Proc
   }
 }
 
+function tryFenceSigchldConfirm(parent: DirectoryProcess): boolean {
+  try {
+    fenceSignalConfirm(parent.signals.signalState, Signal.SIGCHLD)
+    return true
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+    return false
+  }
+}
+
+function tryUnfenceSigchldConfirm(parent: DirectoryProcess): void {
+  try {
+    unfenceSignalConfirm(parent.signals.signalState, Signal.SIGCHLD, parent.signals.interrupt)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
 /**
  * Single serialized ProcessOwner transaction for safe child exit confirmation (S-DESIGN §4.3.2):
  * atomically checks parent's live `SIGCHLD` disposition + `PROCESS_SIGCHLD_FLAGS`, performs
@@ -330,10 +361,15 @@ export function serveChildConfirmed(
   const policy = childExitPolicy(root, state, outcome)
   const parent = policy?.target
   let sigchldPublished = false
-  function emitSigchld(exit: ProcessExit): void {
+  let confirmFenced = false
+  function emitSigchld(exit: ProcessExit, deferWake = false): void {
     const info = exitSigchldInfo(state.processIdentity.pid, exit)
-    if (parent && info) publishSigchld(root, parent, info, onSigchldPending)
+    if (parent && info) publishSigchld(root, parent, info, onSigchldPending, deferWake)
     sigchldPublished = true
+  }
+  function emitBlockedBeforePublish(exit: ProcessExit): void {
+    if (parent) confirmFenced = tryFenceSigchldConfirm(parent)
+    emitSigchld(exit, true)
   }
 
   // Populate any admission-reserved startup receipt strictly before publishing `confirmed = 1`,
@@ -341,20 +377,26 @@ export function serveChildConfirmed(
   // recycle the child's slot before the receipt captures its terminal startup status.
   recordSpawnStartReceipt(root, state.parentPid, state.pid, state.signals.outcome)
 
-  let result: ReturnType<typeof confirmDirectoryProcessWithPolicy>
+  let result: ReturnType<typeof confirmDirectoryProcessWithPolicy> | undefined
   try {
-    // A blocked parent can poll waitid then sigpending without ever sleeping.
-    // An unblocked handler can call waitpid immediately, so it needs the opposite order.
+    // A blocked parent can poll waitid then sigpending without ever sleeping, while fencing
+    // consumption and deferring park wakes until confirmation publishes so sigtimedwait cannot
+    // consume SIGCHLD before waitpid can reap the child.
     result = confirmDirectoryProcessWithPolicy(handle, {
       autoReap: policy?.autoReap ?? false,
       deferWake: true,
-      beforePublish: parent && policy.blocked ? emitSigchld : undefined,
+      beforePublish: parent && policy.blocked ? emitBlockedBeforePublish : undefined,
     })
   } catch (error) {
-    if (isCollectedProcess(error)) {
-      return { confirmed: false, autoReaped: false, pid, job: state.job }
+    if (!isCollectedProcess(error)) throw error
+  } finally {
+    if (confirmFenced && parent) {
+      tryUnfenceSigchldConfirm(parent)
+      wakeOwnerProcessParks(root, parent.pid)
     }
-    throw error
+  }
+  if (!result) {
+    return { confirmed: false, autoReaped: false, pid, job: state.job }
   }
 
   if (result.newlyConfirmed && parent && !sigchldPublished) emitSigchld(result.outcome)
@@ -368,7 +410,8 @@ export function serveChildConfirmed(
   }
 
   wakeDirectory(root.directory)
-  if (state.parentPid > 0) wakeOwnerProcessParks(root, state.parentPid)
+  const wokeExecutionParent = confirmFenced && parent?.pid === state.parentPid
+  if (state.parentPid > 0 && !wokeExecutionParent) wakeOwnerProcessParks(root, state.parentPid)
 
   return {
     confirmed: result.newlyConfirmed,

@@ -994,11 +994,11 @@ export class WorkerProcessClient {
     this.requireOwnerTimer(pid)
     this.runOwnerBlocking(encodeOwnerTimerDelete(timerId), "timer_delete refused")
   }
-  claimTimerSignal(pid: number, signo: number): ClaimedTimerSignal | null {
+  claimTimerSignal(pid: number, signo: number, allowBlocked = false): ClaimedTimerSignal | null {
     if (pid !== this.pid || !this.options.processOwner) return null
     this.admit()
     const reply = this.runOwnerReplyBlocking(
-      encodeOwnerClaimTimerSignal(signo),
+      encodeOwnerClaimTimerSignal(signo, allowBlocked),
       "claim_timer_signal refused",
     )
     return typedArrayByteLength(reply) === 0 ? null : decodeClaimTimerSignalReply(reply)

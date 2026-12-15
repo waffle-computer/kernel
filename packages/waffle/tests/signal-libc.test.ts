@@ -1,19 +1,25 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join, resolve } from "node:path"
 import {
   commandProcessImports,
   stockRuntimeFs,
   type StockPreview1,
 } from "../../../tools/program-wasi-command.ts"
+import { readWasiLibcPin, resolveWasiSdk } from "../../../tools/wasi-libc-install.ts"
 import { Wasi } from "../core/wasi.js"
 import { Signal } from "../proc/types.js"
 import { createRuntime } from "../runtime.ts"
 import { defineProgramPackage, installPrograms } from "../programs/index.ts"
+import { developmentSysroot, pinnedFixtureSysroot } from "../scripts/fixture-sysroot.ts"
+import { startOwned } from "../scripts/owned-command.ts"
 import { runSignalCases, runtimeSignalCases } from "./signal-libc-runtime.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const fixtures = process.env.WAFFLE_LIBC_FIXTURES
+const packageRoot = resolve(import.meta.dir, "..")
+const canRunSigtimedwaitLibc = Boolean(fixtures) || Boolean(process.env.WASI_SDK_PATH)
 const SIGUSR1 = 10
 const SIGTERM = 15
 const MODE_IGNORE = 1
@@ -114,8 +120,12 @@ test.skipIf(!fixtures)(
   300_000,
 )
 
-async function runSignalFixtureOracle(fixtureName: string, packageName: string): Promise<void> {
-  const bytes = new Uint8Array(readFileSync(join(fixtures!, `${fixtureName}.wasm`)))
+async function runSignalFixtureOracle(
+  fixtureName: string,
+  packageName: string,
+  fixtureDir = fixtures!,
+): Promise<void> {
+  const bytes = new Uint8Array(readFileSync(join(fixtureDir, `${fixtureName}.wasm`)))
   const expected = readFileSync(join(import.meta.dir, `fixtures/${fixtureName}.expected`), "utf8")
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
@@ -157,6 +167,103 @@ test.skipIf(!fixtures)(
 test.skipIf(!fixtures)(
   "s3-timers-sleep fixture matches Linux oracle on real runtime Workers",
   () => runSignalFixtureOracle("s3-timers-sleep", "s3-fixture"),
+  120_000,
+)
+
+async function compileSignalGuest(
+  clang: string,
+  sysroot: string,
+  sourceName: string,
+  outPath: string,
+): Promise<void> {
+  const result = await startOwned(
+    [
+      clang,
+      "--no-wasm-opt",
+      "--target=wasm32-wasip1",
+      `--sysroot=${sysroot}`,
+      "-O2",
+      "-Wall",
+      "-Werror",
+      "-ffunction-sections",
+      "-Wl,--gc-sections",
+      "-Wl,--max-memory=268435456",
+      join(import.meta.dir, `fixtures/${sourceName}`),
+      join(sysroot, "lib/wasm32-wasip1/waffle-process.o"),
+      "-o",
+      outPath,
+    ],
+    { cwd: packageRoot, env: process.env, timeoutMs: 120_000, output: "pipe" },
+  ).result
+  expect(result.stopped).toBe(false)
+  expect(result.exitCode, result.stderr).toBe(0)
+}
+
+async function resolveSigtimedwaitWasmDir(): Promise<{
+  readonly dir: string
+  readonly cleanup?: () => void
+}> {
+  if (fixtures) return { dir: fixtures }
+  const { sdk } = resolveWasiSdk(readWasiLibcPin(packageRoot), process.env)
+  const sysroot =
+    developmentSysroot("wasm32-wasip1") ?? (await pinnedFixtureSysroot("wasm32-wasip1", undefined))
+  const scratchRoot = process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir()
+  const dir = mkdtempSync(join(scratchRoot, "waffle-sigtimedwait-libc-"))
+  const clang = join(sdk, "bin/clang")
+  try {
+    await compileSignalGuest(
+      clang,
+      sysroot.path,
+      "sigtimedwait-guest.c",
+      join(dir, "sigtimedwait-guest.wasm"),
+    )
+    await compileSignalGuest(
+      clang,
+      sysroot.path,
+      "sigprocmask-only.c",
+      join(dir, "sigprocmask-only.wasm"),
+    )
+    return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    throw error
+  }
+}
+
+function assertSigtimedwaitImportHygiene(dir: string): void {
+  const sigtimedwaitInfo = decodeWasmFuncSignatures(
+    new Uint8Array(readFileSync(join(dir, "sigtimedwait-guest.wasm"))),
+  )
+  expect(sigtimedwaitInfo.imports.get("runtime_proc.sigtimedwait")).toEqual({
+    params: [WASM_VALTYPE_I32, WASM_VALTYPE_I32, WASM_VALTYPE_I32, WASM_VALTYPE_I32],
+    results: [WASM_VALTYPE_I32],
+  })
+  expect(sigtimedwaitInfo.exports.has("__waffle_signal_dispatch")).toBe(false)
+  expect(sigtimedwaitInfo.imports.has("runtime_proc.claim_signal")).toBe(false)
+
+  const sigprocmaskInfo = decodeWasmFuncSignatures(
+    new Uint8Array(readFileSync(join(dir, "sigprocmask-only.wasm"))),
+  )
+  expect(sigprocmaskInfo.imports.get("runtime_proc.signal_mask")).toEqual({
+    params: [WASM_VALTYPE_I32, WASM_VALTYPE_I32, WASM_VALTYPE_I32],
+    results: [WASM_VALTYPE_I32],
+  })
+  expect(sigprocmaskInfo.imports.has("runtime_proc.sigtimedwait")).toBe(false)
+  expect(sigprocmaskInfo.exports.has("__waffle_signal_dispatch")).toBe(false)
+  expect(sigprocmaskInfo.imports.has("runtime_proc.claim_signal")).toBe(false)
+}
+
+test.skipIf(!canRunSigtimedwaitLibc)(
+  "compiled C sigtimedwait/sigwaitinfo/sigwait guest matches Linux oracle and preserves import hygiene",
+  async () => {
+    const built = await resolveSigtimedwaitWasmDir()
+    try {
+      assertSigtimedwaitImportHygiene(built.dir)
+      await runSignalFixtureOracle("sigtimedwait-guest", "sigtimedwait-fixture", built.dir)
+    } finally {
+      built.cleanup?.()
+    }
+  },
   120_000,
 )
 

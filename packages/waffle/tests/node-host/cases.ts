@@ -43,6 +43,7 @@ export const NODE_HOST_LIBC_FIXTURES = [
   "s2a-sigchld-waitid",
   "s2b-sigpipe",
   "s3-timers-sleep",
+  "sigtimedwait-guest",
 ] as const
 
 type NodeHostLibcFixtureName = (typeof NODE_HOST_LIBC_FIXTURES)[number]

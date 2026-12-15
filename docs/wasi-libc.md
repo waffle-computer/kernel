@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.24](https://github.com/waffle-computer/wasi-libc/tree/14247c6210c3eece5ef37af5a33a4b3e4fee10d1)
+[Waffle libc 0.4.25](https://github.com/waffle-computer/wasi-libc/tree/bdb12702e3ed58bf59914b63a56aa5a22ec3e2ac)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -95,7 +95,7 @@ On wasm32, `SIG_DFL`, `SIG_IGN` and `SIG_ERR` have the handler values 0, 0xfffff
 0xffffffff. Language bindings can use these constants directly. A real handler can occupy
 function table slot 1. Rebuild commands that referenced the old `__SIG_IGN` or `__SIG_ERR` symbols.
 
-The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sigmask`, `sigpending`, `raise`, `sigsuspend`, `pause`, `abort`, the `sigset_t` helpers (`sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember`), `psignal` and `strsignal`. `<signal.h>` declares `sigsuspend` and the other signal calls without `_WASI_EMULATED_SIGNAL`, `<unistd.h>` declares `pause`, and `sigset_t` has musl's 128-byte layout. The set helpers accept every signal the kernel does, 1 to 64 except 32 and 33, so `sigfillset` includes signal 34 (Waffle's `Signal.SIGRTMIN` enum value; `<signal.h>` does not define a `SIGRTMIN` macro, and signal 34 follows the same coalescing delivery rule as other signals). There is one implementation: wasi-libc's emulation of `signal` and `raise` is gone.
+The patched `libc.a` provides `sigaction`, `signal`, `sigprocmask`, `pthread_sigmask`, `sigpending`, `raise`, `sigsuspend`, `sigtimedwait`, `sigwaitinfo`, `sigwait`, `pause`, `abort`, the `sigset_t` helpers (`sigemptyset`, `sigfillset`, `sigaddset`, `sigdelset`, `sigismember`), `psignal` and `strsignal`. `<signal.h>` declares `sigsuspend` and the other signal calls without `_WASI_EMULATED_SIGNAL`, `<unistd.h>` declares `pause`, and `sigset_t` has musl's 128-byte layout. The set helpers accept every signal the kernel does, 1 to 64 except 32 and 33, so `sigfillset` includes signal 34 (Waffle's `Signal.SIGRTMIN` enum value; `<signal.h>` does not define a `SIGRTMIN` macro, and signal 34 follows the same coalescing delivery rule as other signals). There is one implementation: wasi-libc's emulation of `signal` and `raise` is gone.
 
 - The kernel keeps each signal's disposition, pending delivery and blocked bit (see [the host ABI](host-abi.md#signal-mask)), while `waffle-signal.c` keeps the linearizable `actions[]` table protected by `sigaction_lock` and host critical-section deferral (`RP_SIGNAL_CRITICAL_ENTER`/`EXIT`). Linking `sigaction()` or `signal()` pulls `waffle-signal-dispatch.o`, which exports `__waffle_signal_dispatch() -> i32`; stock WASI, `raise()`-only, and `abort()`-only binaries never pull that export or `runtime_proc.claim_signal`.
 - The host invokes `__waffle_signal_dispatch()` across all four delivery points (interrupted blocking imports and post-effect epilogues, `__waffle_fatal` rewriter checkpoints in CPU-bound loops, synchronous `sigprocmask`/`raise`/`kill`/`killpg`, and `sigsuspend`/`pause`). `SA_RESTART` handlers restart `SYS`-class blocking calls (`read`, `write`, `flock`, `F_SETLKW`, `accept4`, `recv`, `send`, `tty_ioctl`, `wait_job`), while `poll_oneoff`, `connect`, and timed sockets return `EINTR`.

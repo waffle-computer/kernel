@@ -108,6 +108,7 @@ function runScriptedStartupObs(
       dispatchPending()
       return -27
     },
+    sigtimedwait: () => -ENOSYS,
     kill: () => 0,
     kill_job: () => 0,
     kill_group: () => 0,

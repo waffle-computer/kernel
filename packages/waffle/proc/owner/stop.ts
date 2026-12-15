@@ -621,14 +621,16 @@ function deliverLogicalContinue(
 
   const interruptedImageKeys = new Set<number>()
   const leader = members.find((row) => row.processKind === "process")
-  const handled =
-    leader !== undefined && safePublishSignal(leader, Signal.SIGCONT) === SignalAction.HANDLED
+  const action = leader !== undefined ? safePublishSignal(leader, Signal.SIGCONT) : undefined
+  const handled = action === SignalAction.HANDLED
   if (handled) {
-    safeNotifyHandled(root, leader, Signal.SIGCONT)
+    safeNotifyHandled(root, leader!, Signal.SIGCONT)
     for (const imageKey of waiterKeys) {
-      if (root.jobControl.resolveImageRow?.(imageKey)?.pid === leader.pid)
+      if (root.jobControl.resolveImageRow?.(imageKey)?.pid === leader!.pid)
         interruptedImageKeys.add(imageKey)
     }
+  } else if (leader !== undefined && action === SignalAction.BLOCKED) {
+    wakeRootRowParks(root, leader.pid)
   }
 
   resumeLogicalStop(root, logicalPid, members, interruptedImageKeys)
@@ -659,8 +661,12 @@ export function deliverLogicalJobControlSignal(
 
   const leader = liveRows.find((row) => row.processKind === "process")
   const action = leader && safePublishSignal(leader, signal)
-  if (action === SignalAction.IGNORE || action === SignalAction.BLOCKED)
+  if (action === SignalAction.IGNORE)
     return { delivered: true, stopped: false, handled: false, pids }
+  if (leader && action === SignalAction.BLOCKED) {
+    wakeRootRowParks(root, leader.pid)
+    return { delivered: true, stopped: false, handled: false, pids }
+  }
   if (leader && action === SignalAction.HANDLED) {
     safeNotifyHandled(root, leader, signal)
     wakeDirectory(root.directory)

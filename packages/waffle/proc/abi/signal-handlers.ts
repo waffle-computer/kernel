@@ -1,22 +1,29 @@
-import { EINTR, ENOSYS } from "../../core/control/errno.js"
+import { EAGAIN, EFAULT, EINTR, ENOSYS } from "../../core/control/errno.js"
 import {
   RAW_SIGINFO_BYTES,
+  RestartClass,
+  RestartError,
+  runInterruptibleImport,
   RuntimeSigmaskFlags,
   RuntimeSignalFlags,
   RuntimeSignalMode,
   SIGSET_BYTES,
   SignalDispatchKind,
 } from "../../core/control/signal-restart.js"
+import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
 import { type ControlCells, controlLoad, controlWait } from "../control.js"
 import { unpackSigchldInfo } from "../directory/admission.js"
 import {
   BigIntConstructor,
+  dataViewGetBigInt64,
   dataViewGetBigUint64,
+  dataViewGetInt32,
   dataViewSetBigUint64,
   dataViewSetInt32,
   dataViewSetUint32,
   ErrorConstructor,
   isInstance,
+  NumberConstructor,
   objectFreeze,
 } from "../intrinsics.ts"
 import { readOutcome, waitStatus } from "../outcome.js"
@@ -24,15 +31,18 @@ import type { SignalDispatcher } from "./signal-dispatcher.js"
 import {
   applySignalDisposition,
   blockedPendingSignals,
+  CATCHABLE_SIGNALS_MASK,
   changeSignalMask,
   checkedSignalNumber,
   clearTimerPendingBit,
   defaultSignalTerminates,
+  deliverableSignalSet,
   fixedSignalMask,
   isCatchableSignal,
   isJobControlSignal,
   isLocalSignalScopeFor,
   JOB_CONTROL_SIGNALS_MASK,
+  processKillPending,
   requestSignal,
   setSignalDisposition,
   signalDisposition,
@@ -41,13 +51,19 @@ import {
   SignalClaim,
   signalPending,
   stopsByDefault,
+  takeMaskedPendingSignalWithInfo,
   takeSignalWithInfo,
   type SignalTransport,
   type SignalView,
   SignalAction,
   SignalDispositionOutcome,
 } from "../signals.js"
-import { SI_TIMER, type ClaimedTimerSignal } from "../owner/timer-codec.js"
+import {
+  MAX_HOST_TIMEOUT_MS,
+  RAW_TIMESPEC_BYTES,
+  SI_TIMER,
+  type ClaimedTimerSignal,
+} from "../owner/timer-codec.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 
 export { RuntimeSignalMode }
@@ -60,11 +76,16 @@ const SIGNAL_IMPORT_NAMES = objectFreeze([
   "signal_pending",
   "claim_signal",
   "sigsuspend",
+  "sigtimedwait",
 ] as const)
 
 export type SignalImportName = (typeof SIGNAL_IMPORT_NAMES)[number]
 
 const SI_USER = 0
+const SIGNO_BYTES = 4
+const NS_PER_MS = 1_000_000n
+const NS_PER_SEC = 1_000_000_000n
+const MAX_HOST_TIMEOUT_MS_BIGINT = BigIntConstructor(MAX_HOST_TIMEOUT_MS)
 const OWNER_BLOCK_SIGNALS_MASK =
   JOB_CONTROL_SIGNALS_MASK | (1n << BigIntConstructor(Signal.SIGCHLD - 1))
 
@@ -82,6 +103,7 @@ export interface SignalHandlerBackend {
   signalPending(ptr: number): number
   claimSignal(infoPtr: number): number
   sigsuspend(maskPtr: number, maskLen: number): number
+  sigtimedwait(setPtr: number, signoPtr: number, infoPtr: number, timeoutPtr: number): number
 }
 
 /** Write the 24-byte `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
@@ -164,6 +186,111 @@ function runSigsuspendWait(ctx: SigsuspendWaitContext): void {
   }
 }
 
+interface ClaimedStandardSignal {
+  readonly signal: number
+  readonly source: "standard"
+  readonly sigchldInfoWord: bigint
+}
+
+interface ClaimedManagedTimerSignal {
+  readonly signal: number
+  readonly source: "timer"
+  readonly timer: ClaimedTimerSignal
+}
+
+type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedTimerSignal
+
+function writeClaimedSiginfo(
+  host: ManagedSignalBackendOptions,
+  infoPtr: number,
+  claimed: ClaimedManagedSignal,
+): void {
+  const view = host.view(infoPtr, RAW_SIGINFO_BYTES)
+  if (claimed.source === "timer") {
+    writeRawSiginfo(
+      view,
+      SI_TIMER,
+      claimed.timer.timerId,
+      0,
+      claimed.timer.sivalLo,
+      claimed.timer.sivalHi,
+      claimed.timer.overrun,
+    )
+    return
+  }
+  if (claimed.signal === Signal.SIGCHLD) {
+    const info = unpackSigchldInfo(claimed.sigchldInfoWord)
+    writeRawSiginfo(view, info.code, info.pid, info.status)
+    return
+  }
+  writeRawSiginfo(view)
+}
+
+function parseSigtimedwaitTimeout(view: DataView): bigint | undefined {
+  const sec = dataViewGetBigInt64(view, 0, true)
+  const nsec = dataViewGetInt32(view, 8, true)
+  if (sec < 0n || nsec < 0 || nsec >= 1_000_000_000) return undefined
+  return sec * NS_PER_SEC + BigIntConstructor(nsec)
+}
+
+function waitMilliseconds(remainingNs: bigint): number {
+  if (remainingNs <= 0n) return 0
+  const msBig = (remainingNs + NS_PER_MS - 1n) / NS_PER_MS
+  return msBig > MAX_HOST_TIMEOUT_MS_BIGINT ? MAX_HOST_TIMEOUT_MS : NumberConstructor(msBig)
+}
+
+interface SigtimedwaitContext {
+  readonly host: ManagedSignalBackendOptions
+  readonly waitWord: ControlCells
+  readonly waitMask: bigint
+  readonly signoPtr: number
+  readonly infoPtr: number
+  readonly zeroTimeout: boolean
+  readonly deadlineNs: bigint | undefined
+  readonly readNow: (clockId: SupportedClock) => bigint
+  readonly claimMasked: (mask: bigint) => ClaimedManagedSignal | null
+}
+
+/**
+ * Wait loop for POSIX `sigtimedwait`: claims any pending catchable signal in `waitMask`
+ * (including blocked or default-action signals), returns `-EAGAIN` on zero timeout or deadline
+ * expiry, and throws `RestartError(RestartClass.NOHAND)` when an unblocked signal interrupts it.
+ */
+function runSigtimedwaitWait(ctx: SigtimedwaitContext): number {
+  for (;;) {
+    const sequence = controlLoad(ctx.waitWord, 0)
+    ctx.host.checkFatal()
+    ctx.host.parkIfStopped?.()
+    ctx.host.checkFatal()
+    if (ctx.host.hasPendingLanding()) return 1
+    const claimed = ctx.claimMasked(ctx.waitMask)
+    if (claimed) {
+      dataViewSetInt32(ctx.host.view(ctx.signoPtr, SIGNO_BYTES), 0, claimed.signal | 0, true)
+      if (ctx.infoPtr !== 0) writeClaimedSiginfo(ctx.host, ctx.infoPtr, claimed)
+      return 0
+    }
+    if (ctx.zeroTimeout) return -EAGAIN
+    if (processKillPending(ctx.host.signalView.signals)) {
+      throw new RestartError(RestartClass.NOHAND)
+    }
+    const deliverable = deliverableSignalSet(ctx.host.signalView.signals.signalState)
+    if ((deliverable & ctx.waitMask) !== 0n) continue
+    if (deliverable !== 0n) {
+      throw new RestartError(RestartClass.NOHAND)
+    }
+    if (ctx.deadlineNs === undefined) {
+      if (ctx.host.wait) ctx.host.wait(Infinity, ctx.waitWord, sequence)
+      else controlWait(ctx.waitWord, 0, sequence)
+      continue
+    }
+    const remainingNs = ctx.deadlineNs - ctx.readNow(CLOCK_MONOTONIC)
+    if (remainingNs <= 0n) return -EAGAIN
+    const waitMs = waitMilliseconds(remainingNs)
+    if (ctx.host.wait) ctx.host.wait(waitMs, ctx.waitWord, sequence)
+    else controlWait(ctx.waitWord, 0, sequence, waitMs)
+  }
+}
+
 export function isSignalImportName(name: string): name is SignalImportName {
   for (let i = 0; i < SIGNAL_IMPORT_NAMES.length; i++) {
     if (SIGNAL_IMPORT_NAMES[i] === name) return true
@@ -176,7 +303,7 @@ interface ManagedSignalService {
   defaultSignal(pid: number, signal: number): void
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
-  claimTimerSignal?(pid: number, signo: number): ClaimedTimerSignal | null
+  claimTimerSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedTimerSignal | null
 }
 
 export interface ManagedSignalBackendOptions {
@@ -188,6 +315,7 @@ export interface ManagedSignalBackendOptions {
   readonly park?: Int32Array
   readonly wake?: Int32Array
   readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
+  readonly nowNs?: (clockId: SupportedClock) => bigint
   /**
    * Which pending signals the image takes. An image other than its process's main image takes no
    * catchable signal: it blocks every one, raises none, and cannot claim or wait for one.
@@ -359,24 +487,21 @@ export function createManagedSignalBackend(
     return 0
   }
 
-  const claimNextSignal = ():
-    | {
-        readonly signal: number
-        readonly source: "standard"
-        readonly sigchldInfoWord: bigint
-      }
-    | {
-        readonly signal: number
-        readonly source: "timer"
-        readonly timer: ClaimedTimerSignal
-      }
-    | null => {
+  const claimNextSignal = (waitMask?: bigint): ClaimedManagedSignal | null => {
     for (let attempts = 0; attempts < 64; attempts++) {
-      const claimed = takeSignalWithInfo(
-        host.signalView.signals.signalState,
-        host.signalView.signals.interrupt,
-        host.signalView.signals.sigchldInfo,
-      )
+      const claimed =
+        waitMask === undefined
+          ? takeSignalWithInfo(
+              host.signalView.signals.signalState,
+              host.signalView.signals.interrupt,
+              host.signalView.signals.sigchldInfo,
+            )
+          : takeMaskedPendingSignalWithInfo(
+              host.signalView.signals.signalState,
+              waitMask,
+              host.signalView.signals.interrupt,
+              host.signalView.signals.sigchldInfo,
+            )
       host.checkFatal()
       if (claimed.signal === 0) return null
       if (claimed.source === "standard") {
@@ -386,9 +511,10 @@ export function createManagedSignalBackend(
           sigchldInfoWord: claimed.sigchldInfoWord,
         }
       }
+      const allowBlocked = waitMask !== undefined
       const timer = host.inChildMode()
         ? null
-        : (host.service.claimTimerSignal?.(host.pid, claimed.signal) ?? null)
+        : (host.service.claimTimerSignal?.(host.pid, claimed.signal, allowBlocked) ?? null)
       host.checkFatal()
       if (timer) return { signal: claimed.signal, source: "timer", timer }
       if (!host.service.claimTimerSignal || host.inChildMode()) {
@@ -525,24 +651,7 @@ export function createManagedSignalBackend(
       if (host.hasPendingLanding()) return 0
       const claimed = claimNextSignal()
       if (!claimed) return 0
-      if (claimed.source === "timer") {
-        writeRawSiginfo(
-          host.view(infoPtr, RAW_SIGINFO_BYTES),
-          SI_TIMER,
-          claimed.timer.timerId,
-          0,
-          claimed.timer.sivalLo,
-          claimed.timer.sivalHi,
-          claimed.timer.overrun,
-        )
-        return claimed.signal
-      }
-      if (claimed.signal === Signal.SIGCHLD) {
-        const info = unpackSigchldInfo(claimed.sigchldInfoWord)
-        writeRawSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), info.code, info.pid, info.status)
-      } else {
-        writeRawSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES))
-      }
+      writeClaimedSiginfo(host, infoPtr, claimed)
       return claimed.signal
     })
 
@@ -597,6 +706,53 @@ export function createManagedSignalBackend(
       return -EINTR
     })
 
+  const sigtimedwait = (
+    setPtr: number,
+    signoPtr: number,
+    infoPtr: number,
+    timeoutPtr: number,
+  ): number =>
+    host.runResult(() => {
+      if (processWide) return -ProcessErrno.INVAL
+      if (setPtr === 0 || signoPtr === 0) return -EFAULT
+      // Validate all guest pointers and timeout fields before consuming any signal or waiting.
+      const setView = host.view(setPtr, SIGSET_BYTES)
+      host.view(signoPtr, SIGNO_BYTES)
+      if (infoPtr !== 0) host.view(infoPtr, RAW_SIGINFO_BYTES)
+      let requestedNs: bigint | undefined
+      if (timeoutPtr !== 0) {
+        requestedNs = parseSigtimedwaitTimeout(host.view(timeoutPtr, RAW_TIMESPEC_BYTES))
+        if (requestedNs === undefined) return -ProcessErrno.INVAL
+      }
+      const waitMask = dataViewGetBigUint64(setView, 0, true) & CATCHABLE_SIGNALS_MASK
+      const readNow = host.nowNs ?? nowNs
+      const deadlineNs =
+        requestedNs !== undefined && requestedNs > 0n
+          ? readNow(CLOCK_MONOTONIC) + requestedNs
+          : undefined
+      const waitWord = host.park ?? host.wake ?? host.signalView.physicalInterrupt
+      const rc = runInterruptibleImport(
+        host.dispatcher,
+        () =>
+          runSigtimedwaitWait({
+            host,
+            waitWord,
+            waitMask,
+            signoPtr,
+            infoPtr,
+            zeroTimeout: requestedNs === 0n,
+            deadlineNs,
+            readNow,
+            claimMasked: claimNextSignal,
+          }),
+        () => {
+          host.checkFatal()
+          return host.hasPendingLanding() ? 1 : -EINTR
+        },
+      )
+      return host.hasPendingLanding() ? 1 : rc
+    })
+
   return {
     dispatcher: host.dispatcher,
     assertNotLanding: host.assertNotLanding,
@@ -620,6 +776,7 @@ export function createManagedSignalBackend(
       }),
     claimSignal,
     sigsuspend,
+    sigtimedwait,
   }
 }
 
@@ -752,6 +909,14 @@ export function createSignalHandlers(
       backend.assertNotLanding()
       backend.checkActive()
       const result = backend.sigsuspend(maskPtr!, maskLen!)
+      backend.checkActive()
+      return result
+    },
+    sigtimedwait: (setPtr?: number, signoPtr?: number, infoPtr?: number, timeoutPtr?: number) => {
+      const backend = getBackend()
+      backend.assertNotLanding()
+      backend.checkActive()
+      const result = backend.sigtimedwait(setPtr!, signoPtr!, infoPtr!, timeoutPtr!)
       backend.checkActive()
       return result
     },

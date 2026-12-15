@@ -2992,6 +2992,7 @@ test("test:libc runs the pinned libc oracle fixtures under Node after the browse
     "s2a-sigchld-waitid",
     "s2b-sigpipe",
     "s3-timers-sleep",
+    "sigtimedwait-guest",
   ])
   const hostOnly: Array<(typeof HostCwd)[keyof typeof HostCwd]> = [
     "host-posix-wiring",

@@ -295,7 +295,11 @@ function deliverOne(
   const { transport, primary } = transportWithPark(root, target)
   try {
     const result = requestSignal(transport, signal, localSignal)
-    if (result.action === SignalAction.DEFAULT || result.action === SignalAction.HANDLED) {
+    if (
+      result.action === SignalAction.DEFAULT ||
+      result.action === SignalAction.HANDLED ||
+      result.action === SignalAction.BLOCKED
+    ) {
       wakeRootParks(root, target.pid, primary)
     }
     return result

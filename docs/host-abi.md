@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -1497,8 +1497,8 @@ only when `SIGABRT` is deliverable (not blocked or ignored), then `ABORT`, which
 whenever the raise returns. It blocks nothing and writes no `sigaction` state, and neither a
 handler that returns nor a blocked `SIGABRT` keeps the process alive, matching POSIX and Linux.
 
-`runtime_proc.claim_signal(info_ptr: u32) -> i32` and `sigsuspend` reject secondary threads
-and own-memory members with `-28` (`EINVAL`). On the main image, `claim_signal` validates
+`runtime_proc.claim_signal(info_ptr: u32) -> i32`, `sigsuspend`, and `sigtimedwait` reject
+secondary threads and own-memory members with `-28` (`EINVAL`). On the main image, `claim_signal` validates
 a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
 `val_lo`, `val_hi`, `overrun`) before consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
@@ -1516,6 +1516,23 @@ and continue until a handled signal runs (or a guest without `__waffle_signal_di
 observes a pending signal), restores the previous mask on normal return (never on Wasm
 exception unwind such as `longjmp`/`siglongjmp`), dispatches any newly unblocked signals,
 and returns `-27` (`EINTR`).
+
+`runtime_proc.sigtimedwait(set_ptr: u32, signo_ptr: u32, info_ptr: u32, timeout_ptr: u32) -> i32`
+implements POSIX `sigtimedwait`, `sigwaitinfo`, and `sigwait`. `set_ptr` points to an 8-byte
+little-endian signal bitmask (`SIGKILL` and `SIGSTOP` bits are silently masked off), `signo_ptr`
+points to a 4-byte `i32` output receiving the dequeued signal number (`1..64`), `info_ptr` is an
+optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_signal`, and
+`timeout_ptr` is an optional (`0` for null, infinite wait) 16-byte `raw_timespec` (`tv_sec: i64`,
+`tv_nsec: i32`, `pad: i32`). All non-null spans and timeout fields (`tv_sec >= 0`,
+`0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
+`set_ptr`/`signo_ptr` or out-of-bounds spans return `-21` (`EFAULT`), and invalid timeout fields
+return `-28` (`EINVAL`). Any pending catchable signal in `set` is atomically dequeued regardless of
+its blocked state or disposition (including `SIGCHLD` metadata and `SI_TIMER` POSIX timer entries),
+writing `*signo_ptr` (and `*info_ptr` when non-null) and returning `0`. A zero timeout never blocks
+and returns `-6` (`EAGAIN`) when no signal in `set` is pending; a finite timeout measures elapsed
+time against `CLOCK_MONOTONIC` and returns `-6` (`EAGAIN`) on expiry. An unblocked handled signal
+outside `set` interrupts a blocking wait under `NOHAND` (never restarted by `SA_RESTART`) and
+returns `-27` (`EINTR`), or `+1` if a Phase 1 fork landing became pending.
 
 ### Host-driven signal dispatch and syscall restart
 
@@ -1559,8 +1576,9 @@ signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 Each signal's cell holds its disposition, a pending bit and a blocked bit, so every
 transition below is one compare-and-swap of one cell:
 
-- A signal sent while blocked becomes pending whatever its disposition, as on Linux, and
-  neither wakes the process nor ends it. Repeated sends while it is pending coalesce.
+- A signal sent while blocked becomes pending whatever its disposition, as on Linux; it does not
+  deliver a handler or end the process, though it wakes a thread parked in `sigtimedwait`. Repeated
+  sends while it is pending coalesce.
 - Changing a disposition to ignore discards the pending delivery, even while blocked.
   Restoring the default discards it when that default ignores the signal (`SIGCHLD`,
   `SIGCONT`, `SIGURG`, `SIGWINCH`) and keeps it when the default terminates. Changing
@@ -2768,8 +2786,8 @@ the current program image. It can equal another task's public ID. Use
 A spawned thread takes no catchable signal, so the process's signals reach its main thread. In a
 process row it has its own [signal mask](#signal-mask), which starts as its creator's and changes
 only what the thread itself reports and passes on to the threads and children it creates. In an
-own-memory member it keeps the member's fixed mask. Its `claim_signal`
-and `sigsuspend` return `-28` (`EINVAL`). Its raise of a catchable signal is discarded, except that
+own-memory member it keeps the member's fixed mask. Its `claim_signal`, `sigsuspend`, and
+`sigtimedwait` return `-28` (`EINVAL`). Its raise of a catchable signal is discarded, except that
 `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` act on the whole process. A write to a pipe with no
 reader returns `EPIPE` without raising `SIGPIPE`, whatever the thread's mask holds.
 

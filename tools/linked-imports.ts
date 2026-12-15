@@ -466,6 +466,17 @@ const kernelContracts: readonly LinkedImportContract[] = [
   ],
   [["s3-sleep-stock"], { wasi_snapshot_preview1: "poll_oneoff proc_exit" }],
   [
+    ["sigtimedwait-guest"],
+    {
+      runtime_proc: "clock_nanosleep pipe2 signal signal_mask signal_pending sigtimedwait",
+      wasi_snapshot_preview1: "fd_close fd_fdstat_get fd_seek fd_write poll_oneoff proc_exit",
+    },
+  ],
+  [
+    ["sigprocmask-only"],
+    { runtime_proc: "signal signal_mask", wasi_snapshot_preview1: "proc_exit" },
+  ],
+  [
     ["libc-posix-wiring"],
     {
       runtime_fs:
