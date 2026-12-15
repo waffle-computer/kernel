@@ -25,10 +25,12 @@ import {
   WasmImportModule,
   WasmValType,
 } from "../packages/waffle/memory/wasm-format.ts"
+import { residualIntrinsic } from "../packages/waffle/tests/continuation-fork-probes.ts"
 import { guestModule } from "../packages/waffle/tests/threads-guest-module.ts"
 import { cappedWasiFixture } from "./wasi-artifact-fixture.ts"
 import {
   loadWafflifyPreparation,
+  validatePreparedProgram,
   stagedProgramFiles,
   stageProgram,
   wasiBuildConfiguration,
@@ -61,12 +63,17 @@ function scratch<T>(run: (directory: string) => T): T {
   }
 }
 
-function staged(directory: string, input: Uint8Array, emitSymbols = false) {
+function staged(
+  directory: string,
+  input: Uint8Array,
+  { emitSymbols = false, continuation = false } = {},
+) {
   const source = resolve(directory, "input.wasm")
   const output = resolve(directory, "dist/program.wasm")
   mkdirSync(resolve(directory, "dist"), { recursive: true })
   writeFileSync(source, input)
-  const receipt = stageProgram(source, output, {}, undefined, {
+  const verification = continuation ? { forkProfile: ContinuationAbi.fork_profile } : {}
+  const receipt = stageProgram(source, output, verification, undefined, {
     prepare: wafflifyPreparation,
     emitSymbols,
   })
@@ -77,26 +84,26 @@ function staged(directory: string, input: Uint8Array, emitSymbols = false) {
   return { receipt, output, bytes: readFileSync(output), optimized, strip, step: prepared }
 }
 
-function commandToolchain() {
+function commandToolchain(forkProfile?: typeof ContinuationAbi.fork_profile) {
   const recipe = { root: repository, waffle: resolve(repository, "packages/waffle") }
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args)
-  return wasiBuildConfiguration(recipe)
+  return wasiBuildConfiguration(recipe, { forkProfile })
 }
 
 // Link the actual libc implementation and verify that a staged continuation fork runs end to end.
 function forkFixture(directory: string) {
-  const { linker, sysroot, target } = commandToolchain()
+  const { linker, sysroot, target, cFlags, cLinkFlags } = commandToolchain(
+    ContinuationAbi.fork_profile,
+  )
   const output = resolve(directory, "fork.wasm")
   execFileSync(
     linker,
     [
       `--target=${target}`,
       `--sysroot=${sysroot}`,
-      "-D_WAFFLE_CONTINUATION_FORK",
+      ...cFlags.concat(cLinkFlags),
       "-Wl,--max-memory=268435456",
-      resolve(sysroot, "lib", target, "waffle-process.o"),
-      resolve(sysroot, "lib", target, "waffle-continuation-fork.o"),
       "-o",
       output,
       "-x",
@@ -121,7 +128,7 @@ int main(void) {
   )
   const source = readFileSync(output)
   assert.doesNotThrow(() => rewriteInterrupts(source))
-  return staged(directory, source)
+  return staged(directory, source, { continuation: true })
 }
 
 // A cold build downloads and verifies the pinned sysroot before linking the guest.
@@ -278,7 +285,9 @@ test("the step's validator refuses another tool, rewriter, receipt or profile", 
 test("a prepared program's symbols bind through the receipt's function map", () => {
   scratch((directory) => {
     const names = ["_start", "outer", "inner_trap"]
-    const { receipt, output, bytes } = staged(directory, namedWasiFixture(names), true)
+    const { receipt, output, bytes } = staged(directory, namedWasiFixture(names), {
+      emitSymbols: true,
+    })
     const sidecar = readFileSync(output.replace(/\.wasm$/, "-symbols.json"))
     assert.deepEqual(
       readdirSync(dirname(output)).toSorted(),
@@ -313,7 +322,7 @@ test("Wasm and CLI staging publish interchangeable programs, symbols and receipt
   assert.equal(supervised.operation.receipt.profile, InterruptProfile.Supervised)
   assert.deepEqual(supervised, wafflifyPreparation.prepare(threaded))
   scratch((directory) => {
-    const native = staged(directory, namedWasiFixture(["_start", "helper"]), true)
+    const native = staged(directory, namedWasiFixture(["_start", "helper"]), { emitSymbols: true })
     const target = resolve(directory, "wasm")
     mkdirSync(target)
     const path = resolve(target, "program.wasm")
@@ -416,3 +425,25 @@ test("the CLI's path comes from Cargo's artifact message, not a fixed target dir
 })
 
 const repository = resolve(import.meta.dirname, "..")
+
+test("staging and offline validation reject residual intrinsics even with matching identities", () => {
+  scratch((directory) => {
+    const { receipt, bytes, optimized, strip, step } = forkFixture(directory)
+    const source = resolve(directory, "input.wasm")
+    const output = resolve(directory, "bad.wasm")
+    const changed = residualIntrinsic(bytes)
+    const identity = programBytesIdentity(changed)
+    const forged = { ...step, output: identity, receipt: { ...step.receipt, output: identity } }
+    const derivation = { ...receipt, output: identity, operations: [optimized, strip, forged] }
+    const residual = /Unexpected import wafflify\.residual_import/
+    assert.throws(() => validatePreparedProgram(derivation, changed), residual)
+    function publish(operation: WafflifyProcessOperation, binary: Uint8Array) {
+      const prepare = { ...wafflifyPreparation, prepare: () => ({ operation, bytes: binary }) }
+      stageProgram(source, output, { forkProfile: "continuation" }, undefined, { prepare })
+    }
+    assert.throws(() => publish(forged, changed), residual)
+    const plain = { ...step, receipt: { ...step.receipt, fork: null } }
+    assert.throws(() => publish(plain, bytes), /Expected continuation fork receipt/)
+    assert.equal(existsSync(output), false)
+  })
+})

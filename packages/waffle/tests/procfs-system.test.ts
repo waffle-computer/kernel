@@ -1,3 +1,4 @@
+import { onlineCpuCount } from "../core/control/thread-limits.js"
 import { afterEach, expect, test } from "bun:test"
 import linux from "./fixtures/linux-proc-system.json"
 import { SharedFilesystem, VfsKernelWorkerHost, VfsWorkerHostClient } from "../adapter/host.js"
@@ -299,7 +300,7 @@ test("the kernel's /proc lists the machine-wide entries and counts time on the c
   expect((await text("/proc/meminfo")).split("\n")[0]).toBe(meminfoLine("MemTotal", memoryBytes))
   expect(await text("/proc/sys/kernel/pid_max")).toBe(`${KERNEL_PID_MAX}\n`)
   expect(await text("/proc/sys/kernel/osrelease")).toBe("6.12.0\n")
-  const cpus = Array.from({ length: navigator.hardwareConcurrency }, (_, cpu) => cpu)
+  const cpus = Array.from({ length: onlineCpuCount() }, (_, cpu) => cpu)
   expect(await text("/proc/cpuinfo")).toBe(cpus.map((cpu) => `processor\t: ${cpu}\n\n`).join(""))
   // Boot is the kernel clock's origin, and a process's start comes before the uptime read after it.
   const stat = await text("/proc/stat")

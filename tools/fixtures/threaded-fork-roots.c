@@ -54,7 +54,7 @@ static int run_child(int out) {
 static void *thread_root(void *argument) {
   int *result = argument;
   *result = run_child(-1);
-  return NULL;
+  pthread_exit(result);
 }
 
 int main(void) {

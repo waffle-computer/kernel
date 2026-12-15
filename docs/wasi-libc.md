@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.22](https://github.com/waffle-computer/wasi-libc/tree/01bd99b14f6b1b959a196ab34f8741ddff6b7961)
+[Waffle libc 0.4.23](https://github.com/waffle-computer/wasi-libc/tree/6586453532c20c0ee68d0acf83ffc55b68e723ee)
 with WASI SDK 34.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |
@@ -29,6 +29,14 @@ Unchanged wasi-libc stops preopen discovery at the first `BADF` from `fd_prestat
 ## Choose a fork profile
 
 Choose one profile at compile time. Only continuation fork supports pthreads.
+With `@waffle-os/runtime/tooling`, pass `forkProfile: "continuation"` to
+`wasiBuildConfiguration`, `verifyWasiGuest` and `stageProgram`. Verify the linked module
+before preparation and supply a Wafflify preparation step when staging. Use the same
+target for the sysroot, compiler and verifier.
+
+In the threads sysroot, `pthread_exit(value)` runs cleanup handlers in reverse order,
+then thread-specific destructors. A joiner receives `value`. If main exits this way,
+other threads keep running until the last one exits.
 
 - For [continuation fork](host-abi.md#continuation-fork), define
   `_WAFFLE_CONTINUATION_FORK`, link `waffle-continuation-fork.o` and prepare

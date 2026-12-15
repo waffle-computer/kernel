@@ -19,6 +19,7 @@ async function compare(fixtures: Fixture[], engine: string, run: Run) {
   for (const [index, row] of expected.entries()) {
     const actual = reports[index]!
     const passed =
+      (row.mode === "recursive" ? actual.stderr.includes("RuntimeError") : !actual.stderr) &&
       !actual.truncated &&
       !actual.stopped &&
       actual.program === row.program &&

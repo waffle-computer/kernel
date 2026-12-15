@@ -211,4 +211,6 @@ export const admissionCases: readonly ContinuationCase[] = [
   invalidRaw("residual"),
   invalidPrepared("start", (host) => addStartSection(host.source, ContinuationAbi.exports.root)),
   invalidPrepared("abi", (host) => host.raw.abi!),
+  invalidPrepared("missing rewind", (host) => host.raw.missingRewind!),
+  invalidPrepared("surviving intrinsic", (host) => host.raw.surviving!),
 ]

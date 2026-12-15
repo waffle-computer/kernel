@@ -14,6 +14,10 @@ import {
 
 export const THREADED_GUEST = "continuation-threaded"
 export const threadedPortable = [
+  "exit-direct",
+  "exit-indirect",
+  "exit-main-direct",
+  "exit-main-indirect",
   "main-direct",
   "main-indirect",
   "pthread-direct",
@@ -34,23 +38,42 @@ export const threadedPortable = [
 const MIB = 1024 * 1024
 const REFUSAL = "no-room"
 const DEFERRED = "deferred"
-const commands = threadedPortable.concat("return", "return-failed", "restricted", DEFERRED, REFUSAL)
+const EXIT_REFUSAL = "exit-refused"
+const buffered = [
+  "return",
+  "return-failed",
+  "exit-child",
+  "exit-main-child",
+  "exit-failed",
+  "exit-cleanup",
+  "exit-cleanup-return",
+  "exit-tsd",
+  "exit-tsd-return",
+]
+const commands = threadedPortable.concat(
+  buffered,
+  "exit-prepare",
+  "restricted",
+  DEFERRED,
+  REFUSAL,
+  EXIT_REFUSAL,
+)
+const expectsRefusal = (name: string) => name === REFUSAL || name === EXIT_REFUSAL
 export function threadedHost(host: ContinuationHost): ContinuationHost {
   const guest = host.fixtures[THREADED_GUEST]!
   return { ...host, source: guest.bytes, prepared: guest.receipt }
 }
 export const threadedCases: readonly ContinuationCase[] = commands.map((name) => ({
   name: "threaded " + name,
-  freshPage: name === REFUSAL,
+  freshPage: expectsRefusal(name),
   async run(host) {
-    const sharedMemory =
-      name === REFUSAL
-        ? declareSharedMemoryPlatform({
-            kind: "bounded",
-            budgetBytes: bytes(48 * MIB),
-            counts: { fixedBuffer: false, sharedMemory: true, privateMemory: false },
-          })
-        : undefined
+    const sharedMemory = expectsRefusal(name)
+      ? declareSharedMemoryPlatform({
+          kind: "bounded",
+          budgetBytes: bytes(48 * MIB),
+          counts: { fixedBuffer: false, sharedMemory: true, privateMemory: false },
+        })
+      : undefined
     let completed: Runtime | undefined
     const result = await withContinuation(
       threadedHost(host),
@@ -79,6 +102,6 @@ export const threadedCases: readonly ContinuationCase[] = commands.map((name) =>
     const retired = completed!.sharedMemory.snapshot()
     if (retired.sharedGuests.some(({ phase }) => phase === ChargeState.Debt))
       throw new Error("unproved shared guest retirement")
-    assertContinuationSuccess(name.startsWith("return") ? "buffered " + name : name, result)
+    assertContinuationSuccess(buffered.includes(name) ? "buffered " + name : name, result)
   },
 }))

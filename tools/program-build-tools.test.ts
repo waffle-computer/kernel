@@ -774,7 +774,12 @@ for (const target of WASI_TARGETS) {
   test(`C++ variants share profiles, SjLj and the command memory model for ${target}`, () => {
     fixture((_root, base) => {
       const recipe = { ...base, target, cpp: true }
-      const options = { forkProfile: true, sockets: true, locks: true }
+      const options = {
+        profile: true,
+        forkProfile: "continuation",
+        sockets: true,
+        locks: true,
+      } as const
       const eh = wasiBuildConfiguration(recipe, options)
       const noeh = wasiBuildConfiguration(recipe, { ...options, exceptions: false })
       assert.equal(eh.cxx, resolve(eh.sdk, "bin/clang++"))
@@ -785,10 +790,12 @@ for (const target of WASI_TARGETS) {
         expectedCLinkFlags,
       )
       if (threaded) {
+        assert.throws(() => wasiBuildConfiguration(recipe, { forkProfile: true }), /Phase 1 fork/)
         compile.push("-pthread")
         link.push("-pthread", "-Wl,--export=__wasi_thread_spawn,--export=wasi_thread_start")
       }
-      compile.push("-D_WAFFLE_FORK_PROFILE")
+      assert.equal(eh.forkObject, resolve(eh.sysroot, "lib", target, "waffle-continuation-fork.o"))
+      compile.push("-D_WAFFLE_CONTINUATION_FORK")
       assert.deepEqual(eh.cFlags, compile)
       assert.deepEqual(eh.cLinkFlags, link)
       link.push(

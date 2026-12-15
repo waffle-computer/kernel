@@ -22,6 +22,7 @@ import {
   programOptimizer,
   readWasiLibcPin,
   wasiTarget,
+  WASI_THREADS_TARGET,
 } from "../../../../tools/program-build-tools.ts"
 import { runOwned } from "../../scripts/owned-command.ts"
 
@@ -133,10 +134,11 @@ async function commands(cwd: string) {
 async function cBuild(cwd: string, bin: string) {
   const sdk = process.env.WASI_SDK_PATH
   assert.ok(sdk, "--with-c-build requires WASI_SDK_PATH")
-  const { url, sha256, asset } = readWasiLibcPin(join(cwd, "node_modules/@waffle-os/runtime"))
-    .sysroots[wasiTarget]
-  const archive = join(cwd, asset)
-  await download(url, sha256, archive)
+  const { sysroots } = readWasiLibcPin(join(cwd, "node_modules/@waffle-os/runtime"))
+  for (const target of [wasiTarget, WASI_THREADS_TARGET]) {
+    const { url, sha256, asset } = sysroots[target]
+    await download(url, sha256, join(cwd, asset))
+  }
   for (const tool of [
     "bash",
     "flock",
@@ -155,7 +157,7 @@ async function cBuild(cwd: string, bin: string) {
     assert.ok(path, `Missing ${tool}`)
     symlinkSync(path, join(bin, tool))
   }
-  return { WASI_SDK_PATH: realpathSync(sdk), WAFFLE_WASI_LIBC_ARCHIVE: archive }
+  return { WASI_SDK_PATH: realpathSync(sdk) }
 }
 
 async function smoke(scratch: string, cli: string) {

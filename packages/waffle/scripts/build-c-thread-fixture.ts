@@ -74,7 +74,6 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "wasi_snapshot_preview1.path_rename:function",
   "wasi_snapshot_preview1.proc_exit:function",
   "wasi_snapshot_preview1.sched_yield:function",
-  "wasi.thread-spawn:function",
   "runtime_proc.signal:function",
   "runtime_fs.nprocessors:function",
   "runtime_fs.uname_release:function",
@@ -84,6 +83,7 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "runtime_fs.chdir:function",
   "runtime_fs.fchdir:function",
   "runtime_fs.getcwd:function",
+  "wasi.thread-spawn:function",
 ] as const
 const linkFlags = [
   // Keep the raw link identical even when Clang can find Binaryen on PATH.

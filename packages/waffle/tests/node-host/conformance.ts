@@ -4,7 +4,8 @@
 // The libc leg, `--libc <built fixture directory> --fixture <name>…`, runs the libc oracle
 // fixtures instead; `bun run test:libc` starts it with the fixtures it built.
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { onlineCpuCount } from "../../core/control/thread-limits.ts"
+import { availableParallelism, tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { confirmsRetirement, startOwned } from "../../scripts/owned-command.ts"
@@ -105,6 +106,7 @@ async function writeLibcGuests(directory: string, built: string): Promise<void> 
   for (const name of NODE_HOST_LIBC_FIXTURES)
     fixtures.push({
       name,
+      cpus: onlineCpuCount(availableParallelism()),
       wasm: (await readFile(join(built, `${name}.wasm`))).toString("base64"),
       expected: await readFile(join(packageRoot, `tests/fixtures/${name}.expected`), "utf8"),
     })

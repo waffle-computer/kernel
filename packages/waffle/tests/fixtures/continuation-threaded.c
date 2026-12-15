@@ -22,10 +22,12 @@ static pthread_key_t key;
 static atomic_int destructors, concurrent;
 static int detached_done[2];
 static pid_t original;
-static int child_status = 37;
+enum { explicit_status = 37 };
+static int child_status = explicit_status;
 
 __attribute__((constructor)) static void init(void) { ++initialized; }
 static int is(const char *name) { return !strcmp(name, scenario); }
+static int starts(const char *prefix) { return !strncmp(scenario, prefix, strlen(prefix)); }
 
 static void reap(pid_t pid) {
   int status = 0;
@@ -301,6 +303,118 @@ static void primary(void) {
   join(id, &original);
 }
 
+// Portable cases exit in the parent after rewind. The child fallback and the
+// abandoned prepare callback are Waffle-specific.
+static int cleanups, prepares, completions;
+static pthread_t initial;
+static void (*volatile explicit_exit)(void *) = pthread_exit;
+
+static void prepare_exit(void) {
+  if (++prepares == 1) pthread_exit(&original);
+}
+
+static void completed_fork(void) { ++completions; }
+
+static void subsequent_fork(void) {
+  pid_t pid = fork();
+  if (!pid) _exit(explicit_status);
+  child_status = explicit_status;
+  reap(pid);
+}
+
+static void callback_fork(void) {
+  pid_t pid = fork();
+  if (!pid) {
+    if (is("exit-cleanup-return") || is("exit-tsd-return")) return;
+    pthread_exit(&key);
+  }
+  reap(pid);
+}
+
+static void exit_cleanup(void *arg) {
+  if (getpid() != original || arg != &original || ++cleanups != 1) _exit(72);
+  if (is("exit-prepare")) subsequent_fork();
+  if (is("exit-cleanup") || is("exit-cleanup-return")) callback_fork();
+}
+
+static void exit_destructor(void *arg) {
+  cleanup(arg);
+  if (is("exit-tsd") || is("exit-tsd-return")) callback_fork();
+}
+
+static void exit_fork(void) {
+  pid_t pid = fork();
+  if (is("exit-prepare")) _exit(73);
+  if (is("exit-refused")) {
+    check(pid == -1 && errno == ENOMEM, "refused before exit");
+    return;
+  }
+  if (!pid) {
+    if (is("exit-failed")) {
+      execl("/missing", "/missing", (char *)NULL);
+      if (errno != ENOENT) _exit(74);
+    }
+    if (!child_status) pthread_exit(&key);
+    _exit(explicit_status);
+  }
+  reap(pid);
+}
+
+static void (*volatile fork_callback)(void) = exit_fork;
+
+__attribute__((noinline)) static void indirect_exit(void) {
+  jmp_buf frame;
+  if (!setjmp(frame)) {
+    fork_callback();
+    longjmp(frame, 1);
+  }
+  explicit_exit(&original);
+}
+
+static void *exit_caller(void *arg) {
+  check(!pthread_setspecific(key, &key), "exit TSD");
+  pthread_cleanup_push(exit_cleanup, arg);
+  if (is("exit-indirect") || is("exit-main-indirect")) indirect_exit();
+  if (!starts("exit-cleanup") && !starts("exit-tsd"))
+    exit_fork();
+  pthread_exit(arg);
+  pthread_cleanup_pop(0);
+  return NULL;
+}
+
+static void verify_exit(pthread_t id) {
+  join(id, &original);
+  check(cleanups == 1 && atomic_load(&destructors) == 1, "one parent cleanup and destructor");
+  if (is("exit-prepare"))
+    check(prepares == 2 && completions == 1, "only cleanup fork completed");
+  if (!is("exit-refused")) subsequent_fork();
+  check(!pthread_key_delete(key) && !fflush(stdout), "flush only parent");
+}
+
+static void *join_initial(void *arg) {
+  verify_exit(initial);
+  say("%s ok\n", scenario);
+  return arg;
+}
+
+static void explicit_exits(void) {
+  check(!pthread_key_create(&key, exit_destructor) && !atexit(exiting), "exit callbacks");
+  if (is("exit-prepare"))
+    check(!pthread_atfork(prepare_exit, completed_fork, NULL), "exit in prepare");
+  if (is("exit-child") || is("exit-main-child") || is("exit-failed") ||
+      starts("exit-cleanup") || starts("exit-tsd")) {
+    child_status = 0;
+    check(fputs("buffered ", stdout) >= 0, "poison copied buffer");
+  }
+  if (starts("exit-main-")) {
+    initial = pthread_self();
+    create(join_initial, NULL);
+    exit_caller(&original);
+    _exit(75);
+  }
+  verify_exit(create(exit_caller, &original));
+}
+
 int main(int argc, char **argv) {
   check(argc == 2 || (argc == 3 && !strcmp(argv[2], "./script")), "case");
   program = argv[0];
@@ -317,7 +431,8 @@ int main(int argc, char **argv) {
     return child_status;
   }
   if (is("index-pack") || is("index-pack-pipe")) return git_successor();
-  if (is("compete")) {
+  if (starts("exit-")) explicit_exits();
+  else if (is("compete")) {
     pthread_t other = create(compete, &key);
     compete(NULL);
     join(other, &key);

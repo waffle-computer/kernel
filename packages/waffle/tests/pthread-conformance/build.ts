@@ -1,12 +1,33 @@
+import assert from "node:assert/strict"
+import { inspectSharedMemorySource, inspectStaticCommand } from "../../memory/declarations.js"
+import { WasiThreads, WasmSection } from "../../memory/wasm-format.js"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { functionNames, wasiBuildConfiguration } from "../../../../tools/program-build-tools.ts"
+import {
+  functionNames,
+  wasiBuildConfiguration,
+  WASI_THREADS_TARGET,
+} from "../../../../tools/program-build-tools.ts"
 import { cThreadCompilerEnvironment } from "../../scripts/build-c-thread-fixture.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { CommandCleanupError, startOwned } from "../../scripts/owned-command.ts"
 
+const singleton = "exit-only"
+const explicitExit = "exit"
 const cases = {
+  [singleton]: { cleanup: 0 },
+  [explicitExit]: {
+    values: 0,
+    handlers: 0,
+    pre: 0,
+    before: 0,
+    after: 0,
+    alone: 0,
+    peer: 0,
+    kill: 0,
+    resume: 0,
+  },
   sync: { locks: 0, conditions: 0, storage: 0, detach: 0 },
   io: { pipe: 0, nonblock: 0, replace: 0, offsets: 0, append: 0 },
   process: { spawn: 0, exit: 31, _exit: 32 },
@@ -34,8 +55,27 @@ async function invoke(command: string[], cwd: string, code: number, signal: Abor
   return stdout
 }
 
+function checkLink(program: string, wasm: Uint8Array<ArrayBuffer>) {
+  const module = new WebAssembly.Module(wasm)
+  const threaded = program !== singleton
+  const spawn = WebAssembly.Module.imports(module).some(
+    (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
+  )
+  const start = WebAssembly.Module.exports(module).some((entry) => entry.name === WasiThreads.Start)
+  assert.equal(spawn, threaded, program)
+  assert.equal(start, threaded, program)
+  assert.equal(functionNames(module).has(WasiThreads.Start), threaded, program)
+  assert.equal(inspectSharedMemorySource(wasm)?.threaded, threaded, program)
+  if (threaded)
+    assert.equal(
+      inspectStaticCommand(wasm, true)?.sections.has(WasmSection.Tag),
+      program === explicitExit,
+      program,
+    )
+}
+
 async function compile(directory: string, signal: AbortSignal) {
-  const target = "wasm32-wasip1-threads"
+  const target = WASI_THREADS_TARGET
   const waffle = resolve(import.meta.dir, "../..")
   const { path: sysroot } =
     developmentSysroot(target) ?? (await pinnedFixtureSysroot(target, signal))
@@ -54,6 +94,7 @@ async function compile(directory: string, signal: AbortSignal) {
         "-Wl,--shared-memory",
         "-Wl,--max-memory=1073741824",
         config.processObject,
+        ...(program === explicitExit ? ["-lwaffle-pthread-names"] : []),
         "-o",
         wasmPath,
       ]),
@@ -62,14 +103,15 @@ async function compile(directory: string, signal: AbortSignal) {
       signal,
     )
     const wasm = new Uint8Array(readFileSync(join(directory, wasmPath)))
-    if (!functionNames(new WebAssembly.Module(wasm)).has("wasi_thread_start"))
-      throw new Error(`${program}: raw pthread link lost its thread entry name`)
+    checkLink(program, wasm)
     const oracle: Oracle[] = []
     for (const [mode, code] of Object.entries(modes)) {
       const stdout = await invoke([join(directory, program), mode], directory, code, signal)
       if (!stdout.length) throw new Error(`Missing Linux output for ${mode}`)
       oracle.push({ mode, code, stdout })
     }
+    if (program === explicitExit)
+      oracle.push({ mode: "recursive", code: 1, stdout: Array.from(Buffer.from("recursive\n")) })
     fixtures.push({ program, wasm, oracle })
   }
   return fixtures

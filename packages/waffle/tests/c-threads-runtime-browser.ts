@@ -1,3 +1,4 @@
+import { onlineCpuCount } from "../core/control/thread-limits.js"
 import type { RuntimeFilesystem } from "../runtime/capabilities.js"
 import { checkMovedNote, cwdHandshake } from "./threads-runtime-cwd.js"
 import { inspectThreadSource } from "../memory/declarations.js"
@@ -8,9 +9,9 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 
 export type CThreadsRuntimeMode = "pair" | "repeat" | "nested"
 export const cThreadArtifactSha256 =
-  "ce391e7999ca23840370779780f223998b5ea14341e28d310aa4f06ddbe0e831"
+  "d806e295df47a513c4150fbd1c52a7972d0df0f775d5a2df684e69ac17eb1c4c"
 export const cThreadReceiptSha256 =
-  "fd17d9cc42870818aa0baf10cc64c94c33d7679901cd07afa1bac50db2af213e"
+  "a8148f7346e9d5c2fcf338ddcdf334b14182cc7d9632d8c9e8513c7fe402e22e"
 const EXECUTABLE = "/bin/c-threads"
 const PAGE = 65_536
 const BACKING = {
@@ -122,7 +123,7 @@ async function pairOptions(fs: RuntimeFilesystem) {
   const cpuinfo = decoder.decode(await fs.readFile("/proc/cpuinfo"))
   const stat = decoder.decode(await fs.readFile("/proc/stat"))
   const release = decoder.decode(await fs.readFile("/proc/sys/kernel/osrelease")).trim()
-  const cpus = navigator.hardwareConcurrency
+  const cpus = onlineCpuCount()
   check(cpuinfo.match(/^processor\s*:/gm)?.length === cpus, "cpuinfo disagrees with host")
   check(stat.match(/^cpu[0-9]+ /gm)?.length === cpus, "stat disagrees with host")
   check(release.length > 0, "empty procfs release")

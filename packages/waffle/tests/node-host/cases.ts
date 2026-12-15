@@ -96,6 +96,7 @@ export interface NodeHostResult {
 /** One libc fixture: its module and the native output it must print. */
 export interface NodeHostLibcFixture {
   readonly name: NodeHostLibcFixtureName
+  readonly cpus: number
   readonly wasm: string
   readonly expected: string
 }
