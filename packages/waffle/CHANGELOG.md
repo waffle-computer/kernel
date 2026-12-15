@@ -1,5 +1,14 @@
 # @waffle-os/runtime
 
+## 0.0.185
+
+### Patch Changes
+
+- 588b410: Ensure `DisplayService` always emits `gpuOpened` for admitted primary GPU connections even when the guest closes the connection before notification runs.
+- 6b1bd93: Refresh pinned relay WebSocket (`ws` 8.23.2) and runtime Rust/dev dependencies (`socket2` 0.6.7).
+- 8eb21c9: Keep absolute and relative paths working after a profiled command closes or replaces its root preopen. Threads share the narrowed root rights and fork children inherit an independent copy. Build C and C++ commands with WASI SDK 35.0 and Waffle libc 0.4.24.
+- 01cb2ac: Expand WebGPU browser enum tables across texture formats, vertex formats, feature names and dual-source blend factors, update callback future policy to guest-local future IDs, emit checked C wire encoders and decoders in `waffle_gpu_wire.h`, publish pinned GPU and Wayland SDK build inputs in `@waffle-os/runtime`, and add opt-in `WAFFLE_MAX_MEMORY` to the CMake toolchain.
+
 ## 0.0.184
 
 ### Patch Changes
