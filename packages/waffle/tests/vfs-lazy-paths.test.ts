@@ -376,6 +376,7 @@ test("materializes lazy STAT_AT, ACCESS_AT, and OPENAT (absolute and dirfd-relat
       await fs.writeFile(path, `content:${path}`)
     },
   )
+  await fs.stat("/")
 
   const { client } = connectGuestClient(fs)
   // 1. STAT_AT
@@ -437,6 +438,7 @@ test("preserves strict $PATH order in PROBE and avoids caching negative lazy mis
       // Leave /first/bin/ghost absent to verify non-cacheable fallback behavior.
     },
   )
+  await fs.stat("/")
 
   const { client } = connectGuestClient(fs)
   // Candidate 0 is lazy, candidate 1 already exists -> MUST materialize index 0 and return 0!
@@ -491,6 +493,7 @@ test("matches arbitrary subpaths under prefixes without matching sibling prefixe
     await fs.mkdirp(dir)
     await fs.writeFile(path, `py:${path}`)
   })
+  await fs.stat("/")
 
   const { client } = connectGuestClient(fs)
   const fd = await client.open("/Lib/encodings/utf_8.py", { access: OpenAccess.READ })
@@ -563,6 +566,7 @@ test("concurrent readers deduplicate a single materialize call and cancelling on
     await release2.promise
     await fs.writeFile(path, "both-ok")
   })
+  await fs.stat("/")
   const pA = lane1.client.stat("/shared/both.txt")
   const pB = lane2.client.stat("/shared/both.txt")
   await started2.promise
