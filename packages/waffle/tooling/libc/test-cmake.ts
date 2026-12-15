@@ -180,7 +180,8 @@ await withPackedToolchain(async (directory, flags, signal) => {
       await buildVariant(directory, args, wasiBuildConfiguration(recipe, options), exceptions)
     }
   }
-  const { path: singleSysroot } = await pinnedFixtureSysroot(wasiTarget, signal, true)
+  const { path: singleSysroot } =
+    developmentSysroot(wasiTarget, true) ?? (await pinnedFixtureSysroot(wasiTarget, signal, true))
   await run(
     configure.concat(
       "-B",
