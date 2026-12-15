@@ -22,7 +22,9 @@ export async function gpuSize(root = resolve(import.meta.dir, "..")) {
     measure(resolve(root, "browser/gpu/guest.ts")),
     measure(resolve(root, "browser/display/service-worker.ts")),
   ])
-  const displayService = displayServiceGraph.gzip(displayServiceGraph.flowChunks([]))
+  const displayService = displayServiceGraph.gzip(
+    displayServiceGraph.flowChunks(["browser/display/service.ts"]),
+  )
   return { display, displayService, guest, service }
 }
 

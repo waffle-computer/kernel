@@ -91,8 +91,11 @@ test("a process Worker loads only the allowed kernel modules eagerly", () => {
   for (const path of filesystemWorkerOnly) expect(eager.has(path), named(path)).toBe(false)
 })
 
+// `browser/fs-worker.ts` is a thin dynamic-import bootstrapper so code-split builds never hoist
+// shared symbols into the Worker entry; the kernel module it loads still keeps every kernel
+// module in its static closure.
 test("the filesystem worker itself still loads every filesystem-worker module", async () => {
-  const inputs = await eagerInputs("browser/fs-worker.ts")
+  const inputs = await eagerInputs("vfs/worker/kernel-worker.ts")
   for (const path of filesystemWorkerOnly) expect(inputs.has(path), path).toBe(true)
 })
 

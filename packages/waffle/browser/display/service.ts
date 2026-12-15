@@ -16,9 +16,10 @@ import {
   type DisplayPresentationTarget,
   type DisplayServiceReply,
   type DisplayServiceRequest,
+  type ServiceBootstrap,
   type ServiceSurface,
 } from "./service-protocol.js"
-import { ServiceRun, type ServiceAccess } from "./service-readers.js"
+import { attachServiceAccess, ServiceRun, type ServiceAccess } from "./service-readers.js"
 import { DisplaySurfaces, type CanceledRevision, type DisplaySurfacesOptions } from "./surfaces.js"
 
 const GrantPhase = {
@@ -754,4 +755,24 @@ function flushWorkerPresentation(): Promise<void> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+export interface DisplayServiceWorkerScope {
+  postMessage(message: unknown): void
+  onmessage: ((event: MessageEvent<DisplayServiceRequest | ServiceBootstrap>) => void) | null
+}
+
+/** Installs the display service message loop on a Worker global scope. */
+export function installDisplayServiceWorker(host: DisplayServiceWorkerScope): void {
+  let service: DisplayService | undefined
+  host.onmessage = ({ data }) => {
+    if (data.type === ServiceMessageType.bootstrap) {
+      if (service) throw new Error("Duplicate display service bootstrap")
+      const access = attachServiceAccess(data.readers)
+      service = new DisplayService((message) => host.postMessage(message), { access })
+      return
+    }
+    if (!service) throw new Error("Display service request before bootstrap")
+    service.receive(data)
+  }
 }
