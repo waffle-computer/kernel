@@ -8,7 +8,8 @@ import {
   type RetainedDirRef,
 } from "./engine-helpers.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "./errno.js"
-import { readFromRevision } from "./ofd.js"
+import { readFromRevision, toPathStat } from "./ofd.js"
+import { retryVanishedInode } from "./walk-retry.js"
 import {
   ACCESS_EXEC,
   assertOwnerOrRoot,
@@ -34,6 +35,7 @@ import {
   type MountId,
   type NamespaceVersion,
   type NodeKind,
+  type PathStat,
   type VfsExecutableLease,
   type VfsExecutableProbe,
 } from "./types.js"
@@ -570,4 +572,69 @@ async function revisionHolds(
     if (isVfsErrnoError(err) && err.errno === Errno.ESTALE) return false
     throw err
   }
+}
+
+/** Resolve and stat across mounts (ordinary guest VFS traversal, crosses mounts). */
+export async function statPathOp(
+  bridge: EngineHostOpsBridge,
+  path: BytePath,
+  options: { readonly follow?: boolean; readonly caller?: CallerContext } = {},
+): Promise<PathStat> {
+  const root = bridge.requireRootMount()
+  const caller = options.caller ?? ROOT_CALLER
+  const target = await bridge.resolveExisting(
+    encodeBytePath(path),
+    bridge.unconfinedPolicy(root, caller, options.follow ?? true),
+  )
+  return toPathStat(target.inode, target.entryVersion)
+}
+
+/** Resolve and stat across mounts while reporting whether all visited mounts are cacheable. */
+export async function statPathWithCacheabilityOp(
+  bridge: EngineHostOpsBridge,
+  path: BytePath,
+  options: {
+    readonly follow?: boolean
+    readonly caller?: CallerContext
+    readonly cwd?: RetainedDirRef
+  } = {},
+): Promise<
+  | { readonly kind: "stat"; readonly stat: PathStat; readonly cacheable: boolean }
+  | { readonly kind: "enoent"; readonly cacheable: boolean }
+> {
+  const root = bridge.requireRootMount()
+  const caller = options.caller ?? ROOT_CALLER
+  let cacheable = true
+  const onMountVisit = (kind: FilesystemDriver["kind"]): void => {
+    if (kind !== DriverKind.TMPFS && kind !== DriverKind.DISKFS) cacheable = false
+  }
+  try {
+    const target = await bridge.resolveExisting(encodeBytePath(path), {
+      ...bridge.unconfinedPolicy(root, caller, options.follow ?? true, options.cwd),
+      onMountVisit,
+    })
+    return { kind: "stat", stat: toPathStat(target.inode, target.entryVersion), cacheable }
+  } catch (err) {
+    if (isVfsErrnoError(err) && err.errno === Errno.ENOENT) {
+      return { kind: "enoent", cacheable }
+    }
+    throw err
+  }
+}
+
+/** Read symlink target across mounts (ordinary guest VFS traversal). */
+export async function readlinkPathOp(
+  bridge: EngineHostOpsBridge,
+  path: BytePath,
+  caller: CallerContext = ROOT_CALLER,
+  cwd?: RetainedDirRef,
+): Promise<Uint8Array> {
+  const root = bridge.requireRootMount()
+  return retryVanishedInode(async () => {
+    const target = await bridge.resolveExisting(
+      encodeBytePath(path),
+      bridge.unconfinedPolicy(root, caller, false, cwd),
+    )
+    return bridge.readResolvedLink(target, caller)
+  })
 }

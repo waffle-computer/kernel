@@ -364,6 +364,7 @@ export const KernelRequestType = objectFreeze({
   CLOSE_SOCKET_SCOPE: "closeSocketScope",
   SOCKET_CREDENTIALS: "socketCredentials",
   OPEN_TRANSFER_FILE: "openTransferFile",
+  CREATE_TRANSFER_MEMFD: "createTransferMemfd",
   RETAIN_TRANSFER_FILE: "retainTransferFile",
   CREATE_TRANSFER_PIPE: "createTransferPipe",
   TRANSFER_PIPE: "transferPipe",
@@ -407,12 +408,21 @@ export const KernelRequestType = objectFreeze({
   CLOSE_READ_FILE_HANDLE: "closeReadFileHandle",
   READ_RECTS: "readRects",
   OPEN_READ_RECTS_PORT: "openReadRectsPort",
+  REGISTER_LAZY_PATHS: "registerLazyPaths",
+  MARK_LAZY_PATHS_MATERIALIZED: "markLazyPathsMaterialized",
+  UNREGISTER_LAZY_PATHS: "unregisterLazyPaths",
+  CANCEL_EXECUTABLE_REQUEST: "cancelExecutableRequest",
   DISPOSE: "dispose",
 } as const)
 
 export interface TransferPipe {
   readonly read: string
   readonly write: string
+}
+
+export interface CreateTransferMemfd {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly name?: string
 }
 
 export type TransferPipeIO = { readonly id: string; readonly token: string } & (
@@ -428,6 +438,7 @@ export interface SocketTransferBridge {
   cancelTransferPipe(params: Pick<TransferPipeIO, "id" | "token">): Promise<void>
   socketCredentials(params: ProcessContextRef): Promise<PeerCredentials>
   openTransferFile(params: LocalBind): Promise<string>
+  createTransferMemfd(params: CreateTransferMemfd): Promise<string>
   bindLocalSocket(params: LocalBind): Promise<PosixBoundSocketPath>
   retainTransferFds(params: RetainTransfer): Promise<void>
   releaseTransferFds(params: string): Promise<void>
@@ -466,6 +477,11 @@ export type KernelWorkerRequest =
       readonly type: typeof KernelRequestType.OPEN_TRANSFER_FILE
       readonly id: number
       readonly params: LocalBind
+    }
+  | {
+      readonly type: typeof KernelRequestType.CREATE_TRANSFER_MEMFD
+      readonly id: number
+      readonly params: CreateTransferMemfd
     }
   | {
       readonly type: typeof KernelRequestType.SOCKET_CREDENTIALS
@@ -1011,6 +1027,30 @@ export type KernelWorkerRequest =
       readonly terminals: readonly { readonly id: string }[]
       readonly surfaces: readonly { readonly id: string }[]
     }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.REGISTER_LAZY_PATHS
+      readonly registrationId: number
+      readonly paths: readonly string[]
+      readonly prefixes?: readonly string[]
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED
+      readonly registrationId: number
+      readonly paths?: readonly string[]
+      readonly prefixes?: readonly string[]
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.UNREGISTER_LAZY_PATHS
+      readonly registrationId: number
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.CANCEL_EXECUTABLE_REQUEST
+      readonly requestId: number
+    }
   /**
    * Never joined: ends every wait that only another owner or a change could end, workspace lock
    * waits and parked watch reads, then answers. Disposal sends it first.
@@ -1236,6 +1276,25 @@ interface HostWatchWakeNotification {
   readonly laneId: number
 }
 
+/** Notifications the kernel sends the page for lazy path materialization and cancellation. */
+export const LazyPathEventType = objectFreeze({
+  MATERIALIZE: "lazy-path-materialize",
+  CANCEL: "lazy-path-cancel",
+} as const)
+type LazyPathEventType = (typeof LazyPathEventType)[keyof typeof LazyPathEventType]
+
+interface HostLazyPathMaterializeNotification {
+  readonly type: typeof LazyPathEventType.MATERIALIZE
+  readonly request: number
+  readonly registrationId: number
+  readonly path: string
+}
+
+interface HostLazyPathCancelNotification {
+  readonly type: typeof LazyPathEventType.CANCEL
+  readonly request: number
+}
+
 /** Unsolicited kernel-to-page messages. */
 export type KernelWorkerNotification =
   | {
@@ -1270,6 +1329,8 @@ export type KernelWorkerNotification =
   | HostSignalfdSetMaskNotification
   | HostSignalfdDeleteMaskNotification
   | HostWatchWakeNotification
+  | HostLazyPathMaterializeNotification
+  | HostLazyPathCancelNotification
 
 /** A notification about the pipe rings the kernel holds. */
 export type PipeRingEvent = Extract<KernelWorkerNotification, { readonly type: PipeRingEventType }>
@@ -1321,6 +1382,14 @@ export function isSignalfdEvent(data: KernelWorkerNotification): data is Signalf
   return SIGNALFD_EVENT_TYPES.has(data.type)
 }
 
+/** A notification for lazy path materialization or per-waiter cancellation. */
+export type LazyPathEvent = Extract<KernelWorkerNotification, { readonly type: LazyPathEventType }>
+
+const LAZY_PATH_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(LazyPathEventType))
+
+export function isLazyPathEvent(data: KernelWorkerNotification): data is LazyPathEvent {
+  return LAZY_PATH_EVENT_TYPES.has(data.type)
+}
 /** Posts one notification to the page, moving `transfer` with it. */
 export type KernelEventSink = (msg: KernelWorkerNotification, transfer?: Transferable[]) => void
 

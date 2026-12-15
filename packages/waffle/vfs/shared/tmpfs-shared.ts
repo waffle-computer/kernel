@@ -13,6 +13,8 @@ import { NodeKinds } from "../../core/node-kinds.js"
 import { readSparsePages, type CowPage, type TmpfsBudget } from "../tmpfs-budget.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
+const EXEC_MODE_BITS = 0o111
+const SEAL_EXEC_WX_SEALS = FileSeal.SHRINK | FileSeal.GROW | FileSeal.WRITE | FileSeal.FUTURE_WRITE
 
 /** Active shared-memory mapping authoritative for `[0, length)` of a tmpfs regular file. */
 export interface TmpfsActiveMapping {
@@ -29,6 +31,7 @@ export interface TmpfsActiveMapping {
 }
 
 export interface TmpfsSharedNode {
+  mode: number
   size: bigint
   readonly sealable: boolean
   fileSeals: number
@@ -49,13 +52,26 @@ export function applyNodeSeals(node: TmpfsSharedNode, seals: number): void {
   if ((node.fileSeals & FileSeal.SEAL) !== 0) {
     throw new VfsErrnoError(Errno.EPERM, "File seals are locked by F_SEAL_SEAL")
   }
-  if ((seals & FileSeal.WRITE) !== 0 && node.activeMapping !== undefined) {
+  let effectiveSeals = seals
+  if ((effectiveSeals & FileSeal.EXEC) !== 0 && (node.mode & EXEC_MODE_BITS) !== 0) {
+    effectiveSeals |= SEAL_EXEC_WX_SEALS
+  }
+  if ((effectiveSeals & FileSeal.WRITE) !== 0 && node.activeMapping !== undefined) {
     throw new VfsErrnoError(
       Errno.EBUSY,
       "Cannot apply F_SEAL_WRITE while a writable shared mapping is active",
     )
   }
-  node.fileSeals |= seals
+  node.fileSeals |= effectiveSeals
+}
+
+export function assertChmodAllowedBySeals(
+  node: Pick<TmpfsSharedNode, "mode" | "fileSeals">,
+  nextMode: number,
+): void {
+  if ((node.fileSeals & FileSeal.EXEC) !== 0 && ((nextMode ^ node.mode) & EXEC_MODE_BITS) !== 0) {
+    throw new VfsErrnoError(Errno.EPERM, "File execute bits are sealed by F_SEAL_EXEC")
+  }
 }
 
 export function assertWriteAllowedBySeals(node: TmpfsSharedNode): void {
@@ -314,6 +330,7 @@ export function releaseTmpfsNodeStorage(
   node: {
     readonly pages: Map<number, CowPage>
     readonly symlinkTarget: Uint8Array | undefined
+    readonly memfdName: Uint8Array | undefined
     readonly entries: Map<string, { readonly name: Uint8Array }>
     readonly sortedEntries: unknown[]
   },
@@ -325,11 +342,12 @@ export function releaseTmpfsNodeStorage(
   for (const cow of node.pages.values()) releaseCowPage(cow)
   node.pages.clear()
   const linkBytes = node.symlinkTarget ? node.symlinkTarget.byteLength : 0
+  const memfdNameBytes = node.memfdName ? node.memfdName.byteLength : 0
   let entryBytes = 0
   for (const entry of node.entries.values()) entryBytes += entryOverhead + entry.name.byteLength
   node.entries.clear()
   node.sortedEntries.length = 0
-  budget.release(inodeOverhead + linkBytes + entryBytes)
+  budget.release(inodeOverhead + linkBytes + memfdNameBytes + entryBytes)
 }
 
 export function createFreshTmpInodeFields(params: {
@@ -343,6 +361,7 @@ export function createFreshTmpInodeFields(params: {
   readonly now: bigint
   readonly sealable: boolean
   readonly fileSeals: number
+  readonly memfdName: Uint8Array | undefined
 }) {
   return {
     ino: params.ino,
@@ -363,6 +382,7 @@ export function createFreshTmpInodeFields(params: {
     treeSealed: false,
     sealable: params.sealable,
     fileSeals: params.fileSeals,
+    memfdName: params.memfdName,
     activeMapping: undefined,
     openRefs: 0,
     revisionRefs: 0,

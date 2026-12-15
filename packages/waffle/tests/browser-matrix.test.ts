@@ -35,10 +35,12 @@ const runners = [
   "kernel-relay",
   "attachment-delivery",
   "vfs-silent-exit",
+  "vfs-lazy-paths",
   "interrupt-symbols",
   "interrupt-admitted",
   "process-groups",
   "tty",
+  "memfd-parity",
   "operation-diagnostics",
   "gpu",
 ]
@@ -669,6 +671,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(ttyRunner))).toEqual([
     JSON.stringify([ttyRunner, "chromium", "firefox"]),
     JSON.stringify([ttyRunner, "webkit"]),
+  ])
+  const memfdParityRunner = "tests/memfd-parity-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(memfdParityRunner))).toEqual([
+    JSON.stringify([memfdParityRunner, "chromium", "firefox"]),
+    JSON.stringify([memfdParityRunner, "webkit"]),
   ])
   const deleteRunner = "tests/workspace-delete-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(deleteRunner))).toEqual([

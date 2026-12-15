@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { VfsErrnoError, type ErrnoCode } from "../../vfs/errno.js"
 import { VfsEngine } from "../../vfs/engine.js"
+import { FsContextTable } from "../../vfs/kernel/process-table.js"
 import { TmpfsBudget, TmpfsDriver } from "../../vfs/tmpfs.js"
 import { ROOT_CALLER, type ContextKey } from "../../vfs/types.js"
 import { LaneSupervisor, VfsGuestClient, VfsKernelDispatcher } from "../../vfs/transport/index.js"
@@ -21,6 +22,7 @@ export async function expectVfsErrno(
 export interface SingleProducerVfsHarness {
   readonly engine: VfsEngine
   readonly budget: TmpfsBudget
+  readonly processTable: FsContextTable
   readonly dispatcher: VfsKernelDispatcher
   readonly guest: VfsGuestClient
   readonly contextKey: ContextKey
@@ -40,7 +42,9 @@ export async function createSingleProducerVfsHarness(
   const memory = new WebAssembly.Memory({ initial: 4, maximum: 8, shared: true })
   const guestBytes = new Uint8Array(memory.buffer)
   const supervisor = new LaneSupervisor()
+  const processTable = new FsContextTable(engine)
   const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
+    processTable,
     sharedMappingHost: {
       requestProducerMemory: async () => ({ memory, attachSeq: 1 }),
       notifyProducerMemoryDetached: () => {},
@@ -51,6 +55,7 @@ export async function createSingleProducerVfsHarness(
   const ch = new MessageChannel()
   const contextKey = 1 as ContextKey
   const caller = { ...ROOT_CALLER, contextKey }
+  processTable.createProcess({ contextKey, task: { taskPid: contextKey }, caller })
   dispatcher.attachLane(lane.view, ch.port1, { caller })
   const guest = new VfsGuestClient({
     laneId: lane.view.laneId,
@@ -66,5 +71,5 @@ export async function createSingleProducerVfsHarness(
     ch.port1.close()
     ch.port2.close()
   }
-  return { engine, budget, dispatcher, guest, contextKey, memory, guestBytes, close }
+  return { engine, budget, processTable, dispatcher, guest, contextKey, memory, guestBytes, close }
 }

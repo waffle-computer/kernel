@@ -471,15 +471,33 @@ export class WorkerProcessClient {
           return atomicsLoad(cells, EXEC_ACCESS_CELL.RESULT)
         }
         detach()
+        if (previous === ExecAccessState.PENDING) this.notifyExecAccessCancel()
         return undefined
       },
+    }
+  }
+  private notifyExecAccessCancel(): void {
+    try {
+      this.options.postMessage({
+        type: WORKER_PROCESS_MESSAGE,
+        operation: ProcOperation.EXEC_ACCESS_CANCEL,
+        transport: this.options.transport,
+      })
+    } catch {
+      // Best-effort cancellation notice; broker teardown revokes remaining queries.
     }
   }
   private retireExecAccess(): void {
     const cells = this.execAccessCells
     if (!cells) return
-    atomicsStore(cells, EXEC_ACCESS_CELL.STATE, ExecAccessState.CANCELLED)
+    const previous = atomicsCompareExchange(
+      cells,
+      EXEC_ACCESS_CELL.STATE,
+      ExecAccessState.PENDING,
+      ExecAccessState.CANCELLED,
+    )
     this.execAccessCells = undefined
+    if (previous === ExecAccessState.PENDING) this.notifyExecAccessCancel()
   }
   /** Blocking spawn through the process owner, for a caller that may wait on its process wake. */
   spawn(parentPid: number, request: SpawnRequest): number {

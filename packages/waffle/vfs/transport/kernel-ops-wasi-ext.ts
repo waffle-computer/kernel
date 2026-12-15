@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import { RIGHT_FD_WRITE } from "../../core/rights.js"
 import {
   CanonicalOfd,
   FD_RIGHT_READ,
@@ -475,17 +476,28 @@ async function handleMemfdCreate(
   if ((req.flags & ~MEMFD_KNOWN_FLAGS) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Unknown memfd_create flag")
   }
+  if ((req.flags & MemfdFlag.EXEC) !== 0 && (req.flags & MemfdFlag.NOEXEC_SEAL) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "MFD_EXEC and MFD_NOEXEC_SEAL are mutually exclusive")
+  }
   if (req.payload.byteLength > MEMFD_NAME_MAX) {
     throw new VfsErrnoError(Errno.EINVAL, "memfd_create name exceeds 249 bytes")
+  }
+  const nameBytes = new Uint8Array(req.payload)
+  if (nameBytes.includes(0)) {
+    throw new VfsErrnoError(Errno.EINVAL, "memfd_create name contains NUL byte")
+  }
+  if ((req.flags & MemfdFlag.HUGETLB) !== 0) {
+    throw new VfsErrnoError(Errno.ENOSYS, "MFD_HUGETLB is not supported")
   }
   const proc = host.processTable.requireProcess(contextKey)
   const cloexec = (req.flags & MemfdFlag.CLOEXEC) !== 0
   const allowSealing = (req.flags & MemfdFlag.ALLOW_SEALING) !== 0
+  const noexecSeal = (req.flags & MemfdFlag.NOEXEC_SEAL) !== 0
   const slot = proc.fds.reserveSlot(0)
   let openedOfd: CanonicalOfd | undefined
   let committed = false
   try {
-    const file = host.engine.createMemfd(req.caller, allowSealing)
+    const file = host.engine.createMemfd(req.caller, allowSealing, nameBytes, noexecSeal)
     openedOfd = new CanonicalOfd(
       { kind: OfdResourceKind.VFS, file },
       { label: `memfd:${file.inode}` },
@@ -542,7 +554,7 @@ function handleFdAddSeals(
   if ((seals & ~FILE_SEAL_ALL) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Unknown file seal bit")
   }
-  if ((entry.rights & FD_RIGHT_WRITE) === 0n) {
+  if ((entry.rights & FD_RIGHT_WRITE) === 0n || (entry.grant.base & RIGHT_FD_WRITE) === 0n) {
     throw new VfsErrnoError(Errno.EPERM, "F_ADD_SEALS requires a writable descriptor")
   }
   host.engine.addFileSeals(entry.ofd.resource.file, seals)

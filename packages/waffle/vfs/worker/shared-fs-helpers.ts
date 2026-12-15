@@ -500,19 +500,33 @@ export async function resolvePathOnHost(
   }
 }
 
-export async function acquireExecutableLeaseOnHost(
+async function runAbortableExecutableHostOp<T>(
+  readyPromise: Promise<void>,
+  signal: AbortSignal | undefined,
+  run: () => Promise<T | undefined>,
+): Promise<T | undefined> {
+  if (signal?.aborted) return undefined
+  await readyPromise
+  if (signal?.aborted) return undefined
+  try {
+    return await run()
+  } catch (err) {
+    if (signal?.aborted && isVfsErrnoError(err) && err.errno === Errno.ECANCELED) return undefined
+    if (isVfsErrnoError(err)) throw new FilesystemError(fsErrno(err), err.message)
+    throw err
+  }
+}
+
+export function acquireExecutableLeaseOnHost(
   host: VfsWorkerHostClient,
   readyPromise: Promise<void>,
   path: string,
   cwd?: ExecutableCwdContext,
+  signal?: AbortSignal,
 ): Promise<HostAcquiredExecutableLease | undefined> {
-  await readyPromise
-  try {
-    return await host.acquireExecutableLease(path, cwd)
-  } catch (err) {
-    if (isVfsErrnoError(err)) throw new FilesystemError(fsErrno(err), err.message)
-    throw err
-  }
+  return runAbortableExecutableHostOp(readyPromise, signal, () =>
+    host.acquireExecutableLease(path, cwd, signal),
+  )
 }
 
 export async function readExecutableLeaseOnHost(
@@ -544,19 +558,16 @@ export async function releaseExecutableLeaseOnHost(
   }
 }
 
-export async function probeExecutableOnHost(
+export function probeExecutableOnHost(
   host: VfsWorkerHostClient,
   readyPromise: Promise<void>,
   path: string,
   cwd?: ExecutableCwdContext,
+  signal?: AbortSignal,
 ): Promise<HostExecutableProbe | undefined> {
-  await readyPromise
-  try {
-    return await host.probeExecutable(path, cwd)
-  } catch (err) {
-    if (isVfsErrnoError(err)) throw new FilesystemError(fsErrno(err), err.message)
-    throw err
-  }
+  return runAbortableExecutableHostOp(readyPromise, signal, () =>
+    host.probeExecutable(path, cwd, signal),
+  )
 }
 
 export async function statFileIdentityOnHost(

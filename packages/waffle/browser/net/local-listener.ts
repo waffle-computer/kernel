@@ -96,6 +96,8 @@ export interface RuntimeLocalListener {
   readonly port: MessagePort
   /** Open one regular file read-only for this service, relative to a host lease. */
   openFile(directory: number, name: string): Promise<string>
+  /** Create an immutable, sealed, read-only memfd transfer handle for this service. */
+  createMemfd(bytes: Uint8Array, options?: { readonly name?: string }): Promise<string>
   /** Duplicate a received regular file for readRects, independent of release(). */
   retainReadFileHandle(handle: string): Promise<number>
   closeReadFileHandle(file: number): Promise<void>
@@ -207,6 +209,21 @@ class LocalService {
           name,
           credentials: this.listener.localCredentials!,
         }),
+      (id) => this.handles.add(id),
+    )
+  }
+
+  async createMemfd(bytes: Uint8Array, options?: { readonly name?: string }) {
+    if (!(bytes instanceof Uint8Array)) throw new FilesystemError(EINVAL)
+    const name = options?.name
+    if (name !== undefined && typeof name !== "string") throw new FilesystemError(EINVAL)
+    const copy = new Uint8Array(bytes)
+    return this.acquire(
+      1,
+      () =>
+        this.services.fs.createTransferMemfd(
+          name === undefined ? { bytes: copy } : { bytes: copy, name },
+        ),
       (id) => this.handles.add(id),
     )
   }
@@ -598,6 +615,8 @@ export async function bindLocal(
       retainReadFileHandle: service.retainReadFileHandle.bind(service),
       closeReadFileHandle: service.closeReadFileHandle.bind(service),
       openFile: (directory: number, name: string) => service.openFile(directory, name),
+      createMemfd: (bytes: Uint8Array, options?: { readonly name?: string }) =>
+        service.createMemfd(bytes, options),
       close: () => (closing ??= close()),
     })
   } catch (error) {

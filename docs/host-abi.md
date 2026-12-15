@@ -2764,21 +2764,36 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
 
 - `runtime_fs.memfd_create(name_ptr, name_len, flags, out_fd_ptr) -> errno` creates an anonymous,
   unlinked tmpfs file charged to the filesystem's tmpfs budget and installs a fresh writable
-  descriptor in the caller's table. `flags` accepts `MFD_CLOEXEC` (`0x0001`) and
-  `MFD_ALLOW_SEALING` (`0x0002`); unknown bits or `name_len > 249` return `EINVAL`, and spans
-  outside guest memory return `EFAULT`. Without `MFD_ALLOW_SEALING`, the file starts with
-  `F_SEAL_SEAL` set.
+  descriptor in the caller's table. `flags` accepts `MFD_CLOEXEC` (`0x0001`),
+  `MFD_ALLOW_SEALING` (`0x0002`), `MFD_HUGETLB` (`0x0004`, returns `ENOSYS`),
+  `MFD_NOEXEC_SEAL` (`0x0008`), and `MFD_EXEC` (`0x0010`). Unknown bits, combining `MFD_EXEC`
+  with `MFD_NOEXEC_SEAL`, `name_len > 249`, or an embedded NUL byte in `name` return `EINVAL`;
+  spans outside guest memory return `EFAULT`. The inode stores the raw non-NUL name bytes
+  (including empty names, non-UTF-8 bytes, and leading UTF-8 BOMs), and `/proc/<pid>/fd/N`
+  renders `"/memfd:<name> (deleted)"` across `dup`, reopen via `/proc/self/fd/N`, and
+  `SCM_RIGHTS` transfers. With `MFD_NOEXEC_SEAL`, the file starts with mode `0666` and
+  `F_SEAL_EXEC` set (with `F_SEAL_SEAL` clear so further seals may be added). Otherwise it starts
+  with mode `0777` and either no seals (`MFD_ALLOW_SEALING`) or `F_SEAL_SEAL`.
 - `runtime_fs.fd_get_seals(fd, out_seals_ptr) -> errno` writes the file's `F_SEAL_*` bitmask as a
   little-endian u32, or returns `EINVAL` for non-sealable files and `EFAULT` for invalid spans.
 - `runtime_fs.fd_add_seals(fd, seals) -> errno` adds `F_SEAL_SEAL` (`1`), `F_SEAL_SHRINK` (`2`),
-  `F_SEAL_GROW` (`4`), `F_SEAL_WRITE` (`8`) or `F_SEAL_FUTURE_WRITE` (`16`). It returns `EINVAL`
-  for non-sealable files or unknown bits, `EPERM` when the descriptor is not writable or
-  `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` while a writable
-  `MAP_SHARED` mapping is active. `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks
-  writes and truncates that increase file size, `F_SEAL_WRITE` blocks writes, truncates and new
-  writable `MAP_SHARED` mappings, and `F_SEAL_FUTURE_WRITE` blocks writes, truncates and new
-  writable `MAP_SHARED` mappings while allowing already-active writable mappings to keep writing
-  until detached.
+  `F_SEAL_GROW` (`4`), `F_SEAL_WRITE` (`8`), `F_SEAL_FUTURE_WRITE` (`16`) or `F_SEAL_EXEC` (`32`).
+  It returns `EINVAL` for non-sealable files or unknown bits, `EPERM` when the descriptor is not
+  writable or `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` (explicitly or
+  via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active.
+  `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks writes and truncates that
+  increase file size, `F_SEAL_WRITE` blocks writes, truncates and new writable `MAP_SHARED`
+  mappings, `F_SEAL_FUTURE_WRITE` blocks writes, truncates and new writable `MAP_SHARED` mappings
+  while allowing already-active writable mappings to keep writing until detached, and
+  `F_SEAL_EXEC` blocks `chmod`/`fchmod` changes to any `0111` execute mode bit (`EPERM`) while
+  implicitly adding `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE` when
+  applied to an inode that still has any `0111` bit set.
+- `RuntimeLocalListener.createMemfd(bytes, options?)` creates an immutable, read-only transfer
+  handle backed by an anonymous memfd (named `options.name` or `"host"`), populates `bytes`,
+  applies `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL`, reopens the inode
+  read-only at offset `0`, and closes the writable construction handle. The returned handle can
+  be transferred over `SCM_RIGHTS` like `openFile` and is released on `release(handle)` or
+  `listener.close()`.
 - `runtime_fs.mmap_shared_attach(fd, addr, length, offset, out_id_ptr) -> errno` attaches a single
   active writable `MAP_SHARED` extent inside a shared-memory guest's linear memory (`env.memory`)
   to a regular tmpfs or memfd inode. `fd` must carry both read and write rights

@@ -8,5 +8,6 @@ export const ProcOperation = objectFreeze({
   REAP_JOB: "reap-job",
   REAP_PROCESS: "reap-process",
   EXEC_ACCESS: "exec-access",
+  EXEC_ACCESS_CANCEL: "exec-access-cancel",
   FORK_EXEC_RESOLVE: "fork-exec-resolve",
 })

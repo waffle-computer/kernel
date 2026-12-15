@@ -1,10 +1,13 @@
 import { SlotKind } from "../../core/slot-kind.js"
 import {
+  accessAtViaClient,
   fdAddSealsViaClient,
   fdGetSealsViaClient,
   memfdCreateViaClient,
   mmapSharedAttachViaClient,
   mmapSharedDetachViaClient,
+  openRelativeViaClient,
+  probeViaClient,
   statAtCachedViaClient,
 } from "./adapter-shared.js"
 import {
@@ -59,7 +62,6 @@ import {
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
   ProbeFlagBit,
-  ProbeStatus,
   RenameFlagBit,
   StatFlagBit,
   VfsOpcode,
@@ -84,7 +86,6 @@ import {
   createVfsLockAdapter,
   createVfsWatchAdapter,
   encodeIntentOpenFlags,
-  encodeRelativeOpenFlags,
   isLaneCloseError,
   resolveTargetLocation,
   joinRel,
@@ -102,12 +103,7 @@ import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js
 import { evictQueued, parentQueued, restoreMap, type ForkFrame } from "./fork-frames.js"
 import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
-import {
-  encodeProbePayload,
-  pathStatToFileStat,
-  posixToWasiErrno,
-  vfsEntriesToWasi,
-} from "./errno-map.js"
+import { pathStatToFileStat, posixToWasiErrno, vfsEntriesToWasi } from "./errno-map.js"
 import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-records.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -160,6 +156,8 @@ export class VfsWasiFileSystem implements FileSystem {
   private readonly directories: DirectoryReader
   /** Where this lane publishes its description cells (`publishCells`). */
   private cellPublisher: CellPublisher | undefined
+  /** Active guest wait control for path lookups/opens that may park on lazy materialization. */
+  private pathWaitControl: LockWaitControl | undefined
 
   constructor(
     readonly client: VfsGuestClient,
@@ -246,6 +244,11 @@ export class VfsWasiFileSystem implements FileSystem {
    */
   publishCells(publish: CellPublisher): void {
     this.cellPublisher = publish
+  }
+
+  /** Observe guest signal/job-stop hooks while path lookups/opens may park in the kernel. */
+  supervisePathWaits(control: LockWaitControl | undefined): void {
+    this.pathWaitControl = control
   }
 
   chdir(path: string): number {
@@ -771,32 +774,18 @@ export class VfsWasiFileSystem implements FileSystem {
     if (paths.length === 0) return -1
     if (paths.length > PROBE_PATH_LIMIT) throw new FilesystemError(28, "Too many probe paths")
     if (!canonical(...paths)) throw new FilesystemError(28, "Noncanonical pathname")
-    const epoch = this.lookups.sync()
-    const scope = this.incarnations.get(dirFd)
-    const wantedStatus = kind === NodeKinds.DIRECTORY ? ProbeStatus.DIRECTORY : ProbeStatus.FILE
-    if (epoch !== NAMESPACE_EPOCH_DISABLED) {
-      const cachedHit = this.lookups.probeHit(scope, paths, wantedStatus, rooted)
-      if (cachedHit !== undefined) return cachedHit
-    }
-    // The kernel reports a missing path naming a served synthetic /etc file as a file.
-    const flags =
-      (rooted ? ProbeFlagBit.ROOTED : 0) |
-      (allowAbsolute ? ProbeFlagBit.ALLOW_ABSOLUTE : 0) |
-      (kind === NodeKinds.DIRECTORY ? ProbeFlagBit.DIRECTORY : 0) |
-      (this.machineId !== undefined ? ProbeFlagBit.HAS_MACHINE_ID : 0)
-    const reply = this.client.invokeSync(
-      VfsOpcode.PROBE,
-      flags,
-      BigInt(dirFd),
-      0n,
-      0n,
-      encodeProbePayload(paths),
+    return probeViaClient(
+      this.client,
+      this.lookups,
+      this.incarnations.get(dirFd),
+      dirFd,
+      paths,
+      kind,
+      rooted,
+      allowAbsolute,
+      this.machineId !== undefined,
+      this.pathWaitControl,
     )
-    if (reply.errno !== 0) return -1
-    if (this.lookups.cacheable(reply)) {
-      this.lookups.storeProbes(scope, paths, reply.payload, reply.replyEpoch, rooted)
-    }
-    return Number(reply.res)
   }
 
   symlink(path: ResolvedPath, target: string): number {
@@ -832,7 +821,9 @@ export class VfsWasiFileSystem implements FileSystem {
     )
     if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
     const target = decodePathBytes(reply.payload)
-    this.lookups.keep(this.lookups.readlink, scope, cacheKey, target, epoch)
+    if (this.lookups.cacheable(reply)) {
+      this.lookups.keep(this.lookups.readlink, scope, cacheKey, target, reply.replyEpoch)
+    }
     return target
   }
 
@@ -911,9 +902,7 @@ export class VfsWasiFileSystem implements FileSystem {
     if (!Number.isInteger(amode) || (amode & ~7) !== 0) return { errno: 28 }
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return { errno: 8 }
-    const result = this.client.accessAtSync(dirFd, encodePathBytes(path), amode, follow, rooted)
-    if (result.errno !== 0) return { errno: posixToWasiErrno(result.errno) }
-    return { errno: 0, isDirectory: result.isDirectory }
+    return accessAtViaClient(this.client, dirFd, path, amode, follow, rooted, this.pathWaitControl)
   }
 
   setMode(handle: FileHandle, mode: number): number {
@@ -1264,14 +1253,21 @@ export class VfsWasiFileSystem implements FileSystem {
       (intent?.follow === false ? OpenFlagBit.NOFOLLOW : 0) |
       (loc.rooted ? OpenFlagBit.ROOTED : 0)
     const grant = this.grantWire(intent?.grant)
-    const reply = this.client.invokeSync(
-      VfsOpcode.OPENAT,
-      flags | grantOpenFlag(grant),
-      BigInt(loc.dirFd),
-      BigInt((mode ?? PREVIEW1_FILE_MODE) & 0o7777),
-      0n,
-      grantOpenPayload(grant, encodePathBytes(loc.relPath)),
-    )
+    let reply
+    try {
+      reply = this.client.invokeSync(
+        VfsOpcode.OPENAT,
+        flags | grantOpenFlag(grant),
+        BigInt(loc.dirFd),
+        BigInt((mode ?? PREVIEW1_FILE_MODE) & 0o7777),
+        0n,
+        grantOpenPayload(grant, encodePathBytes(loc.relPath)),
+        this.pathWaitControl,
+      )
+    } catch (err) {
+      if (err instanceof VfsErrnoError) return { error: posixToWasiErrno(err.errno) }
+      throw err
+    }
     if (reply.errno !== 0) return { error: posixToWasiErrno(reply.errno) }
     const fd = Number(reply.res)
     const description = grant === undefined ? undefined : decodeSlotReply(fd, reply)
@@ -1564,22 +1560,14 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   private openRelativeFd(dirFd: number, relPath: string, options: RelativeOpenOptions): OpenedFd {
-    const grant = this.grantWire(options.grant)
-    const flags = encodeRelativeOpenFlags(options, this.client.inGrantScope)
-    const reply = this.client.invokeSync(
-      VfsOpcode.OPENAT,
-      flags | grantOpenFlag(grant),
-      BigInt(dirFd),
-      BigInt(0o600),
-      0n,
-      grantOpenPayload(grant, encodePathBytes(relPath)),
-      options.control,
+    return openRelativeViaClient(
+      this.client,
+      dirFd,
+      relPath,
+      options,
+      this.grantWire(options.grant),
+      this.pathWaitControl,
     )
-    if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
-    const fd = Number(reply.res)
-    // A runtime-band slot has no slot-table cell: its reply is where its incarnation comes from.
-    if (grant === undefined && (flags & OpenFlagBit.RUNTIME) === 0) return { fd }
-    return { fd, description: decodeSlotReply(fd, reply) }
   }
 
   /**
@@ -1704,6 +1692,7 @@ export class VfsWasiFileSystem implements FileSystem {
       path,
       follow,
       rooted,
+      this.pathWaitControl,
     )
   }
 }

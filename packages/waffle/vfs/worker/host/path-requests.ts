@@ -35,6 +35,7 @@ export function appendPage<T>(entries: T[], page: readonly T[]): void {
 /** Page requests for files, socket paths and descriptor installation over one host transport. */
 export abstract class HostPathRequests {
   protected abstract call(body: Body): Promise<unknown>
+  protected abstract callAbortable(body: Body, signal?: AbortSignal): Promise<unknown>
   protected abstract callPaged<T>(body: Body, append: (result: T, page: T) => void): Promise<T>
   stat(path: string, follow = true): Promise<PathStat> {
     return this.call({ type: KernelRequestType.STAT, path, follow }) as Promise<PathStat>
@@ -136,15 +137,26 @@ export abstract class HostPathRequests {
     >
   }
 
+  private callExecutablePath<T>(
+    type:
+      | typeof KernelRequestType.ACQUIRE_EXECUTABLE_LEASE
+      | typeof KernelRequestType.PROBE_EXECUTABLE,
+    path: string,
+    cwd: ExecutableCwdContext | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<T | undefined> {
+    return this.callAbortable(
+      { type, path, ...(cwd !== undefined ? { cwd } : {}) },
+      signal,
+    ) as Promise<T | undefined>
+  }
+
   acquireExecutableLease(
     path: string,
     cwd?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ): Promise<HostAcquiredExecutableLease | undefined> {
-    return this.call({
-      type: KernelRequestType.ACQUIRE_EXECUTABLE_LEASE,
-      path,
-      ...(cwd !== undefined ? { cwd } : {}),
-    }) as Promise<HostAcquiredExecutableLease | undefined>
+    return this.callExecutablePath(KernelRequestType.ACQUIRE_EXECUTABLE_LEASE, path, cwd, signal)
   }
 
   readExecutableLease(leaseId: number, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
@@ -165,12 +177,9 @@ export abstract class HostPathRequests {
   probeExecutable(
     path: string,
     cwd?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ): Promise<HostExecutableProbe | undefined> {
-    return this.call({
-      type: KernelRequestType.PROBE_EXECUTABLE,
-      path,
-      ...(cwd !== undefined ? { cwd } : {}),
-    }) as Promise<HostExecutableProbe | undefined>
+    return this.callExecutablePath(KernelRequestType.PROBE_EXECUTABLE, path, cwd, signal)
   }
 
   statFileIdentity(path: string): Promise<HostFileIdentityRevision | undefined> {

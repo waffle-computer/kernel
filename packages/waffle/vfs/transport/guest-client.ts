@@ -480,6 +480,7 @@ export class VfsGuestClient {
     amode: number,
     follow = true,
     rooted = false,
+    control?: SyncWaitControl,
   ): { readonly errno: number; readonly isDirectory: boolean } {
     const flags = (follow ? StatFlagBit.FOLLOW : 0) | (rooted ? StatFlagBit.ROOTED : 0)
     const reply = this.runSimpleSync(
@@ -489,6 +490,7 @@ export class VfsGuestClient {
       BigInt(amode),
       0n,
       encodeBytePath(path),
+      control,
     )
     return { errno: reply.errno, isDirectory: reply.errno === 0 && reply.res === 1n }
   }

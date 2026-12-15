@@ -1020,6 +1020,7 @@ test("provisional SCM_RIGHTS transfers and per-call borrows are excluded until c
     } as never,
     {} as never,
     {} as never,
+    {} as never,
   )
 
   const contextRef = { contextKey: PARENT, contextIncarnation: source.incarnation }

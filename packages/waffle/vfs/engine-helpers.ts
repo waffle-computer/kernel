@@ -1050,9 +1050,11 @@ export function buildMemfdOfdState(
   mount: MountNode,
   caller: CallerContext,
   allowSealing: boolean,
+  name?: Uint8Array,
+  noexecSeal = false,
 ): SharedOfdState {
   const driver = mount.driver as TmpfsDriver
-  const inode = driver.createAnonymousFile(caller, allowSealing)
+  const inode = driver.createAnonymousFile(caller, allowSealing, name, noexecSeal)
   mount.refCount++
   driver.retainOpen(inode.ino)
   return buildSharedOfdState(ofdId, mount, inode, { access: OpenAccess.READWRITE }, undefined)

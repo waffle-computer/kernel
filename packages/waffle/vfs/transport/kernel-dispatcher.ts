@@ -106,6 +106,7 @@ import { OfdResourceKind } from "../kernel/ofd.js"
 import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover } from "./release-handover.js"
 import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
+import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 
 export interface KernelDispatcherOptions {
   readonly maxFusedReadBytes?: number
@@ -133,6 +134,8 @@ export interface KernelDispatcherOptions {
   readonly timerfdClock?: TimerfdClockHooks
   /** Bridge committing `signalfd` mask updates and deletions in `ProcessOwner`. */
   readonly signalfdBridge?: SignalfdOwnerBridge
+  /** Consumer-agnostic lazy path/prefix materializer registry. */
+  readonly lazyPaths?: LazyPathLookup
 }
 
 export interface AttachLaneOptions {
@@ -197,6 +200,7 @@ export class VfsKernelDispatcher {
   private readonly eventWaits: VfsEventNotifyManager
   private readonly eventOpsHost: EventOpsHost
   private readonly fdOpsHost: FdOpsHost
+  private readonly lazyPaths: LazyPathLookup | undefined
   private closed = false
   private terminated: Promise<void> | undefined
   private admissionSealed = false
@@ -214,6 +218,7 @@ export class VfsKernelDispatcher {
       (laneId) => this.attached.get(laneId),
       this.onWatchWake,
     )
+    this.lazyPaths = options.lazyPaths
     this.doorbellWait =
       options.doorbellWait ??
       nativeLaneWordWait(
@@ -1063,12 +1068,13 @@ export class VfsKernelDispatcher {
           state.descriptors,
           this.relayEndpoints,
           this.sharedMappings,
+          this.lazyPaths,
         )
         const handled =
           (await dispatchEventOp(this.eventOpsHost, state, req)) ||
           (await dispatchPhase2Op(host, state.activeContextKey, req, signal)) ||
           (await dispatchPhase3Op(host, state.activeContextKey, req, signal)) ||
-          (await dispatchWasiOp(host, state.activeContextKey, req)) ||
+          (await dispatchWasiOp(host, state.activeContextKey, req, signal)) ||
           (await dispatchWasiExtOp(
             host,
             this.wasiExt,
