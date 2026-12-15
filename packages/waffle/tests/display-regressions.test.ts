@@ -9,10 +9,15 @@ import {
   GPU_ERRNO,
   GPU_TERMINAL,
   OpenControl,
+  OpenStatus,
   RING_WAKE_CELL,
 } from "../browser/display/protocol.js"
-import type { DisplayServiceReply } from "../browser/display/service-protocol.js"
+import {
+  ServiceMessageType,
+  type DisplayServiceReply,
+} from "../browser/display/service-protocol.js"
 import { DisplayService, type DisplayGpuModule } from "../browser/display/service.js"
+import { createGpuService } from "../browser/gpu/service.js"
 import { DisplaySurfaces } from "../browser/display/surfaces.js"
 import { deferred, graphicsOpen } from "./fixtures/gpu/core-fixture.js"
 import { serviceAccess } from "./fixtures/gpu/service-access.js"
@@ -563,4 +568,90 @@ test("P1-2: mid-batch install failure in 3-surface latch closes remaining bitmap
   expect(glMock.bitmaps[1]?.closed).toBe(true)
   expect(glMock.bitmaps[2]?.closed).toBe(true)
   expect(bridge.service()!.snapshot()).toMatchObject({ stagedRevisions: 0, stagedPixelBytes: 0 })
+})
+
+test("primary GPU open still reports gpuOpened before closed when the guest closes immediately after admission", async () => {
+  const wrapWithImmediateGuestClose = (): DisplayGpuModule => ({
+    createGpuService(send, options) {
+      const inner = createGpuService(send, options)
+      return {
+        ...inner,
+        admitOpen(grantId, open, surfaceIds) {
+          const admitted = inner.admitOpen(grantId, open, surfaceIds)
+          const control = new Int32Array(open.control)
+          if (Atomics.load(control, OpenControl.status) === OpenStatus.open) {
+            Atomics.store(control, OpenControl.status, GPU_ERRNO.terminal)
+          }
+          return admitted
+        },
+        closeConnection: (grantId, id) => inner.closeConnection(grantId, id),
+        revokeGrant: (grantId) => inner.revokeGrant(grantId),
+        binding: (request, reply) => inner.binding(request, reply),
+        invalidateSurface: (surfaceId) => inner.invalidateSurface(surfaceId),
+        isGrantActive: (grantId) => inner.isGrantActive(grantId),
+        markGrantRetained: (grantId) => inner.markGrantRetained(grantId),
+        snapshot: () => inner.snapshot(),
+        dispose: () => inner.dispose(),
+      }
+    },
+  })
+
+  // Direct path (#forwardGpuOpen) when GPU backend is already loaded.
+  const directReplies: DisplayServiceReply[] = []
+  const direct = new DisplayService((reply) => directReplies.push(reply), {
+    access: serviceAccess(),
+    root: {},
+    gpu: wrapWithImmediateGuestClose(),
+  })
+  cleanups.push(() => direct.dispose())
+  direct.receive({
+    type: ServiceMessageType.open,
+    grant: 1,
+    open: graphicsOpen(1),
+    surfaces: [],
+    primary: true,
+  })
+  expect(directReplies).toEqual([
+    { type: ServiceMessageType.gpuOpened, grant: 1, id: 1 },
+    { type: ServiceMessageType.closed, grant: 1, id: 1 },
+  ])
+
+  // Queued lazy-load path (#replayQueuedGpu).
+  const lazyReplies: DisplayServiceReply[] = []
+  const gpuLoad = deferred<DisplayGpuModule>()
+  const lazy = new DisplayService((reply) => lazyReplies.push(reply), {
+    access: serviceAccess(),
+    root: {},
+    loadGpu: () => gpuLoad.promise,
+  })
+  cleanups.push(() => lazy.dispose())
+  lazy.receive({
+    type: ServiceMessageType.open,
+    grant: 2,
+    open: graphicsOpen(1),
+    surfaces: [],
+    primary: true,
+  })
+  gpuLoad.resolve(wrapWithImmediateGuestClose())
+  await waitForReply(lazyReplies, (reply) => reply.type === ServiceMessageType.closed)
+  expect(lazyReplies).toEqual([
+    { type: ServiceMessageType.gpuOpened, grant: 2, id: 1 },
+    { type: ServiceMessageType.closed, grant: 2, id: 1 },
+  ])
+
+  // Negative control: open refused before admission (no GPU root) sends closed only, never gpuOpened.
+  const refusedReplies: DisplayServiceReply[] = []
+  const refused = new DisplayService((reply) => refusedReplies.push(reply), {
+    access: serviceAccess(),
+    gpu: wrapWithImmediateGuestClose(),
+  })
+  cleanups.push(() => refused.dispose())
+  refused.receive({
+    type: ServiceMessageType.open,
+    grant: 3,
+    open: graphicsOpen(1),
+    surfaces: [],
+    primary: true,
+  })
+  expect(refusedReplies).toEqual([{ type: ServiceMessageType.closed, grant: 3, id: 1 }])
 })
