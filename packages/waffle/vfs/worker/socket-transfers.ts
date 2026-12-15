@@ -1,6 +1,11 @@
 import { NET_SCM_MAX_FD, NET_LANE_PAYLOAD_BYTES } from "../../core/control/socket-limits.js"
 import { OpenAccess } from "../../core/open-access.js"
+import { FileSeal, MEMFD_NAME_MAX } from "../../core/wasi/memfd-seals.js"
+import type { VfsEngine } from "../engine.js"
+import { reopenOpenFile } from "../engine-wasi-ops.js"
 import { UNRESTRICTED_GRANT } from "../kernel/grant.js"
+import type { VfsOpenFile } from "../ofd.js"
+import { ROOT_CALLER } from "../types.js"
 import type { SocketScopeRegistry } from "./socket-scopes.js"
 import { PipeDirection } from "../../core/slot-kind.js"
 import { allocatePipeId, pipeEndResource } from "../kernel/endpoint-resource.js"
@@ -37,6 +42,7 @@ import { okResponse, type HandledRequest } from "./page-replies.js"
 import {
   KernelRequestType,
   kernelRequestGuard,
+  type CreateTransferMemfd,
   type KernelRequestOf,
   type InstalledSocketFd,
   type ProcessContextRef,
@@ -47,8 +53,13 @@ import {
   type TransferPipeIO,
 } from "./protocol.js"
 
+const utf8Encoder = new TextEncoder()
+const DEFAULT_TRANSFER_MEMFD_NAME = "host"
+const TRANSFER_MEMFD_SEALS = FileSeal.SHRINK | FileSeal.GROW | FileSeal.WRITE | FileSeal.SEAL
+
 const operations = [
   KernelRequestType.OPEN_TRANSFER_FILE,
+  KernelRequestType.CREATE_TRANSFER_MEMFD,
   KernelRequestType.RETAIN_TRANSFER_FILE,
   KernelRequestType.CREATE_TRANSFER_PIPE,
   KernelRequestType.TRANSFER_PIPE,
@@ -157,6 +168,18 @@ function reserveSlots(table: ProcessFdTable, count: number): FdSlotReservation[]
   return slots
 }
 
+async function writeAllMemfdBytes(file: VfsOpenFile, bytes: Uint8Array): Promise<void> {
+  let offset = 0
+  while (offset < bytes.byteLength) {
+    const chunk = offset === 0 ? bytes : bytes.subarray(offset)
+    const written = await file.write(chunk)
+    if (written <= 0 || written > chunk.byteLength) {
+      throw new VfsErrnoError(Errno.EIO, "Short or zero-progress memfd write")
+    }
+    offset += written
+  }
+}
+
 /** Transfer IDs own references independently of sender slots and queued messages. */
 export class SocketTransfers {
   private readonly batches = new Map<string, Batch>()
@@ -167,6 +190,7 @@ export class SocketTransfers {
     private readonly hooks: KernelEndpointHolds,
     private readonly scopes: SocketScopeRegistry,
     private readonly readHandles: ReadFileHandleTable,
+    private readonly engine: VfsEngine,
   ) {}
 
   private process(ref: ProcessContextRef) {
@@ -356,6 +380,48 @@ export class SocketTransfers {
     return id
   }
 
+  private async createMemfd(params: CreateTransferMemfd) {
+    const { bytes, name } = params
+    if (!(bytes instanceof Uint8Array)) {
+      throw new VfsErrnoError(Errno.EINVAL, "Expected a Uint8Array payload")
+    }
+    const rawName = name ?? DEFAULT_TRANSFER_MEMFD_NAME
+    if (typeof rawName !== "string") {
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid memfd name")
+    }
+    const nameBytes = utf8Encoder.encode(rawName)
+    if (nameBytes.byteLength > MEMFD_NAME_MAX || nameBytes.includes(0)) {
+      throw new VfsErrnoError(Errno.EINVAL, "Invalid memfd name")
+    }
+    const writable = this.engine.createMemfd(ROOT_CALLER, true, nameBytes)
+    let readonly: VfsOpenFile | undefined
+    let stored = false
+    try {
+      await writeAllMemfdBytes(writable, bytes)
+      this.engine.addFileSeals(writable, TRANSFER_MEMFD_SEALS)
+      readonly = await reopenOpenFile(
+        this.engine,
+        writable,
+        { access: OpenAccess.READ },
+        ROOT_CALLER,
+      )
+      const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file: readonly })
+      const id = crypto.randomUUID()
+      this.handles.set(id, {
+        ofd,
+        rights: openRightsForAccess(OpenAccess.READ),
+        grant: UNRESTRICTED_GRANT,
+      })
+      stored = true
+      return id
+    } finally {
+      await writable.close({ skipPosixRelease: true }).catch(() => {})
+      if (readonly && !stored) {
+        await readonly.close({ skipPosixRelease: true }).catch(() => {})
+      }
+    }
+  }
+
   private async retainFile(id: string) {
     const held = this.handle(id)
     const resource = held.ofd.resource
@@ -465,6 +531,10 @@ export class SocketTransfers {
       case KernelRequestType.OPEN_TRANSFER_FILE: {
         const file = await this.openHandle(req.params)
         return okResponse(id, file, () => this.closeHandle(file))
+      }
+      case KernelRequestType.CREATE_TRANSFER_MEMFD: {
+        const handle = await this.createMemfd(req.params)
+        return okResponse(id, handle, () => this.closeHandle(handle))
       }
       case KernelRequestType.SOCKET_CREDENTIALS: {
         const { taskPid, caller } = this.process(req.params)

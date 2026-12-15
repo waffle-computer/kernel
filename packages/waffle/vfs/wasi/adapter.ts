@@ -819,7 +819,9 @@ export class VfsWasiFileSystem implements FileSystem {
     )
     if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
     const target = decodePathBytes(reply.payload)
-    this.lookups.keep(this.lookups.readlink, scope, cacheKey, target, epoch)
+    if (this.lookups.cacheable(reply)) {
+      this.lookups.keep(this.lookups.readlink, scope, cacheKey, target, reply.replyEpoch)
+    }
     return target
   }
 

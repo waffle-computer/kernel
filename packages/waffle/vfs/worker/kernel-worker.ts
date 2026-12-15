@@ -406,6 +406,7 @@ export class VfsKernelWorkerHost {
       this.endpointHolds,
       this.socketScopes,
       this.sharedOps.readHandles,
+      this.engine,
     )
     this.viewHost = new RuntimeViewHost(this.engine, this.supervisor)
     this.unsubAutoSync = this.engine.onNamespaceChange(() => {
