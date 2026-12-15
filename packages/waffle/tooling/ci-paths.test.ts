@@ -2884,7 +2884,7 @@ test("the Core job runs the Node host conformance cases against its packed archi
   )
   expect(node).toBeGreaterThanOrEqual(0)
   expect(record(coreSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
-  expect(record(workflow.env).NODE_VERSION).toBe("26.12.1")
+  expect(record(workflow.env).NODE_VERSION).toBe("26.14.0")
   expect(upload).toBeGreaterThan(pack)
   expect(packCheck).toBeGreaterThan(pack)
   expect(conformance).toBeGreaterThan(packCheck)

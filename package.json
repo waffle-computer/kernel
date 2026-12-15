@@ -47,12 +47,12 @@
     "size:gpu": "bun run --cwd packages/waffle size:gpu"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.0.3",
+    "@changesets/cli": "^3.2.0",
     "@shaulavo/standards": "0.2.21",
-    "@types/node": "26.6.3",
+    "@types/node": "26.6.12",
     "@waffle-os/runtime": "workspace:*",
     "ajv": "8.20.0",
-    "oxc-parser": "0.153.0",
+    "oxc-parser": "0.163.0",
     "playwright": "^1.65.2",
     "typescript-api": "npm:typescript@6.0.3"
   },
