@@ -179,3 +179,99 @@ test("indirect native and package downloads enter the shared transport", () => {
     expect(lock, path).not.toMatch(/https:\/\/github\.com\/[^"\s]+\/releases\/download\//)
   }
 })
+
+const ci = record(workflows.find(({ path }) => path.endsWith("/ci.yml"))?.workflow.jobs)
+const classify = record(ci.classify)
+const [history, install, verify] = steps(classify.steps)
+
+test("only main history and the pinned standalone CLI can classify a release", () => {
+  expect(classify.permissions).toEqual({ contents: "read", actions: "read" })
+  expect(classify.outputs).toEqual({
+    fast_path:
+      "${{ steps.verify.outcome == 'success' && steps.verify.outputs.fast_path == 'true' && 'true' || 'false' }}",
+  })
+  expect(steps(classify.steps)).toHaveLength(3)
+  expect(history?.uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/)
+  expect(history?.with).toEqual({ "fetch-depth": 2, "persist-credentials": false })
+  expect(history?.if).toBe(
+    "(github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.forced)",
+  )
+  for (const step of [history, install, verify]) expect(step?.["continue-on-error"]).toBe(true)
+  const publisher = steps(record(ci["publish-report"]).steps)[0]
+  expect(install?.if).toBe("steps.history.outcome == 'success'")
+  expect(install?.env).toEqual(publisher?.env)
+  expect(install?.run).toBe(publisher?.run)
+  expect(verify?.if).toBe("steps.install-standards.outcome == 'success'")
+  expect(verify?.env).toEqual({
+    STANDARDS_CLI: "${{ runner.temp }}/standards-cli/package/dist/cli.js",
+    BASE_SHA: "${{ github.event.pull_request.base.sha || github.event.before }}",
+    PR_HEAD: "${{ github.event.pull_request.head.sha }}",
+  })
+  const smoke = record(ci["release-smoke"])
+  expect(smoke.permissions).toEqual({ contents: "read" })
+  expect(steps(smoke.steps).flatMap((step) => step.run ?? [])).toEqual([
+    "bun install --frozen-lockfile --ignore-scripts",
+    "bun test scripts/runtime-release.test.ts",
+  ])
+})
+
+test("the classifier requires a single affirmative proof and a successful verifier", () => {
+  const valid = JSON.stringify({ verdict: "pass", eligible: true, versionChanged: true })
+  const parent = "a".repeat(40)
+  const script = `
+    git() {
+      if [[ "$1" == fetch ]]; then
+        [[ "$*" == "fetch --no-tags --depth=1 origin $BASE_SHA" ]] || return 1
+        fetched=true
+        return
+      fi
+      [[ "$*" == "rev-parse --verify $GITHUB_SHA^1" ]] || return 1
+      echo "$PARENT"
+    }
+    node() {
+      expected="$STANDARDS_CLI release verify --ci-proof --repo $GITHUB_REPOSITORY --event $GITHUB_EVENT_NAME --base $BASE_SHA --head $GITHUB_SHA"
+      case "$GITHUB_EVENT_NAME" in
+        pull_request) expected+=" --pr-head $PR_HEAD" ;;
+        push) [[ "$fetched" == true ]] || return 1; expected+=" --before $BASE_SHA" ;;
+      esac
+      [[ "$*" == "$expected --json" ]] || return 1
+      echo "$PROOF"
+      return "$STATUS"
+    }
+    GITHUB_OUTPUT=$(mktemp) || exit 1
+    trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT"' EXIT
+    ${String(verify?.run)}
+  `
+  const selectsSmoke = (env: Record<string, string>) => {
+    const result = Bun.spawnSync(["bash", "-c", script], {
+      env: {
+        ...process.env,
+        STANDARDS_CLI: "/trusted/cli.js",
+        GITHUB_REPOSITORY: "owner/project",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_SHA: "b".repeat(40),
+        PR_HEAD: "c".repeat(40),
+        BASE_SHA: parent,
+        PARENT: parent,
+        PROOF: valid,
+        STATUS: "0",
+        ...env,
+      },
+    })
+    return result.exitCode === 0 && result.stdout.toString().trim() === "fast_path=true"
+  }
+  expect(selectsSmoke({})).toBe(true)
+  expect(selectsSmoke({ GITHUB_EVENT_NAME: "push" })).toBe(true)
+  expect(selectsSmoke({ GITHUB_EVENT_NAME: "workflow_dispatch" })).toBe(false)
+  expect(selectsSmoke({ STATUS: "1" })).toBe(false)
+  expect(selectsSmoke({ PARENT: "" })).toBe(false)
+  for (const proof of [
+    "",
+    "invalid",
+    valid + "\n" + valid,
+    valid.replace("pass", "findings"),
+    valid.replace("true", '"true"'),
+    valid.replace('"versionChanged":true', '"versionChanged":false'),
+  ])
+    expect(selectsSmoke({ PROOF: proof }), proof).toBe(false)
+})

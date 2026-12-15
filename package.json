@@ -42,14 +42,14 @@
     "check:exports": "bun run --cwd packages/waffle check:exports",
     "pack:check": "bun run --cwd packages/waffle pack:check",
     "prepare:package": "bun run --cwd packages/waffle prepare",
-    "release:version": "bun scripts/version-runtime.ts",
+    "release:version": "standards release prepare",
     "release:publish": "bun scripts/publish-runtime.ts",
     "relay:check": "bun run --cwd packages/waffle-relay build && bun run --cwd packages/waffle-relay typecheck && bun run --cwd packages/waffle-relay test && bun run --cwd packages/waffle-relay test:install",
     "size:gpu": "bun run --cwd packages/waffle size:gpu"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",
-    "@shaulavo/standards": "0.2.20",
+    "@shaulavo/standards": "0.2.21",
     "@types/node": "26.6.3",
     "@waffle-os/runtime": "workspace:*",
     "ajv": "8.20.0",

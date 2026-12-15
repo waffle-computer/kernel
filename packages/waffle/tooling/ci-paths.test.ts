@@ -37,6 +37,8 @@ const workflow = record(
   YAML.parse(readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8")),
 )
 const jobs = record(workflow.jobs)
+const classify = record(jobs.classify)
+const releaseSmoke = record(jobs["release-smoke"])
 const core = record(jobs.core)
 const programSmokeJob = record(jobs["program-smoke"])
 const browserParallelJob = record(jobs["browser-parallel"])
@@ -98,6 +100,8 @@ function artifactStep(steps: readonly Record<string, unknown>[], path: string) {
 
 test("CI runs core, program-smoke, browser shards, relay-server and wafflify in parallel after shared artifacts, behind one Complete CI gate", () => {
   expect(Object.keys(jobs)).toEqual([
+    "classify",
+    "release-smoke",
     "artifacts",
     "core",
     "program-smoke",
@@ -109,6 +113,8 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     "publish-report",
   ])
   for (const job of [
+    classify,
+    releaseSmoke,
     sharedArtifacts,
     core,
     programSmokeJob,
@@ -120,7 +126,10 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     publishReport,
   ])
     expect(job["runs-on"]).toBe("ubuntu-24.04")
-  expect(sharedArtifacts.needs).toBeUndefined()
+  expect(classify.needs).toBeUndefined()
+  expect(sharedArtifacts.needs).toBe("classify")
+  expect(releaseSmoke.needs).toBe("classify")
+  expect(releaseSmoke.if).toBe("needs.classify.outputs.fast_path == 'true'")
   expect(core.needs).toBe("artifacts")
   expect(programSmokeJob.needs).toBe("artifacts")
   expect(browserParallelJob.needs).toBe("artifacts")
@@ -129,6 +138,8 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   expect(wafflifyJob.needs).toBe("artifacts")
   expect(gate.name).toBe("Complete CI gate")
   expect(gate.needs).toEqual([
+    "classify",
+    "release-smoke",
     "artifacts",
     "core",
     "program-smoke",
@@ -139,7 +150,8 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   ])
   expect(gate.if).toBe("always()")
   const readyGuard = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
-  expect(sharedArtifacts.if).toBe(readyGuard)
+  expect(classify.if).toBe(readyGuard)
+  expect(sharedArtifacts.if).toBe(`(${readyGuard}) && needs.classify.outputs.fast_path != 'true'`)
   expect(core.if).toBe(readyGuard)
   expect(programSmokeJob.if).toBe(
     `(${readyGuard}) && needs.artifacts.outputs.program_sdk == 'true'`,
@@ -155,7 +167,23 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     "github.event_name == 'pull_request' && github.event.pull_request.draft",
   )
   const gateCheck = gateSteps.find((step) => step.name === "Require complete CI gates")
-  expect(gateCheck).toBeDefined()
+  expect(gateCheck?.if).toBe(`always() && (${readyGuard})`)
+  expect(gateCheck?.id).toBe("required")
+  expect(gateCheck?.env).toMatchObject({
+    CLASSIFY: "${{ needs.classify.result }}",
+    FAST_PATH: "${{ needs.classify.outputs.fast_path }}",
+    RELEASE_SMOKE: "${{ needs.release-smoke.result }}",
+  })
+  const config = record(
+    Bun.JSONC.parse(readFileSync(new URL("../../../standards.json", import.meta.url), "utf8")),
+  )
+  const policy = record(record(config.release).ci)
+  expect(policy.requiredJob).toBe(gate.name)
+  expect(policy.fullRunStep).toBe("Full CI verified")
+  expect(gateSteps.at(-1)).toMatchObject({
+    name: policy.fullRunStep,
+    if: "needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'",
+  })
   const gateCommand = ["bash", "-eo", "pipefail", "-c", String(gateCheck?.run)]
   const allFalseFlags: Record<string, string> = {
     NETWORK_BUILT: "false",
@@ -176,6 +204,9 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
     Bun.spawnSync(gateCommand, {
       env: {
         ...process.env,
+        CLASSIFY: "success",
+        FAST_PATH: "false",
+        RELEASE_SMOKE: "skipped",
         ARTIFACTS: "success",
         PATHS_OUTCOME: "success",
         SELECTION_VALID: "true",
@@ -228,8 +259,24 @@ test("CI runs core, program-smoke, browser shards, relay-server and wafflify in 
   expect(
     runGate({ ...allSkippedJobs, WAFFLIFY: "success", WAFFLIFY_SELECTED: "true" }, allFalseFlags),
   ).toBe(0)
+  const fast = {
+    ...allSkippedJobs,
+    FAST_PATH: "true",
+    RELEASE_SMOKE: "success",
+    ARTIFACTS: "skipped",
+    CORE: "skipped",
+    SELECTION_VALID: "",
+  }
+  expect(runGate(fast)).toBe(0)
+  for (const bad of ["failure", "skipped", "cancelled", ""]) {
+    expect(runGate({ ...fast, RELEASE_SMOKE: bad })).toBe(1)
+    expect(runGate({ ...fast, CLASSIFY: bad })).toBe(1)
+  }
+  for (const bad of ["", "maybe"]) expect(runGate({ FAST_PATH: bad })).toBe(1)
+  expect(runGate({ RELEASE_SMOKE: "success" })).toBe(1)
+
   // Always-required invariants fail closed.
-  for (const field of ["ARTIFACTS", "PATHS_OUTCOME", "CORE"])
+  for (const field of ["CLASSIFY", "ARTIFACTS", "PATHS_OUTCOME", "CORE"])
     for (const bad of ["failure", "skipped", "cancelled", ""])
       expect(runGate({ [field]: bad }), `${field}=${bad}`).toBe(1)
   for (const bad of ["false", "", "maybe"])
@@ -907,7 +954,7 @@ test("release workflow publishes to npm with Changesets and OIDC provenance", ()
     JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")),
   )
   const rootScripts = record(rootManifest.scripts)
-  expect(rootScripts["release:version"]).toBe("bun scripts/version-runtime.ts")
+  expect(rootScripts["release:version"]).toBe("standards release prepare")
   expect(rootScripts["release:publish"]).toBe("bun scripts/publish-runtime.ts")
   expect(record(publishStep?.env).NPM_CONFIG_PROVENANCE).toBe("true")
 })
@@ -2029,9 +2076,6 @@ const selectsRelay = (path: string) =>
   artifactRelayPatterns.some((pattern) => new Glob(String(pattern)).match(path))
 
 test("artifacts stages one relay binary for every consumer when relay inputs change", () => {
-  expect(sharedArtifacts.if).toBe(
-    "github.event_name != 'pull_request' || !github.event.pull_request.draft",
-  )
   expect(paths?.["continue-on-error"]).toBe(true)
   expect(record(sharedArtifacts.outputs)).toMatchObject({
     paths_outcome: "${{ steps.paths.outcome }}",
@@ -2289,6 +2333,8 @@ test("CI keeps reporting advisory, scopes report artifacts per attempt, and keep
 
   expect(Array.isArray(gate.needs) ? gate.needs : []).not.toContain("publish-report")
   expect(publishReport.needs).toEqual([
+    "classify",
+    "release-smoke",
     "artifacts",
     "core",
     "program-smoke",
@@ -2374,6 +2420,8 @@ test("publish-report pins publisher integrity and wires standalone CLI steps", (
   expect(String(recordJobs.run)).toContain('--producer-job "$gate"')
   expect(String(recordJobs.run)).toContain('|| echo "::warning::')
   for (const jobName of [
+    "classify",
+    "release-smoke",
     "artifacts",
     "core",
     "program-smoke",
@@ -2467,7 +2515,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
       },
     )
     expect(badInstall.exitCode).not.toBe(0)
-    expect(badInstall.stdout.toString()).toContain("standards publisher integrity mismatch")
+    expect(badInstall.stdout.toString()).toContain("standards CLI integrity mismatch")
     expect(existsSync(join(installTempBad, "standards-cli", "package", "dist", "cli.js"))).toBe(
       false,
     )
@@ -2503,6 +2551,8 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         GITHUB_RUN_ATTEMPT: "3",
         STANDARDS_CLI: extractedCli,
         STANDARDS_REPORT_DIR: realReportDir,
+        CLASSIFY_RESULT: "success",
+        RELEASE_SMOKE_RESULT: "skipped",
         ARTIFACTS_RESULT: "success",
         CORE_RESULT: "failure",
         PROGRAM_SMOKE_RESULT: "skipped",
@@ -2521,6 +2571,8 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
           return [String(parsed.gate), parsed] as const
         }),
     )
+    expect(writtenRecords.get("classify")?.producerJob).toBe("classify")
+    expect(writtenRecords.has("release-smoke")).toBe(false)
     expect(writtenRecords.get("artifacts")?.producerJob).toBe("artifacts")
     expect(writtenRecords.get("artifacts")?.producerAttempt).toBeUndefined()
     expect(writtenRecords.get("core")?.producerJob).toBe("core")
@@ -2533,6 +2585,8 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         STANDARDS_REPORT_DIR: realReportDir,
         GITHUB_STEP_SUMMARY: realSummaryFile,
         GATE_RESULT: "failure",
+        CLASSIFY_RESULT: "success",
+        RELEASE_SMOKE_RESULT: "skipped",
         ARTIFACTS_RESULT: "success",
         CORE_RESULT: "failure",
         PROGRAM_SMOKE_RESULT: "skipped",
@@ -2572,6 +2626,8 @@ test("publish-report derives verdict from Complete CI gate and guards PR comment
           ...process.env,
           STANDARDS_CLI: stubCli,
           GATE_RESULT: "success",
+          CLASSIFY_RESULT: "success",
+          RELEASE_SMOKE_RESULT: "skipped",
           ARTIFACTS_RESULT: "success",
           CORE_RESULT: "success",
           PROGRAM_SMOKE_RESULT: "success",
@@ -2601,6 +2657,11 @@ test("publish-report derives verdict from Complete CI gate and guards PR comment
       "--status",
       "failure",
       "--comment",
+    ])
+    expect(runPublish({ RELEASE_SMOKE_RESULT: "cancelled" })).toEqual([
+      "report",
+      "--status",
+      "cancelled",
     ])
     expect(runPublish({ GATE_RESULT: "cancelled" })).toEqual(["report", "--status", "cancelled"])
     expect(runPublish({ GATE_RESULT: "success", PROGRAM_SMOKE_RESULT: "cancelled" })).toEqual([

@@ -1,6 +1,32 @@
 {
   "$schema": "./node_modules/@shaulavo/standards/config/standards.schema.json",
-  "minVersion": "0.2.20",
+  "minVersion": "0.2.21",
+  "release": {
+    "packages": [
+      {
+        "name": "@waffle-os/runtime",
+        "path": "packages/waffle/package.json",
+        "changelog": "packages/waffle/CHANGELOG.md",
+        "requireGitHead": true
+      },
+      {
+        "name": "@waffle-os/relay",
+        "path": "packages/waffle-relay/package.json",
+        "changelog": "packages/waffle-relay/CHANGELOG.md",
+        "requireGitHead": true,
+        "deferRelease": true
+      }
+    ],
+    "versioning": "changesets",
+    "patchOnly": true,
+    "lockfile": "bun.lock",
+    "ci": {
+      "workflow": ".github/workflows/ci.yml",
+      "requiredJob": "Complete CI gate",
+      "fullRunStep": "Full CI verified"
+    },
+    "tags": { "format": "package" }
+  },
   "structure": { "booleanChain": { "maxOperands": 10 } },
   "exclude": [
     "**/dist/**",
