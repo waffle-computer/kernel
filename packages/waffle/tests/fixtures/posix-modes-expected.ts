@@ -385,6 +385,7 @@ const waffleOnlyPosixModeCases = {
     "shm-unlink 0",
     "shm-reopen-gone -1 ENOENT",
   ],
+  sync: ["sync-ok"],
 } as const
 
 /** The `plain` case of the program built without Waffle's libc profile, on a stock host. */
