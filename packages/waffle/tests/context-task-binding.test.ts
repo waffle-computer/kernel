@@ -2,6 +2,7 @@ import { MAX_OPEN_FDS_PER_PROCESS } from "../vfs/kernel/ofd.js"
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../vfs/errno.js"
 import { slotTableByteLength } from "../vfs/kernel/index.js"
+import { requestedImage } from "../vfs/kernel/image-record.js"
 import { NO_TASK, type TaskBinding } from "../vfs/kernel/task-binding.js"
 import { VfsLockManager } from "../vfs/locks.js"
 import { callersEqual } from "../vfs/transport/dispatcher-state.js"
@@ -516,4 +517,127 @@ test("initProcessCwd binds taskPid on commit for new and existing contexts and r
       0,
     ),
   ).rejects.toMatchObject({ errno: Errno.EBUSY })
+})
+
+test("commitProcessCwd rejects EBUSY on locks, waiters, or pinned I/O acquired after initProcessCwd and rolls back cleanly", async () => {
+  const parked = Promise.withResolvers<void>()
+  const env = await kernelEnv({ locks: new VfsLockManager({ onWaiterParked: parked.resolve }) })
+  const observer = guest(env, 130, { taskPid: 88 })
+  await observer.client.mkdir("/before", 0o755)
+  await observer.client.mkdir("/target", 0o755)
+  const observerFd = await observer.client.open("/commit-locks", {
+    access: "readwrite",
+    create: true,
+  })
+  const image = requestedImage("/sbin/init", ["/sbin/init"])
+
+  // 1. Lock acquired between initProcessCwd and commitProcessCwd rejects EBUSY, skips image, and rolls back.
+  const ctxA = guest(env, 131, undefined)
+  await ctxA.client.chdir("/before")
+  const fdA = await ctxA.client.open("/commit-locks", { access: "readwrite" })
+  const txA = (await env.spawns.handle(
+    {
+      id: 20,
+      type: "initProcessCwd",
+      contextKey: 131,
+      caller: caller(131),
+      cwd: "/target",
+      image,
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  await ctxA.client.fcntlLock(fdA, { ...RANGE, start: 0n })
+  await expect(
+    env.spawns.handle({ id: 21, type: "commitProcessCwd", txId: txA }, 0),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  expect(env.processTable.requireProcess(131).taskPid).toBe(NO_TASK)
+  expect(env.processTable.requireProcess(131).image).toBeUndefined()
+  await env.spawns.handle({ id: 22, type: "rollbackProcessCwd", txId: txA }, 0)
+  expect(decoder.decode(await ctxA.client.getcwd())).toBe("/before")
+  await env.processTable.exitProcess(131)
+  expect(await lockPid(observer.client, observerFd, 0n)).toBeUndefined()
+
+  // 2. In-progress blocking POSIX lock (parked waiter) between init and commit rejects EBUSY and releases cleanly.
+  const ctxB = guest(env, 132, undefined)
+  await ctxB.client.chdir("/before")
+  const fdB = await ctxB.client.open("/commit-locks", { access: "readwrite" })
+  await observer.client.fcntlLock(observerFd, { ...RANGE, start: 16n })
+  const txB = (await env.spawns.handle(
+    {
+      id: 23,
+      type: "initProcessCwd",
+      contextKey: 132,
+      caller: caller(132),
+      cwd: "/target",
+      image,
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  const pendingLock = ctxB.client.fcntlLock(fdB, { ...RANGE, start: 16n, wait: true })
+  await parked.promise
+  await expect(
+    env.spawns.handle({ id: 24, type: "commitProcessCwd", txId: txB }, 0),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  expect(env.processTable.requireProcess(132).taskPid).toBe(NO_TASK)
+  await env.spawns.handle({ id: 25, type: "rollbackProcessCwd", txId: txB }, 0)
+  expect(decoder.decode(await env.processTable.getcwd(132))).toBe("/before")
+  await observer.client.fcntlLock(observerFd, { ...RANGE, start: 16n, type: "unlock" })
+  await pendingLock
+  expect(decoder.decode(await ctxB.client.getcwd())).toBe("/before")
+  expect(await lockPid(observer.client, observerFd, 16n)).toBe(0)
+  await env.processTable.exitProcess(132)
+  expect(await lockPid(observer.client, observerFd, 16n)).toBeUndefined()
+
+  // 3. Pinned FD I/O or staged deferred lock release between init and commit rejects EBUSY.
+  const ctxC = guest(env, 133, undefined)
+  const fdC = await ctxC.client.open("/commit-locks", { access: "readwrite" })
+  const txC = (await env.spawns.handle(
+    {
+      id: 26,
+      type: "initProcessCwd",
+      contextKey: 133,
+      caller: caller(133),
+      cwd: "/target",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  const ofdC = env.processTable.requireProcess(133).fds.get(fdC)!.ofd
+  ofdC.pinIo()
+  try {
+    await expect(
+      env.spawns.handle({ id: 27, type: "commitProcessCwd", txId: txC }, 0),
+    ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  } finally {
+    await ofdC.unpinIo()
+  }
+  const fdsC = env.processTable.requireProcess(133).fds
+  fdsC.setStaged(true)
+  await fdsC.close(fdC)
+  await expect(
+    env.spawns.handle({ id: 28, type: "commitProcessCwd", txId: txC }, 0),
+  ).rejects.toMatchObject({ errno: Errno.EBUSY })
+  fdsC.commitStaged()
+  await env.spawns.handle({ id: 29, type: "rollbackProcessCwd", txId: txC }, 0)
+  expect(env.processTable.requireProcess(133).taskPid).toBe(NO_TASK)
+
+  // 4. Exited / replaced context before commit with task binding rejects ESRCH instead of silently succeeding.
+  const txD = (await env.spawns.handle(
+    {
+      id: 30,
+      type: "initProcessCwd",
+      contextKey: 134,
+      caller: caller(134),
+      cwd: "/",
+      task: { taskPid: 1 },
+    },
+    0,
+  )) as number
+  await env.processTable.exitProcess(134)
+  await expect(
+    env.spawns.handle({ id: 31, type: "commitProcessCwd", txId: txD }, 0),
+  ).rejects.toMatchObject({ errno: Errno.ESRCH })
+  await env.spawns.handle({ id: 32, type: "rollbackProcessCwd", txId: txD }, 0)
 })

@@ -42,12 +42,15 @@ export function admitTask(task: TaskBinding | undefined): TaskBinding | undefine
   return task.taskPid === NO_TASK ? undefined : { taskPid: task.taskPid }
 }
 
-/** Reject rebinding an existing context that belongs to another task or holds POSIX locks. */
+/** Reject rebinding an existing context that belongs to another task or holds/tracks POSIX locks. */
 export function assertTaskBindable(
   proc: {
     readonly contextKey: ContextKey
     readonly taskPid: number
-    readonly fds: { readonly lockOwnerPid: number }
+    readonly fds: {
+      readonly lockOwnerPid: number
+      hasActiveLockState(): boolean
+    }
   },
   task: TaskBinding,
   hasProcessLocks: (pid: number) => boolean,
@@ -60,8 +63,12 @@ export function assertTaskBindable(
     )
   }
   const nextLockOwner = lockOwnerOf(proc.contextKey, task.taskPid)
-  if (proc.fds.lockOwnerPid !== nextLockOwner && hasProcessLocks(proc.fds.lockOwnerPid)) {
-    throw new VfsErrnoError(Errno.EBUSY, `Context ${proc.contextKey} already holds POSIX locks`)
+  if (proc.fds.lockOwnerPid === nextLockOwner) return
+  if (proc.fds.hasActiveLockState() || hasProcessLocks(proc.fds.lockOwnerPid)) {
+    throw new VfsErrnoError(
+      Errno.EBUSY,
+      `Context ${proc.contextKey} has active POSIX lock or I/O state`,
+    )
   }
 }
 

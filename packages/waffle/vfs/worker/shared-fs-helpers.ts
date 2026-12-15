@@ -697,8 +697,19 @@ export async function initProcessCwdOnHost(
   return {
     commit: async () => {
       if (settled || isDisposed()) return
-      settled = true
-      await host.commitProcessCwd(txId).catch(() => {})
+      try {
+        await host.commitProcessCwd(txId)
+        settled = true
+      } catch (error) {
+        if (isDisposed()) {
+          settled = true
+          return
+        }
+        if (isVfsErrnoError(error)) {
+          throw new FilesystemError(fsErrno(error), error.message)
+        }
+        throw error
+      }
     },
     rollback: async () => {
       if (settled || isDisposed()) return

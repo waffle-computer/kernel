@@ -1180,16 +1180,19 @@ export class FsContextTable {
 
   /**
    * Bind an unbound root record to its owner task on adoption commit, updating its POSIX lock
-   * owner and `liveLockOwners` count atomically. Ignores stale commits or already-bound records.
+   * owner and `liveLockOwners` count atomically. Throws if the context exited/changed incarnation,
+   * belongs to another task, or has active locks/pinned I/O under its old lock owner.
    */
   bindTask(contextKey: ContextKey, expectedIncarnation: bigint, task: TaskBinding): void {
     if (task.taskPid === NO_TASK) return
     const proc = this.processes.get(contextKey)
-    if (!proc?.alive || proc.incarnation !== expectedIncarnation) return
-    if (proc.taskPid !== NO_TASK) return
+    if (!proc?.alive || proc.incarnation !== expectedIncarnation) {
+      throw new VfsErrnoError(Errno.ESRCH, `Context ${contextKey} is no longer live`)
+    }
+    this.assertTaskBindable(proc, task)
+    if (proc.taskPid === task.taskPid) return
     const oldLockOwner = proc.fds.lockOwnerPid
     const nextLockOwner = lockOwnerOf(contextKey, task.taskPid)
-    if (oldLockOwner !== nextLockOwner && this.engine.locks.hasProcessLocks(oldLockOwner)) return
     proc.taskPid = task.taskPid
     if (oldLockOwner !== nextLockOwner) {
       adjustCount(this.liveLockOwners, oldLockOwner, -1)

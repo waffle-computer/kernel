@@ -200,9 +200,9 @@ export class SpawnHost {
   private async commitProcessCwd(txId: number): Promise<void> {
     const tx = this.pendingCwdTx.get(txId)
     if (!tx) return
+    if (tx.task) this.kernel.processTable.bindTask(tx.contextKey, tx.incarnation, tx.task)
     this.pendingCwdTx.delete(txId)
     if (tx.image) this.kernel.processTable.requestImage(tx.contextKey, tx.image)
-    if (tx.task) this.kernel.processTable.bindTask(tx.contextKey, tx.incarnation, tx.task)
     await this.kernel.processTable.releaseCwdSnapshot(tx.prevRef)
   }
 

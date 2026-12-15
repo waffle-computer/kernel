@@ -428,6 +428,8 @@ export class RootDirectories {
         directoryReaperPid(transport.directory) !== 0 ? { taskPid: state.pid } : undefined
       // The root's filesystem record exists before it can spawn: a spawn stages its child from it.
       cwdTx = await this.options.filesystem.initProcessCwd(identity, cwd, image, task)
+      this.validateCommitPreconditions(transport, state.pid, options)
+      await cwdTx.commit()
       if (this.host.suspended()) throw new Error("Process broker is disposed")
       const bootstrap = {
         ...data,
@@ -458,7 +460,6 @@ export class RootDirectories {
       this.#rootAdmissions.set(state.pid, ticket)
       this.#rootTickets.set(state.pid, ticket.launched())
       if (guestControls) this.#rootGrants.set(state.pid, ticket.control)
-      if (cwdTx) await cwdTx.commit()
     } catch (error) {
       if (changedData) transport.data = previousData
       registeredRegistry?.collectProcess(state.pid)
@@ -466,6 +467,22 @@ export class RootDirectories {
       if (cwdTx) await cwdTx.rollback()
       throw error
     }
+  }
+
+  /** Validate broker and controller preconditions before committing the kernel cwd/task transaction. */
+  private validateCommitPreconditions(
+    transport: WorkerProcessTransport,
+    pid: number,
+    options: RuntimeRootOptions,
+  ): void {
+    if (this.host.suspended()) throw new Error("Process broker is disposed")
+    if (transport.generation !== 1) {
+      throw new ProcessError(ProcessErrno.INVAL, "root image generation must be one")
+    }
+    if (this.host.controllerFor(pid)) throw new Error(`Process ${pid} already has a controller`)
+    this.options.assertProgramsCoherent?.()
+    captureSignalPolicy(options)
+    void options.stop
   }
 
   bindPipeRegistry(transport: WorkerProcessTransport): void {

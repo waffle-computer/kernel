@@ -528,22 +528,29 @@ async function handleFcntlLock(
 
   if (cmd === FcntlLockCmd.POSIX_GETLK || cmd === FcntlLockCmd.OFD_GETLK) {
     if (lockType === "unlock") throw new VfsErrnoError(Errno.EINVAL, "F_GETLK forbids unlock")
-    await handleFcntlGetLock(
-      host,
-      entry.ofd,
-      file,
-      { style, type: lockType, whence, start, length },
-      holder,
-    )
+    proc.fds.beginLockOp()
+    try {
+      await handleFcntlGetLock(
+        host,
+        entry.ofd,
+        file,
+        { style, type: lockType, whence, start, length },
+        holder,
+      )
+    } finally {
+      proc.fds.endLockOp()
+    }
     return
   }
 
   const wait = cmd === FcntlLockCmd.POSIX_SETLKW || cmd === FcntlLockCmd.OFD_SETLKW
+  proc.fds.beginLockOp()
   entry.ofd.pinIo()
   try {
     await file.lock({ style, type: lockType, whence, start, length, wait, signal }, holder)
     host.finishOk(0n, 0)
   } finally {
+    proc.fds.endLockOp()
     await entry.ofd.unpinIo()
   }
 }

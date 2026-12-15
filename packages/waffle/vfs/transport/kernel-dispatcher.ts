@@ -1359,6 +1359,7 @@ export class VfsKernelDispatcher {
     }
     const type = (["unlock", "shared", "exclusive"] as const)[Number(req.arg1)]
     if (!type) throw new VfsErrnoError(Errno.EINVAL, "Invalid flock mode")
+    fds.beginLockOp()
     entry.ofd.pinIo()
     try {
       await entry.ofd.resource.file.lock(
@@ -1374,6 +1375,7 @@ export class VfsKernelDispatcher {
       )
       this.finishOk(state, 0n, 0)
     } finally {
+      fds.endLockOp()
       await entry.ofd.unpinIo()
     }
   }

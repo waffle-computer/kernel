@@ -258,6 +258,7 @@ const EMPTY_DIRTY_SLOTS: ReadonlySet<number> = new Set()
 
 export class ProcessFdTable {
   private _lockOwnerPid: number
+  private activeLockOps = 0
 
   get lockOwnerPid(): number {
     return this._lockOwnerPid
@@ -266,6 +267,24 @@ export class ProcessFdTable {
   /** Rebind an unbound root context's POSIX lock owner when adoption commits its task pid. */
   rebindLockOwner(lockOwnerPid: number): void {
     this._lockOwnerPid = lockOwnerPid
+  }
+
+  /** Track an in-flight lock operation that captured `lockOwnerPid` across an await boundary. */
+  beginLockOp(): void {
+    this.activeLockOps++
+  }
+
+  endLockOp(): void {
+    if (this.activeLockOps > 0) this.activeLockOps--
+  }
+
+  /** Whether this table has in-flight lock operations, deferred lock releases, or pinned FD I/O. */
+  hasActiveLockState(): boolean {
+    if (this.activeLockOps > 0 || this.deferredLockReleases.size > 0) return true
+    for (const entry of this.entries.values()) {
+      if (entry.ofd.pinned) return true
+    }
+    return false
   }
 
   private rootOwner?: { rootGrant?: SlotGrant | undefined }
