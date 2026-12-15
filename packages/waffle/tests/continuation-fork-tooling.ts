@@ -18,6 +18,8 @@ import {
 } from "../../../tools/program-build-tools.ts"
 import { InterruptProfile } from "../core/interrupt-profile.ts"
 import { ContinuationAbi } from "../interrupt/continuation-abi.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../memory/platform.ts"
+import { PAGE_BYTES } from "../memory/wasm-pages.ts"
 import { buildRawProbes, ordinaryStart } from "./continuation-fork-probes.ts"
 import { buildRunnerProbes } from "./continuation-fork-runners.ts"
 import { loadWafflify, type WafflifyResult } from "../interrupt/wafflify.ts"
@@ -114,7 +116,7 @@ async function buildThreaded(
       source,
       config.cLinkFlags,
       "-Wl,--import-memory,--shared-memory",
-      "-Wl,--max-memory=" + PROGRAM_MAX_MEMORY_BYTES,
+      "-Wl,--max-memory=" + THREAD_DEFAULT_MEMORY_PAGES * PAGE_BYTES,
       "-o",
       linked,
     ),
