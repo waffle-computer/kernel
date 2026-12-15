@@ -1,5 +1,24 @@
 # @waffle-os/runtime
 
+## 0.0.184
+
+### Patch Changes
+
+- ccb5e90: Speed up small anonymous pipe transfers by mapping eligible rings in child and sibling workers. Reads skip unused writer slots, and each transfer sends one wake notification.
+- f3c338b: Fix a race during pipe page reuse by reading the physical page ID and its lap together in one atomic load.
+- 0d3df25: Pipes reclaim writer slots and mapped pages after a Worker is confirmed stopped. Concurrent writers in one process can share a pipe without overwriting each other's bytes, and competing readers preserve write order.
+- 06c35aa: `SupervisorOptions` now requires a process table and every hook, including all five
+  `ProcessRetirementOptions` hooks. Node callers that construct `ProcessSupervisor`
+  directly must supply the table and wire the hooks to their process owner and host
+  when updating the runtime.
+
+  The supervisor no longer falls back to standalone exec or signal delivery for
+  managed processes. Job-control signals require a process owner. A live ownerless
+  target returns `ENOTSUP` unless a pending `SIGKILL` takes precedence.
+
+- 0d4b767: Keep a threaded program's trap diagnostic on stderr when another thread reports the exit first.
+- 117fac2: Use Waffle libc 0.4.23 for explicit pthread exit and cleanup. Report up to four online CPUs through sysconf and procfs so automatic pools fit the per-process thread limit. Program tooling can now build, verify and stage continuation fork programs, including pthread commands.
+
 ## 0.0.183
 
 ### Patch Changes
