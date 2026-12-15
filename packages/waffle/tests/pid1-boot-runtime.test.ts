@@ -738,8 +738,11 @@ runtimeTest(
       (memory (export "memory") 1)
       (data (i32.const 64) "${watEscape(execNextJson)}")
       (func (export "_start")
-        ;; Install a SIGTERM handler before exec; exec resets it to SIG_DFL while keeping PID 1 immunity.
-        (drop (call $signal (i32.const ${Signal.SIGTERM}) (i32.const ${RuntimeSignalMode.HANDLE})))
+        ;; Install a SIGTERM handler before exec and verify installation succeeded.
+        (if (i32.lt_s (call $signal (i32.const ${Signal.SIGTERM}) (i32.const ${RuntimeSignalMode.HANDLE})) (i32.const 0))
+          (then (call $exit (i32.const 98))))
+        (if (i32.ne (call $signal (i32.const ${Signal.SIGTERM}) (i32.const ${RuntimeSignalMode.QUERY})) (i32.const ${RuntimeSignalMode.HANDLE}))
+          (then (call $exit (i32.const 97))))
         (drop (call $exec (i32.const 64) (i32.const ${execNextJson.length})))
         (call $exit (i32.const 99))
       )
@@ -748,12 +751,15 @@ runtimeTest(
       (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
       (import "runtime_proc" "process_id" (func $getpid (result i32)))
       (import "runtime_proc" "parent_process_id" (func $getppid (result i32)))
+      (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
       (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))
       (memory (export "memory") 1)
       (func (export "_start")
         (if (i32.ne (call $getpid) (i32.const 1)) (then (call $exit (i32.const 61))))
         (if (i32.ne (call $getppid) (i32.const 0)) (then (call $exit (i32.const 62))))
-        ;; After exec, SIGTERM is back to SIG_DFL and PID 1 immunity must still ignore it.
+        ;; Verify exec reset SIGTERM back to SIG_DFL directly, and PID 1 immunity still ignores it.
+        (if (i32.ne (call $signal (i32.const ${Signal.SIGTERM}) (i32.const ${RuntimeSignalMode.QUERY})) (i32.const ${RuntimeSignalMode.DEFAULT}))
+          (then (call $exit (i32.const 64))))
         (if (i32.ne (call $kill (i32.const 1) (i32.const ${Signal.SIGTERM})) (i32.const 0))
           (then (call $exit (i32.const 63))))
         (call $exit (i32.const 42))
@@ -1007,6 +1013,167 @@ test("runtime.dispose() physical termination failure propagates to system.result
       String(resultSettled.reason),
       /injected worker terminate failure|Child physical stop failed|Runtime disposal failed/,
     )
+    process.exit(0)
+  `
+  const run = await startOwned([process.execPath, "-e", script], {
+    cwd: process.cwd(),
+    env: process.env,
+    timeoutMs: 30_000,
+    output: "pipe",
+  }).result
+  expect(run.stopped).toBe(false)
+  expect(run.exitCode, run.stderr).toBe(0)
+})
+
+test("forceStop() and system.result reject promptly when Preview 1 terminate() throws without runtime.dispose()", async () => {
+  const indexUrl = JSON.stringify(new URL("../index.ts", import.meta.url).href)
+  const programsUrl = JSON.stringify(new URL("../programs/index.ts", import.meta.url).href)
+  const preview1Url = JSON.stringify(new URL("../browser/preview1-worker.ts", import.meta.url).href)
+  const initBytes = Array.from(
+    await compileWat(`(module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "INIT_READY\\n")
+      (func (export "_start")
+        (i32.store (i32.const 128) (i32.const 1024))
+        (i32.store (i32.const 132) (i32.const 11))
+        (drop (call $fd_write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)))
+        (loop $wait
+          ${sleepMsWat(500)}
+          (br $wait)
+        )
+      )
+    )`),
+  )
+  const script = `
+    import assert from "node:assert/strict"
+    import { inspect } from "node:util"
+    const { createRuntime } = await import(${indexUrl})
+    const { defineProgramPackage, installPrograms } = await import(${programsUrl})
+    const runtime = createRuntime({
+      workers: {
+        preview1: () => {
+          const worker = new Worker(${preview1Url})
+          const originalTerminate = worker.terminate.bind(worker)
+          worker.terminate = () => {
+            void originalTerminate()
+            throw new Error("injected forceStop terminate failure")
+          }
+          return worker
+        },
+      },
+    })
+    const bytes = new Uint8Array(${JSON.stringify(initBytes)})
+    await installPrograms(runtime, [
+      defineProgramPackage({
+        name: "init-forcestop-fail",
+        programs: [{ path: "/sbin/init-forcestop-fail", source: async () => bytes }],
+      }),
+    ])
+    const booted = await runtime.boot("/sbin/init-forcestop-fail")
+    const reader = booted.console.output.getReader()
+    const decoder = new TextDecoder()
+    let seen = ""
+    while (!seen.includes("INIT_READY")) {
+      const next = await reader.read()
+      if (next.done) break
+      seen += decoder.decode(next.value, { stream: true })
+    }
+    assert.ok(seen.includes("INIT_READY"))
+    // Do NOT call runtime.dispose(): both forceStop() and booted.result must reject promptly.
+    const [stopSettled, resultSettled] = await Promise.allSettled([
+      booted.forceStop(),
+      booted.result,
+    ])
+    assert.equal(stopSettled.status, "rejected")
+    assert.equal(resultSettled.status, "rejected")
+    assert.match(inspect(stopSettled.reason, { depth: 5 }), /injected forceStop terminate failure/)
+    assert.match(inspect(resultSettled.reason, { depth: 5 }), /injected forceStop terminate failure/)
+    process.exit(0)
+  `
+  const run = await startOwned([process.execPath, "-e", script], {
+    cwd: process.cwd(),
+    env: process.env,
+    timeoutMs: 30_000,
+    output: "pipe",
+  }).result
+  expect(run.stopped).toBe(false)
+  expect(run.exitCode, run.stderr).toBe(0)
+})
+
+test("process service fault rejects system.result, makes forceStop() return a rejected promise, and is not masked by runtime.dispose()", async () => {
+  const indexUrl = JSON.stringify(new URL("../index.ts", import.meta.url).href)
+  const programsUrl = JSON.stringify(new URL("../programs/index.ts", import.meta.url).href)
+  const processOwnerUrl = JSON.stringify(
+    new URL("../browser/process-owner-worker.ts", import.meta.url).href,
+  )
+  const initBytes = Array.from(
+    await compileWat(`(module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "INIT_READY\\n")
+      (func (export "_start")
+        (i32.store (i32.const 128) (i32.const 1024))
+        (i32.store (i32.const 132) (i32.const 11))
+        (drop (call $fd_write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)))
+        (loop $wait
+          ${sleepMsWat(500)}
+          (br $wait)
+        )
+      )
+    )`),
+  )
+  const script = `
+    import assert from "node:assert/strict"
+    const { createRuntime } = await import(${indexUrl})
+    const { defineProgramPackage, installPrograms } = await import(${programsUrl})
+    let ownerWorker
+    const runtime = createRuntime({
+      workers: {
+        processOwner: () => {
+          ownerWorker = new Worker(${processOwnerUrl})
+          return ownerWorker
+        },
+      },
+    })
+    const bytes = new Uint8Array(${JSON.stringify(initBytes)})
+    await installPrograms(runtime, [
+      defineProgramPackage({
+        name: "init-owner-fault",
+        programs: [{ path: "/sbin/init-owner-fault", source: async () => bytes }],
+      }),
+    ])
+    const booted = await runtime.boot("/sbin/init-owner-fault")
+    const reader = booted.console.output.getReader()
+    const decoder = new TextDecoder()
+    let seen = ""
+    while (!seen.includes("INIT_READY")) {
+      const next = await reader.read()
+      if (next.done) break
+      seen += decoder.decode(next.value, { stream: true })
+    }
+    assert.ok(seen.includes("INIT_READY"))
+    assert.ok(ownerWorker)
+    // Inject a process service error after init readiness.
+    ownerWorker.onerror?.({ message: "injected process service loss" })
+    const resultSettled = await Promise.allSettled([booted.result])
+    assert.equal(resultSettled[0].status, "rejected")
+    assert.match(String(resultSettled[0].reason), /injected process service loss/)
+    // forceStop() must return a rejected promise and never throw synchronously.
+    let stopPromise
+    assert.doesNotThrow(() => {
+      stopPromise = booted.forceStop()
+    })
+    const stopSettled = await Promise.allSettled([stopPromise])
+    assert.equal(stopSettled[0].status, "rejected")
+    assert.match(String(stopSettled[0].reason), /injected process service loss/)
+    // Subsequent runtime disposal must not mask the service failure as stopped.
+    await runtime.dispose().catch(() => {})
+    const afterDispose = await Promise.allSettled([booted.result])
+    assert.equal(afterDispose[0].status, "rejected")
+    assert.match(String(afterDispose[0].reason), /injected process service loss/)
     process.exit(0)
   `
   const run = await startOwned([process.execPath, "-e", script], {

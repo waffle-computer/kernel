@@ -48,7 +48,12 @@ import {
 } from "../signals.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
-import { bootReaperPid, isBootAdmissionOpen, isBootedRoot, isProtectedInit } from "../boot-state.js"
+import {
+  bootReaperPid,
+  isBootAdmissionOpen,
+  isBootedRoot,
+  isProtectedInit,
+} from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import {
   addLogicalMember,

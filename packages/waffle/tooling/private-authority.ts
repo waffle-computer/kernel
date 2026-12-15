@@ -96,7 +96,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Only the process owner stages, publishes and unwinds hidden children.",
   "proc/owner/fork.ts":
     "Process-owner Worker fork reserve/cancel/exit/exec turns; guests never import it.",
-  "proc/boot-state.ts":
+  "proc/directory/boot-state.ts":
     "Process-owner Worker boot lifecycle state, admission gates, and PID 1 teardown; guests never import it.",
   "proc/owner/signals.ts":
     "Process-owner Worker signal and exec-commit turns; guests never import it.",

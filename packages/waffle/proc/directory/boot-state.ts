@@ -1,6 +1,6 @@
-import { BootOutcomeKind } from "../core/control/boot-types.js"
-import { EBUSY, ENOSYS } from "../core/control/errno.js"
-import { controlLoad, controlNotify, controlStore } from "./control.js"
+import { BootOutcomeKind } from "../../core/control/boot-types.js"
+import { EBUSY, ENOSYS } from "../../core/control/errno.js"
+import { controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   directoryProcesses,
   directoryReaperPid,
@@ -8,10 +8,10 @@ import {
   isCollectedProcess,
   wakeDirectory,
   type DirectoryHandle,
-} from "./directory.js"
-import { objectFreeze } from "./intrinsics.ts"
-import { readOutcome } from "./outcome.js"
-import { terminateSignal, wakeParkWord, type SignalTransport } from "./signals.js"
+} from "../directory.js"
+import { objectFreeze } from "../intrinsics.ts"
+import { readOutcome } from "../outcome.js"
+import { terminateSignal, wakeParkWord, type SignalTransport } from "../signals.js"
 import {
   PowerAction,
   powerActionForRebootCommand,
@@ -19,9 +19,9 @@ import {
   ProcessError,
   Signal,
   type ProcessExit,
-} from "./types.js"
-import type { OwnerRoot } from "./owner/spawn.js"
-import type { GuestSignalOutcome } from "./owner/signals.js"
+} from "../types.js"
+import type { OwnerRoot } from "../owner/spawn.js"
+import type { GuestSignalOutcome } from "../owner/signals.js"
 
 type DirectoryProcess = ReturnType<typeof directoryProcesses> extends Generator<infer T> ? T : never
 
@@ -194,22 +194,15 @@ export type RebootTransitionResult =
  * Returns `-ENOSYS` in library mode, `-EINVAL` on unknown commands, and `-EBUSY` if PID 1
  * already exited or a shutdown transition was already latched.
  */
-export function transitionBootOnReboot(
-  root: OwnerRoot,
-  callerLogicalPid: number,
-  cmd: number,
-): RebootTransitionResult {
+export function transitionBootOnReboot(root: OwnerRoot, cmd: number): RebootTransitionResult {
   if (!isBootedRoot(root)) return { ok: false, errno: ENOSYS }
   const action = powerActionForRebootCommand(cmd)
   if (!action) return { ok: false, errno: ProcessErrno.INVAL }
   if (root.bootState !== BootState.RUNNING) return { ok: false, errno: EBUSY }
-  const reaper = bootReaperPid(root)
-  if (callerLogicalPid !== reaper) {
-    const initExit = readBootInitOutcome(root)
-    if (initExit) {
-      const initTransition = transitionBootOnInitExit(root, initExit)
-      return { ok: false, errno: EBUSY, initTransition }
-    }
+  const initExit = readBootInitOutcome(root)
+  if (initExit) {
+    const initTransition = transitionBootOnInitExit(root, initExit)
+    return { ok: false, errno: EBUSY, initTransition }
   }
   const outcome: BootOutcome = { kind: BootOutcomeKind.POWER_ACTION, action }
   root.bootState = powerBootState(action)

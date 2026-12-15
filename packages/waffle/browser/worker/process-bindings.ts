@@ -12,7 +12,7 @@ import {
   reflectApply,
   unlistenAbort,
 } from "../../proc/intrinsics.ts"
-import { controlLoad, controlWait, type ControlCells } from "../../proc/control.js"
+import { controlWait, type ControlCells } from "../../proc/control.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import {
   captureProcessObserver,
@@ -26,12 +26,9 @@ import { ExecutableFormatError } from "../../proc/start-failure.js"
 import { isSignalImportName } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
 import {
-  SIGNAL_SEALED,
   SignalClaim,
-  SignalDisposition,
   claimedSignalPending,
   requestSignal,
-  signalDisposition,
   SignalAction,
   type SignalView,
 } from "../../proc/signals.js"
@@ -312,16 +309,8 @@ export function createRaiseSigpipe(options: RaiseSigpipeOptions): () => void {
       return
     }
     const localChild = view.onTerminalSignal !== undefined
-    if (!localChild && options.isProtectedInit?.()) {
-      const cell = controlLoad(view.signals.signalState, Signal.SIGPIPE)
-      if (
-        (cell & SIGNAL_SEALED) === 0 &&
-        signalDisposition(view.signals.signalState, Signal.SIGPIPE) === SignalDisposition.DEFAULT
-      ) {
-        return
-      }
-    }
-    const result = requestSignal(view.signals, Signal.SIGPIPE, localChild)
+    const protectedInit = !localChild && Boolean(options.isProtectedInit?.())
+    const result = requestSignal(view.signals, Signal.SIGPIPE, localChild, protectedInit)
     if (localChild && result.action === SignalAction.DEFAULT) {
       view.onTerminalSignal!(Signal.SIGPIPE)
       return

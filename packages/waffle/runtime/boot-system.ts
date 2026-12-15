@@ -8,7 +8,7 @@ import {
 } from "../core/terminal-handle.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
-import { BootOutcomeKind, type BootOutcome } from "../proc/boot-state.js"
+import { BootOutcomeKind, type BootOutcome } from "../proc/directory/boot-state.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import {
   checkedProcessCwd,
@@ -123,14 +123,27 @@ async function waitForBootCleanup(
 ): Promise<void> {
   const wake = workerProcessState(root).wake
   for (;;) {
-    if (runtime.disposed) return
     const fault = broker.processFault()
-    if (fault) throw fault
+    if (fault) {
+      releaseCommandRoot(root)
+      await broker.processFaultSettled()
+      throw fault.error
+    }
+    if (runtime.disposed) return
     const expected = Atomics.load(wake, 0)
     if (broker.checkBootCleanup(root)) return
     const wait = atomicsWaitAsync(wake, 0, expected, CLEANUP_POLL_MS)
     if (wait.async) await wait.value
   }
+}
+
+function closeBootTerminals(
+  consoleTerminal: BootedTerminal | undefined,
+  extraTerminals: Set<BootedTerminal>,
+): void {
+  consoleTerminal?.close()
+  for (const extra of Array.from(extraTerminals)) extra.close()
+  extraTerminals.clear()
 }
 
 async function runBootTeardown(
@@ -140,37 +153,51 @@ async function runBootTeardown(
   consoleTerminal: BootedTerminal | undefined,
   extraTerminals: Set<BootedTerminal>,
 ): Promise<void> {
-  let failure: { readonly error: unknown } | undefined
-  const capture = (error: unknown): void => {
-    failure ??= { error }
+  const initialFault = broker.processFault()
+  if (initialFault) {
+    closeBootTerminals(consoleTerminal, extraTerminals)
+    releaseCommandRoot(root)
+    await broker.processFaultSettled()
+    throw initialFault.error
   }
-  if (!runtime.disposed) {
-    try {
-      broker.stopCommandRoot(root)
-      await waitForBootCleanup(runtime, broker, root)
-    } catch (error) {
-      capture(error)
-    }
-  }
-  consoleTerminal?.close()
-  for (const extra of Array.from(extraTerminals)) extra.close()
-  extraTerminals.clear()
-  if (!runtime.disposed) {
-    try {
-      await broker.retireBootRoot(root)
-    } catch (error) {
-      capture(error)
-    }
-  }
-  releaseCommandRoot(root)
   if (runtime.disposed) {
-    try {
-      await runtime.dispose()
-    } catch (error) {
-      capture(error)
-    }
+    closeBootTerminals(consoleTerminal, extraTerminals)
+    releaseCommandRoot(root)
+    await runtime.dispose()
+    return
   }
-  if (failure) throw failure.error
+  try {
+    broker.stopCommandRoot(root)
+    await waitForBootCleanup(runtime, broker, root)
+  } catch (error) {
+    // Keep unproven root/image resources retained on the broker instead of calling retireBootRoot.
+    closeBootTerminals(consoleTerminal, extraTerminals)
+    releaseCommandRoot(root)
+    if (runtime.disposed) await runtime.dispose().catch(() => {})
+    throw error
+  }
+  closeBootTerminals(consoleTerminal, extraTerminals)
+  const faultAfterCleanup = broker.processFault()
+  if (faultAfterCleanup) {
+    releaseCommandRoot(root)
+    await broker.processFaultSettled()
+    throw faultAfterCleanup.error
+  }
+  if (runtime.disposed) {
+    releaseCommandRoot(root)
+    await runtime.dispose()
+    return
+  }
+  try {
+    await broker.retireBootRoot(root)
+  } finally {
+    releaseCommandRoot(root)
+  }
+  const faultAfterRetire = broker.processFault()
+  if (faultAfterRetire) {
+    await broker.processFaultSettled()
+    throw faultAfterRetire.error
+  }
 }
 
 function createBootTerminal(
@@ -269,6 +296,7 @@ export async function bootRuntimeSystem(
   const argv = [config.executable].concat(config.args)
   let adopted = false
   let consoleTerminal: BootedTerminal | undefined
+  let cleanupSubscriptions: (() => void) | undefined
   try {
     await owner.broker.adoptBootRoot(
       root,
@@ -307,24 +335,59 @@ export async function bootRuntimeSystem(
     let settledOutcome: BootOutcome | undefined
     const disposeSignal = commandDisposalSignal(runtime)
 
-    const finishTeardown = (outcome: BootOutcome): void => {
+    let unsubscribeTransition = (): void => {}
+    let unsubscribeFault = (): void => {}
+    const onRuntimeDispose = (): void => {
+      const existingFault = owner.broker.processFault()
+      if (existingFault) {
+        failTeardown(existingFault.error, true)
+        return
+      }
+      finishTeardown(settledOutcome ?? { kind: BootOutcomeKind.STOPPED })
+    }
+    const unsubscribeAll = (): void => {
+      unsubscribeTransition()
+      unsubscribeFault()
+      disposeSignal.removeEventListener("abort", onRuntimeDispose)
+    }
+    cleanupSubscriptions = unsubscribeAll
+
+    const failTeardown = (error: unknown, joinFaultTeardown: boolean): void => {
       if (teardownStarted) return
       teardownStarted = true
+      unsubscribeAll()
+      closeBootTerminals(consoleTerminal, extraTerminals)
+      releaseCommandRoot(root)
+      const waitTeardown = joinFaultTeardown
+        ? owner.broker.processFaultSettled().catch(() => {})
+        : Promise.resolve()
+      void waitTeardown.finally(() => {
+        resultDeferred.reject(error)
+      })
+    }
+
+    const finishTeardown = (outcome: BootOutcome): void => {
+      if (teardownStarted) return
+      const existingFault = owner.broker.processFault()
+      if (existingFault) {
+        failTeardown(existingFault.error, true)
+        return
+      }
+      teardownStarted = true
       settledOutcome = outcome
-      unsubscribeTransition()
-      disposeSignal.removeEventListener("abort", onRuntimeDispose)
+      unsubscribeAll()
       void runBootTeardown(runtime, owner.broker, root, consoleTerminal, extraTerminals).then(
         () => resultDeferred.resolve(outcome),
         (error) => resultDeferred.reject(error),
       )
     }
 
-    const unsubscribeTransition = owner.broker.onBootTransition(root.pid, (outcome) => {
+    unsubscribeTransition = owner.broker.onBootTransition(root.pid, (outcome) => {
       finishTeardown(outcome)
     })
-    const onRuntimeDispose = (): void => {
-      finishTeardown(settledOutcome ?? { kind: BootOutcomeKind.STOPPED })
-    }
+    unsubscribeFault = owner.broker.onProcessFault((error) => {
+      failTeardown(error, true)
+    })
     if (disposeSignal.aborted) onRuntimeDispose()
     else disposeSignal.addEventListener("abort", onRuntimeDispose, { once: true })
 
@@ -342,13 +405,37 @@ export async function bootRuntimeSystem(
 
     const forceStop = (): Promise<BootOutcome> => {
       if (teardownStarted) return resultDeferred.promise
+      const existingFault = owner.broker.processFault()
+      if (existingFault) {
+        failTeardown(existingFault.error, true)
+        return resultDeferred.promise
+      }
       if (runtime.disposed) {
         finishTeardown({ kind: BootOutcomeKind.STOPPED })
         return resultDeferred.promise
       }
-      void owner.broker.bootForceStop(root.pid).then(
+      let pending: Promise<BootOutcome>
+      try {
+        pending = owner.broker.bootForceStop(root.pid)
+      } catch (error) {
+        const fault = owner.broker.processFault()
+        failTeardown(fault ? fault.error : error, fault !== undefined)
+        return resultDeferred.promise
+      }
+      void pending.then(
         (outcome) => finishTeardown(outcome),
-        () => finishTeardown(settledOutcome ?? { kind: BootOutcomeKind.STOPPED }),
+        (error) => {
+          const fault = owner.broker.processFault()
+          if (fault) {
+            failTeardown(fault.error, true)
+            return
+          }
+          if (runtime.disposed) {
+            finishTeardown(settledOutcome ?? { kind: BootOutcomeKind.STOPPED })
+            return
+          }
+          failTeardown(error, false)
+        },
       )
       return resultDeferred.promise
     }
@@ -387,12 +474,14 @@ export async function bootRuntimeSystem(
     }
     return Object.freeze(system)
   } catch (error) {
+    cleanupSubscriptions?.()
     consoleTerminal?.close()
-    if (!adopted && !runtime.disposed) {
+    const faulted = owner.broker.processFault() !== undefined
+    if (!adopted && !runtime.disposed && !faulted) {
       runtime.filesystem.revoke(filesystem)
       runtime.filesystem.reap(filesystem)
       owner.broker.commandRootFailed(root.pid, filesystem)
-    } else if (adopted && !runtime.disposed) {
+    } else if (adopted && !runtime.disposed && !faulted) {
       await owner.broker.retireBootRoot(root).catch(() => {})
     }
     releaseCommandRoot(root)

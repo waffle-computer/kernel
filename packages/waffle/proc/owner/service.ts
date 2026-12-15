@@ -53,7 +53,7 @@ import {
   transitionBootOnInitExit,
   transitionBootOnReboot,
   type BootTransitionResult,
-} from "../boot-state.js"
+} from "../directory/boot-state.js"
 import { LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
 import { OwnerDoorbell } from "./doorbell.js"
 import { OwnerControlType, OwnerPageType, RestoreStep } from "./message-types.js"
@@ -1501,8 +1501,7 @@ export class ProcessOwnerService {
    */
   private serveGuestReboot(image: OwnerImage, cmd: number): number {
     checkSignalCaller(image)
-    const callerLogicalPid = directoryState(image.handle).processIdentity.pid
-    const result = transitionBootOnReboot(image.root, callerLogicalPid, cmd)
+    const result = transitionBootOnReboot(image.root, cmd)
     if (!result.ok) {
       if (result.initTransition) {
         this.cancelPendingWork(image.root)

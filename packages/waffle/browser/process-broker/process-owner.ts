@@ -33,7 +33,7 @@ import type {
   OwnerPageMessage,
   PipeNoticeDisposition,
 } from "../../proc/owner/service.js"
-import type { BootOutcome } from "../../proc/boot-state.js"
+import type { BootOutcome } from "../../proc/directory/boot-state.js"
 import type { AdoptedAutoReapedChild } from "../../proc/owner/sigchld.js"
 import type { OwnerSignalTarget } from "../../proc/owner/signals.js"
 import type { OwnerLaunchPayload, OwnerSpawnLaunchPayload } from "../../proc/owner/spawn.js"

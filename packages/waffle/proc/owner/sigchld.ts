@@ -546,6 +546,59 @@ function finalizeLogicalExit(
   return adoptOrphansToReaper(root, logicalPid, reaperPid, onSigchldPending)
 }
 
+function collectOrphanedThreads(
+  root: OwnerRoot,
+  exitingPid: number,
+  adoptedAutoReaped: AdoptedAutoReapedChild[],
+): void {
+  for (const row of directoryProcesses(root.directory)) {
+    if (row.pid === exitingPid || row.processKind !== "thread" || row.parentPid === 0) continue
+    if (row.parentPid !== exitingPid && liveDirectoryRow(root, row.parentPid)) continue
+    if (!isConfirmedZombie(row)) continue
+    collectAdoptedZombie(root, row, adoptedAutoReaped)
+  }
+}
+
+function isOrphanedBootThread(root: OwnerRoot, booted: boolean, state: DirectoryProcess): boolean {
+  return (
+    booted &&
+    state.processKind === "thread" &&
+    state.parentPid !== 0 &&
+    !liveDirectoryRow(root, state.parentPid)
+  )
+}
+
+function tryCollectConfirmedRow(handle: {
+  readonly directory: SharedArrayBuffer
+  readonly slot: number
+  readonly pid: number
+}): void {
+  try {
+    collectDirectoryProcess(handle)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
+function readConfirmTarget(handle: {
+  readonly directory: SharedArrayBuffer
+  readonly slot: number
+  readonly pid: number
+}): { readonly state: DirectoryProcess; readonly outcome: ProcessExit } | ChildConfirmOutcome {
+  let state: DirectoryProcess
+  try {
+    state = directoryState(handle)
+  } catch (error) {
+    if (isCollectedProcess(error)) {
+      return { confirmed: false, autoReaped: false, pid: handle.pid, job: 0 }
+    }
+    throw error
+  }
+  const outcome = readOutcome(state.signals.outcome)
+  if (!outcome) return { confirmed: false, autoReaped: false, pid: handle.pid, job: state.job }
+  return { state, outcome }
+}
+
 /**
  * Confirm one child exit on `ProcessOwner`:
  * 1. Re-evaluate the live parent's current `SIGCHLD` disposition and `SA_NOCLDWAIT`.
@@ -562,21 +615,15 @@ export function serveChildConfirmed(
   onSigchldPending?: () => void,
 ): ChildConfirmOutcome {
   const handle = { directory: root.directory, slot, pid }
-  let state: DirectoryProcess
-  try {
-    state = directoryState(handle)
-  } catch (error) {
-    if (isCollectedProcess(error)) {
-      return { confirmed: false, autoReaped: false, pid, job: 0 }
-    }
-    throw error
-  }
-  const outcome = readOutcome(state.signals.outcome)
-  if (!outcome) return { confirmed: false, autoReaped: false, pid, job: state.job }
+  const target = readConfirmTarget(handle)
+  if ("confirmed" in target) return target
+  const { state, outcome } = target
 
   // Exiting process no longer owns pending spawn start receipts; cancel logical timers and
   // reparent surviving orphans to PID 1 only when no sibling row remains live under the same PID.
   const adoptedAutoReaped = finalizeLogicalExit(root, state, onSigchldPending)
+  const booted = directoryReaperPid(root.directory) !== 0
+  if (booted) collectOrphanedThreads(root, state.pid, adoptedAutoReaped)
 
   const policy = childExitPolicy(root, state, outcome)
   const parent = policy?.target
@@ -603,7 +650,7 @@ export function serveChildConfirmed(
     // consumption and deferring park wakes until confirmation publishes so sigtimedwait cannot
     // consume SIGCHLD before waitpid can reap the child.
     result = confirmDirectoryProcessWithPolicy(handle, {
-      autoReap: policy?.autoReap ?? false,
+      autoReap: isOrphanedBootThread(root, booted, state) || (policy?.autoReap ?? false),
       deferWake: true,
       beforePublish: parent && policy.blocked ? emitBlockedBeforePublish : undefined,
     })
@@ -620,14 +667,7 @@ export function serveChildConfirmed(
   }
 
   if (result.newlyConfirmed && parent && !sigchldPublished) emitSigchld(result.outcome)
-
-  if (retire && !result.autoReaped) {
-    try {
-      collectDirectoryProcess(handle)
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-    }
-  }
+  if (retire && !result.autoReaped) tryCollectConfirmedRow(handle)
 
   wakeDirectory(root.directory)
   const wokeExecutionParent = confirmFenced && parent?.pid === state.parentPid

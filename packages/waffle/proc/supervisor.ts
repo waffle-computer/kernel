@@ -198,6 +198,9 @@ export class ProcessSupervisor {
   rootConsumersRetired(rootPid: number): boolean {
     return this.retirement.rootConsumersRetired(rootPid)
   }
+  checkProcessRetirement(pid: number): void {
+    this.retirement.checkProcessRetirement(pid)
+  }
 
   cwd(pid: number): string {
     return this.accessOwner(pid).image.cwd

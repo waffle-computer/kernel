@@ -51,7 +51,11 @@ import {
 } from "../types.js"
 import type { WorkerDescriptorBinding, WorkerProcessTransport } from "../worker-client.js"
 import { IdentityCounter, MAX_SPAWN_FDS } from "../../vfs/transport/lane-layout.js"
-import { assertBootAdmissionOpen, type BootOutcome, type BootState } from "../boot-state.js"
+import {
+  assertBootAdmissionOpen,
+  type BootOutcome,
+  type BootState,
+} from "../directory/boot-state.js"
 import { resolveSpawnMembership } from "./groups.js"
 import { KernelLaneLost, type LaneKernel, type LaneStageContextOptions } from "./kernel-lane.js"
 import type { OwnerLaneView } from "./lane.js"

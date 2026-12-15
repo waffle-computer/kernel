@@ -70,7 +70,7 @@ import {
   directoryReaperPid,
   isCollectedProcess,
 } from "../proc/directory.js"
-import type { BootOutcome } from "../proc/boot-state.js"
+import type { BootOutcome } from "../proc/directory/boot-state.js"
 import type { TtyTransferRecord } from "../proc/tty/controller.js"
 import type { ProcessSupervisor, RootProcessOptions } from "../proc/supervisor.js"
 import {
@@ -841,6 +841,9 @@ export class BrowserProcessBroker {
   onBootTransition(rootPid: number, listener: (outcome: BootOutcome) => void): () => void {
     return this.owners.onBootTransition(rootPid, listener)
   }
+  onProcessFault(listener: (error: unknown) => void): () => void {
+    return this.owners.onFault(listener)
+  }
   private collectBootChildren(root: WorkerProcessTransport): boolean {
     let remaining = false
     for (const child of directoryProcesses(root.directory)) {
@@ -894,6 +897,7 @@ export class BrowserProcessBroker {
     const rootState = workerProcessState(root)
     this.collectBootJobs(root, rootState.job)
     const cleanupReady = this.checkCommandCleanup(root, true)
+    this.supervisor?.checkProcessRetirement(root.pid)
     if (!cleanupReady || remainingChildren) return false
     if (controlLoad(rootState.confirmed, 0) === 0) return false
     return (

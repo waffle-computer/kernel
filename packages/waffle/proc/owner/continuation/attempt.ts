@@ -44,7 +44,7 @@ import {
   type PreparedSpawn,
   type PreparedStage,
 } from "../spawn.js"
-import { isBootAdmissionOpen } from "../../boot-state.js"
+import { isBootAdmissionOpen } from "../../directory/boot-state.js"
 import { forkCallerInterrupted, captureForkSignalSnapshot } from "../signals.js"
 import { isLogicalProcessStopped } from "../stop.js"
 import { ThreadImagePhase, type ThreadImage } from "../threads.js"

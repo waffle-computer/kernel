@@ -13,7 +13,7 @@ import type { PipeNoticeDisposition } from "../../proc/owner/service.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import type { SocketLaneManager } from "./socket-lanes.js"
 import type { ForkPrecommitCache } from "./fork-precommit.js"
-import type { BootOutcome } from "../../proc/boot-state.js"
+import type { BootOutcome } from "../../proc/directory/boot-state.js"
 import type { AdoptedAutoReapedChild } from "../../proc/owner/sigchld.js"
 import { HOST_TTY_IMAGE_KEY } from "../../proc/tty/caller.js"
 import type { TtyTransferRecord } from "../../proc/tty/controller.js"
@@ -195,6 +195,8 @@ export class OwnerRoots {
   private readonly ttyTransferRoots = new Map<number, number>()
   /** Boot-transition listeners keyed by root pid. */
   private readonly bootTransitionListeners = new Map<number, (outcome: BootOutcome) => void>()
+  /** Listeners invoked immediately when the process owner enters a fault state. */
+  private readonly faultListeners = new Set<(error: unknown) => void>()
   private failure?: unknown
   private faultFenceFailures?: Set<unknown>
   private disposal?: Promise<void>
@@ -856,6 +858,18 @@ export class OwnerRoots {
     return this.faultTeardown.promise
   }
 
+  /** Subscribe to immediate notification when the process owner faults. */
+  onFault(listener: (error: unknown) => void): () => void {
+    if (this.failure !== undefined) {
+      listener(this.failure)
+      return () => {}
+    }
+    this.faultListeners.add(listener)
+    return () => {
+      this.faultListeners.delete(listener)
+    }
+  }
+
   /**
    * Turn P enrolls a child in its root's pipe registry and reserves its ring ends; turn C
    * publishes its directory row and arms `STAMP_WITNESS` before posting its launch payload.
@@ -961,6 +975,14 @@ export class OwnerRoots {
    */
   private enterFault(error: unknown): void {
     this.failure = error
+    for (const listener of Array.from(this.faultListeners)) {
+      try {
+        listener(error)
+      } catch (listenerError) {
+        this.broker.report(listenerError)
+      }
+    }
+    this.faultListeners.clear()
     const fenceFailures = new Set<unknown>()
     this.faultFenceFailures = fenceFailures
     void (async () => {

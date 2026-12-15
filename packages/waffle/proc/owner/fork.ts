@@ -65,7 +65,7 @@ import { ForkExitMode } from "../../vfs/kernel/fork-exit-mode.js"
 import { IdentityCounter } from "../../vfs/transport/lane-layout.js"
 import { type OwnerControlType, OwnerPageType } from "./message-types.js"
 import { requestNeedsAttachment } from "./attachment.js"
-import { isBootAdmissionOpen } from "../boot-state.js"
+import { isBootAdmissionOpen } from "../directory/boot-state.js"
 import { addLogicalMember, isOrphanedProcessGroupLive, requestLogicalStop } from "./stop.js"
 import { ResourceKind } from "./resource-kind.js"
 

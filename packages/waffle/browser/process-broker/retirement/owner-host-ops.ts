@@ -1,4 +1,4 @@
-import type { BootOutcome } from "../../../proc/boot-state.js"
+import type { BootOutcome } from "../../../proc/directory/boot-state.js"
 import { OwnerControlType, OwnerPageType } from "../../../proc/owner/message-types.js"
 import type { AdoptedAutoReapedChild } from "../../../proc/owner/sigchld.js"
 import type { OwnerControlMessage, OwnerPageMessage } from "../../../proc/owner/service.js"

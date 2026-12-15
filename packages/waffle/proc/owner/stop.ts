@@ -46,7 +46,7 @@ import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js
 import type { TtyParkContext } from "../tty/controller.js"
 import type { OwnerLaneView } from "./lane.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
-import { isProtectedInit } from "../boot-state.js"
+import { isProtectedInit } from "../directory/boot-state.js"
 import { memberDisposition } from "./directory-siblings.js"
 import { notifyParentChildState } from "./sigchld.js"
 

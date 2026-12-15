@@ -51,7 +51,7 @@ import {
   type RawItimerval,
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
-import { isProtectedInit } from "../boot-state.js"
+import { isProtectedInit } from "../directory/boot-state.js"
 import {
   claimFatalForLogical,
   isOrphanedProcessGroupLive,

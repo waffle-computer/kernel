@@ -6,7 +6,7 @@ import { spawnError } from "../start-failure.js"
 import { type OwnerControlType, OwnerPageType } from "./message-types.js"
 import type { OwnerControlMessage, OwnerPageMessage } from "./service.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
-import { isBootAdmissionOpen } from "../boot-state.js"
+import { isBootAdmissionOpen } from "../directory/boot-state.js"
 import { serveExecCommit } from "./signals.js"
 import type { OwnerThreadSpawns } from "./thread-spawns.js"
 

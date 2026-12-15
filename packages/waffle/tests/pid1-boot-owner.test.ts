@@ -4,8 +4,10 @@ import { BootOutcomeKind, PowerAction, RebootCommand } from "../core/control/boo
 import { DeviceNumber, TtyDeviceKind } from "../core/filesystem.js"
 import { controlLoad, controlStore } from "../proc/control.js"
 import {
+  collectDirectoryProcess,
   createDirectory,
   directoryLogicalMembers,
+  directoryProcesses,
   directoryProcessParentWord,
   directoryReaperPid,
   directoryState,
@@ -13,7 +15,10 @@ import {
   probeDirectoryLogicalPid,
   readDirectoryParentWord,
   reserveDirectoryProcess,
+  returnDirectoryProcess,
 } from "../proc/directory.js"
+import { createRaiseSigpipe } from "../browser/worker/process-bindings.js"
+import type { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { claimOutcome, readOutcome } from "../proc/outcome.js"
 import { PipePublicationRegistry } from "../proc/pipes.js"
@@ -23,8 +28,10 @@ import {
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
   SIGNAL_TIMER_PENDING,
+  SignalClaim,
   SignalDisposition,
   SignalMaskHow,
+  setSignalDisposition,
 } from "../proc/signals.js"
 
 const signalBit = (sig: number): bigint => 1n << BigInt(sig - 1)
@@ -929,6 +936,189 @@ test("orphan created by a thread member updates wait parent (ProcessRow.PARENT) 
     })
     expect(afterChildThread.parentPid).toBe(child.pid)
     expect(afterChildThread.processIdentity).toEqual({ pid: child.pid, parentPid: 1 })
+  } finally {
+    h.stop()
+  }
+})
+
+test("protected createRaiseSigpipe never kills PID 1 under concurrent SIG_IGN/SIG_DFL disposition updates", async () => {
+  const h = createOwnerHarness(1)
+  try {
+    const initRow = directoryState({
+      directory: h.directory,
+      slot: h.rootSlot,
+      pid: h.rootPid,
+    })
+    let fatalChecks = 0
+    let dispatched = 0
+    const raiseSigpipe = createRaiseSigpipe({
+      signalClaim: SignalClaim.MAIN,
+      signalView: {
+        signals: initRow.signals,
+        physicalOutcome: initRow.signals.outcome,
+        physicalInterrupt: initRow.signals.interrupt,
+        spawnDiagnostic: "",
+      },
+      isProtectedInit: () => true,
+      defaultSignal: () => {
+        throw new Error("protected PID 1 must not invoke defaultSignal on SIGPIPE")
+      },
+      checkFatal: () => {
+        fatalChecks++
+      },
+      signalDispatcher: {
+        dispatchPendingSignals: () => {
+          dispatched++
+        },
+      } as unknown as SignalDispatcher,
+    })
+
+    const syncSab = new SharedArrayBuffer(12)
+    const sync = new Int32Array(syncSab)
+    const workerCode = `
+      self.onmessage = ({ data }) => {
+        const cells = new Int32Array(data.buffer, data.byteOffset, data.length)
+        const sync = new Int32Array(data.syncSab)
+        const sig = data.sig
+        Atomics.store(sync, 0, 1)
+        let i = 0
+        while (Atomics.load(sync, 2) === 0 || i < data.minIterations) {
+          const mode = (i & 1) === 0 ? ${SignalDisposition.IGNORE} : ${SignalDisposition.DEFAULT}
+          for (;;) {
+            const prev = Atomics.load(cells, sig)
+            const next = (prev & ~3) | mode
+            if (Atomics.compareExchange(cells, sig, prev, next) === prev) break
+          }
+          i++
+        }
+        Atomics.store(sync, 1, i)
+      }
+    `
+    const blobUrl = URL.createObjectURL(new Blob([workerCode], { type: "text/javascript" }))
+    const racer = new Worker(blobUrl)
+    try {
+      const cells = initRow.signals.signalState
+      racer.postMessage({
+        buffer: cells.buffer,
+        byteOffset: cells.byteOffset,
+        length: cells.length,
+        syncSab,
+        sig: Signal.SIGPIPE,
+        minIterations: 20_000,
+      })
+      while (Atomics.load(sync, 0) === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 1))
+      }
+      let raised = 0
+      for (let i = 0; i < 20_000; i++) {
+        raiseSigpipe()
+        raised++
+      }
+      Atomics.store(sync, 2, 1)
+      while (Atomics.load(sync, 1) === 0) {
+        raiseSigpipe()
+        raised++
+        await new Promise((resolve) => setTimeout(resolve, 1))
+      }
+      expect(raised).toBeGreaterThanOrEqual(20_000)
+      expect(Atomics.load(sync, 1)).toBeGreaterThanOrEqual(20_000)
+      expect(readOutcome(initRow.signals.outcome)).toBeNull()
+      expect(fatalChecks).toBe(0)
+    } finally {
+      racer.terminate()
+      URL.revokeObjectURL(blobUrl)
+    }
+
+    // Verify installed SIGPIPE handler still dispatches on protected PID 1.
+    setSignalDisposition(initRow.signals.signalState, Signal.SIGPIPE, SignalDisposition.HANDLE)
+    raiseSigpipe()
+    expect(dispatched).toBeGreaterThanOrEqual(1)
+    expect(readOutcome(initRow.signals.outcome)).toBeNull()
+  } finally {
+    h.stop()
+  }
+})
+
+test("retired thread rows in a 32-slot boot directory are collected in both exit orders without exhausting slots", () => {
+  const h = createOwnerHarness(1)
+  try {
+    // Run 40 cycles (> 32 directory slots): alternating Order A (thread exits before parent)
+    // and Order B (parent exits before thread), reaping each process leader.
+    for (let cycle = 0; cycle < 40; cycle++) {
+      const parent = h.spawnRow(1, "process", h.rootJob)
+      const thread = h.spawnRow(parent.pid, "thread", parent.job)
+      const parentRow = directoryState({
+        directory: h.directory,
+        slot: parent.slot,
+        pid: parent.pid,
+      })
+      const threadRow = directoryState({
+        directory: h.directory,
+        slot: thread.slot,
+        pid: thread.pid,
+      })
+
+      if ((cycle & 1) === 0) {
+        // Order A: thread confirms while parent is alive, then parent confirms and sweeps thread.
+        claimOutcome(threadRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+        const threadConfirm = h.confirm(thread.slot, thread.pid)
+        returnDirectoryProcess({ directory: h.directory, slot: thread.slot, pid: thread.pid })
+        expect(threadConfirm.autoReaped).toBe(false)
+
+        claimOutcome(parentRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+        const parentConfirm = h.confirm(parent.slot, parent.pid)
+        returnDirectoryProcess({ directory: h.directory, slot: parent.slot, pid: parent.pid })
+        expect(parentConfirm.adoptedAutoReaped).toContainEqual({
+          pid: thread.pid,
+          job: thread.job,
+        })
+        collectDirectoryProcess({ directory: h.directory, slot: parent.slot, pid: parent.pid })
+      } else {
+        // Order B: parent confirms and is reaped while thread is live, then thread auto-reaps.
+        claimOutcome(parentRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+        h.confirm(parent.slot, parent.pid)
+        returnDirectoryProcess({ directory: h.directory, slot: parent.slot, pid: parent.pid })
+        collectDirectoryProcess({ directory: h.directory, slot: parent.slot, pid: parent.pid })
+
+        claimOutcome(threadRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+        const threadConfirm = h.confirm(thread.slot, thread.pid)
+        returnDirectoryProcess({ directory: h.directory, slot: thread.slot, pid: thread.pid })
+        expect(threadConfirm.autoReaped).toBe(true)
+      }
+    }
+
+    const remaining = Array.from(directoryProcesses(h.directory))
+    expect(remaining.map((row) => row.pid)).toEqual([1])
+  } finally {
+    h.stop()
+  }
+})
+
+test("surviving own-memory init thread calling reboot(RB_POWER_OFF) after leader claimed exit 42 returns -EBUSY and preserves exit 42", async () => {
+  const h = createOwnerHarness(1)
+  try {
+    const initThread = h.spawnRow(1, "thread", h.rootJob)
+    const initThreadRow = directoryState({
+      directory: h.directory,
+      slot: initThread.slot,
+      pid: initThread.pid,
+    })
+    expect(initThreadRow.processIdentity.pid).toBe(1)
+    expect(initThreadRow.pid).not.toBe(1)
+
+    // Leader claims exit 42 before confirmation; live init thread tries RB_POWER_OFF.
+    const initRow = directoryState({ directory: h.directory, slot: h.rootSlot, pid: h.rootPid })
+    claimOutcome(initRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 42 })
+
+    const rc = await h.request(initThread.lane, encodeOwnerReboot(RebootCommand.POWER_OFF))
+    expect(rc).toBe(-EBUSY)
+
+    const transitions = h.messages.filter((m) => m.type === OwnerPageType.BOOT_TRANSITION)
+    expect(transitions).toHaveLength(1)
+    expect(transitions[0]?.outcome).toEqual({
+      kind: BootOutcomeKind.INIT_EXITED,
+      exit: { kind: ProcessExitKind.EXITED, code: 42, status: 42 },
+    })
   } finally {
     h.stop()
   }

@@ -4,7 +4,7 @@ import type { DirectoryStampUnit } from "../directory.js"
 import type { PipePublicationRegistryHandle, PipeSharedHandle } from "../pipes.js"
 import type { TtyTransferRecord } from "../tty/controller.js"
 import type { CommandPrograms } from "../types.js"
-import type { BootOutcome } from "../boot-state.js"
+import type { BootOutcome } from "../directory/boot-state.js"
 import type { AdoptedAutoReapedChild } from "./sigchld.js"
 import type {
   OwnerControlType,

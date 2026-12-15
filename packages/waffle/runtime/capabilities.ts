@@ -89,6 +89,7 @@ export type RuntimeSupervisor = Omit<
   | "finalizePresetRecord"
   | "completeDisposedNoWorkerRetirement"
   | "hasPendingRetirement"
+  | "checkProcessRetirement"
 >
 export type ProcessService = Omit<
   BrowserProcessBroker,
@@ -126,6 +127,7 @@ export type ProcessService = Omit<
   | "hostTtyClose"
   | "processFault"
   | "processFaultSettled"
+  | "onProcessFault"
   | "unendedMemoryGroups"
 > & {
   ready(): Promise<RuntimeSupervisor>
