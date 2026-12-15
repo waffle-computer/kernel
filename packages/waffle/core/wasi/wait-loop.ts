@@ -1,18 +1,31 @@
-import {
-  descriptor,
-  Int32ArrayConstructor,
-  isInstance,
-  objectFreeze,
-  reflectApply,
-  typedArrayBuffer,
-  typedArrayByteOffset,
-  typedArrayLength,
-} from "../../proc/intrinsics/core.js"
 import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
 import { CLOCK_MONOTONIC, nowNs } from "./constants.js"
 import { nextChunkDelayMs } from "./timer-math.js"
 
-const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
+const Int32ArrayConstructor = Int32Array
+const objectFreeze = Object.freeze
+const reflectApply = Reflect.apply
+const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor
+const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object
+const typedArrayBufferGetter = getOwnPropertyDescriptor(typedArrayProto, "buffer")!.get!
+const typedArrayByteOffsetGetter = getOwnPropertyDescriptor(typedArrayProto, "byteOffset")!.get!
+const typedArrayLengthGetter = getOwnPropertyDescriptor(typedArrayProto, "length")!.get!
+const arrayBufferByteLengthGetter = getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  "byteLength",
+)!.get!
+
+function typedArrayBuffer(view: ArrayBufferView): ArrayBufferLike {
+  return reflectApply(typedArrayBufferGetter, view, []) as ArrayBufferLike
+}
+
+function typedArrayByteOffset(view: ArrayBufferView): number {
+  return reflectApply(typedArrayByteOffsetGetter, view, []) as number
+}
+
+function typedArrayLength(view: ArrayBufferView): number {
+  return reflectApply(typedArrayLengthGetter, view, []) as number
+}
 
 /** Recheck interval (ms) used ONLY when a wait set includes an unregistered/legacy adapter. */
 const UNREGISTERED_ADAPTER_RECHECK_MS = 10
@@ -30,7 +43,7 @@ function isSharedBackingBuffer(buffer: ArrayBufferLike): boolean {
 export function isSharedSingleInt32(word?: ControlCells): word is Int32Array {
   return (
     word !== undefined &&
-    isInstance(word, Int32ArrayConstructor) &&
+    word instanceof Int32ArrayConstructor &&
     typedArrayLength(word) === 1 &&
     isSharedBackingBuffer(typedArrayBuffer(word))
   )

@@ -1,4 +1,4 @@
-import { objectFreeze } from "../../proc/intrinsics/core.js"
+const objectFreeze = Object.freeze
 import {
   RIGHT_FD_FDSTAT_SET_FLAGS,
   RIGHT_FD_FILESTAT_GET,

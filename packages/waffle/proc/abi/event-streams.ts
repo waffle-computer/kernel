@@ -36,6 +36,7 @@ import {
   WaitLoopStatus,
   WaitProbeKind,
   WaitWordKind,
+  isSharedSingleInt32,
   runUnifiedWaitLoop,
   type SelectedWaitWord,
 } from "../../core/wasi/wait-loop.js"
@@ -51,9 +52,11 @@ import {
   dataViewSetBigUint64,
   dataViewSetInt32,
   isInstance,
+  typedArrayBuffer,
   typedArrayByteLength,
+  typedArrayCopy,
 } from "../intrinsics.ts"
-import { claimSignalfdLocal } from "../signalfd.js"
+import { claimSignalfdLocal } from "../owner/signals.js"
 import {
   SignalClaim,
   claimedSignalPending,
@@ -100,10 +103,6 @@ export interface EventAbiHost extends EventStreamHost {
   readonly view: (ptr: number, length: number) => DataView
 }
 
-function isSharedSingleInt32(word: Int32Array | undefined): word is Int32Array {
-  return word !== undefined && word.length >= 1 && word.buffer instanceof SharedArrayBuffer
-}
-
 function totalChunkBytes(chunks: readonly Uint8Array[]): number {
   let total = 0
   for (let i = 0; i < chunks.length; i++) total += typedArrayByteLength(chunks[i]!)
@@ -121,8 +120,8 @@ function transferChunkBytes(
     const chunk = chunks[i]!
     const take = Math.min(typedArrayByteLength(chunk), limit - offset)
     if (take <= 0) continue
-    if (intoChunks) chunk.set(buffer.subarray(offset, offset + take), 0)
-    else buffer.set(chunk.subarray(0, take), offset)
+    if (intoChunks) typedArrayCopy(chunk, 0, buffer, offset, offset + take)
+    else typedArrayCopy(buffer, offset, chunk, 0, take)
     offset += take
   }
   return offset
@@ -134,14 +133,14 @@ function scatterBytes(chunks: readonly Uint8Array[], source: Uint8Array): number
 
 function writeU64ToChunks(chunks: readonly Uint8Array[], value: bigint): number {
   const scratch = new Uint8ArrayConstructor(EVENTFD_VALUE_BYTES)
-  dataViewSetBigUint64(new DataViewConstructor(scratch.buffer), 0, value, true)
+  dataViewSetBigUint64(new DataViewConstructor(typedArrayBuffer(scratch)), 0, value, true)
   return scatterBytes(chunks, scratch)
 }
 
 function readU64FromChunks(chunks: readonly Uint8Array[]): bigint {
   const scratch = new Uint8ArrayConstructor(EVENTFD_VALUE_BYTES)
   transferChunkBytes(chunks, scratch, false)
-  return dataViewGetBigUint64(new DataViewConstructor(scratch.buffer), 0, true)
+  return dataViewGetBigUint64(new DataViewConstructor(typedArrayBuffer(scratch)), 0, true)
 }
 
 function isHandleNonBlock(fs: FileSystem, handle: FileHandle): boolean {

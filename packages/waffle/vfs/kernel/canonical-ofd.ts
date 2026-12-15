@@ -257,9 +257,7 @@ export class CanonicalOfd {
       const closing = buildLastRefDrop(this)
       if (closing) this.onLastFdClosed?.(closing)
     }
-    if (this.ioPins === 0) {
-      await this.finalizeOfdOnce()
-    }
+    await this.finalizeOfdOnce()
   }
 
   private waitForIoPinsZero(): Promise<void> {

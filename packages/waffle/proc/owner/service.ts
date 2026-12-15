@@ -61,11 +61,13 @@ import {
   checkSignalCaller,
   clearImagePark,
   encodeSignalMaskReply,
+  serveClaimSignalfd,
   serveGuestKillJob,
   serveGuestKillPid,
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
+  SignalfdMaskStore,
   type GuestSignalOutcome,
 } from "./signals.js"
 import {
@@ -112,7 +114,6 @@ import {
   serveChildConfirmed,
 } from "./sigchld.js"
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
-import { SignalfdMaskStore, serveClaimSignalfd } from "../signalfd.js"
 import { hasOwnSignalMask, serveThreadSignalMask } from "./thread-masks.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
 import { OwnerThreads, refuseStartPermit } from "./threads.js"

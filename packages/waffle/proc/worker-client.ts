@@ -26,6 +26,7 @@ import {
   DataViewConstructor,
   dataViewGetBigUint64,
   Int32ArrayConstructor,
+  Uint8ArrayConstructor,
   isInstance,
   atomicsCompareExchange,
   atomicsLoad,
@@ -1023,7 +1024,7 @@ export class WorkerProcessClient {
     return typedArrayByteLength(reply) === 0 ? null : decodeClaimTimerSignalReply(reply)
   }
   claimSignalfd(ofdId: bigint, maxRecords: number): Uint8Array {
-    if (!this.options.processOwner) return new Uint8Array(0)
+    if (!this.options.processOwner) return new Uint8ArrayConstructor(0)
     this.admit()
     return this.runOwnerReplyBlocking(
       encodeOwnerClaimSignalfd(ofdId, maxRecords),

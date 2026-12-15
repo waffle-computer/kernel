@@ -494,7 +494,7 @@ function selectUnifiedPollWord(
     return {
       kind: WaitWordKind.LEGACY,
       word: legacy.notification,
-      mixedSources: legacy.mixedSources || subscriptions.length > 0,
+      mixedSources: legacy.mixedSources,
     }
   }
   if (dirWake) {

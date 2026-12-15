@@ -10,7 +10,7 @@ import {
   RIGHT_FD_WRITE,
   RIGHT_POLL_FD_READWRITE,
 } from "../core/rights.js"
-import { CLOCK_MONOTONIC, CLOCK_REALTIME } from "../core/wasi/constants.js"
+import { CLOCK_REALTIME } from "../core/wasi/constants.js"
 import {
   EVENT_FD_WASI_RIGHTS,
   EventFdProcLabel,
@@ -30,18 +30,17 @@ import {
 } from "../core/wasi/wait-loop.js"
 import { ProcessABI } from "../proc/abi.js"
 import { PollKind } from "../proc/abi/poll.js"
-import { controlLoad, controlStore } from "../proc/control.js"
+import { type ControlCells, controlLoad, controlStore } from "../proc/control.js"
 import { directoryState, reserveDirectorySpawn } from "../proc/directory.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { PipeController } from "../proc/pipes.js"
-import { createOwnerTimerStore } from "../proc/owner/timers.js"
+import { createOwnerTimerStore, type OwnerTimerStore } from "../proc/owner/timers.js"
 import { SI_TIMER, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
 import { serveChildConfirmed } from "../proc/owner/sigchld.js"
 import { serveGuestSignalDisposition, serveGuestSignalMask } from "../proc/owner/stop.js"
-import { serveClaimSignalfd, SignalfdMaskStore } from "../proc/signalfd.js"
+import { serveClaimSignalfd, SignalfdMaskStore } from "../proc/owner/signals.js"
 import {
   publishSignal,
-  SignalClaim,
   SignalDisposition,
   SignalMaskHow,
   SIGNAL_BLOCKED,
@@ -222,9 +221,12 @@ async function createKernelRig(
     dispatcher.attachLane(admitted.view, channel.port1, {
       caller: identity.caller,
       slotTable,
-      park: new Int32Array(parkSab),
+      park: parkSab,
     })
     const eventNotifySlot = dispatcher.eventNotifySlotOf(identity.laneId)
+    if (eventNotifySlot === undefined) {
+      throw new Error(`Expected eventNotifySlot for lane ${identity.laneId}`)
+    }
     const connection: VfsConnection = {
       ...identity,
       port: channel.port2,
@@ -249,7 +251,7 @@ async function createKernelRig(
     watchWakes,
     attachLane,
     async dispose() {
-      await dispatcher.terminate()
+      await dispatcher.close()
       for (const port of ports) {
         try {
           port.close()
@@ -391,9 +393,7 @@ describe("Slice S2: timerfd two-phase injected-clock state machine", () => {
     timer.waiterTokens.add({
       tokenId: 1,
       laneId: 1,
-      slot: 0,
       wake: () => wakes++,
-      unwatch: () => {},
     })
 
     // Arm at t=0: initial=10ms, interval=10ms.
@@ -440,9 +440,7 @@ describe("Slice S2: timerfd two-phase injected-clock state machine", () => {
     timer.waiterTokens.add({
       tokenId: 1,
       laneId: 1,
-      slot: 0,
       wake: () => wakes++,
-      unwatch: () => {},
     })
 
     // Periodic timer: 10ms initial, 10ms interval.
@@ -512,7 +510,7 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
   test("mask replacement commits in ProcessOwner BEFORE waffle-fs exposes it and wakes waiters", async () => {
     const order: string[] = []
     const gate = Promise.withResolvers<void>()
-    let deleted: bigint[] = []
+    const deleted: bigint[] = []
     const bridge: SignalfdOwnerBridge = {
       setMask: async (_ofdId, mask) => {
         order.push(`owner:begin:${mask}`)
@@ -527,12 +525,10 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
     sfd.waiterTokens.add({
       tokenId: 1,
       laneId: 1,
-      slot: 0,
       wake: () => {
         order.push(`wake:${sfd.mask}`)
         wakes++
       },
-      unwatch: () => {},
     })
 
     const nextRawMask =
@@ -564,12 +560,13 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
   test("ProcessOwner claimSignalfd dequeues ordinary, SIGCHLD, POSIX timer signals, respects SIG_DFL/SIG_IGN, and rejects secondary pthreads", () => {
     const env = makeS2a2OwnerEnv()
     const clock = new FakeTimerfdClock()
-    const timers = createOwnerTimerStore(
+    const timers: OwnerTimerStore = createOwnerTimerStore(
       () => env.image.root,
       {},
       clock.hooks as unknown as Parameters<typeof createOwnerTimerStore>[2],
     )
-    env.image.root.timers = timers
+    ;(env.image.root as { timers?: OwnerTimerStore }).timers = timers
+    cleanups.push(() => timers.dispose())
     const store = new SignalfdMaskStore()
     const ofdId = 77n
     const usr1Bit = 1n << BigInt(Signal.SIGUSR1 - 1)
@@ -655,7 +652,7 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
         )
       }
     }
-    expect(seenSignos.sort((a, b) => a - b)).toEqual([
+    expect(seenSignos.toSorted((a, b) => a - b)).toEqual([
       Signal.SIGUSR1,
       Signal.SIGUSR2,
       Signal.SIGALRM,
@@ -664,7 +661,16 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
 
     // 7. SIGCHLD via serveChildConfirmed carries child pid/status/code.
     const childPid = env.identities.pid()
-    const child = reserveDirectorySpawn(env.image.handle, childPid, parentRow.job)
+    const child = reserveDirectorySpawn(
+      env.image.handle,
+      childPid,
+      env.identities.job(),
+      pid,
+      undefined,
+      true,
+      "independent",
+      "process",
+    )
     const childRow = directoryState(child)
     claimOutcome(childRow.signals.outcome, { kind: "exited", code: 7 })
     serveChildConfirmed(env.image.root, child.slot, child.pid)
@@ -769,7 +775,7 @@ describe("Slice S2: unified wait engine barrier idle-wait & lost-wake protocol",
     const dirWake = new Int32Array(new SharedArrayBuffer(4))
     let switchPass = 0
     let armedCount = 0
-    const wordsSlept: Int32Array[] = []
+    const wordsSlept: ControlCells[] = []
     const outE = runUnifiedWaitLoop<string>({
       selectWord: () =>
         switchPass === 0
@@ -810,7 +816,6 @@ describe("Slice S2: unified wait engine barrier idle-wait & lost-wake protocol",
       owner.dispose()
     })
     const service = new WorkerProcessClient({
-      signalClaim: SignalClaim.MAIN,
       transport,
       descriptors,
       codec,
@@ -844,7 +849,7 @@ describe("Slice S2: unified wait engine barrier idle-wait & lost-wake protocol",
     const ttyFd = descriptors.open(ttyStream, (1n << 29n) - 1n, 0n)
 
     const memory = new WebAssembly.Memory({ initial: 1 })
-    const waitCalls: { word: Int32Array; ms: number }[] = []
+    const waitCalls: { word: ControlCells; ms: number }[] = []
     let onWait: (() => void) | undefined
     const abi = new ProcessABI({
       processIdentity: service.processIdentity,
@@ -1016,7 +1021,7 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
       payload?: Uint8Array,
     ) => {
       try {
-        return await client.withGrantRights([{ fd, right }], () =>
+        return await client.withGrantRights([{ fd, right, anyOf: false }], () =>
           client.invokeAsync(opcode, flags, arg0, arg1, arg2, payload),
         )
       } finally {
@@ -1278,7 +1283,9 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
     const fdB = proc.fds.dup(fdA, { cloexec: true })
 
     // 1. O_CLOEXEC exec drops fdB, keeps fdA in successor table.
-    const succ = rig.processTable.createProcess(`ctx:exec-succ` as CallerContext["contextKey"])
+    const succ = rig.processTable.createProcess({
+      contextKey: 9999 as CallerContext["contextKey"],
+    })
     const reservation = new ExecReservation(proc, { fds: [], streams: [] })
     reservation.populate(succ.fds)
     expect(succ.fds.get(fdA)?.ofd).toBe(ofd)
@@ -1291,6 +1298,7 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
       { inherit: async () => ({}) as never, retire: async () => {} } as never,
       {} as never,
       {} as never,
+      rig.engine,
     )
     const entryA = proc.fds.require(fdA)
     const retained = await transfers.dispatch({
@@ -1333,9 +1341,11 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
     //    `finalizeOfdOnce` must NOT fire until `unpinIo()` brings `ioPins` to 0, then fires ONCE!
     ofd.pinIo()
     await proc.fds.closeAll()
-    await succ.fds.closeAll()
+    const succClosing = succ.fds.closeAll()
+    await new Promise<void>((resolve) => setImmediate(resolve))
     expect(finalizedCount).toBe(0)
     await ofd.unpinIo()
+    await succClosing
     expect(finalizedCount).toBe(1)
 
     // Late timer callback after final close must be a strict no-op (no wake, no tick).

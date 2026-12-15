@@ -214,6 +214,7 @@ export class SharedFilesystem {
   onStateChange?: SharedFilesystemStateObserver
 
   /** The identity counter, owner-state table, runtime revocation, and event-notify slots. */
+  private readonly allocator: SharedArrayBuffer
   private readonly coreBackings: SharedFilesystemCoreBackings
   /** Their ledger charges. Every Worker given an identity maps all three. */
   private readonly filesystemBuffers: FilesystemBuffers
@@ -361,6 +362,7 @@ export class SharedFilesystem {
     this.filesystemBuffers = buffers
     try {
       this.coreBackings = buffers.createCoreBackings()
+      this.allocator = this.coreBackings.allocator
       this.rootIdentity = this.mintIdentity()
       mounts = opfsIo.prepare(kernelMounts(options.mounts, storage, workspace))
     } catch (error) {
@@ -492,7 +494,7 @@ export class SharedFilesystem {
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
-      allocator: this.coreBackings.allocator,
+      allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
       host: this.host,
       embedderKernel: this.embedderKernel,
@@ -607,7 +609,7 @@ export class SharedFilesystem {
   private mintIdentity(): VfsIdentity {
     const backings = this.mintBackings()
     return allocateVfsIdentity({
-      allocator: this.coreBackings.allocator,
+      allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
       rootRevocation: this.coreBackings.rootRevocation,
       ownerStates: this.coreBackings.ownerStates,
@@ -1821,7 +1823,7 @@ export class SharedFilesystem {
     return attachSocketScopeOnHost(
       this.host,
       this.readyPromise,
-      this.coreBackings.allocator,
+      this.allocator,
       guest,
       directory,
       () => this.disposed,

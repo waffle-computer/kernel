@@ -6,6 +6,7 @@ import * as native from "../../proc/intrinsics.ts"
 
 const processRoot = fileURLToPath(new URL("../../proc/", import.meta.url))
 const controlCells = resolve(processRoot, "../core/control/cells.ts")
+const waitLoop = resolve(processRoot, "../core/wasi/wait-loop.ts")
 const require = createRequire(import.meta.url)
 /** Nested modules a test takes from the isolated graph, so their instances match it. */
 const nestedModules = [
@@ -94,7 +95,8 @@ export async function isolatedProcess() {
           }))
           build.onResolve({ filter: /^(?:\.\.?\/|\/)/ }, (args) => {
             const path = resolve(args.resolveDir || dirname(args.importer), args.path)
-            return path.startsWith(processRoot) || path === controlCells
+            const tsPath = path.replace(/\.js$/, ".ts")
+            return path.startsWith(processRoot) || tsPath === controlCells || tsPath === waitLoop
               ? undefined
               : { path, external: true }
           })

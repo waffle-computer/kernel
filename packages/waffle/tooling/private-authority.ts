@@ -224,6 +224,7 @@ export const enforcedModules = [
   "group/protocol.ts",
   "link/dylink.ts",
   "proc/abi.ts",
+  "proc/abi/event-streams.ts",
   "proc/abi/poll.ts",
   "proc/abi/signal-dispatcher.ts",
   "proc/abi/signal-handlers.ts",
