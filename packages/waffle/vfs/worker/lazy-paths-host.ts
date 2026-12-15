@@ -10,6 +10,12 @@ import {
 import { VfsError } from "../runtime-error.js"
 import { LazyPathEventType, type LazyPathEvent, type PageAnswer } from "./protocol.js"
 
+interface HostRegistration {
+  readonly materialize: LazyPathMaterializer
+  readonly paths: Set<string>
+  readonly prefixes: Set<string>
+}
+
 interface ActiveMaterializeFlight {
   readonly key: string
   readonly registrationId: number
@@ -52,6 +58,19 @@ function flightKey(registrationId: number, path: string): string {
   return `${registrationId}\0${path}`
 }
 
+function matchesHostRegistration(registration: HostRegistration, path: string): boolean {
+  return registration.paths.has(path) || matchesAnyLazyPrefix(registration.prefixes, path)
+}
+
+function removeMarkedFromRegistration(
+  registration: HostRegistration,
+  donePaths: readonly string[] | undefined,
+  donePrefixes: readonly string[] | undefined,
+): void {
+  for (const path of donePaths ?? []) registration.paths.delete(path)
+  for (const prefix of donePrefixes ?? []) registration.prefixes.delete(prefix)
+}
+
 /**
  * Page-side coordinator for `runtime.filesystem.registerLazyPaths`.
  * Tracks consumer callbacks by registration id, deduplicates concurrent misses on the same
@@ -60,7 +79,7 @@ function flightKey(registrationId: number, path: string): string {
  * in-flight callback on `endParkedWaits()` without awaiting unresolved promises.
  */
 export class LazyPathsHost {
-  private readonly registrations = new Map<number, LazyPathMaterializer>()
+  private readonly registrations = new Map<number, HostRegistration>()
   private readonly flights = new Map<string, ActiveMaterializeFlight>()
   private readonly requestToFlight = new Map<number, ActiveMaterializeFlight>()
   private nextRegistrationId = 1
@@ -81,14 +100,21 @@ export class LazyPathsHost {
     const paths = spec.paths.map((raw) => normalizeLazyPath(raw))
     const prefixes = normalizePrefixList(spec.prefixes)
     const registrationId = this.nextRegistrationId++
-    this.registrations.set(registrationId, materialize)
+    const registration: HostRegistration = {
+      materialize,
+      paths: new Set(paths),
+      prefixes: new Set(prefixes ?? []),
+    }
+    this.registrations.set(registrationId, registration)
     this.transport.register(registrationId, paths, prefixes)
     let disposed = false
     return {
       markMaterialized: (partial: Partial<LazyPathSpec>) => {
-        if (disposed || this.ended || !this.registrations.has(registrationId)) return
+        const entry = this.registrations.get(registrationId)
+        if (disposed || this.ended || !entry) return
         const donePaths = normalizePathList(partial.paths)
         const donePrefixes = normalizePrefixList(partial.prefixes)
+        removeMarkedFromRegistration(entry, donePaths, donePrefixes)
         this.transport.markMaterialized(registrationId, donePaths, donePrefixes)
         this.settleMarkedFlights(registrationId, donePaths, donePrefixes)
       },
@@ -112,11 +138,12 @@ export class LazyPathsHost {
       })
       return
     }
-    const materialize = this.registrations.get(event.registrationId)
-    if (!materialize) {
+    const registration = this.registrations.get(event.registrationId)
+    if (!registration || !matchesHostRegistration(registration, event.path)) {
       this.transport.answer(event.request, { ok: true, value: undefined })
       return
     }
+    const materialize = registration.materialize
     const key = flightKey(event.registrationId, event.path)
     const existing = this.flights.get(key)
     if (existing) {

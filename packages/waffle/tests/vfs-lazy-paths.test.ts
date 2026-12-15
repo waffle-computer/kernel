@@ -1487,3 +1487,45 @@ test("PROBE rechecks scanned prefix after each materialization (including reject
   expect(parkedCCalls).toBe(0)
   reg.dispose()
 })
+
+test("LazyPathsHost ignores stale worker materialize events after markMaterialized", () => {
+  const answers: Array<{ request: number; answer: PageAnswer }> = []
+  let registeredId = 0
+  const host = new LazyPathsHost({
+    register(id) {
+      registeredId = id
+    },
+    markMaterialized() {},
+    unregister() {},
+    answer(request, answer) {
+      answers.push({ request, answer })
+    },
+  })
+
+  const calls: string[] = []
+  const reg = host.register({ paths: ["/bin/tool"], prefixes: ["/Lib"] }, async (path) => {
+    calls.push(path)
+  })
+
+  reg.markMaterialized({ paths: ["/bin/tool"], prefixes: ["/Lib/"] })
+
+  host.handleEvent({
+    type: LazyPathEventType.MATERIALIZE,
+    request: 101,
+    registrationId: registeredId,
+    path: "/bin/tool",
+  })
+  host.handleEvent({
+    type: LazyPathEventType.MATERIALIZE,
+    request: 102,
+    registrationId: registeredId,
+    path: "/Lib/missing.py",
+  })
+
+  expect(calls).toEqual([])
+  expect(answers).toEqual([
+    { request: 101, answer: { ok: true, value: undefined } },
+    { request: 102, answer: { ok: true, value: undefined } },
+  ])
+  reg.dispose()
+})
