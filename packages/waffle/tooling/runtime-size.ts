@@ -84,20 +84,24 @@ export async function splitGraph(
   const entry = entrypoints[0]!
   const entryChunk = chunkByEntry.get(entry)
   if (entryChunk === undefined) throw new Error(`${entry} has no entry chunk`)
-  const eager = staticClosure([entryChunk])
   const flowChunks = (dynamicImports: readonly string[]): ReadonlySet<string> => {
     const seeds = [entryChunk]
+    const nonEntries: string[] = []
     for (const module of dynamicImports) {
       const chunk = chunkByEntry.get(module)
       if (chunk !== undefined) {
         seeds.push(chunk)
         continue
       }
+      nonEntries.push(module)
+    }
+    const loaded = staticClosure(seeds)
+    for (const module of nonEntries) {
       const holder = chunkByModule.get(module)
-      if (holder === undefined || !eager.has(holder))
+      if (holder === undefined || !loaded.has(holder))
         throw new Error(`${module} is neither eager nor a dynamic entry of the ${entry} build`)
     }
-    return staticClosure(seeds)
+    return loaded
   }
   const gzip = (chunks: ReadonlySet<string>): number => {
     let sum = 0
@@ -128,6 +132,7 @@ function checkIndependentBundle(entrypoint: string, metadata: Bun.BuildOutput["m
 // it without editing this table. If a module here stops being an `import()` target, the tool
 // throws until the table names the new target.
 const KERNEL_WORKER = "browser/fs-worker.ts"
+const KERNEL_WORKER_RUNTIME = "vfs/worker/kernel-worker.ts"
 const OPFS_DISK = "vfs/diskfs/opfs-disk.ts"
 // The `rootOpen` request: `openPublicRoot` and `PublicRootedHandle`. Scoped views
 // (`RuntimeViewHost`) belong to the separate `viewPort` request and are not in any row.
@@ -159,7 +164,8 @@ export function kernelWorkerFlows(
   worker: SplitGraph,
   singleFile: { readonly pageGzip: number; readonly guestAdapterGzip: number },
 ): KernelWorkerFlows {
-  const row = (dynamicImports: readonly string[]) => worker.gzip(worker.flowChunks(dynamicImports))
+  const row = (dynamicImports: readonly string[]) =>
+    worker.gzip(worker.flowChunks([KERNEL_WORKER_RUNTIME].concat(dynamicImports)))
   const firstGuest = row(FIRST_GUEST.concat(OPFS_DISK))
   return {
     opfs: {
