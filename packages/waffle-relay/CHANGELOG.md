@@ -1,5 +1,14 @@
 # @waffle-os/relay
 
+## 0.0.189
+
+### Patch Changes
+
+- Updated dependencies [8ea15f5]
+- Updated dependencies [938dc36]
+- Updated dependencies [3771476]
+  - @waffle-os/runtime@0.0.189
+
 ## 0.0.188
 
 ### Patch Changes
