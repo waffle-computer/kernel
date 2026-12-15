@@ -11,7 +11,8 @@ import { decodeWasmLimits, type WasmLimits } from "./limits.ts"
 import {
   pages,
   PROGRAM_MAX_MEMORY_PAGES,
-  THREAD_MAX_MEMORY_PAGES,
+  THREAD_ADMISSION_MAX_MEMORY_PAGES,
+  THREAD_DEFAULT_MEMORY_PAGES,
   type WasmPages,
 } from "./platform.js"
 import { SharedMemoryAdmissionError, SharedMemoryRefusalKind } from "./shared-memory-refusal.js"
@@ -310,7 +311,10 @@ function threadedMemory(
     fail()
   const declaration = importedMemory!.declaration
   if (declaration.kind !== "shared") return fail()
-  const maximum = pages(Math.min(THREAD_MAX_MEMORY_PAGES, declaration.maximumPages))
+  const maximum =
+    declaration.maximumPages <= THREAD_ADMISSION_MAX_MEMORY_PAGES
+      ? pages(declaration.maximumPages)
+      : THREAD_DEFAULT_MEMORY_PAGES
   if (declaration.initialPages > maximum) fail()
   return Object.freeze({
     initialPages: declaration.initialPages,
@@ -321,7 +325,10 @@ function threadedMemory(
 
 /**
  * Source-only admission for any module that imports one bounded shared `env.memory`:
- * - Threaded images (`wasi.thread-spawn` + `wasi_thread_start`) remain capped at 512 pages (32 MiB).
+ * - Threaded images (`wasi.thread-spawn` + `wasi_thread_start`) honor an explicit declared maximum
+ *   up to `THREAD_ADMISSION_MAX_MEMORY_PAGES` (256 MiB), while declarations above that ceiling
+ *   (stock/unbounded links) remain capped at `THREAD_DEFAULT_MEMORY_PAGES` (512 pages / 32 MiB),
+ *   always bounded by the page's reservation ledger.
  * - Non-threaded shared-memory images (without `wasi.thread-spawn` or `wasi_thread_start`) are
  *   capped at `PROGRAM_MAX_MEMORY_PAGES` (256 MiB) or their smaller declared maximum.
  */

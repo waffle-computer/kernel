@@ -27,12 +27,14 @@ import {
   type WorkerProcessTransport,
 } from "../../../proc/worker-client.js"
 import { preview1Launch } from "../../../programs/preview1.js"
+import type { GraphicsConnection } from "../../display/protocol.js"
 import type { GuestOperationBinding } from "../../operations/protocol.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
 import type { ProcessImages } from "../process-images.js"
 import {
   AttachmentName,
   filesystemAttachment,
+  graphicsAttachment,
   ownerAttachment,
   parkAttachment,
   perThreadAttachment,
@@ -277,7 +279,9 @@ export class MainImageLauncher {
       parkLane: posted[AttachmentName.PARK] as SharedArrayBuffer,
       copyControl: threadPark.copyControl,
       exitClaimant: sharedGuest?.exitClaimant,
-      graphics: options.graphics?.connection,
+      graphics:
+        (posted[AttachmentName.GRAPHICS] as GraphicsConnection | undefined) ??
+        options.graphics?.connection,
       ...(sharedGuest
         ? { sharedMemory: transferSharedGuest(sharedGuest), threaded: sharedGuest.threaded }
         : {}),
@@ -373,19 +377,21 @@ export class MainImageLauncher {
       wait,
     ]
     // Each thread attaches its own lanes; a threaded process's thread component provides them.
-    return new ThreadAttachmentEpoch(
-      child.generation,
-      mainProviders.map((provider) =>
-        perThreadAttachment(provider.name, (thread) => {
-          if (thread.tid === MAIN_THREAD_ID) return provider
-          const threadAttachment = child.sharedGuest?.threadAttachment
-          if (!threadAttachment)
-            throw new ProcessError(ProcessErrno.AGAIN, "process runs no thread images")
-          return threadAttachment(provider.name, thread)
-        }),
-      ),
-      report,
+    const providers: ThreadAttachmentProvider[] = mainProviders.map((provider) =>
+      perThreadAttachment(provider.name, (thread) => {
+        if (thread.tid === MAIN_THREAD_ID) return provider
+        const threadAttachment = child.sharedGuest?.threadAttachment
+        if (!threadAttachment)
+          throw new ProcessError(ProcessErrno.AGAIN, "process runs no thread images")
+        return threadAttachment(provider.name, thread)
+      }),
     )
+    // Register graphics directly on the epoch (outside perThreadAttachment) so per-thread
+    // revoke/detach only close that thread's port while close(epoch) releases process-owned SABs.
+    if (child.sharedGuest?.threaded && options.graphics) {
+      providers.push(graphicsAttachment(options.graphics, this.options.reservations))
+    }
+    return new ThreadAttachmentEpoch(child.generation, providers, report)
   }
   /**
    * The image's own owner port: closed to new claims once the image is revoked. Its settlement

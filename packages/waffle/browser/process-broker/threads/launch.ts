@@ -26,7 +26,7 @@ import type {
 } from "../image-records.js"
 import type { ProcessEgress } from "../network-egress.js"
 import type { LaneProcess, SocketLaneManager } from "../socket-lanes.js"
-import type { GraphicsGrant } from "../../display/protocol.js"
+import type { GraphicsConnection, GraphicsGrant } from "../../display/protocol.js"
 import type { TerminalOutputs } from "../terminal-outputs.js"
 import {
   AttachmentName,
@@ -287,11 +287,13 @@ function publishThreadImage(
   const owner = posted[AttachmentName.OWNER] as
     | { readonly channel: ProcessOwnerChannel }
     | undefined
+  const graphics = posted[AttachmentName.GRAPHICS] as GraphicsConnection | undefined
   const sibling = record.sibling!
   const continuation = main.continuation && { executable: main.context.request.executable }
   const request: RuntimeWorkerRequest = {
     ...shared.launch!.request,
     ...(owner ? { processOwner: owner.channel } : {}),
+    ...(graphics ? { graphics } : {}),
     hostIdentity: host.hostIdentity,
     memoryObservation: record.memory.buffer,
     controlGrant: record.ticket.control,

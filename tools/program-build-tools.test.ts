@@ -24,7 +24,7 @@ import {
   wasiSysrootCommand,
   type WasiBuildRecipe,
 } from "./program-build-tools.ts"
-import { THREAD_MAX_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
 import { PAGE_BYTES } from "../packages/waffle/memory/wasm-pages.ts"
 import { fixtureArchives } from "./wasi-sysroot-fixture.ts"
 import {
@@ -827,7 +827,7 @@ for (const target of WASI_TARGETS) {
       assert.deepEqual(eh.cLinkFlags, link)
       link.push(
         threaded
-          ? `-Wl,--import-memory,--export-memory,--max-memory=${THREAD_MAX_MEMORY_PAGES * PAGE_BYTES}`
+          ? `-Wl,--import-memory,--export-memory,--max-memory=${THREAD_DEFAULT_MEMORY_PAGES * PAGE_BYTES}`
           : "-Wl,--max-memory=268435456",
       )
       assert.deepEqual(eh.cxxFlags, compile.concat("-fwasm-exceptions"))

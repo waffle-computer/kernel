@@ -10,7 +10,7 @@ import {
   wasiBuildConfiguration,
   wasiSysrootCommand,
 } from "../program-build-tools.ts"
-import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
 import {
   DEFAULT_WASI_TARGET,
   WASI_TARGETS,
@@ -28,7 +28,7 @@ export const command = {
   weston: "weston-simple-shm",
 } as const
 export type Command = (typeof command)[keyof typeof command]
-const memoryPages = THREAD_MAX_MEMORY_PAGES
+const memoryPages = THREAD_DEFAULT_MEMORY_PAGES
 const wasmPageBytes = 65_536
 const sharedMemory =
   "-Wl,--import-memory,--export-memory,--shared-memory,--max-memory=" + memoryPages * wasmPageBytes

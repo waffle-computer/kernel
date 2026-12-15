@@ -346,8 +346,8 @@ export function inspectDefaultLauncherAbi(
   }
   if (options.privateCommand && (scan.threadSpawn || scan.importedMemories))
     return { valid: false, reason: "stock commands require private, defined memory" }
-  if (scan.gpu && (options.privateCommand || scan.threadSpawn))
-    return { valid: false, reason: "WebGPU requires a single-threaded graphics launch" }
+  if (scan.gpu && options.privateCommand)
+    return { valid: false, reason: "WebGPU requires a graphics launch" }
   const reason = shapeFailure(scan)
   if (!reason && scan.gpu) return { valid: true, gpu: true }
   return reason === undefined ? { valid: true } : { valid: false, reason }

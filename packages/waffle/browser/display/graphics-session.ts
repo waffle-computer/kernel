@@ -8,6 +8,7 @@ import { allocateSharedControl } from "../../memory/control.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 import type { DisplayGpuClient } from "./gpu-bindings.js"
 import { validGraphicsOpen, settleGraphicsOpen } from "./open.js"
+import { GrantPortHub, registerGrantPortHub } from "./threaded-grant.js"
 import {
   GPU_ERRNO,
   GPU_TERMINAL,
@@ -73,6 +74,7 @@ export function createGraphicsSession(
 /** The endpoint has no grant identity, service, connection slot or surface until OPEN. */
 function lazyLaunch(ports: LaunchPorts, image: PrimaryImage, mint: Mint): GraphicsGrant {
   const { port, connection } = ports
+  const hub = new GrantPortHub(port, connection.port)
   let primary: GraphicsGrant | undefined
   let revoked = false
   const retirement = Promise.withResolvers<void>()
@@ -89,30 +91,36 @@ function lazyLaunch(ports: LaunchPorts, image: PrimaryImage, mint: Mint): Graphi
     }
     Atomics.store(revocation, GrantRevocation.flag, GrantRevocation.revoked)
     Atomics.notify(revocation, GrantRevocation.flag)
-    port.close()
+    hub.revokeAll(GPU_TERMINAL.revoked)
     retirement.resolve()
   }
   const launch = { connection, dispose, retired: () => retirement.promise }
+  registerGrantPortHub(launch, hub)
   registerPrimaryGrant(
     launch,
     () => Atomics.load(revocation, GrantRevocation.flag) !== GrantRevocation.revoked,
   )
   image.signal.addEventListener("abort", dispose, { once: true })
-  port.onmessage = ({ data }: MessageEvent<unknown>) => {
+  hub.setHandler((data: unknown) => {
     if (!validGraphicsOpen(data, connection.commandBytes, connection.completionBytes)) return
+    const open = hub.resolveSharedOpen(data)
+    if (!open) {
+      settleGraphicsOpen(data, GPU_ERRNO.invalid, GPU_TERMINAL.protocol)
+      return
+    }
     if (revoked || !image.active()) {
-      settleGraphicsOpen(data, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
       dispose()
       return
     }
     try {
       const minted = mint(ports, image, launch)
       primary = minted.grant
-      minted.open(data)
+      minted.open(open)
     } catch {
-      settleGraphicsOpen(data, GPU_ERRNO.terminal, GPU_TERMINAL.service)
+      settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service)
       dispose()
     }
-  }
+  })
   return launch
 }

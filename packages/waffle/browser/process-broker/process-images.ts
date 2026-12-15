@@ -708,7 +708,7 @@ export class ProcessImages {
         )
       if (readOutcome(context.outcome))
         throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
-      const sharedMemory = validateSharedMemoryLaunch(options, graphics)
+      const sharedMemory = validateSharedMemoryLaunch(options)
       return this.launchOwnedWorker(
         context,
         { ...options, network, graphics },
@@ -1620,12 +1620,8 @@ export class ProcessImages {
 /** A command root's own buffers: its process directory, exec transfer buffer and pipe registry. */
 function validateSharedMemoryLaunch<T extends RuntimeWorkerRequest>(
   options: WorkerLaunchOptions<T>,
-  graphics: GraphicsGrant | undefined,
 ): ReturnType<typeof sharedMemoryModuleDeclaration> {
   const sharedMemory = sharedMemoryModuleDeclaration(options.request.module)
-  if (sharedMemory?.threaded && (graphics || options.memoryGroup)) {
-    throw new Error("A threaded guest takes no graphics grant or memory group")
-  }
   if (sharedMemory && options.memoryGroup) {
     throw new Error("A shared-memory guest takes no memory group")
   }

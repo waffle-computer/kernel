@@ -15,7 +15,7 @@ import type { WasiTarget } from "../../../../tools/wasi-libc-install.ts"
 import { InterruptProfile } from "../../core/interrupt-profile.js"
 import { rewriteInterrupts } from "../../interrupt/rewriter.ts"
 import { loadWafflify } from "../../interrupt/wafflify.js"
-import { THREAD_MAX_MEMORY_PAGES } from "../../memory/platform.js"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../../memory/platform.js"
 import { run } from "../../tooling/libc/packed-toolchain.ts"
 import { Program, exceptionFixtures } from "./programs.js"
 
@@ -32,7 +32,7 @@ function verify(path: string, target: WasiTarget, file: string) {
       file === Program.Features
         ? ["wasi_snapshot_preview1.clock_time_get", "wasi_snapshot_preview1.random_get"]
         : undefined,
-    threadMaximumPages: threaded ? THREAD_MAX_MEMORY_PAGES : undefined,
+    threadMaximumPages: threaded ? THREAD_DEFAULT_MEMORY_PAGES : undefined,
   })
   const input = new Uint8Array(readFileSync(path))
   const profile = threaded ? InterruptProfile.Supervised : InterruptProfile.Ordinary

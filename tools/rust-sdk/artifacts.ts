@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { THREAD_MAX_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
 import { VerificationMode, verifyWasiGuest } from "../program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { cargo, type Project } from "./cargo.ts"
@@ -28,7 +28,7 @@ function verify(path: string, project: Project, requiredImports?: readonly strin
     verifyWasiGuest(path, {
       target,
       profile: VerificationMode.Shared,
-      threadMaximumPages: target === WASI_THREADS_TARGET ? THREAD_MAX_MEMORY_PAGES : undefined,
+      threadMaximumPages: target === WASI_THREADS_TARGET ? THREAD_DEFAULT_MEMORY_PAGES : undefined,
       requiredImports,
     })
   } finally {

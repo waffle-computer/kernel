@@ -738,6 +738,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt(() => wasi?.dropWatches())
     attempt(() => wasi?.descriptors.forget())
     attempt(() => disposeKernelSockets(kernelSockets, releaseSocketLanePort))
+    attempt(() => (graphics ? graphics.detach() : releaseGraphicsPort()))
     attempt(() => closeOptionalPort(req.processOwner?.kick))
     attempt(() => fs.dispose())
     postToHost({
