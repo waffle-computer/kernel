@@ -60,6 +60,7 @@ import {
   THREAD_IOV,
   threaded,
 } from "./fixtures/sibling-guests.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { createOwnerCommits } from "./owner-harness.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -82,6 +83,7 @@ function wasiPollOneoff(wasi: Wasi): (...args: number[]) => number {
 }
 
 const cleanups: (() => void | Promise<void>)[] = []
+useGlobalWorkerRestore(afterEach)
 afterEach(async () => {
   while (cleanups.length > 0) {
     await cleanups.pop()!()
