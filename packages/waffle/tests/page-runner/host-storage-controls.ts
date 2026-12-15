@@ -353,7 +353,7 @@ function checkStorageResult(
         observed.opens.length === 0,
       "Failed allocation or live task permitted construction/open",
     )
-    if (mode !== "late") check(!result.runComplete, "Still-live operation reached finish")
+    check(!result.runComplete, "Uncontained operation reached finish")
   }
   if (mode === "exhausted" || mode === "policy") {
     check(

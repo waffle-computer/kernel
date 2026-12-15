@@ -13,6 +13,8 @@ declare global {
     __queryInitial?: string
     __queryOpens?: number
     __hostFixture?: { value: number; disposed: number }
+    __releaseLateInit?: () => void
+    __lateInitDone?: () => void
   }
 }
 if (HOST_CONTROL.startsWith("query-deadline")) {
@@ -81,6 +83,14 @@ const run: HostPageRun<Request> = {
       )
     )
       await new Promise((resolve) => setTimeout(resolve, 80))
+    if (request.mode === "late-init") {
+      const done = Promise.withResolvers<void>()
+      window.__lateInitDone = done.resolve
+      window.__releaseLateInit?.()
+      await done.promise
+      // Let host-page enqueue task-end ahead of case-end.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
     if (request.mode === "late-error")
       setTimeout(() => {
         throw new Error("LATE_PAGE_ERROR")

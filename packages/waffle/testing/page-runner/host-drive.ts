@@ -618,6 +618,7 @@ try {
         this.started + this.budgets.run,
       )
     }
+    if (this.pendingPageTasks()) this.containmentFailed = true
     this.assets?.revoke(this.state)
   }
   teardownDeadline(): number {
@@ -694,6 +695,14 @@ try {
       return true
     return this.uncontainedPageTasks()
   }
+  private pendingPageTasks(): boolean {
+    return this.collector.documents.some(
+      (state) =>
+        this.collector.owns(state) &&
+        !["closed", "superseded"].includes(state.physical) &&
+        Array.from(state.tasks.values()).some((task) => task.status === "pending"),
+    )
+  }
   private uncontainedPageTasks(): boolean {
     if (
       this.collector.transitions.some(
@@ -712,15 +721,7 @@ try {
       )
     )
       return true
-    if (
-      this.collector.documents.some(
-        (state) =>
-          this.collector.owns(state) &&
-          !["closed", "superseded"].includes(state.physical) &&
-          Array.from(state.tasks.values()).some((task) => task.status === "pending"),
-      )
-    )
-      return true
+    if (this.pendingPageTasks()) return true
     const result = this.collector.results[this.state.group.caseIds[0] ?? ""]
     return (
       record(result) &&
@@ -848,12 +849,14 @@ try {
     this.collector.diagnostics.cleanup()
     this.collector.results[caseId] = { body: verdict, teardown: { status: "not-entered" } }
     const delivery = this.closeRemainingPeers().then(async () => {
-      if (this.uncontainedPageTasks())
+      if (this.containmentFailed || this.uncontainedPageTasks()) {
+        this.containmentFailed = true
         this.collector.fail(
           "page-task-unconfirmed",
           "Page task outlived its host waiter",
           this.state,
         )
+      }
       await this.deliver(verdict)
       await this.recoverTeardown()
     })
@@ -868,12 +871,14 @@ try {
       this.run?.decide()
       throw this.endReason(failure.reason)
     }
-    if (this.uncontainedPageWork())
+    if (this.uncontainedPageWork()) {
+      this.containmentFailed = true
       this.collector.fail(
         "page-task-unconfirmed",
         "Page task or host work outlived its host waiter",
         this.state,
       )
+    }
   }
 
   private workerObservation(state: DocumentState): DriverObservation {
