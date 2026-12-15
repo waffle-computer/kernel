@@ -208,6 +208,7 @@ export class HostPathWriteQueue {
         this.ctx.readyPromise,
         path,
         cwd,
+        signal,
       )
       if (!acquired) return undefined
       if (signal?.aborted) {
@@ -240,9 +241,11 @@ export class HostPathWriteQueue {
   probeExecutable(
     path: string,
     cwd?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ): Promise<HostExecutableProbe | undefined> {
+    if (signal?.aborted) return Promise.resolve(undefined)
     return this.ctx.admit(() =>
-      probeExecutableOnHost(this.ctx.host, this.ctx.readyPromise, path, cwd),
+      probeExecutableOnHost(this.ctx.host, this.ctx.readyPromise, path, cwd, signal),
     )
   }
 

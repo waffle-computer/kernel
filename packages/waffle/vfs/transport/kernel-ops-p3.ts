@@ -1,6 +1,6 @@
-import { bindMutationAuthority } from "../mutation-authority.js"
+import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { installFifo } from "../kernel/fifo-install.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { authorizeOpenGrant, type OpenGrantRequest, type SlotGrant } from "../kernel/grant.js"
 import {
   CanonicalOfd,
@@ -13,6 +13,7 @@ import type { ContextKey, OpenOptions } from "../types.js"
 import { openAtDir, readdirOpenDir, reopenOpenFile } from "../engine-wasi-ops.js"
 import { encodeDirectoryEntries } from "./codec.js"
 import { decodeOpenOptions } from "./dispatcher-state.js"
+import { resolveLogicalPathForDir, tryMaterializeOrShouldRetry } from "./kernel-lazy-paths.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import { OpenFlagBit, READDIR_HAS_MORE_BIT, VfsOpcode } from "./lane-layout.js"
 import {
@@ -140,7 +141,47 @@ function openAuthorizer(
   }
 }
 
-async function handleOpenAt(
+const SLASH = 0x2f
+
+async function resolveOpenAtLogicalPath(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  request: Phase2OpRequest,
+): Promise<string | undefined> {
+  const { req } = takeGrantRequest(request)
+  if (req.payload.byteLength === 0) return undefined
+  if (req.payload[0] === SLASH) {
+    return resolveLogicalPathForDir(host.engine, req.payload, undefined, req.caller)
+  }
+  const dirFd = Number(req.arg0)
+  if (dirFd < 0) {
+    return host.processTable.withCwdRef(contextKey, (cwd) =>
+      resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller),
+    )
+  }
+  let dirEntry
+  try {
+    const proc = host.processTable.requireProcess(contextKey)
+    dirEntry = proc.fds.require(dirFd, FD_RIGHT_STAT, host.descriptors)
+  } catch {
+    return undefined
+  }
+  if (dirEntry.ofd.resource.kind !== OfdResourceKind.VFS) return undefined
+  const file = dirEntry.ofd.resource.file
+  dirEntry.ofd.pinIo()
+  try {
+    return await resolveLogicalPathForDir(
+      host.engine,
+      req.payload,
+      { mountId: file.mountId, dirIno: file.inode },
+      req.caller,
+    )
+  } finally {
+    await dirEntry.ofd.unpinIo()
+  }
+}
+
+async function attemptOpenAt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   request: Phase2OpRequest,
@@ -172,6 +213,40 @@ async function handleOpenAt(
     { contextKey, proc, req, authorize, signal },
     { ofd: dirEntry.ofd, rights: dirEntry.rights, emptyPath },
   )
+}
+
+async function handleOpenAt(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  request: Phase2OpRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  const lazyPaths = host.lazyPaths
+  const emptyPath = (request.flags & OpenFlagBit.EMPTY_PATH) !== 0
+  if (!lazyPaths || emptyPath) {
+    await attemptOpenAt(host, contextKey, request, signal)
+    return
+  }
+  const lazyEpochBefore = lazyPaths.epoch
+  try {
+    await attemptOpenAt(host, contextKey, request, signal)
+  } catch (err) {
+    if (!isVfsErrnoError(err) || err.errno !== Errno.ENOENT) throw err
+    releaseMutationAuthority(request.caller)
+    const logicalPath = lazyPaths.isEmpty
+      ? undefined
+      : await resolveOpenAtLogicalPath(host, contextKey, request)
+    const retry = await tryMaterializeOrShouldRetry(
+      lazyPaths,
+      logicalPath,
+      lazyEpochBefore,
+      signal,
+      Errno.EINTR,
+    )
+    if (!retry) throw err
+    if (!host.canAdmit()) return
+    await attemptOpenAt(host, contextKey, request, signal)
+  }
 }
 
 /** One `OPENAT` request and the opener it is for. */

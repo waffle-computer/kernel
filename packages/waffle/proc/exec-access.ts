@@ -115,6 +115,22 @@ export class ExecAccessBroker {
     }
   }
 
+  /**
+   * Abort only queries whose shared completion cell has already transitioned to `CANCELLED`,
+   * propagating cancellation into VFS immediately while leaving live sibling queries untouched.
+   */
+  cancelCancelled(pid: number, directory?: string, generation?: number): void {
+    const queries = this.inFlight.get(pid)
+    if (!queries) return
+    for (const query of queries) {
+      if (directory !== undefined && query.directory !== directory) continue
+      if (generation !== undefined && query.generation !== generation) continue
+      if (atomicsLoad(query.cells, EXEC_ACCESS_CELL.STATE) !== ExecAccessState.CANCELLED) continue
+      query.settled = true
+      query.abort.abort(new ProcessError(ProcessErrno.CANCELED, "exec access query cancelled"))
+    }
+  }
+
   dispose(): void {
     this.disposed = true
     for (const pid of this.inFlight.keys()) this.revoke(pid)

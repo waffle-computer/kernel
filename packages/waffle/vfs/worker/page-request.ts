@@ -10,6 +10,16 @@ import {
   type OpfsOffer,
 } from "./protocol.js"
 
+function decodePageAnswerError(error: Extract<PageAnswer, { readonly ok: false }>["error"]): Error {
+  const { message, vfsError, errno } = error
+  if (vfsError) {
+    return vfsError.code === "STORAGE_UNAVAILABLE"
+      ? new StorageUnavailableError(message, vfsError.vfs)
+      : new VfsError(vfsError.code, vfsError.vfs, message)
+  }
+  return new VfsErrnoError(errno ?? Errno.EIO, message)
+}
+
 /**
  * Replies use the long-lived kernel channel. Firefox can drop shared memory posted on a
  * one-shot port its sender closes in the same task.
@@ -27,6 +37,54 @@ export class PageRequests {
     return this.request<T>(message).catch(() => undefined)
   }
 
+  /**
+   * Issue a cancellable page request whose abort sends `cancelMessage(request)` to the page and
+   * rejects immediately with `cancelError()`, without affecting sibling requests.
+   */
+  requestWithAbort<T>(
+    message: (request: number) => KernelWorkerNotification,
+    cancelMessage: (request: number) => KernelWorkerNotification,
+    signal: AbortSignal | undefined,
+    cancelError: () => Error,
+  ): Promise<T> {
+    const emit = this.emit()
+    if (!emit || this.stopped || signal?.aborted) return Promise.reject(cancelError())
+    const request = ++this.next
+    const result = Promise.withResolvers<T>()
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      this.waiting.delete(request)
+      signal?.removeEventListener("abort", onAbort)
+      try {
+        this.emit()?.(cancelMessage(request))
+      } catch {
+        // Best-effort cancel notice when the host channel is already tearing down.
+      }
+      result.reject(cancelError())
+    }
+    this.waiting.set(request, (answer) => {
+      if (settled) return
+      settled = true
+      signal?.removeEventListener("abort", onAbort)
+      if (answer.ok) return result.resolve(answer.value as T)
+      result.reject(decodePageAnswerError(answer.error))
+    })
+    signal?.addEventListener("abort", onAbort, { once: true })
+    try {
+      emit(message(request))
+    } catch (error) {
+      if (!settled) {
+        settled = true
+        this.waiting.delete(request)
+        signal?.removeEventListener("abort", onAbort)
+        result.reject(error)
+      }
+    }
+    return result.promise
+  }
+
   private request<T>(
     message: (request: number) => KernelWorkerNotification,
     signal?: AbortSignal,
@@ -39,15 +97,7 @@ export class PageRequests {
     this.waiting.set(request, (answer) => {
       signal?.removeEventListener("abort", cancel)
       if (answer.ok) return result.resolve(answer.value as T)
-      const { message, vfsError, errno } = answer.error
-      if (vfsError) {
-        return result.reject(
-          vfsError.code === "STORAGE_UNAVAILABLE"
-            ? new StorageUnavailableError(message, vfsError.vfs)
-            : new VfsError(vfsError.code, vfsError.vfs, message),
-        )
-      }
-      result.reject(new VfsErrnoError(errno ?? Errno.EIO, message))
+      result.reject(decodePageAnswerError(answer.error))
     })
     signal?.addEventListener("abort", cancel, { once: true })
     try {

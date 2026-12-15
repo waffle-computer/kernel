@@ -394,7 +394,8 @@ test("WorkerProcessClient reuses its 8-byte SAB after DONE and allocates a fresh
     )
 
     const t3 = f.client.requestExecAccess(f.client.pid, "guest", "/bin")
-    const m3 = f.messages[1]!
+    expect(f.messages[1]?.operation).toBe("exec-access-cancel")
+    const m3 = f.messages[2]!
     if (m3.operation !== "exec-access") throw new Error("expected exec-access")
     expect(Atomics.load(new Int32Array(m3.completion), EXEC_ACCESS_CELL.RESULT)).toBe(0)
     Atomics.store(new Int32Array(sab1), EXEC_ACCESS_CELL.RESULT, 54321)
@@ -421,8 +422,12 @@ test("per-pid in-flight cap counts settling cancelled queries and returns -EAGAI
       // Wait for VFS lookup to enter the paused gate before cancelling!
       await deferred.waitStarted(i + 1)
       expect(ticket.cancel()).toBeUndefined()
+      const cancelMsg = f.messages.shift()!
+      expect(cancelMsg.operation).toBe("exec-access-cancel")
+      await f.broker.handle(cancelMsg, f.client.pid)
     }
     expect(f.startedCount()).toBe(MAX_ACTIVE_EXEC_ACCESS)
+    expect(f.abortedSignals()).toBe(MAX_ACTIVE_EXEC_ACCESS)
 
     // 9th query hits the cap even though all 8 earlier cells are CANCELLED, and MUST wake with -EAGAIN!
     const overflow = f.client.requestExecAccess(f.client.pid, "guest", "/bin")
@@ -629,7 +634,12 @@ test("same-PID image replacement keeps settling old VFS probes charged against t
       oldHandlers.push(f.broker.handle(childMessages.shift()!, childPid))
       await slowOld.waitStarted(i + 1)
       // Interrupt 2 of them like a handled signal; leave 3 still awaiting completion.
-      if (i < 2) expect(ticket.cancel()).toBeUndefined()
+      if (i < 2) {
+        expect(ticket.cancel()).toBeUndefined()
+        const cancelMsg = childMessages.shift()!
+        expect(cancelMsg.operation).toBe("exec-access-cancel")
+        await f.broker.handle(cancelMsg, childPid)
+      }
     }
     const directQuery = f.supervisor.execAccess(childPid, "guest", "/bin")
     await slowOld.waitStarted(oldCount + 1)

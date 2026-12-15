@@ -144,6 +144,11 @@ export type WorkerProcessMessage =
     }
   | {
       type: typeof WORKER_PROCESS_MESSAGE
+      operation: typeof ProcOperation.EXEC_ACCESS_CANCEL
+      transport: WorkerProcessTransport
+    }
+  | {
+      type: typeof WORKER_PROCESS_MESSAGE
       operation: typeof ProcOperation.FORK_EXEC_RESOLVE
       transport: WorkerProcessTransport
       requestId: number

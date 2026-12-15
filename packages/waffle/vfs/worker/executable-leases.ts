@@ -1,3 +1,4 @@
+import { decodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { VfsEngine } from "../engine.js"
 import type { RetainedDirRef } from "../engine-helpers.js"
@@ -7,6 +8,8 @@ import type {
   VfsExecutableLease,
   VfsExecutableProbe,
 } from "../types.js"
+import { normalizeLazyPath } from "../transport/kernel-lazy-paths.js"
+import type { LazyPathRegistry } from "./lazy-paths.js"
 import { okResponse as ok, type HandledRequest } from "./page-replies.js"
 
 function serializeExecutableProbe(probe: VfsExecutableProbe) {
@@ -39,6 +42,7 @@ export class ExecutableLeaseTable {
       fn: (cwd: RetainedDirRef | undefined) => Promise<T>,
     ) => Promise<T>,
     private readonly caller: CallerContext,
+    private readonly lazyPaths?: LazyPathRegistry,
   ) {}
 
   get size(): number {
@@ -49,11 +53,23 @@ export class ExecutableLeaseTable {
     reqId: number,
     path: string,
     cwdContext?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ): Promise<HandledRequest> {
-    const lease = cwdContext
-      ? await this.acquireWithCwd(path, cwdContext)
-      : await this.engine.acquireExecutableLease(path, this.caller)
+    if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable lease cancelled")
+    const lazyEpochBefore = this.lazyPaths?.epoch ?? 0
+    let lease = await this.tryAcquire(path, cwdContext)
+    if (
+      !lease &&
+      (await this.materializeOrShouldRetry(path, cwdContext, lazyEpochBefore, signal))
+    ) {
+      if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable lease cancelled")
+      lease = await this.tryAcquire(path, cwdContext)
+    }
     if (!lease) return ok(reqId, undefined)
+    if (signal?.aborted) {
+      await lease.release().catch(() => {})
+      throw new VfsErrnoError(Errno.ECANCELED, "Executable lease cancelled")
+    }
     const leaseId = this.nextId++
     this.leases.set(leaseId, lease)
     const payload = {
@@ -61,6 +77,15 @@ export class ExecutableLeaseTable {
       ...serializeExecutableProbe(lease),
     }
     return ok(reqId, payload, () => this.release(leaseId))
+  }
+
+  private tryAcquire(
+    path: string,
+    cwdContext: ExecutableCwdContext | undefined,
+  ): Promise<VfsExecutableLease | undefined> {
+    return cwdContext
+      ? this.acquireWithCwd(path, cwdContext)
+      : this.engine.acquireExecutableLease(path, this.caller)
   }
 
   private async acquireWithCwd(
@@ -104,17 +129,72 @@ export class ExecutableLeaseTable {
   async probe(
     path: string,
     cwdContext?: ExecutableCwdContext,
+    signal?: AbortSignal,
   ): Promise<ReturnType<typeof serializeExecutableProbe> | undefined> {
-    const probe = cwdContext
-      ? await this.withCwdRef(cwdContext, (cwd) =>
+    if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable probe cancelled")
+    const lazyEpochBefore = this.lazyPaths?.epoch ?? 0
+    let probe = await this.tryProbe(path, cwdContext)
+    if (
+      !probe &&
+      (await this.materializeOrShouldRetry(path, cwdContext, lazyEpochBefore, signal))
+    ) {
+      if (signal?.aborted) throw new VfsErrnoError(Errno.ECANCELED, "Executable probe cancelled")
+      probe = await this.tryProbe(path, cwdContext)
+    }
+    return probe ? serializeExecutableProbe(probe) : undefined
+  }
+
+  private tryProbe(
+    path: string,
+    cwdContext: ExecutableCwdContext | undefined,
+  ): Promise<VfsExecutableProbe | undefined> {
+    return cwdContext
+      ? this.withCwdRef(cwdContext, (cwd) =>
           this.engine.probeExecutable(
             path,
             this.caller,
             cwd ? { cwd, allowRelative: true } : { allowRelative: true },
           ),
         )
-      : await this.engine.probeExecutable(path, this.caller)
-    return probe ? serializeExecutableProbe(probe) : undefined
+      : this.engine.probeExecutable(path, this.caller)
+  }
+
+  private async materializeOrShouldRetry(
+    path: string,
+    cwdContext: ExecutableCwdContext | undefined,
+    epochBefore: number,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    const lazyPaths = this.lazyPaths
+    if (!lazyPaths) return false
+    if (lazyPaths.isEmpty) return lazyPaths.epoch !== epochBefore
+    const logical = await this.resolveLogicalPath(path, cwdContext)
+    if (logical !== undefined) {
+      const matched = lazyPaths.match(logical)
+      if (matched !== undefined) {
+        await lazyPaths.materialize(matched, signal, Errno.ECANCELED)
+        return true
+      }
+    }
+    return lazyPaths.epoch !== epochBefore
+  }
+
+  private async resolveLogicalPath(
+    path: string,
+    cwdContext: ExecutableCwdContext | undefined,
+  ): Promise<string | undefined> {
+    if (path.length === 0) return undefined
+    if (path.startsWith("/")) return normalizeLazyPath(path)
+    if (!cwdContext) return normalizeLazyPath(path)
+    try {
+      const base = await this.withCwdRef(cwdContext, async (cwd) => {
+        if (!cwd) return "/"
+        return decodePathBytes(await this.engine.reconstructRetainedDirPath(cwd, this.caller))
+      })
+      return normalizeLazyPath(`${base}/${path}`)
+    } catch {
+      return undefined
+    }
   }
 
   async releaseAll(attempt: (op: () => Promise<unknown>) => Promise<void>): Promise<void> {

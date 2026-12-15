@@ -472,7 +472,9 @@ describe("trailing-slash metadata mutations are atomic", () => {
       payload: encodePathBytes("/victim/"),
       caller: ROOT_CALLER,
     }
-    await expect(dispatchWasiOp(racingHost(engine, root), 1, request)).rejects.toMatchObject({
+    await expect(
+      dispatchWasiOp(racingHost(engine, root), 1, request, new AbortController().signal),
+    ).rejects.toMatchObject({
       errno: Errno.ENOTDIR,
     })
     const after = await root.stat("regular")

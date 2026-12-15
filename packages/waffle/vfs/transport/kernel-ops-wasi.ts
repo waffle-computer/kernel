@@ -20,14 +20,23 @@ import {
   setTimesDirAt,
   statAtWithCacheability,
   truncateOpenFile,
+  type AccessAtResult,
+  type ProbeAtResult,
+  type StatAtResult,
 } from "../engine-wasi-ops.js"
 import { decodeTwoPaths, encodePathStat } from "./codec.js"
+import {
+  resolveLogicalPathForDir,
+  tryMaterializeOrShouldRetry,
+  type LazyPathLookup,
+} from "./kernel-lazy-paths.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import {
   FtruncateFlagBit,
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
   ProbeFlagBit,
+  ProbeStatus,
   RenameFlagBit,
   ReplyFlagBit,
   StatFlagBit,
@@ -44,10 +53,11 @@ export async function dispatchWasiOp(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
+  signal: AbortSignal,
 ): Promise<boolean> {
   switch (req.opcode) {
     case VfsOpcode.PROBE:
-      await handleProbe(host, contextKey, req)
+      await handleProbe(host, contextKey, req, signal)
       return true
     case VfsOpcode.REALPATH:
       await handleRealpath(host, contextKey, req)
@@ -59,7 +69,7 @@ export async function dispatchWasiOp(
       await handleFutimens(host, contextKey, req)
       return true
     case VfsOpcode.STAT_AT:
-      await handleStatAt(host, contextKey, req)
+      await handleStatAt(host, contextKey, req, signal)
       return true
     case VfsOpcode.MKDIR_AT:
       await handleMkdirAt(host, contextKey, req)
@@ -95,7 +105,7 @@ export async function dispatchWasiOp(
       await handleTruncateAt(host, contextKey, req)
       return true
     case VfsOpcode.ACCESS_AT:
-      await handleAccessAt(host, contextKey, req)
+      await handleAccessAt(host, contextKey, req, signal)
       return true
     default:
       return false
@@ -263,26 +273,158 @@ function decodeProbePaths(payload: Uint8Array): Uint8Array[] {
   return paths
 }
 
+interface ProbeQueryOptions {
+  readonly dirFd: number
+  readonly rooted: boolean
+  readonly wanted: "file" | "directory"
+  readonly hasMachineId: boolean
+  readonly allowAbsolute: boolean
+}
+
+function probeHit(wanted: "file" | "directory", status: number): boolean {
+  if (wanted === NodeKinds.FILE) return status === ProbeStatus.FILE
+  return status === ProbeStatus.DIRECTORY
+}
+
+function probeHasEnoent(statuses: Uint8Array): boolean {
+  for (let i = 0; i < statuses.byteLength; i++) {
+    if (statuses[i] === ProbeStatus.ENOENT) return true
+  }
+  return false
+}
+
+async function probeSingleCandidate(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  path: Uint8Array,
+  opts: ProbeQueryOptions,
+  resolveLogical: boolean,
+): Promise<{
+  readonly status: number
+  readonly cacheable: boolean
+  readonly logicalPath: string | undefined
+}> {
+  return withDirFd(host, contextKey, opts.dirFd, async (cwd) => {
+    const res = await probeAt(host.engine, [path], opts.wanted, {
+      caller: req.caller,
+      cwd,
+      rooted: opts.rooted,
+      hasMachineId: opts.hasMachineId,
+      allowAbsolute: opts.allowAbsolute,
+    })
+    const status = res.statuses[0] ?? ProbeStatus.ERROR
+    const scopedCwd = opts.allowAbsolute && path[0] === SLASH ? undefined : cwd
+    const logicalPath =
+      resolveLogical && status === ProbeStatus.ENOENT
+        ? await resolveLogicalPathForDir(host.engine, path, scopedCwd, req.caller)
+        : undefined
+    return { status, cacheable: res.cacheable, logicalPath }
+  })
+}
+
+async function probeCandidateWithLazy(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  path: Uint8Array,
+  opts: ProbeQueryOptions,
+  lazyPaths: LazyPathLookup,
+  signal: AbortSignal,
+): Promise<{ readonly status: number; readonly cacheable: boolean } | undefined> {
+  const lazyEpochBefore = lazyPaths.epoch
+  let cand = await probeSingleCandidate(host, contextKey, req, path, opts, !lazyPaths.isEmpty)
+  const logicalPath = cand.logicalPath
+  if (cand.status === ProbeStatus.ENOENT) {
+    const retry = await tryMaterializeOrShouldRetry(
+      lazyPaths,
+      logicalPath,
+      lazyEpochBefore,
+      signal,
+      Errno.EINTR,
+    )
+    if (retry) {
+      if (!host.canAdmit()) return undefined
+      cand = await probeSingleCandidate(host, contextKey, req, path, opts, false)
+    }
+  }
+  const stillLazy =
+    cand.status === ProbeStatus.ENOENT &&
+    logicalPath !== undefined &&
+    lazyPaths.match(logicalPath) !== undefined
+  return { status: cand.status, cacheable: cand.cacheable && !stillLazy }
+}
+
+async function probeWithLazyPaths(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  paths: readonly Uint8Array[],
+  opts: ProbeQueryOptions,
+  lazyPaths: LazyPathLookup,
+  signal: AbortSignal,
+): Promise<ProbeAtResult | undefined> {
+  const statuses = new Uint8Array(paths.length)
+  let allCacheable = true
+  for (let i = 0; i < paths.length; i++) {
+    const cand = await probeCandidateWithLazy(
+      host,
+      contextKey,
+      req,
+      paths[i]!,
+      opts,
+      lazyPaths,
+      signal,
+    )
+    if (!cand) return undefined
+    if (!cand.cacheable) allCacheable = false
+    statuses[i] = cand.status
+    if (probeHit(opts.wanted, cand.status)) {
+      return { index: i, statuses: statuses.subarray(0, i + 1), cacheable: allCacheable }
+    }
+  }
+  return { index: -1, statuses, cacheable: allCacheable }
+}
+
 async function handleProbe(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
+  signal: AbortSignal,
 ): Promise<void> {
-  const dirFd = Number(req.arg0)
   const rooted = (req.flags & ProbeFlagBit.ROOTED) !== 0
-  const wanted = (req.flags & ProbeFlagBit.DIRECTORY) !== 0 ? "directory" : "file"
-  const hasMachineId = (req.flags & ProbeFlagBit.HAS_MACHINE_ID) !== 0
+  const opts: ProbeQueryOptions = {
+    dirFd: Number(req.arg0),
+    rooted,
+    wanted: (req.flags & ProbeFlagBit.DIRECTORY) !== 0 ? "directory" : "file",
+    hasMachineId: (req.flags & ProbeFlagBit.HAS_MACHINE_ID) !== 0,
+    allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
+  }
   const paths = decodeProbePaths(req.payload)
-  const epochBefore = host.currentNamespaceEpoch()
-  const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    probeAt(host.engine, paths, wanted, {
-      caller: req.caller,
-      cwd,
-      rooted,
-      hasMachineId,
-      allowAbsolute: rooted && (req.flags & ProbeFlagBit.ALLOW_ABSOLUTE) !== 0,
-    }),
-  )
+  const lazyPaths = host.lazyPaths
+  let epochBefore = host.currentNamespaceEpoch()
+  let res: ProbeAtResult | undefined
+  if (lazyPaths && !lazyPaths.isEmpty) {
+    res = await probeWithLazyPaths(host, contextKey, req, paths, opts, lazyPaths, signal)
+    if (!res) return
+  } else {
+    const lazyEpochBefore = lazyPaths?.epoch ?? 0
+    const runFast = () =>
+      withDirFd(host, contextKey, opts.dirFd, (cwd) =>
+        probeAt(host.engine, paths, opts.wanted, {
+          caller: req.caller,
+          cwd,
+          rooted: opts.rooted,
+          hasMachineId: opts.hasMachineId,
+          allowAbsolute: opts.allowAbsolute,
+        }),
+      )
+    res = await runFast()
+    if (lazyPaths && lazyPaths.epoch !== lazyEpochBefore && probeHasEnoent(res.statuses)) {
+      epochBefore = host.currentNamespaceEpoch()
+      res = await runFast()
+    }
+  }
   const epochAfter = host.currentNamespaceEpoch()
   const cacheable =
     res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
@@ -374,26 +516,71 @@ async function handleFutimens(
   }
 }
 
-async function handleStatAt(
+async function runStatAtAttempt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
+  dirFd: number,
   req: Phase2OpRequest,
-): Promise<void> {
-  const dirFd = Number(req.arg0)
-  const follow = (req.flags & StatFlagBit.FOLLOW) !== 0
-  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-  const epochBefore = host.currentNamespaceEpoch()
-  const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
-    statAtWithCacheability(host.engine, req.payload, {
+  follow: boolean,
+  rooted: boolean,
+  resolveLogical: boolean,
+): Promise<{ readonly res: StatAtResult; readonly logicalPath: string | undefined }> {
+  return withDirFd(host, contextKey, dirFd, async (cwd) => {
+    const res = await statAtWithCacheability(host.engine, req.payload, {
       follow,
       caller: req.caller,
       cwd,
       rooted,
-    }),
-  )
+    })
+    const logicalPath =
+      resolveLogical && res.kind === "enoent"
+        ? await resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller)
+        : undefined
+    return { res, logicalPath }
+  })
+}
+
+async function handleStatAt(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  const dirFd = Number(req.arg0)
+  const follow = (req.flags & StatFlagBit.FOLLOW) !== 0
+  const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
+  const lazyPaths = host.lazyPaths
+  const lazyEpochBefore = lazyPaths?.epoch ?? 0
+  let epochBefore = host.currentNamespaceEpoch()
+  const activeLazy = lazyPaths !== undefined && !lazyPaths.isEmpty
+  let attempt = await runStatAtAttempt(host, contextKey, dirFd, req, follow, rooted, activeLazy)
+  const logicalPath = attempt.logicalPath
+  if (attempt.res.kind === "enoent" && lazyPaths) {
+    const retry = await tryMaterializeOrShouldRetry(
+      lazyPaths,
+      logicalPath,
+      lazyEpochBefore,
+      signal,
+      Errno.EINTR,
+    )
+    if (retry) {
+      if (!host.canAdmit()) return
+      epochBefore = host.currentNamespaceEpoch()
+      attempt = await runStatAtAttempt(host, contextKey, dirFd, req, follow, rooted, false)
+    }
+  }
+  const res = attempt.res
   const epochAfter = host.currentNamespaceEpoch()
+  const stillLazy =
+    res.kind === "enoent" &&
+    lazyPaths !== undefined &&
+    logicalPath !== undefined &&
+    lazyPaths.match(logicalPath) !== undefined
   const cacheable =
-    res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
+    !stillLazy &&
+    res.cacheable &&
+    epochBefore === epochAfter &&
+    epochAfter !== NAMESPACE_EPOCH_DISABLED
   let replyFlags = cacheable ? ReplyFlagBit.CACHEABLE : 0
   if (res.kind === "enoent") {
     if (res.parentExists) replyFlags |= ReplyFlagBit.PARENT_EXISTS
@@ -686,10 +873,44 @@ async function refuseNonRegularTruncate(
   throw new VfsErrnoError(Errno.EINVAL, "Only a regular file can be truncated")
 }
 
+type AccessAttempt =
+  | { readonly ok: true; readonly res: AccessAtResult }
+  | { readonly ok: false; readonly error: VfsErrnoError; readonly logicalPath: string | undefined }
+
+async function runAccessAtAttempt(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  dirFd: number,
+  req: Phase2OpRequest,
+  amode: number,
+  follow: boolean,
+  rooted: boolean,
+  resolveLogical: boolean,
+): Promise<AccessAttempt> {
+  return withDirFd(host, contextKey, dirFd, async (cwd) => {
+    try {
+      const res = await accessAt(host.engine, req.payload, amode, {
+        follow,
+        caller: req.caller,
+        cwd,
+        rooted,
+      })
+      return { ok: true, res }
+    } catch (error) {
+      if (!isVfsErrnoError(error) || error.errno !== Errno.ENOENT) throw error
+      const logicalPath = resolveLogical
+        ? await resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller)
+        : undefined
+      return { ok: false, error, logicalPath }
+    }
+  })
+}
+
 async function handleAccessAt(
   host: Phase2DispatchHost,
   contextKey: ContextKey,
   req: Phase2OpRequest,
+  signal: AbortSignal,
 ): Promise<void> {
   if ((req.flags & ~(StatFlagBit.FOLLOW | StatFlagBit.ROOTED)) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Invalid access_at flags")
@@ -701,7 +922,33 @@ async function handleAccessAt(
   }
   const follow = (req.flags & StatFlagBit.FOLLOW) !== 0
   const rooted = (req.flags & StatFlagBit.ROOTED) !== 0
-  const res = await withDirFd(host, contextKey, dirFd, (cwd) =>
+  const lazyPaths = host.lazyPaths
+  const lazyEpochBefore = lazyPaths?.epoch ?? 0
+  const attempt = await runAccessAtAttempt(
+    host,
+    contextKey,
+    dirFd,
+    req,
+    amode,
+    follow,
+    rooted,
+    lazyPaths !== undefined && !lazyPaths.isEmpty,
+  )
+  if (attempt.ok) {
+    host.finishOk(attempt.res.isDirectory ? 1n : 0n, 0)
+    return
+  }
+  if (!lazyPaths) throw attempt.error
+  const retry = await tryMaterializeOrShouldRetry(
+    lazyPaths,
+    attempt.logicalPath,
+    lazyEpochBefore,
+    signal,
+    Errno.EINTR,
+  )
+  if (!retry) throw attempt.error
+  if (!host.canAdmit()) return
+  const retried = await withDirFd(host, contextKey, dirFd, (cwd) =>
     accessAt(host.engine, req.payload, amode, {
       follow,
       caller: req.caller,
@@ -709,5 +956,5 @@ async function handleAccessAt(
       rooted,
     }),
   )
-  host.finishOk(res.isDirectory ? 1n : 0n, 0)
+  host.finishOk(retried.isDirectory ? 1n : 0n, 0)
 }

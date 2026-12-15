@@ -49,6 +49,7 @@ import { OfdResourceKind } from "../kernel/ofd.js"
 import type { LaneDescriptors } from "./lane-descriptors.js"
 import type { EndpointRelease, PipeRingBinding, TerminalBinding } from "../kernel/endpoint-holds.js"
 import type { SharedMappingManager } from "../shared/mappings.js"
+import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 
 export interface Phase2OpRequest {
   readonly opcode: number
@@ -64,6 +65,7 @@ export interface Phase2DispatchHost {
   readonly descriptors?: LaneDescriptors | undefined
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   readonly sharedMappings?: SharedMappingManager | undefined
+  readonly lazyPaths?: LazyPathLookup | undefined
   readonly engine: VfsEngine
   readonly processTable: FsContextTable
   canAdmit(): boolean
@@ -685,6 +687,7 @@ export function createPhase2HostAdapter(
   descriptors?: LaneDescriptors,
   relayEndpoints?: Phase2DispatchHost["relayEndpoints"],
   sharedMappings?: SharedMappingManager,
+  lazyPaths?: LazyPathLookup,
 ): Phase2DispatchHost {
   return {
     descriptors,
@@ -692,6 +695,7 @@ export function createPhase2HostAdapter(
     processTable,
     relayEndpoints,
     sharedMappings,
+    lazyPaths,
     canAdmit,
     finishOk,
     finishReleasing,

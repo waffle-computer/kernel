@@ -987,6 +987,10 @@ export class BrowserProcessBroker {
       await this.admission.accessMessage(message, senderPid, sender.transport, sender.result)
       return
     }
+    if (message.operation === ProcOperation.EXEC_ACCESS_CANCEL) {
+      this.admission.cancelAccessMessage(message, senderPid, sender.transport)
+      return
+    }
     if (message.operation === ProcOperation.FORK_EXEC_RESOLVE) {
       await this.forkPrecommit.dispatchMessage(
         message,

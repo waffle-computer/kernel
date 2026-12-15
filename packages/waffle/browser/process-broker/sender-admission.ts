@@ -188,6 +188,23 @@ export class SenderAdmission {
     }
     await this.host.accessFor(senderPid).handle(message, sender)
   }
+  cancelAccessMessage(
+    message: Extract<WorkerProcessMessage, { operation: typeof ProcOperation.EXEC_ACCESS_CANCEL }>,
+    senderPid: number,
+    sender: WorkerProcessTransport | undefined,
+  ): void {
+    if (
+      !sender ||
+      sender.generation !== message.transport.generation ||
+      workerProcessState(message.transport).pid !== senderPid ||
+      workerProcessDirectoryId(sender) !== workerProcessDirectoryId(message.transport)
+    ) {
+      return
+    }
+    this.host
+      .accessFor(senderPid)
+      .cancelCancelled(senderPid, workerProcessDirectoryId(sender), sender.generation)
+  }
   rejectRuntimeMessage(message: WorkerProcessMessage, senderPid?: number): void {
     this.rejectMessage(message, senderPid)
   }
