@@ -176,6 +176,7 @@ export class LazyPathsHost {
       const matchedPrefix = prefixes !== undefined && matchesAnyLazyPrefix(prefixes, flight.path)
       if (!matchedPath && !matchedPrefix) continue
       this.settleFlight(flight, { ok: true, value: undefined })
+      flight.controller.abort(new DOMException("Lazy path marked materialized", "AbortError"))
     }
   }
 

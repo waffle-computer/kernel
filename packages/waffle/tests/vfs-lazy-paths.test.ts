@@ -32,6 +32,7 @@ import {
 import {
   normalizeLazyPath,
   normalizeLazyPrefix,
+  type LazyPathLookup,
   type LazyPathMatch,
 } from "../vfs/transport/kernel-lazy-paths.js"
 import { encodeProbePayload } from "../vfs/wasi/errno-map.js"
@@ -127,6 +128,34 @@ async function readGuestFdText(client: VfsGuestClient, fd: number): Promise<stri
   } finally {
     await client.closeFd(fd)
   }
+}
+
+function connectInProcessDispatcher(
+  engine: VfsEngine,
+  lazyPaths: LazyPathLookup,
+  closeExtra: () => Promise<void>,
+) {
+  const processTable = new FsContextTable(engine)
+  const supervisor = new LaneSupervisor()
+  const dispatcher = new VfsKernelDispatcher(engine, supervisor, { processTable, lazyPaths })
+  const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
+  Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
+  const { port1, port2 } = new MessageChannel()
+  const admitted = supervisor.registerExternalLane(1, sab)
+  dispatcher.attachLane(admitted.view, port1, { caller: { ...ROOT_CALLER, contextKey: 1 } })
+  const client = new VfsGuestClient({
+    laneId: 1,
+    sab,
+    doorbellPort: port2,
+    caller: { ...ROOT_CALLER, contextKey: 1 },
+    ownerEpoch: 1,
+  })
+  cleanups.push(async () => {
+    client.close()
+    await dispatcher.close()
+    await closeExtra()
+  })
+  return { client, supervisor }
 }
 
 function probeRaw(client: VfsGuestClient, paths: readonly string[], dirFd = -1) {
@@ -595,31 +624,7 @@ test("miss racing markMaterialized after publication retries once without callin
     return origLookup(context, dirIno, name)
   }
 
-  const processTable = new FsContextTable(engine)
-  const supervisor = new LaneSupervisor()
-  const dispatcher = new VfsKernelDispatcher(engine, supervisor, {
-    processTable,
-    lazyPaths: racingLazyPaths,
-  })
-  const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
-  Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
-  const { port1, port2 } = new MessageChannel()
-  const admitted = supervisor.registerExternalLane(1, sab)
-  dispatcher.attachLane(admitted.view, port1, {
-    caller: { ...ROOT_CALLER, contextKey: 1 },
-  })
-  const client = new VfsGuestClient({
-    laneId: 1,
-    sab,
-    doorbellPort: port2,
-    caller: { ...ROOT_CALLER, contextKey: 1 },
-    ownerEpoch: 1,
-  })
-  cleanups.push(async () => {
-    client.close()
-    await dispatcher.close()
-    await root.close()
-  })
+  const { client } = connectInProcessDispatcher(engine, racingLazyPaths, () => root.close())
 
   const st = await client.stat("/app/raced.txt")
   expect(Number(st.size)).toBe("raced-bytes".length)
@@ -1172,20 +1177,26 @@ test("markMaterialized wakes already-parked exact and prefix waits immediately w
   const enteredOther = deferred<void>()
   const exactCallback = deferred<void>()
   const otherAborted = deferred<void>()
+  let exactSignal: AbortSignal | undefined
+  let prefSignal: AbortSignal | undefined
+  let otherSignal: AbortSignal | undefined
   let otherWasAborted = false
 
   const reg = fs.registerLazyPaths(
     { paths: ["/pub/fast.txt", "/pub/other.txt"], prefixes: ["/pub-pref"] },
     async (path, signal) => {
       if (path === "/pub/fast.txt") {
+        exactSignal = signal
         enteredExact.resolve()
         await exactCallback.promise
         return
       }
       if (path === "/pub-pref/item.txt") {
+        prefSignal = signal
         enteredPref.resolve()
         await neverSettles()
       }
+      otherSignal = signal
       trackAbort(signal, () => {
         otherWasAborted = true
         otherAborted.resolve()
@@ -1209,6 +1220,10 @@ test("markMaterialized wakes already-parked exact and prefix waits immediately w
   await fs.writeFile("/pub/fast.txt", "published-exact-body")
   await fs.writeFile("/pub-pref/item.txt", "published-prefix-body")
   reg.markMaterialized({ paths: ["/pub/fast.txt"], prefixes: ["/pub-pref"] })
+  // Superseded callbacks must be aborted immediately so they cannot overwrite fresh bytes.
+  expect(exactSignal?.aborted).toBe(true)
+  expect(prefSignal?.aborted).toBe(true)
+  expect(otherSignal?.aborted).toBe(false)
   exactCallback.reject(new Error("late failure after publication"))
 
   const [stExact, stPref] = await Promise.all([pExact, pPref])
@@ -1217,10 +1232,12 @@ test("markMaterialized wakes already-parked exact and prefix waits immediately w
 
   // Unrelated wait must remain parked and cancellable.
   expect(otherWasAborted).toBe(false)
+  expect(otherSignal?.aborted).toBe(false)
   lane3.client.requestCancel()
   await expect(pOther).rejects.toMatchObject({ errno: Errno.EINTR })
   await otherAborted.promise
   expect(otherWasAborted).toBe(true)
+  expect(otherSignal?.aborted).toBe(true)
   reg.dispose()
 })
 
@@ -1345,5 +1362,128 @@ test("handled SIGINT cancels parked lazy path_filestat_get via production superv
   expect(materializerAborted).toBe(true)
   expect(result.exit).toEqual({ kind: "exited", code: 0, status: 0 })
   expect(decoder.decode(result.stdout.bytes)).toBe("HE\n")
+  reg.dispose()
+})
+
+test("stat overlapping first registration never caches a miss at the new epoch and materializes cleanly", async () => {
+  const budget = new TmpfsBudget(1 << 20)
+  const engine = new VfsEngine({ tmpfsBudget: budget })
+  const driver = new TmpfsDriver({ volumeId: "lazy-first-reg", budget, rootMode: 0o755 })
+  await engine.mount({ at: "/", driver, type: "tmpfs" })
+  const root = await engine.openRoot("/")
+  await root.mkdir("app")
+
+  const registered = new Set<string>()
+  let epoch = 0
+  let materializeCalls = 0
+  let writeOnMaterialize = false
+  const lazyPaths = {
+    get isEmpty() {
+      return registered.size === 0
+    },
+    get epoch() {
+      return epoch
+    },
+    match(normalizedPath: string): LazyPathMatch | undefined {
+      if (!registered.has(normalizedPath)) return undefined
+      return { registrationId: 1, path: normalizedPath }
+    },
+    async materialize(matched: LazyPathMatch) {
+      materializeCalls++
+      if (!writeOnMaterialize) return
+      const file = await engine.openPath(matched.path, {
+        access: OpenAccess.WRITE,
+        create: true,
+        mode: 0o644,
+      })
+      await file.write(encoder.encode("materialized-after-race"))
+      await file.close()
+    },
+  }
+
+  const lookupEntered = deferred<void>()
+  const lookupRelease = deferred<void>()
+  const origLookup = driver.lookup.bind(driver)
+  let pauseOnce = true
+  driver.lookup = async (context, dirIno, name) => {
+    if (pauseOnce && decoder.decode(name) === "tool") {
+      pauseOnce = false
+      lookupEntered.resolve()
+      await lookupRelease.promise
+    }
+    return origLookup(context, dirIno, name)
+  }
+
+  const { client, supervisor } = connectInProcessDispatcher(engine, lazyPaths, () => root.close())
+
+  // Start stat while registry is empty; pause driver lookup, register /app/tool & advance epoch.
+  const firstStat = client.stat("/app/tool")
+  await lookupEntered.promise
+  registered.add("/app/tool")
+  epoch++
+  supervisor.bumpNamespaceEpoch()
+  lookupRelease.resolve()
+
+  // First stat resolves logicalPath against the newly active registry, invokes materialize,
+  // and because the file is still absent, returns a NON-CACHEABLE ENOENT.
+  await expect(firstStat).rejects.toMatchObject({ errno: Errno.ENOENT })
+  expect(materializeCalls).toBe(1)
+
+  // The very next stat must NOT hit the negative cache and must materialize cleanly!
+  writeOnMaterialize = true
+  const hitsBefore = client.cacheStats.hits
+  const secondStat = await client.stat("/app/tool")
+  expect(client.cacheStats.hits).toBe(hitsBefore)
+  expect(materializeCalls).toBe(2)
+  expect(Number(secondStat.size)).toBe("materialized-after-race".length)
+})
+
+test("PROBE rechecks scanned prefix after each materialization (including rejection) before advancing to later candidates", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/r2a")
+  await fs.mkdirp("/r2b")
+  await fs.mkdirp("/r2c")
+  await fs.mkdirp("/p2a")
+  await fs.mkdirp("/p2b")
+  await fs.mkdirp("/p2c")
+
+  let parkedCCalls = 0
+  const reg = fs.registerLazyPaths(
+    { paths: ["/r2b/tool", "/p2b/tool", "/p2c/tool"] },
+    async (path) => {
+      if (path === "/r2b/tool") {
+        // Callback for index 1 writes index 0 and index 2, then throws!
+        await fs.writeFile("/r2a/tool", "index-0-before-throw")
+        await fs.writeFile("/r2c/tool", "index-2-before-throw")
+        throw new Error("partial install failed")
+      }
+      if (path === "/p2b/tool") {
+        // Callback for index 1 writes ONLY index 0 and resolves!
+        await fs.writeFile("/p2a/tool", "index-0-installed-by-1")
+        return
+      }
+      parkedCCalls++
+      await neverSettles()
+    },
+  )
+
+  const { client } = connectGuestClient(fs)
+  await fs.stat("/")
+
+  // (a) Callback 1 wrote index 0 and index 2 then threw -> first probe must select index 0!
+  const resA = await probeRaw(client, ["/r2a/tool", "/r2b/tool", "/r2c/tool"])
+  expect(resA.errno).toBe(0)
+  expect(resA.res).toBe(0n)
+  expect(Array.from(resA.payload)).toEqual([ProbeStatus.FILE])
+  expect(resA.replyFlags & ReplyFlagBit.CACHEABLE).toBe(0)
+
+  // (b) Callback 1 wrote only index 0 and resolved -> first probe must select index 0 immediately
+  // without invoking or parking behind callback 2!
+  const resB = await probeRaw(client, ["/p2a/tool", "/p2b/tool", "/p2c/tool"])
+  expect(resB.errno).toBe(0)
+  expect(resB.res).toBe(0n)
+  expect(Array.from(resB.payload)).toEqual([ProbeStatus.FILE])
+  expect(parkedCCalls).toBe(0)
   reg.dispose()
 })
