@@ -6,7 +6,7 @@ import {
   MemfdFlag,
   MMAP_SHARED_PAGE_BYTES,
 } from "../core/wasi/memfd-seals.js"
-import { RIGHT_FD_READ } from "../core/rights.js"
+import { RIGHT_FD_ALLOCATE, RIGHT_FD_FILESTAT_SET_SIZE, RIGHT_FD_READ } from "../core/rights.js"
 import { Errno } from "../vfs/errno.js"
 import { OpenAccess } from "../core/open-access.js"
 import { FcntlFdCmd, type VfsGuestClient } from "../vfs/transport/index.js"
@@ -155,6 +155,28 @@ describe("memfd_create, Linux file seals, and /dev/shm", () => {
     await expectVfsErrno(guestFdAddSeals(guest, roFd, FileSeal.SHRINK), Errno.EPERM)
     await guest.closeFd(roFd)
 
+    // Mixed attenuated grants lacking RIGHT_FD_WRITE (still setting kernel FD_RIGHT_WRITE
+    // via ALLOCATE or FILESTAT_SET_SIZE) must not be able to apply F_SEAL_EXEC.
+    for (const mixedRights of [
+      RIGHT_FD_READ | RIGHT_FD_ALLOCATE,
+      RIGHT_FD_READ | RIGHT_FD_FILESTAT_SET_SIZE,
+    ]) {
+      const mixedFd = await guest.dup(fd)
+      const narrowedMixed = await guest.invokeAsync(
+        VfsOpcode.NARROW_GRANT,
+        NarrowGrantFlag.KERNEL_RIGHTS,
+        BigInt(mixedFd),
+        mixedRights,
+        0n,
+      )
+      expect(narrowedMixed.errno).toBe(0)
+      expect(await guestFdGetSeals(guest, mixedFd)).toBe(0)
+      await expectVfsErrno(guestFdAddSeals(guest, mixedFd, FileSeal.EXEC), Errno.EPERM)
+      expect(await guestFdGetSeals(guest, fd)).toBe(0)
+      await guest.write(fd, enc.encode("still-writable"), 0n)
+      await guest.closeFd(mixedFd)
+    }
+
     // Verify F_SEAL_WRITE returns EBUSY while a writable MAP_SHARED mapping is active.
     const mapId = await guestMmapSharedAttach(guest, fd, 0, MMAP_SHARED_PAGE_BYTES, 0n)
     await expectVfsErrno(guestFdAddSeals(guest, fd, FileSeal.WRITE), Errno.EBUSY)
@@ -284,6 +306,9 @@ describe("memfd_create, Linux file seals, and /dev/shm", () => {
     const pid = contextKey
     const rows = procRows(pid, contextKey)
     const procfsSource = new ProcfsSource(processTable)
+    cleanups.push(async () => {
+      procfsSource.clear()
+    })
     await procfsSource.setDirectory(pid, rows.directory)
     const procfs = new ProcfsDriver(procfsSource, {
       system: kernelProcfsSystem(workerClock, processTable.systemInfo),
@@ -332,7 +357,6 @@ describe("memfd_create, Linux file seals, and /dev/shm", () => {
     await guest.closeFd(rawFd)
     await guest.closeFd(bomFd)
     await guest.closeFd(emptyFd)
-    procfsSource.clear()
   })
 
   test("/dev/shm exists as a 01777 tmpfs mount at VFS boot and supports create/read/unlink", async () => {

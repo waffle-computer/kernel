@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { EBADF, ECANCELED, EINVAL } from "../core/control/errno.js"
+import { ECANCELED, EINVAL } from "../core/control/errno.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { FileSeal } from "../core/wasi/memfd-seals.js"
 import { createRuntime, type Runtime } from "../runtime.js"
@@ -498,7 +498,6 @@ test("undeliverable CREATE_TRANSFER_MEMFD reply rolls back handle and tmpfs budg
       params: { id: createdId, offset: 0n, length: 16 },
     })
     expect(readAfterRollback.response).toMatchObject({ ok: false, errno: Errno.EBADF })
-    expect(EBADF).toBe(8)
   } finally {
     await host.handleRequest({ type: KernelRequestType.DISPOSE, id: 99 })
   }

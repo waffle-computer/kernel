@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import { RIGHT_FD_WRITE } from "../../core/rights.js"
 import {
   CanonicalOfd,
   FD_RIGHT_READ,
@@ -553,7 +554,7 @@ function handleFdAddSeals(
   if ((seals & ~FILE_SEAL_ALL) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Unknown file seal bit")
   }
-  if ((entry.rights & FD_RIGHT_WRITE) === 0n) {
+  if ((entry.rights & FD_RIGHT_WRITE) === 0n || (entry.grant.base & RIGHT_FD_WRITE) === 0n) {
     throw new VfsErrnoError(Errno.EPERM, "F_ADD_SEALS requires a writable descriptor")
   }
   host.engine.addFileSeals(entry.ofd.resource.file, seals)

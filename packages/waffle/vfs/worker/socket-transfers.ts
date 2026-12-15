@@ -364,12 +364,7 @@ export class SocketTransfers {
     }
   }
 
-  private async openHandle(options: import("./protocol.js").LocalBind) {
-    const file = await this.scopes.openTransferFile(options)
-    if (file.directory || file.fifo || file.device || file.control) {
-      await file.close()
-      throw new VfsErrnoError(Errno.ENOTSUP, "Expected a regular file")
-    }
+  private registerReadOnlyFileHandle(file: VfsOpenFile): string {
     const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file })
     const id = crypto.randomUUID()
     this.handles.set(id, {
@@ -378,6 +373,20 @@ export class SocketTransfers {
       grant: UNRESTRICTED_GRANT,
     })
     return id
+  }
+
+  private async openHandle(options: import("./protocol.js").LocalBind) {
+    const file = await this.scopes.openTransferFile(options)
+    if (file.directory || file.fifo || file.device || file.control) {
+      await file.close()
+      throw new VfsErrnoError(Errno.ENOTSUP, "Expected a regular file")
+    }
+    try {
+      return this.registerReadOnlyFileHandle(file)
+    } catch (error) {
+      await file.close({ skipPosixRelease: true }).catch(() => {})
+      throw error
+    }
   }
 
   private async createMemfd(params: CreateTransferMemfd) {
@@ -405,13 +414,7 @@ export class SocketTransfers {
         { access: OpenAccess.READ },
         ROOT_CALLER,
       )
-      const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file: readonly })
-      const id = crypto.randomUUID()
-      this.handles.set(id, {
-        ofd,
-        rights: openRightsForAccess(OpenAccess.READ),
-        grant: UNRESTRICTED_GRANT,
-      })
+      const id = this.registerReadOnlyFileHandle(readonly)
       stored = true
       return id
     } finally {
