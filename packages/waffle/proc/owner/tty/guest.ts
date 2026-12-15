@@ -1,5 +1,13 @@
+import { controlLoad } from "../../control.js"
+import type { directoryState } from "../../directory.js"
 import { readOutcome } from "../../outcome.js"
-import type { TtyCaller } from "../../tty/caller.js"
+import {
+  claimedSignalPending,
+  SIGNAL_BLOCKED,
+  SignalClaim,
+  SignalDisposition,
+} from "../../signals.js"
+import { callerSignalClaim, type TtyCaller } from "../../tty/caller.js"
 import {
   encodeTtyDescriptorReply,
   TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET,
@@ -195,5 +203,42 @@ export function serveGuestTtyRequest(
       image.root.ttys.closeHold(image.holder, frame.endpointId)
       trackChildTtyClose(image, frame.endpointId)
       return { parked: false, result: 0 }
+  }
+}
+
+type LiveImageRow = ReturnType<typeof directoryState>
+
+/**
+ * Only the main image takes catchable signals. For job control the terminal treats
+ * other callers as blocking them regardless of their reported mask. A background
+ * read gets `EIO` and a background write goes through.
+ */
+export function isTtyCallerSignalIgnoredOrBlocked(
+  caller: TtyCaller,
+  signal: number,
+  resolveRow: (imageKey: number) => LiveImageRow | undefined,
+): boolean {
+  if (callerSignalClaim(caller) !== SignalClaim.MAIN) return true
+  const row = resolveRow(caller.imageKey)
+  if (!row) return false
+  try {
+    const cell = controlLoad(row.signals.signalState, signal)
+    return (cell & 3) === SignalDisposition.IGNORE || (cell & SIGNAL_BLOCKED) !== 0
+  } catch {
+    return false
+  }
+}
+
+export function isTtyCallerSignalPending(
+  caller: TtyCaller,
+  resolveRow: (imageKey: number) => LiveImageRow | undefined,
+): boolean {
+  if (caller.forkChild) return false
+  const row = resolveRow(caller.imageKey)
+  if (!row) return false
+  try {
+    return claimedSignalPending(callerSignalClaim(caller), row.signals)
+  } catch {
+    return false
   }
 }
