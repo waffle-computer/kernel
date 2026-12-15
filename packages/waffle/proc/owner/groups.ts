@@ -7,6 +7,7 @@ import {
   directoryProcesses,
   directoryState,
   isCollectedProcess,
+  isSyntheticRootRow,
   updateDirectoryMembership,
   type DirectoryHandle,
   type DirectoryMembership,
@@ -160,7 +161,9 @@ function selectProcessGroup(
   scope: GroupScope,
 ): LogicalGroupTarget[] {
   const rows = directoryGroupMembers(directory, pgid)
-  return logicalTargets(rows.filter((row) => row.parentPid !== 0 && admitted(row, scope)))
+  return logicalTargets(
+    rows.filter((row) => !isSyntheticRootRow(directory, row) && admitted(row, scope)),
+  )
 }
 
 /**
@@ -256,7 +259,7 @@ function refreshNonOrphanedGroups(root: OwnerRoot, liveLogicalPids?: ReadonlySet
   const live = liveLogicalPids ?? collectLiveLogicalPids(root.directory)
   const seen = new Set<string>()
   for (const row of directoryProcesses(root.directory)) {
-    if (row.parentPid === 0 || !rowUnexited(row)) continue
+    if (isSyntheticRootRow(root.directory, row) || !rowUnexited(row)) continue
     const mem = safeSidPgid(row)
     if (!mem || mem.sid <= 0 || mem.pgid <= 0) continue
     const key = `${mem.sid}:${mem.pgid}`
@@ -284,7 +287,7 @@ function liveLogicalPidsInGroup(
 ): number[] {
   const seen = new Set<number>()
   for (const row of directoryGroupMembers(directory, pgid)) {
-    if (row.parentPid === 0) continue
+    if (isSyntheticRootRow(directory, row)) continue
     const mem = safeSidPgid(row)
     if (!mem || mem.sid !== sid) continue
     const logicalPid = row.processIdentity.pid
@@ -379,7 +382,9 @@ export function deliverTtyGroupSignal(
 ): GroupSignalDeliveryOutcome {
   const rows = directoryGroupMembers(root.directory, pgid)
   const targets = logicalTargets(
-    rows.filter((row) => row.parentPid !== 0 && safeSidPgid(row)?.sid === sessionId),
+    rows.filter(
+      (row) => !isSyntheticRootRow(root.directory, row) && safeSidPgid(row)?.sid === sessionId,
+    ),
   )
   if (targets.length === 0) {
     return {
@@ -408,7 +413,7 @@ export function deliverTtySessionLeaderSignal(
 ): GuestSignalOutcome {
   const rows: Row[] = []
   for (const row of directoryLogicalMembers(root.directory, sessionId)) {
-    if (row.parentPid === 0) continue
+    if (isSyntheticRootRow(root.directory, row)) continue
     const mem = safeSidPgid(row)
     if (!mem || mem.sid !== sessionId) continue
     rows.push(row)

@@ -1,7 +1,12 @@
 import { allocateSharedControl } from "../../memory/control.ts"
 import { DescriptorTable } from "../../core/descriptors.js"
 import { controlLoad, TaggedCells, type ControlCells } from "../control.js"
-import { directoryJobIdentity, directoryState, type DirectoryHandle } from "../directory.js"
+import {
+  directoryJobIdentity,
+  directoryReaperPid,
+  directoryState,
+  type DirectoryHandle,
+} from "../directory.js"
 import { isInt32Array, isSharedArrayBuffer } from "../intrinsics/host.js"
 import { captureNativeReturn, createPresetDirectoryObservation } from "../observation.js"
 import { claimOutcome, outcomeWord, readOutcome } from "../outcome.js"
@@ -127,18 +132,24 @@ export function checkAdmittedIdentity(
   parentPid: number,
   spec: SpawnRequest,
   reservation: AdmittedSpawnReservation,
-): LogicalProcessIdentity {
+): { readonly processIdentity: LogicalProcessIdentity; readonly parentPid: number } {
   const pair = snapshotLogicalProcessIdentity(reservation.processIdentity)
   const observation = reservation.observation
   if (observation.kind !== NodeKinds.DIRECTORY)
     throw new ProcessError(ProcessErrno.INVAL, "admitted spawn requires a published directory row")
   const state = directoryState(observation)
+  const reaperPid = directoryReaperPid(observation.directory)
+  const parentMatches =
+    state.parentPid === parentPid || (reaperPid !== 0 && state.parentPid === reaperPid)
+  const logicalParentMatches =
+    pair.parentPid === state.processIdentity.parentPid ||
+    (reaperPid !== 0 && state.processIdentity.parentPid === reaperPid)
   if (
-    state.parentPid !== parentPid ||
+    !parentMatches ||
     reservation.pid !== state.pid ||
     checkedProcessKind(spec.processKind) !== state.processKind ||
     pair.pid !== state.processIdentity.pid ||
-    pair.parentPid !== state.processIdentity.parentPid
+    !logicalParentMatches
   )
     throw new ProcessError(
       ProcessErrno.INVAL,
@@ -146,7 +157,14 @@ export function checkAdmittedIdentity(
     )
   if (state.processKind === "process" && pair.pid !== state.pid)
     throw new ProcessError(ProcessErrno.INVAL, "process leader must own its execution identity")
-  return pair
+  const processIdentity =
+    state.processIdentity.parentPid === pair.parentPid
+      ? pair
+      : snapshotLogicalProcessIdentity({
+          pid: pair.pid,
+          parentPid: state.processIdentity.parentPid,
+        })
+  return { processIdentity, parentPid: state.parentPid }
 }
 
 export function snapshot(

@@ -286,6 +286,7 @@ export interface RaiseSigpipeOptions {
   /** An image that takes no catchable signal discards its `SIGPIPE`; its write still fails. */
   readonly signalClaim: SignalClaim
   readonly isDiagnosticWrite?: () => boolean
+  readonly isProtectedInit?: () => boolean
   readonly signalView: SignalView | undefined
   readonly defaultSignal: (signal: number) => void
   readonly checkFatal: () => void
@@ -295,19 +296,21 @@ export interface RaiseSigpipeOptions {
 /**
  * Canonical `SIGPIPE` publisher shared by `Wasi.fd_write`/`sock_send`, `ProcessABI.write`, and
  * `KernelSocketClient.send`. Discards on non-main threads and host diagnostic writes, latches
- * Phase 1 fork child landing without host handler dispatch, unwinds on default fatal action, and
- * dispatches synchronously when handled and unblocked.
+ * Phase 1 fork child landing without host handler dispatch, preserves Linux logical PID 1 immunity
+ * for unhandled `SIGPIPE` while still delivering installed handlers, unwinds on default fatal
+ * action, and dispatches synchronously when handled and unblocked.
  */
 export function createRaiseSigpipe(options: RaiseSigpipeOptions): () => void {
   return () => {
     if (options.signalClaim !== SignalClaim.MAIN || options.isDiagnosticWrite?.()) return
     const view = options.signalView
     if (!view) {
-      options.defaultSignal(Signal.SIGPIPE)
+      if (!options.isProtectedInit?.()) options.defaultSignal(Signal.SIGPIPE)
       return
     }
     const localChild = view.onTerminalSignal !== undefined
-    const result = requestSignal(view.signals, Signal.SIGPIPE, localChild)
+    const protectedInit = !localChild && Boolean(options.isProtectedInit?.())
+    const result = requestSignal(view.signals, Signal.SIGPIPE, localChild, protectedInit)
     if (localChild && result.action === SignalAction.DEFAULT) {
       view.onTerminalSignal!(Signal.SIGPIPE)
       return

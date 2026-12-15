@@ -33,6 +33,8 @@ import type {
   OwnerPageMessage,
   PipeNoticeDisposition,
 } from "../../proc/owner/service.js"
+import type { BootOutcome } from "../../proc/directory/boot-state.js"
+import type { AdoptedAutoReapedChild } from "../../proc/owner/sigchld.js"
 import type { OwnerSignalTarget } from "../../proc/owner/signals.js"
 import type { OwnerLaunchPayload, OwnerSpawnLaunchPayload } from "../../proc/owner/spawn.js"
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
@@ -41,6 +43,22 @@ import type { TtyTransferRecord } from "../../proc/tty/controller.js"
 import { ProcessErrno, ProcessError } from "../../proc/types.js"
 import { workerProcessState, type WorkerProcessTransport } from "../../proc/worker-client.js"
 import { imageRegistration } from "./threads/owner-registration.js"
+import {
+  rejectPendingControls,
+  requestBootForceStop,
+  requestHostTtyOpen,
+  requestHostTtyRead,
+  requestHostTtyWrite,
+  settleConfirmReply,
+  settleExecTurnReply,
+  settleHostTtyReply,
+  settleSignalResultReply,
+  settleTtyTransferRetainReply,
+  type HostTtyOpenOptions,
+  type HostTtyOpenReply,
+  type HostTtyReadReply,
+  type OwnerControlRequester,
+} from "./retirement/owner-host-ops.js"
 import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
 import {
   createModuleWorker,
@@ -53,7 +71,6 @@ import { postSendsOrThrows } from "../../core/worker-post.js"
 import type { SpawnLane } from "./contracts.js"
 import type { StopDrain } from "./worker-image.js"
 import { ATTACHMENT_DRAIN_MS, AttachmentJoins } from "./spawn-attachments.js"
-import { OwnerPendingControls } from "./retirement/owner-pending.js"
 import { markOwnerFaulted } from "../../proc/control.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 
@@ -143,6 +160,8 @@ export interface ProcessOwnerHostOptions {
   onForkDisposed?(key: number, pid: number): void
   /** The owner settled retirement of image `key` (evicts cached precommit targets). */
   onImageSettled?(key: number): void
+  /** The owner latched a terminal boot transition for booted root `root`. */
+  onBootTransition?(root: number, outcome: BootOutcome): void
   report(error: unknown): void
   /** Runs once, after every internal request promise has already been rejected. */
   fault(error: unknown, fence: Promise<boolean>): void
@@ -291,7 +310,34 @@ export class ProcessOwnerHost {
   private readonly hostWaiters = new Map<number, Set<(error: unknown) => void>>()
   /** Pending internal control requests; rejected synchronously on fault or disposal before teardown joins. */
   private nextControlId = 1
-  private readonly pending = new OwnerPendingControls()
+  private readonly pendingExecTurns = new Map<
+    number,
+    { resolve(fatal: number): void; reject(error: unknown): void }
+  >()
+  private readonly pendingConfirms = new Map<
+    number,
+    {
+      resolve(result: {
+        readonly pid: number
+        readonly job: number
+        readonly autoReaped: boolean
+        readonly adoptedAutoReaped?: readonly AdoptedAutoReapedChild[]
+      }): void
+      reject(error: unknown): void
+    }
+  >()
+  private readonly pendingBootForceStops = new Map<
+    number,
+    { resolve(outcome: BootOutcome): void; reject(error: unknown): void }
+  >()
+  private readonly pendingSignalRequests = new Map<
+    number,
+    { resolve(result: OwnerSignalResult): void; reject(error: unknown): void }
+  >()
+  private readonly pendingTtyRetains = new Map<
+    number,
+    { resolve(transfer: TtyTransferRecord): void; reject(error: unknown): void }
+  >()
   /** One-shot witnesses fired once the owner drops an image's backing (e.g. `parkLane`), or fails exit proof (`false`). */
   private readonly imageSettledHooks = new Map<number, (proven: boolean) => void>()
   /**
@@ -300,6 +346,14 @@ export class ProcessOwnerHost {
    * stopped with the reply still queued never delivers it.
    */
   private readonly retireAcks = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>()
+  private readonly pendingHostTty = new Map<
+    number,
+    { resolve(value: unknown): void; reject(error: unknown): void }
+  >()
+  private readonly pendingSignalfdMasks = new Map<
+    number,
+    { resolve(): void; reject(error: unknown): void }
+  >()
   /** Roots whose registration message has been sent (or attempted) to the owner Worker. */
   private readonly sentRoots = new Set<number>()
   /** Every guest image's lane, read by its attachment join. */
@@ -453,7 +507,7 @@ export class ProcessOwnerHost {
     generation: number,
     key: number,
   ): Promise<void> {
-    await this.requestControl(this.pending.execTurns, root, (id) => ({
+    await this.requestControl(this.pendingExecTurns, root, (id) => ({
       type: OwnerControlType.EXEC_SEAL,
       id,
       root,
@@ -473,7 +527,7 @@ export class ProcessOwnerHost {
     contextKey: ContextKey,
     guest: boolean,
   ): Promise<number> {
-    return this.requestControl(this.pending.execTurns, root, (id) => ({
+    return this.requestControl(this.pendingExecTurns, root, (id) => ({
       type: OwnerControlType.EXEC_COMMIT,
       id,
       root,
@@ -487,7 +541,7 @@ export class ProcessOwnerHost {
 
   /** Page PID signal delivery serialized on the owner. */
   signalPid(root: number, pid: number, signal: number): Promise<OwnerSignalResult> {
-    return this.requestControl(this.pending.signalRequests, root, (id) => ({
+    return this.requestControl(this.pendingSignalRequests, root, (id) => ({
       type: OwnerControlType.SIGNAL_PID,
       id,
       root,
@@ -498,7 +552,7 @@ export class ProcessOwnerHost {
 
   /** Page job-wide signal delivery (including SIGKILL) serialized on the owner. */
   signalJob(root: number, job: number, signal: number): Promise<OwnerSignalResult> {
-    return this.requestControl(this.pending.signalRequests, root, (id) => ({
+    return this.requestControl(this.pendingSignalRequests, root, (id) => ({
       type: OwnerControlType.SIGNAL_JOB,
       id,
       root,
@@ -513,7 +567,7 @@ export class ProcessOwnerHost {
     targets: readonly OwnerSignalTarget[],
     signal: number,
   ): Promise<OwnerSignalResult> {
-    return this.requestControl(this.pending.signalRequests, root, (id) => ({
+    return this.requestControl(this.pendingSignalRequests, root, (id) => ({
       type: OwnerControlType.SIGNAL_TARGETS,
       id,
       root,
@@ -535,7 +589,7 @@ export class ProcessOwnerHost {
       imageKey,
       endpointId,
     })
-    return this.requestControl(this.pending.ttyRetains, root, build)
+    return this.requestControl(this.pendingTtyRetains, root, build)
   }
 
   /** Release an unadopted TTY transfer hold (idempotent if already adopted). */
@@ -592,48 +646,51 @@ export class ProcessOwnerHost {
     this.postQuietly({ type: OwnerControlType.TTY_PROCESS_EXIT, root, logicalPid })
   }
 
+  private controlRequester(): OwnerControlRequester {
+    return {
+      request: (pending, root, build) => this.requestControl(pending, root, build),
+      postQuietly: (message) => this.postQuietly(message),
+    }
+  }
+
   hostTtyOpen(
     root: number,
     cols: number,
     rows: number,
-  ): Promise<{ readonly slot: number; readonly generation: number; readonly endpointId: number }> {
-    return this.requestControl(this.pending.hostTty, root, (id) => ({
-      type: OwnerControlType.HOST_TTY_OPEN,
-      id,
+    options?: HostTtyOpenOptions,
+  ): Promise<HostTtyOpenReply> {
+    return requestHostTtyOpen(
+      this.controlRequester(),
+      this.pendingHostTty,
       root,
       cols,
       rows,
-    })) as Promise<{
-      readonly slot: number
-      readonly generation: number
-      readonly endpointId: number
-    }>
+      options,
+    )
   }
 
   hostTtyWrite(root: number, endpointId: number, bytes: Uint8Array): Promise<number> {
-    return this.requestControl(this.pending.hostTty, root, (id) => ({
-      type: OwnerControlType.HOST_TTY_WRITE,
-      id,
+    return requestHostTtyWrite(
+      this.controlRequester(),
+      this.pendingHostTty,
       root,
       endpointId,
       bytes,
-    })) as Promise<number>
+    )
   }
 
   hostTtyRead(
     root: number,
     endpointId: number,
     maxBytes: number,
-  ): {
-    readonly id: number
-    readonly promise: Promise<{ readonly bytes: Uint8Array; readonly eof: boolean }>
-  } {
-    let requestId = 0
-    const promise = this.requestControl(this.pending.hostTty, root, (id) => {
-      requestId = id
-      return { type: OwnerControlType.HOST_TTY_READ, id, root, endpointId, maxBytes }
-    }) as Promise<{ readonly bytes: Uint8Array; readonly eof: boolean }>
-    return { id: requestId, promise }
+  ): { readonly id: number; readonly promise: Promise<HostTtyReadReply> } {
+    return requestHostTtyRead(
+      this.controlRequester(),
+      this.pendingHostTty,
+      root,
+      endpointId,
+      maxBytes,
+    )
   }
 
   hostTtyReadCancel(root: number, id: number): void {
@@ -644,8 +701,16 @@ export class ProcessOwnerHost {
     this.postQuietly({ type: OwnerControlType.HOST_TTY_RESIZE, root, endpointId, cols, rows })
   }
 
+  hostTtyCloseAndDrain(root: number, endpointId: number): void {
+    this.postQuietly({ type: OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN, root, endpointId })
+  }
+
   hostTtyClose(root: number, endpointId: number): void {
     this.postQuietly({ type: OwnerControlType.HOST_TTY_CLOSE, root, endpointId })
+  }
+
+  bootForceStop(root: number): Promise<BootOutcome> {
+    return requestBootForceStop(this.controlRequester(), this.pendingBootForceStops, root)
   }
 
   private requestControl<T>(
@@ -840,8 +905,13 @@ export class ProcessOwnerHost {
     slot: number,
     pid: number,
     retire = false,
-  ): Promise<{ readonly pid: number; readonly job: number; readonly autoReaped: boolean }> {
-    return this.requestControl(this.pending.confirms, root, (id) => ({
+  ): Promise<{
+    readonly pid: number
+    readonly job: number
+    readonly autoReaped: boolean
+    readonly adoptedAutoReaped?: readonly AdoptedAutoReapedChild[]
+  }> {
+    return this.requestControl(this.pendingConfirms, root, (id) => ({
       type: OwnerControlType.CONFIRM_PROCESS,
       id,
       root,
@@ -858,11 +928,11 @@ export class ProcessOwnerHost {
       return Promise.reject(new ProcessError(WASI_EIO, "process owner is disposed"))
     const id = this.nextControlId++
     return new Promise<void>((resolve, reject) => {
-      this.pending.signalfdMasks.set(id, { resolve, reject })
+      this.pendingSignalfdMasks.set(id, { resolve, reject })
       try {
         this.post({ type: OwnerControlType.SIGNALFD_SET_MASK, id, ofdId, mask })
       } catch (error) {
-        this.pending.signalfdMasks.delete(id)
+        this.pendingSignalfdMasks.delete(id)
         reject(error)
       }
     })
@@ -1036,7 +1106,18 @@ export class ProcessOwnerHost {
   }
 
   private rejectInternalRequests(error: unknown): void {
-    this.pending.rejectAll(error)
+    rejectPendingControls(
+      [
+        this.pendingExecTurns,
+        this.pendingConfirms,
+        this.pendingSignalRequests,
+        this.pendingTtyRetains,
+        this.pendingHostTty,
+        this.pendingBootForceStops,
+        this.pendingSignalfdMasks,
+      ],
+      error,
+    )
   }
 
   /** The page's own termination of the owner is a fault like any other. */
@@ -1332,7 +1413,52 @@ export class ProcessOwnerHost {
     }
     if (message.type === OwnerControlType.PIPE_REGISTER)
       this.dropOwnerPipe(message.root, message.pipe.id)
-    this.pending.dropUnsent(message)
+    if (
+      message.type === OwnerControlType.EXEC_COMMIT ||
+      message.type === OwnerControlType.EXEC_SEAL
+    ) {
+      const pending = this.pendingExecTurns.get(message.id)
+      this.pendingExecTurns.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, `${message.type} was not sent`))
+    }
+    if (message.type === OwnerControlType.CONFIRM_PROCESS) {
+      const pending = this.pendingConfirms.get(message.id)
+      this.pendingConfirms.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "confirm-process was not sent"))
+    }
+    if (message.type === OwnerControlType.BOOT_FORCE_STOP) {
+      const pending = this.pendingBootForceStops.get(message.id)
+      this.pendingBootForceStops.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "boot-force-stop was not sent"))
+    }
+    if (
+      message.type === OwnerControlType.SIGNAL_PID ||
+      message.type === OwnerControlType.SIGNAL_JOB ||
+      message.type === OwnerControlType.SIGNAL_TARGETS
+    ) {
+      const pending = this.pendingSignalRequests.get(message.id)
+      this.pendingSignalRequests.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "signal request was not sent"))
+    }
+    if (message.type === OwnerControlType.TTY_RETAIN_TRANSFER) {
+      const pending = this.pendingTtyRetains.get(message.id)
+      this.pendingTtyRetains.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "tty transfer request was not sent"))
+    }
+    if (
+      message.type === OwnerControlType.HOST_TTY_OPEN ||
+      message.type === OwnerControlType.HOST_TTY_WRITE ||
+      message.type === OwnerControlType.HOST_TTY_READ
+    ) {
+      const pending = this.pendingHostTty.get(message.id)
+      this.pendingHostTty.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "host tty request was not sent"))
+    }
+    if (message.type === OwnerControlType.SIGNALFD_SET_MASK) {
+      const pending = this.pendingSignalfdMasks.get(message.id)
+      this.pendingSignalfdMasks.delete(message.id)
+      pending?.reject(new ProcessError(ProcessErrno.SRCH, "signalfd mask update was not sent"))
+    }
     // An owner that never received its lane never mapped it.
     if (message.type === OwnerControlType.KERNEL) this.releaseKernelLane()
     for (const item of transfer) if (item instanceof MessagePort) item.close()
@@ -1521,8 +1647,31 @@ export class ProcessOwnerHost {
         if (this.faulted || this.disposed) return
         this.enterFault(new ProcessOwnerFault(`process owner faulted: ${message.message}`))
         return
+      case OwnerPageType.EXEC_SEALED:
+      case OwnerPageType.EXEC_COMMITTED:
+        settleExecTurnReply(this.pendingExecTurns, message)
+        return
+      case OwnerPageType.PROCESS_CONFIRMED:
+        settleConfirmReply(this.pendingConfirms, message)
+        return
+      case OwnerPageType.BOOT_TRANSITION:
+        this.options.onBootTransition?.(message.root, message.outcome)
+        return
+      case OwnerPageType.BOOT_FORCE_STOPPED: {
+        const pending = this.pendingBootForceStops.get(message.id)
+        if (!pending) return
+        this.pendingBootForceStops.delete(message.id)
+        pending.resolve(message.outcome)
+        return
+      }
+      case OwnerPageType.SIGNAL_RESULT:
+        settleSignalResultReply(this.pendingSignalRequests, message)
+        return
       case OwnerPageType.SIGNAL_NOTICE:
         this.handleSignalNotice(message)
+        return
+      case OwnerPageType.TTY_TRANSFER_RETAINED:
+        settleTtyTransferRetainReply(this.pendingTtyRetains, message)
         return
       case OwnerPageType.FENCE_FORK_CONTEXT:
         void this.handleForkPageControl(message.id, OwnerControlType.FORK_CONTEXT_FENCED, () =>
@@ -1534,27 +1683,18 @@ export class ProcessOwnerHost {
           this.options.resumeForkContext?.(message.imageKey, message.target),
         )
         return
-      case OwnerPageType.EXEC_SEALED:
-      case OwnerPageType.EXEC_COMMITTED:
-        this.pending.settleExecTurn(message)
-        return
-      case OwnerPageType.PROCESS_CONFIRMED:
-        this.pending.settleConfirm(message)
-        return
-      case OwnerPageType.SIGNAL_RESULT:
-        this.pending.settleSignalResult(message)
-        return
-      case OwnerPageType.TTY_TRANSFER_RETAINED:
-        this.pending.settleTtyTransferRetain(message)
-        return
       case OwnerPageType.HOST_TTY_OPENED:
       case OwnerPageType.HOST_TTY_WRITTEN:
       case OwnerPageType.HOST_TTY_READ_REPLY:
-        this.pending.settleHostTty(message)
+        settleHostTtyReply(this.pendingHostTty, message)
         return
-      case OwnerPageType.SIGNALFD_MASK_ACK:
-        this.pending.settleSignalfdMaskAck(message)
+      case OwnerPageType.SIGNALFD_MASK_ACK: {
+        const pending = this.pendingSignalfdMasks.get(message.id)
+        if (!pending) return
+        this.pendingSignalfdMasks.delete(message.id)
+        pending.resolve()
         return
+      }
     }
   }
 

@@ -2,7 +2,6 @@ import {
   EACCES,
   EAGAIN,
   EBADF,
-  EBUSY,
   EINTR,
   EINVAL,
   EIO,
@@ -20,6 +19,13 @@ import {
   type WriteWaiter,
 } from "./waiters.js"
 import { ProcessError, Signal } from "../types.js"
+import {
+  attachSessionControllingTtyPair,
+  reserveHostSessionAttachPair,
+  resizeHostMasterPair,
+  retainHostSlaveTransferPair,
+  type HostMasterAccess,
+} from "./host-master.js"
 import { TtyDiscipline, type TtyReadOutcome } from "./discipline.js"
 import {
   decodeTermios,
@@ -320,55 +326,72 @@ export class TtyController {
     return { slot, generation, endpointId: masterEndpointId, role: TtyRole.MASTER }
   }
 
-  /** Open an unlocked host-held PTY master with initial geometry (`runtime.openTerminal`). */
-  openHostMaster(cols: number, rows: number): TtyEndpointDescriptor {
-    const desc = this.openPtmx(HOST_TTY_CALLER, TtyOpenFlag.NOCTTY)
+  /** Open an unlocked host-held PTY master with initial geometry (`runtime.openTerminal` / `runtime.boot`). */
+  openHostMaster(
+    cols: number,
+    rows: number,
+    options?: {
+      readonly owner?: { readonly uid: number; readonly gid: number }
+      readonly console?: boolean
+    },
+  ): TtyEndpointDescriptor {
+    const caller = options?.owner
+      ? { ...HOST_TTY_CALLER, uid: options.owner.uid, gid: options.owner.gid }
+      : HOST_TTY_CALLER
+    const desc = this.openPtmx(caller, TtyOpenFlag.NOCTTY)
     const entry = this.requireHeldEndpoint(HOST_TTY_IMAGE_KEY, desc.endpointId)
     entry.pair.locked = false
     entry.pair.discipline.setWinsize({ rows, cols, xpixel: 0, ypixel: 0 })
+    if (options?.console) this.writer.publishConsole(desc.slot, desc.generation)
     this.publish(entry.pair)
     return desc
   }
 
+  /**
+   * Begin a finite host close-and-drain: immediately hang up the slave end (refusing further slave
+   * writes with `EIO` and delivering `SIGHUP`/`SIGCONT` to the controlling session) while keeping
+   * the host master hold open so pending output bytes drain cleanly to EOF before `closeHold`.
+   */
+  beginHostCloseAndDrain(masterEndpointId: number): void {
+    const count = this.holds.get(HOST_TTY_IMAGE_KEY)?.get(masterEndpointId)
+    if (!count) return
+    const entry = this.endpoints.get(masterEndpointId)
+    if (!entry || entry.role !== TtyRole.MASTER) return
+    if (entry.pair.discipline.masterOpen) this.handleMasterLastClose(entry.pair)
+  }
+
+  /** Hang up every open PTY pair in this root during forced boot teardown. */
+  hangupAll(): void {
+    for (let i = 0; i < MAX_PTYS; i++) {
+      const pair = this.slots[i]
+      if (pair && pair.discipline.masterOpen) this.handleMasterLastClose(pair)
+    }
+  }
+
+  private hostMasterAccess(): HostMasterAccess {
+    return {
+      host: this.host,
+      writer: this.writer,
+      slots: this.slots,
+      transfers: this.transfers,
+      requireHostMaster: (id) => this.requireHeldEndpoint(HOST_TTY_IMAGE_KEY, id),
+      nextTransferId: () =>
+        this.host.allocateTransferId ? this.host.allocateTransferId() : this.nextTransferId++,
+      retainSlaveRef: (pair) => this.retainEndpointRef(pair as TtyPair, TtyRole.SLAVE),
+      publish: (pair) => this.publish(pair as TtyPair),
+      detachSession: (pair) => this.detachSessionFromPair(pair as TtyPair),
+      attachSession: (pair, sid, pgid) => this.attachSessionToPair(pair as TtyPair, sid, pgid),
+    }
+  }
+
   /** Resize a host-held PTY master and send `SIGWINCH` to its foreground process group if changed. */
   resizeHostMaster(masterEndpointId: number, cols: number, rows: number): void {
-    const entry = this.requireHeldEndpoint(HOST_TTY_IMAGE_KEY, masterEndpointId)
-    if (entry.role !== TtyRole.MASTER || !entry.pair.discipline.masterOpen) {
-      throw fail(EIO, "host terminal is closed")
-    }
-    const pair = entry.pair
-    const changed = pair.discipline.setWinsize({ rows, cols, xpixel: 0, ypixel: 0 })
-    if (changed && pair.sid > 0 && pair.foregroundPgid > 0) {
-      this.host.signalGroup(pair.sid, pair.foregroundPgid, Signal.SIGWINCH)
-    }
-    this.writer.notifySlot(pair.slot)
+    resizeHostMasterPair(this.hostMasterAccess(), masterEndpointId, cols, rows)
   }
 
   /** Retain a slave transfer hold from a live host-held master for `runtime.spawn(..., { terminal })`. */
   retainHostSlaveTransfer(masterEndpointId: number): TtyTransferRecord {
-    const entry = this.requireHeldEndpoint(HOST_TTY_IMAGE_KEY, masterEndpointId)
-    if (
-      entry.role !== TtyRole.MASTER ||
-      !entry.pair.openable ||
-      !entry.pair.discipline.masterOpen
-    ) {
-      throw fail(EIO, "host terminal is closed")
-    }
-    const transferId = this.host.allocateTransferId
-      ? this.host.allocateTransferId()
-      : this.nextTransferId++
-    entry.pair.transferHolds++
-    this.retainEndpointRef(entry.pair, TtyRole.SLAVE)
-    const record: TtyTransferRecord = {
-      transferId,
-      slot: entry.pair.slot,
-      generation: entry.pair.generation,
-      endpointId: entry.pair.slaveEndpointId,
-      role: TtyRole.SLAVE,
-    }
-    this.transfers.set(transferId, record)
-    this.publish(entry.pair)
-    return record
+    return retainHostSlaveTransferPair(this.hostMasterAccess(), masterEndpointId)
   }
 
   /** Reserve exclusive controlling-TTY attachment for a host command spawn (throws EBUSY if live). */
@@ -376,23 +399,7 @@ export class TtyController {
     readonly slot: number
     readonly generation: number
   } {
-    const entry = this.requireHeldEndpoint(HOST_TTY_IMAGE_KEY, masterEndpointId)
-    const pair = entry.pair
-    if (entry.role !== TtyRole.MASTER || !pair.openable || !pair.discipline.masterOpen) {
-      throw fail(EIO, "host terminal is closed")
-    }
-    if (pair.sid !== 0) {
-      const stillLive =
-        this.host.hasLiveGroupInSession(pair.sid, pair.sid) ||
-        (pair.foregroundPgid > 0 && this.host.hasLiveGroupInSession(pair.sid, pair.foregroundPgid))
-      if (stillLive) throw fail(EBUSY, "terminal already has an active controlling session")
-      this.detachSessionFromPair(pair)
-    }
-    if (pair.pendingHostAttach) {
-      throw fail(EBUSY, "terminal already has an active controlling session")
-    }
-    pair.pendingHostAttach = true
-    return { slot: pair.slot, generation: pair.generation }
+    return reserveHostSessionAttachPair(this.hostMasterAccess(), masterEndpointId)
   }
 
   /** Release an uncommitted host controlling-TTY reservation on spawn rollback. */
@@ -416,21 +423,7 @@ export class TtyController {
 
   /** Attach a freshly spawned session leader to a live PTY slot as its controlling terminal. */
   attachSessionControllingTty(slot: number, generation: number, sessionId: number): boolean {
-    const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
-    if (!pair || pair.generation !== generation || !pair.openable || !pair.discipline.masterOpen) {
-      return false
-    }
-    pair.pendingHostAttach = false
-    if (pair.sid !== 0) {
-      const stillLive =
-        this.host.hasLiveGroupInSession(pair.sid, pair.sid) ||
-        (pair.foregroundPgid > 0 && this.host.hasLiveGroupInSession(pair.sid, pair.foregroundPgid))
-      if (stillLive) return false
-      this.detachSessionFromPair(pair)
-    }
-    this.attachSessionToPair(pair, sessionId, sessionId)
-    this.publish(pair)
-    return true
+    return attachSessionControllingTtyPair(this.hostMasterAccess(), slot, generation, sessionId)
   }
 
   /** Open the slave peer of an already-held master endpoint (`tty_open_peer` / `TIOCGPTPEER`). */

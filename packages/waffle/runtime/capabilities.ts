@@ -75,6 +75,8 @@ export type RuntimeSupervisor = Omit<
   // adoption of the owner's admitted spawns stays private to the page.
   | "reserveAdmittedSpawn"
   | "adoptRestored"
+  | "startRoot"
+  | "reapShutdownJob"
   | "dispose"
   | "registerOwnedJobCleanup"
   | "registerProcessQuiescence"
@@ -88,6 +90,7 @@ export type RuntimeSupervisor = Omit<
   | "finalizePresetRecord"
   | "completeDisposedNoWorkerRetirement"
   | "hasPendingRetirement"
+  | "checkProcessRetirement"
 >
 export type ProcessService = Omit<
   BrowserProcessBroker,
@@ -100,6 +103,12 @@ export type ProcessService = Omit<
   | "operationDiagnostics"
   | "prepareOperationDiagnostics"
   | "adoptCommandRoot"
+  | "adoptBootRoot"
+  | "startBootInit"
+  | "bootForceStop"
+  | "onBootTransition"
+  | "checkBootCleanup"
+  | "retireBootRoot"
   | "commandSpawn"
   | "retireCommandRoot"
   | "commandRootFailed"
@@ -110,13 +119,16 @@ export type ProcessService = Omit<
   | "stopCommandRoot"
   | "stopCommandJob"
   | "hostTtyOpen"
+  | "retainHostSlaveTransfer"
   | "hostTtyWrite"
   | "hostTtyRead"
   | "hostTtyReadCancel"
   | "hostTtyResize"
+  | "hostTtyCloseAndDrain"
   | "hostTtyClose"
   | "processFault"
   | "processFaultSettled"
+  | "onProcessFault"
   | "unendedMemoryGroups"
 > & {
   ready(): Promise<RuntimeSupervisor>

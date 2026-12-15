@@ -6,7 +6,9 @@ export const MAX_PTYS = 64
 export const TTY_TABLE_SLOT_WORDS = 16
 /** Keep the readiness slots cache-line aligned. The session-tagged group array follows them. */
 export const TTY_GROUP_OFFSET = MAX_PTYS * TTY_TABLE_SLOT_WORDS * 4
-export const TTY_TABLE_BYTES = TTY_GROUP_OFFSET + MAX_PTYS * 8
+/** Dedicated 8-byte console identity word (`packedControl(generation, slot + 1)`, 0 when unset). */
+export const TTY_CONSOLE_OFFSET = TTY_GROUP_OFFSET + MAX_PTYS * 8
+export const TTY_TABLE_BYTES = TTY_CONSOLE_OFFSET + 8
 
 // Slot 0 words 12..14 hold the devfs mount boot timestamp (ns) under a seqlock.
 // Stamped once by the filesystem owner (`SharedFilesystem.setTtyTable`, `VfsKernelWorkerHost`,

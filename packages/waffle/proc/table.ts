@@ -41,7 +41,7 @@ export interface ProcessImage {
   readonly generation: number
   readonly cwd: string
   readonly descriptors: DescriptorTable
-  readonly request: Readonly<SpawnRequest> | null
+  request: Readonly<SpawnRequest> | null
   nativeAcquisition: { kind: "not-invoked" } | { kind: "invoked" }
   handle?: ProcessHandle
   starting?: Promise<void>
@@ -91,16 +91,16 @@ export interface ProcessRecord {
   readonly processKind: ProcessKind
   readonly observation: ProcessObservationSource
   readonly pid: number
-  readonly parentPid: number
+  parentPid: number
   controlParent?: number
   rootPid?: number
   readonly job: number
   /** Fixed at spawn; see `inheritedCgroup`. */
   readonly cgroup?: string
   /** Per-command program admission policy, inherited by descendants and preserved across exec. */
-  readonly commandPrograms?: CommandPrograms
+  commandPrograms?: CommandPrograms
   /** Page command selector only. A live grant belongs to the current image. */
-  readonly commandGraphics?: { readonly id: number; active(): boolean }
+  commandGraphics?: { readonly id: number; active(): boolean }
   image: ProcessImage
   replacement?: ProcessReplacement
   replacementCleanup?: Promise<void>

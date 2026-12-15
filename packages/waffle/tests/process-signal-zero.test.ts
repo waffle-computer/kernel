@@ -210,12 +210,15 @@ test("supervisor and ABI signal 0 probes self, descendants, non-descendants, zom
     expect(signalSnapshot(f.supervisor.get(parent)!)).toEqual(beforeParent)
     expect(signalSnapshot(childRecord)).toEqual(beforeChild)
 
-    // Non-existent and invalid PIDs return -ESRCH (-71).
-    for (const missing of [0, -1, 99999]) {
+    // Non-existent and invalid PIDs return -ESRCH (-71); in library mode kill(-1, sig) is -ENOSYS.
+    for (const missing of [0, -2, 99999]) {
       expect(rootAbi.imports.kill!(missing, 0)).toBe(-ProcessErrno.SRCH)
       expect(childAbi.imports.kill!(missing, 0)).toBe(-ProcessErrno.SRCH)
       expectProcessError(() => f.supervisor.kill(missing, 0), ProcessErrno.SRCH)
     }
+    expect(rootAbi.imports.kill!(-1, 0)).toBe(-52)
+    expect(childAbi.imports.kill!(-1, 0)).toBe(-52)
+    expectProcessError(() => f.supervisor.kill(-1, 0), ProcessErrno.SRCH)
 
     // Zombie child (exited, not yet collected): still exists until collected (Linux/FreeBSD/gVisor).
     f.supervisor.exit(child, 0)

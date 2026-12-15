@@ -1,6 +1,11 @@
 import type { ContextKey } from "../../vfs/types.js"
 import { controlLoad, type ControlCells } from "../control.js"
-import { type findDirectoryJob, isCollectedProcess, type DirectoryHandle } from "../directory.js"
+import {
+  collectDirectoryProcess,
+  type findDirectoryJob,
+  isCollectedProcess,
+  type DirectoryHandle,
+} from "../directory.js"
 import { readOutcome } from "../outcome.js"
 import type { ProcessAdmissionEvent } from "../admission.js"
 import type { SignalTransport } from "../signals.js"
@@ -182,6 +187,54 @@ export function confirmRejectedDirectory(transport: WorkerProcessTransport): voi
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   }
+}
+
+function confirmDirectoryFallback(handle: DirectoryHandle, retire: boolean): void {
+  try {
+    confirmWorkerProcessJob(handle)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+  if (!retire) return
+  try {
+    collectDirectoryProcess(handle)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
+export interface ConfirmProcessReply {
+  readonly pid: number
+  readonly job: number
+  readonly autoReaped: boolean
+  readonly adoptedAutoReaped?: readonly { readonly pid: number; readonly job: number }[]
+}
+
+export function confirmDirectoryWithOwner(
+  handle: DirectoryHandle,
+  retire: boolean,
+  confirmProcess:
+    | ((handle: DirectoryHandle, retire?: boolean) => Promise<ConfirmProcessReply> | null)
+    | undefined,
+  onAdoptedAutoReaped: (entries: readonly { readonly pid: number; readonly job: number }[]) => void,
+): Promise<boolean> | false {
+  const pending = confirmProcess?.(handle, retire)
+  if (!pending) {
+    confirmDirectoryFallback(handle, retire)
+    return false
+  }
+  return pending.then(
+    (result) => {
+      if (result.adoptedAutoReaped && result.adoptedAutoReaped.length > 0) {
+        onAdoptedAutoReaped(result.adoptedAutoReaped)
+      }
+      return result.autoReaped
+    },
+    () => {
+      confirmDirectoryFallback(handle, retire)
+      return false
+    },
+  )
 }
 
 export function createBrokerAccesses(

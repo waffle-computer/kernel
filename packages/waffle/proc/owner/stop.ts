@@ -12,6 +12,7 @@ import {
   directoryLogicalMembers,
   directoryState,
   isCollectedProcess,
+  isSyntheticRootRow,
   wakeDirectory,
 } from "../directory.js"
 import { atomicsStore } from "../intrinsics.ts"
@@ -45,6 +46,7 @@ import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js
 import type { TtyParkContext } from "../tty/controller.js"
 import type { OwnerLaneView } from "./lane.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
+import { isProtectedInit } from "../directory/boot-state.js"
 import { memberDisposition } from "./directory-siblings.js"
 import { notifyParentChildState } from "./sigchld.js"
 
@@ -304,7 +306,7 @@ export function isOrphanedProcessGroupLive(
 ): boolean {
   if (sessionId <= 0 || pgid <= 0) return true
   for (const row of directoryGroupMembers(directory, pgid)) {
-    if (row.parentPid === 0) continue
+    if (isSyntheticRootRow(directory, row)) continue
     const mem = safeRowMembership(row)
     if (!mem || mem.sid !== sessionId) continue
     const live = liveLogicalPids ? liveLogicalPids.has(row.processIdentity.pid) : rowUnexited(row)
@@ -643,13 +645,18 @@ export function deliverLogicalJobControlSignal(
   logicalPid: number,
   members: readonly DirectoryProcess[],
   signal: number,
-  options?: { readonly isOrphaned?: boolean },
+  options?: { readonly isOrphaned?: boolean; readonly force?: boolean },
 ): LogicalJobControlDelivery {
   checkedSignalNumber(signal)
   const liveRows =
     members.length > 0 ? members : directoryLogicalMembers(root.directory, logicalPid)
   if (liveRows.length === 0) return { delivered: false, stopped: false, handled: false, pids: [] }
   if (signal === Signal.SIGCONT) return deliverLogicalContinue(root, logicalPid, liveRows)
+
+  const protectedInit = options?.force !== true && isProtectedInit(root, logicalPid)
+  if (signal === Signal.SIGSTOP && protectedInit) {
+    return { delivered: true, stopped: false, handled: false, pids: [] }
+  }
 
   const pids = liveRows.map((m) => m.pid)
   if (root.timers) root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], liveRows)
@@ -671,6 +678,9 @@ export function deliverLogicalJobControlSignal(
     safeNotifyHandled(root, leader, signal)
     wakeDirectory(root.directory)
     return { delivered: true, stopped: false, handled: true, pids: [leader.pid] }
+  }
+  if (protectedInit && action === SignalAction.STOP) {
+    return { delivered: true, stopped: false, handled: false, pids: [] }
   }
   const mem = leader && action === SignalAction.STOP && safeRowMembership(leader)
   if (mem) {
@@ -730,6 +740,7 @@ export function serveGuestSignalDisposition(
       fatalSignal: preSwept.length > 0 ? Signal.SIGKILL : 0,
     }
   }
+  const protectedInit = isProtectedInit(image.root, logicalPid)
   const outcome = applySignalDisposition(
     selfRow.signals.signalState,
     sig,
@@ -737,8 +748,13 @@ export function serveGuestSignalDisposition(
     selfRow.signals.interrupt,
   )
   applySigchldRowPolicy(selfRow, sig, baseMode, chldFlags)
-  image.root.timers?.onDispositionChanged(logicalPid, sig, baseMode, outcome)
-  if (outcome === SignalDispositionOutcome.FATAL) {
+  image.root.timers?.onDispositionChanged(
+    logicalPid,
+    sig,
+    baseMode,
+    protectedInit ? SignalDispositionOutcome.NONE : outcome,
+  )
+  if (outcome === SignalDispositionOutcome.FATAL && !protectedInit) {
     const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
     const fatalPids = Array.from(
       new Set(preSwept.concat(claimFatalForLogical(image.root, selfRow, allRows, sig))),
@@ -746,7 +762,7 @@ export function serveGuestSignalDisposition(
     wakeDirectory(image.root.directory)
     return { result: 0, fatalPids, fatalSignal: sig }
   }
-  if (outcome === SignalDispositionOutcome.STOP) {
+  if (outcome === SignalDispositionOutcome.STOP && !protectedInit) {
     const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
     if (image.root.timers) {
       image.root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], allRows)
@@ -791,6 +807,13 @@ export function serveGuestDefaultStop(
   )
     throw new ProcessError(ProcessErrno.SRCH, "image is no longer current")
   const logicalPid = selfRow.processIdentity.pid
+  if (isProtectedInit(image.root, logicalPid)) {
+    return {
+      result: 0,
+      fatalPids: preSwept,
+      fatalSignal: preSwept.length > 0 ? Signal.SIGKILL : 0,
+    }
+  }
   const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
   if (image.root.timers) {
     image.root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], allRows)
@@ -841,8 +864,12 @@ export function serveGuestSignalMask(
   }
   const change = changeSignalMask(selfRow.signals.signalState, how, set, selfRow.signals.interrupt)
   const logicalPid = selfRow.processIdentity.pid
-  image.root.timers?.onMaskChanged(logicalPid, change)
-  if (change.fatal) {
+  const protectedInit = isProtectedInit(image.root, logicalPid)
+  image.root.timers?.onMaskChanged(
+    logicalPid,
+    protectedInit ? { ...change, fatal: 0, stop: undefined } : change,
+  )
+  if (change.fatal && !protectedInit) {
     const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
     const fatalPids = Array.from(
       new Set(preSwept.concat(claimFatalForLogical(image.root, selfRow, allRows, change.fatal))),
@@ -850,7 +877,7 @@ export function serveGuestSignalMask(
     wakeDirectory(image.root.directory)
     return { result: 0, previous: change.previous, fatalPids, fatalSignal: change.fatal }
   }
-  if (change.stop) {
+  if (change.stop && !protectedInit) {
     const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
     if (image.root.timers) {
       image.root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], allRows)

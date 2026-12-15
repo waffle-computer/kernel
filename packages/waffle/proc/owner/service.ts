@@ -10,7 +10,13 @@ import {
 } from "../../core/worker-exit-lock.js"
 import { bindRootContext, imageUsage, publishControllingTty } from "./procfs.js"
 import { controlLoad } from "../control.js"
-import { directoryState, isCollectedProcess, wakeDirectory } from "../directory.js"
+import {
+  directoryReaperPid,
+  directoryState,
+  isCollectedProcess,
+  isSyntheticRootRow,
+  wakeDirectory,
+} from "../directory.js"
 import { epochAdmits, MAIN_THREAD_ID, THREAD_ID_LIMIT } from "../directory/arbiter.js"
 import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
@@ -38,6 +44,16 @@ import {
   serveGuestSetsid,
   type GroupChangeOutcome,
 } from "./groups.js"
+import {
+  assertBootAdmissionOpen,
+  BootOutcomeKind,
+  BootState,
+  isBootAdmissionOpen,
+  transitionBootOnForceStop,
+  transitionBootOnInitExit,
+  transitionBootOnReboot,
+  type BootTransitionResult,
+} from "../directory/boot-state.js"
 import { LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
 import { OwnerDoorbell } from "./doorbell.js"
 import { OwnerControlType, OwnerPageType, RestoreStep } from "./message-types.js"
@@ -350,6 +366,8 @@ export class ProcessOwnerService {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleTimerFatal(ownerRoot, fatalPids, signal),
           }),
+          bootState:
+            directoryReaperPid(message.directory) !== 0 ? BootState.RUNNING : BootState.NONE,
           ...(message.machineId === undefined ? {} : { machineId: message.machineId }),
           ...(message.acknowledgeSignals ? { acknowledgeSignals: true } : {}),
           ...(message.fenceForkContexts ? { fenceForkContexts: true } : {}),
@@ -421,23 +439,14 @@ export class ProcessOwnerService {
         this.roots.get(message.root)?.pipeDirectory.register(message.pipe)
         this.fence.changed()
         return
-      case OwnerControlType.PIPE_RETIRE: {
-        const directory = this.roots.get(message.root)?.pipeDirectory
-        directory?.retire(message.id)
-        if (directory) this.fence.retired(directory, message.id)
-        else this.fence.changed()
-        this.postPageMessage({
-          type: OwnerPageType.PIPE_RETIRED,
-          root: message.root,
-          id: message.id,
-        })
+      case OwnerControlType.PIPE_RETIRE:
+        this.handlePipeRetire(message)
         return
-      }
       case OwnerControlType.PIPE_NOTICE:
         this.noticeReceived(message.image, message.seq)
         return
       case OwnerControlType.TTY_RETAIN_TRANSFER:
-        this.handleTtyRetainTransfer(message)
+        this.hostTty.retainTransfer(message, (root, key) => this.epochHolder(root, key))
         return
       case OwnerControlType.TTY_RELEASE_TRANSFER:
         this.roots.get(message.root)?.ttys.releaseTransfer(message.transferId)
@@ -446,11 +455,9 @@ export class ProcessOwnerService {
         this.releaseTtyHold(message.contextKey, message.endpointId)
         return
       case OwnerControlType.TTY_SESSION_LEADER_EXIT:
-      case OwnerControlType.TTY_PROCESS_EXIT: {
-        const root = this.roots.get(message.root)
-        if (root) this.reconcileRootLifecycles(root)
+      case OwnerControlType.TTY_PROCESS_EXIT:
+        this.handleTtyLifecycleExit(message.root)
         return
-      }
       case OwnerControlType.HOST_TTY_OPEN:
         this.hostTty.open(message)
         return
@@ -466,6 +473,9 @@ export class ProcessOwnerService {
       case OwnerControlType.HOST_TTY_RESIZE:
         this.hostTty.resize(message)
         return
+      case OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN:
+        this.hostTty.closeAndDrain(message)
+        return
       case OwnerControlType.HOST_TTY_CLOSE:
         this.roots.get(message.root)?.ttys.closeHold(HOST_TTY_IMAGE_KEY, message.endpointId)
         return
@@ -473,33 +483,12 @@ export class ProcessOwnerService {
       case OwnerControlType.FORK_CONTEXT_RESUMED:
         this.forkFence.acknowledge(message.id, message.ok, message.errno)
         return
-      case OwnerControlType.CONFIRM_PROCESS: {
-        const root = this.roots.get(message.root)
-        if (!root) {
-          this.postPageMessage({
-            type: OwnerPageType.PROCESS_CONFIRMED,
-            id: message.id,
-            root: message.root,
-            pid: message.pid,
-            job: 0,
-            autoReaped: false,
-          })
-          return
-        }
-        // The page's request is unchecked: only the literal `true` asks to retire the row.
-        const retire: unknown = message.retire
-        this.sampleProcessUsage(root, message.pid)
-        const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
-        this.postPageMessage({
-          type: OwnerPageType.PROCESS_CONFIRMED,
-          id: message.id,
-          root: root.key,
-          pid: confirmed.pid,
-          job: confirmed.job,
-          autoReaped: confirmed.autoReaped,
-        })
+      case OwnerControlType.CONFIRM_PROCESS:
+        this.handleConfirmProcess(message)
         return
-      }
+      case OwnerControlType.BOOT_FORCE_STOP:
+        this.handleBootForceStop(message)
+        return
       case OwnerControlType.SIGNALFD_SET_MASK:
         this.signalfdMasks.set(message.ofdId, message.mask)
         this.postPageMessage({ type: OwnerPageType.SIGNALFD_MASK_ACK, id: message.id })
@@ -508,6 +497,80 @@ export class ProcessOwnerService {
         this.signalfdMasks.delete(message.ofdId)
         return
     }
+  }
+
+  private handlePipeRetire(
+    message: Extract<OwnerControlMessage, { type: typeof OwnerControlType.PIPE_RETIRE }>,
+  ): void {
+    const directory = this.roots.get(message.root)?.pipeDirectory
+    directory?.retire(message.id)
+    if (directory) this.fence.retired(directory, message.id)
+    else this.fence.changed()
+    this.postPageMessage({
+      type: OwnerPageType.PIPE_RETIRED,
+      root: message.root,
+      id: message.id,
+    })
+  }
+
+  private handleTtyLifecycleExit(rootKey: number): void {
+    const root = this.roots.get(rootKey)
+    if (root) this.reconcileRootLifecycles(root)
+  }
+
+  private handleConfirmProcess(
+    message: Extract<OwnerControlMessage, { type: typeof OwnerControlType.CONFIRM_PROCESS }>,
+  ): void {
+    const root = this.roots.get(message.root)
+    if (!root) {
+      this.postPageMessage({
+        type: OwnerPageType.PROCESS_CONFIRMED,
+        id: message.id,
+        root: message.root,
+        pid: message.pid,
+        job: 0,
+        autoReaped: false,
+      })
+      return
+    }
+    const retire: unknown = message.retire
+    this.sampleProcessUsage(root, message.pid)
+    const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
+    this.postPageMessage({
+      type: OwnerPageType.PROCESS_CONFIRMED,
+      id: message.id,
+      root: root.key,
+      pid: confirmed.pid,
+      job: confirmed.job,
+      autoReaped: confirmed.autoReaped,
+      ...(confirmed.adoptedAutoReaped ? { adoptedAutoReaped: confirmed.adoptedAutoReaped } : {}),
+    })
+    this.checkBootInitExit(root)
+  }
+
+  private handleBootForceStop(
+    message: Extract<OwnerControlMessage, { type: typeof OwnerControlType.BOOT_FORCE_STOP }>,
+  ): void {
+    const root = this.roots.get(message.root)
+    if (!root) {
+      this.postPageMessage({
+        type: OwnerPageType.BOOT_FORCE_STOPPED,
+        id: message.id,
+        root: message.root,
+        outcome: { kind: BootOutcomeKind.STOPPED },
+      })
+      return
+    }
+    this.cancelPendingWork(root)
+    this.continuations?.dispose(root)
+    const transition = transitionBootOnForceStop(root)
+    this.publishBootTransition(root, transition)
+    this.postPageMessage({
+      type: OwnerPageType.BOOT_FORCE_STOPPED,
+      id: message.id,
+      root: root.key,
+      outcome: transition.outcome,
+    })
   }
 
   private imageStopped(
@@ -522,6 +585,27 @@ export class ProcessOwnerService {
     if (!root.threads?.epochLive(pid, generation) && !execHoldsMember(root, pid, generation))
       removeLogicalMember(root, logicalPid, pid, generation)
     this.reconcileRootLifecycles(root)
+    this.checkBootInitExit(root)
+  }
+
+  private checkBootInitExit(root: OwnerRoot): void {
+    const transition = transitionBootOnInitExit(root)
+    if (!transition) return
+    this.cancelPendingWork(root)
+    this.continuations?.dispose(root)
+    this.publishBootTransition(root, transition)
+  }
+
+  private publishBootTransition(root: OwnerRoot, transition: BootTransitionResult): void {
+    const forced = transition.forcedSignals
+    if (forced && forced.pids.length > 0) this.postSignalNotice(root.key, forced)
+    if (transition.transitioned) {
+      this.postPageMessage({
+        type: OwnerPageType.BOOT_TRANSITION,
+        root: root.key,
+        outcome: transition.outcome,
+      })
+    }
   }
 
   /** A final report can outrun the doorbell. Sample every image before its row is collectible. */
@@ -561,7 +645,7 @@ export class ProcessOwnerService {
       return
     }
     const root = this.roots.get(message.root)
-    if (!root || !this.doorbell) {
+    if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root))) {
       this.refuseImage(message)
       return
     }
@@ -615,7 +699,7 @@ export class ProcessOwnerService {
     if (park) addImagePark(root, message.pid, park)
     this.images.set(message.key, image)
     this.received.set(message.key, 0)
-    if (row && row.parentPid !== 0)
+    if (row && !isSyntheticRootRow(root.directory, row))
       addLogicalMember(
         root,
         row.processIdentity.pid,
@@ -656,7 +740,14 @@ export class ProcessOwnerService {
     const main = this.images.get(message.mainImage)
     const threads = main?.root.threads
     const row = main && !main.retired ? this.liveRow(main) : undefined
-    if (!main || !row || !threads || !this.doorbell || !this.threadSpawns) {
+    if (
+      !main ||
+      !row ||
+      !threads ||
+      !this.doorbell ||
+      !this.threadSpawns ||
+      !isBootAdmissionOpen(main.root)
+    ) {
       this.refuseImage(message)
       return
     }
@@ -769,38 +860,6 @@ export class ProcessOwnerService {
       return claimedSignalPending(callerSignalClaim(caller), row.signals)
     } catch {
       return false
-    }
-  }
-
-  private handleTtyRetainTransfer(
-    message: Extract<OwnerControlMessage, { type: typeof OwnerControlType.TTY_RETAIN_TRANSFER }>,
-  ): void {
-    const root = this.roots.get(message.root)
-    const holder = root && this.epochHolder(root, message.imageKey)
-    if (!root || holder === undefined) {
-      this.postPageMessage({
-        type: OwnerPageType.TTY_TRANSFER_RETAINED,
-        id: message.id,
-        ok: false,
-        errno: ProcessErrno.SRCH,
-      })
-      return
-    }
-    try {
-      const transfer = root.ttys.retainTransfer(holder, message.endpointId)
-      this.postPageMessage({
-        type: OwnerPageType.TTY_TRANSFER_RETAINED,
-        id: message.id,
-        ok: true,
-        transfer,
-      })
-    } catch (error) {
-      this.postPageMessage({
-        type: OwnerPageType.TTY_TRANSFER_RETAINED,
-        id: message.id,
-        ok: false,
-        errno: spawnError(error).errno,
-      })
     }
   }
 
@@ -984,6 +1043,7 @@ export class ProcessOwnerService {
       if (this.epochHolder(image.root, image.holder) === undefined)
         image.root.ttys.releaseHolds(image.holder)
       this.reconcileRootLifecycles(image.root)
+      this.checkBootInitExit(image.root)
     }
     const requests = Array.from(this.inflight.get(key) ?? [])
     if (rollback) requests.push(rollback)
@@ -1174,6 +1234,10 @@ export class ProcessOwnerService {
             frame.signals,
             frame.body,
           )
+          break
+        case OwnerRequestKind.REBOOT:
+          emitRefused = false
+          result = this.serveGuestReboot(image, frame.cmd)
           break
         case OwnerRequestKind.CLAIM_SIGNALFD: {
           emitRefused = false
@@ -1397,7 +1461,7 @@ export class ProcessOwnerService {
     const names = namedPipeIds(body)
     if (names.length) await this.fence.wait(image, image.lane, names)
     if (!this.isImageCurrent(image) || !this.doorbell) return
-    if (this.kernelStopped) return -ProcessErrno.AGAIN
+    if (!isBootAdmissionOpen(image.root) || this.kernelStopped) return -ProcessErrno.AGAIN
     const { root } = image
     root.jobControl.onResume ??= (pid) => this.continuations?.reconcile(root, pid)
     return this.continuations.reserve(image, id, body, claimed)
@@ -1446,6 +1510,7 @@ export class ProcessOwnerService {
       if (!this.isImageCurrent(image)) return -ProcessErrno.SRCH
     }
     checkSignalCaller(image)
+    assertBootAdmissionOpen(image.root)
     const { payload, result } = this.threadSpawns.begin(threads, image, startArg, rooted)
     if (!this.postPageMessage({ type: OwnerPageType.THREAD_LAUNCH, payload }))
       throw new OwnerFaulted()
@@ -1456,6 +1521,23 @@ export class ProcessOwnerService {
    * `thread_id_of`: the public task of a local thread in the caller's current thread set, in this
    * turn. It reads only: no wait on the target, sweep, reservation or permit change.
    */
+  private serveGuestReboot(image: OwnerImage, cmd: number): number {
+    checkSignalCaller(image)
+    const result = transitionBootOnReboot(image.root, cmd)
+    if (!result.ok) {
+      if (result.initTransition) {
+        this.cancelPendingWork(image.root)
+        this.continuations?.dispose(image.root)
+        this.publishBootTransition(image.root, result.initTransition)
+      }
+      return -result.errno
+    }
+    this.cancelPendingWork(image.root)
+    this.continuations?.dispose(image.root)
+    this.publishBootTransition(image.root, result.transition)
+    return 0
+  }
+
   private threadIdOf(image: OwnerImage, selector: number): number {
     const threads = image.root.threads
     if (!threads) return -ENOSYS

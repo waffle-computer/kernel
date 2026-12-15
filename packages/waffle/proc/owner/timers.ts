@@ -61,6 +61,7 @@ import {
   type RawItimerval,
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
+import { isProtectedInit } from "../directory/boot-state.js"
 import {
   claimFatalForLogical,
   isOrphanedProcessGroupLive,
@@ -428,6 +429,7 @@ export class OwnerTimerStore {
       return 0
     }
     if (action === SignalAction.DEFAULT) {
+      if (isProtectedInit(root, logicalPid)) return 0
       const fatalPids = claimFatalForLogical(root, target, liveRows, Signal.SIGALRM)
       this.cancelProcessTimers(logicalPid)
       notifyFatalRows(root, liveRows, Signal.SIGALRM)
@@ -622,6 +624,25 @@ export class OwnerTimerStore {
     }, delayMs)
   }
 
+  private advancePosixTimerOnFire(
+    logicalPid: number,
+    proc: ProcessTimerState,
+    entry: PosixTimerEntry,
+    now: bigint,
+  ): number {
+    if (entry.intervalNs <= 0n) {
+      entry.armed = false
+      entry.deadlineNs = 0n
+      return 0
+    }
+    const advanced = computePeriodicAdvance(entry.deadlineNs, entry.intervalNs, now)
+    entry.deadlineNs = advanced.nextDeadlineNs
+    this.schedulePosixTimer(logicalPid, proc, entry)
+    return advanced.extraTicks > BigInt(DELAYTIMER_MAX)
+      ? DELAYTIMER_MAX
+      : Number(advanced.extraTicks)
+  }
+
   private firePosixTimer(
     logicalPid: number,
     proc: ProcessTimerState,
@@ -638,18 +659,12 @@ export class OwnerTimerStore {
       this.cancelProcessTimers(logicalPid)
       return
     }
-    let missed = 0
-    if (entry.intervalNs > 0n) {
-      const advanced = computePeriodicAdvance(entry.deadlineNs, entry.intervalNs, now)
-      entry.deadlineNs = advanced.nextDeadlineNs
-      missed =
-        advanced.extraTicks > BigInt(DELAYTIMER_MAX) ? DELAYTIMER_MAX : Number(advanced.extraTicks)
-      this.schedulePosixTimer(logicalPid, proc, entry)
-    } else {
-      entry.armed = false
-      entry.deadlineNs = 0n
-    }
+    const missed = this.advancePosixTimerOnFire(logicalPid, proc, entry, now)
     if (entry.notify === TimerNotify.NONE) return
+    const protectedInit = isProtectedInit(root, logicalPid)
+    if (protectedInit && (entry.signo === Signal.SIGKILL || entry.signo === Signal.SIGSTOP)) {
+      return
+    }
     // Generation-time opposite job-control discard runs before publication regardless of mask/disposition.
     if (entry.signo === Signal.SIGCONT) {
       this.discardPendingSignals(logicalPid, STOP_SIGNALS, liveRows)
@@ -681,6 +696,7 @@ export class OwnerTimerStore {
       return
     }
     if (action === SignalAction.DEFAULT) {
+      if (protectedInit) return
       const fatalPids = claimFatalForLogical(root, target, liveRows, entry.signo)
       this.cancelProcessTimers(logicalPid)
       notifyFatalRows(root, liveRows, entry.signo)
@@ -689,6 +705,7 @@ export class OwnerTimerStore {
       return
     }
     if (action === SignalAction.STOP) {
+      if (protectedInit) return
       const sid = controlLoad(target.membership, 1)
       const pgid = controlLoad(target.membership, 0)
       if (
@@ -869,6 +886,8 @@ export class OwnerTimerStore {
       }
       const action = publishSignal(targetRow.signals.signalState, Signal.SIGALRM)
       if (action === SignalAction.DEFAULT) {
+        const root = this.getRoot()
+        if (root && isProtectedInit(root, logicalPid)) return 0
         const winner = claimOutcome(targetRow.signals.outcome, {
           kind: ProcessExitKind.SIGNALED,
           code: Signal.SIGALRM,

@@ -4,6 +4,8 @@ import type { DirectoryStampUnit } from "../directory.js"
 import type { PipePublicationRegistryHandle, PipeSharedHandle } from "../pipes.js"
 import type { TtyTransferRecord } from "../tty/controller.js"
 import type { CommandPrograms } from "../types.js"
+import type { BootOutcome } from "../directory/boot-state.js"
+import type { AdoptedAutoReapedChild } from "./sigchld.js"
 import type {
   OwnerControlType,
   OwnerPageType,
@@ -241,6 +243,8 @@ export type ServiceControlMessage =
       readonly root: number
       readonly cols: number
       readonly rows: number
+      readonly owner?: { readonly uid: number; readonly gid: number }
+      readonly console?: boolean
     }
   | {
       readonly type: typeof OwnerControlType.HOST_TTY_WRITE
@@ -269,6 +273,11 @@ export type ServiceControlMessage =
       readonly rows: number
     }
   | {
+      readonly type: typeof OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN
+      readonly root: number
+      readonly endpointId: number
+    }
+  | {
       readonly type: typeof OwnerControlType.HOST_TTY_CLOSE
       readonly root: number
       readonly endpointId: number
@@ -280,6 +289,11 @@ export type ServiceControlMessage =
       readonly slot: number
       readonly pid: number
       readonly retire?: boolean
+    }
+  | {
+      readonly type: typeof OwnerControlType.BOOT_FORCE_STOP
+      readonly id: number
+      readonly root: number
     }
   | {
       readonly type: typeof OwnerControlType.SIGNALFD_SET_MASK
@@ -362,6 +376,18 @@ export type ServicePageMessage =
       readonly pid: number
       readonly job: number
       readonly autoReaped: boolean
+      readonly adoptedAutoReaped?: readonly AdoptedAutoReapedChild[]
+    }
+  | {
+      readonly type: typeof OwnerPageType.BOOT_TRANSITION
+      readonly root: number
+      readonly outcome: BootOutcome
+    }
+  | {
+      readonly type: typeof OwnerPageType.BOOT_FORCE_STOPPED
+      readonly id: number
+      readonly root: number
+      readonly outcome: BootOutcome
     }
   | {
       readonly type: typeof OwnerPageType.HOST_TTY_OPENED

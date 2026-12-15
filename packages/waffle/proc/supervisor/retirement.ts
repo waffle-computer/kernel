@@ -3,6 +3,7 @@ import { controlLoad } from "../control.js"
 import {
   directoryHasProcessSibling,
   directoryLogicalMembers,
+  directoryReaperPid,
   directoryWake,
   idleDirectoryAdmission,
   isCollectedProcess,
@@ -234,6 +235,16 @@ export class ProcessRetirement {
       }
     }
     return complete
+  }
+  /** Throws if `pid` itself has a failed physical retirement. */
+  checkProcessRetirement(pid: number): void {
+    for (const records of this.consumers.values()) {
+      for (const record of records) {
+        if (record.pid === pid && record.retirement?.kind === "failed") {
+          throw record.retirement.error
+        }
+      }
+    }
   }
 
   /** Existing consumer records survive logical collection until full physical retirement. */
@@ -599,20 +610,53 @@ export class ProcessRetirement {
       if (listeners) for (const listener of Array.from(listeners)) this.host.safely(listener)
     }
     if (startStop) this.stopHandle(record)
-    // A dead parent cannot collect children. Retain only running descendants and compress
-    // their control ancestry; late orphan completion collects after its own safety fence.
-    for (const child of Array.from(this.table.values())) {
-      if (child.parentPid === pid && child.result) this.table.remove(child.pid)
-      else if (child.controlParent === pid) child.controlParent = record.controlParent ?? 0
-    }
+    const reaperPid =
+      record.observation.kind === NodeKinds.DIRECTORY
+        ? directoryReaperPid(record.observation.directory)
+        : 0
+    this.reparentOrDropChildren(record, pid, reaperPid)
     for (const group of Array.from(this.table.values(), (member) => this.table.job(member.job))) {
       if (group?.controlParent === pid) group.controlParent = record.controlParent ?? 0
     }
     if (
+      (reaperPid === 0 || record.processKind === "thread") &&
       record.parentPid !== 0 &&
       (!this.table.get(record.parentPid) || this.table.get(record.parentPid)?.result)
     )
       this.table.remove(pid)
+  }
+  private hasLiveLogicalMember(logicalPid: number, excludingPid: number): boolean {
+    for (const member of this.table.values()) {
+      if (member.pid === excludingPid) continue
+      if (member.processIdentity.pid === logicalPid && !member.result) return true
+    }
+    return false
+  }
+  private reparentOrDropChildren(record: ProcessRecord, pid: number, reaperPid: number): void {
+    const logicalDead =
+      reaperPid !== 0 && !this.hasLiveLogicalMember(record.processIdentity.pid, pid)
+    // A dead parent in library mode cannot collect children. Retain only running descendants and
+    // compress their control ancestry; in a booted tree orphans are reparented to PID 1 once
+    // their logical parent has no live members left, while confirmed thread rows retire once
+    // their execution parent exits.
+    for (const child of Array.from(this.table.values())) {
+      if (child.controlParent === pid) child.controlParent = record.controlParent ?? 0
+      if (
+        (reaperPid === 0 || child.processKind === "thread") &&
+        child.parentPid === pid &&
+        child.result
+      ) {
+        this.table.remove(child.pid)
+        continue
+      }
+      if (
+        logicalDead &&
+        child.processKind === "process" &&
+        child.processIdentity.parentPid === record.processIdentity.pid
+      ) {
+        child.parentPid = reaperPid
+      }
+    }
   }
   private completeNoWorkerRetirement(record: ProcessRecord): void {
     if (record.retirement) return
@@ -644,7 +688,12 @@ export class ProcessRetirement {
       const listeners = this.jobListeners.get(record.job)
       if (listeners) for (const listener of Array.from(listeners)) this.host.safely(listener)
     }
+    const reaperPid =
+      record.observation.kind === NodeKinds.DIRECTORY
+        ? directoryReaperPid(record.observation.directory)
+        : 0
     if (
+      (reaperPid === 0 || record.processKind === "thread") &&
       !autoReaped &&
       record.parentPid !== 0 &&
       (!this.table.get(record.parentPid) || this.table.get(record.parentPid)?.result)
