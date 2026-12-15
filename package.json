@@ -43,7 +43,6 @@
     "pack:check": "bun run --cwd packages/waffle pack:check",
     "prepare:package": "bun run --cwd packages/waffle prepare",
     "release:version": "standards release prepare",
-    "release:publish": "bun scripts/publish-runtime.ts",
     "relay:check": "bun run --cwd packages/waffle-relay build && bun run --cwd packages/waffle-relay typecheck && bun run --cwd packages/waffle-relay test && bun run --cwd packages/waffle-relay test:install",
     "size:gpu": "bun run --cwd packages/waffle size:gpu"
   },

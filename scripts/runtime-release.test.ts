@@ -12,30 +12,6 @@ import {
   assertWaffleFamilyManifest,
   parseHostInterface,
 } from "../packages/waffle/tooling/host-interface.ts"
-import { githubReleaseMissing } from "./publish-runtime.ts"
-
-test("a versioned release retry distinguishes a missing release from an existing one", async () => {
-  const tag = "@waffle-os/runtime@0.0.161"
-  const context = {
-    GITHUB_API_URL: "https://api.example.test",
-    GITHUB_REPOSITORY: "owner/waffle",
-    GITHUB_TOKEN: "test-token",
-  }
-  for (const status of [404, 200, 503]) {
-    const result = githubReleaseMissing(tag, context, async (url, options) => {
-      expect(url).toBe(
-        "https://api.example.test/repos/owner/waffle/releases/tags/%40waffle-os%2Fruntime%400.0.161",
-      )
-      expect(new Headers(options.headers).get("Authorization")).toBe("Bearer test-token")
-      return new Response("{}", { status })
-    })
-    if (status === 503) {
-      await expect(result).rejects.toThrow("HTTP 503")
-      continue
-    }
-    expect(await result).toBe(status === 404)
-  }
-})
 
 // Release tooling reads a runtime's wafflify revision from its host interface: a new wafflify
 // revision changes what the runtime loads, so the host interface and wafflify revision move together.

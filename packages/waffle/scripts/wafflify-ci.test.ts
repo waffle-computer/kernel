@@ -24,7 +24,8 @@ const jobsOf = (name: string) =>
   (YAML.parse(read(`.github/workflows/${name}.yml`)) as { jobs: Record<string, Job> }).jobs
 const jobs = jobsOf("ci")
 const producer = jobs.artifacts!.steps
-const release = jobsOf("release").release!.steps
+const releaseJobs = jobsOf("release")
+const releasePack = releaseJobs.pack!.steps
 const install = "./.github/actions/wafflify-wasm"
 const artifact = "waffle-wafflify-wasm"
 const directory = "packages/waffle/interrupt"
@@ -136,16 +137,24 @@ test("each package preparation and parity job takes the verified Wafflify group 
 })
 
 test("release restores the same exact Wafflify cache and cannot rebuild during publication", () => {
-  const restore = cache(release)
-  expect(restore.uses).toBe("actions/cache/restore@v4")
+  const restore = cache(releasePack)
+  expect(restore.uses).toMatch(/^actions\/cache\/restore@[a-f0-9]{40}$/)
   expect(restore.with?.["fail-on-cache-miss"]).toBe(true)
-  const check = exactlyOne(release, (step) => step.run?.trim() === prebuilt)
+  const check = exactlyOne(releasePack, (step) => step.run?.trim() === prebuilt)
   expect(check.if).toBeUndefined()
-  expect(release.indexOf(check)).toBeGreaterThan(release.indexOf(restore))
-  const installRoot = release.findIndex((step) => step.run?.startsWith("bun install"))
-  expect(release.indexOf(check)).toBeLessThan(installRoot)
-  const publish = exactlyOne(release, (step) => step.uses === "changesets/action/publish@v2")
-  expect(publish.with?.script).toContain("bun run release:publish")
-  expect(release.indexOf(publish)).toBeGreaterThan(installRoot)
-  expect(release.some((step) => step.run === build)).toBe(false)
+  expect(releasePack.indexOf(check)).toBeGreaterThan(releasePack.indexOf(restore))
+  const installRoot = releasePack.findIndex((step) => step.run?.startsWith("bun install"))
+  expect(releasePack.indexOf(check)).toBeLessThan(installRoot)
+  const packStep = exactlyOne(
+    releasePack,
+    (step) =>
+      step.run?.includes("bun scripts/publish-runtime.ts --pack-dir .build/runtime-npm") === true,
+  )
+  expect(releasePack.indexOf(packStep)).toBeGreaterThan(installRoot)
+  for (const [name, job] of Object.entries(releaseJobs)) {
+    expect(
+      job.steps.some((step) => step.run === build),
+      name,
+    ).toBe(false)
+  }
 })
