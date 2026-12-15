@@ -4,7 +4,7 @@ import { cargo, type Project } from "./cargo.ts"
 import { toolKeys } from "./environment.ts"
 
 interface Settings {
-  env?: Record<string, string | { value: string }>
+  env?: Record<string, string | { value: string; force?: boolean }>
   build?: { rustflags?: string | string[] }
   target?: Record<string, { rustflags?: string | string[]; linker?: string }>
   unstable?: { "build-std"?: unknown; "build-std-features"?: unknown }
@@ -55,7 +55,9 @@ function checkEnvironment(
   }
   for (const [key, entry] of Object.entries(env ?? {})) {
     const value = typeof entry === "string" ? entry : entry?.value
-    if (tools.has(key) || (flags.has(key) && value)) reject(configured ? `env.${key}` : key)
+    const forced = typeof entry === "object" && entry.force
+    if (tools.has(key) || (flags.has(key) && (value || forced)))
+      reject(configured ? `env.${key}` : key)
   }
 }
 

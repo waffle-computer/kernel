@@ -55,13 +55,13 @@ fn verify(map: &str, lib: &Path, mode: &str) -> Result<(), String> {
     let mut mixed = false;
     for item in map.lines().filter_map(input) {
         let local = item.strip_prefix(&prefix);
-        if item.ends_with(":(_start)") {
-            if local != Some("crt1-command.o:(_start)") {
-                return Err(format!("wrong CRT: {item}"));
-            }
-            starts += 1;
+        let start = item.ends_with(":(_start)");
+        if start && local != Some("crt1-command.o:(_start)") {
+            return Err(format!("wrong CRT: {item}"));
         }
-        if item.contains("libc.a(") && !local.is_some_and(|s| s.starts_with("libc.a(")) {
+        starts += usize::from(start);
+        let archive = item.starts_with("libc.a(") || item.contains("/libc.a(");
+        if archive && !local.is_some_and(|s| s.starts_with("libc.a(")) {
             return Err(format!("foreign libc: {item}"));
         }
         main |= local == Some("libc.a(__main_void.c.obj):(__main_void)");
@@ -149,6 +149,7 @@ mod tests {
             .is_ok()
         );
         assert!(verify(&format!("{map}- 1 2 probe.o:(check_command)"), root, MIXED).is_ok());
+        assert!(verify(&format!("{map}- 1 2 /libs/mylibc.a(other)"), root, CORE).is_ok());
         assert!(verify(&map.repeat(2), root, CORE).is_err());
         assert!(verify(&map.replace("/a b/crt", "/bad/a b/crt"), root, CORE).is_err());
         assert!(verify(&format!("{map}- 1 2 /bad/a b/libc.a(other)"), root, CORE).is_err());

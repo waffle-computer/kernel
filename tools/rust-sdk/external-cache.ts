@@ -112,4 +112,13 @@ export async function checkCache(input: Project) {
   }
   await checkPublished(cache, 2)
   assert.equal(snapshot(), before)
+  await invoke(
+    { ...caller, env: { ...caller.env, WAFFLE_DEV_SYSROOT: undefined } },
+    ["--offline"],
+    /Missing offline sysroot/,
+  )
+  await rm(join(stage, "recipe.sha256"))
+  const patch = join(sdk, "tools/rust-sdk/std.patch")
+  await copyFile(join(root, "tools/rust-sdk/std.patch"), patch)
+  await invoke(caller, [json], /Corrupt SDK cache/)
 }

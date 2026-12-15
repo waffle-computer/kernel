@@ -8,7 +8,8 @@ Build a Waffle command in the current Cargo project. The default target uses pri
 const [executable, command, ...args] = process.argv.slice(2)
 
 async function main() {
-  if (["--version", "-V"].includes(command)) return console.log(`cargo-waffle (${RUST_NIGHTLY})`)
+  if (["version", "--version", "-V"].includes(command))
+    return console.log(`cargo-waffle (${RUST_NIGHTLY})`)
   if (
     !command ||
     ["help", "--help", "-h"].includes(command) ||

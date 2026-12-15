@@ -35,8 +35,8 @@ export async function build(request: Request) {
       : ["-Zbuild-std=core"]
   const args = ["-Zjson-target-spec"].concat(
     library,
-    override,
     "build",
+    override,
     "--target",
     spec,
     `--message-format=${options.diagnostics.value}`,

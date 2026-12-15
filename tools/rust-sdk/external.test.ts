@@ -18,6 +18,7 @@ import {
   type Project,
 } from "./external-project.ts"
 import { install } from "./install.ts"
+import { selection } from "./options.ts"
 import { acceptsLibc } from "./requirements.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
@@ -285,6 +286,8 @@ test(
     await invoke(sample, ["--config", 'env.RUSTC="other"'], /env.RUSTC/)
     await file(sample.cwd, "flags.toml", '[env]\nRUSTFLAGS={force=true,value="-g"}')
     await invoke(sample, ["--config", "flags.toml"], /env.RUSTFLAGS/)
+    await file(sample.cwd, "flags.toml", '[env]\\nCARGO_ENCODED_RUSTFLAGS={force=true,value=""}')
+    await invoke(sample, ["--config", "flags.toml"], /env.CARGO_ENCODED_RUSTFLAGS/)
     const config = ".cargo/config.toml"
     await file(
       sample.cwd,
@@ -310,7 +313,8 @@ test(
       LD_LIBRARY_PATH: "/missing",
       CARGO_TARGET_DIR: "custom",
     })
-    await file(sample.cwd, "src/lib.rs", "pub fn ok() {}")
+    await project(sample.cwd, "configuration", '[dependencies]\\nlibc="=0.2.191"')
+    await file(sample.cwd, "src/lib.rs", "pub fn ok() -> libc::c_int { 0 }")
     const result = await invoke(inherited, ["--lib", json])
     assert.deepEqual(commands(result), [])
     assert.ok(result.stdout.includes(join(sample.cwd, "custom")))
@@ -367,3 +371,29 @@ test(
   () => checkCache(input("cache")),
   cap,
 )
+
+test("option forwarding stops at the Cargo separator and keeps the order of repeated selections", () => {
+  const forwarded = [
+    "-p",
+    "one",
+    "-ptwo",
+    "--bin",
+    "x",
+    "--bin=y",
+    "-j4",
+    "--",
+    "--target",
+    "foreign",
+    json,
+  ]
+  const options = selection(["--target", threadsTarget, "--message-format=short"].concat(forwarded))
+  assert.deepEqual(options.build, forwarded)
+  assert.deepEqual(options.packages, ["one", "two"])
+  assert.equal(options.stem, threadsTarget)
+  assert.deepEqual(options.diagnostics, {
+    json: false,
+    value: "json-render-diagnostics,json-diagnostic-short",
+  })
+  for (const flag of ["--example=check", "--examples", "--tests", "--benches", "--all-targets"])
+    assert.ok(selection([flag]).development)
+})

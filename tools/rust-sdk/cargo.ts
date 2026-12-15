@@ -41,6 +41,9 @@ export async function cargo(
     },
   }).result
   if (stopped || exitCode !== 0)
-    throw new CargoFailure(exitCode || 1, `Cargo ${args[0]} failed (${exitCode})`)
+    throw new CargoFailure(
+      exitCode || 1,
+      `Cargo ${args.find((arg) => !arg.startsWith("-"))} failed (${exitCode})`,
+    )
   return stdout
 }

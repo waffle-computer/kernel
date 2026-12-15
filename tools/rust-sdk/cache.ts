@@ -65,26 +65,29 @@ async function publishLocked({ destination, create, check, signal }: Publication
   }
 }
 
+async function acquire(lock: number, signal?: AbortSignal) {
+  const child = spawn("flock", ["-x", "-w", "600", "3"], {
+    stdio: ["ignore", "inherit", "inherit", lock],
+  })
+  const stop = () => child.kill()
+  signal?.addEventListener("abort", stop, { once: true })
+  try {
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject)
+      child.once("close", resolve)
+    })
+    if (status !== 0) throw new Error(`Cannot lock ${input.destination}`)
+  } finally {
+    signal?.removeEventListener("abort", stop)
+  }
+}
 // flock locks the shared open file description. Closing our copy releases it.
 export async function publish(input: Publication) {
   await mkdir(dirname(input.destination), { recursive: true })
   const lock = openSync(input.destination + ".lock", "a")
   try {
     input.signal?.throwIfAborted()
-    const child = spawn("flock", ["-x", "-w", "600", "3"], {
-      stdio: ["ignore", "inherit", "inherit", lock],
-    })
-    const stop = () => child.kill()
-    input.signal?.addEventListener("abort", stop, { once: true })
-    try {
-      const status = await new Promise<number | null>((resolve, reject) => {
-        child.once("error", reject)
-        child.once("close", resolve)
-      })
-      if (status !== 0) throw new Error(`Cannot lock ${input.destination}`)
-    } finally {
-      input.signal?.removeEventListener("abort", stop)
-    }
+    await acquire(lock, input.signal)
     input.signal?.throwIfAborted()
     await publishLocked(input)
   } finally {

@@ -77,20 +77,19 @@ function parseFlag(arg: string) {
   return [aliases.get(flag) ?? flag, value] as const
 }
 
-export function selection(args: readonly string[]) {
-  const before = args.indexOf("--")
-  const end = before < 0 ? args.length : before
+// Consume only the values shared with metadata or owned by the SDK. Keep
+// Cargo's original spelling and ordering for every forwarded selection.
+function scan(args: readonly string[]) {
   const build: string[] = []
-  const config: string[] = []
   const common: string[] = []
-  const packages: string[] = []
-  const exclude: string[] = []
-  const features: string[] = []
-  const formats: string[] = []
-  const targets: string[] = []
+  const values = new Map<string, string[]>()
   let workspace = false
   let development = false
-  for (let i = 0; i < end; i++) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--") {
+      build.push(...args.slice(i))
+      break
+    }
     const start = i
     const [flag, inline] = parseFlag(args[i])
     development ||= dev.has(flag)
@@ -101,42 +100,39 @@ export function selection(args: readonly string[]) {
       continue
     }
     const value = inline ?? args[++i]
-    if (!value || i >= end) throw new Error(`Missing value for ${flag}`)
-    if (flag === option.target) {
-      targets.push(value)
-      continue
-    }
-    if (flag === option.message) {
-      formats.push(value)
-      continue
-    }
+    if (!value || value === "--") throw new Error(`Missing value for ${flag}`)
     if (flag === option.unstable && reserved.test(value))
       throw new Error(`Remove -Z${value}. Waffle builds the standard library.`)
-    if (flag === option.config) config.push(flag, value)
-    if (flag === option.manifest) common.push(flag, value)
-    if (flag === option.package) packages.push(value)
-    if (flag === option.exclude) exclude.push(value)
-    if (flag === option.features) features.push(...value.split(/[,\s]+/).filter(Boolean))
-    build.push(...args.slice(start, i + 1))
+    const list = values.get(flag) ?? []
+    list.push(value)
+    values.set(flag, list)
+    if (flag !== option.target && flag !== option.message) build.push(...args.slice(start, i + 1))
   }
+  return { build, common, workspace, development, get: (key: string) => values.get(key) ?? [] }
+}
+
+export function selection(args: readonly string[]) {
+  const { get, build, common, workspace, development } = scan(args)
+  const targets = get(option.target)
   const stem = targets[0] ?? profiles[DEFAULT_WASI_TARGET].stem
   const target = WASI_TARGETS.find((item) => profiles[item].stem === stem)
   if (!target || targets.length > 1)
     throw new Error(`Select one Waffle --target. Received ${targets.join(", ")}`)
-  const offline = common.includes(option.offline) || common.includes(option.frozen)
+  const config = get(option.config).flatMap((value) => [option.config, value])
+  const manifest = get(option.manifest).flatMap((value) => [option.manifest, value])
   return {
     target,
     stem,
-    offline,
-    build: build.concat(args.slice(end)),
+    offline: common.includes(option.offline) || common.includes(option.frozen),
+    build,
     config,
-    common: common.concat(config),
-    packages,
-    exclude,
-    features,
+    common: common.concat(manifest, config),
+    packages: get(option.package),
+    exclude: get(option.exclude),
+    features: get(option.features).flatMap((value) => value.split(/[,\s]+/).filter(Boolean)),
     workspace,
     development,
-    diagnostics: diagnostics(formats),
+    diagnostics: diagnostics(get(option.message)),
   }
 }
 
