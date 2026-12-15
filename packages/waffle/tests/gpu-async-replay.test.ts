@@ -594,6 +594,7 @@ test("a declared unsupported C feature fails the device future once without drop
     return Promise.resolve(rig.device)
   }
   try {
+    const unsupportedFeature = gpuStream.enums["enum.feature_name"].atomic_vec2u_min_max
     rig.publish("adapter.request_device", {
       result: handle(6),
       token: 3,
@@ -601,7 +602,7 @@ test("a declared unsupported C feature fails the device future once without drop
       descriptor: {
         next_in_chain: [],
         label: "unsupported feature",
-        required_features: [1],
+        required_features: [unsupportedFeature],
         required_limits: null,
         default_queue: { next_in_chain: [], label: "" },
       },
@@ -616,7 +617,11 @@ test("a declared unsupported C feature fails the device future once without drop
       },
     ])
     expect(rig.connection.replay.handles.get(handle(6), "device").kind).toBe("exception")
-    rig.publish("adapter.has_feature", { token: 4, receiver: handle(2), feature: 1 })
+    rig.publish("adapter.has_feature", {
+      token: 4,
+      receiver: handle(2),
+      feature: unsupportedFeature,
+    })
     expect(rig.responses()).toHaveLength(1)
     expect(rig.connection.state.kind).toBe("ready")
   } finally {

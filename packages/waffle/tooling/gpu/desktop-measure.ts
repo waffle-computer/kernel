@@ -6,11 +6,11 @@ import {
   desktopFinished,
   desktopRetired,
   desktopCleanup,
-} from "../tests/fixtures/gpu/desktop-arm-contract.js"
+} from "../../tests/fixtures/gpu/desktop-arm-contract.js"
 import {
   desktopSchedule,
   desktopMeasurements,
-} from "../tests/fixtures/gpu/desktop-fairness-contract.js"
+} from "../../tests/fixtures/gpu/desktop-fairness-contract.js"
 
 export interface MeasurementController {
   call: (

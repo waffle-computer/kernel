@@ -14,6 +14,9 @@ import {
   programToolSources,
   programToolsDestination,
   programToolsSourceDirectory,
+  waylandSdkDestination,
+  waylandSdkSourceDirectory,
+  waylandSdkSources,
 } from "../packages/waffle/tooling/program-tools-package.ts"
 
 // Each case commits a branch on top of one fixture base and checks base...branch, the way CI
@@ -294,6 +297,12 @@ test("the runtime's copies are the ones its prepare step makes", () => {
       source: programToolsSourceDirectory,
       files: runnerSources,
       bundle: "wasi-command.mjs",
+    },
+    {
+      directory: "packages/waffle",
+      destination: waylandSdkDestination,
+      source: waylandSdkSourceDirectory,
+      files: waylandSdkSources,
     },
   ])
 })

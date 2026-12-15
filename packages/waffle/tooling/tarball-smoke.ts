@@ -4,7 +4,14 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "no
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { NETWORK_ASSETS } from "./build-network.js"
-import { assertWasiLibcBuildInputs, wasiLibcBuildInputs } from "./package-inputs.js"
+import {
+  assertGpuSdkBuildInputs,
+  assertWasiLibcBuildInputs,
+  assertWaylandSdkBuildInputs,
+  gpuSdkBuildInputs,
+  wasiLibcBuildInputs,
+  waylandSdkBuildInputs,
+} from "./package-inputs.js"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -175,15 +182,13 @@ async function prepareArchive(
   const archive = retained ? resolve(retained) : await packRuntime(archiveDirectory, signal)
   await runCommand("tar", ["-xzf", archive, "-C", extractDirectory], { signal })
   const packedRoot = join(extractDirectory, "package")
-  // Test files, the tests/ directory and GPU code-generation inputs are never loaded by a consumer.
+  // Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer.
   const listing = (await runCommand("tar", ["-tzf", archive], { signal })).split("\n")
   const unwanted = listing.filter(
     (entry) =>
       entry.endsWith(".test.ts") ||
       entry.startsWith("package/tests/") ||
-      entry === "package/browser/gpu/upstream/webgpu.h" ||
       entry === "package/browser/gpu/upstream/webgpu.yml" ||
-      entry === "package/browser/gpu/stream.json" ||
       entry === "package/browser/gpu/method-coverage.json",
   )
   if (unwanted.length > 0) throw new Error(`package includes ${unwanted.slice(0, 5).join(", ")}`)
@@ -216,6 +221,8 @@ async function prepareArchive(
     "dist/browser/net/network.wasm",
   ].concat(
     wasiLibcBuildInputs,
+    gpuSdkBuildInputs,
+    waylandSdkBuildInputs,
     NETWORK_ASSETS.flatMap((asset) => [`browser/net/${asset}`, `dist/browser/net/${asset}`]),
     [
       "browser/net/network.buffer.d.ts",
@@ -235,7 +242,13 @@ async function prepareArchive(
   )
     throw new Error("archive has the wrong upstream license notice")
   assertWasiLibcBuildInputs(packedRoot)
-  for (const input of wasiLibcBuildInputs) {
+  assertGpuSdkBuildInputs(packedRoot)
+  assertWaylandSdkBuildInputs(packedRoot)
+  const packagedInputs: readonly string[] = Array.from<string>(wasiLibcBuildInputs).concat(
+    gpuSdkBuildInputs,
+    waylandSdkBuildInputs,
+  )
+  for (const input of packagedInputs) {
     const sourceInput = await readFile(join(packageRoot, input))
     const packedInput = await readFile(join(packedRoot, input))
     if (!sourceInput.equals(packedInput)) throw new Error(`archive changed ${input} bytes`)
@@ -278,7 +291,10 @@ async function packedConsumerSuite(
     ["install", "--no-progress", "--ignore-scripts", "--linker=hoisted", "--backend=copyfile"],
     { cwd: consumerDirectory, signal },
   )
-  assertWasiLibcBuildInputs(join(consumerDirectory, "node_modules/@waffle-os/runtime"))
+  const installedRuntime = join(consumerDirectory, "node_modules/@waffle-os/runtime")
+  assertWasiLibcBuildInputs(installedRuntime)
+  assertGpuSdkBuildInputs(installedRuntime)
+  assertWaylandSdkBuildInputs(installedRuntime)
   await pageRunnerConsumer(consumerDirectory, signal)
   await frameworkConsumer(consumerDirectory, "packed", signal)
   const nodeScript = `
