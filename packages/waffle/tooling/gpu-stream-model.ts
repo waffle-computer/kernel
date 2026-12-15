@@ -61,7 +61,7 @@ export interface CallLayout {
   cReturn: string
   callback: null | {
     type: string
-    future: "token-as-future-id"
+    future: "guest-local-future-id"
     delivery: "guest-local-completion-pump"
     omitted: string[]
   }

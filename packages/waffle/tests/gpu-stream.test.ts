@@ -152,12 +152,16 @@ describe("pinned C schema and generator", () => {
         await generated()
         const ts = join(path, "browser/gpu/generated/tables.ts")
         const header = join(path, "tests/fixtures/gpu/waffle_gpu_stream.h")
+        const wireHeader = join(path, "browser/gpu/generated/waffle_gpu_wire.h")
         writeFileSync(ts, "stale")
         await expect(generated(true)).rejects.toThrow("Stale GPU output")
         expect(readFileSync(ts, "utf8")).toBe("stale")
         await generated()
         writeFileSync(header, "stale")
         await expect(generated(true)).rejects.toThrow("waffle_gpu_stream.h")
+        await generated()
+        writeFileSync(wireHeader, "stale")
+        await expect(generated(true)).rejects.toThrow("waffle_gpu_wire.h")
         await generated()
         writeFileSync(join(path, "tooling/gpu-stream-layout.ts"), "changed adapter input")
         await expect(generated(true)).rejects.toThrow("Stale GPU output")
@@ -438,5 +442,5 @@ test("dictionary names and special policies are explicit selection inputs", () =
   )
   expect(
     gpuStream.calls.find((entry) => entry.name === "instance.request_adapter")?.callback?.future,
-  ).toBe("token-as-future-id")
+  ).toBe("guest-local-future-id")
 })

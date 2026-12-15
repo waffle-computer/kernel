@@ -16,9 +16,9 @@ import {
 } from "../tests/fixtures/gpu/measurement-contract.js"
 import { verifiedGpuFixture, verifiedGpuSceneFixture } from "./build-gpu-fixture.js"
 
-import { runDesktopMeasurements, type MeasurementController } from "./gpu-desktop-measure.js"
+import { runDesktopMeasurements, type MeasurementController } from "./gpu/desktop-measure.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
-import { sampleProcessMemory } from "./gpu-measure-host.js"
+import { sampleProcessMemory } from "./gpu/measure-host.js"
 
 type Controller = MeasurementController
 const fixtures = new URL("../tests/fixtures/gpu/", import.meta.url)

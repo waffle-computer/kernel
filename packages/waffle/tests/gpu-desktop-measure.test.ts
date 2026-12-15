@@ -6,9 +6,9 @@ import { measured, measuredExpectation } from "./fixtures/gpu/fairness-test-data
 import {
   runDesktopMeasurements,
   type MeasurementController,
-} from "../tooling/gpu-desktop-measure.js"
+} from "../tooling/gpu/desktop-measure.js"
 import { desktopObservation } from "./fixtures/gpu/desktop-fairness-observation.js"
-import { processMemorySample } from "../tooling/gpu-measure-host.js"
+import { processMemorySample } from "../tooling/gpu/measure-host.js"
 import {
   gpuMeasurementRoutes,
   runGpuMeasurementBrowser,

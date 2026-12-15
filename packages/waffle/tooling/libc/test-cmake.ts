@@ -178,4 +178,29 @@ await withPackedToolchain(async (directory, flags, signal) => {
       await buildVariant(directory, args, wasiBuildConfiguration(recipe, options), exceptions)
     }
   }
+  const { path: singleSysroot } = await pinnedFixtureSysroot(wasiTarget, signal, true)
+  await run(
+    configure.concat(
+      "-B",
+      "bad-max-memory",
+      `-DWAFFLE_TARGET=${wasiTarget}`,
+      `-DWAFFLE_SYSROOT=${singleSysroot}`,
+      "-DWAFFLE_MAX_MEMORY=12345",
+    ),
+    directory,
+    "WAFFLE_MAX_MEMORY must be a positive multiple of 65536",
+  )
+  const overrideBuild = join(directory, "override-max-memory")
+  await run(
+    configure.concat(
+      "-B",
+      overrideBuild,
+      `-DWAFFLE_TARGET=${wasiTarget}`,
+      `-DWAFFLE_SYSROOT=${singleSysroot}`,
+      "-DWAFFLE_MAX_MEMORY=67108864",
+    ),
+    directory,
+  )
+  const overrideLog = await run(["cmake", "--build", overrideBuild, "--verbose"], directory)
+  assert(overrideLog.includes("-Wl,--max-memory=67108864"), overrideLog)
 })

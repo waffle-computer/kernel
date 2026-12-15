@@ -209,6 +209,26 @@ export interface WasiGuestVerification {
 
 export const wasiLibcBuildInputs = ["scripts/build-wasi-libc.sh", "scripts/wasi-libc.json"] as const
 
+export const gpuSdkBuildInputs = [
+  "browser/gpu/upstream/webgpu.h",
+  "browser/gpu/upstream/LICENSE",
+  "browser/gpu/stream.json",
+  "browser/gpu/generated/waffle_gpu_stream.h",
+  "browser/gpu/generated/waffle_gpu_wire.h",
+] as const
+
+export const waylandSdkBuildInputs = [
+  "tooling/program/wayland-sdk/sources.json",
+  "tooling/program/wayland-sdk/build-include/config.h",
+  "tooling/program/wayland-sdk/build-include/linux/input-event-codes.h",
+  "tooling/program/wayland-sdk/build-include/linux/input.h",
+  "tooling/program/wayland-sdk/build-include/sys/epoll.h",
+  "tooling/program/wayland-sdk/ffi/arity.h",
+  "tooling/program/wayland-sdk/ffi/ffi.c",
+  "tooling/program/wayland-sdk/ffi/ffi.h",
+  "tooling/program/wayland-sdk/xkbcommon/config.h",
+] as const
+
 /**
  * setjmp/longjmp as Wasm exceptions in the exnref encoding, the only one Waffle's rewriter
  * accepts. wasi-sdk's `-wasm-enable-sjlj` alone emits legacy exception handling, which Waffle
