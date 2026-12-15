@@ -390,10 +390,12 @@ export function serveChildConfirmed(
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   } finally {
-    if (confirmFenced && parent) tryUnfenceSigchldConfirm(parent)
+    if (confirmFenced && parent) {
+      tryUnfenceSigchldConfirm(parent)
+      wakeOwnerProcessParks(root, parent.pid)
+    }
   }
   if (!result) {
-    if (confirmFenced && state.parentPid > 0) wakeOwnerProcessParks(root, state.parentPid)
     return { confirmed: false, autoReaped: false, pid, job: state.job }
   }
 
@@ -408,7 +410,8 @@ export function serveChildConfirmed(
   }
 
   wakeDirectory(root.directory)
-  if (state.parentPid > 0) wakeOwnerProcessParks(root, state.parentPid)
+  const wokeExecutionParent = confirmFenced && parent?.pid === state.parentPid
+  if (state.parentPid > 0 && !wokeExecutionParent) wakeOwnerProcessParks(root, state.parentPid)
 
   return {
     confirmed: result.newlyConfirmed,

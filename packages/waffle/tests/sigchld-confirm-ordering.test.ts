@@ -271,6 +271,59 @@ test("root confirmation wakes directory waiters without a parent", () => {
   expect(Atomics.load(wake, 0)).toBeGreaterThan(before)
 })
 
+function drainSigwaitinfoAndReapChild(params: {
+  readonly view: DataView
+  readonly sigtimedwait: (
+    setPtr: number,
+    signoPtr: number,
+    infoPtr: number,
+    timeoutPtr: number,
+  ) => number
+  readonly directory: SharedArrayBuffer
+  readonly waitParentPid: number
+  readonly waitMembership: ReturnType<typeof directoryState>["membership"]
+  readonly childPid: number
+  readonly exitCode: number
+  readonly setPtr: number
+  readonly signoPtr: number
+  readonly infoPtr: number
+  readonly zeroTimeoutPtr: number
+}) {
+  const { view, sigtimedwait, setPtr, signoPtr, infoPtr, zeroTimeoutPtr, childPid, exitCode } =
+    params
+  view.setBigUint64(setPtr, SIGCHLD_BIT, true)
+  view.setBigInt64(zeroTimeoutPtr, 0n, true)
+  view.setInt32(zeroTimeoutPtr + 8, 0, true)
+  view.setInt32(zeroTimeoutPtr + 12, 0, true)
+
+  expect(sigtimedwait(setPtr, signoPtr, infoPtr, 0)).toBe(0)
+  expect(view.getInt32(signoPtr, true)).toBe(Signal.SIGCHLD)
+  expect(view.getInt32(infoPtr, true)).toBe(SigchldCode.CLD_EXITED)
+  expect(view.getInt32(infoPtr + 4, true)).toBe(childPid)
+  expect(view.getInt32(infoPtr + 8, true)).toBe(exitCode)
+
+  let reaped = 0
+  const waited = waitIdDirectory(
+    params.directory,
+    params.waitParentPid,
+    WaitIdType.P_PID,
+    childPid,
+    WaitIdOptions.WEXITED | WaitIdOptions.WNOHANG,
+    () => controlLoad(params.waitMembership, 0),
+    () => {
+      reaped++
+    },
+  )
+  expect(reaped).toBe(1)
+  expect(waited).toEqual({
+    pid: childPid,
+    code: SigchldCode.CLD_EXITED,
+    status: exitCode,
+    uid: 0,
+    signo: Signal.SIGCHLD,
+  })
+}
+
 test("already-running sigwaitinfo cannot consume blocked SIGCHLD before child confirmation publishes", () => {
   const { image, identities } = makeS2a2OwnerEnv()
   const parent = directoryState(image.handle)
@@ -340,41 +393,117 @@ test("already-running sigwaitinfo cannot consume blocked SIGCHLD before child co
   )
 
   try {
-    view.setBigUint64(setPtr, SIGCHLD_BIT, true)
-    view.setBigInt64(zeroTimeoutPtr, 0n, true)
-    view.setInt32(zeroTimeoutPtr + 8, 0, true)
-    view.setInt32(zeroTimeoutPtr + 12, 0, true)
-
     // Blocking sigwaitinfo (timeoutPtr = 0) races beforePublish -> confirmed and wakes once confirmed.
-    expect(abi.imports.sigtimedwait!(setPtr, signoPtr, infoPtr, 0)).toBe(0)
+    drainSigwaitinfoAndReapChild({
+      view,
+      sigtimedwait: abi.imports.sigtimedwait!,
+      directory: root.directory,
+      waitParentPid: parent.pid,
+      waitMembership: parent.membership,
+      childPid,
+      exitCode: 33,
+      setPtr,
+      signoPtr,
+      infoPtr,
+      zeroTimeoutPtr,
+    })
     expect(probedDuringBeforePublish).toBe(true)
     expect(waitCalls).toBe(1)
-    expect(view.getInt32(signoPtr, true)).toBe(Signal.SIGCHLD)
-    expect(view.getInt32(infoPtr, true)).toBe(SigchldCode.CLD_EXITED)
-    expect(view.getInt32(infoPtr + 4, true)).toBe(childPid)
-    expect(view.getInt32(infoPtr + 8, true)).toBe(33)
+  } finally {
+    descriptors.dispose()
+  }
+})
 
-    // Immediate waitpid(..., WNOHANG) always observes and reaps the confirmed child.
-    let reaped = 0
-    const waited = waitIdDirectory(
-      root.directory,
-      parent.pid,
-      WaitIdType.P_PID,
-      childPid,
-      WaitIdOptions.WEXITED | WaitIdOptions.WNOHANG,
-      () => controlLoad(parent.membership, 0),
-      () => {
-        reaped++
+test("leader parked in sigwaitinfo(SIGCHLD) wakes after confirmation when an own-memory member spawns the child", () => {
+  const { image, identities } = makeS2a2OwnerEnv()
+  const leader = directoryState(image.handle)
+  const leaderPark = new Int32Array(new SharedArrayBuffer(4))
+  const memberPark = new Int32Array(new SharedArrayBuffer(4))
+  expect(serveGuestSignalMask(image, SignalMaskHow.BLOCK, SIGCHLD_BIT).result).toBe(0)
+
+  const memberHandle = reserveDirectorySpawn(
+    image.handle,
+    identities.pid(),
+    identities.job(),
+    leader.pid,
+    undefined,
+    false,
+    JobLifetime.INDEPENDENT,
+    "thread",
+  )
+  const member = directoryState(memberHandle)
+  const childPid = identities.pid()
+  const childHandle = reserveDirectorySpawn(
+    memberHandle,
+    childPid,
+    identities.job(),
+    member.pid,
+    undefined,
+    false,
+    JobLifetime.INDEPENDENT,
+    "process",
+  )
+  const child = directoryState(childHandle)
+  expect(child.parentPid).toBe(member.pid)
+  expect(child.processIdentity.parentPid).toBe(leader.pid)
+  expect(member.pid).not.toBe(leader.pid)
+  claimOutcome(child.signals.outcome, { kind: ProcessExitKind.EXITED, code: 19 })
+
+  const root = {
+    ...image.root,
+    imageParks: new Map([
+      [leader.pid, new Set([leaderPark])],
+      [member.pid, new Set([memberPark])],
+    ]),
+  }
+
+  const setPtr = 256
+  const signoPtr = 272
+  const infoPtr = 288
+  const zeroTimeoutPtr = 320
+  let waitCalls = 0
+  let probedDuringBeforePublish = false
+  const { abi, descriptors, view } = makeManagedParentAbi(
+    image,
+    (how, set) => serveGuestSignalMask(image, how, set).previous,
+    {
+      park: leaderPark,
+      wait: (_ms, word, expected) => {
+        waitCalls++
+        expect(word).toBe(leaderPark)
+        expect(waitCalls).toBe(1)
+        const memberBefore = Atomics.load(memberPark, 0)
+        const outcome = serveChildConfirmed(root, childHandle.slot, childPid, false, () => {
+          probedDuringBeforePublish = true
+          expect(controlLoad(child.confirmed)).toBe(0)
+          expect(Atomics.load(leaderPark, 0)).toBe(expected)
+          expect(Atomics.load(memberPark, 0)).toBe(memberBefore)
+          expect(abi.imports.sigtimedwait!(setPtr, signoPtr, infoPtr, zeroTimeoutPtr)).toBe(-EAGAIN)
+        })
+        expect(outcome).toMatchObject({ confirmed: true, autoReaped: false })
+        expect(controlLoad(child.confirmed)).toBe(1)
+        expect(Atomics.load(leaderPark, 0)).toBeGreaterThan(expected)
+        expect(Atomics.load(memberPark, 0)).toBeGreaterThan(memberBefore)
       },
-    )
-    expect(reaped).toBe(1)
-    expect(waited).toEqual({
-      pid: childPid,
-      code: SigchldCode.CLD_EXITED,
-      status: 33,
-      uid: 0,
-      signo: Signal.SIGCHLD,
+    },
+  )
+
+  try {
+    drainSigwaitinfoAndReapChild({
+      view,
+      sigtimedwait: abi.imports.sigtimedwait!,
+      directory: root.directory,
+      waitParentPid: member.pid,
+      waitMembership: member.membership,
+      childPid,
+      exitCode: 19,
+      setPtr,
+      signoPtr,
+      infoPtr,
+      zeroTimeoutPtr,
     })
+    expect(probedDuringBeforePublish).toBe(true)
+    expect(waitCalls).toBe(1)
   } finally {
     descriptors.dispose()
   }
