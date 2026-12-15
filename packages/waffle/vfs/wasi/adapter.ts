@@ -26,6 +26,7 @@ import {
   type CooperativeResolveOptions,
   type DescriptorControl,
   type DirectoryEntry,
+  type EventFdFileSystem,
   type FileHandle,
   type FileLockSystem,
   type FilePermissions,
@@ -94,6 +95,7 @@ import {
   type OpenedFd,
   type RelativeOpenOptions,
 } from "./adapter-helpers.js"
+import { createVfsEventAdapter } from "./adapter-events.js"
 import { createVfsDescriptorControl } from "./descriptor-control.js"
 import { resolveCooperativePath } from "./cooperative.js"
 import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js"
@@ -142,6 +144,7 @@ export class VfsWasiFileSystem implements FileSystem {
   readonly rootHandle = ROOT_HANDLE
   readonly locks: FileLockSystem
   readonly watches: WatchFileSystem
+  readonly events: EventFdFileSystem
   readonly descriptorControl: DescriptorControl
   readonly machineId: string | undefined
   private readonly handles = new Map<FileHandle, HandleRecord>()
@@ -225,6 +228,16 @@ export class VfsWasiFileSystem implements FileSystem {
       cellPublisher: () => this.cellPublisher,
     })
     this.watches = createVfsWatchAdapter(this.client, (handle) => this.requireOpenFd(handle))
+    this.events = createVfsEventAdapter(this.client, {
+      inspectOpen: (handle) => {
+        const rec = this.handles.get(handle)
+        if (rec?.kind !== "open") return undefined
+        return { fd: rec.fd, slotIncarnation: rec.slotIncarnation }
+      },
+      registerOpen: (fd, kind, links, incarnation, description) =>
+        this.registerOpen(fd, kind, links, incarnation, description),
+      descriptorControl: this.descriptorControl,
+    })
     this.resetCwdScope()
   }
 

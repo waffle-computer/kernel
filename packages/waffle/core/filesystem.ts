@@ -439,6 +439,8 @@ export interface FileSystem {
   readonly locks?: FileLockSystem
   /** Kernel descriptor slot-cache validation and fd control (`dup`/`dup2`/`cloexec`/rights). */
   readonly descriptorControl?: DescriptorControl
+  /** Kernel event FDs (`eventfd`, `timerfd`, `signalfd`) and dedicated `EventNotify` wake word. */
+  readonly events?: EventFdFileSystem
   /** Stable 32-char lowercase hex machine identifier served as synthetic `/etc/machine-id`. */
   readonly machineId?: string
   /** Create an anonymous sealable tmpfs file (`runtime_fs.memfd_create`). Returns handle or `{ error: wasiErrno }`. */
@@ -849,4 +851,84 @@ export interface WatchFileSystem {
   /** Arm coalesced watch-wake kick when polling on a shared directory wake; returns disarm cleanup. */
   armWatchKick?(): () => void
   close(id: number): void
+}
+
+export interface EventFdCreated {
+  readonly handle: FileHandle
+  readonly fd: number
+  readonly binding: KernelBinding
+}
+
+export interface EventFdValueResult {
+  readonly errno: number
+  readonly value: bigint
+}
+
+export interface EventFdPollResult {
+  readonly errno: number
+  readonly events: number
+  /** For `signalfd` only: authoritative OFD ID and signal mask. */
+  readonly ofdId?: bigint
+  readonly mask?: bigint
+}
+
+export interface SignalfdInfoResult {
+  readonly errno: number
+  readonly ofdId: bigint
+  readonly mask: bigint
+}
+
+export interface TimerfdSpecResult {
+  readonly errno: number
+  readonly intervalSec: bigint
+  readonly intervalNsec: number
+  readonly valueSec: bigint
+  readonly valueNsec: number
+}
+
+/** Kernel-owned event FD operations (`eventfd`, `timerfd`, `signalfd`) exposed over the VFS lane. */
+export interface EventFdFileSystem {
+  /** Dedicated per-attachment `EventNotify[eventNotifySlot]` sequence word (lazily bound on first need). */
+  eventNotifyWord(): Int32Array | undefined
+  /** Arm one-shot `WORD_WATCH_KICK_ARMED` for mixed `directoryWake` waits. */
+  armWatchKick(): () => void
+  /** Allocate one non-zero lane-local wait token ID for a blocking wait or poll registration. */
+  nextWaitToken(): number
+  /** Create an `eventfd` kernel descriptor (`initval` u32, canonical `EventfdFlag`). */
+  eventfdCreate(initval: number, flags: number): EventFdCreated | number
+  /** Attempt to read an `eventfd` counter (`watchToken > 0` enrolls on `EAGAIN`). */
+  eventfdRead(handle: FileHandle, watchToken: number): EventFdValueResult
+  /** Attempt to add `value` to an `eventfd` counter (`watchToken > 0` enrolls on `EAGAIN`). */
+  eventfdWrite(handle: FileHandle, value: bigint, watchToken: number): number
+  /** Create a `timerfd` kernel descriptor (`TimerfdClockId`, canonical `TimerfdCreateFlag`). */
+  timerfdCreate(clockId: number, flags: number): EventFdCreated | number
+  /** Arm/disarm a `timerfd` and return its previous `{ interval, remaining }` (`old_value`). */
+  timerfdSettime(
+    handle: FileHandle,
+    flags: number,
+    intervalSec: bigint,
+    intervalNsec: number,
+    valueSec: bigint,
+    valueNsec: number,
+    callerMonoOriginNs: bigint,
+  ): TimerfdSpecResult
+  /** Read current `{ interval, remaining }` of a `timerfd`. */
+  timerfdGettime(handle: FileHandle): TimerfdSpecResult
+  /** Attempt to read expired tick count of a `timerfd` (`watchToken > 0` enrolls on `EAGAIN`). */
+  timerfdRead(handle: FileHandle, watchToken: number): EventFdValueResult
+  /** Create (`handle === undefined`) or replace mask of an existing `signalfd`. */
+  signalfdOpen(
+    handle: FileHandle | undefined,
+    mask: bigint,
+    flags: number,
+  ):
+    | (EventFdCreated & { readonly ofdId: bigint; readonly mask: bigint })
+    | { readonly ofdId: bigint; readonly mask: bigint }
+    | number
+  /** Query authoritative `{ ofdId, mask }` of a `signalfd` (`RIGHT_FD_READ`, optional `watchToken`). */
+  signalfdInfo(handle: FileHandle, watchToken: number): SignalfdInfoResult
+  /** Non-consuming readiness probe on an event FD (`RIGHT_POLL_FD_READWRITE`, optional `watchToken`). */
+  eventFdPoll(handle: FileHandle, watchToken: number): EventFdPollResult
+  /** Unregister a lane wait token from its watched event FD (`0` queries `eventNotifySlot` only). */
+  eventFdUnwatch(watchToken: number): void
 }

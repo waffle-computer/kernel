@@ -4,6 +4,16 @@ import {
   monotonicOriginNs,
   nowNs,
 } from "../../core/wasi/constants.js"
+import {
+  computePeriodicAdvance,
+  nextChunkDelayMs,
+  NS_PER_SEC,
+  NS_PER_US,
+  nsToTimespec,
+  translateMonoNs,
+  US_PER_SEC,
+  validateTimespecNs,
+} from "../../core/wasi/timer-math.js"
 import { controlCas, controlLoad, controlNotify, controlStore } from "../control.js"
 import {
   directoryLogicalMembers,
@@ -61,10 +71,6 @@ import {
 type DirectoryProcess = ReturnType<typeof directoryState>
 
 export { MAX_HOST_TIMEOUT_MS }
-const NS_PER_US = 1_000n
-const NS_PER_MS = 1_000_000n
-const NS_PER_SEC = 1_000_000_000n
-const US_PER_SEC = 1_000_000n
 /**
  * What a timer reads once its deadline has passed but the owner has not yet processed the
  * expiration, as Linux does (`itimer_get_remtime`, `common_timer_get`).
@@ -197,12 +203,6 @@ function liveRowsForLogical(root: OwnerRoot, logicalPid: number): DirectoryProce
   return leaders.concat(siblings)
 }
 
-function nsToDelayMs(remainingNs: bigint): number {
-  if (remainingNs <= 0n) return 0
-  const msBig = (remainingNs + NS_PER_MS - 1n) / NS_PER_MS
-  return msBig > BigInt(MAX_HOST_TIMEOUT_MS) ? MAX_HOST_TIMEOUT_MS : Number(msBig)
-}
-
 /**
  * Remaining time on an armed timer. The deadline can pass before the owner's host timeout runs;
  * until then a signal-publishing timer reads `UNPUBLISHED_EXPIRY_NS`, and a periodic timer that
@@ -226,11 +226,6 @@ function nsToTimeval(ns: bigint): { readonly sec: bigint; readonly usec: bigint 
   return { sec: totalUs / US_PER_SEC, usec: totalUs % US_PER_SEC }
 }
 
-function nsToTimespec(ns: bigint): { readonly sec: bigint; readonly nsec: number } {
-  if (ns <= 0n) return { sec: 0n, nsec: 0 }
-  return { sec: ns / NS_PER_SEC, nsec: Number(ns % NS_PER_SEC) }
-}
-
 function validateTimeval(sec: bigint, usec: bigint): bigint {
   if (sec < 0n || usec < 0n || usec >= US_PER_SEC) {
     throw new ProcessError(ProcessErrno.INVAL, "invalid timeval")
@@ -239,10 +234,9 @@ function validateTimeval(sec: bigint, usec: bigint): bigint {
 }
 
 function validateTimespec(sec: bigint, nsec: number): bigint {
-  if (sec < 0n || !Number.isInteger(nsec) || nsec < 0 || nsec >= 1_000_000_000) {
-    throw new ProcessError(ProcessErrno.INVAL, "invalid timespec")
-  }
-  return sec * NS_PER_SEC + BigInt(nsec)
+  const ns = validateTimespecNs(sec, nsec)
+  if (ns === null) throw new ProcessError(ProcessErrno.INVAL, "invalid timespec")
+  return ns
 }
 
 function validateItimerWhich(which: number): void {
@@ -378,7 +372,7 @@ export class OwnerTimerStore {
     if (this.disposed) return
     entry.handle = this.cancelHandle(entry.handle)
     const now = this.clock.nowNs(TimerClock.MONOTONIC)
-    const delayMs = nsToDelayMs(entry.deadlineNs - now)
+    const delayMs = nextChunkDelayMs(entry.deadlineNs - now, MAX_HOST_TIMEOUT_MS)
     const armGen = entry.armGen
     const execGen = proc.execGen
     entry.handle = this.clock.setTimer(() => {
@@ -412,8 +406,8 @@ export class OwnerTimerStore {
       return
     }
     if (entry.intervalNs > 0n) {
-      const missed = (now - entry.deadlineNs) / entry.intervalNs
-      entry.deadlineNs += (missed + 1n) * entry.intervalNs
+      const advanced = computePeriodicAdvance(entry.deadlineNs, entry.intervalNs, now)
+      entry.deadlineNs = advanced.nextDeadlineNs
       this.scheduleRealTimer(logicalPid, proc, entry)
     } else {
       proc.realTimer = null
@@ -446,6 +440,7 @@ export class OwnerTimerStore {
       wakeDirectory(root.directory)
     } else if (action === SignalAction.BLOCKED) {
       wakeProcessParks(root, target.pid)
+      wakeDirectory(root.directory)
     }
     return 0
   }
@@ -563,7 +558,7 @@ export class OwnerTimerStore {
     if ((flags & TIMER_ABSTIME) !== 0) {
       deadlineNs =
         entry.clockId === TimerClock.MONOTONIC
-          ? valueNs + (callerMonoOriginNs - this.clock.monotonicOriginNs())
+          ? translateMonoNs(valueNs, callerMonoOriginNs, this.clock.monotonicOriginNs())
           : valueNs
     } else {
       deadlineNs = this.clock.nowNs(entry.clockId) + valueNs
@@ -609,7 +604,7 @@ export class OwnerTimerStore {
     if (this.disposed) return
     entry.handle = this.cancelHandle(entry.handle)
     const now = this.clock.nowNs(entry.clockId)
-    const delayMs = nsToDelayMs(entry.deadlineNs - now)
+    const delayMs = nextChunkDelayMs(entry.deadlineNs - now, MAX_HOST_TIMEOUT_MS)
     const armGen = entry.armGen
     const execGen = proc.execGen
     entry.handle = this.clock.setTimer(() => {
@@ -645,9 +640,10 @@ export class OwnerTimerStore {
     }
     let missed = 0
     if (entry.intervalNs > 0n) {
-      const missedBig = (now - entry.deadlineNs) / entry.intervalNs
-      entry.deadlineNs += (missedBig + 1n) * entry.intervalNs
-      missed = missedBig > BigInt(DELAYTIMER_MAX) ? DELAYTIMER_MAX : Number(missedBig)
+      const advanced = computePeriodicAdvance(entry.deadlineNs, entry.intervalNs, now)
+      entry.deadlineNs = advanced.nextDeadlineNs
+      missed =
+        advanced.extraTicks > BigInt(DELAYTIMER_MAX) ? DELAYTIMER_MAX : Number(advanced.extraTicks)
       this.schedulePosixTimer(logicalPid, proc, entry)
     } else {
       entry.armed = false
@@ -722,6 +718,7 @@ export class OwnerTimerStore {
       wakeDirectory(root.directory)
     } else if (action === SignalAction.BLOCKED) {
       wakeProcessParks(root, target.pid)
+      wakeDirectory(root.directory)
     }
   }
 
@@ -863,8 +860,8 @@ export class OwnerTimerStore {
     const now = this.clock.nowNs(TimerClock.MONOTONIC)
     if (now >= rt.deadlineNs) {
       if (rt.intervalNs > 0n) {
-        const missed = (now - rt.deadlineNs) / rt.intervalNs
-        rt.deadlineNs += (missed + 1n) * rt.intervalNs
+        const advanced = computePeriodicAdvance(rt.deadlineNs, rt.intervalNs, now)
+        rt.deadlineNs = advanced.nextDeadlineNs
         this.scheduleRealTimer(logicalPid, proc, rt)
       } else {
         proc.realTimer = null

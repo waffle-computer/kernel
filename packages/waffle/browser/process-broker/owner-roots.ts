@@ -311,6 +311,10 @@ export class OwnerRoots {
       report: (error) => broker.report(error),
       fault: (error) => this.enterFault(error),
     })
+    filesystem.setSignalfdMaskHandler?.({
+      setMask: (ofdId, mask) => this.host.setSignalfdMask(ofdId, mask),
+      deleteMask: (ofdId) => this.host.deleteSignalfdMask(ofdId),
+    })
   }
 
   /** The owner's key for the adopted root `rootPid`, if the owner serves it. */
@@ -499,6 +503,7 @@ export class OwnerRoots {
 
   dispose(teardown: () => Promise<void>): Promise<void> {
     if (this.disposal) return this.disposal
+    this.broker.options.filesystem.setSignalfdMaskHandler?.(undefined)
     const { promise, resolve, reject } = Promise.withResolvers<void>()
     this.disposal = promise
     const fail = (error: unknown) => {

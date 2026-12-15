@@ -1,0 +1,355 @@
+import {
+  descriptor,
+  Int32ArrayConstructor,
+  isInstance,
+  objectFreeze,
+  reflectApply,
+  typedArrayBuffer,
+  typedArrayByteOffset,
+  typedArrayLength,
+} from "../../proc/intrinsics/core.js"
+import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
+import { CLOCK_MONOTONIC, nowNs } from "./constants.js"
+import { nextChunkDelayMs } from "./timer-math.js"
+
+const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
+
+/** Recheck interval (ms) used ONLY when a wait set includes an unregistered/legacy adapter. */
+const UNREGISTERED_ADAPTER_RECHECK_MS = 10
+
+function isSharedBackingBuffer(buffer: ArrayBufferLike): boolean {
+  try {
+    reflectApply(arrayBufferByteLengthGetter, buffer, [])
+    return false
+  } catch {
+    return true
+  }
+}
+
+/** True iff `word` is a single-element `Int32Array` backed by a `SharedArrayBuffer`. */
+export function isSharedSingleInt32(word?: ControlCells): word is Int32Array {
+  return (
+    word !== undefined &&
+    isInstance(word, Int32ArrayConstructor) &&
+    typedArrayLength(word) === 1 &&
+    isSharedBackingBuffer(typedArrayBuffer(word))
+  )
+}
+
+/** True iff `first` and `second` point to the exact same single shared `Int32Array` word. */
+export function sameSharedWord(first: ControlCells | undefined, second: Int32Array): boolean {
+  return (
+    isSharedSingleInt32(first) &&
+    typedArrayBuffer(first) === typedArrayBuffer(second) &&
+    typedArrayByteOffset(first) === typedArrayByteOffset(second)
+  )
+}
+
+export const WaitWordKind = objectFreeze({
+  DIRECTORY: "directory",
+  PARK: "park",
+  LEGACY: "legacy",
+} as const)
+
+export type SelectedWaitWord =
+  | { readonly kind: typeof WaitWordKind.DIRECTORY; readonly word: Int32Array }
+  | { readonly kind: typeof WaitWordKind.PARK; readonly word: Int32Array }
+  | {
+      readonly kind: typeof WaitWordKind.LEGACY
+      readonly word: ControlCells | undefined
+      readonly mixedSources: boolean
+    }
+
+export const WaitProbeKind = objectFreeze({
+  READY: "ready",
+  PENDING: "pending",
+} as const)
+
+interface WaitFsOverride {
+  /** Whether to recheck immediately because `fsWord` moved during the probe. */
+  readonly recheckChanged?: boolean
+  /** Whether `fsWord` should be checked against its pre-probe sample in Branch 2. */
+  readonly checkFsWord?: boolean
+  /** Whether to park directly on `fsWord` (with bounded recheck) for `FS_COMPLETION`. */
+  readonly useFsWake?: boolean
+  readonly word: Int32Array
+  readonly seq: number
+}
+
+type WaitProbeResult<T> =
+  | { readonly kind: typeof WaitProbeKind.READY; readonly value: T }
+  | {
+      readonly kind: typeof WaitProbeKind.PENDING
+      /** Optional probe-computed timeout in ms (e.g. Preview 1 multi-clock subscriptions). */
+      readonly waitMs?: number
+      /** True ONLY when an uncovered/unregistered stream adapter requires 10 ms bounded recheck. */
+      readonly hasUnregisteredAdapter?: boolean
+      readonly fsOverride?: WaitFsOverride
+    }
+
+export const WaitLoopStatus = objectFreeze({
+  READY: "ready",
+  TIMEOUT: "timeout",
+  INTERRUPTED: "interrupted",
+} as const)
+
+export type WaitLoopOutcome<T> =
+  | { readonly status: typeof WaitLoopStatus.READY; readonly value: T }
+  | { readonly status: typeof WaitLoopStatus.TIMEOUT }
+  | { readonly status: typeof WaitLoopStatus.INTERRUPTED }
+
+export interface UnifiedWaitLoopOptions<T> {
+  /** Select the active wait word (`directoryWake`, `park`, or legacy single-word fallback). */
+  readonly selectWord: () => SelectedWaitWord
+  /** Arm the one-shot `WORD_WATCH_KICK_ARMED` bridge before sampling `directoryWake` (Branch 1). */
+  readonly armWatchKick?: () => void
+  /** Dedicated per-attachment `EventNotify[eventNotifySlot]` word (sampled before probes in Branch 2). */
+  readonly eventNotifyWord?: () => Int32Array | undefined
+  /** Direct-socket `NET_WORD_POLL_NOTIFY` word (sampled before probes in Branch 2). */
+  readonly netPollNotifyWord?: () => Int32Array | undefined
+  /** Optional `FS_COMPLETION` signal word (sampled before probes for `runtime_proc.poll`). */
+  readonly fsSignalWord?: Int32Array | undefined
+  /**
+   * Lock-free local pending check run AFTER sampling `park` in Branch 2.
+   * Covers `signalfd` (strictly guarded by `callerSignalClaim === SignalClaim.MAIN`), `TtyTable`,
+   * and any park-notified local stream.
+   */
+  readonly hasParkLocalPending?: () => boolean
+  /** Non-blocking fatal check; runs BEFORE every probe and at the sleep boundary. */
+  readonly checkFatal?: () => void
+  /** Non-blocking job-stop probe used after sampling `park` in Branch 2. */
+  readonly isJobStopped?: () => boolean
+  /** Parks while job-stopped; runs BEFORE every probe and at the sleep boundary. */
+  readonly parkIfStopped?: () => void
+  /** Non-consuming interrupt/signal pending check. */
+  readonly isInterrupted?: () => boolean
+  /** Absolute monotonic deadline in nanoseconds (`undefined` for unbounded wait). */
+  readonly deadlineNs?: bigint | undefined
+  /** Monotonic clock reader in nanoseconds (injectable for tests; defaults to `CLOCK_MONOTONIC`). */
+  readonly nowMonoNs?: () => bigint
+  /** Probe readiness or perform a consuming attempt; returns `READY` or `PENDING`. */
+  readonly probe: (fsSeqBefore: number) => WaitProbeResult<T>
+  /** Optional injected shared wait hook; defaults to `controlWait(word, 0, expected, ms)`. */
+  readonly wait?: (word: ControlCells, expected: number, ms: number) => void
+  /** Fallback sleep used only in legacy mode when no shared word exists. */
+  readonly sleep?: (ms: number) => void
+  /** Cleanup hook executed unconditionally in `finally` regardless of return or throw. */
+  readonly cleanup?: () => void
+}
+
+function sameSelectedWord(a: SelectedWaitWord, b: SelectedWaitWord): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === WaitWordKind.LEGACY && b.kind === WaitWordKind.LEGACY) {
+    return a.word === b.word && a.mixedSources === b.mixedSources
+  }
+  return sameSharedWord(a.word, b.word as Int32Array)
+}
+
+function resolveRemainingMs(
+  probeWaitMs: number | undefined,
+  deadlineNs: bigint | undefined,
+  readNowNs: () => bigint,
+): number {
+  let remaining = probeWaitMs ?? Infinity
+  if (deadlineNs !== undefined) {
+    const remNs = deadlineNs - readNowNs()
+    if (remNs <= 0n) return 0
+    const dlMs = nextChunkDelayMs(remNs)
+    if (dlMs < remaining) remaining = dlMs
+  }
+  return remaining
+}
+
+function parkWord(
+  word: ControlCells,
+  expected: number,
+  ms: number,
+  waitFn: UnifiedWaitLoopOptions<unknown>["wait"],
+): void {
+  if (waitFn) waitFn(word, expected, ms)
+  else controlWait(word, 0, expected, ms)
+}
+
+function runBoundaryChecks(options: UnifiedWaitLoopOptions<unknown>): boolean {
+  options.checkFatal?.()
+  options.parkIfStopped?.()
+  options.checkFatal?.()
+  return options.isInterrupted?.() === true
+}
+
+function runDirectoryPass<T>(
+  options: UnifiedWaitLoopOptions<T>,
+  selected: Extract<SelectedWaitWord, { readonly kind: typeof WaitWordKind.DIRECTORY }>,
+  readNowNs: () => bigint,
+): WaitLoopOutcome<T> | undefined {
+  // Branch 1 (directoryWake): VFS RPC replies never touch directoryWake, so arm the one-shot
+  // watch kick AND sample sleepSeq strictly BEFORE probes.
+  options.armWatchKick?.()
+  const sleepSeq = controlLoad(selected.word, 0)
+  const fsSeqBefore = options.fsSignalWord ? controlLoad(options.fsSignalWord, 0) : 0
+  const result = options.probe(fsSeqBefore)
+  if (result.kind === WaitProbeKind.READY) {
+    return { status: WaitLoopStatus.READY, value: result.value }
+  }
+  if (runBoundaryChecks(options)) return { status: WaitLoopStatus.INTERRUPTED }
+  const remainingMs = resolveRemainingMs(result.waitMs, options.deadlineNs, readNowNs)
+  if (remainingMs <= 0) return { status: WaitLoopStatus.TIMEOUT }
+  if (!sameSelectedWord(selected, options.selectWord())) return undefined
+  const fsOverride = result.fsOverride
+  if (fsOverride?.recheckChanged) return undefined
+  const useFsWake = fsOverride?.useFsWake === true
+  const sleepWord = useFsWake ? fsOverride.word : selected.word
+  const expected = useFsWake ? fsOverride.seq : sleepSeq
+  const capMs =
+    result.hasUnregisteredAdapter || useFsWake
+      ? Math.min(remainingMs, UNREGISTERED_ADAPTER_RECHECK_MS)
+      : remainingMs
+  parkWord(sleepWord, expected, capMs, options.wait)
+  return undefined
+}
+
+function parkWakeChanged<T>(
+  options: UnifiedWaitLoopOptions<T>,
+  selected: Extract<SelectedWaitWord, { readonly kind: typeof WaitWordKind.PARK }>,
+  evWordBefore: Int32Array | undefined,
+  preEventSeq: number,
+  netWordBefore: Int32Array | undefined,
+  preNetSeq: number,
+  fsSeqBefore: number,
+  fsOverride: WaitFsOverride | undefined,
+): boolean {
+  const evWordAfter = options.eventNotifyWord?.()
+  if (evWordAfter && (!evWordBefore || controlLoad(evWordAfter, 0) !== preEventSeq)) return true
+  const netWordAfter = options.netPollNotifyWord?.()
+  if (netWordAfter && (!netWordBefore || controlLoad(netWordAfter, 0) !== preNetSeq)) return true
+  if (options.hasParkLocalPending?.()) return true
+  if (!sameSelectedWord(selected, options.selectWord())) return true
+  if (fsOverride?.recheckChanged) return true
+  return Boolean(
+    options.fsSignalWord &&
+    fsOverride?.checkFsWord &&
+    controlLoad(options.fsSignalWord, 0) !== fsSeqBefore,
+  )
+}
+
+type PassStep<T> =
+  | { readonly done: true; readonly outcome: WaitLoopOutcome<T> }
+  | {
+      readonly done: false
+      readonly remainingMs: number
+      readonly result: Extract<WaitProbeResult<T>, { readonly kind: typeof WaitProbeKind.PENDING }>
+    }
+
+function probeAndResolveRemaining<T>(
+  options: UnifiedWaitLoopOptions<T>,
+  fsSeqBefore: number,
+  readNowNs: () => bigint,
+): PassStep<T> {
+  const result = options.probe(fsSeqBefore)
+  if (result.kind === WaitProbeKind.READY) {
+    return { done: true, outcome: { status: WaitLoopStatus.READY, value: result.value } }
+  }
+  if (runBoundaryChecks(options)) {
+    return { done: true, outcome: { status: WaitLoopStatus.INTERRUPTED } }
+  }
+  const remainingMs = resolveRemainingMs(result.waitMs, options.deadlineNs, readNowNs)
+  if (remainingMs <= 0) {
+    return { done: true, outcome: { status: WaitLoopStatus.TIMEOUT } }
+  }
+  return { done: false, remainingMs, result }
+}
+
+function runParkPass<T>(
+  options: UnifiedWaitLoopOptions<T>,
+  selected: Extract<SelectedWaitWord, { readonly kind: typeof WaitWordKind.PARK }>,
+  readNowNs: () => bigint,
+): WaitLoopOutcome<T> | undefined {
+  // Branch 2 (park): sample EventNotify and NET_WORD_POLL_NOTIFY strictly BEFORE probes.
+  const evWordBefore = options.eventNotifyWord?.()
+  const preEventSeq = evWordBefore ? controlLoad(evWordBefore, 0) : 0
+  const netWordBefore = options.netPollNotifyWord?.()
+  const preNetSeq = netWordBefore ? controlLoad(netWordBefore, 0) : 0
+  const fsSeqBefore = options.fsSignalWord ? controlLoad(options.fsSignalWord, 0) : 0
+  const step = probeAndResolveRemaining(options, fsSeqBefore, readNowNs)
+  if (step.done) return step.outcome
+  const { remainingMs, result } = step
+  // Sample park AFTER probes so VFS/net RPC reply bumps during probes never cause self-waking spins.
+  const sleepSeq = controlLoad(selected.word, 0)
+  // Post-sample seq-cst Dekker re-checks for every park-only publisher:
+  if (
+    parkWakeChanged(
+      options,
+      selected,
+      evWordBefore,
+      preEventSeq,
+      netWordBefore,
+      preNetSeq,
+      fsSeqBefore,
+      result.fsOverride,
+    )
+  ) {
+    return undefined
+  }
+  if (runBoundaryChecks(options)) return { status: WaitLoopStatus.INTERRUPTED }
+  const useFsWake = result.fsOverride?.useFsWake === true
+  const sleepWord = useFsWake ? result.fsOverride!.word : selected.word
+  const expected = useFsWake ? result.fsOverride!.seq : sleepSeq
+  const capMs =
+    result.hasUnregisteredAdapter || useFsWake
+      ? Math.min(remainingMs, UNREGISTERED_ADAPTER_RECHECK_MS)
+      : remainingMs
+  parkWord(sleepWord, expected, capMs, options.wait)
+  return undefined
+}
+
+function runLegacyPass<T>(
+  options: UnifiedWaitLoopOptions<T>,
+  selected: Extract<SelectedWaitWord, { readonly kind: typeof WaitWordKind.LEGACY }>,
+  readNowNs: () => bigint,
+): WaitLoopOutcome<T> | undefined {
+  const sleepSeq = selected.word ? controlLoad(selected.word, 0) : 0
+  const fsSeqBefore = options.fsSignalWord ? controlLoad(options.fsSignalWord, 0) : 0
+  const step = probeAndResolveRemaining(options, fsSeqBefore, readNowNs)
+  if (step.done) return step.outcome
+  const { remainingMs, result } = step
+  const fsOverride = result.fsOverride
+  if (fsOverride?.recheckChanged) return undefined
+  const useFsWake = fsOverride?.useFsWake === true
+  const bounded = selected.mixedSources || result.hasUnregisteredAdapter === true || useFsWake
+  const waitMs = bounded ? Math.min(remainingMs, UNREGISTERED_ADAPTER_RECHECK_MS) : remainingMs
+  if (useFsWake) {
+    parkWord(fsOverride.word, fsOverride.seq, waitMs, options.wait)
+    return undefined
+  }
+  if (selected.word) {
+    parkWord(selected.word, sleepSeq, waitMs, options.wait)
+    return undefined
+  }
+  options.sleep?.(waitMs)
+  return undefined
+}
+
+/**
+ * Shared Dekker-verified wait loop for `poll_oneoff`, `runtime_proc.poll`, blocking
+ * `eventfd`/`timerfd`/`signalfd` I/O, and `epoll_pwait`.
+ */
+export function runUnifiedWaitLoop<T>(options: UnifiedWaitLoopOptions<T>): WaitLoopOutcome<T> {
+  const readNowNs = options.nowMonoNs ?? (() => nowNs(CLOCK_MONOTONIC))
+  try {
+    for (;;) {
+      if (runBoundaryChecks(options)) return { status: WaitLoopStatus.INTERRUPTED }
+      const selected = options.selectWord()
+      let outcome: WaitLoopOutcome<T> | undefined
+      if (selected.kind === WaitWordKind.DIRECTORY) {
+        outcome = runDirectoryPass(options, selected, readNowNs)
+      } else if (selected.kind === WaitWordKind.PARK) {
+        outcome = runParkPass(options, selected, readNowNs)
+      } else {
+        outcome = runLegacyPass(options, selected, readNowNs)
+      }
+      if (outcome !== undefined) return outcome
+    }
+  } finally {
+    options.cleanup?.()
+  }
+}

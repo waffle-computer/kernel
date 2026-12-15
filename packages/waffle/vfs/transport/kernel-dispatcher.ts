@@ -8,10 +8,7 @@ import type { VfsEngine } from "../engine.js"
 
 import {
   type CanonicalOfd,
-  FD_RIGHT_LOCK,
   FD_RIGHT_READ,
-  FD_RIGHT_SEEK,
-  FD_RIGHT_SYNC,
   FD_RIGHT_WRITE,
   FsContextTable,
   type EnterForkChildResult,
@@ -20,7 +17,6 @@ import {
 } from "../kernel/index.js"
 import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-table.js"
 import { FrameDelivery, type VfsOpenFile } from "../ofd.js"
-import { LockStyle } from "../locks.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
 import {
   ScratchByteBudget,
@@ -44,15 +40,26 @@ import { encodeSlotDescription } from "./slot-description.js"
 import { dispatchPhase3Op } from "./kernel-ops-p3.js"
 import { dispatchWasiOp } from "./kernel-ops-wasi.js"
 import { WasiExtRegistry, dispatchWasiExtOp } from "./kernel-ops-wasi-ext.js"
+import { dispatchEventOp, type EventOpsHost } from "./kernel-ops-events.js"
+import {
+  handleFlockOp,
+  handleFtruncateOp,
+  handleSeekOp,
+  handleSyncOp,
+  type FdOpsHost,
+} from "./kernel-ops-fd.js"
+import { VfsEventNotifyManager } from "./event-notify.js"
+import type { SignalfdOwnerBridge } from "../kernel/signalfd.js"
+import type { TimerfdClockHooks } from "../kernel/timerfd.js"
 import {
   AuthorityOpcode,
   CloseFlag,
   DoorbellState,
   ERRNO_NONE,
   ERRNO_OWNER_LOST,
+  EVENT_NOTIFY_SLOT_UNASSIGNED,
   FRAME_LEN_NONE,
   FrameEof,
-  FtruncateFlagBit,
   LANE_PAYLOAD_BYTES,
   LaneCancel,
   LaneState,
@@ -120,6 +127,12 @@ export interface KernelDispatcherOptions {
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   /** Host bridge for acquiring and detaching guest shared `WebAssembly.Memory` for `MAP_SHARED`. */
   readonly sharedMappingHost?: SharedMappingHost
+  /** Fixed 128-byte (32 * 4B) event-notify SAB allocated via `RuntimeReservations.buffer("control")`. */
+  readonly eventNotify?: SharedArrayBuffer
+  /** Optional injected clock/timer hooks for `timerfd` tests. */
+  readonly timerfdClock?: TimerfdClockHooks
+  /** Bridge committing `signalfd` mask updates and deletions in `ProcessOwner`. */
+  readonly signalfdBridge?: SignalfdOwnerBridge
 }
 
 export interface AttachLaneOptions {
@@ -181,6 +194,9 @@ export class VfsKernelDispatcher {
   private readonly doorbellWait: LaneWordWait
   private readonly onWatchWake: ((laneId: number) => void) | undefined
   private readonly relayEndpoints: (() => Promise<EndpointRelayServer>) | undefined
+  private readonly eventWaits: VfsEventNotifyManager
+  private readonly eventOpsHost: EventOpsHost
+  private readonly fdOpsHost: FdOpsHost
   private closed = false
   private terminated: Promise<void> | undefined
   private admissionSealed = false
@@ -193,6 +209,11 @@ export class VfsKernelDispatcher {
     this.pinRegistry = options.pinRegistry
     this.onWatchWake = options.onWatchWake
     this.relayEndpoints = options.relayEndpoints
+    this.eventWaits = new VfsEventNotifyManager(
+      options.eventNotify,
+      (laneId) => this.attached.get(laneId),
+      this.onWatchWake,
+    )
     this.doorbellWait =
       options.doorbellWait ??
       nativeLaneWordWait(
@@ -203,6 +224,22 @@ export class VfsKernelDispatcher {
     this.processTable =
       options.processTable ??
       new FsContextTable(engine, this.pinRegistry ? { pinRegistry: this.pinRegistry } : undefined)
+    this.eventOpsHost = {
+      processTable: this.processTable,
+      timerfdClock: options.timerfdClock,
+      signalfdBridge: options.signalfdBridge,
+      finishOk: (laneState, res, frameLen) => this.finishOk(laneState, res, frameLen ?? 0),
+      enrollWait: (laneState, ofd, tokenId, waiters) =>
+        this.eventWaits.enrollWait(laneState, ofd, tokenId, waiters),
+      unwatchWait: (laneState, tokenId) => this.eventWaits.unwatchWait(laneState, tokenId),
+    }
+    this.fdOpsHost = {
+      engine: this.engine,
+      requireFds: (contextKey) => this.requireFds(contextKey),
+      requireFdEntry: (laneState, fd, rights) => this.requireFdEntry(laneState, fd, rights),
+      requireVfsEntry: (laneState, fd, rights) => this.requireVfsEntry(laneState, fd, rights),
+      finishOk: (laneState, res, frameLen) => this.finishOk(laneState, res, frameLen),
+    }
     this.useWaitAsyncDoorbell =
       Boolean(options.useWaitAsyncDoorbell) && atomicsWaitAsync !== undefined
     this.maxFusedReadBytes = Math.max(
@@ -374,6 +411,8 @@ export class VfsKernelDispatcher {
   private activateLane(state: AttachedLaneState, resetLane: boolean): void {
     const ctrl = state.view.ctrl
     if (resetLane) resetLaneControlForAttach(ctrl)
+    const eventSlot =
+      state.authority === undefined ? this.eventWaits.allocateSlot() : EVENT_NOTIFY_SLOT_UNASSIGNED
     let unsubPin: (() => void) | undefined
     if (state.authority === undefined && this.pinRegistry) {
       unsubPin = this.pinRegistry.register(state.view.laneId, ctrl, WORD_PIN_DESC_ID)
@@ -382,8 +421,10 @@ export class VfsKernelDispatcher {
       state.unsubCancel = registerLaneCancellation(this.processTable, state, state.activeContextKey)
     } catch (err) {
       unsubPin?.()
+      this.eventWaits.returnSlot(eventSlot)
       throw err
     }
+    state.eventNotifySlot = eventSlot
     state.unsubPin = unsubPin
     this.attached.set(state.view.laneId, state)
     if (state.port) {
@@ -531,6 +572,22 @@ export class VfsKernelDispatcher {
     )
   }
 
+  get eventNotify(): SharedArrayBuffer {
+    return this.eventWaits.sab
+  }
+
+  /** Bind the page-allocated fixed 128-byte event-notify SAB before any guest lane attaches. */
+  setEventNotify(sab: SharedArrayBuffer): void {
+    this.eventWaits.setSab(sab)
+  }
+
+  /** Return the bounded `eventNotify` slot (`0..31`) assigned to an active guest lane, if any. */
+  eventNotifySlotOf(laneId: number): number | undefined {
+    const slot = this.attached.get(laneId)?.eventNotifySlot
+    if (slot === undefined || slot === EVENT_NOTIFY_SLOT_UNASSIGNED) return undefined
+    return slot
+  }
+
   private handleWatchNotify(ctrl: Int32Array): void {
     let matched: AttachedLaneState | undefined
     for (const candidate of this.attached.values()) {
@@ -539,6 +596,7 @@ export class VfsKernelDispatcher {
         break
       }
     }
+    if (matched) this.eventWaits.bumpSlot(matched.eventNotifySlot)
     if (matched?.park) {
       Atomics.add(matched.park, 0, 1)
       Atomics.notify(matched.park, 0)
@@ -708,6 +766,7 @@ export class VfsKernelDispatcher {
     }
     state.detached = true
     state.sentPipeMaps.clear()
+    this.eventWaits.retireLane(state, wakeGuest)
     if (!state.active) state.descriptors.release()
     state.stages?.close()
     if (this.attached.get(state.view.laneId) === state) this.attached.delete(state.view.laneId)
@@ -974,13 +1033,13 @@ export class VfsKernelDispatcher {
       case VfsOpcode.APPEND_FD:
         return this.handleWrite(state, req, signal, this.requireIoEntry(state, req, FD_RIGHT_WRITE))
       case VfsOpcode.SEEK:
-        return this.handleSeek(state, req)
+        return handleSeekOp(this.fdOpsHost, state, req)
       case VfsOpcode.FTRUNCATE:
-        return this.handleFtruncate(state, req)
+        return handleFtruncateOp(this.fdOpsHost, state, req)
       case VfsOpcode.SYNC:
-        return this.handleSync(state, req)
+        return handleSyncOp(this.fdOpsHost, state, req)
       case VfsOpcode.FLOCK:
-        return this.handleFlock(state, req, signal)
+        return handleFlockOp(this.fdOpsHost, state, req, signal)
       case VfsOpcode.READ_FILE_FUSED:
         return this.handleReadFileFused(state, req, signal)
       case VfsOpcode.ENDPOINT_IO: {
@@ -1006,6 +1065,7 @@ export class VfsKernelDispatcher {
           this.sharedMappings,
         )
         const handled =
+          (await dispatchEventOp(this.eventOpsHost, state, req)) ||
           (await dispatchPhase2Op(host, state.activeContextKey, req, signal)) ||
           (await dispatchPhase3Op(host, state.activeContextKey, req, signal)) ||
           (await dispatchWasiOp(host, state.activeContextKey, req)) ||
@@ -1286,90 +1346,6 @@ export class VfsKernelDispatcher {
       true,
     )
     this.finishOk(state, BigInt(written), 8)
-  }
-
-  private async handleSeek(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const entry = this.requireFdEntry(state, Number(req.arg0), FD_RIGHT_SEEK)
-    const whence = (["start", "current", "end"] as const)[req.flags]
-    if (!whence) throw new VfsErrnoError(Errno.EINVAL, "Invalid seek whence")
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
-      throw new VfsErrnoError(Errno.EINVAL, "Descriptor does not support seek")
-    }
-    const ofd = entry.ofd
-    const file = entry.ofd.resource.file
-    ofd.pinIo()
-    try {
-      this.finishOk(state, await file.seek(req.arg1, whence), 0)
-    } finally {
-      await ofd.unpinIo()
-    }
-  }
-
-  private async handleFtruncate(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const entry = this.requireFdEntry(state, Number(req.arg0), FD_RIGHT_WRITE)
-    if ((req.flags & ~FtruncateFlagBit.GROW_ONLY) !== 0) {
-      throw new VfsErrnoError(Errno.EINVAL, "Invalid ftruncate flags")
-    }
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
-      throw new VfsErrnoError(Errno.EINVAL, "Descriptor does not support ftruncate")
-    }
-    const ofd = entry.ofd
-    const file = entry.ofd.resource.file
-    const growOnly = (req.flags & FtruncateFlagBit.GROW_ONLY) !== 0
-    ofd.pinIo()
-    try {
-      await file.truncate(req.arg1, growOnly ? { growOnly: true } : undefined)
-      this.finishOk(state, 0n, 0)
-    } finally {
-      await ofd.unpinIo()
-    }
-  }
-
-  private async handleSync(state: AttachedLaneState, req: RequestSnapshot): Promise<void> {
-    const fd = Number(req.arg0)
-    if (fd >= 0) {
-      const { ofd, file } = this.requireVfsEntry(state, fd, FD_RIGHT_SYNC)
-      ofd.pinIo()
-      try {
-        await file.sync()
-      } finally {
-        await ofd.unpinIo()
-      }
-    } else {
-      await this.engine.syncAll()
-    }
-    this.finishOk(state, 0n, 0)
-  }
-
-  private async handleFlock(
-    state: AttachedLaneState,
-    req: RequestSnapshot,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const fds = this.requireFds(state.activeContextKey)
-    const entry = fds.require(Number(req.arg0), FD_RIGHT_LOCK, state.descriptors)
-    if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
-      throw new VfsErrnoError(Errno.EINVAL, "flock requires a VFS file descriptor")
-    }
-    const type = (["unlock", "shared", "exclusive"] as const)[Number(req.arg1)]
-    if (!type) throw new VfsErrnoError(Errno.EINVAL, "Invalid flock mode")
-    entry.ofd.pinIo()
-    try {
-      await entry.ofd.resource.file.lock(
-        {
-          style: LockStyle.FLOCK,
-          type,
-          wait: (req.flags & 1) === 0,
-          signal,
-        },
-        // A flock belongs to its open file description; its waiter belongs to the context's
-        // lock owner, so that owner's exit cancels it and no other task's does.
-        { pid: fds.lockOwnerPid, fdId: entry.slotId },
-      )
-      this.finishOk(state, 0n, 0)
-    } finally {
-      await entry.ofd.unpinIo()
-    }
   }
 
   /**

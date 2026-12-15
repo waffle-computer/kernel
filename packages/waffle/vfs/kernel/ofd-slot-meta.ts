@@ -39,7 +39,10 @@ function accessMaskForVfs(access: VfsOpenFile["access"]): number {
   return SLOT_ACCESS_ALL
 }
 
-export function slotMetaForResource(resource: CanonicalOfdResource): {
+export function slotMetaForResource(
+  resource: CanonicalOfdResource,
+  slotDescId = 0,
+): {
   readonly kind: SlotKindValue
   readonly endpointId: number
   readonly append: boolean
@@ -94,6 +97,33 @@ export function slotMetaForResource(resource: CanonicalOfdResource): {
         // A host stream's callbacks live in the realm that made it, and a synthetic file's shared
         // cursor in the realm that opened it: another lane reaches them only some other way.
         relay: resource.deviceKind === DeviceEndpoint.HOST_STREAM || resource.cursor !== undefined,
+      }
+    case OfdResourceKind.EVENTFD:
+      return {
+        kind: SlotKind.EVENTFD,
+        endpointId: slotDescId,
+        append: false,
+        datagram: false,
+        accessMask: SLOT_ACCESS_ALL & ~SlotAccess.SEEK,
+        relay: false,
+      }
+    case OfdResourceKind.TIMERFD:
+      return {
+        kind: SlotKind.TIMERFD,
+        endpointId: slotDescId,
+        append: false,
+        datagram: false,
+        accessMask: SLOT_ACCESS_ALL & ~SlotAccess.SEEK,
+        relay: false,
+      }
+    case OfdResourceKind.SIGNALFD:
+      return {
+        kind: SlotKind.SIGNALFD,
+        endpointId: slotDescId,
+        append: false,
+        datagram: false,
+        accessMask: SLOT_ACCESS_ALL & ~SlotAccess.SEEK,
+        relay: false,
       }
   }
 }

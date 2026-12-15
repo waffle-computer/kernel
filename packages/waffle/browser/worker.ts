@@ -1295,7 +1295,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           ttyRelay,
           { createFilesystemDescriptorCodec },
           { WorkerPipeHost },
-          { ProcessABI, ProcessSignalExit, SecondaryTask },
+          { ProcessABI, ProcessSignalExit, SecondaryTask, installEventFdMaterializers },
           { createRuntimeTerminalCodec, installRuntimeTerminals },
         ] = hostModules!
         if (threaded) installRuntimeTerminals(wasi.descriptors, hostOutput, checkIoActive)
@@ -1339,6 +1339,26 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         runtimeProcess = acquire(() => new runtime!.WorkerProcessClient(clientOptions))
         // Main and sibling images reach each other's PTYs through their own owner request lane.
         ttyRelay?.installRelayedTerminals(descriptors, ttyTransport)
+        // Materialize inherited eventfd/timerfd/signalfd slots even when the program imports no constructors.
+        installEventFdMaterializers(descriptors, () =>
+          process
+            ? process.eventStreamHost()
+            : {
+                fs,
+                descriptors,
+                claimSignalfd: (ofdId, maxRecords) =>
+                  runtimeProcess!.claimSignalfd(ofdId, maxRecords),
+                signalView: signalView!,
+                signalClaim,
+                wake: runtimeProcess!.wake,
+                park: threadPark,
+                checkFatal,
+                isJobStopped,
+                parkIfStopped: parkWhileJobStopped,
+                checkActive,
+                inChildMode: () => false,
+              },
+        )
         // Record original default-terminal destinations before the hook moves/closes any fd.
         startStep(memorySampler, "installing-bindings")
         executor.beforeBindings?.(bindingsContext)

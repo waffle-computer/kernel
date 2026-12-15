@@ -1,0 +1,686 @@
+import {
+  EAGAIN,
+  EBADF,
+  EFAULT,
+  EINTR,
+  EIO,
+  EINVAL,
+  EMFILE,
+  ENOSYS,
+  ENOTCAPABLE,
+} from "../../core/control/errno.js"
+import { markSlotRelayedEndpoint } from "../../core/descriptor-adopt.js"
+import {
+  OpenDescription,
+  type DescriptorTable,
+  type Readiness,
+  type Stream,
+} from "../../core/descriptors.js"
+import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
+import type { EventFdFileSystem, FileHandle, FileSystem } from "../../core/filesystem.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { RIGHT_FD_FDSTAT_SET_FLAGS, RIGHT_FD_READ } from "../../core/rights.js"
+import { SlotKind } from "../../core/slot-kind.js"
+import { monotonicOriginNs } from "../../core/wasi/constants.js"
+import {
+  EVENT_FD_WASI_RIGHTS,
+  EVENTFD_VALUE_BYTES,
+  EventfdFlag,
+  SignalfdFlag,
+  SignalfdSiginfoLayout,
+  TIMERFD_VALUE_BYTES,
+  TimerfdCreateFlag,
+} from "../../core/wasi/event-fd-constants.js"
+import { PollEvent } from "../../core/wasi/poll-event.js"
+import {
+  WaitLoopStatus,
+  WaitProbeKind,
+  WaitWordKind,
+  runUnifiedWaitLoop,
+  type SelectedWaitWord,
+} from "../../core/wasi/wait-loop.js"
+import { type ControlCells } from "../control.js"
+import {
+  DataViewConstructor,
+  RangeErrorConstructor,
+  Uint8ArrayConstructor,
+  dataViewGetBigInt64,
+  dataViewGetBigUint64,
+  dataViewGetInt32,
+  dataViewSetBigInt64,
+  dataViewSetBigUint64,
+  dataViewSetInt32,
+  isInstance,
+  typedArrayByteLength,
+} from "../intrinsics.ts"
+import { claimSignalfdLocal } from "../signalfd.js"
+import {
+  SignalClaim,
+  claimedSignalPending,
+  waitablePendingSignalBits,
+  type SignalView,
+} from "../signals.js"
+
+const EVENTFD_UINT64_MAX = 0xffff_ffff_ffff_ffffn
+const ITIMERSPEC_BYTES = 32
+const SIGSET_BYTES = 8
+
+const EventStreamKind = {
+  EVENTFD: "eventfd",
+  TIMERFD: "timerfd",
+  SIGNALFD: "signalfd",
+} as const
+type EventStreamKind = (typeof EventStreamKind)[keyof typeof EventStreamKind]
+
+const EVENT_STREAM_TAG = Symbol("waffle.eventStreamKind")
+
+interface TaggedEventStream extends Stream {
+  readonly [EVENT_STREAM_TAG]: EventStreamKind
+  readonly kernelHandle: FileHandle
+}
+
+export interface EventStreamHost {
+  readonly fs: FileSystem
+  readonly descriptors: DescriptorTable
+  readonly claimSignalfd?: (ofdId: bigint, maxRecords: number) => Uint8Array
+  readonly signalView: SignalView
+  readonly signalClaim: SignalClaim
+  readonly wake?: Int32Array
+  readonly park?: Int32Array
+  readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
+  readonly checkFatal?: () => void
+  readonly isJobStopped?: () => boolean
+  readonly parkIfStopped?: () => void
+  readonly checkActive?: () => void
+  readonly inChildMode: () => boolean
+  readonly monotonicOriginNs?: () => bigint
+}
+
+export interface EventAbiHost extends EventStreamHost {
+  readonly view: (ptr: number, length: number) => DataView
+}
+
+function isSharedSingleInt32(word: Int32Array | undefined): word is Int32Array {
+  return word !== undefined && word.length >= 1 && word.buffer instanceof SharedArrayBuffer
+}
+
+function totalChunkBytes(chunks: readonly Uint8Array[]): number {
+  let total = 0
+  for (let i = 0; i < chunks.length; i++) total += typedArrayByteLength(chunks[i]!)
+  return total
+}
+
+function transferChunkBytes(
+  chunks: readonly Uint8Array[],
+  buffer: Uint8Array,
+  intoChunks: boolean,
+): number {
+  let offset = 0
+  const limit = typedArrayByteLength(buffer)
+  for (let i = 0; i < chunks.length && offset < limit; i++) {
+    const chunk = chunks[i]!
+    const take = Math.min(typedArrayByteLength(chunk), limit - offset)
+    if (take <= 0) continue
+    if (intoChunks) chunk.set(buffer.subarray(offset, offset + take), 0)
+    else buffer.set(chunk.subarray(0, take), offset)
+    offset += take
+  }
+  return offset
+}
+
+function scatterBytes(chunks: readonly Uint8Array[], source: Uint8Array): number {
+  return transferChunkBytes(chunks, source, true)
+}
+
+function writeU64ToChunks(chunks: readonly Uint8Array[], value: bigint): number {
+  const scratch = new Uint8ArrayConstructor(EVENTFD_VALUE_BYTES)
+  dataViewSetBigUint64(new DataViewConstructor(scratch.buffer), 0, value, true)
+  return scatterBytes(chunks, scratch)
+}
+
+function readU64FromChunks(chunks: readonly Uint8Array[]): bigint {
+  const scratch = new Uint8ArrayConstructor(EVENTFD_VALUE_BYTES)
+  transferChunkBytes(chunks, scratch, false)
+  return dataViewGetBigUint64(new DataViewConstructor(scratch.buffer), 0, true)
+}
+
+function isHandleNonBlock(fs: FileSystem, handle: FileHandle): boolean {
+  const flags = fs.getFileFlags?.(handle) ?? 0
+  return (flags & FDFLAG_NONBLOCK) !== 0
+}
+
+function readinessErrorFromMask(mask: number): number | undefined {
+  if ((mask & PollEvent.POLLNVAL) !== 0) return EBADF
+  if ((mask & PollEvent.POLLERR) !== 0) return EIO
+  return undefined
+}
+
+function readinessFromMask(mask: number): Readiness {
+  const err = readinessErrorFromMask(mask)
+  return {
+    readable: (mask & PollEvent.POLLIN) !== 0,
+    writable: (mask & PollEvent.POLLOUT) !== 0,
+    hangup: (mask & PollEvent.POLLHUP) !== 0,
+    ...(err !== undefined ? { error: err } : {}),
+    poll: mask,
+  }
+}
+
+function selectEventWaitWord(host: EventStreamHost): SelectedWaitWord {
+  if (isSharedSingleInt32(host.park)) {
+    return { kind: WaitWordKind.PARK, word: host.park }
+  }
+  if (isSharedSingleInt32(host.wake)) {
+    return { kind: WaitWordKind.DIRECTORY, word: host.wake }
+  }
+  return {
+    kind: WaitWordKind.LEGACY,
+    word: host.signalView.physicalInterrupt,
+    mixedSources: true,
+  }
+}
+
+function runEventBlockingWait<T>(
+  host: EventStreamHost,
+  events: EventFdFileSystem,
+  attempt: (watchToken: number) => T | null,
+  hasParkLocalPending?: () => boolean,
+): { readonly interrupted: true } | { readonly interrupted: false; readonly value: T } {
+  const watchToken = events.nextWaitToken()
+  let enrolled = false
+  let disarmWatchKick: (() => void) | undefined
+  const outcome = runUnifiedWaitLoop<T>({
+    selectWord: () => selectEventWaitWord(host),
+    armWatchKick: () => {
+      disarmWatchKick = events.armWatchKick()
+    },
+    eventNotifyWord: () => events.eventNotifyWord(),
+    hasParkLocalPending,
+    checkFatal: host.checkFatal ?? host.checkActive,
+    isJobStopped: host.isJobStopped,
+    parkIfStopped: host.parkIfStopped,
+    isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
+    probe: () => {
+      const value = attempt(watchToken)
+      if (value !== null) return { kind: WaitProbeKind.READY, value }
+      enrolled = true
+      return { kind: WaitProbeKind.PENDING, waitMs: Infinity, hasUnregisteredAdapter: false }
+    },
+    wait: host.wait ? (word, expected, ms) => host.wait!(ms, word, expected) : undefined,
+    cleanup: () => {
+      disarmWatchKick?.()
+      disarmWatchKick = undefined
+      if (enrolled) events.eventFdUnwatch(watchToken)
+    },
+  })
+  if (outcome.status === WaitLoopStatus.INTERRUPTED) return { interrupted: true }
+  if (outcome.status === WaitLoopStatus.READY) {
+    return { interrupted: false, value: outcome.value }
+  }
+  return { interrupted: true }
+}
+
+function makePollRegisterWake(
+  events: EventFdFileSystem,
+  getToken: () => number,
+  setToken: (token: number) => void,
+): () => () => void {
+  return () => {
+    const prev = getToken()
+    const token = events.nextWaitToken()
+    setToken(token)
+    return () => {
+      if (getToken() === token) setToken(prev)
+      events.eventFdUnwatch(token)
+    }
+  }
+}
+
+function pollEventStreamReadiness(
+  getHost: () => EventStreamHost,
+  kernelHandle: FileHandle,
+  getToken: () => number,
+): Readiness {
+  const events = getHost().fs.events
+  if (!events) return { readable: false, writable: false, hangup: false, error: ENOSYS }
+  const polled = events.eventFdPoll(kernelHandle, getToken())
+  if (polled.errno !== 0) {
+    return { readable: false, writable: false, hangup: false, error: polled.errno }
+  }
+  return readinessFromMask(polled.events)
+}
+
+function registerEventStreamWake(
+  getHost: () => EventStreamHost,
+  getToken: () => number,
+  setToken: (token: number) => void,
+): (() => void) | undefined {
+  const events = getHost().fs.events
+  if (!events) return undefined
+  return makePollRegisterWake(events, getToken, setToken)()
+}
+
+function createEventfdStream(
+  getHost: () => EventStreamHost,
+  kernelHandle: FileHandle,
+): TaggedEventStream {
+  let activePollToken = 0
+
+  const tryRead = (chunks: readonly Uint8Array[]): number => {
+    if (totalChunkBytes(chunks) < EVENTFD_VALUE_BYTES) return -EINVAL
+    const events = getHost().fs.events
+    if (!events) return -ENOSYS
+    const res = events.eventfdRead(kernelHandle, 0)
+    if (res.errno !== 0) return -res.errno
+    return writeU64ToChunks(chunks, res.value)
+  }
+
+  const tryWrite = (chunks: readonly Uint8Array[]): number => {
+    if (totalChunkBytes(chunks) !== EVENTFD_VALUE_BYTES) return -EINVAL
+    const value = readU64FromChunks(chunks)
+    if (value === EVENTFD_UINT64_MAX) return -EINVAL
+    const events = getHost().fs.events
+    if (!events) return -ENOSYS
+    const errno = events.eventfdWrite(kernelHandle, value, 0)
+    return errno === 0 ? EVENTFD_VALUE_BYTES : -errno
+  }
+
+  return markSlotRelayedEndpoint({
+    [EVENT_STREAM_TAG]: EventStreamKind.EVENTFD,
+    kind: NodeKinds.DEVICE,
+    kernelHandle,
+    withHandle: (nextHandle) => createEventfdStream(getHost, nextHandle),
+    tryRead,
+    tryWrite,
+    read(chunks) {
+      if (totalChunkBytes(chunks) < EVENTFD_VALUE_BYTES) return -EINVAL
+      const host = getHost()
+      const events = host.fs.events
+      if (!events) return -ENOSYS
+      if (isHandleNonBlock(host.fs, kernelHandle)) return tryRead(chunks)
+      const waited = runEventBlockingWait(host, events, (watchToken) => {
+        const res = events.eventfdRead(kernelHandle, watchToken)
+        if (res.errno === EAGAIN) return null
+        return res
+      })
+      if (waited.interrupted) return -EINTR
+      if (waited.value.errno !== 0) return -waited.value.errno
+      return writeU64ToChunks(chunks, waited.value.value)
+    },
+    write(chunks) {
+      if (totalChunkBytes(chunks) !== EVENTFD_VALUE_BYTES) return -EINVAL
+      const value = readU64FromChunks(chunks)
+      if (value === EVENTFD_UINT64_MAX) return -EINVAL
+      const host = getHost()
+      const events = host.fs.events
+      if (!events) return -ENOSYS
+      if (isHandleNonBlock(host.fs, kernelHandle)) return tryWrite(chunks)
+      const waited = runEventBlockingWait(host, events, (watchToken) => {
+        const errno = events.eventfdWrite(kernelHandle, value, watchToken)
+        return errno === EAGAIN ? null : errno
+      })
+      if (waited.interrupted) return -EINTR
+      return waited.value === 0 ? EVENTFD_VALUE_BYTES : -waited.value
+    },
+    readiness: () => pollEventStreamReadiness(getHost, kernelHandle, () => activePollToken),
+    registerWake: () =>
+      registerEventStreamWake(
+        getHost,
+        () => activePollToken,
+        (token) => {
+          activePollToken = token
+        },
+      ),
+  })
+}
+
+function createTimerfdStream(
+  getHost: () => EventStreamHost,
+  kernelHandle: FileHandle,
+): TaggedEventStream {
+  let activePollToken = 0
+
+  const tryRead = (chunks: readonly Uint8Array[]): number => {
+    if (totalChunkBytes(chunks) < TIMERFD_VALUE_BYTES) return -EINVAL
+    const events = getHost().fs.events
+    if (!events) return -ENOSYS
+    const res = events.timerfdRead(kernelHandle, 0)
+    if (res.errno !== 0) return -res.errno
+    return writeU64ToChunks(chunks, res.value)
+  }
+
+  return markSlotRelayedEndpoint({
+    [EVENT_STREAM_TAG]: EventStreamKind.TIMERFD,
+    kind: NodeKinds.DEVICE,
+    kernelHandle,
+    withHandle: (nextHandle) => createTimerfdStream(getHost, nextHandle),
+    tryRead,
+    tryWrite: () => -EINVAL,
+    read(chunks) {
+      if (totalChunkBytes(chunks) < TIMERFD_VALUE_BYTES) return -EINVAL
+      const host = getHost()
+      const events = host.fs.events
+      if (!events) return -ENOSYS
+      if (isHandleNonBlock(host.fs, kernelHandle)) return tryRead(chunks)
+      const waited = runEventBlockingWait(host, events, (watchToken) => {
+        const res = events.timerfdRead(kernelHandle, watchToken)
+        if (res.errno === EAGAIN) return null
+        return res
+      })
+      if (waited.interrupted) return -EINTR
+      if (waited.value.errno !== 0) return -waited.value.errno
+      return writeU64ToChunks(chunks, waited.value.value)
+    },
+    write: () => -EINVAL,
+    readiness: () => pollEventStreamReadiness(getHost, kernelHandle, () => activePollToken),
+    registerWake: () =>
+      registerEventStreamWake(
+        getHost,
+        () => activePollToken,
+        (token) => {
+          activePollToken = token
+        },
+      ),
+  })
+}
+
+function claimSignalfdBytes(
+  host: EventStreamHost,
+  ofdId: bigint,
+  mask: bigint,
+  maxRecords: number,
+): Uint8Array {
+  if (host.signalClaim !== SignalClaim.MAIN || maxRecords <= 0) {
+    return new Uint8ArrayConstructor(0)
+  }
+  if (!host.inChildMode() && host.claimSignalfd) {
+    return host.claimSignalfd(ofdId, maxRecords)
+  }
+  return claimSignalfdLocal(host.signalView.signals, mask, maxRecords)
+}
+
+function createSignalfdStream(
+  getHost: () => EventStreamHost,
+  kernelHandle: FileHandle,
+): TaggedEventStream {
+  let activePollToken = 0
+  let lastMask = 0n
+
+  const claimOnce = (
+    host: EventStreamHost,
+    events: EventFdFileSystem,
+    maxRecords: number,
+    watchToken: number,
+  ): { readonly errno: number; readonly bytes?: Uint8Array } => {
+    const info = events.signalfdInfo(kernelHandle, watchToken)
+    if (info.errno !== 0) return { errno: info.errno }
+    lastMask = info.mask
+    const bytes = claimSignalfdBytes(host, info.ofdId, info.mask, maxRecords)
+    if (typedArrayByteLength(bytes) === 0) return { errno: EAGAIN }
+    return { errno: 0, bytes }
+  }
+
+  const hasLocalPending = (): boolean => {
+    const host = getHost()
+    if (host.signalClaim !== SignalClaim.MAIN) return false
+    if (lastMask === 0n) return false
+    return (waitablePendingSignalBits(host.signalView.signals.signalState) & lastMask) !== 0n
+  }
+
+  const tryRead = (chunks: readonly Uint8Array[]): number => {
+    const maxRecords = Math.floor(totalChunkBytes(chunks) / SignalfdSiginfoLayout.BYTES)
+    if (maxRecords < 1) return -EINVAL
+    const host = getHost()
+    const events = host.fs.events
+    if (!events) return -ENOSYS
+    const res = claimOnce(host, events, maxRecords, 0)
+    if (res.errno !== 0) return -res.errno
+    return scatterBytes(chunks, res.bytes!)
+  }
+
+  return markSlotRelayedEndpoint({
+    [EVENT_STREAM_TAG]: EventStreamKind.SIGNALFD,
+    kind: NodeKinds.DEVICE,
+    kernelHandle,
+    withHandle: (nextHandle) => createSignalfdStream(getHost, nextHandle),
+    tryRead,
+    tryWrite: () => -EINVAL,
+    hasLocalPending,
+    read(chunks) {
+      const maxRecords = Math.floor(totalChunkBytes(chunks) / SignalfdSiginfoLayout.BYTES)
+      if (maxRecords < 1) return -EINVAL
+      const host = getHost()
+      const events = host.fs.events
+      if (!events) return -ENOSYS
+      if (isHandleNonBlock(host.fs, kernelHandle)) return tryRead(chunks)
+      const waited = runEventBlockingWait(
+        host,
+        events,
+        (watchToken) => {
+          const res = claimOnce(host, events, maxRecords, watchToken)
+          return res.errno === EAGAIN ? null : res
+        },
+        hasLocalPending,
+      )
+      if (waited.interrupted) return -EINTR
+      if (waited.value.errno !== 0) return -waited.value.errno
+      return scatterBytes(chunks, waited.value.bytes!)
+    },
+    write: () => -EINVAL,
+    readiness() {
+      const host = getHost()
+      const events = host.fs.events
+      if (!events) return { readable: false, writable: false, hangup: false, error: ENOSYS }
+      const polled = events.eventFdPoll(kernelHandle, activePollToken)
+      if (polled.errno !== 0) {
+        return { readable: false, writable: false, hangup: false, error: polled.errno }
+      }
+      lastMask = polled.mask ?? 0n
+      const readable =
+        host.signalClaim === SignalClaim.MAIN &&
+        lastMask !== 0n &&
+        (waitablePendingSignalBits(host.signalView.signals.signalState) & lastMask) !== 0n
+      return {
+        readable,
+        writable: false,
+        hangup: false,
+        poll: readable ? PollEvent.POLLIN : 0,
+      }
+    },
+    registerWake() {
+      const events = getHost().fs.events
+      if (!events) return undefined
+      return makePollRegisterWake(
+        events,
+        () => activePollToken,
+        (token) => {
+          activePollToken = token
+        },
+      )()
+    },
+  })
+}
+
+function isTaggedEventStream(
+  resource: unknown,
+  expectedKind: EventStreamKind,
+): resource is TaggedEventStream {
+  return (
+    resource !== null &&
+    typeof resource === "object" &&
+    (resource as Partial<TaggedEventStream>)[EVENT_STREAM_TAG] === expectedKind
+  )
+}
+
+function installCreatedEventStream(
+  host: EventStreamHost,
+  handle: FileHandle,
+  stream: TaggedEventStream,
+  cloexec: boolean,
+): number {
+  const desc = new OpenDescription(stream, () => {
+    host.fs.release(handle)
+  })
+  try {
+    return host.descriptors.add(desc, {
+      rightsBase: EVENT_FD_WASI_RIGHTS,
+      rightsInheriting: 0n,
+      cloexec,
+    })
+  } catch (error) {
+    host.fs.release(handle)
+    return isInstance(error, RangeErrorConstructor) ? -EMFILE : -EBADF
+  }
+}
+
+/** Register materializers for `SlotKind.{EVENTFD, TIMERFD, SIGNALFD}` on `descriptors`. */
+export function installEventFdMaterializers(
+  descriptors: DescriptorTable,
+  getHost: () => EventStreamHost,
+): void {
+  descriptors.setSlotMaterializer(SlotKind.EVENTFD, (slot) =>
+    createEventfdStream(getHost, slot.binding.handle),
+  )
+  descriptors.setSlotMaterializer(SlotKind.TIMERFD, (slot) =>
+    createTimerfdStream(getHost, slot.binding.handle),
+  )
+  descriptors.setSlotMaterializer(SlotKind.SIGNALFD, (slot) =>
+    createSignalfdStream(getHost, slot.binding.handle),
+  )
+}
+
+export function runEventfd(getHost: () => EventAbiHost, initval: number, flags: number): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+  const created = events.eventfdCreate(initval >>> 0, flags | 0)
+  if (typeof created === "number") return -created
+  return installCreatedEventStream(
+    host,
+    created.handle,
+    createEventfdStream(getHost, created.handle),
+    (flags & EventfdFlag.CLOEXEC) !== 0,
+  )
+}
+
+export function runTimerfdCreate(
+  getHost: () => EventAbiHost,
+  clockId: number,
+  flags: number,
+): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+  const created = events.timerfdCreate(clockId | 0, flags | 0)
+  if (typeof created === "number") return -created
+  return installCreatedEventStream(
+    host,
+    created.handle,
+    createTimerfdStream(getHost, created.handle),
+    (flags & TimerfdCreateFlag.CLOEXEC) !== 0,
+  )
+}
+
+export function runTimerfdSettime(
+  getHost: () => EventAbiHost,
+  fd: number,
+  flags: number,
+  newPtr: number,
+  oldPtr: number,
+): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+  if (newPtr >>> 0 === 0) return -EFAULT
+  const newView = host.view(newPtr, ITIMERSPEC_BYTES)
+  if (oldPtr >>> 0 !== 0) host.view(oldPtr, ITIMERSPEC_BYTES)
+  const entry = host.descriptors.get(fd >>> 0)
+  if (!entry) return -EBADF
+  if (!isTaggedEventStream(entry.resource, EventStreamKind.TIMERFD)) return -EINVAL
+  if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return -ENOTCAPABLE
+  const intervalSec = dataViewGetBigInt64(newView, 0, true)
+  const intervalNsec = dataViewGetInt32(newView, 8, true)
+  const valueSec = dataViewGetBigInt64(newView, 16, true)
+  const valueNsec = dataViewGetInt32(newView, 24, true)
+  const originNs = host.monotonicOriginNs ? host.monotonicOriginNs() : monotonicOriginNs()
+  const res = events.timerfdSettime(
+    entry.resource.kernelHandle,
+    flags | 0,
+    intervalSec,
+    intervalNsec,
+    valueSec,
+    valueNsec,
+    originNs,
+  )
+  if (res.errno !== 0) return -res.errno
+  if (oldPtr >>> 0 !== 0) {
+    const outView = host.view(oldPtr, ITIMERSPEC_BYTES)
+    dataViewSetBigInt64(outView, 0, res.intervalSec, true)
+    dataViewSetInt32(outView, 8, res.intervalNsec | 0, true)
+    dataViewSetInt32(outView, 12, 0, true)
+    dataViewSetBigInt64(outView, 16, res.valueSec, true)
+    dataViewSetInt32(outView, 24, res.valueNsec | 0, true)
+    dataViewSetInt32(outView, 28, 0, true)
+  }
+  return 0
+}
+
+export function runTimerfdGettime(
+  getHost: () => EventAbiHost,
+  fd: number,
+  currPtr: number,
+): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+  if (currPtr >>> 0 === 0) return -EFAULT
+  host.view(currPtr, ITIMERSPEC_BYTES)
+  const entry = host.descriptors.get(fd >>> 0)
+  if (!entry) return -EBADF
+  if (!isTaggedEventStream(entry.resource, EventStreamKind.TIMERFD)) return -EINVAL
+  if ((entry.rightsBase & RIGHT_FD_READ) === 0n) return -ENOTCAPABLE
+  const res = events.timerfdGettime(entry.resource.kernelHandle)
+  if (res.errno !== 0) return -res.errno
+  const outView = host.view(currPtr, ITIMERSPEC_BYTES)
+  dataViewSetBigInt64(outView, 0, res.intervalSec, true)
+  dataViewSetInt32(outView, 8, res.intervalNsec | 0, true)
+  dataViewSetInt32(outView, 12, 0, true)
+  dataViewSetBigInt64(outView, 16, res.valueSec, true)
+  dataViewSetInt32(outView, 24, res.valueNsec | 0, true)
+  dataViewSetInt32(outView, 28, 0, true)
+  return 0
+}
+
+export function runSignalfd(
+  getHost: () => EventAbiHost,
+  fd: number,
+  maskPtr: number,
+  flags: number,
+): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+  if (maskPtr >>> 0 === 0) return -EFAULT
+  const maskView = host.view(maskPtr, SIGSET_BYTES)
+  if ((flags & ~(SignalfdFlag.CLOEXEC | SignalfdFlag.NONBLOCK)) !== 0) return -EINVAL
+  const mask = dataViewGetBigUint64(maskView, 0, true)
+  if (fd === -1) {
+    const created = events.signalfdOpen(undefined, mask, flags | 0)
+    if (typeof created === "number") return -created
+    if (!("handle" in created)) return -EINVAL
+    return installCreatedEventStream(
+      host,
+      created.handle,
+      createSignalfdStream(getHost, created.handle),
+      (flags & SignalfdFlag.CLOEXEC) !== 0,
+    )
+  }
+  if (fd < 0) return -EBADF
+  const entry = host.descriptors.get(fd >>> 0)
+  if (!entry) return -EBADF
+  if (!isTaggedEventStream(entry.resource, EventStreamKind.SIGNALFD)) return -EINVAL
+  if ((entry.rightsBase & RIGHT_FD_FDSTAT_SET_FLAGS) === 0n) return -ENOTCAPABLE
+  const updated = events.signalfdOpen(entry.resource.kernelHandle, mask, flags | 0)
+  if (typeof updated === "number") return -updated
+  return fd >>> 0
+}

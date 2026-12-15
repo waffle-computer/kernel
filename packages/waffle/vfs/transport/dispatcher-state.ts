@@ -10,6 +10,7 @@ import {
   CallHold,
   WORD_CALL_HOLD,
   DoorbellState,
+  EVENT_NOTIFY_SLOT_UNASSIGNED,
   LANE_PAYLOAD_BYTES,
   LaneState,
   OpenFlagBit,
@@ -40,8 +41,9 @@ import {
 } from "./lane-layout.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { OpenAccess } from "../../core/open-access.js"
-import type { CanonicalOfdResource } from "../kernel/ofd.js"
+import type { CanonicalOfd, CanonicalOfdResource } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
+import type { EventWaitToken } from "../kernel/event-waits.js"
 
 const EMPTY_PAYLOAD = new Uint8Array(0)
 
@@ -60,10 +62,20 @@ export interface RequestSnapshot {
   readonly grantRequirements: readonly GrantRequirement[]
 }
 
+interface RegisteredEventWait {
+  readonly ofd: CanonicalOfd
+  readonly token: EventWaitToken
+  readonly unwatch: () => void
+}
+
 export interface AttachedLaneState {
   rootPid?: number | undefined
   /** Latest incarnation sent for each fd on this attachment only. */
   readonly sentPipeMaps: Map<number, number>
+  /** Active event-FD wait registrations owned by this lane; auto-drained on detach/exit. */
+  readonly eventWaitTokens: Map<number, RegisteredEventWait>
+  /** Bounded slot index (`0..EVENT_NOTIFY_SLOTS - 1`) in `SharedFilesystem.eventNotify`, or `-1`. */
+  eventNotifySlot: number
   readonly descriptors: LaneDescriptors
   readonly view: LaneView
   /** Doorbell / reply-kick MessagePort (present for both guest and authority lanes). */
@@ -232,6 +244,8 @@ export function idleLane(
     authority,
     descriptors: new LaneDescriptors(view.ctrl),
     sentPipeMaps: new Map(),
+    eventWaitTokens: new Map(),
+    eventNotifySlot: EVENT_NOTIFY_SLOT_UNASSIGNED,
     baseContextKey: contextKey,
     baseGeneration: processGeneration,
     processGeneration,

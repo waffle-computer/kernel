@@ -112,6 +112,7 @@ import {
   serveChildConfirmed,
 } from "./sigchld.js"
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
+import { SignalfdMaskStore, serveClaimSignalfd } from "../signalfd.js"
 import { hasOwnSignalMask, serveThreadSignalMask } from "./thread-masks.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
 import { OwnerThreads, refuseStartPermit } from "./threads.js"
@@ -190,6 +191,7 @@ export class ProcessOwnerService {
   >()
   private readonly forkFence: ForkContextFence
   private readonly hostTty: OwnerHostTtyBridge
+  private readonly signalfdMasks = new SignalfdMaskStore()
   private nextSignalAck = 1
   private nextTtyTransferId = 1
   private readonly fence: NamedPipeFence
@@ -497,6 +499,13 @@ export class ProcessOwnerService {
         })
         return
       }
+      case OwnerControlType.SIGNALFD_SET_MASK:
+        this.signalfdMasks.set(message.ofdId, message.mask)
+        this.postPageMessage({ type: OwnerPageType.SIGNALFD_MASK_ACK, id: message.id })
+        return
+      case OwnerControlType.SIGNALFD_DELETE_MASK:
+        this.signalfdMasks.delete(message.ofdId)
+        return
     }
   }
 
@@ -1165,6 +1174,18 @@ export class ProcessOwnerService {
             frame.body,
           )
           break
+        case OwnerRequestKind.CLAIM_SIGNALFD: {
+          emitRefused = false
+          const claimed = serveClaimSignalfd(
+            image,
+            this.signalfdMasks,
+            frame.ofdId,
+            frame.maxRecords,
+          )
+          result = claimed.result
+          replyPayload = claimed.replyPayload
+          break
+        }
         default:
           throw new ProcessError(ProcessErrno.INVAL, "unknown owner request kind")
       }

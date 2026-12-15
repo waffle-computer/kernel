@@ -1,31 +1,24 @@
 import {
   arrayAppend,
-  descriptor,
-  Int32ArrayConstructor,
-  isInstance,
   MapConstructor,
   mapHas,
   mapSet,
-  reflectApply,
   typedArrayBuffer,
   typedArrayByteOffset,
-  typedArrayLength,
 } from "../../proc/intrinsics/core.js"
 import { withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
-import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
+import { type ControlCells, controlLoad } from "../control/cells.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
-
-const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
-
-function isSharedBackingBuffer(buffer: ArrayBufferLike): boolean {
-  try {
-    reflectApply(arrayBufferByteLengthGetter, buffer, [])
-    return false
-  } catch {
-    return true
-  }
-}
+import {
+  isSharedSingleInt32,
+  runUnifiedWaitLoop,
+  sameSharedWord,
+  WaitLoopStatus,
+  WaitProbeKind,
+  WaitWordKind,
+  type SelectedWaitWord,
+} from "./wait-loop.js"
 import { EOVERFLOW } from "../control/errno.js"
 import { type Descriptor, type Readiness, type Resource, type Stream } from "../descriptors.js"
 import { type FileHandle, type FileSystem, type LockWaitControl } from "../filesystem.js"
@@ -488,32 +481,22 @@ function failedPollEvent(sub: PollSub, error: number) {
   return { ...sub, error, nbytes: 0n, flags: pollEventFlags(false, pollErrorState(error)) }
 }
 
-function isSharedSingleInt32(word?: ControlCells): word is Int32Array {
-  return (
-    word !== undefined &&
-    isInstance(word, Int32ArrayConstructor) &&
-    typedArrayLength(word) === 1 &&
-    isSharedBackingBuffer(typedArrayBuffer(word))
-  )
-}
-
-function sameSharedWord(first: ControlCells | undefined, second: Int32Array): boolean {
-  return (
-    isSharedSingleInt32(first) &&
-    typedArrayBuffer(first) === typedArrayBuffer(second) &&
-    typedArrayByteOffset(first) === typedArrayByteOffset(second)
-  )
-}
-
 function selectUnifiedPollWord(
   state: WasiState,
   subscriptions: readonly PollSub[],
-): Int32Array | undefined {
+): SelectedWaitWord {
   const dirWake = isSharedSingleInt32(state.opts.directoryWake)
     ? state.opts.directoryWake
     : undefined
   const park = isSharedSingleInt32(state.opts.park) ? state.opts.park : undefined
-  if (!dirWake && !park) return undefined
+  if (!dirWake && !park) {
+    const legacy = observePollNotifications(state, subscriptions)
+    return {
+      kind: WaitWordKind.LEGACY,
+      word: legacy.notification,
+      mixedSources: legacy.mixedSources || subscriptions.length > 0,
+    }
+  }
   if (dirWake) {
     for (let i = 0; i < subscriptions.length; i++) {
       const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
@@ -523,11 +506,12 @@ function selectUnifiedPollWord(
         resource.kind !== NodeKinds.DIRECTORY &&
         sameSharedWord(resource.notification, dirWake)
       ) {
-        return dirWake
+        return { kind: WaitWordKind.DIRECTORY, word: dirWake }
       }
     }
   }
-  return park ?? dirWake
+  if (park) return { kind: WaitWordKind.PARK, word: park }
+  return { kind: WaitWordKind.DIRECTORY, word: dirWake! }
 }
 
 function registerUnifiedPollWakes(
@@ -553,14 +537,60 @@ function registerUnifiedPollWakes(
   return hasUnregisteredAdapter
 }
 
+function findDirectSocketPollNotify(
+  state: WasiState,
+  subscriptions: readonly PollSub[],
+): Int32Array | undefined {
+  for (let i = 0; i < subscriptions.length; i++) {
+    const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
+    if (
+      resource &&
+      resource.kind !== NodeKinds.FILE &&
+      resource.kind !== NodeKinds.DIRECTORY &&
+      resource.pollNotify
+    ) {
+      return resource.pollNotify
+    }
+  }
+  return undefined
+}
+
+function hasPollParkLocalPending(
+  state: WasiState,
+  subscriptions: readonly PollSub[],
+  park: Int32Array | undefined,
+): boolean {
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i]!
+    const entry = state.descriptors.get(sub.fd)
+    if (!entry) continue
+    const resource = entry.resource
+    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) continue
+    if (resource.hasLocalPending) {
+      if (resource.hasLocalPending()) return true
+      continue
+    }
+    const localStream =
+      resource.kind === NodeKinds.TERMINAL ||
+      (park !== undefined && sameSharedWord(resource.notification, park))
+    if (!localStream) continue
+    const readiness = resource.readiness()
+    const stateType = sub.type === EVENTTYPE_FD_STATE ? EVENTTYPE_FD_READ : sub.type
+    if (
+      pollStateReports(sub.type, pollState(resource.kind, entry.rightsBase, stateType, readiness))
+    )
+      return true
+  }
+  return false
+}
+
 function observePollNotifications(
   state: WasiState,
   subscriptions: readonly PollSub[],
-): { notification?: ControlCells; observed: number; mixedSources: boolean } {
+): { notification?: ControlCells; mixedSources: boolean } {
   let notification: ControlCells | undefined
   let notificationBuffer: ArrayBufferLike | undefined
   let notificationOffset = 0
-  let observed = 0
   let mixedSources = false
   const observe = (word?: ControlCells) => {
     if (!isSharedSingleInt32(word)) {
@@ -573,7 +603,6 @@ function observePollNotifications(
       notification = word
       notificationBuffer = wordBuffer
       notificationOffset = wordOffset
-      observed = controlLoad(word, 0)
       return
     }
     if (notificationBuffer !== wordBuffer || notificationOffset !== wordOffset) mixedSources = true
@@ -587,7 +616,7 @@ function observePollNotifications(
     )
   }
   if (state.opts.interrupt) observe(state.opts.interrupt)
-  return { notification, observed, mixedSources }
+  return { notification, mixedSources }
 }
 
 type PollEvent = {
@@ -632,48 +661,67 @@ function scanPollOneoff(
   return waitMs
 }
 
-function runPollOneoffLoop(
+function runPollOneoffAttempt(
   state: WasiState,
   clocks: readonly PollClock[],
   subscriptions: readonly PollSub[],
   ready: PollEvent[],
-  watched: Stream[],
-  watchedMap: Map<Stream, true>,
-  chosenWord: Int32Array | undefined,
-  hasUnregisteredAdapter: boolean,
 ): number {
-  for (;;) {
-    // Snapshot before checking readiness. A publisher racing the scan makes wait return
-    // not-equal instead of sleeping after its only notification has already happened.
-    const observedState = chosenWord
-      ? {
-          notification: chosenWord as ControlCells,
-          observed: controlLoad(chosenWord, 0),
-          mixedSources: hasUnregisteredAdapter,
-        }
-      : observePollNotifications(state, subscriptions)
-    state.opts.checkActive?.()
-    if (isInterruptPending(state.opts)) return EINTR
-    let waitMs = scanPollOneoff(state, clocks, subscriptions, ready, watched, watchedMap)
-    if (ready.length > 0) return SUCCESS
-    state.opts.checkActive?.()
-    if (isInterruptPending(state.opts)) return EINTR
-    if (chosenWord) {
-      if (hasUnregisteredAdapter) waitMs = Math.min(waitMs, 10)
-      if (state.opts.wait) state.opts.wait(chosenWord, observedState.observed, waitMs)
-      else controlWait(chosenWord, 0, observedState.observed, waitMs)
-      continue
-    }
-    // Legacy single-word mode without unified park/directoryWake: bound rescans only for mixed/unregistered sources.
-    if (observedState.mixedSources) waitMs = Math.min(waitMs, 10)
-    if (observedState.notification) {
-      if (state.opts.wait)
-        state.opts.wait(observedState.notification, observedState.observed, waitMs)
-      else controlWait(observedState.notification, 0, observedState.observed, waitMs)
-      continue
-    }
-    state.opts.sleep(subscriptions.length > 0 ? Math.min(waitMs, 10) : waitMs)
+  const watched: Stream[] = []
+  const watchedMap = new MapConstructor<Stream, true>()
+  const unregister: (() => void)[] = []
+  let registeredWord: Int32Array | undefined
+  let hasUnregisteredAdapter = false
+  let disarmWatchKick: (() => void) | undefined
+  const parkWord = isSharedSingleInt32(state.opts.park) ? state.opts.park : undefined
+  const clearRegistrations = () => {
+    disarmWatchKick?.()
+    disarmWatchKick = undefined
+    for (let i = unregister.length - 1; i >= 0; i--) unregister[i]!()
+    unregister.length = 0
   }
+  const selectWord = (): SelectedWaitWord => {
+    const selected = selectUnifiedPollWord(state, subscriptions)
+    if (selected.kind === WaitWordKind.LEGACY) return selected
+    if (registeredWord === undefined || !sameSharedWord(registeredWord, selected.word)) {
+      clearRegistrations()
+      registeredWord = selected.word
+      hasUnregisteredAdapter = registerUnifiedPollWakes(
+        state,
+        subscriptions,
+        selected.word,
+        unregister,
+      )
+    }
+    return selected
+  }
+  const outcome = runUnifiedWaitLoop<number>({
+    selectWord,
+    armWatchKick: () => {
+      const arm = state.opts.fs.events?.armWatchKick ?? state.opts.fs.watches?.armWatchKick
+      if (arm) disarmWatchKick = arm()
+    },
+    eventNotifyWord: () => state.opts.fs.events?.eventNotifyWord(),
+    netPollNotifyWord: () => findDirectSocketPollNotify(state, subscriptions),
+    hasParkLocalPending: () => hasPollParkLocalPending(state, subscriptions, parkWord),
+    checkFatal: state.opts.checkFatal ?? state.opts.checkActive,
+    isJobStopped: state.opts.isJobStopped,
+    parkIfStopped: state.opts.parkIfJobStopped,
+    isInterrupted: () => isInterruptPending(state.opts),
+    probe: () => {
+      const waitMs = scanPollOneoff(state, clocks, subscriptions, ready, watched, watchedMap)
+      if (ready.length > 0) return { kind: WaitProbeKind.READY, value: SUCCESS }
+      return { kind: WaitProbeKind.PENDING, waitMs, hasUnregisteredAdapter }
+    },
+    wait: state.opts.wait,
+    sleep: (ms) => state.opts.sleep(ms),
+    cleanup: () => {
+      clearRegistrations()
+      for (let i = 0; i < watched.length; i++) watched[i]!.unwatchReadiness?.()
+    },
+  })
+  if (outcome.status === WaitLoopStatus.INTERRUPTED) return EINTR
+  return outcome.status === WaitLoopStatus.READY ? outcome.value : SUCCESS
 }
 
 export function pollOneoff(
@@ -720,29 +768,7 @@ export function pollOneoff(
     () => {
       const attemptReady: PollEvent[] = []
       for (let i = 0; i < initialCount; i++) arrayAppend(attemptReady, ready[i]!)
-      const watched: Stream[] = []
-      const watchedMap = new MapConstructor<Stream, true>()
-      const unregister: (() => void)[] = []
-      const chosenWord = selectUnifiedPollWord(state, subscriptions)
-      let loopResult = SUCCESS
-      try {
-        const hasUnregisteredAdapter = chosenWord
-          ? registerUnifiedPollWakes(state, subscriptions, chosenWord, unregister)
-          : false
-        loopResult = runPollOneoffLoop(
-          state,
-          clocks,
-          subscriptions,
-          attemptReady,
-          watched,
-          watchedMap,
-          chosenWord,
-          hasUnregisteredAdapter,
-        )
-      } finally {
-        for (let i = unregister.length - 1; i >= 0; i--) unregister[i]!()
-        for (let i = 0; i < watched.length; i++) watched[i]!.unwatchReadiness?.()
-      }
+      const loopResult = runPollOneoffAttempt(state, clocks, subscriptions, attemptReady)
       if (loopResult === EINTR && isInterruptPending(state.opts)) {
         throw new RestartError(RestartClass.NOHAND)
       }

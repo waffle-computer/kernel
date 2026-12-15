@@ -15,6 +15,7 @@ export type RuntimeFilesystem = Omit<
   | "kernelPipeCount"
   | "hasPrimaryLanes"
   | "onWatchWake"
+  | "setSignalfdMaskHandler"
   | "onOwnerLost"
   | "contextForLane"
   | "connectSibling"

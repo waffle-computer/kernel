@@ -20,6 +20,7 @@ import {
   type DeviceEndpointValue,
   deviceEndpointId,
   deviceKindOf,
+  isKernelEventSlotKind,
   SlotKind,
 } from "./slot-kind.js"
 import {
@@ -115,6 +116,10 @@ export interface Stream {
   unwatchReadiness?(): void
   /** Shared sequence incremented and notified after readiness changes. */
   readonly notification?: Int32Array
+  /** Direct-socket `NET_WORD_POLL_NOTIFY` sequence word (sampled before probes on `park`). */
+  readonly pollNotify?: Int32Array
+  /** Lock-free local pending check run after sampling `park` (e.g. `signalfd` with main-claim guard, TTY). */
+  hasLocalPending?(): boolean
   /** Optional shared wake registration for poll loops waiting on a different word (e.g. directory wake or thread park). */
   registerWake?(wake: Int32Array): (() => void) | void
   /** `sock_recv` with WASI riflags: the bytes copied and truncation, or a negative errno. */
@@ -743,7 +748,10 @@ export class DescriptorTable {
       slot.slotKind === SlotKind.DEVICE
         ? undefined
         : mapGet(this.#materializers, slot.slotKind)?.(slot)
-    if (stream === undefined || !isSlotRelayedEndpoint(stream)) {
+    if (
+      stream === undefined ||
+      (!isSlotRelayedEndpoint(stream) && !isKernelEventSlotKind(slot.slotKind))
+    ) {
       control.releaseHandle(handle)
       throw new FilesystemError(ENOTSUP, "the endpoint is not relayed to this lane")
     }

@@ -49,10 +49,13 @@ import {
   isCellEvent,
   isPipeRingEvent,
   isProducerMemoryEvent,
+  isSignalfdEvent,
   isTerminalEvent,
+  SignalfdEventType,
   type KernelWorkerInitConfig,
   type KernelWorkerInitResult,
   type KernelWorkerNotification,
+  type OwnedKernelInit,
   KERNEL_EXITED,
   type KernelExitLockMessage,
   KernelRequestType,
@@ -160,6 +163,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   private readonly retainedFiles = new Map<number, (handle: number) => void>()
   private endpointServer: KernelEndpointServer | undefined
   private producerMemoryHandler: ProducerMemoryHandler | undefined
+  private signalfdMaskHandler: SignalfdMaskHandler | undefined
   /** Each pipe's last event still being served (`inPipeOrder`). */
   private readonly pipeEvents = new Map<string, Promise<void>>()
   private readonly watchWakeListeners = new Set<(laneId: number) => void>()
@@ -403,6 +407,20 @@ export class VfsWorkerHostClient extends HostPathRequests {
           }),
         isolate,
       )
+      return
+    }
+    if (isSignalfdEvent(data)) {
+      if (data.type === SignalfdEventType.SET_MASK) {
+        void this.answerPage(data.request, () =>
+          this.signalfdMaskHandler
+            ? this.signalfdMaskHandler.setMask(data.ofdId, data.mask).then(() => true)
+            : Promise.resolve(true),
+        )
+        return
+      }
+      if (this.signalfdMaskHandler) {
+        isolate(() => this.signalfdMaskHandler!.deleteMask(data.ofdId))
+      }
       return
     }
     if (data.type === "watch-wake") {
@@ -663,7 +681,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
    * the page's Web Locks, which Bun Workers do without.
    */
   static createForOwner(
-    config: KernelWorkerInitConfig,
+    config: OwnedKernelInit,
     worker: Worker,
     locks?: LockManager,
     owner?: OpfsOwner,
@@ -672,7 +690,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   }
 
   private static start(
-    config: KernelWorkerInitConfig,
+    config: KernelWorkerInitConfig | OwnedKernelInit,
     worker: Worker,
     retainExitWatch: boolean,
     locks: LockManager | undefined,
@@ -1041,6 +1059,11 @@ export class VfsWorkerHostClient extends HostPathRequests {
     }
   }
 
+  /** Bind the page-side bridge committing and deleting `signalfd` masks in `ProcessOwner`. */
+  setSignalfdMaskHandler(handler: SignalfdMaskHandler | undefined): void {
+    this.signalfdMaskHandler = handler
+  }
+
   /** Send a typed kernel worker request and await its response. */
   callKernel<T>(
     body: DistributiveOmit<KernelWorkerRequest, "id">,
@@ -1321,6 +1344,12 @@ export function isAmbiguousWorkerSend(error: unknown): boolean {
 
 function disposedError(): VfsErrnoError {
   return new VfsErrnoError(Errno.EBADF, "VFS Kernel Worker is disposed")
+}
+
+/** Page-side handler syncing `signalfd` masks from `VfsKernelWorker` to `ProcessOwner`. */
+export interface SignalfdMaskHandler {
+  setMask(ofdId: bigint, mask: bigint): Promise<void>
+  deleteMask(ofdId: bigint): void
 }
 
 /** What the page serves the kernel for the endpoints it relays: pipe rings and description cells. */

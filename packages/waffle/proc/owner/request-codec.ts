@@ -144,6 +144,7 @@ export const OwnerRequestKind = objectFreeze({
   CONTINUATION_RESERVE: 34,
   CONTINUATION_FINISH: 35,
   THREAD_ID_OF: ThreadOwnerRequestKind.THREAD_ID_OF,
+  CLAIM_SIGNALFD: 37,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -265,6 +266,11 @@ export type DecodedOwnerRequest =
       readonly kind: typeof OwnerRequestKind.CONTINUATION_FINISH
       readonly reserveId: number
       readonly errno: number
+    }
+  | {
+      readonly kind: typeof OwnerRequestKind.CLAIM_SIGNALFD
+      readonly ofdId: bigint
+      readonly maxRecords: number
     }
 
 /** WASI rights Waffle defines: every bit through SOCK_ACCEPT, plus the two set-mode rights. */
@@ -1091,6 +1097,15 @@ export function encodeOwnerForkExec(
   return writer.finish()
 }
 
+export function encodeOwnerClaimSignalfd(ofdId: bigint, maxRecords: number): Uint8Array {
+  const writer = new Writer()
+  writer.u8(REQUEST_VERSION)
+  writer.u8(OwnerRequestKind.CLAIM_SIGNALFD)
+  writer.u64(ofdId & MAX_U64)
+  writer.u32(maxRecords >>> 0)
+  return writer.finish()
+}
+
 export function encodeOwnerKillPid(pid: number, signal: number): Uint8Array {
   const writer = new Writer()
   writer.u8(REQUEST_VERSION)
@@ -1386,6 +1401,12 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       const pid = reader.i32()
       reader.end()
       return { kind: OwnerRequestKind.RELEASE_START_STATUS, pid }
+    }
+    case OwnerRequestKind.CLAIM_SIGNALFD: {
+      const ofdId = reader.u64()
+      const maxRecords = reader.u32()
+      reader.end()
+      return { kind: OwnerRequestKind.CLAIM_SIGNALFD, ofdId, maxRecords }
     }
     default:
       if (isTimerOwnerRequestKind(kind)) {

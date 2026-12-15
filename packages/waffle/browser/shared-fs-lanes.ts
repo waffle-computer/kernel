@@ -11,6 +11,8 @@ import {
   VFS_LANE_BYTES,
   VFS_SLOT_TABLE_BYTES,
   VfsBacking,
+  createIdentityAllocator,
+  createOwnerStatesBuffer,
   fsErrno,
   laneTargetGeneration,
   type VfsConnection,
@@ -18,6 +20,7 @@ import {
   type VfsIdentity,
   type VfsIdentityBackings,
 } from "../vfs/runtime-bridge.js"
+import { EVENT_NOTIFY_BYTES } from "../vfs/transport/lane-layout.js"
 
 interface ChargedLane {
   readonly charge: BufferCharge
@@ -185,6 +188,24 @@ export class FilesystemBuffers {
   unproven(): void {
     for (const charge of this.charges) charge.unproven()
   }
+
+  /** Allocate the four per-filesystem shared control backings under this buffer set's charges. */
+  createCoreBackings(): SharedFilesystemCoreBackings {
+    const control = this.allocator("control")
+    return {
+      allocator: createIdentityAllocator(control),
+      ownerStates: createOwnerStatesBuffer(this.allocator("owner-states")),
+      rootRevocation: control(VFS_CELL_BYTES),
+      eventNotify: control(EVENT_NOTIFY_BYTES),
+    }
+  }
+}
+
+export interface SharedFilesystemCoreBackings {
+  readonly allocator: SharedArrayBuffer
+  readonly ownerStates: SharedArrayBuffer
+  readonly rootRevocation: SharedArrayBuffer
+  readonly eventNotify: SharedArrayBuffer
 }
 
 /**
@@ -355,6 +376,33 @@ export class ContextLaneCharges {
       if (charged.slotTable) charged.slotTable.pinned = undefined
     }
   }
+
+  /** Settle all lane and slot-table charges for a stopped context once its Workers exit. */
+  settleRelease(
+    contextKey: ContextKey,
+    unmapped: boolean,
+    filesystemBuffers: FilesystemBuffers,
+    releaseOnKernel: (charged: ChargedLanes, release: () => void) => void,
+  ): void {
+    const { charged, leftRuntime } = this.take(contextKey)
+    if (!unmapped) {
+      for (const lane of charged?.lanes.values() ?? []) lane.charge.unproven()
+      charged?.slotTable?.charge.unproven()
+      filesystemBuffers.unproven()
+      return
+    }
+    if (!charged) return
+    if (leftRuntime || charged.exposed) {
+      for (const lane of charged.lanes.values()) lane.charge.undefer()
+      charged.slotTable?.charge.undefer()
+      for (const cell of charged.cells ?? []) cell.release()
+      return
+    }
+    releaseOnKernel(charged, () => {
+      for (const lane of charged.lanes.values()) lane.charge.release()
+      charged.slotTable?.charge.release()
+    })
+  }
 }
 
 function pruneDetachedLanes(charged: ChargedLanes): void {
@@ -380,6 +428,7 @@ export class StagedGuestLanes {
     {
       readonly port: MessagePort
       initialPipeMaps?: VfsConnection["initialPipeMaps"]
+      eventNotifySlot?: number | undefined
     }
   >()
 
@@ -394,6 +443,11 @@ export class StagedGuestLanes {
   mapped(laneId: number, maps: VfsConnection["initialPipeMaps"]): void {
     const staged = this.lanes.get(laneId)
     if (staged) staged.initialPipeMaps = maps
+  }
+
+  setEventNotifySlot(laneId: number, slot: number | undefined): void {
+    const staged = this.lanes.get(laneId)
+    if (staged && slot !== undefined) staged.eventNotifySlot = slot
   }
 
   async populate(host: VfsWorkerHostClient, identity: VfsIdentity) {

@@ -45,6 +45,7 @@ export interface InitialPipeMap {
 export interface SpawnedLaneReply {
   readonly stagedCwd: string | null | undefined
   readonly initialPipeMaps: readonly InitialPipeMap[] | undefined
+  readonly eventNotifySlot?: number | undefined
 }
 
 export interface PopulatedExec {
@@ -150,6 +151,7 @@ export interface KernelWorkerInitConfig {
 /** Private to a filesystem that owns its kernel. Never sent on a guest lane. */
 export interface OwnedKernelInit extends KernelWorkerInitConfig {
   readonly reservedBytes?: BigUint64Array<SharedArrayBuffer>
+  readonly eventNotify?: SharedArrayBuffer
 }
 
 /** A kernel object the page reaches only through its table handle (Spec §12 proxies). */
@@ -1209,6 +1211,25 @@ interface HostProducerMemoryDetachedNotification {
   readonly attachSeq: number
 }
 
+/** Notifications the kernel sends the page to commit or delete `signalfd` masks in `ProcessOwner`. */
+export const SignalfdEventType = objectFreeze({
+  SET_MASK: "signalfd-set-mask",
+  DELETE_MASK: "signalfd-delete-mask",
+} as const)
+type SignalfdEventType = (typeof SignalfdEventType)[keyof typeof SignalfdEventType]
+
+interface HostSignalfdSetMaskNotification {
+  readonly type: typeof SignalfdEventType.SET_MASK
+  readonly ofdId: bigint
+  readonly mask: bigint
+  readonly request: number
+}
+
+interface HostSignalfdDeleteMaskNotification {
+  readonly type: typeof SignalfdEventType.DELETE_MASK
+  readonly ofdId: bigint
+}
+
 /** Watch notification for a lane parked on `directory.wake` with `WORD_WATCH_KICK_ARMED`. */
 interface HostWatchWakeNotification {
   readonly type: "watch-wake"
@@ -1246,6 +1267,8 @@ export type KernelWorkerNotification =
   | HostTerminalReleasedNotification
   | HostProducerMemoryRequestNotification
   | HostProducerMemoryDetachedNotification
+  | HostSignalfdSetMaskNotification
+  | HostSignalfdDeleteMaskNotification
   | HostWatchWakeNotification
 
 /** A notification about the pipe rings the kernel holds. */
@@ -1287,6 +1310,15 @@ const PRODUCER_MEMORY_EVENT_TYPES: ReadonlySet<string> = new Set(
 
 export function isProducerMemoryEvent(data: KernelWorkerNotification): data is ProducerMemoryEvent {
   return PRODUCER_MEMORY_EVENT_TYPES.has(data.type)
+}
+
+/** A notification synchronizing `signalfd` masks with `ProcessOwner`. */
+export type SignalfdEvent = Extract<KernelWorkerNotification, { readonly type: SignalfdEventType }>
+
+const SIGNALFD_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(SignalfdEventType))
+
+export function isSignalfdEvent(data: KernelWorkerNotification): data is SignalfdEvent {
+  return SIGNALFD_EVENT_TYPES.has(data.type)
 }
 
 /** Posts one notification to the page, moving `transfer` with it. */
