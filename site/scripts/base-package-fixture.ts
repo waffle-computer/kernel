@@ -14,7 +14,7 @@ interface PublishedBaseProgram {
 interface PublishedBasePackage {
   readonly name: string
   readonly programs: readonly PublishedBaseProgram[]
-  readonly packages: readonly PublishedBasePackage[]
+  readonly packages?: readonly PublishedBasePackage[]
 }
 
 export declare const base: PublishedBasePackage

@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url"
 import { wasiBuildConfiguration, wasiSysrootCommand } from "../program-build-tools.ts"
 import { verifyRouteType } from "../program-fork-wasm.ts"
 import { optimizeProgram, programCOptimizationFlags } from "../program-optimize.ts"
+import { WasmForkImport, WasmImportModule, WasmJsKind } from "../wasm-format.ts"
 import { intrinsic, suspend } from "./guest.ts"
 
 export const program = { Dash: "dash", Python: "python" } as const
@@ -135,13 +136,17 @@ function verifyPythonFork(
   const bytes = readFileSync(wasmPath)
   const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
   const actual = imports.map((entry) => {
-    assert.equal(entry.kind, "function")
+    assert.equal(entry.kind, WasmJsKind.Function)
     return `${entry.module}.${entry.name}`
   })
   assert.deepEqual(
     actual.toSorted(),
     expected
-      .concat(["runtime_proc.fork_reserve", "runtime_proc.fork_resume", `${intrinsic}.${suspend}`])
+      .concat([
+        `${WasmImportModule.RuntimeProc}.${WasmForkImport.Reserve}`,
+        `${WasmImportModule.RuntimeProc}.${WasmForkImport.Resume}`,
+        `${intrinsic}.${suspend}`,
+      ])
       .toSorted(),
   )
   verifyRouteType(wasmPath, bytes)
@@ -190,11 +195,15 @@ function stageExternalPython(sourceDir: string, output: string) {
   optimizeContinuationGuest(wasm, output, program.Python)
 }
 
-export async function buildInputs(output: string, name: Program) {
-  mkdirSync(output, { recursive: true })
+function prepareSysroot() {
   const [command, args] = wasiSysrootCommand(recipe)
   execFileSync(command, args, { stdio: "inherit" })
+}
+
+export async function buildInputs(output: string, name: Program) {
+  mkdirSync(output, { recursive: true })
   if (name === program.Dash) {
+    prepareSysroot()
     const work = mkdtempSync(resolve(tmpdir(), "wafflify-differential-build-"))
     try {
       const source = await buildDash(work, output)
@@ -206,6 +215,7 @@ export async function buildInputs(output: string, name: Program) {
   }
   const recipesDir = process.env[BUILD_RECIPES_ENV]
   if (recipesDir) {
+    prepareSysroot()
     await buildPythonFromRecipes(resolve(recipesDir), output)
     return
   }
