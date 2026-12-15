@@ -1,5 +1,11 @@
 # @waffle-os/runtime
 
+## 0.0.186
+
+### Patch Changes
+
+- 372468c: Admit multi-threaded WebGPU processes with pre-shared single-connection transport backing, per-thread graphics attachment ports, full-import `runtime_gpu.completions()` reader exclusion (`-EBUSY`), and decoupled threaded runtime memory admission up to 256 MiB bounded by the page reservation ledger.
+
 ## 0.0.185
 
 ### Patch Changes
