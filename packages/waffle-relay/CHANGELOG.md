@@ -1,5 +1,18 @@
 # @waffle-os/relay
 
+## 0.0.184
+
+### Patch Changes
+
+- 117fac2: Use Waffle libc 0.4.23 for explicit pthread exit and cleanup. Report up to four online CPUs through sysconf and procfs so automatic pools fit the per-process thread limit. Program tooling can now build, verify and stage continuation fork programs, including pthread commands.
+- Updated dependencies [ccb5e90]
+- Updated dependencies [f3c338b]
+- Updated dependencies [0d3df25]
+- Updated dependencies [06c35aa]
+- Updated dependencies [0d4b767]
+- Updated dependencies [117fac2]
+  - @waffle-os/runtime@0.0.184
+
 ## 0.0.183
 
 ### Patch Changes
