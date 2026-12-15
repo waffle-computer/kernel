@@ -65,7 +65,7 @@ async function publishLocked({ destination, create, check, signal }: Publication
   }
 }
 
-async function acquire(lock: number, signal?: AbortSignal) {
+async function acquire(lock: number, { signal, destination }: Publication) {
   const child = spawn("flock", ["-x", "-w", "600", "3"], {
     stdio: ["ignore", "inherit", "inherit", lock],
   })
@@ -76,7 +76,7 @@ async function acquire(lock: number, signal?: AbortSignal) {
       child.once("error", reject)
       child.once("close", resolve)
     })
-    if (status !== 0) throw new Error(`Cannot lock ${input.destination}`)
+    if (status !== 0) throw new Error(`Cannot lock ${destination}`)
   } finally {
     signal?.removeEventListener("abort", stop)
   }
@@ -87,7 +87,7 @@ export async function publish(input: Publication) {
   const lock = openSync(input.destination + ".lock", "a")
   try {
     input.signal?.throwIfAborted()
-    await acquire(lock, input.signal)
+    await acquire(lock, input)
     input.signal?.throwIfAborted()
     await publishLocked(input)
   } finally {
