@@ -1,5 +1,12 @@
 # @waffle-os/runtime
 
+## 0.0.190
+
+### Patch Changes
+
+- 4efcba7: Bind the booted PID 1 root's filesystem context to `taskPid = 1` on adoption commit so `RuntimeLocalListener` peer credentials, `/proc/self`, and POSIX lock ownership report PID 1 on initial boot and across `exec`, while keeping library-mode synthetic roots unbound.
+- 1766fdf: Add unified wait engine and kernel `eventfd`, `timerfd`, and `signalfd` primitives (`runtime_proc.eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`) with bounded event-notify slot signaling, full `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and WASI grant enforcement.
+
 ## 0.0.189
 
 ### Patch Changes
