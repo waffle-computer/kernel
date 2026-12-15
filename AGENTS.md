@@ -46,9 +46,11 @@ primitives programs need.
     and the fork transform. Its native binary runs only in this repository's program build and CI and
     never enters browser bundles, the npm package or a consumer's install. Its wasm32-unknown-unknown
     build loads lazily, only for programs that were not prepared;
+  - the Linux host tool in `tools/rust-sdk/cargo-waffle/` (ADR 012) for Cargo dispatch and
+    per-link Clang verification, excluded from runtime builds and package installation;
   - in every case, native OS code never enters browser bundles. Keep Bun APIs, JSON errors, public
     handles and engine policy in Bun. The Rust exceptions and source-install toolchain are recorded
-    in ADR 005 and ADR 009. Do not check in compiled JavaScript, `dist/`, binaries,
+    in ADR 005, ADR 009 and ADR 012. Do not check in compiled JavaScript, `dist/`, binaries,
     screenshots or test evidence: consumers clone this repository.
 - Preserve pay-for-use loading: do not load the process implementation before the
   first spawn. Review the runtime artifact size deltas in the CI job summary
