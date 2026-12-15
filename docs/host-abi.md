@@ -2323,10 +2323,10 @@ family is released only against a runtime whose integer equals its own. Program 
 mismatched values, so every published `waffle-program-release/4` catalog records the
 `runtime.waffleHostInterface` integer of the runtime it was qualified with.
 
-The runtime does not read the integer when it loads a family. A family reaches the runtime through
-the wildcard peer, so a consumer can install any family beside any runtime. At load time the
-runtime checks each guest's imports by name instead: an import it does not provide refuses the
-guest before instantiation with `unsupported import`. For an installed family that check is by
+The runtime does not read the integer when it loads a family. A consumer can load any published
+family release (or, in historical npm packaging, any family with a wildcard runtime peer) beside any
+runtime. At load time the runtime checks each guest's imports by name instead: an import it does not
+provide refuses the guest before instantiation with `unsupported import`. For an installed family that check is by
 name only, so an import that keeps its name but changes its signature or meaning is not caught at
 load time; only the release-time integer check guards against it. Raw Wasm spawned from the
 filesystem also has its import signatures checked for the default namespaces. Install families from

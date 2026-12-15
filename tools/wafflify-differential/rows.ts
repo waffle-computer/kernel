@@ -5,7 +5,7 @@ export interface Row {
   readonly stdout?: string
 }
 
-const PYTHON_ARGV0 = "python3"
+const PYTHON_ARGV0 = "/cross-build/wasm32-wasip1/python.wasm"
 
 function shell(script: string, stdout: string, status = 0): Row {
   return { label: script, args: ["dash", "-c", script], status, stdout }

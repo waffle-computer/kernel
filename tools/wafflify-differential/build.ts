@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, type ExecFileSyncOptions } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
   copyFileSync,
@@ -12,7 +12,9 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { wasiBuildConfiguration, wasiSysrootCommand } from "../program-build-tools.ts"
+import { verifyRouteType } from "../program-fork-wasm.ts"
 import { optimizeProgram, programCOptimizationFlags } from "../program-optimize.ts"
 import { intrinsic, suspend } from "./guest.ts"
 
@@ -25,11 +27,54 @@ const recipe = { root: repository, waffle: resolve(repository, "packages/waffle"
 const dashUrl = "https://deb.debian.org/debian/pool/main/d/dash/dash_0.5.12.orig.tar.gz"
 const dashDigest = "6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a"
 const forkFlag = "-D_WAFFLE_CONTINUATION_FORK"
+const BUILD_RECIPES_ENV = "WAFFLE_BUILD_RECIPES_DIR"
 const PYTHON_FIXTURE_ENV = "WAFFLE_PYTHON_FIXTURE_DIR"
+
+type PythonExecute = (
+  command: string,
+  args: readonly string[],
+  options: ExecFileSyncOptions & { readonly env: NodeJS.ProcessEnv },
+) => Buffer | string
+
+interface BuildRecipesPythonModule {
+  readonly pythonStartupRouteId: string
+  readonly stagePythonPayload: (initialLib: string, host: string, output: string) => unknown
+  readonly withPythonWorkspace: <T>(
+    output: string,
+    run: (work: string) => Promise<T> | T,
+  ) => Promise<T>
+  readonly compilePythonWasi: (
+    work: string,
+    options: {
+      readonly execute?: PythonExecute
+      readonly verifyInventory?: (
+        artifacts: readonly { readonly wasmPath: string; readonly routeId: string }[],
+      ) => void
+    },
+  ) => Promise<{ readonly guest: string; readonly initialLib: string; readonly host: string }>
+}
+
+interface BuildRecipesLinkedImportsModule {
+  readonly linkedImports: ReadonlyMap<string, readonly string[]>
+}
 
 function forkObject() {
   const { processObject } = wasiBuildConfiguration(recipe)
   return resolve(dirname(processObject), "waffle-continuation-fork.o")
+}
+
+// Only the WASI configure step needs to see fork. The family's normal build
+// interpreter, pybuilddir generation, startup audit and inventory checks still run.
+const buildPython: PythonExecute = (command, args, options) => {
+  const host = args.indexOf("--host-runner")
+  if (host < 0) return execFileSync(command, args, options)
+  const runner = `${process.execPath} --disable-warning=ExperimentalWarning ${resolve(import.meta.dirname, "guest.ts")} {CHECKOUT} {ARGV0}`
+  const env = {
+    ...options.env,
+    CFLAGS: `${options.env.CFLAGS ?? ""} ${forkFlag}`,
+    LDFLAGS: `${options.env.LDFLAGS ?? ""} ${forkObject()}`,
+  }
+  return execFileSync(command, args.with(host + 1, runner), { ...options, env })
 }
 
 async function buildDash(work: string, output: string) {
@@ -76,44 +121,98 @@ async function buildDash(work: string, output: string) {
   return resolve(cwd, "src/dash")
 }
 
-function stageExternalPython(output: string): string {
-  const sourceDir = process.env[PYTHON_FIXTURE_ENV]
-  assert.ok(
-    sourceDir,
-    `Set ${PYTHON_FIXTURE_ENV} to a directory containing an unprepared python.wasm and ${PYTHON_STDLIB_ARCHIVE} built from waffle-computer/build-recipes/packages/python`,
+// Only this fixture links the continuation object. Keep the production contract exact.
+function verifyPythonFork(
+  artifacts: readonly { readonly wasmPath: string; readonly routeId: string }[],
+  pythonStartupRouteId: string,
+  linkedImports: ReadonlyMap<string, readonly string[]>,
+) {
+  assert.equal(artifacts.length, 1)
+  const { wasmPath, routeId } = artifacts[0]!
+  assert.equal(routeId, pythonStartupRouteId)
+  const expected = linkedImports.get(`${routeId}/${program.Python}`)
+  assert.ok(expected)
+  const bytes = readFileSync(wasmPath)
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
+  const actual = imports.map((entry) => {
+    assert.equal(entry.kind, "function")
+    return `${entry.module}.${entry.name}`
+  })
+  assert.deepEqual(
+    actual.toSorted(),
+    expected
+      .concat(["runtime_proc.fork_reserve", "runtime_proc.fork_resume", `${intrinsic}.${suspend}`])
+      .toSorted(),
   )
+  verifyRouteType(wasmPath, bytes)
+}
+
+function optimizeContinuationGuest(source: string, output: string, name: Program) {
+  optimizeProgram({
+    source,
+    destination: resolve(output, `${name}.wasm`),
+    verify(file) {
+      const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(file)))
+      assert.ok(
+        imports.some((entry) => entry.module === intrinsic && entry.name === suspend),
+        `${name} did not link the continuation fork object`,
+      )
+    },
+  })
+}
+
+async function buildPythonFromRecipes(recipesDir: string, output: string) {
+  const buildScript = resolve(recipesDir, "packages/python/scripts/build-python.ts")
+  const linkedImportsPath = resolve(recipesDir, "tools/linked-imports.ts")
+  assert.ok(existsSync(buildScript), `Missing build-recipes CPython script: ${buildScript}`)
+  assert.ok(existsSync(linkedImportsPath), `Missing build-recipes import map: ${linkedImportsPath}`)
+  const pythonMod = (await import(pathToFileURL(buildScript).href)) as BuildRecipesPythonModule
+  const linkedMod = (await import(
+    pathToFileURL(linkedImportsPath).href
+  )) as BuildRecipesLinkedImportsModule
+  await pythonMod.withPythonWorkspace(output, async (work) => {
+    const { guest, initialLib, host } = await pythonMod.compilePythonWasi(work, {
+      execute: buildPython,
+      verifyInventory: (artifacts) =>
+        verifyPythonFork(artifacts, pythonMod.pythonStartupRouteId, linkedMod.linkedImports),
+    })
+    pythonMod.stagePythonPayload(initialLib, host, output)
+    optimizeContinuationGuest(guest, output, program.Python)
+  })
+}
+
+function stageExternalPython(sourceDir: string, output: string) {
   const wasm = resolve(sourceDir, `${program.Python}.wasm`)
   const stdlib = resolve(sourceDir, PYTHON_STDLIB_ARCHIVE)
-  assert.ok(existsSync(wasm), `Missing unprepared CPython fixture: ${wasm}`)
+  assert.ok(existsSync(wasm), `Missing unprepared continuation-fork CPython fixture: ${wasm}`)
   assert.ok(existsSync(stdlib), `Missing CPython stdlib archive: ${stdlib}`)
   copyFileSync(stdlib, resolve(output, PYTHON_STDLIB_ARCHIVE))
-  return wasm
+  optimizeContinuationGuest(wasm, output, program.Python)
 }
 
 export async function buildInputs(output: string, name: Program) {
   mkdirSync(output, { recursive: true })
-  const work = mkdtempSync(resolve(tmpdir(), "wafflify-differential-build-"))
-  try {
-    let source: string
-    if (name === program.Dash) {
-      const [command, args] = wasiSysrootCommand(recipe)
-      execFileSync(command, args, { stdio: "inherit" })
-      source = await buildDash(work, output)
-    } else {
-      source = stageExternalPython(output)
+  const [command, args] = wasiSysrootCommand(recipe)
+  execFileSync(command, args, { stdio: "inherit" })
+  if (name === program.Dash) {
+    const work = mkdtempSync(resolve(tmpdir(), "wafflify-differential-build-"))
+    try {
+      const source = await buildDash(work, output)
+      optimizeContinuationGuest(source, output, name)
+    } finally {
+      rmSync(work, { recursive: true, force: true })
     }
-    optimizeProgram({
-      source,
-      destination: resolve(output, `${name}.wasm`),
-      verify(file) {
-        const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(file)))
-        assert.ok(
-          imports.some((entry) => entry.module === intrinsic && entry.name === suspend),
-          `${name} did not link the continuation fork object`,
-        )
-      },
-    })
-  } finally {
-    rmSync(work, { recursive: true, force: true })
+    return
   }
+  const recipesDir = process.env[BUILD_RECIPES_ENV]
+  if (recipesDir) {
+    await buildPythonFromRecipes(resolve(recipesDir), output)
+    return
+  }
+  const fixtureDir = process.env[PYTHON_FIXTURE_ENV]
+  assert.ok(
+    fixtureDir,
+    `Set ${BUILD_RECIPES_ENV} to a waffle-computer/build-recipes checkout (to compile the continuation-fork CPython variant) or ${PYTHON_FIXTURE_ENV} to a directory with a prebuilt unprepared continuation-fork python.wasm and ${PYTHON_STDLIB_ARCHIVE}`,
+  )
+  stageExternalPython(resolve(fixtureDir), output)
 }
