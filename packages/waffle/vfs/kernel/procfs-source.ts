@@ -117,6 +117,16 @@ export class ProcfsSource implements ProcfsHooks {
     this.left.clear()
   }
 
+  /** Read-only waitable pending signal bitmask for logical `pid` from mapped process directories. */
+  readPendingSignals(pid: number): bigint {
+    if (!this.rows || pid <= 0) return 0n
+    for (const dir of this.directories.values()) {
+      const bits = this.rows.readDirectoryPendingSignals(dir, pid)
+      if (bits !== 0n) return bits
+    }
+    return 0n
+  }
+
   cpuTicks(cpus: number): number[] {
     const ticks = Array<number>(cpus).fill(0)
     for (const [slot, count] of this.retiredTicks.entries()) {

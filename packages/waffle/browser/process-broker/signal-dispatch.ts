@@ -21,6 +21,8 @@ import {
   ProcessError,
   Signal,
 } from "../../proc/types.js"
+import { OwnerControlType, OwnerPageType } from "../../proc/owner/message-types.js"
+import type { OwnerControlMessage, OwnerPageMessage } from "../../proc/owner/service.js"
 import { workerProcessDirectoryId } from "../../proc/worker-client.js"
 import type { OwnerRoots } from "./owner-roots.js"
 import type { OwnerSignalResult } from "./process-owner.js"
@@ -598,5 +600,130 @@ export function requestSignalIfPresent(
     // Captured members can be collected after enumeration. Their vanished authority
     // must not prevent signalling/fencing the remaining consumers of a job or runtime.
     if (!isCollectedProcess(error)) throw error
+  }
+}
+
+export interface OwnerEventForwarderHost {
+  readonly isFaulted: () => unknown
+  readonly isDisposed: () => boolean
+  readonly nextId: () => number
+  readonly post: (message: OwnerControlMessage) => void
+  readonly postQuietly: (message: OwnerControlMessage) => void
+  readonly onEpollSignalWake?: (root: number, pid: number, signal: number) => Promise<void> | void
+  readonly onEpollTtyWake?: (root: number, slot: number) => void
+}
+
+const WASI_EIO = 29
+
+/** Page-side `signalfd` mask commit and `epoll` signal/TTY wake bridge for `ProcessOwnerHost`. */
+export class OwnerEventForwarder {
+  readonly pendingSignalfdMasks = new Map<
+    number,
+    { readonly resolve: () => void; readonly reject: (error: unknown) => void }
+  >()
+
+  constructor(private readonly host: OwnerEventForwarderHost) {}
+
+  setSignalfdMask(ofdId: bigint, mask: bigint): Promise<void> {
+    const fault = this.host.isFaulted()
+    if (fault) return Promise.reject(fault)
+    if (this.host.isDisposed()) {
+      return Promise.reject(new ProcessError(WASI_EIO, "process owner is disposed"))
+    }
+    const id = this.host.nextId()
+    return new Promise<void>((resolve, reject) => {
+      this.pendingSignalfdMasks.set(id, { resolve, reject })
+      try {
+        this.host.post({ type: OwnerControlType.SIGNALFD_SET_MASK, id, ofdId, mask })
+      } catch (error) {
+        this.pendingSignalfdMasks.delete(id)
+        reject(error)
+      }
+    })
+  }
+
+  deleteSignalfdMask(ofdId: bigint): void {
+    this.host.postQuietly({ type: OwnerControlType.SIGNALFD_DELETE_MASK, ofdId })
+  }
+
+  watchEpollSignal(pid: number, watching: boolean): Promise<void> {
+    if (!watching) {
+      this.host.postQuietly({ type: OwnerControlType.EPOLL_WATCH_SIGNAL, pid, watching: false })
+      return Promise.resolve()
+    }
+    return this.askAck((id) => ({
+      type: OwnerControlType.EPOLL_WATCH_SIGNAL,
+      id,
+      pid,
+      watching: true,
+    }))
+  }
+
+  watchEpollTty(watching: boolean): Promise<void> {
+    if (!watching) {
+      this.host.postQuietly({ type: OwnerControlType.EPOLL_WATCH_TTY, watching: false })
+      return Promise.resolve()
+    }
+    return this.askAck((id) => ({
+      type: OwnerControlType.EPOLL_WATCH_TTY,
+      id,
+      watching: true,
+    }))
+  }
+
+  private askAck(build: (id: number) => OwnerControlMessage): Promise<void> {
+    const fault = this.host.isFaulted()
+    if (fault) return Promise.reject(fault)
+    if (this.host.isDisposed()) {
+      return Promise.reject(new ProcessError(WASI_EIO, "process owner is disposed"))
+    }
+    const id = this.host.nextId()
+    return new Promise<void>((resolve, reject) => {
+      this.pendingSignalfdMasks.set(id, { resolve, reject })
+      try {
+        this.host.post(build(id))
+      } catch (error) {
+        this.pendingSignalfdMasks.delete(id)
+        reject(error)
+      }
+    })
+  }
+
+  dropUnsentSignalfdMask(id: number): void {
+    const pending = this.pendingSignalfdMasks.get(id)
+    if (!pending) return
+    this.pendingSignalfdMasks.delete(id)
+    pending.reject(new ProcessError(ProcessErrno.SRCH, "signalfd mask update was not sent"))
+  }
+
+  handlePageMessage(
+    message: Extract<
+      OwnerPageMessage,
+      | { readonly type: typeof OwnerPageType.SIGNALFD_MASK_ACK }
+      | { readonly type: typeof OwnerPageType.EPOLL_SIGNAL_WAKE }
+      | { readonly type: typeof OwnerPageType.EPOLL_TTY_WAKE }
+    >,
+  ): void {
+    if (message.type === OwnerPageType.SIGNALFD_MASK_ACK) {
+      const pending = this.pendingSignalfdMasks.get(message.id)
+      if (!pending) return
+      this.pendingSignalfdMasks.delete(message.id)
+      pending.resolve()
+      return
+    }
+    if (message.type === OwnerPageType.EPOLL_TTY_WAKE) {
+      this.host.onEpollTtyWake?.(message.root, message.slot)
+      return
+    }
+    const ack = message.ack
+    const done = Promise.resolve()
+      .then(() => this.host.onEpollSignalWake?.(message.root, message.pid, message.signal))
+      .catch(() => {})
+    if (ack === undefined) return
+    void done.finally(() => {
+      if (!this.host.isFaulted() && !this.host.isDisposed()) {
+        this.host.postQuietly({ type: OwnerControlType.EPOLL_SIGNAL_ACK, id: ack })
+      }
+    })
   }
 }

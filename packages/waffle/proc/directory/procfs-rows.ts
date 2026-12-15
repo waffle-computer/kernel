@@ -27,6 +27,7 @@ import {
   RunState,
   phaseToken,
 } from "./admission.js"
+import { isCatchableSignal, isWaitablePendingCell } from "../signals.js"
 import { readMemoryPages } from "./memory-pages.js"
 import { slotTable, slotToken, slotWord, type SlotTable } from "./state.js"
 import { atomicsLoad, objectFreeze } from "../intrinsics.ts"
@@ -297,4 +298,33 @@ export function addSlotTicks(directory: SharedArrayBuffer, totals: number[], cpu
     const cpu = cpus === undefined ? slot : slot % cpus
     totals[cpu] = (totals[cpu] ?? 0) + Number(ticks)
   }
+}
+
+/**
+ * Read-only waitable pending signal bitmask for logical process `pid` in `directory` (`0n` when
+ * absent, exited, or collected). Uses the existing `ProcessRow.SIGNAL_STATE` words directly.
+ */
+export function readDirectoryPendingSignals(directory: SharedArrayBuffer, pid: number): bigint {
+  if (!Number.isInteger(pid) || pid <= 0) return 0n
+  const table = slotTable(directory, false)
+  for (let slot = 0; slot < table.used; slot++) {
+    const token = slotToken(table, slot)
+    if (!isAnchor(table, slot, pid, token)) continue
+    const base = table.base + slot * table.stride
+    if (Number(atomicsLoad(table.words, base + ProcessRow.OUTCOME) & OUTCOME_TAG_MASK) !== 0) {
+      return 0n
+    }
+    let bits = 0n
+    const sigBase = base + ProcessRow.SIGNAL_STATE
+    for (let sig = 1; sig <= 64; sig++) {
+      if (!isCatchableSignal(sig)) continue
+      const cell = tagged(atomicsLoad(table.words, sigBase + sig), pid)
+      if (cell === undefined) return 0n
+      if (isWaitablePendingCell(cell)) {
+        bits |= 1n << BigInt(sig - 1)
+      }
+    }
+    return slotToken(table, slot) === token ? bits : 0n
+  }
+  return 0n
 }

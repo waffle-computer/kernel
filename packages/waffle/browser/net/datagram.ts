@@ -13,6 +13,7 @@ import {
   ENETUNREACH,
   EPIPE,
 } from "../../core/control/errno.js"
+import { SocketEpollBump } from "../../vfs/worker/socket-epoll-bridge.js"
 import { acceptedAddress, isIpv4MappedAddress, loopbackAddress, tcpAddress } from "./address.js"
 import { DatagramEgressLink, EgressFamily, type EgressLinkHost } from "./datagram-egress.js"
 import type { DatagramPort, DatagramReceiver } from "./datagram-port.js"
@@ -199,7 +200,8 @@ export interface DatagramHost {
   readonly shutWr: boolean
   setSoError(errno: number): void
   peekSoError(): number
-  notifyChange(): void
+  notifyChange(bump?: number): void
+  refreshEpollSlot(): void
   publishAddresses(
     state: KernelSocketState,
     local: KernelSocketAddr | undefined,
@@ -224,7 +226,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
   }
 
   readable(): void {
-    this.endpoint.notifyChange()
+    this.endpoint.notifyChange(SocketEpollBump.IN)
   }
 
   get sndBuf(): number {
@@ -246,14 +248,14 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
   }
 
   drained(): void {
-    this.endpoint.notifyChange()
+    this.endpoint.notifyChange(SocketEpollBump.OUT)
   }
 
   ended(link: DatagramEgressLink, errno: number): void {
     if (this.link !== link) return
     this.link = undefined
     this.endpoint.setSoError(errno)
-    this.endpoint.notifyChange()
+    this.endpoint.notifyChange(SocketEpollBump.ERR_HUP)
   }
 
   /** The namespace retired: queued records are gone and `down` holds from now on. */
@@ -261,7 +263,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     this.binding = undefined
     this.releaseLink()
     this.endpoint.setSoError(ENETDOWN)
-    this.endpoint.notifyChange()
+    this.endpoint.notifyChange(SocketEpollBump.ALL)
   }
 
   /** The namespace's module failed. Terminal, and independent of the one-shot `SO_ERROR`. */
@@ -334,7 +336,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
       kernelAddress(this.endpoint.domain, local),
       kernelAddress(this.endpoint.domain, route.peer),
     )
-    this.endpoint.notifyChange()
+    this.endpoint.notifyChange(SocketEpollBump.OUT)
     return 0
   }
 
@@ -345,7 +347,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     const address = local && kernelAddress(this.endpoint.domain, local)
     const state = address ? SocketState.Bound : SocketState.Unbound
     this.endpoint.publishAddresses(state, address, undefined)
-    this.endpoint.notifyChange()
+    this.endpoint.notifyChange(SocketEpollBump.NONE)
     return 0
   }
 
@@ -376,7 +378,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     const delivered = target?.deliver(route.traffic, binding.local.port, bytes, binding, egress)
     if (delivered === undefined && this.isConnectedPeer(route)) {
       this.endpoint.setSoError(ECONNREFUSED)
-      this.endpoint.notifyChange()
+      this.endpoint.notifyChange(SocketEpollBump.ERR_HUP)
     }
     return 0
   }
@@ -402,7 +404,9 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     const link = this.link
     if (!link) return this.openLink(target, bytes, egress)
     if (link.record !== egress) return EACCES
-    return link.commit(target, bytes) ? 0 : EAGAIN
+    const ok = link.commit(target, bytes)
+    this.endpoint.refreshEpollSlot()
+    return ok ? 0 : EAGAIN
   }
 
   /**
@@ -445,6 +449,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     const head = this.binding?.head()
     if (!head) return undefined
     const bytes = this.binding!.take(Math.min(cap, head.length), !peek)
+    if (!peek) this.endpoint.refreshEpollSlot()
     return {
       bytes,
       length: head.length,
@@ -462,6 +467,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
       writable: this.link?.room ?? true,
       hangup: this.endpoint.shutRd && this.endpoint.shutWr,
       error,
+      rdhup: false,
     }
   }
 

@@ -1,5 +1,6 @@
 import type { SocketKernelBridge } from "../../browser/net/socket-router.js"
 import type { VfsWorkerHostClient } from "./host-client.js"
+import type { SocketEpollRouterTarget } from "./socket-epoll-bridge.js"
 import {
   KernelRequestType,
   type PeerCredentials,
@@ -13,6 +14,7 @@ export function createSocketKernelBridge(
   host: VfsWorkerHostClient,
   onKernelStopped: (listener: () => void) => () => boolean,
   reservations: import("../../memory/reservations.js").RuntimeReservations | undefined,
+  bindSocketEpollRouter?: (router: SocketEpollRouterTarget | undefined) => void,
 ): SocketKernelBridge {
   const afterReady = async <T>(run: () => Promise<T>): Promise<T> => {
     await ready
@@ -107,5 +109,6 @@ export function createSocketKernelBridge(
       host.onLastFdClosed((drop, sequence) => listener(drop.endpointId, sequence)),
     onSocketLastRefDrop: (listener) =>
       host.onLastRefDrop((drop, sequence) => listener(drop.endpointId, sequence)),
+    ...(bindSocketEpollRouter ? { bindSocketEpollRouter } : {}),
   }
 }

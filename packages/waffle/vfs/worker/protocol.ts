@@ -25,6 +25,7 @@ import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
 import type { ReadRectsRequest } from "../shared/read-rects.js"
+import type { SocketEpollWakeEntry } from "./socket-epoll-bridge.js"
 
 /** Shared backing and its origin, as authenticated by the page. */
 export type ServedPipe = PipeSharedHandle & { readonly rootPid?: number | undefined }
@@ -412,6 +413,9 @@ export const KernelRequestType = objectFreeze({
   MARK_LAZY_PATHS_MATERIALIZED: "markLazyPathsMaterialized",
   UNREGISTER_LAZY_PATHS: "unregisterLazyPaths",
   CANCEL_EXECUTABLE_REQUEST: "cancelExecutableRequest",
+  SOCKET_EPOLL_WAKE: "socketEpollWake",
+  NOTIFY_EPOLL_SIGNAL: "notifyEpollSignal",
+  NOTIFY_EPOLL_TTY: "notifyEpollTty",
   DISPOSE: "dispose",
 } as const)
 
@@ -596,6 +600,24 @@ export type KernelWorkerRequest =
       readonly type: typeof KernelRequestType.SET_TTY_TABLE
       readonly contextKey: ContextKey
       readonly buffer: SharedArrayBuffer | null
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.SOCKET_EPOLL_WAKE
+      readonly entries: readonly SocketEpollWakeEntry[]
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.NOTIFY_EPOLL_SIGNAL
+      readonly root: number
+      readonly pid: number
+      readonly signal: number
+    }
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.NOTIFY_EPOLL_TTY
+      readonly root: number
+      readonly slot: number
     }
   | {
       readonly id: number
@@ -1255,6 +1277,8 @@ interface HostProducerMemoryDetachedNotification {
 export const SignalfdEventType = objectFreeze({
   SET_MASK: "signalfd-set-mask",
   DELETE_MASK: "signalfd-delete-mask",
+  WATCH_SIGNAL: "epoll-watch-signal",
+  WATCH_TTY: "epoll-watch-tty",
 } as const)
 type SignalfdEventType = (typeof SignalfdEventType)[keyof typeof SignalfdEventType]
 
@@ -1268,6 +1292,41 @@ interface HostSignalfdSetMaskNotification {
 interface HostSignalfdDeleteMaskNotification {
   readonly type: typeof SignalfdEventType.DELETE_MASK
   readonly ofdId: bigint
+}
+
+interface HostEpollWatchSignalNotification {
+  readonly type: typeof SignalfdEventType.WATCH_SIGNAL
+  readonly pid: number
+  readonly watching: boolean
+  readonly request?: number
+}
+
+interface HostEpollWatchTtyNotification {
+  readonly type: typeof SignalfdEventType.WATCH_TTY
+  readonly watching: boolean
+  readonly request?: number
+}
+
+/** Notifications the kernel sends the page for lazy socket-epoll slab watch/unwatch. */
+export const SocketEpollEventType = objectFreeze({
+  WATCH: "socket-epoll-watch",
+  UNWATCH: "socket-epoll-unwatch",
+} as const)
+type SocketEpollEventType = (typeof SocketEpollEventType)[keyof typeof SocketEpollEventType]
+
+interface HostSocketEpollWatchNotification {
+  readonly type: typeof SocketEpollEventType.WATCH
+  readonly endpointId: number
+  readonly slotIndex: number
+  readonly needsSlab: boolean
+  readonly request: number
+}
+
+interface HostSocketEpollUnwatchNotification {
+  readonly type: typeof SocketEpollEventType.UNWATCH
+  readonly endpointId: number
+  readonly slotIndex: number
+  readonly request: number
 }
 
 /** Watch notification for a lane parked on `directory.wake` with `WORD_WATCH_KICK_ARMED`. */
@@ -1328,6 +1387,10 @@ export type KernelWorkerNotification =
   | HostProducerMemoryDetachedNotification
   | HostSignalfdSetMaskNotification
   | HostSignalfdDeleteMaskNotification
+  | HostEpollWatchSignalNotification
+  | HostEpollWatchTtyNotification
+  | HostSocketEpollWatchNotification
+  | HostSocketEpollUnwatchNotification
   | HostWatchWakeNotification
   | HostLazyPathMaterializeNotification
   | HostLazyPathCancelNotification
@@ -1380,6 +1443,18 @@ const SIGNALFD_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(Signalfd
 
 export function isSignalfdEvent(data: KernelWorkerNotification): data is SignalfdEvent {
   return SIGNALFD_EVENT_TYPES.has(data.type)
+}
+
+/** A notification for trusted reverse socket-epoll slab watch/unwatch on the page. */
+export type SocketEpollEvent = Extract<
+  KernelWorkerNotification,
+  { readonly type: SocketEpollEventType }
+>
+
+const SOCKET_EPOLL_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(SocketEpollEventType))
+
+export function isSocketEpollEvent(data: KernelWorkerNotification): data is SocketEpollEvent {
+  return SOCKET_EPOLL_EVENT_TYPES.has(data.type)
 }
 
 /** A notification for lazy path materialization or per-waiter cancellation. */

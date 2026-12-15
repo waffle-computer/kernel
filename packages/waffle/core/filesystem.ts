@@ -906,7 +906,13 @@ export interface TimerfdSpecResult {
   readonly valueNsec: number
 }
 
-/** Kernel-owned event FD operations (`eventfd`, `timerfd`, `signalfd`) exposed over the VFS lane. */
+export interface EpollWaitPollResult {
+  readonly errno: number
+  readonly count: number
+  readonly payload: Uint8Array
+}
+
+/** Kernel-owned event FD operations (`eventfd`, `timerfd`, `signalfd`, `epoll`) exposed over the VFS lane. */
 export interface EventFdFileSystem {
   /** Dedicated per-attachment `EventNotify[eventNotifySlot]` sequence word (lazily bound on first need). */
   eventNotifyWord(): Int32Array | undefined
@@ -948,9 +954,31 @@ export interface EventFdFileSystem {
   /** Query authoritative `{ ofdId, mask }` of a `signalfd` (`RIGHT_FD_READ`, optional `watchToken`). */
   signalfdInfo(handle: FileHandle, watchToken: number): SignalfdInfoResult
   /** Non-consuming readiness probe on an event FD (`RIGHT_POLL_FD_READWRITE`, optional `watchToken`). */
-  eventFdPoll(handle: FileHandle, watchToken: number): EventFdPollResult
+  eventFdPoll(handle: FileHandle, watchToken: number, callerFlags?: number): EventFdPollResult
   /** Unregister a lane wait token from its watched event FD (`0` queries `eventNotifySlot` only). */
   eventFdUnwatch(watchToken: number): void
+  /** Create an `epoll` kernel descriptor (`EpollCreateFlag`). */
+  epollCreate(flags: number): EventFdCreated | number
+  /** Modify an `epoll` interest table (`ADD`/`DEL`/`MOD`). Returns 0 or positive WASI errno. */
+  epollCtl(
+    epfd: number,
+    epIncarnation: number,
+    op: number,
+    targetFd: number,
+    targetIncarnation: number,
+    events: number,
+    data: bigint,
+  ): number
+  /** Single-payload `epoll_pwait` scan + optional wait-token enrollment. */
+  epollWaitPoll(
+    epfd: number,
+    epIncarnation: number,
+    maxevents: number,
+    watchToken: number,
+    callerFlags: number,
+  ): EpollWaitPollResult
+  /** Synchronously notify `waffle-fs` that the calling process locally raised `signo`. */
+  epollNotifySignal(signo: number): void
   /** Hold one grant scope and target binding across all retries of a blocking event read/write. */
   withBlockingOp?<T>(handle: FileHandle, right: bigint, run: () => T): T
 }

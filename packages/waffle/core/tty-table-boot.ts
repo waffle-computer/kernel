@@ -3,7 +3,8 @@ import { isSharedArrayBuffer, sharedArrayBufferByteLength } from "../proc/intrin
 
 /** Hard cap on live PTYs per runtime root (<= 12.25 MiB worst-case owner queue memory). */
 export const MAX_PTYS = 64
-export const TTY_TABLE_SLOT_WORDS = 16
+/** 24 Int32 words (96 B, 8-byte aligned) per slot: 16 core words + 4 epoll direction seqs + 2 endpoint IDs + 2 err/hup seqs. */
+export const TTY_TABLE_SLOT_WORDS = 24
 /** Keep the readiness slots cache-line aligned. The session-tagged group array follows them. */
 export const TTY_GROUP_OFFSET = MAX_PTYS * TTY_TABLE_SLOT_WORDS * 4
 /** Dedicated 8-byte console identity word (`packedControl(generation, slot + 1)`, 0 when unset). */

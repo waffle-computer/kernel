@@ -118,7 +118,7 @@ test("failed page answers refuse FIFO creation and let a later hold remap the sa
       page.answered(event.request, { ok: true, value: pipe.sharedHandle() })
       return
     }
-    if ("request" in event)
+    if ("request" in event && event.request !== undefined)
       page.answered(event.request, { ok: false, error: { message: "page refused" } })
   }
   const page = new PageRequests(() => emit)

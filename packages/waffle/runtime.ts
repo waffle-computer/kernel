@@ -670,6 +670,8 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
           releaseSpawnLane: (laneId) => filesystem.releaseSpawnLane(laneId),
           onWatchWake: (listener) => filesystem.onWatchWake(listener),
           setSignalfdMaskHandler: (handler) => filesystem.setSignalfdMaskHandler(handler),
+          notifyEpollSignal: (root, pid, signal) => filesystem.notifyEpollSignal(root, pid, signal),
+          notifyEpollTty: (root, slot) => filesystem.notifyEpollTty(root, slot),
           onOwnerLost: (listener) => filesystem.onOwnerLost(listener),
           contextForLane: (laneId) => filesystem.contextForLane(laneId),
           registerSharedGuestMemory: (contextKey, memory, backing, copyControl) =>

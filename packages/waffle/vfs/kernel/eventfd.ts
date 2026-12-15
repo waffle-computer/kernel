@@ -15,6 +15,7 @@ export interface EventfdState {
   inSeq: number
   outSeq: number
   readonly waiterTokens: Set<EventWaitToken>
+  onNotify?: ((mask: number) => void) | undefined
   closed: boolean
 }
 
@@ -52,6 +53,7 @@ export function eventfdTryRead(state: EventfdState): bigint | null {
   state.count = state.semaphore ? state.count - 1n : 0n
   state.outSeq = (state.outSeq + 1) | 0
   wakeEventWaiters(state.waiterTokens)
+  state.onNotify?.(PollEvent.POLLOUT)
   return value
 }
 
@@ -69,6 +71,7 @@ export function eventfdTryWrite(state: EventfdState, value: bigint): boolean {
   if (state.count > 0n) {
     state.inSeq = (state.inSeq + 1) | 0
     wakeEventWaiters(state.waiterTokens)
+    state.onNotify?.(PollEvent.POLLIN)
   }
   return true
 }
@@ -79,4 +82,5 @@ export function releaseEventfdState(state: EventfdState): void {
   state.closed = true
   wakeEventWaiters(state.waiterTokens)
   state.waiterTokens.clear()
+  state.onNotify?.(PollEvent.POLLHUP)
 }

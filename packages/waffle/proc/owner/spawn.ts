@@ -132,6 +132,8 @@ export interface OwnerRoot {
   bootState?: BootState
   /** Latched terminal boot outcome once `bootState` leaves `RUNNING`. */
   bootOutcome?: BootOutcome
+  /** Invoked whenever `ProcessOwner` publishes a waitable signal `signal` on logical `pid`. */
+  readonly onSignalPublished?: (pid: number, signal: number) => void
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */

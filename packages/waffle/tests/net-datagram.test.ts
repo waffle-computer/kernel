@@ -89,6 +89,7 @@ test("datagram sockets: creation rules, options and listener-only ops", async ()
       writable: true,
       hangup: false,
       error: false,
+      rdhup: false,
     })
   })
 })
@@ -212,6 +213,7 @@ test("connect filters by exact peer, reports refusals and AF_UNSPEC dissolves it
       writable: true,
       hangup: false,
       error: true,
+      rdhup: false,
     })
     expect(optionInt(client, NET_SO_ERROR)).toBe(ECONNREFUSED)
     expect(client.readiness().error).toBe(false)

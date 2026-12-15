@@ -18,6 +18,8 @@ import {
   EPIPE,
   EPROTONOSUPPORT,
 } from "../../core/control/errno.js"
+import { socketPollState } from "../../core/wasi/poll-state.js"
+import { SocketEpollBump, writeSocketEpollSlot } from "../../vfs/worker/socket-epoll-bridge.js"
 import { isIpv4MappedAddress, tcpAddress } from "./address.js"
 import { DATAGRAM_BUFFER, DatagramSocket } from "./datagram.js"
 import {
@@ -131,6 +133,7 @@ export interface KernelSocketReadiness {
   readonly writable: boolean
   readonly hangup: boolean
   readonly error: boolean
+  readonly rdhup: boolean
 }
 
 export interface PendingAcceptEntry {
@@ -445,6 +448,16 @@ export class KernelSocketEndpoint {
   private readonly backlogQueue = new BacklogWaitQueue()
   private readonly recvQueue = new ReceiveQueue()
   private readonly observers = new Set<() => void>()
+  private epollInSeq = 0
+  private epollOutSeq = 0
+  private epollErrHupSeq = 0
+  private epollSlot:
+    | {
+        readonly slotIndex: number
+        readonly words: Int32Array
+        readonly onWake: (slotIndex: number, mask: number) => void
+      }
+    | undefined
   private transport: ActiveTransport | undefined
   private outboundAttemptGen = 0
   private activeConnectAttempt: ConnectAttempt | undefined
@@ -513,6 +526,7 @@ export class KernelSocketEndpoint {
   takeSoError(): number {
     const err = this.soError
     this.soError = 0
+    if (err !== 0) this.refreshEpollSlot()
     return err
   }
 
@@ -549,7 +563,7 @@ export class KernelSocketEndpoint {
     }
     const previous = this.sndBuf
     this.sndBuf = clamped
-    if (this.datagram?.sendRoomGrew(previous)) this.notifyChange()
+    if (this.datagram?.sendRoomGrew(previous)) this.notifyChange(SocketEpollBump.OUT)
   }
 
   setV6Only(enabled: boolean): number {
@@ -705,7 +719,48 @@ export class KernelSocketEndpoint {
     }
   }
 
-  notifyChange(): void {
+  /** Attach this endpoint to a 24B `SocketEpollSlab` slot and write its initial snapshot. */
+  attachEpollSlot(
+    slotIndex: number,
+    words: Int32Array,
+    onWake: (slotIndex: number, mask: number) => void,
+  ): void {
+    this.epollSlot = { slotIndex, words, onWake }
+    this.publishEpollSlot(false)
+  }
+
+  /** Detach this endpoint from `slotIndex`; no further slab writes occur after this call. */
+  detachEpollSlot(slotIndex: number): void {
+    if (this.epollSlot?.slotIndex === slotIndex) {
+      this.epollSlot = undefined
+    }
+  }
+
+  /** Synchronously refresh the 24B slab mask without advancing keyed edge epochs or waking. */
+  refreshEpollSlot(): void {
+    this.publishEpollSlot(false)
+  }
+
+  private publishEpollSlot(wake: boolean): void {
+    const slot = this.epollSlot
+    if (!slot) return
+    const mask = socketPollState(this.readiness())
+    writeSocketEpollSlot(
+      slot.words,
+      slot.slotIndex,
+      mask,
+      this.epollInSeq,
+      this.epollOutSeq,
+      this.epollErrHupSeq,
+    )
+    if (wake) slot.onWake(slot.slotIndex, mask)
+  }
+
+  notifyChange(bump: number = SocketEpollBump.ALL): void {
+    if ((bump & SocketEpollBump.IN) !== 0) this.epollInSeq = (this.epollInSeq + 1) | 0
+    if ((bump & SocketEpollBump.OUT) !== 0) this.epollOutSeq = (this.epollOutSeq + 1) | 0
+    if ((bump & SocketEpollBump.ERR_HUP) !== 0) this.epollErrHupSeq = (this.epollErrHupSeq + 1) | 0
+    this.publishEpollSlot(bump !== SocketEpollBump.NONE)
     for (const listener of Array.from(this.observers)) {
       listener()
     }
@@ -713,15 +768,33 @@ export class KernelSocketEndpoint {
 
   readiness(): KernelSocketReadiness {
     if (this.fdsClosed || this.state === SocketState.Closed) {
-      return { readable: true, writable: true, hangup: true, error: this.soError !== 0 }
+      return {
+        readable: true,
+        writable: true,
+        hangup: true,
+        error: this.soError !== 0,
+        rdhup: false,
+      }
     }
     if (this.datagram) return this.datagram.readiness()
     if (this.state === SocketState.Listening) {
       const hasUnclaimed = this.pendingAccepts.some((entry) => entry.claimedBy === undefined)
-      return { readable: hasUnclaimed, writable: false, hangup: false, error: this.soError !== 0 }
+      return {
+        readable: hasUnclaimed,
+        writable: false,
+        hangup: false,
+        error: this.soError !== 0,
+        rdhup: false,
+      }
     }
     if (this.state === SocketState.Connecting) {
-      return { readable: false, writable: false, hangup: false, error: this.soError !== 0 }
+      return {
+        readable: false,
+        writable: false,
+        hangup: false,
+        error: this.soError !== 0,
+        rdhup: false,
+      }
     }
     if (this.state !== SocketState.Connected) {
       // Linux's tcp_poll and unix_poll for a closed stream socket: writable and hung up, and
@@ -732,6 +805,7 @@ export class KernelSocketEndpoint {
         writable: true,
         hangup: true,
         error: hasError,
+        rdhup: this.connectFailed,
       }
     }
     // Linux's tcp_poll and unix_poll: readable once receives are shut, writable once sends are
@@ -743,7 +817,7 @@ export class KernelSocketEndpoint {
     const shutWritable = sendShut && this.domain !== NetDomain.UNIX
     const writable = shutWritable || this.transportWritableNow() || this.soError !== 0
     const hangup = recvShut && sendShut
-    return { readable, writable, hangup, error: this.soError !== 0 }
+    return { readable, writable, hangup, error: this.soError !== 0, rdhup: recvShut }
   }
 
   /** A reset, or a Unix stream peer's close, shuts both directions, as Linux's SHUTDOWN_MASK. */
@@ -772,7 +846,7 @@ export class KernelSocketEndpoint {
     this.peerAddr = peer
     this.state = SocketState.Connected
     socket.receive(this.createLoopbackSink())
-    this.notifyChange()
+    this.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
   }
 
   /** Create a `SocketSink` wired to this endpoint's shared receive queue. */
@@ -785,25 +859,25 @@ export class KernelSocketEndpoint {
           return
         }
         this.recvQueue.push(bytes)
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.IN)
       },
       end: () => {
         if (this.peerEnded) return
         this.peerEnded = true
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.IN | (this.sendsShut() ? SocketEpollBump.ERR_HUP : 0))
       },
       writable: () => {
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.OUT)
       },
       reset: () => {
         this.peerReset = true
         this.setSoError(ECONNRESET)
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.ALL)
       },
       peerClosed: (reset) => {
         if (this.domain === NetDomain.UNIX) this.unixPeerClosed = true
         if (reset) this.resetByPeer()
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.ALL)
       },
     }
   }
@@ -857,7 +931,7 @@ export class KernelSocketEndpoint {
         if (attempt.outcome.kind === ConnectOutcome.Pending) {
           attempt.outcome = { kind: SocketState.Connected }
         }
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
       },
       data: (bytes) => {
         if (stale()) return
@@ -866,16 +940,16 @@ export class KernelSocketEndpoint {
           return
         }
         this.recvQueue.push(bytes)
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.IN)
       },
       end: () => {
         if (stale() || this.peerEnded) return
         this.peerEnded = true
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.IN | (this.sendsShut() ? SocketEpollBump.ERR_HUP : 0))
       },
       writable: () => {
         if (stale()) return
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.OUT)
       },
       error: (failure: NetError) => {
         if (stale()) return
@@ -891,7 +965,7 @@ export class KernelSocketEndpoint {
         } else {
           this.peerReset = true
         }
-        this.notifyChange()
+        this.notifyChange(SocketEpollBump.ALL)
       },
     }
     return { sink, attempt }
@@ -917,7 +991,9 @@ export class KernelSocketEndpoint {
    */
   disconnectFailedConnect(): number {
     this.connectFailed = false
-    return this.takeSoError()
+    const err = this.takeSoError()
+    this.refreshEpollSlot()
+    return err
   }
 
   /** Abort and disarm an in-flight blocking outbound connect attempt (I10 cancel-before-effect). */
@@ -960,7 +1036,7 @@ export class KernelSocketEndpoint {
       return
     }
     this.pendingAccepts.push({ endpointId: peerEndpointId })
-    this.notifyChange()
+    this.notifyChange(SocketEpollBump.IN)
   }
 
   /**
@@ -986,7 +1062,7 @@ export class KernelSocketEndpoint {
     if (this.pendingCount() < this.backlogLimit) {
       this.backlogQueue.wake(1)
     }
-    this.notifyChange()
+    this.notifyChange(SocketEpollBump.NONE)
     return true
   }
 
@@ -1005,7 +1081,7 @@ export class KernelSocketEndpoint {
       return true
     }
     entry.claimedBy = undefined
-    this.notifyChange()
+    this.notifyChange(SocketEpollBump.IN)
     return true
   }
 
@@ -1084,6 +1160,7 @@ export class KernelSocketEndpoint {
     if (data.byteLength > 0) {
       this.transport?.socket.consumed(data.byteLength)
     }
+    this.refreshEpollSlot()
     return data
   }
 
@@ -1099,13 +1176,18 @@ export class KernelSocketEndpoint {
       this.transport.kind === "loopback" && this.domain !== NetDomain.UNIX
         ? this.transport.socket.writeTcp(bytes)
         : this.transport.socket.write(bytes)
-    if (written === AGAIN) return { kind: SocketCallResult.Again }
+    if (written === AGAIN) {
+      this.refreshEpollSlot()
+      return { kind: SocketCallResult.Again }
+    }
     if (written === TCP_PIPE) return { kind: SocketCallResult.Error, errno: EPIPE }
     if (written === TCP_RESET) {
       this.peerReset = true
+      this.notifyChange(SocketEpollBump.ALL)
       return { kind: SocketCallResult.Error, errno: ECONNRESET }
     }
     if (written < 0) return { kind: SocketCallResult.Error, errno: ECONNRESET }
+    this.refreshEpollSlot()
     return { kind: SocketCallResult.Sent, count: written }
   }
 
@@ -1116,15 +1198,20 @@ export class KernelSocketEndpoint {
     }
     if (this.connectFailed) this.connectShut = true
     if (this.state !== SocketState.Connected) return ENOTCONN
+    let bump = SocketEpollBump.NONE
     if (how === NetShutdownHow.RD || how === NetShutdownHow.RDWR) {
       this.shutRd = true
       this.discardInput()
+      bump |= SocketEpollBump.IN
     }
     if (how === NetShutdownHow.WR || how === NetShutdownHow.RDWR) {
       this.shutWr = true
       this.transport?.socket.shutdown()
+      if (this.domain !== NetDomain.UNIX) bump |= SocketEpollBump.OUT
     }
-    this.notifyChange()
+    const recvShut = this.peerEnded || this.shutRd || this.bothShut()
+    if (recvShut && this.sendsShut()) bump |= SocketEpollBump.ERR_HUP
+    this.notifyChange(bump)
     return 0
   }
 
@@ -1177,6 +1264,7 @@ export class KernelSocketEndpoint {
     for (let i = 0; i < remaining.length; i++) this.abandonAccept(remaining[i]!.endpointId)
     this.discardInput()
     this.observers.clear()
+    this.epollSlot = undefined
   }
 
   private unregisterListener(namespace: NetNamespace): void {
@@ -1407,12 +1495,14 @@ export class KernelSocketTable {
       if (!this.namespace.commitListener(reg.local)) return EINVAL
       endpoint.setRegistration(reg, limit)
       endpoint.state = SocketState.Listening
+      endpoint.refreshEpollSlot()
       return 0
     }
     reg.listener.backlogLimit = limit
     reg.listener.accepting = true
     endpoint.setRegistration(reg, limit)
     endpoint.state = SocketState.Listening
+    endpoint.refreshEpollSlot()
     const capacity = limit - endpoint.pendingCount()
     if (capacity > 0) endpoint.wakeBacklogWaiters(capacity)
     return 0
@@ -1481,7 +1571,7 @@ export class KernelSocketTable {
       endpoint.localAddr = peerAddrToKernel(endpoint.domain, connected.local)
       endpoint.peerAddr = peerAddrToKernel(endpoint.domain, connected.peer)
       endpoint.state = SocketState.Connected
-      endpoint.notifyChange()
+      endpoint.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
       return { kind: SocketState.Connected }
     }
     if (addr.port === 0) return { kind: SocketCallResult.Error, errno: ECONNREFUSED }
@@ -1555,7 +1645,7 @@ export class KernelSocketTable {
       endpoint.peerAddr = peerAddr
       endpoint.state = SocketState.Connected
       endpoint.wakeWaitingOnListeners()
-      endpoint.notifyChange()
+      endpoint.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
       return { kind: SocketState.Connected }
     }
     if (result === BACKLOG_FULL) {

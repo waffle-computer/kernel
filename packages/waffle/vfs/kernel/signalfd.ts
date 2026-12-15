@@ -18,6 +18,7 @@ export interface SignalfdState {
   maskEpoch: number
   maskUpdating: Promise<void> | undefined
   readonly waiterTokens: Set<EventWaitToken>
+  onMaskCommitted?: ((mask: bigint) => void) | undefined
   closed: boolean
 }
 
@@ -71,6 +72,7 @@ export async function updateSignalfdMask(
     state.mask = nextMask
     state.maskEpoch = (state.maskEpoch + 1) | 0
     wakeEventWaiters(state.waiterTokens)
+    state.onMaskCommitted?.(nextMask)
   })()
   state.maskUpdating = commit
   try {

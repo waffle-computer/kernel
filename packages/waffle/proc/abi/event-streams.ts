@@ -26,6 +26,7 @@ import {
   EVENT_FD_WASI_RIGHTS,
   EVENTFD_UINT64_MAX,
   EVENTFD_VALUE_BYTES,
+  EpollWaitPollFlag,
   EventfdFlag,
   SignalfdFlag,
   SignalfdSiginfoLayout,
@@ -72,6 +73,7 @@ const EventStreamKind = {
   EVENTFD: "eventfd",
   TIMERFD: "timerfd",
   SIGNALFD: "signalfd",
+  EPOLL: "epoll",
 } as const
 type EventStreamKind = (typeof EventStreamKind)[keyof typeof EventStreamKind]
 
@@ -164,7 +166,7 @@ function readinessFromMask(mask: number): Readiness {
   }
 }
 
-function selectEventWaitWord(host: EventStreamHost): SelectedWaitWord {
+export function selectEventWaitWord(host: EventStreamHost): SelectedWaitWord {
   if (isSharedSingleInt32(host.park)) {
     return { kind: WaitWordKind.PARK, word: host.park }
   }
@@ -247,10 +249,11 @@ function pollEventStreamReadiness(
   getHost: () => EventStreamHost,
   kernelHandle: FileHandle,
   getToken: () => number,
+  callerFlags = 0,
 ): Readiness {
   const events = getHost().fs.events
   if (!events) return { readable: false, writable: false, hangup: false, error: ENOSYS }
-  const polled = events.eventFdPoll(kernelHandle, getToken())
+  const polled = events.eventFdPoll(kernelHandle, getToken(), callerFlags)
   if (polled.errno !== 0) {
     return { readable: false, writable: false, hangup: false, error: polled.errno }
   }
@@ -551,6 +554,42 @@ function signalfdReadinessResult(readable: boolean): Readiness {
   }
 }
 
+export function createEpollStream(
+  getHost: () => EventStreamHost,
+  kernelHandle: FileHandle,
+): TaggedEventStream {
+  let activePollToken = 0
+
+  return markSlotRelayedEndpoint({
+    [EVENT_STREAM_TAG]: EventStreamKind.EPOLL,
+    kind: NodeKinds.DEVICE,
+    kernelHandle,
+    withHandle: (nextHandle) => createEpollStream(getHost, nextHandle),
+    tryRead: () => -EINVAL,
+    tryWrite: () => -EINVAL,
+    read: () => -EINVAL,
+    write: () => -EINVAL,
+    readiness: () => {
+      const host = getHost()
+      const callerFlags =
+        host.signalClaim !== SignalClaim.MAIN ? EpollWaitPollFlag.SECONDARY_CALLER : 0
+      return pollEventStreamReadiness(getHost, kernelHandle, () => activePollToken, callerFlags)
+    },
+    registerWake: () =>
+      registerEventStreamWake(
+        getHost,
+        () => activePollToken,
+        (token) => {
+          activePollToken = token
+        },
+      ),
+  })
+}
+
+export function isEpollStream(resource: unknown): boolean {
+  return isTaggedEventStream(resource, EventStreamKind.EPOLL)
+}
+
 function isTaggedEventStream(
   resource: unknown,
   expectedKind: EventStreamKind,
@@ -562,7 +601,7 @@ function isTaggedEventStream(
   )
 }
 
-function installCreatedEventStream(
+export function installCreatedEventStream(
   host: EventStreamHost,
   handle: FileHandle,
   stream: TaggedEventStream,
@@ -583,7 +622,7 @@ function installCreatedEventStream(
   }
 }
 
-/** Register materializers for `SlotKind.{EVENTFD, TIMERFD, SIGNALFD}` on `descriptors`. */
+/** Register materializers for `SlotKind.{EVENTFD, TIMERFD, SIGNALFD, EPOLL}` on `descriptors`. */
 export function installEventFdMaterializers(
   descriptors: DescriptorTable,
   getHost: () => EventStreamHost,
@@ -596,6 +635,9 @@ export function installEventFdMaterializers(
   )
   descriptors.setSlotMaterializer(SlotKind.SIGNALFD, (slot) =>
     createSignalfdStream(getHost, slot.binding.handle),
+  )
+  descriptors.setSlotMaterializer(SlotKind.EPOLL, (slot) =>
+    createEpollStream(getHost, slot.binding.handle),
   )
 }
 

@@ -51,6 +51,7 @@ import {
   NET_MSG_WAITALL,
   NET_POLL_ERROR,
   NET_POLL_HANGUP,
+  NET_POLL_RDHUP,
   NET_POLL_READABLE,
   NET_POLL_WRITABLE,
   NET_REPLY_DONE,
@@ -1184,6 +1185,7 @@ export class KernelSocketStream implements Stream {
       writable: (mask & NET_POLL_WRITABLE) !== 0,
       hangup: (mask & NET_POLL_HANGUP) !== 0,
       error: (mask & NET_POLL_ERROR) !== 0,
+      rdhup: (mask & NET_POLL_RDHUP) !== 0,
     }
     return {
       readable: state.readable,

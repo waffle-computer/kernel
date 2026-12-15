@@ -78,6 +78,7 @@ export type EndpointCeilingTarget =
   | { readonly kind: typeof OfdResourceKind.EVENTFD }
   | { readonly kind: typeof OfdResourceKind.TIMERFD }
   | { readonly kind: typeof OfdResourceKind.SIGNALFD }
+  | { readonly kind: typeof OfdResourceKind.EPOLL }
 
 function endpointCeiling(target: EndpointCeilingTarget): bigint {
   if (target.kind === OfdResourceKind.PIPE_END && target.fifo?.access === OpenAccess.READWRITE) {

@@ -1,4 +1,5 @@
 import type { ContextKey } from "../../vfs/types.js"
+import { OwnerEventForwarder } from "./signal-dispatch.js"
 import {
   namesRoot,
   namesImage,
@@ -162,6 +163,10 @@ export interface ProcessOwnerHostOptions {
   onImageSettled?(key: number): void
   /** The owner latched a terminal boot transition for booted root `root`. */
   onBootTransition?(root: number, outcome: BootOutcome): void
+  /** The owner published a waitable signal on an epoll-watched logical `pid`. */
+  onEpollSignalWake?(root: number, pid: number, signal: number): Promise<void> | void
+  /** The owner updated a PTY slot while `waffle-fs` has epoll TTY watches. */
+  onEpollTtyWake?(root: number, slot: number): void
   report(error: unknown): void
   /** Runs once, after every internal request promise has already been rejected. */
   fault(error: unknown, fence: Promise<boolean>): void
@@ -350,10 +355,7 @@ export class ProcessOwnerHost {
     number,
     { resolve(value: unknown): void; reject(error: unknown): void }
   >()
-  private readonly pendingSignalfdMasks = new Map<
-    number,
-    { resolve(): void; reject(error: unknown): void }
-  >()
+  private readonly events: OwnerEventForwarder
   /** Roots whose registration message has been sent (or attempted) to the owner Worker. */
   private readonly sentRoots = new Set<number>()
   /** Every guest image's lane, read by its attachment join. */
@@ -370,6 +372,15 @@ export class ProcessOwnerHost {
   constructor(private readonly options: ProcessOwnerHostOptions) {
     this.fault = options.allocate(4)
     this.doorbell = options.allocate(OWNER_DOORBELL_BYTES)
+    this.events = new OwnerEventForwarder({
+      isFaulted: () => this.faulted,
+      isDisposed: () => this.disposed,
+      nextId: () => this.nextControlId++,
+      post: (message) => this.post(message),
+      postQuietly: (message) => this.postQuietly(message),
+      onEpollSignalWake: options.onEpollSignalWake,
+      onEpollTtyWake: options.onEpollTtyWake,
+    })
     this.joins = new AttachmentJoins({
       attachPipe: (handle, rootPid) => options.attachPipe(handle, rootPid),
       rootLive: (rootPid) => options.rootLive(rootPid),
@@ -921,26 +932,20 @@ export class ProcessOwnerHost {
     }))
   }
 
-  /** Commit a `signalfd` mask in `ProcessOwner` and resolve once `ProcessOwner` acknowledges it. */
   setSignalfdMask(ofdId: bigint, mask: bigint): Promise<void> {
-    if (this.faulted) return Promise.reject(this.faulted)
-    if (this.disposed)
-      return Promise.reject(new ProcessError(WASI_EIO, "process owner is disposed"))
-    const id = this.nextControlId++
-    return new Promise<void>((resolve, reject) => {
-      this.pendingSignalfdMasks.set(id, { resolve, reject })
-      try {
-        this.post({ type: OwnerControlType.SIGNALFD_SET_MASK, id, ofdId, mask })
-      } catch (error) {
-        this.pendingSignalfdMasks.delete(id)
-        reject(error)
-      }
-    })
+    return this.events.setSignalfdMask(ofdId, mask)
   }
 
-  /** Delete a finalized `signalfd` OFD mask from `ProcessOwner` (fire-and-forget after final release). */
   deleteSignalfdMask(ofdId: bigint): void {
-    this.postQuietly({ type: OwnerControlType.SIGNALFD_DELETE_MASK, ofdId })
+    this.events.deleteSignalfdMask(ofdId)
+  }
+
+  watchEpollSignal(pid: number, watching: boolean): Promise<void> {
+    return this.events.watchEpollSignal(pid, watching)
+  }
+
+  watchEpollTty(watching: boolean): Promise<void> {
+    return this.events.watchEpollTty(watching)
   }
 
   /**
@@ -1114,7 +1119,7 @@ export class ProcessOwnerHost {
         this.pendingTtyRetains,
         this.pendingHostTty,
         this.pendingBootForceStops,
-        this.pendingSignalfdMasks,
+        this.events.pendingSignalfdMasks,
       ],
       error,
     )
@@ -1455,9 +1460,13 @@ export class ProcessOwnerHost {
       pending?.reject(new ProcessError(ProcessErrno.SRCH, "host tty request was not sent"))
     }
     if (message.type === OwnerControlType.SIGNALFD_SET_MASK) {
-      const pending = this.pendingSignalfdMasks.get(message.id)
-      this.pendingSignalfdMasks.delete(message.id)
-      pending?.reject(new ProcessError(ProcessErrno.SRCH, "signalfd mask update was not sent"))
+      this.events.dropUnsentSignalfdMask(message.id)
+    } else if (
+      (message.type === OwnerControlType.EPOLL_WATCH_SIGNAL ||
+        message.type === OwnerControlType.EPOLL_WATCH_TTY) &&
+      message.id !== undefined
+    ) {
+      this.events.dropUnsentSignalfdMask(message.id)
     }
     // An owner that never received its lane never mapped it.
     if (message.type === OwnerControlType.KERNEL) this.releaseKernelLane()
@@ -1688,13 +1697,11 @@ export class ProcessOwnerHost {
       case OwnerPageType.HOST_TTY_READ_REPLY:
         settleHostTtyReply(this.pendingHostTty, message)
         return
-      case OwnerPageType.SIGNALFD_MASK_ACK: {
-        const pending = this.pendingSignalfdMasks.get(message.id)
-        if (!pending) return
-        this.pendingSignalfdMasks.delete(message.id)
-        pending.resolve()
+      case OwnerPageType.SIGNALFD_MASK_ACK:
+      case OwnerPageType.EPOLL_SIGNAL_WAKE:
+      case OwnerPageType.EPOLL_TTY_WAKE:
+        this.events.handlePageMessage(message)
         return
-      }
     }
   }
 

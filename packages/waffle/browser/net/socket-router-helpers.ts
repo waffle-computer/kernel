@@ -11,6 +11,7 @@ import {
   SlotAccess,
 } from "../../vfs/kernel/slot-table.js"
 import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
+import type { SocketEpollRouterTarget } from "../../vfs/worker/socket-epoll-bridge.js"
 import type {
   SocketTransferBridge,
   InstalledSocketFd,
@@ -127,6 +128,8 @@ export interface SocketKernelBridge extends SocketTransferBridge {
   onSocketLastFdClosed(listener: SocketDropListener): () => void
   /** Post-unpin `onLastRef` teardown notifications for socket descriptors. */
   onSocketLastRefDrop(listener: SocketDropListener): () => void
+  /** Bind or unbind the live socket router to the page's lazy socket-epoll slab bridge. */
+  bindSocketEpollRouter?(router: SocketEpollRouterTarget | undefined): void
 }
 
 /** A socket drop for `endpointId`, numbered `sequence` in the kernel's drop sequence. */

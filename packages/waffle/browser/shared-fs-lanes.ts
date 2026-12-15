@@ -1,6 +1,8 @@
 import { FilesystemError } from "../core/filesystem.js"
 import { isVfsErrnoError } from "../vfs/errno.js"
-import type { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
+import type { SignalfdMaskHandler, VfsWorkerHostClient } from "../vfs/worker/host-client.js"
+import { createSocketKernelBridge } from "../vfs/worker/socket-bridge.js"
+import { SocketEpollPageBridge } from "../vfs/worker/socket-epoll-bridge.js"
 import type { ContextKey } from "../vfs/types.js"
 import type { OwnedKernelInit } from "../vfs/worker/protocol.js"
 import { reservationUpdates, runtimeBudgetBytes } from "../memory/runtime-budget.js"
@@ -478,5 +480,57 @@ export class StagedGuestLanes {
   close(): void {
     for (const { port } of this.lanes.values()) port.close()
     this.lanes.clear()
+  }
+}
+
+/**
+ * Page-owned event & epoll bridge coordinator for `SharedFilesystem` (`signalfd` masks,
+ * `ProcessOwner` signal/TTY epoll wake hints, and the lazy 96 KiB `SocketEpollSlab`).
+ */
+export class SharedFsEventCoordinator {
+  readonly socketEpoll: SocketEpollPageBridge
+
+  constructor(
+    private readonly host: VfsWorkerHostClient,
+    private readonly readyPromise: () => Promise<void>,
+    private readonly onKernelStopped: (listener: () => void) => () => boolean,
+    private readonly reservations: RuntimeReservations | undefined,
+    exposeOnDelivery: boolean,
+  ) {
+    this.socketEpoll = new SocketEpollPageBridge({
+      reservations,
+      exposeOnDelivery,
+      deliverWakes: (entries) => host.notifySocketEpollWake(entries),
+    })
+    host.setSocketEpollHandler({
+      watch: (endpointId, slotIndex, needsSlab) =>
+        this.socketEpoll.watchSocketEpoll(endpointId, slotIndex, needsSlab),
+      unwatch: (endpointId, slotIndex) =>
+        this.socketEpoll.unwatchSocketEpoll(endpointId, slotIndex),
+    })
+  }
+
+  setSignalfdMaskHandler(handler: SignalfdMaskHandler | undefined): void {
+    this.host.setSignalfdMaskHandler(handler)
+  }
+
+  notifyEpollSignal(root: number, pid: number, signal: number, active: boolean): Promise<void> {
+    if (!active) return Promise.resolve()
+    return this.host.notifyEpollSignal(root, pid, signal).catch(() => {})
+  }
+
+  notifyEpollTty(root: number, slot: number, active: boolean): void {
+    if (!active) return
+    void this.host.notifyEpollTty(root, slot).catch(() => {})
+  }
+
+  socketKernelBridge() {
+    return createSocketKernelBridge(
+      this.readyPromise(),
+      this.host,
+      this.onKernelStopped,
+      this.reservations,
+      (router) => this.socketEpoll.setRouter(router),
+    )
   }
 }

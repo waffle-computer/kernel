@@ -69,6 +69,7 @@ import {
   ENOTCAPABLE,
   ENOTSUP,
   EVENTTYPE_CLOCK,
+  EVENTTYPE_FD_RDHUP,
   EVENTTYPE_FD_READ,
   EVENTTYPE_FD_STATE,
   EVENTTYPE_FD_WRITE,
@@ -467,9 +468,12 @@ function pollEntry(
     }
     readiness = resource.readiness()
   }
-  // An FD_STATE subscription sees the state a read subscription sees, hangups included, but
-  // reports only an error or hangup.
-  const stateType = sub.type === EVENTTYPE_FD_STATE ? EVENTTYPE_FD_READ : sub.type
+  // FD_STATE and FD_RDHUP subscriptions see the state a read subscription sees, hangups included,
+  // but report only their own mask (ERR|HUP|NVAL for FD_STATE, plus POLLRDHUP for FD_RDHUP).
+  const stateType =
+    sub.type === EVENTTYPE_FD_STATE || sub.type === EVENTTYPE_FD_RDHUP
+      ? EVENTTYPE_FD_READ
+      : sub.type
   const polled = pollState(resource.kind, entry.rightsBase, stateType, readiness)
   if (!pollStateReports(sub.type, polled)) return
   return {
@@ -564,7 +568,10 @@ function hasPollParkLocalPending(
     if (!entry) continue
     const resource = entry.resource
     if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) continue
-    const stateType = sub.type === EVENTTYPE_FD_STATE ? EVENTTYPE_FD_READ : sub.type
+    const stateType =
+      sub.type === EVENTTYPE_FD_STATE || sub.type === EVENTTYPE_FD_RDHUP
+        ? EVENTTYPE_FD_READ
+        : sub.type
     const wantRead =
       sub.type === EVENTTYPE_FD_READ &&
       pollStateReports(
@@ -751,7 +758,8 @@ export function pollOneoff(
     } else if (
       type === EVENTTYPE_FD_READ ||
       type === EVENTTYPE_FD_WRITE ||
-      type === EVENTTYPE_FD_STATE
+      type === EVENTTYPE_FD_STATE ||
+      type === EVENTTYPE_FD_RDHUP
     ) {
       arrayAppend(subscriptions, {
         userdata,

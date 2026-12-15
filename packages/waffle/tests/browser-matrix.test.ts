@@ -43,6 +43,7 @@ const runners = [
   "pid1-boot",
   "memfd-parity",
   "s2-event-fds",
+  "s3-epoll",
   "operation-diagnostics",
   "gpu",
 ]
@@ -688,6 +689,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(s2EventFdsRunner))).toEqual([
     JSON.stringify([s2EventFdsRunner, "chromium", "firefox"]),
     JSON.stringify([s2EventFdsRunner, "webkit"]),
+  ])
+  const s3EpollRunner = "tests/s3-epoll-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(s3EpollRunner))).toEqual([
+    JSON.stringify([s3EpollRunner, "chromium", "firefox"]),
+    JSON.stringify([s3EpollRunner, "webkit"]),
   ])
   const deleteRunner = "tests/workspace-delete-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(deleteRunner))).toEqual([

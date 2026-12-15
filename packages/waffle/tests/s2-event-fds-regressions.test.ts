@@ -221,6 +221,13 @@ function makeSyncEventRig(options: {
       unwatched.push(token)
       options.onUnwatch?.(token)
     },
+    epollCreate: () => {
+      const h = nextHandle++ as FileHandle
+      return { handle: h, fd: h, binding: { handle: h, kernelFd: h, snapshot: undefined } }
+    },
+    epollCtl: () => 0,
+    epollWaitPoll: () => ({ errno: 0, count: 0, payload: new Uint8Array(0) }),
+    epollNotifySignal: () => {},
   }
   const fs = new EventTestVfs(events)
   const host: EventAbiHost = {

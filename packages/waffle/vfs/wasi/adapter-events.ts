@@ -1,6 +1,7 @@
 import { EBADF } from "../../core/control/errno.js"
 import type {
   DescriptorControl,
+  EpollWaitPollResult,
   EventFdCreated,
   EventFdFileSystem,
   EventFdPollResult,
@@ -16,6 +17,10 @@ import { isVfsErrnoError } from "../errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import {
+  guestEpollCreateSync,
+  guestEpollCtlSync,
+  guestEpollNotifySignalSync,
+  guestEpollWaitPollSync,
   guestEventFdPollSync,
   guestEventFdUnwatchSync,
   guestEventfdCreateSync,
@@ -303,15 +308,19 @@ export function createVfsEventAdapter(
       }
     },
 
-    eventFdPoll: (handle, watchToken): EventFdPollResult => {
+    eventFdPoll: (handle, watchToken, callerFlags = 0): EventFdPollResult => {
       const info = resolveOpen(handle)
       if (!info) return { errno: EBADF, events: 0 }
       try {
-        const reply = guestEventFdPollSync(client, {
-          fd: info.fd,
-          expectedIncarnation: info.slotIncarnation ?? 0,
-          watchToken,
-        })
+        const reply = guestEventFdPollSync(
+          client,
+          {
+            fd: info.fd,
+            expectedIncarnation: info.slotIncarnation ?? 0,
+            watchToken,
+          },
+          callerFlags,
+        )
         if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), events: 0 }
         if (reply.payload.byteLength >= SIGNALFD_META_BYTES) {
           const meta = decodeSignalfdMeta(reply.payload)
@@ -334,6 +343,68 @@ export function createVfsEventAdapter(
         guestEventFdUnwatchSync(client, watchToken)
       } catch {
         // Best-effort cleanup if the lane detached or owner was lost.
+      }
+    },
+
+    epollCreate: (flags): EventFdCreated | number => {
+      try {
+        const reply = guestEpollCreateSync(client, flags)
+        if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
+        const fd = Number(reply.res)
+        return createdFromDescription(host, fd, decodeSlotReply(fd, reply))
+      } catch (err) {
+        return mapErrno(err)
+      }
+    },
+
+    epollCtl: (epfd, epIncarnation, op, targetFd, targetIncarnation, events, data): number => {
+      try {
+        const reply = guestEpollCtlSync(
+          client,
+          epfd,
+          epIncarnation,
+          op,
+          targetFd,
+          targetIncarnation,
+          events,
+          data,
+        )
+        return reply.errno === 0 ? 0 : posixToWasiErrno(reply.errno)
+      } catch (err) {
+        return mapErrno(err)
+      }
+    },
+
+    epollWaitPoll: (
+      epfd,
+      epIncarnation,
+      maxevents,
+      watchToken,
+      callerFlags,
+    ): EpollWaitPollResult => {
+      try {
+        const reply = guestEpollWaitPollSync(
+          client,
+          epfd,
+          epIncarnation,
+          maxevents,
+          watchToken,
+          callerFlags,
+        )
+        if (reply.errno !== 0) {
+          return { errno: posixToWasiErrno(reply.errno), count: 0, payload: new Uint8Array(0) }
+        }
+        return { errno: 0, count: Number(reply.res), payload: reply.payload }
+      } catch (err) {
+        return { errno: mapErrno(err), count: 0, payload: new Uint8Array(0) }
+      }
+    },
+
+    epollNotifySignal: (signo): void => {
+      try {
+        guestEpollNotifySignalSync(client, signo)
+      } catch {
+        // Best-effort notification if lane detached or owner lost.
       }
     },
 

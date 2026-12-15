@@ -26,8 +26,10 @@ import {
 } from "./intrinsics.ts"
 import type { Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
+import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { PipeDirection, SlotKind } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
+import { pipePollState } from "../core/wasi/poll-state.js"
 import { PipeDelivery } from "./pipe/delivery.js"
 import { ProcessError } from "./types.js"
 import {
@@ -1118,6 +1120,25 @@ export class PipeEndpoint implements Stream {
       !this.state.registry?.isRevoked(this.pid)
     )
   }
+  /** Monotonic low-32 write sequence at header byte 24 (advances on every committed write). */
+  get writeSeq(): number {
+    return low(atomicsLoad(this.state.sequence, 0))
+  }
+  /** Monotonic low-32 committed read byte cursor on this endpoint's ring. */
+  get committedReadCursor(): number {
+    return low(this.ring.load(1))
+  }
+  /** Closed / hangup / generation state word for keyed `epoll` `errHupSeq`. */
+  get closedStateBits(): number {
+    const gen = atomicsLoad(this.state.control, PipeControl.GENERATION) & 0x00ff_ffff
+    let bits = 0
+    if (!this.live) bits |= 1
+    if (this.state.eof()) bits |= 2
+    if (this.state.readerHangup()) bits |= 4
+    if (this.state.hasReaders()) bits |= 8
+    if (this.ring.closed) bits |= 16
+    return (gen << 5) | bits
+  }
   get fdflags(): number {
     return atomicsLoad(this.flags, 0)
   }
@@ -1543,4 +1564,59 @@ export function attachPipeController(
   options: Pick<PipeOptions, "relay" | "onClosed" | "allocateShared" | "relayYield"> = {},
 ): PipeController {
   return new PipeController(options, handle)
+}
+
+export interface PipeEpollTarget {
+  readonly readEnd?: PipeEndpoint | undefined
+  readonly writeEnd?: PipeEndpoint | undefined
+}
+
+export interface PipeEpollFifoOptions {
+  readonly hideHangup: boolean
+}
+
+export interface PipeEpollReadiness {
+  readonly mask: number
+  readonly inSeq: number
+  readonly outSeq: number
+  readonly errHupSeq: number
+}
+
+/**
+ * Authoritative `epoll` readiness and keyed epochs (`inSeq = writeSeq`,
+ * `outSeq = committedReadCursor`, `errHupSeq = closedStateBits`) for a pipe or FIFO OFD.
+ */
+export function pipeEpollState(
+  ring: PipeEpollTarget,
+  rights: bigint,
+  fifo?: PipeEpollFifoOptions,
+): PipeEpollReadiness {
+  const hideHangup = fifo?.hideHangup === true
+  let mask = 0
+  let inSeq = 0
+  let outSeq = 0
+  let errHupSeq = hideHangup ? 0x1000_0000 : 0
+  if (ring.readEnd) {
+    const raw = ring.readEnd.readiness()
+    const effective = hideHangup
+      ? { readable: (raw.nbytes ?? 0) > 0, writable: false, hangup: false, nbytes: raw.nbytes ?? 0 }
+      : raw
+    mask |= pipePollState(rights & RIGHT_FD_READ, effective)
+    inSeq = ring.readEnd.writeSeq
+    errHupSeq ^= ring.readEnd.closedStateBits
+  }
+  if (ring.writeEnd) {
+    const raw = ring.writeEnd.readiness()
+    const effective = {
+      readable: false,
+      writable: raw.writable,
+      hangup: hideHangup ? false : raw.hangup,
+      nbytes: 0,
+    }
+    const writeMask = pipePollState(rights & RIGHT_FD_WRITE, effective)
+    mask |= ring.readEnd ? writeMask & PollEvent.POLLOUT : writeMask
+    outSeq = ring.writeEnd.committedReadCursor
+    errHupSeq ^= ring.writeEnd.closedStateBits
+  }
+  return { mask, inSeq, outSeq, errHupSeq }
 }

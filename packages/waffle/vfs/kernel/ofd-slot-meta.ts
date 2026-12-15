@@ -125,5 +125,14 @@ export function slotMetaForResource(
         accessMask: SLOT_ACCESS_ALL & ~SlotAccess.SEEK,
         relay: false,
       }
+    case OfdResourceKind.EPOLL:
+      return {
+        kind: SlotKind.EPOLL,
+        endpointId: slotDescId,
+        append: false,
+        datagram: false,
+        accessMask: SLOT_ACCESS_ALL & ~SlotAccess.SEEK,
+        relay: false,
+      }
   }
 }

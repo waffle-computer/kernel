@@ -172,6 +172,9 @@ export function processBindingOptions(
   return {
     transport,
     descriptors,
+    onDirectSignal: (sig) => {
+      fs.events?.epollNotifySignal(sig)
+    },
     // Terminal provenance takes priority even when its resolved stream is a PipeEndpoint.
     codec: createRuntimeTerminalCodec({
       fallback: pipes.codec(undefined, options.ttyTransport),

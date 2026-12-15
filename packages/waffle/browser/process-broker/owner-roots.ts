@@ -203,6 +203,7 @@ export class OwnerRoots {
   private disposalFenced = false
   /** Settles with the fault once the process layer it tore down has stopped. */
   private readonly faultTeardown = Promise.withResolvers<unknown>()
+  private readonly pendingProcfsMaps = new Set<Promise<void>>()
 
   constructor(private readonly broker: OwnerRootsHost) {
     const { options } = broker
@@ -319,12 +320,24 @@ export class OwnerRoots {
         const rootPid = this.rootKeyToPid.get(rootKey)
         if (rootPid !== undefined) this.bootTransitionListeners.get(rootPid)?.(outcome)
       },
+      onEpollSignalWake: (rootKey, pid, signal) =>
+        filesystem.notifyEpollSignal?.(rootKey, pid, signal),
+      onEpollTtyWake: (rootKey, slot) => {
+        filesystem.notifyEpollTty?.(rootKey, slot)
+      },
       report: (error) => broker.report(error),
       fault: (error) => this.enterFault(error),
     })
     filesystem.setSignalfdMaskHandler?.({
       setMask: (ofdId, mask) => this.host.setSignalfdMask(ofdId, mask),
       deleteMask: (ofdId) => this.host.deleteSignalfdMask(ofdId),
+      watchSignal: async (pid, watching) => {
+        if (watching && this.pendingProcfsMaps.size > 0) {
+          await Promise.all(Array.from(this.pendingProcfsMaps))
+        }
+        await this.host.watchEpollSignal(pid, watching)
+      },
+      watchTty: (watching) => this.host.watchEpollTty(watching),
     })
   }
 
@@ -604,7 +617,13 @@ export class OwnerRoots {
     if (!filesystem.setProcessDirectory) return () => {}
     const procfsDropped = this.broker.kernelMapsDirectory(transport)
     // Only the drop's settlement matters: a failed map is a kernel failure the drop waits out.
-    void filesystem.setProcessDirectory(key, transport.directory).catch(() => {})
+    const mapped = filesystem
+      .setProcessDirectory(key, transport.directory)
+      .catch(() => {})
+      .finally(() => {
+        this.pendingProcfsMaps.delete(mapped)
+      })
+    this.pendingProcfsMaps.add(mapped)
     return procfsDropped
   }
 

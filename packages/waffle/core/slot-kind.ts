@@ -12,6 +12,7 @@ export const SlotKind = objectFreeze({
   EVENTFD: 6,
   TIMERFD: 7,
   SIGNALFD: 8,
+  EPOLL: 9,
 } as const)
 
 export type SlotKindValue = (typeof SlotKind)[keyof typeof SlotKind]
@@ -19,7 +20,10 @@ export type SlotKindValue = (typeof SlotKind)[keyof typeof SlotKind]
 /** True iff `slotKind` is a kernel-owned event FD served by `waffle-fs`. */
 export function isKernelEventSlotKind(slotKind: number): boolean {
   return (
-    slotKind === SlotKind.EVENTFD || slotKind === SlotKind.TIMERFD || slotKind === SlotKind.SIGNALFD
+    slotKind === SlotKind.EVENTFD ||
+    slotKind === SlotKind.TIMERFD ||
+    slotKind === SlotKind.SIGNALFD ||
+    slotKind === SlotKind.EPOLL
   )
 }
 

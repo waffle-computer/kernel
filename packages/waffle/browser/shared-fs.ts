@@ -18,7 +18,6 @@ import {
 import { stampTtyTableBootTimeOnce } from "../core/tty-table-boot.js"
 import { RECHECK_MS } from "../core/lifetime.js"
 import { ExitDeadline } from "./exit-deadline.js"
-import { createSocketKernelBridge } from "../vfs/worker/socket-bridge.js"
 import {
   AuthorityLanePool,
   isCleanAttachRefusal,
@@ -31,6 +30,7 @@ import { FilesystemError, type FileHandle } from "../core/filesystem.js"
 import {
   ContextLaneCharges,
   FilesystemBuffers,
+  SharedFsEventCoordinator,
   StagedGuestLanes,
   chargeContext,
   ledgerBackings,
@@ -304,6 +304,8 @@ export class SharedFilesystem {
   private readonly stampedTtyTables = new WeakSet<SharedArrayBuffer>()
   /** Process directories the kernel maps for `/proc`, by root. */
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
+  /** Event, signalfd, and lazy 96 KiB socket-epoll bridge coordinator. */
+  private readonly eventBridges?: SharedFsEventCoordinator
 
   constructor(
     options: SharedFilesystemOptions = {},
@@ -402,6 +404,13 @@ export class SharedFilesystem {
       ),
     )
     this.host = client
+    this.eventBridges = new SharedFsEventCoordinator(
+      client,
+      () => this.readyPromise,
+      (l) => this.onKernelStopped(l),
+      reservations,
+      isEmbedderKernel(workerSource),
+    )
     client.onCompletePublication = async (workspace) => {
       const { OpfsWorkspaceCatalog, readOpfsCatalogSlots, withOriginCatalogLock } =
         await import("../vfs/diskfs/workspace-catalog.js")
@@ -1319,7 +1328,11 @@ export class SharedFilesystem {
 
   /** Dispose, reporting an unproven kernel exit once it is overdue. A later call joins again. */
   dispose(): Promise<void> {
-    return this.boundedByKernelExit(this.retire())
+    this.eventBridges?.socketEpoll.dispose()
+    return this.boundedByKernelExit(this.retire()).catch((error) => {
+      if (!this.kernelStopped) this.eventBridges?.socketEpoll.onKernelUnproven()
+      throw error
+    })
   }
 
   /** The whole disposal, which waits as long as the kernel's exit proof can still come. */
@@ -1503,6 +1516,7 @@ export class SharedFilesystem {
 
   private finishKernelStop(): void {
     this.kernelStopped = true
+    this.eventBridges?.socketEpoll.onKernelStopped()
     this.filesystemBuffers.releaseKernelMemory(kernelInitSent(this.host))
     this.kernelRetirement.resolve()
     this.spareLanes.length = 0
@@ -1835,9 +1849,23 @@ export class SharedFilesystem {
     return this.host.onWatchWake(listener)
   }
 
-  /** Bind the `ProcessOwner` bridge for `signalfd` mask commits and deletions. */
   setSignalfdMaskHandler(handler: SignalfdMaskHandler | undefined): void {
-    this.host.setSignalfdMaskHandler(handler)
+    this.eventBridges?.setSignalfdMaskHandler(handler)
+  }
+
+  notifyEpollSignal(root: number, pid: number, signal: number): Promise<void> {
+    return (
+      this.eventBridges?.notifyEpollSignal(
+        root,
+        pid,
+        signal,
+        !this.disposed && !this.kernelHalted,
+      ) ?? Promise.resolve()
+    )
+  }
+
+  notifyEpollTty(root: number, slot: number): void {
+    this.eventBridges?.notifyEpollTty(root, slot, !this.disposed && !this.kernelHalted)
   }
 
   /** Subscribe to VFS owner loss notifications (fired after `OWNER_LOST` is published). */
@@ -1877,14 +1905,8 @@ export class SharedFilesystem {
     return this.kernelEndpoints?.size ?? 0
   }
 
-  /** Trusted fs-kernel RPC surface for the Page-owned `KernelSocketRouter`. */
   socketKernelBridge() {
-    return createSocketKernelBridge(
-      this.readyPromise,
-      this.host,
-      (l) => this.onKernelStopped(l),
-      this.reservations,
-    )
+    return this.eventBridges!.socketKernelBridge()
   }
 
   private transitionState(next: SharedFilesystemState): void {

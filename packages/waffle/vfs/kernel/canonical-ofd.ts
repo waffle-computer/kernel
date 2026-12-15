@@ -4,6 +4,7 @@ import { PollEvent } from "../../core/wasi/poll-event.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { VfsOpenFile } from "../ofd.js"
 import type { DescriptionCellBinding } from "./endpoint-resource.js"
+import type { EpItem, EpollState } from "./epoll.js"
 import { releaseEventfdState, type EventfdState } from "./eventfd.js"
 import type { FifoEnd } from "./fifo.js"
 import type { ProcessFdTable } from "./ofd.js"
@@ -49,6 +50,7 @@ export type CanonicalOfdResource =
   | { readonly kind: typeof OfdResourceKind.EVENTFD; readonly state: EventfdState }
   | { readonly kind: typeof OfdResourceKind.TIMERFD; readonly state: TimerfdState }
   | { readonly kind: typeof OfdResourceKind.SIGNALFD; readonly state: SignalfdState }
+  | { readonly kind: typeof OfdResourceKind.EPOLL; readonly state: EpollState }
 
 type DirectPlaneResourceKind = "pipe-end" | "socket-end" | "tty" | "device"
 
@@ -134,6 +136,10 @@ export class CanonicalOfd {
   readonly slotDescId: number = allocateSlotDescId()
   readonly resource: CanonicalOfdResource
   readonly label: string
+  /** Single reverse index of `EpItem`s watching this OFD (including parent epolls). */
+  readonly epollWatchers: Set<EpItem> = new Set()
+  /** Once-only `epollRelease(ofd)` hook set when this OFD participates in epoll. */
+  onEpollRelease?: ((ofd: CanonicalOfd) => void) | undefined
   nonBlock: boolean
   append: boolean
 
@@ -282,6 +288,7 @@ export class CanonicalOfd {
     }
     if (this.resourceClosed) return
     this.resourceClosed = true
+    this.onEpollRelease?.(this)
     const res = this.resource
     if (res.kind === OfdResourceKind.VFS) {
       await res.file.close({ skipPosixRelease: true }).catch(() => {})

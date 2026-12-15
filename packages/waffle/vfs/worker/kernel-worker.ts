@@ -95,6 +95,7 @@ import {
   OpfsLeaseEvent,
   ProducerMemoryEventType,
   SignalfdEventType,
+  SocketEpollEventType,
   kernelRequestGuard,
   type KernelRequestOf,
   type KernelWorkerInitConfig,
@@ -108,6 +109,8 @@ import {
 } from "./protocol.js"
 import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-ops.js"
 import { RemoteObjectTable } from "./remote-objects.js"
+import type { PipeRingRelay } from "./pipe-ring-relay.js"
+import type { SocketEpollWatchResult } from "./socket-epoll-bridge.js"
 import {
   SocketTransfers,
   isSocketTransferRequest,
@@ -375,6 +378,7 @@ export class VfsKernelWorkerHost {
       onLastFdClosed,
       onLastRef,
     })
+    let cachedPipeRelay: PipeRingRelay | undefined
     this.dispatcher = new VfsKernelDispatcher(this.engine, this.supervisor, {
       processTable: this.processTable,
       pinRegistry: this.pinRegistry,
@@ -403,6 +407,72 @@ export class VfsKernelWorkerHost {
           if (this.disposed) return
           this.emitEvent?.({ type: SignalfdEventType.DELETE_MASK, ofdId })
         },
+      },
+      epollHost: {
+        watchSocket: async (endpointId, slotIndex, needsSlab) => {
+          if (this.disposed || !this.emitEvent) {
+            throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker is disposed")
+          }
+          const result = await this.page.ask<SocketEpollWatchResult>((request) => ({
+            type: SocketEpollEventType.WATCH,
+            endpointId,
+            slotIndex,
+            needsSlab,
+            request,
+          }))
+          if (!result) {
+            throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker socket epoll watch cancelled")
+          }
+          return result
+        },
+        unwatchSocket: async (endpointId, slotIndex) => {
+          if (this.disposed || !this.emitEvent) return
+          await this.page.ask<void>((request) => ({
+            type: SocketEpollEventType.UNWATCH,
+            endpointId,
+            slotIndex,
+            request,
+          }))
+        },
+        watchSignal: async (pid, watching) => {
+          if (this.disposed || !this.emitEvent) return
+          if (!watching) {
+            this.emitEvent({ type: SignalfdEventType.WATCH_SIGNAL, pid, watching: false })
+            return
+          }
+          await this.page.ask<void>((request) => ({
+            type: SignalfdEventType.WATCH_SIGNAL,
+            pid,
+            watching: true,
+            request,
+          }))
+        },
+        watchTty: async (watching) => {
+          if (this.disposed || !this.emitEvent) return
+          if (!watching) {
+            this.emitEvent({ type: SignalfdEventType.WATCH_TTY, watching: false })
+            return
+          }
+          await this.page.ask<void>((request) => ({
+            type: SignalfdEventType.WATCH_TTY,
+            watching: true,
+            request,
+          }))
+        },
+        readPendingSignals: (pid) => this.procfs.readPendingSignals(pid),
+        pipeRelay: {
+          watchPipeEpoll: async (watchId, targets, onWake) => {
+            const server = await this.endpointHolds.server()
+            cachedPipeRelay = server
+            return server.watchPipeEpoll(watchId, targets, onWake)
+          },
+          unwatchPipeEpoll: (watchId) => {
+            cachedPipeRelay?.unwatchPipeEpoll(watchId)
+          },
+          readPipeEpoll: (watchId, hideHangup) =>
+            cachedPipeRelay?.readPipeEpoll(watchId, hideHangup),
+        },
+        ttyTables: this.ttyTables,
       },
       lazyPaths: this.lazyPaths,
     })
@@ -666,15 +736,32 @@ export class VfsKernelWorkerHost {
       case KernelRequestType.SET_PROCESS_DIRECTORY:
         await this.procfs.setDirectory(req.root, req.directory)
         return { response: { id: req.id, ok: true } }
+      case KernelRequestType.SOCKET_EPOLL_WAKE:
+        this.dispatcher.epoll.notifySocketWakes(req.entries)
+        return { response: { id: req.id, ok: true } }
+      case KernelRequestType.NOTIFY_EPOLL_SIGNAL:
+        this.dispatcher.epoll.notifySignalPublished(req.pid, req.signal)
+        return { response: { id: req.id, ok: true } }
+      case KernelRequestType.NOTIFY_EPOLL_TTY:
+        this.dispatcher.epoll.notifyTtyTransition()
+        return { response: { id: req.id, ok: true } }
       case KernelRequestType.RETIRE_CONTEXT:
-      case KernelRequestType.EXIT_PROCESS:
+      case KernelRequestType.EXIT_PROCESS: {
+        const exitingPid =
+          req.type === KernelRequestType.EXIT_PROCESS
+            ? this.processTable.getProcess(req.contextKey)?.taskPid
+            : undefined
         if (req.type === KernelRequestType.EXIT_PROCESS && req.keepProducerMemory) {
           this.dispatcher.deferProducerRetire(req.contextKey)
         }
         await this.spawns.handle(req, 0)
+        if (exitingPid !== undefined && exitingPid > 0) {
+          this.dispatcher.epoll.retireProcessSignals(exitingPid)
+        }
         // The acknowledgement proves no request of the process can still write its lanes.
         await this.dispatcher.processExitSettled(req.contextKey)
         return { response: { id: req.id, ok: true } }
+      }
       case KernelRequestType.DETACH_PRODUCER_MEMORY:
       case KernelRequestType.OPEN_READ_FILE_HANDLE:
       case KernelRequestType.RETAIN_READ_FILE_HANDLE:

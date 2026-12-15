@@ -833,13 +833,17 @@ export function isDeliverableCell(cell: number): boolean {
 export function isWaitableTimerCell(cell: number): boolean {
   return (cell & WAITABLE_EXCLUDED_MASK) === 0 && (cell & SIGNAL_TIMER_PENDING) !== 0
 }
+/** Whether one signal state cell holds a waitable pending signal (standard or timer). */
+export function isWaitablePendingCell(cell: number): boolean {
+  return (cell & WAITABLE_EXCLUDED_MASK) === 0 && (cell & SIGNAL_ANY_PENDING) !== 0
+}
 /** Bitmask of catchable pending signals (standard or timer) eligible for `signalfd` / `sigtimedwait`. */
 export function waitablePendingSignalBits(state: ControlCells): bigint {
   let bits = 0n
   for (let signal = 1; signal <= 64; signal++) {
     if (!signalCell(signal) || !isCatchableSignal(signal)) continue
     const cell = controlLoad(state, signal)
-    if ((cell & WAITABLE_EXCLUDED_MASK) === 0 && (cell & SIGNAL_ANY_PENDING) !== 0) {
+    if (isWaitablePendingCell(cell)) {
       bits |= signalBit(signal)
     }
   }

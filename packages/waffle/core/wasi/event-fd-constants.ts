@@ -99,4 +99,83 @@ export const EventFdProcLabel = objectFreeze({
   EVENTFD: "anon_inode:[eventfd]",
   TIMERFD: "anon_inode:[timerfd]",
   SIGNALFD: "anon_inode:[signalfd]",
+  EPOLL: "anon_inode:[eventpoll]",
+} as const)
+
+/** Canonical wire flags for `runtime_proc.epoll_create1(flags)`. */
+export const EpollCreateFlag = objectFreeze({
+  CLOEXEC: 1,
+} as const)
+
+export const EPOLL_CREATE_KNOWN_FLAGS = EpollCreateFlag.CLOEXEC
+
+/** Canonical `op` values for `runtime_proc.epoll_ctl(epfd, op, fd, eventPtr)`. */
+export const EpollCtlOp = objectFreeze({
+  ADD: 1,
+  DEL: 2,
+  MOD: 3,
+} as const)
+
+/** Linux `epoll` event flags (exact wire and C `<sys/epoll.h>` bit values). */
+export const EpollEventFlag = objectFreeze({
+  EPOLLIN: 0x0000_0001,
+  EPOLLPRI: 0x0000_0002,
+  EPOLLOUT: 0x0000_0004,
+  EPOLLERR: 0x0000_0008,
+  EPOLLHUP: 0x0000_0010,
+  EPOLLRDNORM: 0x0000_0040,
+  EPOLLRDBAND: 0x0000_0080,
+  EPOLLWRNORM: 0x0000_0100,
+  EPOLLWRBAND: 0x0000_0200,
+  EPOLLMSG: 0x0000_0400,
+  EPOLLRDHUP: 0x0000_2000,
+  EPOLLEXCLUSIVE: 0x1000_0000,
+  EPOLLWAKEUP: 0x2000_0000,
+  EPOLLONESHOT: 0x4000_0000,
+  EPOLLET: 0x8000_0000,
+} as const)
+
+export const EP_PRIVATE_BITS =
+  (EpollEventFlag.EPOLLEXCLUSIVE |
+    EpollEventFlag.EPOLLWAKEUP |
+    EpollEventFlag.EPOLLONESHOT |
+    EpollEventFlag.EPOLLET) >>>
+  0
+
+export const EPOLL_EXCLUSIVE_ALLOWED =
+  (EpollEventFlag.EPOLLIN |
+    EpollEventFlag.EPOLLOUT |
+    EpollEventFlag.EPOLLERR |
+    EpollEventFlag.EPOLLHUP |
+    EpollEventFlag.EPOLLWAKEUP |
+    EpollEventFlag.EPOLLET |
+    EpollEventFlag.EPOLLEXCLUSIVE) >>>
+  0
+
+export const EPOLL_IN_EVENTS =
+  EpollEventFlag.EPOLLIN |
+  EpollEventFlag.EPOLLRDNORM |
+  EpollEventFlag.EPOLLPRI |
+  EpollEventFlag.EPOLLRDHUP
+
+export const EPOLL_OUT_EVENTS = EpollEventFlag.EPOLLOUT | EpollEventFlag.EPOLLWRNORM
+
+export const EPOLL_ERR_HUP_EVENTS = EpollEventFlag.EPOLLERR | EpollEventFlag.EPOLLHUP
+
+/** Naturally aligned 16-byte `struct epoll_event` on wasm32 (`u32 events`, 4B pad, `u64 data`). */
+export const EPOLL_EVENT_BYTES = 16
+export const EPOLL_EVENT_DATA_OFFSET = 8
+
+/** Maximum nesting edge depth (`4` edges = `5` nested epoll instances, matching Linux `EP_MAX_NESTS`). */
+export const EPOLL_MAX_NESTS = 4
+/** Maximum watched entries per epoll instance (`4,096 * 16 B = 65,536 B === LANE_PAYLOAD_BYTES`). */
+export const EPOLL_MAX_ITEMS_PER_INSTANCE = 4_096
+/** Global epoll watch cap across one `waffle-fs` kernel. */
+export const EPOLL_MAX_TOTAL_WATCHES = 16_384
+/** Largest valid `maxevents` accepted by `epoll_pwait` (`INT32_MAX / 16`). */
+export const EPOLL_MAX_VALID_EVENTS = Math.floor(0x7fff_ffff / EPOLL_EVENT_BYTES)
+
+/** Flags passed in `VfsOpcode.EPOLL_WAIT_POLL` request `flags` word. */
+export const EpollWaitPollFlag = objectFreeze({
+  SECONDARY_CALLER: 1,
 } as const)

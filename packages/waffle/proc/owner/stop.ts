@@ -627,12 +627,14 @@ function deliverLogicalContinue(
   const handled = action === SignalAction.HANDLED
   if (handled) {
     safeNotifyHandled(root, leader!, Signal.SIGCONT)
+    root.onSignalPublished?.(leader!.pid, Signal.SIGCONT)
     for (const imageKey of waiterKeys) {
       if (root.jobControl.resolveImageRow?.(imageKey)?.pid === leader!.pid)
         interruptedImageKeys.add(imageKey)
     }
   } else if (leader !== undefined && action === SignalAction.BLOCKED) {
     wakeRootRowParks(root, leader.pid)
+    root.onSignalPublished?.(leader.pid, Signal.SIGCONT)
   }
 
   resumeLogicalStop(root, logicalPid, members, interruptedImageKeys)
@@ -672,11 +674,13 @@ export function deliverLogicalJobControlSignal(
     return { delivered: true, stopped: false, handled: false, pids }
   if (leader && action === SignalAction.BLOCKED) {
     wakeRootRowParks(root, leader.pid)
+    root.onSignalPublished?.(leader.pid, signal)
     return { delivered: true, stopped: false, handled: false, pids }
   }
   if (leader && action === SignalAction.HANDLED) {
     safeNotifyHandled(root, leader, signal)
     wakeDirectory(root.directory)
+    root.onSignalPublished?.(leader.pid, signal)
     return { delivered: true, stopped: false, handled: true, pids: [leader.pid] }
   }
   if (protectedInit && action === SignalAction.STOP) {

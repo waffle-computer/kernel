@@ -16,6 +16,8 @@ export type RuntimeFilesystem = Omit<
   | "hasPrimaryLanes"
   | "onWatchWake"
   | "setSignalfdMaskHandler"
+  | "notifyEpollSignal"
+  | "notifyEpollTty"
   | "onOwnerLost"
   | "contextForLane"
   | "connectSibling"
