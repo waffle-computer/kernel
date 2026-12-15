@@ -36,11 +36,13 @@ import {
   checkedSignalNumber,
   clearTimerPendingBit,
   defaultSignalTerminates,
+  deliverableSignalSet,
   fixedSignalMask,
   isCatchableSignal,
   isJobControlSignal,
   isLocalSignalScopeFor,
   JOB_CONTROL_SIGNALS_MASK,
+  processKillPending,
   requestSignal,
   setSignalDisposition,
   signalDisposition,
@@ -268,7 +270,12 @@ function runSigtimedwaitWait(ctx: SigtimedwaitContext): number {
       return 0
     }
     if (ctx.zeroTimeout) return -EAGAIN
-    if (signalPending(ctx.host.signalView.signals)) {
+    if (processKillPending(ctx.host.signalView.signals)) {
+      throw new RestartError(RestartClass.NOHAND)
+    }
+    const deliverable = deliverableSignalSet(ctx.host.signalView.signals.signalState)
+    if ((deliverable & ctx.waitMask) !== 0n) continue
+    if (deliverable !== 0n) {
       throw new RestartError(RestartClass.NOHAND)
     }
     if (ctx.deadlineNs === undefined) {

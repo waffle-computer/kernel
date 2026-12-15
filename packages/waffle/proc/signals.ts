@@ -55,7 +55,9 @@ export const SIGNAL_SEALED = 16
 export const SIGNAL_TIMER_PENDING = 32
 /** Exec bars handler claims without closing the cell to new publications. */
 const SIGNAL_CLAIM_FENCED = 64
-const SIGNAL_DISPOSITION_PRESERVED = SIGNAL_BLOCKED | SIGNAL_CLAIM_FENCED
+/** ProcessOwner bars consuming a pre-published exit `SIGCHLD` before `confirmed = 1`. */
+const SIGNAL_CONFIRM_FENCED = 128
+const SIGNAL_DISPOSITION_PRESERVED = SIGNAL_BLOCKED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
 export const SIGNAL_ANY_PENDING = SIGNAL_PENDING | SIGNAL_TIMER_PENDING
 const DISPOSITION_MASK = 3
 /** Sentinel in `jobStopAck` while a memory-group member is parked inside native `Atomics.wait`. */
@@ -483,6 +485,36 @@ export function fenceSignalClaims(state: ControlCells): void {
   }
 }
 
+/**
+ * Bar synchronous consumption of `signal` while ProcessOwner publishes a blocked exit
+ * notification ahead of `confirmed = 1`, without hiding it from `sigpending`.
+ */
+export function fenceSignalConfirm(state: ControlCells, signal: number): void {
+  checkedSignalNumber(signal)
+  for (;;) {
+    const cell = controlLoad(state, signal)
+    if (cell & (SIGNAL_SEALED | SIGNAL_CONFIRM_FENCED)) return
+    if (controlCasCommitted(state, signal, cell, cell | SIGNAL_CONFIRM_FENCED)) return
+  }
+}
+
+/** Release `fenceSignalConfirm` after `confirmed = 1` (or auto-reap) has published. */
+export function unfenceSignalConfirm(
+  state: ControlCells,
+  signal: number,
+  interrupt?: ControlCells,
+): void {
+  checkedSignalNumber(signal)
+  for (;;) {
+    const cell = controlLoad(state, signal)
+    if ((cell & SIGNAL_SEALED) !== 0 || (cell & SIGNAL_CONFIRM_FENCED) === 0) return
+    if (controlCasCommitted(state, signal, cell, cell & ~SIGNAL_CONFIRM_FENCED)) {
+      if (interrupt) rearmPendingSignal(state, interrupt)
+      return
+    }
+  }
+}
+
 export interface ExecSignalResetResult {
   readonly fatal: number
   readonly stop: number
@@ -771,8 +803,8 @@ export function takeSignalWithInfo(
 }
 /** A handled delivery the image dequeues: pending (standard or timer) and not blocked. */
 const DELIVERABLE_STATE_MASK =
-  DISPOSITION_MASK | SIGNAL_BLOCKED | SIGNAL_SEALED | SIGNAL_CLAIM_FENCED
-const WAITABLE_EXCLUDED_MASK = SIGNAL_SEALED | SIGNAL_CLAIM_FENCED
+  DISPOSITION_MASK | SIGNAL_BLOCKED | SIGNAL_SEALED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
+const WAITABLE_EXCLUDED_MASK = SIGNAL_SEALED | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
 const TAGGED_DELIVERABLE_STATE_MASK = BigInt(DELIVERABLE_STATE_MASK)
 const TAGGED_HANDLE = BigInt(SignalDisposition.HANDLE)
 const TAGGED_ANY_PENDING = BigInt(SIGNAL_ANY_PENDING)

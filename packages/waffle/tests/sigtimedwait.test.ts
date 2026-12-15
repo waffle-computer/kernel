@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { EAGAIN, EFAULT, EINTR, EINVAL } from "../core/control/errno.js"
+import { EAGAIN, EFAULT, EINTR, EINVAL, ENOSYS } from "../core/control/errno.js"
 import { DispatchFlags, RAW_SIGINFO_BYTES, SIGSET_BYTES } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
-import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
+import { createManagedSignalBackend, RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { controlLoad, type ControlCells } from "../proc/control.js"
 import { directoryState } from "../proc/directory.js"
 import { packSigchldInfo, SigchldCode } from "../proc/directory/admission.js"
@@ -36,9 +36,10 @@ import {
   type SignalTransport,
   type SignalView,
 } from "../proc/signals.js"
-import { Signal } from "../proc/types.js"
+import { ProcessError, Signal } from "../proc/types.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
+import { commandSignalImports } from "../../../tools/program-wasi-command.ts"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { TestVfs } from "./vfs-test-fs.js"
@@ -151,6 +152,93 @@ async function waitForOutput(chunks: readonly Uint8Array[], expected: string): P
     await Bun.sleep(10)
   }
   throw new Error(`timed out waiting for stdout containing ${JSON.stringify(expected)}`)
+}
+
+function assertInSetRaceConsumed(withDispatcher: boolean): void {
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const dataView = new DataView(memory.buffer)
+  const park = new Int32Array(new SharedArrayBuffer(4))
+  const transport: SignalTransport = {
+    signalState: createSignalState(),
+    interrupt: new Int32Array(new SharedArrayBuffer(4)),
+    requestedSignal: new Int32Array(new SharedArrayBuffer(4)),
+    outcome: outcomeWord(),
+    park,
+    sigchldInfo: new BigInt64Array(new SharedArrayBuffer(8)),
+  }
+  const view: SignalView = {
+    physicalOutcome: transport.outcome,
+    physicalInterrupt: transport.interrupt,
+    signals: transport,
+    spawnDiagnostic: "",
+  }
+  let checkFatalCalls = 0
+  let injected = false
+  let handlerCalls = 0
+  const dispatcher = withDispatcher
+    ? new SignalDispatcher({
+        signalView: () => view,
+        checkFatal: () => {},
+        hasPendingLanding: () => false,
+      })
+    : undefined
+  const backend = createManagedSignalBackend({
+    service: { kill: () => {}, defaultSignal: () => {} },
+    pid: 2,
+    signalView: view,
+    signals: transport,
+    ...(dispatcher ? { dispatcher } : {}),
+    park,
+    inChildMode: () => false,
+    hasPendingLanding: () => false,
+    assertNotLanding: () => {},
+    checkActive: () => {},
+    checkFatal: () => {
+      checkFatalCalls++
+      // Call 3 runs inside claimNextSignal right after takeMaskedPendingSignalWithInfo
+      // misses and strictly before runSigtimedwaitWait checks for interrupting signals.
+      if (checkFatalCalls === 3 && !injected) {
+        injected = true
+        requestSignal(transport, Signal.SIGUSR1, true)
+      }
+    },
+    afterJobControlAction: () => {},
+    notifyLocalWake: () => {},
+    view: (ptr, length) => new DataView(memory.buffer, ptr >>> 0, length),
+    runResult: (operation) => {
+      try {
+        return operation()
+      } catch (error) {
+        if (error instanceof ProcessError) return -error.errno
+        throw error
+      }
+    },
+    exitWasi: () => {
+      throw new Error("unexpected exitWasi")
+    },
+    exitSignal: () => {
+      throw new Error("unexpected exitSignal")
+    },
+  })
+  dispatcher?.bind(() => {
+    handlerCalls++
+    backend.claimSignal(256)
+    return DispatchFlags.RAN
+  })
+
+  expect(backend.signal(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)).toBe(0)
+  checkFatalCalls = 0
+
+  const setPtr = 64
+  const signoPtr = 80
+  const infoPtr = 96
+  dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
+
+  expect(backend.sigtimedwait(setPtr, signoPtr, infoPtr, 0)).toBe(0)
+  expect(injected).toBe(true)
+  expect(handlerCalls).toBe(0)
+  expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
+  expect(signalPending(transport)).toBe(false)
 }
 
 describe("POSIX runtime_proc.sigtimedwait", () => {
@@ -318,6 +406,71 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(sigtimedwait!(setPtr, signoPtr, 0, 0)).toBe(-EINTR)
     expect(handledSig).toBe(Signal.SIGUSR2)
     expect(signalPending(transport)).toBe(false)
+  })
+
+  test("unblocked handled signal inside set arriving after masked scan is consumed without -EINTR or handler dispatch", () => {
+    assertInSetRaceConsumed(true)
+    assertInSetRaceConsumed(false)
+  })
+
+  test("command host drains pending signals immediately, returns -EAGAIN on zero timeout, and returns -ENOSYS on blocking waits", () => {
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    const dataView = new DataView(memory.buffer)
+    const signals = commandSignalImports(() => memory)
+
+    const setPtr = 64
+    const signoPtr = 80
+    const infoPtr = 96
+    const timeoutPtr = 128
+
+    // Block SIGUSR1 so raised signals stay pending for synchronous drain.
+    dataView.setBigUint64(setPtr, sigBit(Signal.SIGUSR1), true)
+    expect(signals.signal_mask(SignalMaskHow.BLOCK, setPtr, 0)).toBe(0)
+
+    // 1. Immediate drain succeeds with zero timeout, positive timeout, and null timeout.
+    writeTimespec(dataView, timeoutPtr, 0n, 0)
+    expect(signals.signal(Signal.SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    new Uint8Array(memory.buffer, infoPtr, RAW_SIGINFO_BYTES).fill(0x55)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(0)
+    expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
+    expect(readRawSiginfo(dataView, infoPtr)).toEqual({
+      code: 0,
+      pid: 0,
+      status: 0,
+      valLo: 0,
+      valHi: 0,
+      overrun: 0,
+    })
+
+    writeTimespec(dataView, timeoutPtr, 1n, 0)
+    expect(signals.signal(Signal.SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(signals.sigtimedwait(setPtr, signoPtr, 0, timeoutPtr)).toBe(0)
+    expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
+
+    expect(signals.signal(Signal.SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, 0)).toBe(0)
+    expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR1)
+
+    // 2. Zero-timeout poll with no pending signal returns -EAGAIN.
+    writeTimespec(dataView, timeoutPtr, 0n, 0)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EAGAIN)
+
+    // 3. Positive timeout with no pending signal returns -ENOSYS (never fabricates elapsed timeout).
+    writeTimespec(dataView, timeoutPtr, 1n, 0)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-ENOSYS)
+    writeTimespec(dataView, timeoutPtr, 0n, 1)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-ENOSYS)
+
+    // 4. Null timeout (sigwaitinfo / sigwait) with no pending signal returns -ENOSYS.
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, 0)).toBe(-ENOSYS)
+
+    // 5. Invalid timeout and pointers still validate ahead of drain/ENOSYS.
+    writeTimespec(dataView, timeoutPtr, -1n, 0)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EINVAL)
+    writeTimespec(dataView, timeoutPtr, 0n, 1_000_000_000)
+    expect(signals.sigtimedwait(setPtr, signoPtr, infoPtr, timeoutPtr)).toBe(-EINVAL)
+    expect(signals.sigtimedwait(0, signoPtr, 0, 0)).toBe(-EFAULT)
+    expect(signals.sigtimedwait(setPtr, 0, 0, 0)).toBe(-EFAULT)
   })
 
   test("populates SIGCHLD and blocked POSIX timer SI_TIMER raw_siginfo records", () => {

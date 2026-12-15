@@ -25,6 +25,7 @@ import {
   takeMaskedPendingSignalWithInfo,
   takeSignal,
 } from "../packages/waffle/proc/signals.ts"
+import { RAW_TIMESPEC_BYTES } from "../packages/waffle/proc/owner/timer-codec.ts"
 import { ProcessError, Signal } from "../packages/waffle/proc/types.ts"
 import { RIGHT_FD_FILESTAT_SET_SIZE, RIGHT_FD_WRITE } from "../packages/waffle/core/rights.ts"
 import {
@@ -239,11 +240,34 @@ function dispatchStandaloneSignals(
   }
 }
 
+const SIGNO_BYTES = 4
+const NS_PER_SEC = 1_000_000_000
+
+const CommandTimeout = {
+  ZERO: "zero",
+  POSITIVE: "positive",
+  INVALID: "invalid",
+} as const
+type CommandTimeoutKind = (typeof CommandTimeout)[keyof typeof CommandTimeout]
+
+function zeroRawSiginfo(view: DataView): void {
+  for (let offset = 0; offset < RAW_SIGINFO_BYTES; offset += 4) {
+    view.setInt32(offset, 0, true)
+  }
+}
+
+function parseCommandTimeout(view: DataView): CommandTimeoutKind {
+  const sec = view.getBigInt64(0, true)
+  const nsec = view.getInt32(8, true)
+  if (sec < 0n || nsec < 0 || nsec >= NS_PER_SEC) return CommandTimeout.INVALID
+  return sec === 0n && nsec === 0 ? CommandTimeout.ZERO : CommandTimeout.POSITIVE
+}
+
 /**
  * `runtime_proc` signal imports (`signal`, `signal_mask`, `signal_pending`, `claim_signal`,
- * `sigsuspend`) for one command outside Waffle, over the kernel's own signal cells. Waffle's libc
- * links them for `abort()` and the POSIX signal calls. A default action that ends the command
- * throws `CommandSignalExit`.
+ * `sigsuspend`, `sigtimedwait`) for one command outside Waffle, over the kernel's own signal
+ * cells. Waffle's libc links them for `abort()` and the POSIX signal calls. A default action that
+ * ends the command throws `CommandSignalExit`.
  */
 export function commandSignalImports(
   memory: () => WebAssembly.Memory,
@@ -331,9 +355,7 @@ export function commandSignalImports(
       if (!target) return -EFAULT
       const sig = takeSignal(state)
       if (sig === 0) return 0
-      for (let offset = 0; offset < RAW_SIGINFO_BYTES; offset += 4) {
-        target.setInt32(offset, 0, true)
-      }
+      zeroRawSiginfo(target)
       return sig
     },
     sigsuspend(maskPtr: number, maskLen: number): number {
@@ -358,26 +380,27 @@ export function commandSignalImports(
     sigtimedwait(setPtr: number, signoPtr: number, infoPtr: number, timeoutPtr: number): number {
       if (setPtr === 0 || signoPtr === 0) return -EFAULT
       const setView = view(setPtr, SIGSET_BYTES)
-      const signoView = view(signoPtr, 4)
+      const signoView = view(signoPtr, SIGNO_BYTES)
       const infoView = infoPtr === 0 ? undefined : view(infoPtr, RAW_SIGINFO_BYTES)
-      const timeoutView = timeoutPtr === 0 ? undefined : view(timeoutPtr, 16)
-      if (!setView || !signoView || (infoPtr !== 0 && !infoView) || (timeoutPtr !== 0 && !timeoutView))
+      const timeoutView = timeoutPtr === 0 ? undefined : view(timeoutPtr, RAW_TIMESPEC_BYTES)
+      if (
+        !setView ||
+        !signoView ||
+        (infoPtr !== 0 && !infoView) ||
+        (timeoutPtr !== 0 && !timeoutView)
+      ) {
         return -EFAULT
-      if (timeoutView) {
-        const sec = timeoutView.getBigInt64(0, true)
-        const nsec = timeoutView.getInt32(8, true)
-        if (sec < 0n || nsec < 0 || nsec >= 1_000_000_000) return -EINVAL
       }
+      const timeoutKind = timeoutView ? parseCommandTimeout(timeoutView) : undefined
+      if (timeoutKind === CommandTimeout.INVALID) return -EINVAL
       const waitMask = setView.getBigUint64(0, true) & CATCHABLE_SIGNALS_MASK
       const claimed = takeMaskedPendingSignalWithInfo(state, waitMask)
-      if (claimed.signal === 0) return -EAGAIN
-      signoView.setInt32(0, claimed.signal, true)
-      if (infoView) {
-        for (let offset = 0; offset < RAW_SIGINFO_BYTES; offset += 4) {
-          infoView.setInt32(offset, 0, true)
-        }
+      if (claimed.signal !== 0) {
+        signoView.setInt32(0, claimed.signal, true)
+        if (infoView) zeroRawSiginfo(infoView)
+        return 0
       }
-      return 0
+      return timeoutKind === CommandTimeout.ZERO ? -EAGAIN : -ENOSYS
     },
   }
 }

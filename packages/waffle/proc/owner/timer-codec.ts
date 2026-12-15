@@ -12,7 +12,7 @@ import {
   typedArrayByteOffset,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
-import { ProcessErrno, ProcessError } from "../types.js"
+import { ProcessErrno, ProcessError } from "../types.ts"
 
 const REQUEST_VERSION = 1
 
