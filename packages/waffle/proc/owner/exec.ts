@@ -6,6 +6,7 @@ import { spawnError } from "../start-failure.js"
 import { type OwnerControlType, OwnerPageType } from "./message-types.js"
 import type { OwnerControlMessage, OwnerPageMessage } from "./service.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
+import { isBootAdmissionOpen } from "../directory/boot-state.js"
 import { serveExecCommit } from "./signals.js"
 import type { OwnerThreadSpawns } from "./thread-spawns.js"
 
@@ -53,6 +54,8 @@ export function execSeal(
       image.generation !== generation
     )
       throw new ProcessError(ProcessErrno.SRCH, "unknown exec caller")
+    if (!isBootAdmissionOpen(root))
+      throw new ProcessError(ProcessErrno.AGAIN, "booted system is shutting down")
     threads.sealExec(image.handle, key, generation)
     spawns?.seal(threads, pid, generation)
     return { type, id, ok: true }

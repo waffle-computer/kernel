@@ -80,7 +80,12 @@ export interface WorkerProcessBrokerOptions {
   confirmProcess?(
     handle: DirectoryHandle,
     retire?: boolean,
-  ): Promise<{ readonly pid: number; readonly job: number; readonly autoReaped: boolean }> | null
+  ): Promise<{
+    readonly pid: number
+    readonly job: number
+    readonly autoReaped: boolean
+    readonly adoptedAutoReaped?: readonly { readonly pid: number; readonly job: number }[]
+  }> | null
   /** Called after owner-side child auto-reap reconciliation drops host bookkeeping. */
   onAutoReaped?(): void
 }

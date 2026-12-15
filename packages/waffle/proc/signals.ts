@@ -211,6 +211,7 @@ function updateCell(
   state: ControlCells,
   signal: number,
   update: (previous: number) => number,
+  protectedInit = false,
 ): {
   readonly previous: number
   readonly next: number
@@ -223,8 +224,8 @@ function updateCell(
       return { previous, next: previous, fatal: false, stop: false }
     }
     const updated = update(previous)
-    const fatal = claimsDefaultAction(signal, updated)
-    const stop = !fatal && claimsStopAction(signal, updated)
+    const fatal = !protectedInit && claimsDefaultAction(signal, updated)
+    const stop = !protectedInit && !fatal && claimsStopAction(signal, updated)
     const next = fatal || stop ? updated & ~SIGNAL_ANY_PENDING : updated
     if (
       (next === previous && !fatal && !stop) ||
@@ -720,24 +721,38 @@ function resetExecCell(
  * unblocked ignored one is discarded. An unblocked terminating default is published and
  * consumed by the same CAS, which authorizes the caller's claim. SIGKILL is not a cell
  * delivery: it cannot be blocked, ignored or handled, and always claims. */
-export function publishSignal(state: ControlCells, signal: number): PublishedSignalAction {
+export function publishSignal(
+  state: ControlCells,
+  signal: number,
+  protectedInit = false,
+): PublishedSignalAction {
   checkedSignalNumber(signal)
-  if (signal === Signal.SIGKILL) return SignalAction.DEFAULT
-  if (signal === Signal.SIGSTOP) return SignalAction.STOP
-  const { previous, fatal, stop } = updateCell(state, signal, (cell) => {
-    const disposition = cell & DISPOSITION_MASK
-    if (disposition > SignalDisposition.HANDLE)
-      throw new ProcessError(ProcessErrno.INVAL, "invalid shared signal disposition")
-    if (!(cell & SIGNAL_BLOCKED) && !keepsPending(signal, disposition)) return cell
-    return cell | SIGNAL_PENDING
-  })
+  if (signal === Signal.SIGKILL) return protectedInit ? SignalAction.IGNORE : SignalAction.DEFAULT
+  if (signal === Signal.SIGSTOP) return protectedInit ? SignalAction.IGNORE : SignalAction.STOP
+  const { previous, fatal, stop } = updateCell(
+    state,
+    signal,
+    (cell) => {
+      const disposition = cell & DISPOSITION_MASK
+      if (disposition > SignalDisposition.HANDLE)
+        throw new ProcessError(ProcessErrno.INVAL, "invalid shared signal disposition")
+      if (protectedInit && disposition === SignalDisposition.DEFAULT && signal !== Signal.SIGCHLD) {
+        return cell
+      }
+      if (!(cell & SIGNAL_BLOCKED) && !keepsPending(signal, disposition)) return cell
+      return cell | SIGNAL_PENDING
+    },
+    protectedInit,
+  )
   if (previous & SIGNAL_SEALED) return SignalAction.SEALED
   if (fatal) return SignalAction.DEFAULT
   if (stop) return SignalAction.STOP
+  const disposition = previous & DISPOSITION_MASK
+  if (protectedInit && disposition === SignalDisposition.DEFAULT && signal !== Signal.SIGCHLD) {
+    return SignalAction.IGNORE
+  }
   if (previous & SIGNAL_BLOCKED) return SignalAction.BLOCKED
-  return (previous & DISPOSITION_MASK) === SignalDisposition.HANDLE
-    ? SignalAction.HANDLED
-    : SignalAction.IGNORE
+  return disposition === SignalDisposition.HANDLE ? SignalAction.HANDLED : SignalAction.IGNORE
 }
 /**
  * Publish one POSIX timer notification (`SIGNAL_TIMER_PENDING`) through `updateCell`.
@@ -1035,6 +1050,7 @@ export function requestSignal(
   transport: SignalTransport,
   signal: number,
   localSignal = false,
+  protectedInit = false,
 ): SignalRequestResult {
   checkedSignalNumber(signal)
   const settled = readOutcome(transport.outcome)
@@ -1043,10 +1059,12 @@ export function requestSignal(
       publishWake(transport, Signal.SIGKILL, localSignal)
     return { action: SignalAction.SETTLED, outcome: settled }
   }
-  if (controlLoad(transport.requestedSignal, 0) === Signal.SIGKILL) signal = Signal.SIGKILL
+  if (!protectedInit && controlLoad(transport.requestedSignal, 0) === Signal.SIGKILL) {
+    signal = Signal.SIGKILL
+  }
   if (isJobControlSignal(signal))
     throw new ProcessError(ProcessErrno.NOTSUP, "job control signals require a process owner")
-  const action = publishSignal(transport.signalState, signal)
+  const action = publishSignal(transport.signalState, signal, protectedInit)
   if (action === SignalAction.SEALED)
     return { action: SignalAction.SETTLED, outcome: readOutcome(transport.outcome) }
   if (action === SignalAction.IGNORE) return { action, outcome: readOutcome(transport.outcome) }

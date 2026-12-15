@@ -141,13 +141,9 @@ function vfsKindToWasiKind(kind: NodeKind): FileStat["kind"] {
   return "file"
 }
 
-function parseTtyDeviceIdentity(stat: PathStat): TtyDeviceIdentity | undefined {
-  if (stat.kind !== NodeKinds.DEVICE || !stat.version.content.startsWith("dev:c:")) return undefined
-  const tag = stat.version.entry
-  if (tag === "dev:ptmx") return { kind: TtyDeviceKind.PTMX }
-  if (tag === "dev:tty") return { kind: TtyDeviceKind.TTY }
-  if (!tag.startsWith("dev:pts:")) return undefined
-  const rest = tag.slice("dev:pts:".length)
+function parseTtySlotGeneration(
+  rest: string,
+): { readonly slot: number; readonly generation: number } | undefined {
   const sep = rest.indexOf(":")
   if (sep <= 0 || sep === rest.length - 1) return undefined
   const slot = Number(rest.slice(0, sep))
@@ -162,7 +158,23 @@ function parseTtyDeviceIdentity(stat: PathStat): TtyDeviceIdentity | undefined {
   ) {
     return undefined
   }
-  return { kind: TtyDeviceKind.PTS, slot, generation }
+  return { slot, generation }
+}
+
+function parseTtyDeviceIdentity(stat: PathStat): TtyDeviceIdentity | undefined {
+  if (stat.kind !== NodeKinds.DEVICE || !stat.version.content.startsWith("dev:c:")) return undefined
+  const tag = stat.version.entry
+  if (tag === "dev:ptmx") return { kind: TtyDeviceKind.PTMX }
+  if (tag === "dev:tty") return { kind: TtyDeviceKind.TTY }
+  if (tag.startsWith("dev:pts:")) {
+    const parsed = parseTtySlotGeneration(tag.slice("dev:pts:".length))
+    return parsed ? { kind: TtyDeviceKind.PTS, ...parsed } : undefined
+  }
+  if (tag.startsWith("dev:console:")) {
+    const parsed = parseTtySlotGeneration(tag.slice("dev:console:".length))
+    return parsed ? { kind: TtyDeviceKind.CONSOLE, ...parsed, noctty: true } : undefined
+  }
+  return undefined
 }
 
 /** `dev` rides beside the mount-local `ino` so identity checks compare both. */

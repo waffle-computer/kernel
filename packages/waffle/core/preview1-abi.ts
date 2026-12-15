@@ -146,6 +146,7 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["fd_add_seals", fn([I32, I32])],
   ["mmap_shared_attach", fn([I32, I32, I32, I64, I32])],
   ["mmap_shared_detach", fn([I32])],
+  ["sync", fn([])],
 ])
 
 export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
@@ -207,6 +208,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["timer_getoverrun", fn([I32])],
   ["timer_delete", fn([I32])],
   ["clock_nanosleep", fn([I32, I32, I32, I32])],
+  ["reboot", fn([I32])],
 ])
 
 /** Kernel socket imports supplied by `browser/worker/socket-abi.ts` via `process-bindings.ts`. */

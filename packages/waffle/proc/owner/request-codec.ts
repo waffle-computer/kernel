@@ -144,6 +144,7 @@ export const OwnerRequestKind = objectFreeze({
   CONTINUATION_RESERVE: 34,
   CONTINUATION_FINISH: 35,
   THREAD_ID_OF: ThreadOwnerRequestKind.THREAD_ID_OF,
+  REBOOT: 37,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -258,6 +259,7 @@ export type DecodedOwnerRequest =
   | { readonly kind: typeof OwnerRequestKind.DEFAULT_STOP; readonly signal: number }
   | { readonly kind: typeof OwnerRequestKind.START_STATUS; readonly pid: number }
   | { readonly kind: typeof OwnerRequestKind.RELEASE_START_STATUS; readonly pid: number }
+  | { readonly kind: typeof OwnerRequestKind.REBOOT; readonly cmd: number }
   | DecodedTimerOwnerRequest
   | DecodedThreadOwnerRequest
   | { readonly kind: typeof OwnerRequestKind.CONTINUATION_RESERVE; readonly body: OwnerRequestBody }
@@ -1177,6 +1179,14 @@ export function encodeOwnerReleaseStartStatus(pid: number): Uint8Array {
   return writer.finish()
 }
 
+export function encodeOwnerReboot(cmd: number): Uint8Array {
+  const writer = new Writer()
+  writer.u8(REQUEST_VERSION)
+  writer.u8(OwnerRequestKind.REBOOT)
+  writer.u32(cmd >>> 0)
+  return writer.finish()
+}
+
 export {
   encodeOwnerTtyClose,
   encodeOwnerTtyIoctl,
@@ -1386,6 +1396,11 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       const pid = reader.i32()
       reader.end()
       return { kind: OwnerRequestKind.RELEASE_START_STATUS, pid }
+    }
+    case OwnerRequestKind.REBOOT: {
+      const cmd = reader.u32()
+      reader.end()
+      return { kind: OwnerRequestKind.REBOOT, cmd }
     }
     default:
       if (isTimerOwnerRequestKind(kind)) {

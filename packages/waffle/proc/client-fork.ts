@@ -451,6 +451,7 @@ export function createInitialWorkerProcessTransport(
     capacity?: number
     foreground?: boolean
     cwd?: string
+    reaperPid?: number
   } = {},
 ): WorkerProcessTransport {
   const capacity = options.capacity ?? 1024
@@ -463,7 +464,7 @@ export function createInitialWorkerProcessTransport(
   identities.observePid(pid)
   identities.observeJob(job)
   const base = {
-    directory: createDirectory(capacity),
+    directory: createDirectory(capacity, options.reaperPid ?? 0),
     identity: identities.buffer,
     slot: 0,
     pid,

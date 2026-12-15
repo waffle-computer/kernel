@@ -43,7 +43,9 @@ import {
   directoryBytes,
   directoryDomain,
   directoryDomainWords,
+  directoryReaperPid,
   directoryWake,
+  setDirectoryReaperPid,
   type DirectoryStampUnit,
   ProcessKindWord,
 } from "./admission.js"
@@ -85,13 +87,57 @@ export interface DirectoryHandle extends BootstrapClaimed {
   readonly pid: number
 }
 
-export function createDirectory(capacity: number): SharedArrayBuffer {
+export function createDirectory(capacity: number, reaperPid = 0): SharedArrayBuffer {
   const directory = allocateSharedControl(directoryBytes(capacity))
   typedArraySet(
     directoryDomainWords(directory),
     cryptoGetRandomValues(new Uint32ArrayConstructor(2)),
   )
+  if (reaperPid !== 0) setDirectoryReaperPid(directory, reaperPid)
   return directory
+}
+
+/** Direct view over one row's tagged `PROCESS_PARENT` word for lock-free live `getppid()`. */
+export function directoryProcessParentWord(handle: DirectoryHandle): BigInt64Array {
+  const raw = row(handle.directory, handle.slot)
+  return typedArraySubarray(raw, PROCESS_PARENT, PROCESS_PARENT + 1)
+}
+
+/** Read a row's live logical parent PID if its tag still matches `pid`, else `fallback`. */
+export function readDirectoryParentWord(
+  word: BigInt64Array,
+  pid: number,
+  fallback: number,
+): number {
+  const current = atomicsLoad(word, 0)
+  if (Number(current >> 32n) !== pid) return fallback
+  return Number(BigInt.asIntN(32, current))
+}
+
+/**
+ * Reparent one live directory row's logical parent (`PROCESS_PARENT`) and optionally execution
+ * parent (`ProcessRow.PARENT`) to `newParentPid` under tagged incarnation checks.
+ * Caller must hold the ProcessOwner turn and wrap multi-row updates in `updateDirectoryMembership`.
+ */
+export function reparentDirectoryRow(
+  directory: SharedArrayBuffer,
+  slot: number,
+  pid: number,
+  newParentPid: number,
+  updateExecutionParent: boolean,
+): boolean {
+  const raw = row(directory, slot)
+  if (!valid(raw, pid)) return false
+  const logicalWord = atomicsLoad(raw, PROCESS_PARENT)
+  if (Number(logicalWord >> 32n) !== pid) return false
+  atomicsStore(raw, PROCESS_PARENT, packedControl(pid, newParentPid))
+  if (updateExecutionParent) {
+    const execWord = atomicsLoad(raw, ProcessRow.PARENT)
+    if (Number(execWord >> 32n) === pid) {
+      atomicsStore(raw, ProcessRow.PARENT, packedControl(pid, newParentPid))
+    }
+  }
+  return valid(raw, pid)
 }
 
 /** Initialize a page-allocated 16-byte observation lifetime cell for `pid` in `directory`. */
@@ -605,6 +651,11 @@ export function probeDirectoryLogicalPid(
   callerSlot?: number,
 ): boolean {
   const matches = directoryRowsByWord(directory, PROCESS_ID, processId, callerSlot, callerPid)
+  if (directoryReaperPid(directory) !== 0) {
+    if (matches.length === 0)
+      throw new ProcessError(ProcessErrno.SRCH, `unknown process ${processId}`)
+    return true
+  }
   let found = false
   for (let index = 0; index < matches.length; index++) {
     const controlled = probeDirectoryMember(directory, matches[index]!, callerPid)

@@ -35,6 +35,8 @@ import {
   directoryRow as row,
   wakeDirectory,
   directoryWake,
+  directoryReaperPid,
+  isSyntheticRootRow,
   directoryDomain,
   directoryDomainId,
   isDirectoryAdmissionExhausted,
@@ -69,6 +71,9 @@ import {
   slotWord,
   validity,
   directoryProcessValidity,
+  directoryProcessParentWord,
+  readDirectoryParentWord,
+  reparentDirectoryRow,
   cells,
   identityOf,
   valid,
@@ -114,6 +119,8 @@ export {
   directoryCapacity,
   wakeDirectory,
   directoryWake,
+  directoryReaperPid,
+  isSyntheticRootRow,
   directoryDomain,
   directoryDomainId,
   isDirectoryAdmissionExhausted,
@@ -136,6 +143,9 @@ export {
   initializeDirectoryLifetime,
   createDirectoryLifetime,
   directoryProcessValidity,
+  directoryProcessParentWord,
+  readDirectoryParentWord,
+  reparentDirectoryRow,
   directorySlots,
   directoryJobs,
   armedDirectoryStampUnits,
@@ -1446,6 +1456,7 @@ export function collectDirectoryJob(
 }
 
 function retireOrphans(handle: DirectoryHandle, deferWake = false): void {
+  const booted = directoryReaperPid(handle.directory) !== 0
   const table = slotTable(handle.directory, false)
   for (let slot = 0; slot < table.used; slot++) {
     const pid = identityOf(slotToken(table, slot))
@@ -1456,12 +1467,13 @@ function retireOrphans(handle: DirectoryHandle, deferWake = false): void {
       !slotWord(table, slot, ProcessRow.JOB_CONFIRMED, pid)
     )
       continue
-    retireOrphan({ directory: handle.directory, slot, pid }, deferWake)
+    retireOrphan({ directory: handle.directory, slot, pid }, booted, deferWake)
   }
 }
-function retireOrphan(process: DirectoryHandle, deferWake: boolean): void {
+function retireOrphan(process: DirectoryHandle, booted: boolean, deferWake: boolean): void {
   try {
     const state = directoryState(process)
+    if (booted && state.processKind !== "thread") return
     if (!controlLoad(state.confirmed) || !controlLoad(state.jobConfirmed)) return
     if (!directoryParentLive(process.directory, state.parentPid) && state.parentPid !== 0)
       collectRow({ directory: process.directory, slot: state.slot, pid: state.pid }, deferWake)

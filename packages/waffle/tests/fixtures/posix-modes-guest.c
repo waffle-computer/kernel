@@ -1114,6 +1114,11 @@ static void memfd_seals_case(void) {
   refused_line("shm-reopen-gone", shm_open("/posix-modes-shm", O_RDONLY, 0));
 }
 
+static void sync_case(void) {
+  sync();
+  printf("sync-ok\n");
+}
+
 // Verify exported __wasilibc_find_relpath returns a real preopen fd (>= 0), never AT_FDCWD (-2),
 // and tracks live kernel chdir and directory renames for direct callers like coreutils mkdir -m.
 static void find_relpath_case(const char *dir) {
@@ -1353,6 +1358,7 @@ int main(int argc, char **argv) {
   else if (strcmp(mode, "scoped-cwd") == 0) scoped_cwd_case(dir);
   else if (strcmp(mode, "find-relpath") == 0) find_relpath_case(dir);
   else if (strcmp(mode, "memfd-seals") == 0) memfd_seals_case();
+  else if (strcmp(mode, "sync") == 0) sync_case();
 #endif
   else {
     fprintf(stderr, "unknown case %s\n", mode);

@@ -17,7 +17,7 @@ import { START_DIAGNOSTIC_WORDS } from "../start-diagnostic.ts"
 import { ProcessErrno, ProcessError } from "../types.ts"
 
 /* The directory is a header, then one row per process slot, then one row per job slot. */
-export const HEADER_BYTES = 32
+export const HEADER_BYTES = 40
 /** Bytes of one BigInt64 word, in the header and in every row. */
 const WORD_BYTES = 8
 /** BigInt64 words before the first row. */
@@ -34,6 +34,8 @@ const ADMISSION_OFFSET = 16
 /** Header BigInt64 word whose low and high halves are one past the highest process and job slot
  * ever claimed. Both halves only grow. */
 export const SLOTS_USED = 3
+/** Header Int32 word at byte 32: immutable orphan-reaper PID (`0` in library mode, `1` in boot mode). */
+const BOOT_REAPER_OFFSET = 32
 /** Int32 cells of one process's signal state, stored in `ProcessRow.SIGNAL_STATE`. */
 export const SIGNAL_STATE_WORDS = 65
 
@@ -238,6 +240,24 @@ export function directoryRow(
 
 export function directoryWake(directory: SharedArrayBuffer): Int32Array {
   return new Int32ArrayConstructor(directory, WAKE_OFFSET, 1)
+}
+
+/** Immutable orphan-reaper PID written once at directory creation (`0` library, `1` booted). */
+export function directoryReaperPid(directory: SharedArrayBuffer): number {
+  return atomicsLoad(new Int32ArrayConstructor(directory, BOOT_REAPER_OFFSET, 1), 0)
+}
+
+/** Write the immutable orphan-reaper PID once at directory creation. */
+export function setDirectoryReaperPid(directory: SharedArrayBuffer, reaperPid: number): void {
+  atomicsStore(new Int32ArrayConstructor(directory, BOOT_REAPER_OFFSET, 1), 0, reaperPid)
+}
+
+/** True only for an invisible page-only command root in library mode (`reaperPid === 0`). */
+export function isSyntheticRootRow(
+  directory: SharedArrayBuffer,
+  row: { readonly parentPid: number },
+): boolean {
+  return row.parentPid === 0 && directoryReaperPid(directory) === 0
 }
 
 export function directoryDomain(directory: SharedArrayBuffer): bigint {

@@ -370,7 +370,7 @@ describe("the owner's thread_id_of request", () => {
   test("an undecodable frame keeps the attachment refusal", async () => {
     const f = await ownerWithThread()
     const frame = encodeOwnerThreadIdOf(2)
-    for (const bad of [frame.slice(0, 5), Uint8Array.of(1, 37, 2, 0, 0, 0)]) {
+    for (const bad of [frame.slice(0, 5), Uint8Array.of(1, 38, 2, 0, 0, 0)]) {
       const id = f.main.publish(bad)
       expect(await f.result(f.main, id)).toBe(-EINVAL)
       expect(f.pages.some((m) => m.type === OwnerPageType.REFUSED && m.id === id)).toBe(true)

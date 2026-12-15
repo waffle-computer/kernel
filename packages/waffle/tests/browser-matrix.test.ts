@@ -40,6 +40,7 @@ const runners = [
   "interrupt-admitted",
   "process-groups",
   "tty",
+  "pid1-boot",
   "memfd-parity",
   "operation-diagnostics",
   "gpu",
@@ -671,6 +672,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(ttyRunner))).toEqual([
     JSON.stringify([ttyRunner, "chromium", "firefox"]),
     JSON.stringify([ttyRunner, "webkit"]),
+  ])
+  const pid1BootRunner = "tests/pid1-boot-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(pid1BootRunner))).toEqual([
+    JSON.stringify([pid1BootRunner, "chromium", "firefox"]),
+    JSON.stringify([pid1BootRunner, "webkit"]),
   ])
   const memfdParityRunner = "tests/memfd-parity-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(memfdParityRunner))).toEqual([

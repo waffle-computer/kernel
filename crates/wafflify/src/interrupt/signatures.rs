@@ -80,6 +80,7 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("timer_getoverrun", &[I32]),
     import("timer_delete", &[I32]),
     import("clock_nanosleep", &[I32, I32, I32, I32]),
+    import("reboot", &[I32]),
 ];
 
 /// The signature of the `runtime_proc` import `name`, if a guest may import it.

@@ -65,6 +65,9 @@ export const ProgramLoadKind = objectFreeze({
   REMOVED: "removed",
 } as const)
 
+import { PowerAction, powerActionForRebootCommand } from "../core/control/boot-types.ts"
+export { PowerAction, powerActionForRebootCommand }
+
 /** @public What happens to the rest of the tree when the command's first process ends. */
 export const CommandLeaderExit = objectFreeze({ JOIN: "join", STOP: "stop" })
 export type CommandLeaderExit = (typeof CommandLeaderExit)[keyof typeof CommandLeaderExit]

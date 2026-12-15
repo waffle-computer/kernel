@@ -33,8 +33,9 @@ import {
   type ProcessObservationTransfer,
 } from "../proc/observation.js"
 import { SpawnFinalizerState, type SpawnFinalizer } from "../proc/supervisor/spawn-finalizer.js"
-import { graphicsPolicy } from "./process-broker/graphics-launch.js"
+import { graphicsPolicy, installCommandGraphics } from "./process-broker/graphics-launch.js"
 import type { GraphicsGrant } from "./display/protocol.js"
+import type { GraphicsSession, RuntimeDisplay } from "./display/owner.js"
 import { type SharedControlGrant } from "../memory/control.js"
 import { bytes } from "../memory/reservations.js"
 import { type MemoryDeclaration } from "../memory/declarations.js"
@@ -60,6 +61,17 @@ import { type MemoryGroupHandle, type MemoryGroupSnapshot } from "../group/state
 import { type ExecAccessBroker } from "../proc/exec-access.js"
 import type { VfsIdentity as FilesystemIdentity } from "../vfs/runtime-bridge.js"
 
+import { controlLoad } from "../proc/control.js"
+import {
+  collectDirectoryJob,
+  collectDirectoryProcess,
+  directoryGroups,
+  directoryProcesses,
+  directoryReaperPid,
+  isCollectedProcess,
+} from "../proc/directory.js"
+import type { BootOutcome } from "../proc/directory/boot-state.js"
+import type { TtyTransferRecord } from "../proc/tty/controller.js"
 import type { ProcessSupervisor, RootProcessOptions } from "../proc/supervisor.js"
 import {
   type CommandPrograms,
@@ -69,6 +81,7 @@ import {
   ProcessErrno,
   ProcessError,
   ObservationSourceKind,
+  type SpawnRequest,
 } from "../proc/types.js"
 import { type SignalTransport } from "../proc/signals.js"
 import { claimOutcome } from "../proc/outcome.js"
@@ -791,12 +804,138 @@ export class BrowserProcessBroker {
       },
     )
   }
+  async adoptBootRoot(
+    transport: WorkerProcessTransport,
+    options: RuntimeRootOptions,
+    programs: CommandPrograms,
+  ): Promise<void> {
+    if (this.suspended || !this.supervisor) throw new Error("Process broker is unavailable")
+    this.options.assertProgramsCoherent?.()
+    this.commands.register(transport, options, programs, this.options)
+    try {
+      await this.transport.activate()
+      await this.adoptRuntimeRoot(transport, options)
+      this.owners.dropArea(transport.pid)
+    } catch (error) {
+      if (!this.rootDirectories.transportFor(transport.pid)) this.commands.delete(transport.pid)
+      throw error
+    }
+  }
+  startBootInit(
+    root: WorkerProcessTransport,
+    request: SpawnRequest,
+    programs: CommandPrograms,
+    graphics?: { readonly session: GraphicsSession; readonly display: RuntimeDisplay },
+  ): Promise<void> {
+    if (this.suspended || !this.supervisor) throw new Error("Process broker is unavailable")
+    let commandGraphics: ReturnType<typeof graphicsPolicy>
+    if (graphics) {
+      const installed = installCommandGraphics(root, graphics.session, graphics.display)
+      commandGraphics = graphicsPolicy(this.commands, root.pid, installed.id)
+    }
+    return this.supervisor.startRoot(root.pid, request, programs, commandGraphics)
+  }
+  bootForceStop(rootPid: number): Promise<BootOutcome> {
+    return this.owners.bootForceStop(rootPid)
+  }
+  onBootTransition(rootPid: number, listener: (outcome: BootOutcome) => void): () => void {
+    return this.owners.onBootTransition(rootPid, listener)
+  }
+  onProcessFault(listener: (error: unknown) => void): () => void {
+    return this.owners.onFault(listener)
+  }
+  private collectBootChildren(root: WorkerProcessTransport): boolean {
+    let remaining = false
+    for (const child of directoryProcesses(root.directory)) {
+      if (child.pid === root.pid) continue
+      if (this.tryCollectBootChild(root.directory, child)) continue
+      remaining = true
+    }
+    return remaining
+  }
+  private tryCollectBootChild(
+    directory: SharedArrayBuffer,
+    child: ReturnType<typeof directoryProcesses> extends Generator<infer T> ? T : never,
+  ): boolean {
+    try {
+      if (controlLoad(child.confirmed, 0) === 0 || controlLoad(child.jobConfirmed, 0) === 0) {
+        return false
+      }
+      collectDirectoryProcess({ directory, slot: child.slot, pid: child.pid })
+      this.transport.reconcileAutoReaped(child.pid, 0)
+      return true
+    } catch (error) {
+      if (isCollectedProcess(error)) return true
+      throw error
+    }
+  }
+  private collectBootJobs(root: WorkerProcessTransport, ownJob: number): void {
+    const supervisor = this.supervisor
+    if (!supervisor) return
+    for (const group of directoryGroups(root.directory)) {
+      if (group.id === ownJob) continue
+      this.tryCollectBootJob(root.directory, supervisor, group)
+    }
+  }
+  private tryCollectBootJob(
+    directory: SharedArrayBuffer,
+    supervisor: ProcessSupervisor,
+    group: ReturnType<typeof directoryGroups> extends Generator<infer T> ? T : never,
+  ): void {
+    try {
+      if (supervisor.job(group.id)) {
+        supervisor.reapShutdownJob(group.id)
+        return
+      }
+      if (controlLoad(group.pending) === 0) collectDirectoryJob(directory, group.slot, group.id)
+    } catch (error) {
+      if (!isCollectedProcess(error)) throw error
+    }
+  }
+  checkBootCleanup(root: WorkerProcessTransport): boolean {
+    const remainingChildren = this.collectBootChildren(root)
+    const rootState = workerProcessState(root)
+    this.collectBootJobs(root, rootState.job)
+    const cleanupReady = this.checkCommandCleanup(root, true)
+    this.supervisor?.checkProcessRetirement(root.pid)
+    if (!cleanupReady || remainingChildren) return false
+    if (controlLoad(rootState.confirmed, 0) === 0) return false
+    return (
+      !this.images.has(root.pid) &&
+      !this.images.pendingStop(root.pid) &&
+      !this.launches.isActive(root.pid)
+    )
+  }
+  async retireBootRoot(root: WorkerProcessTransport): Promise<void> {
+    const owner = this.observationOwners.get(root.pid)
+    const currentTransport = this.transport.get(root.pid) ?? root
+    await this.quiesceProcess(root.pid)
+    await this.retireProcess(root.pid)
+    await this.rootExit(root.pid, 0)
+    this.rootStopped(root.pid)
+    this.images.lanesStopped(root.pid, filesystemIdentity(currentTransport), true)
+    if (currentTransport !== root) {
+      this.images.lanesStopped(root.pid, filesystemIdentity(root), true)
+    }
+    await owner?.join()
+    this.pipes.pump()
+  }
   hostTtyOpen(
     rootPid: number,
     cols: number,
     rows: number,
+    options?: {
+      readonly owner?: { readonly uid: number; readonly gid: number }
+      readonly console?: boolean
+    },
   ): Promise<{ readonly slot: number; readonly generation: number; readonly endpointId: number }> {
-    return this.owners.hostTtyOpen(rootPid, cols, rows)
+    return this.owners.hostTtyOpen(rootPid, cols, rows, options)
+  }
+  retainHostSlaveTransfer(rootPid: number, masterEndpointId: number): Promise<TtyTransferRecord> {
+    return this.owners.retainHostSlaveTransfer(rootPid, masterEndpointId)
+  }
+  hostTtyCloseAndDrain(rootPid: number, endpointId: number): void {
+    this.owners.hostTtyCloseAndDrain(rootPid, endpointId)
   }
   hostTtyWrite(rootPid: number, endpointId: number, bytes: Uint8Array): Promise<number> {
     return this.owners.hostTtyWrite(rootPid, endpointId, bytes)
@@ -1151,8 +1290,12 @@ export class BrowserProcessBroker {
     return fence
   }
   private quiesceProcess(pid: number): void | Promise<void> {
-    if (this.images.has(pid) && !this.rootDirectories.hasRoot(pid))
-      return this.images.quiesceFinal(pid)
+    if (this.images.has(pid)) {
+      const rootTransport = this.rootDirectories.transportFor(pid)
+      if (!rootTransport || directoryReaperPid(rootTransport.directory) !== 0) {
+        return this.images.quiesceFinal(pid)
+      }
+    }
     const pending = this.fences.get(pid)
     if (pending) return pending
     const controller = this.controllers.get(pid)

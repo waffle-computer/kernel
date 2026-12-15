@@ -9,9 +9,13 @@ import {
   collectDirectoryProcess,
   confirmDirectoryProcessWithPolicy,
   directoryLogicalMembers,
+  directoryProcesses,
+  directoryReaperPid,
   directoryState,
   findDirectoryProcess,
   isCollectedProcess,
+  reparentDirectoryRow,
+  updateDirectoryMembership,
   wakeDirectory,
 } from "../directory.js"
 import { atomicsStore } from "../intrinsics.ts"
@@ -261,11 +265,17 @@ function exitSigchldInfo(logicalPid: number, outcome: ProcessExit): SigchldInfo 
   return undefined
 }
 
+export interface AdoptedAutoReapedChild {
+  readonly pid: number
+  readonly job: number
+}
+
 export interface ChildConfirmOutcome {
   readonly confirmed: boolean
   readonly autoReaped: boolean
   readonly pid: number
   readonly job: number
+  readonly adoptedAutoReaped?: readonly AdoptedAutoReapedChild[]
 }
 
 function hasOtherLiveLogicalMember(
@@ -322,11 +332,280 @@ function tryUnfenceSigchldConfirm(parent: DirectoryProcess): void {
   }
 }
 
+function reaperSigchldPolicy(root: OwnerRoot, reaperPid: number) {
+  const reaper = liveDirectoryRow(root, reaperPid)
+  if (!reaper) return undefined
+  try {
+    const cell = controlLoad(reaper.signals.signalState, Signal.SIGCHLD)
+    const flags = controlLoad(reaper.sigchldFlags, 0)
+    const ignored = (cell & DISPOSITION_MASK) === SignalDisposition.IGNORE
+    return {
+      autoReap: ignored || (flags & SigchldFlags.NOCLDWAIT) !== 0,
+      blocked: (cell & SIGNAL_BLOCKED) !== 0,
+      target: ignored ? undefined : reaper,
+    }
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+    return undefined
+  }
+}
+
+function isConfirmedZombie(row: DirectoryProcess): ProcessExit | null {
+  try {
+    if (controlLoad(row.confirmed, 0) === 0 || controlLoad(row.jobConfirmed, 0) === 0) return null
+    return readOutcome(row.signals.outcome)
+  } catch (error) {
+    if (isCollectedProcess(error)) return null
+    throw error
+  }
+}
+
+function reparentLogicalRows(
+  directory: SharedArrayBuffer,
+  logicalPid: number,
+  exitingLogicalPid: number,
+  reaperPid: number,
+): void {
+  const rows = directoryLogicalMembers(directory, logicalPid)
+  if (rows.length === 0) return
+  updateDirectoryMembership(directory, () => {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!
+      reparentDirectoryRow(
+        directory,
+        row.slot,
+        row.pid,
+        reaperPid,
+        row.processKind === "process" || row.parentPid === exitingLogicalPid,
+      )
+    }
+  })
+}
+
+function collectAdoptedZombie(
+  root: OwnerRoot,
+  child: DirectoryProcess,
+  adoptedAutoReaped: AdoptedAutoReapedChild[],
+): void {
+  try {
+    collectDirectoryProcess({ directory: root.directory, slot: child.slot, pid: child.pid })
+    adoptedAutoReaped.push({ pid: child.pid, job: child.job })
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
+function adoptAutoReapedZombie(
+  root: OwnerRoot,
+  child: DirectoryProcess,
+  exitingLogicalPid: number,
+  reaperPid: number,
+  policy: NonNullable<ReturnType<typeof reaperSigchldPolicy>>,
+  info: SigchldInfo | undefined,
+  adoptedAutoReaped: AdoptedAutoReapedChild[],
+  onSigchldPending?: () => void,
+): void {
+  const target = policy.target
+  if (target && info && policy.blocked) {
+    const fenced = tryFenceSigchldConfirm(target)
+    try {
+      publishSigchld(root, target, info, onSigchldPending, true)
+      collectAdoptedZombie(root, child, adoptedAutoReaped)
+    } finally {
+      if (fenced) {
+        tryUnfenceSigchldConfirm(target)
+        wakeOwnerProcessParks(root, target.pid)
+      }
+    }
+  } else {
+    collectAdoptedZombie(root, child, adoptedAutoReaped)
+    if (target && info) publishSigchld(root, target, info, onSigchldPending, false)
+  }
+  reparentLogicalRows(root.directory, child.processIdentity.pid, exitingLogicalPid, reaperPid)
+}
+
+function adoptConfirmedOrphan(
+  root: OwnerRoot,
+  child: DirectoryProcess,
+  childOutcome: ProcessExit,
+  exitingLogicalPid: number,
+  reaperPid: number,
+  adoptedAutoReaped: AdoptedAutoReapedChild[],
+  onSigchldPending?: () => void,
+): void {
+  if (childOutcome.kind === ProcessExitKind.START_FAILED) {
+    reparentLogicalRows(root.directory, child.processIdentity.pid, exitingLogicalPid, reaperPid)
+    return
+  }
+  const policy = reaperSigchldPolicy(root, reaperPid)
+  const info = exitSigchldInfo(child.processIdentity.pid, childOutcome)
+  if (policy?.autoReap) {
+    adoptAutoReapedZombie(
+      root,
+      child,
+      exitingLogicalPid,
+      reaperPid,
+      policy,
+      info,
+      adoptedAutoReaped,
+      onSigchldPending,
+    )
+    return
+  }
+  const target = policy?.target
+  if (target && policy.blocked && info) {
+    const fenced = tryFenceSigchldConfirm(target)
+    try {
+      publishSigchld(root, target, info, onSigchldPending, true)
+      reparentLogicalRows(root.directory, child.processIdentity.pid, exitingLogicalPid, reaperPid)
+    } finally {
+      if (fenced) {
+        tryUnfenceSigchldConfirm(target)
+        wakeOwnerProcessParks(root, target.pid)
+      }
+    }
+    return
+  }
+  reparentLogicalRows(root.directory, child.processIdentity.pid, exitingLogicalPid, reaperPid)
+  if (target && info) publishSigchld(root, target, info, onSigchldPending, false)
+  wakeOwnerProcessParks(root, reaperPid)
+}
+
+function adoptOrphansToReaper(
+  root: OwnerRoot,
+  exitingLogicalPid: number,
+  reaperPid: number,
+  onSigchldPending?: () => void,
+): AdoptedAutoReapedChild[] {
+  const leaders: DirectoryProcess[] = []
+  const orphanThreads: DirectoryProcess[] = []
+  for (const row of directoryProcesses(root.directory)) {
+    if (row.processIdentity.parentPid !== exitingLogicalPid) continue
+    if (row.processIdentity.pid === exitingLogicalPid || row.processIdentity.pid === reaperPid)
+      continue
+    if (row.processKind === "process") leaders.push(row)
+    else orphanThreads.push(row)
+  }
+  const adoptedAutoReaped: AdoptedAutoReapedChild[] = []
+  const handled = new Set<number>()
+  for (let i = 0; i < leaders.length; i++) {
+    const child = leaders[i]!
+    handled.add(child.processIdentity.pid)
+    const childOutcome = isConfirmedZombie(child)
+    if (childOutcome) {
+      adoptConfirmedOrphan(
+        root,
+        child,
+        childOutcome,
+        exitingLogicalPid,
+        reaperPid,
+        adoptedAutoReaped,
+        onSigchldPending,
+      )
+    } else {
+      reparentLogicalRows(root.directory, child.processIdentity.pid, exitingLogicalPid, reaperPid)
+    }
+  }
+  for (let i = 0; i < orphanThreads.length; i++) {
+    const thread = orphanThreads[i]!
+    if (handled.has(thread.processIdentity.pid)) continue
+    updateDirectoryMembership(root.directory, () => {
+      reparentDirectoryRow(
+        root.directory,
+        thread.slot,
+        thread.pid,
+        reaperPid,
+        thread.parentPid === exitingLogicalPid,
+      )
+    })
+  }
+  if (leaders.length > 0 || orphanThreads.length > 0) {
+    wakeDirectory(root.directory)
+    wakeOwnerProcessParks(root, reaperPid)
+  }
+  return adoptedAutoReaped
+}
+
 /**
  * Single serialized ProcessOwner transaction for safe child exit confirmation (S-DESIGN §4.3.2):
  * atomically checks parent's live `SIGCHLD` disposition + `PROCESS_SIGCHLD_FLAGS`, performs
  * zero-window auto-reap (never publishing `confirmed = 1`), populates any admission-reserved
  * `spawnStartReceipts` entry before retirement, emits bound `SIGCHLD`, and wakes the parent.
+ */
+function finalizeLogicalExit(
+  root: OwnerRoot,
+  state: DirectoryProcess,
+  onSigchldPending?: () => void,
+): AdoptedAutoReapedChild[] {
+  clearParentStartReceipts(root, state.pid)
+  const logicalPid = state.processIdentity.pid
+  if (hasOtherLiveLogicalMember(root.directory, logicalPid, state.pid)) return []
+  root.timers?.cancelProcessTimers(logicalPid)
+  const reaperPid = directoryReaperPid(root.directory)
+  if (reaperPid === 0 || logicalPid === reaperPid) return []
+  return adoptOrphansToReaper(root, logicalPid, reaperPid, onSigchldPending)
+}
+
+function collectOrphanedThreads(
+  root: OwnerRoot,
+  exitingPid: number,
+  adoptedAutoReaped: AdoptedAutoReapedChild[],
+): void {
+  for (const row of directoryProcesses(root.directory)) {
+    if (row.pid === exitingPid || row.processKind !== "thread" || row.parentPid === 0) continue
+    if (row.parentPid !== exitingPid && liveDirectoryRow(root, row.parentPid)) continue
+    if (!isConfirmedZombie(row)) continue
+    collectAdoptedZombie(root, row, adoptedAutoReaped)
+  }
+}
+
+function isOrphanedBootThread(root: OwnerRoot, booted: boolean, state: DirectoryProcess): boolean {
+  return (
+    booted &&
+    state.processKind === "thread" &&
+    state.parentPid !== 0 &&
+    !liveDirectoryRow(root, state.parentPid)
+  )
+}
+
+function tryCollectConfirmedRow(handle: {
+  readonly directory: SharedArrayBuffer
+  readonly slot: number
+  readonly pid: number
+}): void {
+  try {
+    collectDirectoryProcess(handle)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
+function readConfirmTarget(handle: {
+  readonly directory: SharedArrayBuffer
+  readonly slot: number
+  readonly pid: number
+}): { readonly state: DirectoryProcess; readonly outcome: ProcessExit } | ChildConfirmOutcome {
+  let state: DirectoryProcess
+  try {
+    state = directoryState(handle)
+  } catch (error) {
+    if (isCollectedProcess(error)) {
+      return { confirmed: false, autoReaped: false, pid: handle.pid, job: 0 }
+    }
+    throw error
+  }
+  const outcome = readOutcome(state.signals.outcome)
+  if (!outcome) return { confirmed: false, autoReaped: false, pid: handle.pid, job: state.job }
+  return { state, outcome }
+}
+
+/**
+ * Confirm one child exit on `ProcessOwner`:
+ * 1. Re-evaluate the live parent's current `SIGCHLD` disposition and `SA_NOCLDWAIT`.
+ * 2. Populate any admission-reserved startup receipt before publishing `confirmed = 1` or
+ *    auto-reaping so the slot cannot be recycled before the receipt captures its terminal status.
+ * 3. Publish `confirmed = 1` (or zero-window auto-reap), enqueue `SIGCHLD` when applicable, and
+ *    reconcile orphaned children to PID 1 when running in a booted tree.
  */
 export function serveChildConfirmed(
   root: OwnerRoot,
@@ -336,27 +615,15 @@ export function serveChildConfirmed(
   onSigchldPending?: () => void,
 ): ChildConfirmOutcome {
   const handle = { directory: root.directory, slot, pid }
-  let state: DirectoryProcess
-  try {
-    state = directoryState(handle)
-  } catch (error) {
-    if (isCollectedProcess(error)) {
-      return { confirmed: false, autoReaped: false, pid, job: 0 }
-    }
-    throw error
-  }
-  const outcome = readOutcome(state.signals.outcome)
-  if (!outcome) return { confirmed: false, autoReaped: false, pid, job: state.job }
+  const target = readConfirmTarget(handle)
+  if ("confirmed" in target) return target
+  const { state, outcome } = target
 
-  // Exiting process no longer owns pending spawn start receipts; cancel logical timers only when
-  // no surviving sibling row remains live under the same logical PID.
-  clearParentStartReceipts(root, state.pid)
-  if (
-    root.timers &&
-    !hasOtherLiveLogicalMember(root.directory, state.processIdentity.pid, state.pid)
-  ) {
-    root.timers.cancelProcessTimers(state.processIdentity.pid)
-  }
+  // Exiting process no longer owns pending spawn start receipts; cancel logical timers and
+  // reparent surviving orphans to PID 1 only when no sibling row remains live under the same PID.
+  const adoptedAutoReaped = finalizeLogicalExit(root, state, onSigchldPending)
+  const booted = directoryReaperPid(root.directory) !== 0
+  if (booted) collectOrphanedThreads(root, state.pid, adoptedAutoReaped)
 
   const policy = childExitPolicy(root, state, outcome)
   const parent = policy?.target
@@ -383,7 +650,7 @@ export function serveChildConfirmed(
     // consumption and deferring park wakes until confirmation publishes so sigtimedwait cannot
     // consume SIGCHLD before waitpid can reap the child.
     result = confirmDirectoryProcessWithPolicy(handle, {
-      autoReap: policy?.autoReap ?? false,
+      autoReap: isOrphanedBootThread(root, booted, state) || (policy?.autoReap ?? false),
       deferWake: true,
       beforePublish: parent && policy.blocked ? emitBlockedBeforePublish : undefined,
     })
@@ -400,14 +667,7 @@ export function serveChildConfirmed(
   }
 
   if (result.newlyConfirmed && parent && !sigchldPublished) emitSigchld(result.outcome)
-
-  if (retire && !result.autoReaped) {
-    try {
-      collectDirectoryProcess(handle)
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-    }
-  }
+  if (retire && !result.autoReaped) tryCollectConfirmedRow(handle)
 
   wakeDirectory(root.directory)
   const wokeExecutionParent = confirmFenced && parent?.pid === state.parentPid
@@ -418,5 +678,6 @@ export function serveChildConfirmed(
     autoReaped: result.autoReaped,
     pid: state.pid,
     job: state.job,
+    ...(adoptedAutoReaped.length > 0 ? { adoptedAutoReaped } : {}),
   }
 }

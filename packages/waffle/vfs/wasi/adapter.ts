@@ -1143,6 +1143,11 @@ export class VfsWasiFileSystem implements FileSystem {
     return posixToWasiErrno(reply.errno)
   }
 
+  syncAll(): number {
+    const reply = this.client.invokeSync(VfsOpcode.SYNC, 0, -1n, 0n, 0n)
+    return posixToWasiErrno(reply.errno)
+  }
+
   /** Lists a device as `"file"`, since `FileStat["kind"]` has no device kind; `readdirPage`,
    * which guests read, reports it as `CHARACTER_DEVICE`. */
   readdir(handle: FileHandle): DirectoryEntry[] {

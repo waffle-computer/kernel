@@ -70,6 +70,14 @@ import { PipeController, type PipeEndpoint } from "./pipes.js"
 import type { TtyEndpoint } from "./tty/endpoint.js"
 import { runTtyIoctl, runTtyOpenPeer, runTtyOpenpt, type TtyAbiHost } from "./abi/tty.js"
 import {
+  runGetpgidImport,
+  runGetsidImport,
+  runKillImport,
+  runKillJobImport,
+  runRebootImport,
+  type ProcessControlHost,
+} from "./abi/process-control.js"
+import {
   runClockNanosleep,
   runItimerGet,
   runItimerSet,
@@ -94,7 +102,6 @@ import { describeStartError, diagnosticBytes, errorInstance } from "./start-diag
 import {
   createManagedSignalBackend,
   createSignalHandlers,
-  RuntimeSignalMode,
   type SignalHandlerBackend,
 } from "./abi/signal-handlers.js"
 import type { SignalDispatcher } from "./abi/signal-dispatcher.js"
@@ -195,6 +202,12 @@ export interface ProcessService extends TimerService {
    */
   threadIdOf?(selector: number): number
   defaultSignal(pid: number, signal: number): void
+  /** Live logical parent PID read directly from the directory row (reflects orphan reparenting). */
+  parentProcessId?(): number
+  /** True when the caller is running in a booted OS process tree (`BOOT_REAPER_PID !== 0`). */
+  isBooted?(): boolean
+  /** OS power action (`runtime_proc.reboot`); returns 0 or negated WASI errno. */
+  reboot?(cmd: number): number
   /** Privileged local services check guest authority; broker clients are already caller-bound. */
   canSignal?(callerPid: number, targetPid: number): boolean
   canProbe?(callerPid: number, targetPid: number): boolean
@@ -277,6 +290,8 @@ export class SecondaryTask {
 export interface ProcessABIOptions {
   readonly reopenRoot?: () => Descriptor | undefined
   processIdentity: LogicalProcessIdentity
+  /** Optional zero-service live parent PID reader for booted OS processes (orphan reparenting). */
+  readParentPid?: () => number
   /** Only shared secondaries need a separate task. Each row's main image uses pid. */
   secondaryTask?: SecondaryTask
   memory: WebAssembly.Memory | (() => WebAssembly.Memory)
@@ -463,7 +478,8 @@ export class ProcessABI {
         }),
       parent_process_id: () => {
         this.assertNotLanding()
-        return this.childMode ? this.childMode.parentLogicalPid : processIdentity.parentPid
+        if (this.childMode) return this.childMode.parentLogicalPid
+        return options.readParentPid ? options.readParentPid() : processIdentity.parentPid
       },
       exec_access: (ptr, length, cwdPtr, cwdLength) =>
         this.result(() =>
@@ -596,6 +612,7 @@ export class ProcessABI {
       timer_delete: (timerId) => this.result(() => runTimerDelete(this.timerHost(), timerId!)),
       clock_nanosleep: (clockId, flags, reqPtr, remPtr) =>
         this.result(() => runClockNanosleep(this.timerHost(), clockId!, flags!, reqPtr!, remPtr!)),
+      reboot: (cmd) => this.result(() => this.rebootImport(cmd!)),
       ...signalImports,
     })
   }
@@ -626,56 +643,32 @@ export class ProcessABI {
       )
     }
   }
+  private controlHost(): ProcessControlHost {
+    return {
+      pid: this.options.pid,
+      service: this.options.service,
+      childMode: this.childMode,
+      signalBackend: this.signalBackend,
+      landingPending: this.landingPending,
+      pending: () => this.pending(),
+      afterJobControlAction: () => this.afterJobControlAction(),
+      dispatchPendingSignals: () => this.options.signalDispatcher?.dispatchPendingSignals(),
+    }
+  }
+  private rebootImport(cmd: number): number {
+    return runRebootImport(this.controlHost(), cmd)
+  }
   private killImport(pid: number, signal: number): number {
-    if (this.childMode) {
-      if (pid !== this.childMode.childPid) return -ProcessErrno.PERM
-      const sig = checkedKillSignal(signal)
-      if (sig === 0) return 0
-      return this.signalBackend.signal(sig, RuntimeSignalMode.RAISE)
-    }
-    const sig = checkedKillSignal(signal)
-    const allowed =
-      sig === 0 && this.options.service.canProbe
-        ? this.options.service.canProbe(this.options.pid, pid)
-        : this.options.service.canSignal?.(this.options.pid, pid)
-    if (allowed === false) return -ProcessErrno.PERM
-    if (sig === 0 && allowed === true) return 0
-    this.options.service.kill(pid, sig)
-    this.afterJobControlAction()
-    if (!this.landingPending && this.pending()) {
-      this.options.signalDispatcher?.dispatchPendingSignals()
-    }
-    return 0
+    return runKillImport(this.controlHost(), pid, signal)
   }
   private killJobImport(job: number, signal: number): number {
-    if (this.childMode) return -ProcessErrno.PERM
-    const sig = checkedKillSignal(signal)
-    const allowed =
-      sig === 0 && this.options.service.canProbeJob
-        ? this.options.service.canProbeJob(this.options.pid, job)
-        : this.options.service.canSignalJob?.(this.options.pid, job)
-    if (allowed === false) return -ProcessErrno.PERM
-    if (sig === 0 && allowed === true) return 0
-    this.options.service.killJob(job, sig)
-    this.afterJobControlAction()
-    if (!this.landingPending && this.pending()) {
-      this.options.signalDispatcher?.dispatchPendingSignals()
-    }
-    return 0
+    return runKillJobImport(this.controlHost(), job, signal)
   }
   private getpgidImport(pid: number): number {
-    if (this.childMode) {
-      if (pid !== 0 && pid !== this.childMode.childPid) return -ProcessErrno.PERM
-      return this.options.service.getpgid?.(this.options.pid, 0) ?? -NOSYS
-    }
-    return this.options.service.getpgid?.(this.options.pid, pid) ?? -NOSYS
+    return runGetpgidImport(this.controlHost(), pid)
   }
   private getsidImport(pid: number): number {
-    if (this.childMode) {
-      if (pid !== 0 && pid !== this.childMode.childPid) return -ProcessErrno.PERM
-      return this.options.service.getsid?.(this.options.pid, 0) ?? -NOSYS
-    }
-    return this.options.service.getsid?.(this.options.pid, pid) ?? -NOSYS
+    return runGetsidImport(this.controlHost(), pid)
   }
   private spawnDiagnostic(pid: number, ptr: number, capacity: number): number {
     if (

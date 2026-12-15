@@ -66,7 +66,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["posix-modes"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate umask",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sync umask",
       runtime_net: "bind socket",
       runtime_proc:
         "claim_signal clock_nanosleep exec fd_cloexec fd_dup job_of signal signal_mask spawn tty_ioctl tty_openpt wait_job",

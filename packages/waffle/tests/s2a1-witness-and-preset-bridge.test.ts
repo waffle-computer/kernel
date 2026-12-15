@@ -46,14 +46,14 @@ import {
   workerProcessState,
 } from "../proc/worker-client.js"
 import { guestRequest } from "./owner-page-helpers.js"
-import { PROCESS_WORDS } from "../proc/directory/admission.js"
+import { HEADER_BYTES, PROCESS_WORDS } from "../proc/directory/admission.js"
 
 const STAMP_WITNESS = 86 + START_DIAGNOSTIC_WORDS
 
 const minimalWasm = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
 
 function rowWords(directory: SharedArrayBuffer, slot: number): BigInt64Array {
-  return new BigInt64Array(directory, 32 + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
+  return new BigInt64Array(directory, HEADER_BYTES + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
 }
 
 function admissionActive(directory: SharedArrayBuffer): bigint {

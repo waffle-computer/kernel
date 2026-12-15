@@ -436,5 +436,6 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
     fd_add_seals: runtimeFdAddSeals.bind(null, state),
     mmap_shared_attach: runtimeMmapSharedAttach.bind(null, state),
     mmap_shared_detach: runtimeMmapSharedDetach.bind(null, state),
+    sync: () => (fs.syncAll ? fs.syncAll() : ENOSYS),
   })
 }

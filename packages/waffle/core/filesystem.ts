@@ -62,7 +62,12 @@ export function fileTimeNow(): FileTime {
   return msFileTime(Date.now())
 }
 /** The `kind` of each devfs character device the unified TTY open boundary routes. */
-export const TtyDeviceKind = objectFreeze({ PTMX: "ptmx", TTY: "tty", PTS: "pts" })
+export const TtyDeviceKind = objectFreeze({
+  PTMX: "ptmx",
+  TTY: "tty",
+  PTS: "pts",
+  CONSOLE: "console",
+})
 
 /** Linux's character device majors (Documentation/admin-guide/devices.txt). */
 const DeviceMajor = {
@@ -126,6 +131,12 @@ export type TtyDeviceIdentity =
   | { readonly kind: typeof TtyDeviceKind.PTMX }
   | { readonly kind: typeof TtyDeviceKind.TTY }
   | { readonly kind: typeof TtyDeviceKind.PTS; readonly slot: number; readonly generation: number }
+  | {
+      readonly kind: typeof TtyDeviceKind.CONSOLE
+      readonly slot: number
+      readonly generation: number
+      readonly noctty: true
+    }
 
 export interface FileStat {
   kind: "file" | "directory" | "socket" | "symlink" | "fifo"
@@ -410,6 +421,8 @@ export interface FileSystem {
   setTimes(handle: FileHandle, atime: FileTime | null, mtime: FileTime | null): number
   /** Explicit durability barrier; pure-memory filesystems need no storage work. */
   sync?(handle: FileHandle): number
+  /** Durably flush all persistent mounts (`runtime_fs.sync` / `sync(2)`). */
+  syncAll?(): number
   /** Throws FilesystemError for mode denial and other filesystem failures. */
   readdir(handle: FileHandle): DirectoryEntry[]
   /** Preview1 bytes after cookie, bounded by unsigned 32-bit byteLength, including a partial dirent. */

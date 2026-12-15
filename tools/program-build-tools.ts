@@ -1392,6 +1392,7 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "fd_add_seals",
   "mmap_shared_attach",
   "mmap_shared_detach",
+  "sync",
 ])
 
 const retiredRuntimeFsImports: ReadonlySet<string> = new Set([

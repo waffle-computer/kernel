@@ -36,6 +36,7 @@ const INO_TTY = 7n
 const INO_FULL = 8n
 const INO_RANDOM = 9n
 const INO_SHM_DIR = 10n
+const INO_CONSOLE = 11n
 
 /** The byte devices' names, which are also their device ids. */
 const ByteDevice = {
@@ -169,6 +170,12 @@ const STATIC_BY_INO = new Map<InodeId, StaticDevEntry>(
 
 const PTS_NAME_BYTES = utf8Encoder.encode("pts")
 const SHM_NAME_BYTES = utf8Encoder.encode("shm")
+const CONSOLE_NAME_BYTES = utf8Encoder.encode(TtyDeviceKind.CONSOLE)
+const CONSOLE_DIR_ENTRY: DirectoryEntry = {
+  name: CONSOLE_NAME_BYTES,
+  ino: INO_CONSOLE,
+  kind: NodeKinds.DEVICE,
+}
 
 interface PtsBinding {
   readonly ptsId: number
@@ -261,7 +268,7 @@ export class DevfsDriver implements FilesystemDriver {
     directory: InodeId,
     name: Uint8Array,
   ): Promise<LookupResult | undefined> {
-    if (directory === INO_ROOT) return this.lookupRoot(name)
+    if (directory === INO_ROOT) return this.lookupRoot(context, name)
     if (directory === INO_PTS_DIR) return this.lookupPts(context, name)
     if (directory === INO_SHM_DIR) return undefined
     throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
@@ -269,11 +276,67 @@ export class DevfsDriver implements FilesystemDriver {
 
   async getattr(context: CallerContext, inode: InodeId): Promise<InodeRecord> {
     if (inode === INO_ROOT) return this.makeRecord(INO_ROOT, DIRECTORY_NODE, 0o755, 0, 0, 4n, 1n)
+    if (inode === INO_CONSOLE) return this.getattrConsole(context)
     const def = STATIC_BY_INO.get(inode)
     if (def) return this.staticRecord(def)
     const pts = decodePtsIno(inode)
     if (pts) return this.getattrPts(context, inode, pts)
     throw new VfsErrnoError(Errno.ENOENT, "Unknown device inode")
+  }
+
+  private resolveOpenConsole(context: CallerContext): {
+    readonly bound: boolean
+    readonly slot?: number
+    readonly generation?: number
+    readonly info?: ReturnType<TtyTableView["readSlot"]>
+  } {
+    const view = this.resolveTtyTable(context)
+    const identity = view?.consoleIdentity()
+    if (!view || !identity) return { bound: false }
+    const info = view.readSlot(identity.slot)
+    if (!info.openable || info.generation !== identity.generation) return { bound: true }
+    return { bound: true, slot: identity.slot, generation: identity.generation, info }
+  }
+
+  private consoleRecord(
+    slot: number,
+    generation: number,
+    info: ReturnType<TtyTableView["readSlot"]>,
+  ): InodeRecord {
+    return this.makeRecord(
+      INO_CONSOLE,
+      {
+        kind: NodeKinds.DEVICE,
+        deviceId: `console:${slot}:${generation}`,
+        rdev: DeviceNumber.CONSOLE,
+      },
+      info.mode,
+      info.uid,
+      info.gid,
+      1n,
+      BigInt(generation),
+    )
+  }
+
+  private lookupConsole(context: CallerContext): LookupResult | undefined {
+    const resolved = this.resolveOpenConsole(context)
+    if (!resolved.bound) return undefined
+    if (!resolved.info || resolved.slot === undefined || resolved.generation === undefined) {
+      throw new VfsErrnoError(Errno.ENXIO, "Console device is not openable")
+    }
+    return {
+      inode: this.consoleRecord(resolved.slot, resolved.generation, resolved.info),
+      entryVersion: `dev:console:${resolved.slot}:${resolved.generation}`,
+    }
+  }
+
+  private getattrConsole(context: CallerContext): InodeRecord {
+    const resolved = this.resolveOpenConsole(context)
+    if (!resolved.bound) throw new VfsErrnoError(Errno.ENOENT, "Console device does not exist")
+    if (!resolved.info || resolved.slot === undefined || resolved.generation === undefined) {
+      throw new VfsErrnoError(Errno.ENXIO, "Console device is not openable")
+    }
+    return this.consoleRecord(resolved.slot, resolved.generation, resolved.info)
   }
 
   private lookupPts(context: CallerContext, name: Uint8Array): LookupResult | undefined {
@@ -362,14 +425,17 @@ export class DevfsDriver implements FilesystemDriver {
   }
 
   async readDirectory(
-    _context: CallerContext,
+    context: CallerContext,
     inode: InodeId,
     cursor: DirectoryCursor,
     limit: number,
   ): Promise<DirectoryPage> {
     if (inode === INO_ROOT) {
+      const consoleOpen = this.resolveOpenConsole(context).info !== undefined
       return this.dirCursors.readPage(inode, cursor, limit, () => ({
-        entries: STATIC_ROOT_DIR_ENTRIES,
+        entries: consoleOpen
+          ? [CONSOLE_DIR_ENTRY].concat(STATIC_ROOT_DIR_ENTRIES)
+          : STATIC_ROOT_DIR_ENTRIES,
       }))
     }
     if (inode === INO_PTS_DIR || inode === INO_SHM_DIR) {
@@ -417,7 +483,8 @@ export class DevfsDriver implements FilesystemDriver {
     this.dirCursors.clear()
   }
 
-  private lookupRoot(name: Uint8Array): LookupResult | undefined {
+  private lookupRoot(context: CallerContext, name: Uint8Array): LookupResult | undefined {
+    if (bytesEqual(name, CONSOLE_NAME_BYTES)) return this.lookupConsole(context)
     for (const def of STATIC_ROOT_ENTRIES) {
       if (!bytesEqual(name, def.nameBytes)) continue
       return { inode: this.staticRecord(def), entryVersion: def.versionTag }
