@@ -37,7 +37,8 @@ import {
   type DescriptionCellBinding,
 } from "./endpoint-resource.js"
 import { boundEndpointGrant } from "./endpoint-grant.js"
-import { OfdResourceKind } from "./ofd-resource-kind.js"
+import { isKernelEventResource, OfdResourceKind } from "./ofd-resource-kind.js"
+import { wakeEventWaiters, type EventWaitToken } from "./event-waits.js"
 import { FD_FLAG_CLOEXEC } from "../fcntl-fd-flags.js"
 import { RUNTIME_FD_BASE, RUNTIME_FD_COUNT, isRuntimeFd } from "../../core/fd-numbering.js"
 import {
@@ -245,6 +246,7 @@ export interface ProcessFdTableOptions {
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
+  readonly onFinalRelease?: (ofd: CanonicalOfd) => void
   /** Hold the endpoints lanes hand over, and release or retire them (`EndpointHolds`). */
   readonly endpointHolds?: EndpointHoldHooks
 }
@@ -274,6 +276,7 @@ export class ProcessFdTable {
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
   private readonly onLastRef: ((drop: LastRefDrop) => void) | undefined
+  private readonly onFinalRelease: ((ofd: CanonicalOfd) => void) | undefined
   private _slotTable: SharedSlotTableWriter | undefined
   private dirtySlots: Set<number> | undefined
   private maxFds: number
@@ -293,6 +296,8 @@ export class ProcessFdTable {
    * table, the child resolves no borrowed ring.
    */
   private lender: ProcessFdTable | undefined
+  /** Poll wait tokens bound to a live fd slot (`entry.slotId`); woken on slot replacement or removal. */
+  private readonly slotWatchers = new Map<bigint, Set<EventWaitToken>>()
 
   constructor(locks: VfsLockManager | undefined, options: ProcessFdTableOptions) {
     this.lockOwnerPid = options.lockOwnerPid
@@ -301,6 +306,7 @@ export class ProcessFdTable {
     this.pinRegistry = options.pinRegistry
     this.onLastFdClosed = options.onLastFdClosed
     this.onLastRef = options.onLastRef
+    this.onFinalRelease = options.onFinalRelease
     this.holdHooks = options.endpointHolds
     this.holds = options.endpointHolds
       ? new EndpointHolds((ofd) => this.slotsOf(ofd), options.endpointHolds)
@@ -478,11 +484,51 @@ export class ProcessFdTable {
     }
   }
 
+  /**
+   * Watch a live fd slot (`fd`, `slotId`) so replacement (`dup2`/`move`) or removal (`close`)
+   * wakes parked polls even when another descriptor keeps the old open description alive.
+   * Returns `false` if the slot was already replaced or removed.
+   */
+  watchSlot(fd: number, slotId: bigint, token: EventWaitToken): boolean {
+    const live = this.entries.get(fd)
+    if (!live || live.slotId !== slotId) return false
+    let watchers = this.slotWatchers.get(slotId)
+    if (!watchers) {
+      watchers = new Set()
+      this.slotWatchers.set(slotId, watchers)
+    }
+    watchers.add(token)
+    return true
+  }
+
+  /** Remove one poll wait token registered via `watchSlot`. */
+  unwatchSlot(slotId: bigint, token: EventWaitToken): void {
+    const watchers = this.slotWatchers.get(slotId)
+    if (!watchers) return
+    watchers.delete(token)
+    if (watchers.size === 0) this.slotWatchers.delete(slotId)
+  }
+
+  private wakeSlotWatchers(slotId: bigint): void {
+    const watchers = this.slotWatchers.get(slotId)
+    if (!watchers) return
+    this.slotWatchers.delete(slotId)
+    wakeEventWaiters(watchers)
+  }
+
+  private drainAllSlotWatchers(): void {
+    if (this.slotWatchers.size === 0) return
+    const all = Array.from(this.slotWatchers.values())
+    this.slotWatchers.clear()
+    for (let i = 0; i < all.length; i++) wakeEventWaiters(all[i]!)
+  }
+
   private unbound(entry: ProcessFdEntry): void {
     for (const call of this.borrowers) {
       if (!call.retained && call.entries.includes(entry)) call.promote()
     }
     this.holds?.unbound(entry.ofd)
+    this.wakeSlotWatchers(entry.slotId)
   }
 
   get(fd: number, call?: DescriptorBorrow): ProcessFdEntry | undefined {
@@ -583,7 +629,12 @@ export class ProcessFdTable {
         }
         this.reserved.delete(fd)
         if (options?.retain) ofd.retain()
-        ofd.attachDropHooks(this.pinRegistry, this.onLastRef, this.onLastFdClosed)
+        ofd.attachDropHooks(
+          this.pinRegistry,
+          this.onLastRef,
+          this.onLastFdClosed,
+          this.onFinalRelease,
+        )
         const slotId = allocateFdSlotId()
         const rights = options?.rights ?? FD_RIGHTS_ALL
         const entry: ProcessFdEntry = {
@@ -835,7 +886,7 @@ export class ProcessFdTable {
       throw new VfsErrnoError(Errno.EBUSY, `Descriptor ${targetFd} is currently reserved`)
     }
     if (options?.retain) ofd.retain()
-    ofd.attachDropHooks(this.pinRegistry, this.onLastRef, this.onLastFdClosed)
+    ofd.attachDropHooks(this.pinRegistry, this.onLastRef, this.onLastFdClosed, this.onFinalRelease)
     const prev = this.entries.get(targetFd)
     const slotId = allocateFdSlotId()
     const rights = options?.rights ?? FD_RIGHTS_ALL
@@ -974,9 +1025,9 @@ export class ProcessFdTable {
   private dropMoved(src: ProcessFdEntry): void {
     this.entries.delete(src.fd)
     src.ofd.unbindSlotTable(this)
-    this.unbound(src)
     this.dirtySlots?.add(src.fd)
     this.clearSlotCell(src.fd)
+    this.unbound(src)
     this.trackReclaim(src.ofd.drop())
   }
 
@@ -1036,7 +1087,7 @@ export class ProcessFdTable {
   /** The current grant and identity of slot `fd`, as one lane reply describes it. */
   describe(fd: number, expectedIncarnation?: number): SlotDescription {
     const entry = this.requireGrant(fd, undefined, expectedIncarnation)
-    const meta = slotMetaForResource(entry.ofd.resource)
+    const meta = slotMetaForResource(entry.ofd.resource, entry.ofd.slotDescId)
     const ring = this.ringOf(entry.ofd)?.ring
     const held = this.holds?.holds(entry.ofd) === true || ring !== undefined
     return {
@@ -1054,7 +1105,7 @@ export class ProcessFdTable {
       directoryWake: ring?.directoryWake === true,
       viaCtty:
         entry.ofd.resource.kind === OfdResourceKind.TTY && entry.ofd.resource.viaCtty === true,
-      kernelStatus: isFifoDescription(entry.ofd),
+      kernelStatus: isFifoDescription(entry.ofd) || isKernelEventResource(entry.ofd.resource),
       characterDevice:
         entry.ofd.resource.kind === OfdResourceKind.VFS &&
         entry.ofd.resource.file.device !== undefined,
@@ -1157,6 +1208,7 @@ export class ProcessFdTable {
         pinRegistry: options.pinRegistry ?? this.pinRegistry,
         onLastFdClosed: options.onLastFdClosed ?? this.onLastFdClosed,
         onLastRef: options.onLastRef ?? this.onLastRef,
+        onFinalRelease: options.onFinalRelease ?? this.onFinalRelease,
         endpointHolds: this.holdHooks,
       },
       true,
@@ -1191,6 +1243,7 @@ export class ProcessFdTable {
       pinRegistry: options.pinRegistry ?? this.pinRegistry,
       onLastFdClosed: options.onLastFdClosed ?? this.onLastFdClosed,
       onLastRef: options.onLastRef ?? this.onLastRef,
+      onFinalRelease: options.onFinalRelease ?? this.onFinalRelease,
       endpointHolds: this.holdHooks,
     })
   }
@@ -1209,6 +1262,7 @@ export class ProcessFdTable {
       pinRegistry: options.pinRegistry ?? this.pinRegistry,
       onLastFdClosed: options.onLastFdClosed ?? this.onLastFdClosed,
       onLastRef: options.onLastRef ?? this.onLastRef,
+      onFinalRelease: options.onFinalRelease ?? this.onFinalRelease,
       endpointHolds: this.holdHooks,
     })
   }
@@ -1238,6 +1292,7 @@ export class ProcessFdTable {
       pinRegistry: options.pinRegistry ?? this.pinRegistry,
       onLastFdClosed: options.onLastFdClosed ?? this.onLastFdClosed,
       onLastRef: options.onLastRef ?? this.onLastRef,
+      onFinalRelease: options.onFinalRelease ?? this.onFinalRelease,
       endpointHolds: this.holdHooks,
     })
   }
@@ -1262,7 +1317,11 @@ export class ProcessFdTable {
    * and which the clone shares.
    */
   relaysBySlot(ofd: CanonicalOfd): boolean {
-    return this.ringOf(ofd) !== undefined || isFifoDescription(ofd)
+    return (
+      this.ringOf(ofd) !== undefined ||
+      isFifoDescription(ofd) ||
+      isKernelEventResource(ofd.resource)
+    )
   }
 
   /**
@@ -1397,7 +1456,12 @@ export class ProcessFdTable {
     for (let index = 0; index < entries.length; index++) {
       const entry = entries[index]!
       entry.ofd.retain()
-      entry.ofd.attachDropHooks(child.pinRegistry, child.onLastRef, child.onLastFdClosed)
+      entry.ofd.attachDropHooks(
+        child.pinRegistry,
+        child.onLastRef,
+        child.onLastFdClosed,
+        child.onFinalRelease,
+      )
       const fd = targets ? targets[index]! : entry.fd
       const slotId = allocateFdSlotId()
       const cloned: ProcessFdEntry = {
@@ -1536,6 +1600,7 @@ export class ProcessFdTable {
     this.entries.clear()
     this.reserved.clear()
     this._slotTable?.clearAll()
+    this.drainAllSlotWatchers()
     for (const entry of all) {
       entry.ofd.unbindSlotTable(this)
       this.cancelWaitersForEntry(entry)
@@ -1567,6 +1632,7 @@ export class ProcessFdTable {
     this.entries.clear()
     this.reserved.clear()
     this._slotTable?.clearAll()
+    this.drainAllSlotWatchers()
     for (const entry of all) {
       entry.ofd.unbindSlotTable(this)
       this.cancelWaitersForEntry(entry)
@@ -1623,7 +1689,7 @@ export class ProcessFdTable {
   private syncSlot(entry: ProcessFdEntry): void {
     if (!this.slotTable || !this.hasSlotCell(entry.fd)) return
     this.dirtySlots?.add(entry.fd)
-    const meta = slotMetaForResource(entry.ofd.resource)
+    const meta = slotMetaForResource(entry.ofd.resource, entry.ofd.slotDescId)
     this.slotTable.writeSlot(entry.fd, {
       descId: entry.ofd.slotDescId,
       kind: meta.kind,

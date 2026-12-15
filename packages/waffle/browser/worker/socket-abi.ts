@@ -61,7 +61,7 @@ import {
   type SocketDescriptorGrant,
   type SocketRecvResult,
 } from "./socket-client.js"
-import { refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
+import { isSlotRelayedEndpoint, refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { FT_SOCKET_DGRAM } from "../../core/wasi/constants.js"
 
@@ -299,8 +299,9 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
       for (let i = 0; i < typedArrayLength(slots); i += NET_FD_WORDS) {
         const entry = descriptors.get(slots[i]!)
         if (!entry || descriptorSlotIncarnation(entry) !== slots[i + 1]! >>> 0) return false
-        if (entry.resource.kind !== NodeKinds.FILE && entry.resource.kind !== NodeKinds.PIPE)
-          return false
+        const kind = entry.resource.kind
+        const isEventDevice = kind === NodeKinds.DEVICE && isSlotRelayedEndpoint(entry.resource)
+        if (kind !== NodeKinds.FILE && kind !== NodeKinds.PIPE && !isEventDevice) return false
         refuseUnmappableEndpoint(entry.resource)
       }
       return true

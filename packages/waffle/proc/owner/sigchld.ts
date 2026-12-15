@@ -150,7 +150,10 @@ function coalescePendingSigchld(
   deferWake: boolean,
 ): SignalRequestResult | undefined {
   if (blocked) {
-    if (!deferWake) wakeOwnerProcessParks(root, target.pid)
+    if (!deferWake) {
+      wakeDirectory(root.directory)
+      wakeOwnerProcessParks(root, target.pid)
+    }
     return { action: SignalAction.BLOCKED, outcome: null }
   }
   if (disposition !== SignalDisposition.HANDLE) {
@@ -211,6 +214,7 @@ export function publishSigchld(
       wakeDirectory(root.directory)
       wakeOwnerProcessParks(root, target.pid)
     } else if (!deferWake && result.action === SignalAction.BLOCKED) {
+      wakeDirectory(root.directory)
       wakeOwnerProcessParks(root, target.pid)
     }
     return result

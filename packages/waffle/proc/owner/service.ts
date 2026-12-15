@@ -22,15 +22,9 @@ import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
 import { readOutcome, selectOutcome, type OutcomeWord } from "../outcome.js"
 import { attachPipePublicationRegistry } from "../pipes.js"
-import {
-  claimedSignalPending,
-  SIGNAL_BLOCKED,
-  SignalClaim,
-  SignalDisposition,
-  wakeParkWord,
-} from "../signals.js"
+import { wakeParkWord } from "../signals.js"
 import { spawnError } from "../start-failure.js"
-import { callerSignalClaim, HOST_TTY_IMAGE_KEY, type TtyCaller } from "../tty/caller.js"
+import { HOST_TTY_IMAGE_KEY, type TtyCaller } from "../tty/caller.js"
 import { TtyController, type TtyParkContext } from "../tty/controller.js"
 import { allocateTtyTable } from "../tty/table.js"
 import { ProcessErrno, ProcessError, ProcessExitKind, Signal } from "../types.js"
@@ -77,11 +71,13 @@ import {
   checkSignalCaller,
   clearImagePark,
   encodeSignalMaskReply,
+  serveClaimSignalfd,
   serveGuestKillJob,
   serveGuestKillPid,
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
+  SignalfdMaskStore,
   type GuestSignalOutcome,
 } from "./signals.js"
 import {
@@ -97,7 +93,12 @@ import {
   type ForkResumeTarget,
   type OwnerForkHost,
 } from "./fork.js"
-import { buildOwnerTtyCaller, serveGuestTtyRequest } from "./tty/guest.js"
+import {
+  buildOwnerTtyCaller,
+  isTtyCallerSignalIgnoredOrBlocked,
+  isTtyCallerSignalPending,
+  serveGuestTtyRequest,
+} from "./tty/guest.js"
 import {
   ContinuationKind,
   serveSpawn,
@@ -206,6 +207,7 @@ export class ProcessOwnerService {
   >()
   private readonly forkFence: ForkContextFence
   private readonly hostTty: OwnerHostTtyBridge
+  private readonly signalfdMasks = new SignalfdMaskStore()
   private nextSignalAck = 1
   private nextTtyTransferId = 1
   private readonly fence: NamedPipeFence
@@ -320,18 +322,23 @@ export class ProcessOwnerService {
           isSigttinIgnoredOrBlocked: (caller) =>
             caller.forkChild
               ? caller.forkChildSigttinSuppressed === true
-              : this.isCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTIN),
+              : isTtyCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTIN, (key) =>
+                  this.resolveLiveImageRow(key),
+                ),
           isSigttouIgnoredOrBlocked: (caller) =>
             caller.forkChild
               ? caller.forkChildSigttouSuppressed === true
-              : this.isCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTOU),
+              : isTtyCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTOU, (key) =>
+                  this.resolveLiveImageRow(key),
+                ),
           isOrphanedProcessGroup: (sessionId, pgid) =>
             isOrphanedProcessGroupLive(message.directory, sessionId, pgid),
           isCallerStopped: (caller) => {
             const root = this.roots.get(message.key)
             return root ? isLogicalProcessStopped(root, caller.logicalPid) : false
           },
-          isCallerInterrupted: (caller) => this.isCallerSignalPending(caller),
+          isCallerInterrupted: (caller) =>
+            isTtyCallerSignalPending(caller, (key) => this.resolveLiveImageRow(key)),
           allocateTransferId: () => this.nextTtyTransferId++,
           resolveCaller: (imageKey) => this.resolveLiveTtyCaller(imageKey),
           onSlotNotify: () => wakeRootTtyWaiters(this.roots.get(message.key)),
@@ -485,6 +492,13 @@ export class ProcessOwnerService {
         return
       case OwnerControlType.BOOT_FORCE_STOP:
         this.handleBootForceStop(message)
+        return
+      case OwnerControlType.SIGNALFD_SET_MASK:
+        this.signalfdMasks.set(message.ofdId, message.mask)
+        this.postPageMessage({ type: OwnerPageType.SIGNALFD_MASK_ACK, id: message.id })
+        return
+      case OwnerControlType.SIGNALFD_DELETE_MASK:
+        this.signalfdMasks.delete(message.ofdId)
         return
     }
   }
@@ -822,34 +836,6 @@ export class ProcessOwnerService {
       return directoryState(image.handle)
     } catch {
       return undefined
-    }
-  }
-
-  /**
-   * Only the main image takes catchable signals. For job control the terminal treats
-   * other callers as blocking them regardless of their reported mask. A background
-   * read gets `EIO` and a background write goes through.
-   */
-  private isCallerSignalIgnoredOrBlocked(caller: TtyCaller, signal: number): boolean {
-    if (callerSignalClaim(caller) !== SignalClaim.MAIN) return true
-    const row = this.resolveLiveImageRow(caller.imageKey)
-    if (!row) return false
-    try {
-      const cell = controlLoad(row.signals.signalState, signal)
-      return (cell & 3) === SignalDisposition.IGNORE || (cell & SIGNAL_BLOCKED) !== 0
-    } catch {
-      return false
-    }
-  }
-
-  private isCallerSignalPending(caller: TtyCaller): boolean {
-    if (caller.forkChild) return false
-    const row = this.resolveLiveImageRow(caller.imageKey)
-    if (!row) return false
-    try {
-      return claimedSignalPending(callerSignalClaim(caller), row.signals)
-    } catch {
-      return false
     }
   }
 
@@ -1229,6 +1215,18 @@ export class ProcessOwnerService {
           emitRefused = false
           result = this.serveGuestReboot(image, frame.cmd)
           break
+        case OwnerRequestKind.CLAIM_SIGNALFD: {
+          emitRefused = false
+          const claimed = serveClaimSignalfd(
+            image,
+            this.signalfdMasks,
+            frame.ofdId,
+            frame.maxRecords,
+          )
+          result = claimed.result
+          replyPayload = claimed.replyPayload
+          break
+        }
         default:
           throw new ProcessError(ProcessErrno.INVAL, "unknown owner request kind")
       }

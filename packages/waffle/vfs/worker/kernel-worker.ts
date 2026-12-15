@@ -94,6 +94,7 @@ import {
   KernelRequestType,
   OpfsLeaseEvent,
   ProducerMemoryEventType,
+  SignalfdEventType,
   kernelRequestGuard,
   type KernelRequestOf,
   type KernelWorkerInitConfig,
@@ -102,6 +103,7 @@ import {
   type KernelWorkerMountConfig,
   type KernelWorkerRequest,
   type KernelWorkerResponse,
+  type OwnedKernelInit,
   type RemoteValue,
 } from "./protocol.js"
 import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-ops.js"
@@ -387,6 +389,21 @@ export class VfsKernelWorkerHost {
         emitDetached: (contextKey, attachSeq) =>
           this.emitEvent?.({ type: ProducerMemoryEventType.DETACHED, contextKey, attachSeq }),
       }),
+      signalfdBridge: {
+        setMask: async (ofdId, mask) => {
+          if (this.disposed || !this.emitEvent) return
+          await this.page.ask<void>((request) => ({
+            type: SignalfdEventType.SET_MASK,
+            ofdId,
+            mask,
+            request,
+          }))
+        },
+        deleteMask: (ofdId) => {
+          if (this.disposed) return
+          this.emitEvent?.({ type: SignalfdEventType.DELETE_MASK, ofdId })
+        },
+      },
       lazyPaths: this.lazyPaths,
     })
     this.sharedOps = new KernelSharedOps(
@@ -976,13 +993,16 @@ export class VfsKernelWorkerHost {
     }
   }
 
-  private async init(config: KernelWorkerInitConfig): Promise<void> {
+  private async init(config: OwnedKernelInit): Promise<void> {
     if (this.initialized)
       throw new VfsErrnoError(Errno.EBUSY, "VFS Kernel Worker already initialized")
     if (config.mounts.length === 0) {
       throw new VfsErrnoError(Errno.EINVAL, "VFS Kernel Worker init requires at least a '/' mount")
     }
     this.config = config
+    if (config.eventNotify !== undefined) {
+      this.dispatcher.setEventNotify(config.eventNotify)
+    }
     if (config.devfsBootTimeNs !== undefined) {
       if (config.devfsBootTimeNs <= 0n) {
         throw new VfsErrnoError(Errno.EINVAL, "devfs boot timestamp must be positive")

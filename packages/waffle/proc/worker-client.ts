@@ -26,6 +26,7 @@ import {
   DataViewConstructor,
   dataViewGetBigUint64,
   Int32ArrayConstructor,
+  Uint8ArrayConstructor,
   isInstance,
   atomicsCompareExchange,
   atomicsLoad,
@@ -50,6 +51,7 @@ import {
   type OwnerLaneTurns,
 } from "./owner/client-lane.js"
 import {
+  encodeOwnerClaimSignalfd,
   encodeOwnerDefaultStop,
   encodeOwnerKillGroup,
   encodeOwnerKillJob,
@@ -1051,6 +1053,14 @@ export class WorkerProcessClient {
       "claim_timer_signal refused",
     )
     return typedArrayByteLength(reply) === 0 ? null : decodeClaimTimerSignalReply(reply)
+  }
+  claimSignalfd(ofdId: bigint, maxRecords: number): Uint8Array {
+    if (!this.options.processOwner) return new Uint8ArrayConstructor(0)
+    this.admit()
+    return this.runOwnerReplyBlocking(
+      encodeOwnerClaimSignalfd(ofdId, maxRecords),
+      "claim_signalfd refused",
+    )
   }
   /**
    * `wasi.thread-spawn`: the owner reserves a thread id and the page launches its image. Returns

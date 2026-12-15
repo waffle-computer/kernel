@@ -8,4 +8,23 @@ export const OfdResourceKind = objectFreeze({
   SOCKET_END: "socket-end",
   TTY: "tty",
   DEVICE: "device",
+  EVENTFD: "eventfd",
+  TIMERFD: "timerfd",
+  SIGNALFD: "signalfd",
 } as const)
+
+export type KernelEventResourceKind =
+  | typeof OfdResourceKind.EVENTFD
+  | typeof OfdResourceKind.TIMERFD
+  | typeof OfdResourceKind.SIGNALFD
+
+/** True iff `resource` is a kernel-owned event FD (`eventfd`, `timerfd`, `signalfd`). */
+export function isKernelEventResource<T extends { readonly kind: string }>(
+  resource: T,
+): resource is Extract<T, { readonly kind: KernelEventResourceKind }> {
+  return (
+    resource.kind === OfdResourceKind.EVENTFD ||
+    resource.kind === OfdResourceKind.TIMERFD ||
+    resource.kind === OfdResourceKind.SIGNALFD
+  )
+}

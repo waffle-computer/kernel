@@ -4,10 +4,13 @@ import { PollEvent } from "../../core/wasi/poll-event.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { VfsOpenFile } from "../ofd.js"
 import type { DescriptionCellBinding } from "./endpoint-resource.js"
+import { releaseEventfdState, type EventfdState } from "./eventfd.js"
 import type { FifoEnd } from "./fifo.js"
 import type { ProcessFdTable } from "./ofd.js"
 import { OfdResourceKind } from "./ofd-resource-kind.js"
+import type { SignalfdState } from "./signalfd.js"
 import type { PinWordRegistry } from "./slot-table.js"
+import { releaseTimerfdState, type TimerfdState } from "./timerfd.js"
 
 export type CanonicalOfdResource =
   | { readonly kind: "vfs"; readonly file: VfsOpenFile }
@@ -43,6 +46,9 @@ export type CanonicalOfdResource =
        */
       readonly cursor?: DescriptionCellBinding
     }
+  | { readonly kind: typeof OfdResourceKind.EVENTFD; readonly state: EventfdState }
+  | { readonly kind: typeof OfdResourceKind.TIMERFD; readonly state: TimerfdState }
+  | { readonly kind: typeof OfdResourceKind.SIGNALFD; readonly state: SignalfdState }
 
 type DirectPlaneResourceKind = "pipe-end" | "socket-end" | "tty" | "device"
 
@@ -62,6 +68,7 @@ interface CanonicalOfdOptions {
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
+  readonly onFinalRelease?: (ofd: CanonicalOfd) => void
 }
 
 const MAX_SLOT_DESC_ID = 0x7fffffff
@@ -137,8 +144,9 @@ export class CanonicalOfd {
   private pinRegistry: PinWordRegistry | undefined
   private onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
   private onLastRef: ((drop: LastRefDrop) => void) | undefined
+  private onFinalRelease: ((ofd: CanonicalOfd) => void) | undefined
   private ioPinsZeroResolvers: (() => void)[] = []
-  private directPlaneClosePromise: Promise<void> | undefined
+  private finalizePromise: Promise<void> | undefined
   private readonly boundTables = new Map<ProcessFdTable, number>()
 
   constructor(resource: CanonicalOfdResource, options?: CanonicalOfdOptions) {
@@ -149,6 +157,7 @@ export class CanonicalOfd {
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
+    this.onFinalRelease = options?.onFinalRelease
   }
 
   /** The open mode shared by every duplicate, independent of a slot's attenuated rights. */
@@ -165,10 +174,12 @@ export class CanonicalOfd {
     pinRegistry: PinWordRegistry | undefined,
     onLastRef: ((drop: LastRefDrop) => void) | undefined,
     onLastFdClosed?: (drop: LastRefDrop) => void,
+    onFinalRelease?: (ofd: CanonicalOfd) => void,
   ): void {
     if (!this.pinRegistry && pinRegistry) this.pinRegistry = pinRegistry
     if (!this.onLastRef && onLastRef) this.onLastRef = onLastRef
     if (!this.onLastFdClosed && onLastFdClosed) this.onLastFdClosed = onLastFdClosed
+    if (!this.onFinalRelease && onFinalRelease) this.onFinalRelease = onFinalRelease
   }
 
   /** Track a slot-table-backed descriptor entry referencing this OFD for shared flag updates. */
@@ -234,11 +245,7 @@ export class CanonicalOfd {
       for (const resolve of resolvers) resolve()
     }
     if (!this.dropped || this.ioPins !== 0 || this.resourceClosed) return
-    if (isDirectPlaneResource(this.resource)) {
-      await this.finishDirectPlaneClose()
-      return
-    }
-    await this.closeResource()
+    await this.finalizeOfdOnce()
   }
 
   async drop(): Promise<void> {
@@ -246,15 +253,11 @@ export class CanonicalOfd {
     this.refs--
     if (this.refs > 0) return
     this.dropped = true
-    if (this.resource.kind === OfdResourceKind.VFS) {
-      if (this.ioPins === 0) {
-        await this.closeResource()
-      }
-      return
+    if (isDirectPlaneResource(this.resource)) {
+      const closing = buildLastRefDrop(this)
+      if (closing) this.onLastFdClosed?.(closing)
     }
-    const closing = buildLastRefDrop(this)
-    if (closing) this.onLastFdClosed?.(closing)
-    await this.finishDirectPlaneClose()
+    await this.finalizeOfdOnce()
   }
 
   private waitForIoPinsZero(): Promise<void> {
@@ -264,31 +267,33 @@ export class CanonicalOfd {
     })
   }
 
-  private finishDirectPlaneClose(): Promise<void> {
-    if (this.directPlaneClosePromise) return this.directPlaneClosePromise
-    this.directPlaneClosePromise = this.awaitAndEmitLastRef()
-    return this.directPlaneClosePromise
+  private finalizeOfdOnce(): Promise<void> {
+    if (this.finalizePromise) return this.finalizePromise
+    this.finalizePromise = this.runFinalize()
+    return this.finalizePromise
   }
 
-  private async awaitAndEmitLastRef(): Promise<void> {
+  private async runFinalize(): Promise<void> {
     if (this.ioPins > 0) {
       await this.waitForIoPinsZero()
     }
-    if (this.pinRegistry) {
+    if (this.resource.kind !== OfdResourceKind.VFS && this.pinRegistry) {
       await this.pinRegistry.waitUntilUnpinned(this.slotDescId)
     }
     if (this.resourceClosed) return
     this.resourceClosed = true
-    const drop = buildLastRefDrop(this)
-    if (drop) this.onLastRef?.(drop)
-  }
-
-  private async closeResource(): Promise<void> {
-    if (this.resourceClosed) return
-    this.resourceClosed = true
-    if (this.resource.kind === OfdResourceKind.VFS) {
-      await this.resource.file.close({ skipPosixRelease: true }).catch(() => {})
+    const res = this.resource
+    if (res.kind === OfdResourceKind.VFS) {
+      await res.file.close({ skipPosixRelease: true }).catch(() => {})
+    } else if (res.kind === OfdResourceKind.EVENTFD) {
+      releaseEventfdState(res.state)
+    } else if (res.kind === OfdResourceKind.TIMERFD) {
+      releaseTimerfdState(res.state)
+    } else if (isDirectPlaneResource(res)) {
+      const drop = buildLastRefDrop(this)
+      if (drop) this.onLastRef?.(drop)
     }
+    this.onFinalRelease?.(this)
   }
 
   readiness(): number {

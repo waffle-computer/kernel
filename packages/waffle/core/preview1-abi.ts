@@ -209,6 +209,11 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["timer_delete", fn([I32])],
   ["clock_nanosleep", fn([I32, I32, I32, I32])],
   ["reboot", fn([I32])],
+  ["eventfd", fn([I32, I32])],
+  ["timerfd_create", fn([I32, I32])],
+  ["timerfd_settime", fn([I32, I32, I32, I32])],
+  ["timerfd_gettime", fn([I32, I32])],
+  ["signalfd", fn([I32, I32, I32])],
 ])
 
 /** Kernel socket imports supplied by `browser/worker/socket-abi.ts` via `process-bindings.ts`. */

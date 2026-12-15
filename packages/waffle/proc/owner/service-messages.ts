@@ -295,6 +295,16 @@ export type ServiceControlMessage =
       readonly id: number
       readonly root: number
     }
+  | {
+      readonly type: typeof OwnerControlType.SIGNALFD_SET_MASK
+      readonly id: number
+      readonly ofdId: bigint
+      readonly mask: bigint
+    }
+  | {
+      readonly type: typeof OwnerControlType.SIGNALFD_DELETE_MASK
+      readonly ofdId: bigint
+    }
 
 /** The same main registration is installed after an ordinary launch or a successful restore. */
 export type MainRegistration = Omit<
@@ -402,4 +412,8 @@ export type ServicePageMessage =
       readonly bytes?: Uint8Array
       readonly eof?: boolean
       readonly errno?: number
+    }
+  | {
+      readonly type: typeof OwnerPageType.SIGNALFD_MASK_ACK
+      readonly id: number
     }

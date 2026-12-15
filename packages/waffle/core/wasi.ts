@@ -760,6 +760,7 @@ export class Wasi {
   }
 
   private runInterruptibleIo(op: () => number, outPtr: number): number {
+    const out = outPtr >>> 0
     return runInterruptibleImport(
       this.opts.signalDispatcher,
       () => {
@@ -768,13 +769,13 @@ export class Wasi {
           throw new RestartError(RestartClass.SYS)
         }
         workerWrites?.checkpoint()
-        return wasiWriteResult(this.state, result, outPtr)
+        return wasiWriteResult(this.state, result, out)
       },
       () => EINTR,
     )
   }
 
-  private socketIovecs(
+  private checkedIovecs(
     ptr: number,
     count: number,
     out: number,
@@ -806,7 +807,7 @@ export class Wasi {
     return runInterruptibleImport(
       this.opts.signalDispatcher,
       () => {
-        const chunks = this.socketIovecs(ptr, count, out, flagsOut)
+        const chunks = this.checkedIovecs(ptr, count, out, flagsOut)
         if (typeof chunks === "number") return chunks
         const result = op(chunks)
         if (result < 0) return -result
@@ -1310,7 +1311,8 @@ export class Wasi {
             )
           }
           return this.runInterruptibleIo(() => {
-            const chunks = this.iovecs(iovs, count)
+            const chunks = this.checkedIovecs(iovs, count, nreadPtr)
+            if (typeof chunks === "number") return -chunks
             return liveStreamFlags(resource, this.opts.fs) & FDFLAG_NONBLOCK
               ? (resource.tryRead?.(chunks) ?? -ENOTSUP)
               : resource.read(chunks)
@@ -1409,7 +1411,8 @@ export class Wasi {
             )
           }
           return this.runInterruptibleIo(() => {
-            const chunks = this.iovecs(iovs, count)
+            const chunks = this.checkedIovecs(iovs, count, nwrittenPtr)
+            if (typeof chunks === "number") return -chunks
             return this.finishStreamWrite(
               resource,
               chunks,

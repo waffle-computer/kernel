@@ -25,7 +25,7 @@ import { OpenAccess } from "../../core/open-access.js"
 import { DeviceEndpoint, PipeDirection } from "../../core/slot-kind.js"
 import type { SlotGrant } from "./grant.js"
 import type { FifoAccess } from "./fifo.js"
-import { OfdResourceKind } from "./ofd-resource-kind.js"
+import { isKernelEventResource, OfdResourceKind } from "./ofd-resource-kind.js"
 
 // The kernel bounds every endpoint slot's grant by what its kind can serve, whatever the lane
 // asked for: guest code shares the adapter's realm, so a requested grant is never proof.
@@ -75,6 +75,9 @@ export type EndpointCeilingTarget =
     }
   | { readonly kind: typeof OfdResourceKind.TTY }
   | { readonly kind: typeof OfdResourceKind.DEVICE; readonly deviceKind: number }
+  | { readonly kind: typeof OfdResourceKind.EVENTFD }
+  | { readonly kind: typeof OfdResourceKind.TIMERFD }
+  | { readonly kind: typeof OfdResourceKind.SIGNALFD }
 
 function endpointCeiling(target: EndpointCeilingTarget): bigint {
   if (target.kind === OfdResourceKind.PIPE_END && target.fifo?.access === OpenAccess.READWRITE) {
@@ -83,7 +86,7 @@ function endpointCeiling(target: EndpointCeilingTarget): bigint {
   if (target.kind === OfdResourceKind.PIPE_END) {
     return target.direction === PipeDirection.READ ? PIPE_READ_CEILING : PIPE_WRITE_CEILING
   }
-  if (target.kind === OfdResourceKind.TTY) return STREAM_CEILING
+  if (target.kind === OfdResourceKind.TTY || isKernelEventResource(target)) return STREAM_CEILING
   return target.deviceKind === DeviceEndpoint.HOST_STREAM ? HOST_STREAM_CEILING : DEVICE_CEILING
 }
 

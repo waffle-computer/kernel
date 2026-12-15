@@ -140,12 +140,14 @@ export interface CreateProcessOptions {
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
+  readonly onFinalRelease?: (ofd: CanonicalOfd) => void
 }
 
 export interface FsContextTableOptions {
   readonly pinRegistry?: PinWordRegistry
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
+  readonly onFinalRelease?: (ofd: CanonicalOfd) => void
   readonly onContextInherited?: (sourceContextKey: ContextKey, childContextKey: ContextKey) => void
   readonly onContextRetired?: (contextKey: ContextKey) => void
   /** Hold the endpoints lanes hand over (`EndpointHolds`). */
@@ -242,6 +244,7 @@ export class FsContextTable {
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
   private readonly onLastRef: ((drop: LastRefDrop) => void) | undefined
+  private readonly onFinalRelease: ((ofd: CanonicalOfd) => void) | undefined
   private readonly onContextInherited:
     | ((sourceContextKey: ContextKey, childContextKey: ContextKey) => void)
     | undefined
@@ -267,6 +270,7 @@ export class FsContextTable {
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
+    this.onFinalRelease = options?.onFinalRelease
     this.endpointHolds = options?.endpointHolds
     this.fifoPipes = options?.fifoPipes
     this.readFlagsCell = options?.readFlagsCell
@@ -361,6 +365,7 @@ export class FsContextTable {
           pinRegistry: options.pinRegistry ?? this.pinRegistry,
           onLastFdClosed: options.onLastFdClosed ?? this.onLastFdClosed,
           onLastRef: options.onLastRef ?? this.onLastRef,
+          onFinalRelease: options.onFinalRelease ?? this.onFinalRelease,
           endpointHolds: this.endpointHolds,
         }),
       threadCancels: new Map(),

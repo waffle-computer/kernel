@@ -30,6 +30,10 @@ export const LANE_CONTROL_WORDS = LANE_CONTROL_BYTES / Int32Array.BYTES_PER_ELEM
 export const LANE_PAYLOAD_BYTES = 65_536
 export const LANE_TOTAL_BYTES = LANE_CONTROL_BYTES + LANE_PAYLOAD_BYTES // 69,632 B (68 KiB)
 export const MAX_ADMITTED_LANES = 30 // 30 * 68 KiB = 2,040 KiB <= 2 MiB RPC lane budget
+/** Bounded per-filesystem event-notify slot table (32 * 4 B = 128 B SAB, recycled on detach). */
+export const EVENT_NOTIFY_SLOTS = 32
+export const EVENT_NOTIFY_BYTES = EVENT_NOTIFY_SLOTS * Int32Array.BYTES_PER_ELEMENT
+export const EVENT_NOTIFY_SLOT_UNASSIGNED = -1
 /** Default transport admission ceiling for single-syscall fused readFile & staged framed writes. */
 export const MAX_FUSED_READ_BYTES = 4 * 1024 * 1024 // 4 MiB
 export const MAX_FRAMED_WRITE_BYTES = 4 * 1024 * 1024 // 4 MiB
@@ -347,6 +351,28 @@ export const VfsOpcode = {
   MMAP_SHARED_DETACH: 86,
   /** Admit a unique slash preopen at arg0 or read the admitted grant with ROOT_GRANT_AUTHORITY_FD. */
   ROOT_GRANT: 87,
+  /** Create an eventfd: `arg0` initial uint32 counter, `flags` `EventfdFlag` bits. */
+  EVENTFD_CREATE: 88,
+  /** Nonblocking eventfd read: `arg0` fd, `arg1` expected incarnation, `arg2` watch token (0 = none). */
+  EVENTFD_READ: 89,
+  /** Nonblocking eventfd write: `arg0` fd, `arg1` uint64 addend, `arg2` `(expectedIncarnation << 32) | watchToken`. */
+  EVENTFD_WRITE: 90,
+  /** Create a timerfd: `arg0` clock id, `flags` `TimerfdCreateFlag` bits. */
+  TIMERFD_CREATE: 91,
+  /** Arm or disarm timerfd `arg0` (`arg1` expected incarnation, `flags` `TimerfdSettimeFlag`, 40B payload). */
+  TIMERFD_SETTIME: 92,
+  /** Read remaining time and interval of timerfd `arg0` (`arg1` expected incarnation) into 32B payload. */
+  TIMERFD_GETTIME: 93,
+  /** Nonblocking timerfd expiration read: `arg0` fd, `arg1` expected incarnation, `arg2` watch token. */
+  TIMERFD_READ: 94,
+  /** Create (`arg0 = -1`) or update (`arg0 >= 0`) signalfd with mask `arg1`, expected incarnation `arg2`, `flags`. */
+  SIGNALFD_OPEN: 95,
+  /** Snapshot stable `(ofdId, mask)` of signalfd `arg0` (`arg1` expected incarnation, `arg2` watch token). */
+  SIGNALFD_INFO: 96,
+  /** Non-consuming readiness probe + optional wait enrollment for eventfd/timerfd/signalfd `arg0`. */
+  EVENT_FD_POLL: 97,
+  /** Unregister watch token `arg0` (if non-zero) and return this lane's bounded `eventNotifySlot` in `res`. */
+  EVENT_FD_UNWATCH: 98,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.

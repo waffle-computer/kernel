@@ -274,6 +274,13 @@ function withKernelSlotTables(expected: string[]) {
   events.sort()
   return events
 }
+/** Each shared filesystem allocates one fixed 128 B event-notify table (`32 x 4 B` bounded slots). */
+function withEventNotifyTable(expected: string[]) {
+  const events = expected.slice()
+  give(events, ["startup"], fixed(128))
+  events.sort()
+  return events
+}
 for (const [mode, agent] of [
   ["normal", "desktop"],
   ["fallback", "desktop"],
@@ -337,24 +344,26 @@ for (const [mode, agent] of [
       expect(current.boundary).toBe("PRE-IMPORT PAGE-OWNED JavaScript")
       expect(current.fixtures).toEqual(baseline.fixtures)
       expect(multiset(current)).toEqual(
-        withTerminalOrderWords(
-          withRootTtyTables(
-            withKernelSlotTables(
-              withOwnerRequestAreas(
-                withOwnerLaneWatermarks(
-                  withKernelLanes(
-                    withProcessOwner(
-                      withPublisherFilesystemWorker(
-                        withReusableRegistryCells(
-                          withGroupMemberCells(
-                            withBootstrapClaims(
-                              withExecutionObservation(withoutIdleWorkers(multiset(baseline))),
+        withEventNotifyTable(
+          withTerminalOrderWords(
+            withRootTtyTables(
+              withKernelSlotTables(
+                withOwnerRequestAreas(
+                  withOwnerLaneWatermarks(
+                    withKernelLanes(
+                      withProcessOwner(
+                        withPublisherFilesystemWorker(
+                          withReusableRegistryCells(
+                            withGroupMemberCells(
+                              withBootstrapClaims(
+                                withExecutionObservation(withoutIdleWorkers(multiset(baseline))),
+                              ),
                             ),
                           ),
                         ),
                       ),
+                      mode === "fallback",
                     ),
-                    mode === "fallback",
                   ),
                 ),
               ),

@@ -31,7 +31,10 @@ function filetypeOf(resource: Resource): number {
 
 /** Read live open-description flags for a stream I/O blocking decision (`fd_read` / `fd_write`). */
 export function liveStreamFlags(resource: Resource, fs: FileSystem): number {
-  if (resource.kind === NodeKinds.TERMINAL && resource.kernelHandle !== undefined) {
+  if (
+    (resource.kind === NodeKinds.TERMINAL || resource.kind === NodeKinds.DEVICE) &&
+    resource.kernelHandle !== undefined
+  ) {
     return statusFlags(fs, resource.kernelHandle) ?? resource.fdflags ?? 0
   }
   if (resource.kind === NodeKinds.DIRECTORY) return 0
@@ -88,7 +91,12 @@ function setStreamFlags(
   handle: FileHandle | undefined,
   flags: number,
 ): number {
-  if (flags && (resource.fdflags === undefined || !resource.tryRead || !resource.tryWrite)) {
+  const kernelBacked = resource.kernelHandle !== undefined && handle !== undefined
+  if (
+    flags &&
+    !kernelBacked &&
+    (resource.fdflags === undefined || !resource.tryRead || !resource.tryWrite)
+  ) {
     return ENOTSUP
   }
   if (handle !== undefined) {

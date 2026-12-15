@@ -101,7 +101,7 @@ export function encodeSlotDescription(description: SlotDescription, dst: Uint8Ar
 }
 
 /** Decode a `DESCRIBE_SLOT` / `NARROW_GRANT` reply for slot `fd`. */
-function decodeSlotDescription(fd: number, payload: Uint8Array): SlotDescription {
+export function decodeSlotDescription(fd: number, payload: Uint8Array): SlotDescription {
   if (payload.byteLength < DescriptionLayout.BYTES) {
     throw new VfsErrnoError(Errno.EIO, "Truncated slot description")
   }
