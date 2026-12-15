@@ -5,9 +5,12 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { RebootCommand } from "../core/control/boot-types.js"
 import { EINVAL, ENOSYS, EPIPE } from "../core/control/errno.ts"
 import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
+import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../browser/net/socket-lane-layout.js"
+import type { LocalSocketEvent } from "../browser/net/local-listener.js"
 import { SigchldCode } from "../proc/directory/admission.js"
 import { ProcessExitKind, Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
 import { startOwned } from "../scripts/owned-command.ts"
+import { openLocalServiceSession } from "./fixtures/local-listener-session.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -1185,3 +1188,295 @@ test("process service fault rejects system.result, makes forceStop() return a re
   expect(run.stopped).toBe(false)
   expect(run.exitCode, run.stderr).toBe(0)
 })
+
+function unixWireBytes(path: string): string {
+  const domainHex = `\\${NET_DOMAIN_UNIX.toString(16).padStart(2, "0")}`
+  return `${domainHex}${watEscape(path)}`
+}
+
+async function nextAccepted(
+  session: Awaited<ReturnType<typeof openLocalServiceSession>>,
+  bootedResult: Promise<unknown>,
+): Promise<Extract<LocalSocketEvent, { op: "accepted" }>> {
+  const event = await Promise.race([
+    session.nextEvent(),
+    bootedResult.then((outcome) => {
+      throw new Error(`Booted system exited before socket accept: ${JSON.stringify(outcome)}`)
+    }),
+  ])
+  if (event.op !== "accepted") {
+    throw new Error(`Expected accepted event, got ${event.op}`)
+  }
+  return event
+}
+
+function copyFileWat(
+  srcOffset: number,
+  srcLen: number,
+  dstOffset: number,
+  dstLen: number,
+  errBase: number,
+): string {
+  return `
+    (if (i32.ne
+      (call $path_open (i32.const ${FD_ROOT}) (i32.const 1)
+        (i32.const ${srcOffset}) (i32.const ${srcLen})
+        (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 512))
+      (i32.const 0))
+      (then (call $exit (i32.const ${errBase}))))
+    (local.set $rfd (i32.load (i32.const 512)))
+    (i32.store (i32.const 528) (i32.const 8192))
+    (i32.store (i32.const 532) (i32.const 4096))
+    (if (i32.ne (call $fd_read (local.get $rfd) (i32.const 528) (i32.const 1) (i32.const 536)) (i32.const 0))
+      (then (call $exit (i32.const ${errBase + 1}))))
+    (drop (call $fd_close (local.get $rfd)))
+    (if (i32.ne
+      (call $path_open (i32.const ${FD_ROOT}) (i32.const 1)
+        (i32.const ${dstOffset}) (i32.const ${dstLen})
+        (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 512))
+      (i32.const 0))
+      (then (call $exit (i32.const ${errBase + 2}))))
+    (local.set $wfd (i32.load (i32.const 512)))
+    (i32.store (i32.const 528) (i32.const 8192))
+    (i32.store (i32.const 532) (i32.load (i32.const 536)))
+    (if (i32.ne (call $fd_write (local.get $wfd) (i32.const 528) (i32.const 1) (i32.const 540)) (i32.const 0))
+      (then (call $exit (i32.const ${errBase + 3}))))
+    (drop (call $fd_close (local.get $wfd)))
+  `
+}
+
+runtimeTest(
+  "PID 1 connects to RuntimeLocalListener with credentials.pid=1, reads /proc/self/status, spawns child with childPid, and preserves pid=1 across exec",
+  async (runtime) => {
+    const socketName = "waffle-host.sock"
+    const socketPath = `/${socketName}`
+    const wireAddr = unixWireBytes(socketPath)
+    const wireAddrLen = 1 + socketPath.length
+    const session = await openLocalServiceSession(runtime, socketName)
+    onTestFinished(() => session.close())
+
+    const childWat = `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 256) "${wireAddr}")
+      (func (export "_start")
+        (if (i32.ne (call $socket (i32.const ${NET_DOMAIN_UNIX}) (i32.const ${NET_TYPE_STREAM}) (i32.const 0) (i32.const 64)) (i32.const 0))
+          (then (call $exit (i32.const 11))))
+        (if (i32.ne (call $connect (i32.load (i32.const 64)) (i32.const 256) (i32.const ${wireAddrLen})) (i32.const 0))
+          (then (call $exit (i32.const 12))))
+        (drop (call $fd_close (i32.load (i32.const 64))))
+        (call $exit (i32.const 0))
+      )
+    )`
+
+    const procSelfStatus = "proc/self/status"
+    const procSelfCmdline = "proc/self/cmdline"
+    const proc1Status = "proc/1/status"
+    const beforeStatusOut = "before-self-status.txt"
+    const childPidOut = "child-pid.bin"
+    const afterStatusOut = "after-self-status.txt"
+    const afterCmdlineOut = "after-self-cmdline.txt"
+    const afterProc1Out = "after-proc1-status.txt"
+    const spawnChildJson = JSON.stringify({
+      executable: "/bin/sock-child",
+      argv: ["/bin/sock-child"],
+      env: {},
+      cwd: "/",
+      job: -1,
+      fds: [],
+    })
+    const execNextJson = JSON.stringify({
+      executable: "/sbin/init-sock-next",
+      argv: ["/sbin/init-sock-next", "--after-exec"],
+      env: {},
+      cwd: "/",
+      exactDescriptors: true,
+    })
+
+    await runtime.filesystem.writeFile(`/${beforeStatusOut}`, new Uint8Array(), { mode: 0o666 })
+    await runtime.filesystem.writeFile(`/${childPidOut}`, new Uint8Array(), { mode: 0o666 })
+    await runtime.filesystem.writeFile(`/${afterStatusOut}`, new Uint8Array(), { mode: 0o666 })
+    await runtime.filesystem.writeFile(`/${afterCmdlineOut}`, new Uint8Array(), { mode: 0o666 })
+    await runtime.filesystem.writeFile(`/${afterProc1Out}`, new Uint8Array(), { mode: 0o666 })
+
+    const initWat = `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 256) "${wireAddr}")
+      (data (i32.const 1024) "${watEscape(procSelfStatus)}")
+      (data (i32.const 1120) "${watEscape(beforeStatusOut)}")
+      (data (i32.const 1216) "${watEscape(childPidOut)}")
+      (data (i32.const 1280) "${watEscape(spawnChildJson)}")
+      (data (i32.const 1600) "${watEscape(execNextJson)}")
+      (func (export "_start")
+        (local $rfd i32)
+        (local $wfd i32)
+        (local $child i32)
+        ;; 1. PID 1 connects to RuntimeLocalListener
+        (if (i32.ne (call $socket (i32.const ${NET_DOMAIN_UNIX}) (i32.const ${NET_TYPE_STREAM}) (i32.const 0) (i32.const 64)) (i32.const 0))
+          (then (call $exit (i32.const 21))))
+        (if (i32.ne (call $connect (i32.load (i32.const 64)) (i32.const 256) (i32.const ${wireAddrLen})) (i32.const 0))
+          (then (call $exit (i32.const 22))))
+        (drop (call $fd_close (i32.load (i32.const 64))))
+        ;; 2. Read /proc/self/status and save it
+        ${copyFileWat(1024, procSelfStatus.length, 1120, beforeStatusOut.length, 30)}
+        ;; 3. Spawn child connecting to the same listener, record its pid, and reap it
+        (local.set $child (call $spawn (i32.const 1280) (i32.const ${spawnChildJson.length})))
+        (if (i32.le_s (local.get $child) (i32.const 1)) (then (call $exit (i32.const 40))))
+        (if (i32.ne
+          (call $path_open (i32.const ${FD_ROOT}) (i32.const 1)
+            (i32.const 1216) (i32.const ${childPidOut.length})
+            (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 512))
+          (i32.const 0))
+          (then (call $exit (i32.const 43))))
+        (local.set $wfd (i32.load (i32.const 512)))
+        (i32.store (i32.const 560) (local.get $child))
+        (i32.store (i32.const 528) (i32.const 560))
+        (i32.store (i32.const 532) (i32.const 4))
+        (if (i32.ne (call $fd_write (local.get $wfd) (i32.const 528) (i32.const 1) (i32.const 540)) (i32.const 0))
+          (then (call $exit (i32.const 44))))
+        (drop (call $fd_close (local.get $wfd)))
+        (if (i32.ne (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $child) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 600)) (i32.const 0))
+          (then (call $exit (i32.const 41))))
+        (if (i32.ne (i32.load (i32.const 608)) (i32.const 0)) (then (call $exit (i32.const 42))))
+        ;; 4. Exec replacement PID 1
+        (drop (call $exec (i32.const 1600) (i32.const ${execNextJson.length})))
+        (call $exit (i32.const 49))
+      )
+    )`
+
+    const initNextWat = `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "reboot" (func $reboot (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 256) "${wireAddr}")
+      (data (i32.const 1024) "${watEscape(procSelfStatus)}")
+      (data (i32.const 1120) "${watEscape(afterStatusOut)}")
+      (data (i32.const 1216) "${watEscape(procSelfCmdline)}")
+      (data (i32.const 1312) "${watEscape(afterCmdlineOut)}")
+      (data (i32.const 1408) "${watEscape(proc1Status)}")
+      (data (i32.const 1504) "${watEscape(afterProc1Out)}")
+      (func (export "_start")
+        (local $rfd i32)
+        (local $wfd i32)
+        ;; Post-exec PID 1 connects to the same RuntimeLocalListener
+        (if (i32.ne (call $socket (i32.const ${NET_DOMAIN_UNIX}) (i32.const ${NET_TYPE_STREAM}) (i32.const 0) (i32.const 64)) (i32.const 0))
+          (then (call $exit (i32.const 51))))
+        (if (i32.ne (call $connect (i32.load (i32.const 64)) (i32.const 256) (i32.const ${wireAddrLen})) (i32.const 0))
+          (then (call $exit (i32.const 52))))
+        (drop (call $fd_close (i32.load (i32.const 64))))
+        ${copyFileWat(1024, procSelfStatus.length, 1120, afterStatusOut.length, 60)}
+        ${copyFileWat(1216, procSelfCmdline.length, 1312, afterCmdlineOut.length, 70)}
+        ${copyFileWat(1408, proc1Status.length, 1504, afterProc1Out.length, 80)}
+        (drop (call $reboot (i32.const ${RebootCommand.POWER_OFF | 0})))
+        (call $exit (i32.const 0))
+      )
+    )`
+
+    await registerWat(runtime, "/bin/sock-child", childWat)
+    await registerWat(runtime, "/sbin/init-sock", initWat)
+    await registerWat(runtime, "/sbin/init-sock-next", initNextWat)
+
+    const booted = await runtime.boot("/sbin/init-sock")
+    const firstAccept = await nextAccepted(session, booted.result)
+    expect(firstAccept.credentials.pid).toBe(1)
+    expect(firstAccept.generation).toBe(booted.initImageGeneration)
+
+    const childAccept = await nextAccepted(session, booted.result)
+    expect(childAccept.credentials.pid).toBeGreaterThan(1)
+    expect(childAccept.credentials.uid).toBe(firstAccept.credentials.uid)
+    expect(childAccept.credentials.gid).toBe(firstAccept.credentials.gid)
+
+    const execAccept = await nextAccepted(session, booted.result)
+    expect(execAccept.credentials.pid).toBe(1)
+    expect(execAccept.credentials.uid).toBe(firstAccept.credentials.uid)
+    expect(execAccept.credentials.gid).toBe(firstAccept.credentials.gid)
+    expect(execAccept.generation).toBeGreaterThan(booted.initImageGeneration)
+
+    expect(await booted.result).toEqual({
+      kind: BootOutcomeKind.POWER_ACTION,
+      action: PowerAction.PowerOff,
+    })
+
+    const childPidBytes = await runtime.filesystem.readFile(`/${childPidOut}`)
+    expect(childPidBytes).toBeDefined()
+    const childPid = new DataView(
+      childPidBytes!.buffer,
+      childPidBytes!.byteOffset,
+      childPidBytes!.byteLength,
+    ).getInt32(0, true)
+    expect(childAccept.credentials.pid).toBe(childPid)
+    expect(childAccept.credentials.pid).not.toBe(1)
+
+    const beforeStatus = DECODER.decode(await runtime.filesystem.readFile(`/${beforeStatusOut}`))
+    expect(beforeStatus).toContain("Pid:\t1\n")
+    expect(beforeStatus).toContain("PPid:\t0\n")
+
+    const afterStatus = DECODER.decode(await runtime.filesystem.readFile(`/${afterStatusOut}`))
+    expect(afterStatus).toContain("Pid:\t1\n")
+    expect(afterStatus).toContain("PPid:\t0\n")
+
+    const afterCmdline = DECODER.decode(await runtime.filesystem.readFile(`/${afterCmdlineOut}`))
+    expect(afterCmdline).toBe("/sbin/init-sock-next\0--after-exec\0")
+
+    const afterProc1 = DECODER.decode(await runtime.filesystem.readFile(`/${afterProc1Out}`))
+    expect(afterProc1).toContain("Pid:\t1\n")
+    expect(afterProc1).toContain("Name:\tinit-sock-next\n")
+  },
+)
+
+runtimeTest(
+  "library mode runtime.run connects to RuntimeLocalListener with its own task pid while synthetic root stays unbound",
+  async (runtime) => {
+    const socketName = "lib-host.sock"
+    const socketPath = `/${socketName}`
+    const wireAddr = unixWireBytes(socketPath)
+    const wireAddrLen = 1 + socketPath.length
+    const session = await openLocalServiceSession(runtime, socketName)
+    onTestFinished(() => session.close())
+
+    const clientWat = `(module
+      (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "process_id" (func $getpid (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 256) "${wireAddr}")
+      (func (export "_start")
+        (if (i32.ne (call $socket (i32.const ${NET_DOMAIN_UNIX}) (i32.const ${NET_TYPE_STREAM}) (i32.const 0) (i32.const 64)) (i32.const 0))
+          (then (call $exit (i32.const 11))))
+        (if (i32.ne (call $connect (i32.load (i32.const 64)) (i32.const 256) (i32.const ${wireAddrLen})) (i32.const 0))
+          (then (call $exit (i32.const 12))))
+        (drop (call $fd_close (i32.load (i32.const 64))))
+        (call $exit (call $getpid))
+      )
+    )`
+    await registerWat(runtime, "/bin/lib-sock-client", clientWat)
+    const runPromise = runtime.run("/bin/lib-sock-client")
+    const accepted = await nextAccepted(session, runPromise)
+    const result = await runPromise
+    expect(result.exit?.kind).toBe(ProcessExitKind.EXITED)
+    expect(result.exit?.code).toBeDefined()
+    expect(accepted.credentials.pid).toBe(result.exit!.code)
+    expect(accepted.credentials.pid).toBeGreaterThan(1)
+  },
+)

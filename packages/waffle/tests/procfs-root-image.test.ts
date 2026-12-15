@@ -174,4 +174,6 @@ test("a failed adoption applies no image, so a retry can name another program", 
   expect(table.requireProcess(identity.contextKey).image).toEqual(
     requestedImage(SHELL.executable, SHELL.argv),
   )
+  // Library-mode roots (reaperPid === 0) stay unbound (NO_TASK).
+  expect(table.requireProcess(identity.contextKey).taskPid).toBe(0)
 })

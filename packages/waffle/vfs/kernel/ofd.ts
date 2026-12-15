@@ -257,7 +257,16 @@ export interface ProcessFdTableOptions {
 const EMPTY_DIRTY_SLOTS: ReadonlySet<number> = new Set()
 
 export class ProcessFdTable {
-  readonly lockOwnerPid: number
+  private _lockOwnerPid: number
+
+  get lockOwnerPid(): number {
+    return this._lockOwnerPid
+  }
+
+  /** Rebind an unbound root context's POSIX lock owner when adoption commits its task pid. */
+  rebindLockOwner(lockOwnerPid: number): void {
+    this._lockOwnerPid = lockOwnerPid
+  }
 
   private rootOwner?: { rootGrant?: SlotGrant | undefined }
 
@@ -295,7 +304,7 @@ export class ProcessFdTable {
   private lender: ProcessFdTable | undefined
 
   constructor(locks: VfsLockManager | undefined, options: ProcessFdTableOptions) {
-    this.lockOwnerPid = options.lockOwnerPid
+    this._lockOwnerPid = options.lockOwnerPid
     this.locks = locks
     this._slotTable = options.slotTable
     this.pinRegistry = options.pinRegistry

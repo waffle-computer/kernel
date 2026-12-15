@@ -2,7 +2,12 @@ import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.js"
 import { createRuntime, type Runtime, type WorkerSource } from "../../runtime.js"
 import { ProcessExitKind } from "../../proc/types.js"
 import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
-import { BOOT_GUEST_PATHS, type BootBrowserGuests } from "./pid1-boot-browser-guests.js"
+import { openLocalServiceSession } from "./local-listener-session.js"
+import {
+  BOOT_GUEST_PATHS,
+  BOOT_LOCAL_SOCKET_NAME,
+  type BootBrowserGuests,
+} from "./pid1-boot-browser-guests.js"
 
 interface Pid1BootBrowserOptions {
   readonly guests: BootBrowserGuests
@@ -20,6 +25,7 @@ export interface Pid1BootBrowserReport {
   readonly lifecycleAndReboot: string
   readonly haltAction: string
   readonly crashAndTerminalDrain: string
+  readonly localSocketCredentials: string
   readonly libraryModeEnosys: string
 }
 
@@ -188,6 +194,57 @@ async function runCrashAndTerminalDrain(options: Pid1BootBrowserOptions): Promis
   }
 }
 
+async function runLocalSocketCredentials(options: Pid1BootBrowserOptions): Promise<string> {
+  const runtime = await createBootRuntime(options, { storage: "memory" })
+  try {
+    const session = await openLocalServiceSession(runtime, BOOT_LOCAL_SOCKET_NAME)
+    try {
+      const booted = await runtime.boot(BOOT_GUEST_PATHS.initLocalCreds)
+      const expectAccepted = async () => {
+        const event = await Promise.race([
+          session.nextEvent(),
+          booted.result.then((outcome) => {
+            throw new Error(`booted system exited before accept: ${JSON.stringify(outcome)}`)
+          }),
+        ])
+        assert(event.op === "accepted", `expected accepted event, got ${event.op}`)
+        return event
+      }
+      const first = await expectAccepted()
+      assert(
+        first.credentials.pid === 1,
+        `expected PID 1 credentials, got ${first.credentials.pid}`,
+      )
+      assert(
+        first.generation === booted.initImageGeneration,
+        `expected generation ${booted.initImageGeneration}, got ${first.generation}`,
+      )
+      const child = await expectAccepted()
+      assert(child.credentials.pid > 1, `expected child pid > 1, got ${child.credentials.pid}`)
+      const afterExec = await expectAccepted()
+      assert(
+        afterExec.credentials.pid === 1,
+        `expected post-exec PID 1 credentials, got ${afterExec.credentials.pid}`,
+      )
+      assert(
+        afterExec.generation !== undefined && afterExec.generation > booted.initImageGeneration,
+        `expected post-exec generation > ${booted.initImageGeneration}, got ${afterExec.generation}`,
+      )
+      const outcome = await booted.result
+      assert(
+        outcome.kind === BootOutcomeKind.POWER_ACTION && outcome.action === PowerAction.PowerOff,
+        `expected poweroff outcome, got ${JSON.stringify(outcome)}`,
+      )
+      await booted.console.closeAndDrain()
+      return "ok"
+    } finally {
+      await session.close()
+    }
+  } finally {
+    await runtime.dispose()
+  }
+}
+
 async function runLibraryModeEnosys(options: Pid1BootBrowserOptions): Promise<string> {
   const runtime = await createBootRuntime(options, { storage: "memory" })
   try {
@@ -210,6 +267,7 @@ async function runPid1BootBrowserScenarios(
     lifecycleAndReboot: await runLifecycleAndReboot(options),
     haltAction: await runHaltAction(options),
     crashAndTerminalDrain: await runCrashAndTerminalDrain(options),
+    localSocketCredentials: await runLocalSocketCredentials(options),
     libraryModeEnosys: await runLibraryModeEnosys(options),
   }
 }

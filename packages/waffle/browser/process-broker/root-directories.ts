@@ -6,7 +6,12 @@ import { isInt32Array } from "../../proc/intrinsics/host.js"
 import type { MemoryDeclaration } from "../../memory/declarations.js"
 import { bytes, GroupPlan, type LaunchedTicket, type Ticket } from "../../memory/reservations.js"
 import { controlLoad, TaggedCells, type ControlCells } from "../../proc/control.js"
-import { directoryGroups, directoryProcesses, isCollectedProcess } from "../../proc/directory.js"
+import {
+  directoryGroups,
+  directoryProcesses,
+  directoryReaperPid,
+  isCollectedProcess,
+} from "../../proc/directory.js"
 import { admitProcessObservation, type ProcessObservationTransfer } from "../../proc/observation.js"
 import { outcomeWord, readOutcome } from "../../proc/outcome.js"
 import {
@@ -419,8 +424,10 @@ export class RootDirectories {
           kind: "fixed-buffer",
           length: bytes(TTY_TABLE_BYTES),
         })
+      const task =
+        directoryReaperPid(transport.directory) !== 0 ? { taskPid: state.pid } : undefined
       // The root's filesystem record exists before it can spawn: a spawn stages its child from it.
-      cwdTx = await this.options.filesystem.initProcessCwd(identity, cwd, image)
+      cwdTx = await this.options.filesystem.initProcessCwd(identity, cwd, image, task)
       if (this.host.suspended()) throw new Error("Process broker is disposed")
       const bootstrap = {
         ...data,

@@ -4,6 +4,7 @@ import type { RetainedDirRef } from "../engine-helpers.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { ForkExitMode } from "../kernel/fork-exit-mode.js"
 import type { ImageRecord } from "../kernel/image-record.js"
+import { admitTask, type TaskBinding } from "../kernel/task-binding.js"
 import type { FsContextTable } from "../kernel/process-table.js"
 import type { AuthorityRequest } from "../transport/authority-lane.js"
 import type { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
@@ -40,6 +41,8 @@ interface PendingCwdTx {
   readonly appliedGeneration: number
   /** The root's program, applied when the adoption commits and dropped when it rolls back. */
   readonly image: ImageRecord | undefined
+  /** The owner task a booted root runs for, applied when the adoption commits. */
+  readonly task: TaskBinding | undefined
 }
 
 /** The tag of the page's host port; every other tag names the authority lane a request came from. */
@@ -159,8 +162,10 @@ export class SpawnHost {
     const { processTable, dispatcher } = this.kernel
     const { contextKey } = req
     processTable.admitImage(req.image)
+    const task = admitTask(req.task)
     const caller: CallerContext = { ...(req.caller ?? ROOT_CALLER), contextKey }
     const existing = processTable.getProcess(contextKey)
+    if (existing && task) processTable.assertTaskBindable(existing, task)
     const created = !existing
     const createdProc = created ? processTable.createProcess({ contextKey, caller }) : undefined
     let swapped: {
@@ -187,6 +192,7 @@ export class SpawnHost {
       prevRef: swapped.previousRef,
       appliedGeneration: swapped.appliedGeneration,
       image: req.image,
+      task,
     })
     return txId
   }
@@ -196,6 +202,7 @@ export class SpawnHost {
     if (!tx) return
     this.pendingCwdTx.delete(txId)
     if (tx.image) this.kernel.processTable.requestImage(tx.contextKey, tx.image)
+    if (tx.task) this.kernel.processTable.bindTask(tx.contextKey, tx.incarnation, tx.task)
     await this.kernel.processTable.releaseCwdSnapshot(tx.prevRef)
   }
 

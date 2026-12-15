@@ -119,6 +119,11 @@ export interface ProcessFilesystem {
      * forks. The kernel applies it when the adoption commits.
      */
     image?: ImageRecord,
+    /**
+     * The owner task a booted root runs for (process identity and POSIX lock ownership).
+     * Absent for synthetic library roots and embedder identities that run for no task.
+     */
+    task?: TaskBinding,
   ): Promise<{ readonly commit: () => Promise<void>; readonly rollback: () => Promise<void> }>
   /**
    * Map process root `root`'s directory read-only for `/proc`, or drop it with `null`. A drop
