@@ -1,4 +1,4 @@
-import { EAGAIN, EINVAL, SUCCESS } from "../../core/control/errno.js"
+import { EAGAIN, EFAULT, EINVAL, ENOTCAPABLE, SUCCESS } from "../../core/control/errno.js"
 import { SignalfdSiginfoLayout } from "../../core/wasi/event-fd-constants.js"
 import { Signal } from "../../proc/types.js"
 
@@ -9,6 +9,8 @@ export const S2_GUEST_PATHS = {
   EXEC_PARENT: "/usr/bin/s2-exec-parent",
   EXEC_CHILD: "/usr/bin/s2-exec-child",
   FORK_SIGNALFD: "/usr/bin/s2-fork-signalfd",
+  SCM_RIGHTS: "/usr/bin/s2-scm-rights",
+  EFAULT_IO: "/usr/bin/s2-efault-io",
 } as const
 
 function assertEqual<T>(actual: T, expected: T, label: string): void {
@@ -87,4 +89,37 @@ export function verifyForkSignalfdStdout(bytes: Uint8Array): void {
   assertEqual(dv.getUint32(4, true), Signal.SIGUSR1, "fork child signalfd signo")
   assertEqual(dv.getUint32(8, true), EAGAIN, "fork child second read drained")
   assertEqual(dv.getUint32(12, true), EAGAIN, "fork parent signalfd isolated")
+}
+
+export function verifyScmRightsStdout(bytes: Uint8Array): void {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  assertEqual(dv.getUint32(0, true), 3, "scm_rights batch received count")
+  assertEqual(dv.getUint32(4, true), SUCCESS, "scm_rights eventfd read errno")
+  assertEqual(dv.getBigUint64(8, true), 19n, "scm_rights eventfd value")
+  assertEqual(dv.getUint32(16, true), SUCCESS, "scm_rights timerfd read errno")
+  assertAtLeast(dv.getBigUint64(24, true), 1n, "scm_rights timerfd expirations")
+  assertEqual(dv.getUint32(32, true), SUCCESS, "scm_rights signalfd read errno")
+  assertEqual(dv.getUint32(36, true), Signal.SIGUSR1, "scm_rights signalfd signo")
+  assertEqual(dv.getUint32(40, true), 1, "scm_rights attenuated received count")
+  assertEqual(dv.getUint32(44, true), ENOTCAPABLE, "scm_rights attenuated write ENOTCAPABLE")
+  assertEqual(dv.getUint32(48, true), SUCCESS, "scm_rights attenuated read errno")
+  assertEqual(dv.getBigUint64(56, true), 7n, "scm_rights attenuated eventfd value")
+}
+
+export function verifyEfaultIoStdout(bytes: Uint8Array): void {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  assertEqual(dv.getUint32(0, true), EFAULT, "eventfd bad nreadPtr EFAULT")
+  assertEqual(dv.getUint32(4, true), SUCCESS, "eventfd subsequent valid read errno")
+  assertEqual(dv.getBigUint64(8, true), 9n, "eventfd counter preserved after bad nreadPtr")
+  assertEqual(dv.getUint32(16, true), EFAULT, "eventfd bad nwrittenPtr EFAULT")
+  assertEqual(dv.getUint32(20, true), SUCCESS, "eventfd read after bad nwrittenPtr errno")
+  assertEqual(dv.getBigUint64(24, true), 9n, "eventfd counter unchanged after bad nwrittenPtr")
+  assertEqual(dv.getUint32(32, true), EFAULT, "eventfd bad iov span EFAULT")
+  assertEqual(dv.getBigUint64(40, true), 9n, "eventfd counter preserved after bad iov span")
+  assertEqual(dv.getUint32(48, true), EFAULT, "timerfd bad nreadPtr EFAULT")
+  assertEqual(dv.getUint32(52, true), SUCCESS, "timerfd valid read errno")
+  assertAtLeast(dv.getBigUint64(56, true), 1n, "timerfd ticks preserved after bad nreadPtr")
+  assertEqual(dv.getUint32(64, true), EFAULT, "signalfd bad nreadPtr EFAULT")
+  assertEqual(dv.getUint32(68, true), SUCCESS, "signalfd valid read errno")
+  assertEqual(dv.getUint32(72, true), Signal.SIGUSR1, "signalfd pending signal preserved")
 }

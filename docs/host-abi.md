@@ -3144,7 +3144,8 @@ The message imports use the address and length rules of `sendto` and `recvfrom`.
 `fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities
 are in descriptors. A successful receive writes the number delivered, including zero.
 Only Unix streams carry rights. Each batch requires a data byte and accepts at most
-253 regular files and pipe ends. A short send attaches the batch once, to the first
+253 regular files, pipe ends, and kernel event descriptors (`eventfd`, `timerfd`, `signalfd`).
+A short send attaches the batch once, to the first
 byte written. The router reserves up to 1,024 descriptors per sender and 4,096 in
 total before taking references. Exhaustion returns `ENOBUFS`.
 

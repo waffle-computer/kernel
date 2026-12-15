@@ -89,11 +89,12 @@ function encodeSignalfdMeta(ofdId: bigint, mask: bigint, target: Uint8Array): nu
 
 function requireEventEntry(
   proc: FsContext,
+  state: AttachedLaneState,
   fd: number,
   right: bigint,
   expectedIncarnation: number | undefined,
 ): ProcessFdEntry {
-  const entry = proc.fds.require(fd, right)
+  const entry = proc.fds.require(fd, right, state.descriptors)
   if (expectedIncarnation !== undefined && entry.slotIncarnation !== expectedIncarnation) {
     throw new VfsErrnoError(Errno.EBADF, `Descriptor ${fd} slot incarnation mismatch`)
   }
@@ -127,6 +128,7 @@ function handleCounterEventRead(
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const entry = requireEventEntry(
     proc,
+    state,
     Number(req.arg0),
     FD_RIGHT_READ,
     expectedIncarnationOf(req.arg1),
@@ -154,7 +156,7 @@ function handleEventfdWrite(host: EventOpsHost, state: AttachedLaneState, req: R
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const watchToken = Number(BigInt.asUintN(32, req.arg2))
   const expectedInc = expectedIncarnationOf(req.arg2 >> 32n)
-  const entry = requireEventEntry(proc, Number(req.arg0), FD_RIGHT_WRITE, expectedInc)
+  const entry = requireEventEntry(proc, state, Number(req.arg0), FD_RIGHT_WRITE, expectedInc)
   if (entry.ofd.resource.kind !== OfdResourceKind.EVENTFD) {
     throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not an eventfd")
   }
@@ -191,6 +193,7 @@ function handleTimerfdSettime(host: EventOpsHost, state: AttachedLaneState, req:
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const entry = requireEventEntry(
     proc,
+    state,
     Number(req.arg0),
     FD_RIGHT_SET_FLAGS,
     expectedIncarnationOf(req.arg1),
@@ -217,6 +220,7 @@ function handleTimerfdGettime(host: EventOpsHost, state: AttachedLaneState, req:
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const entry = requireEventEntry(
     proc,
+    state,
     Number(req.arg0),
     FD_RIGHT_READ,
     expectedIncarnationOf(req.arg1),
@@ -287,7 +291,13 @@ async function handleSignalfdOpen(
     await handleSignalfdCreate(host, state, proc, rawMask, req.flags)
     return
   }
-  const entry = requireEventEntry(proc, fd, FD_RIGHT_SET_FLAGS, expectedIncarnationOf(req.arg2))
+  const entry = requireEventEntry(
+    proc,
+    state,
+    fd,
+    FD_RIGHT_SET_FLAGS,
+    expectedIncarnationOf(req.arg2),
+  )
   if (entry.ofd.resource.kind !== OfdResourceKind.SIGNALFD) {
     throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not a signalfd")
   }
@@ -311,6 +321,7 @@ async function handleSignalfdInfo(
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const entry = requireEventEntry(
     proc,
+    state,
     Number(req.arg0),
     FD_RIGHT_READ,
     expectedIncarnationOf(req.arg1),
@@ -326,7 +337,7 @@ async function handleSignalfdInfo(
     const watchToken = Number(BigInt.asUintN(32, req.arg2))
     host.enrollWait(state, ofd, watchToken, sfdState.waiterTokens)
     const len = encodeSignalfdMeta(ofd.id, sfdState.mask, state.view.payload)
-    host.finishOk(state, 0n, len)
+    host.finishOk(state, BigInt(sfdState.maskEpoch >>> 0), len)
   } finally {
     await ofd.unpinIo()
   }
@@ -340,6 +351,7 @@ async function handleEventFdPoll(
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const entry = requireEventEntry(
     proc,
+    state,
     Number(req.arg0),
     FD_RIGHT_POLL,
     expectedIncarnationOf(req.arg1),
@@ -367,7 +379,7 @@ async function handleEventFdPoll(
     await awaitSignalfdMaskStable(res.state)
     host.enrollWait(state, ofd, watchToken, res.state.waiterTokens)
     const len = encodeSignalfdMeta(ofd.id, res.state.mask, state.view.payload)
-    host.finishOk(state, 0n, len)
+    host.finishOk(state, BigInt(res.state.maskEpoch >>> 0), len)
   } finally {
     await ofd.unpinIo()
   }

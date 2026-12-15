@@ -885,15 +885,17 @@ export interface EventFdValueResult {
 export interface EventFdPollResult {
   readonly errno: number
   readonly events: number
-  /** For `signalfd` only: authoritative OFD ID and signal mask. */
+  /** For `signalfd` only: authoritative OFD ID, signal mask, and committed mask epoch. */
   readonly ofdId?: bigint
   readonly mask?: bigint
+  readonly maskEpoch?: number
 }
 
 export interface SignalfdInfoResult {
   readonly errno: number
   readonly ofdId: bigint
   readonly mask: bigint
+  readonly maskEpoch?: number
 }
 
 export interface TimerfdSpecResult {
@@ -949,4 +951,6 @@ export interface EventFdFileSystem {
   eventFdPoll(handle: FileHandle, watchToken: number): EventFdPollResult
   /** Unregister a lane wait token from its watched event FD (`0` queries `eventNotifySlot` only). */
   eventFdUnwatch(watchToken: number): void
+  /** Hold one grant scope and target binding across all retries of a blocking event read/write. */
+  withBlockingOp?<T>(handle: FileHandle, right: bigint, run: () => T): T
 }

@@ -9,6 +9,8 @@ const wasmRoutes = new Map<string, Uint8Array<ArrayBuffer>>([
   ["/s2-exec-parent.wasm", new Uint8Array(bins.execParent)],
   ["/s2-exec-child.wasm", new Uint8Array(bins.execChild)],
   ["/s2-fork-signalfd.wasm", new Uint8Array(bins.forkSignalfd)],
+  ["/s2-scm-rights.wasm", new Uint8Array(bins.scmRights)],
+  ["/s2-efault-io.wasm", new Uint8Array(bins.efaultIo)],
 ])
 
 await runIsolatedPages({
@@ -39,14 +41,17 @@ await runIsolatedPages({
         const res = await fetch(url)
         return new Uint8Array(await res.arrayBuffer())
       }
-      const [eventfd, timerfd, signalfd, execParent, execChild, forkSignalfd] = await Promise.all([
-        fetchWasm("/s2-eventfd.wasm"),
-        fetchWasm("/s2-timerfd.wasm"),
-        fetchWasm("/s2-signalfd.wasm"),
-        fetchWasm("/s2-exec-parent.wasm"),
-        fetchWasm("/s2-exec-child.wasm"),
-        fetchWasm("/s2-fork-signalfd.wasm"),
-      ])
+      const [eventfd, timerfd, signalfd, execParent, execChild, forkSignalfd, scmRights, efaultIo] =
+        await Promise.all([
+          fetchWasm("/s2-eventfd.wasm"),
+          fetchWasm("/s2-timerfd.wasm"),
+          fetchWasm("/s2-signalfd.wasm"),
+          fetchWasm("/s2-exec-parent.wasm"),
+          fetchWasm("/s2-exec-child.wasm"),
+          fetchWasm("/s2-fork-signalfd.wasm"),
+          fetchWasm("/s2-scm-rights.wasm"),
+          fetchWasm("/s2-efault-io.wasm"),
+        ])
       return fixture.runS2EventFdsBrowser({
         eventfd,
         timerfd,
@@ -54,6 +59,8 @@ await runIsolatedPages({
         execParent,
         execChild,
         forkSignalfd,
+        scmRights,
+        efaultIo,
       })
     })
     console.log(JSON.stringify({ engine, ...report }))
@@ -62,7 +69,9 @@ await runIsolatedPages({
       !report.timerfdOk ||
       !report.signalfdOk ||
       !report.execZeroImportOk ||
-      !report.forkSignalfdOk
+      !report.forkSignalfdOk ||
+      !report.scmRightsOk ||
+      !report.efaultIoOk
     ) {
       throw new Error(`${engine}: s2 event fds browser suite failed: ${JSON.stringify(report)}`)
     }

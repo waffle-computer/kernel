@@ -10,10 +10,13 @@ import { withDescriptor } from "./descriptor-call.js"
 import { SeekWhence } from "../seek-whence.js"
 import { type ControlCells, controlLoad } from "../control/cells.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
+import { PollEvent } from "./poll-event.js"
 import {
   isSharedSingleInt32,
+  PollWakeTracker,
   runUnifiedWaitLoop,
   sameSharedWord,
+  streamReportsLocalPending,
   WaitLoopStatus,
   WaitProbeKind,
   WaitWordKind,
@@ -514,27 +517,15 @@ function selectUnifiedPollWord(
   return { kind: WaitWordKind.DIRECTORY, word: dirWake! }
 }
 
-function registerUnifiedPollWakes(
-  state: WasiState,
-  subscriptions: readonly PollSub[],
-  chosenWord: Int32Array,
-  unregister: (() => void)[],
-): boolean {
-  const seen = new MapConstructor<Stream, boolean>()
-  let hasUnregisteredAdapter = false
+function collectPollStreams(state: WasiState, subscriptions: readonly PollSub[]): Stream[] {
+  const streams: Stream[] = []
   for (let i = 0; i < subscriptions.length; i++) {
     const resource = state.descriptors.get(subscriptions[i]!.fd)?.resource
     if (!resource || resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
       continue
-    if (mapHas(seen, resource)) continue
-    const shared = sameSharedWord(resource.notification, chosenWord)
-    const release = resource.registerWake?.(chosenWord)
-    if (release) arrayAppend(unregister, release)
-    const covered = shared || release !== undefined
-    mapSet(seen, resource, covered)
-    if (!covered) hasUnregisteredAdapter = true
+    arrayAppend(streams, resource)
   }
-  return hasUnregisteredAdapter
+  return streams
 }
 
 function findDirectSocketPollNotify(
@@ -555,6 +546,13 @@ function findDirectSocketPollNotify(
   return undefined
 }
 
+const LOCAL_READABLE_STATE: Readiness = {
+  readable: true,
+  writable: false,
+  hangup: false,
+  poll: PollEvent.POLLIN,
+}
+
 function hasPollParkLocalPending(
   state: WasiState,
   subscriptions: readonly PollSub[],
@@ -566,20 +564,27 @@ function hasPollParkLocalPending(
     if (!entry) continue
     const resource = entry.resource
     if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) continue
-    if (resource.hasLocalPending) {
-      if (resource.hasLocalPending()) return true
-      continue
-    }
-    const localStream =
-      resource.kind === NodeKinds.TERMINAL ||
-      (park !== undefined && sameSharedWord(resource.notification, park))
-    if (!localStream) continue
-    const readiness = resource.readiness()
     const stateType = sub.type === EVENTTYPE_FD_STATE ? EVENTTYPE_FD_READ : sub.type
+    const wantRead =
+      sub.type === EVENTTYPE_FD_READ &&
+      pollStateReports(
+        sub.type,
+        pollState(resource.kind, entry.rightsBase, stateType, LOCAL_READABLE_STATE),
+      )
     if (
-      pollStateReports(sub.type, pollState(resource.kind, entry.rightsBase, stateType, readiness))
-    )
+      streamReportsLocalPending(
+        resource,
+        wantRead,
+        () =>
+          pollStateReports(
+            sub.type,
+            pollState(resource.kind, entry.rightsBase, stateType, resource.readiness()),
+          ),
+        park,
+      )
+    ) {
       return true
+    }
   }
   return false
 }
@@ -669,34 +674,27 @@ function runPollOneoffAttempt(
 ): number {
   const watched: Stream[] = []
   const watchedMap = new MapConstructor<Stream, true>()
-  const unregister: (() => void)[] = []
-  let registeredWord: Int32Array | undefined
+  const wakeTracker = new PollWakeTracker()
   let hasUnregisteredAdapter = false
+  let bindingsChangedDuringPass = false
   let disarmWatchKick: (() => void) | undefined
   const parkWord = isSharedSingleInt32(state.opts.park) ? state.opts.park : undefined
   const clearRegistrations = () => {
     disarmWatchKick?.()
     disarmWatchKick = undefined
-    for (let i = unregister.length - 1; i >= 0; i--) unregister[i]!()
-    unregister.length = 0
+    wakeTracker.clear()
   }
   const selectWord = (): SelectedWaitWord => {
     const selected = selectUnifiedPollWord(state, subscriptions)
     if (selected.kind === WaitWordKind.LEGACY) return selected
-    if (registeredWord === undefined || !sameSharedWord(registeredWord, selected.word)) {
-      clearRegistrations()
-      registeredWord = selected.word
-      hasUnregisteredAdapter = registerUnifiedPollWakes(
-        state,
-        subscriptions,
-        selected.word,
-        unregister,
-      )
-    }
+    const synced = wakeTracker.sync(selected.word, collectPollStreams(state, subscriptions))
+    if (synced.changed) bindingsChangedDuringPass = true
+    hasUnregisteredAdapter = synced.hasUnregisteredAdapter
     return selected
   }
   const outcome = runUnifiedWaitLoop<number>({
     selectWord,
+    syncAfterProbe: () => bindingsChangedDuringPass,
     armWatchKick: () => {
       const arm = state.opts.fs.events?.armWatchKick ?? state.opts.fs.watches?.armWatchKick
       if (arm) disarmWatchKick = arm()
@@ -705,10 +703,10 @@ function runPollOneoffAttempt(
     netPollNotifyWord: () => findDirectSocketPollNotify(state, subscriptions),
     hasParkLocalPending: () => hasPollParkLocalPending(state, subscriptions, parkWord),
     checkFatal: state.opts.checkFatal ?? state.opts.checkActive,
-    isJobStopped: state.opts.isJobStopped,
     parkIfStopped: state.opts.parkIfJobStopped,
     isInterrupted: () => isInterruptPending(state.opts),
     probe: () => {
+      bindingsChangedDuringPass = false
       const waitMs = scanPollOneoff(state, clocks, subscriptions, ready, watched, watchedMap)
       if (ready.length > 0) return { kind: WaitProbeKind.READY, value: SUCCESS }
       return { kind: WaitProbeKind.PENDING, waitMs, hasUnregisteredAdapter }

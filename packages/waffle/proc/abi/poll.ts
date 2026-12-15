@@ -25,8 +25,10 @@ import {
 import type { FileSystem } from "../../core/filesystem.js"
 import {
   isSharedSingleInt32,
+  PollWakeTracker,
   runUnifiedWaitLoop,
   sameSharedWord,
+  streamReportsLocalPending,
   WaitLoopStatus,
   WaitProbeKind,
   WaitWordKind,
@@ -320,24 +322,89 @@ function hasProcessPollParkLocalPending(
     const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
     if (!resource || resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
       continue
-    if (resource.hasLocalPending) {
-      if (resource.hasLocalPending()) return true
-      continue
-    }
-    const localStream =
-      resource.kind === NodeKinds.TERMINAL ||
-      (park !== undefined && sameWord(resource.notification, park))
-    if (!localStream) continue
-    const state = resource.readiness()
     if (
-      (sub.kind === PollKind.FD_WRITE ? state.writable : state.readable) ||
-      state.hangup ||
-      state.error
+      streamReportsLocalPending(
+        resource,
+        sub.kind === PollKind.FD_READ,
+        () => {
+          const state = resource.readiness()
+          return Boolean(
+            (sub.kind === PollKind.FD_WRITE ? state.writable : state.readable) ||
+            state.hangup ||
+            state.error,
+          )
+        },
+        park,
+      )
     ) {
       return true
     }
   }
   return false
+}
+
+function collectProcessPollStreams(
+  ctx: PollWakeContext,
+  subscriptions: readonly PollSubscription[],
+): { readonly streams: Stream[]; readonly hasNonStreamFd: boolean } {
+  const streams: Stream[] = []
+  let hasNonStreamFd = false
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i]!
+    if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
+    const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
+    if (!resource) continue
+    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
+      hasNonStreamFd = true
+      continue
+    }
+    arrayAppend(streams, resource)
+  }
+  return { streams, hasNonStreamFd }
+}
+
+function registerNonStreamProcessWakes(
+  ctx: PollWakeContext,
+  subscriptions: readonly PollSubscription[],
+  wake: Int32Array,
+  unregister: (() => void)[],
+  armWatchKicks: (() => void)[],
+): boolean {
+  const directory = sameWord(ctx.service.wake, wake)
+  const usingPark = ctx.park !== undefined && sameWord(ctx.park, wake)
+  let covered = directory || usingPark
+  for (let i = 0; i < subscriptions.length; i++) {
+    const sub = subscriptions[i]!
+    if (sub.kind === PollKind.FD_READ || sub.kind === PollKind.FD_WRITE) continue
+    if (
+      sub.kind === PollKind.CHILD_EXIT ||
+      sub.kind === PollKind.FUTEX ||
+      sub.kind === PollKind.CHILD_STOP ||
+      sub.kind === PollKind.CHILD_CONTINUE
+    ) {
+      if (!directory) covered = false
+      continue
+    }
+    if (sub.kind === PollKind.FS_COMPLETION) {
+      if (!registerWatchPollWake(ctx, directory, usingPark, unregister, armWatchKicks)) {
+        covered = false
+      }
+      continue
+    }
+    if (sub.kind === PollKind.JOB_EMPTY || sub.kind === PollKind.CHILD_START) {
+      if (directory) continue
+      const release =
+        sub.kind === PollKind.JOB_EMPTY
+          ? ctx.service.registerJobWake?.(ctx.pid, sub.id, wake)
+          : ctx.service.registerChildStartWake?.(ctx.pid, sub.id, wake)
+      if (!release) {
+        covered = false
+        continue
+      }
+      arrayAppend(unregister, release)
+    }
+  }
+  return covered
 }
 
 export function sharedPollSource(
@@ -472,7 +539,6 @@ export interface ProcessPollAttemptHost {
   readonly fsSignal: Int32Array | undefined
   readonly fallbackInterrupt: ControlCells
   readonly checkFatal: () => void
-  readonly isJobStopped?: () => boolean
   readonly parkIfStopped?: () => void
   readonly isInterrupted: () => boolean
   readonly now: () => number
@@ -574,6 +640,7 @@ export function executeProcessPollAttempt(
   const restartClass = pollRestartClass(subscriptions, timeout)
   const unregister: (() => void)[] = []
   const armWatchKicks: (() => void)[] = []
+  const wakeTracker = new PollWakeTracker()
   const fsWord = validWakeWord(host.fsSignal)
   const parkWord = validWakeWord(ctx.park)
   const scanCallbacks: PollScanCallbacks = {
@@ -582,32 +649,44 @@ export function executeProcessPollAttempt(
     pollFilesystemWait: (sub) => classifyPollFilesystemWait(ctx, sub),
   }
   let registeredWord: Int32Array | undefined
+  let nonStreamCovered = false
   let fullyNotified = false
+  let bindingsChangedDuringPass = false
   let disarmDirectoryWatchKick: (() => void) | undefined
-  const clearWakeRegistrations = () => {
+  const clearNonStreamRegistrations = () => {
     disarmDirectoryWatchKick?.()
     disarmDirectoryWatchKick = undefined
     releasePollWakes(unregister)
     armWatchKicks.length = 0
   }
+  const clearWakeRegistrations = () => {
+    clearNonStreamRegistrations()
+    wakeTracker.clear()
+  }
   const selectWord = (): SelectedWaitWord => {
     const selected = selectProcessPollWord(ctx, subscriptions, host.fallbackInterrupt)
     if (selected.kind === WaitWordKind.LEGACY) return selected
     if (registeredWord === undefined || !sameSharedWord(registeredWord, selected.word)) {
-      clearWakeRegistrations()
+      clearNonStreamRegistrations()
       registeredWord = selected.word
-      fullyNotified = registerPollWakes(
+      nonStreamCovered = registerNonStreamProcessWakes(
         ctx,
         subscriptions,
         selected.word,
         unregister,
         armWatchKicks,
       )
+      bindingsChangedDuringPass = true
     }
+    const { streams, hasNonStreamFd } = collectProcessPollStreams(ctx, subscriptions)
+    const synced = wakeTracker.sync(selected.word, streams)
+    if (synced.changed) bindingsChangedDuringPass = true
+    fullyNotified = nonStreamCovered && !hasNonStreamFd && !synced.hasUnregisteredAdapter
     return selected
   }
   const outcome = runUnifiedWaitLoop<number>({
     selectWord,
+    syncAfterProbe: () => bindingsChangedDuringPass,
     armWatchKick: () => {
       for (let i = 0; i < armWatchKicks.length; i++) armWatchKicks[i]!()
       if (armWatchKicks.length === 0) {
@@ -620,10 +699,10 @@ export function executeProcessPollAttempt(
     fsSignalWord: fsWord,
     hasParkLocalPending: () => hasProcessPollParkLocalPending(ctx, subscriptions, parkWord),
     checkFatal: host.checkFatal,
-    isJobStopped: host.isJobStopped,
     parkIfStopped: host.parkIfStopped,
     isInterrupted: host.isInterrupted,
     probe: (fsSequence) => {
+      bindingsChangedDuringPass = false
       const { ready, waitOnFs, sawFile, allFs } = scanPollSubscriptions(
         subscriptions,
         timeout,

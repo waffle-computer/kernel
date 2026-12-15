@@ -19,7 +19,7 @@ import {
 import { FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import type { EventFdFileSystem, FileHandle, FileSystem } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { RIGHT_FD_FDSTAT_SET_FLAGS, RIGHT_FD_READ } from "../../core/rights.js"
+import { RIGHT_FD_FDSTAT_SET_FLAGS, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { SlotKind } from "../../core/slot-kind.js"
 import { monotonicOriginNs } from "../../core/wasi/constants.js"
 import {
@@ -92,7 +92,6 @@ export interface EventStreamHost {
   readonly park?: Int32Array
   readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
   readonly checkFatal?: () => void
-  readonly isJobStopped?: () => boolean
   readonly parkIfStopped?: () => void
   readonly checkActive?: () => void
   readonly inChildMode: () => boolean
@@ -182,41 +181,50 @@ function selectEventWaitWord(host: EventStreamHost): SelectedWaitWord {
 function runEventBlockingWait<T>(
   host: EventStreamHost,
   events: EventFdFileSystem,
-  attempt: (watchToken: number) => T | null,
+  kernelHandle: FileHandle,
+  right: bigint,
+  attempt: (watchToken: number, markEnrolled: () => void) => T | null,
   hasParkLocalPending?: () => boolean,
 ): { readonly interrupted: true } | { readonly interrupted: false; readonly value: T } {
-  const watchToken = events.nextWaitToken()
-  let enrolled = false
-  let disarmWatchKick: (() => void) | undefined
-  const outcome = runUnifiedWaitLoop<T>({
-    selectWord: () => selectEventWaitWord(host),
-    armWatchKick: () => {
-      disarmWatchKick = events.armWatchKick()
-    },
-    eventNotifyWord: () => events.eventNotifyWord(),
-    hasParkLocalPending,
-    checkFatal: host.checkFatal ?? host.checkActive,
-    isJobStopped: host.isJobStopped,
-    parkIfStopped: host.parkIfStopped,
-    isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
-    probe: () => {
-      const value = attempt(watchToken)
-      if (value !== null) return { kind: WaitProbeKind.READY, value }
+  const runWait = ():
+    | { readonly interrupted: true }
+    | { readonly interrupted: false; readonly value: T } => {
+    const watchToken = events.nextWaitToken()
+    let enrolled = false
+    let disarmWatchKick: (() => void) | undefined
+    const markEnrolled = () => {
       enrolled = true
-      return { kind: WaitProbeKind.PENDING, waitMs: Infinity, hasUnregisteredAdapter: false }
-    },
-    wait: host.wait ? (word, expected, ms) => host.wait!(ms, word, expected) : undefined,
-    cleanup: () => {
-      disarmWatchKick?.()
-      disarmWatchKick = undefined
-      if (enrolled) events.eventFdUnwatch(watchToken)
-    },
-  })
-  if (outcome.status === WaitLoopStatus.INTERRUPTED) return { interrupted: true }
-  if (outcome.status === WaitLoopStatus.READY) {
-    return { interrupted: false, value: outcome.value }
+    }
+    const outcome = runUnifiedWaitLoop<T>({
+      selectWord: () => selectEventWaitWord(host),
+      armWatchKick: () => {
+        disarmWatchKick = events.armWatchKick()
+      },
+      eventNotifyWord: () => events.eventNotifyWord(),
+      hasParkLocalPending,
+      checkFatal: host.checkFatal ?? host.checkActive,
+      parkIfStopped: host.parkIfStopped,
+      isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
+      probe: () => {
+        const value = attempt(watchToken, markEnrolled)
+        if (value !== null) return { kind: WaitProbeKind.READY, value }
+        enrolled = true
+        return { kind: WaitProbeKind.PENDING, waitMs: Infinity, hasUnregisteredAdapter: false }
+      },
+      wait: host.wait ? (word, expected, ms) => host.wait!(ms, word, expected) : undefined,
+      cleanup: () => {
+        disarmWatchKick?.()
+        disarmWatchKick = undefined
+        if (enrolled) events.eventFdUnwatch(watchToken)
+      },
+    })
+    if (outcome.status === WaitLoopStatus.INTERRUPTED) return { interrupted: true }
+    if (outcome.status === WaitLoopStatus.READY) {
+      return { interrupted: false, value: outcome.value }
+    }
+    return { interrupted: true }
   }
-  return { interrupted: true }
+  return events.withBlockingOp ? events.withBlockingOp(kernelHandle, right, runWait) : runWait()
 }
 
 function makePollRegisterWake(
@@ -297,11 +305,17 @@ function createEventfdStream(
       const events = host.fs.events
       if (!events) return -ENOSYS
       if (isHandleNonBlock(host.fs, kernelHandle)) return tryRead(chunks)
-      const waited = runEventBlockingWait(host, events, (watchToken) => {
-        const res = events.eventfdRead(kernelHandle, watchToken)
-        if (res.errno === EAGAIN) return null
-        return res
-      })
+      const waited = runEventBlockingWait(
+        host,
+        events,
+        kernelHandle,
+        RIGHT_FD_READ,
+        (watchToken) => {
+          const res = events.eventfdRead(kernelHandle, watchToken)
+          if (res.errno === EAGAIN) return null
+          return res
+        },
+      )
       if (waited.interrupted) return -EINTR
       if (waited.value.errno !== 0) return -waited.value.errno
       return writeU64ToChunks(chunks, waited.value.value)
@@ -314,10 +328,16 @@ function createEventfdStream(
       const events = host.fs.events
       if (!events) return -ENOSYS
       if (isHandleNonBlock(host.fs, kernelHandle)) return tryWrite(chunks)
-      const waited = runEventBlockingWait(host, events, (watchToken) => {
-        const errno = events.eventfdWrite(kernelHandle, value, watchToken)
-        return errno === EAGAIN ? null : errno
-      })
+      const waited = runEventBlockingWait(
+        host,
+        events,
+        kernelHandle,
+        RIGHT_FD_WRITE,
+        (watchToken) => {
+          const errno = events.eventfdWrite(kernelHandle, value, watchToken)
+          return errno === EAGAIN ? null : errno
+        },
+      )
       if (waited.interrupted) return -EINTR
       return waited.value === 0 ? EVENTFD_VALUE_BYTES : -waited.value
     },
@@ -361,11 +381,17 @@ function createTimerfdStream(
       const events = host.fs.events
       if (!events) return -ENOSYS
       if (isHandleNonBlock(host.fs, kernelHandle)) return tryRead(chunks)
-      const waited = runEventBlockingWait(host, events, (watchToken) => {
-        const res = events.timerfdRead(kernelHandle, watchToken)
-        if (res.errno === EAGAIN) return null
-        return res
-      })
+      const waited = runEventBlockingWait(
+        host,
+        events,
+        kernelHandle,
+        RIGHT_FD_READ,
+        (watchToken) => {
+          const res = events.timerfdRead(kernelHandle, watchToken)
+          if (res.errno === EAGAIN) return null
+          return res
+        },
+      )
       if (waited.interrupted) return -EINTR
       if (waited.value.errno !== 0) return -waited.value.errno
       return writeU64ToChunks(chunks, waited.value.value)
@@ -455,7 +481,12 @@ function createSignalfdStream(
       const waited = runEventBlockingWait(
         host,
         events,
-        (watchToken) => {
+        kernelHandle,
+        RIGHT_FD_READ,
+        (watchToken, markEnrolled) => {
+          // `signalfdInfo` enrolls `watchToken` before claim; mark before the RPC so immediate
+          // success and thrown exceptions still release the token in `finally`.
+          markEnrolled()
           const res = claimOnce(host, events, maxRecords, watchToken)
           return res.errno === EAGAIN ? null : res
         },
@@ -470,20 +501,32 @@ function createSignalfdStream(
       const host = getHost()
       const events = host.fs.events
       if (!events) return { readable: false, writable: false, hangup: false, error: ENOSYS }
-      const polled = events.eventFdPoll(kernelHandle, activePollToken)
-      if (polled.errno !== 0) {
-        return { readable: false, writable: false, hangup: false, error: polled.errno }
-      }
-      lastMask = polled.mask ?? 0n
-      const readable =
-        host.signalClaim === SignalClaim.MAIN &&
-        lastMask !== 0n &&
-        (waitablePendingSignalBits(host.signalView.signals.signalState) & lastMask) !== 0n
-      return {
-        readable,
-        writable: false,
-        hangup: false,
-        poll: readable ? PollEvent.POLLIN : 0,
+      let polled = events.eventFdPoll(kernelHandle, activePollToken)
+      for (;;) {
+        if (polled.errno !== 0) {
+          return { readable: false, writable: false, hangup: false, error: polled.errno }
+        }
+        lastMask = polled.mask ?? 0n
+        const readable =
+          host.signalClaim === SignalClaim.MAIN &&
+          lastMask !== 0n &&
+          (waitablePendingSignalBits(host.signalView.signals.signalState) & lastMask) !== 0n
+        if (!readable) {
+          return { readable: false, writable: false, hangup: false, poll: 0 }
+        }
+        // Revalidate the committed mask epoch before accepting a ready result so an older mask
+        // cannot combine with a signal published after a concurrent mask replacement.
+        if (polled.maskEpoch === undefined) {
+          return { readable: true, writable: false, hangup: false, poll: PollEvent.POLLIN }
+        }
+        const confirm = events.eventFdPoll(kernelHandle, activePollToken)
+        if (confirm.errno !== 0) {
+          return { readable: false, writable: false, hangup: false, error: confirm.errno }
+        }
+        if (confirm.maskEpoch === polled.maskEpoch) {
+          return { readable: true, writable: false, hangup: false, poll: PollEvent.POLLIN }
+        }
+        polled = confirm
       }
     },
     registerWake() {

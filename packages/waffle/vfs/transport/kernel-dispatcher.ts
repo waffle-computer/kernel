@@ -419,10 +419,10 @@ export class VfsKernelDispatcher {
     const eventSlot =
       state.authority === undefined ? this.eventWaits.allocateSlot() : EVENT_NOTIFY_SLOT_UNASSIGNED
     let unsubPin: (() => void) | undefined
-    if (state.authority === undefined && this.pinRegistry) {
-      unsubPin = this.pinRegistry.register(state.view.laneId, ctrl, WORD_PIN_DESC_ID)
-    }
     try {
+      if (state.authority === undefined && this.pinRegistry) {
+        unsubPin = this.pinRegistry.register(state.view.laneId, ctrl, WORD_PIN_DESC_ID)
+      }
       state.unsubCancel = registerLaneCancellation(this.processTable, state, state.activeContextKey)
     } catch (err) {
       unsubPin?.()

@@ -154,12 +154,12 @@ function advancePeriodic(timer: TimerfdState, now: bigint, rearm: boolean): void
 }
 
 function snapshotTimerSpec(timer: TimerfdState, now: bigint): ItimerspecParts {
+  const iv = nsToTimespec(timer.intervalNs)
   if (!timer.armed) {
-    return { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 }
+    return { intervalSec: iv.sec, intervalNsec: iv.nsec, valueSec: 0n, valueNsec: 0 }
   }
   const remainingNs = timer.deadlineNs > now ? timer.deadlineNs - now : 0n
   const val = nsToTimespec(remainingNs)
-  const iv = nsToTimespec(timer.intervalNs)
   return {
     intervalSec: iv.sec,
     intervalNsec: iv.nsec,
@@ -195,7 +195,7 @@ export function timerfdSettime(
   if (validated.valueNs === 0n) {
     timer.armed = false
     timer.deadlineNs = 0n
-    timer.intervalNs = 0n
+    timer.intervalNs = validated.intervalNs
     return previous
   }
 

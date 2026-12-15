@@ -41,6 +41,7 @@ import { serveGuestSignalDisposition, serveGuestSignalMask } from "../proc/owner
 import { serveClaimSignalfd, SignalfdMaskStore } from "../proc/owner/signals.js"
 import {
   publishSignal,
+  SignalClaim,
   SignalDisposition,
   SignalMaskHow,
   SIGNAL_BLOCKED,
@@ -935,6 +936,48 @@ describe("Slice S2: unified wait engine barrier idle-wait & lost-wake protocol",
     expect(dirAbi.imports.poll!(256, 1, -1, 512)).toBe(1)
     expect(waitCalls.length).toBe(1)
     expect(waitCalls[0]!.word).toBe(service.wake)
+
+    // 5. Secondary pthread polling a signalfd with a blocked matching signal must stay parked.
+    const usr1Bit = 1n << BigInt(Signal.SIGUSR1 - 1)
+    controlStore(service.signals.signalState, Signal.SIGUSR1, SIGNAL_BLOCKED | SIGNAL_PENDING)
+    const secWaitCalls: { word: ControlCells; ms: number }[] = []
+    let secNow = 0
+    const secSignalfd: Stream = {
+      kind: NodeKinds.DEVICE,
+      read: () => -EAGAIN,
+      write: () => -EINVAL,
+      readiness: () => ({ readable: false, writable: false, hangup: false, poll: 0 }),
+      hasLocalPending: () =>
+        // Mirrors SignalfdStream: secondary pthreads (PROCESS_WIDE) return false even when blocked signal is pending.
+        (SignalClaim.PROCESS_WIDE as string) === SignalClaim.MAIN &&
+        (waitablePendingSignalBits(service.signals.signalState) & usr1Bit) !== 0n,
+      registerWake: () => () => {},
+    }
+    const secSfdFd = descriptors.open(secSignalfd, EVENT_FD_WASI_RIGHTS, 0n)
+    const secAbi = new ProcessABI({
+      processIdentity: service.processIdentity,
+      memory,
+      descriptors,
+      fs: nonblockFs,
+      pid: service.pid,
+      service,
+      signals: service.signals,
+      signalClaim: SignalClaim.PROCESS_WIDE,
+      wake: service.wake,
+      park,
+      now: () => secNow,
+      wait(ms, word) {
+        secWaitCalls.push({ word, ms })
+        secNow += 50
+      },
+    })
+    dv.setUint32(256, PollKind.FD_READ, true)
+    dv.setUint32(260, secSfdFd, true)
+    dv.setBigUint64(264, 7n, true)
+    expect(secAbi.imports.poll!(256, 1, 25, 512)).toBe(0)
+    expect(secWaitCalls.length).toBe(1)
+    expect(secWaitCalls[0]!.word).toBe(park)
+    expect(secWaitCalls[0]!.ms).toBe(25)
 
     // Verify WORD_WATCH_KICK_ARMED constant exported cleanly.
     expect(WORD_WATCH_KICK_ARMED).toBeGreaterThan(0)

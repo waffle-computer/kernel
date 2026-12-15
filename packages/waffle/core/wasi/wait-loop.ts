@@ -1,11 +1,19 @@
 import { type ControlCells, controlLoad, controlWait } from "../control/cells.js"
+import { NodeKinds } from "../node-kinds.js"
 import { CLOCK_MONOTONIC, nowNs } from "./constants.js"
 import { nextChunkDelayMs } from "./timer-math.js"
 
 const Int32ArrayConstructor = Int32Array
+const MapConstructor = Map
+const SetConstructor = Set
 const objectFreeze = Object.freeze
 const reflectApply = Reflect.apply
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor
+const mapHasMethod = Map.prototype.has
+const mapSetMethod = Map.prototype.set
+const mapDeleteMethod = Map.prototype.delete
+const setAddMethod = Set.prototype.add
+const setHasMethod = Set.prototype.has
 const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object
 const typedArrayBufferGetter = getOwnPropertyDescriptor(typedArrayProto, "buffer")!.get!
 const typedArrayByteOffsetGetter = getOwnPropertyDescriptor(typedArrayProto, "byteOffset")!.get!
@@ -14,6 +22,26 @@ const arrayBufferByteLengthGetter = getOwnPropertyDescriptor(
   ArrayBuffer.prototype,
   "byteLength",
 )!.get!
+
+function mapHas<K, V>(map: Map<K, V>, key: K): boolean {
+  return reflectApply(mapHasMethod, map, [key]) as boolean
+}
+
+function mapSet<K, V>(map: Map<K, V>, key: K, value: V): void {
+  reflectApply(mapSetMethod, map, [key, value])
+}
+
+function mapDelete<K, V>(map: Map<K, V>, key: K): boolean {
+  return reflectApply(mapDeleteMethod, map, [key]) as boolean
+}
+
+function setAdd<T>(set: Set<T>, value: T): void {
+  reflectApply(setAddMethod, set, [value])
+}
+
+function setHas<T>(set: Set<T>, value: T): boolean {
+  return reflectApply(setHasMethod, set, [value]) as boolean
+}
 
 function typedArrayBuffer(view: ArrayBufferView): ArrayBufferLike {
   return reflectApply(typedArrayBufferGetter, view, []) as ArrayBufferLike
@@ -111,9 +139,133 @@ export type WaitLoopOutcome<T> =
   | { readonly status: typeof WaitLoopStatus.TIMEOUT }
   | { readonly status: typeof WaitLoopStatus.INTERRUPTED }
 
+/** Minimal stream contract inspected by `PollWakeTracker` and local-pending rechecks. */
+export interface WakeableStream {
+  readonly kind: string
+  readonly notification?: Int32Array
+  registerWake?(wake: Int32Array): (() => void) | void
+  hasLocalPending?(): boolean
+}
+
+interface TrackedWake {
+  readonly stream: WakeableStream
+  readonly covered: boolean
+  readonly release: (() => void) | undefined
+}
+
+export interface PollWakeSyncResult {
+  /** True when the sleep word or set of watched stream bindings changed. */
+  readonly changed: boolean
+  /** True when at least one watched stream has neither a shared notification nor a wake hook. */
+  readonly hasUnregisteredAdapter: boolean
+}
+
+/**
+ * Tracks stream wake registrations across poll passes by live `Stream` identity and sleep word:
+ * unchanged bindings reuse their existing registration/token, replaced or closed bindings retire
+ * immediately, and newly installed bindings register before the next scan.
+ */
+export class PollWakeTracker {
+  private registeredWord: Int32Array | undefined
+  private readonly tracked: TrackedWake[] = []
+  private readonly byStream = new MapConstructor<WakeableStream, TrackedWake>()
+
+  sync(chosenWord: Int32Array, liveStreams: readonly WakeableStream[]): PollWakeSyncResult {
+    let changed = false
+    if (this.registeredWord === undefined || !sameSharedWord(this.registeredWord, chosenWord)) {
+      this.clear()
+      this.registeredWord = chosenWord
+      changed = true
+    }
+    const liveSet = new SetConstructor<WakeableStream>()
+    for (let i = 0; i < liveStreams.length; i++) setAdd(liveSet, liveStreams[i]!)
+
+    // Retire bindings whose descriptor was closed or replaced (e.g. dup2 onto same sleep word).
+    let writeIndex = 0
+    for (let i = 0; i < this.tracked.length; i++) {
+      const entry = this.tracked[i]!
+      if (setHas(liveSet, entry.stream)) {
+        this.tracked[writeIndex++] = entry
+        continue
+      }
+      changed = true
+      mapDelete(this.byStream, entry.stream)
+      entry.release?.()
+    }
+    this.tracked.length = writeIndex
+
+    // Register newly present streams while keeping unchanged streams' tokens intact.
+    for (let i = 0; i < liveStreams.length; i++) {
+      const stream = liveStreams[i]!
+      if (mapHas(this.byStream, stream)) continue
+      changed = true
+      const shared = sameSharedWord(stream.notification, chosenWord)
+      const release = stream.registerWake?.(chosenWord) ?? undefined
+      const record: TrackedWake = { stream, covered: shared || release !== undefined, release }
+      mapSet(this.byStream, stream, record)
+      this.tracked[this.tracked.length] = record
+    }
+
+    let hasUnregisteredAdapter = false
+    for (let i = 0; i < this.tracked.length; i++) {
+      if (!this.tracked[i]!.covered) {
+        hasUnregisteredAdapter = true
+        break
+      }
+    }
+    return { changed, hasUnregisteredAdapter }
+  }
+
+  clear(): void {
+    this.registeredWord = undefined
+    let firstError: unknown
+    let failed = false
+    for (let i = this.tracked.length - 1; i >= 0; i--) {
+      const entry = this.tracked[i]!
+      mapDelete(this.byStream, entry.stream)
+      if (!entry.release) continue
+      try {
+        entry.release()
+      } catch (err) {
+        if (!failed) {
+          failed = true
+          firstError = err
+        }
+      }
+    }
+    this.tracked.length = 0
+    if (failed) throw firstError
+  }
+}
+
+/**
+ * Shared Branch 2 (`park`) local-pending recheck for `poll_oneoff` and `runtime_proc.poll`.
+ * Respects requested direction (`wantRead`) so readable `signalfd` streams never spin write-only
+ * or muted (`FD_STATE`) polls.
+ */
+export function streamReportsLocalPending(
+  stream: WakeableStream,
+  wantRead: boolean,
+  checkReadiness: () => boolean,
+  park: Int32Array | undefined,
+): boolean {
+  if (stream.hasLocalPending) {
+    return wantRead && stream.hasLocalPending()
+  }
+  const localStream =
+    stream.kind === NodeKinds.TERMINAL ||
+    (park !== undefined && sameSharedWord(stream.notification, park))
+  return localStream ? checkReadiness() : false
+}
+
 export interface UnifiedWaitLoopOptions<T> {
   /** Select the active wait word (`directoryWake`, `park`, or legacy single-word fallback). */
   readonly selectWord: () => SelectedWaitWord
+  /**
+   * Re-sync watched bindings after an empty probe and before parking. Returns `true` when the
+   * watched stream set changed mid-scan (e.g. same-word `dup2`), forcing a fresh covered scan.
+   */
+  readonly syncAfterProbe?: () => boolean
   /** Arm the one-shot `WORD_WATCH_KICK_ARMED` bridge before sampling `directoryWake` (Branch 1). */
   readonly armWatchKick?: () => void
   /** Dedicated per-attachment `EventNotify[eventNotifySlot]` word (sampled before probes in Branch 2). */
@@ -130,8 +282,6 @@ export interface UnifiedWaitLoopOptions<T> {
   readonly hasParkLocalPending?: () => boolean
   /** Non-blocking fatal check; runs BEFORE every probe and at the sleep boundary. */
   readonly checkFatal?: () => void
-  /** Non-blocking job-stop probe used after sampling `park` in Branch 2. */
-  readonly isJobStopped?: () => boolean
   /** Parks while job-stopped; runs BEFORE every probe and at the sleep boundary. */
   readonly parkIfStopped?: () => void
   /** Non-consuming interrupt/signal pending check. */
@@ -208,6 +358,7 @@ function runDirectoryPass<T>(
   const remainingMs = resolveRemainingMs(result.waitMs, options.deadlineNs, readNowNs)
   if (remainingMs <= 0) return { status: WaitLoopStatus.TIMEOUT }
   if (!sameSelectedWord(selected, options.selectWord())) return undefined
+  if (options.syncAfterProbe?.()) return undefined
   const fsOverride = result.fsOverride
   if (fsOverride?.recheckChanged) return undefined
   const useFsWake = fsOverride?.useFsWake === true
@@ -237,6 +388,7 @@ function parkWakeChanged<T>(
   if (netWordAfter && (!netWordBefore || controlLoad(netWordAfter, 0) !== preNetSeq)) return true
   if (options.hasParkLocalPending?.()) return true
   if (!sameSelectedWord(selected, options.selectWord())) return true
+  if (options.syncAfterProbe?.()) return true
   if (fsOverride?.recheckChanged) return true
   return Boolean(
     options.fsSignalWord &&

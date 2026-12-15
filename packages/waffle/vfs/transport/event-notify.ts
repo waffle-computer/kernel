@@ -16,8 +16,8 @@ import {
  * registrations, and seq-cst wakeups for `VfsKernelDispatcher`.
  */
 export class VfsEventNotifyManager {
-  private _sab: SharedArrayBuffer
-  private words: Int32Array
+  private _sab: SharedArrayBuffer | undefined
+  private words: Int32Array | undefined
   private readonly freeSlots: number[]
 
   constructor(
@@ -25,16 +25,24 @@ export class VfsEventNotifyManager {
     private readonly lookupLane: (laneId: number) => AttachedLaneState | undefined,
     private readonly onWatchWake: ((laneId: number) => void) | undefined,
   ) {
-    this._sab = sab ?? allocateSharedControl(EVENT_NOTIFY_BYTES)
-    this.words = new Int32Array(this._sab)
+    if (sab) this.setSab(sab)
     this.freeSlots = Array.from(
       { length: EVENT_NOTIFY_SLOTS },
       (_, index) => EVENT_NOTIFY_SLOTS - 1 - index,
     )
   }
 
+  private ensureWords(): Int32Array {
+    if (!this.words) {
+      this._sab ??= allocateSharedControl(EVENT_NOTIFY_BYTES)
+      this.words = new Int32Array(this._sab)
+    }
+    return this.words
+  }
+
   get sab(): SharedArrayBuffer {
-    return this._sab
+    this.ensureWords()
+    return this._sab!
   }
 
   setSab(sab: SharedArrayBuffer): void {
@@ -58,7 +66,7 @@ export class VfsEventNotifyManager {
   }
 
   bumpSlot(slot: number): void {
-    if (slot !== EVENT_NOTIFY_SLOT_UNASSIGNED) Atomics.add(this.words, slot, 1)
+    if (this.words && slot !== EVENT_NOTIFY_SLOT_UNASSIGNED) Atomics.add(this.words, slot, 1)
   }
 
   retireLane(state: AttachedLaneState, wakeGuest: boolean): void {
@@ -67,14 +75,14 @@ export class VfsEventNotifyManager {
     if (state.eventNotifySlot === EVENT_NOTIFY_SLOT_UNASSIGNED) return
     const slot = state.eventNotifySlot
     state.eventNotifySlot = EVENT_NOTIFY_SLOT_UNASSIGNED
-    if (wakeGuest) Atomics.add(this.words, slot, 1)
+    if (wakeGuest && this.words) Atomics.add(this.words, slot, 1)
     this.freeSlots.push(slot)
   }
 
   wakeLane(laneId: number): void {
     const state = this.lookupLane(laneId)
     if (!state || state.detached) return
-    if (state.eventNotifySlot !== EVENT_NOTIFY_SLOT_UNASSIGNED) {
+    if (this.words && state.eventNotifySlot !== EVENT_NOTIFY_SLOT_UNASSIGNED) {
       Atomics.add(this.words, state.eventNotifySlot, 1)
     }
     if (state.park) {

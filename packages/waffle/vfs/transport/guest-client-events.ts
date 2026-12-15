@@ -64,6 +64,7 @@ function withSingleRight(
   right: bigint,
   run: () => TerminalReply,
 ): TerminalReply {
+  if (client.holdsDescriptor(fd)) return run()
   return client.withGrantRights([{ fd, right, anyOf: false }], run)
 }
 

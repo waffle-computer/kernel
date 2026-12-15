@@ -2,9 +2,11 @@ import { createRuntime } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import {
   S2_GUEST_PATHS,
+  verifyEfaultIoStdout,
   verifyEventfdStdout,
   verifyExecZeroImportStdout,
   verifyForkSignalfdStdout,
+  verifyScmRightsStdout,
   verifySignalfdStdout,
   verifyTimerfdStdout,
 } from "./fixtures/s2-event-fds-check.js"
@@ -15,6 +17,8 @@ interface S2EventFdsBrowserReport {
   readonly signalfdOk: boolean
   readonly execZeroImportOk: boolean
   readonly forkSignalfdOk: boolean
+  readonly scmRightsOk: boolean
+  readonly efaultIoOk: boolean
 }
 
 interface S2BrowserBinaries {
@@ -24,6 +28,8 @@ interface S2BrowserBinaries {
   readonly execParent: Uint8Array
   readonly execChild: Uint8Array
   readonly forkSignalfd: Uint8Array
+  readonly scmRights: Uint8Array
+  readonly efaultIo: Uint8Array
 }
 
 async function runGuestAndCheck(
@@ -66,6 +72,8 @@ export async function runS2EventFdsBrowser(
           { path: S2_GUEST_PATHS.EXEC_PARENT, source: async () => bins.execParent },
           { path: S2_GUEST_PATHS.EXEC_CHILD, source: async () => bins.execChild },
           { path: S2_GUEST_PATHS.FORK_SIGNALFD, source: async () => bins.forkSignalfd },
+          { path: S2_GUEST_PATHS.SCM_RIGHTS, source: async () => bins.scmRights },
+          { path: S2_GUEST_PATHS.EFAULT_IO, source: async () => bins.efaultIo },
         ],
       }),
     ])
@@ -86,7 +94,25 @@ export async function runS2EventFdsBrowser(
       S2_GUEST_PATHS.FORK_SIGNALFD,
       verifyForkSignalfdStdout,
     )
-    return { eventfdOk, timerfdOk, signalfdOk, execZeroImportOk, forkSignalfdOk }
+    const scmRightsOk = await runGuestAndCheck(
+      runtime,
+      S2_GUEST_PATHS.SCM_RIGHTS,
+      verifyScmRightsStdout,
+    )
+    const efaultIoOk = await runGuestAndCheck(
+      runtime,
+      S2_GUEST_PATHS.EFAULT_IO,
+      verifyEfaultIoStdout,
+    )
+    return {
+      eventfdOk,
+      timerfdOk,
+      signalfdOk,
+      execZeroImportOk,
+      forkSignalfdOk,
+      scmRightsOk,
+      efaultIoOk,
+    }
   } finally {
     await runtime.dispose()
   }

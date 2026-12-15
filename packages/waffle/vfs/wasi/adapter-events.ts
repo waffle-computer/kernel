@@ -90,7 +90,12 @@ export function createVfsEventAdapter(
   client: VfsGuestClient,
   host: EventAdapterHost,
 ): EventFdFileSystem {
-  const resolveOpen = (handle: FileHandle) => host.inspectOpen(handle)
+  const blockingTargets = new Map<
+    FileHandle,
+    { readonly fd: number; readonly slotIncarnation?: number }
+  >()
+  const resolveOpen = (handle: FileHandle) =>
+    blockingTargets.get(handle) ?? host.inspectOpen(handle)
 
   return {
     eventNotifyWord: () =>
@@ -287,7 +292,12 @@ export function createVfsEventAdapter(
         })
         if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), ofdId: 0n, mask: 0n }
         const meta = decodeSignalfdMeta(reply.payload)
-        return { errno: 0, ofdId: meta.ofdId, mask: meta.mask }
+        return {
+          errno: 0,
+          ofdId: meta.ofdId,
+          mask: meta.mask,
+          maskEpoch: Number(BigInt.asUintN(32, reply.res)),
+        }
       } catch (err) {
         return { errno: mapErrno(err), ofdId: 0n, mask: 0n }
       }
@@ -305,7 +315,13 @@ export function createVfsEventAdapter(
         if (reply.errno !== 0) return { errno: posixToWasiErrno(reply.errno), events: 0 }
         if (reply.payload.byteLength >= SIGNALFD_META_BYTES) {
           const meta = decodeSignalfdMeta(reply.payload)
-          return { errno: 0, events: 0, ofdId: meta.ofdId, mask: meta.mask }
+          return {
+            errno: 0,
+            events: 0,
+            ofdId: meta.ofdId,
+            mask: meta.mask,
+            maskEpoch: Number(BigInt.asUintN(32, reply.res)),
+          }
         }
         return { errno: 0, events: Number(reply.res) }
       } catch (err) {
@@ -318,6 +334,20 @@ export function createVfsEventAdapter(
         guestEventFdUnwatchSync(client, watchToken)
       } catch {
         // Best-effort cleanup if the lane detached or owner was lost.
+      }
+    },
+
+    withBlockingOp: <T>(handle: FileHandle, right: bigint, run: () => T): T => {
+      const info = resolveOpen(handle)
+      if (!info) return run()
+      const prev = blockingTargets.get(handle)
+      blockingTargets.set(handle, info)
+      try {
+        if (client.holdsDescriptor(info.fd)) return run()
+        return host.descriptorControl.withGrantRights([{ handle, right }], run)
+      } finally {
+        if (prev === undefined) blockingTargets.delete(handle)
+        else blockingTargets.set(handle, prev)
       }
     },
   }

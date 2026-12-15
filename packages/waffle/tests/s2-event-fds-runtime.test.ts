@@ -3,9 +3,11 @@ import type { Runtime } from "../runtime.js"
 import { createPreview1Runtime } from "./fixtures/preview1-runtime.js"
 import {
   S2_GUEST_PATHS,
+  verifyEfaultIoStdout,
   verifyEventfdStdout,
   verifyExecZeroImportStdout,
   verifyForkSignalfdStdout,
+  verifyScmRightsStdout,
   verifySignalfdStdout,
   verifyTimerfdStdout,
 } from "./fixtures/s2-event-fds-check.js"
@@ -23,6 +25,8 @@ beforeAll(async () => {
     [S2_GUEST_PATHS.EXEC_PARENT, bins.execParent],
     [S2_GUEST_PATHS.EXEC_CHILD, bins.execChild],
     [S2_GUEST_PATHS.FORK_SIGNALFD, bins.forkSignalfd],
+    [S2_GUEST_PATHS.SCM_RIGHTS, bins.scmRights],
+    [S2_GUEST_PATHS.EFAULT_IO, bins.efaultIo],
   ]
   await runtime.filesystem.mkdirp("/usr/bin")
   for (const [path, source] of entries) {
@@ -66,5 +70,17 @@ describe("Slice S2: end-to-end multi-Worker runtime tests", () => {
     })
     expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
     verifyForkSignalfdStdout(run.stdout.bytes)
+  }, 20_000)
+
+  test("SCM_RIGHTS transfers eventfd, timerfd, signalfd, and attenuated eventfd across socketpair after sender close", async () => {
+    const run = await runtime!.run(S2_GUEST_PATHS.SCM_RIGHTS, [], { stdout: { limitBytes: 256 } })
+    expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
+    verifyScmRightsStdout(run.stdout.bytes)
+  }, 20_000)
+
+  test("invalid nread/nwritten pointers and iovec spans return EFAULT without consuming or mutating event descriptors", async () => {
+    const run = await runtime!.run(S2_GUEST_PATHS.EFAULT_IO, [], { stdout: { limitBytes: 256 } })
+    expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
+    verifyEfaultIoStdout(run.stdout.bytes)
   }, 20_000)
 })
