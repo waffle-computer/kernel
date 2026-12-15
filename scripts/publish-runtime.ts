@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import {
-  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -18,14 +17,11 @@ import {
   type HostInterface,
 } from "../packages/waffle/tooling/host-interface.ts"
 import {
-  assertArchive,
   assertSamePackagePayload,
   extractPackage,
   npmArchiveFilename,
   npmArchiveUrl,
   npmPack,
-  npmPublish,
-  npmReadback,
   readObject,
   readPackedManifest,
   retainPack,
@@ -188,104 +184,18 @@ function verify(directory: string) {
   return receipt
 }
 
-function isVersionCommit(version: string): boolean {
-  const previousRuntime = sourceManifest("runtime", "HEAD^1")
-  const previousRelay = sourceManifest("relay", "HEAD^1")
-  return previousRuntime.version !== version && previousRelay.version !== version
-}
-
-function needsTag(tag: string, sourceCommit: string): boolean {
-  const result = spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}^{commit}`], {
-    cwd: root,
-    encoding: "utf8",
-  })
-  assert.ok(result.status === 0 || result.status === 1, `Could not check tag ${tag}`)
-  if (result.status === 1) return true
-  assert.equal(result.stdout.trim(), sourceCommit, `${tag} points at a different commit`)
-  return false
-}
-
-export async function githubReleaseMissing(
-  tag: string,
-  environment: NodeJS.ProcessEnv = process.env,
-  request: (url: string, options: RequestInit) => Promise<Response> = fetch,
-): Promise<boolean> {
-  const { GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_TOKEN } = environment
-  assert.ok(GITHUB_API_URL && GITHUB_REPOSITORY && GITHUB_TOKEN, "Missing GitHub release context")
-  const response = await request(
-    `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases/tags/${encodeURIComponent(tag)}`,
-    {
-      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${GITHUB_TOKEN}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    },
-  )
-  await response.body?.cancel()
-  if (response.status === 404) return true
-  assert.equal(response.status, 200, `Could not inspect release ${tag}: HTTP ${response.status}`)
-  return false
-}
-
-async function publish(directory: string): Promise<void> {
-  const { packages, sourceCommit, version } = verify(directory)
-  assert.ok(isVersionCommit(version), "Publication requires the versioned source commit")
-  const tags = packages.map(({ name, version }) => {
-    const tag = `${name}@${version}`
-    return { tag, packageName: name, create: needsTag(tag, sourceCommit) }
-  })
-  const alreadyPublished = await Promise.all(packages.map((pkg) => npmReadback(pkg, sourceCommit)))
-  for (const [index, pkg] of packages.entries()) {
-    if (alreadyPublished[index]) continue
-    const archive = join(directory, pkg.path)
-    assertArchive(archive, pkg)
-    npmPublish(archive)
-    assert.ok(
-      await npmReadback(pkg, sourceCommit, { afterPublish: true }),
-      `${pkg.name}: npm archive is missing after publication`,
-    )
-  }
-  const output = process.env.CHANGESETS_OUTPUT
-  for (const { tag, packageName, create } of tags) {
-    if (create) git(["tag", "-a", tag, "-m", tag, sourceCommit])
-    if (!output) continue
-    if (!create && !(await githubReleaseMissing(tag))) continue
-    appendFileSync(output, `${JSON.stringify({ type: "git-tag", tag, packageName })}\n`)
-  }
-}
-
 if (import.meta.main) {
   const { values } = parseArgs({
     options: {
       "pack-dir": { type: "string" },
       "verify-dir": { type: "string" },
-      "publish-dir": { type: "string" },
-      "workflow-dir": { type: "string" },
     },
   })
   assert.equal(
     Object.values(values).length,
     1,
-    "Usage: bun scripts/publish-runtime.ts (--pack-dir DIR | --verify-dir DIR | --publish-dir DIR | --workflow-dir DIR)",
+    "Usage: bun scripts/publish-runtime.ts (--pack-dir DIR | --verify-dir DIR)",
   )
   if (values["pack-dir"]) pack(resolve(values["pack-dir"]))
   if (values["verify-dir"]) verify(resolve(values["verify-dir"]))
-  if (values["publish-dir"]) await publish(resolve(values["publish-dir"]))
-  if (values["workflow-dir"]) {
-    const { version } = sourceOptions()
-    if (isVersionCommit(version)) {
-      const directory = resolve(values["workflow-dir"])
-      pack(directory)
-      run("bun", [
-        "packages/waffle/tooling/tarball-smoke.ts",
-        join(directory, "runtime", `runtime-${version}.tgz`),
-      ])
-      run("bun", [
-        "packages/waffle-relay/scripts/pack-check.ts",
-        join(directory, "relay", `relay-${version}.tgz`),
-      ])
-      await publish(directory)
-    } else {
-      console.log(`Runtime and relay ${version} are unchanged on this commit`)
-    }
-  }
 }

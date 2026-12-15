@@ -863,29 +863,97 @@ const release = record(
     readFileSync(new URL("../../../.github/workflows/release.yml", import.meta.url), "utf8"),
   ),
 )
-const qualifyJob = record(record(release.jobs).qualify)
-const releaseJob = record(record(release.jobs).release)
+const releaseJobs = record(release.jobs)
+const qualifyJob = record(releaseJobs.qualify)
+const packJob = record(releaseJobs.pack)
+const publishJob = record(releaseJobs.publish)
+const tagJob = record(releaseJobs.tag)
+const buildBinariesJob = record(releaseJobs["build-binaries"])
+const attachBinariesJob = record(releaseJobs["attach-binaries"])
+const STANDARDS_RELEASE_SHA = "94fbc2b771b085aecee8025ab4c74a25c4acb939"
 
-test("release workflow qualifies and publishes the same main push commit", () => {
-  expect(release.on).toEqual({ push: { branches: ["main"] } })
-  expect(release.permissions).toEqual({ contents: "read" })
-  expect(qualifyJob.permissions).toEqual({ actions: "read", contents: "read" })
-  expect(qualifyJob.if).toBe("github.repository == 'waffle-computer/kernel'")
-  expect(releaseJob.permissions).toEqual({ contents: "write", "id-token": "write" })
-  expect(releaseJob.needs).toBe("qualify")
-  expect(releaseJob.if).toBe(
-    "needs.qualify.result == 'success' && needs.qualify.outputs.version_changed == 'true'",
+test("release workflow isolates qualify, pack, publish, tag, build-binaries and attach-binaries with least privilege", () => {
+  expect(release.on).toEqual({
+    push: {
+      branches: ["main"],
+      paths: ["packages/waffle/package.json", "packages/waffle-relay/package.json"],
+    },
+    workflow_dispatch: null,
+  })
+  expect(release.permissions).toEqual({})
+  expect(release.concurrency).toEqual({
+    group: "release-npm",
+    "cancel-in-progress": false,
+  })
+  expect(Object.keys(releaseJobs)).toEqual([
+    "qualify",
+    "pack",
+    "publish",
+    "tag",
+    "build-binaries",
+    "attach-binaries",
+  ])
+  for (const job of [
+    qualifyJob,
+    packJob,
+    publishJob,
+    tagJob,
+    buildBinariesJob,
+    attachBinariesJob,
+  ]) {
+    expect(job["runs-on"]).toBe("ubuntu-24.04")
+  }
+  expect(qualifyJob.if).toBe(
+    "github.repository == 'waffle-computer/kernel' && github.ref == 'refs/heads/main'",
   )
-  for (const job of [qualifyJob, releaseJob]) {
-    if (!Array.isArray(job.steps)) throw new Error("expected release steps")
-    const checkout = job.steps.map(record).find((step) => step.uses === "actions/checkout@v4")
-    expect(record(checkout?.with).ref).toBe("${{ github.sha }}")
+  expect(qualifyJob.permissions).toEqual({ actions: "read", contents: "read" })
+  expect(packJob.permissions).toEqual({ contents: "read" })
+  expect(packJob.needs).toBe("qualify")
+  expect(packJob.if).toBe("needs.qualify.outputs.publish == 'true'")
+  expect(publishJob.permissions).toEqual({ "id-token": "write" })
+  expect(publishJob.needs).toEqual(["qualify", "pack"])
+  expect(publishJob.if).toBe("needs.qualify.outputs.publish == 'true'")
+  expect(tagJob.permissions).toEqual({ contents: "write" })
+  expect(tagJob.needs).toEqual(["qualify", "publish"])
+  expect(tagJob.if).toBe("needs.qualify.outputs.publish == 'true'")
+  expect(buildBinariesJob.permissions).toEqual({ contents: "read" })
+  expect(buildBinariesJob.needs).toEqual(["qualify", "pack"])
+  expect(buildBinariesJob.if).toBe("needs.qualify.outputs.publish == 'true'")
+  expect(attachBinariesJob.permissions).toEqual({ contents: "write" })
+  expect(attachBinariesJob.needs).toEqual(["qualify", "tag", "build-binaries"])
+  expect(attachBinariesJob.if).toBe("needs.qualify.outputs.publish == 'true'")
+
+  for (const [label, job, expectedDepth] of [
+    ["qualify", qualifyJob, 2],
+    ["pack", packJob, 2],
+    ["build-binaries", buildBinariesJob, undefined],
+  ] as const) {
+    if (!Array.isArray(job.steps)) throw new Error(`expected ${label} steps`)
+    const checkout = job.steps
+      .map(record)
+      .find((step) => stringField(step.uses).startsWith("actions/checkout@"))
+    expect(record(checkout?.with).ref, label).toBe("${{ github.sha }}")
+    expect(record(checkout?.with)["persist-credentials"], label).toBe(false)
+    if (expectedDepth !== undefined) {
+      expect(record(checkout?.with)["fetch-depth"], label).toBe(expectedDepth)
+    }
+  }
+  for (const [label, job] of [
+    ["publish", publishJob],
+    ["tag", tagJob],
+    ["attach-binaries", attachBinariesJob],
+  ] as const) {
+    if (!Array.isArray(job.steps)) throw new Error(`expected ${label} steps`)
+    expect(
+      job.steps.map(record).some((step) => stringField(step.uses).startsWith("actions/checkout@")),
+      label,
+    ).toBe(false)
   }
 })
 
 test("release restores the network artifact under the producer's exact key and paths", () => {
   const producer = artifactSteps.find((step) => step.id === "network-artifact")
-  const restores = Object.values(record(release.jobs)).flatMap((job) => {
+  const restores = Object.values(releaseJobs).flatMap((job) => {
     const steps = record(job).steps
     if (!Array.isArray(steps)) throw new Error("expected release steps")
     return steps
@@ -893,70 +961,167 @@ test("release restores the network artifact under the producer's exact key and p
       .filter((step) => String(record(step.with ?? {}).path).includes("network.wasm"))
   })
   expect(restores).toHaveLength(1)
-  expect(restores[0]?.uses).toBe("actions/cache/restore@v4")
+  expect(String(restores[0]?.uses)).toMatch(/^actions\/cache\/restore@[a-f0-9]{40}$/)
   expect(record(restores[0]?.with).key).toBe(record(producer?.with).key)
   expect(record(restores[0]?.with).path).toBe(record(producer?.with).path)
 })
 
-test("release waits for successful CI on its exact main push", () => {
+test("release qualify verifies the plan via integrity-pinned standards CLI and gates downstream jobs", () => {
   if (!Array.isArray(qualifyJob.steps)) throw new Error("expected qualification steps")
-  const wait = qualifyJob.steps.map(record).find((step) => step.id === "ci")
-  expect(wait?.if).toBe("steps.version.outputs.changed == 'true'")
-  const command = `
-    gh() {
-      [[ "$*" == "api --method GET repos/$GH_REPO/actions/workflows/ci.yml/runs -f branch=main -f event=push -f head_sha=$GITHUB_SHA -F per_page=1 --jq "* ]] || return 1
-      [[ "$CI_CONCLUSION" != api-error ]] || return 1
-      if [[ -n "\${CI_READY:-}" ]]; then
-        printf '%s\\thttps://github.com/%s/actions/runs/1\\n' "$CI_CONCLUSION" "$GH_REPO"
-      fi
+  const qualifySteps = qualifyJob.steps.map(record)
+  const installStep = qualifySteps.find((step) => step.name === "Install verified standards CLI")
+  const ciInstall = (classify.steps as Record<string, unknown>[]).find(
+    (step) => step.id === "install-standards",
+  )
+  expect(record(installStep?.env).STANDARDS_VERSION).toBe(record(ciInstall?.env).STANDARDS_VERSION)
+  expect(record(installStep?.env).STANDARDS_INTEGRITY).toBe(
+    record(ciInstall?.env).STANDARDS_INTEGRITY,
+  )
+  const planStep = qualifySteps.find((step) => step.id === "plan")
+  expect(String(planStep?.run)).toContain('release verify --ci-proof --wait-ci "${args[@]}" --json')
+  expect(String(planStep?.run)).toContain("--timeout-seconds 5400")
+
+  const head = "532667dad7657283f6bf6150b9fbbd707a70944c"
+  const before = "1111111111111111111111111111111111111111"
+  const runPlan = (payload: unknown, exitCode = 0, event = "push") => {
+    const scratch = mkdtempSync(join(tmpdir(), "waffle-release-qualify-"))
+    const outFile = join(scratch, "output")
+    try {
+      const command = `
+        node() {
+          [[ "$1" == "$STANDARDS_CLI" ]] || return 1
+          printf '%s\\n' "$PLAN_JSON"
+          return "$PLAN_EXIT"
+        }
+        ${String(planStep?.run)}
+      `
+      const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", command], {
+        env: {
+          ...process.env,
+          RUNNER_TEMP: scratch,
+          GITHUB_OUTPUT: outFile,
+          STANDARDS_CLI: "/trusted/cli.js",
+          GITHUB_REPOSITORY: "waffle-computer/kernel",
+          GITHUB_EVENT_NAME: event,
+          GITHUB_SHA: head,
+          BEFORE: before,
+          PLAN_JSON: JSON.stringify(payload),
+          PLAN_EXIT: String(exitCode),
+        },
+        timeout: 5_000,
+      })
+      const outputs = existsSync(outFile) ? readFileSync(outFile, "utf8").trim() : ""
+      return { exitCode: result.exitCode, stdout: result.stdout.toString(), outputs }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
     }
-    sleep() {
-      echo 'Waiting for pending CI'
-      export CI_READY=1
-    }
-    ${String(wait?.run)}
-  `
-  for (const conclusion of ["success", "failure", "cancelled", "skipped", "api-error"]) {
-    const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", command], {
-      env: {
-        ...process.env,
-        GH_REPO: "waffle-computer/kernel",
-        GITHUB_SHA: "532667dad7657283f6bf6150b9fbbd707a70944c",
-        CI_CONCLUSION: conclusion,
-        CI_READY: "",
-      },
-      timeout: 5_000,
-    })
-    expect(result.exitCode, conclusion).toBe(conclusion === "success" ? 0 : 1)
-    if (conclusion === "api-error") continue
-    expect(result.stdout.toString()).toContain("Waiting for pending CI")
-    expect(result.stdout.toString()).toContain(
-      "https://github.com/waffle-computer/kernel/actions/runs/1",
-    )
   }
+
+  const unchanged = runPlan({
+    verdict: "pass",
+    versionChanged: false,
+    headCommit: head,
+    repository: "waffle-computer/kernel",
+    packages: [],
+  })
+  expect(unchanged.exitCode).toBe(0)
+  expect(unchanged.outputs).toBe("publish=false")
+
+  const changed = runPlan({
+    verdict: "pass",
+    versionChanged: true,
+    headCommit: head,
+    repository: "waffle-computer/kernel",
+    packages: [
+      {
+        name: "@waffle-os/runtime",
+        version: "0.0.184",
+        directory: "packages/waffle",
+        primaryTag: "@waffle-os/runtime@0.0.184",
+        extraTags: [],
+        deferRelease: false,
+        requireGitHead: true,
+      },
+      {
+        name: "@waffle-os/relay",
+        version: "0.0.184",
+        directory: "packages/waffle-relay",
+        primaryTag: "@waffle-os/relay@0.0.184",
+        extraTags: [],
+        deferRelease: true,
+        requireGitHead: true,
+      },
+    ],
+  })
+  expect(changed.exitCode).toBe(0)
+  expect(changed.outputs).toContain("publish=true")
+  expect(changed.outputs).toContain("version=0.0.184")
+  expect(changed.outputs).toContain(`expected_commit=${head}`)
+  expect(changed.outputs).toContain("expected_repository=waffle-computer/kernel")
+  expect(changed.outputs).toContain('"deferRelease":true')
+
+  const failed = runPlan({ verdict: "findings", diagnostics: ["push CI failed"] }, 1)
+  expect(failed.exitCode).toBe(1)
+  expect(failed.stdout).toContain("::error::push CI failed")
 })
 
-test("release workflow publishes to npm with Changesets and OIDC provenance", () => {
-  if (!Array.isArray(releaseJob.steps)) throw new Error("expected release steps")
-  const releaseSteps = releaseJob.steps.map(record)
-  const authStep = releaseSteps.find((entry) => entry.name === "Configure npm authentication")
-  expect(String(authStep?.run)).toContain('if [ -n "${NPM_TOKEN:-}" ]')
-  const publishStep = releaseSteps.find(
-    (entry) => entry.name === "Publish to npm and create GitHub releases",
+test("release pack, publish, and tag use pinned isolated standards actions without legacy glue", () => {
+  if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
+  const packSteps = packJob.steps.map(record)
+  const packStep = packSteps.find(
+    (entry) => entry.name === "Pack, smoke-test, and lint both npm archives",
   )
-  expect(publishStep?.uses).toBe("changesets/action/publish@v2")
-  const inputs = record(publishStep?.with)
-  expect(inputs).toEqual({
-    script: "bun run release:publish --workflow-dir .build/runtime-npm",
-    "create-github-releases": true,
+  expect(String(packStep?.run)).toContain(
+    "bun scripts/publish-runtime.ts --pack-dir .build/runtime-npm",
+  )
+  expect(String(packStep?.run)).toContain(
+    "bun scripts/publish-runtime.ts --verify-dir .build/runtime-npm",
+  )
+  expect(String(packStep?.run)).toContain(
+    'bun packages/waffle/tooling/tarball-smoke.ts "$runtime_tgz"',
+  )
+  expect(String(packStep?.run)).toContain(
+    'bun packages/waffle-relay/scripts/pack-check.ts "$relay_tgz"',
+  )
+  expect(String(packStep?.run)).toContain('node_modules/.bin/standards publint "$runtime_tgz"')
+  expect(String(packStep?.run)).toContain('node_modules/.bin/standards publint "$relay_tgz"')
+
+  const manifestStep = packSteps.find((entry) => entry.id === "manifest")
+  expect(String(manifestStep?.run)).toContain("node_modules/.bin/standards release manifest")
+
+  if (!Array.isArray(publishJob.steps)) throw new Error("expected publish steps")
+  expect(publishJob.steps).toHaveLength(1)
+  const publishStep = record(publishJob.steps[0])
+  expect(publishStep.uses).toBe(
+    `ShaulLavo/standards/actions/release-publish@${STANDARDS_RELEASE_SHA}`,
+  )
+  expect(record(publishStep.with)).toEqual({
+    "artifact-id": "${{ needs.pack.outputs.artifact-id }}",
+    "expected-manifest-sha256": "${{ needs.pack.outputs.manifest-sha256 }}",
+    "expected-packages": "${{ needs.qualify.outputs.expected_packages }}",
+    "expected-commit": "${{ needs.qualify.outputs.expected_commit }}",
+    "expected-repository": "${{ needs.qualify.outputs.expected_repository }}",
+    "npm-token": "${{ secrets.NPM_TOKEN }}",
   })
+
+  if (!Array.isArray(tagJob.steps)) throw new Error("expected tag steps")
+  expect(tagJob.steps).toHaveLength(1)
+  const tagStep = record(tagJob.steps[0])
+  expect(tagStep.uses).toBe(`ShaulLavo/standards/actions/release-tag@${STANDARDS_RELEASE_SHA}`)
+  expect(record(tagStep.with)).toEqual({
+    "published-packages": "${{ needs.publish.outputs.published-packages }}",
+    "tag-plan": "${{ needs.qualify.outputs.tag_plan }}",
+    "expected-commit": "${{ needs.qualify.outputs.expected_commit }}",
+    "expected-repository": "${{ needs.qualify.outputs.expected_repository }}",
+    "github-token": "${{ github.token }}",
+  })
+
   const rootManifest = record(
     JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")),
   )
   const rootScripts = record(rootManifest.scripts)
   expect(rootScripts["release:version"]).toBe("standards release prepare")
-  expect(rootScripts["release:publish"]).toBe("bun scripts/publish-runtime.ts")
-  expect(record(publishStep?.env).NPM_CONFIG_PROVENANCE).toBe("true")
+  expect(rootScripts["release:publish"]).toBeUndefined()
 })
 
 test("browser selects runners, shared controls and guest fixtures", () => {

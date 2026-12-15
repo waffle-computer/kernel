@@ -88,21 +88,26 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0+$ ]] || exit 0
+          parent=$(git rev-parse --verify "$GITHUB_SHA^1")
+          [[ "$parent" == "$BASE_SHA" ]] || exit 0
           args=(--repo "$GITHUB_REPOSITORY" --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --head "$GITHUB_SHA")
           case "$GITHUB_EVENT_NAME" in
             pull_request) args+=(--pr-head "$PR_HEAD") ;;
             push)
-              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+              if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+                git fetch --no-tags --depth=1 origin "$BASE_SHA"
+              fi
               args+=(--before "$BASE_SHA")
               ;;
             *) exit 0 ;;
           esac
-          parent=$(git rev-parse --verify "$GITHUB_SHA^1")
-          [[ "$parent" == "$BASE_SHA" ]] || exit 0
-          if node "$STANDARDS_CLI" release verify --ci-proof "${args[@]}" --json |
-            jq -es 'length == 1 and (.[0] | .verdict == "pass" and .eligible == true and .versionChanged == true)' > /dev/null; then
+          proof_file="${RUNNER_TEMP:-/tmp}/classify-proof-$$.json"
+          rm -f "$proof_file"
+          if node "$STANDARDS_CLI" release verify --ci-proof "${args[@]}" --json | tee "$proof_file" &&
+            jq -es 'length == 1 and (.[0] | .verdict == "pass" and .eligible == true and .versionChanged == true)' "$proof_file" > /dev/null; then
             echo 'fast_path=true' >> "$GITHUB_OUTPUT"
           fi
+          rm -f "$proof_file"
 
   release-smoke:
     name: Release package smoke

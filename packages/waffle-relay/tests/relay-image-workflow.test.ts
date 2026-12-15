@@ -29,7 +29,9 @@ function workflow(file: string): Workflow {
 
 const image = workflow("relay-image.yml")
 const publish = image.jobs.publish!
-const release = workflow("release.yml").jobs.release!
+const releaseWorkflow = workflow("release.yml")
+const buildBinaries = releaseWorkflow.jobs["build-binaries"]!
+const attachBinaries = releaseWorkflow.jobs["attach-binaries"]!
 
 test("only a dispatch on canonical main can run the image publisher", () => {
   expect(image.env.IMAGE).toBe("ghcr.io/waffle-computer/waffle-relay")
@@ -94,37 +96,42 @@ test("smoke and publication use the same manifest digest", () => {
   expect(steps[readback]?.run).toContain('bun tools/ci-relay-oci.ts readback "$STAGE" "$reference"')
 })
 
-test("the release packages both architectures after Changesets and verifies before upload", () => {
-  const steps = release.steps
-  const changesets = steps.findIndex((step) => step.uses === "changesets/action/publish@v2")
-  const tag = steps.findIndex((step) => step.id === "relay-release")
-  const build = steps.findIndex((step) => step.run?.includes("scripts/stage-server.ts"))
-  const attach = steps.findIndex((step) => step.run?.includes("gh release upload"))
-  expect(changesets).toBeGreaterThanOrEqual(0)
-  expect(tag).toBeGreaterThan(changesets)
-  expect(steps[tag]?.run).toContain('git rev-parse "FETCH_HEAD^{commit}"')
-  expect(steps[tag]?.run).toContain('jq -er .sourceCommit "$receipt"')
-  expect(build).toBeGreaterThan(tag)
-  expect(steps[build]?.run).toContain("x86_64-unknown-linux-musl")
-  expect(steps[build]?.run).toContain("aarch64-unknown-linux-musl")
-  expect(steps[build]?.run).toContain("waffle-relay-dependency-licenses.txt")
-  expect(steps[build]?.run).toContain('sha256sum "$inventory" > "$inventory.sha256"')
-  expect(attach).toBeGreaterThan(build)
-  expect(steps[attach]?.env?.RELAY_TAG).toBe("${{ steps.relay-release.outputs.tag }}")
-  expect(steps[attach]?.run).toContain("sha256sum --check")
-  expect(steps[attach]?.run).not.toContain("--clobber")
+test("the release builds both architectures in parallel with publish and attaches after tag", () => {
+  const buildSteps = buildBinaries.steps
+  const receipt = buildSteps.findIndex((step) => step.name === "Verify retained runtime receipt")
+  const build = buildSteps.findIndex((step) => step.run?.includes("scripts/stage-server.ts"))
+  const upload = buildSteps.findIndex((step) => step.id === "upload-assets")
+  expect(receipt).toBeGreaterThanOrEqual(0)
+  expect(build).toBeGreaterThan(receipt)
+  expect(buildSteps[build]?.run).toContain("x86_64-unknown-linux-musl")
+  expect(buildSteps[build]?.run).toContain("aarch64-unknown-linux-musl")
+  expect(buildSteps[build]?.run).toContain("waffle-relay-dependency-licenses.txt")
+  expect(buildSteps[build]?.run).toContain('sha256sum "$inventory" > "$inventory.sha256"')
+  expect(upload).toBeGreaterThan(build)
+
+  const attachSteps = attachBinaries.steps
+  const download = attachSteps.findIndex((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  )
+  const attach = attachSteps.findIndex(
+    (step) => step.name === "Attach verified relay release assets and publish release",
+  )
+  expect(download).toBeGreaterThanOrEqual(0)
+  expect(attachSteps[download]?.with?.["digest-mismatch"]).toBe("error")
+  expect(attach).toBeGreaterThan(download)
+  expect(attachSteps[attach]?.run).toContain("sha256sum --check")
+  expect(attachSteps[attach]?.run).toContain('{"draft":false}')
 })
 
 const cliArchive = "wafflify-x86_64-unknown-linux-musl.tar.gz"
 
-test("the tagged release tests the extracted CLI against the actual npm archive before upload", () => {
-  const steps = release.steps
+test("build-binaries tests the extracted CLI against the retained npm archive before upload", () => {
+  const steps = buildBinaries.steps
   const stage = steps.findIndex((step) => step.run?.includes("tools/stage-wafflify-release.ts"))
   expect(stage).toBeGreaterThan(
     steps.findIndex((step) => step.run?.includes("scripts/stage-server.ts")),
   )
-  expect(stage).toBeLessThan(steps.findIndex((step) => step.run?.includes("gh release upload")))
-  expect(steps[stage]?.if).toBe("steps.relay-release.outputs.tag != ''")
+  expect(stage).toBeLessThan(steps.findIndex((step) => step.id === "upload-assets"))
   const script = String(steps[stage]?.run)
   expect(script).toContain("cargo fetch --locked --manifest-path crates/Cargo.toml")
   expect(script).toContain('bun tools/stage-wafflify-release.ts "$out/assets"')
@@ -138,58 +145,6 @@ test("the tagged release tests the extracted CLI against the actual npm archive 
   expect(script).not.toContain("--with-c-build")
   expect(steps.some((step) => step.with?.targets?.includes("x86_64-unknown-linux-musl"))).toBe(true)
   expect(steps.some((step) => step.with?.key?.includes("'crates/Cargo.lock'"))).toBe(true)
-})
-
-test("relay tag verification reads the remote commit without changing local tags", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "waffle-relay-tag-"))
-  try {
-    const git = (cwd: string, ...args: string[]) => {
-      const result = Bun.spawnSync(["git", ...args], { cwd })
-      expect(result.exitCode, result.stderr.toString()).toBe(0)
-      return result.stdout.toString().trim()
-    }
-    const remote = join(scratch, "remote.git")
-    const checkout = join(scratch, "checkout")
-    git(scratch, "init", "--bare", remote)
-    git(scratch, "clone", remote, checkout)
-    git(checkout, "config", "user.name", "Test")
-    git(checkout, "config", "user.email", "test@example.com")
-    git(checkout, "commit", "--allow-empty", "-m", "release")
-    const head = git(checkout, "rev-parse", "HEAD")
-    const tag = "@waffle-os/relay@1.2.3"
-    git(checkout, "tag", "-a", tag, "-m", "remote tag")
-    git(checkout, "push", "origin", `refs/tags/${tag}`)
-    git(checkout, "tag", "-d", tag)
-    const bin = join(scratch, "bin")
-    mkdirSync(bin)
-    writeFileSync(
-      join(bin, "gh"),
-      `#!/bin/sh\nprintf '%s\\n' '{"databaseId":123,"isDraft":false}'\n`,
-      { mode: 0o755 },
-    )
-    mkdirSync(join(checkout, ".build", "runtime-npm"), { recursive: true })
-    const receipt = join(checkout, ".build", "runtime-npm", "runtime-release.json")
-    const output = join(scratch, "output")
-    const step = release.steps.find((item) => item.id === "relay-release")
-    const run = (sourceCommit: string) => {
-      writeFileSync(receipt, JSON.stringify({ version: "1.2.3", sourceCommit }))
-      writeFileSync(output, "")
-      return Bun.spawnSync(["bash", "-eo", "pipefail", "-c", String(step?.run)], {
-        cwd: checkout,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: output },
-      })
-    }
-    expect(run(head).exitCode).toBe(0)
-    git(checkout, "tag", "-a", tag, "-m", "different local tag")
-    const localTag = git(checkout, "rev-parse", `refs/tags/${tag}`)
-    expect(run(head).exitCode).toBe(0)
-    expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag)
-    expect(run("0".repeat(40)).exitCode).not.toBe(0)
-    git(checkout, "commit", "--allow-empty", "-m", "different commit")
-    expect(run(head).exitCode).not.toBe(0)
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
 })
 
 const localActionPrefix = "./.github/actions/"
@@ -210,16 +165,21 @@ function expectPinnedActions(steps: readonly Step[], visited = new Set<string>()
   }
 }
 
-test("publisher actions and release composites pin remote actions transitively", () => {
+test("publisher actions and every release job pin remote actions transitively", () => {
   expectPinnedActions(publish.steps)
-  for (const action of ["wafflify-cli", "program-optimizer"])
-    expect(release.steps.some((step) => step.uses === localActionPrefix + action)).toBe(false)
-  expectPinnedActions(release.steps.filter((step) => step.uses?.startsWith(localActionPrefix)))
+  for (const [name, job] of Object.entries(releaseWorkflow.jobs)) {
+    for (const action of ["wafflify-cli", "program-optimizer"])
+      expect(
+        job.steps.some((step) => step.uses === localActionPrefix + action),
+        `${name}: ${action}`,
+      ).toBe(false)
+    expectPinnedActions(job.steps)
+  }
 })
 
 test("all three workflows use the shared relay Cargo cache", () => {
   const ci = workflow("ci.yml").jobs["relay-server"]!
-  for (const { steps } of [publish, ci, release])
+  for (const { steps } of [publish, ci, buildBinaries])
     expect(
       steps.filter((step) => step.uses === "./.github/actions/relay-cargo-cache"),
     ).toHaveLength(1)
@@ -230,86 +190,201 @@ test("all three workflows use the shared relay Cargo cache", () => {
   expect(cache).toContain("packages/waffle-relay/server/target")
 })
 
-test("relay release retries replace incomplete assets and reject a mismatched completed asset", () => {
+interface MockAsset {
+  id: number
+  name: string
+  state: string
+  size: number
+  digest?: string
+}
+
+test("attach-binaries repairs incomplete draft uploads, publishes draft, verifies readback, and rejects mismatches", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "waffle-relay-attach-"))
-  try {
-    const assets = join(scratch, "relay-release", "assets")
-    const bin = join(scratch, "bin")
-    mkdirSync(assets, { recursive: true })
-    mkdirSync(bin)
-    const inventory = "waffle-relay-dependency-licenses.txt"
-    const archive = "waffle-relay-x86_64-unknown-linux-musl.tar.gz"
-    const digest = (data: string) => createHash("sha256").update(data).digest("hex")
+  const assetsDir = join(scratch, "relay-release", "assets")
+  mkdirSync(assetsDir, { recursive: true })
+  const digest = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex")
 
-    for (const [file, data] of [
-      [inventory, "MIT\n"],
-      [archive, "archive bytes"],
-      [cliArchive, "CLI bytes"],
-    ] as const) {
-      writeFileSync(join(assets, file), data)
-      writeFileSync(join(assets, `${file}.sha256`), `${digest(data)}  ${file}\n`)
-    }
+  const x86Archive = "waffle-relay-x86_64-unknown-linux-musl.tar.gz"
+  const armArchive = "waffle-relay-aarch64-unknown-linux-musl.tar.gz"
+  const inventory = "waffle-relay-dependency-licenses.txt"
+  const payloads: readonly (readonly [string, string])[] = [
+    [x86Archive, "x86 archive bytes"],
+    [armArchive, "arm archive bytes"],
+    [inventory, "MIT\n"],
+    [cliArchive, "CLI bytes"],
+  ]
+  const allDigests = new Map<string, string>()
+  for (const [file, data] of payloads) {
+    const checksum = `${digest(data)}  ${file}\n`
+    writeFileSync(join(assetsDir, file), data)
+    writeFileSync(join(assetsDir, `${file}.sha256`), checksum)
+    allDigests.set(file, `sha256:${digest(data)}`)
+    allDigests.set(`${file}.sha256`, `sha256:${digest(checksum)}`)
+  }
 
-    writeFileSync(
-      join(bin, "gh"),
-      `#!/bin/sh
-set -eu
-if [ "$*" = "api --paginate --slurp repos/waffle-computer/kernel/releases/123/assets" ]; then
-  printf '%s' "$REMOTE_ASSETS"
-  exit
-fi
-printf '%s\\n' "$*" >> "$GH_WRITES"
-`,
-      { mode: 0o755 },
-    )
-    const attach = release.steps.find(
-      (step) => step.name === "Attach verified relay release assets",
-    )
-    const uploadLog = join(scratch, "writes")
-    const run = (remote: readonly Record<string, unknown>[]) => {
-      writeFileSync(uploadLog, "")
-      return Bun.spawnSync(["bash", "-eo", "pipefail", "-c", String(attach?.run)], {
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          RUNNER_TEMP: scratch,
-          GITHUB_REPOSITORY: "waffle-computer/kernel",
-          RELEASE_ID: "123",
-          RELAY_TAG: "@waffle-os/relay@1.2.3",
-          GH_WRITES: uploadLog,
-          REMOTE_ASSETS: JSON.stringify([remote]),
-        },
-      })
-    }
-    const starter = { id: 20, name: archive, state: "starter", size: 0 }
-    const empty = { id: 21, name: `${archive}.sha256`, state: "uploaded", size: 0 }
-    const completed = {
-      id: 22,
-      name: inventory,
-      state: "uploaded",
-      size: 4,
-      digest: `sha256:${digest("MIT\n")}`,
-    }
-    const cliStarter = { ...starter, id: 23, name: cliArchive }
-    const retry = run([starter, empty, completed, cliStarter])
-    expect(retry.exitCode, retry.stderr.toString()).toBe(0)
-    expect(readFileSync(uploadLog, "utf8").trim().split("\n")).toEqual([
-      "api --method DELETE repos/waffle-computer/kernel/releases/assets/20",
-      "api --method DELETE repos/waffle-computer/kernel/releases/assets/21",
-      "api --method DELETE repos/waffle-computer/kernel/releases/assets/23",
-      `release upload @waffle-os/relay@1.2.3 ${inventory}.sha256 ${archive} ${archive}.sha256 ${cliArchive} ${cliArchive}.sha256 --repo waffle-computer/kernel`,
+  const commit = "a".repeat(40)
+  const version = "1.2.3"
+  const tag = `@waffle-os/relay@${version}`
+  const encodedTag = encodeURIComponent(tag)
+  const releaseId = 123
+
+  let draft = true
+  let targetCommitish = commit
+  let nextAssetId = 100
+  let remoteAssets: MockAsset[] = []
+  let requests: string[] = []
+
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const url = new URL(request.url)
+      const path = url.pathname
+      if (request.headers.get("Authorization") !== "Bearer test-token") {
+        return new Response("unauthorized", { status: 401 })
+      }
+      if (request.method === "GET" && path === `/repos/waffle-computer/kernel/releases/${releaseId}`) {
+        return Response.json({
+          id: releaseId,
+          tag_name: tag,
+          target_commitish: targetCommitish,
+          draft,
+          upload_url: `${url.origin}/uploads/releases/${releaseId}/assets{?name,label}`,
+        })
+      }
+      if (
+        request.method === "GET" &&
+        path === `/repos/waffle-computer/kernel/releases/${releaseId}/assets`
+      ) {
+        return Response.json(remoteAssets)
+      }
+      if (
+        request.method === "DELETE" &&
+        path.startsWith("/repos/waffle-computer/kernel/releases/assets/")
+      ) {
+        const id = Number(path.split("/").at(-1))
+        requests.push(`DELETE:${id}`)
+        remoteAssets = remoteAssets.filter((asset) => asset.id !== id)
+        return new Response(null, { status: 204 })
+      }
+      if (request.method === "POST" && path === `/uploads/releases/${releaseId}/assets`) {
+        const name = url.searchParams.get("name") ?? ""
+        const body = new Uint8Array(await request.arrayBuffer())
+        requests.push(`UPLOAD:${name}`)
+        const asset: MockAsset = {
+          id: nextAssetId++,
+          name,
+          state: "uploaded",
+          size: body.byteLength,
+          digest: `sha256:${digest(body)}`,
+        }
+        remoteAssets.push(asset)
+        return Response.json(asset, { status: 201 })
+      }
+      if (
+        request.method === "PATCH" &&
+        path === `/repos/waffle-computer/kernel/releases/${releaseId}`
+      ) {
+        const body = (await request.json()) as { draft?: boolean }
+        requests.push(`PATCH:draft=${String(body.draft)}`)
+        if (body.draft === false) draft = false
+        return Response.json({ id: releaseId, tag_name: tag, draft })
+      }
+      if (
+        request.method === "GET" &&
+        path === `/repos/waffle-computer/kernel/releases/tags/${encodedTag}`
+      ) {
+        if (draft) return new Response("not found", { status: 404 })
+        return Response.json({ id: releaseId, tag_name: tag, draft, assets: remoteAssets })
+      }
+      return new Response(`unexpected ${request.method} ${path}`, { status: 404 })
+    },
+  })
+
+  const attach = attachBinaries.steps.find(
+    (step) => step.name === "Attach verified relay release assets and publish release",
+  )
+  const runAttach = async () => {
+    const proc = Bun.spawn(["bash", "-eo", "pipefail", "-c", String(attach?.run)], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        RUNNER_TEMP: scratch,
+        GITHUB_API_URL: server.url.origin,
+        GITHUB_TOKEN: "test-token",
+        GITHUB_REPOSITORY: "waffle-computer/kernel",
+        GITHUB_SHA: commit,
+        EXPECTED_REPOSITORY: "waffle-computer/kernel",
+        EXPECTED_COMMIT: commit,
+        EXPECTED_VERSION: version,
+        RELEASES_JSON: JSON.stringify({
+          "@waffle-os/relay": { tag, releaseId, commit, draft: true, extraTags: [] },
+        }),
+      },
+    })
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
     ])
+    return { exitCode, stdout, stderr }
+  }
 
-    for (const name of [archive, cliArchive]) {
-      const mismatch = run([
-        { ...starter, name: inventory },
-        { ...completed, name, digest: "sha256:wrong" },
-      ])
+  try {
+    // 1. Draft with incomplete starter/empty assets and one valid pre-uploaded asset.
+    draft = true
+    requests = []
+    remoteAssets = [
+      { id: 20, name: x86Archive, state: "starter", size: 0 },
+      { id: 21, name: `${x86Archive}.sha256`, state: "uploaded", size: 0 },
+      {
+        id: 22,
+        name: inventory,
+        state: "uploaded",
+        size: 4,
+        digest: allDigests.get(inventory),
+      },
+      { id: 23, name: cliArchive, state: "starter", size: 0 },
+    ]
+    const first = await runAttach()
+    expect(first.exitCode, first.stderr).toBe(0)
+    expect(draft).toBe(false)
+    expect(requests.slice(0, 3)).toEqual(["DELETE:20", "DELETE:21", "DELETE:23"])
+    expect(requests.filter((entry) => entry.startsWith("UPLOAD:"))).toHaveLength(7)
+    expect(requests).not.toContain(`UPLOAD:${inventory}`)
+    expect(requests.at(-1)).toBe("PATCH:draft=false")
+
+    // 2. Idempotent rerun on the published release performs zero writes.
+    requests = []
+    const rerun = await runAttach()
+    expect(rerun.exitCode, rerun.stderr).toBe(0)
+    expect(requests).toEqual([])
+
+    // 3. Mismatched completed asset fails closed before any write.
+    for (const badName of [x86Archive, cliArchive]) {
+      draft = true
+      requests = []
+      remoteAssets = [
+        { id: 30, name: inventory, state: "starter", size: 0 },
+        { id: 31, name: badName, state: "uploaded", size: 9, digest: "sha256:wrong" },
+      ]
+      const mismatch = await runAttach()
       expect(mismatch.exitCode).toBe(1)
-      expect(mismatch.stdout.toString()).toContain("differs from the tagged build")
-      expect(readFileSync(uploadLog, "utf8")).toBe("")
+      expect(mismatch.stdout).toContain("differs from the tagged build")
+      expect(requests).toEqual([])
     }
+
+    // 4. Release commit mismatch fails closed before any write.
+    draft = true
+    requests = []
+    targetCommitish = "b".repeat(40)
+    remoteAssets = []
+    const wrongCommit = await runAttach()
+    expect(wrongCommit.exitCode).toBe(1)
+    expect(requests).toEqual([])
   } finally {
+    server.stop(true)
     rmSync(scratch, { recursive: true, force: true })
   }
 })

@@ -22,7 +22,7 @@ import {
   programOptimizer,
   readWasiLibcPin,
   wasiTarget,
-} from "@waffle-os/runtime/tooling"
+} from "../../../../tools/program-build-tools.ts"
 import { runOwned } from "../../scripts/owned-command.ts"
 
 const runtime = resolve(import.meta.dir, "../..")

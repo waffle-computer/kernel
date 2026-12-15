@@ -1,6 +1,7 @@
 import { YAML } from "bun"
 import { expect, test } from "bun:test"
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -52,7 +53,8 @@ const safeActions = new Set([
   "actions/checkout",
   "actions/download-artifact",
   "actions/upload-artifact",
-  "changesets/action/publish",
+  "ShaulLavo/standards/actions/release-publish",
+  "ShaulLavo/standards/actions/release-tag",
   "dorny/paths-filter",
   "dtolnay/rust-toolchain",
   "actions/attest",
@@ -220,9 +222,15 @@ test("the classifier requires a single affirmative proof and a successful verifi
   const parent = "a".repeat(40)
   const script = `
     git() {
+      if [[ "$1" == cat-file ]]; then
+        [[ "$*" == "cat-file -e $BASE_SHA^{commit}" ]] || return 1
+        [[ "$HAVE_BASE" == true ]]
+        return
+      fi
       if [[ "$1" == fetch ]]; then
         [[ "$*" == "fetch --no-tags --depth=1 origin $BASE_SHA" ]] || return 1
         fetched=true
+        echo "FETCHED" >> "$TRACE_FILE"
         return
       fi
       [[ "$*" == "rev-parse --verify $GITHUB_SHA^1" ]] || return 1
@@ -232,39 +240,73 @@ test("the classifier requires a single affirmative proof and a successful verifi
       expected="$STANDARDS_CLI release verify --ci-proof --repo $GITHUB_REPOSITORY --event $GITHUB_EVENT_NAME --base $BASE_SHA --head $GITHUB_SHA"
       case "$GITHUB_EVENT_NAME" in
         pull_request) expected+=" --pr-head $PR_HEAD" ;;
-        push) [[ "$fetched" == true ]] || return 1; expected+=" --before $BASE_SHA" ;;
+        push)
+          if [[ "$HAVE_BASE" != true ]]; then
+            [[ "$fetched" == true ]] || return 1
+          fi
+          expected+=" --before $BASE_SHA"
+          ;;
       esac
       [[ "$*" == "$expected --json" ]] || return 1
       echo "$PROOF"
       return "$STATUS"
     }
-    GITHUB_OUTPUT=$(mktemp) || exit 1
-    trap 'cat "$GITHUB_OUTPUT"; rm -f "$GITHUB_OUTPUT"' EXIT
     ${String(verify?.run)}
   `
-  const selectsSmoke = (env: Record<string, string>) => {
-    const result = Bun.spawnSync(["bash", "-c", script], {
-      env: {
-        ...process.env,
-        STANDARDS_CLI: "/trusted/cli.js",
-        GITHUB_REPOSITORY: "owner/project",
-        GITHUB_EVENT_NAME: "pull_request",
-        GITHUB_SHA: "b".repeat(40),
-        PR_HEAD: "c".repeat(40),
-        BASE_SHA: parent,
-        PARENT: parent,
-        PROOF: valid,
-        STATUS: "0",
-        ...env,
-      },
-    })
-    return result.exitCode === 0 && result.stdout.toString().trim() === "fast_path=true"
+  const runClassifier = (env: Record<string, string>) => {
+    const outFile = join(tmpdir(), `classify-out-${crypto.randomUUID()}`)
+    const traceFile = join(tmpdir(), `classify-trace-${crypto.randomUUID()}`)
+    const runnerTemp = mkdtempSync(join(tmpdir(), "classify-tmp-"))
+    try {
+      const result = Bun.spawnSync(["bash", "-eo", "pipefail", "-c", script], {
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outFile,
+          RUNNER_TEMP: runnerTemp,
+          TRACE_FILE: traceFile,
+          HAVE_BASE: "true",
+          STANDARDS_CLI: "/trusted/cli.js",
+          GITHUB_REPOSITORY: "owner/project",
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_SHA: "b".repeat(40),
+          PR_HEAD: "c".repeat(40),
+          BASE_SHA: parent,
+          PARENT: parent,
+          PROOF: valid,
+          STATUS: "0",
+          ...env,
+        },
+      })
+      const output = existsSync(outFile) ? readFileSync(outFile, "utf8").trim() : ""
+      const trace = existsSync(traceFile) ? readFileSync(traceFile, "utf8").trim() : ""
+      return {
+        ok: result.exitCode === 0 && output === "fast_path=true",
+        stdout: result.stdout.toString(),
+        fetched: trace.includes("FETCHED"),
+      }
+    } finally {
+      rmSync(outFile, { force: true })
+      rmSync(traceFile, { force: true })
+      rmSync(runnerTemp, { recursive: true, force: true })
+    }
   }
-  expect(selectsSmoke({})).toBe(true)
-  expect(selectsSmoke({ GITHUB_EVENT_NAME: "push" })).toBe(true)
-  expect(selectsSmoke({ GITHUB_EVENT_NAME: "workflow_dispatch" })).toBe(false)
-  expect(selectsSmoke({ STATUS: "1" })).toBe(false)
-  expect(selectsSmoke({ PARENT: "" })).toBe(false)
+  expect(runClassifier({}).ok).toBe(true)
+  // On push when BASE_SHA is already HEAD^1 in shallow history, skip redundant git fetch.
+  const cachedPush = runClassifier({ GITHUB_EVENT_NAME: "push", HAVE_BASE: "true" })
+  expect(cachedPush.ok).toBe(true)
+  expect(cachedPush.fetched).toBe(false)
+  // On push when BASE_SHA is missing locally, fetch it before verifying.
+  const uncachedPush = runClassifier({ GITHUB_EVENT_NAME: "push", HAVE_BASE: "false" })
+  expect(uncachedPush.ok).toBe(true)
+  expect(uncachedPush.fetched).toBe(true)
+  expect(runClassifier({ GITHUB_EVENT_NAME: "workflow_dispatch" }).ok).toBe(false)
+  const failed = runClassifier({
+    STATUS: "1",
+    PROOF: JSON.stringify({ verdict: "findings", diagnostics: ["extra file changed"] }),
+  })
+  expect(failed.ok).toBe(false)
+  expect(failed.stdout).toContain("extra file changed")
+  expect(runClassifier({ PARENT: "" }).ok).toBe(false)
   for (const proof of [
     "",
     "invalid",
@@ -273,5 +315,5 @@ test("the classifier requires a single affirmative proof and a successful verifi
     valid.replace("true", '"true"'),
     valid.replace('"versionChanged":true', '"versionChanged":false'),
   ])
-    expect(selectsSmoke({ PROOF: proof }), proof).toBe(false)
+    expect(runClassifier({ PROOF: proof }).ok, proof).toBe(false)
 })

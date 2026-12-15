@@ -270,33 +270,22 @@ caught; add the changeset by hand.
 
 ## Release the runtime
 
-Cut a release from a clean checkout when you are ready to publish. Changesets versions
-`@waffle-os/runtime` and `@waffle-os/relay` together and updates the lockfile and changelogs.
+Cut a patch release from a clean checkout with `bun run release:version` (`standards release prepare`). It audits the Changesets release plan, versions `@waffle-os/runtime` and `@waffle-os/relay` together, updates the changelogs and `bun.lock`, and verifies the resulting tree against `HEAD`. Commit the result on a branch and open a pull request targeting `main`.
 
-```sh
-git fetch origin main
-git switch -c "release/runtime-$(date -u +%Y%m%d-%H%M%S)" origin/main
-bun install --frozen-lockfile --ignore-scripts
-bun run release:version
-git add -A
-git diff --cached --stat
-git commit -m "Version Packages"
-git push -u origin HEAD
-gh pr create --base main --title "Version Packages"
-```
+Merge the pull request after **Complete CI gate** passes. When the merge parent already passed full CI on `main`, the release PR and merge commit qualify for the fast release smoke gate; otherwise CI falls back to normal path-filtered checks. Other pull requests can merge while the release PR runs CI, and changesets added after the cut stay available for the next release.
 
-Merge the PR after **Complete CI gate** passes. Other PRs can merge while the release PR runs
-CI. Changesets added to `main` after the cut stay available for the next release.
+On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
-The Release workflow waits for push CI to pass on the versioned commit on `main`. It packs that
-commit, checks the retained archives, and publishes them to npm with provenance. Changesets pushes
-the package tags after npm readback confirms the archive digests and `gitHead`.
+1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
+2. `pack` restores the verified `wafflify.wasm` and `network.wasm` artifacts, builds and checks both archives once, runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
+4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
+5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
+6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-If infrastructure interrupts CI, rerun the push CI for the versioned commit. Once it passes,
-rerun the failed Release workflow for that same commit. If publication is interrupted after CI
-passes, rerun the failed Release job. If CI finds a code defect, fix it and cut a new patch release.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on `main` to repopulate it, then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
-From a clean checkout, pack and verify candidate archives without publishing.
+From a clean checkout, pack and verify candidate archives without publishing:
 
 ```sh
 bun scripts/publish-runtime.ts --pack-dir "$OUTPUT"
