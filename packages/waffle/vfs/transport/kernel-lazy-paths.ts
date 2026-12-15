@@ -59,6 +59,21 @@ export function normalizeLazyPrefix(raw: string): string {
   return normalized === "/" ? "/" : `${normalized}/`
 }
 
+/** Test whether a normalized absolute path falls within a normalized directory prefix. */
+function matchesLazyPrefix(path: string, prefix: string): boolean {
+  if (prefix === "/") return true
+  if (path.startsWith(prefix)) return true
+  return path.length === prefix.length - 1 && prefix.startsWith(path)
+}
+
+/** Test whether a normalized absolute path matches any prefix in a normalized prefix collection. */
+export function matchesAnyLazyPrefix(prefixes: Iterable<string>, path: string): boolean {
+  for (const prefix of prefixes) {
+    if (matchesLazyPrefix(path, prefix)) return true
+  }
+  return false
+}
+
 /**
  * Resolve a guest lookup `(rawPath, dirRef)` to its logical canonical absolute path for lazy
  * matching. Returns `undefined` for empty paths or unreachable/unlinked directories.

@@ -752,12 +752,14 @@ export class VfsKernelWorkerHost {
           paths: req.paths,
           ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
         })
+        this.supervisor.bumpNamespaceEpoch()
         return ok(req.id)
       case KernelRequestType.MARK_LAZY_PATHS_MATERIALIZED:
         this.lazyPaths.markMaterialized(req.registrationId, {
           ...(req.paths !== undefined ? { paths: req.paths } : {}),
           ...(req.prefixes !== undefined ? { prefixes: req.prefixes } : {}),
         })
+        this.supervisor.bumpNamespaceEpoch()
         return ok(req.id)
       case KernelRequestType.UNREGISTER_LAZY_PATHS:
         this.lazyPaths.unregister(req.registrationId)

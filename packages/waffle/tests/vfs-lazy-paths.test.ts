@@ -24,6 +24,7 @@ import {
   ProbeFlagBit,
   StatFlagBit,
   VfsOpcode,
+  WORD_NAMESPACE_EPOCH,
   WORD_OWNER_EPOCH,
   ReplyFlagBit,
   ProbeStatus,
@@ -34,6 +35,7 @@ import {
   type LazyPathMatch,
 } from "../vfs/transport/kernel-lazy-paths.js"
 import { encodeProbePayload } from "../vfs/wasi/errno-map.js"
+import { decodePathStat } from "../vfs/transport/codec.js"
 import { LazyPathsHost } from "../vfs/worker/lazy-paths-host.js"
 import { LazyPathEventType, type PageAnswer } from "../vfs/worker/protocol.js"
 import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
@@ -43,6 +45,8 @@ import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { encodeBytePath } from "../vfs/bytes.js"
 import { ROOT_CALLER } from "../vfs/types.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
+import { createPreview1Runtime } from "./fixtures/preview1-runtime.js"
+import { compileLazySigintGuest } from "./fixtures/lazy-sigint-guest.js"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -94,7 +98,46 @@ function connectGuestClient(fs: SharedFilesystem) {
     await fs.revoke(identity)
     fs.reap(identity)
   })
-  return { client: runtimeClient.client, adapter: runtimeClient }
+  return { identity, client: runtimeClient.client, adapter: runtimeClient }
+}
+
+async function connectSiblingPair(fs: SharedFilesystem) {
+  const identity = fs.createIdentity()
+  const conn1 = fs.connect(identity)
+  const rc1 = new VfsRuntimeClient(conn1)
+  // Settle primary lane attach so the context record exists before attaching a sibling thread lane.
+  await rc1.client.stat("/")
+  const conn2 = fs.connectSibling(identity)
+  const rc2 = new VfsRuntimeClient(conn2)
+  cleanups.push(async () => {
+    rc2.close()
+    rc1.close()
+    await fs.revoke(identity)
+    fs.reap(identity)
+  })
+  await rc2.client.stat("/")
+  return { identity, client1: rc1.client, client2: rc2.client }
+}
+
+async function readGuestFdText(client: VfsGuestClient, fd: number): Promise<string> {
+  const buf = new Uint8Array(128)
+  try {
+    const n = await client.read(fd, buf)
+    return decoder.decode(buf.subarray(0, n))
+  } finally {
+    await client.closeFd(fd)
+  }
+}
+
+function probeRaw(client: VfsGuestClient, paths: readonly string[], dirFd = -1) {
+  return client.invokeAsync(
+    VfsOpcode.PROBE,
+    ProbeFlagBit.ROOTED | ProbeFlagBit.ALLOW_ABSOLUTE,
+    BigInt(dirFd),
+    0n,
+    0n,
+    encodeProbePayload(paths),
+  )
 }
 
 function encodeUleb(value: number): number[] {
@@ -851,4 +894,456 @@ test("registration.dispose() stops intercepting subsequent ENOENTs", async () =>
   const { client } = connectGuestClient(fs)
   await expect(client.stat("/gone/file.txt")).rejects.toMatchObject({ errno: Errno.ENOENT })
   expect(calls).toBe(0)
+})
+
+test("registerLazyPaths advances namespace epoch and invalidates cached guest misses and probes", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/a")
+  await fs.mkdirp("/b")
+  await fs.writeFile("/b/tool", "from-b")
+  await fs.writeFile("/b/tool2", "from-b-2")
+
+  const { identity, client } = connectGuestClient(fs)
+  const ctrl = new Int32Array(identity.sab)
+
+  // Cache negative STAT_AT for /a/tool and cacheable PROBE selecting index 1 for /b/tool2.
+  await expect(client.stat("/a/tool")).rejects.toMatchObject({ errno: Errno.ENOENT })
+  const hitsBefore = client.cacheStats.hits
+  await expect(client.stat("/a/tool")).rejects.toMatchObject({ errno: Errno.ENOENT })
+  expect(client.cacheStats.hits).toBeGreaterThan(hitsBefore)
+
+  const cachedProbe = await probeRaw(client, ["/a/tool2", "/b/tool2"])
+  expect(cachedProbe.errno).toBe(0)
+  expect(cachedProbe.res).toBe(1n)
+  expect(cachedProbe.replyFlags & ReplyFlagBit.CACHEABLE).toBe(ReplyFlagBit.CACHEABLE)
+  const epochBeforeRegister = Atomics.load(ctrl, WORD_NAMESPACE_EPOCH)
+  expect(cachedProbe.replyEpoch).toBe(epochBeforeRegister)
+
+  // Register lazy paths and synchronize with one host stat round trip.
+  const calls: string[] = []
+  const reg = fs.registerLazyPaths({ paths: ["/a/tool", "/a/tool2"] }, async (path) => {
+    calls.push(path)
+    await fs.writeFile(path, `lazy:${path}`)
+  })
+  await fs.stat("/")
+
+  // Namespace epoch must advance so existing guest stat & probe caches immediately invalidate.
+  expect(Atomics.load(ctrl, WORD_NAMESPACE_EPOCH)).toBeGreaterThan(epochBeforeRegister)
+
+  const st = await client.stat("/a/tool")
+  expect(Number(st.size)).toBe("lazy:/a/tool".length)
+
+  const afterProbe = await probeRaw(client, ["/a/tool2", "/b/tool2"])
+  expect(afterProbe.errno).toBe(0)
+  expect(afterProbe.res).toBe(0n)
+  expect(Array.from(afterProbe.payload)).toEqual([ProbeStatus.FILE])
+  expect(calls).toEqual(["/a/tool", "/a/tool2"])
+  reg.dispose()
+})
+
+test("relative open/stat/access/probe/lease preserve original cwd when a sibling chdirs while parked", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/a")
+  await fs.mkdirp("/b")
+  await fs.writeFile("/b/tool", "wrong-from-b", { mode: 0o644 })
+  await fs.mkdirp("/b/probe-dir")
+  await fs.writeFile("/b/exec-bin", wasiCat(), { mode: 0o755 })
+
+  const { identity, client1, client2 } = await connectSiblingPair(fs)
+
+  // 1. Relative OPENAT via cwd: park in /a, sibling chdirs to /b while parked -> reads /a/tool.
+  await client1.chdir("/a")
+  const openEntered = deferred<void>()
+  const openRelease = deferred<void>()
+  const regOpen = fs.registerLazyPaths({ paths: ["/a/tool"] }, async (path) => {
+    openEntered.resolve()
+    await openRelease.promise
+    await fs.writeFile(path, "right-from-a", { mode: 0o755 })
+  })
+  await fs.stat("/")
+  const openPending = client1.openAt(-1, "tool", { access: OpenAccess.READ })
+  await openEntered.promise
+  await client2.chdir("/b")
+  openRelease.resolve()
+  const openedFd = await openPending
+  expect(await readGuestFdText(client1, openedFd)).toBe("right-from-a")
+  regOpen.dispose()
+
+  // 2. Relative STAT_AT & ACCESS_AT via cwd: park in /a, sibling chdirs to /b -> sees /a/stat-x.
+  await fs.writeFile("/b/stat-x", "b", { mode: 0o644 })
+  await client1.chdir("/a")
+  const statEntered = deferred<void>()
+  const statRelease = deferred<void>()
+  const regStat = fs.registerLazyPaths({ paths: ["/a/stat-x"] }, async (path) => {
+    statEntered.resolve()
+    await statRelease.promise
+    await fs.writeFile(path, "from-a-stat-payload", { mode: 0o755 })
+  })
+  await fs.stat("/")
+  const statPending = client1.stat("stat-x")
+  await statEntered.promise
+  await client2.chdir("/b")
+  statRelease.resolve()
+  const st = await statPending
+  expect(Number(st.size)).toBe("from-a-stat-payload".length)
+  regStat.dispose()
+
+  await fs.writeFile("/b/acc-x", "nonexec", { mode: 0o644 })
+  await client1.chdir("/a")
+  const accEntered = deferred<void>()
+  const accRelease = deferred<void>()
+  const regAcc = fs.registerLazyPaths({ paths: ["/a/acc-x"] }, async (path) => {
+    accEntered.resolve()
+    await accRelease.promise
+    await fs.writeFile(path, "exec-a", { mode: 0o755 })
+  })
+  await fs.stat("/")
+  const accPending = client1.invokeAsync(
+    VfsOpcode.ACCESS_AT,
+    StatFlagBit.FOLLOW | StatFlagBit.ROOTED,
+    -1n,
+    1n, // X_OK: /a/acc-x is 0o755, /b/acc-x is 0o644 (EACCES)
+    0n,
+    encodeBytePath("acc-x"),
+  )
+  await accEntered.promise
+  await client2.chdir("/b")
+  accRelease.resolve()
+  expect((await accPending).errno).toBe(0)
+  regAcc.dispose()
+
+  // 3. Relative PROBE via cwd: /a/probe-dir is file, /b/probe-dir is directory.
+  await client1.chdir("/a")
+  const probeEntered = deferred<void>()
+  const probeRelease = deferred<void>()
+  const regProbe = fs.registerLazyPaths({ paths: ["/a/probe-dir"] }, async (path) => {
+    probeEntered.resolve()
+    await probeRelease.promise
+    await fs.writeFile(path, "regular-file-in-a")
+  })
+  await fs.stat("/")
+  const probePending = probeRaw(client1, ["probe-dir"])
+  await probeEntered.promise
+  await client2.chdir("/b")
+  probeRelease.resolve()
+  const probeReply = await probePending
+  expect(probeReply.errno).toBe(0)
+  expect(probeReply.res).toBe(0n)
+  expect(Array.from(probeReply.payload)).toEqual([ProbeStatus.FILE])
+  regProbe.dispose()
+
+  // 4. Relative ExecutableLeaseTable acquire & probe: park in /a, sibling chdirs to /b -> /a/exec-bin.
+  await client1.chdir("/a")
+  const execEntered = deferred<void>()
+  const execRelease = deferred<void>()
+  const regExec = fs.registerLazyPaths({ paths: ["/a/exec-bin"] }, async (path) => {
+    execEntered.resolve()
+    await execRelease.promise
+    await fs.writeFile(path, wasiCat(), { mode: 0o755 })
+  })
+  const leasePending = fs.acquireExecutableLease("exec-bin", { contextKey: identity.contextKey })
+  await execEntered.promise
+  await client2.chdir("/b")
+  execRelease.resolve()
+  const lease = await leasePending
+  expect(lease?.path).toBe("/a/exec-bin")
+  if (lease) await fs.releaseExecutableLease(lease.leaseId)
+  regExec.dispose()
+
+  await fs.writeFile("/b/probe-exec", wasiCat(), { mode: 0o755 })
+  await client1.chdir("/a")
+  const probeExecEntered = deferred<void>()
+  const probeExecRelease = deferred<void>()
+  const regProbeExec = fs.registerLazyPaths({ paths: ["/a/probe-exec"] }, async (path) => {
+    probeExecEntered.resolve()
+    await probeExecRelease.promise
+    await fs.writeFile(path, wasiCat(), { mode: 0o755 })
+  })
+  const execProbePending = fs.probeExecutable("probe-exec", { contextKey: identity.contextKey })
+  await probeExecEntered.promise
+  await client2.chdir("/b")
+  probeExecRelease.resolve()
+  const execProbe = await execProbePending
+  expect(execProbe?.path).toBe("/a/probe-exec")
+  regProbeExec.dispose()
+})
+
+test("relative openAt/statAt/accessAt bind original dirFd even when a sibling closes and reuses that FD slot", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/a")
+  await fs.mkdirp("/b")
+  await fs.writeFile("/b/fd-tool", "wrong-from-b", { mode: 0o644 })
+
+  const { client1, client2 } = await connectSiblingPair(fs)
+
+  const dirFd = await client1.open("/a", { access: OpenAccess.READ, directory: true })
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const reg = fs.registerLazyPaths({ paths: ["/a/fd-tool"] }, async (path) => {
+    entered.resolve()
+    await release.promise
+    await fs.writeFile(path, "right-from-original-dirfd", { mode: 0o755 })
+  })
+  await fs.stat("/")
+
+  const openPending = client1.openAt(dirFd, "fd-tool", { access: OpenAccess.READ })
+  await entered.promise
+  // Close dirFd and open /b from sibling, verifying the exact FD slot number is reused!
+  await client2.closeFd(dirFd)
+  const reusedFd = await client2.open("/b", { access: OpenAccess.READ, directory: true })
+  expect(reusedFd).toBe(dirFd)
+
+  release.resolve()
+  const openedFd = await openPending
+  expect(await readGuestFdText(client1, openedFd)).toBe("right-from-original-dirfd")
+  await client2.closeFd(reusedFd)
+  reg.dispose()
+
+  // Same check for STAT_AT with closed+reused dirFd.
+  await fs.writeFile("/b/fd-stat", "b")
+  const dirFd2 = await client1.open("/a", { access: OpenAccess.READ, directory: true })
+  const entered2 = deferred<void>()
+  const release2 = deferred<void>()
+  const reg2 = fs.registerLazyPaths({ paths: ["/a/fd-stat"] }, async (path) => {
+    entered2.resolve()
+    await release2.promise
+    await fs.writeFile(path, "right-stat-from-a")
+  })
+  await fs.stat("/")
+  const statPending = client1.invokeAsync(
+    VfsOpcode.STAT_AT,
+    StatFlagBit.FOLLOW | StatFlagBit.ROOTED,
+    BigInt(dirFd2),
+    0n,
+    0n,
+    encodeBytePath("fd-stat"),
+  )
+  await entered2.promise
+  await client2.closeFd(dirFd2)
+  const reusedFd2 = await client2.open("/b", { access: OpenAccess.READ, directory: true })
+  expect(reusedFd2).toBe(dirFd2)
+  release2.resolve()
+  const statReply = await statPending
+  expect(statReply.errno).toBe(0)
+  expect(Number(decodePathStat(statReply.payload).size)).toBe("right-stat-from-a".length)
+  await client2.closeFd(reusedFd2)
+  reg2.dispose()
+
+  // Same check for ACCESS_AT with closed+reused dirFd (/a/fd-acc is 0o755, /b/fd-acc is 0o644).
+  await fs.writeFile("/b/fd-acc", "nonexec", { mode: 0o644 })
+  const dirFd3 = await client1.open("/a", { access: OpenAccess.READ, directory: true })
+  const entered3 = deferred<void>()
+  const release3 = deferred<void>()
+  const reg3 = fs.registerLazyPaths({ paths: ["/a/fd-acc"] }, async (path) => {
+    entered3.resolve()
+    await release3.promise
+    await fs.writeFile(path, "exec-a", { mode: 0o755 })
+  })
+  await fs.stat("/")
+  const accPending = client1.invokeAsync(
+    VfsOpcode.ACCESS_AT,
+    StatFlagBit.FOLLOW | StatFlagBit.ROOTED,
+    BigInt(dirFd3),
+    1n,
+    0n,
+    encodeBytePath("fd-acc"),
+  )
+  await entered3.promise
+  await client2.closeFd(dirFd3)
+  const reusedFd3 = await client2.open("/b", { access: OpenAccess.READ, directory: true })
+  expect(reusedFd3).toBe(dirFd3)
+  release3.resolve()
+  expect((await accPending).errno).toBe(0)
+  await client2.closeFd(reusedFd3)
+  reg3.dispose()
+})
+
+test("markMaterialized wakes already-parked exact and prefix waits immediately while unrelated waits stay parked", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/pub")
+  await fs.mkdirp("/pub-pref")
+
+  const enteredExact = deferred<void>()
+  const enteredPref = deferred<void>()
+  const enteredOther = deferred<void>()
+  const exactCallback = deferred<void>()
+  const otherAborted = deferred<void>()
+  let otherWasAborted = false
+
+  const reg = fs.registerLazyPaths(
+    { paths: ["/pub/fast.txt", "/pub/other.txt"], prefixes: ["/pub-pref"] },
+    async (path, signal) => {
+      if (path === "/pub/fast.txt") {
+        enteredExact.resolve()
+        await exactCallback.promise
+        return
+      }
+      if (path === "/pub-pref/item.txt") {
+        enteredPref.resolve()
+        await neverSettles()
+      }
+      trackAbort(signal, () => {
+        otherWasAborted = true
+        otherAborted.resolve()
+      })
+      enteredOther.resolve()
+      await neverSettles()
+    },
+  )
+
+  const lane1 = connectGuestClient(fs)
+  const lane2 = connectGuestClient(fs)
+  const lane3 = connectGuestClient(fs)
+  await Promise.all([lane1.client.stat("/"), lane2.client.stat("/"), lane3.client.stat("/")])
+
+  const pExact = lane1.client.stat("/pub/fast.txt")
+  const pPref = lane2.client.stat("/pub-pref/item.txt")
+  const pOther = lane3.client.stat("/pub/other.txt")
+  await Promise.all([enteredExact.promise, enteredPref.promise, enteredOther.promise])
+
+  // Write files independently, publish via markMaterialized, and reject the old exact callback!
+  await fs.writeFile("/pub/fast.txt", "published-exact-body")
+  await fs.writeFile("/pub-pref/item.txt", "published-prefix-body")
+  reg.markMaterialized({ paths: ["/pub/fast.txt"], prefixes: ["/pub-pref"] })
+  exactCallback.reject(new Error("late failure after publication"))
+
+  const [stExact, stPref] = await Promise.all([pExact, pPref])
+  expect(Number(stExact.size)).toBe("published-exact-body".length)
+  expect(Number(stPref.size)).toBe("published-prefix-body".length)
+
+  // Unrelated wait must remain parked and cancellable.
+  expect(otherWasAborted).toBe(false)
+  lane3.client.requestCancel()
+  await expect(pOther).rejects.toMatchObject({ errno: Errno.EINTR })
+  await otherAborted.promise
+  expect(otherWasAborted).toBe(true)
+  reg.dispose()
+})
+
+test("PROBE records failed candidate materializer as non-cacheable ERROR and continues in $PATH order", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/a")
+  await fs.mkdirp("/b")
+  await fs.mkdirp("/c")
+  await fs.mkdirp("/slow")
+  await fs.writeFile("/b/tool", "present-in-b")
+
+  const slowEntered = deferred<void>()
+  const reg = fs.registerLazyPaths(
+    { paths: ["/a/tool", "/c/tool", "/slow/tool"] },
+    async (path) => {
+      if (path === "/a/tool") throw new Error("candidate fetch failed")
+      if (path === "/c/tool") {
+        await fs.writeFile(path, "materialized-in-c")
+        return
+      }
+      slowEntered.resolve()
+      await neverSettles()
+    },
+  )
+
+  const { client } = connectGuestClient(fs)
+  await fs.stat("/")
+
+  // 1. Index 0 rejects, index 1 already exists -> probe succeeds at index 1 with [ERROR, FILE], non-cacheable.
+  const res1 = await probeRaw(client, ["/a/tool", "/b/tool"])
+  expect(res1.errno).toBe(0)
+  expect(res1.res).toBe(1n)
+  expect(Array.from(res1.payload)).toEqual([ProbeStatus.ERROR, ProbeStatus.FILE])
+  expect(res1.replyFlags & ReplyFlagBit.CACHEABLE).toBe(0)
+
+  // 2. Index 0 rejects, index 1 materializes -> probe succeeds at index 1 with [ERROR, FILE], non-cacheable.
+  const res2 = await probeRaw(client, ["/a/tool", "/c/tool"])
+  expect(res2.errno).toBe(0)
+  expect(res2.res).toBe(1n)
+  expect(Array.from(res2.payload)).toEqual([ProbeStatus.ERROR, ProbeStatus.FILE])
+  expect(res2.replyFlags & ReplyFlagBit.CACHEABLE).toBe(0)
+
+  // 3. Cancellation (EINTR) still aborts the probe instead of converting to ProbeStatus.ERROR.
+  const cancelledProbe = probeRaw(client, ["/slow/tool", "/b/tool"])
+  await slowEntered.promise
+  client.requestCancel()
+  expect((await cancelledProbe).errno).toBe(Errno.EINTR)
+  reg.dispose()
+})
+
+test("PROBE rechecks earlier prefix after materialization so higher-priority candidate wins on first call", async () => {
+  const fs = makeSharedFs()
+  await fs.ready()
+  await fs.mkdirp("/a")
+  await fs.mkdirp("/b")
+  await fs.mkdirp("/x")
+  await fs.mkdirp("/y")
+
+  let xCalls = 0
+  const reg = fs.registerLazyPaths({ paths: ["/b/tool", "/x/tool", "/y/tool"] }, async (path) => {
+    if (path === "/b/tool") {
+      // Materializing index 1 also installs index 0 (/a/tool, which was not lazy).
+      await fs.writeFile("/a/tool", "higher-priority-a")
+      await fs.writeFile("/b/tool", "lower-priority-b")
+      return
+    }
+    if (path === "/x/tool") {
+      xCalls++
+      return
+    }
+    await fs.writeFile("/y/tool", "only-y")
+  })
+
+  const { client } = connectGuestClient(fs)
+  await fs.stat("/")
+
+  // Very first probe must return index 0 (/a/tool), not index 1 (/b/tool)!
+  const first = await probeRaw(client, ["/a/tool", "/b/tool"])
+  expect(first.errno).toBe(0)
+  expect(first.res).toBe(0n)
+  expect(Array.from(first.payload)).toEqual([ProbeStatus.FILE])
+
+  // Prefix recheck must stay bounded: /x/tool is NOT re-materialized after /y/tool materializes.
+  const bounded = await probeRaw(client, ["/x/tool", "/y/tool"])
+  expect(bounded.errno).toBe(0)
+  expect(bounded.res).toBe(1n)
+  expect(Array.from(bounded.payload)).toEqual([ProbeStatus.ENOENT, ProbeStatus.FILE])
+  expect(xCalls).toBe(1)
+  reg.dispose()
+})
+
+test("handled SIGINT cancels parked lazy path_filestat_get via production supervisePathWaits with EINTR", async () => {
+  const runtime = createPreview1Runtime()
+  cleanups.push(() => runtime.dispose())
+  await runtime.filesystem.ready()
+  const wasm = await compileLazySigintGuest("lazy/sigint-target")
+  await runtime.filesystem.mkdirp("/bin")
+  await runtime.filesystem.writeFile("/bin/lazy-sigint", wasm, { mode: 0o755 })
+  runtime.registerProgram("/bin/lazy-sigint", { adapter: "preview1", source: wasm })
+
+  const parked = deferred<void>()
+  const aborted = deferred<void>()
+  let materializerAborted = false
+  const reg = runtime.filesystem.registerLazyPaths(
+    { paths: ["/lazy/sigint-target"] },
+    async (_path, signal) => {
+      trackAbort(signal, () => {
+        materializerAborted = true
+        aborted.resolve()
+      })
+      parked.resolve()
+      await neverSettles()
+    },
+  )
+
+  const child = runtime.spawn("/bin/lazy-sigint", [])
+  await parked.promise
+  await child.signal(Signal.SIGINT)
+  await aborted.promise
+  const result = await child.result
+  expect(materializerAborted).toBe(true)
+  expect(result.exit).toEqual({ kind: "exited", code: 0, status: 0 })
+  expect(decoder.decode(result.stdout.bytes)).toBe("HE\n")
+  reg.dispose()
 })

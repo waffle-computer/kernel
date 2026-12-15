@@ -35,6 +35,7 @@ const runners = [
   "kernel-relay",
   "attachment-delivery",
   "vfs-silent-exit",
+  "vfs-lazy-paths",
   "interrupt-symbols",
   "interrupt-admitted",
   "process-groups",

@@ -1,5 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import {
+  matchesAnyLazyPrefix,
   normalizeLazyPath,
   normalizeLazyPrefix,
   type LazyPathMaterializer,
@@ -12,6 +13,7 @@ import { LazyPathEventType, type LazyPathEvent, type PageAnswer } from "./protoc
 interface ActiveMaterializeFlight {
   readonly key: string
   readonly registrationId: number
+  readonly path: string
   readonly controller: AbortController
   readonly waiters: Set<number>
 }
@@ -88,6 +90,7 @@ export class LazyPathsHost {
         const donePaths = normalizePathList(partial.paths)
         const donePrefixes = normalizePrefixList(partial.prefixes)
         this.transport.markMaterialized(registrationId, donePaths, donePrefixes)
+        this.settleMarkedFlights(registrationId, donePaths, donePrefixes)
       },
       dispose: () => {
         if (disposed) return
@@ -124,6 +127,7 @@ export class LazyPathsHost {
     const flight: ActiveMaterializeFlight = {
       key,
       registrationId: event.registrationId,
+      path: event.path,
       controller: new AbortController(),
       waiters: new Set([event.request]),
     }
@@ -156,6 +160,23 @@ export class LazyPathsHost {
     if (flight.waiters.size > 0) return
     if (this.flights.get(flight.key) === flight) this.flights.delete(flight.key)
     flight.controller.abort(new DOMException("Lazy path materialization cancelled", "AbortError"))
+  }
+
+  private settleMarkedFlights(
+    registrationId: number,
+    donePaths: readonly string[] | undefined,
+    donePrefixes: readonly string[] | undefined,
+  ): void {
+    const pathSet = donePaths && donePaths.length > 0 ? new Set(donePaths) : undefined
+    const prefixes = donePrefixes && donePrefixes.length > 0 ? donePrefixes : undefined
+    if (!pathSet && !prefixes) return
+    for (const flight of Array.from(this.flights.values())) {
+      if (flight.registrationId !== registrationId) continue
+      const matchedPath = pathSet?.has(flight.path) === true
+      const matchedPrefix = prefixes !== undefined && matchesAnyLazyPrefix(prefixes, flight.path)
+      if (!matchedPath && !matchedPrefix) continue
+      this.settleFlight(flight, { ok: true, value: undefined })
+    }
   }
 
   private disposeRegistration(registrationId: number): void {
