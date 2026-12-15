@@ -35,6 +35,8 @@ import {
   directoryRow as row,
   wakeDirectory,
   directoryWake,
+  directoryReaperPid,
+  isSyntheticRootRow,
   directoryDomain,
   directoryDomainId,
   isDirectoryAdmissionExhausted,
@@ -69,6 +71,9 @@ import {
   slotWord,
   validity,
   directoryProcessValidity,
+  directoryProcessParentWord,
+  readDirectoryParentWord,
+  reparentDirectoryRow,
   cells,
   identityOf,
   valid,
@@ -114,6 +119,8 @@ export {
   directoryCapacity,
   wakeDirectory,
   directoryWake,
+  directoryReaperPid,
+  isSyntheticRootRow,
   directoryDomain,
   directoryDomainId,
   isDirectoryAdmissionExhausted,
@@ -136,6 +143,9 @@ export {
   initializeDirectoryLifetime,
   createDirectoryLifetime,
   directoryProcessValidity,
+  directoryProcessParentWord,
+  readDirectoryParentWord,
+  reparentDirectoryRow,
   directorySlots,
   directoryJobs,
   armedDirectoryStampUnits,
@@ -1446,6 +1456,7 @@ export function collectDirectoryJob(
 }
 
 function retireOrphans(handle: DirectoryHandle, deferWake = false): void {
+  if (directoryReaperPid(handle.directory) !== 0) return
   const table = slotTable(handle.directory, false)
   for (let slot = 0; slot < table.used; slot++) {
     const pid = identityOf(slotToken(table, slot))

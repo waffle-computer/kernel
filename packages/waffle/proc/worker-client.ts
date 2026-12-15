@@ -54,6 +54,7 @@ import {
   encodeOwnerKillGroup,
   encodeOwnerKillJob,
   encodeOwnerKillPid,
+  encodeOwnerReboot,
   encodeOwnerReleaseStartStatus,
   encodeOwnerRequest,
   encodeOwnerSetpgid,
@@ -103,11 +104,14 @@ import { type OwnerAttachmentPort, splitSpawnResources } from "./owner/attachmen
 import { type ControlCells, controlCas, controlLoad, isOwnerFaulted } from "./control.js"
 import {
   type directoryJob,
+  directoryProcessParentWord,
+  directoryReaperPid,
   findDirectoryProcess,
   findDirectoryJob,
   findOwnedDirectoryJobByLeader,
   probeDirectoryJob,
   probeDirectoryLogicalPid,
+  readDirectoryParentWord,
   directoryControls,
   isCollectedProcess,
   readDirectoryMembership,
@@ -175,6 +179,7 @@ import {
   checkedKillSignal,
   checkedJobLifetime,
   checkedWaitFlags,
+  powerActionForRebootCommand,
   inheritedCgroup,
   checkedCgroup,
   ownCgroup,
@@ -269,6 +274,7 @@ export class WorkerProcessClient {
   private readonly completion: CompletionContext
   private readonly initialCwd: string
   private readonly cgroup: string | undefined
+  private parentWord?: BigInt64Array
   /** Lazily allocated 8-byte completion cell, reused only after observing `DONE`. */
   private execAccessCells?: Int32Array
   /** Resolved at construction; a page root may attach its owner channel later. */
@@ -302,6 +308,21 @@ export class WorkerProcessClient {
         this.completion.pid,
       )
     })
+  }
+  parentProcessId(): number {
+    if (!this.isBooted()) return this.processIdentity.parentPid
+    this.parentWord ??= directoryProcessParentWord(this.options.transport)
+    return readDirectoryParentWord(this.parentWord, this.pid, this.processIdentity.parentPid)
+  }
+  isBooted(): boolean {
+    return directoryReaperPid(this.options.transport.directory) !== 0
+  }
+  reboot(cmd: number): number {
+    this.admit()
+    if (!powerActionForRebootCommand(cmd)) return -ProcessErrno.INVAL
+    if (!this.isBooted()) return -ENOSYS
+    if (!this.options.processOwner) return -ENOSYS
+    return this.runOwnerBlocking(encodeOwnerReboot(cmd), undefined)
   }
   cwd(pid: number): string {
     this.admit()
@@ -818,6 +839,7 @@ export class WorkerProcessClient {
     if (callerPid !== this.pid) return false
     this.checkAlive()
     const target = this.find(pid)
+    if (this.isBooted()) return true
     return directoryControls(
       this.options.transport.directory,
       () => {
@@ -860,9 +882,18 @@ export class WorkerProcessClient {
   }
   private tryDirectKill(pid: number, signal: number): number | undefined {
     const sig = checkedKillSignal(signal)
+    const booted = this.isBooted()
+    if (pid === -1) {
+      this.checkAlive()
+      if (!booted || !this.options.processOwner) {
+        throw new ProcessError(ENOSYS, "broadcast kill is unsupported")
+      }
+      return sig
+    }
     if (!this.canSignal(this.pid, pid))
       throw new ProcessError(ProcessErrno.PERM, "process is outside the caller's ancestry")
     if (sig === 0) return undefined
+    if (booted && this.options.processOwner) return sig
     const target = this.find(pid)
     // Shared secondaries have the same PID and row as main but a different park lane.
     // The owner wakes main and announces the committed delivery to the page.

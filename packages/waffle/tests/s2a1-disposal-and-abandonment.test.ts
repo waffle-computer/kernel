@@ -38,7 +38,7 @@ import {
   spawnableFilesystem,
 } from "./owner-page-helpers.js"
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
-import { PROCESS_WORDS } from "../proc/directory/admission.js"
+import { HEADER_BYTES, PROCESS_WORDS } from "../proc/directory/admission.js"
 
 /** The owner Worker's lock client id, distinct from the page's. */
 const OWNER_LOCK_CLIENT = "owner-worker"
@@ -52,7 +52,7 @@ async function flushMicrotasks(turns = 12): Promise<void> {
 }
 
 function rowWords(directory: SharedArrayBuffer, slot: number): BigInt64Array {
-  return new BigInt64Array(directory, 32 + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
+  return new BigInt64Array(directory, HEADER_BYTES + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
 }
 
 function admissionActive(directory: SharedArrayBuffer): bigint {

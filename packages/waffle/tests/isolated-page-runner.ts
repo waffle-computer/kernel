@@ -34,7 +34,14 @@ export interface IsolatedPageLifecycle {
   scratch: string
   readonly remaining: { browsers: number; contexts: number; directories: number }
   directory(root: string, prefix: string): Promise<string>
+  removeDirectory?(path: string): Promise<void>
   launch(name: Engine, env?: Readonly<Record<string, string>>): Promise<Browser>
+  persistent?(
+    name: Engine,
+    profile: string,
+    args?: readonly string[],
+    env?: Readonly<Record<string, string>>,
+  ): Promise<BrowserContext>
   newContext(browser: Browser): Promise<BrowserContext>
   closeContext(context: BrowserContext): Promise<void>
   closeBrowser(browser: Browser): Promise<void>
@@ -70,6 +77,8 @@ export interface IsolatedPageRun {
     headers: Record<string, string>,
   ) => Response | undefined | Promise<Response | undefined>
   readonly names: readonly string[]
+  /** Engines that require a persistent profile directory (e.g. WebKit OPFS access). */
+  readonly persistentEngines?: readonly Engine[]
   /** Opt-in parallel engine execution for audited stateless-route runners only. */
   readonly parallelEngines?: boolean
   /** Optional caller abort signal (in addition to SIGINT/SIGTERM/SIGHUP). */
@@ -302,8 +311,30 @@ async function openTrackedPage(
   url: string,
   scratch: string,
   lifecycle: IsolatedPageLifecycle,
+  persistent: boolean,
   onFailure?: (error: unknown) => void,
-): Promise<{ browser: Browser; context: BrowserContext; page: Page }> {
+): Promise<{
+  browser?: Browser
+  context: BrowserContext
+  page: Page
+  profile?: string
+}> {
+  if (persistent && lifecycle.persistent) {
+    const profile = await lifecycle.directory(scratch, `${name}-profile-`)
+    let context: BrowserContext | undefined
+    try {
+      context = await lifecycle.persistent(name, profile, undefined, { TMPDIR: scratch })
+      const page = await context.newPage()
+      page.on("pageerror", (error) => console.error(`${label} page: ${error.message}`))
+      await navigateTestPage(page, url)
+      return { context, page, profile }
+    } catch (error) {
+      onFailure?.(error)
+      if (context) await lifecycle.closeContext(context).catch(() => {})
+      await lifecycle.removeDirectory?.(profile).catch(() => {})
+      throw error
+    }
+  }
   const browser = await lifecycle.launch(name, { TMPDIR: scratch })
   let context: BrowserContext | undefined
   try {
@@ -323,7 +354,8 @@ async function openTrackedPage(
 async function closeTrackedPage(
   lifecycle: IsolatedPageLifecycle,
   context: BrowserContext,
-  browser: Browser,
+  browser: Browser | undefined,
+  profile: string | undefined,
 ): Promise<unknown> {
   let closeError: unknown
   try {
@@ -331,10 +363,19 @@ async function closeTrackedPage(
   } catch (error) {
     closeError = error
   }
-  try {
-    await lifecycle.closeBrowser(browser)
-  } catch (error) {
-    closeError ??= error
+  if (browser) {
+    try {
+      await lifecycle.closeBrowser(browser)
+    } catch (error) {
+      closeError ??= error
+    }
+  }
+  if (profile && lifecycle.removeDirectory) {
+    try {
+      await lifecycle.removeDirectory(profile)
+    } catch (error) {
+      closeError ??= error
+    }
   }
   return closeError
 }
@@ -348,12 +389,14 @@ async function inPage(
   signal: AbortSignal,
   onFailure?: (error: unknown) => void,
 ): Promise<void> {
-  const { browser, context, page } = await openTrackedPage(
+  const persistent = run.persistentEngines?.includes(name) ?? false
+  const { browser, context, page, profile } = await openTrackedPage(
     run.label,
     name,
     url,
     scratch,
     lifecycle,
+    persistent,
     onFailure,
   )
   const pageContext: IsolatedPageContext = {
@@ -362,7 +405,15 @@ async function inPage(
     signal,
     inFreshBrowser: async <T>(callback: (fresh: Page) => Promise<T>): Promise<T> => {
       signal.throwIfAborted()
-      const nested = await openTrackedPage(run.label, name, url, scratch, lifecycle, onFailure)
+      const nested = await openTrackedPage(
+        run.label,
+        name,
+        url,
+        scratch,
+        lifecycle,
+        persistent,
+        onFailure,
+      )
       let result: T | undefined
       let nestedError: unknown
       let hasNestedError = false
@@ -373,7 +424,12 @@ async function inPage(
         nestedError = error
         onFailure?.(error)
       }
-      const nestedCloseError = await closeTrackedPage(lifecycle, nested.context, nested.browser)
+      const nestedCloseError = await closeTrackedPage(
+        lifecycle,
+        nested.context,
+        nested.browser,
+        nested.profile,
+      )
       if (hasNestedError) throw nestedError
       if (nestedCloseError !== undefined) throw nestedCloseError
       return result as T
@@ -389,7 +445,7 @@ async function inPage(
     evalError = error
     onFailure?.(error)
   }
-  const closeError = await closeTrackedPage(lifecycle, context, browser)
+  const closeError = await closeTrackedPage(lifecycle, context, browser, profile)
   if (hasEvalError) throw evalError
   if (closeError !== undefined) throw closeError
   signal.throwIfAborted()

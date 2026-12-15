@@ -27,17 +27,17 @@ import { initializeSpawnSignals } from "../proc/signals.js"
 import { startFailure } from "../proc/start-failure.js"
 import { ProcessErrno, ProcessError, type ProcessExit } from "../proc/types.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
-import { PROCESS_WORDS } from "../proc/directory/admission.js"
+import { HEADER_BYTES, PROCESS_WORDS } from "../proc/directory/admission.js"
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url))
 const procDir = fileURLToPath(new URL("../proc", import.meta.url))
 
 function processRow(directory: SharedArrayBuffer, slot: number): BigInt64Array {
-  return new BigInt64Array(directory, 32 + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
+  return new BigInt64Array(directory, HEADER_BYTES + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
 }
 
 function jobRow(directory: SharedArrayBuffer, capacity: number, slot: number): BigInt64Array {
-  return new BigInt64Array(directory, 32 + (capacity * PROCESS_WORDS + slot * 10) * 8, 10)
+  return new BigInt64Array(directory, HEADER_BYTES + (capacity * PROCESS_WORDS + slot * 10) * 8, 10)
 }
 
 function exitAndConfirm(handle: DirectoryHandle, outcome: ProcessExit): void {
@@ -208,7 +208,7 @@ test("Gate 5: racing 2 -> 1 -> 3 freeze between collector slotToken and slotWord
     returnDirectoryProcess(p);
     confirmDirectoryProcess(p);
 
-    const cRaw = new BigInt64Array(root.directory, 32 + c.slot * words * 8, words);
+    const cRaw = new BigInt64Array(root.directory, ${HEADER_BYTES} + c.slot * words * 8, words);
     targetBuf = root.directory;
     targetOffset = cRaw.byteOffset;
     targetPid = c.pid;
@@ -499,7 +499,7 @@ test("Gate 5: phase-2 staging caller-fatal job whose caller was already reaped i
     const cJob = ids.job();
     // Job slots 0 (root) and 1 (p) are used, so new cJob allocates slot 2.
     targetBuf = root.directory;
-    targetJobOffset = 32 + (capacity * words + 2 * 10) * 8;
+    targetJobOffset = ${HEADER_BYTES} + (capacity * words + 2 * 10) * 8;
     jobId = cJob;
     reapParent = () => {
       claimOutcome(directoryState(p).signals.outcome, { kind: "exited", code: 0 });
@@ -636,9 +636,9 @@ for (const callerCase of [
       const cPid = ids.pid();
       const cJob = ids.job();
       targetBuf = root.directory;
-      jobOffset = 32 + (capacity * words + 2 * 10) * 8;
-      childOffset = 32 + 2 * words * 8;
-      parentOffset = 32 + p.slot * words * 8;
+      jobOffset = ${HEADER_BYTES} + (capacity * words + 2 * 10) * 8;
+      childOffset = ${HEADER_BYTES} + 2 * words * 8;
+      parentOffset = ${HEADER_BYTES} + p.slot * words * 8;
       jobId = cJob;
       childPid = cPid;
       parentPid = p.pid;

@@ -1,4 +1,5 @@
 import type { ContextKey } from "../../vfs/types.js"
+import { ENOSYS } from "../../core/control/errno.js"
 import { commitMemoryImage } from "../directory/memory-pages.js"
 import { commandTransferFailed } from "../command-transfer.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
@@ -12,6 +13,7 @@ import {
   findDirectoryJob,
   findDirectoryProcess,
   isCollectedProcess,
+  isSyntheticRootRow,
   settleDirectoryJobLifetimes,
   wakeDirectory,
   type DirectoryHandle,
@@ -32,7 +34,9 @@ import {
   requestSignal,
   resetImageSignalsWithStop,
   SIGNAL_PENDING,
+  SIGNAL_SEALED,
   SignalClaim,
+  SignalDisposition,
   signalMask,
   snapshotForkSignals,
   terminateSignal,
@@ -44,6 +48,7 @@ import {
 } from "../signals.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
+import { bootReaperPid, isBootAdmissionOpen, isBootedRoot, isProtectedInit } from "../boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import {
   addLogicalMember,
@@ -277,6 +282,27 @@ export interface LogicalGroupTarget {
   readonly members: readonly DirectoryProcess[]
 }
 
+const DISPOSITION_MASK = 3
+
+function isInitSignalIgnored(
+  root: OwnerRoot,
+  target: DirectoryProcess,
+  signal: number,
+  force: boolean,
+): boolean {
+  if (force || !isProtectedInit(root, target.processIdentity.pid)) return false
+  if (signal === Signal.SIGKILL || signal === Signal.SIGSTOP) return true
+  if (signal === Signal.SIGCHLD) return false
+  try {
+    const cell = controlLoad(target.signals.signalState, signal)
+    if ((cell & SIGNAL_SEALED) !== 0) return false
+    return (cell & DISPOSITION_MASK) === SignalDisposition.DEFAULT
+  } catch (error) {
+    if (isCollectedProcess(error)) return false
+    throw error
+  }
+}
+
 function deliverOne(
   root: OwnerRoot,
   target: DirectoryProcess,
@@ -284,7 +310,11 @@ function deliverOne(
   collective: boolean,
   localSignal: boolean,
   senderLogicalPid = 0,
+  force = false,
 ): SignalRequestResult | undefined {
+  if (isInitSignalIgnored(root, target, signal, force)) {
+    return { action: SignalAction.IGNORE, outcome: null }
+  }
   if (signal === Signal.SIGCHLD) {
     return publishSigchld(root, target, {
       pid: senderLogicalPid,
@@ -368,6 +398,7 @@ function deliverJobControlTargets(
   targets: readonly DirectoryProcess[],
   signal: number,
   preSwept: readonly number[],
+  force = false,
 ): GuestSignalOutcome & { readonly delivered: boolean } {
   const seen = new Set<number>()
   const pidSet = new Set<number>()
@@ -377,7 +408,13 @@ function deliverJobControlTargets(
     if (seen.has(logicalPid)) continue
     seen.add(logicalPid)
     const members = directoryLogicalMembers(root.directory, logicalPid)
-    const result = deliverLogicalJobControlSignal(root, logicalPid, members, signal)
+    const result = deliverLogicalJobControlSignal(
+      root,
+      logicalPid,
+      members,
+      signal,
+      force ? { force: true } : undefined,
+    )
     if (result.delivered) delivered = true
     for (const pid of result.pids) pidSet.add(pid)
   }
@@ -392,6 +429,7 @@ function deliverOwnerTargets(
   collective: boolean,
   preSwept: readonly number[],
   senderLogicalPid = 0,
+  force = false,
 ): GuestSignalOutcome & { readonly delivered: boolean } {
   // A directed catchable signal has no recipient on a member. Collective job control
   // still stops and resumes every execution row, even after the leader exits.
@@ -401,18 +439,26 @@ function deliverOwnerTargets(
     leadersOnly && selected.some((row) => row.processKind === "thread")
       ? selected.filter((row) => row.processKind === "process")
       : selected
-  if (jobControl) return deliverJobControlTargets(root, targets, signal, preSwept)
+  if (jobControl) return deliverJobControlTargets(root, targets, signal, preSwept, force)
   const pids: number[] = []
   const localTargets = new Set<number>()
   let delivered = false
   for (const target of targets) {
-    pids.push(target.pid)
     const localSignal =
       !collective &&
       target.processKind === "thread" &&
       hasLiveDirectoryLeader(root.directory, target.processIdentity.pid, target.pid)
     if (localSignal) localTargets.add(target.pid)
-    const result = deliverOne(root, target, signal, collective, localSignal, senderLogicalPid)
+    const result = deliverOne(
+      root,
+      target,
+      signal,
+      collective,
+      localSignal,
+      senderLogicalPid,
+      force,
+    )
+    if (!isInitSignalIgnored(root, target, signal, force)) pids.push(target.pid)
     if (result && result.action !== SignalAction.SETTLED) delivered = true
   }
   const postSwept = sweepRoot(root)
@@ -439,10 +485,12 @@ function deliverLogicalTarget(
   pids: number[],
   fatalSet: Set<number>,
   senderLogicalPid = 0,
+  force = false,
 ): boolean {
   const leader = target.primary
   if (leader.processKind === "thread") return false
-  const result = deliverOne(root, leader, signal, true, false, senderLogicalPid)
+  if (isInitSignalIgnored(root, leader, signal, force)) return true
+  const result = deliverOne(root, leader, signal, true, false, senderLogicalPid, force)
   pids.push(leader.pid)
   if (!result || result.action === SignalAction.SETTLED) return false
   if (result.action === SignalAction.DEFAULT && result.outcome?.kind === ProcessExitKind.SIGNALED) {
@@ -456,6 +504,7 @@ function deliverLogicalTarget(
 export interface GroupSignalDeliveryOptions {
   readonly callerLogicalPid?: number
   readonly isOrphaned?: boolean
+  readonly force?: boolean
 }
 
 export interface GroupSignalDeliveryOutcome extends GuestSignalOutcome {
@@ -504,10 +553,17 @@ export function deliverOwnerGroupTargets(
   preSwept: readonly number[],
   options?: GroupSignalDeliveryOptions,
 ): GroupSignalDeliveryOutcome {
+  const force = options?.force === true
   if (signal === Signal.SIGKILL) {
-    const allMembers = targets.flatMap((target) => target.members)
+    const killTargets = force
+      ? targets
+      : targets.filter((target) => !isProtectedInit(root, target.primary.processIdentity.pid))
+    const ignoredInit = killTargets.length < targets.length
+    const allMembers = killTargets.flatMap((target) => target.members)
+    const outcome = deliverOwnerTargets(root, allMembers, Signal.SIGKILL, true, preSwept, 0, force)
     return {
-      ...deliverOwnerTargets(root, allMembers, Signal.SIGKILL, true, preSwept),
+      ...outcome,
+      delivered: outcome.delivered || ignoredInit,
       callerStopped: false,
       callerHandled: false,
     }
@@ -520,7 +576,7 @@ export function deliverOwnerGroupTargets(
   let delivered = false
   const senderLogicalPid = options?.callerLogicalPid ?? 0
   for (const target of targets) {
-    if (deliverLogicalTarget(root, target, signal, pids, fatalSet, senderLogicalPid))
+    if (deliverLogicalTarget(root, target, signal, pids, fatalSet, senderLogicalPid, force))
       delivered = true
   }
   const postSwept = sweepRoot(root)
@@ -534,24 +590,80 @@ export function deliverOwnerGroupTargets(
   return { delivered, pids, fatalPids, signal, callerStopped: false, callerHandled: false }
 }
 
-/** Guest `kill(pid, sig)` serialized on the process owner. */
+function collectBroadcastTargets(root: OwnerRoot, callerLogicalPid: number): LogicalGroupTarget[] {
+  const reaperPid = bootReaperPid(root)
+  const byLogical = new Map<number, DirectoryProcess[]>()
+  for (const row of directoryProcesses(root.directory)) {
+    if (isSyntheticRootRow(root.directory, row)) continue
+    const logicalPid = row.processIdentity.pid
+    if (logicalPid === reaperPid || logicalPid === callerLogicalPid) continue
+    try {
+      if (readOutcome(row.signals.outcome) !== null) continue
+    } catch (error) {
+      if (isCollectedProcess(error)) continue
+      throw error
+    }
+    const members = byLogical.get(logicalPid)
+    if (members) members.push(row)
+    else byLogical.set(logicalPid, [row])
+  }
+  const targets: LogicalGroupTarget[] = []
+  for (const members of byLogical.values()) {
+    const primary = members.find((row) => row.processKind === "process") ?? members[0]!
+    targets.push({ primary, members })
+  }
+  return targets
+}
+
+function serveGuestKillBroadcast(
+  image: OwnerImage,
+  signal: number,
+  preSwept: readonly number[],
+): GuestSignalOutcome {
+  if (!isBootedRoot(image.root)) {
+    throw fail(ENOSYS, "broadcast kill(-1) requires a booted process tree")
+  }
+  const callerLogicalPid = directoryState(image.handle).processIdentity.pid
+  const targets = collectBroadcastTargets(image.root, callerLogicalPid)
+  if (targets.length === 0) throw fail(ProcessErrno.SRCH, "no eligible processes to signal")
+  if (signal === 0) {
+    return {
+      pids: preSwept,
+      fatalPids: preSwept,
+      signal: preSwept.length > 0 ? Signal.SIGKILL : 0,
+    }
+  }
+  return deliverOwnerGroupTargets(image.root, targets, signal, preSwept, { callerLogicalPid })
+}
+
+/** Guest `kill(pid, sig)` serialized on the process owner (including boot-mode `pid === -1`). */
 export function serveGuestKillPid(
   image: OwnerImage,
   pid: number,
   signal: number,
 ): GuestSignalOutcome {
   const preSwept = checkSignalCaller(image)
-  const sig = checkedSignalNumber(signal)
+  const sig = signal === 0 ? 0 : checkedSignalNumber(signal)
+  if (pid === -1) return serveGuestKillBroadcast(image, sig, preSwept)
   const target = findLiveTarget(image.handle, pid)
-  const allowed = directoryControls(
-    image.root.directory,
-    () => {
-      controlLoad(target.controlParent)
-      return target.pid
-    },
-    image.handle.pid,
-  )
-  if (!allowed) throw fail(ProcessErrno.PERM, "process is outside the caller's ancestry")
+  if (!isBootedRoot(image.root)) {
+    const allowed = directoryControls(
+      image.root.directory,
+      () => {
+        controlLoad(target.controlParent)
+        return target.pid
+      },
+      image.handle.pid,
+    )
+    if (!allowed) throw fail(ProcessErrno.PERM, "process is outside the caller's ancestry")
+  }
+  if (sig === 0) {
+    return {
+      pids: preSwept,
+      fatalPids: preSwept,
+      signal: preSwept.length > 0 ? Signal.SIGKILL : 0,
+    }
+  }
   const senderLogicalPid = directoryState(image.handle).processIdentity.pid
   return deliverOwnerTargets(image.root, [target], sig, false, preSwept, senderLogicalPid)
 }
@@ -672,6 +784,10 @@ export function serveExecCommit(
   guest: boolean,
 ): ExecCommitOutcome {
   const preSwept = sweepRoot(root)
+  if (!isBootAdmissionOpen(root)) {
+    if (preSwept.length) wakeDirectory(root.directory)
+    return { ok: false, fatal: 0, errno: ProcessErrno.AGAIN }
+  }
   let state: DirectoryProcess
   try {
     state = directoryState({ directory: root.directory, slot, pid })
@@ -690,12 +806,13 @@ export function serveExecCommit(
     return { ok: false, fatal: 0, errno: ProcessErrno.SRCH }
   }
   const logicalPid = state.processIdentity.pid
+  const protectedInit = isProtectedInit(root, logicalPid)
   root.timers?.clearPosixTimersOnExec(logicalPid, state)
   const { transport, primary } = transportWithPark(root, state)
   const { fatal, stop } = resetImageSignalsWithStop(
     state.signals.signalState,
     state.signals.interrupt,
-    transport,
+    protectedInit ? undefined : transport,
   )
   controlStore(state.sigchldFlags, 0, SigchldFlags.NONE)
   if ((controlLoad(state.signals.signalState, Signal.SIGCHLD) & SIGNAL_PENDING) === 0) {
@@ -707,7 +824,8 @@ export function serveExecCommit(
   // Bind the successor directly now that the filesystem has retired its predecessor.
   controlStore(state.context, 0, contextKey)
   if (state.signals.jobStopAck) controlStore(state.signals.jobStopAck, 0, 0)
-  const execFatal = fatal || (root.timers?.rebindRealTimerOnExec(logicalPid, state) ?? 0)
+  const rebindFatal = root.timers?.rebindRealTimerOnExec(logicalPid, state) ?? 0
+  const execFatal = protectedInit ? 0 : fatal || rebindFatal
   if (execFatal) {
     root.timers?.cancelProcessTimers(logicalPid)
     wakeRootParks(root, pid, primary)
@@ -722,7 +840,7 @@ export function serveExecCommit(
   // registerMain installs generation + 1 and decides its permit, including job-stop deferral.
   if (!guest && !installExecGeneration(state, generation + 1))
     return { ok: false, fatal: 0, errno: ProcessErrno.SRCH }
-  if (stop) {
+  if (stop && !protectedInit) {
     const sid = controlLoad(state.membership, 1)
     const pgid = controlLoad(state.membership, 0)
     if (stop === Signal.SIGSTOP || !isOrphanedProcessGroupLive(root.directory, sid, pgid)) {

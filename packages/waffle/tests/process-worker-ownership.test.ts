@@ -24,6 +24,7 @@ import { isolatedProcess } from "./fixtures/isolated-process.js"
 type OutcomeCell = import("../proc/outcome.js").OutcomeCell
 import { createOwnerCommits } from "./owner-harness.js"
 import { SignalClaim } from "../proc/signals.js"
+import { HEADER_BYTES } from "../proc/directory/admission.js"
 import {
   createWiredSupervisor,
   isolatedRealm,
@@ -2442,7 +2443,7 @@ for (const joining of [false, true]) {
   test(`process initialization failure rolls back ${joining ? "joined membership" : "private job"} and its captured process reservation`, () => {
     const root = createWorkerProcessTransport({ capacity: 2 })
     const rootState = workerProcessState(root)
-    const processStride = (rootState.jobOutcome.byteOffset - 32 - 3 * 8) / 2
+    const processStride = (rootState.jobOutcome.byteOffset - HEADER_BYTES - 3 * 8) / 2
     const original = Atomics.store
     const failure = new Error("initialization interrupted")
     let interrupted = false
@@ -2451,7 +2452,7 @@ for (const joining of [false, true]) {
         !interrupted &&
         array instanceof BigInt64Array &&
         array.buffer === root.directory &&
-        array.byteOffset === 32 + processStride &&
+        array.byteOffset === HEADER_BYTES + processStride &&
         index === 1 &&
         value === packedControl(2, 1)
       ) {

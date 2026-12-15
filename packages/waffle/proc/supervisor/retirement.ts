@@ -3,6 +3,7 @@ import { controlLoad } from "../control.js"
 import {
   directoryHasProcessSibling,
   directoryLogicalMembers,
+  directoryReaperPid,
   directoryWake,
   idleDirectoryAdmission,
   isCollectedProcess,
@@ -599,16 +600,29 @@ export class ProcessRetirement {
       if (listeners) for (const listener of Array.from(listeners)) this.host.safely(listener)
     }
     if (startStop) this.stopHandle(record)
-    // A dead parent cannot collect children. Retain only running descendants and compress
-    // their control ancestry; late orphan completion collects after its own safety fence.
+    const reaperPid =
+      record.observation.kind === NodeKinds.DIRECTORY
+        ? directoryReaperPid(record.observation.directory)
+        : 0
+    // A dead parent in library mode cannot collect children. Retain only running descendants and
+    // compress their control ancestry; in a booted tree orphans are reparented to PID 1 instead.
     for (const child of Array.from(this.table.values())) {
-      if (child.parentPid === pid && child.result) this.table.remove(child.pid)
-      else if (child.controlParent === pid) child.controlParent = record.controlParent ?? 0
+      if (child.parentPid === pid) {
+        if (reaperPid !== 0) {
+          child.parentPid = reaperPid
+        } else if (child.result) {
+          this.table.remove(child.pid)
+        }
+      }
+      if (child.controlParent === pid) {
+        child.controlParent = record.controlParent ?? 0
+      }
     }
     for (const group of Array.from(this.table.values(), (member) => this.table.job(member.job))) {
       if (group?.controlParent === pid) group.controlParent = record.controlParent ?? 0
     }
     if (
+      reaperPid === 0 &&
       record.parentPid !== 0 &&
       (!this.table.get(record.parentPid) || this.table.get(record.parentPid)?.result)
     )
@@ -644,7 +658,12 @@ export class ProcessRetirement {
       const listeners = this.jobListeners.get(record.job)
       if (listeners) for (const listener of Array.from(listeners)) this.host.safely(listener)
     }
+    const reaperPid =
+      record.observation.kind === NodeKinds.DIRECTORY
+        ? directoryReaperPid(record.observation.directory)
+        : 0
     if (
+      reaperPid === 0 &&
       !autoReaped &&
       record.parentPid !== 0 &&
       (!this.table.get(record.parentPid) || this.table.get(record.parentPid)?.result)

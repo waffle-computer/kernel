@@ -1,4 +1,5 @@
 import type { FileHandle } from "../../core/filesystem.js"
+import { directoryReaperPid } from "../../proc/directory.js"
 import { readOutcome } from "../../proc/outcome.js"
 import type { ProcessContext } from "../../proc/types.js"
 import type { WorkerProcessBroker } from "../../proc/worker-broker.js"
@@ -68,7 +69,10 @@ export function admittedNetworkPath(
   const transport = processes.get(context.pid)
   if (!transport) throw new Error("process has no admitted worker transport")
   const state = workerProcessState(transport)
-  if (state.parentPid !== context.parentPid || state.job !== context.job)
+  const reaperPid = directoryReaperPid(transport.directory)
+  const parentMatches =
+    state.parentPid === context.parentPid || (reaperPid !== 0 && state.parentPid === reaperPid)
+  if (!parentMatches || state.job !== context.job)
     throw new Error("process context does not match its admitted transport")
   if (readOutcome(context.outcome)) throw new Error("process has already exited")
   const filesystem = filesystemIdentity(transport)

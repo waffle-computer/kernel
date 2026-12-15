@@ -1369,6 +1369,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           pid: runtimeProcess.pid,
           secondaryTask,
           processIdentity: runtimeProcess.processIdentity,
+          ...(runtimeProcess.isBooted()
+            ? { readParentPid: () => runtimeProcess!.parentProcessId() }
+            : {}),
           service: runtimeProcess,
           signals: runtimeProcess.signals,
           signalView,

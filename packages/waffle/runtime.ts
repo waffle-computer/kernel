@@ -21,7 +21,14 @@ import type { CommandResult, RunningCommand, SpawnCommandOptions } from "./proc/
 import { preview1Workers, programLauncher } from "./programs/preview1.js"
 import { ExecutableBindingStore } from "./proc/bindings.js"
 
-export type { OpenTerminalOptions, RuntimeTerminal } from "./core/terminal-handle.js"
+export type {
+  BootedTerminal,
+  BootedTerminalReady,
+  OpenTerminalOptions,
+  RuntimeTerminal,
+} from "./core/terminal-handle.js"
+export { BootOutcomeKind, PowerAction } from "./core/control/boot-types.js"
+export type { BootOptions, BootOutcome, BootedSystem } from "./runtime/boot-system.js"
 export type { WorkerSource } from "./browser/worker/source.js"
 export type { CommandResult, RunningCommand, SpawnCommandOptions } from "./proc/start-command.js"
 import { installSharedControlAllocator } from "./memory/control.js"
@@ -242,6 +249,11 @@ export interface Runtime {
   /** Shared before process activation so synchronous worker stubs can reserve identities. */
   readonly identities: ProcessIdentityAllocator
   readonly disposed: boolean
+  /** Boot a real PID 1 init process with `/dev/console` and guest-owned PTYs. */
+  boot(
+    executable: string,
+    options?: import("./runtime/boot-system.js").BootOptions,
+  ): Promise<import("./runtime/boot-system.js").BootedSystem>
   /** Open a host-held PTY master for interactive command sessions. */
   openTerminal(options?: OpenTerminalOptions): RuntimeTerminal
   spawn(executable: string, args?: readonly string[], options?: SpawnCommandOptions): RunningCommand
@@ -498,6 +510,11 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
   }
   let commandOwner: CommandOwner | undefined
   let hostService: HostProcessService | undefined
+  let booted = false
+  let libraryActive = false
+  const assertNotBooted = () => {
+    if (booted) throw new Error("Cannot use library command APIs on a booted runtime")
+  }
   const assertLive = () => {
     if (disposed) throw new Error("Runtime is disposed")
   }
@@ -749,8 +766,24 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     get disposed() {
       return disposed
     },
+    boot(executable, bootOptions) {
+      if (disposed) return Promise.reject(new Error("Runtime is disposed"))
+      if (booted) return Promise.reject(new Error("Runtime is already booted"))
+      if (libraryActive) {
+        return Promise.reject(new Error("Cannot boot a runtime that already ran library commands"))
+      }
+      booted = true
+      return import("./runtime/boot-system.js")
+        .then(({ bootRuntimeSystem }) => bootRuntimeSystem(runtime, executable, bootOptions))
+        .catch((error) => {
+          booted = false
+          throw error
+        })
+    },
     openTerminal(options = {}) {
       assertLive()
+      assertNotBooted()
+      libraryActive = true
       if (options === null || typeof options !== "object")
         throw new TypeError("Terminal options must be an object")
       const cols = validateTerminalDimension(options.cols ?? 80, "cols")
@@ -768,6 +801,8 @@ function constructRuntime(options: RuntimeOptions, useWafflify: boolean): Runtim
     },
     spawn(executable, args, options) {
       assertLive()
+      assertNotBooted()
+      libraryActive = true
       programCollection.assertCoherent()
       const started = performance.now()
       const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })

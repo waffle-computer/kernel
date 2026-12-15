@@ -314,6 +314,7 @@ describe("owner request codec", () => {
       "CONTINUATION_RESERVE",
       "CONTINUATION_FINISH",
       "THREAD_ID_OF",
+      "REBOOT",
     ])
 
     const spawnBytes = encodeOwnerRequest(body())

@@ -67,7 +67,7 @@ import {
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
 import { kernelWorkerClass, type KernelWorkerFake } from "./fixtures/runtime-kernel-worker.js"
 import type { KernelWorkerRequest } from "../vfs/worker/protocol.js"
-import { PROCESS_WORDS } from "../proc/directory/admission.js"
+import { HEADER_BYTES, PROCESS_WORDS } from "../proc/directory/admission.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
 
 /** A command image's host spawn: the page publishes on the image's own lane. */
@@ -520,7 +520,7 @@ test("a launch payload that races the fault notice never launches its child", as
 const STAMP_WITNESS = 86 + START_DIAGNOSTIC_WORDS
 
 function processRow(directory: SharedArrayBuffer, slot: number): BigInt64Array {
-  return new BigInt64Array(directory, 32 + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
+  return new BigInt64Array(directory, HEADER_BYTES + slot * PROCESS_WORDS * 8, PROCESS_WORDS)
 }
 
 test("a launch post that throws before delivery settles the published child's witness after fault fencing", async () => {

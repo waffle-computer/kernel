@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process"
 import { runInNewContext } from "node:vm"
 import type { PluginBuilder } from "bun"
 import type * as Provider from "./fixtures/process-lookup.ts"
-import { PROCESS_KIND } from "../proc/directory/admission.js"
+import { HEADER_BYTES, PROCESS_KIND } from "../proc/directory/admission.js"
 
 type Provider = typeof Provider
 type Counts = Record<string, number>
@@ -299,7 +299,7 @@ for (const changed of ["target", "unrelated"] as const)
     const returned = f.api.observation.captureNativeReturn(selected)
     const raw = processRow(f, selected)
     // The scan's load of the target slot's identity word, by its byte address.
-    const scanned = 32 + f.child.slot * raw.byteLength
+    const scanned = HEADER_BYTES + f.child.slot * raw.byteLength
     let raced = false
     f.hook((view, index) => {
       if (view.buffer !== f.root.directory || view.byteOffset + index * 8 !== scanned) return

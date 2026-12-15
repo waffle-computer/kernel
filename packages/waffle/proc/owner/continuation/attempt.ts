@@ -44,6 +44,7 @@ import {
   type PreparedSpawn,
   type PreparedStage,
 } from "../spawn.js"
+import { isBootAdmissionOpen } from "../../boot-state.js"
 import { forkCallerInterrupted, captureForkSignalSnapshot } from "../signals.js"
 import { isLogicalProcessStopped } from "../stop.js"
 import { ThreadImagePhase, type ThreadImage } from "../threads.js"
@@ -133,7 +134,7 @@ const Phase = {
 type Phase = (typeof Phase)[keyof typeof Phase]
 
 function liveParent(parent: OwnerImage): boolean {
-  if (parent.retired) return false
+  if (parent.retired || !isBootAdmissionOpen(parent.root)) return false
   try {
     const row = directoryState(parent.handle)
     return epochAdmits(row.signals.arbiter, row.imageAdmission, parent.generation)

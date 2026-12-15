@@ -3,6 +3,11 @@ export interface OpenTerminalOptions {
   readonly rows?: number
 }
 
+export interface BootedTerminalReady {
+  readonly slavePath: string
+  readonly generation: number
+}
+
 export interface RuntimeTerminal {
   /** Write host input bytes into the PTY master. Returns bytes accepted (0 when ingress is full). */
   write(bytes: Uint8Array): number
@@ -16,6 +21,13 @@ export interface RuntimeTerminal {
   close(): void
 }
 
+export interface BootedTerminal extends RuntimeTerminal {
+  /** Resolves once the PTY slot and generation are allocated in the shared `TtyTable`. */
+  readonly ready: Promise<BootedTerminalReady>
+  /** Stop accepting new slave writes, flush already-buffered output, then close the master and end `output` cleanly. */
+  closeAndDrain(): Promise<void>
+}
+
 export interface RuntimeTerminalBackend {
   write(bytes: Uint8Array): number
   writable(): Promise<void>
@@ -24,6 +36,8 @@ export interface RuntimeTerminalBackend {
   resize(cols: number, rows: number): void
   close(): void
   acquireLease(): Promise<unknown>
+  readonly ready?: Promise<BootedTerminalReady>
+  closeAndDrain?(): Promise<void>
 }
 
 export interface RuntimeTerminalHandle {
@@ -59,6 +73,7 @@ export interface RuntimeTerminalShellInit {
     cols: number,
     rows: number,
     isClosed: () => boolean,
+    isOutputLocked?: () => boolean,
   ) => Promise<RuntimeTerminalBackend>
 }
 
@@ -67,11 +82,30 @@ export interface RuntimeTerminalShellInit {
  * eagerly pulling process/broker modules into the initial browser bundle.
  */
 export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): RuntimeTerminal {
+  return buildTerminalShell(init, false)
+}
+
+/**
+ * Synchronous booted terminal shell (`boot.console` and `boot.openTerminal()`) exposing
+ * `ready` and finite `closeAndDrain()`.
+ */
+export function createBootedTerminalShell(init: RuntimeTerminalShellInit): BootedTerminal {
+  return buildTerminalShell(init, true)
+}
+
+function buildTerminalShell(init: RuntimeTerminalShellInit, booted: false): RuntimeTerminal
+function buildTerminalShell(init: RuntimeTerminalShellInit, booted: true): BootedTerminal
+function buildTerminalShell(
+  init: RuntimeTerminalShellInit,
+  booted: boolean,
+): RuntimeTerminal | BootedTerminal {
   let cols = init.cols
   let rows = init.rows
   let closed = false
+  let draining = false
   let outputCancelled = false
   let backend: RuntimeTerminalBackend | undefined
+  let drainPromise: Promise<void> | undefined
   let preOpenBytes = 0
   const preOpenChunks: Uint8Array[] = []
   const closeWaiters = new Set<() => void>()
@@ -118,7 +152,12 @@ export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): Runt
     const startedCols = cols
     const startedRows = rows
     return init
-      .loadBackend(startedCols, startedRows, () => closed)
+      .loadBackend(
+        startedCols,
+        startedRows,
+        () => closed,
+        () => output.locked,
+      )
       .then((loaded) => {
         backend = loaded
         if (closed || init.runtime.disposed) {
@@ -138,7 +177,7 @@ export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): Runt
 
   const assertOpen = (): void => {
     if (init.runtime.disposed) throw new Error("Runtime is disposed")
-    if (closed) throw new Error("Terminal is closed")
+    if (closed || draining) throw new Error("Terminal is closed")
   }
 
   const output = new ReadableStream<Uint8Array>(
@@ -203,7 +242,7 @@ export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): Runt
     resize(nextCols: number, nextRows: number): void {
       const checkedCols = validateTerminalDimension(nextCols, "cols")
       const checkedRows = validateTerminalDimension(nextRows, "rows")
-      if (closed || init.runtime.disposed) return
+      if (closed || draining || init.runtime.disposed) return
       cols = checkedCols
       rows = checkedRows
       backend?.resize(cols, rows)
@@ -211,6 +250,7 @@ export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): Runt
     close(): void {
       if (closed) return
       closed = true
+      draining = true
       preOpenChunks.length = 0
       preOpenBytes = 0
       init.disposeSignal?.removeEventListener("abort", onDispose)
@@ -220,9 +260,52 @@ export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): Runt
     },
   }
 
-  handles.set(terminal, {
+  const readyPromise = booted
+    ? backendPromise.then((loaded) => {
+        if (!loaded.ready) throw new Error("Terminal backend does not report readiness")
+        return loaded.ready
+      })
+    : undefined
+  void readyPromise?.catch(() => {})
+
+  const closeAndDrain = (): Promise<void> => {
+    if (drainPromise) return drainPromise
+    draining = true
+    preOpenChunks.length = 0
+    preOpenBytes = 0
+    drainPromise = (async () => {
+      let loaded = backend
+      if (!loaded) {
+        try {
+          loaded = await backendPromise
+        } catch {
+          terminal.close()
+          return
+        }
+      }
+      if (closed || init.runtime.disposed) {
+        terminal.close()
+        return
+      }
+      if (loaded.closeAndDrain) {
+        await loaded.closeAndDrain()
+      }
+      terminal.close()
+    })()
+    return drainPromise
+  }
+
+  const surface: RuntimeTerminal | BootedTerminal = booted
+    ? {
+        ...terminal,
+        ready: readyPromise!,
+        closeAndDrain,
+      }
+    : terminal
+
+  handles.set(surface, {
     runtime: init.runtime,
-    isClosed: () => closed || init.runtime.disposed,
+    isClosed: () => closed || draining || init.runtime.disposed,
     async acquireLease() {
       assertOpen()
       const loaded = await waitBackend(false)
@@ -231,5 +314,5 @@ export function createRuntimeTerminalShell(init: RuntimeTerminalShellInit): Runt
     },
   })
 
-  return Object.freeze(terminal)
+  return Object.freeze(surface)
 }

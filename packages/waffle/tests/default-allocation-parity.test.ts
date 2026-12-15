@@ -5,6 +5,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.ts"
+import { HEADER_BYTES } from "../proc/directory/admission.ts"
+import { TTY_TABLE_BYTES } from "../proc/tty/table.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
 import {
   ALLOCATION_REFERENCE_COMMIT as reference,
@@ -58,7 +60,7 @@ function withExecutionObservation(expected: string[]) {
   const oldDirectory = '"initial":720928,"maximum":720928,"growable":false'
   expect(expected.filter((event) => event.includes(oldDirectory))).toHaveLength(2)
   // Each slot owns native return, its diagnostic, logical P/Q/kind, image admission, pgid/sid/execCommitted, STAMP_WITNESS, jobStop, jobStopAck, sigchldFlags, sigchldInfo, the arbiter, run state, filesystem context, memory size, controlling terminal, CPU counters and four secondary task ids.
-  const directoryBytes = 32 + 1024 * (113 + START_DIAGNOSTIC_WORDS) * 8
+  const directoryBytes = HEADER_BYTES + 1024 * (113 + START_DIAGNOSTIC_WORDS) * 8
   const events = expected.map((event) =>
     event.replace(
       oldDirectory,
@@ -226,10 +228,10 @@ function give(events: string[], purposes: readonly string[], descriptor: Descrip
   for (const purpose of purposes)
     for (const outcome of outcomes) events.push(allocation(purpose, descriptor, outcome))
 }
-/** Each adopted runtime root allocates the 4 KiB TTY readiness table and 64 group words together. */
+/** Each adopted runtime root allocates the TTY readiness table, 64 group words, and 8-byte console identity. */
 function withRootTtyTables(expected: string[]) {
   const events = expected.slice()
-  give(events, ["connection"], fixed(4096 + 64 * 8))
+  give(events, ["connection"], fixed(TTY_TABLE_BYTES))
   events.sort()
   return events
 }

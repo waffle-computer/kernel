@@ -1,5 +1,5 @@
 import { allocateSharedControl } from "../memory/control.js"
-import type { RuntimeTerminalBackend } from "../core/terminal-handle.js"
+import type { BootedTerminalReady, RuntimeTerminalBackend } from "../core/terminal-handle.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
 import { TtyTableView, TTY_MASTER_INGRESS_CAP } from "../proc/tty/table.js"
@@ -35,12 +35,29 @@ interface OpenedHostTty {
   readonly notify: Int32Array
 }
 
+export interface HostTerminalBackendOptions {
+  readonly sharedRoot?: {
+    readonly broker: BrowserProcessBroker
+    readonly root: WorkerProcessTransport
+    readonly owner: { readonly uid: number; readonly gid: number }
+    readonly console?: boolean
+  }
+  readonly isOutputLocked?: () => boolean
+}
+
 class HostTerminalBackend implements RuntimeTerminalBackend {
   private readonly disposeSignal: AbortSignal
+  private readonly ownsRoot: boolean
+  private readonly sharedRoot?: HostTerminalBackendOptions["sharedRoot"]
+  private readonly isOutputLocked?: () => boolean
   private opened?: OpenedHostTty
   private openError?: unknown
   private readonly openPromise: Promise<OpenedHostTty>
+  readonly ready: Promise<BootedTerminalReady>
   private closed = false
+  private draining = false
+  private drainPromise?: Promise<void>
+  private readonly drainDone = Promise.withResolvers<void>()
   private retiring = false
   private activeLeases = 0
   private inFlightWriteBytes = 0
@@ -60,7 +77,11 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     initialCols: number,
     initialRows: number,
     private readonly isShellClosed: () => boolean,
+    options?: HostTerminalBackendOptions,
   ) {
+    this.ownsRoot = options?.sharedRoot === undefined
+    this.sharedRoot = options?.sharedRoot
+    this.isOutputLocked = options?.isOutputLocked
     this.pendingCols = initialCols
     this.pendingRows = initialRows
     this.disposeSignal = commandDisposalSignal(runtime)
@@ -73,9 +94,28 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
       this.openError = error
       this.disposeSignal.removeEventListener("abort", this.onRuntimeDispose)
       this.wakeWritableWaiters()
+      this.drainDone.resolve()
       throw error
     })
     void this.openPromise.catch(() => {})
+    this.ready = this.openPromise.then((opened) => ({
+      slavePath: `/dev/pts/${opened.slot}`,
+      generation: opened.generation,
+    }))
+    void this.ready.catch(() => {})
+  }
+
+  /** Internal helper for `bootRuntimeSystem` to access the opened master endpointId. */
+  openedEndpoint(): Promise<{
+    readonly slot: number
+    readonly generation: number
+    readonly endpointId: number
+  }> {
+    return this.openPromise.then((opened) => ({
+      slot: opened.slot,
+      generation: opened.generation,
+      endpointId: opened.endpointId,
+    }))
   }
 
   private drainWaiters(waiters: Set<() => void>): void {
@@ -111,15 +151,21 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
 
   private readonly onRuntimeDispose = (): void => {
     this.closed = true
+    this.draining = true
     this.drainWaiters(this.closeWaiters)
     this.drainWaiters(this.cancelWaiters)
     this.activeReadCancel?.()
     this.activeReadCancel = undefined
     this.wakeWritableWaiters()
+    this.drainDone.resolve()
   }
 
   private isClosedOrDisposed(): boolean {
     return this.closed || this.isShellClosed() || this.runtime.disposed
+  }
+
+  private isWriteClosed(): boolean {
+    return this.draining || this.isClosedOrDisposed()
   }
 
   private wakeWritableWaiters(): void {
@@ -131,6 +177,7 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
 
   private async open(): Promise<OpenedHostTty> {
     if (this.isClosedOrDisposed()) throw new Error("Terminal is closed")
+    if (this.sharedRoot) return this.openSharedRoot(this.sharedRoot)
     const channel = commandOwners.get(this.runtime)
     if (!channel) throw new Error("Runtime has no command owner")
     const owner = await channel()
@@ -138,6 +185,50 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     await owner.broker.ready()
     if (this.isClosedOrDisposed()) throw new Error("Terminal is closed")
     return this.adoptAndOpen(owner)
+  }
+
+  private async openSharedRoot(
+    shared: NonNullable<HostTerminalBackendOptions["sharedRoot"]>,
+  ): Promise<OpenedHostTty> {
+    const { broker, root, owner, console: isConsole } = shared
+    const openCols = this.pendingCols
+    const openRows = this.pendingRows
+    this.pendingResize = false
+    const desc = await broker.hostTtyOpen(root.pid, openCols, openRows, {
+      owner,
+      ...(isConsole ? { console: true } : {}),
+    })
+    const data = root.data as { readonly ttyTable?: { readonly buffer: SharedArrayBuffer } }
+    const ttyTable = data?.ttyTable?.buffer
+    if (!ttyTable) {
+      if (!this.runtime.disposed) broker.hostTtyClose(root.pid, desc.endpointId)
+      throw new Error("Terminal root is missing TTY table")
+    }
+    const table = new TtyTableView(ttyTable)
+    const notify = table.notificationCell(desc.slot, "master")
+    const opened: OpenedHostTty = {
+      broker,
+      root,
+      slot: desc.slot,
+      generation: desc.generation,
+      endpointId: desc.endpointId,
+      table,
+      notify,
+    }
+    if (this.isClosedOrDisposed()) {
+      this.closed = true
+      this.opened = opened
+      if (!this.runtime.disposed) broker.hostTtyClose(root.pid, desc.endpointId)
+      throw new Error("Terminal is closed")
+    }
+    this.opened = opened
+    if (this.pendingResize) {
+      this.pendingResize = false
+      broker.hostTtyResize(root.pid, desc.endpointId, this.pendingCols, this.pendingRows)
+    }
+    this.flushPreOpenWrites(opened)
+    this.wakeWritableWaiters()
+    return opened
   }
 
   private async adoptAndOpen({ broker, identity }: CommandOwner): Promise<OpenedHostTty> {
@@ -246,7 +337,7 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
 
   write(bytes: Uint8Array): number {
     if (this.runtime.disposed) throw new Error("Runtime is disposed")
-    if (this.isClosedOrDisposed()) throw new Error("Terminal is closed")
+    if (this.isWriteClosed()) throw new Error("Terminal is closed")
     if (bytes.byteLength === 0) return 0
     const opened = this.opened
     if (!opened) {
@@ -267,14 +358,14 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
 
   async writable(): Promise<void> {
     if (this.runtime.disposed) throw new Error("Runtime is disposed")
-    if (this.isClosedOrDisposed()) throw new Error("Terminal is closed")
+    if (this.isWriteClosed()) throw new Error("Terminal is closed")
     if (!this.opened && !this.openError && this.preOpenBytes < TTY_MASTER_INGRESS_CAP) return
     const opened = await this.waitOpen(false)
     if (this.runtime.disposed) throw new Error("Runtime is disposed")
-    if (!opened || this.isClosedOrDisposed()) throw new Error("Terminal is closed")
+    if (!opened || this.isWriteClosed()) throw new Error("Terminal is closed")
     for (;;) {
       if (this.runtime.disposed) throw new Error("Runtime is disposed")
-      if (this.isClosedOrDisposed()) throw new Error("Terminal is closed")
+      if (this.isWriteClosed()) throw new Error("Terminal is closed")
       const observed = Atomics.load(opened.notify, 0)
       if (this.availableIngress(opened) > 0) return
       const wait = atomicsWaitAsync(opened.notify, 0, observed)
@@ -324,13 +415,15 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
       if (this.outputCancelled) return
       if (!reply || reply.eof || this.isClosedOrDisposed()) {
         controller.close()
+        if (this.draining) this.close()
         return
       }
       if (reply.bytes.byteLength > 0) controller.enqueue(reply.bytes)
     } catch (error) {
       if (this.outputCancelled) return
-      if (this.isClosedOrDisposed()) {
+      if (this.isClosedOrDisposed() || this.draining) {
         controller.close()
+        if (this.draining) this.close()
         return
       }
       throw error
@@ -345,10 +438,11 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     this.drainWaiters(this.cancelWaiters)
     this.activeReadCancel?.()
     this.activeReadCancel = undefined
+    if (this.draining) this.close()
   }
 
   resize(cols: number, rows: number): void {
-    if (this.isClosedOrDisposed()) return
+    if (this.isWriteClosed()) return
     this.pendingCols = cols
     this.pendingRows = rows
     if (!this.opened) {
@@ -358,15 +452,43 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     this.opened.broker.hostTtyResize(this.opened.root.pid, this.opened.endpointId, cols, rows)
   }
 
+  closeAndDrain(): Promise<void> {
+    if (this.drainPromise) return this.drainPromise
+    this.draining = true
+    this.preOpenChunks.length = 0
+    this.preOpenBytes = 0
+    this.wakeWritableWaiters()
+    this.drainPromise = (async () => {
+      const opened = await this.openPromise.catch(() => undefined)
+      if (!opened || this.closed || this.runtime.disposed) {
+        this.close()
+        return
+      }
+      if (this.outputCancelled || (this.isOutputLocked && !this.isOutputLocked())) {
+        this.close()
+        return
+      }
+      opened.broker.hostTtyCloseAndDrain(opened.root.pid, opened.endpointId)
+      await this.drainDone.promise
+      this.close()
+    })()
+    return this.drainPromise
+  }
+
   close(): void {
-    if (this.closed) return
+    if (this.closed) {
+      this.drainDone.resolve()
+      return
+    }
     this.closed = true
+    this.draining = true
     this.preOpenChunks.length = 0
     this.preOpenBytes = 0
     this.disposeSignal.removeEventListener("abort", this.onRuntimeDispose)
     this.drainWaiters(this.closeWaiters)
     this.drainWaiters(this.cancelWaiters)
     this.wakeWritableWaiters()
+    this.drainDone.resolve()
     if (!this.opened) return
     if (!this.runtime.disposed) {
       this.opened.broker.hostTtyClose(this.opened.root.pid, this.opened.endpointId)
@@ -398,6 +520,7 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
   }
 
   private maybeRetireRoot(): void {
+    if (!this.ownsRoot) return
     if (!this.closed || this.retiring || this.activeLeases > 0 || !this.opened) return
     if (this.runtime.disposed) return
     this.retiring = true
@@ -422,6 +545,7 @@ export function createHostTerminalBackend(
   cols: number,
   rows: number,
   isShellClosed: () => boolean,
-): RuntimeTerminalBackend {
-  return new HostTerminalBackend(runtime, cols, rows, isShellClosed)
+  options?: HostTerminalBackendOptions,
+): HostTerminalBackend {
+  return new HostTerminalBackend(runtime, cols, rows, isShellClosed, options)
 }

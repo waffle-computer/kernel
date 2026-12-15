@@ -1,5 +1,5 @@
 import { spawnError } from "../../start-failure.js"
-import { HOST_TTY_CALLER } from "../../tty/caller.js"
+import { HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY } from "../../tty/caller.js"
 import type { TtyParkContext } from "../../tty/controller.js"
 import { ProcessErrno } from "../../types.js"
 import { type OwnerControlType, OwnerPageType } from "../message-types.js"
@@ -87,7 +87,10 @@ export class OwnerHostTtyBridge {
       return
     }
     try {
-      const opened = root.ttys.openHostMaster(message.cols, message.rows)
+      const opened = root.ttys.openHostMaster(message.cols, message.rows, {
+        ...(message.owner ? { owner: message.owner } : {}),
+        ...(message.console ? { console: true } : {}),
+      })
       this.page.postMessage({
         type: OwnerPageType.HOST_TTY_OPENED,
         id: message.id,
@@ -186,6 +189,51 @@ export class OwnerHostTtyBridge {
       root.ttys.resizeHostMaster(message.endpointId, message.cols, message.rows)
     } catch {
       /* Ignore resize after host master close. */
+    }
+  }
+
+  closeAndDrain(
+    message: Extract<
+      OwnerControlMessage,
+      { type: typeof OwnerControlType.HOST_TTY_CLOSE_AND_DRAIN }
+    >,
+  ): void {
+    this.getRoot(message.root)?.ttys.beginHostCloseAndDrain(message.endpointId)
+  }
+
+  retainTransfer(
+    message: Extract<OwnerControlMessage, { type: typeof OwnerControlType.TTY_RETAIN_TRANSFER }>,
+    resolveHolder: (root: OwnerRoot, imageKey: number) => number | undefined,
+  ): void {
+    const root = this.getRoot(message.root)
+    const isHost = message.imageKey === HOST_TTY_IMAGE_KEY
+    const holder = root && !isHost ? resolveHolder(root, message.imageKey) : undefined
+    if (!root || (!isHost && holder === undefined)) {
+      this.page.postMessage({
+        type: OwnerPageType.TTY_TRANSFER_RETAINED,
+        id: message.id,
+        ok: false,
+        errno: ProcessErrno.SRCH,
+      })
+      return
+    }
+    try {
+      const transfer = isHost
+        ? root.ttys.retainHostSlaveTransfer(message.endpointId)
+        : root.ttys.retainTransfer(holder!, message.endpointId)
+      this.page.postMessage({
+        type: OwnerPageType.TTY_TRANSFER_RETAINED,
+        id: message.id,
+        ok: true,
+        transfer,
+      })
+    } catch (error) {
+      this.page.postMessage({
+        type: OwnerPageType.TTY_TRANSFER_RETAINED,
+        id: message.id,
+        ok: false,
+        errno: spawnError(error).errno,
+      })
     }
   }
 }

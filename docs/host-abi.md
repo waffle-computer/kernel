@@ -22,8 +22,8 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `inherited_fd`, `__waffle_fatal`
+- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -176,6 +176,38 @@ On an ineligible launch both imports return `-ENOSYS` without reserving a child 
 the two functions alone does not qualify a command. A module registered with `cooperative: true`
 has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
 with `ENOEXEC`. A command cannot mix these imports with the [Phase 1 interface](#fork-phase-1).
+
+## Booted PID 1 systems, `sync(2)` and `reboot(2)`
+
+`runtime.boot(executable, options)` boots a single real PID 1 init process as the adopted
+directory root (`BOOT_REAPER_PID = 1`, `getpid() === 1`, `getppid() === 0`). Boot mode is mutually
+exclusive with library `runtime.spawn()`/`runtime.run()`/`runtime.openTerminal()` on the same
+runtime instance.
+
+- **Orphan reparenting and live `parent_process_id()`:** In a booted directory, exiting parents
+  reparent surviving children (running or confirmed) to PID 1 instead of silently retiring them.
+  `runtime_proc.parent_process_id()` reads the live `PROCESS_PARENT` word from the caller's
+  directory row, and already-confirmed orphans follow PID 1's live `SIGCHLD` / `SA_NOCLDWAIT`
+  policy without exposing auto-reaped rows to `waitpid`.
+- **PID 1 signal protection and `kill(-1, sig)`:** In boot mode, unhandled default signals
+  (including `SIGKILL` and `SIGSTOP` from userspace) are ignored on logical PID 1 across direct
+  `kill`, group/job signals, self-`raise`, timers, mask/disposition changes, and `execve`, while
+  installed handlers deliver normally. `kill(-1, sig)` broadcasts to every live logical process
+  except the caller and PID 1 (returning `0` when at least one process matched or `-ESRCH` when
+  none); library mode preserves `-ENOSYS` for `kill(-1, sig)`.
+- **`/dev/console`, guest-owned boot PTYs, and `closeAndDrain()`:** The primary console PTY
+  (slot 0) is opened with guest principal `1000:1000` (`0620`), inherited by PID 1 on FDs `0`, `1`,
+  and `2` without acquiring a controlling terminal, and exposed at `/dev/console` pinned to its
+  initial `(slot, generation)` (returning `ENXIO` once closed). `BootedTerminal.closeAndDrain()`
+  hangs up the slave side immediately while letting the master reader drain finite buffered output
+  to EOF without retiring the shared boot root.
+- **`runtime_fs.sync() -> i32`:** Flushes all persistent mounts through `VfsOpcode.SYNC` with
+  `fd = -1` (`engine.syncAll()`).
+- **`runtime_proc.reboot(cmd: i32) -> i32`:** Returns `-ENOSYS` in library mode, `-EINVAL` for any
+  command outside `{ RB_AUTOBOOT (0x01234567), RB_HALT_SYSTEM (0xcdef0123), RB_POWER_OFF (0x4321fedc) }`
+  (compared unsigned via `cmd >>> 0`), and `-EBUSY` if PID 1 already exited or shutdown is in
+  progress. Otherwise latches the power action on `ProcessOwner`, seals process admission,
+  force-retires the booted process tree, and resolves `BootedSystem.result`.
 
 ## WASI clocks
 

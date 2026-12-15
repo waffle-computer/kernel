@@ -96,6 +96,8 @@ const trustedModules: Readonly<Record<string, string>> = {
     "Only the process owner stages, publishes and unwinds hidden children.",
   "proc/owner/fork.ts":
     "Process-owner Worker fork reserve/cancel/exit/exec turns; guests never import it.",
+  "proc/boot-state.ts":
+    "Process-owner Worker boot lifecycle state, admission gates, and PID 1 teardown; guests never import it.",
   "proc/owner/signals.ts":
     "Process-owner Worker signal and exec-commit turns; guests never import it.",
   "proc/owner/groups.ts":
@@ -113,6 +115,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "proc/tty/controller.ts":
     "Process-owner Worker TTY controller and slot authority; guests never import it.",
   "proc/tty/caller.ts": "Process-owner Worker TTY caller identity; guests never import it.",
+  "proc/tty/host-master.ts":
+    "Process-owner Worker host-held PTY master helpers; guests never import it.",
   "proc/tty/waiters.ts": "Process-owner Worker TTY parked-waiter records; guests never import it.",
   "proc/command-stdio.ts": "Page-only asynchronous descriptor I/O for trusted host callbacks.",
   "proc/supervisor.ts": "Page-owned supervisor, not imported by the guest bootstrap.",
@@ -223,6 +227,7 @@ export const enforcedModules = [
   "link/dylink.ts",
   "proc/abi.ts",
   "proc/abi/poll.ts",
+  "proc/abi/process-control.ts",
   "proc/abi/signal-dispatcher.ts",
   "proc/abi/signal-handlers.ts",
   "proc/abi/timers.ts",

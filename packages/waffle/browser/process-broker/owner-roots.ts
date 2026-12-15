@@ -13,6 +13,9 @@ import type { PipeNoticeDisposition } from "../../proc/owner/service.js"
 import type { NetworkEgress } from "../net/outbound.js"
 import type { SocketLaneManager } from "./socket-lanes.js"
 import type { ForkPrecommitCache } from "./fork-precommit.js"
+import type { BootOutcome } from "../../proc/boot-state.js"
+import type { AdoptedAutoReapedChild } from "../../proc/owner/sigchld.js"
+import { HOST_TTY_IMAGE_KEY } from "../../proc/tty/caller.js"
 import type { TtyTransferRecord } from "../../proc/tty/controller.js"
 import type {
   PipeEndpointHandle,
@@ -190,6 +193,8 @@ export class OwnerRoots {
   >()
   /** Owner-minted TTY transfer holds mapped to their root key until released or root retires. */
   private readonly ttyTransferRoots = new Map<number, number>()
+  /** Boot-transition listeners keyed by root pid. */
+  private readonly bootTransitionListeners = new Map<number, (outcome: BootOutcome) => void>()
   private failure?: unknown
   private faultFenceFailures?: Set<unknown>
   private disposal?: Promise<void>
@@ -307,6 +312,10 @@ export class OwnerRoots {
       onImageSettled: (key) => {
         broker.forkPrecommit?.evictImage(key)
         broker.releaseEgress(key)
+      },
+      onBootTransition: (rootKey, outcome) => {
+        const rootPid = this.rootKeyToPid.get(rootKey)
+        if (rootPid !== undefined) this.bootTransitionListeners.get(rootPid)?.(outcome)
       },
       report: (error) => broker.report(error),
       fault: (error) => this.enterFault(error),
@@ -670,8 +679,12 @@ export class OwnerRoots {
     pid: number,
     cols: number,
     rows: number,
+    options?: {
+      readonly owner?: { readonly uid: number; readonly gid: number }
+      readonly console?: boolean
+    },
   ): Promise<{ readonly slot: number; readonly generation: number; readonly endpointId: number }> {
-    return this.host.hostTtyOpen(this.requireRootKey(pid), cols, rows)
+    return this.host.hostTtyOpen(this.requireRootKey(pid), cols, rows, options)
   }
 
   hostTtyWrite(pid: number, endpointId: number, bytes: Uint8Array): Promise<number> {
@@ -699,9 +712,31 @@ export class OwnerRoots {
     if (root) this.host.hostTtyResize(root.key, endpointId, cols, rows)
   }
 
+  hostTtyCloseAndDrain(pid: number, endpointId: number): void {
+    const root = this.roots.get(pid)
+    if (root) this.host.hostTtyCloseAndDrain(root.key, endpointId)
+  }
+
   hostTtyClose(pid: number, endpointId: number): void {
     const root = this.roots.get(pid)
     if (root) this.host.hostTtyClose(root.key, endpointId)
+  }
+
+  retainHostSlaveTransfer(pid: number, masterEndpointId: number): Promise<TtyTransferRecord> {
+    return this.retainTtyTransfer(pid, HOST_TTY_IMAGE_KEY, masterEndpointId)
+  }
+
+  bootForceStop(pid: number): Promise<BootOutcome> {
+    return this.host.bootForceStop(this.requireRootKey(pid))
+  }
+
+  onBootTransition(pid: number, listener: (outcome: BootOutcome) => void): () => void {
+    this.bootTransitionListeners.set(pid, listener)
+    return () => {
+      if (this.bootTransitionListeners.get(pid) === listener) {
+        this.bootTransitionListeners.delete(pid)
+      }
+    }
   }
 
   /**
@@ -712,7 +747,12 @@ export class OwnerRoots {
   confirmProcess(
     handle: DirectoryHandle,
     retire = false,
-  ): Promise<{ readonly pid: number; readonly job: number; readonly autoReaped: boolean }> | null {
+  ): Promise<{
+    readonly pid: number
+    readonly job: number
+    readonly autoReaped: boolean
+    readonly adoptedAutoReaped?: readonly AdoptedAutoReapedChild[]
+  }> | null {
     if (this.failure !== undefined || this.disposal) return null
     const directoryId = workerProcessDirectoryId(handle)
     for (const root of this.roots.values()) {
@@ -774,6 +814,7 @@ export class OwnerRoots {
     this.roots.delete(pid)
     this.rootKeyToPid.delete(root.key)
     this.templates.delete(root.key)
+    this.bootTransitionListeners.delete(pid)
     for (const [transferId, ownerRoot] of this.ttyTransferRoots) {
       if (ownerRoot === root.key) this.ttyTransferRoots.delete(transferId)
     }

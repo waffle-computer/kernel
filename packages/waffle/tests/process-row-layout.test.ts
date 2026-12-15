@@ -42,8 +42,9 @@ test("the process row includes run state, image context, linear memory, terminal
 
 test("a root's directory is declared and charged at the width the row layout gives it", () => {
   const declared = HEADER_BYTES + ROOT_CAPACITY * (PROCESS_WORDS + JOB_WORDS) * 8
-  // Four additional task ids at eight bytes per row cost 32 KiB per default root.
-  expect(declared).toBe(9_322_528)
+  // Four additional task ids at eight bytes per row cost 32 KiB per default root;
+  // header grew from 32 to 40 bytes for the immutable BOOT_REAPER_PID field.
+  expect(declared).toBe(9_322_536)
   checkBudget(declared, declared)
   checkBudget(declared, declared - 1)
 })

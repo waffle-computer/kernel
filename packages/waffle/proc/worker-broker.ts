@@ -18,6 +18,7 @@ import {
   directoryWake,
   findDirectoryJob,
   isCollectedProcess,
+  isSyntheticRootRow,
   releaseDirectoryStampUnit,
   returnDirectoryProcess,
   settleDirectoryJobLifetimes,
@@ -48,7 +49,6 @@ import {
   type SpawnRequest,
 } from "./types.js"
 import {
-  confirmWorkerProcessJob,
   installWorkerBindings,
   wakeWorkerProcess,
   workerProcessDirectoryId,
@@ -62,6 +62,7 @@ import {
   bindingHandle,
   closedError,
   combineCleanupErrors,
+  confirmDirectoryWithOwner,
   confirmDisposedProcess,
   confirmRejectedDirectory,
   createBrokerAccesses,
@@ -152,7 +153,12 @@ export interface WorkerProcessBrokerOptions {
   confirmProcess?(
     handle: DirectoryHandle,
     retire?: boolean,
-  ): Promise<{ readonly pid: number; readonly job: number; readonly autoReaped: boolean }> | null
+  ): Promise<{
+    readonly pid: number
+    readonly job: number
+    readonly autoReaped: boolean
+    readonly adoptedAutoReaped?: readonly { readonly pid: number; readonly job: number }[]
+  }> | null
   /** Called after owner-side child auto-reap reconciliation drops host bookkeeping. */
   onAutoReaped?(): void
 }
@@ -225,6 +231,10 @@ export class WorkerProcessBroker {
     (sender) => this.options.filesystemContextKey?.(sender),
   )
   constructor(private readonly options: WorkerProcessBrokerOptions) {}
+  /** Wire supervisor lifecycle hooks before a booted PID 1 root launches. */
+  activate(): Promise<void> {
+    return this.ready().then(() => undefined)
+  }
   adoptRoot(transport: WorkerProcessTransport): void {
     if (transport.generation !== 1)
       throw new ProcessError(ProcessErrno.INVAL, "root image generation must be one")
@@ -415,32 +425,11 @@ export class WorkerProcessBroker {
       return supervisor
     }))
   }
-  private confirmDirectoryFallback(handle: DirectoryHandle, retire: boolean): void {
-    try {
-      confirmWorkerProcessJob(handle)
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-    }
-    if (!retire) return
-    try {
-      collectDirectoryProcess(handle)
-    } catch (error) {
-      if (!isCollectedProcess(error)) throw error
-    }
-  }
   private confirmDirectory(handle: DirectoryHandle, retire = false): Promise<boolean> | false {
-    const pending = this.options.confirmProcess?.(handle, retire)
-    if (!pending) {
-      this.confirmDirectoryFallback(handle, retire)
-      return false
-    }
-    return pending.then(
-      (result) => result.autoReaped,
-      () => {
-        this.confirmDirectoryFallback(handle, retire)
-        return false
-      },
-    )
+    return confirmDirectoryWithOwner(handle, retire, this.options.confirmProcess, (entries) => {
+      for (const entry of entries) this.reconcileAutoReaped(entry.pid, entry.job)
+      this.options.onAutoReaped?.()
+    })
   }
   /** Drop host-side supervisor and transport bookkeeping after ProcessOwner auto-reaps a child. */
   reconcileAutoReaped(pid: number, job: number): void {
@@ -797,7 +786,7 @@ export class WorkerProcessBroker {
         throw new ProcessError(ProcessErrno.INVAL, "exec image generation differs from sender")
       if (
         state.pid !== sender.pid ||
-        state.parentPid === 0 ||
+        isSyntheticRootRow(transport.directory, state) ||
         !this.options.canExec?.(sender, caller)
       )
         throw new ProcessError(ProcessErrno.NOTSUP, "exec requires an owned worker image")

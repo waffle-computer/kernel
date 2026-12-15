@@ -65,6 +65,7 @@ import { ForkExitMode } from "../../vfs/kernel/fork-exit-mode.js"
 import { IdentityCounter } from "../../vfs/transport/lane-layout.js"
 import { type OwnerControlType, OwnerPageType } from "./message-types.js"
 import { requestNeedsAttachment } from "./attachment.js"
+import { isBootAdmissionOpen } from "../boot-state.js"
 import { addLogicalMember, isOrphanedProcessGroupLive, requestLogicalStop } from "./stop.js"
 import { ResourceKind } from "./resource-kind.js"
 
@@ -237,6 +238,12 @@ export function reserveForkChild({
   }
 }
 
+function forkClosedErrno(image: OwnerImage): number | undefined {
+  if (image.retired) return -ProcessErrno.SRCH
+  if (!isBootAdmissionOpen(image.root)) return -ProcessErrno.AGAIN
+  return undefined
+}
+
 /**
  * Single-request `FORK_RESERVE`: validates single-threaded live parent, allocates child PID,
  * claims a hidden phase-2 directory row, reserves one terminal admission credit, and atomically
@@ -282,9 +289,10 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
         await host.fenceForkContext(image)
         fenced = true
       }
-      if (image.retired) {
+      const closed = forkClosedErrno(image)
+      if (closed !== undefined) {
         abortDirectoryFork(child)
-        return -ProcessErrno.SRCH
+        return closed
       }
       await host.kernel.forkEnterChild(image.vfsLaneId!, childContextKey, childPid)
     } catch (error) {
@@ -297,10 +305,11 @@ export async function serveForkReserve(image: OwnerImage, host: OwnerForkHost): 
     }
   }
 
-  if (image.retired) {
+  const closedAfterKernel = forkClosedErrno(image)
+  if (closedAfterKernel !== undefined) {
     await retireAbortedForkChild(image, childContextKey, host)
     abortDirectoryFork(child)
-    return -ProcessErrno.SRCH
+    return closedAfterKernel
   }
 
   if (childContextKey !== undefined && fenced && host.resumeForkContext) {

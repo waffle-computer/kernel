@@ -1,5 +1,6 @@
 import type { Stream, Wasi } from "../../core/index.js"
 import { SetConstructor, arrayAppend, objectFreeze, setAdd, setHas } from "../../proc/intrinsics.ts"
+import { isSyntheticRootRow } from "../../proc/directory.js"
 import type { WorkerProcessTransport } from "../../proc/worker-client.js"
 import { guardedStream } from "../guarded-stream.js"
 import {
@@ -43,7 +44,10 @@ export function initialStdio(
   if (
     threadImage ||
     transport?.exactDescriptors === true ||
-    (runtimeState && runtimeState.parentPid !== 0)
+    (runtimeState &&
+      (transport
+        ? !isSyntheticRootRow(transport.directory, runtimeState)
+        : runtimeState.parentPid !== 0))
   )
     return {
       stdio: { 0: null, 1: null, 2: null },

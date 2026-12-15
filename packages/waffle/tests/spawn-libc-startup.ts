@@ -109,6 +109,7 @@ function runScriptedStartupObs(
       return -27
     },
     sigtimedwait: () => -ENOSYS,
+    reboot: () => -ENOSYS,
     kill: () => 0,
     kill_job: () => 0,
     kill_group: () => 0,

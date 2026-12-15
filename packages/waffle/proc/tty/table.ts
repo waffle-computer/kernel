@@ -5,6 +5,7 @@ import {
   MAX_PTYS,
   readTtyTableBootTime,
   stampTtyTableBootTimeOnce,
+  TTY_CONSOLE_OFFSET,
   TTY_TABLE_BYTES,
   TTY_TABLE_SLOT_WORDS,
   TTY_GROUP_OFFSET,
@@ -413,12 +414,17 @@ export class TtyTableWriter {
   readonly buffer: SharedArrayBuffer
   private readonly words: Int32Array
   private readonly groups: BigInt64Array
+  private readonly consoleCell: BigInt64Array
   private readonly onSlotNotify: (() => void) | undefined
   constructor(buffer: SharedArrayBuffer, onSlotNotify?: () => void) {
     this.words = checkedTtyTable(buffer)
     this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
+    this.consoleCell = new BigInt64ArrayConstructor(buffer, TTY_CONSOLE_OFFSET, 1)
     this.buffer = buffer
     this.onSlotNotify = onSlotNotify
+  }
+  publishConsole(slot: number, generation: number): void {
+    atomicsStore(this.consoleCell, 0, packedControl(generation >>> 0, checkedSlot(slot) + 1))
   }
   publishForeground(slot: number, sid: number, pgid: number): void {
     atomicsStore(this.groups, checkedSlot(slot), packedControl(sid, pgid))
@@ -498,10 +504,20 @@ export class TtyTableView {
   readonly buffer: SharedArrayBuffer
   private readonly words: Int32Array
   private readonly groups: BigInt64Array
+  private readonly consoleCell: BigInt64Array
   constructor(buffer: SharedArrayBuffer) {
     this.words = checkedTtyTable(buffer)
     this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
+    this.consoleCell = new BigInt64ArrayConstructor(buffer, TTY_CONSOLE_OFFSET, 1)
     this.buffer = buffer
+  }
+  consoleIdentity(): { readonly slot: number; readonly generation: number } | undefined {
+    const word = atomicsLoad(this.consoleCell, 0)
+    if (word === 0n) return undefined
+    const generation = NumberConstructor((word >> 32n) & 0xffff_ffffn)
+    const slot = NumberConstructor(bigIntAsIntN(32, word)) - 1
+    if (generation <= 0 || slot < 0 || slot >= MAX_PTYS) return undefined
+    return { slot, generation }
   }
   get bootTimeNs(): bigint {
     return readTtyTableBootTime(this.words)

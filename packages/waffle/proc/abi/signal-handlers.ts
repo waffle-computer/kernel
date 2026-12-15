@@ -304,6 +304,7 @@ interface ManagedSignalService {
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
   claimTimerSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedTimerSignal | null
+  isBooted?(): boolean
 }
 
 export interface ManagedSignalBackendOptions {
@@ -573,7 +574,11 @@ export function createManagedSignalBackend(
         return -ProcessErrno.NOTSUP
       }
       if (parsed.baseMode === RuntimeSignalMode.RAISE) {
-        if (!host.inChildMode() && sig === Signal.SIGCHLD && host.service.signalDisposition) {
+        if (
+          !host.inChildMode() &&
+          host.service.signalDisposition &&
+          (sig === Signal.SIGCHLD || host.service.isBooted?.())
+        ) {
           host.service.kill(host.pid, sig)
           host.afterJobControlAction()
           dispatchIfDeliverable()

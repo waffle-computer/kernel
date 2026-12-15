@@ -32,6 +32,7 @@ import {
   TTY_FORK_CHILD_SIGTTOU,
   TTY_JOB_CONTROL_RETRY,
   TTY_TABLE_BYTES,
+  TtyOpenFlag,
   TtyTableView,
 } from "./table.js"
 
@@ -309,5 +310,6 @@ export function openWorkerTtyDevice(
 ) {
   if (device.kind === TtyDeviceKind.PTMX) return tty.openpt(flags)
   if (device.kind === TtyDeviceKind.TTY) return tty.openCtty(flags)
-  return tty.openSlave(device.slot, device.generation, flags)
+  const openFlags = device.kind === TtyDeviceKind.CONSOLE ? flags | TtyOpenFlag.NOCTTY : flags
+  return tty.openSlave(device.slot, device.generation, openFlags)
 }

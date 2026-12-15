@@ -76,6 +76,7 @@ import {
   readStartDiagnostic,
 } from "./outcome.js"
 import {
+  type CommandPrograms,
   FIRST_IMAGE_GENERATION,
   ProcessExitKind,
   ProcessErrno,
@@ -420,9 +421,10 @@ export class ProcessSupervisor {
     const requestedLifetime = spec.jobLifetime
     const jobLifetime = checkedJobLifetime(selector, requestedLifetime)
     const processKind = checkedProcessKind(spec.processKind)
-    const processIdentity = checkAdmittedIdentity(parentPid, spec, reservation)
+    const admitted = checkAdmittedIdentity(parentPid, spec, reservation)
+    const { processIdentity, parentPid: effectiveParentPid } = admitted
     // Accepted transfers keep their captured ancestry after their creator is collected.
-    const parent = this.table.get(parentPid)
+    const parent = this.table.get(parentPid) ?? this.table.get(effectiveParentPid)
     if (!Number.isInteger(selector) || selector < -1)
       throw new ProcessError(ProcessErrno.INVAL, "invalid job selection")
     const request = snapshot(
@@ -474,7 +476,7 @@ export class ProcessSupervisor {
       this.table.insert(
         {
           pid,
-          parentPid,
+          parentPid: effectiveParentPid,
           processKind,
           processIdentity,
           job,
@@ -538,6 +540,20 @@ export class ProcessSupervisor {
       execution: executable.execution,
       interruptible: executable.interruptible,
     })
+  }
+
+  /** Launch a booted PID 1 root record through the normal supervisor launch/retirement pipeline. */
+  startRoot(
+    pid: number,
+    request: SpawnRequest,
+    commandPrograms?: CommandPrograms,
+    commandGraphics?: ProcessRecord["commandGraphics"],
+  ): Promise<void> {
+    const record = this.table.require(pid)
+    record.image.request = request
+    if (commandPrograms !== undefined) record.commandPrograms = commandPrograms
+    if (commandGraphics !== undefined) record.commandGraphics = commandGraphics
+    return this.start(pid)
   }
 
   /** Idempotent: a reservation's starter and the asynchronous activation stub may both request start. */
@@ -1268,6 +1284,17 @@ export class ProcessSupervisor {
     }
     this.retireJobMetadata(jobId)
     return result
+  }
+  /** Reap a retired job during booted root teardown after PID 1 has already exited. */
+  reapShutdownJob(jobId: number): boolean {
+    const job = this.table.job(jobId)
+    if (!job) return true
+    if (!this.jobIsEmpty(job) || !this.jobRetired(jobId)) return false
+    for (const claim of this.jobReapClaims) {
+      if (!claim(jobId)) return false
+    }
+    this.retireJobMetadata(jobId)
+    return true
   }
   /** The shared consuming claim is authoritative even when its worker never posts a receipt. */
   reconcileCollectedJob(jobId: number): void {

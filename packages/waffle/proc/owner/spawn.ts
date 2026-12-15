@@ -51,6 +51,7 @@ import {
 } from "../types.js"
 import type { WorkerDescriptorBinding, WorkerProcessTransport } from "../worker-client.js"
 import { IdentityCounter, MAX_SPAWN_FDS } from "../../vfs/transport/lane-layout.js"
+import { assertBootAdmissionOpen, type BootOutcome, type BootState } from "../boot-state.js"
 import { resolveSpawnMembership } from "./groups.js"
 import { KernelLaneLost, type LaneKernel, type LaneStageContextOptions } from "./kernel-lane.js"
 import type { OwnerLaneView } from "./lane.js"
@@ -123,6 +124,10 @@ export interface OwnerRoot {
   readonly timers?: OwnerTimerStore
   /** Thread membership, start permits and the main image of each process (`threads.ts`). */
   readonly threads?: OwnerThreads
+  /** Serialized boot lifecycle state (sole writer: `ProcessOwner`). */
+  bootState?: BootState
+  /** Latched terminal boot outcome once `bootState` leaves `RUNNING`. */
+  bootOutcome?: BootOutcome
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */
@@ -726,6 +731,7 @@ export function checkLiveParent(
   settleLifetimes = true,
   checkCommandTransfer = true,
 ): void {
+  assertBootAdmissionOpen(image.root)
   if (image.retired) throw fail(ProcessErrno.SRCH, "spawning image has retired")
   if (controlLoad(state.imageAdmission) !== image.generation)
     throw fail(ProcessErrno.SRCH, "spawning image is no longer current")

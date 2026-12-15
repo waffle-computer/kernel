@@ -129,6 +129,7 @@ export function stockRuntimeFs(
     fd_add_seals: unsupported,
     mmap_shared_attach: unsupported,
     mmap_shared_detach: unsupported,
+    sync: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) =>
       writeCwd(memoryViews(memory(), "forbidden"), () => cwd, buf, capacity, used),
@@ -466,6 +467,7 @@ export function commandProcessImports(
     tty_openpt: noSystem,
     tty_open_peer: noSystem,
     tty_ioctl: () => -ENOTTY,
+    reboot: noSystem,
   }
 }
 
