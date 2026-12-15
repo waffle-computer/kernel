@@ -1,5 +1,11 @@
 # @waffle-os/runtime
 
+## 0.0.188
+
+### Patch Changes
+
+- fea4f10: Add POSIX `runtime_proc.sigtimedwait` host ABI import, masked pending-signal claim (`takeMaskedPendingSignalWithInfo`), blocked-signal park wakeups, and blocked POSIX timer signal claiming for `sigtimedwait`/`sigwaitinfo`/`sigwait`, and bump the pinned Waffle `wasi-libc` sysroot to `waffle-v0.4.25`.
+
 ## 0.0.187
 
 ### Patch Changes
