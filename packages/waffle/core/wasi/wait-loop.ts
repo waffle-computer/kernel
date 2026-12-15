@@ -223,18 +223,27 @@ export class PollWakeTracker {
     for (let i = this.tracked.length - 1; i >= 0; i--) {
       const entry = this.tracked[i]!
       mapDelete(this.byStream, entry.stream)
-      if (!entry.release) continue
-      try {
-        entry.release()
-      } catch (err) {
-        if (!failed) {
-          failed = true
-          firstError = err
-        }
+      const outcome = releaseTrackedWake(entry.release)
+      if (outcome.failed && !failed) {
+        failed = true
+        firstError = outcome.error
       }
     }
     this.tracked.length = 0
     if (failed) throw firstError
+  }
+}
+
+function releaseTrackedWake(release: (() => void) | undefined): {
+  readonly failed: boolean
+  readonly error: unknown
+} {
+  if (!release) return { failed: false, error: undefined }
+  try {
+    release()
+    return { failed: false, error: undefined }
+  } catch (error) {
+    return { failed: true, error }
   }
 }
 

@@ -41,7 +41,7 @@ import {
   timerfdTryRead,
   type TimerfdClockHooks,
 } from "../kernel/timerfd.js"
-import type { AttachedLaneState, RequestSnapshot } from "./dispatcher-state.js"
+import type { AttachedLaneState, RequestSnapshot, SlotWatchTarget } from "./dispatcher-state.js"
 import { VfsOpcode } from "./lane-layout.js"
 import { encodeSlotDescription } from "./slot-description.js"
 
@@ -62,6 +62,7 @@ export interface EventOpsHost {
     ofd: CanonicalOfd,
     tokenId: number,
     waiters: Set<EventWaitToken>,
+    slotWatch?: SlotWatchTarget,
   ): void
   unwatchWait(state: AttachedLaneState, tokenId: number): number
 }
@@ -359,15 +360,16 @@ async function handleEventFdPoll(
   const watchToken = Number(BigInt.asUintN(32, req.arg2))
   const ofd = entry.ofd
   const res = ofd.resource
+  const slotWatch: SlotWatchTarget = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
   if (res.kind === OfdResourceKind.EVENTFD) {
     const mask = eventfdPollMask(res.state)
-    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens)
+    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
     host.finishOk(state, BigInt(mask), 0)
     return
   }
   if (res.kind === OfdResourceKind.TIMERFD) {
     const mask = timerfdPollMask(res.state)
-    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens)
+    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
     host.finishOk(state, BigInt(mask), 0)
     return
   }
@@ -377,7 +379,7 @@ async function handleEventFdPoll(
   ofd.pinIo()
   try {
     await awaitSignalfdMaskStable(res.state)
-    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens)
+    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
     const len = encodeSignalfdMeta(ofd.id, res.state.mask, state.view.payload)
     host.finishOk(state, BigInt(res.state.maskEpoch >>> 0), len)
   } finally {

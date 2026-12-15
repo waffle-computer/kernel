@@ -24,6 +24,7 @@ import { SlotKind } from "../../core/slot-kind.js"
 import { monotonicOriginNs } from "../../core/wasi/constants.js"
 import {
   EVENT_FD_WASI_RIGHTS,
+  EVENTFD_UINT64_MAX,
   EVENTFD_VALUE_BYTES,
   EventfdFlag,
   SignalfdFlag,
@@ -64,7 +65,6 @@ import {
   type SignalView,
 } from "../signals.js"
 
-const EVENTFD_UINT64_MAX = 0xffff_ffff_ffff_ffffn
 const ITIMERSPEC_BYTES = 32
 const SIGSET_BYTES = 8
 
@@ -507,24 +507,23 @@ function createSignalfdStream(
           return { readable: false, writable: false, hangup: false, error: polled.errno }
         }
         lastMask = polled.mask ?? 0n
+        if (host.signalClaim !== SignalClaim.MAIN) {
+          return signalfdReadinessResult(false)
+        }
         const readable =
-          host.signalClaim === SignalClaim.MAIN &&
           lastMask !== 0n &&
           (waitablePendingSignalBits(host.signalView.signals.signalState) & lastMask) !== 0n
-        if (!readable) {
-          return { readable: false, writable: false, hangup: false, poll: 0 }
-        }
-        // Revalidate the committed mask epoch before accepting a ready result so an older mask
-        // cannot combine with a signal published after a concurrent mask replacement.
+        // Revalidate the committed mask epoch for BOTH outcomes (including an empty mask) so a
+        // stale mask snapshot can produce neither a false positive nor a false negative.
         if (polled.maskEpoch === undefined) {
-          return { readable: true, writable: false, hangup: false, poll: PollEvent.POLLIN }
+          return signalfdReadinessResult(readable)
         }
         const confirm = events.eventFdPoll(kernelHandle, activePollToken)
         if (confirm.errno !== 0) {
           return { readable: false, writable: false, hangup: false, error: confirm.errno }
         }
         if (confirm.maskEpoch === polled.maskEpoch) {
-          return { readable: true, writable: false, hangup: false, poll: PollEvent.POLLIN }
+          return signalfdReadinessResult(readable)
         }
         polled = confirm
       }
@@ -541,6 +540,15 @@ function createSignalfdStream(
       )()
     },
   })
+}
+
+function signalfdReadinessResult(readable: boolean): Readiness {
+  return {
+    readable,
+    writable: false,
+    hangup: false,
+    poll: readable ? PollEvent.POLLIN : 0,
+  }
 }
 
 function isTaggedEventStream(

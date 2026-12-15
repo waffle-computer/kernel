@@ -3,7 +3,7 @@ import { KickFlag } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
 import type { CanonicalOfd } from "../kernel/ofd.js"
-import type { AttachedLaneState } from "./dispatcher-state.js"
+import type { AttachedLaneState, SlotWatchTarget } from "./dispatcher-state.js"
 import {
   EVENT_NOTIFY_BYTES,
   EVENT_NOTIFY_SLOTS,
@@ -107,11 +107,18 @@ export class VfsEventNotifyManager {
     ofd: CanonicalOfd,
     tokenId: number,
     waiters: Set<EventWaitToken>,
+    slotWatch?: SlotWatchTarget,
   ): void {
     if (tokenId === 0 || state.detached) return
     const existing = state.eventWaitTokens.get(tokenId)
     if (existing) {
-      if (existing.ofd === ofd && waiters.has(existing.token)) return
+      if (
+        existing.ofd === ofd &&
+        waiters.has(existing.token) &&
+        sameSlotWatch(existing.slotWatch, slotWatch)
+      ) {
+        return
+      }
       existing.unwatch()
       state.eventWaitTokens.delete(tokenId)
     }
@@ -122,13 +129,19 @@ export class VfsEventNotifyManager {
       wake: () => this.wakeLane(laneId),
     }
     waiters.add(token)
+    const slotAttached = slotWatch
+      ? slotWatch.fds.watchSlot(slotWatch.fd, slotWatch.slotId, token)
+      : false
     state.eventWaitTokens.set(tokenId, {
       ofd,
       token,
+      slotWatch,
       unwatch: () => {
         waiters.delete(token)
+        if (slotWatch && slotAttached) slotWatch.fds.unwatchSlot(slotWatch.slotId, token)
       },
     })
+    if (slotWatch && !slotAttached) this.wakeLane(laneId)
   }
 
   unwatchWait(state: AttachedLaneState, tokenId: number): number {
@@ -141,4 +154,10 @@ export class VfsEventNotifyManager {
     }
     return state.eventNotifySlot
   }
+}
+
+function sameSlotWatch(a: SlotWatchTarget | undefined, b: SlotWatchTarget | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.fds === b.fds && a.fd === b.fd && a.slotId === b.slotId
 }

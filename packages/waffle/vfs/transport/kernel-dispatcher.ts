@@ -234,8 +234,8 @@ export class VfsKernelDispatcher {
       timerfdClock: options.timerfdClock,
       signalfdBridge: options.signalfdBridge,
       finishOk: (laneState, res, frameLen) => this.finishOk(laneState, res, frameLen ?? 0),
-      enrollWait: (laneState, ofd, tokenId, waiters) =>
-        this.eventWaits.enrollWait(laneState, ofd, tokenId, waiters),
+      enrollWait: (laneState, ofd, tokenId, waiters, slotWatch) =>
+        this.eventWaits.enrollWait(laneState, ofd, tokenId, waiters, slotWatch),
       unwatchWait: (laneState, tokenId) => this.eventWaits.unwatchWait(laneState, tokenId),
     }
     this.fdOpsHost = {

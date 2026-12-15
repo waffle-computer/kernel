@@ -41,7 +41,7 @@ import {
 } from "./lane-layout.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import { OpenAccess } from "../../core/open-access.js"
-import type { CanonicalOfd, CanonicalOfdResource } from "../kernel/ofd.js"
+import type { CanonicalOfd, CanonicalOfdResource, ProcessFdTable } from "../kernel/ofd.js"
 import { OfdResourceKind } from "../kernel/ofd-resource-kind.js"
 import type { EventWaitToken } from "../kernel/event-waits.js"
 
@@ -62,9 +62,16 @@ export interface RequestSnapshot {
   readonly grantRequirements: readonly GrantRequirement[]
 }
 
+export interface SlotWatchTarget {
+  readonly fds: ProcessFdTable
+  readonly fd: number
+  readonly slotId: bigint
+}
+
 interface RegisteredEventWait {
   readonly ofd: CanonicalOfd
   readonly token: EventWaitToken
+  readonly slotWatch?: SlotWatchTarget | undefined
   readonly unwatch: () => void
 }
 

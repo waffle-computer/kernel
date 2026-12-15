@@ -13,12 +13,13 @@ import { Wasi } from "../core/wasi.js"
 import { ProcessABI } from "../proc/abi.js"
 import { runEventfd, runSignalfd, type EventAbiHost } from "../proc/abi/event-streams.js"
 import { PollKind } from "../proc/abi/poll.js"
-import { controlStore, type ControlCells } from "../proc/control.js"
+import { controlLoad, controlStore, type ControlCells } from "../proc/control.js"
 import {
   createLocalSignalTransport,
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
   SignalClaim,
+  SignalMaskHow,
   type SignalView,
 } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
@@ -40,6 +41,25 @@ import { LaneSupervisor } from "../vfs/transport/index.js"
 import { EVENT_NOTIFY_BYTES, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
 import type { CallerContext } from "../vfs/types.js"
+import {
+  awaitWord,
+  DONE,
+  GO,
+  iovec,
+  keep,
+  loaded,
+  MAIN_COUNT,
+  MAIN_FD,
+  MAIN_IOV,
+  SECOND_FD,
+  set,
+  settle,
+  SiblingGuests,
+  spawnThread,
+  THREAD_COUNT,
+  THREAD_IOV,
+  threaded,
+} from "./fixtures/sibling-guests.js"
 import { createOwnerCommits } from "./owner-harness.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -51,6 +71,8 @@ const USER: CallerContext = {
 }
 const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
 const USR2_BIT = 1n << BigInt(Signal.SIGUSR2 - 1)
+const TSTP_BIT = 1n << BigInt(Signal.SIGTSTP - 1)
+const DUP_EXACT = 2
 
 function wasiPollOneoff(wasi: Wasi): (...args: number[]) => number {
   const fns = (
@@ -94,10 +116,11 @@ async function createAttachedKernelLane() {
   })
   const admitted = supervisor.registerExternalLane(identity.laneId, identity.sab)
   const channel = new MessageChannel()
+  const parkSab = new SharedArrayBuffer(4)
   dispatcher.attachLane(admitted.view, channel.port1, {
     caller: identity.caller,
     slotTable: identity.slotTable,
-    park: new SharedArrayBuffer(4),
+    park: parkSab,
   })
   const client = new VfsGuestClient({
     laneId: identity.laneId,
@@ -114,7 +137,16 @@ async function createAttachedKernelLane() {
     channel.port2.close()
     await dispatcher.close()
   })
-  return { engine, supervisor, processTable, dispatcher, identity, client }
+  return {
+    engine,
+    supervisor,
+    processTable,
+    dispatcher,
+    identity,
+    client,
+    park: new Int32Array(parkSab),
+    eventNotify: new Int32Array(eventNotify),
+  }
 }
 
 function makeSyncEventRig(options: {
@@ -407,6 +439,209 @@ describe("Slice S2 R1 regressions", () => {
     expect(procWaitCount).toBe(1)
   })
 
+  test("P1 #3 (R2): slot replacement and removal wake parked polls even with surviving duplicate, while blocking reads stay bound", async () => {
+    const { processTable, dispatcher, identity, client, park, eventNotify } =
+      await createAttachedKernelLane()
+    const slot = dispatcher.eventNotifySlotOf(identity.laneId)!
+    expect(slot).toBeGreaterThanOrEqual(0)
+    const proc = processTable.requireProcess(identity.contextKey)
+
+    const cA = await client.invokeAsync(VfsOpcode.EVENTFD_CREATE, 0, 0n, 0n, 0n)
+    const fdA = Number(cA.res)
+    const dA = await client.invokeAsync(VfsOpcode.DUP, 0, BigInt(fdA), 0n, 0n)
+    const fdADup = Number(dA.res)
+    const cB = await client.invokeAsync(VfsOpcode.EVENTFD_CREATE, 0, 0n, 0n, 0n)
+    const fdB = Number(cB.res)
+    const dB = await client.invokeAsync(VfsOpcode.DUP, 0, BigInt(fdB), 0n, 0n)
+    const fdBDup = Number(dB.res)
+
+    const incA = proc.fds.require(fdA).slotIncarnation
+    const ofdA = proc.fds.require(fdA).ofd
+    const ofdB = proc.fds.require(fdB).ofd
+
+    // 1. Poll enrollment watches slot binding: dup2(B, A) wakes park & EventNotify without touching ofdA!
+    const p1 = await client.invokeAsync(VfsOpcode.EVENT_FD_POLL, 0, BigInt(fdA), BigInt(incA), 1n)
+    expect(p1.errno).toBe(0)
+    const parkBeforeDup = Atomics.load(park, 0)
+    const evBeforeDup = Atomics.load(eventNotify, slot)
+    proc.fds.dup2(fdB, fdA)
+    expect(ofdA.isClosed).toBe(false)
+    expect(Atomics.load(park, 0)).toBeGreaterThan(parkBeforeDup)
+    expect(Atomics.load(eventNotify, slot)).toBeGreaterThan(evBeforeDup)
+    await client.invokeAsync(VfsOpcode.EVENT_FD_UNWATCH, 0, 1n, 0n, 0n)
+
+    // 2. Poll enrollment wakes on close(fdA) even while fdBDup keeps ofdB alive!
+    const incBAtA = proc.fds.require(fdA).slotIncarnation
+    const p2 = await client.invokeAsync(
+      VfsOpcode.EVENT_FD_POLL,
+      0,
+      BigInt(fdA),
+      BigInt(incBAtA),
+      2n,
+    )
+    expect(p2.errno).toBe(0)
+    const parkBeforeClose = Atomics.load(park, 0)
+    const evBeforeClose = Atomics.load(eventNotify, slot)
+    proc.fds.close(fdA)
+    expect(ofdB.isClosed).toBe(false)
+    expect(Atomics.load(park, 0)).toBeGreaterThan(parkBeforeClose)
+    expect(Atomics.load(eventNotify, slot)).toBeGreaterThan(evBeforeClose)
+    await client.invokeAsync(VfsOpcode.EVENT_FD_UNWATCH, 0, 2n, 0n, 0n)
+
+    // 3. Blocking read enrollment does NOT wake on dup2 replacement; it stays bound to original ofdA!
+    const cC = await client.invokeAsync(VfsOpcode.EVENTFD_CREATE, 0, 0n, 0n, 0n)
+    const fdC = Number(cC.res)
+    const dC = await client.invokeAsync(VfsOpcode.DUP, 0, BigInt(fdC), 0n, 0n)
+    const fdCDup = Number(dC.res)
+    const incC = proc.fds.require(fdC).slotIncarnation
+    const rEmpty = await client.invokeAsync(
+      VfsOpcode.EVENTFD_READ,
+      0,
+      BigInt(fdC),
+      BigInt(incC),
+      3n,
+    )
+    expect(rEmpty.errno).toBe(Errno.EAGAIN)
+    const parkBeforeReadDup = Atomics.load(park, 0)
+    const evBeforeReadDup = Atomics.load(eventNotify, slot)
+    proc.fds.dup2(fdBDup, fdC)
+    expect(Atomics.load(park, 0)).toBe(parkBeforeReadDup)
+    expect(Atomics.load(eventNotify, slot)).toBe(evBeforeReadDup)
+    // Writing to surviving duplicate fdCDup wakes the blocking reader on original ofdC.
+    const wC = await client.invokeAsync(VfsOpcode.EVENTFD_WRITE, 0, BigInt(fdCDup), 5n, 0n)
+    expect(wC.errno).toBe(0)
+    expect(Atomics.load(park, 0)).toBeGreaterThan(parkBeforeReadDup)
+    expect(Atomics.load(eventNotify, slot)).toBeGreaterThan(evBeforeReadDup)
+    await client.invokeAsync(VfsOpcode.EVENT_FD_UNWATCH, 0, 3n, 0n, 0n)
+    expect(fdADup).toBeGreaterThanOrEqual(0)
+  })
+
+  test("P1 #3 (R2): post-final-check dup2 barrier wakes both poll_oneoff and runtime_proc.poll without touching old A", () => {
+    const park = new Int32Array(new SharedArrayBuffer(4))
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    let slotWake: (() => void) | undefined
+    let bReady = false
+    const aTouched = false
+
+    const streamA: Stream = {
+      kind: NodeKinds.DEVICE,
+      read: () => -EAGAIN,
+      write: () => -EINVAL,
+      readiness: () => ({ readable: aTouched, writable: false, hangup: false, poll: 0 }),
+      registerWake: (word) => {
+        slotWake = () => {
+          Atomics.add(word, 0, 1)
+          Atomics.notify(word, 0)
+        }
+        return () => {
+          slotWake = undefined
+        }
+      },
+    }
+    const streamB: Stream = {
+      kind: NodeKinds.DEVICE,
+      read: () => -EAGAIN,
+      write: () => -EINVAL,
+      readiness: () => ({
+        readable: bReady,
+        writable: false,
+        hangup: false,
+        poll: bReady ? PollEvent.POLLIN : 0,
+      }),
+      registerWake: () => () => {},
+    }
+
+    // 1. WASI poll_oneoff: replace fd AFTER final check (at wait hook), assert expected === actual park word.
+    let wasiWaits = 0
+    let targetFd = -1
+    let fdB = -1
+    const wasi = new Wasi({
+      fs: new TestVfs(),
+      preopens: {},
+      args: [],
+      env: {},
+      stdout() {},
+      stderr() {},
+      sleep() {},
+      park,
+      wait(word, expected, ms) {
+        wasiWaits++
+        expect(controlLoad(word, 0)).toBe(expected)
+        expect(ms).toBe(Infinity)
+        const wakeOldBinding = slotWake
+        wasi.descriptors.dupTo(fdB, targetFd, false)
+        bReady = true
+        wakeOldBinding?.()
+        expect(controlLoad(word, 0)).toBeGreaterThan(expected)
+      },
+    })
+    cleanups.push(() => wasi.descriptors.dispose())
+    fdB = wasi.descriptors.open(streamB, EVENT_FD_WASI_RIGHTS, 0n)
+    targetFd = wasi.descriptors.open(streamA, EVENT_FD_WASI_RIGHTS, 0n)
+    const survivingDup = wasi.descriptors.dup(targetFd)
+    expect(survivingDup).toBeGreaterThanOrEqual(0)
+    wasi.start({ exports: { memory, _start() {} } } as unknown as WebAssembly.Instance)
+    const dv = new DataView(memory.buffer)
+    dv.setBigUint64(0, 101n, true)
+    dv.setUint8(8, 1)
+    dv.setUint32(16, targetFd, true)
+    expect(wasiPollOneoff(wasi)(0, 64, 1, 128)).toBe(SUCCESS)
+    expect(dv.getUint32(128, true)).toBe(1)
+    expect(wasiWaits).toBe(1)
+    expect(aTouched).toBe(false)
+
+    // 2. runtime_proc.poll: replace fd AFTER final check (at wait hook) with surviving dup of A.
+    const transport = createWorkerProcessTransport({ capacity: 4 })
+    const owner = createOwnerCommits(transport)
+    cleanups.push(() => owner.dispose())
+    const codec: WorkerDescriptorCodec = {
+      export() {
+        throw new Error("unused")
+      },
+      import() {
+        throw new Error("unused")
+      },
+      discard() {},
+    }
+    const service = new WorkerProcessClient({
+      transport,
+      descriptors: wasi.descriptors,
+      codec,
+      postMessage() {},
+    })
+    wasi.descriptors.close(targetFd)
+    targetFd = wasi.descriptors.open(streamA, EVENT_FD_WASI_RIGHTS, 0n)
+    bReady = false
+    let procWaits = 0
+    const abi = new ProcessABI({
+      processIdentity: service.processIdentity,
+      memory,
+      descriptors: wasi.descriptors,
+      fs: new TestVfs(),
+      pid: service.pid,
+      service,
+      signals: service.signals,
+      wake: service.wake,
+      park,
+      wait(ms, word, expected) {
+        procWaits++
+        expect(controlLoad(word, 0)).toBe(expected)
+        expect(ms).toBe(Infinity)
+        const wakeOldBinding = slotWake
+        wasi.descriptors.dupTo(fdB, targetFd, false)
+        bReady = true
+        wakeOldBinding?.()
+        expect(controlLoad(word, 0)).toBeGreaterThan(expected)
+      },
+    })
+    dv.setUint32(256, PollKind.FD_READ, true)
+    dv.setUint32(260, targetFd, true)
+    dv.setBigUint64(264, 202n, true)
+    expect(abi.imports.poll!(256, 1, -1, 512)).toBe(1)
+    expect(procWaits).toBe(1)
+    expect(aTouched).toBe(false)
+  })
+
   test("P1 #4: readable signalfd with pending signal does not spin write-only or FD_STATE polls", () => {
     const rig = makeSyncEventRig({ signalClaim: SignalClaim.MAIN })
     // Make SIGUSR1 blocked & pending on main thread so SignalfdStream.hasLocalPending() is TRUE!
@@ -518,106 +753,265 @@ describe("Slice S2 R1 regressions", () => {
     expect(procReadinessCalls).toBe(2)
   })
 
-  test("P1 #5: signalfd readiness revalidates maskEpoch and cannot combine stale mask A with newer signal A after switch to B", () => {
-    let pollStep = 0
-    let signalState: ControlCells | undefined
-    const rig = makeSyncEventRig({
+  test("P1 #5 (R2): signalfd readiness rejects both false positives and false negatives across concurrent mask transitions at timeout 0", () => {
+    const runZeroTimeoutPoll = (rig: ReturnType<typeof makeSyncEventRig>, sfd: number): number => {
+      const transport = createWorkerProcessTransport({ capacity: 4 })
+      const owner = createOwnerCommits(transport)
+      cleanups.push(() => owner.dispose())
+      const codec: WorkerDescriptorCodec = {
+        export() {
+          throw new Error("unused")
+        },
+        import() {
+          throw new Error("unused")
+        },
+        discard() {},
+      }
+      const service = new WorkerProcessClient({
+        transport,
+        descriptors: rig.descriptors,
+        codec,
+        postMessage() {},
+      })
+      const abi = new ProcessABI({
+        processIdentity: service.processIdentity,
+        memory: rig.memory,
+        descriptors: rig.descriptors,
+        fs: rig.fs,
+        pid: service.pid,
+        service,
+        signals: rig.signalView.signals,
+        wake: service.wake,
+        park: rig.park,
+      })
+      const dv = new DataView(rig.memory.buffer)
+      dv.setUint32(256, PollKind.FD_READ, true)
+      dv.setUint32(260, sfd, true)
+      dv.setBigUint64(264, 99n, true)
+      return abi.imports.poll!(256, 1, 0, 512)
+    }
+
+    // 1. False-positive direction at timeout 0: stale mask USR1 (epoch 1) + switch to USR2 (epoch 2) + raise USR1.
+    let fpStep = 0
+    let fpSignals: ControlCells | undefined
+    const fpRig = makeSyncEventRig({
       eventFdPollImpl: () => {
-        pollStep++
-        if (pollStep === 1) {
-          // Step 1: returns old mask USR1 (epoch 1), then BEFORE readiness samples pending bits,
-          // simulate another thread switching mask to USR2 (epoch 2) and publishing USR1!
-          controlStore(signalState!, Signal.SIGUSR1, SIGNAL_BLOCKED | SIGNAL_PENDING)
+        fpStep++
+        if (fpStep === 1) {
+          controlStore(fpSignals!, Signal.SIGUSR1, SIGNAL_BLOCKED | SIGNAL_PENDING)
           return { errno: 0, events: 0, ofdId: 1n, mask: USR1_BIT, maskEpoch: 1 }
         }
-        // Step 2 (epoch revalidation): mask is now USR2 at epoch 2!
         return { errno: 0, events: 0, ofdId: 1n, mask: USR2_BIT, maskEpoch: 2 }
       },
     })
-    signalState = rig.signalView.signals.signalState
-    new DataView(rig.memory.buffer).setBigUint64(8, USR1_BIT, true)
-    const sfd = runSignalfd(() => rig.host, -1, 8, 0)
-    const stream = rig.descriptors.get(sfd)!.resource as Stream
+    fpSignals = fpRig.signalView.signals.signalState
+    new DataView(fpRig.memory.buffer).setBigUint64(8, USR1_BIT, true)
+    const fpSfd = runSignalfd(() => fpRig.host, -1, 8, 0)
+    expect(runZeroTimeoutPoll(fpRig, fpSfd)).toBe(0)
+    expect(fpStep).toBe(3)
 
-    // Readiness MUST reject the stale USR1 match after revalidating epoch 1 -> 2 and return not readable!
-    const state = stream.readiness()
-    expect(pollStep).toBe(2)
-    expect(state.readable).toBe(false)
-    expect(state.poll).toBe(0)
-  })
-
-  test("P1 #6: blocking eventfd read retains borrowed OFD across dup2 replacement", async () => {
-    // Drive KernelDispatcher directly with a real CallScope verifying end-to-end that
-    // LaneDescriptors.promote() preserves ofdA across dup2(efdB, efdA).
-    const { processTable, identity, client } = await createAttachedKernelLane()
-
-    // Create empty eventfd A (fdA), dup it to fdADup, and create eventfd B with counter=777 (fdB).
-    const cA = await client.invokeAsync(VfsOpcode.EVENTFD_CREATE, 0, 0n, 0n, 0n)
-    expect(cA.errno).toBe(0)
-    const fdA = Number(cA.res)
-    const dA = await client.invokeAsync(VfsOpcode.DUP, 0, BigInt(fdA), 0n, 0n)
-    expect(dA.errno).toBe(0)
-    const fdADup = Number(dA.res)
-    const cB = await client.invokeAsync(VfsOpcode.EVENTFD_CREATE, 0, 777n, 0n, 0n)
-    expect(cB.errno).toBe(0)
-    const fdB = Number(cB.res)
-
-    const proc = processTable.requireProcess(identity.contextKey)
-    const incA = proc.fds.require(fdA).slotIncarnation
-    const ofdA = proc.fds.require(fdA).ofd
-    const ofdB = proc.fds.require(fdB).ofd
-
-    // Hold ONE single grant scope across the blocking read attempts (just as Wasi.fd_read +
-    // withBlockingOp + withSingleRight do!).
-    const result = await client.withGrantRights(
-      [{ fd: fdA, right: EVENT_FD_WASI_RIGHTS, anyOf: false }],
-      async () => {
-        // Attempt 1: empty ofdA returns EAGAIN, borrows fdA (ofdA) in state.descriptors, enrolls token 1.
-        expect(client.holdsDescriptor(fdA)).toBe(true)
-        const r1 = await client.invokeAsync(
-          VfsOpcode.EVENTFD_READ,
-          0,
-          BigInt(fdA),
-          BigInt(incA),
-          1n,
-        )
-        expect(r1.errno).toBe(Errno.EAGAIN)
-
-        // While blocked: another context/fd replaces fdA with ofdB via dup2 (installAt)!
-        // This promotes LaneDescriptors' borrow of ofdA to RETAINED!
-        await proc.fds.dup2(fdB, fdA)
-        expect(proc.fds.require(fdA).ofd).toBe(ofdB)
-
-        // Write 42n to the surviving duplicate of original ofdA!
-        const wA = await client.invokeAsync(VfsOpcode.EVENTFD_WRITE, 0, BigInt(fdADup), 42n, 0n)
-        expect(wA.errno).toBe(0)
-
-        // Attempt 2 on the SAME enclosing grant scope MUST resolve through the borrowed ofdA
-        // and return 42n (NOT 777n from ofdB and NOT EBADF)!
-        const r2 = await client.invokeAsync(
-          VfsOpcode.EVENTFD_READ,
-          0,
-          BigInt(fdA),
-          BigInt(incA),
-          1n,
-        )
-        await client.invokeAsync(VfsOpcode.EVENT_FD_UNWATCH, 0, 1n, 0n, 0n)
-        return r2
+    // 2. False-negative direction at timeout 0 (SIGTSTP -> SIGUSR1 while SIGCONT clears pending SIGTSTP).
+    let fnStep = 0
+    let fnSignals: ControlCells | undefined
+    const fnRig = makeSyncEventRig({
+      eventFdPollImpl: () => {
+        fnStep++
+        if (fnStep === 1) {
+          // Commit SIGUSR1-only mask (epoch 2) and clear pending SIGTSTP right after snapshot 1!
+          controlStore(fnSignals!, Signal.SIGTSTP, SIGNAL_BLOCKED)
+          return { errno: 0, events: 0, ofdId: 2n, mask: TSTP_BIT, maskEpoch: 1 }
+        }
+        return { errno: 0, events: 0, ofdId: 2n, mask: USR1_BIT, maskEpoch: 2 }
       },
-    )
-    expect(result.errno).toBe(0)
-    expect(result.res).toBe(42n)
-    expect(ofdA.isClosed).toBe(false)
+    })
+    fnSignals = fnRig.signalView.signals.signalState
+    controlStore(fnSignals, Signal.SIGTSTP, SIGNAL_BLOCKED | SIGNAL_PENDING)
+    controlStore(fnSignals, Signal.SIGUSR1, SIGNAL_BLOCKED | SIGNAL_PENDING)
+    new DataView(fnRig.memory.buffer).setBigUint64(8, TSTP_BIT, true)
+    const fnSfd = runSignalfd(() => fnRig.host, -1, 8, 0)
+    expect(runZeroTimeoutPoll(fnRig, fnSfd)).toBe(1)
+    expect(fnStep).toBe(3)
 
-    // After the blocking call ends, a fresh read on fdA now sees replacement ofdB (777n)!
-    const incBAtA = proc.fds.require(fdA).slotIncarnation
-    const afterRead = await client.withGrantRights(
-      [{ fd: fdA, right: EVENT_FD_WASI_RIGHTS, anyOf: false }],
-      () => client.invokeAsync(VfsOpcode.EVENTFD_READ, 0, BigInt(fdA), BigInt(incBAtA), 0n),
+    // 3. False-negative direction from an empty mask (0n -> SIGUSR1) at timeout 0!
+    let emptyStep = 0
+    const emptyRig = makeSyncEventRig({
+      eventFdPollImpl: () => {
+        emptyStep++
+        if (emptyStep === 1) {
+          return { errno: 0, events: 0, ofdId: 3n, mask: 0n, maskEpoch: 1 }
+        }
+        return { errno: 0, events: 0, ofdId: 3n, mask: USR1_BIT, maskEpoch: 2 }
+      },
+    })
+    controlStore(
+      emptyRig.signalView.signals.signalState,
+      Signal.SIGUSR1,
+      SIGNAL_BLOCKED | SIGNAL_PENDING,
     )
-    expect(afterRead.errno).toBe(0)
-    expect(afterRead.res).toBe(777n)
+    new DataView(emptyRig.memory.buffer).setBigUint64(8, 0n, true)
+    const emptySfd = runSignalfd(() => emptyRig.host, -1, 8, 0)
+    expect(runZeroTimeoutPoll(emptyRig, emptySfd)).toBe(1)
+    expect(emptyStep).toBe(3)
   })
+
+  test("P1 #3 (R2): real multi-Worker Wasm indefinite poll_oneoff & runtime_proc.poll wake on sibling dup2(B, A) without touching old A", async () => {
+    const EXTRA_IMPORTS = `
+      (import "runtime_proc" "eventfd" (func $eventfd (param i32 i32) (result i32)))
+      (import "runtime_proc" "dup" (func $dup (param i32) (result i32)))
+      (import "runtime_proc" "fd_dup" (func $fd_dup (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "poll" (func $proc_poll (param i32 i32 i32 i32) (result i32)))
+    `
+    const guests = new SiblingGuests()
+    cleanups.push(() => guests.dispose())
+    const main = `
+      ;; Create empty eventfd A, surviving dup ADup, and empty eventfd B.
+      (i32.store (i32.const ${MAIN_FD}) (call $eventfd (i32.const 0) (i32.const 0)))
+      (drop (call $dup (i32.load (i32.const ${MAIN_FD}))))
+      (i32.store (i32.const ${SECOND_FD}) (call $eventfd (i32.const 0) (i32.const 0)))
+      ${spawnThread()}
+      ;; Indefinite poll_oneoff(FD_READ) on A (no clock timeout).
+      (i64.store (i32.const 4096) (i64.const 11))
+      (i32.store8 (i32.const 4104) (i32.const 1))
+      (i32.store (i32.const 4112) (i32.load (i32.const ${MAIN_FD})))
+      ${set(GO)}
+      ${keep(0, `(call $poll_oneoff (i32.const 4096) (i32.const 4160) (i32.const 1) (i32.const ${MAIN_COUNT}))`)}
+      ${keep(1, loaded(MAIN_COUNT))}
+      ${iovec(MAIN_IOV, 4300, 8)}
+      ${keep(2, `(call $fd_read ${loaded(MAIN_FD)} (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))`)}
+      ${keep(3, `(i32.wrap_i64 (i64.load (i32.const 4300)))`)}
+      ${awaitWord(DONE)}
+      ;; Now test indefinite runtime_proc.poll(FD_READ) on fresh empty eventfd C replaced by D.
+      (i32.store (i32.const ${MAIN_FD}) (call $eventfd (i32.const 0) (i32.const 0)))
+      (drop (call $dup (i32.load (i32.const ${MAIN_FD}))))
+      (i32.store (i32.const ${SECOND_FD}) (call $eventfd (i32.const 0) (i32.const 0)))
+      (i32.atomic.store (i32.const ${GO}) (i32.const 0))
+      (i32.atomic.store (i32.const ${DONE}) (i32.const 0))
+      ${spawnThread("(i32.const 1)")}
+      (i32.store (i32.const 4096) (i32.const ${PollKind.FD_READ}))
+      (i32.store (i32.const 4100) (i32.load (i32.const ${MAIN_FD})))
+      (i64.store (i32.const 4104) (i64.const 22))
+      ${set(GO)}
+      ${keep(4, `(call $proc_poll (i32.const 4096) (i32.const 1) (i32.const -1) (i32.const 4160))`)}
+      ${iovec(MAIN_IOV, 4308, 8)}
+      ${keep(5, `(call $fd_read ${loaded(MAIN_FD)} (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))`)}
+      ${keep(6, `(i32.wrap_i64 (i64.load (i32.const 4308)))`)}
+      ${awaitWord(DONE)}
+    `
+    const thread = `
+      ${awaitWord(GO)}
+      ${settle}
+      ;; Replace A with B via dup2 and write 1 (or 9 on pass 2) through the replaced number without touching old A!
+      (drop (call $fd_dup ${loaded(SECOND_FD)} ${loaded(MAIN_FD)} (i32.const ${DUP_EXACT})))
+      (i64.store (i32.const 4400) (select (i64.const 9) (i64.const 1) (local.get $arg)))
+      ${iovec(THREAD_IOV, 4400, 8)}
+      (drop (call $fd_write ${loaded(MAIN_FD)} (i32.const ${THREAD_IOV}) (i32.const 1) (i32.const ${THREAD_COUNT})))
+    `
+    const exit = (
+      await guests.program.settled(await guests.start(await threaded(main, thread, EXTRA_IMPORTS)))
+    ).exit
+    expect(exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(guests.answers(7)).toEqual([SUCCESS, 1, SUCCESS, 1, 1, SUCCESS, 9])
+  }, 20_000)
+
+  test("P1 #6 (R2): synchronous blocking Wasm fd_read retains borrowed original OFD across sibling dup2 replacement", async () => {
+    const EXTRA_IMPORTS = `
+      (import "runtime_proc" "eventfd" (func $eventfd (param i32 i32) (result i32)))
+      (import "runtime_proc" "dup" (func $dup (param i32) (result i32)))
+      (import "runtime_proc" "fd_dup" (func $fd_dup (param i32 i32 i32) (result i32)))
+    `
+    const guests = new SiblingGuests()
+    cleanups.push(() => guests.dispose())
+    const DUP_FD_ADDR = 4500
+    const main = `
+      (i32.store (i32.const ${MAIN_FD}) (call $eventfd (i32.const 0) (i32.const 0)))
+      (i32.store (i32.const ${DUP_FD_ADDR}) (call $dup (i32.load (i32.const ${MAIN_FD}))))
+      (i32.store (i32.const ${SECOND_FD}) (call $eventfd (i32.const 777) (i32.const 0)))
+      ${spawnThread()}
+      ${iovec(MAIN_IOV, 4300, 8)}
+      ${set(GO)}
+      ;; Blocking fd_read on empty A MUST return 42 from original ofdA, NOT 777 from replacement B!
+      ${keep(0, `(call $fd_read ${loaded(MAIN_FD)} (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))`)}
+      ${keep(1, `(i32.wrap_i64 (i64.load (i32.const 4300)))`)}
+      ;; Next fresh fd_read on the same fd number MUST return 777 from replacement B!
+      ${keep(2, `(call $fd_read ${loaded(MAIN_FD)} (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))`)}
+      ${keep(3, `(i32.wrap_i64 (i64.load (i32.const 4300)))`)}
+      ${awaitWord(DONE)}
+    `
+    const thread = `
+      ${awaitWord(GO)}
+      ${settle}
+      ;; Replace A with B (counter=777), then write 42 to surviving duplicate of original A!
+      (drop (call $fd_dup ${loaded(SECOND_FD)} ${loaded(MAIN_FD)} (i32.const ${DUP_EXACT})))
+      (i64.store (i32.const 4400) (i64.const 42))
+      ${iovec(THREAD_IOV, 4400, 8)}
+      (drop (call $fd_write ${loaded(DUP_FD_ADDR)} (i32.const ${THREAD_IOV}) (i32.const 1) (i32.const ${THREAD_COUNT})))
+    `
+    const exit = (
+      await guests.program.settled(await guests.start(await threaded(main, thread, EXTRA_IMPORTS)))
+    ).exit
+    expect(exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(guests.answers(4)).toEqual([SUCCESS, 42, SUCCESS, 777])
+  }, 20_000)
+
+  test("Secondary pthread (R2): real spawned pthread polling signalfd with blocked pending SIGUSR1 stays parked while main drains it", async () => {
+    const EXTRA_IMPORTS = `
+      (import "runtime_proc" "signalfd" (func $signalfd (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "poll" (func $proc_poll (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "process_id" (func $getpid (result i32)))
+      (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))
+    `
+    const guests = new SiblingGuests()
+    cleanups.push(() => guests.dispose())
+    const main = `
+      ;; Block SIGUSR1, raise SIGUSR1 on self, and open signalfd watching SIGUSR1.
+      (i64.store (i32.const 4200) (i64.const ${USR1_BIT}))
+      (drop (call $signal_mask (i32.const ${SignalMaskHow.BLOCK}) (i32.const 4200) (i32.const 0)))
+      (drop (call $kill (call $getpid) (i32.const ${Signal.SIGUSR1})))
+      (i32.store (i32.const ${MAIN_FD}) (call $signalfd (i32.const -1) (i32.const 4200) (i32.const 0)))
+      ${spawnThread()}
+      ${awaitWord(DONE)}
+      ;; Main thread MUST still see signalfd readable and read SIGUSR1 (128 bytes)!
+      (i32.store (i32.const 4096) (i32.const ${PollKind.FD_READ}))
+      (i32.store (i32.const 4100) (i32.load (i32.const ${MAIN_FD})))
+      (i64.store (i32.const 4104) (i64.const 33))
+      ${keep(2, `(call $proc_poll (i32.const 4096) (i32.const 1) (i32.const 0) (i32.const 4160))`)}
+      ${iovec(MAIN_IOV, 4600, SignalfdSiginfoLayout.BYTES)}
+      ${keep(3, `(call $fd_read ${loaded(MAIN_FD)} (i32.const ${MAIN_IOV}) (i32.const 1) (i32.const ${MAIN_COUNT}))`)}
+      ${keep(4, loaded(MAIN_COUNT))}
+      ${keep(5, `(i32.load (i32.const ${4600 + SignalfdSiginfoLayout.SIGNO}))`)}
+    `
+    const thread = `
+      ;; Secondary pthread: runtime_proc.poll(sfd, FD_READ, 25ms) MUST park and time out returning 0!
+      (i32.store (i32.const 4800) (i32.const ${PollKind.FD_READ}))
+      (i32.store (i32.const 4804) (i32.load (i32.const ${MAIN_FD})))
+      (i64.store (i32.const 4808) (i64.const 44))
+      ${keep(0, `(call $proc_poll (i32.const 4800) (i32.const 1) (i32.const 25) (i32.const 4864))`)}
+      ;; Secondary pthread: poll_oneoff(FD_READ + 25ms clock) MUST return ONLY the clock event (userdata=55)!
+      (i64.store (i32.const 4900) (i64.const 99))
+      (i32.store8 (i32.const 4908) (i32.const 1))
+      (i32.store (i32.const 4916) (i32.load (i32.const ${MAIN_FD})))
+      (i64.store (i32.const 4948) (i64.const 55))
+      (i32.store8 (i32.const 4956) (i32.const 0))
+      (i32.store (i32.const 4964) (i32.const 1))
+      (i64.store (i32.const 4972) (i64.const 25000000))
+      (i64.store (i32.const 4980) (i64.const 0))
+      (i32.store16 (i32.const 4988) (i32.const 0))
+      (drop (call $poll_oneoff (i32.const 4900) (i32.const 5024) (i32.const 2) (i32.const ${THREAD_COUNT})))
+      ${keep(1, `(i32.wrap_i64 (i64.load (i32.const 5024)))`)}
+    `
+    const exit = (
+      await guests.program.settled(await guests.start(await threaded(main, thread, EXTRA_IMPORTS)))
+    ).exit
+    expect(exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(guests.answers(6)).toEqual([
+      0,
+      55,
+      1,
+      SUCCESS,
+      SignalfdSiginfoLayout.BYTES,
+      Signal.SIGUSR1,
+    ])
+  }, 20_000)
 
   test("P2 #1 & #2: timerfd preserves it_interval on disarm; EventNotify defers SAB and rolls back on pin error", async () => {
     // P2 #1: timerfd preserves it_interval when disarmed with it_value == {0, 0}.

@@ -363,6 +363,37 @@ function collectProcessPollStreams(
   return { streams, hasNonStreamFd }
 }
 
+function registerNonStreamPollSub(
+  ctx: PollWakeContext,
+  sub: PollSubscription,
+  wake: Int32Array,
+  directory: boolean,
+  usingPark: boolean,
+  unregister: (() => void)[],
+  armWatchKicks: (() => void)[],
+): boolean {
+  if (
+    sub.kind === PollKind.CHILD_EXIT ||
+    sub.kind === PollKind.FUTEX ||
+    sub.kind === PollKind.CHILD_STOP ||
+    sub.kind === PollKind.CHILD_CONTINUE
+  ) {
+    return directory
+  }
+  if (sub.kind === PollKind.FS_COMPLETION) {
+    return registerWatchPollWake(ctx, directory, usingPark, unregister, armWatchKicks)
+  }
+  if (sub.kind !== PollKind.JOB_EMPTY && sub.kind !== PollKind.CHILD_START) return true
+  if (directory) return true
+  const release =
+    sub.kind === PollKind.JOB_EMPTY
+      ? ctx.service.registerJobWake?.(ctx.pid, sub.id, wake)
+      : ctx.service.registerChildStartWake?.(ctx.pid, sub.id, wake)
+  if (!release) return false
+  arrayAppend(unregister, release)
+  return true
+}
+
 function registerNonStreamProcessWakes(
   ctx: PollWakeContext,
   subscriptions: readonly PollSubscription[],
@@ -377,31 +408,9 @@ function registerNonStreamProcessWakes(
     const sub = subscriptions[i]!
     if (sub.kind === PollKind.FD_READ || sub.kind === PollKind.FD_WRITE) continue
     if (
-      sub.kind === PollKind.CHILD_EXIT ||
-      sub.kind === PollKind.FUTEX ||
-      sub.kind === PollKind.CHILD_STOP ||
-      sub.kind === PollKind.CHILD_CONTINUE
+      !registerNonStreamPollSub(ctx, sub, wake, directory, usingPark, unregister, armWatchKicks)
     ) {
-      if (!directory) covered = false
-      continue
-    }
-    if (sub.kind === PollKind.FS_COMPLETION) {
-      if (!registerWatchPollWake(ctx, directory, usingPark, unregister, armWatchKicks)) {
-        covered = false
-      }
-      continue
-    }
-    if (sub.kind === PollKind.JOB_EMPTY || sub.kind === PollKind.CHILD_START) {
-      if (directory) continue
-      const release =
-        sub.kind === PollKind.JOB_EMPTY
-          ? ctx.service.registerJobWake?.(ctx.pid, sub.id, wake)
-          : ctx.service.registerChildStartWake?.(ctx.pid, sub.id, wake)
-      if (!release) {
-        covered = false
-        continue
-      }
-      arrayAppend(unregister, release)
+      covered = false
     }
   }
   return covered
@@ -452,24 +461,8 @@ function registerOnePollWake(
   notified: Set<Stream>,
   armWatchKicks: (() => void)[],
 ): boolean {
-  if (
-    sub.kind === PollKind.CHILD_EXIT ||
-    sub.kind === PollKind.FUTEX ||
-    sub.kind === PollKind.CHILD_STOP ||
-    sub.kind === PollKind.CHILD_CONTINUE
-  )
-    return directory
-  if (sub.kind === PollKind.FS_COMPLETION)
-    return registerWatchPollWake(ctx, directory, usingPark, unregister, armWatchKicks)
-  if (sub.kind === PollKind.JOB_EMPTY || sub.kind === PollKind.CHILD_START) {
-    if (directory) return true
-    const release =
-      sub.kind === PollKind.JOB_EMPTY
-        ? ctx.service.registerJobWake?.(ctx.pid, sub.id, wake)
-        : ctx.service.registerChildStartWake?.(ctx.pid, sub.id, wake)
-    if (!release) return false
-    arrayAppend(unregister, release)
-    return true
+  if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) {
+    return registerNonStreamPollSub(ctx, sub, wake, directory, usingPark, unregister, armWatchKicks)
   }
   const resource = ctx.descriptor(sub.id, ctx.pollRight).resource
   if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) return false

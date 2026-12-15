@@ -38,6 +38,7 @@ import {
 } from "./endpoint-resource.js"
 import { boundEndpointGrant } from "./endpoint-grant.js"
 import { isKernelEventResource, OfdResourceKind } from "./ofd-resource-kind.js"
+import { wakeEventWaiters, type EventWaitToken } from "./event-waits.js"
 import { FD_FLAG_CLOEXEC } from "../fcntl-fd-flags.js"
 import { RUNTIME_FD_BASE, RUNTIME_FD_COUNT, isRuntimeFd } from "../../core/fd-numbering.js"
 import {
@@ -295,6 +296,8 @@ export class ProcessFdTable {
    * table, the child resolves no borrowed ring.
    */
   private lender: ProcessFdTable | undefined
+  /** Poll wait tokens bound to a live fd slot (`entry.slotId`); woken on slot replacement or removal. */
+  private readonly slotWatchers = new Map<bigint, Set<EventWaitToken>>()
 
   constructor(locks: VfsLockManager | undefined, options: ProcessFdTableOptions) {
     this.lockOwnerPid = options.lockOwnerPid
@@ -481,11 +484,51 @@ export class ProcessFdTable {
     }
   }
 
+  /**
+   * Watch a live fd slot (`fd`, `slotId`) so replacement (`dup2`/`move`) or removal (`close`)
+   * wakes parked polls even when another descriptor keeps the old open description alive.
+   * Returns `false` if the slot was already replaced or removed.
+   */
+  watchSlot(fd: number, slotId: bigint, token: EventWaitToken): boolean {
+    const live = this.entries.get(fd)
+    if (!live || live.slotId !== slotId) return false
+    let watchers = this.slotWatchers.get(slotId)
+    if (!watchers) {
+      watchers = new Set()
+      this.slotWatchers.set(slotId, watchers)
+    }
+    watchers.add(token)
+    return true
+  }
+
+  /** Remove one poll wait token registered via `watchSlot`. */
+  unwatchSlot(slotId: bigint, token: EventWaitToken): void {
+    const watchers = this.slotWatchers.get(slotId)
+    if (!watchers) return
+    watchers.delete(token)
+    if (watchers.size === 0) this.slotWatchers.delete(slotId)
+  }
+
+  private wakeSlotWatchers(slotId: bigint): void {
+    const watchers = this.slotWatchers.get(slotId)
+    if (!watchers) return
+    this.slotWatchers.delete(slotId)
+    wakeEventWaiters(watchers)
+  }
+
+  private drainAllSlotWatchers(): void {
+    if (this.slotWatchers.size === 0) return
+    const all = Array.from(this.slotWatchers.values())
+    this.slotWatchers.clear()
+    for (let i = 0; i < all.length; i++) wakeEventWaiters(all[i]!)
+  }
+
   private unbound(entry: ProcessFdEntry): void {
     for (const call of this.borrowers) {
       if (!call.retained && call.entries.includes(entry)) call.promote()
     }
     this.holds?.unbound(entry.ofd)
+    this.wakeSlotWatchers(entry.slotId)
   }
 
   get(fd: number, call?: DescriptorBorrow): ProcessFdEntry | undefined {
@@ -982,9 +1025,9 @@ export class ProcessFdTable {
   private dropMoved(src: ProcessFdEntry): void {
     this.entries.delete(src.fd)
     src.ofd.unbindSlotTable(this)
-    this.unbound(src)
     this.dirtySlots?.add(src.fd)
     this.clearSlotCell(src.fd)
+    this.unbound(src)
     this.trackReclaim(src.ofd.drop())
   }
 
@@ -1557,6 +1600,7 @@ export class ProcessFdTable {
     this.entries.clear()
     this.reserved.clear()
     this._slotTable?.clearAll()
+    this.drainAllSlotWatchers()
     for (const entry of all) {
       entry.ofd.unbindSlotTable(this)
       this.cancelWaitersForEntry(entry)
@@ -1588,6 +1632,7 @@ export class ProcessFdTable {
     this.entries.clear()
     this.reserved.clear()
     this._slotTable?.clearAll()
+    this.drainAllSlotWatchers()
     for (const entry of all) {
       entry.ofd.unbindSlotTable(this)
       this.cancelWaitersForEntry(entry)
