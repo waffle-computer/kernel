@@ -428,6 +428,84 @@ export class PipeState {
     this.signal()
     return false
   }
+  /**
+   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = writeSeq`,
+   * `outSeq = sum of writer committedReadCursors`, `errHupSeq = pipe-wide closed/hangup/gen bits`).
+   */
+  epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
+    const hideHangup = fifo?.hideHangup === true
+    const canRead = (rights & RIGHT_FD_READ) !== 0n
+    const canWrite = (rights & RIGHT_FD_WRITE) !== 0n
+    let mask = 0
+    let inSeq = 0
+    let outSeq = 0
+    const disposed = this.disposed
+    const gen = atomicsLoad(this.control, PipeControl.GENERATION) & 0x00ff_ffff
+    let bits = 0
+    if (disposed) bits |= 1
+    if (this.eof()) bits |= 2
+    if (this.readerHangup()) bits |= 4
+    if (this.hasReaders()) bits |= 8
+    const errHupSeq = ((gen << 5) | bits) ^ (hideHangup ? 0x1000_0000 : 0)
+
+    if (canRead) {
+      const nbytes = this.readEpollBytes(disposed)
+      const rawHangup = this.readEpollHangup(nbytes)
+      const hangup = hideHangup ? false : rawHangup
+      const readable = nbytes > 0 || hangup
+      mask |= pipePollState(rights & RIGHT_FD_READ, {
+        readable,
+        writable: false,
+        hangup,
+        nbytes: nbytes > 0 ? nbytes : 0,
+      })
+      inSeq = low(atomicsLoad(this.sequence, 0))
+    }
+
+    if (canWrite) {
+      const { anyFull, readCursorSum } = this.writerEpollStats()
+      const readers = this.hasReaders()
+      const rawHangup = disposed || (!readers && this.readerHangup())
+      const hangup = hideHangup ? false : rawHangup
+      const writeMask = pipePollState(rights & RIGHT_FD_WRITE, {
+        readable: false,
+        writable: (readers || hangup) && !disposed && !anyFull,
+        hangup,
+        nbytes: 0,
+      })
+      mask |= canRead ? writeMask & PollEvent.POLLOUT : writeMask
+      outSeq = readCursorSum
+    }
+
+    return { mask, inSeq, outSeq, errHupSeq }
+  }
+
+  private readEpollBytes(disposed: boolean): number {
+    if (disposed) return -1
+    if (this.relay) return this.relayAvailable({ live: !this.disposed })
+    return this.queued()
+  }
+
+  private readEpollHangup(nbytes: number): boolean {
+    if (nbytes < 0) return true
+    if (this.relay) return nbytes === 0 && this.relayDrained()
+    return this.eof()
+  }
+
+  private writerEpollStats(): { readonly anyFull: boolean; readonly readCursorSum: number } {
+    let anyFull = false
+    let readCursorSum = 0
+    for (let i = 0; i < this.writers.length; i++) {
+      const ring = this.writers[i]!
+      readCursorSum = (readCursorSum + low(ring.load(1))) | 0
+      const pid = ring.owner
+      const liveWriter =
+        pid > 0 && ring.references > 0 && !ring.closed && !this.registry?.isRevoked(pid)
+      if (liveWriter && !ring.writable) anyFull = true
+    }
+    return { anyFull, readCursorSum }
+  }
+
   private readerPending(ring: Ring): boolean {
     const pid = ring.owner
     if (pid === RECLAIMING) return !ring.abandoned
@@ -1120,25 +1198,6 @@ export class PipeEndpoint implements Stream {
       !this.state.registry?.isRevoked(this.pid)
     )
   }
-  /** Monotonic low-32 write sequence at header byte 24 (advances on every committed write). */
-  get writeSeq(): number {
-    return low(atomicsLoad(this.state.sequence, 0))
-  }
-  /** Monotonic low-32 committed read byte cursor on this endpoint's ring. */
-  get committedReadCursor(): number {
-    return low(this.ring.load(1))
-  }
-  /** Closed / hangup / generation state word for keyed `epoll` `errHupSeq`. */
-  get closedStateBits(): number {
-    const gen = atomicsLoad(this.state.control, PipeControl.GENERATION) & 0x00ff_ffff
-    let bits = 0
-    if (!this.live) bits |= 1
-    if (this.state.eof()) bits |= 2
-    if (this.state.readerHangup()) bits |= 4
-    if (this.state.hasReaders()) bits |= 8
-    if (this.ring.closed) bits |= 16
-    return (gen << 5) | bits
-  }
   get fdflags(): number {
     return atomicsLoad(this.flags, 0)
   }
@@ -1566,11 +1625,6 @@ export function attachPipeController(
   return new PipeController(options, handle)
 }
 
-export interface PipeEpollTarget {
-  readonly readEnd?: PipeEndpoint | undefined
-  readonly writeEnd?: PipeEndpoint | undefined
-}
-
 export interface PipeEpollFifoOptions {
   readonly hideHangup: boolean
 }
@@ -1580,43 +1634,4 @@ export interface PipeEpollReadiness {
   readonly inSeq: number
   readonly outSeq: number
   readonly errHupSeq: number
-}
-
-/**
- * Authoritative `epoll` readiness and keyed epochs (`inSeq = writeSeq`,
- * `outSeq = committedReadCursor`, `errHupSeq = closedStateBits`) for a pipe or FIFO OFD.
- */
-export function pipeEpollState(
-  ring: PipeEpollTarget,
-  rights: bigint,
-  fifo?: PipeEpollFifoOptions,
-): PipeEpollReadiness {
-  const hideHangup = fifo?.hideHangup === true
-  let mask = 0
-  let inSeq = 0
-  let outSeq = 0
-  let errHupSeq = hideHangup ? 0x1000_0000 : 0
-  if (ring.readEnd) {
-    const raw = ring.readEnd.readiness()
-    const effective = hideHangup
-      ? { readable: (raw.nbytes ?? 0) > 0, writable: false, hangup: false, nbytes: raw.nbytes ?? 0 }
-      : raw
-    mask |= pipePollState(rights & RIGHT_FD_READ, effective)
-    inSeq = ring.readEnd.writeSeq
-    errHupSeq ^= ring.readEnd.closedStateBits
-  }
-  if (ring.writeEnd) {
-    const raw = ring.writeEnd.readiness()
-    const effective = {
-      readable: false,
-      writable: raw.writable,
-      hangup: hideHangup ? false : raw.hangup,
-      nbytes: 0,
-    }
-    const writeMask = pipePollState(rights & RIGHT_FD_WRITE, effective)
-    mask |= ring.readEnd ? writeMask & PollEvent.POLLOUT : writeMask
-    outSeq = ring.writeEnd.committedReadCursor
-    errHupSeq ^= ring.writeEnd.closedStateBits
-  }
-  return { mask, inSeq, outSeq, errHupSeq }
 }

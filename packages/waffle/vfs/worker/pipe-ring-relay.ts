@@ -2,9 +2,9 @@ import type { ServedPipe } from "./protocol.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { PipeDirection } from "../../core/slot-kind.js"
+import { PollEvent } from "../../core/wasi/poll-event.js"
 import { ProcessError } from "../../core/control/errors.js"
 import {
-  pipeEpollState,
   PipeErrno,
   type PipeEndpoint,
   type PipeEpollReadiness,
@@ -99,8 +99,8 @@ interface EpollPipeWatch {
   stopped: boolean
   onWake: (() => void) | undefined
   readonly ownedUsers: bigint[]
-  readEnd?: PipeEndpoint | undefined
-  writeEnd?: PipeEndpoint | undefined
+  readPipe?: SharedPipe | undefined
+  writePipe?: SharedPipe | undefined
   readonly rights: bigint
 }
 
@@ -166,12 +166,11 @@ export class PipeRingRelay {
         return false
       }
       if (!pipe) continue
-      const end = pipe.view(pipeReservation(target))
-      if (target.direction === PipeDirection.READ) watch.readEnd = end
-      else watch.writeEnd = end
-      wakeWords.add(end.notification)
+      if (target.direction === PipeDirection.READ) watch.readPipe = pipe
+      else watch.writePipe = pipe
+      wakeWords.add(pipe.wake)
     }
-    if (!watch.readEnd && !watch.writeEnd) {
+    if (!watch.readPipe && !watch.writePipe) {
       this.epollWatches.delete(watchId)
       this.cleanupWatchUsers(watch)
       return false
@@ -196,9 +195,25 @@ export class PipeRingRelay {
   readPipeEpoll(watchId: bigint, hideHangup: boolean): PipeEpollReadiness | undefined {
     const watch = this.epollWatches.get(watchId)
     if (!watch || watch.stopped) return undefined
-    return pipeEpollState({ readEnd: watch.readEnd, writeEnd: watch.writeEnd }, watch.rights, {
-      hideHangup,
-    })
+    const fifo = { hideHangup }
+    if (watch.readPipe && watch.writePipe && watch.readPipe === watch.writePipe) {
+      return watch.readPipe.epollState(watch.rights, fifo)
+    }
+    if (watch.readPipe && !watch.writePipe) {
+      return watch.readPipe.epollState(watch.rights & RIGHT_FD_READ, fifo)
+    }
+    if (watch.writePipe && !watch.readPipe) {
+      return watch.writePipe.epollState(watch.rights & RIGHT_FD_WRITE, fifo)
+    }
+    if (!watch.readPipe || !watch.writePipe) return undefined
+    const r = watch.readPipe.epollState(watch.rights & RIGHT_FD_READ, fifo)
+    const w = watch.writePipe.epollState(watch.rights & RIGHT_FD_WRITE, fifo)
+    return {
+      mask: r.mask | (w.mask & PollEvent.POLLOUT),
+      inSeq: r.inSeq,
+      outSeq: w.outSeq,
+      errHupSeq: r.errHupSeq ^ w.errHupSeq,
+    }
   }
 
   private cleanupWatchUsers(watch: EpollPipeWatch): void {

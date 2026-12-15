@@ -138,7 +138,7 @@ function epollCoreGuestWat(): string {
   (import "runtime_proc" "epoll_create1" (func $epoll_create1 (param i32) (result i32)))
   (import "runtime_proc" "epoll_ctl" (func $epoll_ctl (param i32 i32 i32 i32) (result i32)))
   (import "runtime_proc" "epoll_pwait" (func $epoll_pwait (param i32 i32 i32 i64 i32 i32) (result i32)))
-  (memory (export "memory") 1)
+  (memory (export "memory") 2)
   (data (i32.const 2048) "${filePath.hex}")
   (data (i32.const 2080) "${procPath.hex}")
   (data (i32.const 2112) "${expectedLabel.hex}")
@@ -235,8 +235,8 @@ function epollCoreGuestWat(): string {
         (i32.wrap_i64 (i64.load (i32.const 328))))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $rr (i32.lt_u (local.get $i) (i32.const 5))))
-    ;; Large valid maxevents (1_000_000) with 1 ready item (ep1 has 1 item!)
-    (i32.store (i32.const 588) (call $epoll_pwait (local.get $ep1) (i32.const 320) (i32.const 1000000) (i64.const 0) (i32.const 0) (i32.const 72)))
+    ;; Large valid maxevents (5000 > EPOLL_MAX_ITEMS_PER_INSTANCE=4096) with 1 ready item
+    (i32.store (i32.const 588) (call $epoll_pwait (local.get $ep1) (i32.const 320) (i32.const 5000) (i64.const 0) (i32.const 0) (i32.const 72)))
     (i32.store (i32.const 592) (i32.load (i32.const 72)))
     ;; epoll_pwait null eventsPtr -> -EFAULT
     (i32.store (i32.const 596) (call $epoll_pwait (local.get $ep1) (i32.const 0) (i32.const 4) (i64.const 0) (i32.const 0) (i32.const 72)))
@@ -532,6 +532,153 @@ function signalfdForkEpollWat(): string {
     (call $emit_stdout (i32.const 512) (i32.const 20))))`
 }
 
+function efaultOneshotWat(): string {
+  return `(module
+  (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+  (import "runtime_proc" "eventfd" (func $eventfd (param i32 i32) (result i32)))
+  (import "runtime_proc" "epoll_create1" (func $epoll_create1 (param i32) (result i32)))
+  (import "runtime_proc" "epoll_ctl" (func $epoll_ctl (param i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "epoll_pwait" (func $epoll_pwait (param i32 i32 i32 i64 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  ${iovHelpersWat()}
+  (func (export "_start")
+    (local $ep i32)
+    (local $ev1 i32)
+    (local $ev2 i32)
+    (local.set $ep (call $epoll_create1 (i32.const 0)))
+    (local.set $ev1 (call $eventfd (i32.const 1) (i32.const ${EventfdFlag.NONBLOCK})))
+    (local.set $ev2 (call $eventfd (i32.const 1) (i32.const ${EventfdFlag.NONBLOCK})))
+    (i32.store (i32.const 200) (i32.const ${EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLONESHOT | 0}))
+    (i64.store (i32.const 208) (i64.const 101))
+    (drop (call $epoll_ctl (local.get $ep) (i32.const ${EpollCtlOp.ADD}) (local.get $ev1) (i32.const 200)))
+    (i64.store (i32.const 208) (i64.const 102))
+    (drop (call $epoll_ctl (local.get $ep) (i32.const ${EpollCtlOp.ADD}) (local.get $ev2) (i32.const 200)))
+    ;; 0: 1-page memory = 65536 B; eventsPtr=65520 only fits 1 event, maxevents=2 MUST fail -EFAULT without disarming ONESHOT!
+    (i32.store (i32.const 512) (call $epoll_pwait (local.get $ep) (i32.const 65520) (i32.const 2) (i64.const 0) (i32.const 0) (i32.const 72)))
+    ;; 4, 8: retry with valid buffer -> rc=0, count=2
+    (i32.store (i32.const 516) (call $epoll_pwait (local.get $ep) (i32.const 320) (i32.const 2) (i64.const 0) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 520) (i32.load (i32.const 72)))
+    ;; 12: third call -> count=0 (both ONESHOT items now disarmed)
+    (drop (call $epoll_pwait (local.get $ep) (i32.const 320) (i32.const 2) (i64.const 0) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 524) (i32.load (i32.const 72)))
+    (drop (call $fd_close (local.get $ev2)))
+    (drop (call $fd_close (local.get $ev1)))
+    (drop (call $fd_close (local.get $ep)))
+    (call $emit_stdout (i32.const 512) (i32.const 16))))`
+}
+
+function pipeInheritChildWat(): string {
+  return `(module
+  (import "runtime_proc" "epoll_ctl" (func $epoll_ctl (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "_start")
+    ;; Inherited exact fds: 4=pipeR, 5=pipeW, 6=epfd. Register pipeR(4) on shared epfd(6) and exit!
+    (i32.store (i32.const 64) (i32.const ${EpollEventFlag.EPOLLIN}))
+    (i64.store (i32.const 72) (i64.const 444))
+    (drop (call $epoll_ctl (i32.const 6) (i32.const ${EpollCtlOp.ADD}) (i32.const 4) (i32.const 64)))))`
+}
+
+function pipeInheritParentWat(spawnJson: string): string {
+  const sp = encodeWatData(spawnJson)
+  return `(module
+  (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_fdstat_set_flags" (func $fd_fdstat_set_flags (param i32 i32) (result i32)))
+  (import "runtime_proc" "pipe2" (func $pipe2 (param i32 i32) (result i32)))
+  (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+  (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "fork_begin" (func $fork_begin (result i32)))
+  (import "runtime_proc" "fork_exit" (func $fork_exit (param i32) (result i32)))
+  (import "runtime_proc" "fork_restore" (func $fork_restore (result i32)))
+  (import "runtime_proc" "epoll_create1" (func $epoll_create1 (param i32) (result i32)))
+  (import "runtime_proc" "epoll_ctl" (func $epoll_ctl (param i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "epoll_pwait" (func $epoll_pwait (param i32 i32 i32 i64 i32 i32) (result i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 2048) "${sp.hex}")
+  (data (i32.const 4096) "A")
+  ${iovHelpersWat()}
+  (func (export "_start")
+    (local $pipeR i32)
+    (local $pipeW i32)
+    (local $ep i32)
+    (local $child i32)
+    (local $pipeR2 i32)
+    (local $pipeW2 i32)
+    (local $ep2 i32)
+    (local $ep3 i32)
+    (local $rc i32)
+    ;; 1. Spawn inheritance: pipe2(0) -> fds 4,5; epoll_create1 -> fd 6.
+    (drop (call $pipe2 (i32.const 100) (i32.const 0)))
+    (local.set $pipeR (i32.load (i32.const 100)))
+    (local.set $pipeW (i32.load (i32.const 104)))
+    (drop (call $fd_fdstat_set_flags (local.get $pipeW) (i32.const 4)))
+    (local.set $ep (call $epoll_create1 (i32.const 0)))
+    (local.set $child (call $spawn (i32.const 2048) (i32.const ${sp.len})))
+    ;; Wait for spawn child to ADD pipeR(4) to epfd(6) and exit (P_PID=1, WEXITED=4).
+    (drop (call $waitid (i32.const 1) (local.get $child) (i32.const 128) (i32.const 4)))
+    ;; Write 1 byte to pipeW(5); parent epoll_pwait(6) MUST see EPOLLIN and DEL MUST return 0!
+    (drop (call $write_bytes (local.get $pipeW) (i32.const 4096) (i32.const 1) (i32.const 64)))
+    (drop (call $epoll_pwait (local.get $ep) (i32.const 320) (i32.const 4) (i64.const 5000000000) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 512) (i32.load (i32.const 72)))
+    (i32.store (i32.const 516) (i32.load (i32.const 320)))
+    (i32.store (i32.const 520) (call $epoll_ctl (local.get $ep) (i32.const ${EpollCtlOp.DEL}) (local.get $pipeR) (i32.const 0)))
+    ;; Drain that 1 byte from pipeR.
+    (drop (call $read_bytes (local.get $pipeR) (i32.const 4100) (i32.const 1) (i32.const 64)))
+
+    ;; 2. Fork inheritance: fork child calls epoll_ctl(ep2, ADD, pipeR2, EPOLLIN) and exits.
+    (drop (call $pipe2 (i32.const 108) (i32.const 0)))
+    (local.set $pipeR2 (i32.load (i32.const 108)))
+    (local.set $pipeW2 (i32.load (i32.const 112)))
+    (local.set $ep2 (call $epoll_create1 (i32.const 0)))
+    (local.set $child (call $fork_begin))
+    (if (i32.eqz (local.get $child))
+      (then
+        (i32.store (i32.const 200) (i32.const ${EpollEventFlag.EPOLLIN}))
+        (i64.store (i32.const 208) (i64.const 555))
+        (drop (call $epoll_ctl (local.get $ep2) (i32.const ${EpollCtlOp.ADD}) (local.get $pipeR2) (i32.const 200)))
+        (drop (call $fork_exit (i32.const 0)))
+        (drop (call $fork_restore))))
+    (drop (call $write_bytes (local.get $pipeW2) (i32.const 4096) (i32.const 1) (i32.const 64)))
+    (drop (call $epoll_pwait (local.get $ep2) (i32.const 320) (i32.const 4) (i64.const 5000000000) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 524) (i32.load (i32.const 72)))
+    (i32.store (i32.const 528) (i32.load (i32.const 320)))
+    (i32.store (i32.const 532) (call $epoll_ctl (local.get $ep2) (i32.const ${EpollCtlOp.DEL}) (local.get $pipeR2) (i32.const 0)))
+
+    ;; 3. Pipe-full backpressure + read-room EPOLLOUT|EPOLLET.
+    (local.set $ep3 (call $epoll_create1 (i32.const 0)))
+    (i32.store (i32.const 200) (i32.const ${EpollEventFlag.EPOLLOUT | EpollEventFlag.EPOLLET | 0}))
+    (i64.store (i32.const 208) (i64.const 666))
+    (drop (call $epoll_ctl (local.get $ep3) (i32.const ${EpollCtlOp.ADD}) (local.get $pipeW) (i32.const 200)))
+    ;; Initial EPOLLOUT|EPOLLET -> 1
+    (drop (call $epoll_pwait (local.get $ep3) (i32.const 320) (i32.const 4) (i64.const 0) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 536) (i32.load (i32.const 72)))
+    ;; Fill pipeW until EAGAIN (6) using 4 KiB chunks at offset 8192.
+    (block $full
+      (loop $fill
+        (local.set $rc (call $write_bytes (local.get $pipeW) (i32.const 8192) (i32.const 4096) (i32.const 64)))
+        (br_if $full (i32.ne (local.get $rc) (i32.const 0)))
+        (br $fill)))
+    ;; While full: EPOLLOUT count MUST be 0.
+    (drop (call $epoll_pwait (local.get $ep3) (i32.const 320) (i32.const 4) (i64.const 0) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 540) (i32.load (i32.const 72)))
+    ;; Read 4 KiB from pipeR to free room -> EPOLLOUT|EPOLLET MUST fire (1)!
+    (drop (call $read_bytes (local.get $pipeR) (i32.const 16384) (i32.const 4096) (i32.const 64)))
+    (drop (call $epoll_pwait (local.get $ep3) (i32.const 320) (i32.const 4) (i64.const 5000000000) (i32.const 0) (i32.const 72)))
+    (i32.store (i32.const 544) (i32.load (i32.const 72)))
+
+    (drop (call $fd_close (local.get $ep3)))
+    (drop (call $fd_close (local.get $ep2)))
+    (drop (call $fd_close (local.get $pipeW2)))
+    (drop (call $fd_close (local.get $pipeR2)))
+    (drop (call $fd_close (local.get $ep)))
+    (drop (call $fd_close (local.get $pipeW)))
+    (drop (call $fd_close (local.get $pipeR)))
+    (call $emit_stdout (i32.const 512) (i32.const 36))))`
+}
+
 export interface S3GuestBinaries {
   readonly pollrdhup: Uint8Array
   readonly epollCore: Uint8Array
@@ -540,6 +687,9 @@ export interface S3GuestBinaries {
   readonly execTrigger: Uint8Array
   readonly scmRights: Uint8Array
   readonly signalfdFork: Uint8Array
+  readonly efaultOneshot: Uint8Array
+  readonly pipeInheritParent: Uint8Array
+  readonly pipeInheritChild: Uint8Array
 }
 
 async function compileWabt(name: string, wat: string): Promise<Uint8Array> {
@@ -570,15 +720,48 @@ export async function buildS3EpollGuests(): Promise<S3GuestBinaries> {
     fds: [],
     exactDescriptors: true,
   })
-  const [pollrdhup, epollCore, execParent, execChild, execTrigger, scmRights, signalfdFork] =
-    await Promise.all([
-      compileWabt("s3-pollrdhup.wat", pollrdhupGuestWat()),
-      compileWabt("s3-epoll-core.wat", epollCoreGuestWat()),
-      compileWabt("s3-exec-parent.wat", execParentWat(spawnJson, execJson)),
-      compileWabt("s3-exec-child.wat", execEpollOnlyChildWat()),
-      compileWabt("s3-exec-trigger.wat", execTriggerWat()),
-      compileWabt("s3-scm-rights.wat", scmRightsEpollWat()),
-      compileWabt("s3-signalfd-fork.wat", signalfdForkEpollWat()),
-    ])
-  return { pollrdhup, epollCore, execParent, execChild, execTrigger, scmRights, signalfdFork }
+  const pipeChildSpawnJson = JSON.stringify({
+    executable: S3_GUEST_PATHS.PIPE_INHERIT_CHILD,
+    argv: [S3_GUEST_PATHS.PIPE_INHERIT_CHILD],
+    env: {},
+    cwd: "/",
+    job: 0,
+    fds: [],
+    exactDescriptors: true,
+  })
+  const [
+    pollrdhup,
+    epollCore,
+    execParent,
+    execChild,
+    execTrigger,
+    scmRights,
+    signalfdFork,
+    efaultOneshot,
+    pipeInheritParent,
+    pipeInheritChild,
+  ] = await Promise.all([
+    compileWabt("s3-pollrdhup.wat", pollrdhupGuestWat()),
+    compileWabt("s3-epoll-core.wat", epollCoreGuestWat()),
+    compileWabt("s3-exec-parent.wat", execParentWat(spawnJson, execJson)),
+    compileWabt("s3-exec-child.wat", execEpollOnlyChildWat()),
+    compileWabt("s3-exec-trigger.wat", execTriggerWat()),
+    compileWabt("s3-scm-rights.wat", scmRightsEpollWat()),
+    compileWabt("s3-signalfd-fork.wat", signalfdForkEpollWat()),
+    compileWabt("s3-efault-oneshot.wat", efaultOneshotWat()),
+    compileWabt("s3-pipe-inherit-parent.wat", pipeInheritParentWat(pipeChildSpawnJson)),
+    compileWabt("s3-pipe-inherit-child.wat", pipeInheritChildWat()),
+  ])
+  return {
+    pollrdhup,
+    epollCore,
+    execParent,
+    execChild,
+    execTrigger,
+    scmRights,
+    signalfdFork,
+    efaultOneshot,
+    pipeInheritParent,
+    pipeInheritChild,
+  }
 }

@@ -80,11 +80,13 @@ interface TargetObservation {
   readonly inSeq: number
   readonly outSeq: number
   readonly errHupSeq: number
+  readonly callerFiltered?: boolean
 }
 
 interface NestedObservation {
   readonly ready: boolean
   readonly inEventSeq: number
+  readonly callerFiltered: boolean
 }
 
 interface EvaluatedHit {
@@ -825,11 +827,12 @@ export class EpollRegistry {
   private enqueueSocketTransition(ofdId: bigint, step: () => Promise<void>): Promise<void> {
     const previous = this.socketChains.get(ofdId)
     const next = (previous ? previous.catch(() => {}) : Promise.resolve()).then(step)
-    const tracked = next.finally(() => {
+    const cleanup = () => {
       if (this.socketChains.get(ofdId) === tracked) {
         this.socketChains.delete(ofdId)
       }
-    })
+    }
+    const tracked = next.then(cleanup, cleanup)
     this.socketChains.set(ofdId, tracked)
     return next
   }
@@ -875,9 +878,10 @@ export class EpollRegistry {
       try {
         await this.host.unwatchSocket?.(active.endpointId, active.slotIndex)
       } catch {
-        // If the page/router is already gone, no writer can touch this slot anymore.
+        // Quarantine unacknowledged slots: the net worker may still hold and write to this slot.
+        return
       }
-      // Recycle slab slot ONLY after `unwatchSocket` acknowledgement settles.
+      // Recycle slab slot ONLY after `unwatchSocket` acknowledgement succeeds.
       this.freeSocketSlots.push(active.slotIndex)
     })
   }
@@ -933,6 +937,7 @@ export class EpollRegistry {
         inSeq: nested.inEventSeq,
         outSeq: 0,
         errHupSeq: res.state.closed ? 1 : 0,
+        ...(nested.callerFiltered ? { callerFiltered: true } : {}),
       }
     }
     const cached = targetCache.get(ofd)
@@ -955,9 +960,13 @@ export class EpollRegistry {
       return null
     }
     // Secondary pthreads (`PROCESS_WIDE`) NEVER see readiness or consume `EPOLLONESHOT`.
-    if (!caller.isMainClaim) return null
+    if (!caller.isMainClaim) {
+      return { mask: 0, inSeq: 0, outSeq: 0, errHupSeq: 0, callerFiltered: true }
+    }
     const callerPending = (this.readPending(caller.pid) & mask) !== 0n
-    if (!callerPending) return null
+    if (!callerPending) {
+      return { mask: 0, inSeq: 0, outSeq: 0, errHupSeq: 0, callerFiltered: true }
+    }
     return { mask: PollEvent.POLLIN, inSeq: item.matchedSignalSeq, outSeq: 0, errHupSeq: 0 }
   }
 
@@ -1014,16 +1023,28 @@ export class EpollRegistry {
     targetCache: Map<CanonicalOfd, TargetObservation>,
     nestedCache: Map<EpollState, NestedObservation>,
   ): EvaluatedHit | null {
+    return this.evaluateItemResult(item, caller, targetCache, nestedCache).hit
+  }
+
+  private evaluateItemResult(
+    item: EpItem,
+    caller: EpollCaller,
+    targetCache: Map<CanonicalOfd, TargetObservation>,
+    nestedCache: Map<EpollState, NestedObservation>,
+  ): { readonly hit: EvaluatedHit | null; readonly callerFiltered: boolean } {
     // Disabled `EPOLLONESHOT` clears all non-private bits (skips even implicit EPOLLERR|EPOLLHUP).
     const interest = (item.events & ~EP_PRIVATE_BITS) >>> 0
-    if (interest === 0) return null
+    if (interest === 0) return { hit: null, callerFiltered: false }
     const obs = this.observeItem(item, caller, targetCache, nestedCache)
-    if (!obs) return null
+    if (!obs) return { hit: null, callerFiltered: false }
+    const callerFiltered = obs.callerFiltered === true
     const revents = (pollMaskToEpollMask(obs.mask) & interest) >>> 0
-    if (revents === 0) return null
+    if (revents === 0) return { hit: null, callerFiltered }
     const isEdge = (item.events & EpollEventFlag.EPOLLET) !== 0
-    if (isEdge && !edgeTriggeredMatches(item, revents, obs)) return null
-    return { item, revents, obs }
+    if (isEdge && !edgeTriggeredMatches(item, revents, obs)) {
+      return { hit: null, callerFiltered }
+    }
+    return { hit: { item, revents, obs }, callerFiltered: false }
   }
 
   private evalNested(
@@ -1035,11 +1056,21 @@ export class EpollRegistry {
     const cached = nestedCache.get(ep)
     if (cached) return cached
     let anyReady = false
+    let anyCallerFiltered = false
     let edgeAdvanced = false
     for (const item of ep.items.values()) {
-      const hit = this.evaluateItem(item, caller, targetCache, nestedCache)
+      const { hit, callerFiltered } = this.evaluateItemResult(
+        item,
+        caller,
+        targetCache,
+        nestedCache,
+      )
       if (!hit) {
-        item.hasObservedReadySeq = false
+        if (callerFiltered) {
+          anyCallerFiltered = true
+        } else {
+          item.hasObservedReadySeq = false
+        }
         continue
       }
       anyReady = true
@@ -1053,7 +1084,11 @@ export class EpollRegistry {
     if (edgeAdvanced) {
       ep.inEventSeq = (ep.inEventSeq + 1) | 0
     }
-    const result: NestedObservation = { ready: anyReady, inEventSeq: ep.inEventSeq }
+    const result: NestedObservation = {
+      ready: anyReady,
+      inEventSeq: ep.inEventSeq,
+      callerFiltered: anyCallerFiltered,
+    }
     nestedCache.set(ep, result)
     return result
   }

@@ -31,6 +31,7 @@ import {
   EVENTRWFLAGS_RDHUP,
   EVENTRWFLAGS_REVENTS,
   pollEventFlags,
+  socketPollState,
 } from "../core/wasi/poll-state.js"
 import { bytes, declareSharedMemoryPlatform, SharedMemoryLedger } from "../memory/reservations.js"
 import {
@@ -80,6 +81,8 @@ import {
 } from "../vfs/kernel/socket-epoll-slab.js"
 import { DeviceEndpoint } from "../core/slot-kind.js"
 import { LANE_PAYLOAD_BYTES } from "../vfs/transport/lane-layout.js"
+import { PageRequests } from "../vfs/worker/page-request.js"
+import { SocketEpollEventType } from "../vfs/worker/protocol.js"
 import { SocketEpollPageBridge } from "../vfs/worker/socket-epoll-bridge.js"
 import {
   awaitWord,
@@ -1595,4 +1598,301 @@ describe("Slice S3: multi-Worker pthread signalfd-in-epoll & dup2 waking parked 
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
     expect(guests.answers(2)).toEqual([0, 1])
   }, 20_000)
+})
+
+describe("Slice S3: Round 1 review regressions", () => {
+  test("KernelSocketTable.connectTcp pending outbound connect refreshes attached SocketEpollSlab slot from POLLOUT|POLLHUP to 0", async () => {
+    const ns = await NetNamespace.create()
+    const table = new KernelSocketTable(ns)
+    try {
+      const sock = table.createSocket(
+        NetDomain.INET4,
+        NetType.STREAM,
+        NetProtocol.DEFAULT,
+      ) as KernelSocketEndpoint
+      const slab = new SharedArrayBuffer(SOCKET_EPOLL_SLAB_BYTES)
+      const words = new Int32Array(slab)
+      sock.attachEpollSlot(3, words, () => {})
+      // Fresh unbound TCP stream starts at POLLOUT | POLLHUP (20).
+      expect(readSocketEpollSlot(words, 3).mask).toBe(PollEvent.POLLOUT | PollEvent.POLLHUP)
+      expect(socketPollState(sock.readiness())).toBe(PollEvent.POLLOUT | PollEvent.POLLHUP)
+
+      // Start an async pending outbound connect: slab slot MUST refresh immediately to 0!
+      const pendingConnect = () => new Promise<never>(() => {})
+      const res = table.connectTcp(
+        sock,
+        { domain: NetDomain.INET4, address: "192.0.2.1", port: 80 },
+        { connect: pendingConnect },
+      )
+      expect(res.kind).toBe("pending")
+      expect(socketPollState(sock.readiness())).toBe(0)
+      expect(readSocketEpollSlot(words, 3).mask).toBe(0)
+      sock.detachEpollSlot(3)
+    } finally {
+      table.dispose()
+      ns.dispose()
+    }
+  })
+
+  test("nested signalfd (1-level & 2-level): secondary-thread and foreign-pid polls never corrupt inner.inEventSeq or cause duplicate EPOLLET edges", async () => {
+    const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
+    const pendingByPid = new Map<number, bigint>([[10, USR1_BIT]])
+    const registry = new EpollRegistry({
+      readPendingSignals: (pid) => pendingByPid.get(pid) ?? 0n,
+    })
+    const fds = new ProcessFdTable(undefined, { lockOwnerPid: 10 })
+    const sfdOfd = new CanonicalOfd({
+      kind: OfdResourceKind.SIGNALFD,
+      state: createSignalfdState(USR1_BIT),
+    })
+    const inner = makeEpollOfd(registry)
+    const outer = makeEpollOfd(registry)
+    const grand = makeEpollOfd(registry)
+
+    // grand -> outer -> inner -> signalfd (all EPOLLET)
+    await registry.ctl({
+      epOfd: inner,
+      targetOfd: sfdOfd,
+      targetFd: 4,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLET,
+      data: 1n,
+      caller: MAIN_CALLER(10),
+      fds,
+    })
+    await registry.ctl({
+      epOfd: outer,
+      targetOfd: inner,
+      targetFd: 5,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLET,
+      data: 2n,
+      caller: MAIN_CALLER(10),
+      fds,
+    })
+    await registry.ctl({
+      epOfd: grand,
+      targetOfd: outer,
+      targetFd: 6,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN | EpollEventFlag.EPOLLET,
+      data: 3n,
+      caller: MAIN_CALLER(10),
+      fds,
+    })
+
+    const grandState = (grand.resource as { state: ReturnType<typeof createEpollState> }).state
+    const outerState = (outer.resource as { state: ReturnType<typeof createEpollState> }).state
+
+    // 1. Main polls grand -> 1 hit, then 0 hits.
+    expect(registry.evaluate(grandState, MAIN_CALLER(10), 4, true).events.length).toBe(1)
+    expect(registry.evaluate(grandState, MAIN_CALLER(10), 4, true).events.length).toBe(0)
+
+    // 2. Secondary pthread AND foreign pid poll both outer and grand -> 0 hits, zero corruption!
+    expect(registry.evaluate(outerState, SECONDARY_CALLER(10), 4, true).events.length).toBe(0)
+    expect(registry.evaluate(grandState, SECONDARY_CALLER(10), 4, true).events.length).toBe(0)
+    expect(registry.evaluate(grandState, MAIN_CALLER(99), 4, true).events.length).toBe(0)
+
+    // 3. Main polls grand again -> MUST still see 0 (no duplicate EPOLLET edge!).
+    expect(registry.evaluate(grandState, MAIN_CALLER(10), 4, true).events.length).toBe(0)
+
+    // 4. Drain signal, observe quiet, then re-raise -> MUST fire 1 fresh edge!
+    pendingByPid.set(10, 0n)
+    expect(registry.evaluate(grandState, MAIN_CALLER(10), 4, true).events.length).toBe(0)
+    pendingByPid.set(10, USR1_BIT)
+    registry.notifySignalPublished(10, Signal.SIGUSR1)
+    expect(registry.evaluate(grandState, MAIN_CALLER(10), 4, true).events.length).toBe(1)
+    expect(registry.evaluate(grandState, MAIN_CALLER(10), 4, true).events.length).toBe(0)
+
+    registry.releaseOfd(grand)
+    registry.releaseOfd(outer)
+    registry.releaseOfd(inner)
+    registry.releaseOfd(sfdOfd)
+  })
+
+  test("EpollRegistry quarantines slot when unwatchSocket rejects and emits zero unhandledRejection on watchSocket ENOMEM", async () => {
+    const slab = new SharedArrayBuffer(SOCKET_EPOLL_SLAB_BYTES)
+    const assignedSlots: number[] = []
+    let failNextWatch = false
+    let failUnwatch = true
+    const registry = new EpollRegistry({
+      watchSocket: async (_endpointId, slotIndex, needsSlab) => {
+        if (failNextWatch) {
+          throw new VfsErrnoError(Errno.ENOMEM, "budget exceeded")
+        }
+        assignedSlots.push(slotIndex)
+        return needsSlab ? { slab } : {}
+      },
+      unwatchSocket: async () => {
+        if (failUnwatch) throw new VfsErrnoError(Errno.EIO, "unwatch unacknowledged")
+      },
+    })
+    const fds = new ProcessFdTable(undefined, { lockOwnerPid: 10 })
+    const ep = makeEpollOfd(registry)
+    const sock1 = new CanonicalOfd({
+      kind: OfdResourceKind.SOCKET_END,
+      endpointId: 1,
+      datagram: false,
+    })
+    const sock2 = new CanonicalOfd({
+      kind: OfdResourceKind.SOCKET_END,
+      endpointId: 2,
+      datagram: false,
+    })
+    const sock3 = new CanonicalOfd({
+      kind: OfdResourceKind.SOCKET_END,
+      endpointId: 3,
+      datagram: false,
+    })
+
+    // 1. Watch sock1 -> gets slot 0; DEL triggers unwatchSocket rejection -> slot 0 MUST be quarantined!
+    await registry.ctl({
+      epOfd: ep,
+      targetOfd: sock1,
+      targetFd: 10,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN,
+      data: 1n,
+      caller: MAIN_CALLER(),
+      fds,
+    })
+    expect(assignedSlots).toEqual([0])
+    await registry.ctl({
+      epOfd: ep,
+      targetOfd: sock1,
+      targetFd: 10,
+      op: EpollCtlOp.DEL,
+      rawEvents: 0,
+      data: 0n,
+      caller: MAIN_CALLER(),
+      fds,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Watch sock2 -> MUST receive a fresh slot (1), NOT quarantined slot 0!
+    failUnwatch = false
+    await registry.ctl({
+      epOfd: ep,
+      targetOfd: sock2,
+      targetFd: 11,
+      op: EpollCtlOp.ADD,
+      rawEvents: EpollEventFlag.EPOLLIN,
+      data: 2n,
+      caller: MAIN_CALLER(),
+      fds,
+    })
+    expect(assignedSlots).toEqual([0, 1])
+
+    // 2. Rejected watchSocket (ENOMEM) must propagate Errno.ENOMEM with ZERO unhandledRejection!
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on("unhandledRejection", onUnhandled)
+    try {
+      failNextWatch = true
+      await expectAsyncErrno(
+        () =>
+          registry.ctl({
+            epOfd: ep,
+            targetOfd: sock3,
+            targetFd: 12,
+            op: EpollCtlOp.ADD,
+            rawEvents: EpollEventFlag.EPOLLIN,
+            data: 3n,
+            caller: MAIN_CALLER(),
+            fds,
+          }),
+        Errno.ENOMEM,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off("unhandledRejection", onUnhandled)
+      registry.releaseOfd(ep)
+      registry.releaseOfd(sock1)
+      registry.releaseOfd(sock2)
+      registry.releaseOfd(sock3)
+    }
+  })
+
+  test("PageRequests.askOrThrow preserves ENOMEM/ENOSPC/ENOTSUP from SocketEpollPageBridge and fails closed on unwatch", async () => {
+    const tinyPlatform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(32_768),
+      counts: { fixedBuffer: true, privateMemory: true, sharedMemory: true },
+    })
+    const tinyLedger = new SharedMemoryLedger(tinyPlatform)
+    const bridge = new SocketEpollPageBridge({
+      reservations: tinyLedger.openRuntime(tinyPlatform),
+      deliverWakes: async () => {},
+    })
+    let routerAttached = true
+    bridge.setRouter({
+      watchSocketEpoll: () => {},
+      unwatchSocketEpoll: () => {},
+    })
+
+    const page = new PageRequests(() => (event) => {
+      if (event.type === SocketEpollEventType.WATCH) {
+        if (!routerAttached) {
+          page.answered(event.request, {
+            ok: false,
+            error: { message: "unavailable", errno: Errno.ENOTSUP },
+          })
+          return
+        }
+        void bridge.watchSocketEpoll(event.endpointId, event.slotIndex, event.needsSlab).then(
+          (value) => page.answered(event.request, { ok: true, value }),
+          (err: unknown) =>
+            page.answered(event.request, {
+              ok: false,
+              error: {
+                message: err instanceof Error ? err.message : String(err),
+                errno: err instanceof VfsErrnoError ? err.errno : Errno.EIO,
+              },
+            }),
+        )
+        return
+      }
+      if (event.type === SocketEpollEventType.UNWATCH) {
+        if (!routerAttached) {
+          page.answered(event.request, {
+            ok: false,
+            error: { message: "unavailable", errno: Errno.ENOTSUP },
+          })
+          return
+        }
+        bridge.unwatchSocketEpoll(event.endpointId, event.slotIndex)
+        page.answered(event.request, { ok: true, value: true })
+      }
+    })
+
+    const askWatch = (endpointId: number, slotIndex: number, needsSlab: boolean) =>
+      page.askOrThrow((request) => ({
+        type: SocketEpollEventType.WATCH,
+        endpointId,
+        slotIndex,
+        needsSlab,
+        request,
+      }))
+    const askUnwatch = (endpointId: number, slotIndex: number) =>
+      page.askOrThrow((request) => ({
+        type: SocketEpollEventType.UNWATCH,
+        endpointId,
+        slotIndex,
+        request,
+      }))
+
+    try {
+      // 1. Tight 32 KiB budget -> Errno.ENOMEM (NOT Errno.EIO)!
+      await expectAsyncErrno(() => askWatch(1, 0, true), Errno.ENOMEM)
+      // 2. Out-of-range slot -> Errno.ENOSPC (NOT Errno.EIO)!
+      await expectAsyncErrno(() => askWatch(1, SOCKET_EPOLL_SLAB_SLOTS, true), Errno.ENOSPC)
+      // 3. Missing bridge/handler on unwatch -> Errno.ENOTSUP (fails closed)!
+      routerAttached = false
+      await expectAsyncErrno(() => askUnwatch(1, 0), Errno.ENOTSUP)
+    } finally {
+      bridge.dispose()
+    }
+  })
 })

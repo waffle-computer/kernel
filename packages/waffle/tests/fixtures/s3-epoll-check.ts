@@ -10,6 +10,9 @@ export const S3_GUEST_PATHS = Object.freeze({
   EXEC_TRIGGER: "/usr/bin/s3-exec-trigger.wasm",
   SCM_RIGHTS: "/usr/bin/s3-scm-rights.wasm",
   SIGNALFD_FORK: "/usr/bin/s3-signalfd-fork.wasm",
+  EFAULT_ONESHOT: "/usr/bin/s3-efault-oneshot.wasm",
+  PIPE_INHERIT_PARENT: "/usr/bin/s3-pipe-inherit-parent.wasm",
+  PIPE_INHERIT_CHILD: "/usr/bin/s3-pipe-inherit-child.wasm",
 } as const)
 
 function assertEq<T>(actual: T, expected: T, label: string): void {
@@ -121,4 +124,41 @@ export function verifyS3SignalfdForkStdout(bytes: Uint8Array): void {
   assertEq(dv.getInt32(12, true), 0, "outerEp ET quiet after consume")
   // 16: outerEp count after second unrelated SIGUSR2 -> 0 (did not advance A-only edge!)
   assertEq(dv.getInt32(16, true), 0, "outerEp unaffected by unrelated SIGUSR2 after consume")
+}
+
+export function verifyS3EfaultOneshotStdout(bytes: Uint8Array): void {
+  assertEq(bytes.byteLength, 16, "s3-efault-oneshot stdout length")
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  // 0: epoll_pwait(eventsPtr=65520, maxevents=2) on 64KiB memory -> -EFAULT without disarming ONESHOT
+  assertEq(dv.getInt32(0, true), -EFAULT, "short eventsPtr maxevents=2 returns -EFAULT")
+  // 4, 8: retry with valid buffer -> rc=0, count=2 (both EPOLLONESHOT items preserved!)
+  assertEq(dv.getInt32(4, true), 0, "retry epoll_pwait rc")
+  assertEq(dv.getInt32(8, true), 2, "retry epoll_pwait delivers both EPOLLONESHOT events")
+  // 12: third call sees 0 (both EPOLLONESHOT items now disarmed)
+  assertEq(dv.getInt32(12, true), 0, "subsequent epoll_pwait count after ONESHOT consumed")
+}
+
+export function verifyS3PipeInheritStdout(bytes: Uint8Array): void {
+  assertEq(bytes.byteLength, 36, "s3-pipe-inherit stdout length")
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  // 0..8: spawn child ADD + exit -> parent write wakes parent epoll_pwait(EPOLLIN), DEL=0
+  assertEq(dv.getInt32(0, true), 1, "spawn pipe inherit epoll_pwait count")
+  assertEq(
+    dv.getUint32(4, true) & EpollEventFlag.EPOLLIN,
+    EpollEventFlag.EPOLLIN,
+    "spawn pipe inherit EPOLLIN",
+  )
+  assertEq(dv.getInt32(8, true), 0, "spawn pipe inherit epoll_ctl DEL rc")
+  // 12..20: fork child ADD + exit -> parent write wakes parent epoll_pwait(EPOLLIN), DEL=0
+  assertEq(dv.getInt32(12, true), 1, "fork pipe inherit epoll_pwait count")
+  assertEq(
+    dv.getUint32(16, true) & EpollEventFlag.EPOLLIN,
+    EpollEventFlag.EPOLLIN,
+    "fork pipe inherit EPOLLIN",
+  )
+  assertEq(dv.getInt32(20, true), 0, "fork pipe inherit epoll_ctl DEL rc")
+  // 24..32: pipe-full backpressure clears EPOLLOUT; read restores EPOLLOUT|EPOLLET
+  assertEq(dv.getInt32(24, true), 1, "pipe EPOLLOUT initial ET count")
+  assertEq(dv.getInt32(28, true), 0, "pipe EPOLLOUT count while full")
+  assertEq(dv.getInt32(32, true), 1, "pipe EPOLLOUT ET count after read frees room")
 }

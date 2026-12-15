@@ -548,7 +548,13 @@ export class VfsWorkerHostClient extends HostPathRequests {
       return
     }
     void this.answerPage(data.request, () => {
-      this.socketEpollHandler?.unwatch(data.endpointId, data.slotIndex)
+      const handler = this.socketEpollHandler
+      if (!handler) {
+        return Promise.reject(
+          new VfsErrnoError(Errno.ENOTSUP, "Socket epoll bridge is unavailable"),
+        )
+      }
+      handler.unwatch(data.endpointId, data.slotIndex)
       return Promise.resolve(true)
     })
   }

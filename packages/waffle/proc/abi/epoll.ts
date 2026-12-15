@@ -156,9 +156,9 @@ function validateEpollPwaitInputs(
     return { error: -EINVAL }
   }
   if (eventsPtr >>> 0 === 0 || outCountPtr >>> 0 === 0) return { error: -EFAULT }
-  // Validate output pointers and optional sigmask BEFORE swapping masks or polling the kernel.
+  // Validate full output buffer and optional sigmask BEFORE swapping masks or polling the kernel.
   host.view(outCountPtr, OUT_COUNT_BYTES)
-  host.view(eventsPtr, EPOLL_EVENT_BYTES)
+  host.span(eventsPtr, maxevents * EPOLL_EVENT_BYTES)
   let tempMask: bigint | undefined
   if (sigmaskPtr >>> 0 !== 0) {
     tempMask = dataViewGetBigUint64(host.view(sigmaskPtr, SIGSET_BYTES), 0, true)

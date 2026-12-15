@@ -239,6 +239,12 @@ export function slotIncarnationOf(slotId: bigint): number {
   return Number(((slotId - 1n) % 0xffff_ffffn) + 1n)
 }
 
+/** Kernel-wide live anonymous-pipe OFD map shared across all `ProcessFdTable` instances. */
+export interface AnonPipeOfdRegistry {
+  readonly byKey: Map<string, CanonicalOfd>
+  readonly keyByOfd: WeakMap<CanonicalOfd, string>
+}
+
 export interface ProcessFdTableOptions {
   /** Who owns the table's POSIX record locks; the process table derives it (`lockOwnerOf`). */
   readonly lockOwnerPid: number
@@ -249,6 +255,8 @@ export interface ProcessFdTableOptions {
   readonly onFinalRelease?: (ofd: CanonicalOfd) => void
   /** Hold the endpoints lanes hand over, and release or retire them (`EndpointHolds`). */
   readonly endpointHolds?: EndpointHoldHooks
+  /** Kernel-wide anonymous-pipe OFD registry so `spawn`-inherited pipes share the live OFD. */
+  readonly anonPipes?: AnonPipeOfdRegistry
 }
 
 /**
@@ -290,6 +298,7 @@ export class ProcessFdTable {
   private readonly forkTerminalPins: CanonicalOfd[] = []
   private readonly holdHooks: EndpointHoldHooks | undefined
   private readonly holds: EndpointHolds<CanonicalOfd> | undefined
+  private readonly anonPipes: AnonPipeOfdRegistry | undefined
   /**
    * The table whose ring references a Phase 1 fork child borrows, as it borrows that table's slot
    * table: the parent's, which the kernel exits the child with. Once the parent's exit detaches its
@@ -308,6 +317,7 @@ export class ProcessFdTable {
     this.onLastRef = options.onLastRef
     this.onFinalRelease = options.onFinalRelease
     this.holdHooks = options.endpointHolds
+    this.anonPipes = options.anonPipes
     this.holds = options.endpointHolds
       ? new EndpointHolds((ofd) => this.slotsOf(ofd), options.endpointHolds)
       : undefined
@@ -696,15 +706,9 @@ export class ProcessFdTable {
     // Reserved before the resource is built, so a pipe end refused for EMFILE spends no id.
     const slot = this.reserveSlot()
     try {
-      const resource = endpointResource(request)
-      const options = endpointInstallOptions(resource, request.grant, request.cloexec)
-      const ofd = new CanonicalOfd(
-        resource,
-        request.nonBlock || request.append
-          ? { nonBlock: request.nonBlock, append: request.append }
-          : undefined,
-      )
+      const { ofd, options, anonPipeKey } = this.resolveEndpointOfd(request)
       const fd = slot.commit(ofd, options)
+      if (anonPipeKey !== undefined) this.trackAnonPipe(anonPipeKey, ofd)
       this.holdEndpoint(ofd, request)
       return fd
     } catch (error) {
@@ -716,17 +720,54 @@ export class ProcessFdTable {
   /** Install an endpoint slot at exactly `targetFd`, replacing whatever slot is there. */
   private installEndpointAt(request: EndpointSlotRequest, targetFd: number): number {
     this.requireTarget(targetFd)
+    const { ofd, options, anonPipeKey } = this.resolveEndpointOfd(request)
+    const fd = this.installAt(targetFd, ofd, options)
+    if (anonPipeKey !== undefined) this.trackAnonPipe(anonPipeKey, ofd)
+    this.holdEndpoint(ofd, request)
+    return fd
+  }
+
+  private resolveEndpointOfd(request: EndpointSlotRequest): {
+    readonly ofd: CanonicalOfd
+    readonly options: SlotInstallOptions
+    readonly anonPipeKey?: string
+  } {
     const resource = endpointResource(request)
     const options = endpointInstallOptions(resource, request.grant, request.cloexec)
+    const anonPipeKey =
+      this.anonPipes && resource.kind === OfdResourceKind.PIPE_END && request.ring !== undefined
+        ? `${request.ring.ring.pipeId}:${resource.direction}`
+        : undefined
+    if (anonPipeKey !== undefined) {
+      const existing = this.anonPipes!.byKey.get(anonPipeKey)
+      if (existing && !existing.isClosed) {
+        return { ofd: existing, options: { ...options, retain: true } }
+      }
+    }
     const ofd = new CanonicalOfd(
       resource,
       request.nonBlock || request.append
         ? { nonBlock: request.nonBlock, append: request.append }
         : undefined,
     )
-    const fd = this.installAt(targetFd, ofd, options)
-    this.holdEndpoint(ofd, request)
-    return fd
+    return anonPipeKey !== undefined ? { ofd, options, anonPipeKey } : { ofd, options }
+  }
+
+  private trackAnonPipe(pipeKey: string, ofd: CanonicalOfd): void {
+    if (!this.anonPipes) return
+    this.anonPipes.byKey.set(pipeKey, ofd)
+    this.anonPipes.keyByOfd.set(ofd, pipeKey)
+  }
+
+  private registerAnonPipe(ofd: CanonicalOfd, binding: PipeRingBinding | undefined): void {
+    if (
+      !this.anonPipes ||
+      binding === undefined ||
+      ofd.resource.kind !== OfdResourceKind.PIPE_END
+    ) {
+      return
+    }
+    this.trackAnonPipe(`${binding.ring.pipeId}:${ofd.resource.direction}`, ofd)
   }
 
   /** Hold what an installed endpoint's lane handed over: a pipe end's ring or a terminal. */
@@ -750,7 +791,7 @@ export class ProcessFdTable {
   private holdRing(ofd: CanonicalOfd, binding: PipeRingBinding | undefined): void {
     const resource = ofd.resource
     if (binding === undefined || resource.kind !== OfdResourceKind.PIPE_END) return
-    if (!this.holds || !this.acceptingHolds()) return
+    if (!this.holds || !this.acceptingHolds() || this.holds.holds(ofd)) return
     this.holds.hold(ofd, {
       kind: HeldEndpointKind.PIPE_RING,
       ...binding,
@@ -864,6 +905,8 @@ export class ProcessFdTable {
         writeOfd,
         endpointInstallOptions(writeEnd, grant(request.writeBase), request.cloexec),
       )
+      this.registerAnonPipe(readOfd, request.rings?.[0])
+      this.registerAnonPipe(writeOfd, request.rings?.[1])
       this.holdRing(readOfd, request.rings?.[0])
       this.holdRing(writeOfd, request.rings?.[1])
       return [readFd, writeFd]
@@ -1446,7 +1489,10 @@ export class ProcessFdTable {
     options: ProcessFdTableOptions,
     preserveIncarnation = false,
   ): ProcessFdTable {
-    const child = new ProcessFdTable(this.locks, options)
+    const child = new ProcessFdTable(this.locks, {
+      ...options,
+      anonPipes: options.anonPipes ?? this.anonPipes,
+    })
     for (let index = 0; index < entries.length; index++) {
       const fd = targets ? targets[index]! : entries[index]!.fd
       if (fd >= child.maxFds && !isRuntimeFd(fd)) {

@@ -3,8 +3,10 @@ import type { Runtime } from "../runtime.js"
 import { createPreview1Runtime } from "./fixtures/preview1-runtime.js"
 import {
   S3_GUEST_PATHS,
+  verifyS3EfaultOneshotStdout,
   verifyS3EpollCoreStdout,
   verifyS3ExecEpollOnlyStdout,
+  verifyS3PipeInheritStdout,
   verifyS3PollrdhupStdout,
   verifyS3ScmRightsStdout,
   verifyS3SignalfdForkStdout,
@@ -24,6 +26,9 @@ beforeAll(async () => {
     [S3_GUEST_PATHS.EXEC_TRIGGER, bins.execTrigger],
     [S3_GUEST_PATHS.SCM_RIGHTS, bins.scmRights],
     [S3_GUEST_PATHS.SIGNALFD_FORK, bins.signalfdFork],
+    [S3_GUEST_PATHS.EFAULT_ONESHOT, bins.efaultOneshot],
+    [S3_GUEST_PATHS.PIPE_INHERIT_PARENT, bins.pipeInheritParent],
+    [S3_GUEST_PATHS.PIPE_INHERIT_CHILD, bins.pipeInheritChild],
   ]
   await runtime.filesystem.mkdirp("/usr/bin")
   for (const [path, source] of entries) {
@@ -67,5 +72,21 @@ describe("Slice S3: end-to-end multi-Worker runtime tests", () => {
     })
     expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
     verifyS3SignalfdForkStdout(run.stdout.bytes)
+  }, 20_000)
+
+  test("epoll_pwait EFAULT on short eventsPtr (65520, maxevents=2) preserves both ready EPOLLONESHOT eventfds", async () => {
+    const run = await runtime!.run(S3_GUEST_PATHS.EFAULT_ONESHOT, [], {
+      stdout: { limitBytes: 256 },
+    })
+    expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
+    verifyS3EfaultOneshotStdout(run.stdout.bytes)
+  }, 20_000)
+
+  test("pipe inheritance across spawn and fork with epoll: child ADD + exit keeps shared pipe OFD and wake live; pipe-full EPOLLOUT backpressure", async () => {
+    const run = await runtime!.run(S3_GUEST_PATHS.PIPE_INHERIT_PARENT, [], {
+      stdout: { limitBytes: 256 },
+    })
+    expect(run.exit).toMatchObject({ kind: "exited", code: 0 })
+    verifyS3PipeInheritStdout(run.stdout.bytes)
   }, 20_000)
 })

@@ -1590,6 +1590,7 @@ export class KernelSocketTable {
     )
     endpoint.setTransport({ kind: "outbound", socket: outbound })
     endpoint.state = SocketState.Connecting
+    endpoint.refreshEpollSlot()
     outbound.start(outboundConnect)
     return { kind: ConnectOutcome.Pending, attempt }
   }

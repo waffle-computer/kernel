@@ -413,7 +413,7 @@ export class VfsKernelWorkerHost {
           if (this.disposed || !this.emitEvent) {
             throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker is disposed")
           }
-          const result = await this.page.ask<SocketEpollWatchResult>((request) => ({
+          const result = await this.page.askOrThrow<SocketEpollWatchResult>((request) => ({
             type: SocketEpollEventType.WATCH,
             endpointId,
             slotIndex,
@@ -426,13 +426,21 @@ export class VfsKernelWorkerHost {
           return result
         },
         unwatchSocket: async (endpointId, slotIndex) => {
-          if (this.disposed || !this.emitEvent) return
-          await this.page.ask<void>((request) => ({
+          if (this.disposed || !this.emitEvent) {
+            throw new VfsErrnoError(Errno.EIO, "VFS Kernel Worker is disposed")
+          }
+          const ack = await this.page.askOrThrow<boolean>((request) => ({
             type: SocketEpollEventType.UNWATCH,
             endpointId,
             slotIndex,
             request,
           }))
+          if (!ack) {
+            throw new VfsErrnoError(
+              Errno.EIO,
+              "VFS Kernel Worker socket epoll unwatch unacknowledged",
+            )
+          }
         },
         watchSignal: async (pid, watching) => {
           if (this.disposed || !this.emitEvent) return
