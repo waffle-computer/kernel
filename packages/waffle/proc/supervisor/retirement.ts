@@ -604,20 +604,7 @@ export class ProcessRetirement {
       record.observation.kind === NodeKinds.DIRECTORY
         ? directoryReaperPid(record.observation.directory)
         : 0
-    // A dead parent in library mode cannot collect children. Retain only running descendants and
-    // compress their control ancestry; in a booted tree orphans are reparented to PID 1 instead.
-    for (const child of Array.from(this.table.values())) {
-      if (child.parentPid === pid) {
-        if (reaperPid !== 0) {
-          child.parentPid = reaperPid
-        } else if (child.result) {
-          this.table.remove(child.pid)
-        }
-      }
-      if (child.controlParent === pid) {
-        child.controlParent = record.controlParent ?? 0
-      }
-    }
+    this.reparentOrDropChildren(record, pid, reaperPid)
     for (const group of Array.from(this.table.values(), (member) => this.table.job(member.job))) {
       if (group?.controlParent === pid) group.controlParent = record.controlParent ?? 0
     }
@@ -627,6 +614,35 @@ export class ProcessRetirement {
       (!this.table.get(record.parentPid) || this.table.get(record.parentPid)?.result)
     )
       this.table.remove(pid)
+  }
+  private hasLiveLogicalMember(logicalPid: number, excludingPid: number): boolean {
+    for (const member of this.table.values()) {
+      if (member.pid === excludingPid) continue
+      if (member.processIdentity.pid === logicalPid && !member.result) return true
+    }
+    return false
+  }
+  private reparentOrDropChildren(record: ProcessRecord, pid: number, reaperPid: number): void {
+    const logicalDead =
+      reaperPid !== 0 && !this.hasLiveLogicalMember(record.processIdentity.pid, pid)
+    // A dead parent in library mode cannot collect children. Retain only running descendants and
+    // compress their control ancestry; in a booted tree orphans are reparented to PID 1 once
+    // their logical parent has no live members left.
+    for (const child of Array.from(this.table.values())) {
+      if (logicalDead) {
+        if (
+          child.processKind === "process" &&
+          child.processIdentity.parentPid === record.processIdentity.pid
+        ) {
+          child.parentPid = reaperPid
+        }
+      } else if (reaperPid === 0 && child.parentPid === pid && child.result) {
+        this.table.remove(child.pid)
+      }
+      if (child.controlParent === pid) {
+        child.controlParent = record.controlParent ?? 0
+      }
+    }
   }
   private completeNoWorkerRetirement(record: ProcessRecord): void {
     if (record.retirement) return

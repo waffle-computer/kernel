@@ -28,16 +28,21 @@ export interface BootedTerminal extends RuntimeTerminal {
   closeAndDrain(): Promise<void>
 }
 
+export interface TerminalOutputSink {
+  enqueue(chunk: Uint8Array): void
+  close(): void
+}
+
 export interface RuntimeTerminalBackend {
   write(bytes: Uint8Array): number
   writable(): Promise<void>
-  pullOutput(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void>
+  pullOutput(sink: TerminalOutputSink): Promise<void>
   cancelOutput(): void
   resize(cols: number, rows: number): void
   close(): void
   acquireLease(): Promise<unknown>
   readonly ready?: Promise<BootedTerminalReady>
-  closeAndDrain?(): Promise<void>
+  closeAndDrain?(sink: TerminalOutputSink): Promise<void>
 }
 
 export interface RuntimeTerminalHandle {
@@ -69,11 +74,11 @@ export interface RuntimeTerminalShellInit {
   readonly disposeSignal?: AbortSignal
   readonly cols: number
   readonly rows: number
+  readonly onClose?: () => void
   readonly loadBackend: (
     cols: number,
     rows: number,
     isClosed: () => boolean,
-    isOutputLocked?: () => boolean,
   ) => Promise<RuntimeTerminalBackend>
 }
 
@@ -152,12 +157,7 @@ function buildTerminalShell(
     const startedCols = cols
     const startedRows = rows
     return init
-      .loadBackend(
-        startedCols,
-        startedRows,
-        () => closed,
-        () => output.locked,
-      )
+      .loadBackend(startedCols, startedRows, () => closed)
       .then((loaded) => {
         backend = loaded
         if (closed || init.runtime.disposed) {
@@ -173,19 +173,38 @@ function buildTerminalShell(
         return loaded
       })
   })
-  void backendPromise.catch(() => {})
+  void backendPromise.catch(() => {
+    init.onClose?.()
+  })
 
   const assertOpen = (): void => {
     if (init.runtime.disposed) throw new Error("Runtime is disposed")
     if (closed || draining) throw new Error("Terminal is closed")
   }
 
+  let outputController!: ReadableStreamDefaultController<Uint8Array>
+  let streamClosed = false
+  const outputSink: TerminalOutputSink = {
+    enqueue(chunk: Uint8Array): void {
+      if (outputCancelled || streamClosed || chunk.byteLength === 0) return
+      outputController.enqueue(chunk)
+    },
+    close(): void {
+      if (outputCancelled || streamClosed) return
+      streamClosed = true
+      outputController.close()
+    },
+  }
+
   const output = new ReadableStream<Uint8Array>(
     {
-      async pull(controller) {
-        if (outputCancelled) return
+      start(controller) {
+        outputController = controller
+      },
+      async pull() {
+        if (outputCancelled || streamClosed) return
         if (closed || init.runtime.disposed) {
-          controller.close()
+          outputSink.close()
           return
         }
         let loaded = backend
@@ -193,23 +212,24 @@ function buildTerminalShell(
           try {
             loaded = await waitBackend(true)
           } catch (error) {
-            if (outputCancelled) return
+            if (outputCancelled || streamClosed) return
             if (closed || init.runtime.disposed) {
-              controller.close()
+              outputSink.close()
               return
             }
             throw error
           }
-          if (outputCancelled) return
+          if (outputCancelled || streamClosed) return
           if (!loaded || closed || init.runtime.disposed) {
-            controller.close()
+            outputSink.close()
             return
           }
         }
-        await loaded.pullOutput(controller)
+        await loaded.pullOutput(outputSink)
       },
       cancel() {
         outputCancelled = true
+        streamClosed = true
         drainWaiters(cancelWaiters)
         backend?.cancelOutput()
       },
@@ -257,6 +277,7 @@ function buildTerminalShell(
       drainWaiters(closeWaiters)
       drainWaiters(cancelWaiters)
       backend?.close()
+      init.onClose?.()
     },
   }
 
@@ -284,11 +305,14 @@ function buildTerminalShell(
         }
       }
       if (closed || init.runtime.disposed) {
+        outputSink.close()
         terminal.close()
         return
       }
       if (loaded.closeAndDrain) {
-        await loaded.closeAndDrain()
+        await loaded.closeAndDrain(outputSink)
+      } else {
+        outputSink.close()
       }
       terminal.close()
     })()

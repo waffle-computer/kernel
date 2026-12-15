@@ -3,8 +3,11 @@ import wabt from "wabt"
 import { BootOutcomeKind, createRuntime, PowerAction, type Runtime } from "../index.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { RebootCommand } from "../core/control/boot-types.js"
-import { EINVAL, ENOSYS } from "../core/control/errno.ts"
+import { EINVAL, ENOSYS, EPIPE } from "../core/control/errno.ts"
+import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
+import { SigchldCode } from "../proc/directory/admission.js"
 import { ProcessExitKind, Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
+import { startOwned } from "../scripts/owned-command.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -489,3 +492,529 @@ runtimeTest(
     expect(await booted.forceStop()).toEqual({ kind: BootOutcomeKind.STOPPED })
   },
 )
+
+runtimeTest(
+  "broken pipe on PID 1 returns EPIPE without killing init under default SIGPIPE, and still runs installed SIGPIPE handler",
+  async (runtime) => {
+    const initDefaultWat = `(module
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "pipe2" (func $pipe2 (param i32 i32) (result i32)))
+      (import "runtime_proc" "reboot" (func $reboot (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "x")
+      (func (export "_start")
+        (local $rfd i32)
+        (local $wfd i32)
+        (if (i32.ne (call $pipe2 (i32.const 64) (i32.const 0)) (i32.const 0))
+          (then (call $exit (i32.const 11))))
+        (local.set $rfd (i32.load (i32.const 64)))
+        (local.set $wfd (i32.load (i32.const 68)))
+        (if (i32.ne (call $fd_close (local.get $rfd)) (i32.const 0))
+          (then (call $exit (i32.const 12))))
+        (i32.store (i32.const 128) (i32.const 1024))
+        (i32.store (i32.const 132) (i32.const 1))
+        (if (i32.ne (call $fd_write (local.get $wfd) (i32.const 128) (i32.const 1) (i32.const 136)) (i32.const ${EPIPE}))
+          (then (call $exit (i32.const 13))))
+        (drop (call $fd_close (local.get $wfd)))
+        (drop (call $reboot (i32.const ${RebootCommand.POWER_OFF | 0})))
+        (call $exit (i32.const 0))
+      )
+    )`
+    await registerWat(runtime, "/sbin/init-sigpipe-default", initDefaultWat)
+    const booted = await runtime.boot("/sbin/init-sigpipe-default")
+    expect(await booted.result).toEqual({
+      kind: BootOutcomeKind.POWER_ACTION,
+      action: PowerAction.PowerOff,
+    })
+  },
+)
+
+runtimeTest(
+  "broken pipe on PID 1 with an installed SIGPIPE handler runs the handler and returns EPIPE",
+  async (runtime) => {
+    const initHandledWat = `(module
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "pipe2" (func $pipe2 (param i32 i32) (result i32)))
+      (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
+      (import "runtime_proc" "claim_signal" (func $claim (param i32) (result i32)))
+      (import "runtime_proc" "reboot" (func $reboot (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "x")
+      (func (export "__waffle_signal_dispatch") (result i32)
+        (local $sig i32)
+        (local.set $sig (call $claim (i32.const 512)))
+        (if (i32.eq (local.get $sig) (i32.const ${Signal.SIGPIPE}))
+          (then
+            (i32.store (i32.const 2048) (i32.add (i32.load (i32.const 2048)) (i32.const 1)))
+            (return (i32.const 1))
+          )
+        )
+        (i32.const 0)
+      )
+      (func (export "_start")
+        (local $rfd i32)
+        (local $wfd i32)
+        (if (i32.lt_s (call $signal (i32.const ${Signal.SIGPIPE}) (i32.const ${RuntimeSignalMode.HANDLE})) (i32.const 0))
+          (then (call $exit (i32.const 21))))
+        (if (i32.ne (call $pipe2 (i32.const 64) (i32.const 0)) (i32.const 0))
+          (then (call $exit (i32.const 22))))
+        (local.set $rfd (i32.load (i32.const 64)))
+        (local.set $wfd (i32.load (i32.const 68)))
+        (drop (call $fd_close (local.get $rfd)))
+        (i32.store (i32.const 128) (i32.const 1024))
+        (i32.store (i32.const 132) (i32.const 1))
+        (if (i32.ne (call $fd_write (local.get $wfd) (i32.const 128) (i32.const 1) (i32.const 136)) (i32.const ${EPIPE}))
+          (then (call $exit (i32.const 23))))
+        (if (i32.ne (i32.load (i32.const 2048)) (i32.const 1))
+          (then (call $exit (i32.const 24))))
+        (drop (call $fd_close (local.get $wfd)))
+        (drop (call $reboot (i32.const ${RebootCommand.POWER_OFF | 0})))
+        (call $exit (i32.const 0))
+      )
+    )`
+    await registerWat(runtime, "/sbin/init-sigpipe-handled", initHandledWat)
+    const booted = await runtime.boot("/sbin/init-sigpipe-handled")
+    expect(await booted.result).toEqual({
+      kind: BootOutcomeKind.POWER_ACTION,
+      action: PowerAction.PowerOff,
+    })
+  },
+)
+
+runtimeTest(
+  "orphan spawned by a processKind: thread member is reparented to PID 1 and reaped via waitid",
+  async (runtime) => {
+    const childWat = `(module
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "parent_process_id" (func $getppid (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (local $i i32)
+        (block $done
+          (loop $spin
+            (br_if $done (i32.eq (call $getppid) (i32.const 1)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (if (i32.ge_u (local.get $i) (i32.const 400)) (then (call $exit (i32.const 91))))
+            ${sleepMsWat(10)}
+            (br $spin)
+          )
+        )
+        (call $exit (i32.const 88))
+      )
+    )`
+    const spawnChildJson = JSON.stringify({
+      executable: "/bin/thread-orphan-child",
+      argv: ["/bin/thread-orphan-child"],
+      env: {},
+      cwd: "/",
+      job: -1,
+      fds: [],
+    })
+    const threadWat = `(module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "${watEscape(spawnChildJson)}")
+      (data (i32.const 512) "ok")
+      (func (export "_start")
+        (if (i32.le_s (call $spawn (i32.const 64) (i32.const ${spawnChildJson.length})) (i32.const 0))
+          (then (call $exit (i32.const 31))))
+        ;; Notify parent leader on inherited pipe fd 4 that child C is spawned, then exit.
+        (i32.store (i32.const 520) (i32.const 512))
+        (i32.store (i32.const 524) (i32.const 2))
+        (drop (call $fd_write (i32.const 4) (i32.const 520) (i32.const 1) (i32.const 528)))
+        (call $exit (i32.const 0))
+      )
+    )`
+    const spawnThreadJson = JSON.stringify({
+      executable: "/bin/mid-thread",
+      processKind: "thread",
+      argv: ["/bin/mid-thread"],
+      env: {},
+      cwd: "/",
+      job: 0,
+      fds: [{ parent: 5, child: 4 }],
+    })
+    const midParentWat = `(module
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "pipe2" (func $pipe2 (param i32 i32) (result i32)))
+      (import "runtime_proc" "fd_dup" (func $fd_dup (param i32 i32 i32) (result i32)))
+      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "${watEscape(spawnThreadJson)}")
+      (func (export "_start")
+        (local $rfd i32)
+        (local $wfd i32)
+        (local $tid i32)
+        (if (i32.ne (call $pipe2 (i32.const 256) (i32.const 0)) (i32.const 0))
+          (then (call $exit (i32.const 40))))
+        (local.set $rfd (i32.load (i32.const 256)))
+        (local.set $wfd (i32.load (i32.const 260)))
+        (if (i32.ne (call $fd_dup (local.get $wfd) (i32.const 5) (i32.const 0)) (i32.const 5))
+          (then (call $exit (i32.const 41))))
+        (local.set $tid (call $spawn (i32.const 64) (i32.const ${spawnThreadJson.length})))
+        (if (i32.le_s (local.get $tid) (i32.const 0)) (then (call $exit (i32.const 42))))
+        ;; Close parent copies of write end; read until thread writes & exits (EOF).
+        (drop (call $fd_close (local.get $wfd)))
+        (drop (call $fd_close (i32.const 5)))
+        (i32.store (i32.const 300) (i32.const 400))
+        (i32.store (i32.const 304) (i32.const 16))
+        (loop $drain
+          (drop (call $fd_read (local.get $rfd) (i32.const 300) (i32.const 1) (i32.const 308)))
+          (br_if $drain (i32.gt_u (i32.load (i32.const 308)) (i32.const 0)))
+        )
+        (drop (call $fd_close (local.get $rfd)))
+        (call $exit (i32.const 0))
+      )
+    )`
+    const spawnMidJson = JSON.stringify({
+      executable: "/bin/mid-parent-threaded",
+      argv: ["/bin/mid-parent-threaded"],
+      env: {},
+      cwd: "/",
+      job: -1,
+      fds: [],
+    })
+    const initWat = `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "spawn" (func $spawn (param i32 i32) (result i32)))
+      (import "runtime_proc" "waitid" (func $waitid (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "reboot" (func $reboot (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "${watEscape(spawnMidJson)}")
+      (func (export "_start")
+        (local $mid i32)
+        (local.set $mid (call $spawn (i32.const 64) (i32.const ${spawnMidJson.length})))
+        (if (i32.le_s (local.get $mid) (i32.const 0)) (then (call $exit (i32.const 51))))
+        (if (i32.ne (call $waitid (i32.const ${WaitIdType.P_PID}) (local.get $mid) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 512)) (i32.const 0))
+          (then (call $exit (i32.const 52))))
+        ;; Reap child C spawned by mid's thread via waitid(P_ALL)
+        (if (i32.ne (call $waitid (i32.const ${WaitIdType.P_ALL}) (i32.const 0) (i32.const ${WaitIdOptions.WEXITED}) (i32.const 512)) (i32.const 0))
+          (then (call $exit (i32.const 53))))
+        (if (i32.ne (i32.load (i32.const 516)) (i32.const ${SigchldCode.CLD_EXITED}))
+          (then (call $exit (i32.const 54))))
+        (if (i32.ne (i32.load (i32.const 520)) (i32.const 88))
+          (then (call $exit (i32.const 55))))
+        (drop (call $reboot (i32.const ${RebootCommand.POWER_OFF | 0})))
+        (call $exit (i32.const 0))
+      )
+    )`
+
+    await registerWat(runtime, "/bin/thread-orphan-child", childWat)
+    await registerWat(runtime, "/bin/mid-thread", threadWat)
+    await registerWat(runtime, "/bin/mid-parent-threaded", midParentWat)
+    await registerWat(runtime, "/sbin/init-thread-orphan", initWat)
+
+    const booted = await runtime.boot("/sbin/init-thread-orphan")
+    expect(await booted.result).toEqual({
+      kind: BootOutcomeKind.POWER_ACTION,
+      action: PowerAction.PowerOff,
+    })
+  },
+)
+
+runtimeTest(
+  "PID 1 can exec a replacement binary, resetting signal handlers while preserving PID 1 immunity and clean exit",
+  async (runtime) => {
+    const execNextJson = JSON.stringify({
+      executable: "/sbin/init-replacement",
+      argv: ["/sbin/init-replacement"],
+      env: {},
+      cwd: "/",
+      fds: [],
+    })
+    const initExecWat = `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
+      (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "${watEscape(execNextJson)}")
+      (func (export "_start")
+        ;; Install a SIGTERM handler before exec; exec resets it to SIG_DFL while keeping PID 1 immunity.
+        (drop (call $signal (i32.const ${Signal.SIGTERM}) (i32.const ${RuntimeSignalMode.HANDLE})))
+        (drop (call $exec (i32.const 64) (i32.const ${execNextJson.length})))
+        (call $exit (i32.const 99))
+      )
+    )`
+    const replacementWat = `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "process_id" (func $getpid (result i32)))
+      (import "runtime_proc" "parent_process_id" (func $getppid (result i32)))
+      (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (if (i32.ne (call $getpid) (i32.const 1)) (then (call $exit (i32.const 61))))
+        (if (i32.ne (call $getppid) (i32.const 0)) (then (call $exit (i32.const 62))))
+        ;; After exec, SIGTERM is back to SIG_DFL and PID 1 immunity must still ignore it.
+        (if (i32.ne (call $kill (i32.const 1) (i32.const ${Signal.SIGTERM})) (i32.const 0))
+          (then (call $exit (i32.const 63))))
+        (call $exit (i32.const 42))
+      )
+    )`
+    await registerWat(runtime, "/sbin/init-exec", initExecWat)
+    await registerWat(runtime, "/sbin/init-replacement", replacementWat)
+
+    const booted = await runtime.boot("/sbin/init-exec")
+    expect(await booted.result).toEqual({
+      kind: BootOutcomeKind.INIT_EXITED,
+      exit: { kind: ProcessExitKind.EXITED, code: 42, status: 42 },
+    })
+  },
+)
+
+runtimeTest(
+  "PID 1 exec replacement can trigger reboot(RB_POWER_OFF) and settle BootOutcome cleanly",
+  async (runtime) => {
+    const execPoweroffJson = JSON.stringify({
+      executable: "/sbin/init-exec-poweroff",
+      argv: ["/sbin/init-exec-poweroff"],
+      env: {},
+      cwd: "/",
+      fds: [],
+    })
+    const initExecWat = `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 64) "${watEscape(execPoweroffJson)}")
+      (func (export "_start")
+        (drop (call $exec (i32.const 64) (i32.const ${execPoweroffJson.length})))
+        (call $exit (i32.const 99))
+      )
+    )`
+    const poweroffWat = `(module
+      (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+      (import "runtime_proc" "process_id" (func $getpid (result i32)))
+      (import "runtime_proc" "reboot" (func $reboot (param i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (if (i32.ne (call $getpid) (i32.const 1)) (then (call $exit (i32.const 71))))
+        (drop (call $reboot (i32.const ${RebootCommand.POWER_OFF | 0})))
+        (call $exit (i32.const 0))
+      )
+    )`
+    await registerWat(runtime, "/sbin/init-exec-2", initExecWat)
+    await registerWat(runtime, "/sbin/init-exec-poweroff", poweroffWat)
+
+    const booted = await runtime.boot("/sbin/init-exec-2")
+    expect(await booted.result).toEqual({
+      kind: BootOutcomeKind.POWER_ACTION,
+      action: PowerAction.PowerOff,
+    })
+  },
+)
+
+runtimeTest(
+  "closeAndDrain resolves promptly on an idle locked reader for both empty and buffered PTYs",
+  async (runtime) => {
+    const banner = "buffered-before-read\n"
+    const markerPath = "console-buffered"
+    await runtime.filesystem.writeFile(`/${markerPath}`, new Uint8Array(), { mode: 0o666 })
+    const initWat = `(module
+      (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "${watEscape(banner)}")
+      (data (i32.const 1152) "${watEscape(markerPath)}")
+      (data (i32.const 1216) "ok")
+      (func (export "_start")
+        (local $mfd i32)
+        ;; Write banner to console stdout (fd 1) without anyone reading yet.
+        (i32.store (i32.const 128) (i32.const 1024))
+        (i32.store (i32.const 132) (i32.const ${banner.length}))
+        (drop (call $fd_write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)))
+        ;; Signal readiness via /console-buffered so host knows bytes are queued in the PTY.
+        (drop (call $path_open
+          (i32.const ${FD_ROOT}) (i32.const 1)
+          (i32.const 1152) (i32.const ${markerPath.length})
+          (i32.const 8) (i64.const 64) (i64.const 0) (i32.const 0)
+          (i32.const 200)))
+        (local.set $mfd (i32.load (i32.const 200)))
+        (i32.store (i32.const 128) (i32.const 1216))
+        (i32.store (i32.const 132) (i32.const 2))
+        (drop (call $fd_write (local.get $mfd) (i32.const 128) (i32.const 1) (i32.const 140)))
+        (drop (call $fd_close (local.get $mfd)))
+        (loop $wait
+          ${sleepMsWat(500)}
+          (br $wait)
+        )
+      )
+    )`
+    await registerWat(runtime, "/sbin/init-idle-drain", initWat)
+    const booted = await runtime.boot("/sbin/init-idle-drain")
+
+    // 1. Empty secondary PTY with a locked reader and NO pending reader.read() call.
+    const emptyTerm = booted.openTerminal({ cols: 80, rows: 24 })
+    await emptyTerm.ready
+    const emptyReader = emptyTerm.output.getReader()
+    await emptyTerm.closeAndDrain()
+    expect(await emptyReader.read()).toEqual({ value: undefined, done: true })
+
+    // 2. Buffered console PTY with a locked reader and NO pending reader.read() call.
+    let markerReady = false
+    for (let i = 0; i < 400; i++) {
+      const content = await runtime.filesystem.readFile(`/${markerPath}`)
+      if (content && content.byteLength >= 2) {
+        markerReady = true
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(markerReady).toBe(true)
+
+    const consoleReader = booted.console.output.getReader()
+    await booted.console.closeAndDrain()
+    let drained = ""
+    for (;;) {
+      const next = await consoleReader.read()
+      if (next.done) break
+      drained += DECODER.decode(next.value, { stream: true })
+    }
+    drained += DECODER.decode()
+    expect(drained.replaceAll("\r\n", "\n")).toContain(banner)
+
+    expect(await booted.forceStop()).toEqual({ kind: BootOutcomeKind.STOPPED })
+  },
+)
+
+test("runtime.dispose() physically terminates live init before system.result settles", async () => {
+  const preview1Url = new URL("../browser/preview1-worker.ts", import.meta.url).href
+  let terminateCompleted = 0
+  const runtime = createRuntime({
+    workers: {
+      preview1: () => {
+        const worker = new Worker(preview1Url)
+        const originalTerminate = worker.terminate.bind(worker)
+        worker.terminate = (() => {
+          const stopped = new Promise<void>((resolve, reject) => {
+            setTimeout(() => {
+              Promise.resolve(originalTerminate()).then(() => {
+                terminateCompleted++
+                resolve()
+              }, reject)
+            }, 30)
+          })
+          return stopped
+        }) as unknown as Worker["terminate"]
+        return worker
+      },
+    },
+  })
+  onTestFinished(() => runtime.dispose())
+
+  const initWat = `(module
+    (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+    (memory (export "memory") 1)
+    (data (i32.const 1024) "INIT_READY\\n")
+    (func (export "_start")
+      (i32.store (i32.const 128) (i32.const 1024))
+      (i32.store (i32.const 132) (i32.const 11))
+      (drop (call $fd_write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)))
+      (loop $wait
+        ${sleepMsWat(500)}
+        (br $wait)
+      )
+    )
+  )`
+  await registerWat(runtime, "/sbin/init-dispose-fence", initWat)
+  const booted = await runtime.boot("/sbin/init-dispose-fence")
+  const captured = collectConsole(booted.console)
+  for (let i = 0; i < 400; i++) {
+    if (captured.text().includes("INIT_READY")) break
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  expect(captured.text()).toContain("INIT_READY")
+  expect(terminateCompleted).toBe(0)
+
+  const disposing = runtime.dispose()
+  const outcome = await booted.result
+  expect(outcome).toEqual({ kind: BootOutcomeKind.STOPPED })
+  expect(terminateCompleted).toBeGreaterThanOrEqual(1)
+  await disposing
+})
+
+test("runtime.dispose() physical termination failure propagates to system.result", async () => {
+  const indexUrl = JSON.stringify(new URL("../index.ts", import.meta.url).href)
+  const programsUrl = JSON.stringify(new URL("../programs/index.ts", import.meta.url).href)
+  const preview1Url = JSON.stringify(new URL("../browser/preview1-worker.ts", import.meta.url).href)
+  const initBytes = Array.from(
+    await compileWat(`(module
+      (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+      (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (data (i32.const 1024) "INIT_READY\\n")
+      (func (export "_start")
+        (i32.store (i32.const 128) (i32.const 1024))
+        (i32.store (i32.const 132) (i32.const 11))
+        (drop (call $fd_write (i32.const 1) (i32.const 128) (i32.const 1) (i32.const 136)))
+        (loop $wait
+          ${sleepMsWat(500)}
+          (br $wait)
+        )
+      )
+    )`),
+  )
+  const script = `
+    import assert from "node:assert/strict"
+    const { createRuntime } = await import(${indexUrl})
+    const { defineProgramPackage, installPrograms } = await import(${programsUrl})
+    const runtime = createRuntime({
+      workers: {
+        preview1: () => {
+          const worker = new Worker(${preview1Url})
+          const originalTerminate = worker.terminate.bind(worker)
+          worker.terminate = () => {
+            void originalTerminate()
+            throw new Error("injected worker terminate failure")
+          }
+          return worker
+        },
+      },
+    })
+    const bytes = new Uint8Array(${JSON.stringify(initBytes)})
+    await installPrograms(runtime, [
+      defineProgramPackage({
+        name: "init-dispose-fail",
+        programs: [{ path: "/sbin/init-dispose-fail", source: async () => bytes }],
+      }),
+    ])
+    const booted = await runtime.boot("/sbin/init-dispose-fail")
+    const reader = booted.console.output.getReader()
+    const decoder = new TextDecoder()
+    let seen = ""
+    while (!seen.includes("INIT_READY")) {
+      const next = await reader.read()
+      if (next.done) break
+      seen += decoder.decode(next.value, { stream: true })
+    }
+    assert.ok(seen.includes("INIT_READY"))
+    const disposing = runtime.dispose()
+    const [resultSettled, disposeSettled] = await Promise.allSettled([booted.result, disposing])
+    assert.equal(resultSettled.status, "rejected")
+    assert.equal(disposeSettled.status, "rejected")
+    assert.match(
+      String(resultSettled.reason),
+      /injected worker terminate failure|Child physical stop failed|Runtime disposal failed/,
+    )
+    process.exit(0)
+  `
+  const run = await startOwned([process.execPath, "-e", script], {
+    cwd: process.cwd(),
+    env: process.env,
+    timeoutMs: 30_000,
+    output: "pipe",
+  }).result
+  expect(run.stopped).toBe(false)
+  expect(run.exitCode, run.stderr).toBe(0)
+})

@@ -1215,6 +1215,8 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const raiseSigpipe = createRaiseSigpipe({
         signalClaim,
         isDiagnosticWrite: () => diagnosticWrite,
+        isProtectedInit: () =>
+          Boolean(runtimeProcess?.isBooted() && runtimeProcess.processIdentity.pid === 1),
         signalView,
         defaultSignal,
         checkFatal,

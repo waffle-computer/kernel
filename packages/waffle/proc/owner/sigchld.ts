@@ -376,7 +376,7 @@ function reparentLogicalRows(
         row.slot,
         row.pid,
         reaperPid,
-        row.parentPid === exitingLogicalPid,
+        row.processKind === "process" || row.parentPid === exitingLogicalPid,
       )
     }
   })

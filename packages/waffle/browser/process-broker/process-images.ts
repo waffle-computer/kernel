@@ -66,6 +66,7 @@ import {
 import { type RuntimeHostIdentity } from "../process-context.js"
 import {
   directoryAdmissionVersion,
+  directoryReaperPid,
   commitDirectoryAdmission,
   isCollectedProcess,
 } from "../../proc/directory.js"
@@ -1336,10 +1337,12 @@ export class ProcessImages {
     if (!this.options.filesystem.revokeLane || !this.options.filesystem.retirePredecessor)
       return false
     const directories = this.owners.rootDirectories
+    const rootTransport = directories.transportFor(pid)
+    const isBootRoot =
+      rootTransport !== undefined && directoryReaperPid(rootTransport.directory) !== 0
     if (
-      directories.transportFor(pid) ||
-      directories.reserved(pid) ||
-      directories.hasAllocation(pid)
+      !isBootRoot &&
+      (rootTransport || directories.reserved(pid) || directories.hasAllocation(pid))
     )
       return false
     const image = record.image

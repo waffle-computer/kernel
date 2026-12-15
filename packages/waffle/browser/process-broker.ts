@@ -904,11 +904,15 @@ export class BrowserProcessBroker {
   }
   async retireBootRoot(root: WorkerProcessTransport): Promise<void> {
     const owner = this.observationOwners.get(root.pid)
+    const currentTransport = this.transport.get(root.pid) ?? root
     await this.quiesceProcess(root.pid)
     await this.retireProcess(root.pid)
     await this.rootExit(root.pid, 0)
     this.rootStopped(root.pid)
-    this.images.lanesStopped(root.pid, filesystemIdentity(root), true)
+    this.images.lanesStopped(root.pid, filesystemIdentity(currentTransport), true)
+    if (currentTransport !== root) {
+      this.images.lanesStopped(root.pid, filesystemIdentity(root), true)
+    }
     await owner?.join()
     this.pipes.pump()
   }

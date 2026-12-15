@@ -123,16 +123,54 @@ async function waitForBootCleanup(
 ): Promise<void> {
   const wake = workerProcessState(root).wake
   for (;;) {
-    if (runtime.disposed || broker.processFault()) return
+    if (runtime.disposed) return
+    const fault = broker.processFault()
+    if (fault) throw fault
     const expected = Atomics.load(wake, 0)
-    try {
-      if (broker.checkBootCleanup(root)) return
-    } catch {
-      return
-    }
+    if (broker.checkBootCleanup(root)) return
     const wait = atomicsWaitAsync(wake, 0, expected, CLEANUP_POLL_MS)
     if (wait.async) await wait.value
   }
+}
+
+async function runBootTeardown(
+  runtime: Runtime,
+  broker: BrowserProcessBroker,
+  root: WorkerProcessTransport,
+  consoleTerminal: BootedTerminal | undefined,
+  extraTerminals: Set<BootedTerminal>,
+): Promise<void> {
+  let failure: { readonly error: unknown } | undefined
+  const capture = (error: unknown): void => {
+    failure ??= { error }
+  }
+  if (!runtime.disposed) {
+    try {
+      broker.stopCommandRoot(root)
+      await waitForBootCleanup(runtime, broker, root)
+    } catch (error) {
+      capture(error)
+    }
+  }
+  consoleTerminal?.close()
+  for (const extra of Array.from(extraTerminals)) extra.close()
+  extraTerminals.clear()
+  if (!runtime.disposed) {
+    try {
+      await broker.retireBootRoot(root)
+    } catch (error) {
+      capture(error)
+    }
+  }
+  releaseCommandRoot(root)
+  if (runtime.disposed) {
+    try {
+      await runtime.dispose()
+    } catch (error) {
+      capture(error)
+    }
+  }
+  if (failure) throw failure.error
 }
 
 function createBootTerminal(
@@ -143,13 +181,15 @@ function createBootTerminal(
   rows: number,
   isConsole: boolean,
   onBackend?: (backend: ReturnType<typeof createHostTerminalBackend>) => void,
+  onClose?: () => void,
 ): BootedTerminal {
   return createBootedTerminalShell({
     runtime,
     disposeSignal: commandDisposalSignal(runtime),
     cols,
     rows,
-    loadBackend: async (initialCols, initialRows, isClosed, isOutputLocked) => {
+    ...(onClose ? { onClose } : {}),
+    loadBackend: async (initialCols, initialRows, isClosed) => {
       const backend = createHostTerminalBackend(runtime, initialCols, initialRows, isClosed, {
         sharedRoot: {
           broker,
@@ -157,7 +197,6 @@ function createBootTerminal(
           owner: GUEST_TTY_OWNER,
           ...(isConsole ? { console: true } : {}),
         },
-        ...(isOutputLocked ? { isOutputLocked } : {}),
       })
       onBackend?.(backend)
       return backend
@@ -274,21 +313,10 @@ export async function bootRuntimeSystem(
       settledOutcome = outcome
       unsubscribeTransition()
       disposeSignal.removeEventListener("abort", onRuntimeDispose)
-      void (async () => {
-        try {
-          if (!runtime.disposed) owner.broker.stopCommandRoot(root)
-          await waitForBootCleanup(runtime, owner.broker, root)
-        } finally {
-          consoleTerminal?.close()
-          for (const extra of extraTerminals) extra.close()
-          extraTerminals.clear()
-          if (!runtime.disposed) {
-            await owner.broker.retireBootRoot(root).catch(() => {})
-          }
-          releaseCommandRoot(root)
-          resultDeferred.resolve(outcome)
-        }
-      })()
+      void runBootTeardown(runtime, owner.broker, root, consoleTerminal, extraTerminals).then(
+        () => resultDeferred.resolve(outcome),
+        (error) => resultDeferred.reject(error),
+      )
     }
 
     const unsubscribeTransition = owner.broker.onBootTransition(root.pid, (outcome) => {
@@ -336,8 +364,22 @@ export async function bootRuntimeSystem(
         }
         const cols = validateTerminalDimension(termOptions.cols ?? DEFAULT_TERMINAL_COLS, "cols")
         const rows = validateTerminalDimension(termOptions.rows ?? DEFAULT_TERMINAL_ROWS, "rows")
-        const terminal = createBootTerminal(runtime, owner.broker, root, cols, rows, false)
+        const terminal: BootedTerminal = createBootTerminal(
+          runtime,
+          owner.broker,
+          root,
+          cols,
+          rows,
+          false,
+          undefined,
+          () => {
+            extraTerminals.delete(terminal)
+          },
+        )
         extraTerminals.add(terminal)
+        void terminal.ready.catch(() => {
+          extraTerminals.delete(terminal)
+        })
         return terminal
       },
       result: resultDeferred.promise,
@@ -350,11 +392,10 @@ export async function bootRuntimeSystem(
       runtime.filesystem.revoke(filesystem)
       runtime.filesystem.reap(filesystem)
       owner.broker.commandRootFailed(root.pid, filesystem)
-      releaseCommandRoot(root)
     } else if (adopted && !runtime.disposed) {
       await owner.broker.retireBootRoot(root).catch(() => {})
-      releaseCommandRoot(root)
     }
+    releaseCommandRoot(root)
     throw error
   }
 }

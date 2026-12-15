@@ -248,15 +248,19 @@ Embedders with a real root cwd must pass it at root creation. Children snapshot
 `runtime_proc.getpid: () -> i32` returns the caller's execution handle E. Waits,
 signals, jobs and execution ancestry use that handle, including for a thread member.
 `runtime_proc.process_id: () -> i32` returns the logical process PID P, and
-`runtime_proc.parent_process_id: () -> i32` returns its immutable creation-parent PID Q.
+`runtime_proc.parent_process_id: () -> i32` returns the logical parent PID Q
+(immutable creation ancestry in library mode; live `PROCESS_PARENT` in booted
+mode, updating to `1` when surviving orphans are reparented to PID 1).
 P is positive; Q is zero for a root. All IDs fit a signed i32.
 
 An ordinary child receives a fresh P equal to E and Q equal to its caller's P.
 A spawn with `processKind: "thread"` receives a fresh E and copies the caller's whole
 P/Q pair, including for nested threads. Omission or `"process"` selects an ordinary
 process. Other values return `-EINVAL`. Opaque `worker` payload never selects membership.
-The caller cannot choose another process to join. Parent or leader collection leaves
-every admitted pair unchanged; this is creation ancestry, without dynamic reparenting.
+The caller cannot choose another process to join. In library mode, parent or leader
+collection leaves every admitted pair unchanged (creation ancestry without dynamic
+reparenting); in booted mode (`runtime.boot()`), exiting parents reparent surviving
+children (leader and all thread rows) to PID 1.
 
 `runtime_proc.thread_id: () -> i32` returns the caller's public task ID T. Its task
 files are available through both `/proc/P/task/T` and `/proc/T`. A listing of `/proc` shows

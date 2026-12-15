@@ -885,3 +885,51 @@ test("checkAdmittedIdentity tolerates concurrent reparenting to PID 1 in boot mo
     lib.stop()
   }
 })
+
+test("orphan created by a thread member updates wait parent (ProcessRow.PARENT) to PID 1 while keeping thread execution links", () => {
+  const h = createOwnerHarness(1)
+  try {
+    const parent = h.spawnRow(1, "process")
+    const thread = h.spawnRow(parent.pid, "thread", parent.job)
+    const child = h.spawnRow(thread.pid, "process")
+    const childThread = h.spawnRow(child.pid, "thread", child.job)
+
+    const beforeChild = directoryState({ directory: h.directory, slot: child.slot, pid: child.pid })
+    expect(beforeChild.parentPid).toBe(thread.pid)
+    expect(beforeChild.processIdentity).toEqual({ pid: child.pid, parentPid: parent.pid })
+
+    // Thread exits while parent is still alive: child is not yet orphaned.
+    const threadRow = directoryState({
+      directory: h.directory,
+      slot: thread.slot,
+      pid: thread.pid,
+    })
+    claimOutcome(threadRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+    h.confirm(thread.slot, thread.pid)
+    const afterThread = directoryState({ directory: h.directory, slot: child.slot, pid: child.pid })
+    expect(afterThread.processIdentity.parentPid).toBe(parent.pid)
+
+    // Parent exits: child's wait parent AND logical parent both become 1, while child's own thread
+    // keeps its execution link to child and gets logical parent 1.
+    const parentRow = directoryState({
+      directory: h.directory,
+      slot: parent.slot,
+      pid: parent.pid,
+    })
+    claimOutcome(parentRow.signals.outcome, { kind: ProcessExitKind.EXITED, code: 0 })
+    h.confirm(parent.slot, parent.pid)
+
+    const afterChild = directoryState({ directory: h.directory, slot: child.slot, pid: child.pid })
+    expect(afterChild.parentPid).toBe(1)
+    expect(afterChild.processIdentity).toEqual({ pid: child.pid, parentPid: 1 })
+    const afterChildThread = directoryState({
+      directory: h.directory,
+      slot: childThread.slot,
+      pid: childThread.pid,
+    })
+    expect(afterChildThread.parentPid).toBe(child.pid)
+    expect(afterChildThread.processIdentity).toEqual({ pid: child.pid, parentPid: 1 })
+  } finally {
+    h.stop()
+  }
+})

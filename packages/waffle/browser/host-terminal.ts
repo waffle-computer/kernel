@@ -1,5 +1,9 @@
 import { allocateSharedControl } from "../memory/control.js"
-import type { BootedTerminalReady, RuntimeTerminalBackend } from "../core/terminal-handle.js"
+import type {
+  BootedTerminalReady,
+  RuntimeTerminalBackend,
+  TerminalOutputSink,
+} from "../core/terminal-handle.js"
 import { commandTransferBytes } from "../proc/command-transfer.js"
 import { atomicsWaitAsync } from "../proc/intrinsics/host.js"
 import { TtyTableView, TTY_MASTER_INGRESS_CAP } from "../proc/tty/table.js"
@@ -42,14 +46,12 @@ export interface HostTerminalBackendOptions {
     readonly owner: { readonly uid: number; readonly gid: number }
     readonly console?: boolean
   }
-  readonly isOutputLocked?: () => boolean
 }
 
 class HostTerminalBackend implements RuntimeTerminalBackend {
   private readonly disposeSignal: AbortSignal
   private readonly ownsRoot: boolean
   private readonly sharedRoot?: HostTerminalBackendOptions["sharedRoot"]
-  private readonly isOutputLocked?: () => boolean
   private opened?: OpenedHostTty
   private openError?: unknown
   private readonly openPromise: Promise<OpenedHostTty>
@@ -57,7 +59,8 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
   private closed = false
   private draining = false
   private drainPromise?: Promise<void>
-  private readonly drainDone = Promise.withResolvers<void>()
+  private outputDrained = false
+  private activePullPromise?: Promise<void>
   private retiring = false
   private activeLeases = 0
   private inFlightWriteBytes = 0
@@ -81,7 +84,6 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
   ) {
     this.ownsRoot = options?.sharedRoot === undefined
     this.sharedRoot = options?.sharedRoot
-    this.isOutputLocked = options?.isOutputLocked
     this.pendingCols = initialCols
     this.pendingRows = initialRows
     this.disposeSignal = commandDisposalSignal(runtime)
@@ -94,7 +96,6 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
       this.openError = error
       this.disposeSignal.removeEventListener("abort", this.onRuntimeDispose)
       this.wakeWritableWaiters()
-      this.drainDone.resolve()
       throw error
     })
     void this.openPromise.catch(() => {})
@@ -157,7 +158,6 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     this.activeReadCancel?.()
     this.activeReadCancel = undefined
     this.wakeWritableWaiters()
-    this.drainDone.resolve()
   }
 
   private isClosedOrDisposed(): boolean {
@@ -383,53 +383,83 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     }
   }
 
-  async pullOutput(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
-    if (this.outputCancelled) return
-    if (this.isClosedOrDisposed()) {
-      controller.close()
-      return
-    }
-    let opened = this.opened
-    if (!opened) {
-      try {
-        opened = await this.waitOpen(true)
-      } catch {
-        if (this.outputCancelled) return
-        if (this.isClosedOrDisposed()) {
-          controller.close()
-          return
-        }
-        throw this.openError ?? new Error("Terminal failed to open")
-      }
-      if (this.outputCancelled) return
-      if (!opened || this.isClosedOrDisposed()) {
-        controller.close()
-        return
-      }
-    }
+  private async readOneChunk(
+    opened: OpenedHostTty,
+  ): Promise<{ readonly bytes: Uint8Array; readonly eof: boolean } | undefined> {
     const read = opened.broker.hostTtyRead(opened.root.pid, opened.endpointId, HOST_TTY_READ_CHUNK)
     const cancel = () => opened.broker.hostTtyReadCancel(opened.root.pid, read.id)
     this.activeReadCancel = cancel
     try {
-      const reply = await this.racePending(read.promise, true)
-      if (this.outputCancelled) return
-      if (!reply || reply.eof || this.isClosedOrDisposed()) {
-        controller.close()
-        if (this.draining) this.close()
-        return
-      }
-      if (reply.bytes.byteLength > 0) controller.enqueue(reply.bytes)
-    } catch (error) {
-      if (this.outputCancelled) return
-      if (this.isClosedOrDisposed() || this.draining) {
-        controller.close()
-        if (this.draining) this.close()
-        return
-      }
-      throw error
+      return await this.racePending(read.promise, true)
     } finally {
       void read.promise.catch(() => {})
       if (this.activeReadCancel === cancel) this.activeReadCancel = undefined
+    }
+  }
+
+  private async resolveOpenedForPull(sink: TerminalOutputSink): Promise<OpenedHostTty | undefined> {
+    if (this.opened) return this.opened
+    try {
+      const opened = await this.waitOpen(true)
+      if (this.outputCancelled) return undefined
+      if (!opened || this.isClosedOrDisposed()) {
+        sink.close()
+        return undefined
+      }
+      return opened
+    } catch {
+      if (this.outputCancelled) return undefined
+      if (this.isClosedOrDisposed()) {
+        sink.close()
+        return undefined
+      }
+      throw this.openError ?? new Error("Terminal failed to open")
+    }
+  }
+
+  async pullOutput(sink: TerminalOutputSink): Promise<void> {
+    if (this.outputCancelled) return
+    if (this.drainPromise) {
+      await this.drainPromise
+      return
+    }
+    if (this.isClosedOrDisposed()) {
+      sink.close()
+      return
+    }
+    const opened = await this.resolveOpenedForPull(sink)
+    if (!opened) return
+    if (this.drainPromise) {
+      await this.drainPromise
+      return
+    }
+    const pull = this.performPullRead(opened, sink)
+    this.activePullPromise = pull
+    try {
+      await pull
+    } finally {
+      if (this.activePullPromise === pull) this.activePullPromise = undefined
+    }
+  }
+
+  private async performPullRead(opened: OpenedHostTty, sink: TerminalOutputSink): Promise<void> {
+    try {
+      const reply = await this.readOneChunk(opened)
+      if (this.outputCancelled) return
+      if (!reply || reply.eof || this.isClosedOrDisposed()) {
+        this.outputDrained = true
+        sink.close()
+        return
+      }
+      if (reply.bytes.byteLength > 0) sink.enqueue(reply.bytes)
+    } catch (error) {
+      if (this.outputCancelled) return
+      if (this.isClosedOrDisposed() || this.draining) {
+        this.outputDrained = true
+        sink.close()
+        return
+      }
+      throw error
     }
   }
 
@@ -438,7 +468,6 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     this.drainWaiters(this.cancelWaiters)
     this.activeReadCancel?.()
     this.activeReadCancel = undefined
-    if (this.draining) this.close()
   }
 
   resize(cols: number, rows: number): void {
@@ -452,34 +481,45 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     this.opened.broker.hostTtyResize(this.opened.root.pid, this.opened.endpointId, cols, rows)
   }
 
-  closeAndDrain(): Promise<void> {
+  closeAndDrain(sink: TerminalOutputSink): Promise<void> {
     if (this.drainPromise) return this.drainPromise
     this.draining = true
     this.preOpenChunks.length = 0
     this.preOpenBytes = 0
     this.wakeWritableWaiters()
-    this.drainPromise = (async () => {
-      const opened = await this.openPromise.catch(() => undefined)
-      if (!opened || this.closed || this.runtime.disposed) {
-        this.close()
-        return
-      }
-      if (this.outputCancelled || (this.isOutputLocked && !this.isOutputLocked())) {
-        this.close()
-        return
-      }
-      opened.broker.hostTtyCloseAndDrain(opened.root.pid, opened.endpointId)
-      await this.drainDone.promise
-      this.close()
-    })()
+    this.drainPromise = this.runCloseAndDrain(sink)
     return this.drainPromise
   }
 
-  close(): void {
-    if (this.closed) {
-      this.drainDone.resolve()
+  private async runCloseAndDrain(sink: TerminalOutputSink): Promise<void> {
+    const opened = await this.openPromise.catch(() => undefined)
+    if (!opened || this.closed || this.runtime.disposed) {
+      sink.close()
+      this.close()
       return
     }
+    if (this.outputCancelled) {
+      this.close()
+      return
+    }
+    opened.broker.hostTtyCloseAndDrain(opened.root.pid, opened.endpointId)
+    if (this.activePullPromise) {
+      await this.activePullPromise.catch(() => {})
+    }
+    while (!this.outputDrained && !this.outputCancelled && !this.closed && !this.runtime.disposed) {
+      const reply = await this.readOneChunk(opened).catch(() => undefined)
+      if (!reply || reply.eof) {
+        this.outputDrained = true
+        break
+      }
+      if (reply.bytes.byteLength > 0) sink.enqueue(reply.bytes)
+    }
+    sink.close()
+    this.close()
+  }
+
+  close(): void {
+    if (this.closed) return
     this.closed = true
     this.draining = true
     this.preOpenChunks.length = 0
@@ -488,7 +528,6 @@ class HostTerminalBackend implements RuntimeTerminalBackend {
     this.drainWaiters(this.closeWaiters)
     this.drainWaiters(this.cancelWaiters)
     this.wakeWritableWaiters()
-    this.drainDone.resolve()
     if (!this.opened) return
     if (!this.runtime.disposed) {
       this.opened.broker.hostTtyClose(this.opened.root.pid, this.opened.endpointId)
