@@ -286,7 +286,7 @@ test(
     await invoke(sample, ["--config", 'env.RUSTC="other"'], /env.RUSTC/)
     await file(sample.cwd, "flags.toml", '[env]\nRUSTFLAGS={force=true,value="-g"}')
     await invoke(sample, ["--config", "flags.toml"], /env.RUSTFLAGS/)
-    await file(sample.cwd, "flags.toml", '[env]\\nCARGO_ENCODED_RUSTFLAGS={force=true,value=""}')
+    await file(sample.cwd, "flags.toml", '[env]\nCARGO_ENCODED_RUSTFLAGS={force=true,value=""}')
     await invoke(sample, ["--config", "flags.toml"], /env.CARGO_ENCODED_RUSTFLAGS/)
     const config = ".cargo/config.toml"
     await file(
@@ -313,7 +313,7 @@ test(
       LD_LIBRARY_PATH: "/missing",
       CARGO_TARGET_DIR: "custom",
     })
-    await project(sample.cwd, "configuration", '[dependencies]\\nlibc="=0.2.191"')
+    await project(sample.cwd, "configuration", '[dependencies]\nlibc="=0.2.191"')
     await file(sample.cwd, "src/lib.rs", "pub fn ok() -> libc::c_int { 0 }")
     const result = await invoke(inherited, ["--lib", json])
     assert.deepEqual(commands(result), [])
