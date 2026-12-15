@@ -61,7 +61,7 @@ function matcher(rustc: string, env: NodeJS.ProcessEnv, target: string, names: r
 
 export function platforms(sdk: Library, env: NodeJS.ProcessEnv, spec: string, options: Selection) {
   return {
-    guest: matcher(sdk.rustc, env, spec, [options.stem, options.target]),
+    guest: matcher(sdk.rustc, env, spec, [options.stem]),
     host: matcher(sdk.rustc, env, sdk.host, [sdk.host]),
   }
 }

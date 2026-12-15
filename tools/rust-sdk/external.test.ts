@@ -183,8 +183,13 @@ bridge = { path = "bridge" }`,
     const [plain] = commands(plainBuild)
     await execute(plain.executable, "42\n")
     const linux = `[target.'cfg(target_os = "linux")'.dependencies]`
+    const wasip1 = "[target.wasm32-wasip1.dependencies]"
     const inactive = 'libc = "=0.2.189"'
-    await project(bridge, "bridge", `${buildDependencies}\n${linux}\n${inactive}`)
+    await project(
+      bridge,
+      "bridge",
+      `${buildDependencies}\n${linux}\n${inactive}\n${wasip1}\n${inactive}`,
+    )
     await project(
       helper,
       "helper",
@@ -210,7 +215,11 @@ test(
     const config = ".cargo/config.toml"
     await file(sample.cwd, config, `[target.'cfg(true)']\nrustflags=["-g"]`)
     await invoke(sample, [], /Remove target\.cfg\(true\)\.rustflags/)
-    await file(sample.cwd, config, `[target.'cfg(false)']\nrustflags=["-g"]`)
+    await file(
+      sample.cwd,
+      config,
+      `[target.'cfg(false)']\nrustflags=["-g"]\n[target.wasm32-wasip1]\nrustflags=["-g"]\n[target.wasm32-wasip1-threads]\nlinker="clang"`,
+    )
     const result = await invoke(
       { ...sample, env: { ...env, CARGO_INCREMENTAL: "0" } },
       ["--locked"],
