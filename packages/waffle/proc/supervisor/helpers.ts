@@ -1,26 +1,18 @@
 import { allocateSharedControl } from "../../memory/control.ts"
 import { DescriptorTable } from "../../core/descriptors.js"
-import {
-  controlLoad,
-  controlNotify,
-  controlStore,
-  TaggedCells,
-  type ControlCells,
-} from "../control.js"
+import { controlLoad, TaggedCells, type ControlCells } from "../control.js"
 import { directoryJobIdentity, directoryState, type DirectoryHandle } from "../directory.js"
 import { isInt32Array, isSharedArrayBuffer } from "../intrinsics/host.js"
 import { captureNativeReturn, createPresetDirectoryObservation } from "../observation.js"
-import { claimOutcome, outcomeWord, publishWaitStopEvent, readOutcome } from "../outcome.js"
+import { claimOutcome, outcomeWord, readOutcome } from "../outcome.js"
 import type { ProcessRetirementOptions } from "./retirement.js"
 import type { ExecutableRegistry, ResolvedExecutable } from "../registry.js"
 import {
   checkedSignalNumber,
   createSignalState,
   defaultSignalTerminates,
-  encodeJobStop,
   isCatchableSignal,
   requestSignal,
-  resetImageSignalsWithStop,
   stopsByDefault,
   SignalAction,
 } from "../signals.js"
@@ -57,24 +49,24 @@ import {
 import { NodeKinds } from "../../core/node-kinds.js"
 
 export interface SupervisorOptions extends ProcessRetirementOptions {
-  commandGraphics?(
+  commandGraphics(
     rootPid: number,
     selector: number,
   ): { readonly id: number; active(): boolean } | undefined
   registry: ExecutableRegistry
   launch(context: ProcessContext): ProcessHandle | Promise<ProcessHandle>
-  launchCommand?(context: CommandProcessContext): ProcessHandle | Promise<ProcessHandle>
-  table?: ProcessTable
+  launchCommand(context: CommandProcessContext): ProcessHandle | Promise<ProcessHandle>
+  table: ProcessTable
   /** The image owner joins its exact accepted adapter handle and native resources before release. */
-  stopImage?(pid: number, generation: number, signal: AbortSignal): Promise<void>
+  stopImage(pid: number, generation: number, signal: AbortSignal): Promise<void>
   /** Ticket a known image plan before the exec snapshot. Releases an unclaimed ticket. */
-  reserveReplacement?(
+  reserveReplacement(
     pid: number,
     executable: string,
     resolved: ResolvedExecutable,
   ): (() => Promise<void> | void) | undefined
   /** Final reversible source checks, followed by the owner seal and lane-only quiescence. */
-  commitReplacement?(
+  commitReplacement(
     pid: number,
     generation: number,
     resolved: ResolvedExecutable,
@@ -84,19 +76,19 @@ export interface SupervisorOptions extends ProcessRetirementOptions {
    * The image `generation` of `pid` resolved and is about to launch: the argv it runs and the
    * file it leased, if any. A spawn and an exec successor each report once.
    */
-  imageResolved?(pid: number, generation: number, argv: readonly string[], exePath?: string): void
+  imageResolved(pid: number, generation: number, argv: readonly string[], exePath?: string): void
   /** Owner-serialized exec-commit for a fenced generation; resolves to fatal signal or 0. */
-  commitExec?(pid: number, generation: number, guest: boolean): Promise<number>
+  commitExec(pid: number, generation: number, guest: boolean): Promise<number>
   /** Owner-serialized catchable signal delivery for a managed directory-backed process. */
-  deliverSignal?(pid: number, signal: number): void
+  deliverSignal(pid: number, signal: number): void
   /** Owner-serialized job-wide signal delivery (including SIGKILL) for a directory-backed job. */
-  deliverJobSignal?(jobId: number, signal: number): void
-  replacementFailed?(pid: number, error: unknown): void
-  staleImage?(pid: number, generation: number): void
+  deliverJobSignal(jobId: number, signal: number): void
+  replacementFailed(pid: number, error: unknown): void
+  staleImage(pid: number, generation: number): void
   /** Cleanup failures are diagnostics, never a reason to leave peers blocked or skip teardown. */
-  onError?(error: unknown): void
+  onError(error: unknown): void
   /** Fails closed on new process admission once program rollback/uninstall leaves dirty state. */
-  assertProgramsCoherent?(): void
+  assertProgramsCoherent(): void
 }
 
 export interface RootProcessOptions extends SpawnReservation {
@@ -121,13 +113,13 @@ export function resolveSpawnCommandPrograms(
   parentPid: number,
   rootPid: number | undefined,
   request: SpawnRequest,
-  rootPrograms: ((rootPid: number | undefined) => CommandPrograms | undefined) | undefined,
+  rootPrograms: (rootPid: number | undefined) => CommandPrograms | undefined,
 ): CommandPrograms | undefined {
   const inherited = parent && parent.pid !== rootPid ? parent.commandPrograms : undefined
   return (
     inherited ??
     (!parent || parentPid === rootPid ? request.hostPrograms : undefined) ??
-    rootPrograms?.(rootPid)
+    rootPrograms(rootPid)
   )
 }
 
@@ -286,19 +278,6 @@ export function admitPresetRecordInto(
   return { record, state }
 }
 
-/** Standalone non-owner exec signal reset; applies any unblocked pending default stop locally. */
-export function commitStandaloneExecSignals(record: ProcessRecord): number {
-  const { fatal, stop } = resetImageSignalsWithStop(record.signalState, record.interrupt, record)
-  if (!fatal && stop) {
-    if (record.jobStop) {
-      controlStore(record.jobStop, 0, encodeJobStop(stop, 1))
-      controlNotify(record.jobStop, 0)
-    }
-    publishWaitStopEvent(record.outcome, stop)
-  }
-  return fatal
-}
-
 /** Allocate the shared/local signal transport words for one supervisor process record. */
 export function allocateRecordSignals(
   source: Pick<SpawnReservation, "interrupt" | "requestedSignal" | "jobStop" | "jobStopAck">,
@@ -348,7 +327,7 @@ export function buildRootRecord(
   }
 }
 
-/** Direct SIGKILL, or non-owner fallback for standalone/Node records without a process owner. */
+/** Direct SIGKILL, or direct delivery for external non-directory roots without a process owner. */
 export function recordSupervisorSignal(
   record: ProcessRecord,
   signal: number,

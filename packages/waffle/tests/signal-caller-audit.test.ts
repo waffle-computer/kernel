@@ -30,18 +30,6 @@ const EXPECTED_CALLERS: readonly ExpectedCaller[] = [
     category: "primitive",
   },
   {
-    file: "proc/signals.ts",
-    callee: "publishSignal",
-    enclosure: "requestStandaloneJobControl",
-    category: "primitive",
-  },
-  {
-    file: "proc/signals.ts",
-    callee: "publishSignal",
-    enclosure: "requestStandaloneJobControl",
-    category: "primitive",
-  },
-  {
     file: "proc/owner/sigchld.ts",
     callee: "requestSignal",
     enclosure: "publishSigchld",

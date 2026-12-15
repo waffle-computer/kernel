@@ -42,10 +42,7 @@ export interface ProcessImage {
   readonly cwd: string
   readonly descriptors: DescriptorTable
   readonly request: Readonly<SpawnRequest> | null
-  nativeAcquisition:
-    | { kind: "not-invoked" }
-    | { kind: "invoked" }
-    | { kind: "failed"; error: unknown }
+  nativeAcquisition: { kind: "not-invoked" } | { kind: "invoked" }
   handle?: ProcessHandle
   starting?: Promise<void>
   acquiring?: Promise<void>

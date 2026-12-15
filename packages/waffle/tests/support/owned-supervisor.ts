@@ -176,7 +176,7 @@ function signalDelivery(
   }
   function report(owner: OwnerHarness, error: unknown) {
     owner.errors.push(error)
-    onError?.(error)
+    onError(error)
   }
   function publish(roots: Attachment[], send: (owner: OwnerHarness) => Result, signal: number) {
     const results: { owner: OwnerHarness; reply: Result }[] = []
@@ -279,7 +279,7 @@ export function createWiredSupervisor(options: FixtureOptions, realm: ProcessRea
   }
 
   const onError = options.onError ?? (() => {})
-  const { publish, drainSignals } = signalDelivery(() => supervisor, options.onError)
+  const { publish, drainSignals } = signalDelivery(() => supervisor, onError)
   const exec = execLifecycle(options, attachment, realm)
   const wired: Required<SupervisorOptions> = {
     table,

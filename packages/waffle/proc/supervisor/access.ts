@@ -29,7 +29,7 @@ export function executableAccessResult(error: unknown): number {
 export interface SupervisorExecAccessHost {
   readonly table: ProcessTable
   readonly registry: ExecutableRegistry
-  commandPrograms?(rootPid: number | undefined): CommandPrograms | undefined
+  commandPrograms(rootPid: number | undefined): CommandPrograms | undefined
   accessOwner(pid: number): ProcessRecord
   registerImageRevocation(record: ProcessRecord, image: ProcessImage, hook: () => void): () => void
 }
@@ -87,7 +87,7 @@ async function runSupervisorExecAccess(
   }
   try {
     active()
-    const commandPrograms = record.commandPrograms ?? host.commandPrograms?.(record.rootPid)
+    const commandPrograms = record.commandPrograms ?? host.commandPrograms(record.rootPid)
     const cwdArg = cwd === "" ? null : cwd
     const cwdContext =
       relativeToContext && filesystemContextKey !== undefined
@@ -135,7 +135,7 @@ function runSupervisorExecAccessSync(
   if (!isValidExecAccessInput(path, cwd)) return -ProcessErrno.INVAL
   if (!host.registry.isSynchronous) return -ProcessErrno.NOTSUP
   try {
-    const commandPrograms = record.commandPrograms ?? host.commandPrograms?.(record.rootPid)
+    const commandPrograms = record.commandPrograms ?? host.commandPrograms(record.rootPid)
     host.registry.checkSync(path, commandPrograms)
     return 0
   } catch (error) {
