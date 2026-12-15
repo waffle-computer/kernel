@@ -1,5 +1,7 @@
-// Opt-in native differential. Build once with "node tools/wafflify-differential.ts build DIR".
-// Run against this checkout's CLI with "node tools/wafflify-differential.ts test DIR".
+// Opt-in native differential. Build dash with "node tools/wafflify-differential.ts build DIR dash"
+// (or build both dash and an externally built unprepared CPython fixture with
+// WAFFLE_PYTHON_FIXTURE_DIR=... node tools/wafflify-differential.ts build DIR).
+// Run against this checkout's CLI with "node tools/wafflify-differential.ts test DIR [dash]".
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import {
@@ -12,12 +14,18 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { wafflifyExecutable } from "./program-wafflify.ts"
-import { buildInputs, program, type Program } from "./wafflify-differential/build.ts"
+import { readDeterministicTarGzEntries } from "./tar-gz.ts"
+import {
+  buildInputs,
+  program,
+  PYTHON_STDLIB_ARCHIVE,
+  type Program,
+} from "./wafflify-differential/build.ts"
 import { control, execute, intrinsic, suspend } from "./wafflify-differential/guest.ts"
-import { dashRows, type Row } from "./wafflify-differential/rows.ts"
+import { dashRows, pythonRows, type Row } from "./wafflify-differential/rows.ts"
 
 const [command, dir, selected] = process.argv.slice(2)
 // The Wasmtime test reads the dash control results directly from stdout.
@@ -77,6 +85,17 @@ function pair(source: string, work: string) {
   return { transformed, plain: prepare(bytes, work, false) }
 }
 
+function materializePythonStdlib(inputs: string, root: string) {
+  const archive = readFileSync(resolve(inputs, PYTHON_STDLIB_ARCHIVE))
+  const parsed = readDeterministicTarGzEntries(archive, PYTHON_STDLIB_ARCHIVE, false)
+  assert.equal(parsed.symlinks.size, 0, `${PYTHON_STDLIB_ARCHIVE} must not contain symlinks`)
+  for (const [entryPath, bytes] of parsed.files) {
+    const destination = resolve(root, entryPath)
+    mkdirSync(dirname(destination), { recursive: true })
+    writeFileSync(destination, bytes, { flag: "wx" })
+  }
+}
+
 function run(module: WebAssembly.Module, root: string, args: string[]) {
   const out = resolve(root, "../stdout")
   const err = resolve(root, "../stderr")
@@ -106,6 +125,7 @@ function differential(inputs: string, work: string, name: Program, rows: readonl
   const root = (arm: string) => {
     const directory = resolve(work, name, arm)
     mkdirSync(directory, { recursive: true })
+    if (name === program.Python) materializePythonStdlib(inputs, directory)
     return directory
   }
   const baseline = root("plain")
@@ -133,7 +153,10 @@ function test(inputs: string) {
   try {
     const dash = differential(inputs, work, program.Dash, dashRows)
     assert.ok(dashRows.length >= 48)
-    assert.equal(dash, dashRows.length)
+    if (dashOnly) return assert.equal(dash, dashRows.length)
+    const python = differential(inputs, work, program.Python, pythonRows)
+    assert.ok(pythonRows.length > 0)
+    assert.equal(dash + python, dashRows.length + pythonRows.length)
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -142,8 +165,9 @@ function test(inputs: string) {
 assert.ok(dir, "Pass build or test and a fixture directory")
 switch (command) {
   case "build":
-    assert.ok(selected === undefined || selected === program.Dash)
-    await buildInputs(resolve(dir), program.Dash)
+    assert.ok(selected === undefined || selected === program.Dash || selected === program.Python)
+    for (const name of selected ? [selected] : Object.values(program))
+      await buildInputs(resolve(dir), name)
     break
   case "test":
     assert.ok(selected === undefined || dashOnly)

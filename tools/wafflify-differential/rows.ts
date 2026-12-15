@@ -5,6 +5,8 @@ export interface Row {
   readonly stdout?: string
 }
 
+const PYTHON_ARGV0 = "python3"
+
 function shell(script: string, stdout: string, status = 0): Row {
   return { label: script, args: ["dash", "-c", script], status, stdout }
 }
@@ -58,4 +60,56 @@ export const dashRows = [
   shell("if then", "", 2),
   shell("readonly v=1; v=2", "", 2),
   shell("exit 37", "", 37),
+]
+
+// The quiet regrtest runner does not print elapsed time. Keep both guest
+// streams intact, including any diagnostics emitted by the tests themselves.
+const regrtest = `
+import sys, unittest
+from test.libregrtest.testresult import get_test_runner
+
+suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+result = get_test_runner(sys.stdout, verbosity=0).run(suite)
+for case, detail in result.errors + result.failures:
+    print(case, detail, file=sys.stderr)
+ran = result.testsRun - len(result.skipped)
+print("ran", ran, "skipped", len(result.skipped))
+sys.exit(0 if ran > 0 and result.wasSuccessful() else 1)
+`
+
+function python(module: string, ...cases: string[]): Row {
+  const prefix = `test.${module}`
+  const names = cases.length ? cases.map((test) => `${prefix}.${test}`) : [prefix]
+  return { label: module, args: [PYTHON_ARGV0, "-c", regrtest].concat(names), status: 0 }
+}
+
+export const pythonRows = [
+  python("test_grammar"),
+  python(
+    "test_exceptions",
+    "ExceptionTests.test_generator_throw_cleanup_exc_state",
+    "ExceptionTests.test_generator_close_cleanup_exc_state",
+    "ExceptionTests.test_context_of_exception_in_try_and_finally",
+    "ExceptionTests.test_yield_in_nested_try_excepts",
+    "ExceptionTests.test_raise_in_generator",
+    "ExceptionTests.test_raise_does_not_create_context_chain_cycle",
+    "ExceptionTests.test_exception_target_in_nested_scope",
+  ),
+  python(
+    "test_generators",
+    "GeneratorTest",
+    "ExceptionTest",
+    "GeneratorCloseTest",
+    "GeneratorThrowTest",
+    "GeneratorStackTraceTest",
+    "YieldFromTests",
+  ),
+  python(
+    "test_sys",
+    "SysModuleTest.test_recursionlimit_recovery",
+    "SysModuleTest.test_setrecursionlimit_to_depth",
+  ),
+  python("test_int", "IntTestCases"),
+  python("test_string.test_string", "ModuleTest", "TestTemplate"),
+  python("test_yield_from"),
 ]

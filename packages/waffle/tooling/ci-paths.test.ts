@@ -950,6 +950,23 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     expect(selected("browser", path), path).toBe(true)
 })
 
+test("both browser shards share the browser-rust-cache key, paths and inputs with restore-only parallel", () => {
+  const browser = "needs.artifacts.outputs.browser == 'true'"
+  const producer = record(browserWebkitSteps.find((step) => step.id === "browser-rust-cache"))
+  const consumer = record(browserParallelSteps.find((step) => step.id === "browser-rust-cache"))
+  expect(producer.uses).toBe("actions/cache@v4")
+  expect(consumer.uses).toBe("actions/cache/restore@v4")
+  for (const step of [producer, consumer]) {
+    expect(step.if).toBe(browser)
+    expect(record(step.with).key).toBe(record(producer.with).key)
+    expect(record(step.with).path).toBe(record(producer.with).path)
+  }
+  const key = String(record(producer.with).key)
+  expect(key).toContain("p1-false-thr-true-v1-")
+  expect(key).toContain("'packages/waffle/Cargo.lock'")
+  expect(key).toContain("'rust-toolchain.toml'")
+})
+
 test("both browser shards run the thread runner on one Rust sysroot bundle, cached by its inputs", () => {
   const browser = "needs.artifacts.outputs.browser == 'true'"
   const bundle = "${{ runner.temp }}/rust-sysroot-fixtures"
@@ -1121,6 +1138,7 @@ test("the site filter lists exactly the repository files the site reads or links
   expect(inputs).toContain("docs/host-abi.md")
   expect(inputs).toContain("docs/reference/compatibility.md")
   expect(inputs).toContain("packages/waffle-relay/package.json")
+  expect(inputs).toContain("packages/waffle/programs/index.ts")
   expect(inputs).toContain("packages/waffle/scripts/owned-command.ts")
   const patterns = filters.site
   if (!Array.isArray(patterns)) throw new Error("expected site path patterns")
@@ -1146,6 +1164,7 @@ test("site inputs select the Chromium smoke check against the build core already
   for (const path of [
     "docs/host-abi.md",
     "docs/getting-started.md",
+    "packages/waffle/programs/index.ts",
     "site/src/pages/404.astro",
     "site/src/home.ts",
     "docs/sdk/wayland.md",

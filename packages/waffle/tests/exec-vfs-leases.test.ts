@@ -1123,19 +1123,22 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
   }
 
   // 2. Independent guest/host typed declaration cross-checks using strict type allowlists:
-  //    a) Parse C guest `runtime_proc` extern declarations in `tests/fixtures/*.c`
-  //       and verify exact Wasm param & result types.
+  //    a) Parse C guest `runtime_proc` extern declarations in `tests/fixtures/*.c` and pair them
+  //       with explicit expected signatures for the remaining required imports so every original
+  //       process-consumer import keeps an independent parameter/result type check.
+  const WASM_I32 = 0x7f
+  const WASM_I64 = 0x7e
   const C_WASM_TYPES = new Map<string, number>([
-    ["int", 0x7f],
-    ["int32_t", 0x7f],
-    ["uint32_t", 0x7f],
-    ["size_t", 0x7f],
-    ["int64_t", 0x7e],
-    ["uint64_t", 0x7e],
+    ["int", WASM_I32],
+    ["int32_t", WASM_I32],
+    ["uint32_t", WASM_I32],
+    ["size_t", WASM_I32],
+    ["int64_t", WASM_I64],
+    ["uint64_t", WASM_I64],
   ])
   const mapCType = (raw: string): number => {
     const cleaned = raw.trim().replace(/^extern\s+/, "")
-    if (cleaned.includes("*")) return 0x7f
+    if (cleaned.includes("*")) return WASM_I32
     const base = cleaned.replace(/\s+[a-zA-Z_][a-zA-Z0-9_]*$/, "").trim()
     const wasmType = C_WASM_TYPES.get(base)
     if (wasmType === undefined) throw new Error(`Unsupported C Wasm ABI type: ${raw}`)
@@ -1200,13 +1203,41 @@ test("core/preview1-abi.ts signature tables match real Worker linker imports and
       verifiedProcNames.add(fnName)
     }
   }
-  expect(verifiedProcNames.size).toBeGreaterThanOrEqual(9)
+  const explicitProcSignatures: readonly [
+    string,
+    { readonly params: readonly number[]; readonly results: readonly number[] },
+  ][] = [
+    ["kill_job", { params: [WASM_I32, WASM_I32], results: [WASM_I32] }],
+    ["interrupted", { params: [], results: [WASM_I32] }],
+    ["fd_kind", { params: [WASM_I32], results: [WASM_I32] }],
+    ["inherited_fd", { params: [WASM_I32], results: [WASM_I32] }],
+    ["exec_access", { params: [WASM_I32, WASM_I32, WASM_I32, WASM_I32], results: [WASM_I32] }],
+  ]
+  for (const [fnName, expectedSig] of explicitProcSignatures) {
+    expect(RUNTIME_PROC_SIGNATURES.get(fnName), `explicit runtime_proc.${fnName}`).toEqual(
+      expectedSig,
+    )
+    verifiedProcNames.add(fnName)
+  }
+  for (const requiredName of [
+    "spawn",
+    "job_of",
+    "wait_job",
+    "kill",
+    "kill_job",
+    "poll",
+    "interrupted",
+    "fd_kind",
+    "inherited_fd",
+    "exec_access",
+  ])
+    expect(verifiedProcNames.has(requiredName), `verified runtime_proc.${requiredName}`).toBe(true)
 
   //    b) Parse TypeScript method signatures in `browser/worker/socket-abi.ts` and verify every
   //       `runtime_net` method's exact param types (`number` -> i32, `bigint` -> i64) and return type.
   const TS_WASM_TYPES = new Map<string, number>([
-    ["number", 0x7f],
-    ["bigint", 0x7e],
+    ["number", WASM_I32],
+    ["bigint", WASM_I64],
   ])
   const mapTsType = (t: string): number => {
     const wasmType = TS_WASM_TYPES.get(t)

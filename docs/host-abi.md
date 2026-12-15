@@ -2317,11 +2317,11 @@ before layout version 2 cannot detect a newer buffer.
 
 Installable Waffle packages also carry a positive safe integer named `waffleHostInterface` in
 their `package.json`. The runtime package provides the integer, and every family requires one. A
-family is released only against a runtime whose integer equals its own. The release, rebind and
-npm publish scripts (`scripts/program-release.ts`, `scripts/program-rebind.ts` and
-`scripts/publish-programs-npm.ts`) refuse missing, malformed, non-positive, non-safe and
-mismatched values, so every published family carries the integer of the runtime it was qualified
-with.
+family is released only against a runtime whose integer equals its own. Program release scripts in
+`waffle-computer/build-recipes` (and the shared manifest checker in
+`packages/waffle/tooling/host-interface.ts`) refuse missing, malformed, non-positive, non-safe and
+mismatched values, so every published `waffle-program-release/4` catalog records the
+`runtime.waffleHostInterface` integer of the runtime it was qualified with.
 
 The runtime does not read the integer when it loads a family. A family reaches the runtime through
 the wildcard peer, so a consumer can install any family beside any runtime. At load time the
@@ -2354,12 +2354,11 @@ does not require a bump, provided every existing guest call keeps its meaning. R
 times to `FileStat` was such a change, and the Preview 1 time calls now do what their arguments
 always asked for.
 
-The family peer `"@waffle-os/runtime": "*"` controls package-manager placement only. It does not assert any
-compatibility range. Source workspaces keep `"@waffle-os/runtime": "workspace:*"` in `devDependencies`; published
-families have only the wildcard peer and never a Waffle dependency or optional dependency.
-The release and rebind scripts enforce integer equality and install one physical runtime to
-check it against, independently of that wildcard. The publish script checks the integer against
-the qualified manifest and accepts only closures that release or rebind produced.
+Historical npm-packaged families declared `"@waffle-os/runtime": "*"` for package-manager placement
+only, without asserting a compatibility range; published `waffle-program-release/4` catalogs from
+`waffle-computer/build-recipes` instead record `runtime.waffleHostInterface` and `wafflify.revision`
+in `catalog.json`, and release qualification enforces exact integer equality against the pinned
+`@waffle-os/runtime` release independently of npm peer ranges.
 
 ## Byte pathnames
 

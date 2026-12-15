@@ -1,21 +1,31 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, resolve } from "node:path"
 import { wasiBuildConfiguration, wasiSysrootCommand } from "../program-build-tools.ts"
 import { optimizeProgram, programCOptimizationFlags } from "../program-optimize.ts"
 import { intrinsic, suspend } from "./guest.ts"
 
-export const program = { Dash: "dash" } as const
+export const program = { Dash: "dash", Python: "python" } as const
 export type Program = (typeof program)[keyof typeof program]
+export const PYTHON_STDLIB_ARCHIVE = "python-stdlib.tgz"
 
 const repository = resolve(import.meta.dirname, "../..")
 const recipe = { root: repository, waffle: resolve(repository, "packages/waffle") }
 const dashUrl = "https://deb.debian.org/debian/pool/main/d/dash/dash_0.5.12.orig.tar.gz"
 const dashDigest = "6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a"
 const forkFlag = "-D_WAFFLE_CONTINUATION_FORK"
+const PYTHON_FIXTURE_ENV = "WAFFLE_PYTHON_FIXTURE_DIR"
 
 function forkObject() {
   const { processObject } = wasiBuildConfiguration(recipe)
@@ -66,13 +76,32 @@ async function buildDash(work: string, output: string) {
   return resolve(cwd, "src/dash")
 }
 
+function stageExternalPython(output: string): string {
+  const sourceDir = process.env[PYTHON_FIXTURE_ENV]
+  assert.ok(
+    sourceDir,
+    `Set ${PYTHON_FIXTURE_ENV} to a directory containing an unprepared python.wasm and ${PYTHON_STDLIB_ARCHIVE} built from waffle-computer/build-recipes/packages/python`,
+  )
+  const wasm = resolve(sourceDir, `${program.Python}.wasm`)
+  const stdlib = resolve(sourceDir, PYTHON_STDLIB_ARCHIVE)
+  assert.ok(existsSync(wasm), `Missing unprepared CPython fixture: ${wasm}`)
+  assert.ok(existsSync(stdlib), `Missing CPython stdlib archive: ${stdlib}`)
+  copyFileSync(stdlib, resolve(output, PYTHON_STDLIB_ARCHIVE))
+  return wasm
+}
+
 export async function buildInputs(output: string, name: Program) {
   mkdirSync(output, { recursive: true })
   const work = mkdtempSync(resolve(tmpdir(), "wafflify-differential-build-"))
   try {
-    const [command, args] = wasiSysrootCommand(recipe)
-    execFileSync(command, args, { stdio: "inherit" })
-    const source = await buildDash(work, output)
+    let source: string
+    if (name === program.Dash) {
+      const [command, args] = wasiSysrootCommand(recipe)
+      execFileSync(command, args, { stdio: "inherit" })
+      source = await buildDash(work, output)
+    } else {
+      source = stageExternalPython(output)
+    }
     optimizeProgram({
       source,
       destination: resolve(output, `${name}.wasm`),

@@ -60,16 +60,6 @@ export const programReleaseEnvironment = {
 
 export const programCOptimizationFlags = ["-Oz", "-flto"] as const
 
-export const programOptimizationCoverage = {
-  coreutils: "wasm",
-  findutils: "wasm",
-  grep: "wasm",
-  sed: "wasm",
-  ripgrep: "wasm",
-  python: "wasm",
-  base: "aggregate-without-binary",
-} as const
-
 export interface ProgramOptimization {
   readonly source: string
   readonly destination: string

@@ -17,17 +17,17 @@ on npm. Stage the generated Node entry points under `dist/` in the release
 archive. Bun and browser exports resolve to TypeScript sources. The
 [Node adapter](../guides/node-host.md) loads the prepared Worker entries.
 
-Release programs independently. The program release pipeline (`scripts/program-release.ts`
-with `--asset-origin`) places versioned family archives and their dependencies under
+Release programs independently. The program release pipeline in
+[`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) publishes
+versioned `waffle-program-release/4` catalogs and family payloads under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`.
 The runtime supplies the kernel and guest interfaces. Installing the
 runtime alone selects no command set.
 
-Program packages declare a wildcard runtime peer so the app supplies one
-copy. [Qualification](../../packages/waffle/tooling/host-interface.ts)
-requires exact equality between the family's `waffleHostInterface` and the
-runtime's. The release check installs the dependency set and verifies that
-it resolves one physical runtime.
+[Qualification](../../packages/waffle/tooling/host-interface.ts)
+requires exact equality between the program release's `runtime.waffleHostInterface` (and, for
+historical npm-packaged families, the family manifest's `waffleHostInterface` beside a wildcard
+runtime peer) and the runtime's `waffleHostInterface`.
 
 ## Consequences
 

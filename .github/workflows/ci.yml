@@ -279,6 +279,7 @@ jobs:
               - "docs/unix-sockets.md"
               - "docs/vfs.md"
               - "packages/waffle-relay/package.json"
+              - "packages/waffle/programs/index.ts"
               - "packages/waffle/scripts/owned-command.ts"
             browser:
               - ".github/workflows/ci.yml"
