@@ -659,9 +659,16 @@ static inline void waffle_gpu_bytes(WaffleGpuWriter *w, const void *data, size_t
 static inline void waffle_gpu_string_view(WaffleGpuWriter *w, WGPUStringView v, int nullable) {
     if (w->error) return;
     if (v.data == NULL) {
-        if (v.length != 0 && v.length != WGPU_STRLEN) { w->error = 1; return; }
-        if (nullable) { waffle_gpu_u32(w, UINT32_MAX); return; }
-        waffle_gpu_string(w, "", 0u);
+        if (v.length == WGPU_STRLEN) {
+            if (nullable) { waffle_gpu_u32(w, UINT32_MAX); return; }
+            waffle_gpu_string(w, "", 0u);
+            return;
+        }
+        if (v.length == 0u) {
+            waffle_gpu_string(w, "", 0u);
+            return;
+        }
+        w->error = 1;
         return;
     }
     size_t len = (v.length == WGPU_STRLEN) ? strlen(v.data) : v.length;
@@ -826,6 +833,22 @@ static inline int waffle_gpu_read_completion_header(WaffleGpuReader *r, WaffleGp
         r->error = 1;
         return 0;
     }
+    return 1;
+}
+
+static inline int waffle_gpu_read_completion_record(
+    WaffleGpuReader *batch,
+    WaffleGpuCompletionHeader *out,
+    WaffleGpuReader *record_reader
+) {
+    if (batch == NULL || out == NULL || record_reader == NULL || batch->error) return 0;
+    size_t start = batch->offset;
+    if (!waffle_gpu_read_completion_header(batch, out)) return 0;
+    record_reader->data = batch->data + start;
+    record_reader->length = out->length;
+    record_reader->offset = WAFFLE_GPU_COMPLETION_HEADER_SIZE;
+    record_reader->error = 0;
+    batch->offset = start + out->length;
     return 1;
 }
 

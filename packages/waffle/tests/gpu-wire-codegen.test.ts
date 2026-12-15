@@ -52,6 +52,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
       }
     }
     expect(tables.browserEnums["enum.feature_name"]?.atomic_vec2u_min_max).toBeNull()
+    expect(tables.browserEnums["enum.feature_name"]?.texture_component_swizzle).toBeNull()
 
     const textureSamples: readonly (readonly [string, string])[] = [
       ["R8_unorm", "r8unorm"],
@@ -120,7 +121,6 @@ describe("expanded W3C WebGPU browserEnums", () => {
       ["texture_formats_tier_1", "texture-formats-tier1"],
       ["texture_formats_tier_2", "texture-formats-tier2"],
       ["primitive_index", "primitive-index"],
-      ["texture_component_swizzle", "texture-component-swizzle"],
       ["subgroup_size_control", "subgroup-size-control"],
       ["texture_compression_unaligned", "texture-compression-unaligned"],
     ]
@@ -152,6 +152,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
       "texture-formats-tier1",
       "texture-formats-tier2",
       "subgroups",
+      "texture-component-swizzle",
     ])
     const shader = {}
     const device = {
@@ -249,8 +250,16 @@ describe("expanded W3C WebGPU browserEnums", () => {
           feature: enumValue("enum.feature_name", "texture_formats_tier_2"),
         }),
       )
+      send(
+        connection,
+        command("device.has_feature", {
+          token: 5,
+          receiver: handle(3),
+          feature: enumValue("enum.feature_name", "texture_component_swizzle"),
+        }),
+      )
       const queryReplies = drain(replies)
-      expect(queryReplies).toHaveLength(2)
+      expect(queryReplies).toHaveLength(3)
 
       const featuresReply = new WireReader(queryReplies[0]!, 16).fields(
         gpuStream.completions.find((entry) => entry.name === "query-result")!.fields,
@@ -272,6 +281,7 @@ describe("expanded W3C WebGPU browserEnums", () => {
       expect(discovered).toContain(enumValue("enum.feature_name", "dual_source_blending"))
       expect(discovered).toContain(enumValue("enum.feature_name", "texture_formats_tier_1"))
       expect(discovered).toContain(enumValue("enum.feature_name", "texture_formats_tier_2"))
+      expect(discovered).not.toContain(enumValue("enum.feature_name", "texture_component_swizzle"))
 
       const hasReply = new WireReader(queryReplies[1]!, 16).fields(
         gpuStream.completions.find((entry) => entry.name === "query-result")!.fields,
@@ -287,6 +297,21 @@ describe("expanded W3C WebGPU browserEnums", () => {
         ),
       ).toBe(0)
       expect(wireObject(new WireReader(hasBytes).type("struct.query_112")).returned).toBe(true)
+
+      const swizzleReply = new WireReader(queryReplies[2]!, 16).fields(
+        gpuStream.completions.find((entry) => entry.name === "query-result")!.fields,
+      )
+      const swizzlePayload = wireObject(swizzleReply.payload)
+      const swizzleBytes = new Uint8Array(Number(swizzleReply.length))
+      expect(
+        directory.copyOnce(
+          { id: Number(swizzlePayload.id), generation: Number(swizzlePayload.generation) },
+          swizzleBytes,
+          () => commands.terminal()?.reason,
+          () => 0,
+        ),
+      ).toBe(0)
+      expect(wireObject(new WireReader(swizzleBytes).type("struct.query_112")).returned).toBe(false)
 
       const formatKeys = [
         "R8_unorm",
@@ -520,6 +545,23 @@ describe("generated waffle_gpu_wire.h C encoder/decoder round-trip", () => {
         { texture: { id: 42, generation: 3 }, status: 1 },
         4096,
       )
+      const workReply1 = completionBytes(
+        "queue-work-result",
+        9,
+        0,
+        { status: 1, message: "" },
+        4096,
+      )
+      const workReply2 = completionBytes(
+        "queue-work-result",
+        10,
+        0,
+        { status: 1, message: "" },
+        4096,
+      )
+      const batchedWorkReplies = new Uint8Array(workReply1.byteLength + workReply2.byteLength)
+      batchedWorkReplies.set(workReply1, 0)
+      batchedWorkReplies.set(workReply2, workReply1.byteLength)
       const queryInfoPayload = new Uint8Array(
         outputStruct("query_107", {
           returned: 1,
@@ -607,6 +649,7 @@ static void print_hex(const char *label, const uint8_t *bytes, size_t len) {
 
 ${cByteArray("k_adapter_reply", adapterReply)}
 ${cByteArray("k_surface_tex_reply", surfaceTexReply)}
+${cByteArray("k_batched_work_replies", batchedWorkReplies)}
 ${cByteArray("k_query_info_payload", queryInfoPayload)}
 ${cByteArray("k_comp_info_payload", compInfoPayload)}
 
@@ -772,7 +815,54 @@ int main(void) {
             || memcmp(msg.message.data, "unused var", 10u) != 0) return 41;
         if (r.offset != r.length) return 42;
     }
-    /* 9. WaffleGpuReader rejects nonzero padding and truncated buffers */
+    /* 9. Nullable WGPUStringView sentinel ({NULL, WGPU_STRLEN} vs {NULL, 0} vs {"", 0}), unencodable chain rejection, and batched completion decoding */
+    {
+        WaffleGpuWriter w = { buf, sizeof(buf), 0, 0 };
+        WaffleGpuEncodeContext ctx = { &w, resolve_fake, NULL };
+        WGPUComputePipelineDescriptor cp = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        cp.compute.module = (WGPUShaderModule)&shader_obj;
+        cp.compute.entryPoint = (WGPUStringView){ NULL, WGPU_STRLEN };
+        waffle_gpu_encode_call_device_create_compute_pipeline(&ctx, (WaffleGpuHandle){ 30u, 1u }, device, &cp);
+        if (w.error) return 45;
+        print_hex("cp_null_ep", buf, w.offset);
+
+        cp.compute.entryPoint = (WGPUStringView){ NULL, 0u };
+        w.offset = 0; w.error = 0;
+        waffle_gpu_encode_call_device_create_compute_pipeline(&ctx, (WaffleGpuHandle){ 31u, 1u }, device, &cp);
+        if (w.error) return 46;
+        print_hex("cp_empty_null_ep", buf, w.offset);
+
+        cp.compute.entryPoint = (WGPUStringView){ "", 0u };
+        w.offset = 0; w.error = 0;
+        waffle_gpu_encode_call_device_create_compute_pipeline(&ctx, (WaffleGpuHandle){ 32u, 1u }, device, &cp);
+        if (w.error) return 47;
+        print_hex("cp_empty_str_ep", buf, w.offset);
+
+        WGPUTextureComponentSwizzleDescriptor swz = WGPU_TEXTURE_COMPONENT_SWIZZLE_DESCRIPTOR_INIT;
+        WGPUTextureViewDescriptor tv = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
+        tv.nextInChain = &swz.chain;
+        w.offset = 0; w.error = 0;
+        waffle_gpu_encode_call_texture_create_view(&ctx, (WaffleGpuHandle){ 33u, 1u }, (WaffleGpuHandle){ 20u, 1u }, &tv);
+        if (!w.error) return 54;
+    }
+    {
+        WaffleGpuReader batch = { k_batched_work_replies, sizeof(k_batched_work_replies), 0, 0 };
+        WaffleGpuCompletionHeader hdr;
+        WaffleGpuReader rec;
+        uint32_t count = 0u;
+        uint32_t expected_tokens[2] = { 9u, 10u };
+        while (batch.offset < batch.length) {
+            if (count >= 2u) return 48;
+            if (!waffle_gpu_read_completion_record(&batch, &hdr, &rec)) return 49;
+            if (hdr.kind != WAFFLE_GPU_REPLY_QUEUE_WORK_RESULT || hdr.token != expected_tokens[count]) return 50;
+            WaffleGpuReplyQueueWorkResult rep;
+            if (!waffle_gpu_decode_reply_queue_work_result(&rec, &rep)) return 51;
+            if (rep.status != WGPUQueueWorkDoneStatus_Success || rep.message.length != 0u) return 52;
+            count++;
+        }
+        if (count != 2u || batch.error) return 53;
+    }
+    /* 10. WaffleGpuReader rejects nonzero padding and truncated buffers */
     {
         uint8_t bad_pad[8] = { 1u, 0u, 1u, 0u, 0u, 0u, 0u, 0u };
         WaffleGpuReader r = { bad_pad, sizeof(bad_pad), 0, 0 };
@@ -911,6 +1001,13 @@ int main(void) {
       expect(ranges).toHaveLength(1)
       expect(wireObject(ranges[0]).offset).toBe(32n)
       expect(Array.from(wireObject(ranges[0]).data as Uint8Array)).toEqual([0xde, 0xad, 0xbe, 0xef])
+
+      const cpNullEp = decodeCall(outputs.get("cp_null_ep")!)
+      expect(wireObject(wireObject(cpNullEp.fields.descriptor).compute).entry_point).toBeNull()
+      const cpEmptyNullEp = decodeCall(outputs.get("cp_empty_null_ep")!)
+      expect(wireObject(wireObject(cpEmptyNullEp.fields.descriptor).compute).entry_point).toBe("")
+      const cpEmptyStrEp = decodeCall(outputs.get("cp_empty_str_ep")!)
+      expect(wireObject(wireObject(cpEmptyStrEp.fields.descriptor).compute).entry_point).toBe("")
 
       if (process.env.WASI_SDK_PATH) {
         const wasmOut = join(scratch, "wire_test.wasm")

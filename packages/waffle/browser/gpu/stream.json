@@ -2864,7 +2864,7 @@
       "texture_formats_tier_1": "texture-formats-tier1",
       "texture_formats_tier_2": "texture-formats-tier2",
       "primitive_index": "primitive-index",
-      "texture_component_swizzle": "texture-component-swizzle",
+      "texture_component_swizzle": null,
       "subgroup_size_control": "subgroup-size-control",
       "texture_compression_unaligned": "texture-compression-unaligned",
       "atomic_vec2u_min_max": null

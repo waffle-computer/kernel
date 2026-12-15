@@ -5906,7 +5906,7 @@ export const gpuStream = {
       texture_formats_tier_1: "texture-formats-tier1",
       texture_formats_tier_2: "texture-formats-tier2",
       primitive_index: "primitive-index",
-      texture_component_swizzle: "texture-component-swizzle",
+      texture_component_swizzle: null,
       subgroup_size_control: "subgroup-size-control",
       texture_compression_unaligned: "texture-compression-unaligned",
       atomic_vec2u_min_max: null,
@@ -6673,9 +6673,9 @@ export const gpuStreamSources = {
     "17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22",
   "browser/gpu/upstream/webgpu.h":
     "0314dc40d4641dfe9638ae82071926c0a4136a4bf525c54098b58be345e9b4ed",
-  "browser/gpu/stream.json": "19bff9f946b3297c5faa05c441f9e81ef9d5a04fb3179cd80ea5829a9002e900",
+  "browser/gpu/stream.json": "50e19099ed0df5e2c7cf5cc3dae939bf87385e643e204fb34adf2c104ad810db",
   "tooling/gpu-stream.ts": "c98258f21e2e477fa3f902f869f6f146870af57c3c01bbeec36a155299fa993f",
-  "tooling/gpu/c-wire.ts": "28826bf9dd14f52816009f2db2163061e0076ab2bead4da1c9cc352967c12109",
+  "tooling/gpu/c-wire.ts": "dae8c7a66602dbe6112d522e35aeccc55f0b1b8a0ea11851523842952ab8e92c",
   "tooling/gpu-stream-model.ts": "f1a46134ac696c97c509694e6d9c65f4e3f1ef5eff9d9f4a0180ca6f6b127faa",
   "tooling/gpu-stream-layout.ts":
     "415e992ee5b1f0e234b69ef7880fa540fc7fbb3008aab9e2a293ef63eeaaebb2",
