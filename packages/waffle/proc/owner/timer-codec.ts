@@ -47,6 +47,8 @@ export const TimerNotify = objectFreeze({
 
 /** Internal `timer_create` notify flag set by libc when `sevp == NULL` (`sival_int = timer_id`). */
 export const TIMER_DEFAULT_SIVAL_FLAG = 0x100
+/** Internal `CLAIM_TIMER_SIGNAL` flag set by `sigtimedwait` to claim blocked or default-action timer signals. */
+const CLAIM_TIMER_ALLOW_BLOCKED_FLAG = 0x4000_0000
 export const TIMER_ABSTIME = 1
 export const MAX_HOST_TIMEOUT_MS = 0x7fffffff
 export const DELAYTIMER_MAX = 0x7fffffff
@@ -104,7 +106,11 @@ export type DecodedTimerOwnerRequest =
   | { readonly kind: typeof TimerOwnerRequestKind.TIMER_GETTIME; readonly timerId: number }
   | { readonly kind: typeof TimerOwnerRequestKind.TIMER_GETOVERRUN; readonly timerId: number }
   | { readonly kind: typeof TimerOwnerRequestKind.TIMER_DELETE; readonly timerId: number }
-  | { readonly kind: typeof TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL; readonly signo: number }
+  | {
+      readonly kind: typeof TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL
+      readonly signo: number
+      readonly allowBlocked: boolean
+    }
 
 const malformed = () => new ProcessError(ProcessErrno.INVAL, "malformed timer owner frame")
 
@@ -188,9 +194,10 @@ export function encodeOwnerTimerDelete(timerId: number): Uint8Array {
   return bytes
 }
 
-export function encodeOwnerClaimTimerSignal(signo: number): Uint8Array {
+export function encodeOwnerClaimTimerSignal(signo: number, allowBlocked = false): Uint8Array {
   const { bytes, view } = frameView(6, TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL)
-  dataViewSetInt32(view, 2, signo | 0, true)
+  const encoded = signo | 0 | (allowBlocked ? CLAIM_TIMER_ALLOW_BLOCKED_FLAG : 0)
+  dataViewSetInt32(view, 2, encoded, true)
   return bytes
 }
 
@@ -255,9 +262,15 @@ export function decodeTimerOwnerRequestFrame(
     case TimerOwnerRequestKind.TIMER_DELETE:
       if (frameLength !== 6) throw malformed()
       return { kind, timerId: dataViewGetInt32(view, 2, true) }
-    case TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL:
+    case TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL: {
       if (frameLength !== 6) throw malformed()
-      return { kind, signo: dataViewGetInt32(view, 2, true) }
+      const raw = dataViewGetInt32(view, 2, true)
+      return {
+        kind,
+        signo: raw & ~CLAIM_TIMER_ALLOW_BLOCKED_FLAG,
+        allowBlocked: (raw & CLAIM_TIMER_ALLOW_BLOCKED_FLAG) !== 0,
+      }
+    }
     default:
       throw malformed()
   }

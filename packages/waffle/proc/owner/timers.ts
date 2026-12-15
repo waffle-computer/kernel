@@ -22,6 +22,7 @@ import {
   publishSignal,
   publishTimerPendingBit,
   isDeliverableCell,
+  isWaitableTimerCell,
   SignalDisposition,
   STOP_SIGNALS,
   stopsByDefault,
@@ -443,6 +444,8 @@ export class OwnerTimerStore {
     if (action === SignalAction.HANDLED) {
       notifyHandledRow(root, target, Signal.SIGALRM)
       wakeDirectory(root.directory)
+    } else if (action === SignalAction.BLOCKED) {
+      wakeProcessParks(root, target.pid)
     }
     return 0
   }
@@ -717,6 +720,8 @@ export class OwnerTimerStore {
     if (action === SignalAction.HANDLED) {
       notifyHandledRow(root, target, entry.signo)
       wakeDirectory(root.directory)
+    } else if (action === SignalAction.BLOCKED) {
+      wakeProcessParks(root, target.pid)
     }
   }
 
@@ -728,6 +733,7 @@ export class OwnerTimerStore {
     logicalPid: number,
     targetRow: DirectoryProcess,
     signo: number,
+    allowBlocked = false,
   ): ClaimedTimerSignal | null {
     checkedSignalNumber(signo)
     if (targetRow.processKind === "thread") return null
@@ -738,7 +744,8 @@ export class OwnerTimerStore {
       return null
     }
     const cell = controlLoad(targetRow.signals.signalState, signo)
-    if (!isDeliverableCell(cell)) return null
+    const claimable = allowBlocked ? isWaitableTimerCell(cell) : isDeliverableCell(cell)
+    if (!claimable) return null
     const entry = queue.shift()!
     if (queue.length === 0) {
       proc.pendingTimerQueue.delete(signo)
@@ -986,7 +993,7 @@ export function serveTimerOwnerRequest(
       timers.timerDelete(logicalPid, frame.timerId)
       return { result: 0 }
     case TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL: {
-      const claimed = timers.claimTimerSignal(logicalPid, selfRow, frame.signo)
+      const claimed = timers.claimTimerSignal(logicalPid, selfRow, frame.signo, frame.allowBlocked)
       return claimed
         ? { result: 1, replyPayload: encodeClaimTimerSignalReply(claimed) }
         : { result: 0, replyPayload: EMPTY_TIMER_REPLY }

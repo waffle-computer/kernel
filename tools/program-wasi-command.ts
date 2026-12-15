@@ -14,6 +14,7 @@ import {
 } from "../packages/waffle/core/control/signal-restart.ts"
 import {
   blockedPendingSignals,
+  CATCHABLE_SIGNALS_MASK,
   changeSignalMask,
   createSignalState,
   publishSignal,
@@ -21,6 +22,7 @@ import {
   signalDisposition,
   signalMask,
   SignalMaskHow,
+  takeMaskedPendingSignalWithInfo,
   takeSignal,
 } from "../packages/waffle/proc/signals.ts"
 import { ProcessError, Signal } from "../packages/waffle/proc/types.ts"
@@ -35,6 +37,7 @@ import { memoryViews } from "../packages/waffle/core/memory-views.ts"
 import { writeCwd } from "../packages/waffle/core/wasi/cwd-writer.ts"
 import {
   SUCCESS,
+  EAGAIN,
   ENOTSUP,
   EFAULT,
   EINTR,
@@ -351,6 +354,30 @@ export function commandSignalImports(
         }
         return -EINTR
       })
+    },
+    sigtimedwait(setPtr: number, signoPtr: number, infoPtr: number, timeoutPtr: number): number {
+      if (setPtr === 0 || signoPtr === 0) return -EFAULT
+      const setView = view(setPtr, SIGSET_BYTES)
+      const signoView = view(signoPtr, 4)
+      const infoView = infoPtr === 0 ? undefined : view(infoPtr, RAW_SIGINFO_BYTES)
+      const timeoutView = timeoutPtr === 0 ? undefined : view(timeoutPtr, 16)
+      if (!setView || !signoView || (infoPtr !== 0 && !infoView) || (timeoutPtr !== 0 && !timeoutView))
+        return -EFAULT
+      if (timeoutView) {
+        const sec = timeoutView.getBigInt64(0, true)
+        const nsec = timeoutView.getInt32(8, true)
+        if (sec < 0n || nsec < 0 || nsec >= 1_000_000_000) return -EINVAL
+      }
+      const waitMask = setView.getBigUint64(0, true) & CATCHABLE_SIGNALS_MASK
+      const claimed = takeMaskedPendingSignalWithInfo(state, waitMask)
+      if (claimed.signal === 0) return -EAGAIN
+      signoView.setInt32(0, claimed.signal, true)
+      if (infoView) {
+        for (let offset = 0; offset < RAW_SIGINFO_BYTES; offset += 4) {
+          infoView.setInt32(offset, 0, true)
+        }
+      }
+      return 0
     },
   }
 }
