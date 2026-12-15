@@ -1,5 +1,13 @@
 # @waffle-os/runtime
 
+## 0.0.189
+
+### Patch Changes
+
+- 8ea15f5: Add PID 1 boot primitives (`runtime.boot`), race-free POSIX orphan reparenting with live `getppid()`, logical PID 1 signal protection and boot-mode `kill(-1, sig)`, `/dev/console` and guest-owned boot PTYs with finite `closeAndDrain()`, `runtime_fs.sync`, `runtime_proc.reboot`, and pin `waffle-v0.4.26`.
+- 938dc36: Add Linux `memfd_create` flag and seal parity (`MFD_NOEXEC_SEAL`, `MFD_EXEC`, `MFD_HUGETLB`, `F_SEAL_EXEC`, raw `/proc/<pid>/fd/N` target bytes, and `0777`/`0666` initial modes) and `RuntimeLocalListener.createMemfd` for immutable sealed read-only memfd transfer handles.
+- 3771476: Add consumer-agnostic `runtime.filesystem.registerLazyPaths` for on-demand path and prefix materialization across VFS lookups, opens, probes, and executable leases, with per-waiter cancellation and end-to-end `exec_access` cancellation.
+
 ## 0.0.188
 
 ### Patch Changes
