@@ -23,6 +23,7 @@ export const s1bSignalFixture = "s1b-signal-dispatch"
 export const s2aSignalFixture = "s2a-sigchld-waitid"
 export const s2bSignalFixture = "s2b-sigpipe"
 export const s3TimersFixture = "s3-timers-sleep"
+export const sigtimedwaitFixture = "sigtimedwait-guest"
 
 /** The receipted Rust bundle's directory inside the fixture set, cached and verified whole. */
 export const rustSysrootBundle = "rust-sysroot-fixtures"
@@ -37,6 +38,7 @@ export const nativeOracles = (nativeComparedFixtures as readonly string[]).conca
     s2aSignalFixture,
     s2bSignalFixture,
     s3TimersFixture,
+    sigtimedwaitFixture,
   ],
 )
 
@@ -91,9 +93,20 @@ export function cachedFixtureFiles(): string[] {
     forkCachedArtifacts,
     continuationCachedArtifacts,
     threadFixtures.files,
-    [`${s2bSignalFixture}-native`, "s3-sleep-waffle.wasm", "s3-sleep-stock.wasm"],
+    [
+      `${s2bSignalFixture}-native`,
+      "s3-sleep-waffle.wasm",
+      "s3-sleep-stock.wasm",
+      "sigprocmask-only.wasm",
+    ],
     (nativeComparedFixtures as readonly string[])
-      .concat([sjljFixture, s1bSignalFixture, s2aSignalFixture, s3TimersFixture])
+      .concat([
+        sjljFixture,
+        s1bSignalFixture,
+        s2aSignalFixture,
+        s3TimersFixture,
+        sigtimedwaitFixture,
+      ])
       .flatMap((name) => [`${name}.wasm`, `${name}-native`]),
   )
 }
@@ -127,6 +140,7 @@ export const linkedInventoryFixtures = [
   `${s2aSignalFixture}.wasm`,
   `${s2bSignalFixture}.wasm`,
   `${s3TimersFixture}.wasm`,
+  `${sigtimedwaitFixture}.wasm`,
   "libc-sockets-stock.wasm",
   "libc-sockets-gc-unused.wasm",
   "libc-proc-threads.wasm",

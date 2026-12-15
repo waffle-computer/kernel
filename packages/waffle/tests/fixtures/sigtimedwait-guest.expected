@@ -1,0 +1,4 @@
+sigpipe-drain: sig=13
+sigtimedwait-eagain: ok
+sigwaitinfo: sig=10 si_signo=10
+sigwait: rc=0 sig=10 errno_preserved=1

@@ -12,6 +12,7 @@ import {
   s2aSignalFixture,
   s2bSignalFixture,
   s3TimersFixture,
+  sigtimedwaitFixture,
   sjljFixture,
   sjljLegacyArtifact,
 } from "./libc/fixtures.ts"
@@ -573,6 +574,7 @@ async function buildFixtures(): Promise<void> {
           s2aSignalFixture,
           s2bSignalFixture,
           s3TimersFixture,
+          sigtimedwaitFixture,
           run,
           capture,
           assertCompleted,
@@ -1155,6 +1157,7 @@ export function workerOracleFixtureArgs(): string[] {
       s2aSignalFixture,
       s2bSignalFixture,
       s3TimersFixture,
+      sigtimedwaitFixture,
     ])
     .flatMap((name) => ["--fixture", name])
 }

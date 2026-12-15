@@ -114,6 +114,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   { id: "waffle-s2a-sigchld-waitid", packageName: "waffle", commands: ["s2a-sigchld-waitid"] },
   { id: "waffle-s2b-sigpipe", packageName: "waffle", commands: ["s2b-sigpipe"] },
   { id: "waffle-s3-timers-sleep", packageName: "waffle", commands: ["s3-timers-sleep"] },
+  { id: "waffle-sigtimedwait-guest", packageName: "waffle", commands: ["sigtimedwait-guest"] },
   {
     id: "waffle-libc-process",
     packageName: "waffle",
@@ -173,7 +174,7 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
   {
     id: "waffle-signal-controls",
     packageName: "waffle",
-    commands: ["signal-members", "s3-sleep-stock", "s3-sleep-waffle"],
+    commands: ["signal-members", "s3-sleep-stock", "s3-sleep-waffle", "sigprocmask-only"],
   },
   {
     id: "waffle-libc-sockets-pair-only",
