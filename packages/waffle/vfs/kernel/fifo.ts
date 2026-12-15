@@ -228,7 +228,7 @@ export class FifoNode {
     if (this.lacksReader(request)) throw noReader()
     const { backing, reservations } = await this.register(request)
     try {
-      const hupBaseline = await this.rendezvous(request, reservations)
+      const hupBaseline = await this.rendezvous(request, backing, reservations)
       return new FifoEnd(this, request.access, backing, reservations, hupBaseline)
     } catch (error) {
       this.release(backing, reservations, Promise.resolve())
@@ -318,7 +318,8 @@ export class FifoNode {
     }
   }
 
-  private hasPartner(access: FifoAccess): boolean {
+  private hasPartner(access: FifoAccess, backing?: FifoBacking): boolean {
+    if (backing !== undefined && this.backing !== backing) return false
     const direction = access === OpenAccess.WRITE ? PipeDirection.READ : PipeDirection.WRITE
     if (!this.present(direction)) return false
     for (const end of this.committed) {
@@ -348,11 +349,15 @@ export class FifoNode {
     }
   }
 
-  private rendezvous(request: FifoOpenRequest, end: FifoReservations): Promise<number | undefined> {
+  private rendezvous(
+    request: FifoOpenRequest,
+    backing: FifoBacking,
+    end: FifoReservations,
+  ): Promise<number | undefined> {
     if (request.signal.aborted) throw interrupted()
     request.authorize?.()
     this.match(request.access)
-    if (request.access === OpenAccess.READWRITE || this.hasPartner(request.access)) {
+    if (request.access === OpenAccess.READWRITE || this.hasPartner(request.access, backing)) {
       this.admit(end)
       return Promise.resolve(undefined)
     }

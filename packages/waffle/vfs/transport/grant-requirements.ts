@@ -66,9 +66,13 @@ export function storeGrantRequirements(
 }
 
 function encodedRights(requirement: GrantRequirement): bigint {
-  if (requirement.inheriting) return requirement.right | GRANT_RIGHT_INHERITING
-  if (requirement.right === 0n && !requirement.anyOf) return GRANT_RIGHT_HOLD
-  return requirement.anyOf ? requirement.right | GRANT_RIGHT_ANY_OF : requirement.right
+  if (requirement.right === 0n && !requirement.anyOf && !requirement.inheriting) {
+    return GRANT_RIGHT_HOLD
+  }
+  const flags =
+    (requirement.inheriting ? GRANT_RIGHT_INHERITING : 0n) |
+    (requirement.anyOf ? GRANT_RIGHT_ANY_OF : 0n)
+  return requirement.right | flags
 }
 
 /** The requirements a lane header names. */
