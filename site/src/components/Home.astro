@@ -256,8 +256,9 @@ const history = frames
           <Copy label="Copy install command" />
         </div>
         <p>
-          For native builds, set <code>WASI_SDK_PATH</code> to WASI SDK 34.0. Use the kernel
-          checkout for wasm32-unknown-waffle and static Wayland clients.
+          For native builds, set <code>WASI_SDK_PATH</code> to WASI SDK 34.0. Install
+          <code>cargo-waffle</code> from the kernel checkout, then build in your Rust project. Use
+          the checkout for static Wayland clients.
         </p>
         <a class="guide" href={`${DOCS}/reference/compatibility.md`}>
           Check runtime and program versions ↗

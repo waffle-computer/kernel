@@ -12,67 +12,81 @@ specification from the pinned compiler and checks it against that compiler's
 schema. Both specifications set `target_os = "waffle"` and include the
 `unix` and `wasm` target families.
 
-| Rust target | C sysroot | Use |
-| --- | --- | --- |
-| `wasm32-unknown-waffle` | `wasm32-wasip1` | Single-threaded commands, including [continuation fork](../guides/threads-and-fork.md#resume-both-sides-of-fork) |
-| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread` |
+| Rust target                     | C sysroot               | Use                                                                                                              |
+| ------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `wasm32-unknown-waffle`         | `wasm32-wasip1`         | Single-threaded commands, including [continuation fork](../guides/threads-and-fork.md#resume-both-sides-of-fork) |
+| `wasm32-unknown-waffle-threads` | `wasm32-wasip1-threads` | Shared linear memory, atomics and `std::thread`                                                                  |
 
 These are generated target files. Installing a stock target with `rustup`
 alone leaves out the Waffle libraries and linker settings.
 
-## Build a command from the checkout
+## Install from the kernel checkout
 
-Complete the [repository setup](../development.md#set-up). Set
-`WASI_SDK_PATH` to WASI SDK 34.0 and install the SDK compiler with `rust-src`.
+On Linux, install Bun, rustup, Git, Node, Python 3, GNU coreutils and
+util-linux for `flock`. Set `WASI_SDK_PATH` to WASI SDK 34.0 or put its
+`bin` directory on `PATH`. Keep Cargo's bin directory on `PATH` too.
+
+Run these commands at the root of a kernel checkout you plan to keep.
 
 ```sh
+bun install --frozen-lockfile
 bun tools/rust-sdk/install-nightly.ts
+CARGO_TARGET_DIR=.build/cargo-waffle cargo install --offline --locked --path tools/rust-sdk/cargo-waffle
 ```
 
-The installer selects `nightly-2026-09-15`. To build the included
-[Unix example](../../tools/rust-sdk/unix/), run this TypeScript with Bun
-from a file at the repository root. Use an empty temporary directory so
-each build has its own copy of the compiler and library.
+The host tool has no registry dependencies. It remembers the checkout path
+so it can start the SDK with Bun. If you move the checkout, reinstall with
+`--force` or set `WAFFLE_SDK_ROOT` to the new absolute path.
 
-```ts
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { stdCommands } from "./tools/rust-sdk/std.ts";
-import { DEFAULT_WASI_TARGET } from "./tools/wasi-libc-install.ts";
+## Build in your project
 
-const dir = await mkdtemp(join(tmpdir(), "waffle-rust-"));
-try {
-  const build = await stdCommands(dir, DEFAULT_WASI_TARGET);
-  const bytes = await build({ project: "unix", bin: "waffle-unix", profile: "release" });
-  await Bun.write("waffle-unix.wasm", bytes);
-} finally {
-  await rm(dir, { recursive: true, force: true });
-}
+Change to the directory containing your Cargo project. The first build needs
+network access to fetch missing crates and the pinned Waffle C sysroot.
+
+```sh
+cargo waffle build --release
+
+# For shared memory and std::thread
+cargo waffle build --release --target wasm32-unknown-waffle-threads
 ```
 
-`project` names a Cargo project relative to `tools/rust-sdk/`. For a
-threaded example, use `WASI_THREADS_TARGET` with `project: "threads"`,
-`bin: "waffle-threads"` and `libc: true`. Keep the project's lockfile.
-The [command builder](../../tools/rust-sdk/std.ts) builds one binary at a
-time and verifies its link map and Wasm imports before returning bytes.
+Look for `target/wasm32-unknown-waffle/release/<bin>.wasm` or
+`target/wasm32-unknown-waffle-threads/release/<bin>.wasm`. Omit `--release`
+for a debug build. Cargo handles `--manifest-path`, `--target-dir`, profiles,
+workspace members, features and examples. The SDK prints each verified path
+on stderr, including fresh outputs. Library-only builds can finish without
+a command. Use `--message-format=json` for Cargo events on stdout.
 
-## Use the same libraries throughout a build
+The private target defines memory with a 256 MiB maximum. The threaded
+target imports shared memory with a 32 MiB maximum. Both produce raw Wasm.
+See [running a program](../guides/run-a-wasi-program.md) and
+[preparing a command for fork](../guides/threads-and-fork.md#resume-both-sides-of-fork).
 
-[Library staging](../../tools/rust-sdk/library.ts) checks the compiler
-revision, copies the Rust library sources and patches `std` and the
-vendored `libc` crate at 0.2.191. Cargo uses `-Zjson-target-spec`,
-`-Zbuild-std=std,panic_abort` and `--locked` with the staged compiler.
-Set `libc: true` for a command that also needs the patched crate through
-its own Cargo dependencies. The Rust crate supplies bindings. The
-[Waffle C sysroot](../wasi-libc.md) supplies the linked implementation.
+## Dependencies and linking
 
-For a mixed build, follow [the C probe](../../tools/rust-sdk/mixed/build.rs)
-and [link verification](../../tools/rust-sdk/build.ts). Compile C with
-the matching target and `WAFFLE_C_SYSROOT`. Clang links the command with
-one `_start` from `crt1-command.o`. Rust supplies `__main_argc_argv`.
-The mixed probe builds `core` alone to check that boundary independently.
+Cargo creates an ordinary registry lockfile. Use `--locked` to require an
+up-to-date lock, `--offline` for cached inputs, or `--frozen` for both.
+The SDK builds std with `nightly-2026-09-15` and patched `libc` 0.2.191.
+If your dependencies use crates.io `libc`, their active requirements must
+allow that version. A command-local Cargo paths override selects the same
+binding for the build and preserves the registry checksum in your lockfile.
 
-Run `bun run test:rust-sdk` to check the target files, mixed links, ABI,
-Unix commands and threads. The [Unix tests](../../tools/rust-sdk/unix.test.ts)
-show how to install the resulting bytes, pass arguments and check exit status.
+The [C sysroot](../wasi-libc.md) supplies the implementation. For mixed
+builds, [use cc-rs](../../tools/rust-sdk/mixed/build.rs). The SDK sets
+target-specific Clang, archiver and C flags and exposes `WAFFLE_C_SYSROOT`.
+Host build scripts and procedural macros compile for the host.
+
+The SDK checks each link before Cargo caches it. Verification needs the
+Wasm `name` section, so `strip = true` and `strip = "symbols"` strip only
+debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
+
+## Troubleshooting
+
+- If the Rust compiler or sources are missing, rerun `bun tools/rust-sdk/install-nightly.ts` from the checkout. The SDK uses its pinned compiler even in a project with a toolchain file.
+- For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
+- For a cold offline build, run the same build online once. Keep the checkout cache on a local filesystem that supports file locks and atomic rename.
+- Remove guest linker, CC, AR, CFLAGS and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
+- For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
+
+Run `bun run test:rust-sdk` from the checkout to check both targets and
+execute the [external projects](../../tools/rust-sdk/external.test.ts).

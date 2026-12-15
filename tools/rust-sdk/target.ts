@@ -1,3 +1,4 @@
+import { cleanEnvironment } from "./environment.ts"
 import { execFileSync } from "node:child_process"
 import { mkdir, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
@@ -9,7 +10,7 @@ import { DEFAULT_WASI_TARGET, WASI_THREADS_TARGET, type WasiTarget } from "../wa
 
 export const RUST_NIGHTLY = "nightly-2026-09-15"
 
-const profiles = {
+export const profiles = {
   [DEFAULT_WASI_TARGET]: { stem: "wasm32-unknown-waffle", maxBytes: PROGRAM_MAX_MEMORY_BYTES },
   [WASI_THREADS_TARGET]: {
     stem: "wasm32-unknown-waffle-threads",
@@ -19,7 +20,7 @@ const profiles = {
 
 function rustcJson(...args: string[]): Record<string, unknown> {
   const command = ["run", RUST_NIGHTLY, "rustc", "-Zunstable-options", "--print"].concat(args)
-  return JSON.parse(execFileSync("rustup", command, { encoding: "utf8" }))
+  return JSON.parse(execFileSync("rustup", command, { encoding: "utf8", env: cleanEnvironment() }))
 }
 
 type TargetSpec = {
@@ -70,12 +71,20 @@ export function assertTargetSchema(spec: unknown): void {
   if (!validator.validate(schema, spec)) throw new Error(validator.errorsText())
 }
 
-export async function writeWaffleTarget(directory: string, cTarget: WasiTarget): Promise<string> {
+export function targetJson(cTarget: WasiTarget) {
   const base = rustcJson("target-spec-json", "--target", cTarget) as TargetSpec
   const target = waffleTarget(base, cTarget)
-  assertTargetSchema(target)
+  return `${JSON.stringify(target, null, 2)}\n`
+}
+
+export async function writeWaffleTarget(
+  directory: string,
+  cTarget: WasiTarget,
+  text = targetJson(cTarget),
+): Promise<string> {
+  assertTargetSchema(JSON.parse(text))
   const path = resolve(directory, `${profiles[cTarget].stem}.json`)
   await mkdir(directory, { recursive: true })
-  await writeFile(path, `${JSON.stringify(target, null, 2)}\n`)
+  await writeFile(path, text)
   return path
 }

@@ -4,10 +4,9 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
-import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_TARGETS, WASI_THREADS_TARGET, type WasiTarget } from "../wasi-libc-install.ts"
-import { commandToolchain, readCommand, verifyLink } from "./build.ts"
-import { stageLibrary } from "./library.ts"
+import { commandBytes, fixture } from "./std.ts"
+import { Profile } from "./link.ts"
 
 const command = "/bin/abi"
 
@@ -20,50 +19,21 @@ async function checkAbi(bytes: Uint8Array<ArrayBuffer>) {
   })
 }
 
-async function buildAbi(
-  directory: string,
-  sdk: Awaited<ReturnType<typeof stageLibrary>>,
-  target: WasiTarget,
-) {
-  const { spec, stem, env, map, lib } = await commandToolchain(directory, target)
-  const build = [
-    sdk.cargo,
-    "-Zjson-target-spec",
-    "-Zbuild-std=core",
-    "--config",
-    `patch.crates-io.libc.path=${JSON.stringify(sdk.libc)}`,
-    "build",
-    "--locked",
-    "--target",
-    spec,
-  ]
-  const project = {
-    cwd: join(import.meta.dir, "abi"),
-    env: { ...env, RUSTC: sdk.rustc, WAFFLE_LIBC_SOURCE: sdk.libc },
-  }
-  for (const profile of ["release", "debug"]) {
-    await runOwned(profile === "debug" ? build : build.concat("--release"), project)
-    await verifyLink(map, lib)
-    const output = join(directory, "target", stem, profile, "waffle-libc-abi.wasm")
-    const bytes = await readCommand(output, target)
-    await checkAbi(bytes)
-    if (profile === "debug" && target !== WASI_THREADS_TARGET)
-      await checkNegativeControls({
-        project,
-        build,
-        lib,
-        sdk,
-        bytes,
-        output,
-      })
-  }
+async function buildAbi(directory: string, target: WasiTarget) {
+  const base = await fixture(directory, target)
+  const request = { ...base, cwd: join(import.meta.dir, "abi"), profile: Profile.Core }
+  await checkAbi(await commandBytes({ ...request, args: base.args.concat("--release") }))
+  const bytes = await commandBytes(request)
+  await checkAbi(bytes)
+  if (target === WASI_THREADS_TARGET) return
+  await checkNegativeControls(request, bytes, directory)
+  await checkAbi(await commandBytes(request))
 }
 
 test("Rust libc matches the installed C ABI on private and threaded Workers", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "waffle-abi-"))
   try {
-    const sdk = await stageLibrary(scratch)
-    for (const target of WASI_TARGETS) await buildAbi(scratch, sdk, target)
+    for (const target of WASI_TARGETS) await buildAbi(scratch, target)
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

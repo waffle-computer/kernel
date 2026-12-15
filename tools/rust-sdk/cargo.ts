@@ -1,0 +1,60 @@
+import { startOwned } from "../../packages/waffle/scripts/owned-command.ts"
+import type { Library } from "./library.ts"
+import type { Selection } from "./options.ts"
+import type { platforms } from "./platform.ts"
+
+export interface Project {
+  cwd: string
+  env: NodeJS.ProcessEnv
+  sdk: Library
+  spec: string
+  options: Selection
+  platforms: ReturnType<typeof platforms>
+  signal?: AbortSignal
+  diagnostics?: (text: string) => void
+}
+
+export class CargoFailure extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+interface Output {
+  onStdout?: (chunk: Uint8Array) => void
+  diagnosticsOnFailureOnly?: boolean
+}
+
+export async function cargo(
+  project: Project,
+  args: string[],
+  { onStdout, diagnosticsOnFailureOnly }: Output = {},
+) {
+  const { cwd, env, sdk, signal, diagnostics } = project
+  const decoder = new TextDecoder()
+  function forward(chunk: Uint8Array) {
+    if (diagnostics) diagnostics(decoder.decode(chunk, { stream: true }))
+    else process.stderr.write(chunk)
+  }
+  const { stdout, stderr, stopped, exitCode } = await startOwned([sdk.cargo].concat(args), {
+    cwd,
+    env,
+    signal,
+    timeoutMs: 1_800_000,
+    output: "pipe",
+    onStdout,
+    onStderr: diagnosticsOnFailureOnly ? undefined : forward,
+  }).result
+  if (stopped || exitCode !== 0) {
+    if (stderr && diagnostics) diagnostics(stderr)
+    if (stderr && !diagnostics) process.stderr.write(stderr)
+    throw new CargoFailure(
+      exitCode || 1,
+      `Cargo ${args.find((arg) => !arg.startsWith("-"))} failed (${exitCode})`,
+    )
+  }
+  return stdout
+}

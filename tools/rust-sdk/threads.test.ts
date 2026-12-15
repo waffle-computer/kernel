@@ -22,7 +22,7 @@ import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { withCommand } from "./command.ts"
 import { testCwd } from "./cwd.ts"
 import { testMman } from "./mman.ts"
-import { profiles, stdCommands } from "./std.ts"
+import { profiles, stdFixture } from "./std.ts"
 
 useGlobalWorkerRestore(afterEach)
 
@@ -145,11 +145,11 @@ async function runCase(bytes: Uint8Array<ArrayBuffer>, mode: Case) {
 }
 
 async function checkSharedStd(directory: string) {
-  const build = await stdCommands(directory, WASI_THREADS_TARGET)
+  const build = await stdFixture(directory, WASI_THREADS_TARGET)
   for (const profile of profiles) {
     await testCwd(build, profile)
-    await testMman(await build({ project: "process", bin: "mman", profile, libc: true }))
-    const bytes = await build({ project: "threads", bin: "waffle-threads", profile, libc: true })
+    await testMman(await build({ project: "process", bin: "mman", profile }))
+    const bytes = await build({ project: "threads", bin: "waffle-threads", profile })
     expect(inspectThreadSource(bytes)?.sourceMaximumPages).toBe(THREAD_MAX_MEMORY_PAGES)
     for (const mode of Object.values(Case)) await runCase(bytes, mode)
   }

@@ -1,30 +1,65 @@
+import { cleanEnvironment } from "./environment.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { copyFile, cp, mkdir, readdir, symlink } from "node:fs/promises"
+import { realpathSync } from "node:fs"
+import { access, copyFile, cp, mkdir, readFile, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
-import { RUST_NIGHTLY } from "./target.ts"
+import { WASI_TARGETS } from "../wasi-libc-install.ts"
+import { cache, fingerprint, publish } from "./cache.ts"
+import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.ts"
 
 const sources = "lib/rustlib/src/rust"
 const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
-
-function rustc(...args: string[]) {
-  return execFileSync("rustup", ["run", RUST_NIGHTLY, "rustc"].concat(args), {
-    encoding: "utf8",
-  }).trim()
-}
-
-async function stageCompiler(sdk: string, source: string) {
-  const version = rustc("-Vv")
+const here = (file: string) => join(import.meta.dir, file)
+const inputs = [
+  "library.ts",
+  "target.ts",
+  "libc-source/Cargo.toml",
+  "libc-source/Cargo.lock",
+  "libc.patch",
+  "library.patch",
+  "std.patch",
+].map(here)
+function toolchain() {
+  const options = { env: cleanEnvironment(), encoding: "utf8" } as const
+  const source = realpathSync(
+    execFileSync("rustup", ["run", RUST_NIGHTLY, "rustc", "--print", "sysroot"], options).trim(),
+  )
+  const cargo = join(source, "bin/cargo")
+  const version = execFileSync(join(source, "bin/rustc"), ["-Vv"], options)
   const host = version.match(/^host: (.+)$/m)?.[1]
   assert.ok(host && version.includes(`commit-hash: ${compiler}`), "unexpected SDK compiler")
+  const cargoVersion = execFileSync(cargo, ["-Vv"], options)
+  assert.ok(
+    cargoVersion.includes(`host: ${host}`) &&
+      cargoVersion.includes("commit-hash: 7941be6fb416b4cd9666aef7b858dfea25587a8c"),
+    "unexpected SDK Cargo",
+  )
+  const specs = WASI_TARGETS.map((target) => ({
+    target,
+    name: profiles[target].stem + ".json",
+    text: targetJson(target),
+  }))
+  const identity = { source, host, cargo, version, cargoVersion, specs }
+  const library = join(source, sources, "library")
+  const key = fingerprint(
+    identity,
+    inputs.concat(join(library, "Cargo.toml"), join(library, "Cargo.lock")),
+  )
+  return { ...identity, directory: join(cache, key) }
+}
+
+type Toolchain = ReturnType<typeof toolchain>
+
+async function stageCompiler(sdk: string, { source, host }: Toolchain) {
   const bin = join(sdk, "bin")
   const lib = join(sdk, "lib")
   const rustlib = join(lib, "rustlib")
   await mkdir(bin, { recursive: true })
   await mkdir(rustlib, { recursive: true })
   await copyFile(join(source, "bin/rustc"), join(bin, "rustc"))
-  // rustc finds its own sysroot from the physical driver library, even through a symlink.
+  // The physical driver location determines rustc's sysroot.
   for (const name of await readdir(join(source, "lib"))) {
     if (name === "rustlib") continue
     const path = join(source, "lib", name)
@@ -35,27 +70,72 @@ async function stageCompiler(sdk: string, source: string) {
   await symlink(join(source, "lib/rustlib", host), join(rustlib, host))
 }
 
-export async function stageLibrary(directory: string) {
-  const sdk = join(directory, "sdk")
-  const source = rustc("--print", "sysroot")
-  await stageCompiler(sdk, source)
+async function populate(sdk: string, tools: Toolchain, offline: boolean, signal?: AbortSignal) {
+  await stageCompiler(sdk, tools)
+  for (const spec of tools.specs) await writeWaffleTarget(sdk, spec.target, spec.text)
   const library = join(sdk, sources, "library")
-  const cargo = join(source, "bin/cargo")
   const vendor = join(sdk, sources, "vendor")
-  const libc = join(vendor, "libc")
-  await cp(join(source, sources, "library"), library, { recursive: true })
-  // Only the source lock has a registry checksum. The std and command locks use the patched path.
-  await runOwned([cargo, "vendor", "--locked", "--quiet", vendor], {
-    cwd: join(import.meta.dir, "libc-source"),
+  await cp(join(tools.source, sources, "library"), library, { recursive: true })
+  const args = [tools.cargo, "vendor", "--locked", "--quiet", vendor]
+  if (offline) args.push("--offline")
+  await runOwned(args, {
+    cwd: here("libc-source"),
+    env: { ...cleanEnvironment(), RUSTC: join(tools.source, "bin/rustc") },
+    signal,
   })
-  const patch = (name: string) => join(import.meta.dir, name)
-  // If the temporary directory is inside a checkout, Git would silently skip unrelated paths.
   const env = { PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: sdk }
-  await runOwned(["git", "apply", patch("libc.patch")], { cwd: libc, env })
-  await runOwned(["git", "apply", patch("library.patch"), patch("std.patch")], {
+  await runOwned(["git", "apply", here("libc.patch")], { cwd: join(vendor, "libc"), env, signal })
+  await runOwned(["git", "apply", here("library.patch"), here("std.patch")], {
     cwd: library,
     env,
+    signal,
   })
-  // Calling Cargo through rustup can put the original driver ahead of the staged copy.
-  return { cargo, rustc: join(sdk, "bin/rustc"), libc }
+}
+
+function paths(directory: string) {
+  return {
+    directory,
+    rustc: join(directory, "bin/rustc"),
+    libc: join(directory, sources, "vendor/libc"),
+  }
+}
+
+async function check(directory: string, tools: Toolchain) {
+  const { rustc, libc } = paths(directory)
+  const sysroot = execFileSync(rustc, ["--print", "sysroot"], {
+    env: cleanEnvironment(),
+    encoding: "utf8",
+  })
+  assert.equal(realpathSync(sysroot.trim()), realpathSync(directory))
+  await access(join(directory, "lib/rustlib", tools.host, "lib"))
+  for (const spec of tools.specs)
+    assert.equal(await readFile(join(directory, spec.name), "utf8"), spec.text)
+  for (const file of ["Cargo.toml", "Cargo.lock", "std/src/lib.rs", "core/src/lib.rs"])
+    await access(join(directory, sources, "library", file))
+  await access(join(libc, "Cargo.toml"))
+  await access(join(libc, "src/new/waffle/process.rs"))
+}
+
+export async function stageLibrary(offline: boolean, signal?: AbortSignal) {
+  try {
+    const tools = toolchain()
+    await publish({
+      destination: tools.directory,
+      signal,
+      create: (scratch) => populate(scratch, tools, offline, signal),
+      check: (directory) => check(directory, tools),
+    })
+    return { ...paths(tools.directory), host: tools.host, cargo: tools.cargo }
+  } catch (error) {
+    throw new Error(
+      `${RUST_NIGHTLY} compiler, Cargo or rust-src staging failed. Run bun ${here("install-nightly.ts")}. ${error}`,
+    )
+  }
+}
+
+export type Library = Awaited<ReturnType<typeof stageLibrary>>
+
+export async function privateLibrary(sdk: Library, directory: string) {
+  await cp(sdk.directory, directory, { recursive: true, verbatimSymlinks: true })
+  return { ...sdk, ...paths(directory) }
 }

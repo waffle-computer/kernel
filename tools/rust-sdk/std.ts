@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import type { WasiTarget } from "../wasi-libc-install.ts"
-import { commandToolchain, readCommand, verifyLink } from "./build.ts"
+import { build } from "./build.ts"
+import { install } from "./install.ts"
 import { stageLibrary } from "./library.ts"
+import { Profile } from "./link.ts"
+import { profiles as targets } from "./target.ts"
 
 export const profiles = ["debug", "release"] as const
 
@@ -11,34 +14,37 @@ interface Command {
   readonly project: string
   readonly bin: string
   readonly profile: (typeof profiles)[number]
-  /** Access the SDK binding directly for observations that std cannot express. */
-  readonly libc?: boolean
   readonly requiredImports?: readonly string[]
 }
 
-export async function stdCommands(directory: string, target: WasiTarget) {
-  const { cargo, rustc, libc } = await stageLibrary(directory)
-  const { spec, stem, env, map, lib } = await commandToolchain(directory, target)
-  const build = [
-    cargo,
-    "-Zjson-target-spec",
-    "-Zbuild-std=std,panic_abort",
-    "-Zbuild-std-features=",
-    "build",
-    "--locked",
-    "--target",
-    spec,
-  ]
-  // Link one binary at a time so the map describes the command under test.
-  return async (command: Command) => {
-    const { bin, profile, project } = command
-    const args = build.concat("--bin", bin)
-    if (command.libc) args.push("--config", `patch.crates-io.libc.path=${JSON.stringify(libc)}`)
+export async function fixture(directory: string, target: WasiTarget) {
+  const executable = process.env.WAFFLE_TEST_HOST ?? (await install(join(directory, "host")))
+  const sdk = await stageLibrary(false)
+  return {
+    executable,
+    sdk,
+    targetDirectory: join(directory, "target"),
+    args: ["--locked", "--target", targets[target].stem],
+  }
+}
+
+export async function commandBytes(request: Parameters<typeof build>[0]) {
+  const paths = await build(request)
+  assert.equal(paths.length, 1)
+  return new Uint8Array(await readFile(paths[0]))
+}
+
+export async function stdFixture(directory: string, target: WasiTarget) {
+  const base = await fixture(directory, target)
+  return ({ project, bin, profile, requiredImports }: Command) => {
+    const args = base.args.concat("--bin", bin)
     if (profile === "release") args.push("--release")
-    await runOwned(args, { cwd: join(import.meta.dir, project), env: { ...env, RUSTC: rustc } })
-    const symbols = await verifyLink(map, lib)
-    assert.ok(symbols.includes(`${lib}/waffle-process.o:(__waffle_fill_stdio)`))
-    const path = join(directory, "target", stem, profile, `${bin}.wasm`)
-    return readCommand(path, target, command.requiredImports)
+    return commandBytes({
+      ...base,
+      args,
+      cwd: join(import.meta.dir, project),
+      profile: Profile.Std,
+      requiredImports,
+    })
   }
 }
