@@ -45,11 +45,12 @@ import {
 } from "./filesystem.js"
 import { EBADF, EBUSY, EEXIST, EMFILE, ENOTSUP, ESTALE } from "./control/errno.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
-import { NodeKinds } from "./node-kinds.js"
+import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
 import { SLOT_CLOSED } from "./slot-closed.js"
 import { isRuntimeFd, RUNTIME_FD_BASE } from "./fd-numbering.js"
 import {
   GRANT_STALE,
+  adoptedPathTarget,
   bindFailure,
   bindingHandle,
   descriptorHandle,
@@ -63,6 +64,7 @@ import {
   pipeKernelEndpoints,
   ownValue,
   resourceHandle,
+  runtimeFdKind,
   resourceNodeKind,
   resourceWithHandle,
   syncBindingSnapshot,
@@ -174,6 +176,12 @@ export type Resource =
       characterDevice?: boolean
     }
   | { kind: "directory"; handle: FileHandle }
+  /**
+   * A path-only descriptor (`O_PATH`): it names an inode and holds no access to it. `target` is
+   * the kind of inode it names, unknown only in the page's record of a child's slot, which never
+   * resolves through it.
+   */
+  | { kind: "path"; handle: FileHandle; target: PathTargetValue | undefined }
   | Stream
 
 export { OpenDescription, describeResource }
@@ -389,8 +397,7 @@ export class DescriptorTable {
       }
       if (
         !mapHas(parentSnapshot.boundDescriptions, entry.description) &&
-        entry.resource.kind !== NodeKinds.FILE &&
-        entry.resource.kind !== NodeKinds.DIRECTORY &&
+        isStream(entry.resource) &&
         entry.resource.discardForkChild
       ) {
         entry.resource.discardForkChild()
@@ -720,6 +727,9 @@ export class DescriptorTable {
    */
   #adoptedDescription(slot: AdoptedSlot): OpenDescription {
     const handle = slot.binding.handle
+    if (slot.slotKind === SlotKind.PATH) {
+      return new OpenDescription({ kind: NodeKinds.PATH, handle, target: adoptedPathTarget(slot) })
+    }
     if (slot.slotKind === SlotKind.VFS) {
       return new OpenDescription(
         slot.directory
@@ -1093,23 +1103,7 @@ export class DescriptorTable {
   /** Non-consuming runtime_proc classification; independent of rights and preview1 filetype. */
   kind(fd: number): number {
     const entry = this.#validate(fd)
-    if (!entry) return -EBADF
-    switch (entry.resource.kind) {
-      case NodeKinds.PIPE:
-        return 1
-      case NodeKinds.TERMINAL:
-        return 2
-      case NodeKinds.DEVICE:
-        return entry.resource.virtualFile ? 3 : 0
-      case NodeKinds.FILE:
-        return 3
-      case NodeKinds.DIRECTORY:
-        return 4
-      case NodeKinds.SOCKET:
-        return 5
-      default:
-        return 0
-    }
+    return entry ? runtimeFdKind(entry.resource) : -EBADF
   }
   /**
    * Add a descriptor at the lowest free number. On a kernel-attached table the kernel allocates

@@ -5,7 +5,8 @@ import {
   isCollectedProcess,
   type DirectoryHandle,
 } from "../directory.js"
-import { MAX_PROCESS_THREADS, NO_THREAD } from "../directory/admission.js"
+import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
+import { NO_THREAD } from "../directory/admission.js"
 import {
   ArbiterState,
   readArbiter,

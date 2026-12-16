@@ -16,7 +16,6 @@ import {
   buildMemfdOfdState,
   buildSharedOfdState,
   cloneDirectoryRef,
-  admitDriverDescription,
   computeEntryVersionForDir,
   createIntermediateDirectory,
   createMemfdMountNode,
@@ -35,15 +34,12 @@ import {
   reconstructCanonicalDirPath,
   reconstructCanonicalInodePath,
   rejectMagicSymlink,
-  resolveOrCreateOpenTarget,
   resolveMutationParent,
   retainAndVerifyRootDirectory,
   revalidateEntryRootsForDriver,
   stepMountDotDot,
   traverseMountedChildren,
-  validateOpenTarget,
   walkVirtualDirectory,
-  type DescriptionAdmission,
   type DriverAttachment,
   type ExistingTarget,
   type MountNode,
@@ -125,13 +121,10 @@ import {
   RootBinding,
 } from "./types.js"
 import { VfsWatchManager } from "./watch.js"
-import {
-  retainWalkedInode,
-  retryVanishedInode,
-  useWalkedInode,
-  vanishedIfGone,
-} from "./walk-retry.js"
+import { retainWalkedInode, retryVanishedInode, useWalkedInode } from "./walk-retry.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { OpenAccess } from "../core/open-access.js"
+import { openPathOnly, openTarget } from "./engine-wasi-ops.js"
 
 export interface MountDriverOptions {
   readonly at: BytePath
@@ -172,6 +165,7 @@ export class VfsEngine {
   private nextMountSeq = 1
   private nextFsSeq = 1
   private nextOfdId = 1n
+  private wasiHost: WasiEngineHost | undefined
   private rollbackSeq = 0
   private mutationChain: Promise<void> = Promise.resolve()
 
@@ -1493,10 +1487,15 @@ export class VfsEngine {
     policy: ResolvePolicy,
     assertLive?: () => Promise<void>,
   ): Promise<VfsOpenFile> {
+    const host = this.wasiOpsHost()
+    if (options.access === OpenAccess.PATH) {
+      return retryVanishedInode(() => openPathOnly(host, rawPath, options, policy, assertLive))
+    }
+    const open = () => openTarget(host, rawPath, options, policy, assertLive)
     // O_CREAT walks under the mutation chain, where no rename or unlink can free its target.
     const opened = options.create
-      ? await this.runSerializedMutation(() => this.openInner(rawPath, options, policy, assertLive))
-      : await retryVanishedInode(() => this.openInner(rawPath, options, policy, assertLive))
+      ? await this.runSerializedMutation(open)
+      : await retryVanishedInode(open)
     if (!opened.pendingTruncate) return opened.file
     return this.truncateOpened(opened.file, opened.pendingTruncate, assertLive)
   }
@@ -1541,96 +1540,13 @@ export class VfsEngine {
     return file
   }
 
-  private async openInner(
-    rawPath: Uint8Array,
-    options: OpenOptions,
-    policy: ResolvePolicy,
-    assertLive?: () => Promise<void>,
-  ): Promise<{
-    readonly file: VfsOpenFile
-    readonly pendingTruncate?: OpenTruncation
-  }> {
-    // Revalidate rooted capability liveness inside the commit turn BEFORE any open or truncate.
-    if (assertLive) await assertLive()
-    const resolved = options.create
-      ? await this.resolveOrCreateTarget(rawPath, options, policy, assertLive)
-      : {
-          target: await this.resolveExisting(rawPath, {
-            ...policy,
-            followFinal: !options.noFollow,
-          }),
-          createdNow: false,
-        }
-    const { target, createdNow } = resolved
-    validateOpenTarget({
-      inode: target.inode,
-      mountFlags: target.mount.flags,
-      createdNow,
-      options,
-      caller: policy.caller,
-    })
-    // Pin mount and inode refs BEFORE awaiting async getattr or serialized O_TRUNC.
-    this.retainMountRef(target.mount.id)
-    let inodeRetained = false
-    let admission: DescriptionAdmission | undefined
-    try {
-      retainWalkedInode(target.mount.driver, target.inode)
-      inodeRetained = true
-      if (!options.create) {
-        await useWalkedInode(target.mount.driver.getattr(policy.caller, target.inode.ino))
-      }
-      admission = admitDriverDescription(
-        target.mount.driver,
-        policy.caller,
-        target.inode.ino,
-        options,
-      )
-      if (admission) await admission.admitted
-    } catch (err) {
-      if (inodeRetained) target.mount.driver.releaseOpen(target.inode.ino)
-      await this.releaseMountRef(target.mount.id)
-      // A driver that opens its file by name, as a host directory does, finds the walked inode
-      // gone once a rename replaces it; like `getattr`'s, that ENOENT walks the path again.
-      throw admission && !options.create ? vanishedIfGone(err) : err
-    }
-
-    const shared = buildSharedOfdState(
-      this.nextOfdId++,
-      target.mount,
-      target.inode,
-      options,
-      admission?.access,
-    )
-    const file = createOpenFileHandle(this.ofdHost(), shared, policy.caller)
-    const needsTruncate = Boolean(
-      options.truncate && target.inode.kind === NodeKinds.FILE && !createdNow,
-    )
-    return needsTruncate
-      ? {
-          file,
-          pendingTruncate: { mount: target.mount, inode: target.inode, caller: policy.caller },
-        }
-      : { file }
-  }
-
-  private resolveOrCreateTarget(
-    rawPath: Uint8Array,
-    options: OpenOptions,
-    policy: ResolvePolicy,
-    assertLive?: () => Promise<void>,
-  ): Promise<{ readonly target: ExistingTarget; readonly createdNow: boolean }> {
-    return resolveOrCreateOpenTarget({
-      rawPath,
-      options,
-      policy,
-      assertLive,
-      resolveUnified: (p, pol) => this.resolveUnified(p, pol),
-      emitMutation: (ev) => this.emitMutationAndInvalidate(ev),
-    })
-  }
-
-  /** Internal engine bridge for companion WASI directory-relative operations. */
+  /** Internal engine bridge for companion WASI directory-relative operations, built once. */
   wasiOpsHost(): WasiEngineHost {
+    this.wasiHost ??= this.buildWasiOpsHost()
+    return this.wasiHost
+  }
+
+  private buildWasiOpsHost(): WasiEngineHost {
     const policyFor: WasiEngineHost["policyFor"] = (caller, followFinal, cwd, rooted = true) => {
       if (!rooted && cwd) {
         const mount = this.mounts.get(cwd.mountId) ?? this.detachedMounts.get(cwd.mountId)

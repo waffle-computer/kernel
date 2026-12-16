@@ -35,6 +35,13 @@ const POSIX_O_WRONLY = 0x10000000
 const POSIX_O_CLOEXEC = 0x20000000
 const POSIX_O_NOCTTY = 0x40000000
 const POSIX_O_RDWR = POSIX_O_RDONLY | POSIX_O_WRONLY
+/**
+ * libc's `O_PATH` takes `O_SEARCH`'s bit, and `O_SEARCH` and `O_EXEC` open path-only as well, as in
+ * musl on Linux where all three are `O_PATH`.
+ */
+const POSIX_O_PATH_ONLY = POSIX_O_SEARCH | POSIX_O_EXEC
+/** What an `O_PATH` open keeps, as Linux's `O_PATH_FLAGS`. */
+const POSIX_O_PATH_KEPT = POSIX_O_DIRECTORY | POSIX_O_NOFOLLOW | POSIX_O_CLOEXEC
 const POSIX_O_ACCMODE = POSIX_O_EXEC | POSIX_O_RDWR | POSIX_O_SEARCH
 const POSIX_O_KNOWN =
   POSIX_O_APPEND |
@@ -70,8 +77,27 @@ function parsePosixAccess(oflags: number): OpenOptions["access"] {
   if (acc === 0 || acc === POSIX_O_RDONLY) return OpenAccess.READ
   if (acc === POSIX_O_WRONLY) return OpenAccess.WRITE
   if (acc === POSIX_O_RDWR) return OpenAccess.READWRITE
-  if (acc === POSIX_O_SEARCH || acc === POSIX_O_EXEC) return OpenAccess.SEARCH
   throw new ProcessError(ProcessErrno.INVAL, "invalid open access flags")
+}
+
+/**
+ * A path-only open action. As Linux's `build_open_how` does before any other flag check, it keeps
+ * only `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`, so `O_PATH | O_RDONLY | O_CREAT` is valid.
+ */
+function pathOnlyOpenAction(fd: number, path: string, oflags: number): StageFileAction {
+  const kept = oflags & POSIX_O_PATH_KEPT
+  return {
+    kind: StageActionKind.OPEN,
+    targetFd: fd,
+    path,
+    options: {
+      access: OpenAccess.PATH,
+      ...(kept & POSIX_O_NOFOLLOW ? { noFollow: true } : {}),
+      ...(kept & POSIX_O_DIRECTORY ? { directory: true } : {}),
+    },
+    cloexec: (kept & POSIX_O_CLOEXEC) !== 0,
+    nonBlock: false,
+  }
 }
 
 function parseOpenFileAction(raw: Record<string, unknown>): StageFileAction {
@@ -83,6 +109,7 @@ function parseOpenFileAction(raw: Record<string, unknown>): StageFileAction {
     throw new ProcessError(ProcessErrno.INVAL, "invalid open file action")
   if (!isInteger(oflags) || oflags < 0 || oflags > 0xffffffff || (oflags & ~POSIX_O_KNOWN) !== 0)
     throw new ProcessError(ProcessErrno.INVAL, "invalid open file action flags")
+  if ((oflags & POSIX_O_PATH_ONLY) !== 0) return pathOnlyOpenAction(fd, path, oflags)
   if ((oflags & (POSIX_O_DSYNC | POSIX_O_RSYNC)) !== 0)
     throw new ProcessError(ProcessErrno.NOTSUP, "unsupported synchronous open flag")
   if (mode !== undefined && (!isInteger(mode) || mode < 0 || mode > 0xffff))

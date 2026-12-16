@@ -51,6 +51,7 @@ import {
   type Readiness,
   type Stream,
 } from "../core/descriptors.js"
+import { openedDescriptor, type OpenedDescriptor } from "../core/wasi/descriptor-call.js"
 import { parseSpawnRequestJson } from "./owner/spawn-action-parse.js"
 import { FilesystemError, type FileSystem } from "../core/filesystem.js"
 import { PipeDirection } from "../core/slot-kind.js"
@@ -1237,8 +1238,9 @@ export class ProcessABI {
     }
     return [read, write]
   }
-  private descriptor(fd: number, rights: bigint): Descriptor {
-    const entry = this.options.descriptors.get(fd >>> 0)
+  /** An opened descriptor: a path-only one is `EBADF` here, as a closed one is. */
+  private descriptor(fd: number, rights: bigint): OpenedDescriptor {
+    const entry = openedDescriptor(this.options.descriptors, fd >>> 0)
     if (!entry) throw new ProcessError(ProcessErrno.BADF, `missing descriptor ${fd}`)
     if ((entry.rightsBase & rights) !== rights)
       throw new ProcessError(NOTCAPABLE, "descriptor rights denied")

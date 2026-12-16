@@ -793,6 +793,10 @@ async function reopenStagedFdAlias(
       wasiRightsInheriting: 0n,
     }
   }
+  // As the guest's descriptor-name open: a path-only description is not reopened by name yet.
+  if (entry.ofd.resource.kind === OfdResourceKind.PATH) {
+    throw new VfsErrnoError(Errno.ENXIO, `Descriptor ${guestFd} is path-only`)
+  }
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
     throw new VfsErrnoError(Errno.ENOTDIR, `Descriptor ${guestFd} is not a VFS file`)
   }
@@ -954,7 +958,12 @@ export async function openInStagedNamespace(
 export type StageVfsEntry =
   | {
       readonly fd: number
-      readonly resource: "file" | "directory" | "socket" | typeof ENDPOINT_RESOURCE
+      readonly resource:
+        | typeof NodeKinds.FILE
+        | typeof NodeKinds.DIRECTORY
+        | typeof NodeKinds.PATH
+        | typeof NodeKinds.SOCKET
+        | typeof ENDPOINT_RESOURCE
       readonly rights: bigint
       readonly wasiRightsBase?: bigint
       readonly wasiRightsInheriting?: bigint
@@ -1029,6 +1038,15 @@ export async function collectStagedVfsEntries(
       vfsEntries.push({
         fd: entry.fd,
         resource: ENDPOINT_RESOURCE,
+        rights: entry.rights,
+        ...wasiRights,
+      })
+      continue
+    }
+    if (entry.ofd.resource.kind === OfdResourceKind.PATH) {
+      vfsEntries.push({
+        fd: entry.fd,
+        resource: NodeKinds.PATH,
         rights: entry.rights,
         ...wasiRights,
       })
@@ -1135,6 +1153,7 @@ export function deleteKfdRightsFrom(
 export const StageForkResourceKind = objectFreeze({
   FILE: NodeKinds.FILE,
   DIRECTORY: NodeKinds.DIRECTORY,
+  PATH: NodeKinds.PATH,
   SOCKET: NodeKinds.SOCKET,
   ENDPOINT: ENDPOINT_RESOURCE,
   PIPE: NodeKinds.PIPE,
@@ -1150,6 +1169,7 @@ export type StageForkResource =
       readonly kind:
         | typeof StageForkResourceKind.FILE
         | typeof StageForkResourceKind.DIRECTORY
+        | typeof StageForkResourceKind.PATH
         | typeof StageForkResourceKind.SOCKET
         | typeof StageForkResourceKind.ENDPOINT
     }
@@ -1206,6 +1226,7 @@ function forkSlotResource(fds: ProcessFdTable, entry: ProcessFdEntry): StageFork
       kind: resource.file.directory ? StageForkResourceKind.DIRECTORY : StageForkResourceKind.FILE,
     }
   }
+  if (resource.kind === OfdResourceKind.PATH) return { kind: StageForkResourceKind.PATH }
   if (resource.kind === OfdResourceKind.SOCKET_END) {
     return { kind: StageForkResourceKind.SOCKET }
   }

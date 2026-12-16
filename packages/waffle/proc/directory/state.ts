@@ -1,6 +1,7 @@
 import type { ContextKey } from "../../vfs/types.js"
 import { allocateSharedControl } from "../../memory/control.ts"
 import { requireBootstrapClaim, type BootstrapClaimed } from "../../core/control/bootstrap-claim.ts"
+import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.ts"
 import { TaggedCells, packedControl, controlLoad, type CellValidity } from "../control.js"
 import {
   HEADER_WORDS,
@@ -22,7 +23,6 @@ import {
   PROCESS_USER_TICKS,
   PROCESS_CHILD_TICKS,
   PROCESS_THREAD_IDS,
-  MAX_PROCESS_THREADS,
   PROCESS_JOB_STOP_ACK,
   PROCESS_SIGCHLD_FLAGS,
   PROCESS_SIGCHLD_INFO,

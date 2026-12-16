@@ -9,6 +9,7 @@ import type {
   StageVfsEntry,
 } from "../../vfs/kernel/process-table.js"
 import { requestedImage } from "../../vfs/kernel/image-record.js"
+import { WASI_GRANT_ALL } from "../../vfs/kernel/grant.js"
 import { commandTransferFailed, initializeCommandExec } from "../command-transfer.js"
 import { controlLoad } from "../control.js"
 import {
@@ -89,7 +90,7 @@ import {
 import type { OwnerTimerStore } from "./timers.js"
 import type { OwnerThreads } from "./threads.js"
 import { checkedRequest } from "./spawn-validate.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
 import { syntheticFileText } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 import type { TaskBinding } from "../../vfs/kernel/task-binding.js"
@@ -1275,20 +1276,19 @@ function finalizeBindingEntry(
   const live = vfsByFd.get(state.kernelFd)
   if (
     !live ||
-    (live.resource !== NodeKinds.FILE &&
-      live.resource !== NodeKinds.DIRECTORY &&
+    (!isFilesystemResource(live.resource) &&
       live.resource !== NodeKinds.SOCKET &&
       live.resource !== ResourceKind.ENDPOINT)
   )
     return undefined
   const mask = live.wasiRightsBase ?? kernelRightsToWasiMask(live.rights, live.resource)
+  const inheritMask = inheritingMask(live, mask)
   if (!state.needsStagedResource && state.existing) {
     if (replacedKernelFds.has(state.kernelFd)) return undefined
     return {
       ...state.existing,
       rightsBase: state.existing.rightsBase & mask,
-      rightsInheriting:
-        live.resource === NodeKinds.DIRECTORY ? state.existing.rightsInheriting & mask : 0n,
+      rightsInheriting: state.existing.rightsInheriting & inheritMask,
     }
   }
   const reference = resources.length
@@ -1299,8 +1299,18 @@ function finalizeBindingEntry(
     fd,
     reference,
     rightsBase: baseCap & mask,
-    rightsInheriting: live.resource === NodeKinds.DIRECTORY ? inheritCap & mask : 0n,
+    rightsInheriting: inheritCap & inheritMask,
   }
+}
+
+/**
+ * What a staged slot's inheriting rights stay within: its base, for a directory; everything, for
+ * a path-only description, which holds no access of its own but opens with what it passes on.
+ */
+function inheritingMask(live: StageVfsEntry, mask: bigint): bigint {
+  if (live.resource === NodeKinds.DIRECTORY) return mask
+  if (live.resource === NodeKinds.PATH) return live.wasiRightsInheriting ?? WASI_GRANT_ALL
+  return 0n
 }
 
 function buildStagedBindingsAndResources(
