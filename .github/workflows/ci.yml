@@ -1421,6 +1421,11 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
         run: bun packages/waffle/tests/large-memory-browser-runner.ts chromium
+      - name: Install and launch a 150 MB program in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
+        run: bun packages/waffle/tests/large-module-browser-runner.ts chromium
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'

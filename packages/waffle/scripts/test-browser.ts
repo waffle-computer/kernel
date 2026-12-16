@@ -125,11 +125,6 @@ const isolatedTasks: SuiteTask[] = [
     targetEngines: ["chromium"],
   },
   {
-    runner: "tests/large-module-browser-runner.ts",
-    engines: ["chromium"],
-    targetEngines: ["chromium"],
-  },
-  {
     runner: "tests/process-recycling-browser-runner.ts",
     engines: ["--page-controls", "chromium"],
     targetEngines: ["chromium"],

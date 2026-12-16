@@ -146,8 +146,8 @@ peaks did not move.
 
 `tests/large-module-browser-runner.ts` runs a 150 MB program in a real browser. For the
 TypeScript rewriter and for the tool in turn, it installs the program into the filesystem,
-launches it twice, then reloads the page and launches it from the admitted store. The browser
-suite runs it on Chromium. In `packages/waffle`, run
+launches it twice, then reloads the page and launches it from the admitted store. CI runs it
+on Chromium. In `packages/waffle`, run
 `bun tests/large-module-browser-runner.ts chromium firefox --rounds 3`, and set
 `LARGE_MODULE_REPORT` to a path to keep the stage timings as JSON.
 

@@ -25,8 +25,10 @@ const boundaries: Readonly<Record<string, string>> = {
     "Standalone native fallback for identities minted without backings; the page runtime passes its ledger.",
 }
 const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt", "runtime"]
+// A WebAssembly.Memory counts when its descriptor literal asks for `shared`, or when the
+// descriptor is not a literal and so cannot be read. A private memory is not shared memory.
 const nativeConstruction =
-  /\bnew\s+(?:SharedArrayBuffer|SharedArrayBufferConstructor|NativeSharedArrayBuffer|WebAssembly\.Memory)\s*\(|\bcreateGrowableSharedArrayBuffer\s*\(|\bReflect\.construct\s*\(\s*SharedArrayBuffer/
+  /\bnew\s+(?:SharedArrayBuffer|SharedArrayBufferConstructor|NativeSharedArrayBuffer)\s*\(|\bnew\s+WebAssembly\.Memory\s*\(\s*(?:[^{\s]|\{[^}]*\bshared\b)|\bcreateGrowableSharedArrayBuffer\s*\(|\bReflect\.construct\s*\(\s*SharedArrayBuffer/
 /** The guard's failure, naming what to do instead. Shared with the quality probes. */
 export function unaccountedSharedMessage(files: readonly string[]): string {
   return [
