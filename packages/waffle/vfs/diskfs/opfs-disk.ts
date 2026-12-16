@@ -18,7 +18,7 @@ import {
   type OpfsNotice,
 } from "./opfs-messages.js"
 import { StorageGate, StorageGateState } from "./storage-gate.js"
-import { VfsOwnerLostError } from "../transport/lane-layout.js"
+import { VfsOwnerLostError } from "../runtime-error.js"
 
 /** A request as a disk method builds it: the disk numbers it and stamps its incarnation. */
 type OpfsIoBody = OpfsIoRequest extends infer Request

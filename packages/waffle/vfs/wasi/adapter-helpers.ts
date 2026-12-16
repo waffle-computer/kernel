@@ -34,7 +34,6 @@ import type { SerializedGuestWatchBatch, SerializedGuestWatchEntry } from "../tr
 import {
   LaneState,
   OpenFlagBit,
-  VfsOwnerLostError,
   openAccessFlags,
   StatFlagBit,
   SystemInfoQuery,
@@ -50,6 +49,7 @@ import type { DirectoryEntry as VfsDirectoryEntry, OpenOptions } from "../types.
 import { posixToWasiErrno, toWasiDirent, wasiErrnoFromError, type WasiDirent } from "./errno-map.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { WatchBatchKind, WatchDrainKind } from "../../core/watch-batch-kind.js"
+import { VfsOwnerLostError } from "../runtime-error.js"
 export { wasiErrnoFromError as mapErrno }
 
 /**

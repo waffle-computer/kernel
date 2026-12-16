@@ -41,7 +41,6 @@ import {
   VfsGuestClient,
   VfsKernelDispatcher,
   VfsOpcode,
-  VfsOwnerLostError,
   WORD_ATTACH_GENERATION,
   WORD_GUEST_FRAME_SEQ,
   WORD_NAMESPACE_EPOCH,
@@ -70,6 +69,7 @@ import {
   loadI64,
   storeI64,
 } from "../vfs/transport/lane-layout.js"
+import { VfsOwnerLostError } from "../vfs/runtime-error.js"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()

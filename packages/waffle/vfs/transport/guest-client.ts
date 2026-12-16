@@ -86,7 +86,6 @@ import {
   RenameFlagBit,
   StatFlagBit,
   VfsOpcode,
-  VfsOwnerLostError,
   WORD_ARG0_HI,
   WORD_ARG0_LO,
   WORD_ARG1_HI,
@@ -136,6 +135,7 @@ import { waitCancellableSync, waitUntilSync, waitForNonActiveSync } from "./gues
 import { SLOT_CLOSED, type SlotClosed } from "../../core/slot-closed.js"
 import { CallScope } from "./call-scope.js"
 import { GuestEventNotify } from "./guest-client-events.js"
+import { VfsOwnerLostError } from "../runtime-error.js"
 
 /** Longest async park before a reply wait rechecks its lane, should a wake be lost. */
 const REPLY_RECHECK_MS = 50

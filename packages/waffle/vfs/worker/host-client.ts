@@ -1,6 +1,12 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
-import { VfsError, vfsErrorFromWire, wireVfsError, type OwnerLossReason } from "../runtime-error.js"
+import {
+  VfsError,
+  vfsErrorFromWire,
+  wireVfsError,
+  type OwnerLossReason,
+  VfsOwnerLostError,
+} from "../runtime-error.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -24,7 +30,7 @@ import type {
   RootedFilesystem,
   RuntimeViewGrants,
 } from "../public/types.js"
-import { isContextKey, type CreatorLane, VfsOwnerLostError } from "../transport/lane-layout.js"
+import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
 import type {
   ContextKey,
   BytePath,

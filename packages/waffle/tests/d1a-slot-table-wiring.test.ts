@@ -39,12 +39,7 @@ import {
 } from "../vfs/runtime-bridge.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { createSlotTableCells } from "../vfs/transport/guest-client-encoding.js"
-import {
-  LaneSupervisor,
-  VfsGuestClient,
-  VfsKernelDispatcher,
-  VfsOwnerLostError,
-} from "../vfs/transport/index.js"
+import { LaneSupervisor, VfsGuestClient, VfsKernelDispatcher } from "../vfs/transport/index.js"
 import {
   EVENT_NOTIFY_BYTES,
   LaneState,
@@ -55,6 +50,7 @@ import {
 } from "../vfs/transport/lane-layout.js"
 import { ROOT_CALLER, type CallerContext } from "../vfs/types.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { VfsOwnerLostError } from "../vfs/runtime-error.js"
 
 /**
  * An unproven stop leaves the process's lane, slot table and its own two cells as debt, and the

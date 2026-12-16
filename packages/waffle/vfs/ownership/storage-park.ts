@@ -3,8 +3,7 @@ import { ReattachVerdict, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { raceAbort } from "../diskfs/opfs-probe.js"
 import { StorageGate } from "../diskfs/storage-gate.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
-import { OwnerLossReason, VfsError, type OwnerLoss } from "../runtime-error.js"
-import { VfsOwnerLostError } from "../transport/lane-layout.js"
+import { OwnerLossReason, VfsError, type OwnerLoss, VfsOwnerLostError } from "../runtime-error.js"
 import type { KernelWorkerMountConfig } from "../worker/protocol.js"
 
 /** The workspace lock a volume holds now: a park lets it go, a reattach takes it again. */

@@ -76,7 +76,6 @@ import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
 import {
   LANE_TOTAL_BYTES,
   LaneState,
-  VfsOwnerLostError,
   WORD_ATTACH_GENERATION,
   WORD_ERRNO,
   WORD_FRAME_LEN,
@@ -102,6 +101,7 @@ import { createNetHarness } from "./fixtures/n1-socket-harness.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { guestModule } from "./fixtures/publication-wasm.js"
 import { GateState, OpenGate } from "./fixtures/sibling-open-gate.js"
+import { VfsOwnerLostError } from "../vfs/runtime-error.js"
 
 const cleanups: (() => void | Promise<void>)[] = []
 const ignoreError = () => {}

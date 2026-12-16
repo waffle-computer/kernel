@@ -87,11 +87,10 @@ import {
   StorageBackend,
 } from "../vfs/types.js"
 import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownership/takeover.js"
-import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
-import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import { OwnerLossReason, type OwnerLoss, VfsOwnerLostError } from "../vfs/runtime-error.js"
 import type { PageLifecycle, StorageParkParticipant } from "../vfs/ownership/page-lifecycle.js"
 import {
   kernelInitSent,

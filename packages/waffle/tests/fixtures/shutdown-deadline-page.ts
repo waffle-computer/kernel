@@ -2,13 +2,13 @@ import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import { FilesystemStartupStopError } from "../../browser/shared-fs.js"
 import { createRuntime, type Runtime, type RuntimeOptions } from "../../index.js"
 import type { VfsIdentity } from "../../vfs/runtime-bridge.js"
-import { VfsOwnerLostError } from "../../vfs/transport/lane-layout.js"
 import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
 import { startApp } from "./app-launch.js"
 import { supervisedHost } from "../support/process-host.js"
 import { inProcessOwner } from "../owner-page-helpers.js"
 import { successorAfterRelease } from "./kept-page-startup.js"
 import { kernelWorkerClass } from "./runtime-kernel-worker.js"
+import { VfsOwnerLostError } from "../../vfs/runtime-error.js"
 
 /**
  * Runtimes whose kernel Worker never answers one disposal request. Without a shutdown deadline the

@@ -1,5 +1,4 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { VfsOwnerLostError } from "../transport/lane-layout.js"
 import { CorruptDiskError } from "./format.js"
 import {
   OPFS_VFS,
@@ -42,6 +41,9 @@ const ERRNO_BY_CODE = Object.freeze({
   [OpfsIoErrorCode.ENOENT]: Errno.ENOENT,
   [OpfsIoErrorCode.ENOSPC]: Errno.ENOSPC,
   [OpfsIoErrorCode.EIO]: Errno.EIO,
+  // The volume owner, `OpfsExtentDisk`, reports this as `OWNER_LOST` before it gets here. Any
+  // other caller sees the I/O failure it is.
+  [OpfsIoErrorCode.STORAGE_LOST]: Errno.EIO,
 } as const)
 
 /** The error an OPFS I/O Worker's failure reply stands for. */
@@ -53,7 +55,6 @@ export function opfsIoError(failure: OpfsIoFailure): Error {
     const options = failure.detail ? { detail: failure.detail } : {}
     return new VfsError("STORAGE_HANDOFF_TIMEOUT", OPFS_VFS, failure.message, options)
   }
-  if (failure.code === OpfsIoErrorCode.STORAGE_LOST) return new VfsOwnerLostError(failure.message)
   if (failure.code === OpfsIoErrorCode.CORRUPT_DISK) {
     return new CorruptDiskError("CORRUPT_DISK", failure.message)
   }

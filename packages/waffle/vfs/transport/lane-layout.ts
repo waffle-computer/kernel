@@ -767,14 +767,6 @@ export const ProbeStatus = objectFreeze({
 
 export const ERRNO_OWNER_LOST = -1
 
-export class VfsOwnerLostError extends Error {
-  readonly code = "OWNER_LOST" as const
-
-  constructor(message = "Filesystem owner was terminated or replaced") {
-    super(message)
-  }
-}
-
 export interface CreatorLane {
   readonly laneId: number
   readonly generation: number
