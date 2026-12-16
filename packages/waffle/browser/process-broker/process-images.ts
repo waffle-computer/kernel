@@ -177,7 +177,7 @@ export class ProcessImages {
       readonly commands: CommandScopes
       readonly signals: { registerPark(pid: number, park: Int32Array): () => void }
       readonly hostIdentity: RuntimeHostIdentity | null
-      readonly bootEpochNs?: bigint
+      readonly bootEpochNs: bigint
     },
     private readonly host: ImageHost,
   ) {

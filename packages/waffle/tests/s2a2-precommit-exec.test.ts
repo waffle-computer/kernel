@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { expect, test } from "bun:test"
 import {
   ForkPrecommitCache,
@@ -417,6 +418,7 @@ test("Gate 7 (P2 #6): abandoned precommit target is evicted end-to-end on FORK_C
   const disposedEvents: Array<{ key: number; pid: number }> = []
   const refusedEvents: Array<{ key: number; id: number }> = []
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     worker: owner.source,
     allocate: (length) =>
       reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),

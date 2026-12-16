@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { bootClock } from "../core/control/boot-clock.js"
 import { onlineCpuCount } from "../core/control/thread-limits.js"
 import { afterEach, expect, test } from "bun:test"
@@ -481,7 +482,12 @@ test("meminfo owned client delivers the live counter to its kernel", async () =>
   const worker = new Worker(new URL("../browser/fs-worker.ts", import.meta.url), { type: "module" })
   cleanup.push(() => worker.terminate())
   const reservedBytes = new BigUint64Array(new SharedArrayBuffer(BigUint64Array.BYTES_PER_ELEMENT))
-  const config: OwnedKernelInit = { mounts: memoryMounts, memoryBytes: smallBudget, reservedBytes }
+  const config: OwnedKernelInit = {
+    bootEpochNs: bootEpochNs(),
+    mounts: memoryMounts,
+    memoryBytes: smallBudget,
+    reservedBytes,
+  }
   const { client, ready } = VfsWorkerHostClient.createForOwner(config, worker)
   await ready
   cleanup.push(() => client.dispose())
@@ -602,7 +608,11 @@ test("meminfo rejects invalid budgets and counters outside a single fixed shared
   for (const memory of cases) {
     const host = new VfsKernelWorkerHost()
     cleanup.push(() => host.handleRequest({ id: 0, type: "dispose" }))
-    const config: OwnedKernelInit = { mounts: [{ at: "/", type: "tmpfs" }], ...memory }
+    const config: OwnedKernelInit = {
+      bootEpochNs: bootEpochNs(),
+      mounts: [{ at: "/", type: "tmpfs" }],
+      ...memory,
+    }
     const { response } = await host.handleRequest({ id: 1, type: "init", config })
     expect(response).toMatchObject({ ok: false, errno: Errno.EINVAL })
   }

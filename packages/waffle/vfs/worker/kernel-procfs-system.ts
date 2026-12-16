@@ -12,7 +12,10 @@ import { PID_MAX } from "../../proc/identity.js"
  */
 const WASM32_ADDRESS_SPACE_BYTES = WASM32_MAX_PAGES * PAGE_BYTES
 
-export function validateKernelMemory({ memoryBytes, reservedBytes }: OwnedKernelInit): void {
+export function validateKernelMemory({
+  memoryBytes,
+  reservedBytes,
+}: Pick<OwnedKernelInit, "memoryBytes" | "reservedBytes">): void {
   if (memoryBytes !== undefined && (!Number.isSafeInteger(memoryBytes) || memoryBytes <= 0))
     throw new VfsErrnoError(Errno.EINVAL, "The memory budget must be a positive byte count")
   if (reservedBytes === undefined) return

@@ -71,7 +71,8 @@ export interface ThreadLaunchHost {
   readonly pipes: WorkerPipeBroker
   readonly terminalOutputs: TerminalOutputs
   readonly hostIdentity: RuntimeHostIdentity | null
-  readonly bootEpochNs?: bigint
+  /** The boot epoch every thread Worker installs before guest code runs. */
+  readonly bootEpochNs: bigint
   readonly images: ImageHost
   registerPark(pid: number, park: Int32Array): () => void
   /** The live main image of process `pid` the owner registered as `key`. */

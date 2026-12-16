@@ -264,7 +264,7 @@ export class ProcessOwnerService {
         )
         return
       case OwnerControlType.DOORBELL:
-        if (message.bootEpochNs !== undefined) installBootEpoch(message.bootEpochNs)
+        installBootEpoch(message.bootEpochNs)
         this.doorbell ??= new OwnerDoorbell(
           message.doorbell,
           (key, request) => this.serve(key, request),

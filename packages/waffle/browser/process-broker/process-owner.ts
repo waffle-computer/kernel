@@ -107,7 +107,7 @@ export interface OwnerSignalNotice {
 export interface ProcessOwnerHostOptions {
   readonly worker?: WorkerSource
   /** The runtime's boot epoch, sent with the doorbell: owner timers count from it. */
-  readonly bootEpochNs?: bigint
+  readonly bootEpochNs: bigint
   /** Proves the Worker's exit through these locks; by default the page's, except on Bun. */
   readonly lifetimeLocks?: LockManager
   /** The owner's authority lane on the filesystem kernel; absent when the runtime has none. */

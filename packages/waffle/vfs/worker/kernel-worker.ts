@@ -104,7 +104,7 @@ import {
   type KernelWorkerMountConfig,
   type KernelWorkerRequest,
   type KernelWorkerResponse,
-  type OwnedKernelInit,
+  type OwnedKernelControls,
   type RemoteValue,
 } from "./protocol.js"
 import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-ops.js"
@@ -1102,7 +1102,7 @@ export class VfsKernelWorkerHost {
     }
   }
 
-  private async init(config: OwnedKernelInit): Promise<void> {
+  private async init(config: KernelWorkerInitConfig & OwnedKernelControls): Promise<void> {
     if (this.initialized)
       throw new VfsErrnoError(Errno.EBUSY, "VFS Kernel Worker already initialized")
     if (config.mounts.length === 0) {

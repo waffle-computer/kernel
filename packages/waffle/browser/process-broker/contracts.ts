@@ -254,7 +254,7 @@ export interface BrowserProcessBrokerOptions {
   hostIdentity?: RuntimeHostIdentity | null
   /**
    * The runtime's boot epoch (`SharedFilesystem.bootEpochNs`): every guest Worker and the process
-   * owner count their clocks from it. Absent, they count from their own origins.
+   * owner count their clocks from it. A broker with no runtime uses this realm's.
    */
   readonly bootEpochNs?: bigint
   filesystem: ProcessFilesystem

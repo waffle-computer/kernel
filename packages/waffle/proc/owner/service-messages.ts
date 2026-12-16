@@ -65,8 +65,8 @@ export type ServiceControlMessage =
   | {
       readonly type: typeof OwnerControlType.DOORBELL
       readonly doorbell: SharedArrayBuffer
-      /** The runtime's boot epoch: absent only for an owner with no runtime. */
-      readonly bootEpochNs?: bigint
+      /** The boot epoch the owner's timers count from. */
+      readonly bootEpochNs: bigint
     }
   | {
       readonly type: typeof OwnerControlType.KERNEL

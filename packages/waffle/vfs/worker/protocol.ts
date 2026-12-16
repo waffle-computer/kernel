@@ -124,8 +124,8 @@ export interface KernelWorkerInitConfig {
   readonly ownerRuntimeId?: number
   /**
    * The runtime's boot epoch (`core/control/boot-clock.ts`), in nanoseconds since the Unix
-   * epoch: `/proc`, timerfd and the devfs and TTY-table boot stamps count from it. Absent only
-   * for a kernel with no runtime, which counts from its own realm's origin.
+   * epoch: `/proc`, timerfd and the devfs and TTY-table boot stamps count from it. A kernel
+   * opened without a runtime counts from its own realm's origin.
    */
   readonly bootEpochNs?: bigint
   readonly onBusy?: WorkspaceBusy
@@ -148,10 +148,15 @@ export interface KernelWorkerInitConfig {
   readonly releaseTimeoutMs?: number
 }
 
-/** Private to a filesystem that owns its kernel. Never sent on a guest lane. */
-export interface OwnedKernelInit extends KernelWorkerInitConfig {
+/** Controls only a filesystem that owns its kernel sends. Never sent on a guest lane. */
+export interface OwnedKernelControls {
   readonly reservedBytes?: BigUint64Array<SharedArrayBuffer>
   readonly eventNotify?: SharedArrayBuffer
+}
+
+/** Private to a filesystem that owns its kernel, which always runs for a runtime. */
+export interface OwnedKernelInit extends KernelWorkerInitConfig, OwnedKernelControls {
+  readonly bootEpochNs: bigint
 }
 
 /** A kernel object the page reaches only through its table handle (Spec §12 proxies). */
@@ -546,7 +551,8 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.INIT
-      readonly config: KernelWorkerInitConfig
+      /** A public kernel's config, or the owning filesystem's with its private controls. */
+      readonly config: KernelWorkerInitConfig & OwnedKernelControls
     }
   | {
       readonly id: number
