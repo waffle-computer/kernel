@@ -5,6 +5,12 @@ import type { Runtime } from "../../runtime.js"
 export const BOOT_CLOCK_PROBE = "/bin/boot-clock-probe"
 export const BOOT_CLOCK_PARENT = "/bin/boot-clock-parent"
 export const BOOT_CLOCK_CHILD = "/bin/boot-clock-child"
+export const BOOT_CLOCK_TIMERS = "/bin/boot-clock-timers"
+export const BOOT_CLOCK_THREADS = "/bin/boot-clock-threads"
+
+const NS_PER_MS = 1_000_000n
+/** How far ahead of its own reading the timers guest arms each absolute deadline. */
+export const TIMER_OFFSET_NS = 300n * NS_PER_MS
 
 /** `BOOT_CLOCK_PROBE` output: two readings, then `/proc/uptime` and `/proc/self/stat` text. */
 export const ProbeLayout = {
@@ -30,7 +36,34 @@ export const RelayLayout = {
   BYTES: 48,
 } as const
 
-const NS_PER_MS = 1_000_000n
+/**
+ * `BOOT_CLOCK_TIMERS` output. For each timer: its absolute deadline, the remaining time its owner
+ * reported between two guest readings, and the guest's reading once the timer had expired.
+ */
+export const TimerLayout = {
+  POSIX_DEADLINE: 0,
+  POSIX_BEFORE: 8,
+  POSIX_REMAINING: 16,
+  POSIX_AFTER: 24,
+  POSIX_EXPIRED: 32,
+  TIMERFD_DEADLINE: 40,
+  TIMERFD_BEFORE: 48,
+  TIMERFD_REMAINING: 56,
+  TIMERFD_AFTER: 64,
+  TIMERFD_EXPIRED: 72,
+  TIMERFD_EXPIRATIONS: 80,
+  BYTES: 88,
+} as const
+
+/** `BOOT_CLOCK_THREADS` output: readings handed between the main thread and a pthread. */
+export const ThreadLayout = {
+  MAIN_BEFORE_SPAWN: 0,
+  THREAD_FIRST: 8,
+  MAIN_AFTER_THREAD: 16,
+  THREAD_AFTER_MAIN: 24,
+  BYTES: 32,
+} as const
+
 const NS_PER_CLOCK_TICK = 10_000_000n
 /** `/proc/uptime` prints centiseconds. */
 const NS_PER_CENTISECOND = 10_000_000n
@@ -41,11 +74,19 @@ const STARTTIME_AFTER_COMMAND = 19
 const RUN_DEADLINE_MS = 60_000
 /** How long after boot the probe guest launches. */
 const LATE_MS = 1500n
+/**
+ * Readings taken in different Workers can disagree by the engine's timer coarsening, tens of
+ * microseconds in a cross-origin isolated browser. A Worker counting from the wrong zero is off by
+ * its own start delay, milliseconds or more.
+ */
+const CROSS_WORKER_SLACK_NS = 200_000n
 
 /** Readings as decimal strings, so the report crosses `page.evaluate`. */
 export interface BootClockReport {
   readonly probe: Record<string, string>
   readonly relay: Record<string, string>
+  readonly timers: Record<string, string>
+  readonly threads: Record<string, string>
   readonly violations: string[]
 }
 
@@ -90,8 +131,66 @@ function decodeRelay(stdout: Uint8Array) {
   }
 }
 
-function asStrings(values: Record<string, bigint>): Record<string, string> {
-  return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]))
+interface TimerReading {
+  readonly deadline: bigint
+  readonly before: bigint
+  readonly remaining: bigint
+  readonly after: bigint
+  readonly expired: bigint
+}
+
+function decodeTimers(stdout: Uint8Array) {
+  const view = words(stdout)
+  const at = (offset: number) => view.getBigUint64(offset, true)
+  const posix: TimerReading = {
+    deadline: at(TimerLayout.POSIX_DEADLINE),
+    before: at(TimerLayout.POSIX_BEFORE),
+    remaining: at(TimerLayout.POSIX_REMAINING),
+    after: at(TimerLayout.POSIX_AFTER),
+    expired: at(TimerLayout.POSIX_EXPIRED),
+  }
+  const timerfd: TimerReading = {
+    deadline: at(TimerLayout.TIMERFD_DEADLINE),
+    before: at(TimerLayout.TIMERFD_BEFORE),
+    remaining: at(TimerLayout.TIMERFD_REMAINING),
+    after: at(TimerLayout.TIMERFD_AFTER),
+    expired: at(TimerLayout.TIMERFD_EXPIRED),
+  }
+  return { posix, timerfd, expirations: at(TimerLayout.TIMERFD_EXPIRATIONS) }
+}
+
+function decodeThreads(stdout: Uint8Array) {
+  const view = words(stdout)
+  const at = (offset: number) => view.getBigUint64(offset, true)
+  return {
+    mainBeforeSpawn: at(ThreadLayout.MAIN_BEFORE_SPAWN),
+    threadFirst: at(ThreadLayout.THREAD_FIRST),
+    mainAfterThread: at(ThreadLayout.MAIN_AFTER_THREAD),
+    threadAfterMain: at(ThreadLayout.THREAD_AFTER_MAIN),
+  }
+}
+
+function asStrings(values: Record<string, bigint>, prefix = ""): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [prefix + key, String(value)]),
+  )
+}
+
+/** A reading another Worker took between two guest readings, within the cross-Worker slack. */
+function between(reading: bigint, before: bigint, after: bigint): boolean {
+  return reading + CROSS_WORKER_SLACK_NS >= before && reading <= after + CROSS_WORKER_SLACK_NS
+}
+
+/** A guest's stdout once it exited 0; otherwise the exit is a violation. */
+async function guestOutput(
+  runtime: Runtime,
+  path: string,
+  violations: string[],
+): Promise<Uint8Array | undefined> {
+  const result = await runtime.run(path, [], { deadlineMs: RUN_DEADLINE_MS })
+  const code = exitCode(result)
+  check(violations, code === 0, `${path} exited ${code}`)
+  return code === 0 ? result.stdout.bytes : undefined
 }
 
 async function probeLate(
@@ -101,11 +200,9 @@ async function probeLate(
 ): Promise<Record<string, string>> {
   const remaining = bootedAt + Number(LATE_MS) - performance.now()
   if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
-  const result = await runtime.run(BOOT_CLOCK_PROBE, [], { deadlineMs: RUN_DEADLINE_MS })
-  const code = exitCode(result)
-  check(violations, code === 0, `probe exited ${code}`)
-  if (code !== 0) return {}
-  const probe = decodeProbe(result.stdout.bytes)
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_PROBE, violations)
+  if (!stdout) return {}
+  const probe = decodeProbe(stdout)
   check(
     violations,
     probe.first >= LATE_MS * NS_PER_MS,
@@ -123,11 +220,9 @@ async function probeLate(
 }
 
 async function relay(runtime: Runtime, violations: string[]): Promise<Record<string, string>> {
-  const result = await runtime.run(BOOT_CLOCK_PARENT, [], { deadlineMs: RUN_DEADLINE_MS })
-  const code = exitCode(result)
-  check(violations, code === 0, `relay parent exited ${code}`)
-  if (code !== 0) return {}
-  const relayed = decodeRelay(result.stdout.bytes)
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_PARENT, violations)
+  if (!stdout) return {}
+  const relayed = decodeRelay(stdout)
   check(
     violations,
     relayed.parentAfterChild >= relayed.childFirst,
@@ -153,9 +248,71 @@ async function relay(runtime: Runtime, violations: string[]): Promise<Record<str
 }
 
 /**
- * Run the late probe and the two-process relay in a runtime that has the boot-clock guests
- * installed. `bootedAt` is `performance.now()` read after `createRuntime()` returned. Each
- * violation names an outcome that did not hold; an empty list is a pass.
+ * An absolute timer armed by a late guest: its owner Worker reports at most the armed offset
+ * left, from a reading between the guest's own, and it does not expire before its deadline.
+ */
+function checkTimer(violations: string[], timer: string, owner: string, reading: TimerReading) {
+  check(
+    violations,
+    reading.remaining > 0n && reading.remaining <= TIMER_OFFSET_NS + CROSS_WORKER_SLACK_NS,
+    `a late guest's absolute ${timer} has at most its armed offset left`,
+  )
+  check(
+    violations,
+    between(reading.deadline - reading.remaining, reading.before, reading.after),
+    `${owner} reads the same clock as the guest`,
+  )
+  check(
+    violations,
+    reading.expired + CROSS_WORKER_SLACK_NS >= reading.deadline,
+    `an absolute ${timer} does not expire before its deadline`,
+  )
+}
+
+async function timers(runtime: Runtime, violations: string[]): Promise<Record<string, string>> {
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_TIMERS, violations)
+  if (!stdout) return {}
+  const { posix, timerfd, expirations } = decodeTimers(stdout)
+  checkTimer(violations, "POSIX timer", "the process owner", posix)
+  checkTimer(violations, "timerfd", "the filesystem kernel", timerfd)
+  check(violations, expirations >= 1n, "the timerfd read returns its expiration")
+  return Object.assign(asStrings({ ...posix }, "posix."), asStrings({ ...timerfd }, "timerfd."), {
+    expirations: String(expirations),
+  })
+}
+
+async function threads(runtime: Runtime, violations: string[]): Promise<Record<string, string>> {
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_THREADS, violations)
+  if (!stdout) return {}
+  const read = decodeThreads(stdout)
+  check(
+    violations,
+    read.threadFirst >= LATE_MS * NS_PER_MS,
+    "a pthread started late reads at least the process's launch delay",
+  )
+  check(
+    violations,
+    read.threadFirst + CROSS_WORKER_SLACK_NS >= read.mainBeforeSpawn,
+    "a pthread reads at least what its creator read before starting it",
+  )
+  check(
+    violations,
+    read.mainAfterThread + CROSS_WORKER_SLACK_NS >= read.threadFirst,
+    "a reading after the pthread's futex wake is not below the pthread's",
+  )
+  check(
+    violations,
+    read.threadAfterMain + CROSS_WORKER_SLACK_NS >= read.mainAfterThread,
+    "the pthread's reading after main's futex wake is not below main's",
+  )
+  return asStrings(read)
+}
+
+/**
+ * Run the late probe, the two-process relay, the absolute timers and the pthread handoff in a
+ * runtime that has the boot-clock guests installed. `bootedAt` is `performance.now()` read after
+ * `createRuntime()` returned. Each violation names an outcome that did not hold; an empty list is
+ * a pass.
  */
 export async function runBootClockCases(
   runtime: Runtime,
@@ -164,5 +321,7 @@ export async function runBootClockCases(
   const violations: string[] = []
   const probe = await probeLate(runtime, bootedAt, violations)
   const relayed = await relay(runtime, violations)
-  return { probe, relay: relayed, violations }
+  const timed = await timers(runtime, violations)
+  const threaded = await threads(runtime, violations)
+  return { probe, relay: relayed, timers: timed, threads: threaded, violations }
 }

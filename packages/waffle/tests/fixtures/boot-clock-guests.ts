@@ -3,8 +3,13 @@ import {
   BOOT_CLOCK_CHILD,
   BOOT_CLOCK_PARENT,
   BOOT_CLOCK_PROBE,
+  BOOT_CLOCK_THREADS,
+  BOOT_CLOCK_TIMERS,
   ProbeLayout,
   RelayLayout,
+  ThreadLayout,
+  TIMER_OFFSET_NS,
+  TimerLayout,
 } from "./boot-clock-e2e.js"
 
 const NS_PER_MS = 1_000_000n
@@ -12,6 +17,12 @@ const NS_PER_MS = 1_000_000n
 const PARENT_LEAD_NS = 300n * NS_PER_MS
 /** The child's deadline: this far past its first reading. */
 const CHILD_DEADLINE_NS = 100n * NS_PER_MS
+/** How long the threaded guest's main thread runs before it starts its pthread. */
+const THREAD_LEAD_NS = 300n * NS_PER_MS
+const CLOCK_MONOTONIC = 1
+const SIGEV_NONE = 1
+const TIMER_ABSTIME = 1
+const NS_PER_SECOND = 1_000_000_000n
 
 const PROBE_OUT = 4096
 const RELAY_OUT = 128
@@ -161,17 +172,134 @@ function parentWat(): string {
     (call $writeAll (i32.const 1) (i32.const ${RELAY_OUT}) (i32.const ${RelayLayout.BYTES}))))`
 }
 
-/** The three guests by install path, compiled once. */
+// Timer scratch: the POSIX timer id at 400, the new itimerspec at 512 and the current at 576.
+const TIMER_ID = 400
+const NEW_SPEC = 512
+const CURRENT_SPEC = 576
+const TIMERS_OUT = 1024
+/** A `waffle_raw_itimerspec`: interval seconds and nanoseconds, then value seconds and nanoseconds. */
+const SPEC_VALUE_SEC = 16
+const SPEC_VALUE_NSEC = 24
+
+/** Reads a timer's remaining time between two guest readings: `[before, remaining, after]`. */
+function remainingBetween(
+  query: string,
+  before: number,
+  remaining: number,
+  after: number,
+  code: number,
+) {
+  return `(call $now (i32.const ${TIMERS_OUT + before}))
+    (if ${query} (then (call $exit (i32.const ${code}))))
+    (call $now (i32.const ${TIMERS_OUT + after}))
+    (i64.store (i32.const ${TIMERS_OUT + remaining}) (call $remaining))`
+}
+
+/** Sets `deadline` to this guest's reading plus the offset, as the new spec's absolute value. */
+function deadlineAhead(deadline: number): string {
+  return `(call $now (i32.const ${TIMERS_OUT + deadline}))
+    (i64.store (i32.const ${TIMERS_OUT + deadline})
+      (i64.add (i64.load (i32.const ${TIMERS_OUT + deadline})) (i64.const ${TIMER_OFFSET_NS})))
+    (call $spec (i64.load (i32.const ${TIMERS_OUT + deadline})))`
+}
+
+// A late guest arms a CLOCK_MONOTONIC POSIX timer (served by ProcessOwner) and a timerfd (served
+// by the filesystem kernel) at absolute deadlines, asks each owner how long is left, then waits
+// for each to expire.
+const TIMERS_WAT = `(module ${IMPORTS}
+  (import "runtime_proc" "timer_create" (func $timer_create (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "timer_settime" (func $timer_settime (param i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "timer_gettime" (func $timer_gettime (param i32 i32) (result i32)))
+  (import "runtime_proc" "timerfd_create" (func $timerfd_create (param i32 i32) (result i32)))
+  (import "runtime_proc" "timerfd_settime" (func $timerfd_settime (param i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "timerfd_gettime" (func $timerfd_gettime (param i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  ${HELPERS}
+  (func $spec (param $value i64)
+    (i64.store (i32.const ${NEW_SPEC}) (i64.const 0))
+    (i64.store (i32.const ${NEW_SPEC + 8}) (i64.const 0))
+    (i64.store (i32.const ${NEW_SPEC + SPEC_VALUE_SEC}) (i64.div_u (local.get $value) (i64.const ${NS_PER_SECOND})))
+    (i64.store (i32.const ${NEW_SPEC + SPEC_VALUE_NSEC}) (i64.rem_u (local.get $value) (i64.const ${NS_PER_SECOND}))))
+  (func $remaining (result i64)
+    (i64.add
+      (i64.mul (i64.load (i32.const ${CURRENT_SPEC + SPEC_VALUE_SEC})) (i64.const ${NS_PER_SECOND}))
+      (i64.extend_i32_u (i32.load (i32.const ${CURRENT_SPEC + SPEC_VALUE_NSEC})))))
+  (func (export "_start")
+    (local $id i32)
+    (local $fd i32)
+    (if (call $timer_create (i32.const ${CLOCK_MONOTONIC}) (i32.const ${SIGEV_NONE}) (i32.const 0)
+          (i32.const 0) (i32.const 0) (i32.const ${TIMER_ID}))
+      (then (call $exit (i32.const 70))))
+    (local.set $id (i32.load (i32.const ${TIMER_ID})))
+    ${deadlineAhead(TimerLayout.POSIX_DEADLINE)}
+    (if (call $timer_settime (local.get $id) (i32.const ${TIMER_ABSTIME}) (i32.const ${NEW_SPEC}) (i32.const 0))
+      (then (call $exit (i32.const 71))))
+    ${remainingBetween(`(call $timer_gettime (local.get $id) (i32.const ${CURRENT_SPEC}))`, TimerLayout.POSIX_BEFORE, TimerLayout.POSIX_REMAINING, TimerLayout.POSIX_AFTER, 72)}
+    (local.set $fd (call $timerfd_create (i32.const ${CLOCK_MONOTONIC}) (i32.const 0)))
+    (if (i32.lt_s (local.get $fd) (i32.const 0)) (then (call $exit (i32.const 73))))
+    ${deadlineAhead(TimerLayout.TIMERFD_DEADLINE)}
+    (if (call $timerfd_settime (local.get $fd) (i32.const ${TIMER_ABSTIME}) (i32.const ${NEW_SPEC}) (i32.const 0))
+      (then (call $exit (i32.const 74))))
+    ${remainingBetween(`(call $timerfd_gettime (local.get $fd) (i32.const ${CURRENT_SPEC}))`, TimerLayout.TIMERFD_BEFORE, TimerLayout.TIMERFD_REMAINING, TimerLayout.TIMERFD_AFTER, 75)}
+    ;; A SIGEV_NONE timer has expired once ProcessOwner reports nothing left.
+    (loop $untilExpired
+      (if (call $timer_gettime (local.get $id) (i32.const ${CURRENT_SPEC})) (then (call $exit (i32.const 76))))
+      (call $now (i32.const ${TIMERS_OUT + TimerLayout.POSIX_EXPIRED}))
+      (if (i64.ne (call $remaining) (i64.const 0))
+        (then (call $sleep (call $remaining) (i32.const 0)) (br $untilExpired))))
+    (call $readAll (local.get $fd) (i32.const ${TIMERS_OUT + TimerLayout.TIMERFD_EXPIRATIONS}) (i32.const 8))
+    (call $now (i32.const ${TIMERS_OUT + TimerLayout.TIMERFD_EXPIRED}))
+    (call $writeAll (i32.const 1) (i32.const ${TIMERS_OUT}) (i32.const ${TimerLayout.BYTES}))))`
+
+// Handshake words for the threaded guest, clear of the helpers' scratch and the output.
+const THREAD_READY = 640
+const MAIN_READY = 644
+const THREAD_DONE = 648
+const THREADS_OUT = 1024
+
+// The main thread runs a while, reads the clock and starts a pthread. Each thread then records a
+// reading, wakes the other through a futex word, and the other reads the clock after it wakes.
+const THREADS_WAT = `(module ${IMPORTS}
+  (import "wasi" "thread-spawn" (func $thread_spawn (param i32) (result i32)))
+  (import "env" "memory" (memory 1 1 shared))
+  ${HELPERS}
+  (func $set (param $word i32)
+    (i32.atomic.store (local.get $word) (i32.const 1))
+    (drop (memory.atomic.notify (local.get $word) (i32.const 1))))
+  (func $await (param $word i32)
+    (block $done (loop $again
+      (br_if $done (i32.atomic.load (local.get $word)))
+      (drop (memory.atomic.wait32 (local.get $word) (i32.const 0) (i64.const -1)))
+      (br $again))))
+  (func (export "_start")
+    (call $sleep (i64.const ${THREAD_LEAD_NS}) (i32.const 0))
+    (call $now (i32.const ${THREADS_OUT + ThreadLayout.MAIN_BEFORE_SPAWN}))
+    (if (i32.le_s (call $thread_spawn (i32.const 0)) (i32.const 0)) (then (call $exit (i32.const 84))))
+    (call $await (i32.const ${THREAD_READY}))
+    (call $now (i32.const ${THREADS_OUT + ThreadLayout.MAIN_AFTER_THREAD}))
+    (call $set (i32.const ${MAIN_READY}))
+    (call $await (i32.const ${THREAD_DONE}))
+    (call $writeAll (i32.const 1) (i32.const ${THREADS_OUT}) (i32.const ${ThreadLayout.BYTES})))
+  (func (export "wasi_thread_start") (param $tid i32) (param $arg i32)
+    (call $now (i32.const ${THREADS_OUT + ThreadLayout.THREAD_FIRST}))
+    (call $set (i32.const ${THREAD_READY}))
+    (call $await (i32.const ${MAIN_READY}))
+    (call $now (i32.const ${THREADS_OUT + ThreadLayout.THREAD_AFTER_MAIN}))
+    (call $set (i32.const ${THREAD_DONE}))))`
+
+/** The guests by install path, compiled once. */
 export async function compileBootClockGuests(): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
   const compiler = await wabt()
   const sources: [string, string][] = [
     [BOOT_CLOCK_PROBE, PROBE_WAT],
     [BOOT_CLOCK_PARENT, parentWat()],
     [BOOT_CLOCK_CHILD, CHILD_WAT],
+    [BOOT_CLOCK_TIMERS, TIMERS_WAT],
+    [BOOT_CLOCK_THREADS, THREADS_WAT],
   ]
   return new Map(
     sources.map(([path, wat]) => {
-      const module = compiler.parseWat(path, wat)
+      const module = compiler.parseWat(path, wat, { threads: true, bulk_memory: true })
       try {
         return [path, new Uint8Array(module.toBinary({}).buffer)]
       } finally {
