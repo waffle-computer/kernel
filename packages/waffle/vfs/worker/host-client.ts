@@ -1372,6 +1372,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
     })
     const surfaces = Array.from(grants.surfaces ?? [], (surface) => ({ id: surface.id }))
     const extras = answer.promise.then((granted) => ({ surfaces, ...granted }))
+    // A refusal can come before the registry has loaded to hear it; the registry still does.
+    extras.catch(() => {})
     void this.viewRegistry().then((views) => views.servePort(view.port1, grants, extras))
     return view.port2
   }
