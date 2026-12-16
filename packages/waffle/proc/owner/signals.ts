@@ -72,6 +72,7 @@ import {
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
+import { hasThreadSignal } from "./thread-signals/pending.ts"
 import {
   addLogicalMember,
   removeLogicalMember,
@@ -226,20 +227,21 @@ export function imageSignalClaim(
  * and on catchable signals only when the caller claims them and has not deferred them.
  */
 export function forkCallerInterrupted(
-  caller: Pick<OwnerImage, "key" | "holder" | "root">,
+  caller: Pick<OwnerImage, "key" | "holder" | "root" | "threadSignals">,
   row: DirectoryProcess,
   signalsDeferred = false,
 ): boolean {
   if (isLogicalProcessStopped(caller.root, row.pid)) return true
   if (signalsDeferred) return processKillPending(row.signals)
+  if (hasThreadSignal(caller.threadSignals)) return true
   return claimedSignalPending(imageSignalClaim(caller, row), row.signals)
 }
 
 function forkCallerMask(
-  caller: Pick<OwnerImage, "key" | "holder" | "signalMask">,
+  caller: Pick<OwnerImage, "key" | "holder" | "threadSignals">,
   row: DirectoryProcess,
 ): bigint {
-  if (caller.signalMask !== undefined) return caller.signalMask
+  if (caller.threadSignals) return caller.threadSignals.mask
   if (caller.key !== caller.holder || row.processKind === "thread") return CATCHABLE_SIGNALS_MASK
   return signalMask(row.signals.signalState)
 }
@@ -249,7 +251,7 @@ function forkCallerMask(
  * at a fenced fork cut (preserving a shared secondary's own mask when it differs from main's).
  */
 export function captureForkSignalSnapshot(
-  caller: Pick<OwnerImage, "key" | "holder" | "handle" | "signalMask">,
+  caller: Pick<OwnerImage, "key" | "holder" | "handle" | "threadSignals">,
 ): ForkSignalSnapshot {
   const row = directoryState(caller.handle)
   return snapshotForkSignals(
@@ -525,6 +527,42 @@ function settleOwnerDelivery(
   return { pids, fatalPids, signal }
 }
 
+/**
+ * Process delivery to the caller's own row with `tgkill`'s siginfo (`SI_TKILL`, the caller's
+ * process and user): `thread_kill` to the main image, and `SIGKILL` or `SIGSTOP` to any thread of
+ * the process.
+ */
+export function deliverToCallerRow(
+  image: OwnerImage,
+  row: DirectoryProcess,
+  signal: number,
+  preSwept: readonly number[],
+): GuestSignalOutcome {
+  const sent = {
+    code: SiCode.SI_TKILL,
+    pid: row.processIdentity.pid,
+    uid: image.caller.uid,
+    value: 0,
+  }
+  return deliverWithSiginfo(image.root, row, signal, sent, preSwept)
+}
+
+/**
+ * Deliver `signal` to one process with the siginfo `sent` names, kept beside the pending signal
+ * where `queueSignalValue` keeps it; every other delivery takes `kill`'s path and reads `SI_USER`.
+ */
+function deliverWithSiginfo(
+  root: OwnerRoot,
+  target: DirectoryProcess,
+  signal: number,
+  sent: ClaimedQueuedValue,
+  preSwept: readonly number[],
+): GuestSignalOutcome {
+  if (!queueSignalValue(root, target, signal, sent))
+    return deliverOwnerTargets(root, [target], signal, false, preSwept, sent.pid)
+  return settleOwnerDelivery(root, [target], signal, false, preSwept, [target.pid], new Set())
+}
+
 function deliverLogicalTarget(
   root: OwnerRoot,
   target: LogicalGroupTarget,
@@ -749,14 +787,12 @@ export function serveGuestSigqueue(
     uid: image.caller.uid,
     value,
   }
-  if (!queueSignalValue(image.root, target, sig, queued))
-    return deliverOwnerTargets(image.root, [target], sig, false, preSwept, sender)
-  return settleOwnerDelivery(image.root, [target], sig, false, preSwept, [target.pid], new Set())
+  return deliverWithSiginfo(image.root, target, sig, queued, preSwept)
 }
 
 /**
- * Keep a `sigqueue` value with its pending signal where the target keeps it pending: blocked or
- * handled. False leaves the delivery to `kill`'s path: uncatchable, job-control and default-action
+ * Keep a sender's siginfo (`sigqueue`'s value, `tgkill`'s sender) with its pending signal where
+ * the target keeps it pending: blocked or handled. False leaves the delivery to `kill`'s path: uncatchable, job-control and default-action
  * signals, ignored ones, threads, exited targets, and roots without a queue owner. A signal that
  * is already pending keeps its first delivery.
  */
@@ -1074,7 +1110,7 @@ function recordForStandardSignal(signal: number, sigchldInfoWord: bigint): Signa
 }
 
 function recordForQueuedSignal(signal: number, queued: ClaimedQueuedSignal): SignalfdRecord {
-  if (queued.code === SiCode.SI_QUEUE) {
+  if (queued.code !== SiCode.SI_TIMER) {
     return {
       signo: signal,
       code: queued.code,

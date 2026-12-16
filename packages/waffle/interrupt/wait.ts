@@ -38,7 +38,10 @@ interface CapturedWaitRegistration extends WaitRegistration {
 }
 /** How the image around a supervised wait takes part in stops. */
 export interface WaitLifecycle {
-  /** Bound only for the main image of a threaded process. */
+  /**
+   * Bound for every image of a threaded process that takes signals: the main image, for the
+   * process's, and each shared secondary, for those sent to it. Own-memory members bind none.
+   */
   readonly signals?:
     | {
         readonly park: Int32Array

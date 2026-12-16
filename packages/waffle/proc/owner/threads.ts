@@ -21,6 +21,7 @@ import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
 import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
+import { createThreadSignals, type ThreadSignals } from "./thread-signals/pending.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -51,6 +52,15 @@ export interface ThreadImage {
   park?: Int32Array
   /** The image's own job-stop acknowledgement word in its park lane (quorum data). */
   ack?: Int32Array
+  /** A shared secondary's own mask and pending set; absent on main images and members' threads. */
+  readonly signals?: ThreadSignals
+}
+
+/** A shared secondary of a process row: the only image with its own mask and pending set. */
+export type SignalThread = ThreadImage & { readonly signals: ThreadSignals }
+
+export function isSignalThread(image: ThreadImage): image is SignalThread {
+  return image.signals !== undefined
 }
 
 /**
@@ -353,8 +363,13 @@ export class OwnerThreads {
   /**
    * Bind the page's image to a reservation. The image starts `PENDING` and its permit is decided
    * by `grantPermit`. Refuses with `EAGAIN` once the reservation's epoch closed or it was dropped.
+   * A thread of a process row starts with `signalMask` and an empty pending set.
    */
-  bindThread(reservation: ThreadReservation, admission: ThreadAdmission): ThreadImage {
+  bindThread(
+    reservation: ThreadReservation,
+    admission: ThreadAdmission,
+    signalMask?: bigint,
+  ): ThreadImage {
     const set = this.#processes.get(reservation.pid)
     if (!set?.reserved.delete(reservation))
       throw new ProcessError(ProcessErrno.AGAIN, "thread reservation was dropped")
@@ -362,9 +377,11 @@ export class OwnerThreads {
     if (!row || !epochOpen(row, reservation.epoch))
       throw new ProcessError(ProcessErrno.AGAIN, "process no longer admits threads")
     const task = laneWord(admission.parkLane, ParkLaneWord.SECONDARY_TASK)
-    if (!task) throw new ProcessError(ProcessErrno.INVAL, "missing thread park lane")
+    const hint = laneWord(admission.parkLane, ParkLaneWord.THREAD_SIGNAL)
+    if (!task || !hint) throw new ProcessError(ProcessErrno.INVAL, "missing thread park lane")
     const id = this.gate.allocateTaskId()
-    const image = this.#add(set, reservation.tid, reservation.epoch, admission)
+    const signals = createThreadSignals(signalMask, hint)
+    const image = this.#add(set, reservation.tid, reservation.epoch, admission, signals)
     try {
       // Keep this tag even after unpublication. A retiring lane never becomes a main image.
       atomicsStore(task, 0, id)
@@ -389,15 +406,42 @@ export class OwnerThreads {
    * secondary with the task ID it still publishes. Reads only; throws `SRCH`.
    */
   publicTaskId(caller: ThreadCaller, selector: number): number {
+    return this.#boundLocal(caller, selector).id
+  }
+
+  /**
+   * The image of local thread `selector` in `caller`'s current thread set, checked as
+   * `publicTaskId` checks it: what `thread_kill` reaches. Throws `SRCH`.
+   */
+  signalTarget(caller: ThreadCaller, selector: number): ThreadImage {
+    return this.#boundLocal(caller, selector).image
+  }
+
+  /** Row `pid`'s current-epoch secondaries that have a signal record and have not retired. */
+  signalThreads(pid: number): SignalThread[] {
+    const set = this.#processes.get(pid)
+    if (!set) return []
+    const threads: SignalThread[] = []
+    for (const image of set.images.values()) {
+      if (isSignalThread(image) && !image.retired && image.epoch === set.epoch) threads.push(image)
+    }
+    return threads
+  }
+
+  #boundLocal(
+    caller: ThreadCaller,
+    selector: number,
+  ): { readonly image: ThreadImage; readonly id: number } {
     const set = this.#byKey.get(caller.key)
     if (!set || !sameRow(set.handle, caller.handle) || set.epoch !== caller.generation)
       throw noBinding()
     const row = liveRow(set.handle)
     if (!row || !epochOpen(row, set.epoch)) throw noBinding()
     if (this.#boundTask(set, set.images.get(caller.key), row) === undefined) throw noBinding()
-    const id = this.#boundTask(set, this.#local(set, selector), row)
-    if (id === undefined) throw noBinding()
-    return id
+    const image = this.#local(set, selector)
+    const id = this.#boundTask(set, image, row)
+    if (!image || id === undefined) throw noBinding()
+    return { image, id }
   }
 
   /** Drop a reservation no image will bind; its thread id is not reused. */
@@ -481,6 +525,8 @@ export class OwnerThreads {
     image.park = undefined
     image.ack = undefined
     image.copy = undefined
+    // The owner stops writing the lane; the service drops the pending set from its store.
+    if (image.signals) image.signals.hint = undefined
   }
 
   #writerFence(set: ProcessThreadSet, image: ThreadImage): ThreadCopy | undefined {
@@ -621,7 +667,13 @@ export class OwnerThreads {
     return set
   }
 
-  #add(set: ProcessThreadSet, tid: number, epoch: number, source: ThreadAdmission): ThreadImage {
+  #add(
+    set: ProcessThreadSet,
+    tid: number,
+    epoch: number,
+    source: ThreadAdmission,
+    signals?: ThreadSignals,
+  ): ThreadImage {
     const key = source.key
     if (this.#byKey.has(key)) throw new ProcessError(ProcessErrno.INVAL, "image already joined")
     const permit = laneWord(source.parkLane, ParkLaneWord.PERMIT)
@@ -642,6 +694,7 @@ export class OwnerThreads {
       ...(permit ? { permit } : {}),
       ...(park ? { park } : {}),
       ...(ack ? { ack } : {}),
+      ...(signals ? { signals } : {}),
     }
     set.images.set(key, image)
     this.#byKey.set(key, set)

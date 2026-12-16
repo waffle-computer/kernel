@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { EBADF, EINVAL, ENOTCAPABLE, EPIPE } from "../core/control/errno.js"
+import { EBADF, ENOTCAPABLE, EPIPE } from "../core/control/errno.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import {
   RIGHT_FD_FILESTAT_GET,
@@ -300,9 +300,6 @@ test("a thread starts with its creator's mask, a nested thread with its creator'
     storeMask(NESTED_SIGSET, 0n),
     changeMask(3, SignalMaskHow.SETMASK, NESTED_SIGSET),
     queryMask(NESTED_EMPTY),
-    // Only main claims or waits for a catchable signal, whatever the thread's own mask.
-    keep(4, `(call $claim_signal (i32.const ${SIGINFO}))`),
-    keep(5, `(call $sigsuspend (i32.const ${NESTED_SIGSET}) (i32.const 8))`),
     set(NESTED_DONE),
     "(return)",
   ].join("\n")
@@ -325,7 +322,7 @@ test("a thread starts with its creator's mask, a nested thread with its creator'
     ].join("\n"),
   )
   expect(exit).toMatchObject({ kind: "exited", code: 0 })
-  expect(answers(6)).toEqual([0, 0, 1, 0, -EINVAL, -EINVAL])
+  expect(answers(4)).toEqual([0, 0, 1, 0])
   expect(readMask(THREAD_MASK)).toBe(pipe)
   expect(readMask(NESTED_START)).toBe(pipe | usr1)
   expect(readMask(NESTED_EMPTY)).toBe(0n)
@@ -372,12 +369,14 @@ test("a signal pending for main is never claimed by its running thread, whatever
   guests.workers.signal(GO)
   const { exit } = await guests.program.settled(command)
   expect(exit).toMatchObject({ kind: "signaled", code: Signal.SIGUSR1 })
-  expect(answers(6)).toEqual([0, -EINVAL, 0, 0, word(answer(4)), 0])
+  // The thread's claim takes nothing: the signal was sent to the process, not to it.
+  expect(answers(6)).toEqual([0, 0, 0, 0, word(answer(4)), 0])
   expect(readMask(THREAD_MASK)).toBe(sigbit(Signal.SIGUSR1))
   expect(readMask(NESTED_EMPTY)).toBe(0n)
-  // signal_pending reports the process's blocked pending signals in either image.
-  for (const pending of [MAIN_PENDING, THREAD_PENDING])
-    expect(BigInt(word(pending) >>> 0) & sigbit(Signal.SIGUSR1)).toBe(sigbit(Signal.SIGUSR1))
+  // signal_pending reports the pending signals the caller's own mask blocks, as Linux's
+  // sigpending does: main blocks SIGUSR1 and the thread no longer does.
+  expect(BigInt(word(MAIN_PENDING) >>> 0) & sigbit(Signal.SIGUSR1)).toBe(sigbit(Signal.SIGUSR1))
+  expect(BigInt(word(THREAD_PENDING) >>> 0) & sigbit(Signal.SIGUSR1)).toBe(0n)
 })
 
 test("a catchable signal a thread raises is discarded", async () => {

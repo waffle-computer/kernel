@@ -27,7 +27,7 @@ import {
   type RawItimerspec,
   type RawItimerval,
 } from "../owner/timer-codec.js"
-import { signalPending, type SignalView } from "../signals.js"
+import { claimedSignalPending, SignalClaim, type SignalView } from "../signals.js"
 import { ProcessErrno } from "../types.js"
 import type { SignalDispatcher } from "./signal-dispatcher.js"
 
@@ -57,6 +57,8 @@ export interface TimerAbiHost {
   readonly pid: number
   readonly service: TimerService
   readonly signalView: SignalView
+  /** Which signals interrupt the sleep: a secondary's own, through its hint. */
+  readonly signalClaim?: SignalClaim
   readonly dispatcher?: SignalDispatcher
   readonly park?: Int32Array
   readonly wake?: Int32Array
@@ -274,7 +276,7 @@ export function runClockNanosleep(
         host.parkIfStopped?.()
         host.checkFatal()
         if (host.hasPendingLanding()) return -EINTR
-        if (signalPending(host.signalView.signals)) {
+        if (claimedSignalPending(host.signalClaim ?? SignalClaim.MAIN, host.signalView.signals)) {
           // Snapshot remaining time strictly before invoking user handlers (`S-DESIGN.md §4.5.2`).
           snappedRemNs = !isAbstime ? deadlineNs - readNow(CLOCK_MONOTONIC) : 0n
           throw new RestartError(RestartClass.RESTARTBLOCK)

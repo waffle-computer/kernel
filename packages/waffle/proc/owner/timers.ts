@@ -27,6 +27,7 @@ import {
   publishSignal,
   publishTimerPendingBit,
   isDeliverableCell,
+  signalBit,
   isWaitableQueuedCell,
   SignalDisposition,
   STOP_SIGNALS,
@@ -59,6 +60,7 @@ import {
 } from "./timer-codec.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 import { isProtectedInit } from "../directory/boot-state.js"
+import { claimThreadSignal } from "./thread-signals/pending.ts"
 import {
   claimFatalForLogical,
   isOrphanedProcessGroupLive,
@@ -310,6 +312,11 @@ function takeQueued(proc: ProcessTimerState, signo: number): ClaimedQueuedSignal
  */
 export class OwnerTimerStore {
   private readonly processes = new Map<number, ProcessTimerState>()
+  /**
+   * Each shared secondary's pending signals by image key, with the siginfo each was sent with.
+   * The set is the thread's alone: no other image claims from it, and it retires with the image.
+   */
+  private readonly threadSignals = new Map<number, Map<number, ClaimedQueuedValue>>()
   private disposed = false
   private readonly clock: TimerClockHooks
   private readonly callbacks: TimerDeliveryCallbacks
@@ -762,6 +769,46 @@ export class OwnerTimerStore {
     root.onSignalPublished?.(target.pid, entry.signo)
   }
 
+  /** The signals pending on secondary `key`. */
+  threadPending(key: number): bigint {
+    let set = 0n
+    for (const signo of this.threadSignals.get(key)?.keys() ?? []) set |= signalBit(signo)
+    return set
+  }
+
+  /** Make `signo` pending on secondary `key`. A signal already pending keeps its first siginfo. */
+  queueThreadSignal(key: number, signo: number, sent: ClaimedQueuedValue): void {
+    let queue = this.threadSignals.get(key)
+    if (!queue) {
+      queue = new Map()
+      this.threadSignals.set(key, queue)
+    }
+    if (!queue.has(signo)) queue.set(signo, sent)
+  }
+
+  /** Remove `signals` from secondary `key`'s pending set. */
+  discardThreadSignals(key: number, signals: bigint): void {
+    const queue = this.threadSignals.get(key)
+    if (!queue) return
+    for (const signo of queue.keys()) if ((signals & signalBit(signo)) !== 0n) queue.delete(signo)
+    if (queue.size === 0) this.threadSignals.delete(key)
+  }
+
+  /** Take pending `signo` from secondary `key`, with the siginfo it was sent with. */
+  takeThreadSignal(key: number, signo: number): ClaimedQueuedValue | undefined {
+    const queue = this.threadSignals.get(key)
+    const sent = queue?.get(signo)
+    if (!queue || !sent) return undefined
+    queue.delete(signo)
+    if (queue.size === 0) this.threadSignals.delete(key)
+    return sent
+  }
+
+  /** Secondary `key` retired: its pending signals go with it. */
+  dropThreadSignals(key: number): void {
+    this.threadSignals.delete(key)
+  }
+
   /**
    * Keep a `sigqueue` value with the pending signal whose `SIGNAL_QUEUED_PENDING` bit the caller
    * has just set, so no earlier value for `signo` is still pending.
@@ -961,6 +1008,7 @@ export class OwnerTimerStore {
       this.cancelProcessTimers(logicalPid)
     }
     this.processes.clear()
+    this.threadSignals.clear()
   }
 
   get activeProcessCount(): number {
@@ -985,6 +1033,26 @@ export function createOwnerTimerStore(
   clock?: TimerClockHooks,
 ): OwnerTimerStore {
   return new OwnerTimerStore(getRoot, callbacks, clock)
+}
+
+/**
+ * `CLAIM_QUEUED_SIGNAL`: a shared secondary claims the signal its hint named from its own pending
+ * set, and waits for none; any other image claims from its process's queue.
+ */
+function claimQueued(
+  timers: OwnerTimerStore,
+  image: OwnerImage,
+  selfRow: DirectoryProcess,
+  signo: number,
+  allowBlocked: boolean,
+): ClaimedQueuedSignal | null {
+  const signals = image.threadSignals
+  if (!signals)
+    return timers.claimQueuedSignal(selfRow.processIdentity.pid, selfRow, signo, allowBlocked)
+  if (allowBlocked) throw new ProcessError(ProcessErrno.INVAL, "a thread waits for no signal")
+  const thread = { key: image.key, signals }
+  const cells = selfRow.signals.signalState
+  return claimThreadSignal(timers, thread, cells, checkedSignalNumber(signo)) ?? null
 }
 
 /** Dispatch one owner-serialized timer request for `image`. Caller must already be verified live. */
@@ -1042,7 +1110,7 @@ export function serveTimerOwnerRequest(
       timers.timerDelete(logicalPid, frame.timerId)
       return { result: 0 }
     case TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL: {
-      const claimed = timers.claimQueuedSignal(logicalPid, selfRow, frame.signo, frame.allowBlocked)
+      const claimed = claimQueued(timers, image, selfRow, frame.signo, frame.allowBlocked)
       return claimed
         ? { result: 1, replyPayload: encodeClaimQueuedSignalReply(claimed) }
         : { result: 0, replyPayload: EMPTY_TIMER_REPLY }

@@ -50,7 +50,12 @@ import {
   timerfdTryRead,
   type TimerfdClockHooks,
 } from "../kernel/timerfd.js"
-import type { AttachedLaneState, RequestSnapshot, SlotWatchTarget } from "./dispatcher-state.js"
+import {
+  type AttachedLaneState,
+  imageParkLane,
+  type RequestSnapshot,
+  type SlotWatchTarget,
+} from "./dispatcher-state.js"
 import { VfsOpcode } from "./lane-layout.js"
 import { encodeSlotDescription } from "./slot-description.js"
 
@@ -79,10 +84,8 @@ export interface EventOpsHost {
 
 function isLaneMainSignalClaim(state: AttachedLaneState, flags: number): boolean {
   if ((flags & EpollWaitPollFlag.SECONDARY_CALLER) !== 0) return false
-  if (state.park && state.park.length > ParkLaneWord.SECONDARY_TASK) {
-    return Atomics.load(state.park, ParkLaneWord.SECONDARY_TASK) === MAIN_IMAGE
-  }
-  return true
+  const words = imageParkLane(state)
+  return words ? Atomics.load(words, ParkLaneWord.SECONDARY_TASK) === MAIN_IMAGE : true
 }
 
 function epollCallerOf(proc: FsContext, state: AttachedLaneState, flags = 0): EpollCaller {

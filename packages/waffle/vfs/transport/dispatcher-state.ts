@@ -1,3 +1,4 @@
+import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
 import type { FsContextTable } from "../kernel/process-table.js"
 import type { StageCompletions } from "../kernel/stage-completions.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -142,6 +143,15 @@ export class ScratchByteBudget {
     if (bytes <= 0) return
     this.used = Math.max(0, this.used - bytes)
   }
+}
+
+/**
+ * The lane's park words when they span the whole park-lane layout. A short wake word, or any
+ * buffer shorter than a lane, is never read as an image's lane.
+ */
+export function imageParkLane(lane: Pick<AttachedLaneState, "park">): Int32Array | undefined {
+  const words = lane.park
+  return words && words.byteLength >= PARK_LANE_BYTES ? words : undefined
 }
 
 export function cloneCaller(caller: CallerContext): CallerContext {

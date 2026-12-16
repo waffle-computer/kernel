@@ -318,7 +318,12 @@ describe("owner request codec", () => {
       "CLAIM_SIGNALFD",
       "SIGQUEUE",
       "TTY_SET_MODE",
+      "THREAD_KILL",
+      "THREAD_SIGNAL_PENDING",
     ])
+    // Each kind has its own wire number: the owner dispatches on the number alone.
+    const kinds = Object.values(OwnerRequestKind)
+    expect(new Set(kinds).size).toBe(kinds.length)
 
     const spawnBytes = encodeOwnerRequest(body())
     expect(spawnBytes[0]).toBe(REQUEST_VERSION)
