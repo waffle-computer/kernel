@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.ts"
 import { Worker } from "node:worker_threads"
 import { controlCas, controlLoad } from "../core/control/cells.ts"
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
 import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
 import { Wasi } from "../core/wasi.ts"
 import { rewriteInterrupts } from "../interrupt/rewriter.ts"
@@ -464,8 +465,9 @@ describe("T-I2: owner-granted start permits", () => {
       admitThread(threads, p.handle, p.epoch, { key, parkLane: lane().lane })
     expect(admit(21).tid).toBe(2)
     threads.imageStopped(21)
-    expect([admit(22).tid, admit(23).tid, admit(24).tid, admit(25).tid]).toEqual([3, 4, 5, 6])
-    const refused = caught(() => admit(26))
+    const tids = Array.from({ length: MAX_PROCESS_THREADS }, (_, index) => admit(22 + index).tid)
+    expect(tids).toEqual(Array.from({ length: MAX_PROCESS_THREADS }, (_, index) => 3 + index))
+    const refused = caught(() => admit(22 + MAX_PROCESS_THREADS))
     expect(refused).toBeInstanceOf(ProcessError)
     expect((refused as ProcessError).errno).toBe(ProcessErrno.AGAIN)
   })
@@ -647,8 +649,12 @@ describe("owner-first thread admission", () => {
     threads.registerMain({ key: 50, handle: p.handle, generation: p.epoch, parkLane: lane().lane })
     // The check alone reserves nothing.
     threads.threadAdmission(p.handle, p.epoch)
-    const reservations = [2, 3, 4, 5].map(() => threads.reserveThread(p.handle, p.epoch))
-    expect(reservations.map((reservation) => reservation.tid)).toEqual([2, 3, 4, 5])
+    const reservations = Array.from({ length: MAX_PROCESS_THREADS }, () =>
+      threads.reserveThread(p.handle, p.epoch),
+    )
+    expect(reservations.map((reservation) => reservation.tid)).toEqual(
+      Array.from({ length: MAX_PROCESS_THREADS }, (_, index) => 2 + index),
+    )
     for (const refuse of [
       () => threads.threadAdmission(p.handle, p.epoch),
       () => threads.reserveThread(p.handle, p.epoch),
@@ -663,7 +669,7 @@ describe("owner-first thread admission", () => {
       key: 51,
       parkLane: lane().lane,
     })
-    expect(bound.tid).toBe(6)
+    expect(bound.tid).toBe(2 + MAX_PROCESS_THREADS)
     expect(
       caught(() => threads.bindThread(reservations[0]!, { key: 52, parkLane: lane().lane })),
     ).toBeInstanceOf(ProcessError)

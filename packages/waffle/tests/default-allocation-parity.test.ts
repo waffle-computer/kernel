@@ -8,6 +8,8 @@ import { START_DIAGNOSTIC_WORDS } from "../proc/start-diagnostic.ts"
 import { HEADER_BYTES } from "../proc/directory/admission.ts"
 import { TTY_TABLE_BYTES } from "../proc/tty/table.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
+import { EVENT_NOTIFY_BYTES } from "../vfs/transport/lane-layout.ts"
 import {
   ALLOCATION_REFERENCE_COMMIT as reference,
   requireAllocationReference,
@@ -59,8 +61,9 @@ function withPublisherFilesystemWorker(expected: string[]) {
 function withExecutionObservation(expected: string[]) {
   const oldDirectory = '"initial":720928,"maximum":720928,"growable":false'
   expect(expected.filter((event) => event.includes(oldDirectory))).toHaveLength(2)
-  // Each slot owns native return, its diagnostic, logical P/Q/kind, image admission, pgid/sid/execCommitted, STAMP_WITNESS, jobStop, jobStopAck, sigchldFlags, sigchldInfo, the arbiter, run state, filesystem context, memory size, controlling terminal, CPU counters and four secondary task ids.
-  const directoryBytes = HEADER_BYTES + 1024 * (113 + START_DIAGNOSTIC_WORDS) * 8
+  // Each slot owns native return, its diagnostic, logical P/Q/kind, image admission, pgid/sid/execCommitted, STAMP_WITNESS, jobStop, jobStopAck, sigchldFlags, sigchldInfo, the arbiter, run state, filesystem context, memory size, controlling terminal, CPU counters and one secondary task id per thread the process may run.
+  const directoryBytes =
+    HEADER_BYTES + 1024 * (109 + MAX_PROCESS_THREADS + START_DIAGNOSTIC_WORDS) * 8
   const events = expected.map((event) =>
     event.replace(
       oldDirectory,
@@ -277,7 +280,7 @@ function withKernelSlotTables(expected: string[]) {
 /** Each shared filesystem allocates one fixed 128 B event-notify table (`32 x 4 B` bounded slots). */
 function withEventNotifyTable(expected: string[]) {
   const events = expected.slice()
-  give(events, ["startup"], fixed(128))
+  give(events, ["startup"], fixed(EVENT_NOTIFY_BYTES))
   events.sort()
   return events
 }
