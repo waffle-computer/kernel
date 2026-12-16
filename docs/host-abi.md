@@ -2819,7 +2819,9 @@ supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_
 `path_statfs` takes `path_filestat_ext`'s arguments. `lookupflags` bit 0 follows a final symbolic
 link; any other bit returns `EINVAL`. `dirfd` must hold `RIGHT_PATH_FILESTAT_GET`. A followed
 descriptor name such as `/proc/self/fd/N` or `/dev/fd/N` reports what `fd_statfs` reports for
-descriptor N.
+descriptor N. A name the runtime makes, such as a synthetic `/etc` file, answers `ENOSYS` whether
+or not the final link is followed, as its descriptor does. A lazily provided path is materialized
+before the kernel answers, as for `path_filestat_ext`.
 
 `fd_statfs` requires `RIGHT_FD_FILESTAT_GET`. A file or directory reports its filesystem as
 `path_statfs` does. A descriptor with no inode reports the pseudo filesystem Linux gives its kind,
@@ -2846,11 +2848,12 @@ sources `/proc/uptime`, `/proc/loadavg` and `/proc/meminfo` read, through the fi
 | 16     | `totalram`  | `MemTotal`, in `mem_unit` units                                               |
 | 20     | `freeram`   | `MemFree`, in `mem_unit` units                                                |
 | 40     | `procs`     | u16 task count, the low 16 bits of `/proc/loadavg`'s                          |
-| 52     | `mem_unit`  | 1 when the memory totals fit in a u32 byte count, otherwise 4096              |
+| 52     | `mem_unit`  | 1 when the memory totals fit in a u32 byte count, otherwise 4096 or more      |
 | other  |             | Zero: shared, buffer, swap and high memory, padding and the reserved bytes    |
 
 As in Linux's `do_sysinfo`, memory is counted in whole 4096-byte pages: with `mem_unit` 1 the
-words hold the pages' bytes, and with `mem_unit` 4096 they hold pages.
+words hold the pages' bytes, and with `mem_unit` 4096 they hold pages. From 16 TiB, where a page
+count no longer fits in a u32 and Linux's words wrap, `mem_unit` doubles until both words fit.
 
 ### Path-only descriptors
 

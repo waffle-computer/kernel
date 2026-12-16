@@ -67,16 +67,25 @@ export type ProbeStep =
       readonly expected: { readonly reg: Reg } | number | null
     }
   | { readonly op: "read"; readonly fd: Reg }
-  /** `path_statfs` from the root preopen: the 88-byte record, or `bufLen` bytes of buffer. */
+  /**
+   * `path_statfs` from the root preopen: the 88-byte record, or `bufLen` bytes of buffer at `buf`.
+   * `flags` passes raw lookup flags in place of the ones `nofollow` picks.
+   */
   | {
       readonly op: "statfs"
       readonly path: ProbePath
       readonly nofollow?: boolean
+      readonly flags?: number
+      readonly buf?: number
       readonly bufLen?: number
     }
-  | { readonly op: "fstatfs"; readonly fd: Reg; readonly bufLen?: number }
+  | { readonly op: "fstatfs"; readonly fd: Reg; readonly buf?: number; readonly bufLen?: number }
   /** `runtime_fs.sysinfo`: the 64-byte record. */
-  | { readonly op: "sysinfo"; readonly bufLen?: number }
+  | { readonly op: "sysinfo"; readonly buf?: number; readonly bufLen?: number }
+  /** `path_mkfifo` from the root preopen. */
+  | { readonly op: "mkfifo"; readonly path: ProbePath }
+  /** Records `length` bytes of guest memory at `at`. */
+  | { readonly op: "peek"; readonly at: number; readonly length: number }
 
 /** One step's outcome: a positive errno or 0, and the bytes it reported on success. */
 export interface ProbeRecord {
@@ -98,6 +107,7 @@ const LOOKUP_FOLLOW = 1
 const FILESTAT_EXT_BYTES = 96
 const STATFS_BYTES = 88
 const SYSINFO_BYTES = 64
+const FIFO_MODE = 0o644
 const MAX_TEXT = 1024
 const TIMERFD_MONOTONIC = 1
 const SIGNALFD_NEW = -1
@@ -115,6 +125,9 @@ const REGS = TEXT + MAX_TEXT + 16
 const IOV = REGS + 256
 const OUT = 131072
 const PAGES = 4
+const WASM_PAGE_BYTES = 65536
+/** Where the probe's guest memory ends: the first address a call may not write. */
+export const PROBE_MEMORY_BYTES = PAGES * WASM_PAGE_BYTES
 
 const encoder = new TextEncoder()
 
@@ -181,6 +194,14 @@ function recordValue(call: string, onValue: string): string {
 }
 
 const PUT_STAT = `(call $putBytes (i32.const ${STAT}) (i32.const ${FILESTAT_EXT_BYTES}))`
+/** A statistics call's buffer address and length: `STAT` and the record size unless overridden. */
+function recordBuffer(
+  step: { readonly buf?: number; readonly bufLen?: number },
+  bytes: number,
+): string {
+  return `(i32.const ${step.buf ?? STAT}) (i32.const ${step.bufLen ?? bytes})`
+}
+
 /** Records `bytes` of the record a statistics call wrote at `STAT`. */
 function putRecord(bytes: number): string {
   return `(call $putBytes (i32.const ${STAT}) (i32.const ${bytes}))`
@@ -328,18 +349,26 @@ function stepCode(strings: StringTable, step: ProbeStep): string {
     case "statfs":
       return `${buildPath(strings, step.path)}
     ${record(
-      `(call $statfs (i32.const ${ROOT_FD}) (i32.const ${lookupFlags(step.nofollow)}) ${PATH_ARGS} (i32.const ${STAT}) (i32.const ${step.bufLen ?? STATFS_BYTES}))`,
+      `(call $statfs (i32.const ${ROOT_FD}) (i32.const ${step.flags ?? lookupFlags(step.nofollow)}) ${PATH_ARGS} ${recordBuffer(step, STATFS_BYTES)})`,
       putRecord(STATFS_BYTES),
     )}`
     case "fstatfs":
       return record(
-        `(call $fstatfs ${reg(step.fd)} (i32.const ${STAT}) (i32.const ${step.bufLen ?? STATFS_BYTES}))`,
+        `(call $fstatfs ${reg(step.fd)} ${recordBuffer(step, STATFS_BYTES)})`,
         putRecord(STATFS_BYTES),
       )
     case "sysinfo":
       return record(
-        `(call $sysinfo (i32.const ${STAT}) (i32.const ${step.bufLen ?? SYSINFO_BYTES}))`,
+        `(call $sysinfo ${recordBuffer(step, SYSINFO_BYTES)})`,
         putRecord(SYSINFO_BYTES),
+      )
+    case "mkfifo":
+      return `${buildPath(strings, step.path)}
+    ${record(`(call $mkfifo (i32.const ${ROOT_FD}) ${PATH_ARGS} (i32.const ${FIFO_MODE}))`)}`
+    case "peek":
+      return record(
+        "(i32.const 0)",
+        `(call $putBytes (i32.const ${step.at}) (i32.const ${step.length}))`,
       )
   }
 }
@@ -367,6 +396,7 @@ async function buildFdLinksProbe(steps: readonly ProbeStep[]): Promise<Uint8Arra
   (import "runtime_fs" "path_statfs" (func $statfs (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_fs" "fd_statfs" (func $fstatfs (param i32 i32 i32) (result i32)))
   (import "runtime_fs" "sysinfo" (func $sysinfo (param i32 i32) (result i32)))
+  (import "runtime_fs" "path_mkfifo" (func $mkfifo (param i32 i32 i32 i32) (result i32)))
   (import "runtime_proc" "getpid" (func $getpid (result i32)))
   (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
   (import "runtime_proc" "setsid" (func $setsid (result i32)))

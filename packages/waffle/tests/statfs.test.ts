@@ -1,8 +1,24 @@
 import { expect, test } from "bun:test"
 import { statfsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { EBADF, EINVAL, ENOSYS } from "../core/control/errno.js"
+import {
+  EBADF,
+  EFAULT,
+  EINVAL,
+  EIO,
+  ELOOP,
+  ENOENT,
+  ENOSYS,
+  ENOTDIR,
+} from "../core/control/errno.js"
 import { encodePathBytes } from "../core/path-bytes.js"
+import { ExecutionUnwind } from "../core/unwind.js"
+import { SharedFilesystem } from "../browser/shared-fs.js"
+import { encodeBytePath } from "../vfs/bytes.js"
+import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
+import type { TerminalReply } from "../vfs/transport/guest-client-encoding.js"
+import { VfsGuestClient, type SyncWaitControl } from "../vfs/transport/guest-client.js"
+import { StatFlagBit, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { RIGHT_FD_FILESTAT_GET, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { STATFS_RECORD_BYTES, SYSINFO_RECORD_BYTES } from "../core/wasi/system-records.js"
 import { DevfsDriver } from "../vfs/devfs.js"
@@ -15,8 +31,9 @@ import { LOAD_FRACTION_BITS } from "../vfs/kernel/proc-load.js"
 import { encodeSysinfo } from "../vfs/kernel/sysinfo.js"
 import { encodeStatfs, FsMagic, StatfsFlag, type FilesystemStatus } from "../vfs/kernel/statfs.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import { BLOCK_SIZE, NAME_MAX, ROOT_CALLER } from "../vfs/types.js"
+import { BLOCK_SIZE, NAME_MAX, ROOT_CALLER, type CallerContext } from "../vfs/types.js"
 import {
+  PROBE_MEMORY_BYTES,
   probeErrno,
   probeOk,
   runFdLinksProbe,
@@ -27,6 +44,7 @@ import {
 import { mountDefaultEphemeral } from "./fixtures/ephemeral-mounts.js"
 import { inHost, mountHost, rejectsWith } from "./support/hostfs-harness.js"
 import { makeHostScratch } from "./support/host-tree.js"
+import { TestVfs } from "./vfs-test-fs.js"
 
 const decoder = new TextDecoder()
 const FILE_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET
@@ -37,6 +55,7 @@ const KIB = 1024
 /** Linux's `sysinfo` loads carry sixteen fraction bits. */
 const SYSINFO_LOAD_ONE = 2 ** 16
 const U16_MASK = 0xffff
+const U32_MAX = 0xffff_ffff
 /** The memory-backed root's tmpfs budget (`vfs/worker/shared-fs-helpers.ts`). */
 const MEMORY_ROOT_BYTES = 512 * 1024 * 1024
 
@@ -165,6 +184,30 @@ test("encodeSysinfo scales memory as 32-bit Linux does and keeps procs' low 16 b
   })
 })
 
+test("encodeSysinfo keeps doubling mem_unit past 16 TiB, where page counts stop fitting", () => {
+  const out = new Uint8Array(SYSINFO_RECORD_BYTES)
+  const idle = { uptimeMs: 0, loads: [0, 0, 0], tasks: 1 }
+  const sixteenTiB = 2 ** 44
+  encodeSysinfo({ ...idle, totalBytes: sixteenTiB - PAGE_BYTES, freeBytes: PAGE_BYTES }, out)
+  expect(decodeSysinfo(out)).toMatchObject({
+    totalram: U32_MAX,
+    freeram: 1,
+    memUnit: PAGE_BYTES,
+  })
+  encodeSysinfo({ ...idle, totalBytes: sixteenTiB, freeBytes: sixteenTiB / 2 }, out)
+  expect(decodeSysinfo(out)).toMatchObject({
+    totalram: 2 ** 31,
+    freeram: 2 ** 30,
+    memUnit: 2 * PAGE_BYTES,
+  })
+  encodeSysinfo({ ...idle, totalBytes: 2 ** 50, freeBytes: 2 ** 50 }, out)
+  expect(decodeSysinfo(out)).toMatchObject({
+    totalram: 2 ** 31,
+    freeram: 2 ** 31,
+    memUnit: 2 ** 19,
+  })
+})
+
 // --- Filesystem engine ---------------------------------------------------------------------------
 
 function engineStatfs(engine: VfsEngine, path: string): Promise<FilesystemStatus> {
@@ -205,6 +248,22 @@ test("each driver answers for its own filesystem, and the mount fills fsid and f
   expect((await engineStatfs(engine, "/scratch")).flags).toBe(StatfsFlag.VALID | StatfsFlag.NOEXEC)
   expect((await engineStatfs(engine, "/frozen")).flags).toBe(StatfsFlag.VALID | StatfsFlag.RDONLY)
   await rejectsWith(engineStatfs(engine, "/missing"), Errno.ENOENT)
+})
+
+test("statfs needs search permission on every directory it walks", async () => {
+  const engine = new VfsEngine()
+  await mountDefaultEphemeral(engine)
+  await engine.chmodPath("/tmp", 0o700)
+  const user: CallerContext = { ...ROOT_CALLER, uid: 1000, gid: 1000 }
+  const asUser = statfsAt(engine, encodePathBytes("/tmp/anything"), {
+    follow: true,
+    caller: user,
+    cwd: undefined,
+    rooted: true,
+  })
+  await rejectsWith(asUser, Errno.EACCES)
+  // Root searches any directory, so the same walk reaches the missing name.
+  await rejectsWith(engineStatfs(engine, "/tmp/anything"), Errno.ENOENT)
 })
 
 test("a filesystem without the statfs hook answers ENOSYS", async () => {
@@ -364,7 +423,7 @@ test("statfs and fstatfs report each mount's type, and a terminal reports the pa
   const tmp = statfsOf(records, "statfs tmp")
   expect([file.type, file.fsid, file.blocks]).toEqual([tmp.type, tmp.fsid, tmp.blocks])
 
-  expect(probeErrno(records, "statfs missing")).toBe(44)
+  expect(probeErrno(records, "statfs missing")).toBe(ENOENT)
   expect(probeErrno(records, "statfs short")).toBe(EINVAL)
   expect(probeErrno(records, "fstatfs short")).toBe(EINVAL)
 })
@@ -455,12 +514,80 @@ test("sysinfo agrees with /proc/uptime, /proc/loadavg and /proc/meminfo", async 
   expect(probeErrno(records, "sysinfo short")).toBe(EINVAL)
 })
 
-test("a descriptor with no filesystem behind it answers ENOSYS", async () => {
+test("a runtime-made file answers ENOSYS by descriptor, by path and by descriptor name", async () => {
   const records = await runFdLinksProbe([
     ["open hosts", { op: "open", path: "etc/hosts", out: R.file, rights: READ_RIGHTS }],
     ["fstatfs hosts", { op: "fstatfs", fd: R.file }],
+    ["statfs hosts", { op: "statfs", path: "etc/hosts" }],
+    ["statfs hosts nofollow", { op: "statfs", path: "etc/hosts", nofollow: true }],
+    ["statfs hosts link", { op: "statfs", path: fdLink(R.file) }],
   ])
   expect(probeErrno(records, "fstatfs hosts")).toBe(ENOSYS)
+  expect(probeErrno(records, "statfs hosts")).toBe(ENOSYS)
+  expect(probeErrno(records, "statfs hosts nofollow")).toBe(ENOSYS)
+  expect(probeErrno(records, "statfs hosts link")).toBe(ENOSYS)
+})
+
+test("statfs reports a path walk's errors and refuses unknown flags", async () => {
+  const records = await runFdLinksProbe([
+    [
+      "open plain",
+      { op: "open", path: "tmp/plain", out: R.file, rights: FILE_RIGHTS, oflags: O_CREAT },
+    ],
+    ["symlink loop", { op: "symlink", target: "loop", link: "tmp/loop" }],
+    ["statfs under file", { op: "statfs", path: "tmp/plain/name" }],
+    ["statfs loop", { op: "statfs", path: "tmp/loop" }],
+    ["statfs loop nofollow", { op: "statfs", path: "tmp/loop", nofollow: true }],
+    ["statfs tmp", { op: "statfs", path: "tmp" }],
+    ["statfs flag 2", { op: "statfs", path: "tmp", flags: 2 }],
+    ["statfs flag 31", { op: "statfs", path: "tmp", flags: 0x8000_0001 }],
+  ])
+  expect(probeErrno(records, "statfs under file")).toBe(ENOTDIR)
+  expect(probeErrno(records, "statfs loop")).toBe(ELOOP)
+  // Without following, the loop is a symbolic link on /tmp like any other name there.
+  expect(probeOk(records, "statfs loop nofollow")).toEqual(probeOk(records, "statfs tmp"))
+  expect(probeErrno(records, "statfs flag 2")).toBe(EINVAL)
+  expect(probeErrno(records, "statfs flag 31")).toBe(EINVAL)
+})
+
+test("a record that would not fit the guest's memory is refused with EFAULT and writes nothing", async () => {
+  const tail = 40
+  const atTail = PROBE_MEMORY_BYTES - tail
+  // Above 2 GiB, where a signed i32 address reaches JavaScript as a negative number.
+  const high = 0x8000_0010
+  const records = await runFdLinksProbe([
+    [
+      "open plain",
+      { op: "open", path: "tmp/plain", out: R.file, rights: FILE_RIGHTS, oflags: O_CREAT },
+    ],
+    ["statfs tail", { op: "statfs", path: "tmp", buf: atTail }],
+    ["fstatfs tail", { op: "fstatfs", fd: R.file, buf: atTail }],
+    ["sysinfo tail", { op: "sysinfo", buf: atTail }],
+    ["statfs high", { op: "statfs", path: "tmp", buf: high }],
+    ["fstatfs high", { op: "fstatfs", fd: R.file, buf: high }],
+    ["sysinfo high", { op: "sysinfo", buf: high }],
+    ["tail", { op: "peek", at: atTail, length: tail }],
+  ])
+  for (const label of ["statfs", "fstatfs", "sysinfo"]) {
+    expect(probeErrno(records, `${label} tail`)).toBe(EFAULT)
+    expect(probeErrno(records, `${label} high`)).toBe(EFAULT)
+  }
+  expect(probeOk(records, "tail")).toEqual(new Uint8Array(tail))
+})
+
+test("a named FIFO is on the filesystem that holds its name, not pipefs", async () => {
+  const records = await runFdLinksProbe([
+    ["mkfifo", { op: "mkfifo", path: "tmp/fifo" }],
+    ["statfs fifo", { op: "statfs", path: "tmp/fifo" }],
+    // Opening a FIFO for reading and writing does not wait for a peer, as on Linux.
+    ["open fifo", { op: "open", path: "tmp/fifo", out: R.pipeRead, rights: FILE_RIGHTS }],
+    ["fstatfs fifo", { op: "fstatfs", fd: R.pipeRead }],
+    ["statfs tmp", { op: "statfs", path: "tmp" }],
+  ])
+  expect(probeErrno(records, "mkfifo")).toBe(0)
+  expect(statfsOf(records, "fstatfs fifo").type).toBe(Number(FsMagic.TMPFS))
+  expect(probeOk(records, "fstatfs fifo")).toEqual(probeOk(records, "statfs tmp"))
+  expect(probeOk(records, "statfs fifo")).toEqual(probeOk(records, "statfs tmp"))
 })
 
 test("a path-only descriptor reports the filesystem of the inode it names", async () => {
@@ -486,4 +613,85 @@ test("a path-only descriptor reports the filesystem of the inode it names", asyn
   expect(probeOk(records, "fstatfs pts")).toEqual(probeOk(records, "statfs pts"))
   // The link itself lives on /tmp, not on the devpts node it points at.
   expect(probeOk(records, "fstatfs link")).toEqual(probeOk(records, "statfs tmp"))
+})
+
+// --- Kernel requests -----------------------------------------------------------------------------
+
+async function lazyStatfsReplies(paths: readonly (readonly [string, number])[]) {
+  const fs = new SharedFilesystem({ storage: "memory" })
+  const identity = fs.createIdentity()
+  const materialized: string[] = []
+  try {
+    await fs.ready()
+    const lazy = paths.map(([path]) => path)
+    fs.registerLazyPaths({ paths: lazy }, async (path) => {
+      materialized.push(path)
+      await fs.mkdirp(path.slice(0, path.lastIndexOf("/")))
+      await fs.writeFile(path, "lazy")
+    })
+    await fs.stat("/")
+    const runtimeClient = new VfsRuntimeClient(fs.connect(identity))
+    const ask = (path: string, flags: number) =>
+      runtimeClient.client.invokeAsync(
+        VfsOpcode.STATFS_AT,
+        flags,
+        -1n,
+        0n,
+        0n,
+        encodeBytePath(path),
+      )
+    const root = await ask("/", StatFlagBit.FOLLOW | StatFlagBit.ROOTED)
+    const replies = []
+    // One lane carries one request at a time.
+    for (const [path, flags] of paths) replies.push(await ask(path, flags))
+    runtimeClient.close()
+    return { root, replies, materialized }
+  } finally {
+    await fs.revoke(identity)
+    fs.reap(identity)
+    await fs.dispose()
+  }
+}
+
+test("STATFS_AT materializes a lazy path, followed or not, before it answers", async () => {
+  const follow = StatFlagBit.FOLLOW | StatFlagBit.ROOTED
+  const { root, replies, materialized } = await lazyStatfsReplies([
+    ["/lazy/followed.txt", follow],
+    ["/lazy/unfollowed.txt", StatFlagBit.ROOTED],
+  ])
+  expect(root.errno).toBe(0)
+  for (const reply of replies) {
+    expect(reply.errno).toBe(0)
+    // The same filesystem as /, whose free counts the materialized files have used.
+    const { type, fsid } = decodeStatfs(root.payload)
+    expect(decodeStatfs(reply.payload)).toMatchObject({ type, fsid })
+  }
+  expect(materialized.toSorted()).toEqual(["/lazy/followed.txt", "/lazy/unfollowed.txt"])
+})
+
+test("a statfs wait passes the path wait control on, and an unwinding wait is never an errno", () => {
+  const controls: (SyncWaitControl | undefined)[] = []
+  let failure: Error = new ExecutionUnwind("fatal signal")
+  class FailingStatfsClient extends VfsGuestClient {
+    override invokeSync(...args: Parameters<VfsGuestClient["invokeSync"]>): TerminalReply {
+      if (args[0] !== VfsOpcode.STATFS_AT) return super.invokeSync(...args)
+      controls.push(args[6])
+      throw failure
+    }
+  }
+  const fs = new TestVfs({ guestClient: FailingStatfsClient })
+  try {
+    const root = fs.preopen("/")
+    // A path walk may park on a lazily provided path, so it carries the guest's wait control.
+    const guestWaits: SyncWaitControl = { interruptPending: () => false }
+    fs.supervisePathWaits(guestWaits)
+    expect(() => fs.statfsAt(root, "tmp", true, true, true)).toThrow(ExecutionUnwind)
+    expect(() => fs.statfs(root)).toThrow(ExecutionUnwind)
+    expect(controls[0]).toBe(guestWaits)
+    // Any other failure of the call is an errno the guest sees.
+    failure = new Error("lane closed")
+    expect(fs.statfsAt(root, "tmp", true, true, true)).toBe(EIO)
+  } finally {
+    fs.close()
+  }
 })

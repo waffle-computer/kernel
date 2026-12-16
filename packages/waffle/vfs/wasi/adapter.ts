@@ -941,9 +941,23 @@ export class VfsWasiFileSystem implements FileSystem {
     if (rec === undefined) return EBADF
     if (rec.kind === "open") return statfsDescriptorViaClient(this.client, rec.fd)
     if (rec.kind === "parent") {
-      return statfsAtViaClient(this.client, rec.dirFd, rec.relPath || ".", true, rec.rooted)
+      return statfsAtViaClient(
+        this.client,
+        rec.dirFd,
+        rec.relPath || ".",
+        true,
+        rec.rooted,
+        this.pathWaitControl,
+      )
     }
-    return statfsAtViaClient(this.client, rec.dirFd, rec.relPath, rec.follow, rec.rooted)
+    return statfsAtViaClient(
+      this.client,
+      rec.dirFd,
+      rec.relPath,
+      rec.follow,
+      rec.rooted,
+      this.pathWaitControl,
+    )
   }
 
   statfsAt(
@@ -957,7 +971,7 @@ export class VfsWasiFileSystem implements FileSystem {
     if (!canonical(path)) return EINVAL
     const dirFd = this.requireDirFd(directory)
     if (dirFd === null) return EBADF
-    return statfsAtViaClient(this.client, dirFd, path, follow, rooted)
+    return statfsAtViaClient(this.client, dirFd, path, follow, rooted, this.pathWaitControl)
   }
 
   accessInode(handle: FileHandle, amode: number): number {

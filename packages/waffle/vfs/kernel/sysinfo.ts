@@ -42,8 +42,9 @@ const SysinfoField = {
 /**
  * Write `load` as the record `runtime_fs.sysinfo` returns and return its length. As Linux's
  * `do_sysinfo`: uptime rounds a partial second up, `procs` keeps the low 16 bits of the task count,
- * and memory is counted in whole pages, reported in bytes with `mem_unit` 1 when the total fits in
- * a 32-bit `unsigned long` and in pages with `mem_unit` set to the page size otherwise.
+ * and memory is counted in whole pages, reported in bytes with `mem_unit` 1 when it fits in a
+ * 32-bit `unsigned long` and in pages with `mem_unit` set to the page size otherwise. Past 16 TiB,
+ * where Linux's page counts wrap, `mem_unit` keeps doubling until every memory field fits.
  */
 export function encodeSysinfo(load: SystemLoad, out: Uint8Array): number {
   const record = out.subarray(0, SYSINFO_RECORD_BYTES)
@@ -53,14 +54,24 @@ export function encodeSysinfo(load: SystemLoad, out: Uint8Array): number {
   for (const [index, average] of load.loads.entries()) {
     view.setUint32(SysinfoField.LOADS + index * ULONG_BYTES, average * LOAD_SCALE, true)
   }
-  const totalPages = Math.floor(load.totalBytes / MEMORY_PAGE_BYTES)
-  const freePages = Math.floor(load.freeBytes / MEMORY_PAGE_BYTES)
-  const inBytes = totalPages * MEMORY_PAGE_BYTES <= ULONG_MAX
-  const unit = inBytes ? BYTE_UNIT : MEMORY_PAGE_BYTES
-  const scale = inBytes ? MEMORY_PAGE_BYTES : BYTE_UNIT
-  view.setUint32(SysinfoField.TOTAL_RAM, totalPages * scale, true)
-  view.setUint32(SysinfoField.FREE_RAM, freePages * scale, true)
+  const totalBytes = wholePages(load.totalBytes)
+  const freeBytes = wholePages(load.freeBytes)
+  const unit = memoryUnit(Math.max(totalBytes, freeBytes))
+  view.setUint32(SysinfoField.TOTAL_RAM, Math.floor(totalBytes / unit), true)
+  view.setUint32(SysinfoField.FREE_RAM, Math.floor(freeBytes / unit), true)
   view.setUint16(SysinfoField.PROCS, load.tasks, true)
   view.setUint32(SysinfoField.MEM_UNIT, unit, true)
   return SYSINFO_RECORD_BYTES
+}
+
+function wholePages(bytes: number): number {
+  return Math.floor(bytes / MEMORY_PAGE_BYTES) * MEMORY_PAGE_BYTES
+}
+
+/** The smallest of 1, the page size and its doublings that counts `largestBytes` in 32 bits. */
+function memoryUnit(largestBytes: number): number {
+  if (largestBytes <= ULONG_MAX) return BYTE_UNIT
+  let unit = MEMORY_PAGE_BYTES
+  while (largestBytes / unit > ULONG_MAX) unit *= 2
+  return unit
 }

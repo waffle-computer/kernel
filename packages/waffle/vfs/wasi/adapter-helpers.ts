@@ -27,7 +27,7 @@ import { decodePathBytes, encodePathBytes, isCanonicalPath } from "../../core/pa
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { EBADF } from "../../core/control/errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
-import type { VfsGuestClient } from "../transport/guest-client.js"
+import type { SyncWaitControl, VfsGuestClient } from "../transport/guest-client.js"
 import type { TerminalReply } from "../transport/guest-client-encoding.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { SerializedGuestWatchBatch, SerializedGuestWatchEntry } from "../transport/codec.js"
@@ -100,11 +100,12 @@ export function statfsAtViaClient(
   path: string,
   follow: boolean,
   rooted: boolean,
+  control?: SyncWaitControl,
 ): Uint8Array | number {
   const flags = (follow ? StatFlagBit.FOLLOW : 0) | (rooted ? StatFlagBit.ROOTED : 0)
   const name = encodePathBytes(path)
   return replyRecord(() =>
-    client.invokeSync(VfsOpcode.STATFS_AT, flags, BigInt(dirFd), 0n, 0n, name),
+    client.invokeSync(VfsOpcode.STATFS_AT, flags, BigInt(dirFd), 0n, 0n, name, control),
   )
 }
 
@@ -122,6 +123,8 @@ function replyRecord(invoke: () => TerminalReply): Uint8Array | number {
     if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
     return reply.payload.slice()
   } catch (err) {
+    // A fatal signal ends the wait by unwinding the guest, never as an errno.
+    if (err instanceof ExecutionUnwind) throw err
     return wasiErrnoFromError(err)
   }
 }

@@ -2,6 +2,8 @@
 // (docs/host-abi.md#filesystem-and-system-statistics). The kernel encodes each record; these
 // imports check the caller's buffer and copy the record in.
 import { descriptorHandle } from "../descriptor-binding.js"
+import type { Descriptor } from "../descriptors.js"
+import type { DescriptorPath } from "../fd-reopen.js"
 import { RestartClass, RestartError, runInterruptibleImport } from "../control/signal-restart.js"
 import { RIGHT_FD_FILESTAT_GET, RIGHT_PATH_FILESTAT_GET } from "../rights.js"
 import {
@@ -11,6 +13,7 @@ import {
   EINVAL,
   ENOENT,
   ENOSYS,
+  LOOKUP_SYMLINK_FOLLOW,
   SUCCESS,
   followsFinal,
   lookupFlags,
@@ -23,17 +26,12 @@ import { resolveMissedPath, withPathDir, type PathDir } from "./paths.js"
 import { isInterruptPending } from "./poll-locks.js"
 import { STATFS_RECORD_BYTES, SYSINFO_RECORD_BYTES } from "./system-records.js"
 
-/** The only lookup flag `path_statfs` takes: follow a final symbolic link. */
-const LOOKUP_SYMLINK_FOLLOW = 1
-
 /** `runtime_fs.fd_statfs`: the filesystem an open description lives on, as `fstatfs` reports. */
 export function fdStatfs(state: WasiState, fd: number, buf: number, bufLen: number): number {
   if (bufLen >>> 0 !== STATFS_RECORD_BYTES) return EINVAL
-  return withDescriptor(state.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) => {
-    const handle = descriptorHandle(entry)
-    if (handle === undefined) return ENOSYS
-    return copyRecord(state, buf, STATFS_RECORD_BYTES, state.opts.fs.statfs?.(handle) ?? ENOSYS)
-  })
+  return withDescriptor(state.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) =>
+    copyRecord(state, buf, STATFS_RECORD_BYTES, descriptorStatfs(state, entry)),
+  )
 }
 
 /** `runtime_fs.path_statfs`: the filesystem a path names, as `statfs` reports. */
@@ -82,22 +80,40 @@ function statfsIn(
   if (!fs.statfsAt) return ENOSYS
   const follow = followsFinal(lookupFlags(flags), name)
   const record = fs.statfsAt(handle, name, follow, wasiRooted(state), allowAbsolute)
-  // The kernel walk refuses descriptor magic links. A followed descriptor name such as
-  // `/proc/self/fd/N` reports the filesystem of the description it names, as on Linux.
   if (record !== ENOENT && record !== EACCES) return record
-  if (!follow) return record
   const named = resolveMissedPath(state, entry, name, follow, handle)
   if (typeof named === "number") return named
   if (named === undefined) return record
-  if ("resolved" in named) {
-    const node = named.resolved.node
-    return node === undefined ? ENOENT : (fs.statfs?.(node) ?? ENOSYS)
+  return namedStatfs(state, named, follow) ?? record
+}
+
+/**
+ * The record for a name only the runtime resolves, or `undefined` to keep the kernel's errno.
+ * Runtime-made files and devices sit on no filesystem, so they answer `ENOSYS` as their
+ * descriptors do. The kernel walk refuses descriptor magic links: a followed `/proc/self/fd/N`
+ * reports the filesystem of the description it names, as on Linux.
+ */
+function namedStatfs(
+  state: WasiState,
+  named: DescriptorPath,
+  follow: boolean,
+): Uint8Array | number | undefined {
+  if ("syntheticFile" in named || "device" in named) return ENOSYS
+  if (!follow) return undefined
+  if ("source" in named) {
+    const source = state.descriptors.get(named.source)
+    return source === undefined ? undefined : descriptorStatfs(state, source)
   }
-  if (!("source" in named)) return record
-  const source = state.descriptors.get(named.source)
-  const sourceHandle = source === undefined ? undefined : descriptorHandle(source)
-  if (sourceHandle === undefined) return ENOENT
-  return fs.statfs?.(sourceHandle) ?? ENOSYS
+  if (!("resolved" in named)) return undefined
+  const node = named.resolved.node
+  return node === undefined ? ENOENT : (state.opts.fs.statfs?.(node) ?? ENOSYS)
+}
+
+/** The record for the filesystem a descriptor's description lives on. */
+function descriptorStatfs(state: WasiState, entry: Descriptor): Uint8Array | number {
+  const handle = descriptorHandle(entry)
+  if (handle === undefined) return ENOSYS
+  return state.opts.fs.statfs?.(handle) ?? ENOSYS
 }
 
 function copyRecord(
