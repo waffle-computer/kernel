@@ -81,7 +81,7 @@ export interface AttachedLaneState {
   readonly sentPipeMaps: Map<number, number>
   /** Active event-FD wait registrations owned by this lane; auto-drained on detach/exit. */
   readonly eventWaitTokens: Map<number, RegisteredEventWait>
-  /** Bounded slot index (`0..EVENT_NOTIFY_SLOTS - 1`) in `SharedFilesystem.eventNotify`, or `-1`. */
+  /** Bounded slot index (`0..MAX_ADMITTED_LANES - 1`) in `SharedFilesystem.eventNotify`, or `-1`. */
   eventNotifySlot: number
   readonly descriptors: LaneDescriptors
   readonly view: LaneView

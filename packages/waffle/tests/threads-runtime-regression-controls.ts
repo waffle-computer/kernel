@@ -1,6 +1,9 @@
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
+import { SPAWN_AGAIN } from "./threads-guest-module.js"
 import type { ThreadImageWorkers } from "./threads-runtime-images.js"
 import {
   admissionLayout,
+  FIRST_THREAD_ID,
   fatalLayout,
   fatalReadSentinels,
   growthLayout,
@@ -15,8 +18,6 @@ import {
  */
 const HANG_CAP_MS = 15_000
 const POLL_MS = 5
-/** wasi-threads reports a refused spawn as a negated errno. */
-const SPAWN_REFUSED = -6
 const WAIT_OK = 0
 const WAIT_TIMED_OUT = 2
 
@@ -107,10 +108,10 @@ export async function runOverlappingWaits(images: Images) {
 
 export async function runThreadAdmission(images: Images) {
   const p = admissionLayout
-  await until(() => images.retired(2), "the returning thread retired")
+  await until(() => images.retired(FIRST_THREAD_ID), "the returning thread retired")
   const refused = images.word(p.refused)
-  check(refused === SPAWN_REFUSED, `spawn past the cap answered ${refused}`)
-  check(images.threadImages === 4, "the refused spawn launched a thread image")
+  check(refused === SPAWN_AGAIN, `spawn past the cap answered ${refused}`)
+  check(images.threadImages === MAX_PROCESS_THREADS, "the refused spawn launched a thread image")
   images.signal(p.retry)
   await until(
     () => images.word(p.replacementEntry) !== 0 && images.word(p.recorded) !== 0,
@@ -118,7 +119,8 @@ export async function runThreadAdmission(images: Images) {
   )
   const replacement = images.word(p.replacement)
   check(
-    replacement === 6 && images.word(p.replacementEntry) === replacement,
+    replacement === FIRST_THREAD_ID + MAX_PROCESS_THREADS &&
+      images.word(p.replacementEntry) === replacement,
     `replacement thread ${replacement} entered as ${images.word(p.replacementEntry)}`,
   )
   return { refused, replacement }

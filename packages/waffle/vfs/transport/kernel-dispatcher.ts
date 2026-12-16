@@ -129,7 +129,7 @@ export interface KernelDispatcherOptions {
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   /** Host bridge for acquiring and detaching guest shared `WebAssembly.Memory` for `MAP_SHARED`. */
   readonly sharedMappingHost?: SharedMappingHost
-  /** Fixed 128-byte (32 * 4B) event-notify SAB allocated via `RuntimeReservations.buffer("control")`. */
+  /** Fixed `EVENT_NOTIFY_BYTES` event-notify SAB allocated via `RuntimeReservations.buffer("control")`. */
   readonly eventNotify?: SharedArrayBuffer
   /** Optional injected clock/timer hooks for `timerfd` tests. */
   readonly timerfdClock?: TimerfdClockHooks
@@ -587,12 +587,12 @@ export class VfsKernelDispatcher {
     return this.eventWaits.sab
   }
 
-  /** Bind the page-allocated fixed 128-byte event-notify SAB before any guest lane attaches. */
+  /** Bind the page-allocated `EVENT_NOTIFY_BYTES` table before any guest lane attaches. */
   setEventNotify(sab: SharedArrayBuffer): void {
     this.eventWaits.setSab(sab)
   }
 
-  /** Return the bounded `eventNotify` slot (`0..31`) assigned to an active guest lane, if any. */
+  /** Return the bounded `eventNotify` slot assigned to an active guest lane, if any. */
   eventNotifySlotOf(laneId: number): number | undefined {
     const slot = this.attached.get(laneId)?.eventNotifySlot
     if (slot === undefined || slot === EVENT_NOTIFY_SLOT_UNASSIGNED) return undefined

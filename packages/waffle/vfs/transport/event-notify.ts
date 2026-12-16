@@ -6,13 +6,13 @@ import type { CanonicalOfd } from "../kernel/ofd.js"
 import type { AttachedLaneState, SlotWatchTarget } from "./dispatcher-state.js"
 import {
   EVENT_NOTIFY_BYTES,
-  EVENT_NOTIFY_SLOTS,
+  MAX_ADMITTED_LANES,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
   WORD_WATCH_KICK_ARMED,
 } from "./lane-layout.js"
 
 /**
- * Owns the bounded 32-slot `EventNotify` SAB (`0..31`), lane-scoped `EventWaitToken`
+ * Owns the bounded `EventNotify` SAB (one slot per guest lane), lane-scoped `EventWaitToken`
  * registrations, and seq-cst wakeups for `VfsKernelDispatcher`.
  */
 export class VfsEventNotifyManager {
@@ -27,8 +27,8 @@ export class VfsEventNotifyManager {
   ) {
     if (sab) this.setSab(sab)
     this.freeSlots = Array.from(
-      { length: EVENT_NOTIFY_SLOTS },
-      (_, index) => EVENT_NOTIFY_SLOTS - 1 - index,
+      { length: MAX_ADMITTED_LANES },
+      (_, index) => MAX_ADMITTED_LANES - 1 - index,
     )
   }
 

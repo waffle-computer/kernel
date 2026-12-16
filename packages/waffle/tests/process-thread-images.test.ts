@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { MAX_PROCESS_THREADS, MAX_RUNTIME_THREADS } from "../core/control/thread-limits.ts"
 import {
-  MAX_RUNTIME_THREADS,
   ProcessThreadImages,
   type BuiltThreadImage,
   type ThreadImageSteps,
@@ -84,6 +84,10 @@ describe("page thread images", () => {
     expect(replies.failed).toEqual([3])
     expect(refused.calls).toEqual(["admit", "abort"])
     expect(threads.running).toBe(0)
+  })
+
+  test("the page holds two full processes of threads, so one process never takes every image", () => {
+    expect(MAX_RUNTIME_THREADS).toBe(2 * MAX_PROCESS_THREADS)
   })
 
   test("the runtime cap refuses a launch until a running image stops", async () => {

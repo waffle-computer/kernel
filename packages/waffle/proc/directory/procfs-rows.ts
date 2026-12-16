@@ -1,3 +1,4 @@
+import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import type { ContextKey } from "../../vfs/types.js"
 /**
  * The read adapter `/proc` uses on a process directory. The filesystem kernel maps each root's
@@ -6,7 +7,6 @@ import type { ContextKey } from "../../vfs/types.js"
  */
 import {
   OUTCOME_TAG_MASK,
-  MAX_PROCESS_THREADS,
   NO_THREAD,
   PROCESS_THREAD_IDS,
   SLOT_USER_TICKS,

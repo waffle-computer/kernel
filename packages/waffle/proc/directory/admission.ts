@@ -146,7 +146,6 @@ export const PROCESS_CHILD_TICKS = PROCESS_USER_TICKS + 1
 export const SLOT_USER_TICKS = PROCESS_CHILD_TICKS + 1
 /** Secondary images share the process row. Each has one owner-published task id. */
 export const PROCESS_THREAD_IDS = SLOT_USER_TICKS + 1
-export { MAX_PROCESS_THREADS }
 export const NO_THREAD = 0
 export const PROCESS_WORDS = PROCESS_THREAD_IDS + MAX_PROCESS_THREADS
 

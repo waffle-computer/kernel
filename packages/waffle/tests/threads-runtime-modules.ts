@@ -1,4 +1,13 @@
-import { guestModule, wait64, notify, i32, call, store, wait32 } from "./threads-guest-module.js"
+import {
+  guestModule,
+  wait64,
+  notify,
+  i32,
+  call,
+  store,
+  wait32,
+  spawnImport,
+} from "./threads-guest-module.js"
 import type { BrowserRuntimeThreadCase, StockThreadCase } from "./threads-runtime-cases.js"
 import {
   admissionThreadModule,
@@ -8,7 +17,6 @@ import {
   killModule,
   overlappingWaitModule,
   receivingGrowthModule,
-  spawnImport,
   threadIdModule,
 } from "./threads-runtime-regression-modules.js"
 

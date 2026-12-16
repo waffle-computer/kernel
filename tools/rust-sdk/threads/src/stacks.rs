@@ -9,7 +9,8 @@ use super::{DROPS, LOCAL, initialize};
 
 const MIB: usize = 1024 * 1024;
 const OVERSIZED: usize = 32 * MIB;
-const ERRORS: [i32; 4] = [libc::EBADF, libc::ENOENT, libc::EEXIST, libc::EPIPE];
+/// Small enough that a full process of workers leaves room in the 32 MiB memory for one more stack.
+const WORKER_STACK: usize = 256 * 1024;
 
 static READERS: RwLock<()> = RwLock::new(());
 static FIRST: OnceLock<i32> = OnceLock::new();
@@ -67,23 +68,31 @@ fn live_tasks() -> usize {
         .unwrap()
 }
 
-fn hold_workers() -> Vec<Sample> {
-    let barrier = Barrier::new(ERRORS.len() + 1);
+/// One distinct, nonzero errno value per worker.
+fn worker_errors(capacity: usize) -> std::ops::RangeInclusive<i32> {
+    1..=i32::try_from(capacity).unwrap()
+}
+
+/// Fill the process's `capacity` thread slots and prove the next spawn is refused.
+fn hold_workers(capacity: usize) -> Vec<Sample> {
+    let barrier = Barrier::new(capacity + 1);
     thread::scope(|scope| {
         let mut workers = Vec::new();
         let barrier = &barrier;
-        for error in ERRORS {
-            workers.push(scope.spawn(move || worker(error, barrier)));
+        for error in worker_errors(capacity) {
+            let builder = thread::Builder::new().stack_size(WORKER_STACK);
+            let spawned = builder.spawn_scoped(scope, move || worker(error, barrier));
+            workers.push(spawned.unwrap());
         }
         barrier.wait();
-        assert_eq!(live_tasks(), ERRORS.len() + 1);
+        assert_eq!(live_tasks(), capacity + 1);
         assert!(READERS.try_write().is_err());
         // Prove linear memory can still hold another stack, so refusal hits the Worker cap.
         let mut spare = Vec::<u8>::new();
         spare.try_reserve_exact(2 * MIB).unwrap();
         drop(spare);
         refused(thread::Builder::new());
-        assert_eq!(live_tasks(), ERRORS.len() + 1);
+        assert_eq!(live_tasks(), capacity + 1);
         barrier.wait();
         workers.into_iter().map(|w| w.join().unwrap()).collect()
     })
@@ -105,11 +114,11 @@ fn wake_on_default_stack() -> io::Result<usize> {
     })
 }
 
-pub fn check_live() {
-    let mut samples = hold_workers();
-    assert_eq!(DROPS.load(Ordering::SeqCst), ERRORS.len());
+pub fn check_live(capacity: usize) {
+    let mut samples = hold_workers(capacity);
+    assert_eq!(DROPS.load(Ordering::SeqCst), capacity);
     assert!(READERS.try_write().is_ok());
-    assert!(ERRORS.contains(FIRST.get().unwrap()));
+    assert!(worker_errors(capacity).contains(FIRST.get().unwrap()));
     samples.sort_unstable_by_key(|sample| sample.stack.start);
     for pair in samples.windows(2) {
         assert!(pair[0].stack.end <= pair[1].stack.start);
