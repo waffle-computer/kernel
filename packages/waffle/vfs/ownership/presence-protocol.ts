@@ -24,7 +24,7 @@ export const LeaderPhase = Object.freeze({
 } as const)
 export type LeaderPhase = (typeof LeaderPhase)[keyof typeof LeaderPhase]
 
-export interface ProbeMessage {
+interface ProbeMessage {
   readonly kind: typeof PresenceMessageKind.Probe
   readonly rev: number
 }

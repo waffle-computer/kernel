@@ -1,11 +1,12 @@
 import { resolve } from "node:path"
-import type { Browser, BrowserContext, Page } from "playwright"
+import type { BrowserContext, Page } from "playwright"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import {
   BrowserRunnerLifecycle,
   browserBundle,
   engines,
 } from "../testing/browser-runner-lifecycle.js"
+import { withEngineContext } from "./fixtures/engine-context.js"
 import { PresenceRole } from "../vfs/ownership/presence.js"
 import type { PresencePageApi, PresenceSnapshot } from "./workspace-presence-browser.js"
 
@@ -177,53 +178,18 @@ async function verifyColdRace(context: BrowserContext, origin: string): Promise<
   }
 }
 
-async function closeBrowserContext(
-  lifecycle: BrowserRunnerLifecycle,
-  context: BrowserContext | undefined,
-  persistent: boolean,
-): Promise<void> {
-  if (!context) return
-  if (persistent) {
-    await lifecycle.closeContext(context)
-    return
-  }
-  await context.close()
-}
-
 async function runBrowser(
   lifecycle: BrowserRunnerLifecycle,
   origin: string,
   engine: EngineName,
 ): Promise<void> {
-  const previousTmp = process.env.TMPDIR
-  if (engine === "firefox" && process.platform === "linux") {
-    process.env.TMPDIR = await lifecycle.directory(
-      process.env.WAFFLE_BROWSER_SHM_ROOT ?? "/dev/shm",
-      "waffle-ff-presence-",
-    )
-  }
-  const browser: Browser = await lifecycle.launch(engine)
-  let context: BrowserContext | undefined
-  let profile: string | undefined
-  try {
-    if (engine === "webkit") {
-      profile = await lifecycle.directory(lifecycle.scratch, "webkit-presence-profile-")
-      context = await lifecycle.persistent("webkit", profile)
-    } else {
-      context = await browser.newContext()
-    }
+  await withEngineContext(lifecycle, engine, "presence", async (context, browser) => {
     const failoverMs = await verifyFailover(context, origin)
     await verifyColdRace(context, origin)
     console.log(
       `PASS ${engine} ${browser.version()}: follower reload leaves the leader, failover from disk in ${failoverMs} ms, cold race elects one leader`,
     )
-  } finally {
-    await closeBrowserContext(lifecycle, context, Boolean(profile))
-    if (profile && context) await lifecycle.removeDirectory(profile)
-    await lifecycle.closeBrowser(browser)
-    if (previousTmp === undefined) delete process.env.TMPDIR
-    else process.env.TMPDIR = previousTmp
-  }
+  })
 }
 
 async function main(args: readonly string[]): Promise<void> {

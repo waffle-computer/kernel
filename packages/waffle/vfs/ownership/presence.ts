@@ -131,7 +131,7 @@ const PROBE_WINDOW_MS = 250
 const SUSPENDED_LEADER_MS = 5_000
 
 /** The page's own locks, channels, lifecycle and the protocol's windows. */
-export function pagePresenceHost(): PresenceHost {
+function pagePresenceHost(): PresenceHost {
   return {
     locks: requireWebLocks("Web Locks API is required for workspace presence"),
     lifecycle: pageLifecycle(),
