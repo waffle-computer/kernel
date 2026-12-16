@@ -47,10 +47,10 @@ index 34b0526..233cd03 100644
  pub(crate) mod posix;
 diff --git a/src/new/common/wasi_libc.rs b/src/new/common/wasi_libc.rs
 new file mode 100644
-index 0000000..d5d1bbe
+index 0000000..69777d4
 --- /dev/null
 +++ b/src/new/common/wasi_libc.rs
-@@ -0,0 +1,639 @@
+@@ -0,0 +1,646 @@
 +//! Declarations shared by WASI and Waffle.
 +
 +use core::iter::Iterator;
@@ -94,6 +94,13 @@ index 0000000..d5d1bbe
 +
 +unsafe impl Send for clockid_t {}
 +unsafe impl Sync for clockid_t {}
++
++impl clockid_t {
++    #[cfg(target_os = "waffle")]
++    pub(crate) const fn from_raw(ptr: *const u8) -> Self {
++        Self(ptr)
++    }
++}
 +
 +s! {
 +    #[derive(Default)]
@@ -894,12 +901,146 @@ index 5f3accb..963288c 100644
      } else if #[cfg(target_os = "wasi")] {
          mod wasi;
          // pub(crate) use wasi::*;
+diff --git a/src/new/waffle/events.rs b/src/new/waffle/events.rs
+new file mode 100644
+index 0000000..a977e37
+--- /dev/null
++++ b/src/new/waffle/events.rs
+@@ -0,0 +1,128 @@
++use crate::prelude::*;
++use crate::{O_CLOEXEC, O_NONBLOCK, clockid_t, sigset_t, timespec};
++
++pub type eventfd_t = u64;
++
++s! {
++    pub struct itimerspec {
++        pub it_interval: timespec,
++        pub it_value: timespec,
++    }
++
++    pub struct epoll_event {
++        pub events: u32,
++        pub u64: u64,
++    }
++
++    pub struct signalfd_siginfo {
++        pub ssi_signo: u32,
++        pub ssi_errno: i32,
++        pub ssi_code: i32,
++        pub ssi_pid: u32,
++        pub ssi_uid: u32,
++        pub ssi_fd: i32,
++        pub ssi_tid: u32,
++        pub ssi_band: u32,
++        pub ssi_overrun: u32,
++        pub ssi_trapno: u32,
++        pub ssi_status: i32,
++        pub ssi_int: i32,
++        pub ssi_ptr: u64,
++        pub ssi_utime: u64,
++        pub ssi_stime: u64,
++        pub ssi_addr: u64,
++        pub ssi_addr_lsb: u16,
++        __pad2: Padding<u16>,
++        pub ssi_syscall: i32,
++        pub ssi_call_addr: u64,
++        pub ssi_arch: u32,
++        __pad: Padding<[u8; 28]>,
++    }
++}
++
++#[allow(unused_unsafe)]
++pub static CLOCK_BOOTTIME: clockid_t =
++    unsafe { clockid_t::from_raw(core::ptr::addr_of!(_CLOCK_BOOTTIME)) };
++#[allow(unused_unsafe)]
++pub static CLOCK_REALTIME_ALARM: clockid_t =
++    unsafe { clockid_t::from_raw(core::ptr::addr_of!(_CLOCK_REALTIME_ALARM)) };
++#[allow(unused_unsafe)]
++pub static CLOCK_BOOTTIME_ALARM: clockid_t =
++    unsafe { clockid_t::from_raw(core::ptr::addr_of!(_CLOCK_BOOTTIME_ALARM)) };
++
++pub const EFD_SEMAPHORE: c_int = 1;
++pub const EFD_CLOEXEC: c_int = O_CLOEXEC;
++pub const EFD_NONBLOCK: c_int = O_NONBLOCK;
++
++pub const TFD_CLOEXEC: c_int = O_CLOEXEC;
++pub const TFD_NONBLOCK: c_int = O_NONBLOCK;
++pub const TFD_TIMER_ABSTIME: c_int = 1;
++pub const TFD_TIMER_CANCEL_ON_SET: c_int = 1 << 1;
++
++pub const SFD_CLOEXEC: c_int = O_CLOEXEC;
++pub const SFD_NONBLOCK: c_int = O_NONBLOCK;
++
++pub const EPOLL_CLOEXEC: c_int = O_CLOEXEC;
++pub const EPOLL_CTL_ADD: c_int = 1;
++pub const EPOLL_CTL_DEL: c_int = 2;
++pub const EPOLL_CTL_MOD: c_int = 3;
++pub const EPOLLIN: c_int = 0x1;
++pub const EPOLLPRI: c_int = 0x2;
++pub const EPOLLOUT: c_int = 0x4;
++pub const EPOLLERR: c_int = 0x8;
++pub const EPOLLHUP: c_int = 0x10;
++pub const EPOLLRDNORM: c_int = 0x40;
++pub const EPOLLRDBAND: c_int = 0x80;
++pub const EPOLLWRNORM: c_int = 0x100;
++pub const EPOLLWRBAND: c_int = 0x200;
++pub const EPOLLMSG: c_int = 0x400;
++pub const EPOLLRDHUP: c_int = 0x2000;
++pub const EPOLLEXCLUSIVE: c_int = 1 << 28;
++pub const EPOLLWAKEUP: c_int = 1 << 29;
++pub const EPOLLONESHOT: c_int = 1 << 30;
++pub const EPOLLET: c_int = 0x80000000u32 as c_int;
++
++extern "C" {
++    static _CLOCK_BOOTTIME: u8;
++    static _CLOCK_REALTIME_ALARM: u8;
++    static _CLOCK_BOOTTIME_ALARM: u8;
++
++    pub fn eventfd(initval: c_uint, flags: c_int) -> c_int;
++    pub fn eventfd_read(fd: c_int, value: *mut eventfd_t) -> c_int;
++    pub fn eventfd_write(fd: c_int, value: eventfd_t) -> c_int;
++
++    pub fn timerfd_create(clockid: clockid_t, flags: c_int) -> c_int;
++    pub fn timerfd_settime(
++        fd: c_int,
++        flags: c_int,
++        new_value: *const itimerspec,
++        old_value: *mut itimerspec,
++    ) -> c_int;
++    pub fn timerfd_gettime(fd: c_int, curr_value: *mut itimerspec) -> c_int;
++
++    pub fn signalfd(fd: c_int, mask: *const sigset_t, flags: c_int) -> c_int;
++
++    pub fn epoll_create(size: c_int) -> c_int;
++    pub fn epoll_create1(flags: c_int) -> c_int;
++    pub fn epoll_ctl(epfd: c_int, op: c_int, fd: c_int, event: *mut epoll_event) -> c_int;
++    pub fn epoll_wait(
++        epfd: c_int,
++        events: *mut epoll_event,
++        maxevents: c_int,
++        timeout: c_int,
++    ) -> c_int;
++    pub fn epoll_pwait(
++        epfd: c_int,
++        events: *mut epoll_event,
++        maxevents: c_int,
++        timeout: c_int,
++        sigmask: *const sigset_t,
++    ) -> c_int;
++    pub fn epoll_pwait2(
++        epfd: c_int,
++        events: *mut epoll_event,
++        maxevents: c_int,
++        timeout: *const timespec,
++        sigmask: *const sigset_t,
++    ) -> c_int;
++}
 diff --git a/src/new/waffle/fs.rs b/src/new/waffle/fs.rs
 new file mode 100644
-index 0000000..1ee32ea
+index 0000000..cd3e57e
 --- /dev/null
 +++ b/src/new/waffle/fs.rs
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,147 @@
 +use crate::prelude::*;
 +use crate::{dev_t, mode_t, off_t, size_t, timeval};
 +
@@ -983,6 +1124,9 @@ index 0000000..1ee32ea
 +
 +pub const MFD_CLOEXEC: c_uint = 0x0001;
 +pub const MFD_ALLOW_SEALING: c_uint = 0x0002;
++pub const MFD_HUGETLB: c_uint = 0x0004;
++pub const MFD_NOEXEC_SEAL: c_uint = 0x0008;
++pub const MFD_EXEC: c_uint = 0x0010;
 +
 +pub const PROT_NONE: c_int = 0;
 +pub const PROT_READ: c_int = 1;
@@ -1123,21 +1267,23 @@ index 0000000..7587ad1
 +}
 diff --git a/src/new/waffle/mod.rs b/src/new/waffle/mod.rs
 new file mode 100644
-index 0000000..977c792
+index 0000000..e4124c9
 --- /dev/null
 +++ b/src/new/waffle/mod.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,96 @@
 +//! The wasm32 Waffle command ABI.
 +
 +pub use crate::new::common::wasi_libc::*;
 +use crate::prelude::*;
 +
++mod events;
 +mod fs;
 +mod identity;
 +mod net;
 +mod process;
 +mod spawn;
 +mod terminal;
++pub use events::*;
 +pub use fs::*;
 +pub use identity::*;
 +pub use net::*;
@@ -1189,6 +1335,7 @@ index 0000000..977c792
 +pub const F_SEAL_GROW: c_int = 0x0004;
 +pub const F_SEAL_WRITE: c_int = 0x0008;
 +pub const F_SEAL_FUTURE_WRITE: c_int = 0x0010;
++pub const F_SEAL_EXEC: c_int = 0x0020;
 +pub const F_RDLCK: c_int = 0;
 +pub const F_WRLCK: c_int = 1;
 +pub const F_UNLCK: c_int = 2;
@@ -1200,6 +1347,7 @@ index 0000000..977c792
 +pub const TIOCGWINSZ: c_int = 0x5413;
 +pub const TIOCSWINSZ: c_int = 0x5414;
 +pub const POLLPRI: c_short = 0x0200;
++pub const POLLRDHUP: c_short = 0x0400;
 +
 +extern "C" {
 +    pub fn uname(buf: *mut utsname) -> c_int;
@@ -1221,7 +1369,7 @@ index 0000000..977c792
 +}
 diff --git a/src/new/waffle/net.rs b/src/new/waffle/net.rs
 new file mode 100644
-index 0000000..0b75fa1
+index 0000000..b675fe7
 --- /dev/null
 +++ b/src/new/waffle/net.rs
 @@ -0,0 +1,133 @@
@@ -1360,7 +1508,7 @@ index 0000000..0b75fa1
 +}
 diff --git a/src/new/waffle/process.rs b/src/new/waffle/process.rs
 new file mode 100644
-index 0000000..93fc30b
+index 0000000..1855ae0
 --- /dev/null
 +++ b/src/new/waffle/process.rs
 @@ -0,0 +1,226 @@

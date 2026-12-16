@@ -356,6 +356,8 @@ const socketComparedFixtures: ReadonlySet<string> = new Set([
   "libc-socket-unconnected",
   "libc-socket-refused-connect",
   "libc-poll-fd-state",
+  "libc-memfd-seals",
+  "libc-linux-events",
 ])
 const preopenVariants = [
   ["patched", false],

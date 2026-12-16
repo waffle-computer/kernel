@@ -55,15 +55,20 @@ impl Oracle {
                 continue;
             }
             let member = field.ident.unwrap();
+            let offset_member = if name == "epoll_event" && member == "u64" {
+                "data.u64".to_string()
+            } else {
+                member.to_string()
+            };
             self.compare(
-                &format!("offsetof({c}, {member})"),
+                &format!("offsetof({c}, {offset_member})"),
                 &format!("core::mem::offset_of!(libc::{name}, {member})"),
             );
             // The handler union uses the same bits for an address and for the sentinels.
             let c_member = if member == "sa_sigaction" {
                 "sa_handler".to_string()
             } else {
-                member.to_string()
+                offset_member
             };
             let ty = declarations::c_type(&field.ty);
             writeln!(self.prototypes, "CHECK_TYPE((({c} *)0)->{c_member}, {ty});").unwrap();
@@ -113,7 +118,14 @@ impl Oracle {
                 self.compare(&c.ident.to_string(), &format!("libc::{}", c.ident));
             }
             Item::Static(clock)
-                if clock.ident == "CLOCK_REALTIME" || clock.ident == "CLOCK_MONOTONIC" => {}
+                if matches!(
+                    clock.ident.to_string().as_str(),
+                    "CLOCK_REALTIME"
+                        | "CLOCK_MONOTONIC"
+                        | "CLOCK_BOOTTIME"
+                        | "CLOCK_REALTIME_ALARM"
+                        | "CLOCK_BOOTTIME_ALARM"
+                ) => {}
             Item::Use(_) | Item::Impl(_) | Item::Mod(_) | Item::Const(_) => {}
             _ => panic!("unhandled binding item"),
         }
@@ -161,6 +173,7 @@ fn main() {
         "common/wasi_libc.rs",
         "common/wasi_socket.rs",
         "waffle/mod.rs",
+        "waffle/events.rs",
         "waffle/fs.rs",
         "waffle/identity.rs",
         "waffle/net.rs",

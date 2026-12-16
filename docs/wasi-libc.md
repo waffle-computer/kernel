@@ -1,7 +1,7 @@
 # Build C programs with Waffle libc
 
 Use the sysroot that matches your runtime and target. This checkout pins
-[Waffle libc 0.4.26](https://github.com/waffle-computer/wasi-libc/tree/c62e287dbcfe330a17bf3354f4175f26446db0b0)
+[Waffle libc 0.4.27](https://github.com/waffle-computer/wasi-libc/tree/c1496427c4391ce52a0f956bacb00a39686aa125)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
 | Target or link choice | What it enables |

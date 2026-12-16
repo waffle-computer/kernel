@@ -14,6 +14,8 @@ export const nativeComparedFixtures = [
   "libc-socket-unconnected",
   "libc-socket-refused-connect",
   "libc-poll-fd-state",
+  "libc-memfd-seals",
+  "libc-linux-events",
 ] as const
 
 // Built by buildSplitLtoSjljFixtures from one -flto object, then verified on cold and warm runs.
@@ -147,4 +149,6 @@ export const linkedInventoryFixtures = [
   "libc-device.wasm",
   "libc-device-plain.wasm",
   "thread-signal-mask.wasm",
+  "libc-memfd-seals.wasm",
+  "libc-linux-events.wasm",
 ]

@@ -468,6 +468,14 @@ export function commandProcessImports(
     tty_open_peer: noSystem,
     tty_ioctl: () => -ENOTTY,
     reboot: noSystem,
+    eventfd: noSystem,
+    timerfd_create: noSystem,
+    timerfd_settime: noSystem,
+    timerfd_gettime: noSystem,
+    signalfd: noSystem,
+    epoll_create1: noSystem,
+    epoll_ctl: noSystem,
+    epoll_pwait: noSystem,
   }
 }
 

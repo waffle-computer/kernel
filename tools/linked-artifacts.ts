@@ -43,6 +43,8 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
       "libc-socket-unconnected",
       "libc-socket-refused-connect",
       "libc-poll-fd-state",
+      "libc-memfd-seals",
+      "libc-linux-events",
     ],
   },
   {
