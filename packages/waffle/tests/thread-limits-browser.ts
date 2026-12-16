@@ -22,7 +22,10 @@ import {
 /** Spawn and join rounds each storm process runs at its thread cap. */
 export const STORM_ROUNDS = 10
 const STORM_PROCESSES = 2
-/** Generous: a phone filling the page cap is slow, but an outcome this late is a hang. */
+/**
+ * Generous: a phone filling the page cap is slow, but an outcome this late is a hang. The storm
+ * applies it to the time between joined threads, not to its total, which grows with host load.
+ */
 const HANG_CAP_MS = 120_000
 const POLL_MS = 10
 const PROGRAMS = { full: "/bin/hold-full", none: "/bin/hold-none", storm: "/bin/storm" } as const
@@ -40,6 +43,30 @@ function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
     timer = setTimeout(() => reject(new Error(`hang cap: ${label}`)), HANG_CAP_MS)
   })
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * Wait for `progress` to reach `target`, failing only when it stops advancing for the hang cap, so
+ * a slow host that keeps finishing threads never trips it. Resolves with the longest gap between
+ * two advances.
+ */
+async function untilAdvanced(progress: () => number, target: number, label: string) {
+  let seen = progress()
+  let advancedAt = performance.now()
+  let longestGap = 0
+  for (;;) {
+    const current = progress()
+    const now = performance.now()
+    if (current !== seen) {
+      longestGap = Math.max(longestGap, now - advancedAt)
+      seen = current
+      advancedAt = now
+    }
+    if (current >= target) return longestGap
+    if (now - advancedAt > HANG_CAP_MS)
+      throw new Error(`hang cap: ${label} stalled at ${current} of ${target}`)
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+  }
 }
 
 function until(predicate: () => boolean, label: string): Promise<void> {
@@ -274,8 +301,10 @@ async function storm(page: LimitsPage) {
   const processes: ProcessWords[] = []
   for (let index = 0; index < STORM_PROCESSES; index++)
     processes.push(await page.start(PROGRAMS.storm))
-  await page.finish()
   const threads = MAX_PROCESS_THREADS * STORM_ROUNDS
+  const joined = () => processes.reduce((sum, words) => sum + words.word(stormLayout.done), 0)
+  const longestStallMs = await untilAdvanced(joined, threads * STORM_PROCESSES, "storm threads")
+  await page.finish()
   for (const words of processes)
     check(words.word(stormLayout.done) === threads, "a storm round lost a thread")
   check(
@@ -284,6 +313,7 @@ async function storm(page: LimitsPage) {
   )
   return {
     ms: performance.now() - started,
+    longestStallMs,
     threadImages: page.images.threadImages,
     refusedRetries: processes.map((words) => words.word(stormLayout.refusals)),
     ledger: ledger(page.runtime.sharedMemory.snapshot()),
