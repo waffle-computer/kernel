@@ -23,6 +23,36 @@ const GPU_SURFACE_USAGE_COPY_DST = 2
 const GPU_SURFACE_USAGE_COPY_SRC = 1
 const AcquireStatus = gpuStream.enums["enum.surface_get_current_texture_status"]
 const MAX_TICKET = 0xffffffff
+/** Formats a stable frame can be copied into a canvas with; configure() accepts exactly these. */
+const PRESENTATION_FORMATS: readonly GPUTextureFormat[] = [
+  "bgra8unorm",
+  "rgba8unorm",
+  "rgba16float",
+]
+const PRESENTATION_ALPHA_MODES: readonly GPUCanvasAlphaMode[] = ["opaque", "premultiplied"]
+/** Frame-texture usages valid for every presentation format (bgra8unorm storage needs a feature). */
+const PRESENTATION_USAGES = [
+  "copy_src",
+  "copy_dst",
+  "texture_binding",
+  "render_attachment",
+] as const
+const PRESENT_MODE_FIFO = "fifo"
+
+/**
+ * Surface capabilities in browser terms. webgpu.h orders formats by preference, so the browser's
+ * preferred canvas format leads and presents without a format conversion.
+ */
+export function surfaceCapabilities(preferred: unknown) {
+  const leading = PRESENTATION_FORMATS.find((format) => format === preferred)
+  if (!leading) throw new GpuCallError("Unsupported preferred canvas format")
+  return {
+    usages: PRESENTATION_USAGES,
+    formats: [leading].concat(PRESENTATION_FORMATS.filter((format) => format !== leading)),
+    alphaModes: PRESENTATION_ALPHA_MODES,
+    presentModes: [PRESENT_MODE_FIFO],
+  }
+}
 
 interface Binding {
   readonly id: number
@@ -425,14 +455,22 @@ function configuration(descriptor: Dictionary) {
   // Four logical images per surface, at most 256 MiB. Physical driver overhead is not promised.
   if (width * height * 8 * 4 > MAX_GPU_SURFACE_IMAGE_BYTES)
     throw new GpuResourceError("Surface image limit")
-  if (format !== "bgra8unorm" && format !== "rgba8unorm" && format !== "rgba16float")
-    throw new GpuCallError("Unsupported presentation format")
-  if (typeof usage !== "number" || (alphaMode !== "opaque" && alphaMode !== "premultiplied"))
-    throw new GpuCallError("Invalid surface configuration")
-  if (!Array.isArray(viewFormats) || !viewFormats.every((value) => value === format))
+  const presented = PRESENTATION_FORMATS.find((value) => value === format)
+  if (!presented) throw new GpuCallError("Unsupported presentation format")
+  const alpha = PRESENTATION_ALPHA_MODES.find((value) => value === alphaMode)
+  if (typeof usage !== "number" || !alpha) throw new GpuCallError("Invalid surface configuration")
+  if (!Array.isArray(viewFormats) || !viewFormats.every((value) => value === presented))
     throw new GpuCallError("Unsupported view formats")
   const formats: GPUTextureFormat[] = viewFormats
-  return { device, width, height, format, usage, alphaMode, viewFormats: formats } satisfies {
+  return {
+    device,
+    width,
+    height,
+    format: presented,
+    usage,
+    alphaMode: alpha,
+    viewFormats: formats,
+  } satisfies {
     device: GPUDevice
     width: number
     height: number

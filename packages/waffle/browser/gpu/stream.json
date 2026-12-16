@@ -2206,6 +2206,24 @@
         "adapter": "has-wgsl-feature"
       },
       "omitted": []
+    },
+    {
+      "opcode": 121,
+      "name": "surface.get_capabilities",
+      "receiver": "surface",
+      "context": "top",
+      "result": {
+        "kind": "scalar",
+        "type": "enum.status"
+      },
+      "cReturn": "enum.status",
+      "callback": null,
+      "token": "query-result",
+      "lowering": {
+        "kind": "query",
+        "adapter": "surface-capabilities"
+      },
+      "omitted": []
     }
   ],
   "records": [
@@ -3488,7 +3506,8 @@
     "shader_module.get_compilation_info": 117,
     "queue.on_submitted_work_done": 118,
     "instance.get_WGSL_language_features": 119,
-    "instance.has_WGSL_language_feature": 120
+    "instance.has_WGSL_language_feature": 120,
+    "surface.get_capabilities": 121
   },
   "completionLedger": {
     "adapter": 1,
@@ -3985,6 +4004,17 @@
       "line_pos": "line_pos",
       "offset": "offset",
       "length": "length"
+    },
+    "query_121": {
+      "returned": "returned",
+      "capabilities": "capabilities"
+    },
+    "surface_capabilities": {
+      "next_in_chain": null,
+      "usages": "usages",
+      "formats": "formats",
+      "present_modes": "present_modes",
+      "alpha_modes": "alpha_modes"
     }
   },
   "dictionaryRules": {
@@ -4156,6 +4186,23 @@
         {
           "name": "returned",
           "type": "bool",
+          "optional": false
+        }
+      ]
+    },
+    "surface.get_capabilities": {
+      "adapter": "surface-capabilities",
+      "reply": "query-result",
+      "payload": "query_121",
+      "fields": [
+        {
+          "name": "returned",
+          "type": "enum.status",
+          "optional": false
+        },
+        {
+          "name": "capabilities",
+          "type": "struct.surface_capabilities",
           "optional": false
         }
       ]

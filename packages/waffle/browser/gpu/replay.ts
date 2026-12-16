@@ -85,7 +85,7 @@ export class GpuReplay {
   #cursor: Cursor | undefined
   readonly #devices = new Map<object, DeviceObservation>()
   readonly #buffers = new BufferMaps()
-  readonly #metadata = new NativeMetadata()
+  readonly #metadata: NativeMetadata
   readonly #sources: ShaderSources
   readonly #frameTextures = new WeakSet<object>()
   readonly #finished = new Map<number, number>()
@@ -103,6 +103,7 @@ export class GpuReplay {
       handleLimit,
     )
     this.#lower = new DescriptorLowering(this.handles)
+    this.#metadata = new NativeMetadata(this.handles)
   }
   get devicesLive(): number {
     let count = 0
