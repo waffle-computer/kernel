@@ -1,5 +1,4 @@
 import { objectFreeze } from "../proc/intrinsics/core.js"
-import type { OpenAccessValue } from "../core/open-access.js"
 export type BytePath = string | Uint8Array
 export type InodeId = bigint
 export type MountId = string
@@ -157,7 +156,7 @@ export const ROOT_CALLER: CallerContext = Object.freeze({
 })
 
 export interface OpenOptions {
-  readonly access: OpenAccessValue
+  readonly access: "read" | "write" | "readwrite" | "search" | "path"
   readonly create?: boolean
   readonly exclusive?: boolean
   readonly truncate?: boolean
