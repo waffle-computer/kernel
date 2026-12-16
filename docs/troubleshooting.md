@@ -73,6 +73,10 @@ Another runtime, usually in another tab, owns the workspace. Close that runtime 
 
 The runtime holds the workspace lock, but an OPFS file stayed held by another handle for the whole handoff budget, 20 seconds by default. A closing tab or worker usually still holds it, for example after a reload or after clearing site data on a live page. `error.detail` names the file and carries the browser's error. The `storage-handoff` startup stage reports the wait as it starts. Retry once the other page has closed, or raise `workspaceOwnership.handoffTimeoutMs`. See [Workspace leases](vfs.md#workspace-leases).
 
+## `VfsError` with code `CORRUPT_DISK`
+
+The workspace's own bytes are damaged, or its extent files remain with no `meta` file, which a partially cleared site can leave behind. Retrying does not help. For a named root, dispose the runtime, call `workspaces.eraseCorrupt(name)` and boot again to start from an empty volume. See [Erase a corrupt named root](storage.md#erase-a-corrupt-named-root).
+
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
 The workspace was written by a newer or unsupported diskfs format. Waffle does not read or migrate that format and leaves the data untouched. Delete the old OPFS directory or open a different `filesystem.name`. See [Filesystem storage](vfs.md#formats).

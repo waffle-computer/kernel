@@ -31,8 +31,10 @@ export interface WorkspaceRemovalOps {
    * Acquire exclusive physical `meta` SyncAccessHandle (`create: false`), verify v1 format via
    * `selectSuperblock` (throwing `UnsupportedFormatError` on newer format before changing the
    * catalog), and return a release callback that closes `meta` and retires its worker.
-   * When `allowUnformatted` is true (strictly for unissued `draft` cleanup), missing/zero/torn/v1
-   * `meta` is permitted while `EBUSY` and newer `UNSUPPORTED_FORMAT` still refuse.
+   * A `meta` handle a closed page's worker still holds fails `STORAGE_HANDOFF_TIMEOUT` after the
+   * handoff window. When `allowUnformatted` is true (strictly for unissued `draft` cleanup), missing,
+   * zero, torn or v1 `meta`, and extent files left without `meta`, are permitted, while a held
+   * `meta` handle and newer `UNSUPPORTED_FORMAT` still refuse.
    */
   authorizePhysicalMeta(
     id: WorkspaceId,
@@ -134,8 +136,9 @@ export async function removeWorkspace(
  * 1. Re-read durable catalog row (Step 0).
  * 2. If `"active"`, `"deleted"`, missing, or indeterminate -> abort untouched!
  * 3. If `"deleting"` -> hand off to normal removal completion.
- * 4. Strictly if `"draft"` -> acquire `meta` SAH (`allowUnformatted: true`, still refusing `EBUSY`
- *    and newer `UNSUPPORTED_FORMAT`), close `meta`, remove volume directory, and remove draft row.
+ * 4. Strictly if `"draft"` -> acquire `meta` SAH (`allowUnformatted: true`, still refusing a held
+ *    `meta` handle with `STORAGE_HANDOFF_TIMEOUT` and newer `UNSUPPORTED_FORMAT`), close `meta`,
+ *    remove volume directory, and remove draft row.
  */
 export async function cleanupDraftLocked(id: WorkspaceId, ops: WorkspaceRemovalOps): Promise<void> {
   const entry = await ops.readDurableEntry(id)

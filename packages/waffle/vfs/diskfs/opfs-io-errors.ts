@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import { CorruptDiskError } from "./format.js"
 import {
   OPFS_VFS,
   StorageUnavailableError,
@@ -13,6 +14,8 @@ export const OpfsIoErrorCode = Object.freeze({
   STORAGE_HANDOFF_TIMEOUT: "STORAGE_HANDOFF_TIMEOUT",
   /** The disk stopped a handoff wait before its budget ran out. */
   ECANCELED: "ECANCELED",
+  /** The volume directory holds extent files but no `meta`, as a partial clear leaves it. */
+  CORRUPT_DISK: "CORRUPT_DISK",
   ESTALE: "ESTALE",
   ENOENT: "ENOENT",
   ENOSPC: "ENOSPC",
@@ -43,6 +46,9 @@ export function opfsIoError(failure: OpfsIoFailure): Error {
   if (failure.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT) {
     const options = failure.detail ? { detail: failure.detail } : {}
     return new VfsError("STORAGE_HANDOFF_TIMEOUT", OPFS_VFS, failure.message, options)
+  }
+  if (failure.code === OpfsIoErrorCode.CORRUPT_DISK) {
+    return new CorruptDiskError("CORRUPT_DISK", failure.message)
   }
   return new VfsErrnoError(ERRNO_BY_CODE[failure.code], failure.message)
 }

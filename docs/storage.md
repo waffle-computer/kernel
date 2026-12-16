@@ -27,6 +27,7 @@ moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                             |
 | `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry. |
+| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.        |
 | `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                            |
 | `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                       |
 
@@ -67,6 +68,7 @@ and removal backend.
 | `open(id, options)`        | Takes the exclusive lease and returns a session with a `RootedFilesystem`. Honors `onBusy`.       |
 | `requestTakeover(id)`      | Asks the current holder, over the coordination channel, to flush and release.                     |
 | `remove(id)`               | Takes exclusive authority, marks the volume deleting, removes its data, then updates the catalog. |
+| `eraseCorrupt(name)`       | Erases a named root whose mount fails `CORRUPT_DISK`, so the next boot formats it fresh.          |
 | `export(id)`               | Returns a `ReadableStream` of a `WAFDA001` archive.                                               |
 | `import(stream, { name })` | Builds a new workspace from a `WAFDA001` archive and adds it to the catalog only once it is done. |
 
@@ -95,6 +97,32 @@ fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget
 changes. Once authorized across both catalog slots, `remove` closes
 `meta`, deletes the OPFS directory `<OPFS root>/waffle-disks/<id>` recursively, and records the
 terminal `deleted` tombstone in both slots.
+
+## Erase a corrupt named root
+
+A named root (`filesystem: { storage: "opfs", name }`) lives outside the catalog, so `remove` cannot
+reach it. When its `ready()` fails with `VfsError` code `CORRUPT_DISK`, dispose the runtime and call
+`workspaces.eraseCorrupt(name)`, then boot again: the next boot formats an empty volume. Everything
+in the volume is lost, so export what still matters first if you can.
+
+```ts
+await runtime.dispose();
+await workspaces.eraseCorrupt("project");
+const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } });
+```
+
+`eraseCorrupt` takes the workspace lock without waiting and fails `EBUSY` while any owner holds it.
+Holding the lock, it opens the volume the way a boot does and deletes
+`<OPFS root>/waffle-disks/<name>` only if that open fails `CORRUPT_DISK`. That verdict comes only
+from what the volume holds: a superblock, record or page that fails its checks, an extent file
+that is missing or too short for a committed block, or extent files with no `meta`. A failed read
+keeps its own error, so a file still held by a closing page (`STORAGE_HANDOFF_TIMEOUT`), an I/O
+failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing is deleted. A
+newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
+`EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
+`EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
+name with no volume resolves without doing anything. `createWorkspacesApi` without OPFS fails
+`ENOTSUP`.
 
 ## Consenting to a takeover
 
