@@ -17,10 +17,16 @@ const PAGE_THREADS_PER_PROCESS_LIMIT = 2
 export const MAX_RUNTIME_THREADS = PAGE_THREADS_PER_PROCESS_LIMIT * MAX_PROCESS_THREADS
 
 /**
- * Processors the kernel reports: half the process cap, so a pool of one worker per CPU plus as
- * many named threads fits in one process.
+ * Secondary threads a program sized to the CPU count needs per CPU: one pool worker and one named
+ * thread.
  */
-export const MAX_ONLINE_CPUS = MAX_PROCESS_THREADS / PAGE_THREADS_PER_PROCESS_LIMIT
+const THREADS_PER_ONLINE_CPU = 2
+
+/**
+ * Processors the kernel reports, so a pool of one worker per CPU plus as many named threads fits
+ * in one process.
+ */
+export const MAX_ONLINE_CPUS = MAX_PROCESS_THREADS / THREADS_PER_ONLINE_CPU
 
 /** Stable capacity for automatic thread pools, independent of current occupancy. */
 export function onlineCpuCount(hostCpus = navigator.hardwareConcurrency): number {

@@ -277,7 +277,7 @@ function withKernelSlotTables(expected: string[]) {
   events.sort()
   return events
 }
-/** Each shared filesystem allocates one fixed 128 B event-notify table (`32 x 4 B` bounded slots). */
+/** Each shared filesystem allocates one fixed `EVENT_NOTIFY_BYTES` event-notify table, one slot per guest lane. */
 function withEventNotifyTable(expected: string[]) {
   const events = expected.slice()
   give(events, ["startup"], fixed(EVENT_NOTIFY_BYTES))

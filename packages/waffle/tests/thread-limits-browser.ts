@@ -82,12 +82,16 @@ class LimitsPage {
   readonly #restore: () => void
   readonly #memories: WebAssembly.Memory[] = []
   readonly #earlier: ReadonlySet<symbol>
+  /** Debt the page's ledger already held, which earlier runtimes in this realm may have left. */
+  readonly #earlierDebt: number
 
   constructor(local: boolean) {
     this.images.onMemory = (memory) => void this.#memories.push(memory)
     this.#restore = this.images.install()
     this.runtime = createThreadRuntime(local, this.errors)
-    this.#earlier = new Set(this.runtime.sharedMemory.snapshot().sharedGuests.map(({ id }) => id))
+    const before = this.runtime.sharedMemory.snapshot()
+    this.#earlier = new Set(before.sharedGuests.map(({ id }) => id))
+    this.#earlierDebt = before.debtBytes
   }
 
   async install(): Promise<void> {
@@ -122,7 +126,7 @@ class LimitsPage {
 
   /**
    * Every process exits 0, every image Worker stops, every backing passes its fence and the ledger
-   * keeps no debt.
+   * gains no debt.
    */
   async finish(): Promise<void> {
     const results = await deadline(
@@ -148,8 +152,8 @@ class LimitsPage {
           backing.aliases.retained === 0,
         `backing did not retire: ${JSON.stringify(backing)}`,
       )
-    const { debtBytes } = this.runtime.sharedMemory.snapshot()
-    check(debtBytes === 0, `the ledger kept ${debtBytes} bytes of debt`)
+    const added = this.runtime.sharedMemory.snapshot().debtBytes - this.#earlierDebt
+    check(added <= 0, `the ledger gained ${added} bytes of debt`)
     check(
       Array.from(this.images.tids.keys()).every((worker) => this.images.stopped.has(worker)),
       "a thread image Worker was not stopped",
