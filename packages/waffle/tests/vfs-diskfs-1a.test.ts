@@ -1,5 +1,6 @@
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
+import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { fileURLToPath } from "node:url"
@@ -945,6 +946,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             readOnly: false,
             maxHandles: 2,
             handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+            openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
           })
           expect(openRes.response.ok).toBe(true)
           expect(
@@ -1402,6 +1404,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         readOnly: false,
         maxHandles: 4,
         handoffMs,
+        openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
       })
     const io = new OpfsIoWorkerEngine()
     try {

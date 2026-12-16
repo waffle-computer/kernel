@@ -35,7 +35,15 @@ for one file. `writeFileDurable()` throws `DurableWriteError` when the write or 
 
 A workspace has one owner at a time. A second tab that opens the same OPFS workspace with
 `onBusy: "error"` (the default) fails with `VfsError` code `WORKSPACE_BUSY`. With `onBusy: "wait"`
-it waits until the first tab disposes its runtime or closes. Tabs never share a live workspace.
+it waits until the first tab disposes its runtime, closes or parks. Tabs never share a live
+workspace.
+
+On iOS and touch-only Android, a hidden page parks: it commits, closes its OPFS files and lets go
+of the workspace while its processes stay in memory. `workspaceOwnership.park: "hidden"` parks on
+every hidden page and `"never"` keeps the workspace. Back on screen, the page resumes where it was
+if no other tab wrote the workspace meanwhile. Otherwise `runtime.filesystem.onOwnershipLost`
+reports `superseded` and the app should start a new runtime. See
+[Park a hidden page](../storage.md#park-a-hidden-page).
 
 ## Unsupported formats
 

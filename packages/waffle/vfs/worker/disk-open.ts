@@ -13,6 +13,7 @@ import {
 import { StorageBackend } from "../types.js"
 import type { PageRequests } from "./page-request.js"
 import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"
+import type { ParkableStorage, WorkspaceLockHold } from "../ownership/storage-park.js"
 
 const MAX_WORKSPACE_ID_BYTES = 1024
 const workspaceIdEncoder = new TextEncoder()
@@ -199,6 +200,8 @@ export interface OpenedDisk {
   readonly endStartup?: () => void
   /** End the volume's handoff waits for good, failing them `ECANCELED`. */
   readonly abortHandoff?: () => void
+  /** An OPFS volume can let go of its storage while it stays mounted. */
+  readonly storage?: ParkableStorage
 }
 
 /** What opening an OPFS volume needs from the kernel that will own it. */
@@ -270,7 +273,15 @@ export async function openOpfsVolume(
       await control.retire(confirmed)
     }
   }
-  const closeDisk = () => close().finally(releaseLock)
+  const lock: WorkspaceLockHold = { release: releaseLock }
+  let closing: Promise<void> | undefined
+  // The volume's one close, whoever asks first: the lock goes only once the I/O Worker has closed
+  // every handle or the page has confirmed it stopped.
+  const closeDisk = () =>
+    (closing ??= close().finally(() => {
+      lock.release?.()
+      lock.release = undefined
+    }))
   try {
     host.accept(io.leaseId)
     if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
@@ -297,5 +308,6 @@ export async function openOpfsVolume(
     abort: (error) => disk?.fail(error),
     endStartup: () => disk?.endStartup(),
     abortHandoff: () => disk?.abortHandoff(),
+    storage: { disk, lock, close: closeDisk },
   }
 }

@@ -18,6 +18,11 @@ export interface SharedFilesystemState {
   readonly status: SharedFilesystemStatus
   readonly error?: Error
   readonly lockGrantedAt?: number
+  /**
+   * A ready filesystem let go of its OPFS storage while the page is hidden. Processes stay in
+   * memory and storage requests wait until it reattaches; the status stays `Ready`.
+   */
+  readonly parked?: boolean
 }
 
 /**

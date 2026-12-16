@@ -10,6 +10,7 @@ import {
 } from "../ownership/takeover.js"
 import type { CommitReceipt } from "../types.js"
 import type { KernelEventSink } from "./protocol.js"
+import type { ParkableVolume } from "../ownership/storage-park.js"
 
 /** A workspace disk under its exclusive lock, and how to close it and its I/O transport. */
 export interface MountedDiskHandle {
@@ -18,11 +19,16 @@ export interface MountedDiskHandle {
   readonly closeDisk: () => Promise<void>
   /** End the disk's handoff waits for good; disposal calls it before it syncs and closes. */
   readonly abortHandoff?: () => void
+  /** An OPFS volume that can let go of its storage while it stays mounted. */
+  readonly parkable?: ParkableVolume | undefined
 }
 
 /** The kernel's own steps, in the order a takeover retirement runs them. */
 export interface RetiringKernel {
-  /** Mounted and detached-but-open disks: both hold their workspace lock. */
+  /**
+   * Mounted and detached-but-open disks: both hold their workspace lock. None once storage is
+   * parked, which lets every lock go.
+   */
   ownedDisks(): readonly MountedDiskHandle[]
   /**
    * When the whole consent step must finish, as an epoch time, or undefined when the page is not
@@ -31,8 +37,9 @@ export interface RetiringKernel {
    */
   releaseDeadline(): number | undefined
   /**
-   * Refuse every diskfs mount from now on, before it waits for any workspace lock, and settle the
-   * ones attaching now, so `ownedDisks()` stops growing. Fails `"declined"` when they are still
+   * Refuse every diskfs mount and storage park from now on, before either lets a workspace lock go
+   * or waits for one, and settle the mounts attaching now, so `ownedDisks()` stops growing. A park
+   * that has not let go of storage yet gives way. Fails `"declined"` when mounts are still
    * attaching at `expiresAt`. Checkpoint I/O keeps running. `resume()` lifts the hold.
    */
   holdMounts(expiresAt: number | undefined): Promise<void>

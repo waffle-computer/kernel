@@ -16,7 +16,7 @@ import {
 } from "../vfs/diskfs/opfs-io-worker.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
-import { EXTENT_SIZE } from "../vfs/diskfs/format.js"
+import { EXTENT_SIZE, OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import { RuntimeStartupStage } from "../vfs/runtime-bridge.js"
 import { STARTUP_STAGE_EVENT, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
@@ -167,6 +167,7 @@ function openRequest(id: number, dirName: string, options: Partial<OpenRequest> 
     readOnly: false,
     maxHandles: MIN_RUNTIME_OPFS_HANDLES,
     handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+    openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
     ...options,
   }
 }

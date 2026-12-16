@@ -21,6 +21,22 @@ export interface StorageErrorDetail {
   readonly file: string
 }
 
+/** Why a runtime lost its workspaces, as `filesystem.onOwnershipLost` reports it. */
+export const OwnerLossReason = Object.freeze({
+  /** Another owner may have changed a workspace while it was parked, or holds it now. */
+  Superseded: "superseded",
+  /** A parked workspace's storage is gone. */
+  StorageLost: "storage-lost",
+  /** A storage Worker failed, or a volume could not let go of its storage cleanly. */
+  Fault: "fault",
+} as const)
+export type OwnerLossReason = (typeof OwnerLossReason)[keyof typeof OwnerLossReason]
+
+export interface OwnerLoss {
+  readonly reason: OwnerLossReason
+  readonly message: string
+}
+
 export class VfsError extends Error {
   override readonly name: string = "VfsError"
   readonly detail: StorageErrorDetail | undefined

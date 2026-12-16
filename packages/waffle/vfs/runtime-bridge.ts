@@ -57,7 +57,13 @@ export { RuntimeStartupStage, UnsupportedFormatError }
 export const VFS_LANE_BYTES = LANE_TOTAL_BYTES
 export const VFS_SLOT_TABLE_BYTES = slotTableByteLength(MAX_OPEN_FDS_PER_PROCESS)
 
-export { VfsError, type StorageErrorDetail, type VfsErrorCode } from "./runtime-error.js"
+export {
+  OwnerLossReason,
+  VfsError,
+  type OwnerLoss,
+  type StorageErrorDetail,
+  type VfsErrorCode,
+} from "./runtime-error.js"
 
 /**
  * The endpoint relay a process adopts relayed slots through did not load. Without it a FIFO end or

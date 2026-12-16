@@ -15,7 +15,13 @@ import {
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
-import { BLOCKS_PER_EXTENT, CorruptDiskError, decodeSuperblockSlot } from "./format.js"
+import {
+  BLOCKS_PER_EXTENT,
+  CorruptDiskError,
+  decodeSuperblockSlot,
+  OPEN_INTENT_BYTES,
+  OPEN_INTENT_OFFSET,
+} from "./format.js"
 import {
   CONTENTION_PROBE_PREFIX,
   DISKFS_OPFS_META,
@@ -52,6 +58,8 @@ export type OpfsIoRequest =
       readonly maxHandles: number
       /** How long each sync handle open of this volume waits for another handle to let go. */
       readonly handoffMs: number
+      /** This incarnation's open-intent token, written before its first change to the volume. */
+      readonly openToken: ArrayBuffer
     }
   | {
       readonly id: number
@@ -120,6 +128,13 @@ export type OpfsIoRequest =
   | {
       readonly id: number
       readonly incarnation: number
+      readonly kind: typeof OpfsIoKind.DETACH
+      /** Write this incarnation's open-intent token first, unless it already did. */
+      readonly stamp: boolean
+    }
+  | {
+      readonly id: number
+      readonly incarnation: number
       readonly kind: typeof OpfsIoKind.CLOSE
     }
   | {
@@ -145,6 +160,8 @@ export type OpfsIoResponse =
       readonly ok: true
       readonly bytes?: ArrayBuffer
       readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
+      /** `OPEN` and `DETACH`: the open-intent token `meta` holds, absent when it ends before one. */
+      readonly openToken?: ArrayBuffer
     }
   | (OpfsIoFailure & {
       readonly id: number
@@ -169,6 +186,15 @@ interface OpfsSyncFileHandle {
 
 /** Wait between attempts to open a sync handle that another handle may hold. */
 const SYNC_HANDLE_RETRY_MS = 20
+
+/** Requests that change the volume: its incarnation writes the open-intent token before the first. */
+const MUTATING_KINDS: ReadonlySet<OpfsIoRequest["kind"]> = new Set([
+  OpfsIoKind.PROVISION,
+  OpfsIoKind.WRITE_RUNS,
+  OpfsIoKind.PUBLISH_ROOT,
+  OpfsIoKind.TRUNCATE_EXTENT,
+  OpfsIoKind.RECLAIM_EXTENT,
+])
 
 /** What one failed `createSyncAccessHandle()` says about its file. */
 const OpenFailure = Object.freeze({
@@ -315,6 +341,9 @@ export class OpfsIoWorkerEngine {
   /** How this engine reports contention, once a probe has shown it. A failed probe is dropped. */
   private contentionName: Promise<ContentionName> | undefined
   private lastPublishedSequence = 0n
+  /** The open incarnation's open-intent token, and whether `meta` holds it yet. */
+  private openToken = new Uint8Array(OPEN_INTENT_BYTES)
+  private openTokenWritten = false
 
   constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
 
@@ -387,10 +416,11 @@ export class OpfsIoWorkerEngine {
   private async dispatch(
     req: OpfsIoRequest,
   ): Promise<{ readonly response: OpfsIoResponse; readonly transfer: Transferable[] }> {
+    if (MUTATING_KINDS.has(req.kind)) this.stampOpenToken()
     switch (req.kind) {
       case OpfsIoKind.OPEN: {
         const slots = await this.openVolume(req)
-        return { response: { id: req.id, ok: true, slots }, transfer: [slots[0], slots[1]] }
+        return withOpenToken(req.id, { slots }, this.readOpenToken(), [slots[0], slots[1]])
       }
       case OpfsIoKind.PROVISION:
         await this.provisionExtent(req.extent)
@@ -423,6 +453,8 @@ export class OpfsIoWorkerEngine {
       case OpfsIoKind.RECLAIM_EXTENT:
         await this.reclaimExtent(req.extent)
         return { response: { id: req.id, ok: true }, transfer: [] }
+      case OpfsIoKind.DETACH:
+        return withOpenToken(req.id, {}, this.detachVolume(req.id, req.stamp), [])
       case OpfsIoKind.CLOSE:
         this.closeAll(req.id)
         return { response: { id: req.id, ok: true }, transfer: [] }
@@ -468,6 +500,9 @@ export class OpfsIoWorkerEngine {
       throw new Error("OPFS maxHandles out of bounds")
     }
     checkHandoffBudget(handoffMs)
+    if (req.openToken.byteLength !== OPEN_INTENT_BYTES) {
+      throw new Error("OPFS open-intent token out of bounds")
+    }
     if (readOnly && create) {
       throw new Error("Cannot open read-only OPFS volume with create: true")
     }
@@ -495,6 +530,8 @@ export class OpfsIoWorkerEngine {
     this.dirHandle = dir
     this.metaHandle = meta
     this.incarnation = req.incarnation
+    this.openToken = new Uint8Array(req.openToken.slice(0))
+    this.openTokenWritten = false
     this.readOnly = readOnly
     this.faulted = false
     this.cap = Math.min(this.cap, maxHandles)
@@ -762,6 +799,48 @@ export class OpfsIoWorkerEngine {
     return buf.buffer
   }
 
+  /** The open-intent token `meta` holds, or undefined when `meta` ends before one. */
+  private readOpenToken(): ArrayBuffer | undefined {
+    if (!this.metaHandle) throw new Error("Meta handle not open")
+    if (this.metaHandle.getSize() < OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES) return undefined
+    const token = new Uint8Array(OPEN_INTENT_BYTES)
+    const n = this.metaHandle.read(token, { at: OPEN_INTENT_OFFSET })
+    if (n !== OPEN_INTENT_BYTES) throw new Error(`Short open-intent read (${n})`)
+    return token.buffer
+  }
+
+  /**
+   * Before this incarnation's first change to the volume, write and flush its open-intent token.
+   * `OPEN` and reads write nothing, so a refused or read-only mount leaves `meta` as it found it.
+   */
+  private stampOpenToken(): void {
+    this.assertWritableVolume()
+    if (this.openTokenWritten) return
+    try {
+      const written = this.metaHandle!.write(this.openToken, { at: OPEN_INTENT_OFFSET })
+      if (written !== OPEN_INTENT_BYTES) throw new Error(`Short open-intent write (${written})`)
+      this.metaHandle!.flush()
+    } catch (err) {
+      this.faulted = true
+      throw err
+    }
+    this.openTokenWritten = true
+  }
+
+  /**
+   * Let go of the volume without ending it: stamp the token when asked, flush every touched
+   * extent, then close every handle, meta last. The port stays for a later `OPEN`. Answers the
+   * token `meta` holds.
+   */
+  private detachVolume(id: number, stamp: boolean): ArrayBuffer | undefined {
+    if (!this.metaHandle) throw new Error("Meta handle not open")
+    if (stamp) this.stampOpenToken()
+    this.flushTouchedExtents()
+    const token = this.readOpenToken()
+    this.closeAll(id)
+    return token
+  }
+
   private flushTouchedExtents(): void {
     const touched = Array.from(this.touchedExtents)
     touched.sort((a, b) => a - b)
@@ -959,6 +1038,17 @@ export class OpfsIoWorkerEngine {
 }
 
 const CLOSE_PROGRESS_INTERVAL = 8
+
+/** A successful reply carrying the token `meta` holds, transferred with `transfer`. */
+function withOpenToken(
+  id: number,
+  fields: { readonly slots?: readonly [ArrayBuffer, ArrayBuffer] },
+  openToken: ArrayBuffer | undefined,
+  transfer: Transferable[],
+): { readonly response: OpfsIoResponse; readonly transfer: Transferable[] } {
+  if (!openToken) return { response: { id, ok: true, ...fields }, transfer }
+  return { response: { id, ok: true, ...fields, openToken }, transfer: transfer.concat(openToken) }
+}
 
 /**
  * Both ports append to one FIFO. A disk signal runs at once, outside it: a fault receipt

@@ -1778,7 +1778,7 @@ test.each(["before", "after"] as const)(
       return sync(through)
     }
     const loss = gate()
-    fs.onOwnershipLost = loss.open
+    fs.onOwnershipLost = () => loss.open()
     const refreshPosted = gate()
     let refreshId: number | undefined
     let heldReply: MessageEvent | undefined

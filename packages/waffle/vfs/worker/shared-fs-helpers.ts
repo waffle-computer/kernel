@@ -164,13 +164,11 @@ export function normalizeError(err: unknown, storage: string): Error {
 }
 
 /**
- * The state's error for a startup its ownership signal abandoned. The reason may be any value,
- * even one that throws on inspection, so it is carried unread as the cause.
+ * The state's error for a startup its ownership signal or a hidden page abandoned. The reason may
+ * be any value, even one that throws on inspection, so it is carried unread as the cause.
  */
 export function abandonedStartupError(reason: unknown): Error {
-  return new Error("Filesystem startup was abandoned by its workspace ownership signal", {
-    cause: reason,
-  })
+  return new Error("Filesystem startup was abandoned", { cause: reason })
 }
 
 /** Failure reporting runs observers; a throw from one never replaces the failure it reports. */
