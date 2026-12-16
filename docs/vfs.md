@@ -159,25 +159,38 @@ away under either `onBusy` setting. A named root outside the catalog is still fo
 open. A removal that lands while the mount waits for the lock is caught by the second check, so
 the mount never opens a removed workspace.
 
-If the OPFS I/O worker fails to answer a close request within the 1.5-second takeover grace
-period, the kernel retires that volume’s worker, fails its pending I/O, and releases its workspace
-lock. When the page owns that worker, the lock stays held until the page confirms it stopped the
-worker, so the next owner never opens the volume while the old worker still holds its handles.
+A close completes when the OPFS I/O worker replies that it closed its handles. The worker reports
+progress while it closes them. If it sends nothing for 10 seconds, whether the close is still queued
+or under way, the close fails with `EIO`. The kernel then retires that volume’s worker, fails its
+pending I/O, and releases its workspace lock. When the page owns that worker, the lock stays held
+until the page confirms it stopped the worker, so the next owner never opens the volume while the
+old worker still holds its handles.
 The volume's share of the runtime OPFS handle budget stays reserved until the same point.
 
-After a lock handoff, an OPFS successor retries opening the metadata handle for up to three
-seconds while the previous worker shuts down. It must acquire that handle before it can use
-the volume. Initial extent opens have a separate one-second retry window, measured from when the
-metadata handle opens.
+After a lock handoff, the previous owner's worker may still be closing its OPFS handles. Each sync
+handle a runtime opens on its workspace volume, the `meta` handle at mount and each extent when it
+is first used, waits for its file for up to `workspaceOwnership.handoffTimeoutMs` (default 20
+seconds), counted from the start of that open. Workspace catalog files and the page's own volume
+opens, such as the one `workspaces.remove` makes, wait the default 20 seconds. While the runtime
+starts, the first contention on a file is reported as the `storage-handoff` startup stage, with
+the browser's error as `detail`. Aborting `workspaceOwnership.signal`, disposing the runtime, or
+closing the volume ends the wait at once, and a close request never queues behind it.
 
 Holding the lock means no live owner can hold these files, so contention here is a predecessor
 still closing, never another tab. Chromium and Firefox report contention as
-`NoModificationAllowedError`. If every failure in a window was that error, the open fails with
-`VfsError` code `STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and
-message and the OPFS file. WebKit reports contention as `InvalidStateError`, which Chromium also
-raises for unrelated failures, so it is retried while the file stays readable but ends in `EIO`.
-Any other failure in the window, contention on an extent opened after its window, and contention
-on a workspace catalog file fail with `EIO` naming the file and the browser's error.
+`NoModificationAllowedError`. WebKit reports it as `InvalidStateError`, which Chromium also raises
+for unrelated failures. The first `InvalidStateError` an I/O worker meets starts a one-time probe:
+the worker holds a sync handle on a new scratch file, `waffle-contention-probe-<uuid>` in the OPFS
+root, tries to open a second one, and removes the file. The worker waits `InvalidStateError` out
+only when the probe's second open failed with that same name and the file stays readable; otherwise
+the open fails at once with `EIO`. A probe that fails also fails the open with `EIO`, and the next
+`InvalidStateError` probes again. `NotReadableError` is retried within the budget.
+
+When the budget runs out and every failure was contention, startup fails with `VfsError` code
+`STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and message and the OPFS
+file. After startup the wait is silent, and running out fails that I/O with `EIO`. Contention on a
+workspace catalog file, and any other failure, fails with `EIO` naming the file and the browser's
+error.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first, or a coordinating owner asks it to let go through

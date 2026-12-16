@@ -50,6 +50,7 @@ import {
 import { allocateOwnerRequestArea, OWNER_DOORBELL_BYTES } from "../../dist/proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../../dist/proc/owner/message-types.js"
 import { ProcessOwnerService } from "../../dist/proc/owner/service.js"
+import { bootEpochNs } from "../../dist/core/control/boot-clock.js"
 import { PipePublicationRegistry } from "../../dist/proc/pipe/registry.js"
 import { SpawnReceipts } from "../../dist/browser/process-broker/spawn-receipts.js"
 // Type-only: Node strips these, so the untyped dist modules above keep their source types.
@@ -345,7 +346,7 @@ function nodeOwner(root: WorkerProcessTransport, broker: () => WorkerProcessBrok
     },
   })
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-  service.handle({ type: "doorbell", doorbell })
+  service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   const pipeRegistry = new PipePublicationRegistry().handle()
   root.data = { ...(root.data as object | undefined), pipeRegistry }
   const vfsAllocator = new SharedArrayBuffer(8)

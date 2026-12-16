@@ -79,9 +79,12 @@ pub fn process(bytes: &[u8], options: &ProcessOptions) -> Result<Processed, Proc
         ));
     }
     let transformed = fork_transform(bytes, options)?;
-    let instrumented =
-        interrupt::instrument(&transformed.bytes, &options.interrupt, &transformed.hints)
-            .map_err(ProcessError::Interrupt)?;
+    let instrumented = interrupt::instrument_transformed(
+        &transformed.bytes,
+        &options.interrupt,
+        &transformed.hints,
+    )
+    .map_err(ProcessError::Interrupt)?;
     let over_target = over_target(&transformed, &instrumented.bytes);
     let mut interrupt = instrumented.stats;
     interrupt.input_bytes = bytes.len();

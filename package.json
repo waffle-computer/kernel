@@ -18,6 +18,7 @@
     "codequality:json": "standards codequality --json",
     "size": "bun run --cwd packages/waffle size",
     "bench:vfs": "bun run --cwd packages/waffle bench:vfs",
+    "bench:large-module": "bun run --cwd packages/waffle bench:large-module",
     "build:network": "bun run --cwd packages/waffle build:network",
     "size:network": "bun run --cwd packages/waffle size:network",
     "test:network:rust": "bun run --cwd packages/waffle test:network:rust",

@@ -1,3 +1,4 @@
+import { installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
 import { describeFailures } from "../../core/control/error-causes.js"
@@ -261,6 +262,7 @@ export class ProcessOwnerService {
         )
         return
       case OwnerControlType.DOORBELL:
+        installBootEpoch(message.bootEpochNs)
         this.doorbell ??= new OwnerDoorbell(
           message.doorbell,
           (key, request) => this.serve(key, request),

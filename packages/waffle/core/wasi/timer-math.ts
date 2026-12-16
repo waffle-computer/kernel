@@ -55,18 +55,6 @@ export function nsToTimespec(ns: bigint): TimespecParts {
 }
 
 /**
- * Translate a monotonic absolute timestamp from the caller Worker's `performance.timeOrigin`
- * into the owning Worker's `CLOCK_MONOTONIC` epoch.
- */
-export function translateMonoNs(
-  absNs: bigint,
-  callerMonoOriginNs: bigint,
-  ownerMonoOriginNs: bigint,
-): bigint {
-  return absNs + (callerMonoOriginNs - ownerMonoOriginNs)
-}
-
-/**
  * Compute extra periodic expirations past `deadlineNs` at `nowNs` and the next future deadline.
  * Assumes `intervalNs > 0n` and the initial expiration at `deadlineNs` has already been counted.
  */

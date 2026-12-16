@@ -1,3 +1,4 @@
+import { sinceBootNs, unixNowNs } from "../control/boot-clock.js"
 import { type ControlCells } from "../control/cells.js"
 import {
   OpenDescription,
@@ -203,12 +204,10 @@ export interface WasiOptions {
   trace?: (line: string) => void
 }
 
-// The host's own clock and RNG, taken before anything runs: the browser engine (engine-host.js)
-// replaces globalThis.performance and crypto with the runtime's polyfills, which call back into
-// bun.wasm, which calls clock_time_get / random_get here.
+// The host's own RNG, taken before anything runs: the browser engine (engine-host.js) replaces
+// globalThis.crypto with the runtime's polyfill, which calls back into bun.wasm, which calls
+// random_get here. `core/control/boot-clock.ts` takes the host's clock the same way.
 export const encoder = new TextEncoder()
-const perfNow = performance.now.bind(performance)
-const timeOrigin = performance.timeOrigin
 export const getRandomValues = crypto.getRandomValues.bind(crypto)
 
 /**
@@ -273,17 +272,9 @@ export function probePathnames(input: Uint8Array): string[] | undefined {
   return paths
 }
 
+/** `CLOCK_MONOTONIC` counts from runtime boot in every process (`core/control/boot-clock.ts`). */
 export function nowNs(clock: SupportedClock): bigint {
-  if (clock === CLOCK_REALTIME) {
-    const ms = timeOrigin + perfNow()
-    return BigInt(Math.floor(ms)) * 1_000_000n + BigInt(Math.round((ms % 1) * 1e6))
-  }
-  return BigInt(Math.round(perfNow() * 1e6))
-}
-
-/** Nanosecond epoch of this realm's `CLOCK_MONOTONIC` zero point (`performance.timeOrigin`). */
-export function monotonicOriginNs(): bigint {
-  return BigInt(Math.floor(timeOrigin)) * 1_000_000n + BigInt(Math.round((timeOrigin % 1) * 1e6))
+  return clock === CLOCK_REALTIME ? unixNowNs() : sinceBootNs()
 }
 
 function resolveRequestedTime(

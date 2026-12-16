@@ -1,4 +1,8 @@
-import { UnsupportedFormatError, type WireVfsError } from "../runtime-error.js"
+import {
+  UnsupportedFormatError,
+  type StorageErrorDetail,
+  type WireVfsError,
+} from "../runtime-error.js"
 import { isContextKey, type CreatorLane, type LanePortMessage } from "../transport/lane-layout.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
@@ -79,6 +83,37 @@ export interface OpfsLease extends OpfsOffer {
   readonly maxHandles: number
 }
 
+/** Where a filesystem startup is, as reported to a `RuntimeStartupObserver`. */
+export const RuntimeStartupStage = objectFreeze({
+  Opening: "opening",
+  /** Another owner holds the workspace lock, and the mount waits for it. */
+  LockWaiting: "lock-waiting",
+  LockAcquired: "lock-acquired",
+  /** An OPFS file is still held by a previous owner's handle, and the mount waits it out. */
+  StorageHandoff: "storage-handoff",
+  /** The workspace volume is mounted. */
+  StorageReady: "storage-ready",
+  Ready: "ready",
+  Failed: "failed",
+} as const)
+export type RuntimeStartupStage = (typeof RuntimeStartupStage)[keyof typeof RuntimeStartupStage]
+
+/** The kernel reached a startup stage while mounting a workspace during `init`. */
+export const STARTUP_STAGE_EVENT = "startup-stage"
+export type HostStartupStageNotification =
+  | {
+      readonly type: typeof STARTUP_STAGE_EVENT
+      readonly stage:
+        | typeof RuntimeStartupStage.LockWaiting
+        | typeof RuntimeStartupStage.LockAcquired
+        | typeof RuntimeStartupStage.StorageReady
+    }
+  | {
+      readonly type: typeof STARTUP_STAGE_EVENT
+      readonly stage: typeof RuntimeStartupStage.StorageHandoff
+      readonly detail: StorageErrorDetail
+    }
+
 export const OpfsLeaseEvent = {
   REQUEST: "request-opfs-lease",
   GRANT: "grant-opfs-lease",
@@ -122,14 +157,23 @@ export interface KernelWorkerMountConfig {
 export interface KernelWorkerInitConfig {
   readonly mounts: readonly KernelWorkerMountConfig[]
   readonly ownerRuntimeId?: number
-  /** Shared devfs mount boot timestamp (ns) so page-stamped TTY tables match devfs. */
-  readonly devfsBootTimeNs?: bigint
+  /**
+   * The runtime's boot epoch (`core/control/boot-clock.ts`), in nanoseconds since the Unix
+   * epoch: `/proc`, timerfd and the devfs and TTY-table boot stamps count from it. A kernel
+   * opened without a runtime counts from its own realm's origin.
+   */
+  readonly bootEpochNs?: bigint
   readonly onBusy?: WorkspaceBusy
   /**
    * With `WorkspaceBusy.ERROR`, how long a busy workspace lock is awaited before failing, so a
    * reloading page's previous owner can finish releasing it.
    */
   readonly reloadGraceMs?: number
+  /**
+   * How long each OPFS sync handle open waits for a previous owner's handle on its file to let
+   * go, once the workspace lock is held (default `DEFAULT_HANDOFF_TIMEOUT_MS`).
+   */
+  readonly handoffTimeoutMs?: number
   /** Aggregate tmpfs memory budget in bytes (default 512 MiB). */
   readonly tmpfsBytes?: number
   /**
@@ -144,10 +188,15 @@ export interface KernelWorkerInitConfig {
   readonly releaseTimeoutMs?: number
 }
 
-/** Private to a filesystem that owns its kernel. Never sent on a guest lane. */
-export interface OwnedKernelInit extends KernelWorkerInitConfig {
+/** Controls only a filesystem that owns its kernel sends. Never sent on a guest lane. */
+export interface OwnedKernelControls {
   readonly reservedBytes?: BigUint64Array<SharedArrayBuffer>
   readonly eventNotify?: SharedArrayBuffer
+}
+
+/** Private to a filesystem that owns its kernel, which always runs for a runtime. */
+export interface OwnedKernelInit extends KernelWorkerInitConfig, OwnedKernelControls {
+  readonly bootEpochNs: bigint
 }
 
 /** A kernel object the page reaches only through its table handle (Spec §12 proxies). */
@@ -541,7 +590,8 @@ export type KernelWorkerRequest =
   | {
       readonly id: number
       readonly type: typeof KernelRequestType.INIT
-      readonly config: KernelWorkerInitConfig
+      /** A public kernel's config, or the owning filesystem's with its private controls. */
+      readonly config: KernelWorkerInitConfig & OwnedKernelControls
     }
   | {
       readonly id: number
@@ -1365,6 +1415,7 @@ export type KernelWorkerNotification =
       readonly workspace: string
     }
   | WorkerLifetimeReply
+  | HostStartupStageNotification
   | HostWatchNotification
   | HostOwnerLostNotification
   | HostExitLockNotification

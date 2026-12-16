@@ -37,6 +37,8 @@ import type {
 import {
   REPLY_SEND_FAILED,
   OpfsLeaseEvent,
+  STARTUP_STAGE_EVENT,
+  type HostStartupStageNotification,
   type PageAnswer,
   type OpfsLease,
   ReplySendError,
@@ -155,7 +157,7 @@ function publicKernelConfig(
   return {
     mounts,
     ownerRuntimeId,
-    devfsBootTimeNs: config.devfsBootTimeNs,
+    bootEpochNs: config.bootEpochNs,
     onBusy: config.onBusy,
     reloadGraceMs: config.reloadGraceMs,
     tmpfsBytes: config.tmpfsBytes,
@@ -234,6 +236,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
     | undefined
   /** Finishes an incomplete `(active, draft)` OPFS catalog publication on the page's host. */
   onCompletePublication: ((workspace: string) => Promise<boolean>) | undefined
+  /** Observes the stages the kernel reaches while mounting workspaces during `init`. */
+  onStartupStage: ((event: HostStartupStageNotification) => void) | undefined
 
   /** The lock manager that proves an owned Worker's exit; none for a caller-owned Worker. */
   private readonly ownedLocks: LockManager | undefined
@@ -407,6 +411,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
     }
     if (data.type === WorkerLifetimeType.REPORT) {
       this.identifyLifetime(data)
+      return
+    }
+    if (data.type === STARTUP_STAGE_EVENT) {
+      isolate(() => this.onStartupStage?.(data))
       return
     }
     if (data.type === "exit-lock") {

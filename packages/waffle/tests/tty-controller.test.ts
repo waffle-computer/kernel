@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { describe, expect, test } from "bun:test"
 import {
   EACCES,
@@ -1227,7 +1228,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     const registry = new PipePublicationRegistry({ processCapacity: 4, cellsPerProcess: 4 })
     const ttyTable = allocateTtyTable()
     const vfsAllocator = new SharedArrayBuffer(8)
-    service.handle({ type: "doorbell", doorbell })
+    service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
     service.handle({
       type: "root",
       key: 1,
@@ -1879,7 +1880,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     const root = createWorkerProcessTransport({ capacity: 4 })
     const registry = new PipePublicationRegistry({ processCapacity: 4, cellsPerProcess: 4 })
     const ttyTable = allocateTtyTable()
-    service.handle({ type: "doorbell", doorbell })
+    service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
     service.handle({
       type: "root",
       key: 1,

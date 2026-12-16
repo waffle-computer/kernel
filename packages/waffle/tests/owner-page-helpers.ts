@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { PipeEndpoint, type PipeEndpointHandle, type PipeReservation } from "../proc/pipes.js"
 import { pipeSharedHandle, SharedPipe } from "../proc/pipe/shared-pipe.js"
 import type { BrowserProcessBroker } from "../browser/process-broker.js"
@@ -352,7 +353,11 @@ export class InProcessOwnerWorker {
   /** The owner's doorbell, announced to the service if the page has not sent one yet. */
   get doorbell(): SharedArrayBuffer {
     if (this.ownDoorbell) return this.ownDoorbell
-    this.handle({ type: "doorbell", doorbell: new SharedArrayBuffer(OWNER_DOORBELL_BYTES) })
+    this.handle({
+      type: "doorbell",
+      doorbell: new SharedArrayBuffer(OWNER_DOORBELL_BYTES),
+      bootEpochNs: bootEpochNs(),
+    })
     return this.ownDoorbell!
   }
 
@@ -540,6 +545,7 @@ export function ownerHostOver(
   overrides: Partial<ProcessOwnerHostOptions> = {},
 ): ProcessOwnerHost {
   return new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     allocate: (length) => new SharedArrayBuffer(length),

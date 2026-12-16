@@ -949,7 +949,6 @@ export interface EventFdFileSystem {
     intervalNsec: number,
     valueSec: bigint,
     valueNsec: number,
-    callerMonoOriginNs: bigint,
   ): TimerfdSpecResult
   /** Read current `{ interval, remaining }` of a `timerfd`. */
   timerfdGettime(handle: FileHandle): TimerfdSpecResult

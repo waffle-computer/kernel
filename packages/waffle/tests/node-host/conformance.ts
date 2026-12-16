@@ -9,6 +9,7 @@ import { availableParallelism, tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { confirmsRetirement, startOwned } from "../../scripts/owned-command.ts"
+import { compileBootClockGuests } from "../fixtures/boot-clock-guests.ts"
 import { compileCommandGuests } from "../fixtures/command-guests.ts"
 import { compileProcessGroupGuests } from "../fixtures/process-groups-guests.ts"
 import { compileTtyGuests } from "../fixtures/tty-guests.ts"
@@ -96,6 +97,10 @@ async function writeGuests(directory: string): Promise<void> {
   await writeFile(
     join(directory, NODE_HOST_GUESTS.tty),
     encodeGuests(Object.entries(await compileTtyGuests())),
+  )
+  await writeFile(
+    join(directory, NODE_HOST_GUESTS.bootClock),
+    encodeGuests(await compileBootClockGuests()),
   )
 }
 

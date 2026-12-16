@@ -16,6 +16,7 @@ import {
   type SharedFilesystemState,
   type SharedFilesystemStateObserver,
 } from "./shared-fs-state.js"
+import { unixNowNs } from "../core/control/boot-clock.js"
 import { stampTtyTableBootTimeOnce } from "../core/tty-table-boot.js"
 import { RECHECK_MS } from "../core/lifetime.js"
 import { ExitDeadline } from "./exit-deadline.js"
@@ -89,6 +90,7 @@ import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownershi
 import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -295,7 +297,8 @@ export class SharedFilesystem {
   private readonly shutdownTracker: ShutdownDeadlineTracker
   /** Disposal began: from then on, the kernel must keep answering what waits on it. */
   private shuttingDown = false
-  private readonly devfsBootTimeNs = BigInt(Date.now()) * 1_000_000n
+  /** The runtime's boot: guest clocks, `/proc` and the devfs and TTY-table stamps count from it. */
+  readonly bootEpochNs = unixNowNs()
   private readonly stampedTtyTables = new WeakSet<SharedArrayBuffer>()
   /** Process directories the kernel maps for `/proc`, by root. */
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
@@ -313,6 +316,11 @@ export class SharedFilesystem {
     const onBusy = ownership?.onBusy ?? options.onBusy
     const releaseHandler = ownership?.onReleaseRequest
     const releaseTimeoutMs = releaseTimeout(ownership)
+    const handoffTimeoutMs = timeoutOption(
+      "handoffTimeoutMs",
+      ownership?.handoffTimeoutMs,
+      DEFAULT_HANDOFF_TIMEOUT_MS,
+    )
     this.shutdownTracker = new ShutdownDeadlineTracker(
       timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
     )
@@ -405,7 +413,7 @@ export class SharedFilesystem {
       VfsWorkerHostClient.createForOwner(
         {
           mounts,
-          devfsBootTimeNs: this.devfsBootTimeNs,
+          bootEpochNs: this.bootEpochNs,
           eventNotify: this.coreBackings.eventNotify,
           ...(options.filesystemBudget?.tmpfsBytes !== undefined
             ? { tmpfsBytes: options.filesystemBudget.tmpfsBytes }
@@ -415,6 +423,7 @@ export class SharedFilesystem {
           ...(ownership?.reloadGraceMs !== undefined
             ? { reloadGraceMs: ownership.reloadGraceMs }
             : {}),
+          handoffTimeoutMs,
           ...(releaseHandler ? { releaseTimeoutMs } : {}),
         },
         worker,
@@ -455,6 +464,8 @@ export class SharedFilesystem {
       }
     }
     client.onFatal = (error) => this.failOwner(error)
+    client.onStartupStage = (event) =>
+      onStartupStage?.(event.stage, "detail" in event ? event.detail : undefined)
     client.setProducerMemoryHandler(
       this.producerMemories.bindHost(
         (contextKey) => client.detachProducerMemory(contextKey),
@@ -477,6 +488,8 @@ export class SharedFilesystem {
     const abandoned = Promise.withResolvers<never>()
     this.abandonStartup = abandoned.reject
     const failed = (err: unknown): never => {
+      // `failed` is the last stage: a kernel report still on its way is dropped.
+      client.onStartupStage = undefined
       const abandonment = this.abandonment
       const mapped = abandonment
         ? abandonedStartupError(abandonment.reason)
@@ -493,6 +506,7 @@ export class SharedFilesystem {
       throw mapped
     }
     this.readyPromise = Promise.race([ready, abandoned.promise]).then(({ rootBackend }) => {
+      client.onStartupStage = undefined
       if (rootBackend) this.descriptor = getVfsDescriptor(rootBackend)
       // An ownership signal that abandoned the startup just after the kernel answered still wins.
       if (this.abandonment) failed(this.abandonment.reason)
@@ -835,7 +849,7 @@ export class SharedFilesystem {
   setTtyTable(contextKey: ContextKey, buffer: SharedArrayBuffer | null): void {
     if (this.disposed) return
     if (buffer && !this.stampedTtyTables.has(buffer)) {
-      stampTtyTableBootTimeOnce(buffer, this.devfsBootTimeNs)
+      stampTtyTableBootTimeOnce(buffer, this.bootEpochNs)
       this.stampedTtyTables.add(buffer)
     }
     void this.host.setTtyTable(contextKey, buffer).catch(() => {})

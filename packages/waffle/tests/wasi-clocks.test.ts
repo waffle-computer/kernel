@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { bootClock } from "../core/control/boot-clock.js"
 import { Wasi } from "../core/wasi"
 import { TestVfs as MemFS } from "./vfs-test-fs.js"
 
@@ -32,18 +33,19 @@ for (const id of [2, 3, 4, -1, 0xffffffff, -2147483648]) {
   })
 }
 
-for (const id of [0, 1]) {
+/** REALTIME reads the Unix epoch; MONOTONIC reads this realm's boot clock. */
+const domains = [() => Date.now(), () => bootClock.sinceBoot()]
+
+for (const [id, domainNow] of domains.entries()) {
   test(`supported clock ${id} retains its domain, resolution and grown-memory output`, () => {
     const { calls, memory } = host()
     expect(calls.clock_res_get(id, 0)).toBe(0)
     expect(new DataView(memory.buffer).getBigUint64(0, true)).toBe(1000n)
-    const before = id === 0 ? Date.now() : performance.now()
+    const before = domainNow()
     expect(calls.clock_time_get(id, 0n, 8)).toBe(0)
     const first = new DataView(memory.buffer).getBigUint64(8, true)
     expect(Number(first) / 1e6).toBeGreaterThanOrEqual(before - 100)
-    expect(Number(first) / 1e6).toBeLessThanOrEqual(
-      (id === 0 ? Date.now() : performance.now()) + 100,
-    )
+    expect(Number(first) / 1e6).toBeLessThanOrEqual(domainNow() + 100)
     memory.grow(1)
     expect(calls.clock_time_get(id, 0n, 65536)).toBe(0)
     expect(new DataView(memory.buffer).getBigUint64(65536, true)).toBeGreaterThanOrEqual(first)

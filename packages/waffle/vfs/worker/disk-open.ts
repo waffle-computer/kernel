@@ -1,9 +1,17 @@
-import { raceAbort } from "../diskfs/opfs-probe.js"
+import type { ExtentDisk } from "../diskfs/disk.js"
+import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
+import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
 import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
-import { OPFS_VFS, VfsError } from "../runtime-error.js"
+import {
+  OPFS_VFS,
+  StorageUnavailableError,
+  VfsError,
+  type StorageErrorDetail,
+} from "../runtime-error.js"
 import { StorageBackend } from "../types.js"
+import type { PageRequests } from "./page-request.js"
 import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"
 
 const MAX_WORKSPACE_ID_BYTES = 1024
@@ -76,7 +84,8 @@ async function diskTarget(
  * under the lock, which `workspaces.remove` holds while it tombstones a row, so a removal can never
  * land between the check and the open. If the workspace has an incomplete `(active, draft)`
  * publication, complete publication under the lock before opening or fail closed. A refused
- * recheck or failed publication recovery releases the lock.
+ * recheck or failed publication recovery releases the lock. `onLockWait` runs once if the mount
+ * has to wait for another owner to release the lock.
  */
 export async function lockEligibleDisk(
   workspace: string,
@@ -84,9 +93,10 @@ export async function lockEligibleDisk(
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
   completePublication?: (workspace: string) => Promise<void>,
+  onLockWait?: () => void,
 ): Promise<{ readonly target: DiskTarget; readonly releaseLock: (() => void) | undefined }> {
   await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
-  const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled)
+  const releaseLock = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
     let target = await raceAbort(diskTarget(workspace, spec), cancelled, "Diskfs open cancelled")
     const needsDurableProof = (target.inCatalog && !spec.readOnly) || target.incompletePublication
@@ -118,8 +128,9 @@ async function lockWorkspaceDisk(
   workspace: string,
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
+  onLockWait: (() => void) | undefined,
 ): Promise<() => void> {
-  const release = await acquireDiskLock(workspace, config, cancelled)
+  const release = await acquireDiskLock(workspace, config, cancelled, onLockWait)
   let released = false
   return () => {
     if (released) return
@@ -140,9 +151,10 @@ async function acquireDiskLock(
   workspace: string,
   config: KernelWorkerInitConfig,
   cancelled: AbortSignal,
+  onLockWait: (() => void) | undefined,
 ): Promise<() => void> {
   if (config.onBusy === WorkspaceBusy.WAIT) {
-    return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, cancelled)
+    return waitForWorkspaceLock(workspace, cancelled, onLockWait)
   }
   const grace = config.reloadGraceMs ?? 0
   if (grace <= 0) {
@@ -154,13 +166,136 @@ async function acquireDiskLock(
   }
   const expired = AbortSignal.timeout(grace)
   try {
-    return await acquireWorkspaceLock(
-      workspace,
-      WorkspaceBusy.WAIT,
-      AbortSignal.any([cancelled, expired]),
-    )
+    return await waitForWorkspaceLock(workspace, AbortSignal.any([cancelled, expired]), onLockWait)
   } catch (error) {
     if (cancelled.aborted || !expired.aborted) throw error
     throw workspaceBusy(error)
+  }
+}
+
+/** With an `onLockWait` to tell, take a free lock at once and report a held one before waiting. */
+async function waitForWorkspaceLock(
+  workspace: string,
+  signal: AbortSignal,
+  onLockWait: (() => void) | undefined,
+): Promise<() => void> {
+  if (!onLockWait) return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, signal)
+  try {
+    return await acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, signal)
+  } catch (error) {
+    if (!isVfsErrnoError(error) || error.errno !== Errno.EBUSY) throw error
+  }
+  onLockWait()
+  return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, signal)
+}
+
+/** A workspace disk under its exclusive lock, and how to close it and its I/O transport. */
+export interface OpenedDisk {
+  readonly disk: ExtentDisk
+  readonly close: () => Promise<void>
+  /** Fault a stalled I/O transport so `close()` does not queue behind a hung bootstrap read. */
+  readonly abort?: (error: Error) => void
+  /** The volume is mounted: later handoff waits are silent and end in `EIO`. */
+  readonly endStartup?: () => void
+  /** End the volume's handoff waits for good, failing them `ECANCELED`. */
+  readonly abortHandoff?: () => void
+}
+
+/** What opening an OPFS volume needs from the kernel that will own it. */
+export interface OpfsVolumeHost {
+  readonly page: PageRequests
+  readonly ownerRuntimeId: number | undefined
+  /** How long each sync handle open waits for a previous owner's handle on its file. */
+  readonly handoffMs: number
+  /** Tell the page the kernel took over the lease. */
+  accept(leaseId: number): void
+  /** Whether a mount that closes with `closeDisk` is already retiring. */
+  retiring(closeDisk: () => Promise<void>): boolean
+  /** The volume's I/O Worker was lost while the volume was in use or opening. */
+  lost(error: Error): void
+}
+
+/** One OPFS volume open: the workspace, its mount and the lock the kernel already holds. */
+export interface OpfsVolumeOpen {
+  readonly workspace: string
+  readonly create: boolean
+  readonly spec: KernelWorkerMountConfig
+  readonly openSignal: AbortSignal
+  readonly releaseLock: (() => void) | undefined
+  readonly onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
+}
+
+/**
+ * An OPFS volume holds the workspace Web Lock for as long as its disk is open, so
+ * `workspaces.requestTakeover` and every other owner see it busy. The disk takes over the lock
+ * the kernel already holds.
+ */
+export async function openOpfsVolume(
+  host: OpfsVolumeHost,
+  request: OpfsVolumeOpen,
+): Promise<OpenedDisk> {
+  const { workspace, create, spec, openSignal, releaseLock, onHandoffWait } = request
+  if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
+  const io = await host.page.volume(spec.opfs, openSignal)
+  if (io.ownerRuntimeId !== host.ownerRuntimeId) {
+    host.page.discard(io)
+    throw new VfsErrnoError(Errno.EIO, "OPFS lease belongs to a different runtime")
+  }
+  const lost = new AbortController()
+  const signal = AbortSignal.any([openSignal, lost.signal])
+  let disk: OpfsExtentDisk | undefined
+  let retiring = false
+  // A lost I/O Worker fails the disk terminally. A running filesystem is fenced, unless the
+  // volume had begun closing; during startup the mount, or else `init`, fails with the error.
+  const onLost = (unavailable: boolean) => {
+    const error = unavailable
+      ? new StorageUnavailableError("OPFS storage or Web Locks permission was denied")
+      : new VfsErrnoError(Errno.EIO, "OPFS I/O worker failed")
+    lost.abort(error)
+    disk?.fail(error)
+    if (retiring || disk?.closing || host.retiring(closeDisk)) return
+    host.lost(error)
+  }
+  const control = pageOpfsControl(io.opfsControl, onLost, () => {
+    disk?.markRetired()
+  })
+  const close = async () => {
+    retiring = true
+    let confirmed = false
+    try {
+      await disk?.close()
+      confirmed = disk?.handlesClosed === true
+    } finally {
+      io.opfsPort.close()
+      await control.retire(confirmed)
+    }
+  }
+  const closeDisk = () => close().finally(releaseLock)
+  try {
+    host.accept(io.leaseId)
+    if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
+    const { OpfsExtentDisk } = await import("../diskfs/opfs-disk.js")
+    if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
+    disk = await OpfsExtentDisk.open({
+      port: io.opfsPort,
+      maxHandles: io.maxHandles,
+      dirName: workspace,
+      incarnation: 1,
+      create,
+      ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),
+      handoffMs: host.handoffMs,
+      ...(onHandoffWait ? { onHandoffWait } : {}),
+      signal,
+    })
+  } catch (error) {
+    await close().catch(() => {})
+    throw error
+  }
+  return {
+    disk,
+    close: closeDisk,
+    abort: (error) => disk?.fail(error),
+    endStartup: () => disk?.endStartup(),
+    abortHandoff: () => disk?.abortHandoff(),
   }
 }

@@ -15,7 +15,10 @@ import {
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
-import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MS,
+  MIN_RUNTIME_OPFS_HANDLES,
+} from "../vfs/diskfs/opfs-messages.js"
 import { OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { VfsEngine } from "../vfs/index.js"
@@ -101,6 +104,7 @@ test("a reclaim that cannot remove its extent file fails, and succeeds once the 
       create: true,
       readOnly: false,
       maxHandles: MIN_RUNTIME_OPFS_HANDLES,
+      handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
     }),
   ).toMatchObject({ ok: true })
   expect(
@@ -135,6 +139,7 @@ async function withDiskfs<T>(
       incarnation: 1,
       create: true,
       maxHandles: lease.maxHandles,
+      handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
     })
     try {
       const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })

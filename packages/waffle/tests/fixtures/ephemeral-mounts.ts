@@ -1,4 +1,4 @@
-import { workerClock } from "../../vfs/kernel/kernel-clock.js"
+import { bootClock } from "../../core/control/boot-clock.js"
 import { kernelProcfsSystem } from "../../vfs/worker/kernel-procfs-system.js"
 import type { DevfsDriver } from "../../vfs/devfs.js"
 import type { VfsEngine } from "../../vfs/engine.js"
@@ -7,7 +7,7 @@ import { TmpfsDriver } from "../../vfs/tmpfs.js"
 
 /** Machine-wide files for tests that mount procfs without a process table. */
 export const PROCFS_OPTIONS = {
-  system: kernelProcfsSystem(workerClock, { cpus: 2, release: "6.12.0" }),
+  system: kernelProcfsSystem(bootClock, { cpus: 2, release: "6.12.0" }),
 }
 
 /** Mount tmpfs `/`, `/tmp` and `/run`, then `/proc` and `/dev` when given. */

@@ -1,4 +1,5 @@
 import type { ExecCaller } from "../proc/table.js"
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { continuationHooks } from "./process-broker/continuation/hooks.js"
 import type { RestoreLauncher } from "./process-broker/continuation/launch.js"
 import { RestoreStep } from "../proc/owner/message-types.js"
@@ -254,6 +255,8 @@ export class BrowserProcessBroker {
 
   constructor(private readonly options: BrowserProcessBrokerOptions) {
     const strategies = takeStrategies(options)
+    // A broker with no runtime counts every Worker from this realm's zero.
+    const epoch = options.bootEpochNs ?? bootEpochNs()
     this.pumpClock = strategies?.pumpClock ?? hostPumpClock
     this.sharedGuests = new SharedMemoryHost(
       options.reservations,
@@ -304,6 +307,7 @@ export class BrowserProcessBroker {
     this.descriptors = new DescriptorTransport(options, this.pipes, this.terminalOutputs)
     this.owners = new OwnerRoots({
       options,
+      bootEpochNs: epoch,
       ...(strategies?.ownerLocks ? { ownerLocks: strategies.ownerLocks } : {}),
       suspended: () => this.suspended,
       registered: (pid) => this.transport.hasBinding(pid),
@@ -465,6 +469,7 @@ export class BrowserProcessBroker {
         commands: this.commands,
         signals: this.signals,
         hostIdentity: this.hostIdentity,
+        bootEpochNs: epoch,
       },
       {
         suspended: () => this.suspended,
