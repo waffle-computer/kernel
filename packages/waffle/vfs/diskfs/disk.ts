@@ -45,6 +45,14 @@ export interface ExtentDisk {
   close(): Promise<void>
 }
 
+/** Why a faulted publication on `disk` refuses work: its lost storage, else the fault itself. */
+export function publicationFault(disk: ExtentDisk): Error {
+  return (
+    disk.storageLoss ??
+    new VfsErrnoError(Errno.EIO, "Publication faulted; reopen required for recovery")
+  )
+}
+
 export interface DiskFaultConfig {
   failProvisionExtent?: number
   failWriteCount?: number

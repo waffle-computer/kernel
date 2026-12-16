@@ -59,7 +59,7 @@ import {
   type DiskfsSyncHost,
 } from "./commit-root.js"
 import { crc32 } from "./crc32.js"
-import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
+import { publicationFault, type ExtentDisk, type ExtentWriteBatchItem } from "./disk.js"
 import { BLOCKS_PER_EXTENT, bytesToUuid, type PhysicalRef } from "./format.js"
 import {
   resumeReclaimingExtents,
@@ -598,7 +598,7 @@ export class DiskfsDriver implements FilesystemDriver {
   private assertSyncable(): void {
     if (this.released) throw new VfsErrnoError(Errno.EIO, "Filesystem is closed")
     if (this.publicationFaulted) {
-      throw this.publicationFault()
+      throw publicationFault(this.disk)
     }
   }
 
@@ -1037,14 +1037,6 @@ export class DiskfsDriver implements FilesystemDriver {
     if (this.disk.faulted) this.publicationFaulted = true
   }
 
-  /** Why a faulted publication refuses work: the disk's lost storage, else the fault itself. */
-  private publicationFault(): Error {
-    return (
-      this.disk.storageLoss ??
-      new VfsErrnoError(Errno.EIO, "Publication faulted; reopen required for recovery")
-    )
-  }
-
   /** Entry check for a new operation: also refuses operations once release has begun. */
   private assertAdmissible(): void {
     if (this.closing) throw new VfsErrnoError(Errno.EIO, "Filesystem is closing")
@@ -1073,7 +1065,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.syncDiskFault()
     if (this.released) throw new VfsErrnoError(Errno.EIO, "Filesystem is closed")
     if (this.publicationFaulted) {
-      throw this.publicationFault()
+      throw publicationFault(this.disk)
     }
     if (this.readOnlyDriver) throw new VfsErrnoError(Errno.EROFS, "Read-only filesystem")
   }
@@ -1515,7 +1507,7 @@ export class DiskfsDriver implements FilesystemDriver {
     await this.whenBarrierSettled()
     this.rollbackIfFaulted()
     if (this.publicationFaulted) {
-      throw this.publicationFault()
+      throw publicationFault(this.disk)
     }
     const barrier = await this.freezeCommit(options)
     try {
