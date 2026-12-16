@@ -62,12 +62,7 @@ import {
 import { LANE_TOTAL_BYTES, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { VfsWasiFileSystem } from "../vfs/wasi/adapter.js"
 import { ProcessOwnerService, type OwnerPageMessage } from "../proc/owner/service.js"
-import {
-  allocateTtyTable,
-  TTY_GROUP_ID,
-  TtyTableView,
-  TtyTableWriter,
-} from "../proc/tty/table.js"
+import { allocateTtyTable, TTY_GROUP_ID, TtyTableView, TtyTableWriter } from "../proc/tty/table.js"
 import { HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY } from "../proc/tty/caller.js"
 import { TtyController } from "../proc/tty/controller.js"
 import {
