@@ -2,7 +2,7 @@
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
  * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
  * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
- * open on the same file.
+ * open on the same file. `isSameEntry` compares paths, as Chromium, Firefox and WebKit do.
  */
 interface FakeFile {
   bytes: Uint8Array
@@ -29,6 +29,8 @@ function lockedError(name: string): DOMException {
 }
 
 export interface FakeOpfsHooks {
+  /** Runs before a sync handle writes to `name`; a throw fails the write. */
+  write?(name: string): void
   flush?(name: string): void
   close?(name: string): void
   onGetDirectory?(path: string, create: boolean): void
@@ -42,6 +44,14 @@ export interface FakeOpfsHooks {
   onRemoveEntry?(path: string): void
 }
 
+/** Each handle's path from the root, which `isSameEntry` compares. */
+const handlePaths = new WeakMap<object, string>()
+
+function isSameEntry(handle: object, other: unknown): boolean {
+  if (typeof other !== "object" || other === null) return false
+  return handlePaths.get(other) === handlePaths.get(handle)
+}
+
 function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
   let closed = false
   return {
@@ -53,6 +63,7 @@ function syncAccessHandle(file: FakeFile, name: string, hooks: FakeOpfsHooks) {
       return count
     },
     write(bytes: Uint8Array, options?: { readonly at?: number }): number {
+      hooks.write?.(name)
       const at = options?.at ?? 0
       const end = Math.max(file.bytes.byteLength, at + bytes.byteLength)
       const next = new Uint8Array(end)
@@ -84,7 +95,21 @@ export class FakeOpfsDirectory {
   constructor(
     private readonly hooks: FakeOpfsHooks = {},
     private readonly prefix = "",
-  ) {}
+  ) {
+    handlePaths.set(this, prefix)
+  }
+
+  async isSameEntry(other: unknown): Promise<boolean> {
+    return isSameEntry(this, other)
+  }
+
+  /**
+   * The browser deletes `name` and everything under it while handles on it stay open, as Clear
+   * site data does: open sync handles keep their files, which no path reaches again.
+   */
+  evict(name: string): void {
+    if (!this.files.delete(name) && !this.directories.delete(name)) throw notFound(name)
+  }
 
   private childPath(name: string): string {
     return this.prefix ? `${this.prefix}/${name}` : name
@@ -152,8 +177,9 @@ export class FakeOpfsDirectory {
       this.files.set(name, file)
     }
     const opened = file
-    return {
+    const handle = {
       kind: "file" as const,
+      isSameEntry: async (other: unknown) => isSameEntry(handle, other),
       getFile: async () => {
         this.hooks.onReadFile?.(path)
         return new Blob([opened.bytes.slice()])
@@ -166,6 +192,8 @@ export class FakeOpfsDirectory {
         return syncAccessHandle(opened, name, this.hooks)
       },
     }
+    handlePaths.set(handle, path)
+    return handle
   }
 
   async removeEntry(name: string, options?: RemoveOption): Promise<void> {

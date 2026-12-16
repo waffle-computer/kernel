@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import { VfsOwnerLostError } from "../transport/lane-layout.js"
 import { CorruptDiskError } from "./format.js"
 import {
   OPFS_VFS,
@@ -16,6 +17,11 @@ export const OpfsIoErrorCode = Object.freeze({
   ECANCELED: "ECANCELED",
   /** The volume directory holds extent files but no `meta`, as a partial clear leaves it. */
   CORRUPT_DISK: "CORRUPT_DISK",
+  /**
+   * The volume's `meta` path no longer resolves to the file the volume holds open: its storage was
+   * cleared or replaced. The volume answers nothing but this from then on.
+   */
+  STORAGE_LOST: "STORAGE_LOST",
   ESTALE: "ESTALE",
   ENOENT: "ENOENT",
   ENOSPC: "ENOSPC",
@@ -47,6 +53,7 @@ export function opfsIoError(failure: OpfsIoFailure): Error {
     const options = failure.detail ? { detail: failure.detail } : {}
     return new VfsError("STORAGE_HANDOFF_TIMEOUT", OPFS_VFS, failure.message, options)
   }
+  if (failure.code === OpfsIoErrorCode.STORAGE_LOST) return new VfsOwnerLostError(failure.message)
   if (failure.code === OpfsIoErrorCode.CORRUPT_DISK) {
     return new CorruptDiskError("CORRUPT_DISK", failure.message)
   }

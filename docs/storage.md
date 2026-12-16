@@ -208,7 +208,7 @@ an `OwnerLoss` with one of these reasons:
 | `reason`         | Meaning                                                                                      |
 | ---------------- | -------------------------------------------------------------------------------------------- |
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked. |
-| `"storage-lost"` | The volume's OPFS directory is gone, for example after the site's data was cleared.          |
+| `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.     |
 | `"fault"`        | A storage Worker failed, or a volume could not let go of its storage cleanly.                |
 
 Dispose the runtime and create a new one to boot from what is stored. A reader that only looked
@@ -233,6 +233,29 @@ Disposing a parked runtime completes without taking its storage back. Waiting re
 while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
 The same holds when disposal begins during a reattach: the runtime stays parked, and
 `onOwnershipLost` does not fire, whatever the reattach finds.
+
+## Storage cleared under a live runtime
+
+Clearing the site's data deletes a workspace's OPFS files while its runtime still holds them open.
+So that a checkpoint never reports success for writes that went to deleted files, the OPFS I/O
+worker resolves `waffle-disks/<workspace>/meta` again from the OPFS root at each checkpoint: every
+`sync()`, durable write and background commit. It runs the same check before it opens, creates or
+removes a file in the volume directory, and when a write through its open handles fails. The check
+asks `isSameEntry` whether the file at that path is the one the worker holds open. Chromium,
+Firefox and WebKit compare entries by path, so the worker also compares the file's size and its
+16-byte open-intent token with the open file.
+
+When `meta` is gone or is another file, the checkpoint fails before it writes, and nothing is
+written, created or removed under the path. Pending and later calls reject with `OWNER_LOST`, the
+status becomes `"failed"`, and `filesystem.onOwnershipLost` receives `{ reason: "storage-lost" }`.
+The volume closes its handles and releases the workspace lock. Writes since the last checkpoint are
+lost. Dispose the runtime and create a new one, which formats a fresh workspace.
+
+Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
+while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. In
+Chromium every write through the old handles then fails with `InvalidStateError`, and the failed
+write reports `storage-lost`. Firefox and WebKit offer no way to automate Clear site data, so their
+behavior there is untested. The check runs on every engine.
 
 ## Open elsewhere
 

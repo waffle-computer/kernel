@@ -920,7 +920,12 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
               if (!opts?.create) throw new DOMException(`ENOENT: ${fileName}`, "NotFoundError")
               files.set(fileName, new Uint8Array(0))
             }
-            return { createSyncAccessHandle: async () => makeSyncHandle(fileName) }
+            return {
+              name: fileName,
+              isSameEntry: async (other: { name?: string }) => other.name === fileName,
+              getFile: async () => new File([files.get(fileName) ?? new Uint8Array(0)], fileName),
+              createSyncAccessHandle: async () => makeSyncHandle(fileName),
+            }
           },
           removeEntry: async (fileName: string) => {
             files.delete(fileName)
@@ -1380,7 +1385,9 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
     const dirMock = {
       getDirectoryHandle: async () => dirMock,
       getFileHandle: async (fileName: string) => ({
-        getFile: async () => new File([], fileName),
+        name: fileName,
+        isSameEntry: async (other: { name?: string }) => other.name === fileName,
+        getFile: async () => new File([new Uint8Array(BLOCK_SIZE)], fileName),
         createSyncAccessHandle: async () => {
           attempts.set(fileName, (attempts.get(fileName) ?? 0) + 1)
           const nextErr = errorsByFile.get(fileName)?.shift()

@@ -18,6 +18,7 @@ import {
   type OpfsNotice,
 } from "./opfs-messages.js"
 import { StorageGate, StorageGateState } from "./storage-gate.js"
+import { VfsOwnerLostError } from "../transport/lane-layout.js"
 
 /** A request as a disk method builds it: the disk numbers it and stamps its incarnation. */
 type OpfsIoBody = OpfsIoRequest extends infer Request
@@ -55,6 +56,11 @@ export interface OpfsExtentDiskOptions {
    * silent.
    */
   readonly onHandoffWait?: (detail: StorageErrorDetail) => void
+  /**
+   * The I/O Worker found the volume's storage cleared or replaced under its open handles. Every
+   * later request fails with `error`; the close still reaches the I/O Worker. Reported once.
+   */
+  readonly onStorageLost?: (error: Error) => void
   /** Cancels the handshake. The page tracks the grant until worker exit. */
   readonly signal?: AbortSignal
 }
@@ -94,6 +100,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   /** Until `endStartup()`, handoff waits are reported and a spent budget fails the startup. */
   private onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
   private starting = true
+  private onStorageLost: ((error: Error) => void) | undefined
 
   private constructor(options: OpfsExtentDiskOptions, readOnly: boolean) {
     const { port, dirName, maxHandles, handoffMs } = options
@@ -102,6 +109,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     this.incarnation = options.incarnation
     this.readOnly = readOnly
     this.onHandoffWait = options.onHandoffWait
+    this.onStorageLost = options.onStorageLost
     this.port.onmessage = (event: MessageEvent<OpfsIoResponse | OpfsNotice>) => {
       const msg = event.data
       if ("type" in msg) {
@@ -427,6 +435,21 @@ export class OpfsExtentDisk implements ExtentDisk {
     }
   }
 
+  /**
+   * The volume's storage is gone: fail every waiting and later request through the gate, never
+   * write again, and report it once. Requests past the gate get the same answer from the I/O
+   * Worker; the close still goes through, so its handles on the old files close.
+   */
+  private storageLost(message: string): Error {
+    const error = new VfsOwnerLostError(message)
+    this._faulted = true
+    this.gate.fail(error)
+    const report = this.onStorageLost
+    this.onStorageLost = undefined
+    report?.(error)
+    return error
+  }
+
   private signal(message: OpfsDiskSignal): void {
     this.port.postMessage(message)
   }
@@ -541,6 +564,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     if (!response.ok) {
       if (response.fatalFault) this._faulted = true
+      if (response.code === OpfsIoErrorCode.STORAGE_LOST) throw this.storageLost(response.message)
       if (!this.starting && response.code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT) {
         throw new VfsErrnoError(Errno.EIO, response.message)
       }

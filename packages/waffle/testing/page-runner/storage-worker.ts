@@ -6,6 +6,16 @@ export type WorkerRequest =
 export type TestList = Record<Backend, string[]>
 export const storageWorkerTimeoutMs = 180_000
 
+/**
+ * A case asks the page to clear the origin's OPFS as the browser's Clear site data does, through
+ * the runner's page binding. The page answers whether it cleared: false without a binding.
+ * `storageCase` runs serialized in the page, so it spells these names out.
+ */
+export const ClearSiteData = Object.freeze({
+  BINDING: "waffleClearSiteData",
+  RESULT: "clear-site-data-result",
+} as const)
+
 // Bun strips the types before toString(): the worker has TypeScript source, not handwritten JS.
 export function storageWorker(): void {
   function labels(suites: Record<Backend, { label: string }[]>): TestList {
@@ -87,7 +97,7 @@ export function storageWorker(): void {
 
 type StorageReply<T> = {
   allocation?: StorageEntry
-  idleQuota?: "cap" | "reset"
+  clearSiteData?: true
   error?: string
   result: T
 }
@@ -109,13 +119,13 @@ export function storageCase<T>(
       finish()
       reject(error)
     }
-    if (data.idleQuota) {
-      const control: unknown = Reflect.get(globalThis, "storageQuota")
-      const action =
-        typeof control === "function" ? control(data.idleQuota) : Promise.resolve(false)
+    if (data.clearSiteData) {
+      // ClearSiteData.BINDING and ClearSiteData.RESULT.
+      const clear: unknown = Reflect.get(globalThis, "waffleClearSiteData")
+      const action = typeof clear === "function" ? clear() : Promise.resolve(false)
       void Promise.resolve(action).then(
-        (active) => worker.postMessage({ kind: "idle-quota-result", active }),
-        (error) => worker.postMessage({ kind: "idle-quota-result", error: String(error) }),
+        (cleared) => worker.postMessage({ kind: "clear-site-data-result", cleared }),
+        (error) => worker.postMessage({ kind: "clear-site-data-result", error: String(error) }),
       )
       return
     }
