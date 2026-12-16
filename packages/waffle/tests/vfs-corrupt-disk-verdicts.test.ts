@@ -1,0 +1,219 @@
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { createRuntime, type Runtime } from "../index.js"
+import type { ExtentDisk } from "../vfs/diskfs/disk.js"
+import {
+  CorruptDiskError,
+  DiskfsDriver,
+  FORMAT_MAJOR_V1,
+  FaultingMemoryDisk,
+  decodeSuperblockSlot,
+  encodeSuperblockSlot,
+  unpackPbn,
+} from "../vfs/diskfs/index.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_ROOT,
+  opfsExtentFileName,
+} from "../vfs/diskfs/opfs-layout.js"
+import type { OpfsHandoffWindows } from "../vfs/diskfs/opfs-io-worker.js"
+import { bootstrapDiskfsVolume } from "../vfs/diskfs/public-ops.js"
+import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
+import { createWorkspacesApi } from "../vfs/public/workspaces.js"
+import { OPFS_VFS, StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
+import { BLOCK_SIZE } from "../vfs/types.js"
+import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
+import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+
+setDefaultTimeout(SUBPROCESS_TEST_MS)
+
+const FAST_HANDOFF: OpfsHandoffWindows = { metaMs: 60, extentMs: 60 }
+
+const cleanup: (() => unknown)[] = []
+afterEach(async () => {
+  for (const stop of cleanup.splice(0).toReversed())
+    await Promise.resolve()
+      .then(stop)
+      .catch(() => {})
+})
+
+function withBrowserStorage() {
+  const storage = installFakeBrowserStorage()
+  cleanup.push(() => storage.restore())
+  return storage
+}
+
+type Storage = ReturnType<typeof withBrowserStorage>
+
+// Settle through `.then`: Bun's `expect(promise).rejects` does not pump Worker replies.
+function rejection(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    () => new Error("expected a rejection"),
+    (error: unknown) => error,
+  )
+}
+
+const fastOpfsIo = () => new TestOpfsWorker(FAST_HANDOFF).asWorker()
+
+function namedRootRuntime(name: string): Runtime {
+  const Kernel = kernelWorkerClass()
+  const runtime = createRuntime({
+    filesystem: { storage: "opfs", name },
+    workspaceOwnership: { onBusy: "error" },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: fastOpfsIo },
+  })
+  cleanup.push(() => runtime.dispose())
+  return runtime
+}
+
+function eraseCorrupt(name: string): Promise<void> {
+  return createOpfsWorkspacesApi({ opfsSource: { opfsIo: fastOpfsIo } }).eraseCorrupt(name)
+}
+
+async function bootAndDispose(name: string): Promise<void> {
+  const runtime = namedRootRuntime(name)
+  await runtime.filesystem.ready()
+  await runtime.dispose()
+}
+
+function volume(storage: Storage, name: string) {
+  const dir = storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.peekDirectory(name)
+  if (!dir) throw new Error(`No volume ${name}`)
+  return dir
+}
+
+async function snapshot(storage: Storage, name: string): Promise<Map<string, Uint8Array>> {
+  const dir = volume(storage, name)
+  const files = new Map<string, Uint8Array>()
+  for await (const [entry] of dir.entries()) files.set(entry, dir.peekFile(entry)!)
+  return files
+}
+
+/** The extent file holding the active root record, which every mount reads first. */
+function rootExtentFile(storage: Storage, name: string): string {
+  const meta = volume(storage, name).peekFile(DISKFS_OPFS_META)!
+  const slots = [0, BLOCK_SIZE].map((at) =>
+    decodeSuperblockSlot(meta.subarray(at, at + BLOCK_SIZE)),
+  )
+  const active = slots
+    .filter((slot) => slot !== undefined)
+    .toSorted((a, b) => Number(b.commitSequence - a.commitSequence))[0]!
+  return opfsExtentFileName(unpackPbn(active.rootRef.pbn).extent)
+}
+
+function failRootExtentOpen(storage: Storage, name: string, error: () => DOMException): void {
+  const path = `${DISKFS_OPFS_ROOT}/${name}/${rootExtentFile(storage, name)}`
+  storage.hooks.onOpenSyncAccessHandle = (opened) => {
+    if (opened === path) throw error()
+  }
+}
+
+function upgradeToNewerFormat(storage: Storage, name: string): void {
+  const dir = volume(storage, name)
+  const meta = dir.peekFile(DISKFS_OPFS_META)!
+  for (const at of [0, BLOCK_SIZE]) {
+    const slot = decodeSuperblockSlot(meta.subarray(at, at + BLOCK_SIZE))
+    if (slot) meta.set(encodeSuperblockSlot({ ...slot, majorVersion: FORMAT_MAJOR_V1 + 1 }), at)
+  }
+  dir.setFile(DISKFS_OPFS_META, meta)
+}
+
+const contended = () => new DOMException("held by a stale handle", "NoModificationAllowedError")
+const invalidState = () => new DOMException("x-invalid-state", "InvalidStateError")
+
+test.each([
+  ["a contended root extent is STORAGE_HANDOFF_TIMEOUT", contended, "STORAGE_HANDOFF_TIMEOUT"],
+  ["an InvalidStateError on the root extent is EIO", invalidState, undefined],
+] as const)("%s at startup and for eraseCorrupt, never CORRUPT_DISK", async (_, error, code) => {
+  const storage = withBrowserStorage()
+  const name = code ? "contended-root-ws" : "invalid-root-ws"
+  await bootAndDispose(name)
+  const before = await snapshot(storage, name)
+  failRootExtentOpen(storage, name, error)
+  for (const refused of [
+    await rejection(namedRootRuntime(name).filesystem.ready()),
+    await rejection(eraseCorrupt(name)),
+  ]) {
+    if (code) {
+      expect(refused).toBeInstanceOf(VfsError)
+      expect(refused).toMatchObject({ code })
+      continue
+    }
+    expect(refused).not.toBeInstanceOf(VfsError)
+    expect(refused).toMatchObject({ errno: Errno.EIO })
+    expect(String(refused)).toContain("InvalidStateError: x-invalid-state")
+  }
+  expect(await snapshot(storage, name)).toEqual(before)
+})
+
+test("eraseCorrupt never erases a newer build's volume, even when its root extent is held", async () => {
+  const storage = withBrowserStorage()
+  await bootAndDispose("future-held-ws")
+  upgradeToNewerFormat(storage, "future-held-ws")
+  const before = await snapshot(storage, "future-held-ws")
+  failRootExtentOpen(storage, "future-held-ws", contended)
+  const held = await rejection(eraseCorrupt("future-held-ws"))
+  expect(held).toMatchObject({ code: "STORAGE_HANDOFF_TIMEOUT" })
+  storage.hooks.onOpenSyncAccessHandle = undefined
+  const unsupported = await rejection(eraseCorrupt("future-held-ws"))
+  expect(unsupported).toMatchObject({ code: "UNSUPPORTED_FORMAT" })
+  expect(await snapshot(storage, "future-held-ws")).toEqual(before)
+})
+
+test("a missing root extent file is CORRUPT_DISK, and eraseCorrupt erases it", async () => {
+  const storage = withBrowserStorage()
+  await bootAndDispose("lost-root-ws")
+  await volume(storage, "lost-root-ws").removeEntry(rootExtentFile(storage, "lost-root-ws"))
+  const err = await rejection(namedRootRuntime("lost-root-ws").filesystem.ready())
+  expect(err).toBeInstanceOf(VfsError)
+  expect(err).toMatchObject({ code: "CORRUPT_DISK", vfs: OPFS_VFS })
+  await eraseCorrupt("lost-root-ws")
+  expect(storage.opfs.peekDirectory(DISKFS_OPFS_ROOT)?.hasDirectory("lost-root-ws")).toBe(false)
+})
+
+test("a root extent file cut short of the root record is CORRUPT_DISK", async () => {
+  const storage = withBrowserStorage()
+  await bootAndDispose("short-root-ws")
+  volume(storage, "short-root-ws").setFile(
+    rootExtentFile(storage, "short-root-ws"),
+    new Uint8Array(0),
+  )
+  const err = await rejection(namedRootRuntime("short-root-ws").filesystem.ready())
+  expect(err).toBeInstanceOf(VfsError)
+  expect(err).toMatchObject({ code: "CORRUPT_DISK" })
+})
+
+/** A disk whose superblock reads cleanly and whose every block read fails with `error`. */
+async function diskFailingReads(error: Error): Promise<ExtentDisk> {
+  const formatted = new FaultingMemoryDisk()
+  const driver = await DiskfsDriver.open(formatted, { formatIfEmpty: true, autoGc: false })
+  await driver.release()
+  const disk = formatted.cloneAfterCrash()
+  return {
+    readOnly: false,
+    readMeta: (slot: 0 | 1, into: Uint8Array) => disk.readMeta(slot, into),
+    read: () => Promise.reject(error),
+  } as unknown as ExtentDisk
+}
+
+test.each([
+  ["STORAGE_HANDOFF_TIMEOUT", new VfsError("STORAGE_HANDOFF_TIMEOUT", OPFS_VFS, "e0 still held")],
+  ["STORAGE_UNAVAILABLE", new StorageUnavailableError("OPFS was revoked")],
+  ["EIO", new VfsErrnoError(Errno.EIO, "e0 could not be opened")],
+] as const)("a %s root record read keeps its own error through bootstrap", async (_, error) => {
+  const failed = await rejection(bootstrapDiskfsVolume(await diskFailingReads(error), {}))
+  expect(failed).toBe(error)
+  expect(failed).not.toBeInstanceOf(CorruptDiskError)
+})
+
+test("eraseCorrupt without OPFS volumes fails ENOTSUP", async () => {
+  const api = createWorkspacesApi({
+    catalog: {} as never,
+    leaseProvider: {} as never,
+  })
+  const err = await rejection(api.eraseCorrupt("anything"))
+  expect(err).toBeInstanceOf(VfsErrnoError)
+  expect(err).toMatchObject({ errno: Errno.ENOTSUP })
+})
