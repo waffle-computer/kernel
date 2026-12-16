@@ -188,6 +188,7 @@ test("the workspaces entry point exports a lazy browser-backed OPFS API", async 
   expect(Object.keys(workspaces).toSorted()).toEqual(
     [
       "create",
+      "eraseCorrupt",
       "export",
       "import",
       "inspect",

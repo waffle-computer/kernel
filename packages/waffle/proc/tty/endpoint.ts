@@ -65,7 +65,7 @@ export const TtyOwnerRequestKind = objectFreeze({
   /** Describe an endpoint the caller's process holds, for a lane that adopted its descriptor. */
   TTY_DESCRIBE: 15,
   /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
-  TTY_SET_MODE: 39,
+  TTY_SET_MODE: 40,
 } as const)
 
 function isInt(value: unknown): value is number {

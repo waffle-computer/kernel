@@ -136,16 +136,22 @@ describe("OPFS volumes refuse a mount without modifying on-disk state", () => {
     })
   }
 
-  test("extents present with a missing meta file are refused with EIO without creating meta", async () => {
+  test("extents present with a missing meta file are refused as CORRUPT_DISK without creating meta", async () => {
     const dir = await volumeDir()
     dir.setFile(opfsExtentFileName(0), new Uint8Array(BLOCK_SIZE))
-    const err = await mount({ create: true }).then(
+    await expectCorrupt(mount({ create: true }), "CORRUPT_DISK")
+    await expectCorrupt(mount({ create: false }), "CORRUPT_DISK")
+    expect(await readMetaBytes()).toBeUndefined()
+  })
+
+  test("a volume directory with neither meta nor extents is ENOENT without create", async () => {
+    await volumeDir()
+    const err = await mount({ create: false }).then(
       () => undefined,
       (reason: unknown) => reason,
     )
     expect(err).toBeInstanceOf(VfsErrnoError)
-    expect((err as VfsErrnoError).errno).toBe(Errno.EIO)
-    expect(await readMetaBytes()).toBeUndefined()
+    expect((err as VfsErrnoError).errno).toBe(Errno.ENOENT)
   })
 
   test("a damaged fallback slot beside a valid slot keeps the volume and its UUID", async () => {

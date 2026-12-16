@@ -75,6 +75,7 @@ import {
   runKillImport,
   runKillJobImport,
   runRebootImport,
+  runSigqueueImport,
   type ProcessControlHost,
 } from "./abi/process-control.js"
 import {
@@ -89,7 +90,7 @@ import {
   type TimerAbiHost,
   type TimerService,
 } from "./abi/timers.js"
-import type { ClaimedTimerSignal } from "./owner/timer-codec.js"
+import type { ClaimedQueuedSignal } from "./owner/timer-codec.js"
 import { readOutcome } from "./outcome.js"
 import { WasiExit } from "../core/wasi.js"
 import type { SupportedClock } from "../core/wasi/constants.js"
@@ -184,7 +185,7 @@ export interface ProcessService extends TimerService {
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
   /** Owner-serialized `SI_TIMER` claim for a pending POSIX timer signal. */
-  claimTimerSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedTimerSignal | null
+  claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedQueuedSignal | null
   /** Owner-serialized `signalfd` claim dequeuing ordinary + POSIX timer signals for `ofdId`. */
   claimSignalfd?(ofdId: bigint, maxRecords: number): Uint8Array
   startStatus(parentPid: number, pid: number): number
@@ -196,6 +197,8 @@ export interface ProcessService extends TimerService {
   registerJobWake?(callerPid: number, job: number, wake: Int32Array): () => void
   registerJobCleanupWake?(callerPid: number, job: number, wake: Int32Array): () => void
   kill(pid: number, signal: number): void
+  /** `kill` with a value the process owner queues beside the pending signal (`SI_QUEUE`). */
+  sigqueue?(pid: number, signal: number, value: number): void
   killJob(job: number, signal: number): void
   jobOf(pid: number): number
   /**
@@ -538,6 +541,8 @@ export class ProcessABI {
           this.childMode ? -ProcessErrno.CHILD : this.waitJob(job!, flags!, ptr!),
         ),
       kill: (pid, signal) => this.result(() => this.killImport(pid!, signal!)),
+      sigqueue: (pid, signal, value) =>
+        this.result(() => this.sigqueueImport(pid!, signal!, value!)),
       kill_job: (job, signal) => this.result(() => this.killJobImport(job!, signal!)),
       setpgid: (pid, pgid) =>
         this.result(() =>
@@ -723,6 +728,9 @@ export class ProcessABI {
   }
   private killImport(pid: number, signal: number): number {
     return runKillImport(this.controlHost(), pid, signal)
+  }
+  private sigqueueImport(pid: number, signal: number, value: number): number {
+    return runSigqueueImport(this.controlHost(), pid, signal, value)
   }
   private killJobImport(job: number, signal: number): number {
     return runKillJobImport(this.controlHost(), job, signal)

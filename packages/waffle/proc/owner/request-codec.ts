@@ -139,13 +139,14 @@ export const OwnerRequestKind = objectFreeze({
   TIMER_GETTIME: TimerOwnerRequestKind.TIMER_GETTIME,
   TIMER_GETOVERRUN: TimerOwnerRequestKind.TIMER_GETOVERRUN,
   TIMER_DELETE: TimerOwnerRequestKind.TIMER_DELETE,
-  CLAIM_TIMER_SIGNAL: TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL,
+  CLAIM_QUEUED_SIGNAL: TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL,
   THREAD_SPAWN: ThreadOwnerRequestKind.THREAD_SPAWN,
   CONTINUATION_RESERVE: 34,
   CONTINUATION_FINISH: 35,
   THREAD_ID_OF: ThreadOwnerRequestKind.THREAD_ID_OF,
   REBOOT: 37,
   CLAIM_SIGNALFD: 38,
+  SIGQUEUE: 39,
   TTY_SET_MODE: TtyOwnerRequestKind.TTY_SET_MODE,
 } as const)
 
@@ -171,6 +172,12 @@ export type DecodedOwnerRequest =
       readonly kind: typeof OwnerRequestKind.KILL_JOB
       readonly job: number
       readonly signal: number
+    }
+  | {
+      readonly kind: typeof OwnerRequestKind.SIGQUEUE
+      readonly pid: number
+      readonly signal: number
+      readonly value: number
     }
   | {
       readonly kind: typeof OwnerRequestKind.SETPGID
@@ -1129,6 +1136,16 @@ export function encodeOwnerKillPid(pid: number, signal: number): Uint8Array {
   return writer.finish()
 }
 
+export function encodeOwnerSigqueue(pid: number, signal: number, value: number): Uint8Array {
+  const writer = new Writer()
+  writer.u8(REQUEST_VERSION)
+  writer.u8(OwnerRequestKind.SIGQUEUE)
+  writer.i32(pid)
+  writer.i32(signal)
+  writer.i32(value)
+  return writer.finish()
+}
+
 export function encodeOwnerKillJob(job: number, signal: number): Uint8Array {
   const writer = new Writer()
   writer.u8(REQUEST_VERSION)
@@ -1250,6 +1267,13 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       const signal = reader.i32()
       reader.end()
       return { kind: OwnerRequestKind.KILL_PID, pid, signal }
+    }
+    case OwnerRequestKind.SIGQUEUE: {
+      const pid = reader.i32()
+      const signal = reader.i32()
+      const value = reader.i32()
+      reader.end()
+      return { kind: OwnerRequestKind.SIGQUEUE, pid, signal, value }
     }
     case OwnerRequestKind.KILL_JOB: {
       const job = reader.i32()

@@ -23,7 +23,6 @@ import {
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
 import { hasExtentFile, type ProbeDirectory, type ProbeEntry } from "../vfs/diskfs/opfs-probe.js"
-import { Errno } from "../vfs/errno.js"
 import { formatErrorResponse } from "../vfs/worker/page-replies.js"
 import { memoryWorkspaces } from "./fixtures/workspace-memory.js"
 
@@ -51,7 +50,7 @@ test("worker replies distinguish unsupported disk formats from corrupt disks", (
   expect(formatErrorResponse(2, corrupt)).toEqual({
     id: 2,
     ok: false,
-    errno: Errno.EIO,
+    vfsError: { code: "CORRUPT_DISK", vfs: "waffle-vfs-opfs" },
     message: corrupt.message,
   })
 })

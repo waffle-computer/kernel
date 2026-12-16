@@ -29,7 +29,7 @@ import {
   changeSignalMask,
   SIGNAL_BLOCKED,
   SIGNAL_PENDING,
-  SIGNAL_TIMER_PENDING,
+  SIGNAL_QUEUED_PENDING,
   SignalClaim,
   SignalDisposition,
   SignalMaskHow,
@@ -803,7 +803,10 @@ test("PID 1 signal immunity protects init from unhandled ITIMER_REAL and POSIX t
     ).toBe(0)
     let pending = false
     for (let i = 0; i < 60; i++) {
-      if ((controlLoad(initRow.signals.signalState, Signal.SIGUSR2) & SIGNAL_TIMER_PENDING) !== 0) {
+      if (
+        (controlLoad(initRow.signals.signalState, Signal.SIGUSR2) & SIGNAL_QUEUED_PENDING) !==
+        0
+      ) {
         pending = true
         break
       }
