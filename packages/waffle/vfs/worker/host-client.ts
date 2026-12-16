@@ -1,12 +1,7 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
-import {
-  OwnerLossReason,
-  VfsError,
-  vfsErrorFromWire,
-  wireVfsError,
-  VfsErrorCode,
-} from "../runtime-error.js"
+import { OwnerLossReason, VfsError, vfsErrorFromWire, wireVfsError } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {

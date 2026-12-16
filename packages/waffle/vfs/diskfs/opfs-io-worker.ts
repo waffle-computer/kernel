@@ -41,7 +41,8 @@ import {
   requireSyncAccessHandleCapable,
   storageErrorDetail,
 } from "./storage-availability.js"
-import { type StorageErrorDetail, VfsErrorCode } from "../runtime-error.js"
+import type { StorageErrorDetail } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 
 /**
  * Protocol messages between OpfsExtentDisk (Kernel Worker) and the sibling OPFS I/O Worker.

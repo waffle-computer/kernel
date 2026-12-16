@@ -3,8 +3,8 @@ import {
   StorageUnavailableError,
   VfsError,
   type StorageErrorDetail,
-  VfsErrorCode,
 } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 
 const LOCK_DENIED_DOM_ERRORS: ReadonlySet<string> = new Set(["SecurityError", "NotAllowedError"])
 const OPFS_ROOT_UNAVAILABLE_DOM_ERRORS: ReadonlySet<string> = new Set([

@@ -9,8 +9,8 @@ import {
   StorageUnavailableError,
   VfsError,
   type StorageErrorDetail,
-  VfsErrorCode,
 } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 import { StorageBackend } from "../types.js"
 import type { PageRequests } from "./page-request.js"
 import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"

@@ -1,11 +1,8 @@
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError, type ErrnoCode } from "../errno.js"
 import type { WorkspaceId, WorkspaceInfo } from "../public/types.js"
-import {
-  UnretiredCatalogWorkerError,
-  UnsupportedFormatError,
-  VfsErrorCode,
-} from "../runtime-error.js"
+import { UnretiredCatalogWorkerError, UnsupportedFormatError } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 import { StorageBackend } from "../types.js"
 import { crc32 } from "./crc32.js"
 import { CorruptDiskError } from "./format.js"

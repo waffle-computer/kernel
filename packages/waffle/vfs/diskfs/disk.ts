@@ -6,7 +6,7 @@ import {
   decodeSuperblockSlot,
   type BlockAddress,
 } from "./format.js"
-import { VfsErrorCode } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 
 export interface ExtentWriteBatchItem {
   readonly address: BlockAddress

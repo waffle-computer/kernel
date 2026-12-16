@@ -34,7 +34,7 @@ import type {
 import type { ReadRectsRequest } from "../shared/read-rects.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
-import { VfsErrorCode } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 
 export interface PathStat {
   readonly kind: "file" | "dir" | "socket" | "fifo" | "symlink"

@@ -44,7 +44,7 @@ import { assertValidFileRange, nowNs, reclaimDetachedSubtreeIfDir } from "./publ
 import type { DiskfsRoots } from "./root-record.js"
 import type { DiskfsStageHost } from "./stages.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { VfsErrorCode } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const WARM_METADATA_PREFETCH_LIMIT = 96

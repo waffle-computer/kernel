@@ -7,7 +7,7 @@ import {
   unpackPbn,
   type PhysicalRef,
 } from "./format.js"
-import { VfsErrorCode } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 
 const ROOT_RECORD_MAGIC = 0x54524657 // "WFRT" little-endian
 const ROOT_RECORD_VERSION = 1

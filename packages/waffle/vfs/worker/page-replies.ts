@@ -1,4 +1,5 @@
-import { OPFS_VFS, VfsError, wireVfsError, VfsErrorCode } from "../runtime-error.js"
+import { OPFS_VFS, VfsError, wireVfsError } from "../runtime-error.js"
+import { VfsErrorCode } from "../error-code.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { CorruptDiskError } from "../diskfs/format.js"
