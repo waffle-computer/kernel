@@ -195,7 +195,7 @@ test("refusals before a park do not count against the liveness lock taken after 
   const count = { refused: 0 }
   // Eight refusals in all: more than the bound, but never that many in one attempt to take it.
   const a = origin.open("a", { park: StorageParkPolicy.Hidden, locks: refusing(8, count) })
-  await until(() => count.refused === 4, "the browser refuses the lock four times", CAP_MS)
+  await until(() => count.refused >= 4, "the browser refuses the lock four times", CAP_MS)
   a.page.emit(PageSignal.Hidden)
   await until(() => a.role === PresenceRole.Parked, "a parks", CAP_MS)
   a.page.emit(PageSignal.Visible)

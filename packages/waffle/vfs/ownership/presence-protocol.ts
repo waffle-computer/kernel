@@ -4,7 +4,7 @@
  * page can tell that a leader exists even when it cannot follow that leader's protocol.
  */
 
-/** This build's presence protocol revision. */
+/** This build's presence protocol revision. It also covers the view messages a leader serves. */
 export const PRESENCE_REVISION = 1
 
 export const PresenceMessageKind = Object.freeze({
@@ -12,6 +12,11 @@ export const PresenceMessageKind = Object.freeze({
   Probe: "probe",
   /** The leader's announcement: sent on taking storage, at ready, and in answer to a probe. */
   Here: "here",
+  /**
+   * A follower's view handshake: its view listens on its own channel and it holds its viewer
+   * liveness lock, so the leader it names may serve it.
+   */
+  Ready: "ready",
 } as const)
 export type PresenceMessageKind = (typeof PresenceMessageKind)[keyof typeof PresenceMessageKind]
 
@@ -37,7 +42,14 @@ export interface HereMessage {
   readonly phase?: LeaderPhase
 }
 
-export type PresenceMessage = ProbeMessage | HereMessage
+interface ReadyMessage {
+  readonly kind: typeof PresenceMessageKind.Ready
+  readonly rev: number
+  readonly leaderId: string
+  readonly viewerId: string
+}
+
+export type PresenceMessage = ProbeMessage | HereMessage | ReadyMessage
 
 /** The channel every page of the origin uses for `workspace`. */
 export const presenceChannelName = (workspace: string): string => `waffle-presence:${workspace}`
@@ -52,18 +64,24 @@ const phases: ReadonlySet<unknown> = new Set(Object.values(LeaderPhase))
 
 /**
  * A message another page sent, or `undefined` for anything this build does not understand. A
- * `here` from another revision keeps only what every revision shares: who leads.
+ * `here` from another revision keeps only what every revision shares: who leads. A `ready` from
+ * another revision is dropped.
  */
 export function decodePresenceMessage(
   data: unknown,
   revision: number,
 ): PresenceMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined
-  const { kind, rev, leaderId, phase } = data as Record<string, unknown>
+  const { kind, rev, leaderId, phase, viewerId } = data as Record<string, unknown>
   if (typeof rev !== "number" || !Number.isInteger(rev)) return undefined
   if (kind === PresenceMessageKind.Probe) return { kind, rev }
-  if (kind !== PresenceMessageKind.Here || typeof leaderId !== "string" || leaderId === "")
-    return undefined
+  if (typeof leaderId !== "string" || leaderId === "") return undefined
+  if (kind === PresenceMessageKind.Ready) {
+    // Views are served only within one revision.
+    if (rev !== revision || typeof viewerId !== "string" || viewerId === "") return undefined
+    return { kind, rev, leaderId, viewerId }
+  }
+  if (kind !== PresenceMessageKind.Here) return undefined
   if (rev !== revision) return { kind, rev, leaderId }
   if (!phases.has(phase)) return undefined
   return { kind, rev, leaderId, phase: phase as LeaderPhase }
