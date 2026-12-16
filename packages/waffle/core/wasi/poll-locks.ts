@@ -814,9 +814,9 @@ export function waitPreparedPoll(
         prepared.subscriptions,
         attemptReady,
       )
-      if (loopResult === EINTR && isInterruptPending(state.opts)) {
-        throw new RestartError(RestartClass.NOHAND)
-      }
+      // The wait saw an interrupt. Restart unconditionally: the dispatch decides between running
+      // a handler (EINTR) and resuming the wait, even when another thread took the signal first.
+      if (loopResult === EINTR) throw new RestartError(RestartClass.NOHAND)
       if (loopResult !== SUCCESS) return loopResult
       writePollEvents(state, prepared, attemptReady)
       return SUCCESS

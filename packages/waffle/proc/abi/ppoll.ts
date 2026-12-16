@@ -3,10 +3,18 @@
 import { EFAULT, EINTR, SUCCESS } from "../../core/control/errno.js"
 import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
 import type { WasiState } from "../../core/wasi/constants.js"
-import { preparePollOneoff, waitPreparedPoll } from "../../core/wasi/poll-locks.js"
-import { dataViewGetBigUint64 } from "../intrinsics.ts"
+import { importFailureErrno } from "../../core/wasi/import-failure.js"
+import {
+  preparePollOneoff,
+  waitPreparedPoll,
+  type PreparedPoll,
+} from "../../core/wasi/poll-locks.js"
+import { dataViewGetBigUint64, isInstance } from "../intrinsics.ts"
+import { ProcessError } from "../types.js"
 import type { SignalHandlerBackend } from "./signal-handlers.js"
 import { enterTemporaryMask, FORK_LANDING_PENDING, leaveTemporaryMask } from "./temporary-mask.js"
+
+const PPOLL_IMPORT = "runtime_proc.ppoll"
 
 /** The optional mask, read before any wait. `null` means the 8 bytes lie outside memory. */
 function readPollMask(state: WasiState, sigmaskPtr: number): bigint | undefined | null {
@@ -14,6 +22,19 @@ function readPollMask(state: WasiState, sigmaskPtr: number): bigint | undefined 
   const view = state.memory.view()
   if (sigmaskPtr + SIGSET_BYTES > view.byteLength) return null
   return dataViewGetBigUint64(view, sigmaskPtr, true)
+}
+
+/**
+ * The wait's positive WASI errno or result. A failed wait still returns through the caller's
+ * mask restore; guest exit and a handler's `siglongjmp` rethrow and never restore it.
+ */
+function waitMasked(state: WasiState, prepared: PreparedPoll, postEffect: boolean): number {
+  try {
+    return waitPreparedPoll(state, prepared, { postEffect })
+  } catch (error) {
+    if (isInstance(error, ProcessError)) return error.errno
+    return importFailureErrno(state.opts, PPOLL_IMPORT, error)
+  }
 }
 
 /**
@@ -38,7 +59,7 @@ export function runMaskedPoll(
   if (mask.error !== undefined) return mask.error
   // Without a mask, delivery after a result is poll_oneoff's own; with one, it waits for the
   // caller's mask to come back.
-  const result = waitPreparedPoll(state, prepared, { postEffect: mask.previous === undefined })
+  const result = waitMasked(state, prepared, mask.previous === undefined)
   if (result === EINTR && backend.hasPendingLanding()) return FORK_LANDING_PENDING
   return leaveTemporaryMask(backend, mask.previous, result === SUCCESS ? 0 : -result)
 }

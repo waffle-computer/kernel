@@ -1719,9 +1719,10 @@ Then, as Linux's `ppoll` does:
   the call and pending when it starts ends the wait the same way, so the "block, check, wait
   with the old mask" pattern loses no signal.
 - A signal the mask blocks stays pending and leaves the wait running.
-- On a normal return (events, timeout or `EINTR`) the caller's mask comes back, and a signal it
-  lets through runs its handler before the call returns. A `siglongjmp` out of a handler skips
-  the restore, as on Linux.
+- On a normal return (events, timeout, `EINTR` or a host failure during the wait) the caller's
+  mask comes back, and a signal it lets through runs its handler before the call returns. A
+  host failure returns its errno as `poll_oneoff` would, `-29` (`EIO`) for an unclassified one.
+  A `siglongjmp` out of a handler skips the restore, as on Linux.
 
 The call returns `0` with the events written, a negative WASI errno, or `+1` when a Phase 1 fork
 landing became pending. A `sigmask` of `0` behaves exactly as `poll_oneoff` does, with negative
@@ -1768,7 +1769,8 @@ blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 `CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when every
 executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
-`runtime_proc.poll`) whenever any handler ran. Raw Wasm guests that do not export
+`runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
+signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 

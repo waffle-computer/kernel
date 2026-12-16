@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { EINVAL, ENOSYS } from "../core/control/errno.js"
-import type { SignalHandlerBackend } from "../proc/abi/signal-handlers.js"
 import {
   enterTemporaryMask,
   FORK_LANDING_PENDING,
   leaveTemporaryMask,
 } from "../proc/abi/temporary-mask.js"
 import { fixedSignalMask, SignalMaskHow } from "../proc/signals.js"
+import { ProcessErrno, ProcessError } from "../proc/types.js"
+import { stubSignalBackend } from "./fixtures/signal-backend-stub.js"
 
 // The temporary mask of `epoll_pwait` and `ppoll` on backends the runtime guest probes cannot
 // reach: an executor without a process, and an own-memory member that blocks every signal.
@@ -14,24 +15,7 @@ import { fixedSignalMask, SignalMaskHow } from "../proc/signals.js"
 const MASK = 0b10n
 const PREVIOUS = 0b1n
 
-function backend(overrides: Partial<SignalHandlerBackend>): SignalHandlerBackend {
-  const refused = () => -ENOSYS
-  return {
-    assertNotLanding: () => {},
-    hasPendingLanding: () => false,
-    checkActive: () => {},
-    checkFatal: () => {},
-    interrupted: () => 0,
-    signal: refused,
-    defaultSignal: refused,
-    signalMask: refused,
-    signalPending: refused,
-    claimSignal: refused,
-    sigsuspend: refused,
-    sigtimedwait: refused,
-    ...overrides,
-  }
-}
+const backend = stubSignalBackend
 
 test("no mask installs nothing and restores nothing", () => {
   const restored: bigint[] = []
@@ -71,4 +55,16 @@ test("a normal return restores, delivers, then reports a fork landing over the r
   expect(entry).toEqual({ previous: PREVIOUS })
   expect(leaveTemporaryMask(b, PREVIOUS, 0)).toBe(FORK_LANDING_PENDING)
   expect(calls).toEqual([`restore ${PREVIOUS}`, "deliver"])
+})
+
+test("a refused restore returns its errno instead of throwing, as a refused swap does", () => {
+  const delivered: string[] = []
+  const b = backend({
+    restoreTemporaryMask: () => {
+      throw new ProcessError(ProcessErrno.INVAL, "mask refused")
+    },
+    dispatchIfDeliverable: () => delivered.push("deliver"),
+  })
+  expect(leaveTemporaryMask(b, PREVIOUS, 0)).toBe(-EINVAL)
+  expect(delivered).toEqual([])
 })

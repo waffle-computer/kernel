@@ -13,13 +13,26 @@ export type TemporaryMaskEntry =
   | { readonly error: number }
   | { readonly error?: undefined; readonly previous: bigint | undefined }
 
+/** A mask change the backend refuses (`ProcessError`) is the import's negative errno. */
+function refusedMaskErrno(error: unknown): number {
+  if (isInstance(error, ProcessError)) return -error.errno
+  throw error
+}
+
 function swapMask(backend: SignalHandlerBackend, mask: bigint) {
   try {
     return backend.swapTemporaryMask?.(mask)
   } catch (error) {
     // An own-memory member refuses to unblock a catchable signal.
-    if (isInstance(error, ProcessError)) return { result: -error.errno }
-    throw error
+    return { result: refusedMaskErrno(error) }
+  }
+}
+
+function restoreMask(backend: SignalHandlerBackend, previous: bigint): number {
+  try {
+    return backend.restoreTemporaryMask?.(previous) ?? 0
+  } catch (error) {
+    return refusedMaskErrno(error)
   }
 }
 
@@ -49,7 +62,7 @@ export function leaveTemporaryMask(
   result: number,
 ): number {
   if (previous !== undefined) {
-    const restoreErr = backend.restoreTemporaryMask?.(previous) ?? 0
+    const restoreErr = restoreMask(backend, previous)
     if (restoreErr !== 0) return restoreErr
     backend.dispatchIfDeliverable?.()
   }
