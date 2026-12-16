@@ -2,7 +2,7 @@ import { NULL_DEVICE_PATH, nullDeviceStat } from "../devices.js"
 import type { Descriptor } from "../descriptors.js"
 import { resolvePath } from "../embedder-paths.js"
 import type { DescriptorPath } from "../fd-reopen.js"
-import { DeviceNumber, type FileStat } from "../filesystem.js"
+import { DeviceNumber, type FileStat, type ResolvedPath } from "../filesystem.js"
 import { NodeKinds } from "../node-kinds.js"
 import { syntheticFileStat, syntheticFileText, type SyntheticFileName } from "../synthetic-files.js"
 import {
@@ -25,35 +25,55 @@ export type PathStatAnswer =
 
 /**
  * The stat a path names (docs/host-abi.md#descriptor-path-behaviour). A followed name is looked up
- * as an open looks it up: a descriptor name or a synthetic file answers for itself, while
- * `/dev/null` reports the entry there, if there is one. A name not followed is the link itself: a
- * synthetic file or the null device stands in only for a missing entry, and a descriptor name with
- * no link behind it is missing.
+ * as an open looks it up; a name not followed is the link itself.
  */
 export function pathStatAnswer(
   state: WasiState,
-  { entry, handle, allowAbsolute }: PathDir,
+  target: PathDir,
   flags: number,
   name: string,
 ): PathStatAnswer {
-  const fs = state.opts.fs
-  const follow = followsFinal(lookupFlags(flags), name)
-  const named = follow ? resolveMissedPath(state, entry, name, true, handle) : undefined
+  if (followsFinal(lookupFlags(flags), name)) return followedStat(state, target, name)
+  return linkStat(state, target, name)
+}
+
+/** A descriptor name or a synthetic file answers for itself, while `/dev/null` reports the entry
+ * there, if there is one. */
+function followedStat(state: WasiState, target: PathDir, name: string): PathStatAnswer {
+  const named = resolveMissedPath(state, target.entry, name, true, target.handle)
   if (typeof named === "number") return named
-  if (named !== undefined && ("source" in named || "syntheticFile" in named))
-    return namedStat(state, named)
-  const path =
-    named !== undefined && "resolved" in named
-      ? named.resolved
-      : resolvePath(fs, handle, name, follow, wasiRooted(state), false, allowAbsolute)
-  if (typeof path === "number" && path !== ENOENT) return path
-  if (typeof path !== "number" && path.node !== undefined) return nodeStat(fs.stat(path.node))
-  if (named !== undefined && "device" in named) return namedStat(state, named)
-  if (follow) return ENOENT
-  const missed = resolveMissedPath(state, entry, name, false, handle)
+  if (named === undefined) return physicalStat(state, target, name, true) ?? ENOENT
+  if ("resolved" in named) return resolvedStat(state, named.resolved) ?? ENOENT
+  if ("device" in named) return physicalStat(state, target, name, true) ?? namedStat(state, named)
+  return namedStat(state, named)
+}
+
+/** A synthetic file or the null device stands in only for a missing entry, and a descriptor name
+ * with no link behind it is missing. */
+function linkStat(state: WasiState, target: PathDir, name: string): PathStatAnswer {
+  const found = physicalStat(state, target, name, false)
+  if (found !== undefined) return found
+  const missed = resolveMissedPath(state, target.entry, name, false, target.handle)
   if (typeof missed === "number") return missed
   if (missed === undefined || "resolved" in missed || "source" in missed) return ENOENT
   return namedStat(state, missed)
+}
+
+/** The entry an ordinary lookup finds, its error, or undefined when it finds nothing. */
+function physicalStat(
+  state: WasiState,
+  { handle, allowAbsolute }: PathDir,
+  name: string,
+  follow: boolean,
+): PathStatAnswer | undefined {
+  const fs = state.opts.fs
+  const path = resolvePath(fs, handle, name, follow, wasiRooted(state), false, allowAbsolute)
+  if (typeof path === "number") return path === ENOENT ? undefined : path
+  return resolvedStat(state, path)
+}
+
+function resolvedStat(state: WasiState, path: ResolvedPath): PathStatAnswer | undefined {
+  return path.node === undefined ? undefined : nodeStat(state.opts.fs.stat(path.node))
 }
 
 /**
