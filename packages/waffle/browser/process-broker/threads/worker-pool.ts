@@ -7,7 +7,8 @@ import {
 import { THREAD_PRELOAD, type ThreadPreload } from "../../worker/preload.js"
 import { createModuleWorker, type WorkerSource } from "../../worker/source.js"
 import { WorkerExitObserver } from "../worker-image.js"
-import { MAX_RUNTIME_THREADS, type ProcessThreadImages } from "./images.js"
+import { MAX_RUNTIME_THREADS } from "../../../core/control/thread-limits.js"
+import type { ProcessThreadImages } from "./images.js"
 
 type Release = () => Promise<void>
 

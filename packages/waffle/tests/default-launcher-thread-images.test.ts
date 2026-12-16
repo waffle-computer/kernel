@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { enterClaimedReleases } from "../core/control/bootstrap-claim.js"
 import { parkLaneStopAck } from "../core/control/park-lane.js"
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
 import { JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
 import type { createRuntime } from "../index.js"
 import { eventually } from "./fixtures/relay-lanes.js"
@@ -28,8 +29,6 @@ const START_ARG = 7
 const MAIN_EXIT = 5
 const THREAD_EXIT = 9
 const EAGAIN = 6
-/** The owner's cap on one process's thread reservations. */
-const MAX_PROCESS_THREADS = 4
 const IMPORTS = [
   { module: "wasi", name: "thread-spawn", params: [0x7f] },
   { name: "proc_exit", params: [0x7f], result: false },

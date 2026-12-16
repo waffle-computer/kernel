@@ -14,7 +14,7 @@ Safari, especially on iOS, reserves the whole `maxByteLength` of a growable `Sha
 
 On WebKit a terminated Worker still parked in an untimed native wait can keep shared backing reserved. [Memory groups](memory-groups.md#lifetime-and-physical-stop) describes the provider futex teardown boundary and its limits.
 
-The filesystem follows it and has no growable shared backing. Each guest process or thread talks to the VFS kernel worker through one fixed 69,632-byte lane: 4 KiB of control words and a 64 KiB payload area. File data stays in the kernel worker's own memory or in browser storage.
+The filesystem follows it and has no growable shared backing. Each guest process or thread talks to the VFS kernel worker through one fixed 69,632-byte lane: 4 KiB of control words and a 64 KiB payload area. A filesystem admits at most 94 guest lanes at once: 30 for process images and one for each of the page's at most 64 thread images. File data stays in the kernel worker's own memory or in browser storage.
 
 A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memory`; threaded images always import one, and the threaded SDK links a 32 MiB maximum by default. `admittedMaximumPages` in `memory/shared-memory-limits.ts` decides the maximum either kind runs with:
 

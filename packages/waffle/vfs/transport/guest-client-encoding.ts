@@ -223,9 +223,9 @@ export interface GuestClientOptions {
   readonly slotTable?: SharedArrayBuffer | undefined
   /** Per-Worker 4-byte park word for untimed sync waits woken by replies, signals, and job-stop. */
   readonly park?: Int32Array | undefined
-  /** Fixed 128-byte (32 * 4B) event-notify SAB shared per filesystem. */
+  /** Fixed `EVENT_NOTIFY_BYTES` event-notify SAB shared per filesystem, one slot per guest lane. */
   readonly eventNotify?: SharedArrayBuffer | undefined
-  /** Bounded slot (`0..31`) in `eventNotify` assigned to this lane on attach, if already known. */
+  /** Bounded slot in `eventNotify` assigned to this lane on attach, if already known. */
   readonly eventNotifySlot?: number | undefined
   /** Backstop recheck interval for async reply waits; `null` disables the timer for tests. */
   readonly replyRecheckMs?: number | null | undefined

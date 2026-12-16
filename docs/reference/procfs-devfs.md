@@ -155,8 +155,8 @@ are estimates based on guest activity and reservations.
   has no estimate of reclaimable memory. Without a declared budget, all three fields report
   4 GiB, the address space of one wasm32 process. Other memory fields report zero.
 - For `/proc/cpuinfo`, the filesystem kernel reads `navigator.hardwareConcurrency` once at startup in both
-  browsers and Node. On Node 26 this equals `os.availableParallelism()`. The kernel reports one to four
-  processors, capped at the per-process pthread limit even when threads are busy. `stat` lists one
+  browsers and Node. On Node 26 this equals `os.availableParallelism()`. The kernel reports one to sixteen
+  processors, half the per-process limit of 32 secondary pthreads, even when threads are busy. `stat` lists one
   `cpuN` row per processor after the aggregate row. Each `cpuinfo` block contains only the
   `processor` number, starting at zero.
 - `/proc/sys/kernel/pid_max` is one past the largest PID the kernel issues.
