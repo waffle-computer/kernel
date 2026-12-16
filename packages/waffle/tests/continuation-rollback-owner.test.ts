@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { EAGAIN } from "../core/control/errno.js"
+import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad } from "../proc/control.js"
@@ -25,6 +25,7 @@ import { ROOT_CALLER } from "../vfs/types.js"
 import { continuationOwner, permit, reserve, result } from "./fixtures/continuation-owner.js"
 import { eventually, HANG_CAP_MS, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"
+import { createKernelEnv } from "./helpers/authority-kernel-env.js"
 
 setDefaultTimeout(TEST_CAP_MS)
 const cleanup: (() => Promise<void>)[] = []
@@ -487,4 +488,57 @@ test("rollback with a missing reservation tag leaves the replacement and its cre
     if (replacement) expect(abortDirectoryFork(replacement)).toBe(true)
   }
   expect(readAdmission(directory)).toMatchObject({ active: 0n, reserved: 0n })
+})
+
+test("abort during in-flight non-threaded stageContext waits for staging before fencing the child context", async () => {
+  const env = await createKernelEnv()
+  const preparedEntered = Promise.withResolvers<void>()
+  const releasePrepared = Promise.withResolvers<void>()
+  const order: string[] = []
+  const originalStage = env.processTable.stageContext.bind(env.processTable)
+  const originalRetire = env.processTable.retireContext.bind(env.processTable)
+  let childContextKey = 0
+  env.processTable.stageContext = async (req, suspend) => {
+    const res = await originalStage(req, suspend)
+    if (req.childContextKey === childContextKey) order.push("stage")
+    return res
+  }
+  env.processTable.retireContext = async (contextKey, successor) => {
+    if (contextKey === childContextKey) order.push("retire")
+    return originalRetire(contextKey, successor)
+  }
+
+  const f = await continuationOwner(cleanup, {
+    env,
+    barrier: async (step) => {
+      if (step !== "prepared") return
+      preparedEntered.resolve()
+      await releasePrepared.promise
+    },
+  })
+  cleanup.push(() => env.dispose())
+
+  const id = reserve(f.main.lane)
+  await preparedEntered.promise
+  const attempt = f.tickets[0]!
+  expect(attempt).toBeDefined()
+  childContextKey = attempt.reservation.contextKey
+
+  // Page refuses budget asynchronously while runStagePhase is paused before stageContext.
+  attempt.fail(new RangeError("injected budget refusal"))
+  await eventually(() => attempt.rollbacks.length, 1)
+
+  // Rollback must not invoke fenceContext or return -ENOMEM before in-flight staging settles.
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(order).toEqual([])
+  expect(f.main.lane.result(id)).toBeUndefined()
+
+  releasePrepared.resolve()
+  expect(await result(f.main.lane, id)).toBe(-ENOMEM)
+  expect(order).toEqual(["stage", "retire"])
+  expect(env.processTable.getProcess(childContextKey)).toBeUndefined()
+  expect(f.errors).toEqual([])
+  expect(f.diagnostics()).toEqual([])
+  expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 0n })
 })

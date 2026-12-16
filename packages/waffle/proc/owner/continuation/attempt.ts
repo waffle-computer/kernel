@@ -225,6 +225,7 @@ class Attempt {
   private sent = false
   private signals?: ReturnType<typeof captureForkSignalSnapshot>
   private publishReply?: (pid: number) => void
+  private staging?: Promise<void>
   private copying?: Promise<PreparedRestore>
 
   constructor(
@@ -267,7 +268,14 @@ class Attempt {
       await this.ticket.shared.admitted
     } else {
       const stage: PreparedStage = {}
-      await runStagePhase(parent, prepared, undefined, true, host, stage, { dropCloexec: false })
+      this.staging = runStagePhase(parent, prepared, undefined, true, host, stage, {
+        dropCloexec: false,
+      })
+      try {
+        await this.staging
+      } finally {
+        this.staging = undefined
+      }
       if (this.phase !== Phase.STAGING) return
       if (!liveParent(parent)) return void this.retire()
       await this.attach(this.materialize(stage), Phase.STAGING)
@@ -493,7 +501,10 @@ class Attempt {
     } catch (error) {
       errors.push(error)
     }
-    // The page fence must unblock prepare. Drop even a late image before freeing its identity.
+    // The page fence must unblock prepare. Wait for any in-flight kernel staging before fencing
+    // the context so a late stageContext cannot leave a staged context or pipe hold behind.
+    if (this.staging) await Promise.allSettled([this.staging])
+    this.staging = undefined
     if (this.copying) await Promise.allSettled([this.copying])
     if (this.attaching) await Promise.allSettled([this.attaching])
     this.attaching = undefined
