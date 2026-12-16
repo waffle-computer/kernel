@@ -59,9 +59,9 @@ async function writeMeta(bytes: Uint8Array): Promise<void> {
   volume.setFile(DISKFS_OPFS_META, bytes)
 }
 
-function tokenOf(meta: Uint8Array | undefined): Uint8Array | undefined {
+function tokenOf(meta: Uint8Array | undefined): Uint8Array<ArrayBuffer> | undefined {
   if (!meta || meta.byteLength < OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES) return undefined
-  return meta.slice(OPEN_INTENT_OFFSET, OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES)
+  return new Uint8Array(meta.subarray(OPEN_INTENT_OFFSET, OPEN_INTENT_OFFSET + OPEN_INTENT_BYTES))
 }
 
 async function commitFile(driver: DiskfsDriver, file: number): Promise<void> {
