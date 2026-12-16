@@ -10,6 +10,14 @@ export const EXTENT_SIZE = 8 * 1024 * 1024 // 8 MiB
 export const BLOCKS_PER_EXTENT = EXTENT_SIZE / BLOCK_SIZE // 2048
 export const NULL_PBN = 0xffff_ffff_ffff_ffffn
 export const MAX_EXTENT_ID = 0xffff_ffff
+
+/**
+ * Where `meta` keeps the open-intent token, past its two superblock slots. Each opener writes and
+ * flushes its own random token there before its first change to the volume, so an owner that let
+ * go of the volume can tell whether anyone changed it since.
+ */
+export const OPEN_INTENT_OFFSET = 2 * BLOCK_SIZE
+export const OPEN_INTENT_BYTES = 16
 const MAX_COMMIT_SEQUENCE = 0xffff_ffff_ffff_fffen
 /** One past the last version 1 PBN: 43 address bits. */
 const MAX_HIGH_WATER_MARK = 1n << 43n

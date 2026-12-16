@@ -8,10 +8,10 @@ import {
   decodeSuperblockSlot,
   encodeSuperblockSlot,
 } from "../vfs/diskfs/index.js"
+import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
-  OPEN_INTENT_BYTES,
   OpfsIoKind,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"

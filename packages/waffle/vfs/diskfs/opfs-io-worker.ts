@@ -15,13 +15,17 @@ import {
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
-import { BLOCKS_PER_EXTENT, CorruptDiskError, decodeSuperblockSlot } from "./format.js"
+import {
+  BLOCKS_PER_EXTENT,
+  CorruptDiskError,
+  decodeSuperblockSlot,
+  OPEN_INTENT_BYTES,
+  OPEN_INTENT_OFFSET,
+} from "./format.js"
 import {
   CONTENTION_PROBE_PREFIX,
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
-  OPEN_INTENT_BYTES,
-  OPEN_INTENT_OFFSET,
   OpfsIoKind,
   WORKSPACE_CATALOG_DIR,
   opfsExtentFileName,
