@@ -2,7 +2,11 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { createRuntime, DurableWriteError, type Runtime } from "../index.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
-import { CONTENTION_PROBE_PREFIX, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import {
+  CONTENTION_PROBE_PREFIX,
+  OPEN_INTENT_BYTES,
+  OpfsIoKind,
+} from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   META_ONLY_OPFS_HANDLES,
@@ -167,6 +171,7 @@ function openRequest(id: number, dirName: string, options: Partial<OpenRequest> 
     readOnly: false,
     maxHandles: MIN_RUNTIME_OPFS_HANDLES,
     handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+    openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
     ...options,
   }
 }

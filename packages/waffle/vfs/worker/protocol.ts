@@ -1,5 +1,6 @@
 import {
   UnsupportedFormatError,
+  type OwnerLossReason,
   type StorageErrorDetail,
   type WireVfsError,
 } from "../runtime-error.js"
@@ -436,6 +437,8 @@ export const KernelRequestType = objectFreeze({
   MOUNT_REMOVE: "mountRemove",
   VIEW_PORT: "viewPort",
   END_PARKED_WAITS: "endParkedWaits",
+  PARK_STORAGE: "parkStorage",
+  REATTACH_STORAGE: "reattachStorage",
   SERVE_KERNEL_ENDPOINTS: "serveKernelEndpoints",
   ANSWER_PAGE_REQUEST: "answerPageRequest",
   DETACH_PRODUCER_MEMORY: "detachProducerMemory",
@@ -1115,6 +1118,16 @@ export type KernelWorkerRequest =
    * waits and parked watch reads, then answers. Disposal sends it first.
    */
   | { readonly id: number; readonly type: typeof KernelRequestType.END_PARKED_WAITS }
+  /**
+   * Let go of every OPFS volume, or none, while processes stay in memory: answers `true` once
+   * parked, `false` when the park stopped before any volume detached and nothing changed.
+   */
+  | { readonly id: number; readonly type: typeof KernelRequestType.PARK_STORAGE }
+  /**
+   * Take parked storage back and resume in place, or fail with `OWNER_LOST` after an owner-lost
+   * notification with its reason. Cancels a park that has not detached yet.
+   */
+  | { readonly id: number; readonly type: typeof KernelRequestType.REATTACH_STORAGE }
   | { readonly id: number; readonly type: typeof KernelRequestType.DISPOSE }
 
 /** The kernel requests whose `type` is one of `T`. */
@@ -1160,6 +1173,8 @@ export interface HostWatchNotification {
 interface HostOwnerLostNotification {
   readonly type: "owner-lost"
   readonly message: string
+  /** Why authority was lost; absent for a fault. */
+  readonly reason?: OwnerLossReason
   /** Set when the loss is the named exit lock being taken from the Worker. */
   readonly exitLock?: string
 }

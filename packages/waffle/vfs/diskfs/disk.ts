@@ -23,6 +23,8 @@ export interface ExtentDisk {
   readonly faulted?: boolean
   /** Both 4 KiB superblock slots returned by `OPEN`, avoiding extra meta RPCs on mount. */
   readonly initialMetaSlots?: readonly [Uint8Array, Uint8Array]
+  /** Requests wait at a closed gate while the volume is parked; no collection starts. */
+  readonly holding?: boolean
   provisionExtent(extent: number): Promise<void>
   read(address: BlockAddress, into: Uint8Array): Promise<void>
   readBatch?(addresses: readonly BlockAddress[]): Promise<readonly Uint8Array[]>

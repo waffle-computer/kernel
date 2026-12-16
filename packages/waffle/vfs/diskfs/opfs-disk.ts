@@ -1,11 +1,13 @@
-import { Errno, VfsErrnoError } from "../errno.js"
+import { bytesEqual } from "../bytes.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import type { StorageErrorDetail } from "../runtime-error.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, type BlockAddress } from "./format.js"
 import { OpfsIoErrorCode, opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
-import { OpfsIoKind } from "./opfs-layout.js"
+import { OPEN_INTENT_BYTES, OpfsIoKind } from "./opfs-layout.js"
+import { raceAbort } from "./opfs-probe.js"
 import {
   META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
@@ -16,6 +18,29 @@ import {
   type OpfsDiskSignal,
   type OpfsNotice,
 } from "./opfs-messages.js"
+import { StorageGate, StorageGateState } from "./storage-gate.js"
+
+/** A request as a disk method builds it: the disk numbers it and stamps its incarnation. */
+type OpfsIoBody = OpfsIoRequest extends infer Request
+  ? Request extends OpfsIoRequest
+    ? Omit<Request, "id" | "incarnation">
+    : never
+  : never
+
+/** What a parked disk found when it opened its volume again. */
+export const ReattachVerdict = Object.freeze({
+  /** `meta` still holds the token it held at `detach()`: nobody changed the volume. */
+  RESUMED: "resumed",
+  /** Another token, or none: another owner may have changed the volume. */
+  SUPERSEDED: "superseded",
+  /** The volume is gone. */
+  STORAGE_LOST: "storage-lost",
+} as const)
+export type ReattachVerdict = (typeof ReattachVerdict)[keyof typeof ReattachVerdict]
+
+function freshOpenToken(): ArrayBuffer {
+  return crypto.getRandomValues(new Uint8Array(OPEN_INTENT_BYTES)).buffer
+}
 
 export interface OpfsExtentDiskOptions {
   readonly port: MessagePort
@@ -46,7 +71,13 @@ export class OpfsExtentDisk implements ExtentDisk {
   private _initialMetaSlots: readonly [Uint8Array, Uint8Array] | undefined
 
   private readonly port: MessagePort
-  private readonly incarnation: number
+  private readonly volume: Pick<OpfsExtentDiskOptions, "dirName" | "maxHandles" | "handoffMs">
+  /** Stamped on each request as it leaves the gate; a reattach moves to the next one. */
+  private incarnation: number
+  /** Closed while the volume is parked: requests wait here, never at a detached I/O Worker. */
+  private readonly gate = new StorageGate()
+  /** The open-intent token `meta` held when the volume detached. */
+  private detachedToken: Uint8Array | undefined
   private closeWatch: ReturnType<typeof setTimeout> | undefined
   private closeId?: number
   private readonly pending = new Map<
@@ -63,16 +94,13 @@ export class OpfsExtentDisk implements ExtentDisk {
   private onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
   private starting = true
 
-  private constructor(
-    port: MessagePort,
-    incarnation: number,
-    readOnly: boolean,
-    onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined,
-  ) {
+  private constructor(options: OpfsExtentDiskOptions, readOnly: boolean) {
+    const { port, dirName, maxHandles, handoffMs } = options
     this.port = port
-    this.incarnation = incarnation
+    this.volume = { dirName, maxHandles, handoffMs }
+    this.incarnation = options.incarnation
     this.readOnly = readOnly
-    this.onHandoffWait = onHandoffWait
+    this.onHandoffWait = options.onHandoffWait
     this.port.onmessage = (event: MessageEvent<OpfsIoResponse | OpfsNotice>) => {
       const msg = event.data
       if ("type" in msg) {
@@ -101,6 +129,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.lost) return
     this.lost = error
     this._faulted = true
+    this.gate.fail(error)
     this.abortHandoff()
     for (const entry of this.pending.values()) entry.reject(error)
     this.pending.clear()
@@ -118,6 +147,11 @@ export class OpfsExtentDisk implements ExtentDisk {
   /** True once the I/O Worker confirmed close, so it holds no OPFS handle for this volume. */
   get handlesClosed(): boolean {
     return this._handlesClosed
+  }
+
+  /** Requests wait at the closed gate: the volume is parked, or about to be. */
+  get holding(): boolean {
+    return this.gate.state === StorageGateState.CLOSED
   }
 
   get initialMetaSlots(): readonly [Uint8Array, Uint8Array] | undefined {
@@ -161,12 +195,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     ) {
       throw new VfsErrnoError(Errno.EINVAL, "Invalid OPFS handle grant")
     }
-    const disk = new OpfsExtentDisk(
-      options.port,
-      options.incarnation,
-      readOnly,
-      options.onHandoffWait,
-    )
+    const disk = new OpfsExtentDisk(options, readOnly)
     const onAbort = () => {
       const reason = options.signal?.reason
       disk.fail(
@@ -178,16 +207,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     options.signal?.addEventListener("abort", onAbort, { once: true })
     try {
       if (options.signal?.aborted) onAbort()
-      const res = await disk.send({
-        id: 0,
-        incarnation: options.incarnation,
-        kind: OpfsIoKind.OPEN,
-        dirName: options.dirName,
-        create,
-        readOnly,
-        maxHandles,
-        handoffMs: options.handoffMs,
-      })
+      const res = await disk.post(disk.openRequest(create), [])
       if (
         res.slots &&
         res.slots[0].byteLength === BLOCK_SIZE &&
@@ -203,7 +223,7 @@ export class OpfsExtentDisk implements ExtentDisk {
 
   async provisionExtent(extent: number): Promise<void> {
     this.assertWritable()
-    await this.send({ id: 0, incarnation: this.incarnation, kind: OpfsIoKind.PROVISION, extent })
+    await this.send({ kind: OpfsIoKind.PROVISION, extent })
   }
 
   async read(address: BlockAddress, into: Uint8Array): Promise<void> {
@@ -212,8 +232,6 @@ export class OpfsExtentDisk implements ExtentDisk {
       throw new VfsErrnoError(Errno.EINVAL, "Read buffer must be 4 KiB")
     }
     const res = await this.send({
-      id: 0,
-      incarnation: this.incarnation,
       kind: OpfsIoKind.READ,
       extent: address.extent,
       block: address.block,
@@ -228,8 +246,6 @@ export class OpfsExtentDisk implements ExtentDisk {
     this.assertOpen()
     if (addresses.length === 0) return []
     const res = await this.send({
-      id: 0,
-      incarnation: this.incarnation,
       kind: OpfsIoKind.READ_BATCH,
       addresses: addresses.map((a) => ({ extent: a.extent, block: a.block })),
     })
@@ -251,8 +267,6 @@ export class OpfsExtentDisk implements ExtentDisk {
   ): Promise<readonly { readonly block: number; readonly bytes: Uint8Array }[]> {
     this.assertOpen()
     const res = await this.send({
-      id: 0,
-      incarnation: this.incarnation,
       kind: OpfsIoKind.READ_AHEAD,
       extent: address.extent,
       startBlock: address.block,
@@ -291,10 +305,7 @@ export class OpfsExtentDisk implements ExtentDisk {
         )
     const runs = coalesceWriteRuns(ordered)
     const transfer = runs.map((r) => r.bytes)
-    await this.send(
-      { id: 0, incarnation: this.incarnation, kind: OpfsIoKind.WRITE_RUNS, runs },
-      transfer,
-    )
+    await this.send({ kind: OpfsIoKind.WRITE_RUNS, runs }, transfer)
   }
 
   async readMeta(slot: 0 | 1, into: Uint8Array): Promise<void> {
@@ -303,8 +314,6 @@ export class OpfsExtentDisk implements ExtentDisk {
       throw new VfsErrnoError(Errno.EINVAL, "Meta buffer must be 4 KiB")
     }
     const res = await this.send({
-      id: 0,
-      incarnation: this.incarnation,
       kind: OpfsIoKind.READ_META,
       slot,
     })
@@ -319,8 +328,6 @@ export class OpfsExtentDisk implements ExtentDisk {
     const slotCopy = new Uint8Array(bytes)
     await this.send(
       {
-        id: 0,
-        incarnation: this.incarnation,
         kind: OpfsIoKind.PUBLISH_ROOT,
         expectedSequence: expectedSequence.toString(),
         slot,
@@ -333,8 +340,6 @@ export class OpfsExtentDisk implements ExtentDisk {
   async truncateExtent(extent: number, blockCount: number): Promise<void> {
     this.assertWritable()
     await this.send({
-      id: 0,
-      incarnation: this.incarnation,
       kind: OpfsIoKind.TRUNCATE_EXTENT,
       extent,
       blockCount,
@@ -344,8 +349,6 @@ export class OpfsExtentDisk implements ExtentDisk {
   async reclaimExtent(extent: number): Promise<void> {
     this.assertWritable()
     await this.send({
-      id: 0,
-      incarnation: this.incarnation,
       kind: OpfsIoKind.RECLAIM_EXTENT,
       extent,
     })
@@ -381,6 +384,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   markRetired(): void {
     if (this.lost) return
     this.closed = true
+    this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk retired"))
     this._handlesClosed = true
     clearTimeout(this.closeWatch)
     const closeEntry = this.closeId !== undefined ? this.pending.get(this.closeId) : undefined
@@ -399,12 +403,13 @@ export class OpfsExtentDisk implements ExtentDisk {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
     // CLOSE queues behind any request still waiting out another handle: end that wait first.
     this.abortHandoff()
     this.closeId = this.nextId
     this.watchClose(OPFS_QUEUE_WAIT_MS)
     try {
-      await this.send({ id: 0, incarnation: this.incarnation, kind: OpfsIoKind.CLOSE })
+      await this.post({ kind: OpfsIoKind.CLOSE }, [])
       this._handlesClosed = true
     } finally {
       clearTimeout(this.closeWatch)
@@ -433,13 +438,90 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.readOnly) throw new VfsErrnoError(Errno.EROFS, "OPFS disk is read-only")
   }
 
-  private async send(
-    req: OpfsIoRequest,
+  /**
+   * Hold the volume's requests at the gate and let those already sent settle. A `signal` that
+   * aborts first opens the gate again and rejects: nothing was lost.
+   */
+  async closeGate(signal: AbortSignal): Promise<void> {
+    try {
+      await raceAbort(this.gate.close(), signal, "Storage park cancelled")
+    } catch (error) {
+      this.gate.open()
+      throw error
+    }
+  }
+
+  /** Let held requests leave: the volume never detached. */
+  reopenGate(): void {
+    this.gate.open()
+  }
+
+  /** Reject every request held at the gate, and every later one, with `error`. */
+  failGate(error: Error): void {
+    this.gate.fail(error)
+  }
+
+  /**
+   * Let go of the volume behind a closed gate and keep the port: `DETACH` writes this
+   * incarnation's token first when `stamp` asks and it has not yet, flushes touched extents and
+   * closes every handle. Remembers the token `meta` then holds, for `reattach()`.
+   */
+  async detach(stamp: boolean): Promise<void> {
+    this.assertOpen()
+    const res = await this.post({ kind: OpfsIoKind.DETACH, stamp }, [])
+    this.detachedToken = res.openToken && new Uint8Array(res.openToken)
+  }
+
+  /**
+   * Open the detached volume again as the next incarnation, with `create: false` and without
+   * writing. It resumes only when `meta` still holds the token it held at `detach()`; an absent
+   * token never matches. The gate stays closed for the caller to open, so requests held there
+   * leave with the new incarnation.
+   */
+  async reattach(): Promise<ReattachVerdict> {
+    this.assertOpen()
+    const expected = this.detachedToken
+    this.detachedToken = undefined
+    this.incarnation += 1
+    let res: Extract<OpfsIoResponse, { ok: true }>
+    try {
+      res = await this.post(this.openRequest(false), [])
+    } catch (error) {
+      if (isVfsErrnoError(error) && error.errno === Errno.ENOENT)
+        return ReattachVerdict.STORAGE_LOST
+      throw error
+    }
+    const found = res.openToken && new Uint8Array(res.openToken)
+    if (!expected || !found || !bytesEqual(found, expected)) return ReattachVerdict.SUPERSEDED
+    return ReattachVerdict.RESUMED
+  }
+
+  private openRequest(create: boolean): OpfsIoBody {
+    return {
+      kind: OpfsIoKind.OPEN,
+      ...this.volume,
+      create,
+      readOnly: this.readOnly,
+      openToken: freshOpenToken(),
+    }
+  }
+
+  /** Send through the gate: a parked volume holds the request until it reattaches. */
+  private send(
+    body: OpfsIoBody,
     transfer: Transferable[] = [],
+  ): Promise<Extract<OpfsIoResponse, { ok: true }>> {
+    return this.gate.pass(() => this.post(body, transfer))
+  }
+
+  /** Send now, past the gate: opens, detaches and the close. */
+  private async post(
+    body: OpfsIoBody,
+    transfer: Transferable[],
   ): Promise<Extract<OpfsIoResponse, { ok: true }>> {
     if (this.lost) throw this.lost
     const id = this.nextId++
-    const payload = { ...req, id } as OpfsIoRequest
+    const payload = { ...body, id, incarnation: this.incarnation } as OpfsIoRequest
     const response = await new Promise<OpfsIoResponse>((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       this.port.postMessage(payload, transfer)

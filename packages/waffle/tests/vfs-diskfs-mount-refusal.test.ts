@@ -138,6 +138,17 @@ describe("OPFS volumes refuse a mount without modifying on-disk state", () => {
     })
   }
 
+  for (const length of [16, 4095]) {
+    test(`a torn ${length}-byte meta file keeps its length through two create mounts`, async () => {
+      await writeMetaBytes(new Uint8Array(length).fill(0x5a))
+      const before = await readMetaBytes()
+      await expectCorrupt(mount({ create: true }), "CORRUPT_DISK")
+      await expectCorrupt(mount({ create: true }), "CORRUPT_DISK")
+      expect((await readMetaBytes())?.byteLength).toBe(length)
+      expect(await readMetaBytes()).toEqual(before)
+    })
+  }
+
   test("extents present with a missing meta file are refused as CORRUPT_DISK without creating meta", async () => {
     const dir = await volumeDir()
     dir.setFile(opfsExtentFileName(0), new Uint8Array(BLOCK_SIZE))
@@ -199,7 +210,7 @@ describe("OPFS volumes refuse a mount without modifying on-disk state", () => {
       lifecycle: LifecycleState.DELETING,
       rootRef: { pbn: 0n, incarnation: 0n, crc: 0 },
     })
-    const updated = new Uint8Array(BLOCK_SIZE * 2)
+    const updated = new Uint8Array(Math.max(BLOCK_SIZE * 2, meta.byteLength))
     updated.set(meta)
     updated.set(deleting, (1 - activeSlot) * BLOCK_SIZE)
     await writeMetaBytes(updated)

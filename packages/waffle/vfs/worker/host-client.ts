@@ -1,6 +1,6 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
-import { VfsError, vfsErrorFromWire, wireVfsError } from "../runtime-error.js"
+import { VfsError, vfsErrorFromWire, wireVfsError, type OwnerLossReason } from "../runtime-error.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -220,7 +220,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   /** An owned Worker's lifetime anchors: its identification gates `init`, and they prove exit. */
   private lifetimeWatch: KernelLifetimeWatch | undefined
   /** Called once when the kernel Worker is lost; the client is already fenced by then. */
-  onFatal: ((error: Error) => void) | undefined
+  onFatal: ((error: Error, reason?: OwnerLossReason) => void) | undefined
   /**
    * Observes the requests that wait on the kernel's answer: called with their count when one is
    * sent (`answered` false), and when the kernel answers any request or part, or every pending
@@ -337,7 +337,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
    * Terminal failure fence: reject every pending and every later request, end every watch,
    * and report the loss once. Idempotent.
    */
-  fail(error: Error): void {
+  fail(error: Error, reason?: OwnerLossReason): void {
     if (this.lost) return
     this.lost = true
     this.fenced = false
@@ -348,7 +348,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       isolate(() => {
         void this.opfs.stop()?.catch(() => {})
       })
-    this.onFatal?.(error)
+    this.onFatal?.(error, reason)
   }
 
   /**
@@ -424,7 +424,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     if (data.type === "owner-lost") {
       // An earlier client's exit lock on a shared Worker is not this page's loss.
       if (data.exitLock !== undefined && data.exitLock !== this.exitWatch?.name) return
-      this.fail(new VfsOwnerLostError(data.message))
+      this.fail(new VfsOwnerLostError(data.message), data.reason)
       return
     }
     if (data.type === "release-request") {
@@ -1234,6 +1234,16 @@ export class VfsWorkerHostClient extends HostPathRequests {
     transfer?: Transferable[],
   ): Promise<T> {
     return this.call(body, transfer) as Promise<T>
+  }
+
+  /** Let go of OPFS storage while processes stay in memory; answers whether it is parked. */
+  parkStorage(): Promise<boolean> {
+    return this.call({ type: KernelRequestType.PARK_STORAGE }) as Promise<boolean>
+  }
+
+  /** Take parked storage back, or cancel a park that has not detached yet. */
+  reattachStorage(): Promise<void> {
+    return this.call({ type: KernelRequestType.REATTACH_STORAGE }) as Promise<void>
   }
 
   sync(): Promise<readonly SyncResult[]> {

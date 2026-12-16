@@ -393,7 +393,7 @@ export class DiskfsDriver implements FilesystemDriver {
         this.syncDiskFault()
         return !this.released && !this.publicationFaulted
       },
-      isClosing: () => this.closing,
+      isClosing: () => this.closing || this.disk.holding === true,
       barrierInFlight: () => this.barrier !== undefined,
       collect: async (reclaimEmptyExtents) => {
         await this.settleBarrier()
@@ -422,6 +422,25 @@ export class DiskfsDriver implements FilesystemDriver {
       this.assertWritable()
       this.dirty = true
       await this.commitInternal()
+    })
+  }
+
+  /**
+   * Let go of storage without retiring, as one commit-chain turn: settle the barrier, commit any
+   * uncommitted work, then `closeGate`, which holds later disk requests and lets those in flight
+   * settle. Every acknowledged write is then on disk, and the volume can detach; collections stay
+   * off while the disk holds requests. Once `signal` aborts, the turn stops at its next step; the
+   * caller then opens the gate again and nothing is lost.
+   */
+  park(closeGate: (signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void> {
+    return this.runSerializedCommit(async () => {
+      signal.throwIfAborted()
+      await this.whenBarrierSettled()
+      this.rollbackIfFaulted()
+      this.assertSyncable()
+      if (!this.readOnlyDriver && this.hasUncommittedWork()) await this.commitInternal()
+      signal.throwIfAborted()
+      await closeGate(signal)
     })
   }
 

@@ -90,6 +90,8 @@ import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
+import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
+import type { PageLifecycle, StorageParkParticipant } from "../vfs/ownership/page-lifecycle.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -204,7 +206,8 @@ export class SharedFilesystem {
   ownershipLost = false
   /** The process owner's authority lanes, woken on loss; each stays until its fence proves it gone. */
   private readonly authorityLanes: AuthorityLanePool
-  onOwnershipLost?: () => void
+  /** Called once when the runtime loses its workspaces, with why. */
+  onOwnershipLost?: (loss: OwnerLoss) => void
   onStateChange?: SharedFilesystemStateObserver
 
   /** The identity counter, owner-state table, runtime revocation, and event-notify slots. */
@@ -302,12 +305,19 @@ export class SharedFilesystem {
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
   /** Event, signalfd, and lazy 96 KiB socket-epoll bridge coordinator. */
   private readonly eventBridges?: SharedFsEventCoordinator
+  /** Ends this filesystem's page lifecycle registration. */
+  private leaveLifecycle: (() => void) | undefined
 
+  /**
+   * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
+   * persistent OPFS root loads on its first use.
+   */
   constructor(
     options: SharedFilesystemOptions = {},
     onStartupStage?: RuntimeStartupObserver,
     reservations?: RuntimeReservations,
     embedderKernel = false,
+    lifecycle?: Pick<PageLifecycle, "watch">,
   ) {
     const storage = resolveStorageKind(options.storage, options.mounts)
     const ownership = options.workspaceOwnership
@@ -461,7 +471,7 @@ export class SharedFilesystem {
         )
       }
     }
-    client.onFatal = (error) => this.failOwner(error)
+    client.onFatal = (error, reason) => this.failOwner(error, reason)
     client.onStartupStage = (event) =>
       onStartupStage?.(event.stage, "detail" in event ? event.detail : undefined)
     client.setProducerMemoryHandler(
@@ -533,6 +543,7 @@ export class SharedFilesystem {
     })
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
+    if (rootIsDiskfs) this.watchLifecycle(ownership?.park, lifecycle)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
@@ -583,20 +594,7 @@ export class SharedFilesystem {
 
   /** An aborted startup disposes the filesystem, cancelling a waiting workspace lock. */
   private abandonStartupOn(signal: AbortSignal): void {
-    const abandon = () => {
-      // A disposal already under way, from the moment its shutdown began, abandoned the startup
-      // itself: its outcome stands.
-      if (
-        this._state.status !== SharedFilesystemStatus.Opening ||
-        this.shuttingDown ||
-        this.disposal
-      )
-        return
-      // Settle the startup with the signal's reason now: the kernel's answer may still arrive first.
-      this.abandonment = { reason: signal.reason }
-      this.abandonStartup(signal.reason)
-      void this.retire().catch(() => {})
-    }
+    const abandon = () => this.abandonOpening(signal.reason)
     if (signal.aborted) {
       queueMicrotask(abandon)
       return
@@ -604,6 +602,64 @@ export class SharedFilesystem {
     signal.addEventListener("abort", abandon, { once: true })
     const detach = () => signal.removeEventListener("abort", abandon)
     this.readyPromise.then(detach, detach)
+  }
+
+  /** Settle the opening startup with `reason` and dispose, unless disposal already began. */
+  private abandonOpening(reason: unknown): void {
+    // A disposal already under way, from the moment its shutdown began, abandoned the startup
+    // itself: its outcome stands.
+    if (!this.opening()) return
+    // Settle the startup with the reason now: the kernel's answer may still arrive first.
+    this.abandonment = { reason }
+    this.abandonStartup(reason)
+    void this.retire().catch(() => {})
+  }
+
+  private opening(): boolean {
+    return (
+      this._state.status === SharedFilesystemStatus.Opening && !this.shuttingDown && !this.disposal
+    )
+  }
+
+  /** Register with the page lifecycle: park or sync on `hidden`, reattach on `visible`. */
+  private watchLifecycle(
+    policy: StorageParkParticipant["policy"],
+    lifecycle: Pick<PageLifecycle, "watch"> | undefined,
+  ): void {
+    const participant: StorageParkParticipant = {
+      policy,
+      starting: () => this.opening(),
+      abandonStart: (reason) => this.abandonOpening(reason),
+      park: () => this.admit(() => this.parkStorage()),
+      reattach: () => this.admit(() => this.reattachStorage()),
+      checkpoint: () => this.sync(),
+    }
+    if (lifecycle) {
+      this.leaveLifecycle = lifecycle.watch(participant)
+      return
+    }
+    void import("../vfs/ownership/page-lifecycle.js").then(({ watchPageLifecycle }) => {
+      if (this.shuttingDown || this.disposal) return
+      this.leaveLifecycle = watchPageLifecycle(participant)
+    })
+  }
+
+  private async parkStorage(): Promise<void> {
+    await this.readyPromise
+    if (await this.host.parkStorage()) this.markParked(true)
+  }
+
+  private async reattachStorage(): Promise<void> {
+    await this.readyPromise
+    await this.host.reattachStorage()
+    this.markParked(false)
+  }
+
+  /** `parked` is a flag on a ready filesystem: its status stays `Ready`. */
+  private markParked(parked: boolean): void {
+    if (this._state.status !== SharedFilesystemStatus.Ready) return
+    if ((this._state.parked ?? false) === parked) return
+    this.transitionState({ ...this._state, parked })
   }
 
   get state(): SharedFilesystemState {
@@ -1205,6 +1261,7 @@ export class SharedFilesystem {
   beginShutdown(): void {
     if (this.shuttingDown) return
     this.shuttingDown = true
+    this.leaveLifecycle?.()
     const host = this.host as VfsWorkerHostClient | undefined
     if (!host || this.skipKernelShutdown || this.ownershipLost) return
     const arm = () =>
@@ -1376,7 +1433,7 @@ export class SharedFilesystem {
    * another owner: latch it, wake every guest lane (primary and thread lanes), end host
    * watches and report the loss once.
    */
-  private failOwner(error: Error): void {
+  private failOwner(error: Error, reason: OwnerLossReason = OwnerLossReason.Fault): void {
     if (this.ownershipLost) return
     this.ownershipLost = true
     this.fatal ??= error
@@ -1393,7 +1450,7 @@ export class SharedFilesystem {
     this.stopWatches()
     attemptStop(() => this.stopWorkers())
     if (!this.disposed) this.transitionState({ status: SharedFilesystemStatus.Failed, error })
-    this.onOwnershipLost?.()
+    this.onOwnershipLost?.({ reason, message: error.message })
   }
 
   /** Run one host operation under admission: refused once sealed, joined by `drain`. */

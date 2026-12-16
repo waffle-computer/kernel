@@ -10,6 +10,7 @@ import {
 } from "../ownership/takeover.js"
 import type { CommitReceipt } from "../types.js"
 import type { KernelEventSink } from "./protocol.js"
+import type { ParkableVolume } from "../ownership/storage-park.js"
 
 /** A workspace disk under its exclusive lock, and how to close it and its I/O transport. */
 export interface MountedDiskHandle {
@@ -18,6 +19,8 @@ export interface MountedDiskHandle {
   readonly closeDisk: () => Promise<void>
   /** End the disk's handoff waits for good; disposal calls it before it syncs and closes. */
   readonly abortHandoff?: () => void
+  /** An OPFS volume that can let go of its storage while it stays mounted. */
+  readonly parkable?: ParkableVolume | undefined
 }
 
 /** The kernel's own steps, in the order a takeover retirement runs them. */

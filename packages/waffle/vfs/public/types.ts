@@ -113,6 +113,15 @@ interface WorkspaceOwnershipOptions extends WorkspaceReleaseOptions {
    * open that runs out fails with `EIO`. `signal` and disposal end the wait early.
    */
   readonly handoffTimeoutMs?: number
+  /**
+   * Whether a hidden page lets go of its OPFS storage while its processes stay in memory, so
+   * another tab can open the workspace (default `"auto"`). `"auto"` parks where the engine
+   * freezes hidden pages: iOS and touch-only Android. `"hidden"` parks on every hidden page, and
+   * `"never"` syncs instead. Every policy tries to park on entry to the back/forward cache. A
+   * visible page takes storage back and resumes in place if nobody wrote the workspace
+   * meanwhile; otherwise `onOwnershipLost` reports `superseded`.
+   */
+  readonly park?: "auto" | "hidden" | "never"
   readonly signal?: AbortSignal
 }
 

@@ -5,7 +5,7 @@ import { ensureTtyTableBootTime, type TtyTableView } from "../../proc/tty/table.
 import { DevfsDriver } from "../devfs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
-import { diskVolumeId } from "../diskfs/workspace-lock.js"
+import { diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
@@ -35,7 +35,7 @@ import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
-import type { StorageErrorDetail } from "../runtime-error.js"
+import type { OwnerLossReason, StorageErrorDetail } from "../runtime-error.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
@@ -71,6 +71,7 @@ import {
   type OpenedDisk,
   type OpfsVolumeHost,
 } from "./disk-open.js"
+import type { ParkableVolume, StoragePark } from "../ownership/storage-park.js"
 import {
   HOST_CREATE_CALLER,
   listFilesRecursive,
@@ -146,6 +147,9 @@ interface WorkerMessageScope {
   postMessage(message: unknown, transfer?: Transferable[]): void
 }
 
+/** How long a storage park may take, commit included, before every volume detaches. */
+const DEFAULT_PARK_BUDGET_MS = 1_500
+
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
 type StartupStageReport = (event: StartupStageEvent) => void
 type StartupStageEvent = DistributiveOmit<HostStartupStageNotification, "type">
@@ -219,6 +223,8 @@ export interface KernelWorkerHostOptions {
    * the default runs that join directly.
    */
   readonly joinAdmitted?: (join: () => Promise<void>) => Promise<void>
+  /** How long a storage park may take before it detaches (default 1,500 ms). */
+  readonly parkBudgetMs?: number
 }
 
 /**
@@ -285,6 +291,10 @@ export class VfsKernelWorkerHost {
   private readonly attachingMounts = new Set<Promise<MountInfo>>()
   /** Join every admitted host request and every admitted guest lane request. */
   private readonly joinAdmitted: () => Promise<void>
+  private readonly parkBudgetMs: number
+  /** Loaded with the first park or reattach request. */
+  private storagePark: StoragePark | undefined
+  private storageParkLoading: Promise<StoragePark> | undefined
   private disposed = false
   /** The kernel's requests the page answers (`ANSWER_PAGE_REQUEST`). */
   private readonly page = new PageRequests(() => this.emitEvent)
@@ -316,6 +326,7 @@ export class VfsKernelWorkerHost {
     const join = () => this.joinAdmittedWork()
     const joinAdmitted = options.joinAdmitted
     this.joinAdmitted = joinAdmitted ? () => joinAdmitted(join) : join
+    this.parkBudgetMs = options.parkBudgetMs ?? DEFAULT_PARK_BUDGET_MS
     this.engine =
       options.createEngine?.(this.tmpfsBudget) ?? new VfsEngine({ tmpfsBudget: this.tmpfsBudget })
     this.hostWatches = new HostWatches(this.engine, () => this.emitEvent)
@@ -580,13 +591,15 @@ export class VfsKernelWorkerHost {
    * later takeover request is joined. Every watch ends, settling each parked watch read and any
    * later read, and a later watch ends at once. Every mounted or retiring OPFS volume stops waiting
    * for a previous owner's handle, and later opens fail at once with `ECANCELED`, so no flush
-   * disposal joins waits out the handoff budget. From then on every page request this kernel holds
+   * disposal joins waits out the handoff budget. A parked volume's gate fails with `ECANCELED`, so
+   * requests held there and later ones end. From then on every page request this kernel holds
    * is its own bounded work. Guest pipe, terminal and socket waits, which the page's own disposal
    * steps may still need, are interrupted at shutdown (`dispose`).
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
     for (const disk of this.ownedDisks()) disk.abortHandoff?.()
+    this.storagePark?.endWaits()
     this.transfers.endPipeWaits()
     this.lazyPaths.endParkedWaits()
     for (const ac of this.activeExecutableRequests.values()) ac.abort()
@@ -923,6 +936,11 @@ export class VfsKernelWorkerHost {
       }
       case KernelRequestType.SYNC:
         return ok(req.id, await this.engine.syncAll())
+      case KernelRequestType.PARK_STORAGE:
+        return ok(req.id, await (await this.storageParkLoaded()).park())
+      case KernelRequestType.REATTACH_STORAGE:
+        await (await this.storageParkLoaded()).reattach()
+        return ok(req.id)
     }
     // Every known request has returned by now; a page speaking another protocol is refused.
     const exhaustive: never = req
@@ -1272,11 +1290,13 @@ export class VfsKernelWorkerHost {
       // An open that started before the hold stops short of attaching.
       if (this.mountsHeld) throw new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
       const abortHandoff = opened.abortHandoff
+      const parkable = opened.storage && { ...opened.storage, workspace, spec, driver }
       const mounted = {
         workspace,
         driver,
         closeDisk: opened.close,
         abortHandoff: () => abortHandoff?.(),
+        parkable,
       }
       const attaching = this.attachDiskfs(spec, driver, parsed).then((info) => {
         this.mountedDisks.push(mounted)
@@ -1353,9 +1373,43 @@ export class VfsKernelWorkerHost {
   }
 
   /** Tell the page its runtime lost authority; it fences calls, lanes and watches. */
-  private reportOwnerLost(message: string): void {
+  private reportOwnerLost(message: string, reason?: OwnerLossReason): void {
     if (this.disposed) return
-    this.emitEvent?.({ type: "owner-lost", message })
+    this.emitEvent?.({ type: "owner-lost", message, ...(reason ? { reason } : {}) })
+  }
+
+  /** The storage park coordinator, loaded with the first park: a kernel that never parks skips it. */
+  private storageParkLoaded(): Promise<StoragePark> {
+    this.storageParkLoading ??= import("../ownership/storage-park.js").then(({ StoragePark }) => {
+      const park = new StoragePark({
+        volumes: () =>
+          this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
+        relock: (volume, signal) => this.relockDisk(volume, signal),
+        lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
+        budgetMs: this.parkBudgetMs,
+        shutdown: this.lifetime.signal,
+      })
+      if (this.parkedWaitsEnded) park.endWaits()
+      this.storagePark = park
+      return park
+    })
+    return this.storageParkLoading
+  }
+
+  /** Take a parked volume's lock again only if it is free and its workspace is still eligible. */
+  private async relockDisk(
+    volume: ParkableVolume,
+    signal: AbortSignal,
+  ): Promise<(() => void) | undefined> {
+    const config = { ...this.config, onBusy: WorkspaceBusy.ERROR, reloadGraceMs: 0 }
+    const { releaseLock } = await this.lockDisk(
+      volume.workspace,
+      volume.spec,
+      config,
+      signal,
+      (id) => this.page.completeCatalogPublication(id, signal),
+    )
+    return releaseLock
   }
 
   /**
