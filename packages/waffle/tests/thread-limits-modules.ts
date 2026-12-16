@@ -7,6 +7,7 @@ import {
   i64,
   I32_EQ,
   load,
+  local,
   retryWhileRefused,
   role,
   signal,
@@ -24,12 +25,14 @@ import {
 
 const I32_LT_S = 0x48
 const I32_LE_S = 0x4c
+const I32_ADD = 0x6a
+const I32_MUL = 0x6c
 const ATOMIC_WAIT32 = [0xfe, 0x01, 2, 0]
 /** A bounded wait between rechecks of a counter, so a missed wake only costs a recheck. */
 const RECHECK_NS = 100_000_000n
 const WORD_BYTES = 4
 
-const Role = { PARKED: 1, RETURNING: 2, WORKER: 3 } as const
+const Role = { PARKED: 1, RETURNING: 2 } as const
 
 /** What the page writes to `holdLayout.retry`. */
 export const RetryWord = { RETRY: 1, SKIP: 2 } as const
@@ -87,35 +90,40 @@ export const stormLayout = {
   answer: 4,
   /** The first spawn answer that was not a thread id; main traps after recording it. */
   refused: 8,
+  /** Threads that started, counted by each before it waits for the rest of its round. */
+  arrived: 12,
 } as const
 
-/** Wait until the word at `address` reaches `target`, rechecking after every change. */
-function awaitCount(address: number, target: number) {
+/** Wait until the word at `address` reaches the value `target` computes, rechecking on change. */
+function awaitAtLeast(address: number, target: number[]) {
   const changed = i32(address).concat(atomicLoad(address), i64(RECHECK_NS), ATOMIC_WAIT32, DROP)
-  return whileTrue(atomicLoad(address).concat(i32(target), [I32_LT_S]), changed)
+  return whileTrue(atomicLoad(address).concat(target, [I32_LT_S]), changed)
 }
 
 /**
- * Main runs `rounds` rounds of `threads` threads and joins each round before the next. Each thread
- * counts itself and returns, as libc's exit wakes `pthread_join` before `wasi_thread_start`
- * returns, so main's next round can spawn before the last round's exits reach the kernel. Every
- * spawn must succeed: a refusal is recorded and traps.
+ * Main runs `rounds` rounds of `threads` threads, the round's index as each start argument, and
+ * joins each round before the next. A thread waits for its whole round to start, then counts
+ * itself and returns, so every exit of a round is in flight together. libc's exit likewise wakes
+ * `pthread_join` before `wasi_thread_start` returns, so main's next round spawns before those
+ * exits reach the kernel. Every spawn must succeed: a refusal is recorded and traps.
  */
 export function stormModule(threads: number, rounds: number) {
   const p = stormLayout
-  const spawnOne = store(p.answer, spawn(Role.WORKER)).concat(
-    when(
-      load(p.answer).concat(i32(0), [I32_LE_S]),
-      store(p.refused, load(p.answer)).concat([UNREACHABLE]),
-    ),
-  )
+  const spawnOne = (index: number) =>
+    store(p.answer, spawn(index)).concat(
+      when(
+        load(p.answer).concat(i32(0), [I32_LE_S]),
+        store(p.refused, load(p.answer)).concat([UNREACHABLE]),
+      ),
+    )
   const round = (index: number) =>
-    Array.from({ length: threads }, () => spawnOne)
+    Array.from({ length: threads }, () => spawnOne(index))
       .flat()
-      .concat(awaitCount(p.done, threads * (index + 1)))
+      .concat(awaitAtLeast(p.done, i32(threads * (index + 1))))
+  const roundStarted = local(1).concat(i32(threads), [I32_MUL], i32(threads), [I32_ADD])
   return guestModule({
     imports: [spawnImport],
     initial: Array.from({ length: rounds }, (_, index) => round(index)).flat(),
-    secondary: count(p.done),
+    secondary: count(p.arrived).concat(awaitAtLeast(p.arrived, roundStarted), count(p.done)),
   })
 }
