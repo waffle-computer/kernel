@@ -63,7 +63,7 @@ import {
   type FileStageHandle,
 } from "./stages.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 

@@ -1,6 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import { StorageUnavailableError, UnretiredCatalogWorkerError, VfsError } from "../runtime-error.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { DriverKind, StorageBackend } from "../types.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import { opfsIoError } from "./opfs-io-errors.js"

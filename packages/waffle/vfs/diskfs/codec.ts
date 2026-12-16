@@ -9,7 +9,7 @@ import {
   type ReadonlyBytes,
 } from "./format.js"
 import { NodeKinds } from "../../core/node-kinds.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 export const INLINE_DATA_MAX_BYTES = 256
 

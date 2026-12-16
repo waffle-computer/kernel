@@ -1,5 +1,5 @@
 import { CorruptDiskError, copyBytes, type ReadonlyBytes } from "./format.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 // Canonical big-endian fixed-width numeric + length-delimited byte key codecs (Spec Section 6).
 // Unsigned lexicographic comparison never collides across namespaces or variable-length names.

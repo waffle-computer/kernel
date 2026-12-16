@@ -15,7 +15,7 @@ import {
   postCoalescedPortKick,
   type WaitAsyncResult,
 } from "../../proc/intrinsics/host.js"
-import type { VfsErrorCode } from "../error-code.js"
+import type { VfsErrorCode } from "../shared/error-code.js"
 
 /**
  * Fixed 68 KiB (4 KiB control + 64 KiB payload) SAB lane layout (Spec Section 10.1).

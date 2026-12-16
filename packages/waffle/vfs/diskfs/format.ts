@@ -2,7 +2,7 @@ import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
 import { crc32 } from "./crc32.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const SUPERBLOCK_MAGIC = new Uint8Array([0x57, 0x41, 0x46, 0x46, 0x4c, 0x45, 0x46, 0x53]) // "WAFFLEFS"
 export const FORMAT_MAJOR_V1 = 1

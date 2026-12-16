@@ -8,7 +8,7 @@ import { requireOpfsRoot } from "../diskfs/storage-availability.js"
 import { acquireWorkspaceLock, diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { StorageUnavailableError, UnsupportedFormatError } from "../runtime-error.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../types.js"
 import type { WorkspaceId } from "./types.js"
 

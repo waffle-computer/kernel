@@ -12,7 +12,7 @@ import {
   type ReadonlyBytes,
 } from "./format.js"
 import { hasKeyPrefix } from "./keys.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const NODE_MAGIC = 0x54504257 // "WBPT" little-endian
 const NODE_HEADER_BYTES = 24

@@ -6,7 +6,7 @@ import {
   VfsError,
   type StorageErrorDetail,
 } from "../runtime-error.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 /** The failure codes an OPFS I/O Worker answers with. */
 export const OpfsIoErrorCode = Object.freeze({

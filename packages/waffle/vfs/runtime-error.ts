@@ -1,4 +1,4 @@
-import { VfsErrorCode } from "./error-code.js"
+import { VfsErrorCode } from "./shared/error-code.js"
 
 export { VfsErrorCode }
 

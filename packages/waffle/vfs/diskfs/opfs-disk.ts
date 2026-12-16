@@ -1,7 +1,7 @@
 import { bytesEqual } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import type { StorageErrorDetail } from "../runtime-error.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, OPEN_INTENT_BYTES, type BlockAddress } from "./format.js"

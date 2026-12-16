@@ -4,7 +4,7 @@ import { raceAbort } from "../diskfs/opfs-probe.js"
 import { StorageGate } from "../diskfs/storage-gate.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { OwnerLossReason, VfsError, type OwnerLoss } from "../runtime-error.js"
-import { VfsErrorCode } from "../error-code.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { VfsOwnerLostError } from "../transport/lane-layout.js"
 import type { KernelWorkerMountConfig } from "../worker/protocol.js"
 
