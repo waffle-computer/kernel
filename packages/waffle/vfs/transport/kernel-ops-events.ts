@@ -1,4 +1,4 @@
-import { isParkLane, MAIN_IMAGE, ParkLaneWord } from "../../core/control/park-lane.js"
+import { MAIN_IMAGE, ParkLaneWord } from "../../core/control/park-lane.js"
 import {
   EPOLL_CREATE_KNOWN_FLAGS,
   EPOLL_EVENT_DATA_OFFSET,
@@ -50,7 +50,12 @@ import {
   timerfdTryRead,
   type TimerfdClockHooks,
 } from "../kernel/timerfd.js"
-import type { AttachedLaneState, RequestSnapshot, SlotWatchTarget } from "./dispatcher-state.js"
+import {
+  type AttachedLaneState,
+  imageParkLane,
+  type RequestSnapshot,
+  type SlotWatchTarget,
+} from "./dispatcher-state.js"
 import { VfsOpcode } from "./lane-layout.js"
 import { encodeSlotDescription } from "./slot-description.js"
 
@@ -79,8 +84,8 @@ export interface EventOpsHost {
 
 function isLaneMainSignalClaim(state: AttachedLaneState, flags: number): boolean {
   if ((flags & EpollWaitPollFlag.SECONDARY_CALLER) !== 0) return false
-  if (!isParkLane(state.park)) return true
-  return Atomics.load(state.park, ParkLaneWord.SECONDARY_TASK) === MAIN_IMAGE
+  const words = imageParkLane(state)
+  return words ? Atomics.load(words, ParkLaneWord.SECONDARY_TASK) === MAIN_IMAGE : true
 }
 
 function epollCallerOf(proc: FsContext, state: AttachedLaneState, flags = 0): EpollCaller {

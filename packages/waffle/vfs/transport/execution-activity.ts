@@ -1,7 +1,6 @@
 import type { ContextKey } from "../types.js"
 import {
   IMAGE_INACTIVE,
-  isParkLane,
   MAIN_IMAGE,
   ParkLaneWord,
   PermitState,
@@ -9,7 +8,7 @@ import {
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { FsContext } from "../kernel/process-table.js"
 import type { CreatorLane } from "./lane-layout.js"
-import type { AttachedLaneState } from "./dispatcher-state.js"
+import { type AttachedLaneState, imageParkLane } from "./dispatcher-state.js"
 
 export interface ExecutionCounts {
   tasks: number
@@ -19,14 +18,14 @@ export interface ExecutionCounts {
 const EMPTY_COMM = new Uint8Array(0)
 
 function secondaryId(lane: AttachedLaneState): number | undefined {
-  if (!isParkLane(lane.park)) return undefined
-  return Atomics.load(lane.park, ParkLaneWord.SECONDARY_TASK)
+  const words = imageParkLane(lane)
+  return words ? Atomics.load(words, ParkLaneWord.SECONDARY_TASK) : undefined
 }
 
 /** Only the lane named by the image can count it. A cloned handle on another lane is an alias. */
 function imageActivity(lane: AttachedLaneState): number {
-  const words = lane.park
-  if (!isParkLane(words)) return IMAGE_INACTIVE
+  const words = imageParkLane(lane)
+  if (!words) return IMAGE_INACTIVE
   const activity = Atomics.load(words, ParkLaneWord.ACTIVITY)
   return Math.abs(activity) === lane.view.laneId ? activity : IMAGE_INACTIVE
 }
@@ -37,8 +36,8 @@ function matchesParkedImage(
   secondary: number,
   reader?: AbortSignal,
 ): boolean {
-  const words = lane.park
-  if (!isParkLane(words)) return false
+  const words = imageParkLane(lane)
+  if (!words) return false
   if (reader && lane.cancelController?.signal === reader) return false
   if (imageActivity(lane) >= IMAGE_INACTIVE) return false
   const permit = secondary === MAIN_IMAGE ? PermitState.GRANTED : PermitState.ENTERED
