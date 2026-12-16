@@ -41,6 +41,51 @@ Derivations bind the input, named optimized output, stripped bytes and any prepa
 and SHA-256. They record the optimizer policy, executable identity, features, flags, environment and
 actual transformation source hashes.
 
+## Run a command on the build host
+
+Some build steps run target code, such as a configure check or a code generator that must see
+wasm32 type sizes. They use the command runner that `wasiCommandPath()` returns
+(`tooling/program/wasi-command.mjs` in the installed package), with Node 26:
+
+```sh
+waffle="$PWD/node_modules/@waffle-os/runtime"
+node "$waffle/tooling/program/wasi-command.mjs" [--dir GUEST=HOST]... [--cwd GUEST] \
+  [--env NAME=VALUE]... -- PROGRAM.wasm [ARG]...
+```
+
+The runner picks its host from the program's imports:
+
+- A program that defines its memory runs on a stock Preview 1 host over `node:wasi`. It may take
+  several `--dir` grants, including `/`, plus `--argv0`, `--clock-realtime-ns` and
+  `--require-clock-read`.
+- A program that imports its memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
+  build) runs on Waffle's kernel through `createRuntime`, with threads. The kernel takes one Linux
+  host directory, so pass exactly one `--dir` below `/`, and that directory must contain
+  `PROGRAM.wasm`. Its guest path becomes argv[0]. The stock-only options above are refused.
+
+Both hosts share the rest of the contract:
+
+- Each `--dir` mounts `HOST` read-write at `GUEST`. Mapping a directory to its own path
+  (`--dir /src=/src`) keeps absolute host paths valid inside the guest.
+- Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
+  covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
+- The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
+- The runner exits with the guest's status: its exit code, `128 + signal` after a fatal signal,
+  and 127 or 126 when the kernel cannot start the program.
+
+CMake runs a cross-compiled generator through the runner when the runner is the emulator. End the
+list with `--`, so arguments that start with a dash reach the guest:
+
+```sh
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$waffle/cmake/waffle-toolchain.cmake" \
+  -DWAFFLE_TARGET=wasm32-wasip1-threads ... \
+  "-DCMAKE_CROSSCOMPILING_EMULATOR=node;$waffle/tooling/program/wasi-command.mjs;--dir;$root=$root;--"
+```
+
+Pick `$root` to hold both the source and build trees. CMake adds the emulator only to a `COMMAND`
+that names an executable target. A command that names `$<TARGET_FILE:tool>` must put
+`${CMAKE_CROSSCOMPILING_EMULATOR}` in front of it.
+
 ## Prepare a program for distribution
 
 The published `@waffle-os/runtime/tooling` entry exposes the Wasm build of Wafflify alongside the

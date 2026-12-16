@@ -5,6 +5,8 @@ import { resolve } from "node:path"
 import { spawnSync } from "node:child_process"
 import wabt from "wabt"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.ts"
+import { runWasiCommand } from "../../../tools/program-wasi-command.ts"
+import { loadStockLocks } from "../../../tools/program-wasi-locks.ts"
 
 const runner = resolve(import.meta.dir, "../../../tools/program-wasi-command.ts")
 const compiler = await wabt()
@@ -55,14 +57,19 @@ test("both byte admission passes require one exact route function and refuse leg
   }
 })
 
-test("stock commands refuse imported memory with and without thread spawn", () => {
+test("imported memory routes the command to the kernel; the stock host still refuses it", async () => {
   const memory = '(import "env" "memory" (memory 1 2 shared))'
   const thread = '(import "wasi" "thread-spawn" (func (param i32) (result i32)))'
   const entries = '(func (export "_start")) (func (export "wasi_thread_start") (param i32 i32))'
+  const locks = await loadStockLocks()
   for (const imports of [memory, thread + memory]) {
+    // The kernel path takes the command, and needs a --dir host directory holding the program.
     const result = invoke(imports + entries)
     expect(result.status).not.toBe(0)
-    expect(result.stderr).toContain("stock commands require private")
+    expect(result.stderr).toContain("exactly one --dir host directory")
+    expect(() =>
+      runWasiCommand(compile(imports + entries), { args: [], env: {}, preopens: {}, locks }),
+    ).toThrow("stock commands require private")
   }
 })
 
