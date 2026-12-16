@@ -1,5 +1,14 @@
 # @waffle-os/runtime
 
+## 0.0.194
+
+### Patch Changes
+
+- 5036470: Under Bun, `nodeWorkers()` starts Bun's own Workers. A guest that started a second thread now settles its exit status there; before, its result never settled because the runtime waited for a Worker exit event that `node:worker_threads` threads do not dispatch under Bun.
+- 367d251: The tooling command runner (`wasiCommandPath()`) runs guests that import their memory, including `wasm32-wasip1-threads` programs and their threads, on Waffle's kernel through `createRuntime` with one read-write host directory. Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir` covers it, so the runner works as CMake's `CMAKE_CROSSCOMPILING_EMULATOR` for build-time generators.
+- 6074a54: Admit shared guest memory up to 3.75 GiB. A declared maximum above 256 MiB is kept when the image's initial memory exceeds its default (32 MiB threaded, 256 MiB otherwise), still bounded by the page's reservation ledger; stock declarations keep their current defaults, and `verifyWasiGuest` enforces the same rule at build time. Preview 1 imports now read guest addresses, lengths and counts as unsigned, so argument and environment vectors, `random_get`, `fd_fdstat_get`, `fd_seek`, `fd_tell` and regular and synthetic file `fd_read`, `fd_write`, `fd_pread` and `fd_pwrite` work above 2 GiB, and an iovec array that does not fit in memory is `EFAULT`.
+- 1d8c389: Report OPFS `NoModificationAllowedError` contention that outlasts the handoff window under a held workspace lock as `VfsError` code `STORAGE_HANDOFF_TIMEOUT`, with a `detail` carrying the browser's error name, message and OPFS file, instead of `WORKSPACE_BUSY`. `WORKSPACE_BUSY` now means only that the kernel mount was refused the workspace Web Lock. A final `InvalidStateError`, catalog-file contention and contention on an extent opened after its window fail `EIO` naming the file and the browser's error, and a kernel-internal `EBUSY` stays an errno.
+
 ## 0.0.193
 
 ### Patch Changes

@@ -97,7 +97,7 @@ function launchImage(runtime: RuntimeReservations, backing: SharedGuestBacking, 
   return { alias, ticket, memory }
 }
 
-test("the backing is charged once at its declared maximum, and each image only its own controls", () => {
+test("the backing is charged once at its declared maximum, and its images share one control quota", () => {
   const { ledger, constructed } = observedLedger()
   const runtime = open(ledger)
   const baseline = runtime.snapshot().reservedBytes
@@ -107,13 +107,13 @@ test("the backing is charged once at its declared maximum, and each image only i
   const main = launchImage(runtime, backing, 1)
   expect(runtime.snapshot().reservedBytes - baseline).toBe(declaredBytes + controlBytes)
   const sibling = launchImage(runtime, backing, 2)
-  expect(runtime.snapshot().reservedBytes - baseline).toBe(declaredBytes + 2 * controlBytes)
-  // Each image holds its own connection and control grant; both map the one memory.
-  expect(sibling.ticket.control).not.toBe(main.ticket.control)
+  expect(runtime.snapshot().reservedBytes - baseline).toBe(declaredBytes + controlBytes)
+  // Each image holds its own connection; both draw on one control quota and map the one memory.
+  expect(sibling.ticket.control).toBe(main.ticket.control)
   expect(sibling.memory).toBe(main.memory)
   // Growth to the declared maximum charges nothing more.
   main.memory.grow(shape.actualMaximumPages - shape.initialPages)
-  expect(runtime.snapshot().reservedBytes - baseline).toBe(declaredBytes + 2 * controlBytes)
+  expect(runtime.snapshot().reservedBytes - baseline).toBe(declaredBytes + controlBytes)
   expect(runtime.snapshot().sharedGuests[0]).toMatchObject({
     chargedBytes: declaredBytes,
     aliases: { reserved: 0, transferred: 2, retained: 0 },
@@ -272,7 +272,8 @@ test("a filesystem revocation that fails to settle keeps the backing as debt", a
     "filesystem lane did not settle",
   )
   expect(backing.retire()).toEqual({ kind: "debt" })
-  expect(runtime.snapshot().debtBytes).toBe(declaredBytes)
+  // The fence settles the process's control quota, so a failed fence keeps it as debt too.
+  expect(runtime.snapshot().debtBytes).toBe(declaredBytes + CONTROL_GRANT_BYTES)
 })
 
 test("the fence joins the revoke settlement and in-flight stops, then retires to baseline on proof", async () => {
