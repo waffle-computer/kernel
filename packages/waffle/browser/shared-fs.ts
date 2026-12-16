@@ -16,7 +16,7 @@ import {
   type SharedFilesystemState,
   type SharedFilesystemStateObserver,
 } from "./shared-fs-state.js"
-import { captureBootEpochNs } from "../core/control/boot-clock.js"
+import { unixNowNs } from "../core/control/boot-clock.js"
 import { stampTtyTableBootTimeOnce } from "../core/tty-table-boot.js"
 import { RECHECK_MS } from "../core/lifetime.js"
 import { ExitDeadline } from "./exit-deadline.js"
@@ -297,7 +297,7 @@ export class SharedFilesystem {
   /** Disposal began: from then on, the kernel must keep answering what waits on it. */
   private shuttingDown = false
   /** The runtime's boot: guest clocks, `/proc` and the devfs and TTY-table stamps count from it. */
-  readonly bootEpochNs = captureBootEpochNs()
+  readonly bootEpochNs = unixNowNs()
   private readonly stampedTtyTables = new WeakSet<SharedArrayBuffer>()
   /** Process directories the kernel maps for `/proc`, by root. */
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()

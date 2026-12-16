@@ -1,9 +1,9 @@
 import { expect, onTestFinished, test } from "bun:test"
 import {
   bootEpochNs,
-  captureBootEpochNs,
   installBootEpoch,
   sinceBootNs,
+  unixNowNs,
 } from "../core/control/boot-clock.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { createRuntime } from "../runtime.js"
@@ -35,7 +35,7 @@ test(
 test("a realm that started before boot reads zero, never a negative time", () => {
   const booted = bootEpochNs()
   try {
-    installBootEpoch(captureBootEpochNs() + HOUR_NS)
+    installBootEpoch(unixNowNs() + HOUR_NS)
     expect(sinceBootNs()).toBe(0n)
     expect(sinceBootNs()).toBe(0n)
   } finally {

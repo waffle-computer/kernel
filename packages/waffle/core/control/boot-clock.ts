@@ -1,5 +1,4 @@
 import { BigIntConstructor } from "../../proc/intrinsics/core.js"
-import { performanceNow, performanceTimeOrigin } from "../../proc/intrinsics/host.js"
 
 /**
  * The runtime's one boot clock. The page captures the boot epoch once, when the runtime starts,
@@ -9,6 +8,10 @@ import { performanceNow, performanceTimeOrigin } from "../../proc/intrinsics/hos
  * zero. A realm with no runtime, such as a unit test's, counts from its own origin.
  */
 
+// The host's own clock, taken before anything runs: the browser engine (engine-host.js) replaces
+// globalThis.performance with the runtime's polyfill, which calls back into clock_time_get.
+const perfNow = performance.now.bind(performance)
+const timeOrigin = performance.timeOrigin
 const NS_PER_MS = 1_000_000n
 const NS_PER_MS_NUMBER = 1e6
 const floor = Math.floor
@@ -22,15 +25,18 @@ function nanoseconds(ms: number): bigint {
   )
 }
 
-const originNs = nanoseconds(performanceTimeOrigin)
+const originNs = nanoseconds(timeOrigin)
 let epochNs = originNs
 /** This realm's origin minus the epoch: what a `performance.now()` reading is offset by. */
 let offsetNs = 0n
 let lastNs = 0n
 
-/** The page's boot epoch: now, in nanoseconds since the Unix epoch on the shared timeline. */
-export function captureBootEpochNs(): bigint {
-  return originNs + nanoseconds(performanceNow())
+/**
+ * Now on the timeline every realm shares, in nanoseconds since the Unix epoch: `CLOCK_REALTIME`,
+ * and the page's boot epoch when it creates a runtime.
+ */
+export function unixNowNs(): bigint {
+  return nanoseconds(timeOrigin + perfNow())
 }
 
 /** Count this realm's clock from the runtime's boot epoch. A new epoch is a new boot. */
@@ -54,7 +60,7 @@ export function bootEpochNs(): bigint {
  * this realm's previous reading.
  */
 export function sinceBootNs(): bigint {
-  const now = offsetNs + nanoseconds(performanceNow())
+  const now = offsetNs + nanoseconds(perfNow())
   if (now > lastNs) lastNs = now
   return lastNs
 }
