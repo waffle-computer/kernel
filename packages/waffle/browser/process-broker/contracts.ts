@@ -252,6 +252,11 @@ export interface BrowserProcessBrokerOptions {
    */
   processesPrivate?: () => boolean
   hostIdentity?: RuntimeHostIdentity | null
+  /**
+   * The runtime's boot epoch (`SharedFilesystem.bootEpochNs`): every guest Worker and the process
+   * owner count their clocks from it. Absent, they count from their own origins.
+   */
+  readonly bootEpochNs?: bigint
   filesystem: ProcessFilesystem
   /** Injectable lazy supervisor module loader; pipe-only roots never invoke it. */
   activate?: () => Promise<typeof import("../../proc/index.js")>
@@ -345,6 +350,7 @@ export interface WorkerLaunchOptions<T extends RuntimeWorkerRequest = RuntimeWor
     | "filesystem"
     | "runtimeProcess"
     | "hostIdentity"
+    | "bootEpochNs"
     | "notifications"
     | "memoryObservation"
     | "observation"

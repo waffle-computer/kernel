@@ -27,7 +27,7 @@ import {
 } from "../vfs/transport/index.js"
 import type { CallerContext } from "../vfs/types.js"
 import { WASI_GRANT_ALL, wasiBaseWithin } from "../vfs/kernel/grant.js"
-import { workerClock } from "../vfs/kernel/kernel-clock.js"
+import { bootClock } from "../core/control/boot-clock.js"
 import { kernelProcfsSystem } from "../vfs/worker/kernel-procfs-system.js"
 
 const enc = new TextEncoder()
@@ -49,7 +49,7 @@ async function createPhase2Harness() {
   const devfs = new DevfsDriver()
   // No process owner maps its rows here, so `/proc` lists no process.
   const procfs = new ProcfsDriver(new ProcfsSource(processTable), {
-    system: kernelProcfsSystem(workerClock, processTable.systemInfo),
+    system: kernelProcfsSystem(bootClock, processTable.systemInfo),
   })
   await mountDefaultEphemeral(engine, { devfs, procfs })
 

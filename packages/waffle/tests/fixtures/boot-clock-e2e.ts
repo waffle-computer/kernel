@@ -1,11 +1,34 @@
-import { defineProgramPackage, installPrograms } from "../programs/index.js"
-import type { Runtime } from "../runtime.js"
-import {
-  BOOT_CLOCK_PARENT,
-  BOOT_CLOCK_PROBE,
-  ProbeLayout,
-  RelayLayout,
-} from "./fixtures/boot-clock-guests.js"
+// Boot-clock outcomes shared by the Bun test, the browser matrix and the Node host run. The caller
+// installs `compileBootClockGuests()` in its runtime; these cases only run and check them.
+import type { Runtime } from "../../runtime.js"
+
+export const BOOT_CLOCK_PROBE = "/bin/boot-clock-probe"
+export const BOOT_CLOCK_PARENT = "/bin/boot-clock-parent"
+export const BOOT_CLOCK_CHILD = "/bin/boot-clock-child"
+
+/** `BOOT_CLOCK_PROBE` output: two readings, then `/proc/uptime` and `/proc/self/stat` text. */
+export const ProbeLayout = {
+  FIRST: 0,
+  LAST: 8,
+  UPTIME_LENGTH: 16,
+  STAT_LENGTH: 20,
+  UPTIME: 24,
+  UPTIME_CAPACITY: 256,
+  STAT: 24 + 256,
+  STAT_CAPACITY: 1024,
+  BYTES: 24 + 256 + 1024,
+} as const
+
+/** `BOOT_CLOCK_PARENT` output: six readings exchanged with its child over two pipes. */
+export const RelayLayout = {
+  CHILD_FIRST: 0,
+  CHILD_DEADLINE: 8,
+  PARENT_AFTER_CHILD: 16,
+  PARENT_AT_DEADLINE: 24,
+  CHILD_ECHO: 32,
+  CHILD_AFTER_PARENT: 40,
+  BYTES: 48,
+} as const
 
 const NS_PER_MS = 1_000_000n
 const NS_PER_CLOCK_TICK = 10_000_000n
@@ -16,13 +39,8 @@ const UPTIME_AGREEMENT_NS = 1_000_000_000n
 /** `/proc/<pid>/stat` field 22, counted after the command's closing parenthesis. */
 const STARTTIME_AFTER_COMMAND = 19
 const RUN_DEADLINE_MS = 60_000
-
-export interface BootClockOptions {
-  /** `performance.now()` read right after `createRuntime()` returned. */
-  readonly bootedAt: number
-  /** How long after boot the probe guest launches. */
-  readonly lateMs: number
-}
+/** How long after boot the probe guest launches. */
+const LATE_MS = 1500n
 
 /** Readings as decimal strings, so the report crosses `page.evaluate`. */
 export interface BootClockReport {
@@ -78,18 +96,21 @@ function asStrings(values: Record<string, bigint>): Record<string, string> {
 
 async function probeLate(
   runtime: Runtime,
-  options: BootClockOptions,
+  bootedAt: number,
   violations: string[],
 ): Promise<Record<string, string>> {
-  const remaining = options.bootedAt + options.lateMs - performance.now()
+  const remaining = bootedAt + Number(LATE_MS) - performance.now()
   if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
   const result = await runtime.run(BOOT_CLOCK_PROBE, [], { deadlineMs: RUN_DEADLINE_MS })
   const code = exitCode(result)
   check(violations, code === 0, `probe exited ${code}`)
   if (code !== 0) return {}
   const probe = decodeProbe(result.stdout.bytes)
-  const late = BigInt(options.lateMs) * NS_PER_MS
-  check(violations, probe.first >= late, "a guest launched late reads at least its launch delay")
+  check(
+    violations,
+    probe.first >= LATE_MS * NS_PER_MS,
+    "a guest launched late reads at least its launch delay",
+  )
   check(violations, probe.last >= probe.first, "readings never decrease within a process")
   check(violations, probe.started <= probe.first, "the process started before it read the clock")
   check(
@@ -132,22 +153,16 @@ async function relay(runtime: Runtime, violations: string[]): Promise<Record<str
 }
 
 /**
- * Install the guests, then run the late probe and the two-process relay. Each violation names an
- * outcome that did not hold; an empty list is a pass.
+ * Run the late probe and the two-process relay in a runtime that has the boot-clock guests
+ * installed. `bootedAt` is `performance.now()` read after `createRuntime()` returned. Each
+ * violation names an outcome that did not hold; an empty list is a pass.
  */
 export async function runBootClockCases(
   runtime: Runtime,
-  guests: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
-  options: BootClockOptions,
+  bootedAt: number,
 ): Promise<BootClockReport> {
-  await installPrograms(runtime, [
-    defineProgramPackage({
-      name: "boot-clock",
-      programs: Array.from(guests, ([path, bytes]) => ({ path, source: async () => bytes })),
-    }),
-  ])
   const violations: string[] = []
-  const probe = await probeLate(runtime, options, violations)
+  const probe = await probeLate(runtime, bootedAt, violations)
   const relayed = await relay(runtime, violations)
   return { probe, relay: relayed, violations }
 }

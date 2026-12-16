@@ -327,6 +327,14 @@ const randomUUID = nativeCrypto.randomUUID
 export function cryptoRandomUUID(): string {
   return apply(randomUUID, nativeCrypto, noArguments)
 }
+const nativePerformance = globalThis.performance
+const performanceNowMethod = nativePerformance.now
+/** This realm's start on the timeline every realm shares, in milliseconds since the Unix epoch. */
+export const performanceTimeOrigin = nativePerformance.timeOrigin
+/** Milliseconds since `performanceTimeOrigin`. */
+export function performanceNow(): number {
+  return apply(performanceNowMethod, nativePerformance, noArguments)
+}
 // Relay scheduling passes a closure over private pipe state to the native timer.
 export const scheduleTimeout = globalThis.setTimeout.bind(globalThis)
 export const cancelTimeout = globalThis.clearTimeout.bind(globalThis)

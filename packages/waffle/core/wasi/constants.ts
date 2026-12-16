@@ -1,3 +1,4 @@
+import { sinceBootNs } from "../control/boot-clock.js"
 import { type ControlCells } from "../control/cells.js"
 import {
   OpenDescription,
@@ -262,17 +263,11 @@ export function probePathnames(input: Uint8Array): string[] | undefined {
   return paths
 }
 
+/** `CLOCK_MONOTONIC` counts from runtime boot in every process (`core/control/boot-clock.ts`). */
 export function nowNs(clock: SupportedClock): bigint {
-  if (clock === CLOCK_REALTIME) {
-    const ms = timeOrigin + perfNow()
-    return BigInt(Math.floor(ms)) * 1_000_000n + BigInt(Math.round((ms % 1) * 1e6))
-  }
-  return BigInt(Math.round(perfNow() * 1e6))
-}
-
-/** Nanosecond epoch of this realm's `CLOCK_MONOTONIC` zero point (`performance.timeOrigin`). */
-export function monotonicOriginNs(): bigint {
-  return BigInt(Math.floor(timeOrigin)) * 1_000_000n + BigInt(Math.round((timeOrigin % 1) * 1e6))
+  if (clock !== CLOCK_REALTIME) return sinceBootNs()
+  const ms = timeOrigin + perfNow()
+  return BigInt(Math.floor(ms)) * 1_000_000n + BigInt(Math.round((ms % 1) * 1e6))
 }
 
 function resolveRequestedTime(

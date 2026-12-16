@@ -20,7 +20,7 @@ import {
 } from "../vfs/transport/guest-client-shared.js"
 import { ProcfsDriver } from "../vfs/procfs.js"
 import { ProcfsSource } from "../vfs/kernel/procfs-source.js"
-import { workerClock } from "../vfs/kernel/kernel-clock.js"
+import { bootClock } from "../core/control/boot-clock.js"
 import { kernelProcfsSystem } from "../vfs/worker/kernel-procfs-system.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { procRows } from "./fixtures/proc-rows.js"
@@ -311,7 +311,7 @@ describe("memfd_create, Linux file seals, and /dev/shm", () => {
     })
     await procfsSource.setDirectory(pid, rows.directory)
     const procfs = new ProcfsDriver(procfsSource, {
-      system: kernelProcfsSystem(workerClock, processTable.systemInfo),
+      system: kernelProcfsSystem(bootClock, processTable.systemInfo),
     })
     await guest.mkdir("/proc")
     await engine.mount({ at: "/proc", driver: procfs, type: "procfs" })

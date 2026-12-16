@@ -265,6 +265,7 @@ export class OwnerRoots {
     const filesystem = options.filesystem
     this.host = new ProcessOwnerHost({
       ...(options.processOwnerWorker ? { worker: options.processOwnerWorker } : {}),
+      bootEpochNs: options.bootEpochNs,
       ...(broker.ownerLocks ? { lifetimeLocks: broker.ownerLocks } : {}),
       // A filesystem with an authority lane serves all three; a missing one fails loudly.
       ...(filesystem.openSpawnLane

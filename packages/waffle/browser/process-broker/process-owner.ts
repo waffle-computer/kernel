@@ -106,6 +106,8 @@ export interface OwnerSignalNotice {
 
 export interface ProcessOwnerHostOptions {
   readonly worker?: WorkerSource
+  /** The runtime's boot epoch, sent with the doorbell: owner timers count from it. */
+  readonly bootEpochNs?: bigint
   /** Proves the Worker's exit through these locks; by default the page's, except on Bun. */
   readonly lifetimeLocks?: LockManager
   /** The owner's authority lane on the filesystem kernel; absent when the runtime has none. */
@@ -1520,7 +1522,15 @@ export class ProcessOwnerHost {
       // The doorbell precedes every image: the owner scans each image as it registers.
       // Keep unattempted messages in `this.queued` so an ambiguous send's `enterFault()` drops the
       // untouched suffix as provably unsent before `tryStopWorker()` settles attempted hooks unproven.
-      this.send(worker, { type: OwnerControlType.DOORBELL, doorbell: this.doorbell }, [])
+      this.send(
+        worker,
+        {
+          type: OwnerControlType.DOORBELL,
+          doorbell: this.doorbell,
+          bootEpochNs: this.options.bootEpochNs,
+        },
+        [],
+      )
       if (this.options.kernel) this.openKernel(worker, this.options.kernel)
       while (this.queued.length) {
         const next = this.queued.shift()!

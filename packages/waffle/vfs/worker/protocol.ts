@@ -127,8 +127,12 @@ export interface KernelWorkerMountConfig {
 export interface KernelWorkerInitConfig {
   readonly mounts: readonly KernelWorkerMountConfig[]
   readonly ownerRuntimeId?: number
-  /** Shared devfs mount boot timestamp (ns) so page-stamped TTY tables match devfs. */
-  readonly devfsBootTimeNs?: bigint
+  /**
+   * The runtime's boot epoch (`core/control/boot-clock.ts`), in nanoseconds since the Unix
+   * epoch: `/proc`, timerfd and the devfs and TTY-table boot stamps count from it. Absent only
+   * for a kernel with no runtime, which counts from its own realm's origin.
+   */
+  readonly bootEpochNs?: bigint
   readonly onBusy?: WorkspaceBusy
   /**
    * With `WorkspaceBusy.ERROR`, how long a busy workspace lock is awaited before failing, so a

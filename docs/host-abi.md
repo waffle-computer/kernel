@@ -217,6 +217,17 @@ without changing the output. Waffle keeps no per-guest CPU-time clock. Invalid o
 spans return `EFAULT` (21). Poll clock subscriptions use the same supported IDs;
 unsupported clocks produce events with `EINVAL`.
 
+MONOTONIC counts nanoseconds since the runtime booted, from the same zero in every process.
+The page records the boot instant on the `performance.timeOrigin` timeline that all its
+Workers share, and sends it in each runtime Worker's start message: guest images and their
+threads, the process owner and the filesystem kernel. Each Worker adds the distance from boot to
+its own time origin to `performance.now()`. A reading is never negative and never decreases
+within a Worker. A guest started four seconds after boot reads at least four seconds, as
+`/proc/uptime` does, and a reading taken after another process's pipe write is not below the
+writer's reading. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An absolute MONOTONIC deadline
+in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or `timerfd_settime` names the same instant
+in every process. Without a runtime, a realm counts from its own time origin.
+
 ## File times
 
 `fd_filestat_set_times` and `path_filestat_set_times` follow `utimensat(2)`. Each time is set
@@ -1704,8 +1715,9 @@ stop cancel every active timer handle.
   `runtime_proc.timer_gettime(timer_id: i32, out_ptr: u32) -> i32`: arm, disarm, or query a
   POSIX timer using a 32-byte `waffle_raw_itimerspec` (`interval_sec: i64`, `interval_nsec: i32`,
   4-byte pad, `value_sec: i64`, `value_nsec: i32`, 4-byte pad). Only `TIMER_ABSTIME` (`1`) is
-  valid in `flags`. Relative arming uses ProcessOwner's clock; `TIMER_ABSTIME` on `CLOCK_MONOTONIC`
-  aligns the guest Worker's monotonic origin against ProcessOwner. Past its deadline, a
+  valid in `flags`. Relative arming counts from ProcessOwner's reading of the timer's clock;
+  `TIMER_ABSTIME` on `CLOCK_MONOTONIC` is an instant on the boot clock every process shares
+  ([WASI clocks](#wasi-clocks)). Past its deadline, a
   `SIGEV_SIGNAL` timer reads 1 ns until ProcessOwner processes the expiration, and a periodic
   `SIGEV_NONE` timer reads the time to its next period. Each timer queues at most one
   pending `SI_TIMER` notification; additional expirations before claim accumulate in the overrun

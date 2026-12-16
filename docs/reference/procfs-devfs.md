@@ -132,8 +132,9 @@ departed thread's `comm` fails with `ESRCH`.
 The kernel generates these files for the runtime. CPU time and memory figures
 are estimates based on guest activity and reservations.
 
-- `/proc/uptime`, `/proc/stat`'s CPU lines and its `btime` use the same kernel clock as process start times,
-  so `ps` computes the same start from `btime` and a process's start ticks. Each process slot contributes
+- `/proc/uptime`, `/proc/stat`'s CPU lines and its `btime` use the runtime's boot clock, as process
+  start times and every guest's `CLOCK_MONOTONIC` do, so `ps` computes the same start from `btime`
+  and a process's start ticks, and a process's elapsed time is never negative. Each process slot contributes
   its active ticks to one virtual CPU, even after reap. The idle estimate subtracts those ticks
   from that CPU's uptime. The total CPU line sums the per-CPU ticks.
 - `/proc/loadavg` samples runnable guest tasks every five seconds and reports the one-, five- and

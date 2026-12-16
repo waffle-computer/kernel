@@ -767,12 +767,12 @@ test("PID 1 signal immunity protects init from unhandled ITIMER_REAL and POSIX t
     expect(
       await h.request(
         h.initLane,
-        encodeOwnerTimerSettime(
-          tidUnhandled,
-          0,
-          { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-          0n,
-        ),
+        encodeOwnerTimerSettime(tidUnhandled, 0, {
+          intervalSec: 0n,
+          intervalNsec: 0,
+          valueSec: 0n,
+          valueNsec: 10_000_000,
+        }),
       ),
     ).toBe(0)
     await new Promise((resolve) => setTimeout(resolve, 40))
@@ -793,12 +793,12 @@ test("PID 1 signal immunity protects init from unhandled ITIMER_REAL and POSIX t
     expect(
       await h.request(
         h.initLane,
-        encodeOwnerTimerSettime(
-          tidHandled,
-          0,
-          { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-          0n,
-        ),
+        encodeOwnerTimerSettime(tidHandled, 0, {
+          intervalSec: 0n,
+          intervalNsec: 0,
+          valueSec: 0n,
+          valueNsec: 10_000_000,
+        }),
       ),
     ).toBe(0)
     let pending = false

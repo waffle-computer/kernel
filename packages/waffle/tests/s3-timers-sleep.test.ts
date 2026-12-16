@@ -68,7 +68,6 @@ interface FakeScheduledTimer {
 class FakeTimerClock {
   realtimeNs = 1_700_000_000n * NS_PER_SEC
   monotonicNs = 10_000n * NS_PER_MS
-  monoOriginNs = 1_700_000_000n * NS_PER_SEC - 10_000n * NS_PER_MS
   private nowMs = 10_000
   private nextId = 1
   readonly scheduled: FakeScheduledTimer[] = []
@@ -84,7 +83,6 @@ class FakeTimerClock {
 
   readonly hooks: TimerClockHooks = {
     nowNs: (clockId) => (clockId === TimerClock.REALTIME ? this.realtimeNs : this.monotonicNs),
-    monotonicOriginNs: () => this.monoOriginNs,
     setTimer: (cb, ms) => {
       const id = this.nextId++
       this.scheduledDelaysMs.push(ms)
@@ -293,13 +291,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     // Arm a 30-day timer (> 24.85-day signed 32-bit setTimeout cap).
     const thirtyDaysSec = 30n * 86_400n
-    timers.timerSettime(
-      logicalPid,
-      replacement,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: thirtyDaysSec, valueNsec: 0 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, replacement, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: thirtyDaysSec,
+      valueNsec: 0,
+    })
     expect(clock.scheduledDelaysMs[0]).toBe(MAX_HOST_TIMEOUT_MS)
 
     // Advancing 24 days must NOT fire early.
@@ -328,13 +325,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
         11,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        id,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 20_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 20_000_000,
+      })
       clock.advanceMs(20)
       expect(readOutcome(row.signals.outcome)).toBeNull()
       expect(
@@ -389,13 +385,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
         12,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        id,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 15_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 15_000_000,
+      })
       clock.advanceMs(15)
       expect(
         (controlLoad(row.signals.signalState, Signal.SIGTSTP) & SIGNAL_TIMER_PENDING) !== 0,
@@ -426,13 +421,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
         0x55,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        id,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 20_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 20_000_000,
+      })
       clock.advanceMs(20)
       // Stopped process resumed immediately at timer expiry despite SIGCONT being blocked.
       expect(env.image.root.jobControl.logicalStops.has(logicalPid)).toBe(false)
@@ -467,13 +461,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
         0x66,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        id,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 20_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 20_000_000,
+      })
       clock.advanceMs(20)
       expect(env.image.root.jobControl.logicalStops.has(logicalPid)).toBe(false)
       expect(
@@ -510,20 +503,18 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     // Ordering 1: standard signal BEFORE timer 1 (periodic 10ms) and timer 2 (one-shot 15ms).
     publishSignal(row.signals.signalState, Signal.SIGUSR1)
-    timers.timerSettime(
-      logicalPid,
-      t1,
-      0,
-      { intervalSec: 0n, intervalNsec: 10_000_000, valueSec: 0n, valueNsec: 10_000_000 },
-      0n,
-    )
-    timers.timerSettime(
-      logicalPid,
-      t2,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 15_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, t1, 0, {
+      intervalSec: 0n,
+      intervalNsec: 10_000_000,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
+    timers.timerSettime(logicalPid, t2, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 15_000_000,
+    })
     // Advance 35ms: t1 fires at 10ms (pending), 20ms (+1 overrun), 30ms (+1 overrun -> 2); t2 fires at 15ms.
     clock.advanceMs(35)
 
@@ -548,21 +539,19 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     expect(takeSignalWithInfo(row.signals.signalState, row.signals.interrupt).signal).toBe(0)
 
     // Ordering 2: timer fires BEFORE standard kill(sig) while blocked -> both delivered.
-    timers.timerSettime(
-      logicalPid,
-      t1,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, t1, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 0,
+    })
     serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
-    timers.timerSettime(
-      logicalPid,
-      t2,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, t2, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
     clock.advanceMs(10)
     publishSignal(row.signals.signalState, Signal.SIGUSR1)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
@@ -594,13 +583,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       0,
     )
     // First establish overrunLast = 1.
-    timers.timerSettime(
-      logicalPid,
-      id,
-      0,
-      { intervalSec: 0n, intervalNsec: 10_000_000, valueSec: 0n, valueNsec: 10_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, id, 0, {
+      intervalSec: 0n,
+      intervalNsec: 10_000_000,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
     clock.advanceMs(25)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
     expect(timers.claimTimerSignal(logicalPid, row, Signal.SIGUSR1)?.overrun).toBe(1)
@@ -618,13 +606,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     // Re-handle SIGUSR1, let timer expire twice while blocked, then disarm via timer_settime -> orphan!
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
     clock.advanceMs(25)
-    timers.timerSettime(
-      logicalPid,
-      id,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, id, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 0,
+    })
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
     const orphan = timers.claimTimerSignal(logicalPid, row, Signal.SIGUSR1)
     expect(orphan).toEqual({ timerId: id, sivalLo: 42, sivalHi: 0, overrun: 0 })
@@ -632,13 +619,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
 
     // Let timer become pending while blocked, then timer_delete -> queued signal & bit removed.
     serveGuestSignalMask(env.image, SignalMaskHow.BLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
-    timers.timerSettime(
-      logicalPid,
-      id,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, id, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
     clock.advanceMs(10)
     expect(
       (controlLoad(row.signals.signalState, Signal.SIGUSR1) & SIGNAL_TIMER_PENDING) !== 0,
@@ -663,18 +649,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       7,
       0,
     )
-    timers.timerSettime(
-      logicalPid,
-      id,
-      0,
-      {
-        intervalSec: 0n,
-        intervalNsec: 0,
-        valueSec: 0n,
-        valueNsec: 10_000_000,
-      },
-      0n,
-    )
+    timers.timerSettime(logicalPid, id, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
     timers.itimerSet(logicalPid, ItimerWhich.REAL, {
       intervalSec: 0n,
       intervalUsec: 0n,
@@ -719,13 +699,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
         9,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        posixId,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, posixId, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 10_000_000,
+      })
       clock.advanceMs(10)
       expect(
         (controlLoad(row.signals.signalState, Signal.SIGUSR1) & SIGNAL_TIMER_PENDING) !== 0,
@@ -809,13 +788,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       1,
       0,
     )
-    timers.timerSettime(
-      logicalPid,
-      id,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 1n, valueNsec: 0 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, id, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 1n,
+      valueNsec: 0,
+    })
     expect(timers.activeProcessCount).toBe(1)
     expect(clock.activeCount).toBe(1)
 
@@ -840,13 +818,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       2,
       0,
     )
-    timers.timerSettime(
-      childRow.processIdentity.pid,
-      childTimer,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 1n, valueNsec: 0 },
-      0n,
-    )
+    timers.timerSettime(childRow.processIdentity.pid, childTimer, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 1n,
+      valueNsec: 0,
+    })
     expect(timers.activeProcessCount).toBe(2)
     expect(clock.activeCount).toBe(2)
 
@@ -873,13 +850,12 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       0,
     )
     // 1ns periodic timer, then jump 5 seconds -> > DELAYTIMER_MAX missed intervals.
-    timers.timerSettime(
-      logicalPid,
-      id,
-      0,
-      { intervalSec: 0n, intervalNsec: 1, valueSec: 0n, valueNsec: 1 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, id, 0, {
+      intervalSec: 0n,
+      intervalNsec: 1,
+      valueSec: 0n,
+      valueNsec: 1,
+    })
     clock.monotonicNs += 5n * NS_PER_SEC
     clock.advanceMs(1)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
@@ -933,7 +909,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       0,
     )
     const tenMs = { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 }
-    timers.timerSettime(logicalPid, signalId, 0, tenMs, 0n)
+    timers.timerSettime(logicalPid, signalId, 0, tenMs)
     clock.monotonicNs += 20n * NS_PER_MS
     expect(pending(Signal.SIGUSR1)).toBe(false)
     expect(timers.timerGettime(logicalPid, signalId).valueNsec).toBe(1)
@@ -959,8 +935,8 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
       0,
       0,
     )
-    timers.timerSettime(logicalPid, oneShotId, 0, tenMs, 0n)
-    timers.timerSettime(logicalPid, periodicId, 0, { ...tenMs, intervalNsec: 10_000_000 }, 0n)
+    timers.timerSettime(logicalPid, oneShotId, 0, tenMs)
+    timers.timerSettime(logicalPid, periodicId, 0, { ...tenMs, intervalNsec: 10_000_000 })
     clock.monotonicNs += 25n * NS_PER_MS
     expect(timers.timerGettime(logicalPid, oneShotId).valueNsec).toBe(0)
     expect(timers.timerGettime(logicalPid, periodicId).valueNsec).toBe(5_000_000)
@@ -975,7 +951,6 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
     readonly wait?: (ms: number, word: Int32Array, expected: number) => void
     readonly parkIfStopped?: () => void
     readonly nowNs?: (clockId: 0 | 1) => bigint
-    readonly monotonicOriginNs?: () => bigint
   }) {
     const env = makeS2a2OwnerEnv()
     const row = directoryState(env.image.handle)
@@ -1005,7 +980,6 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       wait: options?.wait as ((ms: number, word: unknown, expected: number) => void) | undefined,
       parkIfStopped: options?.parkIfStopped,
       nowNs: options?.nowNs,
-      monotonicOriginNs: options?.monotonicOriginNs,
       service: {
         cwd: () => "/",
         waitid: () => null,
@@ -1212,14 +1186,9 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
     expect(env.guestLane.reply(id).byteLength).toBe(0)
   })
 
-  test("R1 P1 #2: TIMER_ABSTIME on CLOCK_MONOTONIC translates Worker origins without adding owner queue latency", () => {
+  test("R1 P1 #2: TIMER_ABSTIME on CLOCK_MONOTONIC is an instant on the boot clock every Worker shares, without owner queue latency", () => {
     const { clock, env, timers, row, logicalPid } = createTimerTestEnv()
     serveGuestSignalDisposition(env.image, Signal.SIGUSR1, SignalDisposition.HANDLE, [])
-    // Owner origin = 1_000ms epoch; Guest origin = 1_500ms epoch (+500ms later).
-    clock.monoOriginNs = 1_000n * NS_PER_MS
-    const guestOriginNs = 1_500n * NS_PER_MS
-    // Current real epoch = 1_600ms -> guest mono = 100ms, owner mono = 600ms.
-    // Guest submits TIMER_ABSTIME for guest mono 120ms (real epoch 1_620ms = +20ms from submit).
     const tid = timers.timerCreate(
       logicalPid,
       TimerClock.MONOTONIC,
@@ -1228,16 +1197,14 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       909,
       0,
     )
-    // Simulate 50ms owner queue delay: owner services request at real epoch 1_650ms (owner mono = 650ms).
+    // The guest armed 620 ms; the owner serves the request 30 ms later, at 650 ms: overdue.
     clock.monotonicNs = 650n * NS_PER_MS
-    timers.timerSettime(
-      logicalPid,
-      tid,
-      TIMER_ABSTIME,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 120_000_000 },
-      guestOriginNs,
-    )
-    // Translated deadline is 120ms + (1500ms - 1000ms) = 620ms, which is 30ms overdue at owner 650ms -> delayMs = 0!
+    timers.timerSettime(logicalPid, tid, TIMER_ABSTIME, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 620_000_000,
+    })
     expect(clock.scheduledDelaysMs.at(-1)).toBe(0)
     clock.advanceMs(0)
     expect(timers.claimTimerSignal(logicalPid, row, Signal.SIGUSR1)).toEqual({
@@ -1247,14 +1214,13 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       overrun: 0,
     })
 
-    // Future deadline: guest arms guest mono 200ms (real epoch 1_700ms) serviced at owner 650ms -> exact 50ms delay!
-    timers.timerSettime(
-      logicalPid,
-      tid,
-      TIMER_ABSTIME,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 200_000_000 },
-      guestOriginNs,
-    )
+    // A future instant waits exactly the rest of the way from the owner's own reading.
+    timers.timerSettime(logicalPid, tid, TIMER_ABSTIME, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 700_000_000,
+    })
     expect(clock.scheduledDelaysMs.at(-1)).toBe(50)
   })
 
@@ -1273,13 +1239,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
         11,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        tCont,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 5_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, tCont, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 5_000_000,
+      })
       clock.advanceMs(5)
       expect(
         (controlLoad(row.signals.signalState, Signal.SIGCONT) &
@@ -1302,13 +1267,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
         22,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        tStop,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, tStop, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 10_000_000,
+      })
       clock.advanceMs(10)
       // Both standard and timer SIGCONT must have been discarded at stop-signal generation time!
       expect(
@@ -1331,13 +1295,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
         33,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        tStop,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 5_000_000 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, tStop, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 0n,
+        valueNsec: 5_000_000,
+      })
       clock.advanceMs(5)
       expect(
         (controlLoad(row.signals.signalState, Signal.SIGTSTP) & SIGNAL_TIMER_PENDING) !== 0,
@@ -1373,13 +1336,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
         0,
         0,
       )
-      ctx.timers.timerSettime(
-        ctx.logicalPid,
-        tid,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 5n, valueNsec: 0 },
-        0n,
-      )
+      ctx.timers.timerSettime(ctx.logicalPid, tid, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 5n,
+        valueNsec: 0,
+      })
       return { ...ctx, threadPid, threadHandle, threadRow, tid }
     }
 
@@ -1409,13 +1371,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
         0,
         0,
       )
-      timers.timerSettime(
-        logicalPid,
-        id,
-        0,
-        { intervalSec: 0n, intervalNsec: 0, valueSec: 1n, valueNsec: 0 },
-        0n,
-      )
+      timers.timerSettime(logicalPid, id, 0, {
+        intervalSec: 0n,
+        intervalNsec: 0,
+        valueSec: 1n,
+        valueNsec: 0,
+      })
       timers.itimerSet(logicalPid, ItimerWhich.REAL, {
         intervalSec: 0n,
         intervalUsec: 0n,
@@ -1450,23 +1411,21 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       1,
       0,
     )
-    timers.timerSettime(
-      logicalPid,
-      tid,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 50_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, tid, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 50_000_000,
+    })
     const stalePosixCb = clock.scheduled[0]!.cb
 
     // Rearm timer: schedules handle #2 and clears handle #1.
-    timers.timerSettime(
-      logicalPid,
-      tid,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 100_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, tid, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 100_000_000,
+    })
     expect(clock.activeCount).toBe(1)
     // Explicitly invoke superseded callback #1; must NOT erase handle #2!
     stalePosixCb()
@@ -1572,13 +1531,12 @@ describe("S3 ProcessABI: clock_nanosleep, SI_TIMER claim, and Phase 1 fork child
       5,
       0,
     )
-    timers.timerSettime(
-      logicalPid,
-      tid,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 10_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, tid, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 10_000_000,
+    })
     clock.advanceMs(10)
     expect(timers.activeProcessCount).toBe(1)
 

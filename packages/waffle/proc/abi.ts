@@ -327,8 +327,6 @@ export interface ProcessABIOptions {
   now?(): number
   /** Optional deterministic nanosecond clock override for `clock_nanosleep` unit tests. */
   nowNs?(clockId: SupportedClock): bigint
-  /** Optional deterministic monotonic origin override for `timer_settime(TIMER_ABSTIME)` unit tests. */
-  monotonicOriginNs?(): bigint
   /** Poll kind 7: a memory group FUTEX watch by id. Undefined for an unknown watch. */
   futexReady?(id: number): boolean | undefined
   /** Returns true when this image is job-stopped; used to cancel unclaimed spawns before parking. */
@@ -660,7 +658,6 @@ export class ProcessABI {
       parkIfStopped: this.options.parkIfStopped,
       checkActive: this.options.checkActive,
       inChildMode: () => this.childMode !== undefined,
-      monotonicOriginNs: this.options.monotonicOriginNs,
     }
   }
 
@@ -1166,7 +1163,6 @@ export class ProcessABI {
       parkIfStopped: this.options.parkIfStopped,
       view: (ptr, length) => this.view(ptr, length),
       nowNs: this.options.nowNs,
-      monotonicOriginNs: this.options.monotonicOriginNs,
     }
   }
   private ttyOpenpt(flags: number, outPtr: number): number {

@@ -1,38 +1,17 @@
 import wabt from "wabt"
-
-export const BOOT_CLOCK_PROBE = "/bin/boot-clock-probe"
-export const BOOT_CLOCK_PARENT = "/bin/boot-clock-parent"
-export const BOOT_CLOCK_CHILD = "/bin/boot-clock-child"
+import {
+  BOOT_CLOCK_CHILD,
+  BOOT_CLOCK_PARENT,
+  BOOT_CLOCK_PROBE,
+  ProbeLayout,
+  RelayLayout,
+} from "./boot-clock-e2e.js"
 
 const NS_PER_MS = 1_000_000n
 /** How long the parent runs before it starts the child, so their Workers start this far apart. */
-export const PARENT_LEAD_NS = 300n * NS_PER_MS
+const PARENT_LEAD_NS = 300n * NS_PER_MS
 /** The child's deadline: this far past its first reading. */
-export const CHILD_DEADLINE_NS = 100n * NS_PER_MS
-
-/** `clock-probe` output: two readings, then `/proc/uptime` and `/proc/self/stat` in fixed slots. */
-export const ProbeLayout = {
-  FIRST: 0,
-  LAST: 8,
-  UPTIME_LENGTH: 16,
-  STAT_LENGTH: 20,
-  UPTIME: 24,
-  UPTIME_CAPACITY: 256,
-  STAT: 24 + 256,
-  STAT_CAPACITY: 1024,
-  BYTES: 24 + 256 + 1024,
-} as const
-
-/** `clock-parent` output: six readings exchanged with its child over two pipes. */
-export const RelayLayout = {
-  CHILD_FIRST: 0,
-  CHILD_DEADLINE: 8,
-  PARENT_AFTER_CHILD: 16,
-  PARENT_AT_DEADLINE: 24,
-  CHILD_ECHO: 32,
-  CHILD_AFTER_PARENT: 40,
-  BYTES: 48,
-} as const
+const CHILD_DEADLINE_NS = 100n * NS_PER_MS
 
 const PROBE_OUT = 4096
 const RELAY_OUT = 128

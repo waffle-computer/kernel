@@ -180,7 +180,6 @@ export function createVfsEventAdapter(
       intervalNsec,
       valueSec,
       valueNsec,
-      callerMonoOriginNs,
     ): TimerfdSpecResult => {
       const info = resolveOpen(handle)
       if (!info) {
@@ -196,7 +195,6 @@ export function createVfsEventAdapter(
           intervalNsec,
           valueSec,
           valueNsec,
-          callerMonoOriginNs,
         )
         if (reply.errno !== 0) {
           return {

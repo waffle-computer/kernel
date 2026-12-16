@@ -465,6 +465,7 @@ export class BrowserProcessBroker {
         commands: this.commands,
         signals: this.signals,
         hostIdentity: this.hostIdentity,
+        bootEpochNs: options.bootEpochNs,
       },
       {
         suspended: () => this.suspended,

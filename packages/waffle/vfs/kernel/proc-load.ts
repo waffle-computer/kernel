@@ -1,4 +1,4 @@
-import type { KernelClock } from "./kernel-clock.js"
+import type { BootClock } from "../../core/control/boot-clock.js"
 
 /** Linux samples every five seconds, with eleven fractional bits in each average. */
 const PERIOD_MS = 5000
@@ -17,7 +17,7 @@ export class ProcLoad {
   private timer: ReturnType<typeof setInterval> | undefined
 
   constructor(
-    private readonly clock: KernelClock,
+    private readonly clock: BootClock,
     private readonly running: () => number,
   ) {}
 

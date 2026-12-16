@@ -1,16 +1,10 @@
-import {
-  CLOCK_MONOTONIC,
-  CLOCK_REALTIME,
-  monotonicOriginNs,
-  nowNs,
-} from "../../core/wasi/constants.js"
+import { CLOCK_MONOTONIC, CLOCK_REALTIME, nowNs } from "../../core/wasi/constants.js"
 import {
   computePeriodicAdvance,
   nextChunkDelayMs,
   NS_PER_SEC,
   NS_PER_US,
   nsToTimespec,
-  translateMonoNs,
   US_PER_SEC,
   validateTimespecNs,
 } from "../../core/wasi/timer-math.js"
@@ -83,7 +77,6 @@ export type TimerHandle = ReturnType<typeof setTimeout>
 
 export interface TimerClockHooks {
   readonly nowNs: (clockId: number) => bigint
-  readonly monotonicOriginNs: () => bigint
   readonly setTimer: (cb: () => void, ms: number) => TimerHandle
   readonly clearTimer: (handle: TimerHandle) => void
 }
@@ -94,7 +87,6 @@ export interface TimerDeliveryCallbacks {
 
 const defaultClockHooks: TimerClockHooks = {
   nowNs: (clockId) => nowNs(clockId === TimerClock.REALTIME ? CLOCK_REALTIME : CLOCK_MONOTONIC),
-  monotonicOriginNs,
   setTimer: (cb, ms) => setTimeout(cb, ms),
   clearTimer: (handle) => clearTimeout(handle),
 }
@@ -537,7 +529,6 @@ export class OwnerTimerStore {
     timerId: number,
     flags: number,
     next: RawItimerspec,
-    callerMonoOriginNs: bigint,
   ): RawItimerspec {
     if ((flags & ~TIMER_ABSTIME) !== 0) {
       throw new ProcessError(ProcessErrno.INVAL, "invalid timer_settime flags")
@@ -558,15 +549,8 @@ export class OwnerTimerStore {
       entry.intervalNs = 0n
       return previous
     }
-    let deadlineNs: bigint
-    if ((flags & TIMER_ABSTIME) !== 0) {
-      deadlineNs =
-        entry.clockId === TimerClock.MONOTONIC
-          ? translateMonoNs(valueNs, callerMonoOriginNs, this.clock.monotonicOriginNs())
-          : valueNs
-    } else {
-      deadlineNs = this.clock.nowNs(entry.clockId) + valueNs
-    }
+    const deadlineNs =
+      (flags & TIMER_ABSTIME) !== 0 ? valueNs : this.clock.nowNs(entry.clockId) + valueNs
     entry.armed = true
     entry.deadlineNs = deadlineNs
     entry.intervalNs = intervalNs
@@ -995,13 +979,7 @@ export function serveTimerOwnerRequest(
       return {
         result: 0,
         replyPayload: encodeItimerspecReply(
-          timers.timerSettime(
-            logicalPid,
-            frame.timerId,
-            frame.flags,
-            frame.value,
-            frame.callerMonoOriginNs,
-          ),
+          timers.timerSettime(logicalPid, frame.timerId, frame.flags, frame.value),
         ),
       }
     case TimerOwnerRequestKind.TIMER_GETTIME:

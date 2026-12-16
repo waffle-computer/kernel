@@ -1,7 +1,7 @@
 import { MAIN_IMAGE } from "../../core/control/park-lane.js"
 import type { ProcRow, ProcTaskGroup } from "../../proc/directory/procfs-rows.js"
 import { ProcLoad } from "./proc-load.js"
-import { workerClock, type KernelClock } from "./kernel-clock.js"
+import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
 import type { TtyTableView } from "../../proc/tty/table.js"
 import type { ExecutionActivity, ExecutionCounts } from "../transport/execution-activity.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -40,7 +40,7 @@ export interface ProcIdentity {
   readonly comm: Uint8Array
   readonly uid: number
   readonly gid: number
-  /** The process's start time, in kernel-clock milliseconds since boot. */
+  /** The process's start time, in boot-clock milliseconds since boot. */
   readonly started: number
 }
 
@@ -84,7 +84,7 @@ export class ProcfsSource implements ProcfsHooks {
     private readonly contexts: FsContextTable,
     private readonly left = new Map<ContextKey, ProcIdentity>(),
     private readonly ttyTables?: ReadonlyMap<ContextKey, TtyTableView>,
-    clock: KernelClock = workerClock,
+    clock: BootClock = bootClock,
     private readonly activity?: Pick<
       ExecutionActivity,
       "counts" | "taskParked" | "secondary" | "writer"

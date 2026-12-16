@@ -155,7 +155,7 @@ function publicKernelConfig(
   return {
     mounts,
     ownerRuntimeId,
-    devfsBootTimeNs: config.devfsBootTimeNs,
+    bootEpochNs: config.bootEpochNs,
     onBusy: config.onBusy,
     reloadGraceMs: config.reloadGraceMs,
     tmpfsBytes: config.tmpfsBytes,

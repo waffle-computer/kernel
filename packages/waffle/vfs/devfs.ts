@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { type TtyTableView, ensureTtyTableBootTime, MAX_PTYS } from "../proc/tty/table.js"
 import { RetainedDirCursorTable, bytesEqual } from "./bytes.js"
 import { Errno, VfsErrnoError } from "./errno.js"
@@ -246,7 +247,7 @@ export class DevfsDriver implements FilesystemDriver {
     const seq = nextDevfsId++
     this.volumeId = options.volumeId ?? `devfs-${seq}`
     this.devId = options.devId ?? BigInt(ReservedDevice.DEVFS)
-    this.bootTimeNs = options.bootTimeNs ?? BigInt(Date.now()) * 1_000_000n
+    this.bootTimeNs = options.bootTimeNs ?? bootEpochNs()
     if (this.bootTimeNs <= 0n) throw new RangeError("devfs boot timestamp must be positive")
     if (typeof options.ttyTable === "function") {
       this.resolveTtyTable = validateTtyTableResolver(options.ttyTable, this.bootTimeNs)
