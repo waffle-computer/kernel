@@ -549,7 +549,10 @@ function heldWorkspace(storage: FakeBrowserStorage): string {
 /** Takeover requests and the owners that acknowledged one, as the coordination channel carries them. */
 function watchTakeovers() {
   const channel = new BroadcastChannel(WORKSPACE_TAKEOVER_CHANNEL)
-  const requested = Promise.withResolvers<{ readonly requestId: string; readonly volumeId: string }>()
+  const requested = Promise.withResolvers<{
+    readonly requestId: string
+    readonly volumeId: string
+  }>()
   const acknowledged = Promise.withResolvers<void>()
   const acks: string[] = []
   channel.addEventListener("message", (event: MessageEvent) => {

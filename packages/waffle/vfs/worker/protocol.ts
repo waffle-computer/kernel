@@ -241,6 +241,18 @@ export interface AdmittedGuestLane {
  * Worker with an earlier client acts only on its own lock.
  */
 /** The loss the page reports when the kernel Worker's exit lock is gone: exited or taken. */
+/** The kernel's one answer on a `VIEW_PORT` request's port. */
+export const ViewPortReplyKind = objectFreeze({
+  /** The view's filesystem port, when the grants named a root. */
+  Opened: "view-opened",
+  /** The kernel refused the grants. */
+  Refused: "view-refused",
+} as const)
+
+export type ViewPortReply =
+  | { readonly kind: typeof ViewPortReplyKind.Opened; readonly fsPort?: MessagePort }
+  | { readonly kind: typeof ViewPortReplyKind.Refused; readonly message: string }
+
 export const KERNEL_EXITED = "VFS Kernel Worker exited"
 
 export type KernelExitLockMessage =
@@ -1080,8 +1092,6 @@ export type KernelWorkerRequest =
       readonly port: MessagePort
       readonly root?: number
       readonly writable: boolean
-      readonly terminals: readonly { readonly id: string }[]
-      readonly surfaces: readonly { readonly id: string }[]
     }
   | {
       readonly id: number

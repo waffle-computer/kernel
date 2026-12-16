@@ -2,11 +2,17 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   joinWorkspace,
   PresenceRole,
+  shareTerminal,
   workspaces,
+  type LeaderLease,
   type PresenceStartup,
   type PresenceState,
+  type RemoteTerminal,
+  type RuntimeView,
+  type SharedTerminal,
   type WorkspacePresence,
 } from "../workspaces.js"
+import { FakeTerminal } from "./fixtures/fake-terminal.js"
 
 /** One page's view of its presence, as the runner reads it. */
 export interface PresenceSnapshot {
@@ -17,6 +23,14 @@ export interface PresenceSnapshot {
   readonly changes: number
   /** Whether the current leader lease has ended. */
   readonly leaseEnded: boolean
+}
+
+/** What a page's view of its leader's terminal has shown. */
+export interface MirrorSnapshot {
+  /** Everything the view's terminals printed, across attachments. */
+  readonly text: string
+  /** Output chunks that began with `ESC c`: one per attach, and one per recovered stall. */
+  readonly resets: number
 }
 
 export interface PresencePageApi {
@@ -34,6 +48,17 @@ export interface PresencePageApi {
   write(path: string, text: string): Promise<void>
   /** Read a file through the runtime this page leads. */
   read(path: string): Promise<string>
+  /** Print `text` on the terminal this page shares while it leads. */
+  emit(text: string): void
+  /** What followers typed into the terminal this page shares. */
+  typed(): string
+  /** What this page's view of its leader's terminal has shown. */
+  mirror(): MirrorSnapshot
+  /** Type into the leader's terminal through this page's view. */
+  type(text: string): void
+  /** Stop reading the view's output, so the leader sees this page fall behind. */
+  pauseMirror(): void
+  resumeMirror(): void
 }
 
 let joined = ""
@@ -41,6 +66,65 @@ let presence: WorkspacePresence | undefined
 const started: SharedFilesystem[] = []
 let changes = 0
 let runtimeReady = false
+/** A small scrollback, so a stall costs the leader little output to cause. */
+const SCROLLBACK_BYTES = 4096
+let terminal: FakeTerminal | undefined
+let shared: SharedTerminal | undefined
+let served: LeaderLease | undefined
+const mirrored = {
+  text: "",
+  resets: 0,
+  paused: false,
+  resume: () => {},
+  reading: undefined as RemoteTerminal | undefined,
+  watching: undefined as RuntimeView | undefined,
+}
+
+/** The terminal this page shares while it leads, made the first time it leads. */
+function leaderTerminal(): SharedTerminal {
+  if (shared) return shared
+  terminal = new FakeTerminal()
+  shared = shareTerminal(terminal, { scrollbackBytes: SCROLLBACK_BYTES, title: "console" })
+  const local = shared.local.output.getReader()
+  void (async () => {
+    while (!(await local.read()).done);
+  })()
+  return shared
+}
+
+/** Lead with a terminal shared with every follower, served again on each new lease. */
+function serveFollowers(): void {
+  const lease = presence?.lease
+  if (!lease || lease === served) return
+  served = lease
+  const console = leaderTerminal()
+  lease.serve(() => ({ terminals: [{ terminal: console, writable: true }] }))
+}
+
+/** Read the leader's terminal through this page's view, whichever attachment carries it. */
+function watchView(): void {
+  const view = presence?.view
+  if (!view || view === mirrored.watching) return
+  mirrored.watching = view
+  view.onTerminalsChange = (terminals) => readMirror(terminals[0])
+  readMirror(view.terminals[0])
+}
+
+function readMirror(remote: RemoteTerminal | undefined): void {
+  if (!remote || remote === mirrored.reading) return
+  mirrored.reading = remote
+  const reader = remote.output.getReader()
+  const decoder = new TextDecoder()
+  void (async () => {
+    for (;;) {
+      if (mirrored.paused) await new Promise<void>((resume) => (mirrored.resume = resume))
+      const next = await reader.read()
+      if (next.done) return
+      if (next.value[0] === 0x1b && next.value[1] === 0x63) mirrored.resets++
+      mirrored.text += decoder.decode(next.value, { stream: true })
+    }
+  })()
+}
 
 async function start({ signal, onStartupStage }: PresenceStartup): Promise<SharedFilesystem> {
   const filesystem = new SharedFilesystem(
@@ -92,6 +176,8 @@ const pageApi: PresencePageApi = {
     presence = joinWorkspace(id, { start })
     presence.onChange = () => {
       changes++
+      serveFollowers()
+      watchView()
     }
   },
 
@@ -106,6 +192,8 @@ const pageApi: PresencePageApi = {
   },
 
   snapshot() {
+    serveFollowers()
+    watchView()
     const own = current()
     return {
       state: own.state,
@@ -123,6 +211,37 @@ const pageApi: PresencePageApi = {
     const bytes = await leading().readFile(path)
     if (!bytes) throw new Error(`${path} is missing`)
     return new TextDecoder().decode(bytes)
+  },
+
+  emit(text) {
+    if (!terminal || current().state.role !== PresenceRole.Leader)
+      throw new Error("This page does not lead with a terminal")
+    terminal.emit(text)
+  },
+
+  typed() {
+    return terminal?.typed ?? ""
+  },
+
+  mirror() {
+    watchView()
+    return { text: mirrored.text, resets: mirrored.resets }
+  },
+
+  type(text) {
+    const remote = mirrored.reading
+    if (!remote) throw new Error("This page views no terminal")
+    const bytes = new TextEncoder().encode(text)
+    if (remote.write(bytes) !== bytes.length) throw new Error("The view's input window is full")
+  },
+
+  pauseMirror() {
+    mirrored.paused = true
+  },
+
+  resumeMirror() {
+    mirrored.paused = false
+    mirrored.resume()
   },
 }
 

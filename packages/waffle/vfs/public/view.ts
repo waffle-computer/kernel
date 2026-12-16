@@ -2,38 +2,15 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import { RuntimeViewClient } from "../ownership/runtime-view.js"
 import type { RootedFilesystem, RuntimeView } from "./types.js"
 
-/** Connect a `MessagePort` issued by `runtime.createViewPort()` into a `RuntimeView`. */
-export function connectRuntimeView(port: MessagePort): Promise<RuntimeView> {
-  return new Promise<RuntimeView>((resolve, reject) => {
-    const onMessage = (ev: MessageEvent): void => {
-      const msg = ev.data as
-        | {
-            readonly kind: "view-init"
-            readonly terminals: readonly { readonly id: string }[]
-            readonly surfaces: readonly { readonly id: string }[]
-            readonly hasFs: boolean
-            readonly fsPort?: MessagePort
-          }
-        | { readonly kind: "view-error"; readonly message: string }
-      port.onmessage = null
-      if (msg.kind === "view-error") {
-        port.close()
-        reject(new VfsErrnoError(Errno.EACCES, msg.message))
-        return
-      }
-      const fsClient = msg.hasFs && msg.fsPort ? new RuntimeViewClient(msg.fsPort) : undefined
-      const fsView = fsClient ? createRemoteViewRootedFilesystem(fsClient) : undefined
-      resolve({
-        ...(fsView ? { filesystem: fsView } : {}),
-        terminals: msg.terminals,
-        surfaces: msg.surfaces,
-        disconnect(): void {
-          fsClient?.close()
-          port.close()
-        },
-      })
-    }
-    port.onmessage = onMessage
+/**
+ * Connect a `MessagePort` issued by `runtime.createViewPort()` into a `RuntimeView`. Rejects with
+ * `EACCES` if the runtime refused the grants.
+ */
+export async function connectRuntimeView(port: MessagePort): Promise<RuntimeView> {
+  const { connectPortView } = await import("../ownership/view-client.js")
+  return connectPortView(port, (fsPort) => {
+    const client = new RuntimeViewClient(fsPort)
+    return { root: createRemoteViewRootedFilesystem(client), close: () => client.close() }
   })
 }
 

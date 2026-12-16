@@ -100,6 +100,8 @@ import {
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
+  ViewPortReplyKind,
+  type ViewPortReply,
   OpfsLeaseEvent,
   ProducerMemoryEventType,
   STARTUP_STAGE_EVENT,
@@ -1097,13 +1099,12 @@ export class VfsKernelWorkerHost {
       .some((info) => this.engine.getDriverForMount(info.id) === driver)
   }
 
-  /** Answer on `req.port`: a view bound directly to the granted root, or the refusal. */
+  /** Answer on `req.port`: a filesystem port bound directly to the granted root, or the refusal. */
   private async openViewPort(
     req: Extract<KernelWorkerRequest, { readonly type: typeof KernelRequestType.VIEW_PORT }>,
   ): Promise<void> {
-    const init = { kind: "view-init", terminals: req.terminals, surfaces: req.surfaces }
     if (req.root === undefined) {
-      req.port.postMessage({ ...init, hasFs: false })
+      req.port.postMessage({ kind: ViewPortReplyKind.Opened } satisfies ViewPortReply)
       return
     }
     let discard: (() => Promise<void>) | undefined
@@ -1131,14 +1132,17 @@ export class VfsKernelWorkerHost {
         unsubscribe()
         await this.viewHost.revokeView(viewId)
       }
-      req.port.postMessage({ ...init, hasFs: true, fsPort: clientPort }, [clientPort])
+      req.port.postMessage(
+        { kind: ViewPortReplyKind.Opened, fsPort: clientPort } satisfies ViewPortReply,
+        [clientPort],
+      )
     } catch (err) {
       unsentPort?.close()
       await discard?.()
       req.port.postMessage({
-        kind: "view-error",
+        kind: ViewPortReplyKind.Refused,
         message: err instanceof Error ? err.message : String(err),
-      })
+      } satisfies ViewPortReply)
       req.port.close()
     }
   }
