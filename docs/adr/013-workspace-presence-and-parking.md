@@ -48,6 +48,9 @@ storage. Disposing a parked runtime fails the waiting requests with `ECANCELED` 
 the park committed; work applied in memory since then is dropped, as a crash would drop it.
 Disposal that begins during a reattach owns the outcome: the volumes stay parked, and a late
 answer neither resumes them nor reports a loss.
+A takeover and a park never overlap. A runtime answering `requestTakeover` does not park, and a
+park that has not released its locks gives way to a takeover that arrives. A park past `DETACH`
+holds no lock, so the runtime answers no takeover and the requester takes the free lock.
 
 One page-wide controller is the only listener for `visibilitychange`, `pagehide` and `pageshow`.
 A filesystem that registers on a page already hidden counts as hidden at once. The controller

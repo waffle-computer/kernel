@@ -194,7 +194,10 @@ workspace locks. Filesystem requests that arrive while parked wait, and no backg
 starts. `runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A runtime with
 several workspaces parks all of them or none: when one cannot commit within 1.5 seconds, every
 workspace stays open and the page keeps its locks. A runtime with a workspace mount under way does
-not park either, and a workspace mount requested while parked waits until storage is back.
+not park either, and a workspace mount requested while parked waits until storage is back. Nor does
+a runtime answering `workspaces.requestTakeover`: the takeover goes on, and a park that has not
+released the locks yet gives way to it. A parked runtime holds no lock, so it does not answer a
+takeover; the requester takes the lock once it is free.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
