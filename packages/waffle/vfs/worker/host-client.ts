@@ -1,6 +1,12 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
-import { OwnerLossReason, VfsError, vfsErrorFromWire, wireVfsError } from "../runtime-error.js"
+import {
+  OwnerLossReason,
+  VfsError,
+  vfsErrorFromWire,
+  wireVfsError,
+  VfsErrorCode,
+} from "../runtime-error.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -1659,7 +1665,7 @@ function isolate(callback: () => void): void {
 
 function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: false }>): Error {
   if (msg.vfsError) return vfsErrorFromWire(msg.vfsError, msg.message)
-  if (msg.code === "UNSUPPORTED_FORMAT") return new UnsupportedFormatError(msg.message)
+  if (msg.code === VfsErrorCode.UnsupportedFormat) return new UnsupportedFormatError(msg.message)
   if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
   if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)
   return new Error(msg.message)

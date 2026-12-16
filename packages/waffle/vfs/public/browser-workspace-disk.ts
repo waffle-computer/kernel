@@ -7,7 +7,7 @@ import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { requireOpfsRoot } from "../diskfs/storage-availability.js"
 import { acquireWorkspaceLock, diskVolumeId, WorkspaceBusy } from "../diskfs/workspace-lock.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { StorageUnavailableError, UnsupportedFormatError } from "../runtime-error.js"
+import { StorageUnavailableError, UnsupportedFormatError, VfsErrorCode } from "../runtime-error.js"
 import { BLOCK_SIZE, DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../types.js"
 import type { WorkspaceId } from "./types.js"
 
@@ -175,7 +175,7 @@ function checkRemovalSuperblockFormat(
 ): void {
   if (isAllZeroBytes(slot0) && isAllZeroBytes(slot1)) {
     if (allowUnformatted) return
-    throw new CorruptDiskError("CORRUPT_DISK", "Workspace metadata superblocks are empty")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Workspace metadata superblocks are empty")
   }
   try {
     const selection = selectSuperblock(slot0, slot1)
@@ -184,7 +184,7 @@ function checkRemovalSuperblockFormat(
     }
   } catch (error) {
     if (error instanceof UnsupportedFormatError) throw error
-    if (error instanceof CorruptDiskError && error.code === "UNSUPPORTED_FORMAT") {
+    if (error instanceof CorruptDiskError && error.code === VfsErrorCode.UnsupportedFormat) {
       throw new UnsupportedFormatError(error.message)
     }
     if (error instanceof CorruptDiskError && allowUnformatted) return
@@ -236,7 +236,7 @@ function isMissing(error: unknown): boolean {
 }
 
 function isCorrupt(error: unknown): boolean {
-  return error instanceof CorruptDiskError && error.code === "CORRUPT_DISK"
+  return error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk
 }
 
 /**
@@ -271,7 +271,7 @@ export async function eraseCorruptVolume(
 }
 
 function publicFormatError(error: unknown): unknown {
-  if (error instanceof CorruptDiskError && error.code === "UNSUPPORTED_FORMAT") {
+  if (error instanceof CorruptDiskError && error.code === VfsErrorCode.UnsupportedFormat) {
     return new UnsupportedFormatError(error.message)
   }
   return error

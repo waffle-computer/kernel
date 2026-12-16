@@ -1,6 +1,6 @@
 import { bytesEqual } from "../bytes.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
-import type { StorageErrorDetail } from "../runtime-error.js"
+import { type StorageErrorDetail, VfsErrorCode } from "../runtime-error.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, OPEN_INTENT_BYTES, type BlockAddress } from "./format.js"
@@ -238,7 +238,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       block: address.block,
     })
     if (!res.bytes || res.bytes.byteLength !== BLOCK_SIZE) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS block read")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS block read")
     }
     into.set(new Uint8Array(res.bytes), 0)
   }
@@ -252,7 +252,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     const expectedBytes = addresses.length * BLOCK_SIZE
     if (!res.bytes || res.bytes.byteLength !== expectedBytes) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS batch block read")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS batch block read")
     }
     const view = new Uint8Array(res.bytes)
     const out: Uint8Array[] = []
@@ -278,7 +278,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       res.bytes.byteLength < BLOCK_SIZE ||
       res.bytes.byteLength % BLOCK_SIZE !== 0
     ) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS read-ahead")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS read-ahead")
     }
     const view = new Uint8Array(res.bytes)
     const count = view.byteLength / BLOCK_SIZE
@@ -319,7 +319,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       slot,
     })
     if (!res.bytes || res.bytes.byteLength !== BLOCK_SIZE) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Short OPFS meta read")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Short OPFS meta read")
     }
     into.set(new Uint8Array(res.bytes), 0)
   }

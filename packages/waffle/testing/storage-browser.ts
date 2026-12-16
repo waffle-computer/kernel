@@ -12,7 +12,7 @@ import {
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
-import { OwnerLossReason, VfsError, type OwnerLoss } from "../vfs/runtime-bridge.js"
+import { OwnerLossReason, VfsError, type OwnerLoss, VfsErrorCode } from "../vfs/runtime-bridge.js"
 import {
   PageLifecycle,
   PageSignal,
@@ -176,7 +176,7 @@ function expectCorrupt(message: string): (error: unknown) => void {
 }
 
 function isCorruptDisk(error: unknown): error is VfsError {
-  return error instanceof VfsError && error.code === "CORRUPT_DISK"
+  return error instanceof VfsError && error.code === VfsErrorCode.CorruptDisk
 }
 
 function isPlainEio(error: unknown): error is Error {
@@ -186,7 +186,7 @@ function isPlainEio(error: unknown): error is Error {
 function expectUnsupported(message: string): (error: unknown) => void {
   return (error) => {
     check(
-      error instanceof VfsError && error.code === "UNSUPPORTED_FORMAT",
+      error instanceof VfsError && error.code === VfsErrorCode.UnsupportedFormat,
       `Expected VfsError UNSUPPORTED_FORMAT, got ${String(error)}`,
     )
     check(error.message === message, `Wrong unsupported-format reason: ${error.message}`)
@@ -337,7 +337,7 @@ async function remountAfterFailedClose(
 
     const locked: unknown = await open(0).catch((reason: unknown) => reason)
     check(
-      locked instanceof VfsError && locked.code === "WORKSPACE_BUSY",
+      locked instanceof VfsError && locked.code === VfsErrorCode.WorkspaceBusy,
       `Expected workspace lock contention before OPFS exit proof, got ${String(locked)}`,
     )
 
@@ -355,7 +355,7 @@ async function remountAfterFailedClose(
     // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
     check(
       contention instanceof VfsError &&
-        contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
+        contention.code === VfsErrorCode.StorageHandoffTimeout &&
         contention.detail?.file === metaPath,
       `Expected the held meta handle to exhaust the handoff budget, got ${String(contention)}`,
     )
@@ -514,7 +514,7 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
         new RegExp(
           `OPFS diskfs volume "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" has extent files but no "meta" file`,
         ),
-      ["CORRUPT_DISK", isCorruptDisk],
+      [VfsErrorCode.CorruptDisk, isCorruptDisk],
     ],
   ]
   return table.map(([what, damage, pattern, [verdict, isVerdict]]) => ({
@@ -684,7 +684,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
           (error: unknown) => error,
         )
         check(
-          (refusal as { code?: unknown } | undefined)?.code === "UNSUPPORTED_FORMAT",
+          (refusal as { code?: unknown } | undefined)?.code === VfsErrorCode.UnsupportedFormat,
           `Removing a newer-format OPFS workspace reported ${String(refusal)}`,
         )
         const stillListed = await api.inspect(info.id)

@@ -3,6 +3,7 @@ import {
   StorageUnavailableError,
   VfsError,
   type StorageErrorDetail,
+  VfsErrorCode,
 } from "../runtime-error.js"
 
 const LOCK_DENIED_DOM_ERRORS: ReadonlySet<string> = new Set(["SecurityError", "NotAllowedError"])
@@ -20,7 +21,7 @@ const SAH_UNAVAILABLE_DOM_ERRORS: ReadonlySet<string> = new Set([
 export function isStorageUnavailableError(error: unknown): error is VfsError {
   return (
     error instanceof StorageUnavailableError ||
-    (error instanceof VfsError && error.code === "STORAGE_UNAVAILABLE")
+    (error instanceof VfsError && error.code === VfsErrorCode.StorageUnavailable)
   )
 }
 

@@ -34,6 +34,7 @@ import type {
 import type { ReadRectsRequest } from "../shared/read-rects.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
+import { VfsErrorCode } from "../runtime-error.js"
 
 export interface PathStat {
   readonly kind: "file" | "dir" | "socket" | "fifo" | "symlink"
@@ -109,7 +110,7 @@ export function resolveStorageKind(
     requested !== StorageBackend.MEMORY
   ) {
     throw new VfsError(
-      "INVALID_VFS_SETTINGS",
+      VfsErrorCode.InvalidVfsSettings,
       String(requested),
       `Unsupported storage mode "${String(requested)}"; expected "opfs" or "memory"`,
     )
@@ -117,14 +118,14 @@ export function resolveStorageKind(
   const hasDiskfs = mounts?.some((spec) => spec.type === DriverKind.DISKFS) ?? false
   if (requested === StorageBackend.MEMORY && hasDiskfs) {
     throw new VfsError(
-      "INVALID_VFS_SETTINGS",
+      VfsErrorCode.InvalidVfsSettings,
       StorageBackend.MEMORY,
       'storage: "memory" cannot be combined with diskfs mounts',
     )
   }
   if (requested === StorageBackend.OPFS && mounts !== undefined && !hasDiskfs) {
     throw new VfsError(
-      "INVALID_VFS_SETTINGS",
+      VfsErrorCode.InvalidVfsSettings,
       StorageBackend.OPFS,
       'storage: "opfs" requires at least one diskfs mount when explicit mounts are provided',
     )
@@ -157,7 +158,7 @@ function toPublicPathStat(st: VfsPathStat): PathStat {
 
 export function normalizeError(err: unknown, storage: string): Error {
   if (err instanceof UnsupportedFormatError) {
-    return new VfsError("UNSUPPORTED_FORMAT", storage, err.message, { cause: err })
+    return new VfsError(VfsErrorCode.UnsupportedFormat, storage, err.message, { cause: err })
   }
   if (err instanceof VfsError) return err
   return err instanceof Error ? err : new Error(String(err))

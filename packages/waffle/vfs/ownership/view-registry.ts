@@ -183,15 +183,23 @@ class ServedView implements MirrorViewer {
   }
 
   /**
-   * The mirror `target` names, or `undefined` for one the view no longer has: what was in flight
-   * for a copy since replaced is dropped. A copy never sent breaks the protocol.
+   * The mirror `target` names, or `undefined` for a copy the view no longer has: what was in
+   * flight for it is dropped. A copy never sent breaks the protocol.
    */
   private current(target: TerminalTarget): TerminalMirror | undefined {
     const mirror = this.mirrors.get(target.term)
-    if (!mirror || target.gen < mirror.generation) return undefined
-    if (target.gen === mirror.generation) return mirror
-    this.refuse("A view named a terminal it was never sent")
+    if (mirror?.generation === target.gen) return mirror
+    if (!this.lost(target, mirror)) this.refuse("A view named a terminal it was never sent")
     return undefined
+  }
+
+  /**
+   * Whether `target` may name a copy the view was sent and has since lost: an earlier copy of a
+   * terminal it still has, or an earlier copy of any terminal that has left it.
+   */
+  private lost({ gen }: TerminalTarget, mirror: TerminalMirror | undefined): boolean {
+    const newest = mirror ? mirror.generation - 1 : this.generation
+    return gen > 0 && gen <= newest
   }
 
   private add({ share, writable }: Grant): TerminalMirror {

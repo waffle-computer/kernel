@@ -9,6 +9,7 @@ import {
   StorageUnavailableError,
   VfsError,
   type StorageErrorDetail,
+  VfsErrorCode,
 } from "../runtime-error.js"
 import { StorageBackend } from "../types.js"
 import type { PageRequests } from "./page-request.js"
@@ -145,7 +146,9 @@ async function lockWorkspaceDisk(
  * or still held when the reload grace ran out.
  */
 function workspaceBusy(cause: unknown): VfsError {
-  return new VfsError("WORKSPACE_BUSY", OPFS_VFS, "Workspace is open in another owner", { cause })
+  return new VfsError(VfsErrorCode.WorkspaceBusy, OPFS_VFS, "Workspace is open in another owner", {
+    cause,
+  })
 }
 
 async function acquireDiskLock(
