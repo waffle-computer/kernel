@@ -46,8 +46,10 @@ import {
   ENOSYS,
   ENOTTY,
 } from "../packages/waffle/core/control/errno.ts"
-import { WASM_FATAL_IMPORT } from "../packages/waffle/memory/wasm-format.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
+import { guestPathOf, runKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
+import { wasmImports } from "./wasm-function-imports.ts"
+import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 
 export { ENOSYS }
 const unsupported = () => ENOSYS
@@ -462,7 +464,7 @@ export function commandProcessImports(
     // once, or stays pending while the guest is in a critical section or blocks it and dispatches
     // when the guest leaves the section or changes its mask, so a checkpoint never has an outcome
     // to report.
-    [WASM_FATAL_IMPORT]: () => 0,
+    [wasmFormat.WASM_FATAL_IMPORT]: () => 0,
     ...unsupportedTimers,
     tty_openpt: noSystem,
     tty_open_peer: noSystem,
@@ -608,27 +610,57 @@ function assignments(values: readonly string[], option: string): Record<string, 
   )
 }
 
+/** Without `--cwd`, the guest starts where the host does if a `--dir` covers it, else at `/`. */
+function commandCwd(cwd: string | undefined, directories: readonly DirectoryGrant[]): string {
+  return cwd ?? guestPathOf(process.cwd(), directories) ?? "/"
+}
+
+function directoryGrants(values: readonly string[]): DirectoryGrant[] {
+  return Object.entries(assignments(values, "--dir")).map(([guest, host]) => ({ guest, host }))
+}
+
+/** Every guest that imports its memory shares it with threads or other images: the kernel's job. */
+function importsMemory(bytes: Uint8Array): boolean {
+  return wasmImports(bytes, wasmFormat).some(
+    (entry) => entry.kind === wasmFormat.WasmImportKind.Memory,
+  )
+}
+
+/** Options only the stock host serves; the kernel path refuses them instead of ignoring them. */
+const StockOnlyFlag = { argv0: "argv0", ...ClockFlag } as const
+
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       [ClockFlag.realtime]: { type: "string" },
       [ClockFlag.requireRead]: { type: "boolean" },
-      cwd: { type: "string", default: "/" },
-      argv0: { type: "string" },
+      cwd: { type: "string" },
+      [StockOnlyFlag.argv0]: { type: "string" },
       env: { type: "string", multiple: true, default: [] },
       dir: { type: "string", multiple: true, default: [] },
     },
   })
   const [path, ...args] = positionals
   if (!path) throw new Error("Pass -- COMMAND.wasm [ARG ...]")
-  process.exitCode = runWasiCommand(readFileSync(path), {
-    realtime: parseRealtime(values[ClockFlag.realtime]),
-    requireClockRead: values[ClockFlag.requireRead],
-    cwd: values.cwd,
-    args: [values.argv0 ?? path].concat(args),
-    env: assignments(values.env, "--env"),
-    preopens: assignments(values.dir, "--dir"),
-    locks: await loadStockLocks(),
-  })
+  const bytes = readFileSync(path)
+  const directories = directoryGrants(values.dir)
+  const cwd = commandCwd(values.cwd, directories)
+  const env = assignments(values.env, "--env")
+  if (importsMemory(bytes)) {
+    const stockOnly = Object.values(StockOnlyFlag).filter((flag) => values[flag] !== undefined)
+    if (stockOnly.length)
+      throw new Error(`--${stockOnly.join(", --")} applies only to guests that define their memory`)
+    process.exitCode = await runKernelCommand({ program: path, args, cwd, env, directories })
+  } else {
+    process.exitCode = runWasiCommand(bytes, {
+      realtime: parseRealtime(values[ClockFlag.realtime]),
+      requireClockRead: values[ClockFlag.requireRead],
+      cwd,
+      args: [values.argv0 ?? path].concat(args),
+      env,
+      preopens: Object.fromEntries(directories.map(({ guest, host }) => [guest, host])),
+      locks: await loadStockLocks(),
+    })
+  }
 }

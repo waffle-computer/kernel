@@ -856,6 +856,12 @@ test("shared workflow inputs select the gates that consume them", () => {
   for (const name of ["network", "program_sdk", "browser"])
     expect(selected(name, ".github/actions/setup-wasmtime/action.yml"), name).toBe(false)
   expect(selected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
+  for (const runner of [
+    "tools/program-wasi-kernel.ts",
+    "tools/program-wasi-kernel.test.ts",
+    "tools/fixtures/threaded-generator.c",
+  ])
+    expect(selected("program_sdk", runner), runner).toBe(true)
 })
 
 const release = record(
