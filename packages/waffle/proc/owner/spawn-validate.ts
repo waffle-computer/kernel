@@ -13,7 +13,7 @@ import {
 import { UntransferableReason, type WirePipe, type WireResource } from "./attachment.js"
 import type { OwnerWireBinding } from "./request-codec.js"
 import type { OwnerSpawnRequest } from "./spawn.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 import { isSyntheticFileName } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
@@ -134,7 +134,7 @@ function checkedResource(value: unknown): WireResource {
   switch (resource.kind) {
     case ResourceKind.VFS: {
       if (
-        (resource.resource !== NodeKinds.FILE && resource.resource !== NodeKinds.DIRECTORY) ||
+        !isFilesystemResource(resource.resource) ||
         !Number.isSafeInteger(resource.kernelFd) ||
         resource.kernelFd < 0
       )
@@ -260,7 +260,8 @@ function checkedOpenOptions(value: unknown): OpenOptions {
     raw.access !== OpenAccess.READ &&
     raw.access !== OpenAccess.WRITE &&
     raw.access !== OpenAccess.READWRITE &&
-    raw.access !== OpenAccess.SEARCH
+    raw.access !== OpenAccess.SEARCH &&
+    raw.access !== OpenAccess.PATH
   )
     throw malformed()
   const mode = raw.mode

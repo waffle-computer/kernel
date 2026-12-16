@@ -24,10 +24,16 @@ export interface FifoOpenParams {
   readonly signal: AbortSignal
 }
 
-/** The engine refuses `O_SEARCH` on anything but a directory, so a FIFO open never asks for it. */
+/**
+ * The engine refuses `O_SEARCH` on anything but a directory, and a path-only open never opens a
+ * FIFO end, so a FIFO open asks for neither.
+ */
 function fifoAccess(access: OpenOptions["access"]): FifoAccess {
   if (access === OpenAccess.SEARCH) {
     throw new VfsErrnoError(Errno.ENOTDIR, "O_SEARCH requires a directory target")
+  }
+  if (access === OpenAccess.PATH) {
+    throw new VfsErrnoError(Errno.EINVAL, "A path-only open is no FIFO end")
   }
   return access
 }

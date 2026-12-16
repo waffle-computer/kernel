@@ -38,7 +38,7 @@ import type {
 } from "../worker-client.js"
 import { UntransferableReason, createUntransferableToken } from "./attachment.js"
 import type { OwnerWireBinding } from "./request-codec.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { NodeKinds, isFilesystemResource } from "../../core/node-kinds.js"
 import {
   isSlotRelayedEndpoint,
   isSnapshotEndpoint,
@@ -189,8 +189,7 @@ function exportableNonVfsSources(
 }
 
 function isVfsDescriptor(source: Descriptor): boolean {
-  const kind = source.resource.kind
-  return kind === NodeKinds.FILE || kind === NodeKinds.DIRECTORY
+  return isFilesystemResource(source.resource.kind)
 }
 
 /**

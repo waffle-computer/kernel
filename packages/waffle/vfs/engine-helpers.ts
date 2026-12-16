@@ -428,7 +428,9 @@ export function buildSharedOfdState(
     access: options.access,
     description,
     directory: inode.kind === NodeKinds.DIRECTORY,
-    fifo: inode.kind === NodeKinds.FIFO,
+    nodeKind: inode.kind,
+    // A path-only description of a FIFO is no FIFO end: it never meets the FIFO table.
+    fifo: inode.kind === NodeKinds.FIFO && options.access !== OpenAccess.PATH,
     device: openedDevice(mount.driver, inode),
     append: Boolean(options.append),
     syncOnWrite: Boolean(options.sync),

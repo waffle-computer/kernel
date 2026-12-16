@@ -22,7 +22,8 @@ const STATUS_FLAG_RDWR = 0x2
 
 function accessStatusBits(ofd: CanonicalOfd): number {
   const access = ofd.access
-  if (access === OpenAccess.READ) return STATUS_FLAG_RDONLY
+  // Linux's `O_PATH` description has access mode 0, `O_RDONLY`'s.
+  if (access === OpenAccess.READ || access === OpenAccess.PATH) return STATUS_FLAG_RDONLY
   if (access === OpenAccess.WRITE) return STATUS_FLAG_WRONLY
   return STATUS_FLAG_RDWR
 }
@@ -35,6 +36,7 @@ export function installGrant(ofd: CanonicalOfd, rights: bigint, requested?: Slot
 function grantTargetOf(ofd: CanonicalOfd): GrantTargetValue {
   const res = ofd.resource
   if (res.kind === OfdResourceKind.SOCKET_END) return GrantTarget.SOCKET
+  if (res.kind === OfdResourceKind.PATH) return GrantTarget.PATH
   if (res.kind === OfdResourceKind.VFS && res.file.directory) return GrantTarget.DIRECTORY
   return GrantTarget.FILE
 }
@@ -64,7 +66,8 @@ export function statusFlags(ofd: CanonicalOfd, cell?: Int32Array): number {
 
 /** The inode a description stats as: its file, or a FIFO end's FIFO, which its node retains. */
 export function statedFile(resource: CanonicalOfdResource): VfsOpenFile | undefined {
-  if (resource.kind === OfdResourceKind.VFS) return resource.file
+  if (resource.kind === OfdResourceKind.VFS || resource.kind === OfdResourceKind.PATH)
+    return resource.file
   if (resource.kind === OfdResourceKind.PIPE_END) return resource.fifo?.node.inode
   return undefined
 }
