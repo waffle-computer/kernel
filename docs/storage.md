@@ -23,6 +23,13 @@ await runtime.filesystem.ready();
 such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `runtime.filesystem.state.status`
 moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
+| Error                                             | Meaning                                                                                                                                                                                     |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                             |
+| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff window, usually a closing tab or worker. `detail` names the file and the browser's error. Retry. |
+| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                            |
+| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                       |
+
 If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
 reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
 exit from a Web Lock the worker holds for its whole life. The watch starts when the worker's answer
@@ -83,7 +90,9 @@ itself, unless its `signal` aborted meanwhile.
 slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
 changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
 `CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
-permits missing, zero, or torn `meta`. Once authorized across both catalog slots, `remove` closes
+permits missing, zero, or torn `meta`. A `meta` handle that a closed page's worker still holds
+fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the handoff window, again before anything
+changes. Once authorized across both catalog slots, `remove` closes
 `meta`, deletes the OPFS directory `<OPFS root>/waffle-disks/<id>` recursively, and records the
 terminal `deleted` tombstone in both slots.
 

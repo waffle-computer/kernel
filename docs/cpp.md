@@ -35,6 +35,10 @@ C and C++ executables get the `.wasm` suffix. For projects with a minimum CMake
 version below 3.24, `CMP0137=NEW` passes the toolchain inputs to whole-project
 `try_compile` checks. Use a fresh build directory when switching targets.
 
+To run one of the project's executables as a code generator during the build, set
+`CMAKE_CROSSCOMPILING_EMULATOR` to the
+[command runner](contributor/program-builds.md#run-a-command-on-the-build-host).
+
 | Cache variable | Default | Effect |
 | --- | --- | --- |
 | `WAFFLE_SDK_PATH` | `$WASI_SDK_PATH` | Directory containing `bin/clang`, `clang++`, `llvm-ar` and `llvm-ranlib` |

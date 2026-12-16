@@ -1,7 +1,8 @@
 import { raceAbort } from "../diskfs/opfs-probe.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
 import { acquireWorkspaceLock, WorkspaceBusy } from "../diskfs/workspace-lock.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
+import { OPFS_VFS, VfsError } from "../runtime-error.js"
 import { StorageBackend } from "../types.js"
 import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"
 
@@ -127,6 +128,14 @@ async function lockWorkspaceDisk(
   }
 }
 
+/**
+ * The only producer of `WORKSPACE_BUSY`: another owner holds the workspace lock, refused at once
+ * or still held when the reload grace ran out.
+ */
+function workspaceBusy(cause: unknown): VfsError {
+  return new VfsError("WORKSPACE_BUSY", OPFS_VFS, "Workspace is open in another owner", { cause })
+}
+
 async function acquireDiskLock(
   workspace: string,
   config: KernelWorkerInitConfig,
@@ -136,7 +145,13 @@ async function acquireDiskLock(
     return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, cancelled)
   }
   const grace = config.reloadGraceMs ?? 0
-  if (grace <= 0) return acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, cancelled)
+  if (grace <= 0) {
+    return acquireWorkspaceLock(workspace, WorkspaceBusy.ERROR, cancelled).catch(
+      (error: unknown) => {
+        throw isVfsErrnoError(error) && error.errno === Errno.EBUSY ? workspaceBusy(error) : error
+      },
+    )
+  }
   const expired = AbortSignal.timeout(grace)
   try {
     return await acquireWorkspaceLock(
@@ -146,6 +161,6 @@ async function acquireDiskLock(
     )
   } catch (error) {
     if (cancelled.aborted || !expired.aborted) throw error
-    throw new VfsErrnoError(Errno.EBUSY, "Workspace is open in another owner")
+    throw workspaceBusy(error)
   }
 }
