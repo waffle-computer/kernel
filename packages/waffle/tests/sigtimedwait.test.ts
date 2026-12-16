@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { EAGAIN, EFAULT, EINTR, EINVAL, ENOSYS } from "../core/control/errno.js"
 import { DispatchFlags, RAW_SIGINFO_BYTES, SIGSET_BYTES } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
-import { ProcessABI, type ProcessService } from "../proc/abi.js"
+import { ProcessABI } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { createManagedSignalBackend, RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { controlLoad, type ControlCells } from "../proc/control.js"
@@ -10,10 +10,10 @@ import { directoryState } from "../proc/directory.js"
 import { packSigchldInfo, SigchldCode } from "../proc/directory/admission.js"
 import { outcomeWord } from "../proc/outcome.js"
 import {
-  SI_TIMER,
+  SiCode,
   TimerClock,
   TimerNotify,
-  type ClaimedTimerSignal,
+  type ClaimedQueuedSignal,
 } from "../proc/owner/timer-codec.js"
 import {
   createOwnerTimerStore,
@@ -42,6 +42,7 @@ import { createRuntime } from "../runtime.js"
 import { commandSignalImports } from "../../../tools/program-wasi-command.ts"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const NS_PER_MS = 1_000_000n
@@ -77,11 +78,11 @@ interface SigtimedwaitFixtureOptions {
   readonly nowNs?: () => bigint
   readonly wait?: (ms: number, word: ControlCells, expected: number) => void
   readonly parkIfStopped?: () => void
-  readonly claimTimerSignal?: (
+  readonly claimQueuedSignal?: (
     pid: number,
     signo: number,
     allowBlocked?: boolean,
-  ) => ClaimedTimerSignal | null
+  ) => ClaimedQueuedSignal | null
 }
 
 function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
@@ -102,21 +103,9 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     signals: transport,
     spawnDiagnostic: "",
   }
-  const service: ProcessService = {
-    cwd: () => "/",
-    wait: () => null,
-    waitid: () => null,
-    childExited: () => false,
-    waitJob: () => null,
-    jobEmpty: () => false,
-    jobCleanupReady: () => false,
-    kill: () => {},
-    killJob: () => {},
-    defaultSignal: () => {},
-    startStatus: () => 0,
-    jobOf: () => 1,
-    ...(options?.claimTimerSignal ? { claimTimerSignal: options.claimTimerSignal } : {}),
-  }
+  const service = makeBaseService(
+    options?.claimQueuedSignal ? { claimQueuedSignal: options.claimQueuedSignal } : {},
+  )
   let landingCheck: (() => boolean) | undefined
   const dispatcher = new SignalDispatcher({
     signalView: () => view,
@@ -476,9 +465,15 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
   test("populates SIGCHLD and blocked POSIX timer SI_TIMER raw_siginfo records", () => {
     const claimedTimers: { signo: number; allowBlocked: boolean | undefined }[] = []
     const { dataView, transport, abi } = createSigtimedwaitFixture({
-      claimTimerSignal: (_pid, signo, allowBlocked) => {
+      claimQueuedSignal: (_pid, signo, allowBlocked) => {
         claimedTimers.push({ signo, allowBlocked })
-        return { timerId: 7, sivalLo: 0x1234_5678, sivalHi: 0x9abc_def0, overrun: 3 }
+        return {
+          code: SiCode.SI_TIMER,
+          timerId: 7,
+          sivalLo: 0x1234_5678,
+          sivalHi: 0x9abc_def0,
+          overrun: 3,
+        }
       },
     })
     const { signal_mask, sigtimedwait } = abi.imports
@@ -560,9 +555,10 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(Atomics.load(ownerPark, 0)).toBeGreaterThan(parkBeforeTimer)
     expect(controlLoad(ownerRow.signals.interrupt, 0)).toBe(0)
     // Regular claim_signal (allowBlocked = false) must NOT claim a blocked timer signal.
-    expect(timers.claimTimerSignal(logicalPid, ownerRow, Signal.SIGALRM)).toBeNull()
+    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM)).toBeNull()
     // sigtimedwait (allowBlocked = true) DOES claim the blocked timer signal and clears the bit.
-    expect(timers.claimTimerSignal(logicalPid, ownerRow, Signal.SIGALRM, true)).toEqual({
+    expect(timers.claimQueuedSignal(logicalPid, ownerRow, Signal.SIGALRM, true)).toEqual({
+      code: SiCode.SI_TIMER,
       timerId: tid,
       sivalLo: 0xdead_beef,
       sivalHi: 0x0000_0042,
@@ -577,7 +573,7 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     expect(dataView.getInt32(signoPtr, true)).toBe(Signal.SIGUSR2)
     expect(claimedTimers).toEqual([{ signo: Signal.SIGUSR2, allowBlocked: true }])
     expect(readRawSiginfo(dataView, infoPtr)).toEqual({
-      code: SI_TIMER,
+      code: SiCode.SI_TIMER,
       pid: 7,
       status: 0,
       valLo: 0x1234_5678,

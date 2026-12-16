@@ -90,6 +90,7 @@ import { consentToRelease, releaseTimeout, timeoutOption } from "../vfs/ownershi
 import { VfsOwnerLostError } from "../vfs/transport/lane-layout.js"
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -315,6 +316,11 @@ export class SharedFilesystem {
     const onBusy = ownership?.onBusy ?? options.onBusy
     const releaseHandler = ownership?.onReleaseRequest
     const releaseTimeoutMs = releaseTimeout(ownership)
+    const handoffTimeoutMs = timeoutOption(
+      "handoffTimeoutMs",
+      ownership?.handoffTimeoutMs,
+      DEFAULT_HANDOFF_TIMEOUT_MS,
+    )
     this.shutdownTracker = new ShutdownDeadlineTracker(
       timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
     )
@@ -417,6 +423,7 @@ export class SharedFilesystem {
           ...(ownership?.reloadGraceMs !== undefined
             ? { reloadGraceMs: ownership.reloadGraceMs }
             : {}),
+          handoffTimeoutMs,
           ...(releaseHandler ? { releaseTimeoutMs } : {}),
         },
         worker,
@@ -457,6 +464,8 @@ export class SharedFilesystem {
       }
     }
     client.onFatal = (error) => this.failOwner(error)
+    client.onStartupStage = (event) =>
+      onStartupStage?.(event.stage, "detail" in event ? event.detail : undefined)
     client.setProducerMemoryHandler(
       this.producerMemories.bindHost(
         (contextKey) => client.detachProducerMemory(contextKey),
@@ -479,6 +488,8 @@ export class SharedFilesystem {
     const abandoned = Promise.withResolvers<never>()
     this.abandonStartup = abandoned.reject
     const failed = (err: unknown): never => {
+      // `failed` is the last stage: a kernel report still on its way is dropped.
+      client.onStartupStage = undefined
       const abandonment = this.abandonment
       const mapped = abandonment
         ? abandonedStartupError(abandonment.reason)
@@ -495,6 +506,7 @@ export class SharedFilesystem {
       throw mapped
     }
     this.readyPromise = Promise.race([ready, abandoned.promise]).then(({ rootBackend }) => {
+      client.onStartupStage = undefined
       if (rootBackend) this.descriptor = getVfsDescriptor(rootBackend)
       // An ownership signal that abandoned the startup just after the kernel answered still wins.
       if (this.abandonment) failed(this.abandonment.reason)

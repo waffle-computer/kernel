@@ -5,7 +5,10 @@ import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
-import { DEFAULT_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MS,
+  DEFAULT_RUNTIME_OPFS_HANDLES,
+} from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
@@ -79,6 +82,7 @@ async function withFixtureDisk(
       await OpfsExtentDisk.open({
         port: lease.opfsPort,
         maxHandles: lease.maxHandles,
+        handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
         dirName: fixture.workspace,
         incarnation: 1,
       }),
@@ -154,16 +158,20 @@ async function expectStartupError(
   }
 }
 
-/** Damage stays a retryable I/O error: callers offer deletion only for UNSUPPORTED_FORMAT. */
+/** Damage is CORRUPT_DISK, which a named root may erase; a newer format never is. */
 function expectCorrupt(message: string): (error: unknown) => void {
   return (error) => {
-    check(
-      !(error instanceof VfsError),
-      `Expected an I/O error, got VfsError ${(error as VfsError).code}`,
-    )
-    check(isVfsErrnoError(error) && error.errno === Errno.EIO, `Expected EIO, got ${String(error)}`)
+    check(isCorruptDisk(error), `Expected VfsError CORRUPT_DISK, got ${String(error)}`)
     check(error.message === message, `Wrong corrupt-disk reason: ${error.message}`)
   }
+}
+
+function isCorruptDisk(error: unknown): error is VfsError {
+  return error instanceof VfsError && error.code === "CORRUPT_DISK"
+}
+
+function isPlainEio(error: unknown): error is Error {
+  return !(error instanceof VfsError) && isVfsErrnoError(error) && error.errno === Errno.EIO
 }
 
 function expectUnsupported(message: string): (error: unknown) => void {
@@ -211,6 +219,10 @@ prototype.createSyncAccessHandle = async function () {
 }
 
 const CLOSE_SEND_FAILURE = "Injected OPFS close send failure"
+/** Each harness open waits this long for a stale OPFS handle before it fails. */
+const HARNESS_HANDOFF_MS = 8_000
+/** A stale `meta` handle closes partway through the successor's handoff budget. */
+const STALE_META_HOLD_MS = 3_500
 
 const CLOSE_SEND_FAILURE_PROBE = `if (self.location.hash !== "#opfs-io") {
   const send = MessagePort.prototype.postMessage;
@@ -331,22 +343,15 @@ async function remountAfterFailedClose(
     releaseMeta = await holdOpfsMetaHandle(workspace(0))
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
     const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
-    const handoffTimeout =
-      contention instanceof VfsError &&
-      contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
-      contention.detail?.file === metaPath
-    // WebKit reports contention as InvalidStateError, which never proves contention on its own.
-    const invalidStateEio =
-      isVfsErrnoError(contention) &&
-      contention.errno === Errno.EIO &&
-      contention.message.includes(metaPath) &&
-      contention.message.includes("InvalidStateError")
+    // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
     check(
-      handoffTimeout || invalidStateEio,
-      `Expected the held meta handle to fail the open with its browser error, got ${String(contention)}`,
+      contention instanceof VfsError &&
+        contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
+        contention.detail?.file === metaPath,
+      `Expected the held meta handle to exhaust the handoff budget, got ${String(contention)}`,
     )
 
-    stopTimer = setTimeout(stopMeta, 2_200)
+    stopTimer = setTimeout(stopMeta, STALE_META_HOLD_MS)
     const successor = await open(0)
     check((await successor.readText("/handoff.txt")) === "kept", "Remount lost committed data")
   } finally {
@@ -474,11 +479,16 @@ async function entryNames(dir: FileSystemDirectoryHandle): Promise<string[]> {
 type VolumeDamage = (volume: FileSystemDirectoryHandle) => Promise<unknown>
 
 /**
- * Damage to an OPFS diskfs volume that `openVolume` must report as an I/O error rather than
- * formatting over a damaged directory.
+ * Damage to an OPFS diskfs volume that `openVolume` must refuse, with the verdict it reports,
+ * rather than formatting over a damaged directory.
  */
 function damagedVolumeCases(): readonly WorkspaceCase[] {
-  const table: readonly (readonly [string, VolumeDamage, (name: string) => RegExp])[] = [
+  const table: readonly (readonly [
+    string,
+    VolumeDamage,
+    (name: string) => RegExp,
+    readonly [string, (error: unknown) => error is Error],
+  ])[] = [
     [
       "a diskfs meta entry of the wrong kind",
       async (volume) => {
@@ -486,6 +496,7 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
         await volume.getDirectoryHandle("meta", { create: true })
       },
       () => /type|mismatch|directory|file|meta/i,
+      ["an I/O error", isPlainEio],
     ],
     [
       "diskfs extents without their meta file",
@@ -494,10 +505,11 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
         new RegExp(
           `OPFS diskfs volume "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" has extent files but no "meta" file`,
         ),
+      ["CORRUPT_DISK", isCorruptDisk],
     ],
   ]
-  return table.map(([what, damage, pattern]) => ({
-    label: `reports ${what} as an I/O error`,
+  return table.map(([what, damage, pattern, [verdict, isVerdict]]) => ({
+    label: `reports ${what} as ${verdict}`,
     workspaces: 1,
     async run(open, _physical, workspace) {
       const first = await open(0)
@@ -514,8 +526,8 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
       )
       check(refused !== undefined, `A volume with ${what} mounted`)
       check(
-        !(refused instanceof VfsError) && isVfsErrnoError(refused) && refused.errno === Errno.EIO,
-        `Expected EIO for ${what}, got ${refused instanceof Error ? `${refused.name}: ${refused.message}` : typeof refused}`,
+        isVerdict(refused),
+        `Expected ${verdict} for ${what}, got ${refused instanceof Error ? `${refused.name}: ${refused.message}` : typeof refused}`,
       )
       check(pattern(name).test(refused.message), `Wrong damaged-volume reason: ${refused.message}`)
       const after = await entryNames(volume)
@@ -622,7 +634,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    label: "reports a reserved diskfs major version as an I/O error, never UNSUPPORTED_FORMAT",
+    label: "reports a reserved diskfs major version as CORRUPT_DISK, never UNSUPPORTED_FORMAT",
     workspaces: 1,
     async run(_open, _measure, _workspace, fixture) {
       const disk = fixture(0)
@@ -631,7 +643,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    label: "reports a future diskfs format with a damaged v1 invariant as an I/O error",
+    label: "reports a future diskfs format with a damaged v1 invariant as CORRUPT_DISK",
     workspaces: 1,
     async run(_open, _measure, _workspace, fixture) {
       const disk = fixture(0)
@@ -874,7 +886,12 @@ export function opfsStorageTests(
           workerURLs.push(...urls)
           worker = urls[0]!
         }
-        const filesystem = new SharedFilesystem({ storage: "opfs", name, worker })
+        const filesystem = new SharedFilesystem({
+          storage: "opfs",
+          name,
+          worker,
+          workspaceOwnership: { handoffTimeoutMs: HARNESS_HANDOFF_MS },
+        })
         opened.push(filesystem)
         await filesystem.ready()
         return filesystem

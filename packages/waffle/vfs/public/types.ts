@@ -106,6 +106,13 @@ export interface WorkspaceReleaseOptions {
 interface WorkspaceOwnershipOptions extends WorkspaceReleaseOptions {
   readonly onBusy?: "error" | "wait"
   readonly reloadGraceMs?: number
+  /**
+   * Once the workspace lock is held, how long each OPFS file open waits for a previous owner's
+   * handle on that file to close (default 20,000 ms). Startup reports the wait as the
+   * `storage-handoff` stage and fails with `STORAGE_HANDOFF_TIMEOUT` when it runs out; later, an
+   * open that runs out fails with `EIO`. `signal` and disposal end the wait early.
+   */
+  readonly handoffTimeoutMs?: number
   readonly signal?: AbortSignal
 }
 
@@ -397,6 +404,14 @@ export interface WorkspacesApi {
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal },
   ): Promise<WorkspaceRemovalResult>
+  /**
+   * Erase the named root volume `name` (a `filesystem: { storage: "opfs", name }` root, never a
+   * catalog workspace) when its mount fails `CORRUPT_DISK`, so the next boot formats it fresh.
+   * Takes the workspace lock without waiting (`EBUSY` while anything holds it). A volume that
+   * mounts fails `EINVAL`, as does a catalog id; a newer build's volume fails `UNSUPPORTED_FORMAT`.
+   * A volume that does not exist resolves. Fails `ENOTSUP` without OPFS volumes.
+   */
+  eraseCorrupt(name: string): Promise<void>
   export(
     id: WorkspaceId,
     options?: { readonly signal?: AbortSignal; readonly limits?: Partial<ArchiveLimits> },

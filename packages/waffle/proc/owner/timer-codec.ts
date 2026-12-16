@@ -24,7 +24,7 @@ export const TimerOwnerRequestKind = objectFreeze({
   TIMER_GETTIME: 29,
   TIMER_GETOVERRUN: 30,
   TIMER_DELETE: 31,
-  CLAIM_TIMER_SIGNAL: 32,
+  CLAIM_QUEUED_SIGNAL: 32,
 } as const)
 
 export const ItimerWhich = objectFreeze({
@@ -47,18 +47,28 @@ export const TimerNotify = objectFreeze({
 
 /** Internal `timer_create` notify flag set by libc when `sevp == NULL` (`sival_int = timer_id`). */
 export const TIMER_DEFAULT_SIVAL_FLAG = 0x100
-/** Internal `CLAIM_TIMER_SIGNAL` flag set by `sigtimedwait` to claim blocked or default-action timer signals. */
+/** Internal `CLAIM_QUEUED_SIGNAL` flag set by `sigtimedwait` to claim blocked or default-action queued signals. */
 const CLAIM_TIMER_ALLOW_BLOCKED_FLAG = 0x4000_0000
 export const TIMER_ABSTIME = 1
 export const MAX_HOST_TIMEOUT_MS = 0x7fffffff
 export const DELAYTIMER_MAX = 0x7fffffff
 export const MAX_POSIX_TIMERS = 64
-export const SI_TIMER = -2
+/** Linux `si_code` values for the deliveries Waffle reports. */
+export const SiCode = objectFreeze({ SI_USER: 0, SI_QUEUE: -1, SI_TIMER: -2 } as const)
 
 export const RAW_TIMESPEC_BYTES = 16
 export const RAW_ITIMERVAL_BYTES = 32
 export const RAW_ITIMERSPEC_BYTES = 32
-const CLAIM_TIMER_REPLY_BYTES = 16
+/** `CLAIM_QUEUED_SIGNAL` reply: `ID` is the timer for `SI_TIMER` and the sender for `SI_QUEUE`. */
+const ClaimReply = objectFreeze({
+  CODE: 0,
+  ID: 4,
+  UID: 8,
+  SIVAL_LO: 12,
+  SIVAL_HI: 16,
+  OVERRUN: 20,
+  BYTES: 24,
+} as const)
 
 export interface RawItimerval {
   readonly intervalSec: bigint
@@ -74,12 +84,24 @@ export interface RawItimerspec {
   readonly valueNsec: number
 }
 
-export interface ClaimedTimerSignal {
+interface ClaimedTimerNotification {
+  readonly code: typeof SiCode.SI_TIMER
   readonly timerId: number
   readonly sivalLo: number
   readonly sivalHi: number
   readonly overrun: number
 }
+
+/** A `sigqueue` delivery: the kernel names the sender, the caller chose only the value. */
+export interface ClaimedQueuedValue {
+  readonly code: typeof SiCode.SI_QUEUE
+  readonly pid: number
+  readonly uid: number
+  readonly value: number
+}
+
+/** The siginfo the process owner queued for one pending signal. */
+export type ClaimedQueuedSignal = ClaimedTimerNotification | ClaimedQueuedValue
 
 export type DecodedTimerOwnerRequest =
   | { readonly kind: typeof TimerOwnerRequestKind.ITIMER_GET; readonly which: number }
@@ -106,7 +128,7 @@ export type DecodedTimerOwnerRequest =
   | { readonly kind: typeof TimerOwnerRequestKind.TIMER_GETOVERRUN; readonly timerId: number }
   | { readonly kind: typeof TimerOwnerRequestKind.TIMER_DELETE; readonly timerId: number }
   | {
-      readonly kind: typeof TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL
+      readonly kind: typeof TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL
       readonly signo: number
       readonly allowBlocked: boolean
     }
@@ -191,8 +213,8 @@ export function encodeOwnerTimerDelete(timerId: number): Uint8Array {
   return bytes
 }
 
-export function encodeOwnerClaimTimerSignal(signo: number, allowBlocked = false): Uint8Array {
-  const { bytes, view } = frameView(6, TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL)
+export function encodeOwnerClaimQueuedSignal(signo: number, allowBlocked = false): Uint8Array {
+  const { bytes, view } = frameView(6, TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL)
   const encoded = signo | 0 | (allowBlocked ? CLAIM_TIMER_ALLOW_BLOCKED_FLAG : 0)
   dataViewSetInt32(view, 2, encoded, true)
   return bytes
@@ -200,7 +222,7 @@ export function encodeOwnerClaimTimerSignal(signo: number, allowBlocked = false)
 
 export function isTimerOwnerRequestKind(kind: number): boolean {
   return (
-    kind >= TimerOwnerRequestKind.ITIMER_GET && kind <= TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL
+    kind >= TimerOwnerRequestKind.ITIMER_GET && kind <= TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL
   )
 }
 
@@ -258,7 +280,7 @@ export function decodeTimerOwnerRequestFrame(
     case TimerOwnerRequestKind.TIMER_DELETE:
       if (frameLength !== 6) throw malformed()
       return { kind, timerId: dataViewGetInt32(view, 2, true) }
-    case TimerOwnerRequestKind.CLAIM_TIMER_SIGNAL: {
+    case TimerOwnerRequestKind.CLAIM_QUEUED_SIGNAL: {
       if (frameLength !== 6) throw malformed()
       const raw = dataViewGetInt32(view, 2, true)
       return {
@@ -314,22 +336,40 @@ export function decodeItimerspecReply(bytes: Uint8Array): RawItimerspec {
   }
 }
 
-export function encodeClaimTimerSignalReply(claimed: ClaimedTimerSignal): Uint8Array {
-  const bytes = new Uint8ArrayConstructor(CLAIM_TIMER_REPLY_BYTES)
-  const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, CLAIM_TIMER_REPLY_BYTES)
-  dataViewSetInt32(view, 0, claimed.timerId | 0, true)
-  dataViewSetUint32(view, 4, claimed.sivalLo >>> 0, true)
-  dataViewSetUint32(view, 8, claimed.sivalHi >>> 0, true)
-  dataViewSetInt32(view, 12, claimed.overrun | 0, true)
+export function encodeClaimQueuedSignalReply(claimed: ClaimedQueuedSignal): Uint8Array {
+  const bytes = new Uint8ArrayConstructor(ClaimReply.BYTES)
+  const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, ClaimReply.BYTES)
+  dataViewSetInt32(view, ClaimReply.CODE, claimed.code, true)
+  if (claimed.code === SiCode.SI_QUEUE) {
+    dataViewSetInt32(view, ClaimReply.ID, claimed.pid | 0, true)
+    dataViewSetUint32(view, ClaimReply.UID, claimed.uid >>> 0, true)
+    dataViewSetInt32(view, ClaimReply.SIVAL_LO, claimed.value | 0, true)
+    return bytes
+  }
+  dataViewSetInt32(view, ClaimReply.ID, claimed.timerId | 0, true)
+  dataViewSetUint32(view, ClaimReply.SIVAL_LO, claimed.sivalLo >>> 0, true)
+  dataViewSetUint32(view, ClaimReply.SIVAL_HI, claimed.sivalHi >>> 0, true)
+  dataViewSetInt32(view, ClaimReply.OVERRUN, claimed.overrun | 0, true)
   return bytes
 }
 
-export function decodeClaimTimerSignalReply(bytes: Uint8Array): ClaimedTimerSignal {
-  const view = viewOf(bytes, CLAIM_TIMER_REPLY_BYTES)
+export function decodeClaimQueuedSignalReply(bytes: Uint8Array): ClaimedQueuedSignal {
+  const view = viewOf(bytes, ClaimReply.BYTES)
+  const code = dataViewGetInt32(view, ClaimReply.CODE, true)
+  if (code === SiCode.SI_QUEUE) {
+    return {
+      code,
+      pid: dataViewGetInt32(view, ClaimReply.ID, true),
+      uid: dataViewGetUint32(view, ClaimReply.UID, true),
+      value: dataViewGetInt32(view, ClaimReply.SIVAL_LO, true),
+    }
+  }
+  if (code !== SiCode.SI_TIMER) throw malformed()
   return {
-    timerId: dataViewGetInt32(view, 0, true),
-    sivalLo: dataViewGetUint32(view, 4, true),
-    sivalHi: dataViewGetUint32(view, 8, true),
-    overrun: dataViewGetInt32(view, 12, true),
+    code,
+    timerId: dataViewGetInt32(view, ClaimReply.ID, true),
+    sivalLo: dataViewGetUint32(view, ClaimReply.SIVAL_LO, true),
+    sivalHi: dataViewGetUint32(view, ClaimReply.SIVAL_HI, true),
+    overrun: dataViewGetInt32(view, ClaimReply.OVERRUN, true),
   }
 }

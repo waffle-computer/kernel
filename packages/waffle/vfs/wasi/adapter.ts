@@ -1,6 +1,7 @@
 import { SlotKind } from "../../core/slot-kind.js"
 import {
   accessAtViaClient,
+  accessInodeViaClient,
   fdAddSealsViaClient,
   fdGetSealsViaClient,
   memfdCreateViaClient,
@@ -50,7 +51,7 @@ import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EROFS, ESTALE } from "../../core/control/errno.js"
+import { EACCES, EBADF, ENOENT, EROFS, ESTALE } from "../../core/control/errno.js"
 import { STATUS_FLAG_APPEND, STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
 import { decodePathStat, encodeTwoPaths } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
@@ -63,6 +64,7 @@ import {
   OpenFlagBit,
   ProbeFlagBit,
   RenameFlagBit,
+  ReplyFlagBit,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -905,6 +907,11 @@ export class VfsWasiFileSystem implements FileSystem {
     return accessAtViaClient(this.client, dirFd, path, amode, follow, rooted, this.pathWaitControl)
   }
 
+  accessInode(handle: FileHandle, amode: number): number {
+    const fd = this.requireOpenFd(handle)
+    return fd === null ? EBADF : accessInodeViaClient(this.client, fd, amode)
+  }
+
   setMode(handle: FileHandle, mode: number): number {
     if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) return 28
     const rec = this.handles.get(handle)
@@ -1363,6 +1370,8 @@ export class VfsWasiFileSystem implements FileSystem {
       if (lstat.kind === CachedStatKind.ENOENT || lstat.stat.kind !== NodeKinds.SYMLINK)
         return current
       const target = this.readlinkAt(dirFd, current, rooted)
+      // A magic link's text names an open file, not a path: the chase cannot land anywhere.
+      if (target === undefined) return ENOENT
       if (typeof target === "number") return target
       if (target.startsWith("/") && !rooted) return 63
       const { parent } = splitParentAndLeaf(current)
@@ -1372,7 +1381,8 @@ export class VfsWasiFileSystem implements FileSystem {
     return 32
   }
 
-  private readlinkAt(dirFd: number, path: string, rooted: boolean): string | number {
+  /** A link's target, undefined for a descriptor magic link, or a positive WASI errno. */
+  private readlinkAt(dirFd: number, path: string, rooted: boolean): string | number | undefined {
     const reply = this.client.invokeSync(
       VfsOpcode.READLINK_AT,
       rooted ? StatFlagBit.ROOTED : 0,
@@ -1382,6 +1392,7 @@ export class VfsWasiFileSystem implements FileSystem {
       encodePathBytes(path),
     )
     if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
+    if ((reply.replyFlags & ReplyFlagBit.MAGIC_LINK) !== 0) return undefined
     return decodePathBytes(reply.payload)
   }
 

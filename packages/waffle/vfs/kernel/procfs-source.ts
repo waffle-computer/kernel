@@ -8,28 +8,21 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { ProcfsHooks, ProcfsLookup } from "../procfs.js"
 import type { ProcfsProcessSnapshot } from "../procfs-files.js"
 import type { ContextKey, CallerContext } from "../types.js"
-import { OfdResourceKind, type CanonicalOfd } from "./ofd.js"
+import { descriptorLinkText, pathLinkText, type LinkTextSources } from "./proc-link-text.js"
 import type { FsContext, FsContextTable } from "./process-table.js"
 import { COMM_BYTES } from "./image-record.js"
 import { NO_TASK } from "./task-binding.js"
 
 type ProcRows = typeof import("../../proc/directory/procfs-rows.js")
 
-const utf8Encoder = new TextEncoder()
 const EMPTY_BYTES = new Uint8Array(0)
-const MEMFD_PROC_PREFIX = utf8Encoder.encode("/memfd:")
-const MEMFD_PROC_SUFFIX = utf8Encoder.encode(" (deleted)")
 /** Continuous thread churn cannot pin the filesystem Worker in a synchronous read. */
 const MAX_CAPTURE_ATTEMPTS = 8
 
-function formatMemfdProcTarget(name: Uint8Array): Uint8Array {
-  const out = new Uint8Array(
-    MEMFD_PROC_PREFIX.byteLength + name.byteLength + MEMFD_PROC_SUFFIX.byteLength,
-  )
-  out.set(MEMFD_PROC_PREFIX, 0)
-  out.set(name, MEMFD_PROC_PREFIX.byteLength)
-  out.set(MEMFD_PROC_SUFFIX, MEMFD_PROC_PREFIX.byteLength + name.byteLength)
-  return out
+/** A working directory that was removed names no path, which link text shows as deleted. */
+function unlinkedDirectory(error: unknown): undefined {
+  if (error instanceof VfsErrnoError && error.errno === Errno.ENOENT) return undefined
+  throw error
 }
 
 /** What `status` names a process by: kept past its context's exit for as long as it is a zombie. */
@@ -346,24 +339,28 @@ export class ProcfsSource implements ProcfsHooks {
       started: identity?.started ?? 0,
       cmdline: image?.cmdline ?? EMPTY_BYTES,
       ...(image?.exePath ? { exePath: image.exePath } : {}),
-      // A borrowed view names its parent's program, never its parent's descriptors.
-      fds:
-        context && !zombie && !task.borrowed
-          ? context.fds.listEntries().map((entry) => ({
-              fd: entry.fd,
-              access: entry.ofd.access,
-              label: this.formatFdLabel(entry.ofd),
-            }))
-          : [],
+      // A borrowed view names its parent's program, never its parent's descriptors or directory.
+      ...(context && !zombie && !task.borrowed ? this.ownFiles(context) : { fds: [] }),
     }
   }
 
-  private formatFdLabel(ofd: CanonicalOfd): Uint8Array {
-    if (ofd.resource.kind === OfdResourceKind.VFS) {
-      const memfdName = this.contexts.getMemfdName(ofd.resource.file)
-      if (memfdName !== undefined) return formatMemfdProcTarget(memfdName)
+  /** The working directory and descriptors a process's own view names, read as a reader asks. */
+  private ownFiles(context: FsContext): Pick<ProcfsProcessSnapshot, "cwd" | "fds"> {
+    const { contextKey, caller } = context
+    const names = this.contexts.fileNames
+    const sources: LinkTextSources = {
+      openFilePath: (file) => names.openFilePath(file, caller),
+      memfdName: (file) => names.getMemfdName(file),
+      ttyTable: this.ttyTables?.get(contextKey),
     }
-    return utf8Encoder.encode(ofd.label)
+    return {
+      cwd: () => pathLinkText(this.contexts.getcwd(contextKey).catch(unlinkedDirectory)),
+      fds: context.fds.listEntries().map((entry) => ({
+        fd: entry.fd,
+        access: entry.ofd.access,
+        link: () => descriptorLinkText(entry.ofd.resource, sources),
+      })),
+    }
   }
 
   private typedView(row: ProcTaskGroup): RowView | undefined {

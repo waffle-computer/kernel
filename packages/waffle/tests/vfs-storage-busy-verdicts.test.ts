@@ -1,44 +1,27 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { createRuntime, type Runtime } from "../index.js"
+import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { opfsIoError } from "../vfs/diskfs/opfs-io-errors.js"
+import { storageErrorDetail } from "../vfs/diskfs/storage-availability.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
-import { OpfsIoWorkerEngine, type OpfsHandoffWindows } from "../vfs/diskfs/opfs-io-worker.js"
+import { attachOpfsIoWorkerPort, OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { VfsError } from "../vfs/runtime-error.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { normalizeError } from "../vfs/worker/shared-fs-helpers.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
-import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-const FAST_HANDOFF: OpfsHandoffWindows = { metaMs: 60, extentMs: 60 }
+/** A handoff budget short enough that permanent contention fails the test quickly. */
+const FAST_HANDOFF_MS = 60
 
-const cleanup: (() => unknown)[] = []
-afterEach(async () => {
-  for (const stop of cleanup.splice(0).toReversed())
-    await Promise.resolve()
-      .then(stop)
-      .catch(() => {})
-})
-
-function withBrowserStorage() {
-  const storage = installFakeBrowserStorage()
-  cleanup.push(() => storage.restore())
-  return storage
-}
-
-// Settle through `.then`: Bun's `expect(promise).rejects` does not pump Worker replies.
-function rejection(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(
-    () => new Error("expected a rejection"),
-    (error: unknown) => error,
-  )
-}
+const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 
 function holdLock(locks: ReturnType<typeof withBrowserStorage>["locks"], name: string): void {
   const held = Promise.withResolvers<void>()
@@ -55,10 +38,10 @@ function opfsRuntime(
   const runtime = createRuntime({
     ...(filesystem ? { filesystem } : {}),
     ...(mounts ? { mounts } : {}),
-    workspaceOwnership,
+    workspaceOwnership: { handoffTimeoutMs: FAST_HANDOFF_MS, ...workspaceOwnership },
     workers: {
       fs: () => new Kernel() as unknown as Worker,
-      opfsIo: () => new TestOpfsWorker(FAST_HANDOFF).asWorker(),
+      opfsIo: () => new TestOpfsWorker().asWorker(),
     },
   })
   cleanup.push(() => runtime.dispose())
@@ -93,7 +76,7 @@ test("a final meta InvalidStateError is EIO with the browser text, never a busy 
   expect(String(err)).toContain("waffle-disks/invalid-state-ws/meta")
 })
 
-test("meta contention that outlasts the handoff window with the lock free is STORAGE_HANDOFF_TIMEOUT", async () => {
+test("meta contention that outlasts the handoff budget with the lock free is STORAGE_HANDOFF_TIMEOUT", async () => {
   const storage = withBrowserStorage()
   failSyncHandle(
     storage,
@@ -137,73 +120,77 @@ test("a kernel-internal EBUSY stays a plain errno at startup", () => {
   expect(normalizeError(handover, "waffle-vfs-opfs")).toBe(handover)
 })
 
-test("extent contention after the handoff window fails PROVISION and WRITE_RUNS with EIO and detail", async () => {
+test("a verdict's detail takes its name and message only from a real browser error", () => {
+  const file = "waffle-disks/detail-ws/meta"
+  const contention = new DOMException("held by a stale handle", "NoModificationAllowedError")
+  expect(storageErrorDetail(contention, file)).toEqual({
+    name: "NoModificationAllowedError",
+    message: "held by a stale handle",
+    file,
+  })
+  const lookalike = { name: "NoModificationAllowedError", message: "not a DOMException" }
+  expect(storageErrorDetail(lookalike, file)).toEqual({
+    name: "Error",
+    message: "[object Object]",
+    file,
+  })
+})
+
+test("after startup, extent contention past the budget fails PROVISION and WRITE_RUNS with EIO and detail", async () => {
   const storage = withBrowserStorage()
-  const io = new OpfsIoWorkerEngine(undefined, { metaMs: 60, extentMs: 0 })
-  const send = async (req: Parameters<OpfsIoWorkerEngine["handle"]>[0]) =>
-    (await io.handle(req)).response
-  expect(
-    await send({
-      id: 1,
-      incarnation: 1,
-      kind: OpfsIoKind.OPEN,
-      dirName: "late-ws",
-      create: true,
-      readOnly: false,
-      maxHandles: MIN_RUNTIME_OPFS_HANDLES,
-    }),
-  ).toMatchObject({ ok: true })
+  const channel = new MessageChannel()
+  cleanup.push(() => channel.port1.close())
+  attachOpfsIoWorkerPort(channel.port2)
+  const disk = await OpfsExtentDisk.open({
+    port: channel.port1,
+    dirName: "late-ws",
+    incarnation: 1,
+    maxHandles: MIN_RUNTIME_OPFS_HANDLES,
+    handoffMs: FAST_HANDOFF_MS,
+  })
   // One extent slot: provisioning e2 evicts e1, so the write below reopens it.
-  for (const [id, extent] of [
-    [2, 1],
-    [3, 2],
-  ] as const)
-    expect(await send({ id, incarnation: 1, kind: OpfsIoKind.PROVISION, extent })).toMatchObject({
-      ok: true,
-    })
+  await disk.provisionExtent(1)
+  await disk.provisionExtent(2)
   storage.hooks.onOpenSyncAccessHandle = (path) => {
     if (path.startsWith("waffle-disks/late-ws/e"))
       throw new DOMException("in use elsewhere", "NoModificationAllowedError")
   }
-  const write = await send({
-    id: 4,
-    incarnation: 1,
-    kind: OpfsIoKind.WRITE_RUNS,
-    runs: [{ extent: 1, startBlock: 1, bytes: new ArrayBuffer(BLOCK_SIZE) }],
-  })
-  expect(write).toMatchObject({
-    ok: false,
-    code: "EIO",
-    detail: {
-      name: "NoModificationAllowedError",
-      message: "in use elsewhere",
-      file: "waffle-disks/late-ws/e1",
-    },
-  })
-  const provision = await send({ id: 5, incarnation: 1, kind: OpfsIoKind.PROVISION, extent: 3 })
-  expect(provision).toMatchObject({
-    ok: false,
-    code: "EIO",
+  const starting = await rejection(disk.provisionExtent(3))
+  expect(starting).toBeInstanceOf(VfsError)
+  expect(starting).toMatchObject({
+    code: "STORAGE_HANDOFF_TIMEOUT",
     detail: { file: "waffle-disks/late-ws/e3" },
   })
+  disk.endStartup()
+  const write = await rejection(
+    disk.writeBatch([{ address: { extent: 1, block: 1 }, bytes: new Uint8Array(BLOCK_SIZE) }]),
+  )
+  expect(write).toBeInstanceOf(VfsErrnoError)
+  expect(write).toMatchObject({ errno: Errno.EIO })
+  expect(String(write)).toContain("waffle-disks/late-ws/e1")
+  expect(String(write)).toContain("NoModificationAllowedError: in use elsewhere")
+  const provision = await rejection(disk.provisionExtent(3))
+  expect(provision).toMatchObject({ errno: Errno.EIO })
+  expect(String(provision)).toContain("waffle-disks/late-ws/e3")
   storage.hooks.onOpenSyncAccessHandle = undefined
-  expect(await send({ id: 6, incarnation: 1, kind: OpfsIoKind.CLOSE })).toMatchObject({ ok: true })
+  await disk.close()
 })
 
-test("catalog slot contention past its window is EIO with detail, never a workspace verdict", async () => {
+test("catalog slot contention past its budget is EIO with detail, never a workspace verdict", async () => {
   const storage = withBrowserStorage()
   failSyncHandle(
     storage,
     "waffle-workspace-catalog/slot-0.bin",
     () => new DOMException("catalog slot held", "NoModificationAllowedError"),
   )
-  const io = new OpfsIoWorkerEngine(undefined, FAST_HANDOFF)
+  const io = new OpfsIoWorkerEngine()
   const { response } = await io.handle({
     id: 1,
     incarnation: 0,
     kind: OpfsIoKind.CATALOG_WRITE,
     slot: 0,
     bytes: new ArrayBuffer(8),
+    handoffMs: FAST_HANDOFF_MS,
   })
   expect(response).toMatchObject({
     ok: false,

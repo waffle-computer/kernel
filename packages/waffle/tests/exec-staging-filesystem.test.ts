@@ -395,7 +395,7 @@ async function fixture(
         ? ({ access: "write", create: true, append: true, mode: 0o644 } as const)
         : ({ access: "read" } as const)
     const file = await engine.openPath(encodeBytePath(path), flags, ROOT_CALLER)
-    const ofd = new CanonicalOfd({ kind: "vfs", file }, { label: path })
+    const ofd = new CanonicalOfd({ kind: "vfs", file })
     return processTable.requireProcess(pid).fds.install(ofd)
   }
 

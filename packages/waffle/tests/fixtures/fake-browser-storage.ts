@@ -214,6 +214,8 @@ export function installFakeBrowserStorage(): FakeBrowserStorage {
       openedSyncHandles.push(path)
       hooks.onOpenSyncAccessHandle?.(path)
     },
+    onSyncHandleOpened: (path) => hooks.onSyncHandleOpened?.(path),
+    contentionError: (name) => hooks.contentionError?.(name),
     onRemoveEntry: (path) => hooks.onRemoveEntry?.(path),
   })
   const locks = new FakeLocks()

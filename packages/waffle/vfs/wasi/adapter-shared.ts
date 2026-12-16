@@ -233,6 +233,19 @@ export function accessAtViaClient(
   return { errno: 0, isDirectory: result.isDirectory }
 }
 
+/** `access` of the inode open descriptor `fd` names: `ACCESS_AT` with `EMPTY_PATH`. */
+export function accessInodeViaClient(client: VfsGuestClient, fd: number, amode: number): number {
+  const reply = client.invokeSync(
+    VfsOpcode.ACCESS_AT,
+    StatFlagBit.EMPTY_PATH,
+    BigInt(fd),
+    BigInt(amode),
+    0n,
+    new Uint8Array(0),
+  )
+  return posixToWasiErrno(reply.errno)
+}
+
 export function openRelativeViaClient(
   client: VfsGuestClient,
   dirFd: number,

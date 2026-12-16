@@ -34,10 +34,13 @@ export interface ProcfsProcessSnapshot {
   readonly terminal: { readonly slot: number; readonly foreground: number } | undefined
   /** Absent until the image resolves, or for a program with no file: then there is no `exe`. */
   readonly exePath?: Uint8Array
+  /** `/proc/<pid>/cwd`'s text, read as a reader asks; absent when the view is not its own. */
+  readonly cwd?: () => Promise<Uint8Array>
   readonly fds: readonly {
     readonly fd: number
     readonly access: OpenOptions["access"]
-    readonly label: Uint8Array
+    /** `/proc/<pid>/fd/N`'s text, read as a reader asks: a path walk does not fit a capture. */
+    readonly link: () => Promise<Uint8Array>
   }[]
 }
 

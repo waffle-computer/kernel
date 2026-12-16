@@ -911,7 +911,6 @@ export class FsContextTable {
       ofd = new CanonicalOfd(
         { kind: "vfs", file },
         {
-          label: action.path,
           nonBlock: action.nonBlock,
           pinRegistry: this.pinRegistry,
           onLastFdClosed: this.onLastFdClosed,
@@ -1016,7 +1015,6 @@ export class FsContextTable {
       const ofd = new CanonicalOfd(
         { kind: "vfs", file },
         {
-          label: spec.path,
           pinRegistry: this.pinRegistry,
           onLastFdClosed: this.onLastFdClosed,
           onLastRef: this.onLastRef,
@@ -1749,9 +1747,9 @@ export class FsContextTable {
     await joinReleases(exits.concat(Array.from(this.exiting.values())))
   }
 
-  /** Return the raw `memfd_create` name bytes if `file` names an anonymous memfd inode. */
-  getMemfdName(file: VfsOpenFile): Uint8Array | undefined {
-    return this.engine.getMemfdName(file)
+  /** The engine's names for open files, which `/proc` link text reads. */
+  get fileNames(): Pick<VfsEngine, "getMemfdName" | "openFilePath"> {
+    return this.engine
   }
 
   /** Publish a fully built record: shared by create, fork and spawn. */

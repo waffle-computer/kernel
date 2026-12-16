@@ -35,7 +35,7 @@ import { directoryState, reserveDirectorySpawn } from "../proc/directory.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { PipeController } from "../proc/pipes.js"
 import { createOwnerTimerStore, type OwnerTimerStore } from "../proc/owner/timers.js"
-import { SI_TIMER, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
+import { SiCode, TimerClock, TimerNotify } from "../proc/owner/timer-codec.js"
 import { serveChildConfirmed } from "../proc/owner/sigchld.js"
 import { serveGuestSignalDisposition, serveGuestSignalMask } from "../proc/owner/stop.js"
 import { serveClaimSignalfd, SignalfdMaskStore } from "../proc/owner/signals.js"
@@ -84,6 +84,7 @@ import {
   type TimerfdClockHooks,
 } from "../vfs/kernel/timerfd.js"
 import { ExecReservation } from "../vfs/kernel/exec-successor.js"
+import { descriptorLinkText } from "../vfs/kernel/proc-link-text.js"
 import {
   allocateVfsIdentity,
   createIdentityAllocator,
@@ -640,7 +641,7 @@ describe("Slice S2: signalfd commit order, ProcessOwner claim, and signal dispos
       const signo = dv.getUint32(base + SignalfdSiginfoLayout.SIGNO, true)
       const code = dv.getInt32(base + SignalfdSiginfoLayout.CODE, true)
       seenSignos.push(signo)
-      if (signo === Signal.SIGALRM && code === SI_TIMER) {
+      if (signo === Signal.SIGALRM && code === SiCode.SI_TIMER) {
         sawTimerRecord = true
         expect(dv.getUint32(base + SignalfdSiginfoLayout.TID, true)).toBe(liveTimerId)
         expect(dv.getInt32(base + SignalfdSiginfoLayout.INT, true)).toBe(0x1234)
@@ -1043,11 +1044,19 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
       sfdReply.payload.byteOffset,
     ).getBigUint64(0, true)
 
-    // Verify /proc/<pid>/fd/N labels in the authoritative kernel table.
+    // Verify /proc/<pid>/fd/N link text from the authoritative kernel table.
     const proc = rig.processTable.requireProcess(lane.identity.contextKey)
-    expect(proc.fds.require(efdFd).ofd.label).toBe(EventFdProcLabel.EVENTFD)
-    expect(proc.fds.require(tfdFd).ofd.label).toBe(EventFdProcLabel.TIMERFD)
-    expect(proc.fds.require(sfdFd).ofd.label).toBe(EventFdProcLabel.SIGNALFD)
+    const linkText = async (fd: number) =>
+      new TextDecoder().decode(
+        await descriptorLinkText(proc.fds.require(fd).ofd.resource, {
+          openFilePath: async () => undefined,
+          memfdName: () => undefined,
+          ttyTable: undefined,
+        }),
+      )
+    expect(await linkText(efdFd)).toBe(EventFdProcLabel.EVENTFD)
+    expect(await linkText(tfdFd)).toBe(EventFdProcLabel.TIMERFD)
+    expect(await linkText(sfdFd)).toBe(EventFdProcLabel.SIGNALFD)
 
     const invokeGranted = async (
       fd: number,
@@ -1297,7 +1306,6 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
     const ofd = new CanonicalOfd(
       { kind: OfdResourceKind.TIMERFD, state: tfdState },
       {
-        label: EventFdProcLabel.TIMERFD,
         nonBlock: false,
         onFinalRelease: () => {
           finalizedCount++
@@ -1357,7 +1365,7 @@ describe("Slice S2: WASI grant attenuation, FDFLAG_NONBLOCK, /proc labels & pinn
     // 3. Replace fdB via installAt with another eventfd -> drops fdB's ref only.
     const replacementOfd = new CanonicalOfd(
       { kind: OfdResourceKind.EVENTFD, state: createEventfdState(0, 0) },
-      { label: EventFdProcLabel.EVENTFD, nonBlock: false },
+      { nonBlock: false },
     )
     await proc.fds.installAt(
       fdB,
