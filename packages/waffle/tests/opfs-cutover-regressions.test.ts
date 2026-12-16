@@ -13,7 +13,7 @@ import {
 import { OpfsMessage } from "../vfs/diskfs/opfs-messages.js"
 import { decodeCatalogSlot, readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
 import { diskVolumeId, workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
-import { Errno, VfsErrnoError } from "../vfs/errno.js"
+import { Errno } from "../vfs/errno.js"
 import {
   createBrowserCatalogStorage,
   createOpfsWorkspacesApi,
