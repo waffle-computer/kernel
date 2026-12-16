@@ -212,9 +212,7 @@ export function scaleWasmModule(source: Uint8Array, targetBytes: number): Uint8A
       placed = true
     }
     if (section.id === WasmSection.Function)
-      out.push(
-        encode(section.id, vector(total, types.concat(order.map((index) => types[index]!)))),
-      )
+      out.push(encode(section.id, vector(total, types.concat(order.map((index) => types[index]!)))))
     else if (section.id === WasmSection.Code)
       out.push(
         encode(section.id, vector(total, bodies.concat(order.map((index) => bodies[index]!)))),
@@ -273,7 +271,10 @@ export function wasmCommand(library: Uint8Array): Uint8Array<ArrayBuffer> {
     throw new RangeError("Expected the memory to be the library's only import")
   const typeIndex = new Cursor(types.payload).leb()
   const startIndex = new Cursor(functions.payload).leb()
-  const memory = [1, 1].concat(uleb(COMMAND_MEMORY_PAGES.initial), uleb(COMMAND_MEMORY_PAGES.maximum))
+  const memory = [1, 1].concat(
+    uleb(COMMAND_MEMORY_PAGES.initial),
+    uleb(COMMAND_MEMORY_PAGES.maximum),
+  )
   const out: Uint8Array[] = [library.subarray(0, PREAMBLE_BYTES)]
   let placed = false
   for (const section of parsed) {

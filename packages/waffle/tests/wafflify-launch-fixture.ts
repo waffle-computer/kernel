@@ -145,8 +145,7 @@ export async function launchArm(
       )
     check(
       !memory.holders.some(
-        (holder) =>
-          holder.label === "guest-memory" && holder.declaredBytes === coldToolBytes,
+        (holder) => holder.label === "guest-memory" && holder.declaredBytes === coldToolBytes,
       ),
       "tool reservation survived processing",
     )
