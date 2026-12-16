@@ -2,6 +2,8 @@
 // `set_user_sigmask` and `restore_saved_sigmask_unless` do: the mask is installed before the wait,
 // handlers that the wait lets in run under it, and a normal return restores the caller's mask.
 import { ENOSYS } from "../../core/control/errno.js"
+import { isInstance } from "../intrinsics.ts"
+import { ProcessError } from "../types.js"
 import type { SignalHandlerBackend } from "./signal-handlers.js"
 
 /** What an interruptible import returns when a Phase 1 fork landing became pending. */
@@ -10,6 +12,16 @@ export const FORK_LANDING_PENDING = 1
 export type TemporaryMaskEntry =
   | { readonly error: number }
   | { readonly error?: undefined; readonly previous: bigint | undefined }
+
+function swapMask(backend: SignalHandlerBackend, mask: bigint) {
+  try {
+    return backend.swapTemporaryMask?.(mask)
+  } catch (error) {
+    // An own-memory member refuses to unblock a catchable signal.
+    if (isInstance(error, ProcessError)) return { result: -error.errno }
+    throw error
+  }
+}
 
 /**
  * Install `mask` for the wait (the process mask on the main image, the thread's own on a
@@ -20,7 +32,7 @@ export function enterTemporaryMask(
   mask: bigint | undefined,
 ): TemporaryMaskEntry {
   if (mask === undefined) return { previous: undefined }
-  const swap = backend.swapTemporaryMask?.(mask)
+  const swap = swapMask(backend, mask)
   if (!swap) return { error: -ENOSYS }
   if (swap.result !== 0) return { error: swap.result }
   return { previous: swap.previous }

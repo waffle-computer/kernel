@@ -58,7 +58,6 @@ const Mem = {
 const readEnd = `(i32.load (i32.const ${Mem.PIPE}))`
 const writeEnd = `(i32.load (i32.const ${Mem.PIPE + 4}))`
 
-
 /** Numbers each check in order; a failing check exits with its number. */
 class Checks {
   readonly labels: string[] = []
@@ -318,4 +317,3 @@ export async function buildMaskedPollGuests(): Promise<MaskedPollBinary[]> {
     }),
   )
 }
-

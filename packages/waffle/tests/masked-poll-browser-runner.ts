@@ -46,7 +46,8 @@ await runIsolatedPages({
     const failed = outcomes.filter(
       ({ exit }) => JSON.stringify(exit) !== JSON.stringify({ kind: "exited", code: 0, status: 0 }),
     )
-    if (failed.length) throw new Error(`${engine}: masked poll guests failed: ${JSON.stringify(failed)}`)
+    if (failed.length)
+      throw new Error(`${engine}: masked poll guests failed: ${JSON.stringify(failed)}`)
     return { engine, guests: outcomes.length }
   },
 })

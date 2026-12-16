@@ -5,7 +5,6 @@ import { Signal } from "../../proc/types.js"
 // Runs the `runtime_proc.ppoll` guests (masked-poll-guests.ts) on a runtime, in Bun or a browser
 // page, and plays the host's part: a signal, then input, once a guest prints that it waits.
 
-
 /** What a guest prints right before the wait the host acts on. */
 export const WAITING_LINE = "W\n"
 
@@ -23,7 +22,7 @@ export const MaskedPollGuest = {
 } as const
 export type MaskedPollGuest = (typeof MaskedPollGuest)[keyof typeof MaskedPollGuest]
 
-export const maskedPollPath = (guest: MaskedPollGuest) => `/bin/masked-poll-${guest}`
+const maskedPollPath = (guest: MaskedPollGuest) => `/bin/masked-poll-${guest}`
 
 export interface MaskedPollBinary {
   readonly guest: MaskedPollGuest
@@ -48,7 +47,11 @@ export async function installMaskedPollGuests(
 }
 
 /** How the host takes part in a guest's run. */
-const HostAction = { NONE: "none", SIGNAL: "signal", SIGNAL_THEN_INPUT: "signal-then-input" } as const
+const HostAction = {
+  NONE: "none",
+  SIGNAL: "signal",
+  SIGNAL_THEN_INPUT: "signal-then-input",
+} as const
 type HostAction = (typeof HostAction)[keyof typeof HostAction]
 
 const hostActions: Readonly<Record<MaskedPollGuest, HostAction>> = {
