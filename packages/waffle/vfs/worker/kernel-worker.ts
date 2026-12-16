@@ -93,11 +93,11 @@ import {
   reportPageReplyFailure,
   type HandledRequest,
 } from "./page-replies.js"
+import { RuntimeStartupStage } from "../shared/startup-stage.js"
 import {
   KernelRequestType,
   OpfsLeaseEvent,
   ProducerMemoryEventType,
-  RuntimeStartupStage,
   STARTUP_STAGE_EVENT,
   SignalfdEventType,
   SocketEpollEventType,
