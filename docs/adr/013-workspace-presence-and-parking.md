@@ -88,12 +88,20 @@ messages, `probe` and `here`, and each message carries the protocol revision.
   waiting and leads once the storage frees.
 - WebKit drops a suspended page's own Web Locks but keeps its Workers' locks. A leader whose
   liveness lock is dropped while its runtime still holds storage takes the lock back and
-  announces again, so pages that started meanwhile yield. Its lease does not end.
+  announces again, so pages that started meanwhile yield. Its lease does not end. A desktop
+  browser freezes a hidden page with its locks intact, and the page may miss probes while frozen,
+  so a leader says `here` again whenever it is shown.
+- The leader holds the liveness lock and says `here` only while its runtime holds storage. A
+  liveness request the browser refuses with `AbortError` is retried after a delay that doubles
+  from 50 ms, six times in a row at most; then presence ends with `EIO`.
 - Presence hears storage changes from the page lifecycle controller after the filesystem has made
   them. A parked leader releases its liveness lock after its storage, so a visible follower can
   take over, and a leader that resumes in place takes the lock back. A runtime that loses its
   workspaces as `superseded` or `storage-lost` is disposed and the page joins again: it follows
   whoever replaced it, or boots from disk. A `fault`, a failed start and `leave()` end presence.
+  A start the lifecycle controller abandons because the page hid joins again instead, and a start
+  is not run while the page is hidden. `leave()` settles once every runtime this page started is
+  disposed and every lock request it made is released or withdrawn.
 - A page that hears `here` from another revision follows with `wait: "other-version"` and does not
   start while that leader lives. Revisions are not negotiated.
 

@@ -1,5 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { SharedFilesystemStatus } from "../browser/shared-fs-state.js"
 import { PageLifecycle, PageSignal, StorageParkPolicy } from "../vfs/ownership/page-lifecycle.js"
 import { PresenceRole, PagePresence, type PresenceStartup } from "../vfs/ownership/presence.js"
 import { PRESENCE_REVISION } from "../vfs/ownership/presence-protocol.js"
@@ -90,7 +91,10 @@ test("a parked leader's follower boots from its commit, and the superseded leade
   const hub = new ChannelHub()
   const a = new StoragePage(storage, hub, "a", StorageParkPolicy.Hidden)
   await until(() => a.presence.state.role === PresenceRole.Leader, "a leads")
-  await until(() => a.filesystem?.state.status === "ready", "a's filesystem is ready")
+  await until(
+    () => a.filesystem?.state.status === SharedFilesystemStatus.Ready,
+    "a's filesystem is ready",
+  )
   await a.filesystem!.writeFile("/a.txt", "written by a")
   const b = new StoragePage(storage, hub, "b", StorageParkPolicy.Never)
   await until(() => b.presence.state.role === PresenceRole.Follower, "b follows a")
@@ -98,9 +102,12 @@ test("a parked leader's follower boots from its commit, and the superseded leade
 
   a.page.emit(PageSignal.Hidden)
   await until(() => a.presence.state.role === PresenceRole.Parked, "a parks")
-  expect(a.filesystem!.state).toMatchObject({ status: "ready", parked: true })
+  expect(a.filesystem!.state).toMatchObject({ status: SharedFilesystemStatus.Ready, parked: true })
   await until(() => b.presence.state.role === PresenceRole.Leader, "b leads")
-  await until(() => b.filesystem?.state.status === "ready", "b's filesystem is ready")
+  await until(
+    () => b.filesystem?.state.status === SharedFilesystemStatus.Ready,
+    "b's filesystem is ready",
+  )
   expect(await text(b.filesystem!, "/a.txt")).toBe("written by a")
   await b.filesystem!.writeFile("/b.txt", "written by b")
 
@@ -110,7 +117,7 @@ test("a parked leader's follower boots from its commit, and the superseded leade
     "a follows b",
   )
   expect(a.losses.map((loss) => loss.reason)).toEqual([OwnerLossReason.Superseded])
-  expect(a.filesystem!.state.status).toBe("disposed")
+  expect(a.filesystem!.state.status).toBe(SharedFilesystemStatus.Disposed)
   expect(a.started).toHaveLength(1)
   expect(b.presence.state.role).toBe(PresenceRole.Leader)
   expect(await text(b.filesystem!, "/b.txt")).toBe("written by b")
@@ -121,7 +128,10 @@ test("a parked leader that nobody replaced reattaches in place and leads again",
   const hub = new ChannelHub()
   const a = new StoragePage(storage, hub, "a", StorageParkPolicy.Hidden)
   await until(() => a.presence.state.role === PresenceRole.Leader, "a leads")
-  await until(() => a.filesystem?.state.status === "ready", "a's filesystem is ready")
+  await until(
+    () => a.filesystem?.state.status === SharedFilesystemStatus.Ready,
+    "a's filesystem is ready",
+  )
   a.page.emit(PageSignal.Hidden)
   await until(() => a.presence.state.role === PresenceRole.Parked, "a parks")
   const late = a.filesystem!.writeFile("/late.txt", "late")
@@ -129,6 +139,6 @@ test("a parked leader that nobody replaced reattaches in place and leads again",
   await until(() => a.presence.state.role === PresenceRole.Leader, "a leads again")
   await late
   expect(a.started).toHaveLength(1)
-  expect(a.filesystem!.state).toMatchObject({ status: "ready", parked: false })
+  expect(a.filesystem!.state).toMatchObject({ status: SharedFilesystemStatus.Ready, parked: false })
   expect(await text(a.filesystem!, "/late.txt")).toBe("late")
 })

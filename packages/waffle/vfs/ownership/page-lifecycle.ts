@@ -45,6 +45,8 @@ export const StorageChange = Object.freeze({
   Resumed: "resumed",
   /** A filesystem lost its storage or shut down: it holds none from now on. */
   Ended: "ended",
+  /** A filesystem still opening gives up its start because the page hid; told before it does. */
+  Abandoned: "abandoned",
 } as const)
 export type StorageChange = (typeof StorageChange)[keyof typeof StorageChange]
 
@@ -138,7 +140,9 @@ export class PageLifecycle {
 
   private leave(participant: StorageParkParticipant, state: ParticipantState, stashed: boolean) {
     if (participant.starting()) {
-      if (state.parksWhenHidden) participant.abandonStart(new Error(HIDDEN_START))
+      if (!state.parksWhenHidden) return
+      this.tell(StorageChange.Abandoned, undefined)
+      participant.abandonStart(new Error(HIDDEN_START))
       return
     }
     if (state.away) return
@@ -148,14 +152,16 @@ export class PageLifecycle {
     }
     state.away = true
     participant.park().then((parked) => {
-      if (parked) this.tell(StorageChange.Parked, undefined)
+      if (parked && this.participants.has(participant)) this.tell(StorageChange.Parked, undefined)
     }, ignore)
   }
 
   private return(participant: StorageParkParticipant, state: ParticipantState): void {
     if (!state.away) return
     state.away = false
-    participant.reattach().then(() => this.tell(StorageChange.Resumed, undefined), ignore)
+    participant.reattach().then(() => {
+      if (this.participants.has(participant)) this.tell(StorageChange.Resumed, undefined)
+    }, ignore)
   }
 
   private tell(change: StorageChange, loss: OwnerLoss | undefined): void {

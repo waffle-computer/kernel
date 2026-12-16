@@ -8,6 +8,7 @@
 import { workspaceLockName } from "../../vfs/diskfs/workspace-lock.js"
 import {
   PageLifecycle,
+  PageSignal,
   StorageParkPolicy,
   type StorageParkParticipant,
 } from "../../vfs/ownership/page-lifecycle.js"
@@ -19,7 +20,12 @@ import {
   type PresenceStartup,
   type PresenceState,
 } from "../../vfs/ownership/presence.js"
-import { PRESENCE_REVISION, type PresenceMessage } from "../../vfs/ownership/presence-protocol.js"
+import {
+  LeaderPhase,
+  PRESENCE_REVISION,
+  PresenceMessageKind,
+  type PresenceMessage,
+} from "../../vfs/ownership/presence-protocol.js"
 import { OwnerLossReason, type OwnerLoss } from "../../vfs/runtime-error.js"
 import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.js"
 import { DrivenPage } from "./driven-page.js"
@@ -71,10 +77,14 @@ interface Subscriber {
   readonly receive: (data: unknown) => void
 }
 
+type Locks = Pick<LockManager, "request">
+
 export interface PageOptions {
   readonly visible?: boolean
   readonly revision?: number
   readonly park?: StorageParkPolicy
+  /** Wrap the page's lock manager, to refuse or observe its requests. */
+  readonly locks?: (page: Locks) => Locks
 }
 
 /** The origin: its locks, its channels, and the pages open on it. */
@@ -107,8 +117,18 @@ export class TestPage {
   readonly presence: PagePresence
   readonly states: PresenceState[] = []
   readonly runtimes: FakeRuntime[] = []
+  /** The signal each start was given, in order. */
+  readonly startSignals: AbortSignal[] = []
   /** A start that fails with this error instead of opening. */
   failStart: Error | undefined
+  /** The next start fails with this error once its runtime holds storage, as a mount would. */
+  failOpen: Error | undefined
+  /** Work the app's start still does after the runtime is ready. */
+  afterReady: Promise<void> | undefined
+  /** An aborted start takes until this settles to reject. */
+  slowAbort: Promise<void> | undefined
+  /** Disposing a runtime takes until this settles. */
+  slowDispose: Promise<void> | undefined
   suspended = false
   closed = false
   private resumeLocks: (() => void) | undefined
@@ -124,13 +144,14 @@ export class TestPage {
       WORKSPACE,
       { start: (startup) => this.start(startup) },
       {
-        locks: world.locks.manager(name),
+        locks: (options.locks ?? ((locks) => locks))(world.locks.manager(name)),
         lifecycle: this.lifecycle,
         channel: (channel, receive) => world.channels.open(this, channel, receive),
         newId: () => name,
         revision: options.revision ?? PRESENCE_REVISION,
         probeWindowMs: 30,
         suspendedLeaderMs: 150,
+        livenessRetryMs: 2,
       },
     )
     this.presence.onChange = (state) => this.states.push(state)
@@ -170,12 +191,32 @@ export class TestPage {
     this.resumeLocks = undefined
   }
 
+  /** A desktop browser freezes the hidden page: it hears and says nothing, and keeps its locks. */
+  freeze(): void {
+    this.page.emit(PageSignal.Hidden)
+    this.suspended = true
+  }
+
+  thaw(): void {
+    this.suspended = false
+    this.page.emit(PageSignal.Visible)
+  }
+
+  /** Whether this page said `here` after the first `skip` messages the origin posted. */
+  announcedSince(skip: number): boolean {
+    return this.world.channels.posted
+      .slice(skip)
+      .some(({ page, message }) => page === this.name && message.kind === PresenceMessageKind.Here)
+  }
+
   private async start(startup: PresenceStartup): Promise<LeaderRuntime> {
+    this.startSignals.push(startup.signal)
     if (this.failStart) throw this.failStart
     const runtime = new FakeRuntime(this, this.options.park ?? StorageParkPolicy.Never)
     this.runtimes.push(runtime)
     try {
       await runtime.open(startup)
+      await this.afterReady
     } catch (error) {
       await runtime.dispose()
       throw error
@@ -222,10 +263,16 @@ export class FakeRuntime implements LeaderRuntime {
     const free = await this.lock({ ifAvailable: true })
     if (!free) {
       onStartupStage(RuntimeStartupStage.LockWaiting)
-      await this.lock({ signal: abort })
+      await this.lock({ signal: abort }).catch(async (error: unknown) => {
+        await this.page.slowAbort
+        throw error
+      })
     }
     if (abort.aborted) throw abort.reason
     onStartupStage(RuntimeStartupStage.LockAcquired)
+    const failure = this.page.failOpen
+    this.page.failOpen = undefined
+    if (failure) throw failure
     this.opening = false
     onStartupStage(RuntimeStartupStage.Ready)
   }
@@ -234,8 +281,15 @@ export class FakeRuntime implements LeaderRuntime {
     if (this.disposed) return
     this.disposed = true
     this.opening = false
+    await this.page.slowDispose
     this.unlock()
     this.leave()
+  }
+
+  /** The runtime loses its storage, as a reattach that finds another owner does. */
+  lose(loss: OwnerLoss): void {
+    this.unlock()
+    this.leave(loss)
   }
 
   private park(): boolean {
@@ -282,6 +336,35 @@ export async function until(ready: () => boolean, what: string, capMs = 10_000):
     await Bun.sleep(2)
   }
 }
+
+/** Waits until `page` leads with a ready runtime that holds the workspace's storage. */
+export async function leads(page: TestPage): Promise<void> {
+  await until(
+    () => page.role === PresenceRole.Leader && Boolean(page.live?.holdsStorage),
+    `${page.name} leads`,
+  )
+  await until(() => announcedReady(page), `${page.name} announced ready`)
+}
+
+function announcedReady(page: TestPage): boolean {
+  return page.world.channels.posted.some(
+    ({ page: from, message }) =>
+      from === page.name &&
+      message.kind === PresenceMessageKind.Here &&
+      message.phase === LeaderPhase.Ready,
+  )
+}
+
+export async function follows(page: TestPage, leader: TestPage, capMs?: number): Promise<void> {
+  await until(
+    () => page.role === PresenceRole.Follower && page.presence.state.leaderId === leader.name,
+    `${page.name} follows ${leader.name}`,
+    capMs,
+  )
+}
+
+/** The runtimes `page` started, aborted ones included. */
+export const starts = (page: TestPage) => page.runtimes.length
 
 /** The page among `pages` that leads with a ready runtime, once exactly one does. */
 export function soleLeader(pages: readonly TestPage[]): TestPage | undefined {

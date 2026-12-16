@@ -10,6 +10,7 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { RuntimeStartupObserver } from "../runtime-bridge.js"
 import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
 import { RuntimeStartupStage } from "../shared/startup-stage.js"
+import { isAbortError, holdLock, LeaderLiveness, LIVENESS_RETRY_MS } from "./leader-liveness.js"
 import { pageLifecycle, StorageChange, type PageLifecycle } from "./page-lifecycle.js"
 import {
   decodePresenceMessage,
@@ -125,6 +126,8 @@ export interface PresenceHost {
   readonly probeWindowMs: number
   /** How long a starting page waits on held storage before it says the leader is suspended. */
   readonly suspendedLeaderMs: number
+  /** First wait before asking again for a liveness lock the browser refused. */
+  readonly livenessRetryMs: number
 }
 
 const PROBE_WINDOW_MS = 250
@@ -144,6 +147,7 @@ function pagePresenceHost(): PresenceHost {
     revision: PRESENCE_REVISION,
     probeWindowMs: PROBE_WINDOW_MS,
     suspendedLeaderMs: SUSPENDED_LEADER_MS,
+    livenessRetryMs: LIVENESS_RETRY_MS,
   }
 }
 
@@ -152,69 +156,54 @@ export function joinWorkspace(workspace: string, options: JoinWorkspaceOptions):
   return new PagePresence(workspace, options, pagePresenceHost())
 }
 
-/** A held page lock. `lost` settles only if the browser drops it, as WebKit does on suspension. */
-interface HeldLock {
-  release(): void
-  readonly lost: Promise<void>
-}
-
-/**
- * Hold `name` in `mode` once granted. Rejects if the request is refused, aborted or dropped
- * before the grant.
- */
-function holdLock(
-  locks: PresenceHost["locks"],
-  name: string,
-  mode: LockMode,
-  signal?: AbortSignal,
-): Promise<HeldLock> {
-  const released = Promise.withResolvers<void>()
-  const granted = Promise.withResolvers<HeldLock>()
-  const lost = Promise.withResolvers<void>()
-  let held = false
-  const options: LockOptions = signal ? { mode, signal } : { mode }
-  locks
-    .request(name, options, () => {
-      held = true
-      granted.resolve({ release: () => released.resolve(), lost: lost.promise })
-      return released.promise
-    })
-    .then(undefined, (error: unknown) => {
-      if (held) lost.resolve()
-      else granted.reject(error)
-    })
-  return granted.promise
-}
-
-const isAbortError = (error: unknown): boolean =>
-  error instanceof DOMException && error.name === "AbortError"
+/** Where a leader's storage is, as its runtime's filesystem reports it. */
+const LeaderStorage = Object.freeze({
+  /** The runtime holds the workspace's storage. */
+  Held: "held",
+  /** The page is hidden and the runtime let go of storage, keeping its processes. */
+  Parked: "parked",
+  /** Lost to another owner, gone, or the runtime ended: for good. */
+  Ended: "ended",
+} as const)
+type LeaderStorage = (typeof LeaderStorage)[keyof typeof LeaderStorage]
 
 /** One start of this page's runtime. */
 interface StartAttempt {
   readonly abort: AbortController
-  /** The page was hidden during the start, which may have abandoned it. */
-  hidden: boolean
+  /** The page lifecycle abandoned this start because the page hid. */
+  abandoned: boolean
   suspended: ReturnType<typeof setTimeout> | undefined
+  /** Set once this start's runtime holds the workspace's storage. */
+  leadership: Leadership | undefined
 }
 
-/** This page's leadership, from its runtime taking storage until it loses it or leaves. */
+/** This page's leadership, from its runtime taking storage until that runtime is gone. */
 interface Leadership {
-  /** Set once the start function answers. */
+  /** Set once the start function answers with it. */
   runtime: LeaderRuntime | undefined
+  /** Settles with the runtime once the start answers, or with nothing once it fails. */
+  readonly started: ReturnType<typeof Promise.withResolvers<LeaderRuntime | undefined>>
   phase: LeaderPhase
-  /** The leader liveness lock, while held. */
-  liveness: HeldLock | undefined
+  storage: LeaderStorage
+  /** Why storage ended, when it ended before the start answered. */
+  loss: OwnerLoss | undefined
+  readonly liveness: LeaderLiveness
   lease: AbortController
-  /** The page wants the liveness lock: not while parked, nor once leadership is over. */
-  live: boolean
-  /** Over: nothing re-takes or announces any more. */
+  /** Set once leadership ends: nothing takes the liveness lock or announces from then on. */
   over: boolean
+  /** Settles once the runtime is disposed and the liveness lock is gone. */
+  retired: Promise<void> | undefined
 }
 
 const LEFT = "This page left the workspace's presence"
 const ANOTHER_LEADER = "Another page leads the workspace"
 const PARKED = "The leader parked its storage"
 const STORAGE_ENDED = "The leader's runtime no longer holds the workspace's storage"
+
+/** Only a leadership whose runtime holds storage, and which is not over, holds the liveness lock. */
+function holdsStorage(leadership: Leadership): boolean {
+  return !leadership.over && leadership.storage === LeaderStorage.Held
+}
 
 /**
  * One page's part in a workspace's presence, as a state machine over `PresenceRole`.
@@ -223,10 +212,11 @@ const STORAGE_ENDED = "The leader's runtime no longer holds the workspace's stor
  * runtime; a hidden one waits until shown. Any `here` makes a joining or starting page a follower,
  * aborting its start. A follower waits for the leader liveness lock in shared mode: the grant means
  * the leader page is gone or suspended, so it lets go at once and joins again. A starting page
- * leads from the moment its runtime holds the workspace lock: it takes the liveness lock
- * exclusively and only then announces itself. Parking lets the liveness lock go after storage,
- * and a reattach in place takes it back before announcing. A lost runtime is disposed before its
- * liveness lock goes, and `superseded` or `storage-lost` joins again.
+ * leads from the moment its runtime holds the workspace lock. The liveness lock is held, and `here`
+ * said, only while that runtime holds storage: parking lets the lock go after storage, and a
+ * reattach in place takes it back before announcing. A lost runtime is disposed before its
+ * liveness lock goes, and `superseded` or `storage-lost` joins again. `leave()` settles once every
+ * runtime is disposed and every lock request is gone.
  */
 export class PagePresence implements WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
@@ -240,9 +230,11 @@ export class PagePresence implements WorkspacePresence {
   /** The last start, settled once its runtime is ready or disposed. */
   private starts: Promise<void> = Promise.resolve()
   private leadership: Leadership | undefined
+  /** Leaderships being retired: `leave()` waits for all of them. */
+  private readonly retirements = new Set<Promise<void>>()
   /** Aborts the follower's wait on the liveness lock. */
   private following: AbortController | undefined
-  private leaving: Promise<void> | undefined
+  private ending: Promise<void> | undefined
 
   constructor(
     workspace: string,
@@ -271,8 +263,7 @@ export class PagePresence implements WorkspacePresence {
   }
 
   leave(): Promise<void> {
-    this.leaving ??= this.end(undefined)
-    return this.leaving
+    return this.end(undefined)
   }
 
   private receive(data: unknown): void {
@@ -285,11 +276,11 @@ export class PagePresence implements WorkspacePresence {
     if (message.leaderId !== this.id) this.heard(message)
   }
 
-  /** A leader holding its liveness lock answers every probe. */
+  /** A leader whose runtime holds storage and who holds the liveness lock says `here`. */
   private answer(): void {
     const leadership = this.leadership
-    if (this.current.role !== PresenceRole.Leader || !leadership?.liveness) return
-    this.announce(leadership)
+    if (leadership && holdsStorage(leadership) && leadership.liveness.holds)
+      this.announce(leadership)
   }
 
   /** A joining or starting page follows; a follower moves to the leader it heard. */
@@ -303,17 +294,21 @@ export class PagePresence implements WorkspacePresence {
     if (this.leadership) return
     clearTimeout(this.probe)
     this.probe = undefined
-    this.abortStart()
+    this.abortStart(ANOTHER_LEADER)
     this.follow(message)
     this.watchLeader()
   }
 
   private follow(message: HereMessage): void {
-    this.update({
+    const next: PresenceState = {
       role: PresenceRole.Follower,
       leaderId: message.leaderId,
       wait: followerWait(message, this.host.revision),
-    })
+    }
+    const { current } = this
+    const same =
+      current.role === next.role && current.leaderId === next.leaderId && current.wait === next.wait
+    if (!same) this.update(next)
   }
 
   /** Wait for the leader liveness lock: granted, the leader page is gone or suspended. */
@@ -340,6 +335,7 @@ export class PagePresence implements WorkspacePresence {
   }
 
   private join(): void {
+    if (this.current.role === PresenceRole.Ended) return
     clearTimeout(this.probe)
     this.probe = setTimeout(() => this.silence(), this.host.probeWindowMs)
     this.channel.post({ kind: PresenceMessageKind.Probe, rev: this.host.revision })
@@ -353,27 +349,33 @@ export class PagePresence implements WorkspacePresence {
     if (this.host.lifecycle.visible) this.start()
   }
 
+  /** Shown again: a leader says `here`, since a frozen page may have missed probes; joining asks. */
   private visibility(visible: boolean): void {
-    if (!visible) {
-      if (this.attempt) this.attempt.hidden = true
-      return
-    }
-    if (this.current.role === PresenceRole.Joining && !this.probe) this.join()
+    if (!visible) return
+    if (this.current.role === PresenceRole.Leader) this.answer()
+    else if (this.current.role === PresenceRole.Joining && !this.probe) this.join()
   }
 
   private start(): void {
     const attempt: StartAttempt = {
       abort: new AbortController(),
-      hidden: false,
+      abandoned: false,
       suspended: undefined,
+      leadership: undefined,
     }
     this.attempt = attempt
     this.update({ role: PresenceRole.Starting })
     this.starts = this.starts.then(() => this.run(attempt))
   }
 
+  /** Run one start once the one before it settled, unless the page hid meanwhile. */
   private async run(attempt: StartAttempt): Promise<void> {
-    if (attempt.abort.signal.aborted) return
+    if (attempt !== this.attempt) return
+    if (!this.host.lifecycle.visible) {
+      this.finishStart(attempt)
+      this.join()
+      return
+    }
     let runtime: LeaderRuntime
     try {
       runtime = await this.options.start({
@@ -384,12 +386,7 @@ export class PagePresence implements WorkspacePresence {
       await this.startFailed(attempt, error)
       return
     }
-    if (attempt !== this.attempt) {
-      await runtime.dispose().catch(() => {})
-      return
-    }
-    this.finishStart(attempt)
-    this.ready(this.leadership ?? this.lead(), runtime)
+    this.started(attempt, runtime)
   }
 
   private stage(attempt: StartAttempt, stage: RuntimeStartupStage): void {
@@ -402,13 +399,11 @@ export class PagePresence implements WorkspacePresence {
       )
       return
     }
-    if (stage !== RuntimeStartupStage.LockAcquired || this.leadership) return
-    clearTimeout(attempt.suspended)
-    this.lead()
+    if (stage === RuntimeStartupStage.LockAcquired && !attempt.leadership) this.lead(attempt)
   }
 
   private suspendedLeader(attempt: StartAttempt): void {
-    if (attempt !== this.attempt || this.leadership) return
+    if (attempt !== this.attempt || attempt.leadership) return
     this.update({ role: PresenceRole.Starting, wait: PresenceWait.SuspendedLeader })
   }
 
@@ -417,73 +412,73 @@ export class PagePresence implements WorkspacePresence {
     if (this.attempt === attempt) this.attempt = undefined
   }
 
-  private abortStart(): void {
+  private abortStart(reason: string): void {
     const attempt = this.attempt
     if (!attempt) return
     this.finishStart(attempt)
-    attempt.abort.abort(new VfsErrnoError(Errno.ECANCELED, ANOTHER_LEADER))
+    attempt.abort.abort(new VfsErrnoError(Errno.ECANCELED, reason))
   }
 
   /**
-   * The start failed. One the page was hidden for may have been abandoned, so the page joins
-   * again; any other ends presence with its error.
+   * The start failed. One the page lifecycle abandoned because the page hid joins again; any other
+   * ends presence with its error. A start presence aborted itself was already accounted for.
    */
   private async startFailed(attempt: StartAttempt, error: unknown): Promise<void> {
+    const leadership = attempt.leadership
+    leadership?.started.resolve(undefined)
     if (attempt !== this.attempt) return
     this.finishStart(attempt)
-    const leadership = this.leadership
-    this.leadership = undefined
-    if (leadership) await this.retire(leadership, error)
-    if (this.current.role === PresenceRole.Ended) return
-    if (attempt.hidden) this.join()
+    if (leadership) {
+      if (this.leadership === leadership) this.leadership = undefined
+      await this.retire(leadership, error)
+    }
+    if (attempt.abandoned) this.join()
     else void this.end(error)
   }
 
+  /** The start answered with its runtime. */
+  private started(attempt: StartAttempt, runtime: LeaderRuntime): void {
+    if (!attempt.leadership && attempt !== this.attempt) {
+      // Aborted before it held storage: nothing else owns this runtime.
+      void runtime.dispose().catch(ignore)
+      return
+    }
+    const leadership = attempt.leadership ?? this.lead(attempt)
+    leadership.runtime = runtime
+    leadership.started.resolve(runtime)
+    // A leadership already over is being retired, and its retirement disposes this runtime.
+    if (leadership.over) return
+    this.finishStart(attempt)
+    leadership.phase = LeaderPhase.Ready
+    if (leadership.storage === LeaderStorage.Ended) void this.storageEnded(leadership)
+    else this.answer()
+  }
+
   /** This page's runtime holds the workspace's storage: lead. */
-  private lead(): Leadership {
+  private lead(attempt: StartAttempt): Leadership {
+    clearTimeout(attempt.suspended)
     const leadership: Leadership = {
       runtime: undefined,
+      started: Promise.withResolvers<LeaderRuntime | undefined>(),
       phase: LeaderPhase.Starting,
-      liveness: undefined,
+      storage: LeaderStorage.Held,
+      loss: undefined,
+      liveness: new LeaderLiveness(this.host.locks, this.liveness, this.host.livenessRetryMs, {
+        granted: () => this.livenessGranted(leadership),
+        failed: (error) => void this.lose(leadership, error),
+      }),
       lease: new AbortController(),
-      live: true,
       over: false,
+      retired: undefined,
     }
+    attempt.leadership = leadership
     this.leadership = leadership
-    void this.takeLiveness(leadership)
+    leadership.liveness.take()
     return leadership
   }
 
-  private ready(leadership: Leadership, runtime: LeaderRuntime): void {
-    leadership.runtime = runtime
-    leadership.phase = LeaderPhase.Ready
-    if (leadership.liveness) this.announce(leadership)
-  }
-
-  /** Take the leader liveness lock exclusively, then announce. A dropped lock is taken again. */
-  private async takeLiveness(leadership: Leadership): Promise<void> {
-    let held: HeldLock
-    try {
-      held = await holdLock(this.host.locks, this.liveness, "exclusive")
-    } catch (error) {
-      if (!leadership.live || leadership !== this.leadership) return
-      if (isAbortError(error)) return this.takeLiveness(leadership)
-      return this.lose(leadership, error)
-    }
-    if (!leadership.live || leadership.liveness || leadership !== this.leadership) {
-      held.release()
-      return
-    }
-    leadership.liveness = held
-    void held.lost.then(() => this.livenessDropped(leadership, held))
-    this.announce(leadership)
-  }
-
-  /** The browser dropped the liveness lock while the runtime still holds storage. */
-  private livenessDropped(leadership: Leadership, held: HeldLock): void {
-    if (!leadership.live || leadership.liveness !== held) return
-    leadership.liveness = undefined
-    void this.takeLiveness(leadership)
+  private livenessGranted(leadership: Leadership): void {
+    if (holdsStorage(leadership)) this.announce(leadership)
   }
 
   private announce(leadership: Leadership): void {
@@ -498,77 +493,114 @@ export class PagePresence implements WorkspacePresence {
   }
 
   private storage(change: StorageChange, loss: OwnerLoss | undefined): void {
+    if (change === StorageChange.Abandoned) {
+      if (this.attempt) this.attempt.abandoned = true
+      return
+    }
     const leadership = this.leadership
-    if (!leadership?.runtime || leadership.over) return
+    if (!leadership || leadership.over) return
     if (change === StorageChange.Parked) this.parked(leadership)
-    if (change === StorageChange.Resumed) this.resumed(leadership)
-    if (change === StorageChange.Ended) void this.storageEnded(leadership, loss)
+    else if (change === StorageChange.Resumed) this.resumed(leadership)
+    else this.storageGone(leadership, loss)
   }
 
   /** Storage first, then the liveness lock: a visible follower may now start. */
   private parked(leadership: Leadership): void {
-    if (this.current.role !== PresenceRole.Leader) return
-    leadership.live = false
+    if (leadership.storage !== LeaderStorage.Held) return
+    leadership.storage = LeaderStorage.Parked
     leadership.lease.abort(new VfsErrnoError(Errno.ECANCELED, PARKED))
-    leadership.liveness?.release()
-    leadership.liveness = undefined
+    leadership.liveness.release()
     this.update({ role: PresenceRole.Parked, leaderId: this.id })
   }
 
-  /** Reattached in place: storage first, then the liveness lock, then `here`. */
+  /**
+   * Reattached in place: storage first, then the liveness lock, then `here`. Storage this page
+   * never let go of, as after a cancelled park, says `here` again for pages that missed it.
+   */
   private resumed(leadership: Leadership): void {
-    if (this.current.role !== PresenceRole.Parked) return
-    leadership.live = true
+    if (leadership.storage === LeaderStorage.Held) {
+      this.answer()
+      return
+    }
+    if (leadership.storage !== LeaderStorage.Parked) return
+    leadership.storage = LeaderStorage.Held
     leadership.lease = new AbortController()
-    void this.takeLiveness(leadership)
+    leadership.liveness.take()
+  }
+
+  /** The runtime's storage is gone. Before the start answers, its answer decides what follows. */
+  private storageGone(leadership: Leadership, loss: OwnerLoss | undefined): void {
+    leadership.storage = LeaderStorage.Ended
+    leadership.loss = loss
+    if (leadership.runtime) void this.storageEnded(leadership)
   }
 
   /**
    * The runtime lost its storage, or the app disposed it. A loss to another owner or of the
-   * storage itself joins again; a fault, or an app's own disposal, ends presence.
+   * storage itself retires it and joins again; a fault, or an app's own disposal, ends presence.
    */
-  private async storageEnded(leadership: Leadership, loss: OwnerLoss | undefined): Promise<void> {
-    this.leadership = undefined
+  private async storageEnded(leadership: Leadership): Promise<void> {
+    const { loss } = leadership
+    if (!loss || loss.reason === OwnerLossReason.Fault) {
+      await this.end(loss && new Error(loss.message))
+      return
+    }
+    if (this.leadership === leadership) this.leadership = undefined
     await this.retire(leadership, new VfsErrnoError(Errno.ECANCELED, STORAGE_ENDED))
-    if (this.current.role === PresenceRole.Ended) return
-    if (loss && loss.reason !== OwnerLossReason.Fault) this.join()
-    else void this.end(loss && new Error(loss.message))
+    this.join()
   }
 
   private async lose(leadership: Leadership, error: unknown): Promise<void> {
-    if (this.leadership === leadership) this.leadership = undefined
-    await this.retire(leadership, error)
-    await this.end(error)
+    if (this.leadership === leadership) await this.end(error)
+    else await this.retire(leadership, error)
   }
 
-  /** End `leadership`: its lease aborts, its runtime is disposed, and then its liveness lock goes. */
-  private async retire(leadership: Leadership, reason: unknown): Promise<void> {
+  /**
+   * End `leadership` once: its lease aborts, its liveness request stops, its runtime is disposed
+   * (awaiting a start still under way), and only then does its liveness lock go.
+   */
+  private retire(leadership: Leadership, reason: unknown): Promise<void> {
+    if (leadership.retired) return leadership.retired
     leadership.over = true
-    leadership.live = false
-    leadership.lease.abort(reason)
-    await leadership.runtime?.dispose().catch(() => {})
-    leadership.liveness?.release()
-    leadership.liveness = undefined
+    const retired = Promise.resolve().then(async () => {
+      leadership.lease.abort(reason)
+      const runtime = leadership.runtime ?? (await leadership.started.promise)
+      await runtime?.dispose().catch(ignore)
+      leadership.liveness.release()
+    })
+    leadership.retired = retired
+    this.retirements.add(retired)
+    void retired.finally(() => this.retirements.delete(retired))
+    return retired
   }
 
-  /** Stop taking part: abort a start, dispose a runtime, and let every lock and the channel go. */
-  private async end(error: unknown): Promise<void> {
-    if (this.current.role === PresenceRole.Ended) return
+  /** Stop taking part, once: every caller waits for the same teardown. */
+  private end(error: unknown): Promise<void> {
+    if (this.ending) return this.ending
+    const ending = Promise.withResolvers<void>()
+    this.ending = ending.promise
+    this.shutdown(error).then(ending.resolve, ending.reject)
+    return ending.promise
+  }
+
+  /** Abort a start, retire leadership, and let every lock, request and the channel go. */
+  private async shutdown(error: unknown): Promise<void> {
     clearTimeout(this.probe)
     this.probe = undefined
-    this.abortStart()
+    this.abortStart(LEFT)
     this.following?.abort(new VfsErrnoError(Errno.ECANCELED, LEFT))
     this.following = undefined
+    this.stopObserving()
     const leadership = this.leadership
     this.leadership = undefined
-    this.stopObserving()
+    if (leadership) void this.retire(leadership, error ?? new VfsErrnoError(Errno.ECANCELED, LEFT))
     this.update(
       error === undefined
         ? { role: PresenceRole.Ended }
         : { role: PresenceRole.Ended, error: asError(error) },
     )
-    if (leadership) await this.retire(leadership, new VfsErrnoError(Errno.ECANCELED, LEFT))
     await this.starts
+    while (this.retirements.size > 0) await Promise.all(Array.from(this.retirements))
     this.channel.close()
   }
 
@@ -593,3 +625,5 @@ function followerWait(message: HereMessage, revision: number): PresenceWait | un
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
+
+function ignore(): void {}

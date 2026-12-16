@@ -19,10 +19,11 @@ export async function withEngineContext(
       `waffle-ff-${label}-`,
     )
   }
-  const browser = await lifecycle.launch(engine)
+  let browser: Browser | undefined
   let context: BrowserContext | undefined
   let profile: string | undefined
   try {
+    browser = await lifecycle.launch(engine)
     if (engine === "webkit") {
       profile = await lifecycle.directory(lifecycle.scratch, `webkit-${label}-profile-`)
       context = await lifecycle.persistent("webkit", profile)
@@ -33,7 +34,7 @@ export async function withEngineContext(
   } finally {
     await closeContext(lifecycle, context, Boolean(profile))
     if (profile && context) await lifecycle.removeDirectory(profile)
-    await lifecycle.closeBrowser(browser)
+    if (browser) await lifecycle.closeBrowser(browser)
     if (previousTmp === undefined) delete process.env.TMPDIR
     else process.env.TMPDIR = previousTmp
   }

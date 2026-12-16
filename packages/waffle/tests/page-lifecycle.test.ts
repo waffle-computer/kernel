@@ -158,3 +158,35 @@ test("a filesystem that joins a page already hidden acts as if it had just hidde
   expect(opening.calls).toEqual([expect.stringMatching(/^abandon: .*hidden/)])
   expect(syncing.calls).toEqual(["checkpoint"])
 })
+
+test("a filesystem that left is not reported parked or resumed by a park or reattach in flight", async () => {
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  const parking = Promise.withResolvers<boolean>()
+  const reattaching = Promise.withResolvers<void>()
+  const filesystem: StorageParkParticipant = {
+    policy: StorageParkPolicy.Hidden,
+    starting: () => false,
+    abandonStart: () => {},
+    park: () => parking.promise,
+    reattach: () => reattaching.promise,
+    checkpoint: async () => {},
+  }
+  const { observing, heard } = observer()
+  lifecycle.observe(observing)
+  const leave = lifecycle.watch(filesystem)
+  page.emit(PageSignal.Hidden)
+  parking.resolve(true)
+  await Bun.sleep(0)
+  page.emit(PageSignal.Visible)
+  leave()
+  reattaching.resolve()
+  await Bun.sleep(0)
+  expect(heard).toEqual(["hidden", StorageChange.Parked, "visible", StorageChange.Ended])
+
+  const second = lifecycle.watch({ ...filesystem, park: () => parking.promise })
+  page.emit(PageSignal.Hidden)
+  second()
+  await Bun.sleep(0)
+  expect(heard.slice(4)).toEqual(["hidden", StorageChange.Ended])
+})

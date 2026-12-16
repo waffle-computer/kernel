@@ -7,11 +7,13 @@ import {
   PresenceMessageKind,
 } from "../vfs/ownership/presence-protocol.js"
 import {
+  follows,
+  leads,
   PresenceWorld,
   soleLeader,
+  starts,
   until,
   WORKSPACE,
-  type TestPage,
 } from "./fixtures/presence-pages.js"
 
 const worlds: PresenceWorld[] = []
@@ -25,32 +27,6 @@ function world(): PresenceWorld {
 afterEach(() => {
   for (const created of worlds.splice(0)) created.closeAll()
 })
-
-/** Waits until `page` leads with a ready runtime that holds the workspace's storage. */
-async function leads(page: TestPage): Promise<void> {
-  await until(
-    () => page.role === PresenceRole.Leader && Boolean(page.live?.holdsStorage),
-    `${page.name} leads`,
-  )
-  await until(() => announcedReady(page), `${page.name} announced ready`)
-}
-
-function announcedReady(page: TestPage): boolean {
-  return page.world.channels.posted.some(
-    ({ page: from, message }) =>
-      from === page.name && message.kind === PresenceMessageKind.Here && message.phase === "ready",
-  )
-}
-
-async function follows(page: TestPage, leader: TestPage): Promise<void> {
-  await until(
-    () => page.role === PresenceRole.Follower && page.presence.state.leaderId === leader.name,
-    `${page.name} follows ${leader.name}`,
-  )
-}
-
-/** The runtimes `page` started, aborted ones included. */
-const starts = (page: TestPage) => page.runtimes.length
 
 test("two visible pages with no leader: exactly one leads, the other follows after one aborted start", async () => {
   const origin = world()

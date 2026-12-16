@@ -60,9 +60,10 @@ export function decodePresenceMessage(
 ): PresenceMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined
   const { kind, rev, leaderId, phase } = data as Record<string, unknown>
-  if (typeof rev !== "number") return undefined
+  if (typeof rev !== "number" || !Number.isInteger(rev)) return undefined
   if (kind === PresenceMessageKind.Probe) return { kind, rev }
-  if (kind !== PresenceMessageKind.Here || typeof leaderId !== "string") return undefined
+  if (kind !== PresenceMessageKind.Here || typeof leaderId !== "string" || leaderId === "")
+    return undefined
   if (rev !== revision) return { kind, rev, leaderId }
   if (!phases.has(phase)) return undefined
   return { kind, rev, leaderId, phase: phase as LeaderPhase }

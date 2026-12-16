@@ -287,8 +287,12 @@ holds without answering anyone. A page that starts meanwhile reports `wait: "sus
 and keeps waiting. If the frozen page comes back, it announces itself and the waiting page follows
 it. If it closes, the waiting page leads.
 
-`await presence.leave()` disposes this page's runtime, if it started one, and then lets a follower
-take over.
+A start that fails ends presence with its error, even if the page was hidden for a while during it.
+Only a start that a parking page gives up because it hid joins again, and starts once shown. If
+the browser keeps refusing the leader's lock, presence ends with an `EIO` error.
+
+`await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
+under way, and then lets a follower take over.
 
 ## Open elsewhere
 
