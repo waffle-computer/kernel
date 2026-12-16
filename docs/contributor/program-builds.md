@@ -68,7 +68,7 @@ Both hosts share the rest of the contract:
 - Each `--dir` mounts `HOST` read-write at `GUEST`. Mapping a directory to its own path
   (`--dir /src=/src`) keeps absolute host paths valid inside the guest.
 - Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
-  covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
+  with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
 - The runner exits with the guest's status: its exit code, `128 + signal` after a fatal signal,
   and 127 or 126 when the kernel cannot start the program.

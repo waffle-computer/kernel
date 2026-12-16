@@ -4,7 +4,7 @@
 // shared-memory `wasm32-wasip1` builds). The runtime's launcher admits and starts the guest,
 // including its threads; nothing here launches Wasm itself.
 import { realpathSync } from "node:fs"
-import { isAbsolute, posix, relative, resolve } from "node:path"
+import { isAbsolute, posix, relative, resolve, sep } from "node:path"
 import type { Writable } from "node:stream"
 
 /** One `--dir GUEST=HOST` grant: the guest path where the host directory appears. */
@@ -27,9 +27,18 @@ export interface KernelCommand {
 const KERNEL_HOST_DIRECTORIES = 1
 const GUEST_ROOT = "/"
 
+const PARENT = ".."
+
+/** Whether a `relative(root, path)` result stays inside root; `..foo` is a name inside it. */
+function within(inner: string): boolean {
+  return inner !== PARENT && !inner.startsWith(PARENT + sep) && !isAbsolute(inner)
+}
+
 /**
- * The guest path of `host` through the grant that covers it, if any. Paths compare after
- * resolving symbolic links, so a program or working directory reached through a link still maps.
+ * The absolute guest path of `host` through the deepest grant that covers it, if any. Paths
+ * compare after resolving symbolic links, so a program or working directory reached through a
+ * link still maps. A grant with a relative guest name, such as Preview 1's `.`, has no absolute
+ * place in the guest and maps nothing.
  */
 export function guestPathOf(
   host: string,
@@ -38,9 +47,10 @@ export function guestPathOf(
   const target = realpathSync(resolve(host))
   let match: { readonly guest: string; readonly depth: number } | undefined
   for (const grant of directories) {
+    if (!posix.isAbsolute(grant.guest)) continue
     const root = realpathSync(resolve(grant.host))
     const inner = relative(root, target)
-    if (inner.startsWith("..") || isAbsolute(inner)) continue
+    if (!within(inner)) continue
     const depth = root.length
     if (match && match.depth >= depth) continue
     match = { guest: posix.join(grant.guest, inner), depth }
