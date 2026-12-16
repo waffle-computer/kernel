@@ -9,8 +9,11 @@ import {
 } from "../engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { FD_RIGHT_STAT, type CanonicalOfd } from "../kernel/index.js"
+import { statedFile } from "../kernel/ofd-metadata.js"
+import { ACCESS_EXEC } from "../permissions.js"
 import {
   accessAt,
+  accessOpenFile,
   chmodDirAt,
   fchmodOpenFile,
   fsetTimesOpenFile,
@@ -801,10 +804,12 @@ async function handleReadlinkAt(
   const cacheable =
     res.cacheable && epochBefore === epochAfter && epochAfter !== NAMESPACE_EPOCH_DISABLED
   host.getPayloadView().set(res.target, 0)
+  const flags =
+    (cacheable ? ReplyFlagBit.CACHEABLE : 0) | (res.magicLink ? ReplyFlagBit.MAGIC_LINK : 0)
   host.finishOk(
     BigInt(res.target.byteLength),
     res.target.byteLength,
-    cacheable ? ReplyFlagBit.CACHEABLE : 0,
+    flags,
     cacheable ? epochAfter : 0,
   )
 }
@@ -947,6 +952,35 @@ async function refuseNonRegularTruncate(
   throw new VfsErrnoError(Errno.EINVAL, "Only a regular file can be truncated")
 }
 
+/** `ACCESS_AT` with `EMPTY_PATH`: the inode descriptor `arg0` refers to, whatever its access. A
+ * description with no inode (a pipe, socket or terminal end) is the caller's own, mode `0600`. */
+async function accessDescriptorInode(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+  amode: number,
+): Promise<void> {
+  if (req.payload.byteLength !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "An empty-path access takes no path")
+  }
+  const proc = host.processTable.requireProcess(contextKey)
+  const { ofd } = proc.fds.require(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
+  const file = statedFile(ofd.resource)
+  if (!file) {
+    if ((amode & ACCESS_EXEC) !== 0) throw new VfsErrnoError(Errno.EACCES, "Permission denied")
+    host.finishOk(0n, 0)
+    return
+  }
+  ofd.pinIo()
+  try {
+    const res = await accessOpenFile(host.engine, file, amode, req.caller)
+    if (!host.canAdmit()) return
+    host.finishOk(res.isDirectory ? 1n : 0n, 0)
+  } finally {
+    await ofd.unpinIo()
+  }
+}
+
 type AccessAttempt =
   | { readonly ok: true; readonly res: AccessAtResult }
   | { readonly ok: false; readonly error: VfsErrnoError }
@@ -979,13 +1013,18 @@ async function handleAccessAt(
   req: Phase2OpRequest,
   signal: AbortSignal,
 ): Promise<void> {
-  if ((req.flags & ~(StatFlagBit.FOLLOW | StatFlagBit.ROOTED)) !== 0) {
+  const known = StatFlagBit.FOLLOW | StatFlagBit.ROOTED | StatFlagBit.EMPTY_PATH
+  if ((req.flags & ~known) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Invalid access_at flags")
   }
   const dirFd = Number(req.arg0)
   const amode = Number(req.arg1)
   if (!Number.isInteger(amode) || (amode & ~7) !== 0) {
     throw new VfsErrnoError(Errno.EINVAL, "Invalid access mode")
+  }
+  if ((req.flags & StatFlagBit.EMPTY_PATH) !== 0) {
+    await accessDescriptorInode(host, contextKey, req, amode)
+    return
   }
   const follow = (req.flags & StatFlagBit.FOLLOW) !== 0
   const rooted = (req.flags & StatFlagBit.ROOTED) !== 0

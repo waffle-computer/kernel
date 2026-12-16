@@ -313,7 +313,6 @@ export abstract class HostPathRequests {
     readonly cloexec: boolean
     readonly nonBlock: boolean
     readonly rights: bigint
-    readonly label?: string
   }): Promise<InstalledSocketFd> {
     return this.call({
       type: KernelRequestType.COMMIT_SOCKET_SLOT,
@@ -323,7 +322,6 @@ export abstract class HostPathRequests {
       cloexec: params.cloexec,
       nonBlock: params.nonBlock,
       rights: params.rights,
-      ...(params.label !== undefined ? { label: params.label } : {}),
     }) as Promise<InstalledSocketFd>
   }
 
