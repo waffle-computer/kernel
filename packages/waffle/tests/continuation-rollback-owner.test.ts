@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { EAGAIN } from "../core/control/errno.js"
+import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad } from "../proc/control.js"
@@ -25,6 +25,7 @@ import { ROOT_CALLER } from "../vfs/types.js"
 import { continuationOwner, permit, reserve, result } from "./fixtures/continuation-owner.js"
 import { eventually, HANG_CAP_MS, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { readAdmission } from "./fixtures/s2a2-harness.js"
+import { createKernelEnv } from "./helpers/authority-kernel-env.js"
 
 setDefaultTimeout(TEST_CAP_MS)
 const cleanup: (() => Promise<void>)[] = []
@@ -487,4 +488,43 @@ test("rollback with a missing reservation tag leaves the replacement and its cre
     if (replacement) expect(abortDirectoryFork(replacement)).toBe(true)
   }
   expect(readAdmission(directory)).toMatchObject({ active: 0n, reserved: 0n })
+})
+
+test("abort during in-flight non-threaded stageContext waits for staging before fencing the child context", async () => {
+  const env = await createKernelEnv()
+  const stageEntered = Promise.withResolvers<void>()
+  const releaseStage = Promise.withResolvers<void>()
+  const originalStage = env.processTable.stageContext.bind(env.processTable)
+  let heldOnce = true
+  env.processTable.stageContext = async (req, suspend) => {
+    if (heldOnce) {
+      heldOnce = false
+      stageEntered.resolve()
+      await releaseStage.promise
+    }
+    return originalStage(req, suspend)
+  }
+
+  const f = await continuationOwner(cleanup, { env })
+  cleanup.push(() => env.dispose())
+
+  const id = reserve(f.main.lane)
+  await stageEntered.promise
+  const attempt = f.tickets[0]!
+  expect(attempt).toBeDefined()
+  const childContextKey = attempt.reservation.contextKey
+
+  // Page refuses budget asynchronously while stageContext is still in flight.
+  attempt.fail(new RangeError("injected budget refusal"))
+  await eventually(() => attempt.rollbacks.length, 1)
+
+  // Rollback must not return -ENOMEM to the parent before in-flight staging settles and is fenced.
+  expect(f.main.lane.result(id)).toBeUndefined()
+
+  releaseStage.resolve()
+  expect(await result(f.main.lane, id)).toBe(-ENOMEM)
+  expect(env.processTable.getProcess(childContextKey)).toBeUndefined()
+  expect(f.errors).toEqual([])
+  expect(f.diagnostics()).toEqual([])
+  expect(readAdmission(f.leader.directory)).toMatchObject({ active: 0n, reserved: 0n })
 })
