@@ -647,10 +647,15 @@ export class DevfsDriver implements FilesystemDriver {
   }
 }
 
+/** The directory a static node is listed in: `/dev/pts` for its clone node, `/dev` for the rest. */
+function staticParentOf(def: StaticDevEntry): InodeId {
+  return def === PTS_PTMX_ENTRY ? INO_PTS_DIR : INO_ROOT
+}
+
 /** The name `inode` is listed under in its devfs directory, if it is a live devfs node. */
 function parentLinkOf(inode: InodeId): ParentLink | undefined {
   const def = STATIC_BY_INO.get(inode)
-  if (def) return { parent: INO_ROOT, name: new Uint8Array(def.nameBytes) }
+  if (def) return { parent: staticParentOf(def), name: new Uint8Array(def.nameBytes) }
   if (inode === INO_CONSOLE) return { parent: INO_ROOT, name: new Uint8Array(CONSOLE_NAME_BYTES) }
   const pts = decodePtsIno(inode)
   if (!pts) return undefined
