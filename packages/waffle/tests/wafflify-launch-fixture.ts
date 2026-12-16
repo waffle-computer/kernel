@@ -5,7 +5,7 @@ import {
   type RuntimeOptions,
 } from "../runtime.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/platform.js"
-import { WAFFLIFY_MAXIMUM_BYTES } from "../memory/wafflify-limits.js"
+import { wafflifyPages } from "../interrupt/wafflify.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import {
   SharedMemoryAdmissionError,
@@ -29,21 +29,22 @@ const stdout = {
   cold: "cold tool\n",
 } as const
 const decode = new TextDecoder()
+export function smallGuest(text: string) {
+  return greetingWasm(text, { fixedMemory: true })
+}
+/** What the tool is charged to prepare the cold guest. */
+export const coldToolBytes = wafflifyPages(smallGuest(stdout.cold)) * PAGE_BYTES
 // Include ordinary Worker control grants and outstanding cleanup, while
-// keeping the entire page one Wasm page below a single tool reservation.
+// keeping the entire page one Wasm page below the cold guest's tool reservation.
 export const guestBudget = declareSharedMemoryPlatform({
   kind: "bounded",
-  budgetBytes: bytes(WAFFLIFY_MAXIMUM_BYTES - PAGE_BYTES),
+  budgetBytes: bytes(coldToolBytes - PAGE_BYTES),
   counts: { privateMemory: true, sharedMemory: true, fixedBuffer: true },
 })
 const launchOptions = { deadlineMs: SUBPROCESS_TEST_MS }
 
 function check(ok: unknown, reason: string): asserts ok {
   if (!ok) throw Error(reason)
-}
-
-export function smallGuest(text: string) {
-  return greetingWasm(text, { fixedMemory: true })
 }
 
 async function run(runtime: Runtime, path: string, expected: string) {
@@ -124,13 +125,13 @@ export async function launchArm(
     const memory = runtime.sharedMemory.snapshot()
     if (!prime)
       check(
-        memory.budgetBytes !== null && memory.budgetBytes < WAFFLIFY_MAXIMUM_BYTES,
+        memory.budgetBytes !== null && memory.budgetBytes < coldToolBytes,
         "warm runtime allowed the tool",
       )
     check(
       !memory.holders.some(
         (holder) =>
-          holder.label === "guest-memory" && holder.declaredBytes === WAFFLIFY_MAXIMUM_BYTES,
+          holder.label === "guest-memory" && holder.declaredBytes === coldToolBytes,
       ),
       "tool reservation survived processing",
     )
@@ -170,7 +171,7 @@ export async function refusedColdTool(workers?: RuntimeOptions["workers"]) {
     check(
       error instanceof SharedMemoryAdmissionError &&
         error.refusal.kind === SharedMemoryRefusalKind.BUDGET &&
-        error.refusal.requested === WAFFLIFY_MAXIMUM_BYTES,
+        error.refusal.requested === coldToolBytes,
       "wrong refusal: " + String(error),
     )
     return error.refusal.requested
