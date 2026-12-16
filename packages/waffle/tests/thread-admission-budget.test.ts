@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { BrowserProcessBroker } from "../browser/process-broker.js"
 import { EAGAIN } from "../core/control/errno.js"
+import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.js"
 import {
   allocateSharedControl,
   CONTROL_GRANT_BYTES,
@@ -13,7 +14,9 @@ import {
   type RuntimeReservations,
   type SharedGuestSnapshot,
   type SharedGuestSource,
+  type SharedMemorySnapshot,
 } from "../memory/reservations.js"
+import { ChargeState } from "../memory/shared-guest.js"
 import type { RuntimeOptions } from "../runtime.js"
 import { collectGarbage } from "./collect-garbage.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
@@ -46,10 +49,10 @@ const bounded = (budget: number) =>
     counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
   })
 
-async function install(main: string, processHost?: RuntimeOptions["processHost"]) {
+async function install(main: string, processHost?: RuntimeOptions["processHost"], thread = "") {
   await collectGarbage()
   const base = pageSharedMemoryLedger(bounded(GRANT)).snapshot().reservedBytes
-  return program.install(await threaded(main, ""), {
+  return program.install(await threaded(main, thread), {
     processHost,
     sharedMemory: bounded(base + 256 * MiB),
     filesystem: { storage: "memory" },
@@ -138,6 +141,64 @@ test(
     expect(images.word(answer(0))).toBe(-EAGAIN)
     expect(remaining).toBeGreaterThanOrEqual(GRANT)
     expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
+    expect(pad.byteLength).toBeGreaterThan(0)
+  },
+  TEST_CAP_MS,
+)
+
+const EXIT = 84
+const GUEST_CONTROL = "guest-control"
+const quotas = (snapshot: SharedMemorySnapshot) =>
+  snapshot.holders.filter(
+    (holder) => holder.label === GUEST_CONTROL && holder.declaredBytes === CONTROL_GRANT_BYTES,
+  ).length
+
+test(
+  "a bounded process's thread images draw on its one control quota",
+  async () => {
+    const images = new ThreadImageWorkers()
+    images.install()
+    const runtime = await install(
+      [
+        set(READY),
+        awaitWord(GO),
+        ...Array.from({ length: MAX_PROCESS_THREADS }, (_, slot) =>
+          keep(slot, "(call $thread_spawn (i32.const 0))"),
+        ),
+        set(MAIN_READY),
+        awaitWord(EXIT),
+      ].join("\n"),
+      undefined,
+      awaitWord(DONE),
+    )
+    const ledger = runtime.sharedMemory
+    const baseline = ledger.snapshot()
+    const command = runtime.spawn("/bin/threaded", [])
+    await eventually(() => images.memories.size === 1 && images.word(READY) === 1, true)
+    // Room for every thread image's fixed buffers, but not for one more control quota.
+    const headroom = GRANT - 1
+    const pad = await leaveAvailable(headroom)
+    const withMain = ledger.snapshot()
+    expect(quotas(withMain)).toBe(quotas(baseline) + 1)
+    images.signal(GO)
+    await eventually(() => images.word(MAIN_READY), 1)
+    const tids = Array.from({ length: MAX_PROCESS_THREADS }, (_, slot) => images.word(answer(slot)))
+    expect(tids.every((tid) => tid > 0)).toBe(true)
+    const withThreads = ledger.snapshot()
+    const threadBytes = headroom - withThreads.availableBytes!
+    expect(threadBytes).toBeGreaterThan(0)
+    expect(threadBytes).toBeLessThan(MAX_PROCESS_THREADS * MiB)
+    expect(quotas(withThreads)).toBe(quotas(withMain))
+    images.signal(DONE)
+    await eventually(() => tids.every((tid) => images.retired(tid)), true)
+    // The main image still maps the quota's state word.
+    expect(quotas(ledger.snapshot())).toBe(quotas(withMain))
+    images.signal(EXIT)
+    expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
+    await eventually(() => quotas(ledger.snapshot()), quotas(baseline))
+    const debt = ledger.snapshot().holders.filter((holder) => holder.state === ChargeState.Debt)
+    const earlier = baseline.holders.filter((holder) => holder.state === ChargeState.Debt)
+    for (const holder of debt.slice(earlier.length)) expect(holder.label).toBe(GUEST_CONTROL)
     expect(pad.byteLength).toBeGreaterThan(0)
   },
   TEST_CAP_MS,
