@@ -49,11 +49,11 @@ import {
   type MountInfo,
   type RootOptions,
   type VolumeId,
-  type WatchBatch,
   DriverKind,
   StorageBackend,
 } from "../types.js"
 import { ExecutableLeaseTable } from "./executable-leases.js"
+import { HostWatches } from "./host/host-watches.js"
 import { LazyPathRegistry } from "./lazy-paths.js"
 import { KernelCells } from "./kernel-cells.js"
 import { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
@@ -90,8 +90,6 @@ import {
   okResponse as ok,
   postPageReply,
   reportPageReplyFailure,
-  closedHostWatchNotification,
-  toHostWatchNotification,
   type HandledRequest,
 } from "./page-replies.js"
 import {
@@ -141,7 +139,6 @@ import {
   settleBefore,
   type MountedDiskHandle,
 } from "./workspace-takeover.js"
-import { NodeKinds } from "../../core/node-kinds.js"
 
 const DEFAULT_TMPFS_BUDGET_BYTES = 512 * 1024 * 1024
 interface WorkerMessageScope {
@@ -260,11 +257,7 @@ export class VfsKernelWorkerHost {
   /** Aborted when a takeover starts; renewed when that takeover fails and the runtime stays. */
   private takeoverLockWaits = new AbortController()
   private takeover: WorkspaceTakeover | undefined
-  private readonly hostWatches = new Map<
-    number,
-    { readonly controller: AbortController; readonly done: Promise<void> }
-  >()
-  private nextHostWatchId = 1
+  private readonly hostWatches: HostWatches
   private readonly executableLeases: ExecutableLeaseTable
   private readonly lazyPaths: LazyPathRegistry
   private readonly activeExecutableRequests = new Map<number, AbortController>()
@@ -325,6 +318,7 @@ export class VfsKernelWorkerHost {
     this.joinAdmitted = joinAdmitted ? () => joinAdmitted(join) : join
     this.engine =
       options.createEngine?.(this.tmpfsBudget) ?? new VfsEngine({ tmpfsBudget: this.tmpfsBudget })
+    this.hostWatches = new HostWatches(this.engine, () => this.emitEvent)
     this.supervisor = new LaneSupervisor()
     this.pinRegistry = new PinWordRegistry()
     // Only the network layer reads drop events, and only for sockets: posting pipe, terminal and
@@ -600,8 +594,7 @@ export class VfsKernelWorkerHost {
     this.lifetime.abort(new VfsErrnoError(Errno.ECANCELED, "VFS Kernel Worker disposed"))
     this.engine.locks.interruptWaits()
     this.takeover?.endConsent()
-    for (const { controller } of this.hostWatches.values()) controller.abort()
-    this.hostWatches.clear()
+    this.hostWatches.endAll()
     await this.remote.endWatches()
   }
 
@@ -921,11 +914,11 @@ export class VfsKernelWorkerHost {
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.WATCH_OPEN: {
-        const watchId = await this.openHostWatch(req.path, req.recursive ?? true)
-        return ok(req.id, watchId, () => this.closeHostWatch(watchId))
+        const watchId = await this.hostWatches.open(req.path, req.recursive ?? true)
+        return ok(req.id, watchId, () => this.hostWatches.close(watchId))
       }
       case KernelRequestType.WATCH_CLOSE: {
-        await this.closeHostWatch(req.watchId)
+        await this.hostWatches.close(req.watchId)
         return { response: { id: req.id, ok: true } }
       }
       case KernelRequestType.SYNC:
@@ -1505,62 +1498,6 @@ export class VfsKernelWorkerHost {
       await mkdirPath(this.engine, parent, true, 0o755, req.programMarker)
     }
     return writeWholeFile(this.engine, req)
-  }
-
-  private async openHostWatch(path: string, recursive: boolean): Promise<number> {
-    const raw = encodeBytePath(path)
-    const st = await this.engine.statPath(raw, { follow: true })
-    let root: Awaited<ReturnType<VfsEngine["openRoot"]>>
-    let watchRecursive = recursive
-    let filterFile: string | undefined
-    if (st.kind === NodeKinds.DIRECTORY) {
-      root = await this.engine.openRoot(raw, {}, ROOT_CALLER)
-    } else {
-      const parent = await this.engine.openParentRootForPath(raw, ROOT_CALLER)
-      root = parent.parentRoot
-      watchRecursive = false
-      filterFile = st.version.file
-    }
-    const watchId = this.nextHostWatchId++
-    const ac = new AbortController()
-    if (this.parkedWaitsEnded) ac.abort()
-    const done = Promise.resolve().then(() =>
-      this.pumpHostWatch(watchId, root, watchRecursive, filterFile, ac.signal),
-    )
-    this.hostWatches.set(watchId, { controller: ac, done })
-    return watchId
-  }
-
-  private async pumpHostWatch(
-    watchId: number,
-    root: Awaited<ReturnType<VfsEngine["openRoot"]>>,
-    recursive: boolean,
-    filterFile: string | undefined,
-    signal: AbortSignal,
-  ): Promise<void> {
-    try {
-      for await (const batch of root.watch({ recursive, signal })) {
-        this.emitWatchBatch(watchId, batch, filterFile)
-      }
-    } catch {
-      // Aborted or unmounted
-    } finally {
-      await root.close().catch(() => {})
-      this.hostWatches.delete(watchId)
-      this.emitEvent?.(closedHostWatchNotification(watchId))
-    }
-  }
-
-  private emitWatchBatch(watchId: number, batch: WatchBatch, filterFile: string | undefined): void {
-    const notification = toHostWatchNotification(watchId, batch, filterFile)
-    if (notification) this.emitEvent?.(notification)
-  }
-
-  private async closeHostWatch(watchId: number): Promise<void> {
-    const watch = this.hostWatches.get(watchId)
-    if (!watch) return
-    watch.controller.abort()
-    await watch.done
   }
 
   /**
