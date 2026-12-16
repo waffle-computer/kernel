@@ -258,7 +258,6 @@ export interface SocketInstallSpec {
   readonly cloexec: boolean
   readonly nonBlock: boolean
   readonly rights: bigint
-  readonly label?: string
 }
 
 export interface InstalledSocketFd {
@@ -983,7 +982,6 @@ export type KernelWorkerRequest =
       readonly cloexec: boolean
       readonly nonBlock: boolean
       readonly rights: bigint
-      readonly label?: string
     }
   | {
       readonly id: number

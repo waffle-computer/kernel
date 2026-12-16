@@ -105,6 +105,12 @@ export const ReservedDevice = objectFreeze({
    */
   DEVFS: 2,
 })
+/**
+ * The inode of devfs's `/dev/fd` link. The guest's path walks step it as the logical `/dev/fd`
+ * prefix, as they step procfs's `/proc/self`, never as a user symlink.
+ */
+export const DEVFS_FD_LINK_INO = 12n
+
 /** The first device number vfs/device-ids.ts gives a filesystem instance. */
 export const FIRST_FILESYSTEM_DEVICE = 3
 
@@ -159,6 +165,8 @@ export interface FileStat {
   readonly blocks?: bigint
   /** True only for procfs's own `/proc/self` symlink, never a user symlink. */
   readonly procSelf?: true
+  /** True only for devfs's own `/dev/fd` symlink, never a user symlink. */
+  readonly devFd?: true
   /** Checked devfs TTY device identity (`ptmx`, `tty`, or generation-bound `pts`). */
   readonly ttyDevice?: TtyDeviceIdentity
   /**
@@ -375,6 +383,9 @@ export interface FileSystem {
     rooted?: boolean,
     allowAbsolute?: boolean,
   ): { readonly errno: number; readonly isDirectory?: boolean }
+  /** `access` of the inode an open handle names, as a path to it would check it: what
+   * `access("/proc/self/fd/N")` checks. Zero on success, positive WASI errno on failure. */
+  accessInode?(handle: FileHandle, amode: number): number
   /** Change an inode's permission bits. Zero on success, positive WASI errno on failure. */
   setMode?(handle: FileHandle, mode: number): number
   /** Online CPU count and kernel release, or a positive WASI errno. */

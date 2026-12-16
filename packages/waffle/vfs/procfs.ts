@@ -52,8 +52,10 @@ const utf8Encoder = new TextEncoder()
 const NAME_SELF = utf8Encoder.encode("self")
 const NAME_CMDLINE = utf8Encoder.encode("cmdline")
 const NAME_COMM = utf8Encoder.encode("comm")
+const NAME_CWD = utf8Encoder.encode("cwd")
 const NAME_EXE = utf8Encoder.encode("exe")
 const NAME_FD = utf8Encoder.encode("fd")
+const NAME_ROOT = utf8Encoder.encode("root")
 const NAME_STAT = utf8Encoder.encode("stat")
 const NAME_STATM = utf8Encoder.encode("statm")
 const TASK_DIRECTORY = "task"
@@ -119,6 +121,8 @@ type ProcTag =
   | "stat"
   | "statm"
   | "comm"
+  | "cwd"
+  | "root"
 
 /** Each tag's code in an inode's low four bits. */
 const PROC_TAG_CODE: Readonly<Record<ProcTag, bigint>> = {
@@ -132,6 +136,8 @@ const PROC_TAG_CODE: Readonly<Record<ProcTag, bigint>> = {
   statm: 7n,
   comm: 8n,
   [TASK_DIRECTORY]: 9n,
+  cwd: 10n,
+  root: 11n,
 }
 /** The tags by code, so an inode decodes back to its tag. */
 const PROC_TAGS: readonly ProcTag[] = procTagsByCode()
@@ -196,6 +202,8 @@ const ENTRY_SHAPES: Readonly<Record<ProcTag, ProcEntryShape>> = {
   dir: { kind: "directory", mode: 0o555, nlink: 2n },
   fd_dir: { kind: "directory", mode: 0o500, nlink: 2n },
   exe: { kind: "symlink", mode: 0o777, nlink: 1n, magicLink: true },
+  cwd: { kind: "symlink", mode: 0o777, nlink: 1n, magicLink: true },
+  root: { kind: "symlink", mode: 0o777, nlink: 1n, magicLink: true },
   // A generated file reports size 0, as on Linux; readers read it to end of file.
   status: { kind: "file", mode: 0o444, nlink: 1n },
   cmdline: { kind: "file", mode: 0o444, nlink: 1n },
@@ -212,6 +220,8 @@ const ENTRY_SHAPES: Readonly<Record<ProcTag, ProcEntryShape>> = {
 }
 /** What a zombie's other files render once its image is gone. */
 const EMPTY = new Uint8Array(0)
+/** `/proc/<pid>/root`: every process's root is the namespace root its walks start from. */
+const ROOT_LINK_TEXT = "/"
 
 /** Bijective stateless packing of (pid, fd, tag) into an InodeId (zero map growth). */
 function encodeProcIno(pid: number, tag: ProcTag, fd: number): InodeId {
@@ -333,13 +343,7 @@ export class ProcfsDriver implements FilesystemDriver {
     if (!ENTRY_SHAPES[binding.tag].magicLink) throw new VfsErrnoError(Errno.EINVAL, "Not a symlink")
     // Linux 6.18 proc_pid_readlink checks access to a held link before resolving its target.
     const proc = this.requireProcess(binding, Errno.EACCES, context)
-    if (binding.tag === "exe") {
-      if (!proc.exePath) throw new VfsErrnoError(Errno.ENOENT, "Process image has no executable")
-      return { target: new Uint8Array(proc.exePath), magicLink: true }
-    }
-    const fdEntry = proc.fds.find((entry) => entry.fd === binding.fd)
-    if (!fdEntry) throw new VfsErrnoError(Errno.ENOENT, "Descriptor does not exist")
-    return { target: new Uint8Array(fdEntry.label), magicLink: true }
+    return { target: await linkTarget(proc, binding), magicLink: true }
   }
 
   async readPages(): Promise<readonly Uint8Array[]> {
@@ -531,11 +535,14 @@ export class ProcfsDriver implements FilesystemDriver {
     return undefined
   }
 
-  async getParentLinks(): Promise<{
+  /** A file's one name: a machine-wide file, a `/proc/<pid>` entry or a descriptor link. A task
+   * directory's file does not say which task list it was reached through, so it has none. */
+  async getParentLinks(inode: InodeId): Promise<{
     readonly links: readonly ParentLink[]
     readonly truncated: boolean
   }> {
-    return { links: [], truncated: false }
+    const link = fileParentLink(inode)
+    return { links: link ? [link] : [], truncated: false }
   }
 
   async release(): Promise<void> {
@@ -826,8 +833,10 @@ const PID_ENTRIES: readonly {
 }[] = [
   { name: NAME_CMDLINE, tag: "cmdline", kind: NodeKinds.FILE },
   { name: NAME_COMM, tag: "comm", kind: NodeKinds.FILE },
+  { name: NAME_CWD, tag: "cwd", kind: NodeKinds.SYMLINK },
   { name: NAME_EXE, tag: "exe", kind: NodeKinds.SYMLINK },
   { name: NAME_FD, tag: "fd_dir", kind: NodeKinds.DIRECTORY },
+  { name: NAME_ROOT, tag: "root", kind: NodeKinds.SYMLINK },
   { name: NAME_STAT, tag: "stat", kind: NodeKinds.FILE },
   { name: NAME_STATM, tag: "statm", kind: NodeKinds.FILE },
   { name: NAME_STATUS, tag: "status", kind: NodeKinds.FILE },
@@ -874,7 +883,40 @@ function pidEntryTag(
   if (proc.zombie && !ZOMBIE_TAGS.has(entry.tag)) return undefined
   // A program that has not resolved, or runs from no file, has no `exe` to name.
   if (entry.tag === "exe" && proc.exePath === undefined) return undefined
+  // A view borrowed from the parent has no working directory of its own to name.
+  if (entry.tag === "cwd" && proc.cwd === undefined) return undefined
   return entry.tag
+}
+
+/** The text of a live process's magic link `binding`. */
+async function linkTarget(proc: ProcfsProcessSnapshot, binding: ProcBinding): Promise<Uint8Array> {
+  if (binding.tag === "root") return utf8Encoder.encode(ROOT_LINK_TEXT)
+  if (binding.tag === "cwd") {
+    if (!proc.cwd) throw new VfsErrnoError(Errno.ENOENT, "Process has no working directory")
+    return proc.cwd()
+  }
+  if (binding.tag === "exe") {
+    if (!proc.exePath) throw new VfsErrnoError(Errno.ENOENT, "Process image has no executable")
+    return new Uint8Array(proc.exePath)
+  }
+  const fdEntry = proc.fds.find((entry) => entry.fd === binding.fd)
+  if (!fdEntry) throw new VfsErrnoError(Errno.ENOENT, "Descriptor does not exist")
+  return fdEntry.link()
+}
+
+/** The one parent link of a procfs file that has a fixed name. */
+function fileParentLink(inode: InodeId): ParentLink | undefined {
+  const system = systemEntry(inode)
+  if (system) return { parent: system.parent, name: new Uint8Array(system.name) }
+  const binding = decodeProcIno(inode)
+  if (!binding || binding.task) return undefined
+  if (binding.tag === "fd_entry") {
+    const name = utf8Encoder.encode(String(binding.fd))
+    return { parent: encodeProcIno(binding.pid, "fd_dir", 0), name }
+  }
+  const entry = PID_ENTRIES.find((candidate) => candidate.tag === binding.tag)
+  if (!entry) return undefined
+  return { parent: encodeProcIno(binding.pid, "dir", 0), name: new Uint8Array(entry.name) }
 }
 
 /** The lookup cache's version of a machine-wide entry, which never changes. */

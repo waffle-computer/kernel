@@ -45,7 +45,7 @@ actual transformation source hashes.
 
 Some build steps run target code, such as a configure check or a code generator that must see
 wasm32 type sizes. They use the command runner that `wasiCommandPath()` returns
-(`tooling/program/wasi-command.mjs` in the installed package), with Node 26:
+(`tooling/program/wasi-command.mjs` in the installed package). Run it with Node 26:
 
 ```sh
 waffle="$PWD/node_modules/@waffle-os/runtime"
@@ -57,11 +57,14 @@ The runner picks its host from the program's imports:
 
 - A program that defines its memory runs on a stock Preview 1 host over `node:wasi`. It may take
   several `--dir` grants, including `/`, plus `--argv0`, `--clock-realtime-ns` and
-  `--require-clock-read`.
+  `--require-clock-read`. This host needs Node 26. Bun's `node:wasi` does not return the guest's
+  exit status, so under Bun the runner refuses these programs with `StockHostUnavailableError`
+  and status 126.
 - A program that imports its memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
   build) runs on Waffle's kernel through `createRuntime`, with threads. The kernel takes one Linux
   host directory, so pass exactly one `--dir` below `/`, and that directory must contain
   `PROGRAM.wasm`. Its guest path becomes argv[0]. The stock-only options above are refused.
+  This path also runs under Bun (`bun wasi-command.mjs …`).
 
 Both hosts share the rest of the contract:
 
@@ -71,7 +74,7 @@ Both hosts share the rest of the contract:
   with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
 - The runner exits with the guest's status: its exit code, `128 + signal` after a fatal signal,
-  and 127 or 126 when the kernel cannot start the program.
+  and 127 or 126 when the program cannot start on its host.
 
 CMake runs a cross-compiled generator through the runner when the runner is the emulator. End the
 list with `--`, so arguments that start with a dash reach the guest:

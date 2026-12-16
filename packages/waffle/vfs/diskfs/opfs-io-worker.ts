@@ -15,7 +15,7 @@ import {
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
-import { BLOCKS_PER_EXTENT, decodeSuperblockSlot } from "./format.js"
+import { BLOCKS_PER_EXTENT, CorruptDiskError, decodeSuperblockSlot } from "./format.js"
 import {
   CONTENTION_PROBE_PREFIX,
   DISKFS_OPFS_META,
@@ -247,6 +247,9 @@ function workerFailure(
 ): Pick<OpfsIoFailure, "code" | "detail"> {
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
+  if (error instanceof CorruptDiskError && error.code === "CORRUPT_DISK") {
+    return { code: OpfsIoErrorCode.CORRUPT_DISK }
+  }
   if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
     return { code: OpfsIoErrorCode.ESTALE }
   }
@@ -254,6 +257,11 @@ function workerFailure(
   if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
   if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
   return { code: OpfsIoErrorCode.EIO }
+}
+
+/** A committed block the extent file is too short to hold. */
+function shortBlockRead(bytes: number, extent: number, block: number): CorruptDiskError {
+  return new CorruptDiskError("CORRUPT_DISK", `Short block read (${bytes}) at e${extent}:${block}`)
 }
 
 function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
@@ -432,17 +440,17 @@ export class OpfsIoWorkerEngine {
     dirName: string,
     create: boolean,
   ): Promise<FileSystemFileHandle> {
-    if (!create) return dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     try {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-    }
-    if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
-      throw new VfsErrnoError(
-        Errno.EIO,
-        `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
-      )
+      if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+        throw new CorruptDiskError(
+          "CORRUPT_DISK",
+          `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
+        )
+      }
+      if (!create) throw error
     }
     return dir.getFileHandle(DISKFS_OPFS_META, { create: true })
   }
@@ -660,12 +668,28 @@ export class OpfsIoWorkerEngine {
     await this.dirHandle!.getFileHandle(opfsExtentFileName(extent), { create: false })
   }
 
+  /**
+   * The extent a block read targets. Diskfs reads only blocks it committed, so a missing file is
+   * damage; a failure to open one that exists keeps its own error.
+   */
+  private async readableExtent(extent: number): Promise<ExtentHandleSlot> {
+    try {
+      return await this.reserveAndAcquireExtent(extent, false)
+    } catch (error) {
+      if (domErrorName(error) !== "NotFoundError") throw error
+      throw new CorruptDiskError(
+        "CORRUPT_DISK",
+        `OPFS extent ${this.volumePath}/${opfsExtentFileName(extent)} is missing`,
+      )
+    }
+  }
+
   private async readBlock(extent: number, block: number): Promise<ArrayBuffer> {
     if (block < 0 || block >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
-    const slot = await this.reserveAndAcquireExtent(extent, false)
+    const slot = await this.readableExtent(extent)
     const buf = new Uint8Array(BLOCK_SIZE)
     const n = slot.handle.read(buf, { at: block * BLOCK_SIZE })
-    if (n !== BLOCK_SIZE) throw new Error(`Short block read (${n}) at e${extent}:${block}`)
+    if (n !== BLOCK_SIZE) throw shortBlockRead(n, extent, block)
     return buf.buffer
   }
 
@@ -676,12 +700,10 @@ export class OpfsIoWorkerEngine {
     for (let i = 0; i < addresses.length; i++) {
       const addr = addresses[i]!
       if (addr.block < 0 || addr.block >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
-      const slot = await this.reserveAndAcquireExtent(addr.extent, false)
+      const slot = await this.readableExtent(addr.extent)
       const slice = out.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE)
       const n = slot.handle.read(slice, { at: addr.block * BLOCK_SIZE })
-      if (n !== BLOCK_SIZE) {
-        throw new Error(`Short block read (${n}) at e${addr.extent}:${addr.block}`)
-      }
+      if (n !== BLOCK_SIZE) throw shortBlockRead(n, addr.extent, addr.block)
     }
     return out.buffer
   }
@@ -692,14 +714,14 @@ export class OpfsIoWorkerEngine {
     maxBlocks: number,
   ): Promise<ArrayBuffer> {
     if (startBlock < 0 || startBlock >= BLOCKS_PER_EXTENT) throw new Error("Block out of range")
-    const slot = await this.reserveAndAcquireExtent(extent, false)
+    const slot = await this.readableExtent(extent)
     const totalBlocks = Math.floor(slot.handle.getSize() / BLOCK_SIZE)
     const avail = totalBlocks - startBlock
-    if (avail <= 0) throw new Error(`Short block read (0) at e${extent}:${startBlock}`)
+    if (avail <= 0) throw shortBlockRead(0, extent, startBlock)
     const count = Math.min(Math.max(1, maxBlocks), BLOCKS_PER_EXTENT - startBlock, avail)
     const out = new Uint8Array(count * BLOCK_SIZE)
     const n = slot.handle.read(out, { at: startBlock * BLOCK_SIZE })
-    if (n < BLOCK_SIZE) throw new Error(`Short block read (${n}) at e${extent}:${startBlock}`)
+    if (n < BLOCK_SIZE) throw shortBlockRead(n, extent, startBlock)
     const wholeBytes = Math.floor(n / BLOCK_SIZE) * BLOCK_SIZE
     return wholeBytes === out.byteLength ? out.buffer : out.slice(0, wholeBytes).buffer
   }
@@ -890,7 +912,15 @@ export class OpfsIoWorkerEngine {
     if (existing) {
       this.closeExtent(existing)
     }
-    await this.dirHandle!.removeEntry(fileName).catch(() => {})
+    // A file left behind keeps the extent RECLAIMING, and the next mount's recovery retries it.
+    await this.dirHandle!.removeEntry(fileName).catch((error: unknown) => {
+      if (domErrorName(error) === "NotFoundError") return
+      const { name, message, file } = storageErrorDetail(error, `${this.volumePath}/${fileName}`)
+      throw new VfsErrnoError(
+        Errno.EIO,
+        `OPFS file ${file} could not be removed (${name}: ${message})`,
+      )
+    })
   }
 
   private closeExtent(slot: ExtentHandleSlot): void {

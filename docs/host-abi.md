@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -706,12 +706,15 @@ rights and the requested inheriting rights. A missing descriptor returns `ENOENT
 `O_CREAT | O_DIRECTORY` returns `EINVAL` (28) here as on every name. An open without the follow
 flag finds the link, unless a trailing slash follows it, and fails as it does on any
 [final link](#symbolic-links): `ENOTDIR` (54) with `O_DIRECTORY` and `ELOOP` (32) otherwise.
-`path_filestat_get` asks the filesystem first. When the filesystem has no entry for one of these
-names, a stat with the follow flag reports what `fd_filestat_get` reports for the descriptor, as
-following Linux's `/proc/self/fd` links reaches the open file. A stat without the follow flag
-does not reach the descriptor unless a trailing slash follows the name. Because `path_open` checks
-these names before the filesystem, a filesystem entry at one of them answers `stat` but not an
-open. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
+`path_filestat_get` with the follow flag looks a name up as `path_open` does and reports what
+`fd_filestat_get` reports for the descriptor, as following Linux's `/proc/self/fd` links reaches
+the open file. A stat without the follow flag reports the link itself, devfs's or procfs's
+(below), or `ENOENT` (44) where the filesystem has no entry at the name; a trailing slash makes it
+follow. `runtime_fs.path_access` of a descriptor name checks what a path to the descriptor's inode
+needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. A pipe, socket
+or terminal end has no inode: it is the caller's own, mode `0600`, so only `X_OK` fails, with
+`EACCES` (2). `/dev/null` is the null device for `path_access` and `path_filestat_get` only where
+the filesystem has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
 `fd_filestat_get` reports for an opened `/dev/null`, with or without the follow flag: a character
 device (filetype 2) numbered 1:3 with mode `0666`, size 0 and one fixed inode on the device
 number of the runtime's own files, described with [file identity](#file-identity). When the
@@ -727,8 +730,16 @@ stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC`
 `/dev/full`, whose write then fails with `ENOSPC` (51). As on Linux, `O_TRUNC` asks for write
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
 `path_open` and spawn open actions alike. `fd_pread` of a devfs device reads what `fd_read` reads:
-zeros from `/dev/zero` and `/dev/full`. These are WASI-only virtual names: the filesystem does not
-install per-process entries or symlinks.
+zeros from `/dev/zero` and `/dev/full`.
+
+Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
+`/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`
+and an unfollowed stat see them, and procfs's `/proc/<pid>/fd/N` links behind them, whose text names
+the open file as Linux's does ([`/proc` and `/dev`](reference/procfs-devfs.md)). Every lookup that
+follows one resolves the descriptor in the calling process's table as above, however the name was
+reached: spelled out, mid-path or as a user symlink's target. The kernel never follows a descriptor
+link for a guest, and a walk through `/dev/fd` treats it as the descriptor directory, not as a link
+it follows.
 
 `Wasi` neither checks an open's access nor truncates for an `O_TRUNC` open itself. A `FileSystem`
 given to `new Wasi({ fs })`, such as one an embedder passes through
@@ -1459,6 +1470,22 @@ collected, so probing it returns `0` when permitted or `-63` (`EPERM`) otherwise
 retaining `TaskExitZombie` until reaped), and matches Waffle's process-table lifecycle
 and non-zero signal handling.
 
+`runtime_proc.sigqueue(pid: i32, sig: i32, value: i32) -> i32` sends `sig` with the caller's
+`value` (`union sigval`, 4 bytes on wasm32) to one process. It takes the same permission check as
+`kill`, so it is refused with `-63` (`EPERM`) exactly where `kill` is, and signal `0` is the same
+existence and permission probe. `pid <= 0` returns `-71` (`ESRCH`) before the signal is checked,
+as Linux `rt_sigqueueinfo` names no process groups. The process owner records the sender's
+logical PID and uid itself; only the value comes from the caller. Where the target keeps the
+signal pending (blocked, or handled), the owner queues the sender and value beside it and
+delivers them as `SI_QUEUE` (`-1`) through `claim_signal`, `sigtimedwait` and `signalfd`. A
+signal that is already pending keeps its first delivery, so a second `sigqueue` of it changes
+nothing: Waffle keeps one pending delivery per signal, real-time signals (`34..64`) included.
+Every other outcome (a default action, an ignored signal, a job-control signal) is `kill`'s. The
+owner drops a queued value when the signal is discarded (ignored, or consumed by a stop or
+continue) and when the process exits; across `exec` the signal stays pending as an ordinary one,
+without its value. A fork child before `exec` may only signal itself, as with `kill`, and does so
+without a value.
+
 `runtime_proc.probe_process(pid: i32) -> i32` performs the same read-only null-signal
 probe by logical process PID `P` (the value returned by `process_id` and
 `parent_process_id`) rather than execution handle `E`. It checks every live or
@@ -1557,6 +1584,8 @@ number. Standard deliveries write `code = SI_USER` (`0`) or `CLD_*` (`SIGCHLD` c
 POSIX timer notifications write `code = SI_TIMER` (`-2`), `pid = timer_id`, `status = 0`,
 `val_lo`/`val_hi` from `sigev_value` (or `timer_id` when created with `WAFFLE_TIMER_DEFAULT_SIVAL`),
 and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm delivery).
+`sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the value
+in `val_lo`, and zero elsewhere. The record has no sender uid; `signalfd` reports it.
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
@@ -1577,7 +1606,8 @@ optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_sign
 `0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
 `set_ptr`/`signo_ptr` or out-of-bounds spans return `-21` (`EFAULT`), and invalid timeout fields
 return `-28` (`EINVAL`). Any pending catchable signal in `set` is atomically dequeued regardless of
-its blocked state or disposition (including `SIGCHLD` metadata and `SI_TIMER` POSIX timer entries),
+its blocked state or disposition (including `SIGCHLD` metadata, `SI_TIMER` POSIX timer entries and
+`SI_QUEUE` values),
 writing `*signo_ptr` (and `*info_ptr` when non-null) and returning `0`. A zero timeout never blocks
 and returns `-6` (`EAGAIN`) when no signal in `set` is pending; a finite timeout measures elapsed
 time against `CLOCK_MONOTONIC` and returns `-6` (`EAGAIN`) on expiry. An unblocked handled signal
@@ -1750,7 +1780,9 @@ stop cancel every active timer handle.
   `SIGSTOP` stripped) and canonical wire flags (`1` `CLOEXEC`, `2` `NONBLOCK`). Updating an existing
   descriptor requires `RIGHT_FD_FDSTAT_SET_FLAGS`. `read` requires at least 128 bytes and returns
   exact 128-byte Linux `struct signalfd_siginfo` records claimed from the calling process's pending
-  signals (main thread only; secondary threads observe neither readiness nor records).
+  signals (main thread only; secondary threads observe neither readiness nor records). A
+  `sigqueue` record carries `ssi_code = SI_QUEUE`, the sender in `ssi_pid` and `ssi_uid`, and the
+  value in `ssi_int` and, zero-extended, `ssi_ptr`.
 - `runtime_proc.epoll_create1(flags: i32) -> i32`: creates an `epoll` kernel descriptor with
   canonical wire flags (`1` `EPOLL_CLOEXEC`). Rejects unknown flags with `-EINVAL`. Direct `read`
   and `write` fail with `-EINVAL`; `poll` observes non-consuming readiness of the interest list.
@@ -2729,7 +2761,8 @@ differ in `dev`. A device has no inode of its own: its devfs node is the inode b
 name and an fstat of an open descriptor report, so `fd_filestat_get` of `/dev/null`, `/dev/ptmx`,
 `/dev/tty` or `/dev/pts/N` agrees with `path_filestat_get` of the name. Pipes and sockets report
 device 0, which no filesystem takes, so they never match a file. Linux instead gives them nonzero
-devices on its own pipe and socket filesystems.
+devices on its own pipe and socket filesystems. Each pipe and socket has its own non-zero `ino`,
+which both ends of a pipe share and its `pipe:[N]` or `socket:[N]` link text names.
 
 Every devfs device, such as `/dev/null`, `/dev/zero`, `/dev/urandom` or a terminal, reports
 filetype 2 (`CHARACTER_DEVICE`) in `fd_fdstat_get`, `fd_filestat_get`, `path_filestat_get` and its
@@ -2775,8 +2808,10 @@ pathname from `dirfd` in one VFS call. `dirfd` must be an open directory with
 When the underlying filesystem does not implement `access`, `path_access` returns `ENOSYS`.
 Inside VFS, `F_OK` verifies existence and ancestor search permissions, and `R_OK`/`W_OK`/`X_OK`
 check the target inode's mode bits and resolved mount flags (`W_OK` on a read-only mount returns
-`EROFS`). Only when VFS returns `ENOENT` does the adapter check the synthetic `/etc` files
-(`F_OK`/`R_OK` allowed, `W_OK` returns `EROFS`, `X_OK` returns `EACCES`). On success, `dirfd`'s
+`EROFS`). Only when VFS returns `ENOENT` or `EACCES` does the adapter ask the lookup `path_open`
+uses: a synthetic `/etc` file allows `F_OK`/`R_OK` (`W_OK` returns `EROFS`, `X_OK` returns
+`EACCES`), and descriptor names and `/dev/null` answer as
+[descriptor path behaviour](#descriptor-path-behaviour) says. On success, `dirfd`'s
 inheriting rights are checked (`RIGHT_FD_READDIR` for directories and `RIGHT_FD_READ` for
 non-directories on `R_OK`, `RIGHT_FD_WRITE` on `W_OK`, returning `EACCES` when absent). Because
 VFS runs before inheriting-rights attenuation, a read-only mount still reports `EROFS` even when
