@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { copyFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { WAFFLIFY_MAXIMUM_BYTES } from "../memory/wafflify-limits.ts"
+import { WAFFLIFY_INITIAL_BYTES, WAFFLIFY_MAXIMUM_BYTES } from "../memory/wafflify-limits.ts"
 import { verifyWafflify, WAFFLIFY_ASSETS } from "../tooling/program-tools-package.ts"
 
 const target = "wasm32-unknown-unknown"
@@ -56,6 +56,10 @@ function compile(repository: string): string {
         "--target-dir",
         output,
         "--",
+        "-C",
+        "link-arg=--import-memory",
+        "-C",
+        `link-arg=--initial-memory=${WAFFLIFY_INITIAL_BYTES}`,
         "-C",
         `link-arg=--max-memory=${WAFFLIFY_MAXIMUM_BYTES}`,
         "-C",

@@ -5,16 +5,18 @@ import {
 } from "./rewriter-internal.js"
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
 import { WAFFLIFY_REVISION, parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
+import { WAFFLIFY_MAXIMUM_INPUT_BYTES } from "../memory/wafflify-limits.js"
 
 export { INTERRUPT_INTERVAL, INTERRUPT_POLICY }
 export const ADMITTED_CACHE_PREFIX = "waffle-admitted:"
 export const ADMITTED_DIGEST_HEADER = "x-waffle-admitted-sha256"
 export const RECEIPT_HEADER = "x-waffle-prepared-receipt"
 export const RECEIPT_DIGEST_HEADER = "x-waffle-prepared-receipt-sha256"
+/** An entry holds the largest module the tool reads, and the store two of them. */
 export const ADMITTED_STORE_LIMITS = Object.freeze({
   maxEntries: 32,
-  maxEntryBytes: 48 * 1024 * 1024,
-  maxTotalBytes: 192 * 1024 * 1024,
+  maxEntryBytes: WAFFLIFY_MAXIMUM_INPUT_BYTES,
+  maxTotalBytes: 2 * WAFFLIFY_MAXIMUM_INPUT_BYTES,
 })
 type StoreLimits = { readonly [Key in keyof typeof ADMITTED_STORE_LIMITS]: number }
 

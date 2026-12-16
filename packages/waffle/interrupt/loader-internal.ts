@@ -527,7 +527,11 @@ export class InterruptModuleCache {
         const { pageWafflify } = await import("./wafflify.js")
         this.processWasm ??= pageWafflify(this.wafflify)
         const result = await this.processWasm(bytes, profile)
-        programStage("admit", admitStart, { bytes: bytes.length, source: CompileSource.Wafflify })
+        programStage("admit", admitStart, {
+          bytes: bytes.length,
+          source: CompileSource.Wafflify,
+          memoryBytes: result.memoryBytes,
+        })
         const { receipt } = result
         checkSource(receipt, source, bytes.length)
         const digest = await sha256Hex(result.bytes)

@@ -8,8 +8,13 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
 import { bytes as reservedBytes } from "../memory/platform.js"
-import { WAFFLIFY_MAXIMUM_BYTES } from "../memory/wafflify-limits.js"
-import { guestBudget, launchArm, refusedColdTool, smallGuest } from "./wafflify-launch-fixture.js"
+import {
+  coldToolBytes,
+  guestBudget,
+  launchArm,
+  refusedColdTool,
+  smallGuest,
+} from "./wafflify-launch-fixture.js"
 import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -38,9 +43,9 @@ test("only the private runtime entry selects Wafflify", async () => {
 })
 
 test("a runtime's tool budget cannot leak into a later runtime", async () => {
-  expect(await refusedColdTool()).toBe(reservedBytes(WAFFLIFY_MAXIMUM_BYTES))
+  expect(await refusedColdTool()).toBe(reservedBytes(coldToolBytes))
   expect((await launchArm(true, true)).budget).toBeNull()
-  expect(await refusedColdTool()).toBe(reservedBytes(WAFFLIFY_MAXIMUM_BYTES))
+  expect(await refusedColdTool()).toBe(reservedBytes(coldToolBytes))
   expect((await launchArm(false, false)).budget).not.toBeNull()
 })
 

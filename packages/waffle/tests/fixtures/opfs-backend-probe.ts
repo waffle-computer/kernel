@@ -12,11 +12,8 @@ import {
 } from "../../vfs/diskfs/opfs-io-host.js"
 import { attachOpfsIoWorkerPort } from "../../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../../vfs/errno.js"
-import {
-  DEFAULT_TAKEOVER_GRACE_MS,
-  WORKSPACE_TAKEOVER_CHANNEL,
-  broadcastCoordination,
-} from "../../vfs/ownership/takeover.js"
+import { OPFS_QUEUE_WAIT_MS } from "../../vfs/diskfs/opfs-messages.js"
+import { WORKSPACE_TAKEOVER_CHANNEL, broadcastCoordination } from "../../vfs/ownership/takeover.js"
 import { VfsWorkerHostClient } from "../../vfs/worker/host-client.js"
 import type { KernelWorkerRequest } from "../../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../../workspaces.js"
@@ -54,6 +51,8 @@ class PageWorker {
   /** Fail each I/O Worker as soon as anything listens for its errors. */
   static failEarly = false
   onUnansweredClose?: () => void
+  /** Set once this Worker dequeued a CLOSE, after it reported the close started. */
+  closeReceived = false
   terminateCalls = 0
   commits = 0
   onTerminate?: () => void
@@ -85,6 +84,7 @@ class PageWorker {
     engine.handle = (request) => {
       if (request.kind === "publish-root") this.commits++
       if (request.kind !== "close" || !this.onUnansweredClose) return handle(request)
+      this.closeReceived = true
       this.onUnansweredClose()
       return new Promise(() => {})
     }
@@ -382,13 +382,17 @@ async function requestTakeover(workspace: string): Promise<string> {
   }
 }
 
-/** Let the I/O Worker receive the close before expiring its deadline. */
-function holdCloseDeadline() {
+/**
+ * Hold the deadline the disk arms when `io` reports its close started, and expire it on demand.
+ * Other timers, including earlier ones of the same length, run normally.
+ */
+function holdCloseDeadline(io: PageWorker) {
   const set = globalThis.setTimeout
   const deadline = Promise.withResolvers<() => void>()
   globalThis.setTimeout = new Proxy(set, {
     apply(target, receiver, args) {
-      if (args[1] !== DEFAULT_TAKEOVER_GRACE_MS) return Reflect.apply(target, receiver, args)
+      if (!io.closeReceived || args[1] !== OPFS_QUEUE_WAIT_MS)
+        return Reflect.apply(target, receiver, args)
       const token = set(() => {}, 0)
       clearTimeout(token)
       deadline.resolve(args[0])
@@ -423,7 +427,7 @@ async function probeUnansweredClose(operation: "unmount" | "dispose" | "takeover
     dispose: () => outcome(fs.dispose()),
     takeover: () => requestTakeover(name),
   }
-  const clock = holdCloseDeadline()
+  const clock = holdCloseDeadline(io)
   try {
     const closing = close[operation]()
     await received.promise
@@ -487,7 +491,7 @@ async function probeDetachedClose() {
   stuckIo.onTerminate = () => stopped.resolve()
   const remote = Reflect.get(Reflect.get(kernel.kernel, "remote"), "objects") as Map<number, object>
   const handlesBeforeClose = remote.size
-  const clock = holdCloseDeadline()
+  const clock = holdCloseDeadline(stuckIo)
   try {
     const closing = root.close().then(
       () => "ok",
@@ -580,7 +584,7 @@ async function probeLockHandoff() {
     await Bun.sleep(1)
   }
   const retire = holdRetire()
-  const clock = holdCloseDeadline()
+  const clock = holdCloseDeadline(io)
   try {
     let unmountSettled = false
     const unmounting = outcome(fs.mounts.unmount(root!.id)).finally(() => (unmountSettled = true))
@@ -636,7 +640,7 @@ async function probeLossWhileRetiring(mode: "after-deadline" | "mid-close" | "la
     await fs.mounts.mount({ at: "/", type: "diskfs", workspace: replacement })
   }
   const retire = holdRetire()
-  const clock = holdCloseDeadline()
+  const clock = holdCloseDeadline(io)
   try {
     let closeSettled = false
     const closing = outcome(reference ? reference.close() : fs.mounts.unmount(root!.id)).finally(
@@ -716,7 +720,7 @@ async function probeCloseHandleBudget(mode: "timeout" | "lost") {
   const received = Promise.withResolvers<void>()
   io.onUnansweredClose = () => received.resolve()
   const retire = holdRetire()
-  const clock = holdCloseDeadline()
+  const clock = holdCloseDeadline(io)
   try {
     const unmounting = outcome(fs.mounts.unmount(root!.id))
     await received.promise

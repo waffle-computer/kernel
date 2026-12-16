@@ -1,26 +1,19 @@
 import { WAFFLIFY_ASSETS } from "../tooling/program-tools-package.js"
 import { runtimeHostSources } from "./runtime-host-sources.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
-import { existsSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import {
-  chromium,
-  firefox,
-  webkit,
-  type BrowserContext,
-  type CDPSession,
-  type Page,
-} from "playwright"
+import { chromium, firefox, webkit, type CDPSession, type Page } from "playwright"
 import {
   cleanupInterruptResources,
-  openUnlessTornDown,
+  type InterruptCleanupStep,
 } from "../testing/interrupt-browser-runner-control.js"
 import {
   checkBrowserTmpdir,
   RUNNER_TMP_PREFIX,
   scratchTemplate,
 } from "../testing/browser-tmpdir.js"
+import { BrowserRunnerResources, runBrowserEngines } from "./browser-runner-resources.js"
 import {
   ADMITTED_PROGRAM_PATH,
   ADMITTED_PROGRAM_TEXT,
@@ -36,51 +29,26 @@ const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(engi
 for (const name of names) if (!Object.hasOwn(engines, name)) throw Error(`Unknown browser ${name}`)
 const report = process.env.INTERRUPT_CACHE_REPORT
 const program = greetingWasm(ADMITTED_PROGRAM_TEXT)
-let scratch: string | undefined
-let context: BrowserContext | undefined
-let contextCreation: Promise<BrowserContext> | undefined
-let server: ReturnType<typeof Bun.serve> | undefined
+const owned = new BrowserRunnerResources()
 let cleaned: ReturnType<typeof cleanupInterruptResources> | undefined
 const results: Record<string, unknown> = { sourceBytes: program.byteLength }
 const previousTmp = process.env.TMPDIR
 
+const workerRescue: InterruptCleanupStep = {
+  name: "workerRescue",
+  timeoutMs: 1500,
+  run: async () => {
+    await owned.context?.pages()[0]?.evaluate(async () => {
+      const { admittedHarness }: typeof import("./interrupt-admitted-browser.js") = await import(
+        location.origin + "/main.js"
+      )
+      await admittedHarness.clean()
+    })
+  },
+}
+
 function cleanup() {
-  return (cleaned ??= cleanupInterruptResources([
-    {
-      name: "workerRescue",
-      timeoutMs: 1500,
-      run: async () => {
-        await context?.pages()[0]?.evaluate(async () => {
-          const { admittedHarness }: typeof import("./interrupt-admitted-browser.js") =
-            await import(location.origin + "/main.js")
-          await admittedHarness.clean()
-        })
-      },
-    },
-    {
-      name: "browserClosed",
-      timeoutMs: 20000,
-      run: async () => {
-        const owned = context ?? (await contextCreation?.catch(() => undefined))
-        await owned?.close()
-        context = undefined
-        contextCreation = undefined
-      },
-    },
-    {
-      name: "listenerStopped",
-      run: () => server?.stop(true),
-    },
-    {
-      name: "scratchRemoved",
-      run: async () => {
-        if (!scratch) return
-        if (context) throw new Error("browser context still open; scratch kept")
-        await rm(scratch, { recursive: true, force: true })
-        if (existsSync(scratch)) throw new Error(`${scratch} still exists`)
-      },
-    },
-  ]))
+  return (cleaned ??= cleanupInterruptResources([workerRescue].concat(owned.cleanupSteps())))
 }
 async function finish() {
   const cleanupResults = await cleanup()
@@ -104,18 +72,8 @@ const deadline = setTimeout(abort, RUN_LIMIT_MS)
 type StreamObservation = { url: string; contentType: string | null }
 
 async function launch(name: Engine, observedStreams: StreamObservation[]): Promise<Page> {
-  if (!scratch) throw new Error("scratch missing")
-  const profile = join(scratch, `profile-${name}`)
-  contextCreation = openUnlessTornDown(
-    () => cleaned !== undefined,
-    () => engines[name].launchPersistentContext(profile, { headless: true, timeout: 10000 }),
-  )
-  context = await contextCreation
-  const page = context.pages()[0] ?? (await context.newPage())
+  const page = await owned.openPage(engines[name], name, () => cleaned !== undefined)
   page.setDefaultTimeout(15000)
-  page.on("console", (message) => {
-    if (message.type() === "error") console.error(message.text())
-  })
   await page.exposeFunction("observeStream", (value: StreamObservation) =>
     observedStreams.push(value),
   )
@@ -137,12 +95,6 @@ async function launch(name: Engine, observedStreams: StreamObservation[]): Promi
   return page
 }
 
-async function closeContext() {
-  await context!.close()
-  context = undefined
-  contextCreation = undefined
-}
-
 function check(condition: unknown, label: string): asserts condition {
   if (!condition) throw new Error(label)
 }
@@ -156,7 +108,7 @@ const storeResults = (stages: readonly Stage[], result: string) =>
 
 /** V8's Wasm tracing categories record code-cache events; only Chromium exposes them. */
 async function startTracing(page: Page, traces: Record<string, number>) {
-  const cdp = await context!.newCDPSession(page)
+  const cdp = await owned.context!.newCDPSession(page)
   cdp.on("Tracing.dataCollected", ({ value }) => {
     for (const event of value) {
       const name = String(event.name)
@@ -234,7 +186,7 @@ async function runEngine(name: Engine, url: string) {
   const observedStreams: StreamObservation[] = []
   const traces: Record<string, number> = {}
   let page = await launch(name, observedStreams)
-  const browser = context!.browser()?.version() ?? name
+  const browser = owned.context!.browser()?.version() ?? name
   const cdp = name === "chromium" ? await startTracing(page, traces) : undefined
   async function navigate() {
     await navigateTestPage(page, "about:blank")
@@ -270,7 +222,7 @@ async function runEngine(name: Engine, url: string) {
   check(admits(deleted.stages) === 2, "deleted cache did not admit both modules")
   const structuredCloneWrite = await harness(page, "persistModuleControl")
   await stopTracing(cdp)
-  await closeContext()
+  await owned.closeContext()
   page = await launch(name, observedStreams)
   await navigate()
   const structuredCloneReadAfterBrowserRestart = await harness(page, "readModuleControl")
@@ -279,7 +231,7 @@ async function runEngine(name: Engine, url: string) {
   const reloads = await compareReloads(page, observedStreams, "compareBackends")
   const launcherReloads = await compareReloads(page, observedStreams, "compareLaunchers")
   const refusedToolBytes = await harness<number>(page, "coldControl")
-  await closeContext()
+  await owned.closeContext()
   return {
     browser,
     cold,
@@ -299,7 +251,8 @@ async function runEngine(name: Engine, url: string) {
 
 try {
   // The scratch is the browser TMPDIR, made and checked like every runner's.
-  scratch = await mkdtemp(scratchTemplate(RUNNER_TMP_PREFIX))
+  const scratch = await mkdtemp(scratchTemplate(RUNNER_TMP_PREFIX))
+  owned.scratch = scratch
   await checkBrowserTmpdir(scratch, undefined, RUNNER_TMP_PREFIX)
   process.env.TMPDIR = scratch
   const build = await Bun.build({
@@ -317,7 +270,7 @@ try {
     "/interrupt-browser-worker.js": "interrupt-browser-worker.js",
   }
   for (const path of Object.keys(runtimeHostSources)) bundles["/" + path] = path
-  server = Bun.serve({
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
@@ -344,7 +297,7 @@ try {
         })
       const bundle = bundles[path]
       if (bundle)
-        return new Response(Bun.file(join(scratch!, bundle)), {
+        return new Response(Bun.file(join(scratch, bundle)), {
           headers: { ...headers, "content-type": "text/javascript" },
         })
       return new Response("<!doctype html><title>Admitted cache control</title>", {
@@ -352,16 +305,11 @@ try {
       })
     },
   })
+  owned.server = server
   const url = `http://127.0.0.1:${server.port}/`
   results.scratch = scratch
   results.port = server.port
-  const engineResults: Record<string, unknown> = {}
-  results.engines = engineResults
-  for (const name of names as Engine[]) {
-    engineResults[name] = await runEngine(name, url)
-    console.log(JSON.stringify({ engine: name, ok: true }))
-  }
-  results.ok = true
+  await runBrowserEngines(names as Engine[], results, (name) => runEngine(name, url))
 } catch (error) {
   results.error = String(error)
   process.exitCode = 1

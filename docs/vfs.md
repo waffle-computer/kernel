@@ -159,10 +159,12 @@ away under either `onBusy` setting. A named root outside the catalog is still fo
 open. A removal that lands while the mount waits for the lock is caught by the second check, so
 the mount never opens a removed workspace.
 
-If the OPFS I/O worker fails to answer a close request within the 1.5-second takeover grace
-period, the kernel retires that volume’s worker, fails its pending I/O, and releases its workspace
-lock. When the page owns that worker, the lock stays held until the page confirms it stopped the
-worker, so the next owner never opens the volume while the old worker still holds its handles.
+A close completes when the OPFS I/O worker replies that it closed its handles. The worker reports
+progress while it closes them. If it sends nothing for 10 seconds, whether the close is still queued
+or under way, the close fails with `EIO`. The kernel then retires that volume’s worker, fails its
+pending I/O, and releases its workspace lock. When the page owns that worker, the lock stays held
+until the page confirms it stopped the worker, so the next owner never opens the volume while the
+old worker still holds its handles.
 The volume's share of the runtime OPFS handle budget stays reserved until the same point.
 
 After a lock handoff, the previous owner's worker may still be closing its OPFS handles. Each sync
