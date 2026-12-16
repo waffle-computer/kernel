@@ -45,7 +45,7 @@ actual transformation source hashes.
 
 Some build steps run target code, such as a configure check or a code generator that must see
 wasm32 type sizes. They use the command runner that `wasiCommandPath()` returns
-(`tooling/program/wasi-command.mjs` in the installed package), with Node 26:
+(`tooling/program/wasi-command.mjs` in the installed package). Run it with Node 26 or Bun:
 
 ```sh
 waffle="$PWD/node_modules/@waffle-os/runtime"
