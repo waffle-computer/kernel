@@ -1,6 +1,8 @@
-import { constants, promises as fsp, type BigIntStats } from "node:fs"
+import { constants, promises as fsp, type BigIntStatsFs, type BigIntStats } from "node:fs"
 import type { FileHandle } from "node:fs/promises"
 import { Buffer } from "node:buffer"
+import type { FilesystemUsage } from "../kernel/statfs.js"
+import { NAME_MAX } from "../types.js"
 import type { HostName } from "./names.js"
 
 // The only module in vfs/hostfs/ that imports `node:fs`. Every call names its host object as a
@@ -109,6 +111,8 @@ export interface HostCalls {
   fstat(handle: HostHandle): Promise<HostStat>
   mountId(handle: HostHandle): Promise<bigint>
   statfsType(handle: HostHandle): Promise<bigint>
+  /** `statfs` of the host filesystem the object a handle names is on. */
+  statfs(handle: HostHandle): Promise<FilesystemUsage>
   /**
    * Open the object a handle names, through its magic link. Data opens never go by name: the
    * driver checks the object's identity and mount on an `O_PATH` handle first, so a FIFO or device
@@ -241,6 +245,20 @@ async function read(handle: DataHandle, into: Uint8Array, position: bigint): Pro
   return bytesRead
 }
 
+/** Node reports no name length: Linux's storage filesystems all allow `NAME_MAX` bytes. */
+function hostUsage(host: BigIntStatsFs): FilesystemUsage {
+  return {
+    type: host.type,
+    blockSize: Number(host.bsize),
+    blocks: host.blocks,
+    freeBlocks: host.bfree,
+    availableBlocks: host.bavail,
+    files: host.files,
+    freeFiles: host.ffree,
+    nameMax: NAME_MAX,
+  }
+}
+
 /** The production host calls, on `node:fs`. */
 export const nodeHostCalls: HostCalls = {
   platform: process.platform,
@@ -261,6 +279,7 @@ export const nodeHostCalls: HostCalls = {
   fstat: async (handle) => toHostStat(await fileOf(handle).stat({ bigint: true })),
   mountId,
   statfsType: async (handle) => (await fsp.statfs(magicPath(handle), { bigint: true })).type,
+  statfs: async (handle) => hostUsage(await fsp.statfs(magicPath(handle), { bigint: true })),
   // A magic link fails `O_NOFOLLOW` with ELOOP, so this one open follows it, as gVisor's does.
   reopenData: async (handle, mode) =>
     wrap(await fsp.open(magicPath(handle), ACCESS_FLAGS[mode] | DATA_OPEN), HandleKind.DATA),

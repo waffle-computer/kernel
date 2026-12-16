@@ -23,11 +23,12 @@ import {
   LOCK_UN,
 } from "../../core/wasi/lock-commands.js"
 import { atomicsLoad, atomicsStore } from "../../proc/intrinsics/core.js"
-import { decodePathBytes, isCanonicalPath } from "../../core/path-bytes.js"
+import { decodePathBytes, encodePathBytes, isCanonicalPath } from "../../core/path-bytes.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
 import { EBADF } from "../../core/control/errno.js"
 import type { SlotDescription } from "../kernel/ofd.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
+import type { TerminalReply } from "../transport/guest-client-encoding.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { SerializedGuestWatchBatch, SerializedGuestWatchEntry } from "../transport/codec.js"
 import {
@@ -35,6 +36,8 @@ import {
   OpenFlagBit,
   VfsOwnerLostError,
   openAccessFlags,
+  StatFlagBit,
+  SystemInfoQuery,
   VfsOpcode,
   WORD_OWNER_EPOCH,
   WORD_STATE,
@@ -75,9 +78,49 @@ export async function wasiErrors<T>(operation: Promise<T>): Promise<T> {
 /** The result word and payload of one kernel query supply both libc system calls. */
 export function querySystemInfo(client: VfsGuestClient): KernelSystemInfo | number {
   try {
-    const reply = client.invokeSync(VfsOpcode.SYSTEM_INFO, 0, 0n, 0n, 0n)
+    const query = BigInt(SystemInfoQuery.IDENTITY)
+    const reply = client.invokeSync(VfsOpcode.SYSTEM_INFO, 0, query, 0n, 0n)
     if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
     return { cpus: Number(reply.res), release: decodePathBytes(reply.payload) }
+  } catch (err) {
+    return wasiErrnoFromError(err)
+  }
+}
+
+/** The `sysinfo` record the kernel reports, or a positive WASI errno. */
+export function querySystemLoad(client: VfsGuestClient): Uint8Array | number {
+  const query = BigInt(SystemInfoQuery.LOAD)
+  return replyRecord(() => client.invokeSync(VfsOpcode.SYSTEM_INFO, 0, query, 0n, 0n))
+}
+
+/** The `statfs` record of the filesystem `path` beneath kernel directory `dirFd` names a file of. */
+export function statfsAtViaClient(
+  client: VfsGuestClient,
+  dirFd: number,
+  path: string,
+  follow: boolean,
+  rooted: boolean,
+): Uint8Array | number {
+  const flags = (follow ? StatFlagBit.FOLLOW : 0) | (rooted ? StatFlagBit.ROOTED : 0)
+  const name = encodePathBytes(path)
+  return replyRecord(() =>
+    client.invokeSync(VfsOpcode.STATFS_AT, flags, BigInt(dirFd), 0n, 0n, name),
+  )
+}
+
+/** The `statfs` record of the filesystem the description kernel descriptor `fd` holds is on. */
+export function statfsDescriptorViaClient(client: VfsGuestClient, fd: number): Uint8Array | number {
+  return replyRecord(() =>
+    client.invokeSync(VfsOpcode.STATFS_AT, StatFlagBit.EMPTY_PATH, BigInt(fd), 0n, 0n),
+  )
+}
+
+/** A kernel reply whose payload is a record the guest copies, or a positive WASI errno. */
+function replyRecord(invoke: () => TerminalReply): Uint8Array | number {
+  try {
+    const reply = invoke()
+    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
+    return reply.payload.slice()
   } catch (err) {
     return wasiErrnoFromError(err)
   }

@@ -70,6 +70,7 @@ import { OpenAccess } from "../../core/open-access.js"
 import { ForkExitMode } from "./fork-exit-mode.js"
 import { StageActionKind } from "./stage-action-kind.js"
 import { bootClock, type BootClock } from "../../core/control/boot-clock.js"
+import type { FsContextTableOptions } from "./process-table-options.js"
 import {
   assertTaskBindable as checkTaskBindable,
   inheritedLineage,
@@ -150,24 +151,6 @@ export interface CreateProcessOptions {
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
   readonly onFinalRelease?: (ofd: CanonicalOfd) => void
-}
-
-export interface FsContextTableOptions {
-  readonly pinRegistry?: PinWordRegistry
-  readonly onLastFdClosed?: (drop: LastRefDrop) => void
-  readonly onLastRef?: (drop: LastRefDrop) => void
-  readonly onFinalRelease?: (ofd: CanonicalOfd) => void
-  readonly onCellRelease?: (cellId: string) => void
-  readonly onContextInherited?: (sourceContextKey: ContextKey, childContextKey: ContextKey) => void
-  readonly onContextRetired?: (contextKey: ContextKey) => void
-  /** Hold the endpoints lanes hand over (`EndpointHolds`). */
-  readonly endpointHolds?: EndpointHoldHooks
-  /** Where FIFO pipes come from, once a page serves them. */
-  readonly fifoPipes?: () => FifoPipes | undefined
-  /** Read a description's shared 4-byte flags word (e.g. live TTY fdflags cell). */
-  readonly readFlagsCell?: (ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>
-  /** What stamps a new process's start time. Absent: the realm's boot clock. */
-  readonly clock?: BootClock
 }
 
 export interface EnterForkChildResult {
@@ -272,6 +255,8 @@ export class FsContextTable {
   private readonly clock: BootClock
   /** Boot facts shared by the libc requests and every procfs mount. */
   readonly systemInfo: KernelSystemInfo
+  /** What `sysinfo` reports now, if this kernel serves it. */
+  readonly systemLoad: FsContextTableOptions["systemLoad"]
   /** The FIFOs open now, across every process: loaded on the first FIFO open. */
   private fifoTable: Promise<FifoTable> | undefined
   private nextIncarnation = 1n
@@ -299,6 +284,7 @@ export class FsContextTable {
     this.onContextInherited = options?.onContextInherited
     this.onContextRetired = options?.onContextRetired
     this.clock = options?.clock ?? bootClock
+    this.systemLoad = options?.systemLoad
     this.systemInfo = {
       cpus: onlineCpuCount(),
       release: KERNEL_RELEASE,

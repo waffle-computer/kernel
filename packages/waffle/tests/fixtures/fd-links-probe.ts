@@ -1,4 +1,7 @@
+import { expect } from "bun:test"
 import wabt from "wabt"
+import { defineProgramPackage, installPrograms } from "../../programs/index.js"
+import { createRuntime, type Runtime } from "../../runtime.js"
 import { TtyIoctl } from "../../proc/tty/table.js"
 import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../../browser/net/socket-lane-layout.js"
 
@@ -55,6 +58,16 @@ export type ProbeStep =
       readonly expected: { readonly reg: Reg } | number | null
     }
   | { readonly op: "read"; readonly fd: Reg }
+  /** `path_statfs` from the root preopen: the 88-byte record, or `bufLen` bytes of buffer. */
+  | {
+      readonly op: "statfs"
+      readonly path: ProbePath
+      readonly nofollow?: boolean
+      readonly bufLen?: number
+    }
+  | { readonly op: "fstatfs"; readonly fd: Reg; readonly bufLen?: number }
+  /** `runtime_fs.sysinfo`: the 64-byte record. */
+  | { readonly op: "sysinfo"; readonly bufLen?: number }
 
 /** One step's outcome: a positive errno or 0, and the bytes it reported on success. */
 export interface ProbeRecord {
@@ -74,6 +87,8 @@ export interface ProbeStat {
 const ROOT_FD = 3
 const LOOKUP_FOLLOW = 1
 const FILESTAT_EXT_BYTES = 96
+const STATFS_BYTES = 88
+const SYSINFO_BYTES = 64
 const MAX_TEXT = 1024
 const TIMERFD_MONOTONIC = 1
 const SIGNALFD_NEW = -1
@@ -157,6 +172,10 @@ function recordValue(call: string, onValue: string): string {
 }
 
 const PUT_STAT = `(call $putBytes (i32.const ${STAT}) (i32.const ${FILESTAT_EXT_BYTES}))`
+/** Records `bytes` of the record a statistics call wrote at `STAT`. */
+function putRecord(bytes: number): string {
+  return `(call $putBytes (i32.const ${STAT}) (i32.const ${bytes}))`
+}
 const PUT_TEXT = `(call $putBytes (i32.const ${TEXT}) (i32.load (i32.const ${RESULT})))`
 
 /** `path_open_cooperative`'s `expected_alias`: `-1` asks for an ordinary open. */
@@ -291,11 +310,27 @@ function stepCode(strings: StringTable, step: ProbeStep): string {
       `(call $fdRead ${reg(step.fd)} (i32.const ${IOV}) (i32.const 1) (i32.const ${RESULT}))`,
       PUT_TEXT,
     )}`
+    case "statfs":
+      return `${buildPath(strings, step.path)}
+    ${record(
+      `(call $statfs (i32.const ${ROOT_FD}) (i32.const ${lookupFlags(step.nofollow)}) ${PATH_ARGS} (i32.const ${STAT}) (i32.const ${step.bufLen ?? STATFS_BYTES}))`,
+      putRecord(STATFS_BYTES),
+    )}`
+    case "fstatfs":
+      return record(
+        `(call $fstatfs ${reg(step.fd)} (i32.const ${STAT}) (i32.const ${step.bufLen ?? STATFS_BYTES}))`,
+        putRecord(STATFS_BYTES),
+      )
+    case "sysinfo":
+      return record(
+        `(call $sysinfo (i32.const ${STAT}) (i32.const ${step.bufLen ?? SYSINFO_BYTES}))`,
+        putRecord(SYSINFO_BYTES),
+      )
   }
 }
 
 /** Compile `steps` into a guest that writes one record per step to stdout. */
-export async function buildFdLinksProbe(steps: readonly ProbeStep[]): Promise<Uint8Array> {
+async function buildFdLinksProbe(steps: readonly ProbeStep[]): Promise<Uint8Array> {
   const strings = new StringTable()
   const body = steps.map((step) => stepCode(strings, step)).join("\n    ")
   const wat = `(module
@@ -313,6 +348,9 @@ export async function buildFdLinksProbe(steps: readonly ProbeStep[]): Promise<Ui
   (import "runtime_fs" "path_open_cooperative" (func $coop (param i32 i32 i32 i32 i32 i64 i64 i32 i64 i32) (result i32)))
   (import "runtime_fs" "memfd_create" (func $memfd (param i32 i32 i32 i32) (result i32)))
   (import "runtime_fs" "chdir" (func $chdir (param i32 i32) (result i32)))
+  (import "runtime_fs" "path_statfs" (func $statfs (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "runtime_fs" "fd_statfs" (func $fstatfs (param i32 i32 i32) (result i32)))
+  (import "runtime_fs" "sysinfo" (func $sysinfo (param i32 i32) (result i32)))
   (import "runtime_proc" "getpid" (func $getpid (result i32)))
   (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
   (import "runtime_proc" "setsid" (func $setsid (result i32)))
@@ -387,7 +425,7 @@ export async function buildFdLinksProbe(steps: readonly ProbeStep[]): Promise<Ui
 }
 
 /** Split the probe's stdout into one record per step. */
-export function decodeProbe(bytes: Uint8Array): ProbeRecord[] {
+function decodeProbe(bytes: Uint8Array): ProbeRecord[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const records: ProbeRecord[] = []
   for (let at = 0; at < bytes.byteLength;) {
@@ -409,4 +447,57 @@ export function probeStat(payload: Uint8Array): ProbeStat {
     mode: view.getUint32(68, true),
     rdev: view.getBigUint64(88, true),
   }
+}
+
+/** A probe step with the label a test reads its record by. */
+export type LabelledStep = readonly [string, ProbeStep]
+
+const PROBE_PROGRAM = "/usr/bin/fd-links-probe"
+const PROBE_DEADLINE_MS = 30_000
+const PROBE_STDOUT_BYTES = 1024 * 1024
+
+/**
+ * Run `steps` in a fresh runtime, after `prepare` sets it up, and return each step's record by its
+ * label. The probe must exit 0 with one record per step.
+ */
+export async function runFdLinksProbe(
+  steps: readonly LabelledStep[],
+  prepare: (runtime: Runtime) => Promise<void> = async () => undefined,
+): Promise<Map<string, ProbeRecord>> {
+  const runtime = createRuntime()
+  try {
+    await prepare(runtime)
+    const wasm = await buildFdLinksProbe(steps.map(([, step]) => step))
+    await installPrograms(runtime, [
+      defineProgramPackage({
+        name: "fd-links-probe",
+        programs: [{ path: PROBE_PROGRAM, source: async () => wasm }],
+      }),
+    ])
+    const result = await runtime.run(PROBE_PROGRAM, [], {
+      deadlineMs: PROBE_DEADLINE_MS,
+      stdout: { limitBytes: PROBE_STDOUT_BYTES },
+    })
+    expect(result.exit).toEqual({ kind: "exited", code: 0, status: 0 })
+    const records = decodeProbe(result.stdout.bytes)
+    expect(records).toHaveLength(steps.length)
+    return new Map(steps.map(([label], index) => [label, records[index]!]))
+  } finally {
+    await runtime.dispose()
+  }
+}
+
+/** The payload of the step `label`, which must have succeeded. */
+export function probeOk(records: ReadonlyMap<string, ProbeRecord>, label: string): Uint8Array {
+  const record = records.get(label)
+  if (!record) throw new Error(`no record ${label}`)
+  if (record.errno !== 0) throw new Error(`${label} failed with errno ${record.errno}`)
+  return record.payload
+}
+
+/** The errno of the step `label`. */
+export function probeErrno(records: ReadonlyMap<string, ProbeRecord>, label: string): number {
+  const record = records.get(label)
+  if (!record) throw new Error(`no record ${label}`)
+  return record.errno
 }

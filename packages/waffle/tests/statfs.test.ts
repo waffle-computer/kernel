@@ -1,0 +1,462 @@
+import { expect, test } from "bun:test"
+import { statfsSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { EINVAL, ENOSYS } from "../core/control/errno.js"
+import { encodePathBytes } from "../core/path-bytes.js"
+import { RIGHT_FD_FILESTAT_GET, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
+import { STATFS_RECORD_BYTES, SYSINFO_RECORD_BYTES } from "../core/wasi/system-records.js"
+import { DevfsDriver } from "../vfs/devfs.js"
+import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
+import { DiskfsDriver } from "../vfs/diskfs/engine.js"
+import { statfsAt } from "../vfs/engine-wasi-ops.js"
+import { VfsEngine } from "../vfs/engine.js"
+import { Errno } from "../vfs/errno.js"
+import { LOAD_FRACTION_BITS } from "../vfs/kernel/proc-load.js"
+import { encodeSysinfo } from "../vfs/kernel/sysinfo.js"
+import { encodeStatfs, FsMagic, StatfsFlag, type FilesystemStatus } from "../vfs/kernel/statfs.js"
+import { TmpfsDriver } from "../vfs/tmpfs.js"
+import { BLOCK_SIZE, NAME_MAX, ROOT_CALLER } from "../vfs/types.js"
+import {
+  probeErrno,
+  probeOk,
+  runFdLinksProbe,
+  type ProbeRecord,
+  type LabelledStep,
+  type Reg,
+} from "./fixtures/fd-links-probe.js"
+import { mountDefaultEphemeral } from "./fixtures/ephemeral-mounts.js"
+import { inHost, mountHost, rejectsWith } from "./support/hostfs-harness.js"
+import { makeHostScratch } from "./support/host-tree.js"
+
+const decoder = new TextDecoder()
+const FILE_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET
+const READ_RIGHTS = RIGHT_FD_READ | RIGHT_FD_FILESTAT_GET
+const O_CREAT = 1
+const PAGE_BYTES = 4096
+const KIB = 1024
+/** Linux's `sysinfo` loads carry sixteen fraction bits. */
+const SYSINFO_LOAD_ONE = 2 ** 16
+const U16_MASK = 0xffff
+/** The memory-backed root's tmpfs budget (`vfs/worker/shared-fs-helpers.ts`). */
+const MEMORY_ROOT_BYTES = 512 * 1024 * 1024
+
+/** The fields of musl's wasm32 `struct statfs` a test compares. */
+interface StatfsRecord {
+  readonly type: number
+  readonly bsize: number
+  readonly blocks: bigint
+  readonly bfree: bigint
+  readonly bavail: bigint
+  readonly files: bigint
+  readonly ffree: bigint
+  readonly fsid: bigint
+  readonly namelen: number
+  readonly frsize: number
+  readonly flags: number
+}
+
+function decodeStatfs(bytes: Uint8Array): StatfsRecord {
+  expect(bytes.byteLength).toBe(STATFS_RECORD_BYTES)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  return {
+    type: view.getUint32(0, true),
+    bsize: view.getUint32(4, true),
+    blocks: view.getBigUint64(8, true),
+    bfree: view.getBigUint64(16, true),
+    bavail: view.getBigUint64(24, true),
+    files: view.getBigUint64(32, true),
+    ffree: view.getBigUint64(40, true),
+    fsid: BigInt(view.getUint32(48, true)) | (BigInt(view.getUint32(52, true)) << 32n),
+    namelen: view.getUint32(56, true),
+    frsize: view.getUint32(60, true),
+    flags: view.getUint32(64, true),
+  }
+}
+
+/** The fields of Linux's 32-bit `struct sysinfo` a test compares. */
+interface SysinfoRecord {
+  readonly uptime: number
+  readonly loads: readonly number[]
+  readonly totalram: number
+  readonly freeram: number
+  readonly procs: number
+  readonly memUnit: number
+}
+
+function decodeSysinfo(bytes: Uint8Array): SysinfoRecord {
+  expect(bytes.byteLength).toBe(SYSINFO_RECORD_BYTES)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  return {
+    uptime: view.getUint32(0, true),
+    loads: [view.getUint32(4, true), view.getUint32(8, true), view.getUint32(12, true)],
+    totalram: view.getUint32(16, true),
+    freeram: view.getUint32(20, true),
+    procs: view.getUint16(40, true),
+    memUnit: view.getUint32(52, true),
+  }
+}
+
+// --- Records -------------------------------------------------------------------------------------
+
+test("encodeStatfs writes musl's wasm32 struct statfs with a split fsid and zero spare words", () => {
+  const status: FilesystemStatus = {
+    usage: {
+      type: FsMagic.TMPFS,
+      blockSize: BLOCK_SIZE,
+      blocks: 100n,
+      freeBlocks: 60n,
+      availableBlocks: 50n,
+      files: 1000n,
+      freeFiles: 900n,
+      nameMax: NAME_MAX,
+    },
+    fsid: 0x1_0000_0002n,
+    flags: StatfsFlag.VALID | StatfsFlag.RDONLY,
+  }
+  const out = new Uint8Array(STATFS_RECORD_BYTES).fill(0xff)
+  expect(encodeStatfs(status, out)).toBe(STATFS_RECORD_BYTES)
+  expect(decodeStatfs(out)).toEqual({
+    type: Number(FsMagic.TMPFS),
+    bsize: BLOCK_SIZE,
+    blocks: 100n,
+    bfree: 60n,
+    bavail: 50n,
+    files: 1000n,
+    ffree: 900n,
+    fsid: 0x1_0000_0002n,
+    namelen: NAME_MAX,
+    frsize: BLOCK_SIZE,
+    flags: StatfsFlag.VALID | StatfsFlag.RDONLY,
+  })
+  expect(out.subarray(68)).toEqual(new Uint8Array(STATFS_RECORD_BYTES - 68))
+})
+
+test("encodeSysinfo scales memory as 32-bit Linux does and keeps procs' low 16 bits", () => {
+  const out = new Uint8Array(SYSINFO_RECORD_BYTES).fill(0xff)
+  const one = 2 ** LOAD_FRACTION_BITS
+  const large = {
+    uptimeMs: 1001,
+    loads: [one, one / 2, 0],
+    totalBytes: 2 ** 32,
+    freeBytes: 2 ** 31 + 100,
+    tasks: U16_MASK + 3,
+  }
+  expect(encodeSysinfo(large, out)).toBe(SYSINFO_RECORD_BYTES)
+  // 4 GiB does not fit in a 32-bit byte count, so memory is counted in pages.
+  expect(decodeSysinfo(out)).toEqual({
+    uptime: 2,
+    loads: [SYSINFO_LOAD_ONE, SYSINFO_LOAD_ONE / 2, 0],
+    totalram: 2 ** 32 / PAGE_BYTES,
+    freeram: 2 ** 31 / PAGE_BYTES,
+    procs: 2,
+    memUnit: PAGE_BYTES,
+  })
+  expect(out.subarray(24, 40)).toEqual(new Uint8Array(16))
+  expect(out.subarray(56)).toEqual(new Uint8Array(SYSINFO_RECORD_BYTES - 56))
+
+  // A total that fits is reported in bytes, still rounded down to whole pages.
+  const small = { ...large, uptimeMs: 3000, totalBytes: MEMORY_ROOT_BYTES + 100, freeBytes: 5000 }
+  encodeSysinfo(small, out)
+  expect(decodeSysinfo(out)).toMatchObject({
+    uptime: 3,
+    totalram: MEMORY_ROOT_BYTES,
+    freeram: PAGE_BYTES,
+    memUnit: 1,
+  })
+})
+
+// --- Filesystem engine ---------------------------------------------------------------------------
+
+function engineStatfs(engine: VfsEngine, path: string): Promise<FilesystemStatus> {
+  return statfsAt(engine, encodePathBytes(path), {
+    follow: true,
+    caller: ROOT_CALLER,
+    cwd: undefined,
+    rooted: true,
+  })
+}
+
+test("each driver answers for its own filesystem, and the mount fills fsid and f_flags", async () => {
+  const engine = new VfsEngine()
+  const devfs = new DevfsDriver()
+  await mountDefaultEphemeral(engine, { devfs })
+  const scratch = new TmpfsDriver({ budget: engine.tmpfsBudget, rootMode: 0o755 })
+  await engine.mount({ at: "/scratch", driver: scratch, createMountPoint: true, noexec: true })
+  const frozen = new TmpfsDriver({ budget: engine.tmpfsBudget, rootMode: 0o755 })
+  await engine.mount({ at: "/frozen", driver: frozen, createMountPoint: true, readOnly: true })
+
+  const root = await engineStatfs(engine, "/")
+  const budget = engine.tmpfsBudget
+  expect(root.usage.type).toBe(FsMagic.TMPFS)
+  expect(root.usage.blocks).toBe(BigInt(budget.maxBytes) / BigInt(BLOCK_SIZE))
+  expect(root.usage.freeBlocks).toBe(BigInt(budget.available) / BigInt(BLOCK_SIZE))
+  expect(root.usage.files).toBeGreaterThan(root.usage.freeFiles)
+  expect(root.fsid).toBe((await engine.statPath("/")).dev)
+  expect(root.flags).toBe(StatfsFlag.VALID)
+
+  const dev = await engineStatfs(engine, "/dev/null")
+  expect(dev.usage.type).toBe(FsMagic.TMPFS)
+  expect(dev.fsid).toBe(devfs.devId)
+  expect(dev.flags).toBe(StatfsFlag.VALID | StatfsFlag.RDONLY)
+  const pts = await engineStatfs(engine, "/dev/pts")
+  expect(pts.usage.type).toBe(FsMagic.DEVPTS)
+  expect(pts.fsid).toBe(devfs.devId)
+
+  expect((await engineStatfs(engine, "/scratch")).flags).toBe(StatfsFlag.VALID | StatfsFlag.NOEXEC)
+  expect((await engineStatfs(engine, "/frozen")).flags).toBe(StatfsFlag.VALID | StatfsFlag.RDONLY)
+  await rejectsWith(engineStatfs(engine, "/missing"), Errno.ENOENT)
+})
+
+test("a filesystem without the statfs hook answers ENOSYS", async () => {
+  const engine = new VfsEngine()
+  await mountDefaultEphemeral(engine)
+  const driver = await DiskfsDriver.open(new FaultingMemoryDisk(), {
+    formatIfEmpty: true,
+    volumeId: "statfs-hookless",
+  })
+  try {
+    await engine.mount({ at: "/disk", driver, type: "diskfs", createMountPoint: true })
+    await rejectsWith(engineStatfs(engine, "/disk"), Errno.ENOSYS)
+  } finally {
+    await driver.release()
+  }
+})
+
+test.skipIf(process.platform !== "linux")(
+  "a host mount reports the host filesystem's own statfs",
+  async () => {
+    const scratch = makeHostScratch()
+    try {
+      writeFileSync(join(scratch.path, "file.txt"), "x")
+      const host = await mountHost(scratch.path)
+      try {
+        const status = await engineStatfs(host.engine, inHost("file.txt"))
+        const native = statfsSync(scratch.path, { bigint: true })
+        expect(status.usage.type).toBe(native.type)
+        expect(status.usage.blockSize).toBe(Number(native.bsize))
+        expect(status.usage.blocks).toBe(native.blocks)
+        expect(status.fsid).toBe(host.driver.devId)
+      } finally {
+        await host.close()
+      }
+    } finally {
+      scratch.remove()
+    }
+  },
+)
+
+// --- Guest imports -------------------------------------------------------------------------------
+
+/** Registers the probe steps fill, by name. */
+const R = {
+  pipeRead: 1,
+  pipeWrite: 2,
+  socket: 3,
+  socketPeer: 4,
+  master: 5,
+  slave: 6,
+  ctty: 7,
+  eventfd: 8,
+  devNull: 9,
+  file: 10,
+  uptime: 11,
+  meminfo: 12,
+  loadavg: 13,
+  srcFile: 14,
+  roFile: 15,
+  uptimeAfter: 16,
+} as const satisfies Record<string, Reg>
+
+function statfsOf(records: Map<string, ProbeRecord>, label: string): StatfsRecord {
+  return decodeStatfs(probeOk(records, label))
+}
+
+const fdLink = (reg: Reg) => ["proc/self/fd/", { reg }] as const
+
+function terminalSteps(): LabelledStep[] {
+  return [
+    ["pipe", { op: "pipe", read: R.pipeRead, write: R.pipeWrite }],
+    ["socketpair", { op: "socketpair", a: R.socket, b: R.socketPeer }],
+    ["setsid", { op: "setsid" }],
+    ["openpt", { op: "openpt", out: R.master }],
+    ["openPeer", { op: "openPeer", master: R.master, out: R.slave }],
+    ["slave.link", { op: "readlink", path: fdLink(R.slave) }],
+    ["openCtty", { op: "open", path: "dev/tty", out: R.ctty, rights: FILE_RIGHTS }],
+    ["eventfd", { op: "eventfd", out: R.eventfd }],
+    ["openNull", { op: "open", path: "dev/null", out: R.devNull, rights: FILE_RIGHTS }],
+    [
+      "openFile",
+      { op: "open", path: "tmp/statfs.txt", out: R.file, rights: FILE_RIGHTS, oflags: O_CREAT },
+    ],
+  ]
+}
+
+function statfsSteps(): LabelledStep[] {
+  const paths: LabelledStep[] = [
+    ".",
+    "tmp",
+    "dev",
+    "dev/shm",
+    "dev/pts",
+    "dev/pts/0",
+    "dev/tty",
+  ].map((path) => [`statfs ${path}`, { op: "statfs", path }])
+  const descriptors: LabelledStep[] = Object.entries({
+    pipeRead: R.pipeRead,
+    socket: R.socket,
+    master: R.master,
+    slave: R.slave,
+    ctty: R.ctty,
+    eventfd: R.eventfd,
+    devNull: R.devNull,
+    file: R.file,
+  }).map(([name, fd]) => [`fstatfs ${name}`, { op: "fstatfs", fd }])
+  const extra: LabelledStep[] = [
+    ["statfs proc", { op: "statfs", path: "proc" }],
+    ["statfs slave link", { op: "statfs", path: fdLink(R.slave) }],
+    ["statfs missing", { op: "statfs", path: "tmp/missing" }],
+    ["statfs short", { op: "statfs", path: "tmp", bufLen: STATFS_RECORD_BYTES - 1 }],
+    ["fstatfs short", { op: "fstatfs", fd: R.file, bufLen: STATFS_RECORD_BYTES + 1 }],
+  ]
+  return terminalSteps().concat(paths, descriptors, extra)
+}
+
+test("statfs and fstatfs report each mount's type, and a terminal reports the path it came from", async () => {
+  const records = await runFdLinksProbe(statfsSteps())
+  const type = (label: string) => statfsOf(records, label).type
+
+  const root = statfsOf(records, "statfs .")
+  expect(root.type).toBe(Number(FsMagic.TMPFS))
+  expect(root.bsize).toBe(BLOCK_SIZE)
+  expect(root.blocks).toBe(BigInt(MEMORY_ROOT_BYTES / BLOCK_SIZE))
+  expect(root.namelen).toBe(NAME_MAX)
+  expect(root.flags).toBe(StatfsFlag.VALID)
+  expect(type("statfs tmp")).toBe(Number(FsMagic.TMPFS))
+  expect(type("statfs dev/shm")).toBe(Number(FsMagic.TMPFS))
+  expect(type("statfs proc")).toBe(Number(FsMagic.PROC))
+
+  const dev = statfsOf(records, "statfs dev")
+  expect(dev.type).toBe(Number(FsMagic.TMPFS))
+  expect(dev.flags).toBe(StatfsFlag.VALID | StatfsFlag.RDONLY)
+  expect(type("statfs dev/pts")).toBe(Number(FsMagic.DEVPTS))
+
+  // A slave is on devpts, exactly as its /dev/pts name, also through its descriptor name.
+  expect(decoder.decode(probeOk(records, "slave.link"))).toBe("/dev/pts/0")
+  const slavePath = probeOk(records, "statfs dev/pts/0")
+  expect(decodeStatfs(slavePath).type).toBe(Number(FsMagic.DEVPTS))
+  expect(probeOk(records, "fstatfs slave")).toEqual(slavePath)
+  expect(probeOk(records, "statfs slave link")).toEqual(slavePath)
+  // A master and the controlling terminal are on /dev, as /dev/ptmx and /dev/tty are.
+  expect(probeOk(records, "fstatfs master")).toEqual(probeOk(records, "statfs dev"))
+  expect(probeOk(records, "fstatfs ctty")).toEqual(probeOk(records, "statfs dev/tty"))
+  expect(probeOk(records, "fstatfs devNull")).toEqual(probeOk(records, "statfs dev"))
+
+  // Descriptors with no inode are on Linux's pseudo filesystems.
+  expect(type("fstatfs pipeRead")).toBe(Number(FsMagic.PIPEFS))
+  expect(type("fstatfs socket")).toBe(Number(FsMagic.SOCKFS))
+  expect(type("fstatfs eventfd")).toBe(Number(FsMagic.ANON_INODE_FS))
+  expect(statfsOf(records, "fstatfs pipeRead").flags).toBe(StatfsFlag.VALID)
+
+  // A file's descriptor is on the filesystem its path is.
+  const file = statfsOf(records, "fstatfs file")
+  const tmp = statfsOf(records, "statfs tmp")
+  expect([file.type, file.fsid, file.blocks]).toEqual([tmp.type, tmp.fsid, tmp.blocks])
+
+  expect(probeErrno(records, "statfs missing")).toBe(44)
+  expect(probeErrno(records, "statfs short")).toBe(EINVAL)
+  expect(probeErrno(records, "fstatfs short")).toBe(EINVAL)
+})
+
+test("statfs on a read-only bind mount reports ST_RDONLY, and the source mount does not", async () => {
+  const records = await runFdLinksProbe(
+    [
+      ["statfs src", { op: "statfs", path: "src/note" }],
+      ["statfs ro", { op: "statfs", path: "ro/note" }],
+      ["open ro", { op: "open", path: "ro/note", out: R.roFile, rights: READ_RIGHTS }],
+      ["fstatfs ro", { op: "fstatfs", fd: R.roFile }],
+      ["open src", { op: "open", path: "src/note", out: R.srcFile, rights: READ_RIGHTS }],
+      ["fstatfs src", { op: "fstatfs", fd: R.srcFile }],
+    ],
+    async (runtime) => {
+      await runtime.filesystem.writeFile("/src/note", "hello")
+      await runtime.filesystem.mkdirp("/ro")
+      const source = await runtime.filesystem.root("/src")
+      try {
+        await runtime.mounts.bind(source, "/ro", { readOnly: true })
+      } finally {
+        await source.close()
+      }
+    },
+  )
+  const src = statfsOf(records, "statfs src")
+  const ro = statfsOf(records, "statfs ro")
+  expect(src.flags & StatfsFlag.RDONLY).toBe(0)
+  expect(ro.flags & StatfsFlag.RDONLY).toBe(StatfsFlag.RDONLY)
+  // One filesystem under two mounts: the same type and identity, the mount's own flags.
+  expect([ro.type, ro.fsid]).toEqual([src.type, src.fsid])
+  expect(probeOk(records, "fstatfs ro")).toEqual(probeOk(records, "statfs ro"))
+  expect(probeOk(records, "fstatfs src")).toEqual(probeOk(records, "statfs src"))
+})
+
+/** The values of `/proc/meminfo` lines, in bytes, by label. */
+function meminfoBytes(text: string): Map<string, number> {
+  const lines = text.split("\n").filter((line) => line.includes(":"))
+  return new Map(
+    lines.map((line) => {
+      const [label, rest] = line.split(":")
+      return [label!, Number.parseInt(rest!, 10) * KIB]
+    }),
+  )
+}
+
+function procText(records: Map<string, ProbeRecord>, label: string): string {
+  return decoder.decode(probeOk(records, label))
+}
+
+test("sysinfo agrees with /proc/uptime, /proc/loadavg and /proc/meminfo", async () => {
+  const read = (name: string, path: string, out: Reg): LabelledStep[] => [
+    [`open ${name}`, { op: "open", path, out, rights: RIGHT_FD_READ }],
+    [name, { op: "read", fd: out }],
+  ]
+  const records = await runFdLinksProbe(
+    read("uptime.before", "proc/uptime", R.uptime).concat(
+      [["sysinfo", { op: "sysinfo" }]],
+      read("uptime.after", "proc/uptime", R.uptimeAfter),
+      read("meminfo", "proc/meminfo", R.meminfo),
+      read("loadavg", "proc/loadavg", R.loadavg),
+      [["sysinfo short", { op: "sysinfo", bufLen: SYSINFO_RECORD_BYTES - 1 }]],
+    ),
+  )
+  const info = decodeSysinfo(probeOk(records, "sysinfo"))
+  const seconds = (label: string) => Number.parseFloat(procText(records, label).split(" ")[0]!)
+  // sysinfo rounds a partial second up; /proc/uptime shows hundredths.
+  expect(info.uptime).toBeGreaterThanOrEqual(Math.floor(seconds("uptime.before")))
+  expect(info.uptime).toBeLessThanOrEqual(Math.floor(seconds("uptime.after")) + 1)
+
+  // Memory is whole pages of MemTotal and MemFree, in mem_unit units that fit 32 bits.
+  const meminfo = meminfoBytes(procText(records, "meminfo"))
+  const pages = (bytes: number) => Math.floor(bytes / PAGE_BYTES) * PAGE_BYTES
+  expect(info.totalram * info.memUnit).toBe(pages(meminfo.get("MemTotal")!))
+  expect(info.freeram * info.memUnit).toBe(pages(meminfo.get("MemFree")!))
+  const fitsInBytes = pages(meminfo.get("MemTotal")!) < 2 ** 32
+  expect(info.memUnit).toBe(fitsInBytes ? 1 : PAGE_BYTES)
+
+  // Loads in sixteen fraction bits, tasks as /proc/loadavg's running/total counts them.
+  const fields = procText(records, "loadavg").trim().split(" ")
+  for (const [index, load] of info.loads.entries()) {
+    expect(Math.abs(load / SYSINFO_LOAD_ONE - Number.parseFloat(fields[index]!))).toBeLessThan(
+      0.011,
+    )
+  }
+  expect(info.procs).toBe(Number.parseInt(fields[3]!.split("/")[1]!, 10) & U16_MASK)
+
+  expect(probeErrno(records, "sysinfo short")).toBe(EINVAL)
+})
+
+test("a descriptor with no filesystem behind it answers ENOSYS", async () => {
+  const records = await runFdLinksProbe([
+    ["open hosts", { op: "open", path: "etc/hosts", out: R.file, rights: READ_RIGHTS }],
+    ["fstatfs hosts", { op: "fstatfs", fd: R.file }],
+  ])
+  expect(probeErrno(records, "fstatfs hosts")).toBe(ENOSYS)
+})

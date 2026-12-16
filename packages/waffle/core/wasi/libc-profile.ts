@@ -59,6 +59,7 @@ import {
 import { withDescriptor } from "./descriptor-call.js"
 import { pathOpen, resolveMissedPath, withPathDir, type PathDir } from "./paths.js"
 import { isInterruptPending } from "./poll-locks.js"
+import { fdStatfs, pathStatfs, sysinfo } from "./statistics.js"
 import { NodeKinds } from "../node-kinds.js"
 
 /** Extended filestat flag: the mode word carries the inode's permission bits. */
@@ -452,6 +453,9 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
       state.memory.view().setUint32(out, info.cpus, true)
       return SUCCESS
     },
+    fd_statfs: fdStatfs.bind(null, state),
+    path_statfs: pathStatfs.bind(null, state),
+    sysinfo: sysinfo.bind(null, state),
     uname_release: (buf: number, capacity: number) => {
       buf >>>= 0
       capacity >>>= 0

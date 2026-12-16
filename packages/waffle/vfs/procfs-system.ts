@@ -215,10 +215,20 @@ const UNCOUNTED_MEMORY = [
   "SUnreclaim",
 ] as const
 
+/** The memory `meminfo` and `sysinfo` report, in bytes, sampled once. */
+export interface MemoryUsage {
+  readonly total: number
+  readonly free: number
+}
+
+export function memoryUsage(system: ProcfsSystem): MemoryUsage {
+  const total = system.memoryBytes
+  return { total, free: Math.max(0, total - (system.reservedBytes?.() ?? 0)) }
+}
+
 /** Sample once per rendering. Without a reclaim estimate, available equals free. */
 function renderMeminfo(system: ProcfsSystem): string {
-  const total = system.memoryBytes
-  const free = Math.max(0, total - (system.reservedBytes?.() ?? 0))
+  const { total, free } = memoryUsage(system)
   const totals = [
     meminfoLine("MemTotal", total),
     meminfoLine("MemFree", free),

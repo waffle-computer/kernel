@@ -1,29 +1,4 @@
-/**
- * Host filesystem types by their `statfs` `f_type`, as `linux/magic.h` and the filesystems' own
- * sources define them. `fs-types.test.ts` pins every value.
- */
-export const FsMagic = {
-  PROC: 0x9fa0n,
-  EXT4: 0xef53n,
-  XFS: 0x58465342n,
-  BTRFS: 0x9123683en,
-  TMPFS: 0x01021994n,
-  OVERLAY: 0x794c7630n,
-  ZFS: 0x2fc12fc1n,
-  F2FS: 0xf2f52010n,
-  BCACHEFS: 0xca451a4en,
-  VFAT: 0x4d44n,
-  EXFAT: 0x2011bab0n,
-  NTFS3: 0x7366746en,
-  SQUASHFS: 0x73717368n,
-  EROFS: 0xe0f5e1e2n,
-  ISO9660: 0x9660n,
-  NFS: 0x6969n,
-  CIFS: 0xff534d42n,
-  SMB2: 0xfe534d42n,
-  V9FS: 0x01021997n,
-  FUSE: 0x65735546n,
-} as const
+import { FsMagic } from "../kernel/statfs.js"
 
 /** ext2, ext3 and ext4 share one magic. */
 const LOCAL_DISK_TYPES: readonly bigint[] = [

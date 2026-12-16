@@ -21,6 +21,8 @@ import {
   DriverKind,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { DEVFS_MOUNT_FLAGS, DevfsUsage } from "./devfs-device.js"
+import type { FilesystemUsage } from "./kernel/statfs.js"
 import { DESCRIPTOR_DIRECTORY, SyntheticName } from "../core/synthetic-names.js"
 import {
   DEVFS_FD_LINK_INO,
@@ -281,7 +283,7 @@ export class DevfsDriver implements FilesystemDriver {
   readonly volumeId: VolumeId
   readonly devId: bigint
   readonly rootInode: InodeId = INO_ROOT
-  readonly readOnlyDriver = true
+  readonly readOnlyDriver = DEVFS_MOUNT_FLAGS.readOnly
 
   readonly bootTimeNs: bigint
   private readonly dirCursors = new RetainedDirCursorTable()
@@ -533,6 +535,12 @@ export class DevfsDriver implements FilesystemDriver {
   }> {
     const link = parentLinkOf(inode)
     return { links: link ? [link] : [], truncated: false }
+  }
+
+  /** devpts for `/dev/pts` and each terminal in it, devtmpfs for the rest of `/dev`. */
+  async statfs(inode: InodeId): Promise<FilesystemUsage> {
+    const inPts = inode === INO_PTS_DIR || decodePtsIno(inode) !== undefined
+    return inPts ? DevfsUsage.PTS : DevfsUsage.DEV
   }
 
   async release(): Promise<void> {

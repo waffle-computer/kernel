@@ -390,6 +390,22 @@ export interface FileSystem {
   setMode?(handle: FileHandle, mode: number): number
   /** Online CPU count and kernel release, or a positive WASI errno. */
   systemInfo?(): KernelSystemInfo | number
+  /** The `sysinfo` record (docs/host-abi.md#filesystem-and-system-statistics), or a positive WASI errno. */
+  systemLoad?(): Uint8Array | number
+  /**
+   * The `statfs` record (docs/host-abi.md#filesystem-and-system-statistics) of the filesystem the
+   * file `handle` names is on, or a positive WASI errno. A stream's kernel slot handle names its
+   * description.
+   */
+  statfs?(handle: FileHandle): Uint8Array | number
+  /** `statfs` of the filesystem `path` beneath `directory` names a file of, looked up as `access`. */
+  statfsAt?(
+    directory: FileHandle,
+    path: string,
+    follow: boolean,
+    rooted: boolean,
+    allowAbsolute: boolean,
+  ): Uint8Array | number
   /** POSIX `umask`: set the calling process's file-creation mask and return the previous one.
    * Absent means the filesystem keeps no mask. */
   umask?(mask: number): number

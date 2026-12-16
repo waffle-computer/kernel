@@ -10,6 +10,8 @@ import {
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
 import { FD_RIGHT_STAT, type CanonicalOfd } from "../kernel/index.js"
 import { statedFile } from "../kernel/ofd-metadata.js"
+import { descriptionStatfs } from "../kernel/ofd-statfs.js"
+import { encodeStatfs, type FilesystemStatus } from "../kernel/statfs.js"
 import { ACCESS_EXEC } from "../permissions.js"
 import {
   accessAt,
@@ -23,6 +25,8 @@ import {
   setTimesDirAt,
   StatAtResultKind,
   statAtWithCacheability,
+  statfsAt,
+  statfsOpenFile,
   truncateOpenFile,
   type AccessAtResult,
   type ProbeAtResult,
@@ -110,6 +114,9 @@ export async function dispatchWasiOp(
       return true
     case VfsOpcode.ACCESS_AT:
       await handleAccessAt(host, contextKey, req, signal)
+      return true
+    case VfsOpcode.STATFS_AT:
+      await handleStatfsAt(host, contextKey, req)
       return true
     default:
       return false
@@ -1055,4 +1062,49 @@ async function handleAccessAt(
   })
   if (!resolved) return
   host.finishOk(resolved.isDirectory ? 1n : 0n, 0)
+}
+
+async function handleStatfsAt(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<void> {
+  const known = StatFlagBit.FOLLOW | StatFlagBit.ROOTED | StatFlagBit.EMPTY_PATH
+  if ((req.flags & ~known) !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "Invalid statfs_at flags")
+  }
+  const status =
+    (req.flags & StatFlagBit.EMPTY_PATH) !== 0
+      ? await statfsDescriptor(host, contextKey, req)
+      : await withDirFd(host, contextKey, Number(req.arg0), (cwd) =>
+          statfsAt(host.engine, req.payload, {
+            follow: (req.flags & StatFlagBit.FOLLOW) !== 0,
+            caller: req.caller,
+            cwd,
+            rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
+          }),
+        )
+  if (!host.canAdmit()) return
+  host.finishOk(0n, encodeStatfs(status, host.getPayloadView()))
+}
+
+/** `STATFS_AT` with `EMPTY_PATH`: the filesystem the description descriptor `arg0` holds is on. */
+async function statfsDescriptor(
+  host: Phase2DispatchHost,
+  contextKey: ContextKey,
+  req: Phase2OpRequest,
+): Promise<FilesystemStatus> {
+  if (req.payload.byteLength !== 0) {
+    throw new VfsErrnoError(Errno.EINVAL, "An empty-path statfs takes no path")
+  }
+  const proc = host.processTable.requireProcess(contextKey)
+  const { ofd } = proc.fds.require(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
+  const file = statedFile(ofd.resource)
+  if (!file) return descriptionStatfs(ofd.resource)
+  ofd.pinIo()
+  try {
+    return await statfsOpenFile(host.engine, file)
+  } finally {
+    await ofd.unpinIo()
+  }
 }
