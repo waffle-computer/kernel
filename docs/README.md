@@ -60,3 +60,4 @@ adds a workspace and shell on top of the kernel.
   - [010. Distribute the runtime and programs separately](adr/010-package-distribution.md)
   - [011. Store persistent workspaces in OPFS](adr/011-opfs-workspaces.md)
   - [012. Build Waffle commands in the caller's Cargo project](adr/012-cargo-waffle-cli.md)
+  - [013. Workspace presence and parking](adr/013-workspace-presence-and-parking.md)

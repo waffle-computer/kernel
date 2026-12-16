@@ -74,11 +74,19 @@ export const ParkLaneWord = objectFreeze({
   ACTIVITY: WAIT_WORD + WAIT_REGISTRATION_WORDS + 2,
   /** Public secondary task id, written by the owner before the permit. Zero on the main image. */
   SECONDARY_TASK: WAIT_WORD + WAIT_REGISTRATION_WORDS + 3,
+  /**
+   * A secondary thread's signal hint, written only in process-owner turns: the lowest signal that
+   * is pending on the thread, unblocked by its mask and caught, or `NO_THREAD_SIGNAL`. The owner
+   * keeps the thread's pending set; this word only tells the image to ask for it.
+   */
+  THREAD_SIGNAL: WAIT_WORD + WAIT_REGISTRATION_WORDS + 4,
 } as const)
 
 export const IMAGE_INACTIVE = 0
 export const MAIN_IMAGE = 0
-const PARK_LANE_WORDS = ParkLaneWord.SECONDARY_TASK + 1
+/** `ParkLaneWord.THREAD_SIGNAL` when the thread has no caught signal to take. */
+export const NO_THREAD_SIGNAL = 0
+const PARK_LANE_WORDS = ParkLaneWord.THREAD_SIGNAL + 1
 export const PARK_LANE_BYTES = PARK_LANE_WORDS * Int32ArrayConstructor.BYTES_PER_ELEMENT
 
 /**
@@ -102,6 +110,12 @@ export function parkLaneUserTicks(lane: SharedArrayBuffer): Int32Array {
 /** The image's job-stop acknowledgement cell in `lane`. */
 export function parkLaneStopAck(lane: SharedArrayBuffer): Int32Array {
   const offset = ParkLaneWord.STOP_ACK * Int32ArrayConstructor.BYTES_PER_ELEMENT
+  return new Int32ArrayConstructor(lane, offset, 1)
+}
+
+/** The secondary thread's signal hint cell in `lane` (`ParkLaneWord.THREAD_SIGNAL`). */
+export function parkLaneThreadSignal(lane: SharedArrayBuffer): Int32Array {
+  const offset = ParkLaneWord.THREAD_SIGNAL * Int32ArrayConstructor.BYTES_PER_ELEMENT
   return new Int32ArrayConstructor(lane, offset, 1)
 }
 

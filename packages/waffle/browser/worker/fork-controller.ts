@@ -1,6 +1,7 @@
 import { WASM_FATAL_IMPORT, WasmForkImport, WasmImportModule } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
 import { ExecutionUnwind } from "../../core/unwind.js"
+import { parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import type { ProcessABI } from "../../proc/abi.js"
 import {
   ArrayBufferConstructor,
@@ -18,6 +19,7 @@ import {
 import {
   copyForkChildSignals,
   createLocalSignalTransport,
+  SignalClaim,
   snapshotForkExecSignals,
   type SignalTransport,
   type SignalView,
@@ -62,14 +64,21 @@ function hasOnlyStaticForkImports(module: WebAssembly.Module): boolean {
   return true
 }
 
+/**
+ * The image's signal view over its row's transport. A shared secondary's transport also carries
+ * its park lane's thread-signal hint, which every probe of the image reads.
+ */
 export function createWorkerSignalView(
   signals: SignalTransport | undefined,
+  claim: SignalClaim = SignalClaim.MAIN,
+  parkLane?: SharedArrayBuffer,
 ): SignalView | undefined {
   if (!signals) return undefined
+  const threadLane = claim === SignalClaim.PROCESS_WIDE ? parkLane : undefined
   return {
     physicalOutcome: signals.outcome,
     physicalInterrupt: signals.interrupt,
-    signals,
+    signals: threadLane ? { ...signals, threadSignal: parkLaneThreadSignal(threadLane) } : signals,
     spawnDiagnostic: "",
   }
 }

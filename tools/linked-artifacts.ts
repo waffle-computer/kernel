@@ -168,6 +168,12 @@ export const KERNEL_LINKED_ARTIFACTS: readonly LinkedRoute[] = [
     target: "wasm32-wasip1-threads",
   },
   {
+    id: "waffle-thread-kill-signals",
+    packageName: "waffle",
+    commands: ["thread-kill-signals"],
+    target: "wasm32-wasip1-threads",
+  },
+  {
     id: "waffle-signal-pthreads",
     packageName: "waffle",
     commands: ["signal-pthreads"],

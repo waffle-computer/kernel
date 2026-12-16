@@ -1,5 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { BLOCK_SIZE, type EntryVersion, type NodeKind } from "../types.js"
+import { BLOCK_SIZE, type EntryVersion, type InodeRecord, type NodeKind } from "../types.js"
 import { crc32 } from "./crc32.js"
 import {
   copyBytes,
@@ -477,49 +477,44 @@ export function digestToHex(bytes: Uint8Array): string {
   return out
 }
 
-/** Convert an on-disk `DiskInode` to a public VFS `InodeRecord`. */
-export function diskInodeToRecord(
-  versionPrefix: string,
-  devId: bigint,
-  node: DiskInode,
-): {
-  readonly ino: bigint
-  readonly dev: bigint
-  readonly kind: DiskInode["kind"]
-  readonly mode: number
-  readonly uid: number
-  readonly gid: number
-  readonly nlink: bigint
-  readonly size: bigint
-  readonly blocks: bigint
-  readonly atimeNs: bigint
-  readonly mtimeNs: bigint
-  readonly ctimeNs: bigint
-  readonly fileIdentity: string
-  readonly contentVersion: string
-  readonly metadataVersion: string
-  readonly dirRevision: bigint
-  readonly inodeSealed: boolean
-  readonly treeSealed: boolean
-} {
-  return {
-    ino: node.ino,
-    dev: devId,
-    kind: node.kind,
-    mode: node.mode,
-    uid: node.uid,
-    gid: node.gid,
-    nlink: node.nlink,
-    size: node.size,
-    blocks: node.blocks,
-    atimeNs: node.atimeNs,
-    mtimeNs: node.mtimeNs,
-    ctimeNs: node.ctimeNs,
-    fileIdentity: `${versionPrefix}:${node.ino.toString(16)}:${node.generation.toString(16)}`,
-    contentVersion: `${versionPrefix}:c:${node.contentVersion.toString(16)}`,
-    metadataVersion: `${versionPrefix}:m:${node.metadataVersion.toString(16)}`,
-    dirRevision: node.dirRevision,
-    inodeSealed: node.inodeSealed,
-    treeSealed: node.treeSealed,
+/** The version tokens and inode records a volume issues, each token prefixed with `prefix`. */
+export interface DiskVersionTokens {
+  readonly fileIdentity: (node: DiskInode) => string
+  readonly contentVersion: (seq: bigint) => string
+  readonly metadataVersion: (seq: bigint) => string
+  readonly entryVersion: (parent: bigint, seq: bigint) => string
+  /** An on-disk `DiskInode` as a public VFS `InodeRecord`. */
+  readonly record: (node: DiskInode) => InodeRecord
+}
+
+/** The one place a diskfs volume formats its version tokens. */
+export function diskVersionTokens(prefix: string, devId: bigint): DiskVersionTokens {
+  const tokens: DiskVersionTokens = {
+    fileIdentity: (node) => `${prefix}:${node.ino.toString(16)}:${node.generation.toString(16)}`,
+    contentVersion: (seq) => `${prefix}:c:${seq.toString(16)}`,
+    metadataVersion: (seq) => `${prefix}:m:${seq.toString(16)}`,
+    entryVersion: (parent, seq) => `${prefix}:e:${parent.toString(16)}:${seq.toString(16)}`,
+    record: (node) =>
+      ({
+        ino: node.ino,
+        dev: devId,
+        kind: node.kind,
+        mode: node.mode,
+        uid: node.uid,
+        gid: node.gid,
+        nlink: node.nlink,
+        size: node.size,
+        blocks: node.blocks,
+        atimeNs: node.atimeNs,
+        mtimeNs: node.mtimeNs,
+        ctimeNs: node.ctimeNs,
+        fileIdentity: tokens.fileIdentity(node),
+        contentVersion: tokens.contentVersion(node.contentVersion),
+        metadataVersion: tokens.metadataVersion(node.metadataVersion),
+        dirRevision: node.dirRevision,
+        inodeSealed: node.inodeSealed,
+        treeSealed: node.treeSealed,
+      }) as InodeRecord,
   }
+  return tokens
 }

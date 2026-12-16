@@ -32,7 +32,8 @@ import {
   EXTENT_GROUP_METADATA,
   decodeDirEntry,
   digestToHex,
-  diskInodeToRecord,
+  diskVersionTokens,
+  type DiskVersionTokens,
   encodeInode,
   type DiskInode,
   type ExtentLocalityGroup,
@@ -182,7 +183,7 @@ export class DiskfsDriver implements FilesystemDriver {
   readonly uuid: Uint8Array
 
   private readonly disk: ExtentDisk
-  private readonly versionPrefix: string
+  private readonly versions: DiskVersionTokens
   private readonly maxBlocks: bigint
   private readonly rollbackListeners = new Set<() => void>()
   private readonly openContentCounter = createOpenVersionCounter()
@@ -246,6 +247,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private dirty = false
   private publicationFaulted = false
   private released = false
+  /** Set by `relinquish()`: the volume will not write again. */
+  private relinquished = false
   private committed!: CommittedSnapshot
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
@@ -266,8 +269,8 @@ export class DiskfsDriver implements FilesystemDriver {
     this.uuid = new Uint8Array(uuid)
     const uuidHex = bytesToUuid(uuid)
     this.volumeId = options.volumeId ?? uuidHex
-    this.versionPrefix = `${this.volumeId}:${uuidHex}`
     this.devId = options.devId ?? allocateDeviceId()
+    this.versions = diskVersionTokens(`${this.volumeId}:${uuidHex}`, this.devId)
     this.readOnlyDriver = readOnly
     this.maxBlocks = options.maxBlocks ?? DEFAULT_MAX_BLOCKS
     this.dataCacheLimit = options.dataCacheLimit ?? DEFAULT_DATA_CACHE_LIMIT
@@ -392,7 +395,7 @@ export class DiskfsDriver implements FilesystemDriver {
         this.syncDiskFault()
         return !this.released && !this.publicationFaulted
       },
-      isClosing: () => this.closing,
+      isClosing: () => this.closing || this.relinquished || this.disk.holding === true,
       barrierInFlight: () => this.barrier !== undefined,
       collect: async (reclaimEmptyExtents) => {
         await this.settleBarrier()
@@ -424,6 +427,25 @@ export class DiskfsDriver implements FilesystemDriver {
     })
   }
 
+  /**
+   * Let go of storage without retiring, as one commit-chain turn: settle the barrier, commit any
+   * uncommitted work, then `closeGate`, which holds later disk requests and lets those in flight
+   * settle. Every acknowledged write is then on disk, and the volume can detach; collections stay
+   * off while the disk holds requests. Once `signal` aborts, the turn stops at its next step; the
+   * caller then opens the gate again and nothing is lost.
+   */
+  park(closeGate: (signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void> {
+    return this.runSerializedCommit(async () => {
+      signal.throwIfAborted()
+      await this.whenBarrierSettled()
+      this.rollbackIfFaulted()
+      this.assertSyncable()
+      if (!this.readOnlyDriver && this.hasUncommittedWork()) await this.commitInternal()
+      signal.throwIfAborted()
+      await closeGate(signal)
+    })
+  }
+
   lookup(
     _context: CallerContext,
     directory: InodeId,
@@ -438,14 +460,14 @@ export class DiskfsDriver implements FilesystemDriver {
       const entry = decodeDirEntry(raw)
       const target = await this.view.inode(entry.targetIno, inodes)
       return {
-        inode: this.toRecord(target),
-        entryVersion: this.formatEntryVersion(dir.ino, entry.entryVersion),
+        inode: this.versions.record(target),
+        entryVersion: this.versions.entryVersion(dir.ino, entry.entryVersion),
       }
     })
   }
 
   getattr(_context: CallerContext, inode: InodeId): Promise<InodeRecord> {
-    return this.reads.run(async () => this.toRecord(await this.view.inode(inode)))
+    return this.reads.run(async () => this.versions.record(await this.view.inode(inode)))
   }
 
   readlink(_context: CallerContext, inode: InodeId): Promise<ReadlinkResult> {
@@ -545,10 +567,10 @@ export class DiskfsDriver implements FilesystemDriver {
       getDirectoryParent: (ino) => this.parentLinkOf(ino),
       assertFullEntryVersion: (parentIno, existingRaw, expected) =>
         this.assertFullEntryVersion(parentIno, existingRaw, expected),
-      formatContentVersion: (seq) => this.formatContentVersion(seq),
-      formatMetadataVersion: (seq) => this.formatMetadataVersion(seq),
-      formatEntryVersion: (parent, seq) => this.formatEntryVersion(parent, seq),
-      toRecord: (node) => this.toRecord(node),
+      formatContentVersion: this.versions.contentVersion,
+      formatMetadataVersion: this.versions.metadataVersion,
+      formatEntryVersion: this.versions.entryVersion,
+      toRecord: this.versions.record,
     }
   }
 
@@ -594,9 +616,9 @@ export class DiskfsDriver implements FilesystemDriver {
       const node = await this.requireInode(inode)
       if (node.kind !== NodeKinds.FILE) throw new VfsErrnoError(Errno.EISDIR, "Not a regular file")
       const token = this.nextRevisionToken++
-      const fileIdentity = this.formatFileIdentity(node)
-      const contentVersion = this.formatContentVersion(node.contentVersion)
-      const metadataVersion = this.formatMetadataVersion(node.metadataVersion)
+      const fileIdentity = this.versions.fileIdentity(node)
+      const contentVersion = this.versions.contentVersion(node.contentVersion)
+      const metadataVersion = this.versions.metadataVersion(node.metadataVersion)
       const pinned = pinDiskRevision({
         node,
         contentVersion,
@@ -676,7 +698,7 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Reclaim an unlinked inode after its last open handle or revision lease goes away. */
   private scheduleOrphanReclaim(inode: InodeId): void {
     // Release refuses new work; a reclaim admitted earlier still runs before its final sync.
-    if (this.closing || !this.canReclaimOrphan(inode)) return
+    if (this.closing || this.relinquished || !this.canReclaimOrphan(inode)) return
     void this.runSerializedCommit(async () => {
       if (!this.canReclaimOrphan(inode)) return
       await this.withOpRollback(() => this.reclaimOpenOrphanIfDead(inode))
@@ -752,8 +774,8 @@ export class DiskfsDriver implements FilesystemDriver {
       flushPendingBlocksToDiskOnly: () => this.flushPendingBlocksToDiskOnly(),
       assertFullEntryVersion: (parentIno, existingRaw, expected) =>
         this.assertFullEntryVersion(parentIno, existingRaw, expected),
-      formatEntryVersion: (parent, seq) => this.formatEntryVersion(parent, seq),
-      toRecord: (node) => this.toRecord(node),
+      formatEntryVersion: this.versions.entryVersion,
+      toRecord: this.versions.record,
     }
   }
 
@@ -802,7 +824,7 @@ export class DiskfsDriver implements FilesystemDriver {
       withOpRollback: (fn) => this.withOpRollback(fn),
       tryGetInodeRecord: async (ino) => {
         const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
-        return node && this.toRecord(node)
+        return node && this.versions.record(node)
       },
       finishCommit: (durable) => this.finishPublicDiskfsCommit(durable),
       mutationSeq: () => this.mutationSeq,
@@ -945,6 +967,15 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.closedOn
   }
 
+  /**
+   * The volume let go of its storage for good, parked at shutdown or lost to another owner. What
+   * it committed stays; work since then is dropped, as a crash after that commit would drop it,
+   * and neither a release nor a collection or reclaim writes again.
+   */
+  relinquish(): void {
+    this.relinquished = true
+  }
+
   /** Resolves once `release()` has closed the disk, whichever reference released it last. */
   whenReleased(): Promise<void> {
     return this.retirement.promise
@@ -995,7 +1026,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   private async flushBeforeRelease(): Promise<void> {
     this.syncDiskFault()
-    if (this.readOnlyDriver || this.publicationFaulted) return
+    if (this.readOnlyDriver || this.publicationFaulted || this.relinquished) return
     // Operations admitted before `closing`, and a collection already running, are queued ahead
     // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
     // one mutation, even on a clean volume.
@@ -1657,8 +1688,8 @@ export class DiskfsDriver implements FilesystemDriver {
       existingRaw,
       expected,
       (ino) => this.requireInode(ino),
-      (node) => this.toRecord(node),
-      (parent, seq) => this.formatEntryVersion(parent, seq),
+      this.versions.record,
+      this.versions.entryVersion,
     )
   }
 
@@ -1703,25 +1734,5 @@ export class DiskfsDriver implements FilesystemDriver {
     this.gcSchedule?.noteDroppedBlocks(this.inodeCache.peek(ino), 0n)
     await deleteDiskInodeAndBlocks(this.btree, this.roots, ino)
     this.inodeCache.delete(ino)
-  }
-
-  private formatFileIdentity(node: DiskInode): string {
-    return `${this.versionPrefix}:${node.ino.toString(16)}:${node.generation.toString(16)}`
-  }
-
-  private formatContentVersion(seq: bigint): string {
-    return `${this.versionPrefix}:c:${seq.toString(16)}`
-  }
-
-  private formatMetadataVersion(seq: bigint): string {
-    return `${this.versionPrefix}:m:${seq.toString(16)}`
-  }
-
-  private formatEntryVersion(parent: InodeId, seq: bigint): string {
-    return `${this.versionPrefix}:e:${parent.toString(16)}:${seq.toString(16)}`
-  }
-
-  private toRecord(node: DiskInode): InodeRecord {
-    return diskInodeToRecord(this.versionPrefix, this.devId, node) as InodeRecord
   }
 }

@@ -8,6 +8,7 @@ import {
   decodeSuperblockSlot,
   encodeSuperblockSlot,
 } from "../vfs/diskfs/index.js"
+import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
@@ -105,6 +106,7 @@ test("a reclaim that cannot remove its extent file fails, and succeeds once the 
       readOnly: false,
       maxHandles: MIN_RUNTIME_OPFS_HANDLES,
       handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+      openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
     }),
   ).toMatchObject({ ok: true })
   expect(

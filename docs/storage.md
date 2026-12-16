@@ -176,6 +176,64 @@ request, is stopped, which releases its workspace locks, and `dispose()` rejects
 had not synced may be lost. Raise it for a workspace whose final flush takes longer. Both timeouts take a number of milliseconds from 0 to 2,147,483,647, the
 longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
+## Park a hidden page
+
+Mobile browsers freeze or discard hidden pages, and a frozen page cannot answer a takeover or
+close its OPFS handles. So that another tab can open the workspace meanwhile, a hidden page can
+park its storage while its processes stay in memory. `workspaceOwnership.park` picks when:
+
+| `park`             | On `hidden`                                                         |
+| ------------------ | ------------------------------------------------------------------- |
+| `"auto"` (default) | Parks on engines that freeze hidden pages (iOS, touch-only Android) |
+| `"hidden"`         | Parks on every hidden page                                          |
+| `"never"`          | Syncs and keeps the workspace                                       |
+
+Every policy also tries to park when the page enters the back/forward cache. A park commits what
+the kernel has acknowledged, closes each volume's OPFS handles (`meta` last) and releases the
+workspace locks. Filesystem requests that arrive while parked wait, and no background collection
+starts. `runtime.filesystem.state.parked` is `true` while the status stays `"ready"`. A runtime with
+several workspaces parks all of them or none: when one cannot commit within 1.5 seconds, every
+workspace stays open and the page keeps its locks. A runtime with a workspace mount under way does
+not park either, and a workspace mount requested while parked waits until storage is back. Nor does
+a runtime answering `workspaces.requestTakeover`: the takeover goes on, and a park that has not
+released the locks yet gives way to it. A parked runtime holds no lock, so it does not answer a
+takeover; the requester takes the lock once it is free.
+
+When the page becomes visible again, the kernel takes each lock back without waiting and reopens
+the volume. It resumes in place, waiting requests included, only when nobody has written the
+workspace since the park. Otherwise the runtime has lost its workspaces: pending and later calls
+reject with `OWNER_LOST`, the status becomes `"failed"`, and `filesystem.onOwnershipLost` receives
+an `OwnerLoss` with one of these reasons:
+
+| `reason`         | Meaning                                                                                      |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked. |
+| `"storage-lost"` | The volume's OPFS directory is gone, for example after the site's data was cleared.          |
+| `"fault"`        | A storage Worker failed, or a volume could not let go of its storage cleanly.                |
+
+Dispose the runtime and create a new one to boot from what is stored. A reader that only looked
+does not count as a writer, so a parked page whose workspace another tab only read resumes. Each
+owner writes a random 16-byte open-intent token into `meta` before its first change, and a parked
+page compares that token on return.
+
+```ts
+const runtime = createRuntime({
+  filesystem: { storage: "opfs", name: "project" },
+  workspaceOwnership: { park: "hidden" },
+});
+runtime.filesystem.onOwnershipLost = ({ reason }) => showReloadBanner(reason);
+```
+
+A page hidden while its filesystem is still opening abandons the startup when its policy parks,
+and so does a page that is already hidden when the runtime starts: `ready()` rejects with an error
+saying the page was hidden while the filesystem was opening.
+
+Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
+`ECANCELED`, and the workspace keeps what the park committed. Writes the kernel applied in memory
+while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
+The same holds when disposal begins during a reattach: the runtime stays parked, and
+`onOwnershipLost` does not fire, whatever the reattach finds.
+
 ## Open elsewhere
 
 `list({ liveness: true })` and `inspect(id, { liveness: true })` add `openElsewhere` to each entry:

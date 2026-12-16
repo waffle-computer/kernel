@@ -22,6 +22,7 @@ const FIELD_WORDS: Record<keyof typeof ParkLaneWord, number> = {
   USER_TICKS: 1,
   ACTIVITY: 1,
   SECONDARY_TASK: 1,
+  THREAD_SIGNAL: 1,
 }
 
 test("every park-lane field has words of its own, inside the lane", () => {
