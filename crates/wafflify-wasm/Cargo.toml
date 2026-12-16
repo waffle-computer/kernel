@@ -1,7 +1,7 @@
 [package]
 name = "wafflify-wasm"
 version = "0.0.0"
-description = "Import-free WebAssembly driver for Wafflify"
+description = "WebAssembly driver for Wafflify, importing only the memory the host sizes per input"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -660,6 +660,7 @@ jobs:
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/fixtures/wasi-cat.ts"
               - "packages/waffle/tests/threads-guest-module.ts"
+              - "packages/waffle/tests/fixtures/scaled-wasm.ts"
               - "packages/waffle/core/wasi/preview1-flags.ts"
               # The interrupt pass's differential test runs the TypeScript rewriter it ports, and
               # the CLI's prepared test loads the tool's output through the runtime's prepared path.
@@ -1421,6 +1422,11 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
         run: bun packages/waffle/tests/large-memory-browser-runner.ts chromium
+      - name: Install and launch a 150 MB program in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
+        run: bun packages/waffle/tests/large-module-browser-runner.ts chromium
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'

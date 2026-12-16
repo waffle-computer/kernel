@@ -13,7 +13,7 @@ import { join, resolve } from "node:path"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { InterruptModuleCache, admittedModuleDiagnostics } from "../interrupt/loader-internal.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { loadWafflify, wafflifyPages } from "../interrupt/wafflify.js"
 import { WAFFLIFY_MAXIMUM_PAGES } from "../memory/wafflify-limits.js"
 import { parseModuleMemory } from "../memory/declarations.js"
 import { defaultSharedMemoryPlatform, pages } from "../memory/platform.js"
@@ -30,12 +30,14 @@ const root = resolve(import.meta.dir, "..")
 const asset = join(root, "interrupt", WAFFLIFY_ASSETS.module)
 const ordinary = InterruptProfile.Ordinary
 
-test("the staged driver has one private bounded memory and no host imports", async () => {
+test("the staged driver imports only its private memory, bounded by wasm32", async () => {
   buildWafflify(root, true)
   const bytes = await Bun.file(asset).bytes()
-  expect(WebAssembly.Module.imports(await WebAssembly.compile(bytes))).toEqual([])
+  expect(WebAssembly.Module.imports(await WebAssembly.compile(bytes))).toEqual([
+    { module: "env", name: "memory", kind: "memory" },
+  ])
   expect(parseModuleMemory(bytes)).toEqual([
-    { kind: "private", origin: "defined", maximumPages: pages(WAFFLIFY_MAXIMUM_PAGES) },
+    { kind: "private", origin: "imported", maximumPages: pages(WAFFLIFY_MAXIMUM_PAGES) },
   ])
 })
 
@@ -103,8 +105,10 @@ test("only an unprepared miss fetches the driver, with retry and per-call reserv
     const instance = new WebAssembly.Instance(first, { runtime_proc: { __waffle_fatal: () => 1 } })
     const tight = instance.exports.tight as (count: number) => number
     expect(() => tight(100_000)).toThrow(WebAssembly.RuntimeError)
-    await expect(cache.compile(Uint8Array.of(0))).rejects.toThrow()
-    expect(charges).toEqual(Array(3).fill(WAFFLIFY_MAXIMUM_PAGES * PAGE_BYTES))
+    const malformed = Uint8Array.of(0)
+    await expect(cache.compile(malformed)).rejects.toThrow()
+    const charged = (source: Uint8Array) => wafflifyPages(source) * PAGE_BYTES
+    expect(charges.toSorted()).toEqual([work, input, malformed].map(charged).toSorted())
     expect(reservations.snapshot().reservedBytes).toBe(0)
     expect(requests).toBe(2)
   } finally {
