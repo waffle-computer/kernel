@@ -217,7 +217,7 @@ prototype.createSyncAccessHandle = async function () {
 const CLOSE_SEND_FAILURE = "Injected OPFS close send failure"
 /** Each harness open waits this long for a stale OPFS handle before it fails. */
 const HARNESS_HANDOFF_MS = 8_000
-/** A stale `meta` handle outlives the three seconds a successor used to be given. */
+/** A stale `meta` handle closes partway through the successor's handoff budget. */
 const STALE_META_HOLD_MS = 3_500
 
 const CLOSE_SEND_FAILURE_PROBE = `if (self.location.hash !== "#opfs-io") {
