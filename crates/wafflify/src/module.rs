@@ -154,7 +154,8 @@ pub fn scan_with_profile(
     side: Side,
     profile: Profile,
 ) -> Result<Module<'_>, ScanError> {
-    if bytes.len() > MAX_INPUT_BYTES {
+    // The limit bounds what the tool is given. Its own output is bounded by the input.
+    if side == Side::Input && bytes.len() > MAX_INPUT_BYTES {
         return Err(ScanError {
             message: format!(
                 "input of {} bytes exceeds the {MAX_INPUT_BYTES}-byte limit",
@@ -903,5 +904,22 @@ pub fn callee(op: &Operator<'_>) -> Option<Callee> {
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size_refusal(side: Side) -> Option<String> {
+        let oversized = alloc::vec![0u8; MAX_INPUT_BYTES + 1];
+        let error = scan_with_profile(&oversized, side, Profile::Ordinary).err()?;
+        error.message.contains("exceeds").then_some(error.message)
+    }
+
+    #[test]
+    fn the_size_limit_holds_the_input_and_not_the_output() {
+        assert!(size_refusal(Side::Input).is_some());
+        assert_eq!(size_refusal(Side::Output), None);
     }
 }
