@@ -1,5 +1,12 @@
 # @waffle-os/runtime
 
+## 0.0.191
+
+### Patch Changes
+
+- 889476f: Add kernel `epoll` (`runtime_proc.epoll_create1`, `epoll_ctl`, `epoll_pwait`) and end-to-end `POLLRDHUP`/`EPOLLRDHUP` support across sockets, pipes, FIFOs, TTYs, `eventfd`, `timerfd`, `signalfd`, and nested `epoll` instances, backed by a lazy 96 KiB page-allocated `SocketEpollSlab` between `waffle-net` and `waffle-fs`.
+- e93c248: Keep WASI preopened directory descriptors non-close-on-exec on `F_SETFD(FD_CLOEXEC)` so unmodified POSIX login shells (such as `bash --login`) and descriptor-hygiene loops do not drop the root preopen across `execve`.
+
 ## 0.0.190
 
 ### Patch Changes
