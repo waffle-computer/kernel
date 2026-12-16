@@ -53,6 +53,17 @@ A pool can join every worker and start a full new pool at once: a thread
 gives its place back before `pthread_join` returns. A spawn past the limit
 fails with `EAGAIN` at once. See [thread limits](../host-abi.md#thread-limits).
 
+WebKit before 327337@main ([bug 330591](https://bugs.webkit.org/show_bug.cgi?id=330591)) can
+crash a Worker when a shared memory grows while another Worker of that memory starts or stops.
+Safari releases without that fix, and Playwright's WebKit build, are affected; Chromium and
+Firefox are not. libc takes each thread's stack from `malloc`, so a program whose heap grows
+while it creates or joins threads can hit it. Grow the heap before the first thread starts:
+link with a larger `-Wl,--initial-memory=<bytes>`, or allocate what the threads will need
+(128 KiB of stack each by default, plus their own allocations) and free it. Keep such a block
+observable, for example by storing the pointer through a `volatile` or writing to it: Clang
+removes an allocation the program frees without reading, and the heap does not grow.
+See [shared memory](../shared-memory.md#growing-while-workers-start-or-stop).
+
 Waffle supervises `memory.atomic.wait32` and `memory.atomic.wait64` so
 stops and signal delivery can interrupt waits, including the main thread's
 wait inside a join. Recheck the condition after waking. A stop and resume

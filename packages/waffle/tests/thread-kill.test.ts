@@ -23,8 +23,10 @@ import {
   OwnerRequestKind,
 } from "../proc/owner/request-codec.js"
 import {
+  encodeOwnerThreadExit,
   encodeOwnerThreadKill,
   encodeOwnerThreadSignalPending,
+  encodeOwnerThreadSpawn,
 } from "../proc/owner/thread-codec.js"
 import {
   decodeClaimQueuedSignalReply,
@@ -419,6 +421,57 @@ describe("the owner's thread_kill", () => {
     expect(await t.claim()).toBe(Signal.SIGUSR1)
     expect(t.hint()).toBe(NO_THREAD_SIGNAL)
     expect(f.processPending(Signal.SIGUSR2)).toBe(true)
+  })
+})
+
+describe("a thread's exit announcement", () => {
+  test("a caught signal queued just before thread_exit is never delivered after it", async () => {
+    const f = await threadedProcess()
+    const t = f.thread()
+    await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+    expect(await f.kill(f.main, 2, Signal.SIGUSR1)).toBe(0)
+    expect(t.hint()).toBe(Signal.SIGUSR1)
+    expect(await f.ask(t.lane, encodeOwnerThreadExit())).toBe(0)
+    // The hint names nothing, and a claim of the old hint finds no live thread.
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    expect(await t.claimSignal(Signal.SIGUSR1)).toBe(-ESRCH)
+    expect(await f.ask(t.lane, encodeOwnerThreadSignalPending())).toBe(-ESRCH)
+    // A later SIG_IGN, and a handler installed again, sweep nothing back onto the thread.
+    await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.IGNORE)
+    await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    expect(await t.claimSignal(Signal.SIGUSR1)).toBe(-ESRCH)
+    expect(await f.kill(f.main, 2, Signal.SIGUSR1)).toBe(-ESRCH)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+  })
+
+  test("a blocked fatal signal queued before thread_exit cannot end the process after it", async () => {
+    const f = await threadedProcess()
+    const t = f.thread()
+    await t.mask(SignalMaskHow.BLOCK, bit(Signal.SIGTERM))
+    expect(await f.kill(f.main, 2, Signal.SIGTERM)).toBe(0)
+    expect(await t.pending()).toBe(bit(Signal.SIGTERM))
+    expect(await f.ask(t.lane, encodeOwnerThreadExit())).toBe(0)
+    await f.dispose(Signal.SIGTERM, RuntimeSignalMode.IGNORE)
+    expect(
+      await f.ask(t.lane, encodeOwnerSignalMask(SignalMaskHow.UNBLOCK, bit(Signal.SIGTERM))),
+    ).toBe(-ESRCH)
+    await f.dispose(Signal.SIGTERM, RuntimeSignalMode.DEFAULT)
+    expect(await f.ask(t.lane, encodeOwnerSignalMask(SignalMaskHow.SETMASK, 0n))).toBe(-ESRCH)
+    expect(readOutcome(f.row().signals.outcome)).toBeNull()
+  })
+
+  test("only a live secondary announces, once, and an announced thread starts no thread", async () => {
+    const f = await threadedProcess(2)
+    const t = f.thread()
+    expect(await f.ask(f.main, encodeOwnerThreadExit())).toBe(-ESRCH)
+    expect(await f.ask(t.lane, encodeOwnerThreadExit())).toBe(0)
+    expect(await f.ask(t.lane, encodeOwnerThreadExit())).toBe(-ESRCH)
+    expect(await f.ask(t.lane, encodeOwnerThreadSpawn(0, false))).toBe(-ESRCH)
+    // Its sibling keeps its signal life.
+    await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+    expect(await f.kill(f.main, 3, Signal.SIGUSR1)).toBe(0)
+    expect(f.thread(1).hint()).toBe(Signal.SIGUSR1)
   })
 })
 

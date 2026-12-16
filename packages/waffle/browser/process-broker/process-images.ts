@@ -1383,6 +1383,7 @@ export class ProcessImages {
         shared.sealed = true
       },
       stopSiblings: async () => {
+        this.#threads.cancel(child)
         if (!child.sharedGuest?.threads.size) return
         try {
           await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
@@ -1582,8 +1583,9 @@ export class ProcessImages {
     if (child.stopped) return
     child.stopped = true
     const errors: unknown[] = []
-    // A threaded process's other images stop beside its main image. A process with none takes no
-    // extra turn before its own stop.
+    // Its queued thread launches fail now, even when it runs no thread image yet. Its other images
+    // stop beside its main image; a process with none takes no extra turn before its own stop.
+    this.#threads.cancel(child)
     const threadStops = hasThreadStops(child.sharedGuest) ? await this.#threads.stop(child) : []
     this.disposeNetwork(child)
     // Socket detach, filesystem quiescence and the owner's acknowledgement, before terminate's

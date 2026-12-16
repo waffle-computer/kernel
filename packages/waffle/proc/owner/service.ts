@@ -711,6 +711,7 @@ export class ProcessOwnerService {
       lane,
       ...(park ? { park } : {}),
       retired: false,
+      exited: false,
     }
   }
 
@@ -796,6 +797,7 @@ export class ProcessOwnerService {
       lane,
       park,
       retired: false,
+      exited: false,
       startArg: binding.startArg,
       ...(binding.signals ? { threadSignals: binding.signals } : {}),
     }
@@ -1514,6 +1516,9 @@ export class ProcessOwnerService {
     const threads = image.root.threads
     if (!threads) return -ENOSYS
     if (!this.isImageCurrent(image) || !threads.threadExit(image)) return -ProcessErrno.SRCH
+    // Its signal life ends here, as at retirement: nothing pending on it is delivered later.
+    image.exited = true
+    image.root.timers?.dropThreadSignals(image.key)
     if (!this.postPageMessage({ type: OwnerPageType.THREAD_EXITING, key: image.key }))
       throw new OwnerFaulted()
     return 0

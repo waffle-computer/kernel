@@ -28,14 +28,16 @@ static sem_t finished;
 // when a shared memory grows while another Worker instantiates it or drops an instance of it
 // (https://bugs.webkit.org/show_bug.cgi?id=330591), which is what every round here does. Growing
 // the heap once, before any thread starts, lets every later pthread_create allocate without
-// growing memory.
+// growing memory. Removal: plans/browser-workarounds.md.
 static void commit_thread_stacks(void) {
   pthread_attr_t attr;
   size_t stack;
   REQUIRE(pthread_attr_init(&attr) == 0);
   REQUIRE(pthread_attr_getstacksize(&attr, &stack) == 0);
   REQUIRE(pthread_attr_destroy(&attr) == 0);
-  void *heap = malloc(committed_rounds * threads_per_round * (stack + thread_overhead));
+  // Clang drops an allocation nothing reads, so the block goes through a volatile.
+  static void *volatile heap;
+  heap = malloc(committed_rounds * threads_per_round * (stack + thread_overhead));
   REQUIRE(heap != NULL);
   free(heap);
 }

@@ -72,6 +72,7 @@ import {
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
+import { liveImage } from "./image-life.js"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
 import {
   addLogicalMember,
@@ -179,9 +180,12 @@ function sweepRoot(root: OwnerRoot): number[] {
   return swept
 }
 
-/** The requesting image's row, provided the image has not retired and is still its epoch's. */
+/**
+ * The requesting image's row, provided the image has neither retired nor announced its exit and is
+ * still its epoch's.
+ */
 function currentCallerRow(image: OwnerImage): DirectoryProcess {
-  if (image.retired) throw fail(ProcessErrno.SRCH, "signaling image has retired")
+  if (!liveImage(image)) throw fail(ProcessErrno.SRCH, "signaling image has retired or exited")
   const state = directoryState(image.handle)
   if (controlLoad(state.imageAdmission) !== image.generation)
     throw fail(ProcessErrno.SRCH, "signaling image is no longer current")

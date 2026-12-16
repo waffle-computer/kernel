@@ -1,4 +1,5 @@
-import { controlCas, controlLoad } from "../control.js"
+import { NO_THREAD_SIGNAL } from "../../core/control/park-lane.js"
+import { controlCas, controlLoad, controlStore } from "../control.js"
 import {
   directoryHasProcessSibling,
   directoryState,
@@ -18,6 +19,7 @@ import {
 } from "../directory/arbiter.js"
 import { atomicsLoad, atomicsStore, objectFreeze } from "../intrinsics.ts"
 import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
+import { liveImage } from "./image-life.js"
 import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
@@ -166,9 +168,6 @@ function sameRow(a: DirectoryHandle, b: DirectoryHandle): boolean {
 }
 
 /** Neither retired nor announced its exit: the image can still run guest code. */
-function live(image: ThreadImage): boolean {
-  return !image.retired && !image.exited
-}
 
 const noBinding = () => new ProcessError(ProcessErrno.SRCH, "no live thread with that local ID")
 
@@ -328,7 +327,7 @@ export class OwnerThreads {
       set.epoch !== epoch ||
       !caller ||
       caller.epoch !== epoch ||
-      !live(caller) ||
+      !liveImage(caller) ||
       caller.phase !== ThreadImagePhase.GRANTED ||
       !row ||
       row.processKind !== "process" ||
@@ -434,7 +433,8 @@ export class OwnerThreads {
     if (!set) return []
     const threads: SignalThread[] = []
     for (const image of set.images.values()) {
-      if (isSignalThread(image) && live(image) && image.epoch === set.epoch) threads.push(image)
+      if (isSignalThread(image) && liveImage(image) && image.epoch === set.epoch)
+        threads.push(image)
     }
     return threads
   }
@@ -470,12 +470,19 @@ export class OwnerThreads {
   threadExit(caller: ThreadCaller): boolean {
     const set = this.#byKey.get(caller.key)
     const image = set?.images.get(caller.key)
-    if (!set || !image || !sameRow(set.handle, caller.handle) || image.epoch !== caller.generation)
-      return false
-    if (image.tid === MAIN_THREAD_ID || !live(image) || image.phase !== ThreadImagePhase.GRANTED)
+    if (!set || !image || !sameRow(set.handle, caller.handle)) return false
+    if (set.epoch !== caller.generation || image.epoch !== caller.generation) return false
+    if (
+      image.tid === MAIN_THREAD_ID ||
+      !liveImage(image) ||
+      image.phase !== ThreadImagePhase.GRANTED
+    )
       return false
     this.#unpublish(caller.key)
     image.exited = true
+    // Its signal life ends as at retirement: the hint names nothing and the owner stops writing it.
+    if (image.signals?.hint) controlStore(image.signals.hint, 0, NO_THREAD_SIGNAL)
+    if (image.signals) image.signals.hint = undefined
     return true
   }
 
@@ -661,7 +668,7 @@ export class OwnerThreads {
     image: ThreadImage | undefined,
     row: DirectoryProcess,
   ): number | undefined {
-    if (!image || !live(image) || image.epoch !== set.epoch) return undefined
+    if (!image || !liveImage(image) || image.epoch !== set.epoch) return undefined
     if (image.phase !== ThreadImagePhase.GRANTED) return undefined
     if (image.tid === MAIN_THREAD_ID)
       return set.mainImage === image.key ? set.handle.pid : undefined
@@ -759,7 +766,7 @@ export class OwnerThreads {
     let count = set.reserved.size
     for (const image of set.images.values()) {
       if (image.epoch !== set.epoch || image.tid === MAIN_THREAD_ID) continue
-      if (live(image)) count++
+      if (liveImage(image)) count++
     }
     return count
   }

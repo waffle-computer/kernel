@@ -27,6 +27,13 @@ export const MAX_RUNTIME_THREADS = PAGE_THREADS_PER_PROCESS_LIMIT * MAX_PROCESS_
 export const THREAD_IMAGE_STOP_WAIT_MS = 5_000
 
 /**
+ * How long an image whose thread announced its exit counts as leaving before its stop begins. A
+ * thread returns within microseconds of its announcement, so its stop normally begins at once; one
+ * that keeps running stops counting, and launches stop waiting for it.
+ */
+export const THREAD_EXIT_STOP_GRACE_MS = 1_000
+
+/**
  * Secondary threads a program sized to the CPU count needs per CPU: one pool worker and one named
  * thread.
  */

@@ -306,15 +306,16 @@ second thread, never the group leader's. The query reads no guest memory.
 | Pending fork landing                                                               | Traps, as every other import does             |
 | Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                                     |
 | `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup                  |
-| No granted, unretired thread with that local ID in the caller's current generation | `-ESRCH`                                      |
+| No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                                      |
 | Local `1`                                                                          | The row's execution ID E, the main thread's T |
 | A shared secondary                                                                 | Its T, which `/proc/P/task/T` names           |
 
 The process owner answers in one turn on the caller's own request lane. It checks the
 caller's row incarnation, generation and admitting epoch, so an exec seal or exit ends
 every answer even before the successor starts. A thread can be found once the owner
-grants its start, before its first C instruction. A job stop keeps that binding.
-Retirement ends it before the thread's physical stop. The owner never waits for the
+grants its start, before its first C instruction. A job stop keeps that binding. The
+thread's exit announcement or its retirement ends it before the thread's physical stop. A live
+thread has neither announced its exit nor retired. The owner never waits for the
 target, reserves nothing and posts no attachment refusal. The caller acknowledges a job
 stop while it waits and once the reply is ready, on the same request. A faulted owner
 stays a transport error and never reads as a missing thread.
@@ -336,25 +337,8 @@ sends to itself is taken at its next delivery point, like one from another threa
 | `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup |
 | `sig` is not `0`, `1..31` or `34..64`                                              | `-EINVAL`, before any lookup |
 | The process selected its exit or sealed an exec                                    | `0`, nothing is sent         |
-| No granted, unretired thread with that local ID in the caller's current generation | `-ESRCH`                     |
+| No granted, live thread with that local ID in the caller's current generation      | `-ESRCH`                     |
 | Otherwise                                                                          | `0`                          |
-
-`runtime_proc.thread_exit: () -> i32` announces that the calling secondary thread is exiting.
-libc calls it from `pthread_exit`'s last step, after it takes the thread list lock and before it
-clears the thread's ID and wakes `pthread_join`. In that same owner turn the thread stops counting
-against [the thread limits](#thread-limits), its task leaves `/proc`, and `thread_kill` and
-process-directed signals no longer reach it. Its image keeps its Worker, its memory, its place in
-a job stop's quorum and its fork fence until its Worker stops. The thread must run no more guest
-code that depends on being a member of the process, and libc runs none. The kernel trusts the
-announcement only with the counts, never with memory or Workers.
-
-| Condition                                                                 | Result                      |
-| ------------------------------------------------------------------------- | --------------------------- |
-| Pending fork landing                                                      | Traps, as every import does |
-| Borrowed fork child, or a host without a process owner                    | `-ENOSYS`                   |
-| The caller is a main thread, already announced, retired or not yet granted | `-ESRCH`                    |
-| The process selected its exit or sealed an exec                           | `-ESRCH`                    |
-| Otherwise                                                                 | `0`                         |
 
 The process owner serves the send in one turn, in Linux's order:
 
@@ -367,7 +351,8 @@ The process owner serves the send in one turn, in Linux's order:
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
 - The owner keeps each secondary's pending signals, with the sender each was sent by, in the
-  store that holds `sigqueue` values, and drops them when the image retires. A signal the target
+  store that holds `sigqueue` values, and drops them when the thread announces its exit or its
+  image retires. A signal the target
   does not block and whose disposition ignores it is discarded at send. Any other signal becomes
   pending on the target. Repeated sends while it is pending coalesce and keep the first sender,
   and no other thread ever takes it.
@@ -378,6 +363,26 @@ The process owner serves the send in one turn, in Linux's order:
 
 A secondary created by an own-memory member blocks every catchable signal for good, so a
 catchable signal sent to it has no effect.
+
+`runtime_proc.thread_exit: () -> i32` announces that the calling secondary thread is exiting.
+libc calls it from `pthread_exit`'s last step, after it takes the thread list lock and before it
+clears the thread's ID and wakes `pthread_join`. In that same owner turn the thread stops counting
+against [the thread limits](#thread-limits) and its task leaves `/proc`. Its signal life ends
+with the announcement: `thread_id_of` and `thread_kill` no longer find it, process-directed
+signals no longer reach it, and the owner drops every signal still pending on it, so a handler
+for a signal queued before the announcement never runs after it. Its own `thread_spawn`, mask,
+pending and claim requests return `-ESRCH`. Its image keeps its Worker, its memory, its place in
+a job stop's quorum and its fork fence until its Worker stops. The thread must run no more guest
+code that depends on being a member of the process, and libc runs none. The kernel trusts the
+announcement only with its counts and its signals, never with memory or Workers.
+
+| Condition                                                                  | Result                      |
+| -------------------------------------------------------------------------- | --------------------------- |
+| Pending fork landing                                                       | Traps, as every import does |
+| Borrowed fork child, or a host without a process owner                     | `-ENOSYS`                   |
+| The caller is a main thread, already announced, retired or not yet granted | `-ESRCH`                    |
+| The process selected its exit or sealed an exec                            | `-ESRCH`                    |
+| Otherwise                                                                  | `0`                         |
 
 ## Process groups and sessions
 
@@ -3188,9 +3193,12 @@ then.
 
 A thread image holds its Worker, filesystem lane and charged memory until its Worker stops, so it
 counts against the page limit and the memory ledger until then. An image is leaving once its
-thread announced its exit or its stop began. A spawn that finds no room for its image, under the
-page limit or in the ledger, waits for a leaving image to stop, in order, for at most 5 seconds,
-since a stop can hang. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
+stop began, and for 1 second after its thread announced its exit, since the Worker stops just
+after the announcement. A thread that announces and keeps running stops counting as leaving after
+that second. A spawn that finds no room for its image, under the page limit or in the ledger,
+waits for a leaving image to stop, in order. Its wait is at most 5 seconds from its first refusal,
+since a stop can hang: when a stop frees room another spawn takes, it waits again only for what
+is left of those 5 seconds. With no image leaving it returns `-EAGAIN` at once. A spawn still waiting
 when its process exits, is killed or replaced by `exec`, or when the runtime is disposed, returns
 `-EAGAIN`.
 

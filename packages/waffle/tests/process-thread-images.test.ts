@@ -4,6 +4,7 @@ import {
   ProcessThreadImages,
   type BuiltThreadImage,
   type ThreadImageSteps,
+  type ThreadImageWaits,
 } from "../browser/process-broker/threads/images.ts"
 import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.ts"
 import {
@@ -55,7 +56,10 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
   return { built, calls, started, stopping, stopped }
 }
 
-function component(build: ThreadImageSteps["build"], stopWaitMs = HANG_CAP_MS) {
+/** Waits no test outlasts, unless it shortens one. */
+const LONG_WAITS: ThreadImageWaits = { stopMs: HANG_CAP_MS, exitGraceMs: HANG_CAP_MS }
+
+function component(build: ThreadImageSteps["build"], waits: Partial<ThreadImageWaits> = {}) {
   const replies = { ready: [] as number[], failed: [] as number[], reported: [] as unknown[] }
   const threads = new ProcessThreadImages(
     { build },
@@ -64,19 +68,19 @@ function component(build: ThreadImageSteps["build"], stopWaitMs = HANG_CAP_MS) {
       threadFailed: (ticket) => replies.failed.push(ticket),
       report: (error) => replies.reported.push(error),
     },
-    stopWaitMs,
+    { ...LONG_WAITS, ...waits },
   )
   return { threads, replies }
 }
 
 /** A component running `MAX_RUNTIME_THREADS` images, each built image kept by its ticket. */
-async function fullPage(stopWaitMs: number) {
+async function fullPage(waits: Partial<ThreadImageWaits> = {}) {
   const images = new Map<number, ReturnType<typeof image>>()
   const parts = component(async (launch) => {
     const entry = image(FIRST_KEY + launch.ticket)
     images.set(launch.ticket, entry)
     return entry.built
-  }, stopWaitMs)
+  }, waits)
   for (let ticket = 0; ticket < MAX_RUNTIME_THREADS; ticket++) parts.threads.launch(payload(ticket))
   await settle()
   expect(parts.threads.running).toBe(MAX_RUNTIME_THREADS)
@@ -128,7 +132,7 @@ describe("page thread images", () => {
   })
 
   test("with nothing leaving, a launch past the runtime cap fails at once", async () => {
-    const { threads, replies, images } = await fullPage(HANG_CAP_MS)
+    const { threads, replies, images } = await fullPage()
     threads.launch(payload(MAX_RUNTIME_THREADS))
     expect(replies.failed).toEqual([MAX_RUNTIME_THREADS])
     expect(replies.reported).toEqual([])
@@ -139,7 +143,7 @@ describe("page thread images", () => {
   })
 
   test("a launch at the runtime cap waits for an image whose thread announced its exit", async () => {
-    const { threads, replies, images } = await fullPage(HANG_CAP_MS)
+    const { threads, replies, images } = await fullPage()
     threads.exiting(FIRST_KEY)
     threads.launch(payload(MAX_RUNTIME_THREADS))
     expect(threads.queued).toBe(1)
@@ -152,7 +156,7 @@ describe("page thread images", () => {
   })
 
   test("an image whose stop began is leaving too", async () => {
-    const { threads, images } = await fullPage(HANG_CAP_MS)
+    const { threads, images } = await fullPage()
     images.get(0)!.stopping.resolve()
     await settle()
     threads.launch(payload(MAX_RUNTIME_THREADS))
@@ -160,7 +164,7 @@ describe("page thread images", () => {
   })
 
   test("queued launches start in order as images stop", async () => {
-    const { threads, images } = await fullPage(HANG_CAP_MS)
+    const { threads, images } = await fullPage()
     threads.exiting(FIRST_KEY)
     threads.exiting(FIRST_KEY + 1)
     const later = [MAX_RUNTIME_THREADS, MAX_RUNTIME_THREADS + 1]
@@ -175,7 +179,7 @@ describe("page thread images", () => {
   })
 
   test("a stop that never settles holds a queued launch only for the stop wait", async () => {
-    const { threads, replies } = await fullPage(SHORT_WAIT_MS)
+    const { threads, replies } = await fullPage({ stopMs: SHORT_WAIT_MS })
     threads.exiting(FIRST_KEY)
     threads.launch(payload(MAX_RUNTIME_THREADS))
     await until(() => replies.failed.length > 0)
@@ -184,8 +188,77 @@ describe("page thread images", () => {
     expect(threads.queued).toBe(0)
   })
 
+  test("an announced image whose stop never begins stops counting as leaving after the grace", async () => {
+    const { threads, replies } = await fullPage({ exitGraceMs: SHORT_WAIT_MS })
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(MAX_RUNTIME_THREADS))
+    expect(threads.queued).toBe(1)
+    await until(() => replies.failed.length > 0)
+    expect(replies.failed).toEqual([MAX_RUNTIME_THREADS])
+    // The thread that kept running holds no later launch: it fails at once again.
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(MAX_RUNTIME_THREADS + 1))
+    expect(replies.failed).toEqual([MAX_RUNTIME_THREADS, MAX_RUNTIME_THREADS + 1])
+    expect(threads.queued).toBe(0)
+  })
+
+  test("an announced image whose stop began keeps counting past the grace", async () => {
+    const { threads, images } = await fullPage({ exitGraceMs: SHORT_WAIT_MS })
+    threads.exiting(FIRST_KEY)
+    images.get(0)!.stopping.resolve()
+    await new Promise((resolve) => setTimeout(resolve, SHORT_WAIT_MS * 3))
+    threads.launch(payload(MAX_RUNTIME_THREADS))
+    expect(threads.queued).toBe(1)
+  })
+
+  test("ledger refusals retried on unrelated stops still fail by the first deadline", async () => {
+    const STUCK = 0
+    const UNRELATED = 20
+    const REFUSED = 99
+    const STOP_EVERY_MS = SHORT_WAIT_MS
+    const stopMs = SHORT_WAIT_MS * 2
+    const images = new Map<number, ReturnType<typeof image>>()
+    let refusedBuilds = 0
+    const { threads, replies } = component(
+      async (launch) => {
+        if (launch.ticket === REFUSED) {
+          refusedBuilds++
+          throw budgetRefusal()
+        }
+        const entry = image(FIRST_KEY + launch.ticket)
+        images.set(launch.ticket, entry)
+        return entry.built
+      },
+      { stopMs },
+    )
+    for (let ticket = STUCK; ticket <= UNRELATED; ticket++) threads.launch(payload(ticket))
+    await settle()
+    // One image's stop began and never ends, so something is always leaving.
+    images.get(STUCK)!.stopping.resolve()
+    await settle()
+    const queuedAt = performance.now()
+    threads.launch(payload(REFUSED))
+    await settle()
+    expect(threads.queued).toBe(1)
+    // Other images stop well past the deadline, and each stop retries the refused launch.
+    let next = STUCK + 1
+    const stops = setInterval(() => {
+      if (next <= UNRELATED) images.get(next++)!.stopped.resolve()
+    }, STOP_EVERY_MS)
+    try {
+      await until(() => replies.failed.includes(REFUSED))
+    } finally {
+      clearInterval(stops)
+    }
+    const waited = performance.now() - queuedAt
+    expect(refusedBuilds).toBeGreaterThan(1)
+    // Each retry kept the first deadline; a fresh wait per stop would outlast every stop.
+    expect(waited).toBeLessThan(UNRELATED * STOP_EVERY_MS)
+    expect(replies.reported).toEqual([])
+  })
+
   test("when the last leaving image stops without making room, queued launches fail", async () => {
-    const { threads, replies, images } = await fullPage(HANG_CAP_MS)
+    const { threads, replies, images } = await fullPage()
     threads.exiting(FIRST_KEY)
     threads.launch(payload(MAX_RUNTIME_THREADS))
     threads.launch(payload(MAX_RUNTIME_THREADS + 1))
@@ -242,7 +315,7 @@ describe("page thread images", () => {
   })
 
   test("a process's stop cancels only its own queued launches, without a report", async () => {
-    const { threads, replies } = await fullPage(HANG_CAP_MS)
+    const { threads, replies } = await fullPage()
     threads.exiting(FIRST_KEY)
     const ours = MAX_RUNTIME_THREADS
     const theirs = MAX_RUNTIME_THREADS + 1
@@ -255,7 +328,7 @@ describe("page thread images", () => {
   })
 
   test("disposal drops queued launches and launches nothing more", async () => {
-    const { threads, replies, images } = await fullPage(SHORT_WAIT_MS)
+    const { threads, replies, images } = await fullPage({ stopMs: SHORT_WAIT_MS })
     threads.exiting(FIRST_KEY)
     threads.launch(payload(MAX_RUNTIME_THREADS))
     threads.dispose()
