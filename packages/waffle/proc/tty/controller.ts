@@ -1,5 +1,4 @@
 import {
-  EACCES,
   EAGAIN,
   EBADF,
   EINTR,
@@ -49,6 +48,7 @@ import {
   type Termios,
   TtyRole,
 } from "./table.js"
+import { checkSlaveAccess, nextSlaveMode, SLAVE_INITIAL_MODE } from "./slave-access.js"
 import { SignalClaim } from "../signals.js"
 import { callerSignalClaim, HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY, type TtyCaller } from "./caller.js"
 import { TtyRoleWord } from "./endpoint.js"
@@ -131,8 +131,8 @@ interface TtyPair {
   readonly masterEndpointId: number
   readonly slaveEndpointId: number
   readonly uid: number
-  readonly gid: number
-  readonly mode: number
+  /** Permission bits and set-id bits; `chmod` of the slave changes them (`setSlaveMode`). */
+  mode: number
   readonly discipline: TtyDiscipline
   locked: boolean
   openable: boolean
@@ -184,23 +184,13 @@ export function encodeTtyDescriptorReply(info: TtyEndpointDescriptor): Uint8Arra
   return out
 }
 
-function checkSlaveAccess(
-  caller: TtyCaller,
-  pair: { readonly uid: number; readonly gid: number; readonly mode: number },
-  flags: number,
-): void {
-  if (caller.uid === 0) return
-  const rdonly = (flags & TtyOpenFlag.RDONLY) !== 0
-  const wronly = (flags & TtyOpenFlag.WRONLY) !== 0
-  const wantRead = !wronly || rdonly
-  const wantWrite = !rdonly || wronly
-  let shift = 0
-  if (caller.uid === pair.uid) shift = 6
-  else if (caller.gid === pair.gid || caller.groups?.includes(pair.gid)) shift = 3
-  const granted = (pair.mode >>> shift) & 0o7
-  const requested = (wantRead ? 4 : 0) | (wantWrite ? 2 : 0)
-  if ((granted & requested) !== requested) throw fail(EACCES, "permission denied")
-}
+/** Requests Linux serves only on a PTY master (`ptm_unix98_ops`); a slave gets ENOTTY. */
+const MASTER_ONLY_IOCTLS: ReadonlySet<number> = new Set([
+  TtyIoctl.TIOCGPTN,
+  TtyIoctl.TIOCSPTLCK,
+  TtyIoctl.TIOCGPTLCK,
+  TtyIoctl.TIOCGPTPEER,
+])
 
 /**
  * A handled SIGCONT interrupts a parked terminal wait with EINTR only for the image that runs the
@@ -305,8 +295,7 @@ export class TtyController {
       masterEndpointId,
       slaveEndpointId,
       uid: caller.uid,
-      gid: caller.gid,
-      mode: 0o620,
+      mode: SLAVE_INITIAL_MODE,
       discipline: new TtyDiscipline(),
       locked: true,
       openable: true,
@@ -453,6 +442,19 @@ export class TtyController {
     }
     checkSlaveAccess(caller, pair, flags)
     return this.openSlavePair(caller, pair, flags)
+  }
+
+  /**
+   * Change a slave's mode (`chmod` of `/dev/pts/N`, `fchmod` of a slave descriptor). As on devpts,
+   * only the slave's owner or root may, and a caller outside the tty group cannot set set-group-id.
+   */
+  setSlaveMode(caller: TtyCaller, slot: number, expectedGeneration: number, mode: number): void {
+    const pair = slot >= 0 && slot < MAX_PTYS ? this.slots[slot] : undefined
+    if (!pair || pair.generation !== expectedGeneration) {
+      throw fail(ENOENT, "PTY slave generation is gone")
+    }
+    pair.mode = nextSlaveMode(caller, pair, mode)
+    this.publish(pair)
   }
 
   /** Open the caller's controlling terminal (`/dev/tty`). */
@@ -908,6 +910,9 @@ export class TtyController {
     payload: Uint8Array,
   ): TtyOpResult {
     const pair = entry.pair
+    if (MASTER_ONLY_IOCTLS.has(req) && entry.role !== TtyRole.MASTER) {
+      throw fail(ENOTTY, `TTY ioctl 0x${req.toString(16)} requires a PTY master`)
+    }
     switch (req) {
       case TtyIoctl.TIOCGWINSZ: {
         const out = new Uint8Array(WINSIZE_BYTES)
@@ -917,15 +922,14 @@ export class TtyController {
       case TtyIoctl.TIOCSWINSZ:
         return this.handleTiocswinsz(caller, entry, payload)
       case TtyIoctl.TIOCGPTN:
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCGPTN requires a PTY master")
         return { kind: "done", result: 0, payload: encodeU32(pair.slot) }
       case TtyIoctl.TIOCSPTLCK:
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCSPTLCK requires a PTY master")
         pair.locked = argInt !== 0
         this.publish(pair)
         return { kind: "done", result: 0 }
+      case TtyIoctl.TIOCGPTLCK:
+        return { kind: "done", result: 0, payload: encodeU32(pair.locked ? 1 : 0) }
       case TtyIoctl.TIOCGPTPEER: {
-        if (entry.role !== TtyRole.MASTER) throw fail(ENOTTY, "TIOCGPTPEER requires a PTY master")
         const peer = this.openPeerByMaster(caller, endpointId, argInt)
         return { kind: "done", result: 0, payload: encodeTtyDescriptorReply(peer) }
       }
@@ -1154,7 +1158,7 @@ export class TtyController {
   private openSlavePair(caller: TtyCaller, pair: TtyPair, flags: number): TtyEndpointDescriptor {
     if (!pair.openable || !pair.discipline.masterOpen)
       throw fail(ENOENT, "PTY is no longer openable")
-    if (pair.locked) throw fail(EACCES, "PTY slave is locked")
+    if (pair.locked) throw fail(EIO, "PTY slave is locked")
     this.addHold(caller.holder, pair, TtyRole.SLAVE, pair.slaveEndpointId)
     if (
       !caller.forkChild &&
@@ -1666,7 +1670,6 @@ export class TtyController {
       openable: pair.openable,
       locked: pair.locked,
       uid: pair.uid,
-      gid: pair.gid,
       mode: pair.mode,
       master: pair.discipline.masterReadiness(),
       slave: pair.discipline.slaveReadiness(),
@@ -1684,7 +1687,6 @@ export class TtyController {
       openable: false,
       locked: true,
       uid: 0,
-      gid: 0,
       mode: 0,
       master: dead,
       slave: dead,

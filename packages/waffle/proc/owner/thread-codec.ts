@@ -28,8 +28,8 @@ const NO_ARGUMENT = 0
 export const ThreadOwnerRequestKind = objectFreeze({
   THREAD_SPAWN: 33,
   THREAD_ID_OF: 36,
-  THREAD_KILL: 40,
-  THREAD_SIGNAL_PENDING: 41,
+  THREAD_KILL: 41,
+  THREAD_SIGNAL_PENDING: 42,
 } as const)
 
 export type DecodedThreadOwnerRequest =

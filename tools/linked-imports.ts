@@ -143,11 +143,11 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["tty-libc"],
     {
       runtime_fs:
-        "cwd_route fd_add_seals fd_filestat_ext fd_get_seals getcwd path_create_directory_mode path_filestat_ext path_open_mode",
+        "cwd_route fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd path_create_directory_mode path_filestat_ext path_filestat_set_mode path_open_mode",
       runtime_proc:
         "claim_signal clock_nanosleep fd_cloexec fd_dup pipe2 process_id setsid signal signal_mask spawn tty_ioctl tty_openpt waitid",
       wasi_snapshot_preview1:
-        "args_get args_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_seek fd_write path_create_directory path_filestat_get path_open path_symlink poll_oneoff proc_exit",
+        "args_get args_sizes_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_get fd_prestat_dir_name fd_prestat_get fd_read fd_readdir fd_seek fd_write path_create_directory path_filestat_get path_open path_symlink poll_oneoff proc_exit",
     },
   ],
   [

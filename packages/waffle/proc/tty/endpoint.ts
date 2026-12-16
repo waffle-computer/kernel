@@ -31,7 +31,7 @@ import {
   typedArraySubarray,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
-import { type TtyTableView, TtyIoctl, TtyOpenFlag, TtyRole } from "./table.js"
+import { type TtyTableView, TTY_GROUP_ID, TtyIoctl, TtyOpenFlag, TtyRole } from "./table.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 
 const TTY_FRAME_VERSION = 1
@@ -64,6 +64,8 @@ export const TtyOwnerRequestKind = objectFreeze({
   TTY_OPEN_CTTY: 14,
   /** Describe an endpoint the caller's process holds, for a lane that adopted its descriptor. */
   TTY_DESCRIBE: 15,
+  /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`). */
+  TTY_SET_MODE: 40,
 } as const)
 
 function isInt(value: unknown): value is number {
@@ -118,6 +120,15 @@ export function encodeOwnerTtyOpenSlave(
   dataViewSetUint32(view, 2, checkedNonNegativeU32(slot), true)
   dataViewSetUint32(view, 6, checkedPositiveU32(generation), true)
   dataViewSetUint32(view, 10, checkedNonNegativeU32(flags), true)
+  return bytes
+}
+
+/** Encode a TTY set-mode request frame (`chmod`/`fchmod` of `/dev/pts/N`). */
+export function encodeOwnerTtySetMode(slot: number, generation: number, mode: number): Uint8Array {
+  const { bytes, view } = allocTtyFrame(TtyOwnerRequestKind.TTY_SET_MODE, 12)
+  dataViewSetUint32(view, 2, checkedNonNegativeU32(slot), true)
+  dataViewSetUint32(view, 6, checkedPositiveU32(generation), true)
+  dataViewSetUint32(view, 10, checkedNonNegativeU32(mode), true)
   return bytes
 }
 
@@ -366,7 +377,7 @@ export class TtyEndpoint implements Stream {
         ctime: timeNs,
         mode: 0o666,
         uid: 0,
-        gid: 0,
+        gid: TTY_GROUP_ID,
         ttyDevice: { kind: TtyDeviceKind.PTMX },
         rdev: DeviceNumber.PTMX,
       }
@@ -384,7 +395,7 @@ export class TtyEndpoint implements Stream {
         ctime: timeNs,
         mode: 0o666,
         uid: 0,
-        gid: 0,
+        gid: TTY_GROUP_ID,
         ttyDevice: { kind: TtyDeviceKind.TTY },
         rdev: DeviceNumber.TTY,
       }
@@ -404,7 +415,7 @@ export class TtyEndpoint implements Stream {
       ctime: timeNs,
       mode: matched ? snap.mode : 0o620,
       uid: matched ? snap.uid : 0,
-      gid: matched ? snap.gid : 0,
+      gid: TTY_GROUP_ID,
       ttyDevice: { kind: TtyDeviceKind.PTS, slot: this.slot, generation: this.generation },
       rdev: ptsDeviceNumber(this.slot),
     }
@@ -607,6 +618,8 @@ export interface OwnerTtyTransport extends TtyEndpointTransport {
   openCtty(flags: number): TtyEndpoint
   /** Describe an endpoint the caller's process holds (`EBADF` when it does not). */
   describe(endpointId: number): DecodedTtyEndpoint
+  /** Change slave `(slot, generation)`'s mode through the terminal owner; throws its errno. */
+  setMode(slot: number, generation: number, mode: number): void
 }
 
 /** Guest-side `TtyEndpointTransport` forwarding every TTY operation over `OwnerRequestLane`. */
@@ -669,6 +682,9 @@ export function createOwnerTtyTransport(
     describe(endpointId) {
       const reply = checked(run(encodeOwnerTtyDescribe(endpointId), false))
       return decodeTtyEndpointReply(reply.payload)
+    },
+    setMode(slot, generation, mode) {
+      checked(run(encodeOwnerTtySetMode(slot, generation, mode), false))
     },
     read(endpointId, maxBytes, nonBlock) {
       const sig = childSignalState?.()

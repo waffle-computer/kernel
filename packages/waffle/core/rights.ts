@@ -37,7 +37,12 @@ export const RIGHT_SOCK_ACCEPT = 0x2000_0000n
 export const RIGHT_FD_FILESTAT_SET_MODE = 0x1_0000_0000n
 export const RIGHT_PATH_FILESTAT_SET_MODE = 0x2_0000_0000n
 export const RIGHTS_SET_MODE = RIGHT_FD_FILESTAT_SET_MODE | RIGHT_PATH_FILESTAT_SET_MODE
-export const RIGHTS_TTY = RIGHTS_ALL & ~(RIGHT_FD_SEEK | RIGHT_FD_TELL)
+/**
+ * A terminal's rights. wasi-libc's isatty() reads a character device without seek or tell rights;
+ * `fchmod` of a pseudoterminal slave needs no access mode, as on Linux.
+ */
+export const RIGHTS_TTY =
+  (RIGHTS_ALL | RIGHT_FD_FILESTAT_SET_MODE) & ~(RIGHT_FD_SEEK | RIGHT_FD_TELL)
 
 export interface AliasRightsPair {
   readonly base: bigint
