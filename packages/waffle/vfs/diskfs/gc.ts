@@ -8,13 +8,7 @@ import {
   type FreeIntervalRecord,
 } from "./codec.js"
 import type { ExtentDisk } from "./disk.js"
-import {
-  BLOCKS_PER_EXTENT,
-  NULL_PBN,
-  decodeSuperblockSlot,
-  packPbn,
-  unpackPbn,
-} from "./format.js"
+import { BLOCKS_PER_EXTENT, NULL_PBN, decodeSuperblockSlot, packPbn, unpackPbn } from "./format.js"
 import { decodeRootRecord, type DiskfsRoots, type RootRecord } from "./root-record.js"
 
 const WORD_SHIFT = 5
