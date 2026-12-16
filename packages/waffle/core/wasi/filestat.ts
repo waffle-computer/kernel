@@ -68,6 +68,15 @@ export function describesFifo(node: FileStat | null, streamType: number): boolea
 }
 
 /**
+ * What a descriptor-only stream with no inode behind it reports: a character device's number, or
+ * a kernel pipe or socket end's inode number (`endpointInode`).
+ */
+export interface StreamIdentity {
+  readonly rdev?: bigint
+  readonly ino?: number
+}
+
+/**
  * Write a Preview 1 `filestat` for `node`, or for a descriptor-only stream of `streamType` when
  * there is no inode. Padding stays zero.
  */
@@ -76,8 +85,9 @@ export function encodeFilestat(
   ptr: number,
   node: FileStat | null,
   streamType: number,
+  stream?: StreamIdentity,
 ): void {
-  writeFilestat(write, ptr, node, node ? filetype(node) : streamType)
+  writeFilestat(write, ptr, node, node ? filetype(node) : streamType, stream?.ino)
 }
 
 /**
@@ -89,10 +99,11 @@ function writeFilestat(
   ptr: number,
   node: FilestatFields | null,
   type: number,
+  streamIno = 0,
 ): void {
   write.u64Number(ptr + Filestat.Dev, node?.dev ?? 0)
   if (node?.ino64 !== undefined) write.u64(ptr + Filestat.Ino, node.ino64)
-  else write.u64Number(ptr + Filestat.Ino, node?.ino ?? 0)
+  else write.u64Number(ptr + Filestat.Ino, node?.ino ?? streamIno)
   // filetype is one byte, followed by seven padding bytes.
   write.u64Number(ptr + Filestat.Filetype, type)
   write.u64Number(ptr + Filestat.Nlink, node?.nlink ?? 1)
@@ -102,16 +113,13 @@ function writeFilestat(
   write.u64(ptr + Filestat.Ctim, node?.ctime ?? 0n)
 }
 
-/**
- * Fill a filestat layout for `node`, or for a descriptor-only stream of `streamType`.
- * `streamRdev` is the device number of a stream with no inode behind it.
- */
+/** Fill a filestat layout for `node`, or for a descriptor-only stream of `streamType`. */
 type FilestatEncoder = (
   write: FilestatWriter,
   ptr: number,
   node: FileStat | null,
   streamType: number,
-  streamRdev?: bigint,
+  stream?: StreamIdentity,
 ) => void
 
 /** A filestat layout: its size in guest memory and the encoder that fills it. */

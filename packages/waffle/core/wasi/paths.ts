@@ -193,7 +193,7 @@ export function resolveMissedPath(
 }
 
 /** The synthetic `/etc` file (core/synthetic-files.ts) a path that found nothing names. */
-export function resolveSyntheticFile(
+function resolveSyntheticFile(
   state: WasiState,
   entry: Descriptor,
   path: string,

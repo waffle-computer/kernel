@@ -93,7 +93,6 @@ export interface SocketKernelBridge extends SocketTransferBridge {
     readonly cloexec: boolean
     readonly nonBlock: boolean
     readonly rights: bigint
-    readonly label?: string
   }): Promise<InstalledSocketFd>
   cancelSocketSlot(reservationId: number): Promise<void>
   cancelWorkerSocketReservations(ownerToken: number): Promise<void>

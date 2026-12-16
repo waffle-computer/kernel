@@ -3,7 +3,8 @@ import { CwdRoute } from "./preview1-flags.ts"
 // The libc profile's `runtime_fs` imports (docs/host-abi.md#libc-profile-imports). Only a guest
 // linked with the profile imports them, so the bootstrap loads this module for that guest alone.
 import type { FileStat } from "../filesystem.js"
-import type { Descriptor } from "../descriptors.js"
+import type { Descriptor, Resource } from "../descriptors.js"
+import type { DescriptorPath } from "../fd-reopen.js"
 import { pathByteLength, writePathBytes } from "../path-bytes.js"
 import {
   MEMFD_KNOWN_FLAGS,
@@ -53,8 +54,10 @@ import {
   encodeFilestat,
   type FilestatRecord,
   type FilestatWriter,
+  type StreamIdentity,
 } from "./filestat.js"
-import { pathOpen, resolveSyntheticFile, withPathDir, type PathDir } from "./paths.js"
+import { withDescriptor } from "./descriptor-call.js"
+import { pathOpen, resolveMissedPath, withPathDir, type PathDir } from "./paths.js"
 import { isInterruptPending } from "./poll-locks.js"
 import { NodeKinds } from "../node-kinds.js"
 
@@ -83,13 +86,13 @@ function encodeFilestatExt(
   ptr: number,
   node: FileStat | null,
   streamType: number,
-  streamRdev?: bigint,
+  stream?: StreamIdentity,
 ): void {
-  encodeFilestat(write, ptr, node, streamType)
+  encodeFilestat(write, ptr, node, streamType, stream)
   const mode = node?.mode
   const owned = node?.uid !== undefined && node.gid !== undefined
   const blocks = node?.blocks
-  const rdev = node ? node.rdev : streamRdev
+  const rdev = node ? node.rdev : stream?.rdev
   const flags =
     (mode === undefined ? 0 : FILESTAT_EXT_MODE) |
     (owned ? FILESTAT_EXT_OWNER : 0) |
@@ -172,17 +175,58 @@ function accessIn(
     wasiRooted(state),
     allowAbsolute,
   )
-  let isDirectory = result.isDirectory === true
-  if (result.errno !== SUCCESS) {
-    if (result.errno !== ENOENT) return result.errno
-    const file = resolveSyntheticFile(state, entry, name, follow, handle)
-    if (typeof file === "number") return file
-    if (file === undefined) return ENOENT
-    const virtualErr = syntheticFileAccessError(amode)
-    if (virtualErr !== SUCCESS) return virtualErr
-    isDirectory = false
+  if (result.errno === SUCCESS) {
+    return dirfdAccessRightsError(entry.rightsInheriting, amode, result.isDirectory === true)
   }
-  return dirfdAccessRightsError(entry.rightsInheriting, amode, isDirectory)
+  // The kernel walk refuses descriptor magic links, so a miss or a refusal may be a descriptor,
+  // device or synthetic file name, which the one classifier open uses decides.
+  if (result.errno !== ENOENT && result.errno !== EACCES) return result.errno
+  const named = resolveMissedPath(state, entry, name, follow, handle)
+  if (typeof named === "number") return named
+  const checked = named === undefined ? undefined : namedAccess(state, named, amode, follow)
+  if (checked === undefined) return result.errno
+  if (checked.errno !== SUCCESS) return checked.errno
+  return dirfdAccessRightsError(entry.rightsInheriting, amode, checked.isDirectory)
+}
+
+interface AccessAnswer {
+  readonly errno: number
+  readonly isDirectory: boolean
+}
+
+/** `access` of a name the classifier found; undefined keeps the kernel walk's answer. */
+function namedAccess(
+  state: WasiState,
+  named: DescriptorPath,
+  amode: number,
+  follow: boolean,
+): AccessAnswer | undefined {
+  if ("syntheticFile" in named)
+    return { errno: syntheticFileAccessError(amode), isDirectory: false }
+  if ("device" in named) return { errno: ownEndpointAccessError(amode), isDirectory: false }
+  // A name not followed is the link itself, which the kernel walk already answered.
+  if (!("source" in named) || !follow) return undefined
+  const source = state.descriptors.get(named.source)
+  if (!source) return { errno: ENOENT, isDirectory: false }
+  return descriptorAccess(state, source.resource, amode)
+}
+
+/** As Linux's `access("/proc/self/fd/N")`: the permission N's inode grants, not N's access mode. */
+function descriptorAccess(state: WasiState, resource: Resource, amode: number): AccessAnswer {
+  const fs = state.opts.fs
+  if (resource.kind === NodeKinds.DIRECTORY) {
+    const result = fs.access?.(resource.handle, ".", amode, true, wasiRooted(state))
+    return { errno: result?.errno ?? ENOSYS, isDirectory: true }
+  }
+  if (resource.kind !== NodeKinds.FILE) {
+    return { errno: ownEndpointAccessError(amode), isDirectory: false }
+  }
+  return { errno: fs.accessInode?.(resource.handle, amode) ?? ENOSYS, isDirectory: false }
+}
+
+/** A pipe, socket, terminal or the null device: the caller's own, mode `0600`, as `fstat` says. */
+function ownEndpointAccessError(amode: number): number {
+  return (amode & ACCESS_X_OK) !== 0 ? EACCES : SUCCESS
 }
 
 /** The process grant that authorizes a working-directory change, or `ENOTCAPABLE`. */
@@ -346,9 +390,10 @@ export function installLibcProfile(wasi: Wasi, inherited?: boolean): void {
   state.profiledRoot = rooted
   state.rootedSnapshot = rooted
   const route = rooted ? CwdRoute.KERNEL : CwdRoute.PREOPENS
-  const fdFilestatExt = wasi.descriptorCall(RIGHT_FD_FILESTAT_GET, (resource, ptr: number) =>
-    wasi.fdFilestat(resource, ptr, EXTENDED_FILESTAT),
-  )
+  const fdFilestatExt = (fd: number, ptr: number) =>
+    withDescriptor(state.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) =>
+      wasi.fdFilestat(entry, ptr, EXTENDED_FILESTAT),
+    )
   wasi.extendFilesystem({
     path_filestat_ext: (
       fd: number,
