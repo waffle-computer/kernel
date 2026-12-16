@@ -73,9 +73,7 @@ describe("thread slot release", () => {
     p.threads.retire(p.keys[0]!)
     await until(() => waiting.settled)
     expect(waiting.error).toBeUndefined()
-    expect((waiting.value as ThreadReservation).tid).toBe(
-      FIRST_SECONDARY_TID + MAX_PROCESS_THREADS,
-    )
+    expect((waiting.value as ThreadReservation).tid).toBe(FIRST_SECONDARY_TID + MAX_PROCESS_THREADS)
   })
 
   test("one retirement admits one of several waiting spawns", async () => {
