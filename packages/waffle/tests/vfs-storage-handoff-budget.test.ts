@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { createRuntime, type Runtime } from "../index.js"
+import { createRuntime, DurableWriteError, type Runtime } from "../index.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoErrorCode } from "../vfs/diskfs/opfs-io-errors.js"
 import { CONTENTION_PROBE_PREFIX, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
@@ -16,7 +16,9 @@ import {
 } from "../vfs/diskfs/opfs-io-worker.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
+import { EXTENT_SIZE } from "../vfs/diskfs/format.js"
 import { RuntimeStartupStage } from "../vfs/runtime-bridge.js"
+import { STARTUP_STAGE_EVENT, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -34,6 +36,8 @@ const FAST_HANDOFF_MS = 60
 /** How many attempts a briefly stale handle refuses before it lets go. */
 const BRIEF_REFUSALS = 3
 
+/** Shorter than the default handoff budget, so disposal must not wait the budget out. */
+const SHORT_SHUTDOWN_MS = 2_000
 const CONTENTION = "NoModificationAllowedError"
 const INVALID_STATE = "InvalidStateError"
 
@@ -505,4 +509,63 @@ test("aborting the ownership signal during a handoff wait rejects startup with i
   })
   expect(await rejection(runtime.filesystem.ready())).toBe(reason)
   await runtime.dispose()
+})
+
+test("disposing a ready runtime ends a mounted volume's handoff wait at once", async () => {
+  const storage = withBrowserStorage()
+  const runtime = namedRootRuntime("dispose-ws", {
+    filesystem: { storage: "opfs", name: "dispose-ws", shutdownTimeoutMs: SHORT_SHUTDOWN_MS },
+  })
+  await runtime.filesystem.ready()
+  const stale = refuseSyncHandle(storage, "waffle-disks/dispose-ws/e1")
+  // Past one extent, so the durable write needs e1, which a stale handle holds.
+  const write = rejection(
+    runtime.filesystem.writeFileDurable("/big.bin", new Uint8Array(EXTENT_SIZE + 4096)),
+  )
+  await stale.tried
+  await runtime.dispose()
+  const failure = await write
+  expect(failure).toBeInstanceOf(DurableWriteError)
+  expect(String(failure)).toContain(
+    "Stopped waiting for another handle to release OPFS file waffle-disks/dispose-ws/e1",
+  )
+})
+
+test("a stage event still in flight when startup fails never reaches the observer", async () => {
+  const storage = withBrowserStorage()
+  refuseSyncHandle(storage, "waffle-disks/late-stage-ws/meta")
+  const Kernel = kernelWorkerClass()
+  const held = Promise.withResolvers<() => void>()
+  const owner = new AbortController()
+  const stages: RuntimeStartupStage[] = []
+  const runtime = createRuntime({
+    filesystem: { storage: "opfs", name: "late-stage-ws" },
+    workspaceOwnership: { onBusy: "error", signal: owner.signal },
+    onStartupStage: (stage) => stages.push(stage),
+    workers: {
+      fs: () => {
+        const kernel = new Kernel()
+        const deliver = kernel.deliver.bind(kernel)
+        // Keep the kernel's storage-handoff report on the port until the test lets it through.
+        kernel.deliver = (message: KernelWorkerNotification) => {
+          if (message.type !== STARTUP_STAGE_EVENT) return deliver(message)
+          if (message.stage !== RuntimeStartupStage.StorageHandoff) return deliver(message)
+          held.resolve(() => deliver(message))
+        }
+        return kernel as unknown as Worker
+      },
+      opfsIo: () => new TestOpfsWorker().asWorker(),
+    },
+  })
+  cleanup.push(() => runtime.dispose())
+  const deliverLate = await held.promise
+  owner.abort(new Error("the page left"))
+  await rejection(runtime.filesystem.ready())
+  deliverLate()
+  await runtime.dispose()
+  expect(stages).toEqual([
+    RuntimeStartupStage.Opening,
+    RuntimeStartupStage.LockAcquired,
+    RuntimeStartupStage.Failed,
+  ])
 })

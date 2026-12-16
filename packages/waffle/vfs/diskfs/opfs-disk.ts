@@ -101,7 +101,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.lost) return
     this.lost = error
     this._faulted = true
-    this.signal({ type: OpfsMessage.HANDOFF_ABORT })
+    this.abortHandoff()
     for (const entry of this.pending.values()) entry.reject(error)
     this.pending.clear()
   }
@@ -122,6 +122,14 @@ export class OpfsExtentDisk implements ExtentDisk {
 
   get initialMetaSlots(): readonly [Uint8Array, Uint8Array] | undefined {
     return this._initialMetaSlots
+  }
+
+  /**
+   * End any wait on this disk's I/O worker for another handle to let go of a file, and fail
+   * every later one at once with `ECANCELED`. Only an owner that is ending the disk calls this.
+   */
+  abortHandoff(): void {
+    this.signal({ type: OpfsMessage.HANDOFF_ABORT })
   }
 
   /**
@@ -392,7 +400,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     if (this.closed) return
     this.closed = true
     // CLOSE queues behind any request still waiting out another handle: end that wait first.
-    this.signal({ type: OpfsMessage.HANDOFF_ABORT })
+    this.abortHandoff()
     this.closeId = this.nextId
     this.watchClose(OPFS_QUEUE_WAIT_MS)
     try {

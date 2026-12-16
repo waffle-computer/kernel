@@ -154,6 +154,8 @@ export interface OpenedDisk {
   readonly abort?: (error: Error) => void
   /** The volume is mounted: later handoff waits are silent and end in `EIO`. */
   readonly endStartup?: () => void
+  /** End the volume's handoff waits for good, failing them `ECANCELED`. */
+  readonly abortHandoff?: () => void
 }
 
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
@@ -591,12 +593,15 @@ export class VfsKernelWorkerHost {
    * lock wait, the page's or a guest's, is interrupted with EINTR; a guest whose lane disposal then
    * retires sees OWNER_LOST instead. A takeover consent the page has not decided is declined, and no
    * later takeover request is joined. Every watch ends, settling each parked watch read and any
-   * later read, and a later watch ends at once. From then on every page request this kernel holds
+   * later read, and a later watch ends at once. Every mounted or retiring OPFS volume stops waiting
+   * for a previous owner's handle, and later opens fail at once with `ECANCELED`, so no flush
+   * disposal joins waits out the handoff budget. From then on every page request this kernel holds
    * is its own bounded work. Guest pipe, terminal and socket waits, which the page's own disposal
    * steps may still need, are interrupted at shutdown (`dispose`).
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
+    for (const disk of this.ownedDisks()) disk.abortHandoff?.()
     this.transfers.endPipeWaits()
     this.lazyPaths.endParkedWaits()
     for (const ac of this.activeExecutableRequests.values()) ac.abort()
@@ -607,6 +612,11 @@ export class VfsKernelWorkerHost {
     for (const { controller } of this.hostWatches.values()) controller.abort()
     this.hostWatches.clear()
     await this.remote.endWatches()
+  }
+
+  /** Every disk this kernel still owns: mounted, or retiring after an unmount. */
+  private ownedDisks(): MountedDiskHandle[] {
+    return this.mountedDisks.concat(Array.from(this.retiringDisks.keys()))
   }
 
   private async joinAdmittedWork(): Promise<void> {
@@ -1277,7 +1287,13 @@ export class VfsKernelWorkerHost {
       // A takeover holding mounts refuses one not attached yet, and waits for one attaching now.
       // An open that started before the hold stops short of attaching.
       if (this.mountsHeld) throw new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
-      const mounted = { workspace, driver, closeDisk: opened.close }
+      const abortHandoff = opened.abortHandoff
+      const mounted = {
+        workspace,
+        driver,
+        closeDisk: opened.close,
+        abortHandoff: () => abortHandoff?.(),
+      }
       const attaching = this.attachDiskfs(spec, driver, parsed).then((info) => {
         this.mountedDisks.push(mounted)
         return info
@@ -1399,6 +1415,7 @@ export class VfsKernelWorkerHost {
       close: closeDisk,
       abort: (error) => disk?.fail(error),
       endStartup: () => disk?.endStartup(),
+      abortHandoff: () => disk?.abortHandoff(),
     }
   }
 
@@ -1415,7 +1432,7 @@ export class VfsKernelWorkerHost {
   private serveTakeover(): void {
     if (this.disposed || this.parkedWaitsEnded) return
     this.takeover ??= WorkspaceTakeover.serve({
-      ownedDisks: () => this.mountedDisks.concat(Array.from(this.retiringDisks.keys())),
+      ownedDisks: () => this.ownedDisks(),
       // A runtime still starting cannot checkpoint through its filesystem: it is not asked.
       releaseDeadline: () => {
         const timeoutMs = this.config?.releaseTimeoutMs

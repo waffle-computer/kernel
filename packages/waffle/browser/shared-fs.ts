@@ -486,6 +486,8 @@ export class SharedFilesystem {
     const abandoned = Promise.withResolvers<never>()
     this.abandonStartup = abandoned.reject
     const failed = (err: unknown): never => {
+      // `failed` is the last stage: a kernel report still on its way is dropped.
+      client.onStartupStage = undefined
       const abandonment = this.abandonment
       const mapped = abandonment
         ? abandonedStartupError(abandonment.reason)
@@ -502,6 +504,7 @@ export class SharedFilesystem {
       throw mapped
     }
     this.readyPromise = Promise.race([ready, abandoned.promise]).then(({ rootBackend }) => {
+      client.onStartupStage = undefined
       if (rootBackend) this.descriptor = getVfsDescriptor(rootBackend)
       // An ownership signal that abandoned the startup just after the kernel answered still wins.
       if (this.abandonment) failed(this.abandonment.reason)
