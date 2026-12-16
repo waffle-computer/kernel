@@ -106,6 +106,13 @@ export interface WorkspaceReleaseOptions {
 interface WorkspaceOwnershipOptions extends WorkspaceReleaseOptions {
   readonly onBusy?: "error" | "wait"
   readonly reloadGraceMs?: number
+  /**
+   * Once the workspace lock is held, how long each OPFS file open waits for a previous owner's
+   * handle on that file to close (default 20,000 ms). Startup reports the wait as the
+   * `storage-handoff` stage and fails with `STORAGE_HANDOFF_TIMEOUT` when it runs out; later, an
+   * open that runs out fails with `EIO`. `signal` and disposal end the wait early.
+   */
+  readonly handoffTimeoutMs?: number
   readonly signal?: AbortSignal
 }
 

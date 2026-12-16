@@ -1,7 +1,8 @@
 /**
  * An in-memory OPFS root for `navigator.storage.getDirectory()`: nested directories, files,
  * `getFile()`, `entries()`, recursive `removeEntry()`, and exclusive synchronous access handles
- * that throw `NoModificationAllowedError` while another handle is open on the same file.
+ * that throw `NoModificationAllowedError` (or `hooks.contentionError`) while another handle is
+ * open on the same file.
  */
 interface FakeFile {
   bytes: Uint8Array
@@ -34,6 +35,10 @@ export interface FakeOpfsHooks {
   onGetFile?(path: string, create: boolean): void
   onReadFile?(path: string): void
   onOpenSyncAccessHandle?(path: string): void
+  /** A sync handle opened on `path`; `close` reports each one closed. */
+  onSyncHandleOpened?(path: string): void
+  /** The error a second handle on a held file meets, as an engine other than Chromium raises it. */
+  contentionError?(name: string): DOMException | undefined
   onRemoveEntry?(path: string): void
 }
 
@@ -155,8 +160,9 @@ export class FakeOpfsDirectory {
       },
       createSyncAccessHandle: async () => {
         this.hooks.onOpenSyncAccessHandle?.(path)
-        if (opened.locked) throw lockedError(name)
+        if (opened.locked) throw this.hooks.contentionError?.(name) ?? lockedError(name)
         opened.locked = true
+        this.hooks.onSyncHandleOpened?.(path)
         return syncAccessHandle(opened, name, this.hooks)
       },
     }

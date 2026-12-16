@@ -1,4 +1,5 @@
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { fileURLToPath } from "node:url"
@@ -852,6 +853,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             port: ch.port1,
             dirName: "ws-ro",
             maxHandles: 2,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
             incarnation: 1,
             readOnly: true,
             create: true,
@@ -864,6 +866,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             dirName: "ws-min",
             incarnation: 1,
             maxHandles: 1,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
           }),
           Errno.EINVAL,
         )
@@ -941,6 +944,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             create: true,
             readOnly: false,
             maxHandles: 2,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
           })
           expect(openRes.response.ok).toBe(true)
           expect(
@@ -995,6 +999,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             incarnation: 2,
             create: false,
             maxHandles: lease.maxHandles,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
           })
           expect(budget.reservedHandles).toBe(2)
           await expectErrno(budget.open(3), Errno.EMFILE)
@@ -1036,6 +1041,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             incarnation: 4,
             create: false,
             maxHandles: 2,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
           })
           const readS0 = new Uint8Array(BLOCK_SIZE)
           const readS1 = new Uint8Array(BLOCK_SIZE)
@@ -1055,6 +1061,7 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
             incarnation: 3,
             create: true,
             maxHandles: 2,
+            handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
           })
           const opfsDrv = await DiskfsDriver.open(faultDisk, { formatIfEmpty: true })
           await faultDisk.provisionExtent(1)
@@ -1346,18 +1353,15 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
     testCap(2),
   )
 
-  test("OpfsIoWorkerEngine retries sync-handle lock errors only inside the open's handoff window", async () => {
+  test("OpfsIoWorkerEngine waits out sync-handle contention for each open's handoff budget", async () => {
     const lockError = (name: string) => new DOMException(`${name} while handing off`, name)
     const errorsByFile = new Map<string, Error[]>([
-      ["meta", [lockError("InvalidStateError"), lockError("NoModificationAllowedError")]],
-      ["e0", [lockError("InvalidStateError"), lockError("NotReadableError")]],
+      ["meta", [lockError("NoModificationAllowedError"), lockError("NoModificationAllowedError")]],
+      ["e0", [lockError("NotReadableError"), lockError("NoModificationAllowedError")]],
       ["e1", [new DOMException("Permission denied", "NotAllowedError")]],
-      ["e2", [lockError("InvalidStateError")]],
     ])
     const attempts = new Map<string, number>()
     let openHandles = 0
-    let exhaustMetaWindow = false
-    let closedMetaFile: DOMException | undefined
     const makeHandle = () => {
       openHandles++
       return {
@@ -1374,32 +1378,21 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
     const dirMock = {
       getDirectoryHandle: async () => dirMock,
       getFileHandle: async (fileName: string) => ({
-        getFile: async () => {
-          if (fileName === "meta" && closedMetaFile) throw closedMetaFile
-          return new File([], fileName)
-        },
+        getFile: async () => new File([], fileName),
         createSyncAccessHandle: async () => {
           attempts.set(fileName, (attempts.get(fileName) ?? 0) + 1)
           const nextErr = errorsByFile.get(fileName)?.shift()
-          if (nextErr && fileName === "e3") setTimeout(() => (now += 30), 0)
-          if (nextErr && fileName === "meta" && exhaustMetaWindow) now += 3_000
           if (nextErr) throw nextErr
           return makeHandle()
         },
       }),
     }
-    let now = 0
     const origNavigator = globalThis.navigator
-    const origPerformance = globalThis.performance
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       value: { storage: { getDirectory: async () => dirMock } },
     })
-    Object.defineProperty(globalThis, "performance", {
-      configurable: true,
-      value: { now: () => now },
-    })
-    const open = (id: number, incarnation: number) =>
+    const open = (id: number, incarnation: number, handoffMs: number) =>
       io.handle({
         id,
         incarnation,
@@ -1408,75 +1401,52 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
         create: true,
         readOnly: false,
         maxHandles: 4,
+        handoffMs,
       })
     const io = new OpfsIoWorkerEngine()
     try {
-      expect((await open(1, 1)).response.ok).toBe(true)
+      expect((await open(1, 1, DEFAULT_HANDOFF_TIMEOUT_MS)).response.ok).toBe(true)
       expect(attempts.get("meta")).toBe(3)
 
       const read0 = await io.handle({ id: 2, incarnation: 1, kind: "read", extent: 0, block: 0 })
       expect(read0.response.ok).toBe(true)
       expect(attempts.get("e0")).toBe(3)
 
-      // Errors other than lock errors fail on the first attempt.
+      // Errors other than contention fail on the first attempt.
       const read1 = await io.handle({ id: 3, incarnation: 1, kind: "read", extent: 1, block: 0 })
       expect(read1.response.ok).toBe(false)
       expect(attempts.get("e1")).toBe(1)
 
-      // After the handoff window, a lock error on a later extent fails on the first attempt.
-      now += 1_000
-      const read2 = await io.handle({ id: 4, incarnation: 1, kind: "read", extent: 2, block: 0 })
-      expect(read2.response.ok).toBe(false)
-      expect(attempts.get("e2")).toBe(1)
-
-      await io.handle({ id: 5, incarnation: 1, kind: "close" })
+      await io.handle({ id: 4, incarnation: 1, kind: "close" })
       expect(openHandles).toBe(0)
 
-      // A new open starts a new handoff window.
-      errorsByFile.set("meta", [lockError("InvalidStateError")])
-      expect((await open(6, 2)).response.ok).toBe(true)
-      expect(attempts.get("meta")).toBe(5)
-
-      // A window that expires while the retry sleeps is not retried after the sleep.
-      now += 995
-      errorsByFile.set("e3", [lockError("InvalidStateError")])
-      const read3 = await io.handle({ id: 8, incarnation: 2, kind: "read", extent: 3, block: 0 })
-      expect(read3.response.ok).toBe(false)
-      expect(attempts.get("e3")).toBe(1)
-
-      await io.handle({ id: 7, incarnation: 2, kind: "close" })
-      expect(openHandles).toBe(0)
-
-      exhaustMetaWindow = true
-      errorsByFile.set("meta", [lockError("InvalidStateError")])
-      expect((await open(9, 3)).response).toMatchObject({
+      // A budget that runs out while the retry sleeps is not retried after the sleep.
+      errorsByFile.set("meta", [lockError("NoModificationAllowedError")])
+      expect((await open(5, 2, 1)).response).toMatchObject({
         ok: false,
-        code: "EIO",
+        code: "STORAGE_HANDOFF_TIMEOUT",
         detail: {
-          name: "InvalidStateError",
-          message: "InvalidStateError while handing off",
+          name: "NoModificationAllowedError",
+          message: "NoModificationAllowedError while handing off",
           file: "waffle-disks/retry-vol/meta",
         },
       })
-      closedMetaFile = new DOMException("Handle is closed", "InvalidStateError")
-      errorsByFile.set("meta", [closedMetaFile])
-      expect((await open(10, 3)).response).toMatchObject({
-        ok: false,
-        code: "EIO",
-        message: "Handle is closed",
-      })
+      expect(attempts.get("meta")).toBe(4)
+
+      // Each open has a budget of its own.
+      errorsByFile.set("meta", [lockError("NoModificationAllowedError")])
+      expect((await open(6, 3, DEFAULT_HANDOFF_TIMEOUT_MS)).response.ok).toBe(true)
+      expect(attempts.get("meta")).toBe(6)
+      await io.handle({ id: 7, incarnation: 3, kind: "close" })
+      expect(openHandles).toBe(0)
 
       errorsByFile.set("meta", [new DOMException("Permission denied", "NotAllowedError")])
-      expect((await open(11, 3)).response).toMatchObject({
+      expect((await open(8, 4, DEFAULT_HANDOFF_TIMEOUT_MS)).response).toMatchObject({
         ok: false,
         code: "STORAGE_UNAVAILABLE",
       })
     } finally {
       Object.defineProperty(globalThis, "navigator", { configurable: true, value: origNavigator })
-      Object.defineProperty(globalThis, "performance", {
-        configurable: true,
-        value: origPerformance,
-      })
     }
   })
 })

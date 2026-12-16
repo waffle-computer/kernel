@@ -50,9 +50,9 @@ import {
 import { type ContextKey, ROOT_CALLER, type CallerContext, StorageBackend } from "./types.js"
 import { VfsWasiFileSystem } from "./wasi/adapter.js"
 export { wasiErrnoFromError as fsErrno } from "./wasi/errno-map.js"
-import { UnsupportedFormatError } from "./worker/protocol.js"
+import { RuntimeStartupStage, UnsupportedFormatError } from "./worker/protocol.js"
 
-export { UnsupportedFormatError }
+export { RuntimeStartupStage, UnsupportedFormatError }
 
 export const VFS_LANE_BYTES = LANE_TOTAL_BYTES
 export const VFS_SLOT_TABLE_BYTES = slotTableByteLength(MAX_OPEN_FDS_PER_PROCESS)
@@ -121,16 +121,11 @@ export class DurableWriteError extends Error {
   }
 }
 
-/** Where a filesystem startup is, as reported to a `RuntimeStartupObserver`. */
-export const RuntimeStartupStage = {
-  Opening: "opening",
-  LockAcquired: "lock-acquired",
-  StorageReady: "storage-ready",
-  Ready: "ready",
-  Failed: "failed",
-} as const
-export type RuntimeStartupStage = (typeof RuntimeStartupStage)[keyof typeof RuntimeStartupStage]
-
+/**
+ * Stages in order: `opening`, then for each workspace mount `lock-waiting` (only while another
+ * owner holds the lock), `lock-acquired`, `storage-handoff` (once per file a previous owner's
+ * handle still holds, `detail` the browser's error) and `storage-ready`, then `ready` or `failed`.
+ */
 export type RuntimeStartupObserver = (stage: RuntimeStartupStage, detail?: unknown) => void
 
 export interface VfsDescriptor {

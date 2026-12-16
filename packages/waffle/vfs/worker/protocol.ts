@@ -1,4 +1,8 @@
-import { UnsupportedFormatError, type WireVfsError } from "../runtime-error.js"
+import {
+  UnsupportedFormatError,
+  type StorageErrorDetail,
+  type WireVfsError,
+} from "../runtime-error.js"
 import { isContextKey, type CreatorLane, type LanePortMessage } from "../transport/lane-layout.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
@@ -79,6 +83,37 @@ export interface OpfsLease extends OpfsOffer {
   readonly maxHandles: number
 }
 
+/** Where a filesystem startup is, as reported to a `RuntimeStartupObserver`. */
+export const RuntimeStartupStage = objectFreeze({
+  Opening: "opening",
+  /** Another owner holds the workspace lock, and the mount waits for it. */
+  LockWaiting: "lock-waiting",
+  LockAcquired: "lock-acquired",
+  /** An OPFS file is still held by a previous owner's handle, and the mount waits it out. */
+  StorageHandoff: "storage-handoff",
+  /** The workspace volume is mounted. */
+  StorageReady: "storage-ready",
+  Ready: "ready",
+  Failed: "failed",
+} as const)
+export type RuntimeStartupStage = (typeof RuntimeStartupStage)[keyof typeof RuntimeStartupStage]
+
+/** The kernel reached a startup stage while mounting a workspace during `init`. */
+export const STARTUP_STAGE_EVENT = "startup-stage"
+export type HostStartupStageNotification =
+  | {
+      readonly type: typeof STARTUP_STAGE_EVENT
+      readonly stage:
+        | typeof RuntimeStartupStage.LockWaiting
+        | typeof RuntimeStartupStage.LockAcquired
+        | typeof RuntimeStartupStage.StorageReady
+    }
+  | {
+      readonly type: typeof STARTUP_STAGE_EVENT
+      readonly stage: typeof RuntimeStartupStage.StorageHandoff
+      readonly detail: StorageErrorDetail
+    }
+
 export const OpfsLeaseEvent = {
   REQUEST: "request-opfs-lease",
   GRANT: "grant-opfs-lease",
@@ -130,6 +165,11 @@ export interface KernelWorkerInitConfig {
    * reloading page's previous owner can finish releasing it.
    */
   readonly reloadGraceMs?: number
+  /**
+   * How long each OPFS sync handle open waits for a previous owner's handle on its file to let
+   * go, once the workspace lock is held (default `DEFAULT_HANDOFF_TIMEOUT_MS`).
+   */
+  readonly handoffTimeoutMs?: number
   /** Aggregate tmpfs memory budget in bytes (default 512 MiB). */
   readonly tmpfsBytes?: number
   /**
@@ -1365,6 +1405,7 @@ export type KernelWorkerNotification =
       readonly workspace: string
     }
   | WorkerLifetimeReply
+  | HostStartupStageNotification
   | HostWatchNotification
   | HostOwnerLostNotification
   | HostExitLockNotification

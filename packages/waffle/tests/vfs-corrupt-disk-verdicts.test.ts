@@ -15,7 +15,7 @@ import {
   DISKFS_OPFS_ROOT,
   opfsExtentFileName,
 } from "../vfs/diskfs/opfs-layout.js"
-import type { OpfsHandoffWindows } from "../vfs/diskfs/opfs-io-worker.js"
+import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { bootstrapDiskfsVolume } from "../vfs/diskfs/public-ops.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
@@ -29,27 +29,31 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-const FAST_HANDOFF: OpfsHandoffWindows = { metaMs: 60, extentMs: 60 }
+/** A handoff budget short enough that permanent contention fails the test quickly. */
+const FAST_HANDOFF_MS = 60
 
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 
 type Storage = ReturnType<typeof withBrowserStorage>
 
-const fastOpfsIo = () => new TestOpfsWorker(FAST_HANDOFF).asWorker()
+const opfsIo = () => new TestOpfsWorker().asWorker()
 
 function namedRootRuntime(name: string): Runtime {
   const Kernel = kernelWorkerClass()
   const runtime = createRuntime({
     filesystem: { storage: "opfs", name },
-    workspaceOwnership: { onBusy: "error" },
-    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: fastOpfsIo },
+    workspaceOwnership: { onBusy: "error", handoffTimeoutMs: FAST_HANDOFF_MS },
+    workers: { fs: () => new Kernel() as unknown as Worker, opfsIo },
   })
   cleanup.push(() => runtime.dispose())
   return runtime
 }
 
 function eraseCorrupt(name: string): Promise<void> {
-  return createOpfsWorkspacesApi({ opfsSource: { opfsIo: fastOpfsIo } }).eraseCorrupt(name)
+  return createOpfsWorkspacesApi({
+    opfsSource: { opfsIo },
+    opfsHost: new OpfsIoHost(undefined, undefined, FAST_HANDOFF_MS),
+  }).eraseCorrupt(name)
 }
 
 async function bootAndDispose(name: string): Promise<void> {

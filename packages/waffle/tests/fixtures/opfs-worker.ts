@@ -1,8 +1,4 @@
-import {
-  attachOpfsIoWorkerPort,
-  type OpfsHandoffWindows,
-  type OpfsIoWorkerEngine,
-} from "../../vfs/diskfs/opfs-io-worker.js"
+import { attachOpfsIoWorkerPort, type OpfsIoWorkerEngine } from "../../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../../vfs/diskfs/opfs-messages.js"
 
 export class TestOpfsWorker extends EventTarget {
@@ -13,10 +9,6 @@ export class TestOpfsWorker extends EventTarget {
   readonly stopping = Promise.withResolvers<void>()
   terminated = false
   delayExit = false
-
-  constructor(private readonly handoff?: OpfsHandoffWindows) {
-    super()
-  }
 
   override addEventListener(type: string, listener: EventListener): void {
     if (type === "close") this.exits.add(listener)
@@ -32,7 +24,7 @@ export class TestOpfsWorker extends EventTarget {
     if (message.type !== OpfsMessage.ATTACH) return
     this.port = message.port
     this.trims = message.trims
-    this.engine = attachOpfsIoWorkerPort(message.port, message.trims, this.handoff)
+    this.engine = attachOpfsIoWorkerPort(message.port, message.trims)
   }
 
   exit(): void {
