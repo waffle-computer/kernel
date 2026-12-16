@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { packedControl, TaggedCells } from "../proc/control.ts"
 import { SIGNAL_STATE_WORDS } from "../proc/directory/admission.ts"
 import {
-  clearTimerPendingBit,
+  clearQueuedPendingBit,
   isDeliverableCell,
   mayHoldPendingSignal,
   publishSignal,
@@ -44,8 +44,8 @@ test("tagged readiness matches the signal predicate even with a high PID and a c
     source: "standard",
   })
   Atomics.store(hint, 0, 0)
-  expect(takeSignalWithInfo(state, hint)).toMatchObject({ signal: last, source: "timer" })
-  clearTimerPendingBit(state, last, hint)
+  expect(takeSignalWithInfo(state, hint)).toMatchObject({ signal: last, source: "queued" })
+  clearQueuedPendingBit(state, last, hint)
   expect(takeSignalWithInfo(state, hint).signal).toBe(0)
 })
 

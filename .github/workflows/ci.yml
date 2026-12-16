@@ -549,6 +549,7 @@ jobs:
               - "packages/waffle/tests/signal-libc-runtime.ts"
               - "packages/waffle/tests/signal-libc-tooling.ts"
               - "packages/waffle/tests/signal-libc-browser-runner.ts"
+              - "packages/waffle/tests/sigqueue.test.ts"
               - "packages/waffle/tests/libc-guest-runner.ts"
               - "packages/waffle/tests/libc-fixture-browser.ts"
               - "packages/waffle/tests/libc-fixture-browser-runner.ts"
