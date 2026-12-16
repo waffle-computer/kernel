@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { afterEach, expect, test } from "bun:test"
 import { KernelSocketTable, NetProtocol, NetType } from "../browser/net/endpoints.js"
@@ -253,7 +254,7 @@ test("I10 managed ProcessOwnerService + SignalDispatch wakes NET_WORD_PARK on ow
   })
 
   try {
-    service.handle({ type: "doorbell", doorbell })
+    service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
     service.handle({ type: "kernel", lane: kernel.sab, epoch: kernel.ownerEpoch })
     service.handle({
       type: "root",
@@ -1011,7 +1012,7 @@ test("I7 failed forkEnterChild resumes the parent socket lane instead of leaving
   })
 
   try {
-    service.handle({ type: "doorbell", doorbell })
+    service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
     service.handle({ type: "kernel", lane: spawnLane.sab, epoch: spawnLane.ownerEpoch })
     service.handle({
       type: "root",

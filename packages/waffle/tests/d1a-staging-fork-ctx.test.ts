@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
@@ -132,7 +133,7 @@ async function createAdmittedGuestHarness() {
   const parentConn = sharedFs.fork()
   const parentClient = new VfsRuntimeClient(parentConn)
   const spawnLane = sharedFs.openSpawnLane(() => {})
-  owner.handle({ type: "doorbell", doorbell })
+  owner.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   owner.handle({ type: "kernel", lane: spawnLane.sab, epoch: spawnLane.ownerEpoch })
 
   const identities = new ProcessIdentityAllocator()
@@ -913,7 +914,7 @@ describe("D1a-3: STAGE_CONTEXT file actions, Phase 1 fork child context, and aut
         { id: 0, type: "attachAuthorityLane", laneId: authLaneId, sab: authSab },
         0,
       )
-      owner.handle({ type: "doorbell", doorbell })
+      owner.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
       owner.handle({ type: "kernel", lane: authSab, epoch: env.supervisor.ownerEpoch })
 
       const identities = new ProcessIdentityAllocator()

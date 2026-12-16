@@ -15,7 +15,7 @@ import { PinWordRegistry } from "../kernel/slot-table.js"
 import { RuntimeViewHost } from "../ownership/runtime-view.js"
 import { ProcfsDriver } from "../procfs.js"
 import { ProcfsSource } from "../kernel/procfs-source.js"
-import { workerClock } from "../kernel/kernel-clock.js"
+import { bootClock, bootEpochNs, installBootEpoch } from "../../core/control/boot-clock.js"
 import { checkHostMounts, type HostMounts } from "./host-mount.js"
 import { kernelProcfsSystem, validateKernelMemory } from "./kernel-procfs-system.js"
 import {
@@ -110,7 +110,7 @@ import {
   type KernelWorkerRequest,
   type KernelWorkerResponse,
   type HostStartupStageNotification,
-  type OwnedKernelInit,
+  type OwnedKernelControls,
   type RemoteValue,
 } from "./protocol.js"
 import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-ops.js"
@@ -243,7 +243,6 @@ export class VfsKernelWorkerHost {
   private readonly socketScopes: SocketScopeRegistry
   private readonly ttyTables = new Map<ContextKey, TtyTableView>()
   private readonly procfs: ProcfsSource
-  private devfsBootTimeNs = BigInt(Date.now()) * 1_000_000n
   private readonly socketReservations: SocketReservationTracker
   /** The numbers of the socket drop events, published to the page's routers. */
   private readonly socketDrops = new SocketDropSequence()
@@ -346,7 +345,7 @@ export class VfsKernelWorkerHost {
     }
     this.processTable = new FsContextTable(this.engine, {
       // `/proc` reads the same clock: start times, `uptime` and `btime` share one boot.
-      clock: workerClock,
+      clock: bootClock,
       pinRegistry: this.pinRegistry,
       onLastFdClosed,
       onLastRef,
@@ -522,7 +521,7 @@ export class VfsKernelWorkerHost {
       this.processTable,
       undefined,
       this.ttyTables,
-      workerClock,
+      bootClock,
       this.dispatcher.activity,
     )
     this.spawns = new SpawnHost({
@@ -770,10 +769,7 @@ export class VfsKernelWorkerHost {
         return ok(req.id, await this.spawns.handle(req, 0))
       case KernelRequestType.SET_TTY_TABLE:
         if (req.buffer && !this.processTable.isRetired(req.contextKey)) {
-          this.ttyTables.set(
-            req.contextKey,
-            ensureTtyTableBootTime(req.buffer, this.devfsBootTimeNs),
-          )
+          this.ttyTables.set(req.contextKey, ensureTtyTableBootTime(req.buffer, bootEpochNs()))
         } else {
           this.ttyTables.delete(req.contextKey)
         }
@@ -1130,7 +1126,7 @@ export class VfsKernelWorkerHost {
     }
   }
 
-  private async init(config: OwnedKernelInit): Promise<void> {
+  private async init(config: KernelWorkerInitConfig & OwnedKernelControls): Promise<void> {
     if (this.initialized)
       throw new VfsErrnoError(Errno.EBUSY, "VFS Kernel Worker already initialized")
     if (config.mounts.length === 0) {
@@ -1140,12 +1136,7 @@ export class VfsKernelWorkerHost {
     if (config.eventNotify !== undefined) {
       this.dispatcher.setEventNotify(config.eventNotify)
     }
-    if (config.devfsBootTimeNs !== undefined) {
-      if (config.devfsBootTimeNs <= 0n) {
-        throw new VfsErrnoError(Errno.EINVAL, "devfs boot timestamp must be positive")
-      }
-      this.devfsBootTimeNs = config.devfsBootTimeNs
-    }
+    if (config.bootEpochNs !== undefined) installBootEpoch(config.bootEpochNs)
     if (config.tmpfsBytes !== undefined) this.tmpfsBudget = new TmpfsBudget(config.tmpfsBytes)
     validateKernelMemory(config)
     const mounts = config.mounts
@@ -1201,10 +1192,10 @@ export class VfsKernelWorkerHost {
       const driver =
         spec.type === DriverKind.PROCFS
           ? new ProcfsDriver(this.procfs, {
-              system: kernelProcfsSystem(workerClock, this.processTable.systemInfo, config),
+              system: kernelProcfsSystem(bootClock, this.processTable.systemInfo, config),
             })
           : new DevfsDriver({
-              bootTimeNs: this.devfsBootTimeNs,
+              bootTimeNs: bootEpochNs(),
               ttyTable: (caller) => this.ttyTables.get(caller.contextKey),
             })
       return this.engine.mount({

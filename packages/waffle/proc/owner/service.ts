@@ -1,3 +1,4 @@
+import { installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
 import { describeFailures } from "../../core/control/error-causes.js"
@@ -102,6 +103,7 @@ import {
 import {
   ContinuationKind,
   serveSpawn,
+  threadImageBase,
   type OwnerImage,
   type OwnerLaunchPayload,
   type OwnerRequestSource,
@@ -141,28 +143,6 @@ export type { PipeNoticeDisposition } from "./service-messages.js"
 export function selectContinuationKill(word: OutcomeWord): boolean {
   const winner = selectOutcome(word, { kind: ProcessExitKind.SIGNALED, code: Signal.SIGKILL })
   return winner?.kind === ProcessExitKind.SIGNALED && winner.code === Signal.SIGKILL
-}
-
-/**
- * What a thread image shares with its main image: the process, its credentials and the epoch's
- * TTY holder. The main image's VFS lane id stays with it (fork enters the child through the
- * caller's own lane), as does its per-image fork state.
- */
-function threadImageBase(
-  main: OwnerImage,
-): Omit<OwnerImage, "key" | "lane" | "park" | "retired" | "vfsLaneId"> {
-  return {
-    root: main.root,
-    handle: main.handle,
-    generation: main.generation,
-    contextKey: main.contextKey,
-    holder: main.holder,
-    ...(main.continuation === ContinuationKind.THREADED ? { continuation: main.continuation } : {}),
-    caller: main.caller,
-    ...(main.cgroup === undefined ? {} : { cgroup: main.cgroup }),
-    ...(main.hostPrograms === undefined ? {} : { hostPrograms: main.hostPrograms }),
-    ...(main.commandTransfer ? { commandTransfer: main.commandTransfer } : {}),
-  }
 }
 
 /** Backstop for a lost WebKit wake on the owner's doorbell and kernel reply waits. */
@@ -282,6 +262,7 @@ export class ProcessOwnerService {
         )
         return
       case OwnerControlType.DOORBELL:
+        installBootEpoch(message.bootEpochNs)
         this.doorbell ??= new OwnerDoorbell(
           message.doorbell,
           (key, request) => this.serve(key, request),

@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.ts"
 import { Worker } from "node:worker_threads"
@@ -1179,7 +1180,11 @@ describe("owner retirement at the service boundary", () => {
       },
     })
     cleanup.push(() => service.stop())
-    service.handle({ type: "doorbell", doorbell: new SharedArrayBuffer(OWNER_DOORBELL_BYTES) })
+    service.handle({
+      type: "doorbell",
+      doorbell: new SharedArrayBuffer(OWNER_DOORBELL_BYTES),
+      bootEpochNs: bootEpochNs(),
+    })
     service.handle({
       type: "root",
       key: 1,

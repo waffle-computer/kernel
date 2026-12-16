@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../../core/control/boot-clock.js"
 import { PARK_LANE_BYTES } from "../../core/control/park-lane.js"
 import { controlLoad } from "../../proc/control.js"
 import { directoryState } from "../../proc/directory.js"
@@ -52,7 +53,7 @@ export function mountOwnerRoot(
     barrier,
   )
   cleanup.push(() => service.stop())
-  service.handle({ type: OwnerControlType.DOORBELL, doorbell })
+  service.handle({ type: OwnerControlType.DOORBELL, doorbell, bootEpochNs: bootEpochNs() })
   const attach = (options: RootOptions, identity?: SharedArrayBuffer) =>
     attachRoot(service, doorbell, vfsAllocator, options, identity)
   const first = attach(root)

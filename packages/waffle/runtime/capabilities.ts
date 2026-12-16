@@ -8,6 +8,7 @@ export type RuntimeFilesystem = Omit<
   SharedFilesystem,
   | "host"
   | "rootIdentity"
+  | "bootEpochNs"
   | "dispose"
   | "attachSocketScope"
   | "socketKernelBridge"

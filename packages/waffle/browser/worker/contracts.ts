@@ -104,6 +104,11 @@ export interface RuntimeWorkerRequest {
   graphics?: GraphicsConnection
   /** Supplied by the owning page or broker, never read from guest env. */
   hostIdentity?: RuntimeHostIdentity | null
+  /**
+   * The runtime's boot epoch (`core/control/boot-clock.ts`), installed before guest code runs.
+   * Absent only for a Worker launched without a runtime, which counts from its own origin.
+   */
+  readonly bootEpochNs?: bigint
   module: WebAssembly.Module
   args: string[]
   env: Record<string, string>

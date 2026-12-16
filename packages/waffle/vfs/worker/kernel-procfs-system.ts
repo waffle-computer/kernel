@@ -1,7 +1,7 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { OwnedKernelInit } from "./protocol.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
-import type { KernelClock } from "../kernel/kernel-clock.js"
+import type { BootClock } from "../../core/control/boot-clock.js"
 import type { ProcfsSystem } from "../procfs-system.js"
 import { PAGE_BYTES, WASM32_MAX_PAGES } from "../../memory/wasm-pages.js"
 import { PID_MAX } from "../../proc/identity.js"
@@ -12,7 +12,10 @@ import { PID_MAX } from "../../proc/identity.js"
  */
 const WASM32_ADDRESS_SPACE_BYTES = WASM32_MAX_PAGES * PAGE_BYTES
 
-export function validateKernelMemory({ memoryBytes, reservedBytes }: OwnedKernelInit): void {
+export function validateKernelMemory({
+  memoryBytes,
+  reservedBytes,
+}: Pick<OwnedKernelInit, "memoryBytes" | "reservedBytes">): void {
   if (memoryBytes !== undefined && (!Number.isSafeInteger(memoryBytes) || memoryBytes <= 0))
     throw new VfsErrnoError(Errno.EINVAL, "The memory budget must be a positive byte count")
   if (reservedBytes === undefined) return
@@ -28,11 +31,11 @@ export function validateKernelMemory({ memoryBytes, reservedBytes }: OwnedKernel
 }
 
 /**
- * Every procfs mount reads the kernel's clock and startup values. The libc profile queries
+ * Every procfs mount reads the boot clock and the kernel's startup values. The libc profile queries
  * the same CPU count and release through `SYSTEM_INFO`.
  */
 export function kernelProcfsSystem(
-  clock: KernelClock,
+  clock: BootClock,
   info: KernelSystemInfo,
   { memoryBytes, reservedBytes }: Pick<OwnedKernelInit, "memoryBytes" | "reservedBytes"> = {},
 ): ProcfsSystem {
