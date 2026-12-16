@@ -33,6 +33,7 @@ const runners = [
   storageRunner,
   "tests/running-member-reuse-browser-runner.ts",
   "tests/workspace-delete-browser-runner.ts",
+  "tests/workspace-presence-browser-runner.ts",
   "tests/browser-navigation-browser-runner.ts",
   "tests/network-browser-runner.ts",
   "tests/network-listener-browser-runner.ts",
