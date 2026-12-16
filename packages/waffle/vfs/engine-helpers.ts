@@ -1,5 +1,6 @@
 import { authorizeMutation } from "./mutation-authority.js"
 import {
+  concatBytes,
   encodeBytePath,
   isDot,
   isDotDot,
@@ -210,6 +211,29 @@ export async function reconstructCanonicalDirPath(
     curIno = link.parent
   }
   throw new VfsErrnoError(Errno.ENAMETOOLONG, "Directory path exceeds maximum depth")
+}
+
+const SLASH_BYTES = Uint8Array.of(0x2f)
+
+/**
+ * The canonical absolute byte path of an inode, as `/proc/<pid>/fd/N` names it: a directory's own
+ * path, or another inode's first remaining parent link beneath its directory's path. Throws
+ * `ENOENT` once it is unlinked, as {@link reconstructCanonicalDirPath} does for a directory.
+ */
+export async function reconstructCanonicalInodePath(
+  mount: WalkableMountNode,
+  inode: InodeId,
+  directory: boolean,
+  caller: CallerContext,
+): Promise<Uint8Array> {
+  if (directory || inode === mount.rootInode) {
+    return reconstructCanonicalDirPath(mount, inode, caller)
+  }
+  const link = (await mount.driver.getParentLinks(inode, 1)).links[0]
+  if (!link) throw new VfsErrnoError(Errno.ENOENT, "File is unlinked")
+  const parent = await reconstructCanonicalDirPath(mount, link.parent, caller)
+  const separator = parent.byteLength === SLASH_BYTES.byteLength ? [] : [SLASH_BYTES]
+  return concatBytes([parent].concat(separator, [link.name]))
 }
 
 /** Capture ancestor entry anchors from `targetInode` up to `mount.rootInode` for entry-bound roots. */

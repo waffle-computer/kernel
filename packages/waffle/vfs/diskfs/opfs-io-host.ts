@@ -5,6 +5,7 @@ import { OpfsIoKind } from "./opfs-layout.js"
 import { opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import {
+  DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
   META_ONLY_OPFS_HANDLES,
@@ -411,6 +412,8 @@ export class OpfsIoHost {
   constructor(
     private limit = DEFAULT_RUNTIME_OPFS_HANDLES,
     private readonly trimTimeout = OPFS_QUEUE_WAIT_MS,
+    /** How long each sync handle the page opens waits for another handle on its file to let go. */
+    readonly handoffMs = DEFAULT_HANDOFF_TIMEOUT_MS,
   ) {
     checkLimit(limit)
   }
@@ -545,7 +548,7 @@ export class OpfsIoHost {
     let runError: unknown
     let hasRunError = false
     try {
-      result = await runOnCatalogWorker(worker, this.trimTimeout, run)
+      result = await runOnCatalogWorker(worker, this.trimTimeout, this.handoffMs, run)
     } catch (error) {
       runError = error
       hasRunError = true
@@ -820,9 +823,11 @@ export class OpfsOwner {
   }
 }
 
+/** Each request may first wait out a stale slot handle for `handoffMs`, then gets `queueMs`. */
 async function runOnCatalogWorker<T>(
   io: PageOpfsIo,
-  timeoutMs: number,
+  queueMs: number,
+  handoffMs: number,
   run: (client: OpfsCatalogWorkerClient) => Promise<T>,
 ): Promise<T> {
   let nextId = 1
@@ -864,7 +869,7 @@ async function runOnCatalogWorker<T>(
       id,
       req,
       transfer,
-      timeoutMs,
+      handoffMs + queueMs,
     )
     if (!response.ok) throw opfsIoError(response)
   }
@@ -872,7 +877,14 @@ async function runOnCatalogWorker<T>(
     writeSlot: (slot, bytes) => {
       const copy = new Uint8Array(bytes)
       return send(
-        { id: 0, incarnation: 0, kind: OpfsIoKind.CATALOG_WRITE, slot, bytes: copy.buffer },
+        {
+          id: 0,
+          incarnation: 0,
+          kind: OpfsIoKind.CATALOG_WRITE,
+          slot,
+          bytes: copy.buffer,
+          handoffMs,
+        },
         [copy.buffer],
       )
     },
@@ -885,6 +897,7 @@ async function runOnCatalogWorker<T>(
           kind: OpfsIoKind.CATALOG_FLUSH,
           slot,
           expectedBytes: copy.buffer,
+          handoffMs,
         },
         [copy.buffer],
       )

@@ -57,6 +57,7 @@ import { DescriptorTable } from "../core/descriptors.js"
 import { allocateTtyTable, TtyIoctl } from "../proc/tty/table.js"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.js"
 import { OfdResourceKind } from "../vfs/kernel/ofd-resource-kind.js"
+import { descriptorLinkText } from "../vfs/kernel/proc-link-text.js"
 import { createSiblingVfsIdentity, VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { StatFlagBit, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { decodeSlotDescription, encodeSlotDescription } from "../vfs/transport/slot-description.js"
@@ -165,6 +166,7 @@ const runtimeFs = guestModule("runtime_fs", [
   { name: "fd_filestat_ext", parameters: ["i32", "i32", "i32"] },
   { name: "fd_filestat_set_mode", parameters: ["i32", "i32"] },
   { name: "path_filestat_set_mode", parameters: ["i32", "i32", "i32", "i32", "i32"] },
+  { name: "path_access", parameters: ["i32", "i32", "i32", "i32", "i32"] },
   { name: "fd_get_seals", parameters: ["i32", "i32"] },
   { name: "fd_add_seals", parameters: ["i32", "i32"] },
   { name: "fd_lock", parameters: ["i32", "i32", "i32", "i32", "i64", "i64", "i32"] },
@@ -580,6 +582,23 @@ describe("path-only open", () => {
     expect(guest.profileCall("fchdir", dir)).toBe(EACCES)
   })
 
+  test("access through a descriptor name checks the inode a path-only descriptor names", () => {
+    const R_OK = 4
+    const X_OK = 1
+    const guest = createGuest()
+    createFile(guest, "locked", "hidden")
+    createFile(guest, "plain", "open")
+    const len = putPath(guest, "locked")
+    expect(guest.profileCall("path_filestat_set_mode", ROOT, PATH_AT, len, 0, 0)).toBe(SUCCESS)
+    const access = (fd: number, amode: number) => {
+      const name = putPath(guest, `dev/fd/${fd}`)
+      return guest.profileCall("path_access", ROOT, PATH_AT, name, amode, LOOKUP_SYMLINK_FOLLOW)
+    }
+    expect(access(openPath(guest, "locked"), R_OK)).toBe(EACCES)
+    expect(access(openPath(guest, "plain"), R_OK)).toBe(SUCCESS)
+    expect(access(openPath(guest, ".", { oflags: O_DIRECTORY }), X_OK)).toBe(SUCCESS)
+  })
+
   test("fdstat reports the named filetype after every right is dropped", () => {
     const guest = createGuest()
     createFile(guest, "file", "data")
@@ -908,5 +927,19 @@ describe("path-only descriptors in spawn and fork", () => {
       nonBlock: false,
       append: false,
     })
+  })
+
+  test("a path-only description's /proc fd link names the inode's path", async () => {
+    const h = await createExactOwnerHarness()
+    cleanup.push(() => h.dispose())
+    await mkfifo(h.parentVfs, "/fifo")
+    const kfd = await h.parentVfs.open("/fifo", { access: OpenAccess.PATH })
+    const ofd = h.processTable.requireProcess(100).fds.require(kfd).ofd
+    const text = await descriptorLinkText(ofd.resource, {
+      openFilePath: async () => encodePathBytes("/fifo"),
+      memfdName: () => undefined,
+      ttyTable: undefined,
+    })
+    expect(new TextDecoder().decode(text)).toBe("/fifo")
   })
 })

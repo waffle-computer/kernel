@@ -33,6 +33,7 @@ import {
   type SocketNodeIdentity,
   incrementCoveredCount,
   reconstructCanonicalDirPath,
+  reconstructCanonicalInodePath,
   rejectMagicSymlink,
   resolveOrCreateOpenTarget,
   resolveMutationParent,
@@ -54,7 +55,7 @@ import {
 } from "./engine-helpers.js"
 export type { RetainedDirRef, WasiEngineHost } from "./engine-helpers.js"
 import { fenceUnmount, type UnmountOptions } from "./engine-unmount.js"
-import { Errno, VfsErrnoError } from "./errno.js"
+import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
 import { VfsLockManager } from "./locks.js"
 import {
   InodeWriteSerializer,
@@ -837,6 +838,25 @@ export class VfsEngine {
       throw new VfsErrnoError(Errno.ENOENT, "Working directory has been unlinked")
     }
     return reconstructCanonicalDirPath(mount, ref.dirIno, caller)
+  }
+
+  /**
+   * The path an open file's inode has now, as `/proc/<pid>/fd/N` names it, or undefined once it
+   * is unlinked or its mount is gone: Linux then prints the old path and ` (deleted)`, which the
+   * engine does not keep.
+   */
+  async openFilePath(
+    file: Pick<VfsOpenFile, "mountId" | "inode" | "directory">,
+    caller: CallerContext = ROOT_CALLER,
+  ): Promise<Uint8Array | undefined> {
+    const mount = this.mounts.get(file.mountId)
+    if (!mount || mount.detached) return undefined
+    try {
+      return await reconstructCanonicalInodePath(mount, file.inode, file.directory, caller)
+    } catch (error) {
+      if (isVfsErrnoError(error) && error.errno === Errno.ENOENT) return undefined
+      throw error
+    }
   }
 
   /** Sync every mounted filesystem. */

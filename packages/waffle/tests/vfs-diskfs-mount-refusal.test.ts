@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { BLOCK_SIZE, Errno, VfsErrnoError } from "../vfs/index.js"
 import {
   CorruptDiskError,
@@ -64,6 +65,7 @@ describe("OPFS volumes refuse a mount without modifying on-disk state", () => {
         create: options.create ?? true,
         readOnly: options.readOnly ?? false,
         maxHandles: lease.maxHandles,
+        handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
       })
       try {
         return await run(disk)

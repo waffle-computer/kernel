@@ -5,7 +5,10 @@ import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
-import { DEFAULT_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MS,
+  DEFAULT_RUNTIME_OPFS_HANDLES,
+} from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
@@ -79,6 +82,7 @@ async function withFixtureDisk(
       await OpfsExtentDisk.open({
         port: lease.opfsPort,
         maxHandles: lease.maxHandles,
+        handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
         dirName: fixture.workspace,
         incarnation: 1,
       }),
@@ -215,6 +219,10 @@ prototype.createSyncAccessHandle = async function () {
 }
 
 const CLOSE_SEND_FAILURE = "Injected OPFS close send failure"
+/** Each harness open waits this long for a stale OPFS handle before it fails. */
+const HARNESS_HANDOFF_MS = 8_000
+/** A stale `meta` handle closes partway through the successor's handoff budget. */
+const STALE_META_HOLD_MS = 3_500
 
 const CLOSE_SEND_FAILURE_PROBE = `if (self.location.hash !== "#opfs-io") {
   const send = MessagePort.prototype.postMessage;
@@ -335,22 +343,15 @@ async function remountAfterFailedClose(
     releaseMeta = await holdOpfsMetaHandle(workspace(0))
     const contention: unknown = await open(0).catch((reason: unknown) => reason)
     const metaPath = `${DISKFS_OPFS_ROOT}/${workspace(0)}/${DISKFS_OPFS_META}`
-    const handoffTimeout =
-      contention instanceof VfsError &&
-      contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
-      contention.detail?.file === metaPath
-    // WebKit reports contention as InvalidStateError, which never proves contention on its own.
-    const invalidStateEio =
-      isVfsErrnoError(contention) &&
-      contention.errno === Errno.EIO &&
-      contention.message.includes(metaPath) &&
-      contention.message.includes("InvalidStateError")
+    // Every engine's contention error, WebKit's InvalidStateError included, is waited out.
     check(
-      handoffTimeout || invalidStateEio,
-      `Expected the held meta handle to fail the open with its browser error, got ${String(contention)}`,
+      contention instanceof VfsError &&
+        contention.code === "STORAGE_HANDOFF_TIMEOUT" &&
+        contention.detail?.file === metaPath,
+      `Expected the held meta handle to exhaust the handoff budget, got ${String(contention)}`,
     )
 
-    stopTimer = setTimeout(stopMeta, 2_200)
+    stopTimer = setTimeout(stopMeta, STALE_META_HOLD_MS)
     const successor = await open(0)
     check((await successor.readText("/handoff.txt")) === "kept", "Remount lost committed data")
   } finally {
@@ -885,7 +886,12 @@ export function opfsStorageTests(
           workerURLs.push(...urls)
           worker = urls[0]!
         }
-        const filesystem = new SharedFilesystem({ storage: "opfs", name, worker })
+        const filesystem = new SharedFilesystem({
+          storage: "opfs",
+          name,
+          worker,
+          workspaceOwnership: { handoffTimeoutMs: HARNESS_HANDOFF_MS },
+        })
         opened.push(filesystem)
         await filesystem.ready()
         return filesystem

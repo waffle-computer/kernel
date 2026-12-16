@@ -595,13 +595,12 @@ class StagedNamespaceWalker {
 
 function makeVirtualOfd(
   ctx: StagedOpenContext,
-  label: string,
   nonBlock: boolean,
   meta: StagedVirtualOfdMeta,
 ): CanonicalOfd {
   const ofd = new CanonicalOfd(
     { kind: OfdResourceKind.DEVICE, deviceKind: 0, unit: 0 },
-    { label, nonBlock, pinRegistry: ctx.pinRegistry, onLastRef: ctx.onLastRef },
+    { nonBlock, pinRegistry: ctx.pinRegistry, onLastRef: ctx.onLastRef },
   )
   ctx.virtualOfds.set(ofd.id, meta)
   return ofd
@@ -618,7 +617,7 @@ function openNullDevice(
   if (action.options.create && action.options.exclusive) {
     throw new VfsErrnoError(Errno.EEXIST, "/dev/null already exists")
   }
-  return makeVirtualOfd(ctx, action.path, action.nonBlock, {
+  return makeVirtualOfd(ctx, action.nonBlock, {
     kind: SyntheticKind.NULL_DEVICE,
     fdflags: stagedOpenFdflags(action.options, action.nonBlock),
   })
@@ -641,7 +640,7 @@ function openSyntheticFile(
   if (truncate || write) {
     throw new VfsErrnoError(Errno.EACCES, `${action.path} is read-only`)
   }
-  return makeVirtualOfd(ctx, action.path, action.nonBlock, {
+  return makeVirtualOfd(ctx, action.nonBlock, {
     kind: SyntheticKind.SYNTHETIC_FILE,
     file,
     fdflags: stagedOpenFdflags(action.options, action.nonBlock),
@@ -734,7 +733,7 @@ function reopenNonVfsAlias(
     return reopenSyntheticAlias(ctx, spec, action, file, trailingSlash)
   }
   const rights = intersectNonFileOrThrow(spec, action, RIGHT_FD_READ | RIGHT_FD_WRITE)
-  const ofd = makeVirtualOfd(ctx, action.path, action.nonBlock, {
+  const ofd = makeVirtualOfd(ctx, action.nonBlock, {
     kind: "reopen-non-vfs",
     sourceIndex: spec.ref,
     fdflags: stagedOpenFdflags(action.options, action.nonBlock),
@@ -836,7 +835,6 @@ async function reopenStagedFdAlias(
   const ofd = new CanonicalOfd(
     { kind: "vfs", file: reopened },
     {
-      label: action.path,
       nonBlock: action.nonBlock,
       pinRegistry: ctx.pinRegistry,
       onLastFdClosed: ctx.onLastFdClosed,
@@ -941,7 +939,6 @@ export async function openInStagedNamespace(
   const ofd = new CanonicalOfd(
     { kind: "vfs", file },
     {
-      label: action.path,
       nonBlock: action.nonBlock,
       pinRegistry: ctx.pinRegistry,
       onLastFdClosed: ctx.onLastFdClosed,

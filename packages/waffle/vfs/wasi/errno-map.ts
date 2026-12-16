@@ -1,4 +1,5 @@
 import {
+  DEVFS_FD_LINK_INO,
   FilesystemError,
   TtyDeviceKind,
   type DirectoryEntry as WasiDirectoryEntry,
@@ -174,6 +175,10 @@ function parseTtyDeviceIdentity(stat: PathStat): TtyDeviceIdentity | undefined {
 export function pathStatToFileStat(stat: PathStat): FileStat & { readonly dev: number } {
   const procSelf =
     stat.kind === NodeKinds.SYMLINK && stat.ino === 2n && stat.version.content.startsWith("proc:c:")
+  const devFd =
+    stat.kind === NodeKinds.SYMLINK &&
+    stat.ino === DEVFS_FD_LINK_INO &&
+    stat.version.content.startsWith("dev:c:")
   const ttyDevice = parseTtyDeviceIdentity(stat)
   const blocks =
     stat.kind === NodeKinds.FILE && stat.size > 0n ? ((stat.size + 4095n) / 4096n) * 8n : 0n
@@ -192,6 +197,7 @@ export function pathStatToFileStat(stat: PathStat): FileStat & { readonly dev: n
     uid: stat.uid,
     gid: stat.gid,
     ...(procSelf ? { procSelf: true as const } : {}),
+    ...(devFd ? { devFd: true as const } : {}),
     ...(ttyDevice ? { ttyDevice } : {}),
     ...(stat.rdev === undefined ? {} : { rdev: stat.rdev }),
   }

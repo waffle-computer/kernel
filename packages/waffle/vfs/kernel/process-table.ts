@@ -23,7 +23,6 @@ import {
 } from "./ofd.js"
 import { holdsInode } from "./canonical-ofd.js"
 import type { StageContinuation } from "./stage-completions.js"
-import type { VfsOpenFile } from "../ofd.js"
 import type { FifoPipes, FifoTable } from "./fifo.js"
 import { ExecReservation, type ExecSelection, type ExecSnapshot } from "./exec-successor.js"
 import type { EndpointHoldHooks } from "./endpoint-holds.js"
@@ -1522,9 +1521,9 @@ export class FsContextTable {
     await joinReleases(exits.concat(Array.from(this.exiting.values())))
   }
 
-  /** Return the raw `memfd_create` name bytes if `file` names an anonymous memfd inode. */
-  getMemfdName(file: VfsOpenFile): Uint8Array | undefined {
-    return this.engine.getMemfdName(file)
+  /** The engine's names for open files, which `/proc` link text reads. */
+  get fileNames(): Pick<VfsEngine, "getMemfdName" | "openFilePath"> {
+    return this.engine
   }
 
   /** Publish a fully built record: shared by create, fork and spawn. */

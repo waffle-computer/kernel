@@ -2,6 +2,7 @@ import { SlotKind } from "../../core/slot-kind.js"
 import { adoptedPathTarget, pathTargetNodeKind } from "../../core/descriptor-binding.js"
 import {
   accessAtViaClient,
+  accessInodeViaClient,
   fdAddSealsViaClient,
   fdGetSealsViaClient,
   memfdCreateViaClient,
@@ -52,7 +53,7 @@ import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
-import { EACCES, EBADF, EINVAL, EPERM, EROFS, ESTALE } from "../../core/control/errno.js"
+import { EACCES, EBADF, EINVAL, ENOENT, EPERM, EROFS, ESTALE } from "../../core/control/errno.js"
 import { STATUS_FLAG_APPEND, STATUS_FLAG_NONBLOCK } from "../kernel/slot-table.js"
 import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
@@ -64,6 +65,7 @@ import {
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
   ProbeFlagBit,
+  ReplyFlagBit,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -930,6 +932,11 @@ export class VfsWasiFileSystem implements FileSystem {
     return accessAtViaClient(this.client, dirFd, path, amode, follow, rooted, this.pathWaitControl)
   }
 
+  accessInode(handle: FileHandle, amode: number): number {
+    const fd = this.requireOpenFd(handle)
+    return fd === null ? EBADF : accessInodeViaClient(this.client, fd, amode)
+  }
+
   setMode(handle: FileHandle, mode: number): number {
     if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) return 28
     const rec = this.handles.get(handle)
@@ -1373,8 +1380,11 @@ export class VfsWasiFileSystem implements FileSystem {
       if (typeof lstat === "number") return lstat
       if (lstat.kind === CachedStatKind.ENOENT || lstat.stat.kind !== NodeKinds.SYMLINK)
         return current
-      const target = readlinkAt(this.client, dirFd, current, rooted)
-      if (typeof target === "number") return target
+      const reply = readlinkReply(this.client, dirFd, current, rooted)
+      if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
+      // A magic link's text names an open file, not a path: the chase cannot land anywhere.
+      if ((reply.replyFlags & ReplyFlagBit.MAGIC_LINK) !== 0) return ENOENT
+      const target = decodePathBytes(reply.payload)
       if (target.startsWith("/") && !rooted) return 63
       const { parent } = splitParentAndLeaf(current)
       // A rooted absolute target restarts at the root, whatever directory `dirFd` names.

@@ -66,7 +66,6 @@ export interface LastRefDrop {
 }
 
 interface CanonicalOfdOptions {
-  readonly label?: string
   readonly nonBlock?: boolean
   readonly append?: boolean
   readonly pinRegistry?: PinWordRegistry
@@ -150,7 +149,6 @@ export class CanonicalOfd {
   readonly id: bigint = nextCanonicalOfdId++
   readonly slotDescId: number = allocateSlotDescId()
   readonly resource: CanonicalOfdResource
-  readonly label: string
   /** Single reverse index of `EpItem`s watching this OFD (including parent epolls). */
   readonly epollWatchers: Set<EpItem> = new Set()
   /** Once-only `epollRelease(ofd)` hook set when this OFD participates in epoll. */
@@ -172,7 +170,6 @@ export class CanonicalOfd {
 
   constructor(resource: CanonicalOfdResource, options?: CanonicalOfdOptions) {
     this.resource = resource
-    this.label = options?.label ?? `${resource.kind}:${this.id.toString(16)}`
     // A path-only description keeps no status flags, as Linux keeps only `O_PATH_FLAGS`.
     const flagged = resource.kind !== OfdResourceKind.PATH
     this.nonBlock = flagged && Boolean(options?.nonBlock)

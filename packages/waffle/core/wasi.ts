@@ -7,7 +7,7 @@ import {
   WasmJsKind,
   WasmWaitImport,
 } from "../memory/wasm-format.js"
-import { isCharacterDevice } from "./descriptor-binding.js"
+import { descriptorEndpointInode, isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
 import { SeekWhence } from "./seek-whence.js"
 import { openedDescriptor, withDescriptor, type OpenedResource } from "./wasi/descriptor-call.js"
@@ -73,6 +73,7 @@ import {
   DescriptorTable,
   OpenDescription,
   MAX_DESCRIPTOR,
+  type Descriptor,
   type Resource,
   type Stream,
 } from "./descriptors.js"
@@ -80,30 +81,24 @@ import { memoryViews } from "./memory-views.js"
 import {
   DataViewFilestatWriter,
   PREVIEW1_FILESTAT,
-  filetype as statFiletype,
   type FilestatRecord,
+  type StreamIdentity,
 } from "./wasi/filestat.js"
 import { Fdstat, GuestPointer, Prestat, WasiSize } from "./wasi/layout.js"
 import { checkedGuestIovecs, guestIovecs } from "./wasi/iovecs.js"
 import { truncatePathIn } from "./wasi/truncate.js"
+import { nullDeviceNode, pathStatAnswer } from "./wasi/path-filestat.js"
 import { type GuestWatchReadiness } from "./guest-watch.js"
 import { isCanonicalPath, pathByteLength, writePathBytes } from "./path-bytes.js"
 import { DeviceEndpoint } from "./slot-kind.js"
 import { SyntheticName } from "./synthetic-names.js"
 import {
   createNullDevice,
-  NULL_DEVICE_PATH,
-  nullDeviceStat,
   readVirtualFileBytes,
   seekVirtualFile,
   tellVirtualFile,
 } from "./devices.js"
-import {
-  syntheticFileStat,
-  syntheticFileText,
-  validateMachineId,
-  type SyntheticFileName,
-} from "./synthetic-files.js"
+import { syntheticFileStat, validateMachineId } from "./synthetic-files.js"
 import {
   EACCES,
   EBADF,
@@ -137,7 +132,6 @@ import {
   lookupFlags,
   nowNs,
   requestedTimes,
-  wasiMachineId,
   wasiReadPathname,
   readPathOperand,
   wasiRooted,
@@ -169,7 +163,6 @@ import {
   reopenAlias,
   reopenFd,
   resolvePathDir,
-  resolveMissedPath,
   withPathDir,
   type PathDir,
 } from "./wasi/paths.js"
@@ -865,9 +858,10 @@ export class Wasi {
   }
 
   /** Write `record` for a descriptor (docs/host-abi.md). */
-  fdFilestat(resource: Resource, ptr: number, record: FilestatRecord): number {
+  fdFilestat(entry: Descriptor, ptr: number, record: FilestatRecord): number {
     ptr >>>= 0
     if (ptr + record.bytes > this.bytes().length) return EFAULT
+    const resource = entry.resource
     const encode = record.encode
     if (resource.kind === NodeKinds.DEVICE && resource.virtualFile) {
       const { file, data } = resource.virtualFile
@@ -878,8 +872,9 @@ export class Wasi {
     if (resource.kind === NodeKinds.PIPE) streamType = FT_UNKNOWN
     else if (resource.kind === NodeKinds.SOCKET) streamType = resource.filetype?.() ?? FT_SOCKET
     let node: FileStat | null = null
-    // A stream with no inode still has a device number when it is a character device.
-    let streamRdev: bigint | undefined
+    // A stream with no inode still has a device number when it is a character device, and a
+    // kernel pipe or socket end the inode number its link text names.
+    let stream: StreamIdentity | undefined
     if (
       resource.kind === NodeKinds.FILE ||
       resource.kind === NodeKinds.DIRECTORY ||
@@ -888,39 +883,20 @@ export class Wasi {
       node = this.opts.fs.stat(resource.handle)
     } else if (resource.kind === NodeKinds.TERMINAL) {
       node = resource.stat?.() ?? null
-      streamRdev = DeviceNumber.CONSOLE
+      stream = { rdev: DeviceNumber.CONSOLE }
     } else if (resource.kind === NodeKinds.DEVICE && resource.device === SyntheticName.NULL) {
-      node = this.nullDeviceNode()
+      node = nullDeviceNode(this.state)
     } else if (
       resource.kind === NodeKinds.PIPE &&
       resource.fifo &&
       resource.kernelHandle !== undefined
     ) {
       node = this.opts.fs.stat(resource.kernelHandle)
+    } else if (resource.kind === NodeKinds.PIPE || resource.kind === NodeKinds.SOCKET) {
+      stream = { ino: descriptorEndpointInode(entry) }
     }
-    encode(this.filestatWriter(), ptr, node, streamType, streamRdev)
+    encode(this.filestatWriter(), ptr, node, streamType, stream)
     return SUCCESS
-  }
-
-  /**
-   * The inode of every null device descriptor, however it was opened, inherited or passed. As on
-   * Linux, the device has no inode of its own: it is the filesystem's `/dev/null` node when that
-   * is a character device numbered 1:3, such as devfs's, so `fd_filestat_get` and
-   * `path_filestat_get` agree. With no entry there, or another kind of entry such as a regular
-   * file, it is the runtime's own; `path_open` opens the null device whatever the entry is.
-   */
-  private nullDeviceNode(): FileStat {
-    const root = this.state.descriptors.rootPreopen()?.resource
-    const directory =
-      root?.kind === NodeKinds.DIRECTORY
-        ? root.handle
-        : (this.opts.fs.rootHandle ?? this.opts.fs.preopen("/"))
-    // The name beneath the root directory, looked up as path_filestat_get looks it up.
-    const name = NULL_DEVICE_PATH.slice(1)
-    const path = resolvePath(this.opts.fs, directory, name, true, wasiRooted(this.state))
-    if (typeof path === "number" || path.node === undefined) return nullDeviceStat()
-    const node = this.opts.fs.stat(path.node)
-    return node.rdev === DeviceNumber.NULL ? node : nullDeviceStat()
   }
 
   /** Write `record` for a path beneath a directory descriptor. */
@@ -950,51 +926,17 @@ export class Wasi {
   }
 
   private pathFilestatIn(
-    { entry, handle, allowAbsolute }: PathDir,
+    target: PathDir,
     flags: number,
     name: string,
     buf: number,
     record: FilestatRecord,
   ): number {
     if (buf + record.bytes > this.bytes().length) return EFAULT
-    const encode = record.encode
-    const follow = followsFinal(lookupFlags(flags), name)
-    const path = resolvePath(
-      this.opts.fs,
-      handle,
-      name,
-      follow,
-      wasiRooted(this.state),
-      false,
-      allowAbsolute,
-    )
-    if (typeof path === "number" || path.node === undefined) {
-      if (typeof path === "number" && path !== ENOENT) return path
-      const missed = resolveMissedPath(this.state, entry, name, follow, handle)
-      if (typeof missed === "number") return missed
-      // As with Linux's magic links, a followed descriptor name reports the open file's stat.
-      if (missed !== undefined && "source" in missed && follow) {
-        const source = this.state.descriptors.get(missed.source)
-        return source ? this.fdFilestat(source.resource, buf, record) : ENOENT
-      }
-      // `/dev/null` with no filesystem entry stats as an opened `/dev/null` does.
-      if (missed !== undefined && "device" in missed) {
-        const device = nullDeviceStat()
-        encode(this.filestatWriter(), buf, device, statFiletype(device))
-        return SUCCESS
-      }
-      if (missed === undefined || !("syntheticFile" in missed)) return ENOENT
-      return this.syntheticFilestat(missed.syntheticFile, buf, record)
-    }
-    const node = this.opts.fs.stat(path.node)
-    encode(this.filestatWriter(), buf, node, statFiletype(node))
-    return SUCCESS
-  }
-
-  private syntheticFilestat(file: SyntheticFileName, buf: number, record: FilestatRecord): number {
-    const text = syntheticFileText(file, wasiMachineId(this.state))
-    if (text === undefined) return ENOENT
-    record.encode(this.filestatWriter(), buf, syntheticFileStat(file, text.length), FT_FILE)
+    const answer = pathStatAnswer(this.state, target, flags, name)
+    if (typeof answer === "number") return answer
+    if ("descriptor" in answer) return this.fdFilestat(answer.descriptor, buf, record)
+    record.encode(this.filestatWriter(), buf, answer.node, answer.filetype)
     return SUCCESS
   }
 
@@ -1209,7 +1151,7 @@ export class Wasi {
       // `fstat` serves a path-only descriptor too.
       fd_filestat_get: (fd: number, ptr: number) =>
         withDescriptor(this.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) =>
-          this.fdFilestat(entry.resource, ptr, PREVIEW1_FILESTAT),
+          this.fdFilestat(entry, ptr, PREVIEW1_FILESTAT),
         ),
       fd_filestat_set_size: this.descriptorCall(
         RIGHT_FD_FILESTAT_SET_SIZE,

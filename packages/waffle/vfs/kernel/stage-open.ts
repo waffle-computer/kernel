@@ -164,7 +164,6 @@ export async function applyStageOpen(
     ofd = new CanonicalOfd(
       { kind: "vfs", file },
       {
-        label: action.path,
         nonBlock: action.nonBlock,
         ...host.ofdOwner,
       },
@@ -205,10 +204,7 @@ async function openStagePathOnly(
   const file = await host.table.withCwdRef(staged.contextKey, (cwd) =>
     host.engine.openPath(encodeBytePath(action.path), action.options, staged.caller, cwd),
   )
-  const ofd = new CanonicalOfd(openedResource(file), {
-    label: action.path,
-    ...host.ofdOwner,
-  })
+  const ofd = new CanonicalOfd(openedResource(file), host.ofdOwner)
   const pathRights = openRightsForAccess(OpenAccess.PATH)
   return {
     ofd,
@@ -293,13 +289,7 @@ export async function installStagePreopens(
         cwd,
       ),
     )
-    const ofd = new CanonicalOfd(
-      { kind: "vfs", file },
-      {
-        label: spec.path,
-        ...host.ofdOwner,
-      },
-    )
+    const ofd = new CanonicalOfd({ kind: "vfs", file }, host.ofdOwner)
     try {
       if (!staged.alive) {
         throw new VfsErrnoError(

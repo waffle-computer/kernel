@@ -12,6 +12,7 @@ import {
   EBADF,
   EINVAL,
   EISDIR,
+  ENOENT,
   EPERM,
   ENOTCAPABLE,
   ENOTDIR,
@@ -45,7 +46,7 @@ import {
 import { NodeKinds } from "./node-kinds.js"
 import { O_CREAT, O_DIRECTORY, O_EXCL, O_TRUNC, PREVIEW1_OFLAGS } from "./wasi/preview1-flags.js"
 import { OpenAccess } from "./open-access.js"
-import { descriptorForName, SyntheticName } from "./synthetic-names.js"
+import { DESCRIPTOR_DIRECTORY, descriptorForName, SyntheticName } from "./synthetic-names.js"
 import {
   mentionsSyntheticFile,
   servedSyntheticFile,
@@ -290,8 +291,13 @@ function openFifoEnd(
   return -EBADF
 }
 
-/** These names are process-local WASI paths, never entries in the shared filesystem. */
-function descriptorPath(path: string): number | undefined {
+/**
+ * The descriptor a normalized absolute path names, if it is a descriptor name: `/dev/stdin`,
+ * `/dev/stdout`, `/dev/stderr`, `/dev/fd/N` or `/proc/self/fd/N`. These names are process-local
+ * WASI paths, never entries in the shared filesystem, and this is the one place that says so: the
+ * alias walk below and the cooperative walk (vfs/wasi/cooperative.ts) both ask it.
+ */
+export function descriptorPath(path: string): number | undefined {
   if (path === "/dev/stdin") return 0
   if (path === "/dev/stdout") return 1
   if (path === "/dev/stderr") return 2
@@ -316,7 +322,14 @@ interface PathEntry {
   resolved?: ResolvedPath
   syntheticEtc?: true
 }
-const virtualDirectories = ["/dev", "/dev/fd", "/proc", "/proc/self", "/proc/self/fd"]
+/** The directories descriptor names live in, which a walk knows by their logical path. */
+export const VIRTUAL_DIRECTORIES: readonly string[] = [
+  "/dev",
+  "/dev/fd",
+  "/proc",
+  "/proc/self",
+  DESCRIPTOR_DIRECTORY,
+]
 
 function virtualEntry(table: DescriptorTable, prefix: string): PathEntry | number | undefined {
   const source = descriptorPath(prefix)
@@ -357,7 +370,7 @@ function lookupEntry(
   if (file !== undefined) return { prefix, kind: "virtual-file", file }
   if (prefix === SyntheticDirectory.PATH)
     return { prefix, kind: NodeKinds.DIRECTORY, syntheticEtc: true }
-  if (prefix !== undefined && virtualDirectories.includes(prefix))
+  if (prefix !== undefined && VIRTUAL_DIRECTORIES.includes(prefix))
     return { prefix, kind: "directory" }
   return path ? { prefix, kind: "missing", resolved: path } : 44
 }
@@ -431,6 +444,16 @@ function syntheticFileMatch(
 
 type FinalLinkPolicy = "follow" | "nofollow" | "exclusive-create"
 
+/**
+ * Whether a kernel walk's failure leaves the answer to the alias walk: a miss, or the refusal to
+ * follow a descriptor magic link (`EACCES` in a confined walk), which reaching `/proc/self/fd/N`
+ * through a link such as devfs's `/dev/stdout` meets. The alias walk returns the real errno when
+ * there is one.
+ */
+function aliasMayAnswer(errno: number): boolean {
+  return errno === ENOENT || errno === EACCES
+}
+
 function resolveOrdinaryPath(
   fs: FileSystem,
   handle: number,
@@ -455,7 +478,7 @@ function resolveOrdinaryPath(
     false,
     allowAbsolute,
   )
-  if (typeof resolved === "number") return resolved === 44 ? undefined : resolved
+  if (typeof resolved === "number") return aliasMayAnswer(resolved) ? undefined : resolved
   if (virtualShadow(fs, root(), resolved)) return undefined
   const syntheticFile = syntheticFileMatch(fs, root(), resolved, hasMachineId)
   if (syntheticFile !== undefined) return syntheticFile
@@ -523,6 +546,7 @@ class AliasWalk {
     if (typeof next === "number") return next
     if (next.kind === "missing") return this.missing(next)
     if (next.kind === NodeKinds.SYMLINK && next.handle !== undefined) {
+      if (this.stepDevFd(next)) return undefined
       const procSelf = this.stepProcSelf(next)
       if (procSelf !== undefined) return procSelf === 0 ? undefined : procSelf
       return this.expand(next.handle)
@@ -554,6 +578,19 @@ class AliasWalk {
       resolved: pidDir,
     }
     return 0
+  }
+  /**
+   * devfs's `/dev/fd` link names the caller's descriptor directory: step it as the logical
+   * `/dev/fd` directory, whose entries are descriptor names, never as a user symlink. A final link
+   * the lookup does not follow stays the link.
+   */
+  private stepDevFd(next: PathEntry): boolean {
+    if (next.prefix !== "/dev/fd" || next.handle === undefined) return false
+    if (this.final() && this.finalLink !== "follow") return false
+    if (!this.fs.stat(next.handle).devFd) return false
+    this.parents.push(this.current)
+    this.current = { prefix: next.prefix, kind: NodeKinds.DIRECTORY }
+    return true
   }
   private final(): boolean {
     return !this.pending.slice(this.offset).some(Boolean)

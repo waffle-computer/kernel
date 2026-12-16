@@ -32,6 +32,7 @@ import {
   type DirectoryPage,
   type FilesystemDriver,
   type InodeRecord,
+  type MountFlags,
   type OpenOptions,
   type PathStat,
   DriverKind,
@@ -199,14 +200,32 @@ export async function accessAt(
   const policy = host.policyFor(caller, options.follow ?? true, options.cwd, options.rooted ?? true)
   const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
-  if (amode !== 0) {
-    const effectiveFlags =
-      target.inode.kind === NodeKinds.DEVICE
-        ? { ...target.mount.flags, readOnly: false }
-        : target.mount.flags
-    checkInodeAccess(caller, target.inode, amode, effectiveFlags)
-  }
+  if (amode !== 0) checkAccess(caller, target.inode, amode, target.mount.flags)
   return { isDirectory: target.inode.kind === NodeKinds.DIRECTORY }
+}
+
+/** `access` of the inode an open file names, as a path to it would check it. */
+export async function accessOpenFile(
+  engine: VfsEngine,
+  file: VfsOpenFile,
+  amode: number,
+  caller: CallerContext,
+): Promise<AccessAtResult> {
+  const mount = requireMount(engine.wasiOpsHost(), file.mountId)
+  const inode = await mount.driver.getattr(caller, file.inode)
+  if (amode !== 0) checkAccess(caller, inode, amode, mount.flags)
+  return { isDirectory: inode.kind === NodeKinds.DIRECTORY }
+}
+
+/** A device accepts writes on a read-only mount: writing it changes no stored file. */
+function checkAccess(
+  caller: CallerContext,
+  inode: InodeRecord,
+  amode: number,
+  flags: MountFlags,
+): void {
+  const effectiveFlags = inode.kind === NodeKinds.DEVICE ? { ...flags, readOnly: false } : flags
+  checkInodeAccess(caller, inode, amode, effectiveFlags)
 }
 
 export interface ProbeAtResult {
@@ -361,6 +380,13 @@ export async function openPathOnly(
 }
 
 /** Read a symlink target relative to an optional directory ref with rooted/confined semantics. */
+/** A link's text; a magic link's names an open file, not a path, and is never cached. */
+export interface LinkTarget {
+  readonly target: Uint8Array
+  readonly cacheable: boolean
+  readonly magicLink: boolean
+}
+
 export async function readlinkAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
@@ -369,7 +395,7 @@ export async function readlinkAt(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
   } = {},
-): Promise<{ readonly target: Uint8Array; readonly cacheable: boolean }> {
+): Promise<LinkTarget> {
   const host = engine.wasiOpsHost()
   const caller = context.caller ?? ROOT_CALLER
   let cacheable = true
@@ -384,7 +410,11 @@ export async function readlinkAt(
   const target = await host.resolve(rawPath, policy)
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   const result = await target.mount.driver.readlink(caller, target.inode.ino)
-  return { target: result.target, cacheable: cacheable && !result.magicLink }
+  return {
+    target: result.target,
+    cacheable: cacheable && !result.magicLink,
+    magicLink: result.magicLink,
+  }
 }
 
 /** The target of the symbolic link a path-only description names, as `readlinkat(fd, "")` reads it. */
@@ -392,10 +422,10 @@ export async function readlinkOpenFile(
   engine: VfsEngine,
   file: VfsOpenFile,
   caller: CallerContext = ROOT_CALLER,
-): Promise<{ readonly target: Uint8Array; readonly cacheable: boolean }> {
+): Promise<LinkTarget> {
   const mount = requireMount(engine.wasiOpsHost(), file.mountId)
   const result = await mount.driver.readlink(caller, file.inode)
-  return { target: result.target, cacheable: false }
+  return { target: result.target, cacheable: false, magicLink: result.magicLink }
 }
 
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */

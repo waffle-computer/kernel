@@ -4,7 +4,7 @@
 import { OpenAccess } from "../../core/open-access.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { FifoAccess, FifoEnd, FifoTable } from "./fifo.js"
-import { pipeEndpointId } from "./endpoint-resource.js"
+import { pipeEndpointId } from "../../core/slot-kind.js"
 import { UNRESTRICTED_GRANT, type SlotGrant } from "./grant.js"
 import { CanonicalOfd, endpointInstallOptions, type SlotInstallOptions } from "./ofd.js"
 import { OfdResourceKind } from "./ofd-resource-kind.js"
@@ -58,7 +58,6 @@ export async function openFifoDescription(params: FifoOpenParams): Promise<Canon
     authorize: params.authorize,
   })
   const ofd: CanonicalOfd = new CanonicalOfd(fifoEndResource(end), {
-    label: `fifo:${params.file.mountId}:${params.file.inode}`,
     nonBlock: params.nonBlock,
     onLastRef: () => end.release(ofd.whenUnpinned()),
   })

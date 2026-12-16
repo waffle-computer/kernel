@@ -310,7 +310,6 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
     }
     if (file.fifo) return await finishFifoOpen(host, call, options, file, slot)
     openedOfd = new CanonicalOfd(openedResource(file), {
-      label: `vfs:${file.mountId}:${file.inode}`,
       nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
     })
     if (!host.canAdmit() || !proc.alive) {
@@ -412,7 +411,6 @@ async function handleOpenAtVfsDir(
       return await finishFifoOpen(host, call, options, file, slot)
     }
     openedOfd = new CanonicalOfd(openedResource(file), {
-      label: `vfs:${file.mountId}:${file.inode}`,
       nonBlock: (req.flags & OpenFlagBit.NONBLOCK) !== 0,
     })
     if (!host.canAdmit() || !proc.alive) {

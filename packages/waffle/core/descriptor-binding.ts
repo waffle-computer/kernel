@@ -4,7 +4,7 @@ import {
   objectFreeze,
   objectHasOwn,
 } from "../proc/intrinsics/core.ts"
-import { SlotKind } from "./slot-kind.js"
+import { endpointInode, SlotKind } from "./slot-kind.js"
 import {
   FilesystemError,
   type FileHandle,
@@ -64,6 +64,16 @@ export function descriptorSlotAccess(entry: Descriptor): number | undefined {
 export function descriptorSlotIncarnation(entry: Descriptor): number | undefined {
   const inc = ownValue(entry, "slotIncarnation")
   return typeof inc === "number" ? inc : undefined
+}
+/**
+ * The inode number `entry`'s kernel pipe or socket slot reports (`endpointInode`), as the
+ * kernel's `fstat` and `/proc` link text do; 0 for any other descriptor.
+ */
+export function descriptorEndpointInode(entry: Descriptor): number {
+  const slotKind = ownValue(entry, "slotKind")
+  const endpointId = ownValue(entry, "endpointId")
+  if (typeof slotKind !== "number" || typeof endpointId !== "number") return 0
+  return endpointInode(slotKind, endpointId)
 }
 /** Return the cached kernel description id (`descId`) for `entry`, if any. */
 export function descriptorSlotDescId(entry: Descriptor): number | undefined {
