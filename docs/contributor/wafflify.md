@@ -57,6 +57,32 @@ and output buffers and returns either a receipt or a diagnostic. Build it
 with `cargo build --manifest-path crates/Cargo.toml -p wafflify-wasm --target wasm32-unknown-unknown`.
 The native CLI stays out of the runtime package. See [ADR 009](../adr/009-rust-for-wasm-tooling.md).
 
+## Module size and memory
+
+Wafflify reads modules up to 256 MiB, which covers desktop applications of
+80 to 150 MB. The [admitted store](../../packages/waffle/interrupt/admitted-store.ts)
+keeps entries up to the same size, so a prepared program of that size
+launches from the store after a reload. The limit applies to what the tool
+is given. The fork transform of a 150 MB module produces more than 256 MiB,
+and the rest of the pipeline accepts it.
+
+The WebAssembly driver imports its memory. For each call the host sizes that
+memory with `wafflifyMemoryBytes` in
+[`wafflify-limits.ts`](../../packages/waffle/memory/wafflify-limits.ts) and
+charges it to the page's shared-memory budget until the call returns:
+
+- Interrupt instrumentation takes 16 MiB plus 4.25 bytes per input byte.
+  Measured real programs peaked at 3.3 to 4.1 bytes per input byte.
+- A module that imports `wafflify.suspend` also runs the fork transform,
+  which takes 24 bytes per input byte. Measured, it peaked at 18 to 22.
+
+A page that cannot afford the charge refuses the launch with `ENOMEM`. When
+the memory a module needs is above the 4 GiB a wasm32 memory can hold, the
+tool fails with `WafflifyMemoryError` before it starts. For the fork transform
+that limit falls near 170 MiB of input. A call that fills its memory traps,
+and the host reports that trap as the same error. The native CLI has no such
+cap. [Reproduce the measurements](../benchmarks/README.md#large-modules).
+
 ## Inspect large functions
 
 The [transform thresholds](../../crates/wafflify/src/transform.rs) measure

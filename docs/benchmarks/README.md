@@ -108,3 +108,55 @@ Compare two revisions in one session with `--base <checkout>`: the bench builds 
 and its page and guest code from each checkout, alternates their order run by run, checks that both
 made the same preview1 calls and moved the same bytes, and reports each workload's median of paired ratios, their range and
 their geometric mean. Options: `--runs`, `--warmup`, `--backend`, `--browser`, `--port` and `--json`.
+
+## Large modules
+
+`bun run bench:large-module` grows real modules to the sizes of large desktop programs and
+records what preparing and compiling them costs. It records peaks and times and asserts none.
+Pass absolute paths, because the script runs in `packages/waffle`. Append `:supervised-thread`
+to a path to prepare it with that profile.
+
+```sh
+bun run bench:large-module /abs/demo.wasm:supervised-thread /abs/jsc.wasm \
+  --sizes 50,100,150 --cli /abs/target/release/wafflify --json /abs/report.json
+```
+
+`tests/fixtures/scaled-wasm.ts` grows a module by appending copies of its own function bodies
+and declaring them in one element segment, so the result has the code shape of the original.
+For each size the bench records the in-browser tool's time, its peak memory, the charge it makes
+to the page's budget, and the JavaScript engine's compile time for the output. With `--cli` it
+also records the native CLI's time and peak resident size. On Linux it reads that peak through
+`python3`, because a child process inherits its parent's peak.
+
+Bun 1.4.4 on x86-64 Linux, scaled from a threaded Wink desktop demo (18.7 MB), JavaScriptCore
+(37.5 MB) and `bun.in.wasm` (12.8 MB), the last of which imports `wafflify.suspend` and runs
+the fork transform:
+
+| Module        | Input   | Tool time | Tool peak | Peak per input byte | Charged  | Compile | CLI time | CLI peak |
+| ------------- | ------- | --------- | --------- | ------------------- | -------- | ------- | -------- | -------- |
+| Wink          | 96 MiB  | 2.6 s     | 348 MiB   | 3.62                | 424 MiB  | 0.23 s  | 1.9 s    | 309 MiB  |
+| Wink          | 144 MiB | 5.3 s     | 538 MiB   | 3.73                | 629 MiB  | 0.59 s  | 2.9 s    | 462 MiB  |
+| JSC           | 96 MiB  | 2.2 s     | 312 MiB   | 3.26                | 423 MiB  | 0.14 s  | 1.3 s    | 299 MiB  |
+| JSC           | 144 MiB | 5.5 s     | 485 MiB   | 3.38                | 627 MiB  | 0.61 s  | 4.0 s    | 439 MiB  |
+| `bun.in.wasm` | 48 MiB  | 21 s      | 1026 MiB  | 21.42               | 1166 MiB | 0.73 s  | 21 s     | 785 MiB  |
+| `bun.in.wasm` | 144 MiB | 37 s      | 3131 MiB  | 21.77               | 3468 MiB | 2.0 s   | 38 s     | 2442 MiB |
+
+These times come from one run on a shared machine and moved by up to half between runs. The
+peaks did not move.
+
+`tests/large-module-browser-runner.ts` runs a 150 MB program in a real browser. For the
+TypeScript rewriter and for the tool in turn, it installs the program into the filesystem,
+launches it twice, then reloads the page and launches it from the admitted store. The browser
+suite runs it on Chromium. In `packages/waffle`, run
+`bun tests/large-module-browser-runner.ts chromium firefox --rounds 3`, and set
+`LARGE_MODULE_REPORT` to a path to keep the stage timings as JSON.
+
+| 151.6 MB program            | Chromium 159 | Firefox 159 |
+| --------------------------- | ------------ | ----------- |
+| Install into the filesystem | 0.2–0.4 s    | 0.3 s       |
+| First launch, rewriter      | 2.0–2.2 s    | 4.0 s       |
+| First launch, tool          | 5.9–6.2 s    | 5.3 s       |
+| Launch after a reload       | 0.65–1.0 s   | 1.3–1.4 s   |
+| Second launch in the page   | 0.05–0.2 s   | 0.09 s      |
+
+The tool held 630 MiB for the 150 MB program in both browsers.
