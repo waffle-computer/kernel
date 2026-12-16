@@ -16,7 +16,16 @@ On WebKit a terminated Worker still parked in an untimed native wait can keep sh
 
 The filesystem follows it and has no growable shared backing. Each guest process or thread talks to the VFS kernel worker through one fixed 69,632-byte lane: 4 KiB of control words and a 64 KiB payload area. File data stays in the kernel worker's own memory or in browser storage.
 
-A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memory` (capped at `PROGRAM_MAX_MEMORY_BYTES`, 256 MiB, or its smaller declared maximum; threaded images default to 32 MiB at link time, honor explicit declared maxima up to 256 MiB bounded by the page ledger, and keep stock declarations above 256 MiB capped at 32 MiB). Its full declared maximum is charged before construction. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
+A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memory`; threaded images always import one, and the threaded SDK links a 32 MiB maximum by default. `admittedMaximumPages` in `memory/shared-memory-limits.ts` decides the maximum either kind runs with:
+
+- A declared maximum up to 256 MiB is kept.
+- A larger declared maximum runs with the default instead (32 MiB threaded, 256 MiB non-threaded) when the initial memory fits in that default. Stock toolchains declare 1 GiB or 4 GiB maxima that most programs never use, and Safari reserves the whole maximum.
+- A larger declared maximum is kept, up to 3.75 GiB (61,440 pages), when the initial memory alone exceeds the default. A program that needs a large heap says so with its initial size. The top 256 MiB of the wasm32 address space is never live guest memory.
+- Initial memory above 3.75 GiB is refused when the module is compiled.
+
+`verifyWasiGuest` applies the same rule at build time, so a program whose declared maximum the runtime would replace fails its build instead.
+
+The full admitted maximum is charged before construction. A bounded runtime refuses a maximum its budget cannot hold, and an engine that cannot reserve it throws a `RangeError` that admission reports the same way; both are `SharedMemoryAdmissionError` (`ENOMEM`) and the process never starts. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
 
 ## Explicit bounded declarations
 

@@ -48,6 +48,7 @@ export const programToolSources = [
   "program-fork-verifier.ts",
   "program-fork-wasm.ts",
   "wasm-format.ts",
+  "shared-memory-limits.ts",
   "program-optimize.ts",
   "program-derivation.ts",
   "program-preparation.ts",

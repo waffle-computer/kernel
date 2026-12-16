@@ -136,11 +136,12 @@ const UNSHARED_CAPPED_LIMITS = 1
 // A wasm32-wasip1-threads guest: the scanner's two probes, `wasi.thread-spawn`, one imported
 // `env.memory` and a defined scanner function exported as `wasi_thread_start`.
 function threadedModuleBytes(
-  options: { limits?: number; maximum?: number; threadStart?: boolean } = {},
+  options: { limits?: number; initial?: number; maximum?: number; threadStart?: boolean } = {},
 ) {
   const memory = text("env").concat(
     text("memory"),
-    [2, options.limits ?? SHARED_CAPPED_LIMITS, 1],
+    [2, options.limits ?? SHARED_CAPPED_LIMITS],
+    integer(options.initial ?? 1),
     integer(options.maximum ?? 4096),
   )
   const functions = ["fd_prestat_get", "fd_fdstat_get"].map((name) =>
@@ -195,7 +196,7 @@ test("a threads guest imports one shared capped env.memory and carries the wasi-
   })
 })
 
-test("a lower threaded cap is exact and cannot raise the program ceiling", () => {
+test("a threaded cap is exact and above 256 MiB needs initial memory past the default", () => {
   fixture((path, sdk) => {
     const target = "wasm32-wasip1-threads"
     const threadMaximumPages = 512
@@ -207,9 +208,15 @@ test("a lower threaded cap is exact and cannot raise the program ceiling", () =>
       writeFileSync(path, threadedModuleBytes({ maximum }))
       assert.throws(() => verifyWasiGuest(path, recipe), /guest memory cap changed/)
     }
+    // A maximum above 256 MiB is kept only when initial memory exceeds the 32 MiB default.
+    const large = { ...recipe, threadMaximumPages: 8192 }
     writeFileSync(path, threadedModuleBytes({ maximum: 8192 }))
+    assert.throws(() => verifyWasiGuest(path, large), /runtime substitutes its default/)
+    writeFileSync(path, threadedModuleBytes({ initial: threadMaximumPages + 1, maximum: 8192 }))
+    verifyWasiGuest(path, large)
+    writeFileSync(path, threadedModuleBytes({ initial: 16384, maximum: 61441 }))
     assert.throws(
-      () => verifyWasiGuest(path, { ...recipe, threadMaximumPages: 8192 }),
+      () => verifyWasiGuest(path, { ...recipe, threadMaximumPages: 61441 }),
       /invalid threaded cap/,
     )
     writeFileSync(path, moduleBytes(4096))
@@ -220,12 +227,15 @@ test("a lower threaded cap is exact and cannot raise the program ceiling", () =>
   })
 })
 
-function nonThreadedSharedModuleBytes(options: {
-  readonly maximum?: number
-  readonly limits?: number
-  readonly withThreadSpawn?: boolean
-  readonly withThreadStart?: boolean
-} = {}): Uint8Array {
+function nonThreadedSharedModuleBytes(
+  options: {
+    readonly initial?: number
+    readonly maximum?: number
+    readonly limits?: number
+    readonly withThreadSpawn?: boolean
+    readonly withThreadStart?: boolean
+  } = {},
+): Uint8Array {
   const functions = [
     text("wasi_snapshot_preview1").concat(text("fd_prestat_get"), [0, 0]),
     text("wasi_snapshot_preview1").concat(text("fd_fdstat_get"), [0, 0]),
@@ -235,7 +245,8 @@ function nonThreadedSharedModuleBytes(options: {
     : []
   const memory = text("env").concat(
     text("memory"),
-    [2, options.limits ?? SHARED_CAPPED_LIMITS, 1],
+    [2, options.limits ?? SHARED_CAPPED_LIMITS],
+    integer(options.initial ?? 1),
     integer(options.maximum ?? 4096),
   )
   const allImports = [...functions, ...extraImports, memory]
@@ -277,9 +288,15 @@ test("non-threaded shared-memory guest imports one capped shared env.memory with
       /guest memory cap changed/,
     )
 
-    writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 8192 }))
+    // A maximum above 256 MiB is kept only when initial memory exceeds that default.
+    const large = { sdk, sharedMemory: true, sharedMemoryMaximumPages: 61440 } as const
+    writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 61440 }))
+    assert.throws(() => verifyWasiGuest(path, large), /runtime substitutes its default/)
+    writeFileSync(path, nonThreadedSharedModuleBytes({ initial: 16384, maximum: 61440 }))
+    verifyWasiGuest(path, large)
+    writeFileSync(path, nonThreadedSharedModuleBytes({ initial: 16384, maximum: 65536 }))
     assert.throws(
-      () => verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 8192 }),
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 65536 }),
       /invalid shared-memory cap/,
     )
 

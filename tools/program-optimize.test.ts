@@ -13,7 +13,7 @@ import {
 } from "node:fs"
 import { resolve } from "node:path"
 import { test } from "node:test"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "./shared-memory-limits.ts"
 import { verifyWasiGuest } from "./program-build-tools.ts"
 import { WASI_THREADS_TARGET } from "./wasi-libc-install.ts"
 import {
