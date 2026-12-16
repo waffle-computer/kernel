@@ -190,6 +190,20 @@ test("a liveness lock the browser keeps refusing ends presence with EIO after bo
   expect(origin.storageHolder()).toBeUndefined()
 })
 
+test("refusals before a park do not count against the liveness lock taken after it", async () => {
+  const origin = world()
+  const count = { refused: 0 }
+  // Eight refusals in all: more than the bound, but never that many in one attempt to take it.
+  const a = origin.open("a", { park: StorageParkPolicy.Hidden, locks: refusing(8, count) })
+  await until(() => count.refused === 4, "the browser refuses the lock four times", CAP_MS)
+  a.page.emit(PageSignal.Hidden)
+  await until(() => a.role === PresenceRole.Parked, "a parks", CAP_MS)
+  a.page.emit(PageSignal.Visible)
+  await leads(a)
+  expect(count.refused).toBe(8)
+  expect(origin.locks.holder(LIVENESS)).toBe("a")
+})
+
 test("a liveness lock refused a few times is taken on a later try", async () => {
   const origin = world()
   const count = { refused: 0 }
@@ -277,6 +291,28 @@ test("leave() before the start returns keeps the liveness lock until that runtim
   expect(runtime.disposed).toBe(true)
   expect(origin.locks.holder(LIVENESS)).toBeUndefined()
   expect(origin.storageHolder()).toBeUndefined()
+})
+
+test("leave() waits for the runtime of a start it aborted before that start held storage", async () => {
+  const origin = world()
+  const answered = Promise.withResolvers<void>()
+  const disposing = Promise.withResolvers<void>()
+  const a = origin.open("a")
+  a.silentStart = answered.promise
+  a.slowDispose = disposing.promise
+  await until(() => a.runtimes.length === 1, "a starts", CAP_MS)
+  const runtime = a.runtimes[0]!
+  let left = false
+  const leaving = a.presence.leave().then(() => {
+    left = true
+  })
+  answered.resolve()
+  await until(() => runtime.disposed, "the aborted start's runtime is disposing", CAP_MS)
+  await Bun.sleep(40)
+  expect(left).toBe(false)
+  disposing.resolve()
+  await leaving
+  expect(a.role).toBe(PresenceRole.Ended)
 })
 
 test("a follower hears nothing new when another page probes", async () => {

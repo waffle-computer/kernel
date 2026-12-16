@@ -89,6 +89,7 @@ export class LeaderLiveness {
 
   release(): void {
     this.wanted = false
+    this.refusals = 0
     clearTimeout(this.retry)
     this.retry = undefined
     this.request?.abort(new VfsErrnoError(Errno.ECANCELED, RELEASED))

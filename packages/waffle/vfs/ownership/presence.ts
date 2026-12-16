@@ -386,7 +386,7 @@ export class PagePresence implements WorkspacePresence {
       await this.startFailed(attempt, error)
       return
     }
-    this.started(attempt, runtime)
+    await this.started(attempt, runtime)
   }
 
   private stage(attempt: StartAttempt, stage: RuntimeStartupStage): void {
@@ -437,10 +437,11 @@ export class PagePresence implements WorkspacePresence {
   }
 
   /** The start answered with its runtime. */
-  private started(attempt: StartAttempt, runtime: LeaderRuntime): void {
+  private async started(attempt: StartAttempt, runtime: LeaderRuntime): Promise<void> {
     if (!attempt.leadership && attempt !== this.attempt) {
-      // Aborted before it held storage: nothing else owns this runtime.
-      void runtime.dispose().catch(ignore)
+      // Aborted before it held storage: nothing else owns this runtime, and `leave()` waits on
+      // the start chain, so the chain waits for this disposal.
+      await runtime.dispose().catch(ignore)
       return
     }
     const leadership = attempt.leadership ?? this.lead(attempt)

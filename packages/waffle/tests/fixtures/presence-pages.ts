@@ -129,6 +129,11 @@ export class TestPage {
   slowAbort: Promise<void> | undefined
   /** Disposing a runtime takes until this settles. */
   slowDispose: Promise<void> | undefined
+  /**
+   * A start that reports no startup stages and ignores its signal: once this settles it answers
+   * with a runtime that never opened, as an app's own start may.
+   */
+  silentStart: Promise<void> | undefined
   suspended = false
   closed = false
   private resumeLocks: (() => void) | undefined
@@ -214,6 +219,10 @@ export class TestPage {
     if (this.failStart) throw this.failStart
     const runtime = new FakeRuntime(this, this.options.park ?? StorageParkPolicy.Never)
     this.runtimes.push(runtime)
+    if (this.silentStart) {
+      await this.silentStart
+      return runtime
+    }
     try {
       await runtime.open(startup)
       await this.afterReady
