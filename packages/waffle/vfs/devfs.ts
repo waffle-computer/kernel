@@ -27,6 +27,8 @@ import {
   DriverKind,
 } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
+import { DEVFS_MOUNT_FLAGS, DevfsUsage } from "./devfs-device.js"
+import type { FilesystemUsage } from "./kernel/statfs.js"
 import { DESCRIPTOR_DIRECTORY, SyntheticName } from "../core/synthetic-names.js"
 import {
   DEVFS_FD_LINK_INO,
@@ -275,6 +277,11 @@ function decodePtsIno(ino: InodeId): PtsBinding | undefined {
   return { ptsId, generation }
 }
 
+/** `/dev/pts`, its clone node and its slaves: the inodes devfs reports as devpts. */
+function isPtsInode(inode: InodeId): boolean {
+  return inode === INO_PTS_DIR || inode === INO_PTS_PTMX || decodePtsIno(inode) !== undefined
+}
+
 /** A slot's slave while `/dev/pts/N` names it: from allocation until the master's last close. */
 function livePtsSlot(view: TtyTableView, slot: number): TtySlotSnapshot | undefined {
   const info = view.readSlot(slot)
@@ -338,7 +345,7 @@ export class DevfsDriver implements FilesystemDriver {
   readonly volumeId: VolumeId
   readonly devId: bigint
   readonly rootInode: InodeId = INO_ROOT
-  readonly readOnlyDriver = true
+  readonly readOnlyDriver = DEVFS_MOUNT_FLAGS.readOnly
 
   readonly bootTimeNs: bigint
   private readonly dirCursors = new RetainedDirCursorTable()
@@ -596,6 +603,11 @@ export class DevfsDriver implements FilesystemDriver {
   }> {
     const link = parentLinkOf(inode)
     return { links: link ? [link] : [], truncated: false }
+  }
+
+  /** devpts for `/dev/pts` and each terminal in it, devtmpfs for the rest of `/dev`. */
+  async statfs(inode: InodeId): Promise<FilesystemUsage> {
+    return isPtsInode(inode) ? DevfsUsage.PTS : DevfsUsage.DEV
   }
 
   async release(): Promise<void> {

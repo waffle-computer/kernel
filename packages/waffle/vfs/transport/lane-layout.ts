@@ -337,7 +337,11 @@ export const VfsOpcode = {
    * permission bits `arg1`, under the caller's umask. `ROOTED` resolves it as `MKDIR_AT` does.
    */
   MKFIFO_AT: 80,
-  /** No arguments. The online CPU count in `res` and the UTF-8 kernel release in the payload. */
+  /**
+   * Machine-wide facts. `arg0` is a `SystemInfoQuery`: `IDENTITY` answers the online CPU count in
+   * `res` and the UTF-8 kernel release in the payload; `LOAD` answers `sysinfo(2)`'s record in the
+   * payload.
+   */
   SYSTEM_INFO: 81,
   /**
    * Create an anonymous unlinked sealable tmpfs file (`memfd_create`): `flags` is `MemfdFlag`
@@ -388,6 +392,12 @@ export const VfsOpcode = {
   EPOLL_WAIT_POLL: 101,
   /** Local guest `raise(signo)` signal publication hint (`arg0` signo) for epoll-watched `signalfd` items. */
   EPOLL_NOTIFY_SIGNAL: 102,
+  /**
+   * `statfs` of the filesystem `payload` beneath directory slot `arg0` (`-1`: the cwd) names, with
+   * `StatFlagBit` `FOLLOW` and `ROOTED` as `STAT_AT` takes them; with `EMPTY_PATH` and no payload,
+   * of the description slot `arg0` holds. Replies with the statfs record in the payload.
+   */
+  STATFS_AT: 103,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
@@ -684,8 +694,15 @@ export const StatFlagBit = objectFreeze({
   /** Resolve relative to directory FD with POSIX root-namespace semantics (crosses mounts, `..` to `/`). */
   ROOTED: 1 << 1,
   /** `ACCESS_AT` with an empty path: check the inode descriptor `arg0` refers to, with the
-   * permission a path to it would need, as `access("/proc/self/fd/N")` does. */
+   * permission a path to it would need, as `access("/proc/self/fd/N")` does. `STATFS_AT` with an
+   * empty path: the description descriptor `arg0` holds, as `fstatfs` reads it. */
   EMPTY_PATH: 1 << 2,
+} as const)
+
+/** What `SYSTEM_INFO` answers. */
+export const SystemInfoQuery = objectFreeze({
+  IDENTITY: 0,
+  LOAD: 1,
 } as const)
 
 export const RenameFlagBit = objectFreeze({

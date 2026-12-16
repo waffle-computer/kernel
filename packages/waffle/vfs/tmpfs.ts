@@ -14,10 +14,12 @@ import {
   removeSortedEntry,
   type CowPage,
 } from "./tmpfs-budget.js"
+import { FsMagic, type FilesystemUsage } from "./kernel/statfs.js"
 import {
   MutationKind,
   BLOCK_SIZE,
   MAX_FILE_SIZE,
+  NAME_MAX,
   type AppliedMutation,
   type CallerContext,
   type ContentRoot,
@@ -69,6 +71,7 @@ export type { TmpfsActiveMapping } from "./shared/tmpfs-shared.js"
 
 const BLOCK_SIZE_BIG = BigInt(BLOCK_SIZE)
 const INODE_OVERHEAD_BYTES = 128
+const INODE_OVERHEAD_BYTES_BIG = BigInt(INODE_OVERHEAD_BYTES)
 const ENTRY_OVERHEAD_BYTES = 64
 const DEFAULT_MAX_PARENT_LINKS = 1024
 const MEMFD_EXEC_MODE = 0o777
@@ -527,6 +530,27 @@ export class TmpfsDriver implements FilesystemDriver {
 
   getBudget(): TmpfsBudget {
     return this.budget
+  }
+
+  /**
+   * The memory budget, in pages, as Linux's `shmem_statfs` reports a size-limited mount. Every
+   * tmpfs mount of a kernel shares one budget, so each reports the same blocks. An inode costs the
+   * budget a fixed overhead: the inodes the free bytes still pay for are the free files.
+   */
+  statfs(): Promise<FilesystemUsage> {
+    const free = BigInt(this.budget.available)
+    const freeBlocks = free / BLOCK_SIZE_BIG
+    const freeFiles = free / INODE_OVERHEAD_BYTES_BIG
+    return Promise.resolve({
+      type: FsMagic.TMPFS,
+      blockSize: BLOCK_SIZE,
+      blocks: BigInt(this.budget.maxBytes) / BLOCK_SIZE_BIG,
+      freeBlocks,
+      availableBlocks: freeBlocks,
+      files: BigInt(this.inodes.size) + freeFiles,
+      freeFiles,
+      nameMax: NAME_MAX,
+    })
   }
 
   inspectSharedMapping(inode: InodeId) {

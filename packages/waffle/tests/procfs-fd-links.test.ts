@@ -2,11 +2,10 @@ import { expect, test } from "bun:test"
 import { ENOTCAPABLE } from "../core/control/errno.js"
 import { RIGHT_FD_FILESTAT_GET, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK } from "../core/wasi/preview1-flags.js"
-import { createRuntime } from "../runtime.js"
-import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import {
-  buildFdLinksProbe,
-  decodeProbe,
+  probeErrno,
+  probeOk,
+  runFdLinksProbe,
   probeStat,
   type ProbeRecord,
   type ProbeStep,
@@ -20,7 +19,6 @@ const R_OK = 4
 const W_OK = 2
 const F_OK = 0
 const FILE_RIGHTS = RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET
-const PROGRAM = "/usr/bin/fd-links-probe"
 /** `path_open_cooperative`'s result tag for a confirmed alias. */
 const COOP_ALIAS = 1
 
@@ -50,49 +48,12 @@ const R = {
   hosts: 21,
 } as const satisfies Record<string, Reg>
 
-/** Runs `steps` in a fresh runtime and returns each step's record by its label. */
-async function runProbe(
-  steps: readonly (readonly [string, ProbeStep])[],
-): Promise<Map<string, ProbeRecord>> {
-  const runtime = createRuntime()
-  try {
-    const wasm = await buildFdLinksProbe(steps.map(([, step]) => step))
-    await installPrograms(runtime, [
-      defineProgramPackage({
-        name: "fd-links-probe",
-        programs: [{ path: PROGRAM, source: async () => wasm }],
-      }),
-    ])
-    const result = await runtime.run(PROGRAM, [], {
-      deadlineMs: 30_000,
-      stdout: { limitBytes: 1024 * 1024 },
-    })
-    expect(result.exit).toEqual({ kind: "exited", code: 0, status: 0 })
-    const records = decodeProbe(result.stdout.bytes)
-    expect(records).toHaveLength(steps.length)
-    return new Map(steps.map(([label], index) => [label, records[index]!]))
-  } finally {
-    await runtime.dispose()
-  }
-}
-
-function ok(records: Map<string, ProbeRecord>, label: string): Uint8Array {
-  const record = records.get(label)
-  if (!record) throw new Error(`no record ${label}`)
-  if (record.errno !== 0) throw new Error(`${label} failed with errno ${record.errno}`)
-  return record.payload
-}
-
-function errnoOf(records: Map<string, ProbeRecord>, label: string): number {
-  return records.get(label)!.errno
-}
-
 function text(records: Map<string, ProbeRecord>, label: string): string {
-  return decoder.decode(ok(records, label))
+  return decoder.decode(probeOk(records, label))
 }
 
 function stat(records: Map<string, ProbeRecord>, label: string) {
-  return probeStat(ok(records, label))
+  return probeStat(probeOk(records, label))
 }
 
 function identity(records: Map<string, ProbeRecord>, label: string) {
@@ -193,7 +154,7 @@ function descriptorSteps(): (readonly [string, ProbeStep])[] {
 }
 
 test("/proc/<pid>/fd link text names every descriptor kind as Linux does", async () => {
-  const records = await runProbe(descriptorSteps())
+  const records = await runFdLinksProbe(descriptorSteps())
 
   // A pipe's two ends share one non-zero inode, which `fstat` and the link text agree on.
   const pipeIno = stat(records, "pipeRead.fstat").ino
@@ -331,50 +292,51 @@ function descriptorNameSteps(): (readonly [string, ProbeStep])[] {
 }
 
 test("/dev/fd, /dev/std* and /proc/self/fd/N resolve as descriptor names", async () => {
-  const records = await runProbe(descriptorNameSteps())
+  const records = await runFdLinksProbe(descriptorNameSteps())
   const file = identity(records, "fstat.file")
   const stdout = identity(records, "fstat.stdout")
 
   expect(stat(records, "stat.devFd").filetype).toBe(FT_DIR)
   expect(stat(records, "lstat.devFd").filetype).toBe(FT_SYMLINK)
   expect(text(records, "readlink.devFd")).toBe("/proc/self/fd")
-  expect(errnoOf(records, "access.devFd")).toBe(0)
-  expect(errnoOf(records, "open.devFd")).toBe(0)
+  expect(probeErrno(records, "access.devFd")).toBe(0)
+  expect(probeErrno(records, "open.devFd")).toBe(0)
 
   expect(identity(records, "stat.devFdN")).toEqual(file)
   expect(stat(records, "lstat.devFdN").filetype).toBe(FT_SYMLINK)
   expect(text(records, "readlink.devFdN")).toBe("/tmp/names/file.txt")
-  expect(errnoOf(records, "access.devFdN")).toBe(0)
+  expect(probeErrno(records, "access.devFdN")).toBe(0)
   expect(identity(records, "fstat.devFdN")).toEqual(file)
 
   expect(identity(records, "stat.procFdN")).toEqual(file)
   expect(stat(records, "lstat.procFdN").filetype).toBe(FT_SYMLINK)
   expect(text(records, "readlink.procFdN")).toBe("/tmp/names/file.txt")
-  expect(errnoOf(records, "access.procFdN")).toBe(0)
+  expect(probeErrno(records, "access.procFdN")).toBe(0)
 
   expect(identity(records, "stat.stdout")).toEqual(stdout)
-  for (const name of ["stdin", "stdout", "stderr"]) expect(errnoOf(records, `stat.${name}`)).toBe(0)
+  for (const name of ["stdin", "stdout", "stderr"])
+    expect(probeErrno(records, `stat.${name}`)).toBe(0)
   expect(stat(records, "lstat.stdout").filetype).toBe(FT_SYMLINK)
   expect(text(records, "readlink.stdin")).toBe("/proc/self/fd/0")
   expect(text(records, "readlink.stdout")).toBe("/proc/self/fd/1")
   expect(text(records, "readlink.stderr")).toBe("/proc/self/fd/2")
-  expect(errnoOf(records, "access.stdout")).toBe(0)
-  expect(errnoOf(records, "access.null")).toBe(0)
+  expect(probeErrno(records, "access.stdout")).toBe(0)
+  expect(probeErrno(records, "access.null")).toBe(0)
 
   expect(identity(records, "stat.linkStdout")).toEqual(stdout)
-  expect(errnoOf(records, "access.linkStdout")).toBe(0)
+  expect(probeErrno(records, "access.linkStdout")).toBe(0)
   expect(identity(records, "stat.linkFd")).toEqual(file)
-  expect(errnoOf(records, "access.linkFd")).toBe(0)
+  expect(probeErrno(records, "access.linkFd")).toBe(0)
   expect(identity(records, "fstat.linkFd")).toEqual(file)
 
   // `path_open_cooperative` confirms a direct spelling and refuses a symlink to the name.
   const words = (label: string) => {
-    const view = new DataView(ok(records, label).buffer)
+    const view = new DataView(probeOk(records, label).buffer)
     return [view.getUint32(0, true), view.getUint32(4, true)]
   }
-  const fileFd = new DataView(ok(records, "openFile").buffer).getUint32(0, true)
+  const fileFd = new DataView(probeOk(records, "openFile").buffer).getUint32(0, true)
   expect(words("coop.devFdN")).toEqual([COOP_ALIAS, fileFd])
   expect(words("coop.devDotFdN")).toEqual([COOP_ALIAS, fileFd])
   expect(words("coop.stdin")).toEqual([COOP_ALIAS, 0])
-  expect(errnoOf(records, "coop.linkFd")).toBe(ENOTCAPABLE)
+  expect(probeErrno(records, "coop.linkFd")).toBe(ENOTCAPABLE)
 }, 60_000)

@@ -2,7 +2,9 @@ import type { BootClock } from "../../core/control/boot-clock.js"
 
 /** Linux samples every five seconds, with eleven fractional bits in each average. */
 const PERIOD_MS = 5000
-const SCALE = 1 << 11
+/** Linux's `FSHIFT`: the fraction bits of an average. */
+export const LOAD_FRACTION_BITS = 11
+const SCALE = 1 << LOAD_FRACTION_BITS
 const WINDOWS_SECONDS = [60, 300, 900]
 const WEIGHTS = WINDOWS_SECONDS.map((seconds) => Math.round(SCALE * Math.exp(-5 / seconds)))
 
@@ -35,8 +37,15 @@ export class ProcLoad {
   }
 
   read(): string {
+    return this.fixed()
+      .map((value) => (value / SCALE).toFixed(2))
+      .join(" ")
+  }
+
+  /** The 1, 5 and 15 minute averages as Linux's `avenrun` keeps them: fixed point. */
+  fixed(): readonly number[] {
     this.advance()
-    return this.averages.map((value) => (value / SCALE).toFixed(2)).join(" ")
+    return this.averages.slice()
   }
 
   private advance(): void {

@@ -27,9 +27,11 @@ import {
   NarrowGrantFlag,
   OpenFlagBit,
   ReplyFlagBit,
+  SystemInfoQuery,
   VfsOpcode,
   type LaneView,
 } from "./lane-layout.js"
+import { encodeSysinfo } from "../kernel/sysinfo.js"
 import { endpointStat, statedFile } from "../kernel/ofd-metadata.js"
 import { encodePathStat, POLL_EVENTS_OFFSET, POLL_RECORD_BYTES } from "./codec.js"
 import { decodeCellId, decodePipeRings, type InstallRing } from "./pipe-ring-wire.js"
@@ -136,11 +138,9 @@ export async function dispatchPhase2Op(
     case VfsOpcode.GETCWD:
       await handleGetcwd(host, contextKey)
       return true
-    case VfsOpcode.SYSTEM_INFO: {
-      const { cpus, release } = host.processTable.systemInfo
-      host.finishOk(BigInt(cpus), writePathBytes(release, host.getPayloadView()))
+    case VfsOpcode.SYSTEM_INFO:
+      handleSystemInfo(host, req)
       return true
-    }
     case VfsOpcode.UMASK:
       host.finishOk(
         BigInt(host.processTable.exchangeUmask(contextKey, Number(req.arg0 & 0o777n))),
@@ -153,6 +153,19 @@ export async function dispatchPhase2Op(
     default:
       return false
   }
+}
+
+function handleSystemInfo(host: Phase2DispatchHost, req: Phase2OpRequest): void {
+  const query = Number(req.arg0)
+  if (query === SystemInfoQuery.IDENTITY) {
+    const { cpus, release } = host.processTable.systemInfo
+    host.finishOk(BigInt(cpus), writePathBytes(release, host.getPayloadView()))
+    return
+  }
+  if (query !== SystemInfoQuery.LOAD) throw new VfsErrnoError(Errno.EINVAL, "Unknown system query")
+  const systemLoad = host.processTable.systemLoad
+  if (!systemLoad) throw new VfsErrnoError(Errno.ENOSYS, "This kernel reports no system load")
+  host.finishOk(0n, encodeSysinfo(systemLoad(), host.getPayloadView()))
 }
 
 function handleDup2(host: Phase2DispatchHost, contextKey: ContextKey, req: Phase2OpRequest): void {

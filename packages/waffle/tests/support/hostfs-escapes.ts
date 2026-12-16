@@ -14,7 +14,7 @@ import {
 import { join } from "node:path"
 import { Errno, ROOT_CALLER, VfsErrnoError } from "../../vfs/index.js"
 import { HostDirectoryDriver } from "../../vfs/hostfs/driver.js"
-import { FsMagic } from "../../vfs/hostfs/fs-types.js"
+import { FsMagic } from "../../vfs/kernel/statfs.js"
 import type { PathHandle } from "../../vfs/hostfs/host-calls.js"
 import {
   HOST_MOUNT,
