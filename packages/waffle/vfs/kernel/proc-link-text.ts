@@ -40,7 +40,10 @@ export async function descriptorLinkText(
   resource: CanonicalOfdResource,
   sources: LinkTextSources,
 ): Promise<Uint8Array> {
-  if (resource.kind === OfdResourceKind.VFS) return fileLinkText(resource.file, sources)
+  // A path-only description is named by the inode it names, as Linux's `O_PATH` link is.
+  if (resource.kind === OfdResourceKind.VFS || resource.kind === OfdResourceKind.PATH) {
+    return fileLinkText(resource.file, sources)
+  }
   // A named FIFO's end is named by the FIFO, which its node retains.
   const fifo = resource.kind === OfdResourceKind.PIPE_END ? resource.fifo?.node.inode : undefined
   if (fifo) return fileLinkText(fifo, sources)
@@ -65,7 +68,10 @@ async function fileLinkText(file: VfsOpenFile, sources: LinkTextSources): Promis
 }
 
 function endpointLinkText(
-  resource: Exclude<CanonicalOfdResource, { readonly kind: typeof OfdResourceKind.VFS }>,
+  resource: Exclude<
+    CanonicalOfdResource,
+    { readonly kind: typeof OfdResourceKind.VFS | typeof OfdResourceKind.PATH }
+  >,
   ttyTable: TtyTableView | undefined,
 ): string {
   switch (resource.kind) {

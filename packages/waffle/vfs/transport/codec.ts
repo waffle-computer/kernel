@@ -45,12 +45,14 @@ const NODE_KINDS: readonly NodeKind[] = [
   NodeKinds.SOCKET,
 ]
 
-function encodeKind(kind: NodeKind): number {
+/** The transport code of an inode kind. */
+export function encodeNodeKind(kind: NodeKind): number {
   const idx = NODE_KINDS.indexOf(kind)
   return idx >= 0 ? idx : 0
 }
 
-function decodeKind(code: number): NodeKind {
+/** The inode kind a transport code names. */
+export function decodeNodeKind(code: number): NodeKind {
   return NODE_KINDS[code] ?? NodeKinds.FILE
 }
 
@@ -83,7 +85,7 @@ export function encodePathStat(stat: PathStat, dst: Uint8Array): number {
   off += 8
   view.setBigUint64(off, stat.dev, true)
   off += 8
-  dst[off++] = encodeKind(stat.kind)
+  dst[off++] = encodeNodeKind(stat.kind)
   view.setUint32(off, stat.mode, true)
   off += 4
   view.setUint32(off, stat.uid, true)
@@ -119,7 +121,7 @@ export function decodePathStat(src: Uint8Array): PathStat {
   off += 8
   const dev = view.getBigUint64(off, true)
   off += 8
-  const kind = decodeKind(src[off++]!)
+  const kind = decodeNodeKind(src[off++]!)
   const mode = view.getUint32(off, true)
   off += 4
   const uid = view.getUint32(off, true)
@@ -212,7 +214,7 @@ export function encodeDirectoryEntries(
     if (off + needed > dst.byteLength) break
     view.setBigUint64(off, item.ino, true)
     off += 8
-    dst[off++] = encodeKind(item.kind)
+    dst[off++] = encodeNodeKind(item.kind)
     view.setUint16(off, item.name.byteLength, true)
     off += 2
     dst.set(item.name, off)
@@ -231,7 +233,7 @@ export function decodeDirectoryEntries(src: Uint8Array): DirectoryEntry[] {
   for (let i = 0; i < count; i++) {
     const ino = view.getBigUint64(off, true)
     off += 8
-    const kind = decodeKind(src[off++]!)
+    const kind = decodeNodeKind(src[off++]!)
     const nameLen = view.getUint16(off, true)
     off += 2
     const name = src.slice(off, off + nameLen)

@@ -23,6 +23,9 @@ const SLOT_ACCESS_ALL =
   SlotAccess.SHUTDOWN |
   SlotAccess.SET_FLAGS
 
+/** A path-only slot is only stated and duplicated; every other access goes to the kernel. */
+const SLOT_ACCESS_PATH_ONLY = SlotAccess.STAT | SlotAccess.DUP
+
 function accessMaskForDirection(direction: PipeDirection): number {
   if (direction === PipeDirection.READ) return SLOT_ACCESS_ALL & ~SlotAccess.WRITE
   return SLOT_ACCESS_ALL & ~SlotAccess.READ
@@ -58,6 +61,15 @@ export function slotMetaForResource(
         append: resource.file.append,
         datagram: false,
         accessMask: accessMaskForVfs(resource.file.access),
+        relay: false,
+      }
+    case OfdResourceKind.PATH:
+      return {
+        kind: SlotKind.PATH,
+        endpointId: 0,
+        append: false,
+        datagram: false,
+        accessMask: SLOT_ACCESS_PATH_ONLY,
         relay: false,
       }
     case OfdResourceKind.PIPE_END:

@@ -12,6 +12,8 @@ export const OfdResourceKind = objectFreeze({
   TIMERFD: "timerfd",
   SIGNALFD: "signalfd",
   EPOLL: "epoll",
+  /** A path-only description (`O_PATH`): a retained inode that serves no data. */
+  PATH: "path",
 } as const)
 
 export type KernelEventResourceKind =

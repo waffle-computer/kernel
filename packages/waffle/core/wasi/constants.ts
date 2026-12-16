@@ -18,12 +18,12 @@ import {
   type FileTime,
   type ProbeKind,
   type TtyDeviceIdentity,
+  type TtyDeviceKind,
 } from "../filesystem.js"
 import { type GuestWatchTable } from "../guest-watch.js"
 import { type MemoryViews } from "../memory-views.js"
 import type { SignalDispatcherHandle } from "../control/signal-restart.js"
 import { decodePathBytes, snapshotPathBytes } from "../path-bytes.js"
-import { RIGHT_FD_SEEK, RIGHT_FD_TELL, RIGHTS_ALL } from "../rights.js"
 
 import { EFAULT, EINVAL, EPERM, SUCCESS } from "../control/errno.js"
 import { NodeKinds } from "../node-kinds.js"
@@ -71,6 +71,7 @@ export {
   FT_FILE,
   FT_SOCKET,
   FT_SOCKET_DGRAM,
+  FT_SYMLINK,
   LOOKUP_SYMLINK_FOLLOW,
   O_CREAT,
   O_DIRECTORY,
@@ -88,13 +89,30 @@ export const O_NOCTTY = 16
 export const O_WRITE = 32
 /** Private path_open_mode flag: install the binding with FD_CLOEXEC. */
 export const O_CLOEXEC = 64
+/**
+ * Private path_open_mode flag: open a path-only description (Linux `O_PATH`). It names the inode
+ * without opening it, so every other bit but `O_DIRECTORY` and close-on-exec, and a lookup flag's
+ * `O_NOFOLLOW`, is dropped. See docs/host-abi.md#path-only-descriptors.
+ */
+export const O_PATH = 128
 
-/** Callback opening a checked devfs TTY device identity (`ptmx`, `tty`, or `pts`), returning a
- * `Stream` on success or a positive WASI errno on failure. */
-export type TtyDeviceOpener = (device: TtyDeviceIdentity, flags: number) => Stream | number
+/** A pseudoterminal slave, named by `/dev/pts/N` or, for the boot console, `/dev/console`. */
+export type TtySlaveDeviceIdentity = Extract<
+  TtyDeviceIdentity,
+  { kind: typeof TtyDeviceKind.PTS | typeof TtyDeviceKind.CONSOLE }
+>
 
-// wasi-libc's isatty(): character device without seek/tell rights.
-export const RIGHTS_TTY = RIGHTS_ALL & ~(RIGHT_FD_SEEK | RIGHT_FD_TELL)
+/** The process's terminal devices, which the terminal owner serves. */
+export interface TtyDevices {
+  /** Open a checked devfs identity (`ptmx`, `tty`, `console` or `pts`): a `Stream`, or a positive
+   * WASI errno. */
+  open(device: TtyDeviceIdentity, flags: number): Stream | number
+  /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N` or `/dev/console`): `SUCCESS` or a
+   * positive WASI errno. */
+  setMode(device: TtySlaveDeviceIdentity, mode: number): number
+}
+
+export { RIGHTS_TTY } from "../rights.js"
 
 export const CLOCK_REALTIME = 0
 export const CLOCK_MONOTONIC = 1
@@ -188,8 +206,8 @@ export interface WasiOptions {
   signalDispatcher?: SignalDispatcherHandle
   /** Canonical `SIGPIPE` publisher for a socket write, or a non-empty pipe write, returning `EPIPE`. */
   raiseSigpipe?(): void
-  /** Optional devfs TTY device opener backing `/dev/ptmx`, `/dev/tty`, and `/dev/pts/N`. */
-  openTtyDevice?: TtyDeviceOpener
+  /** The terminal devices backing `/dev/ptmx`, `/dev/tty`, `/dev/console` and `/dev/pts/N`. */
+  ttyDevices?: TtyDevices
   trace?: (line: string) => void
 }
 
@@ -302,7 +320,7 @@ export interface WasiState {
   rootedSnapshot?: boolean
   profiledRoot?: boolean
   literalRoot?: number
-  openTtyDevice?: TtyDeviceOpener
+  ttyDevices?: TtyDevices
   readonly explicitMachineId?: string
 }
 

@@ -503,7 +503,7 @@ terminal subsystem (`proc/tty/`):
   `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all 64 PTY slots are live.
 - `runtime_proc.tty_open_peer(master_fd: i32, flags: i32, out_fd: i32) -> i32`:
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
-  and returning `0` or `-errno`. Fails with `-EACCES` while the pair is locked (`TIOCSPTLCK`),
+  and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
   `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
   for unknown `flags`. Unless `O_NOCTTY` (bit `4`) is set, a session leader without a controlling
   terminal acquires the pair as its controlling terminal.
@@ -511,7 +511,9 @@ terminal subsystem (`proc/tty/`):
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),
   `TIOCGWINSZ`, `TIOCSWINSZ` (8-byte `struct winsize`),
-  `TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID`, `TIOCGPTN`, `TIOCSPTLCK`, `FIONREAD` (4-byte integer pointer),
+  `TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID`, `TIOCGPTN`, `TIOCSPTLCK`, `TIOCGPTLCK` (`0x80045439`,
+  writes `1` while the pair is locked and `0` after unlocking; master only), `FIONREAD` (4-byte
+  integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
   Returns `0` (or the new fd for `TIOCGPTPEER`) on success, or `-errno`.
@@ -520,6 +522,26 @@ Both master and slave endpoints report `fd_kind === 2` (`terminal`), WASI `fd_fd
 filetype `FT_CHAR` (`2`), share open-description `FDFLAG_NONBLOCK` across `dup`/`spawn`/`exec`
 aliases, support blocking and nonblocking WASI `fd_read`/`fd_write` and `runtime_proc.read`/`write`,
 and publish readiness and wake notifications in the root's shared `TtyTable`.
+
+The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5,mode=620`):
+
+- Opening `/dev/pts/N` checks the slave's mode first (`-EACCES`), then fails with `EIO` (29)
+  while the pair is locked, as `TIOCGPTPEER` does.
+- `/dev/pts` lists `ptmx` and the index of every pair from allocation until its master's last
+  close, locked pairs included. Entries come in name byte order (`0`, `1`, `10`, `2`, …, `ptmx`).
+- `/dev/pts/ptmx` is a clone node of `/dev/ptmx` (`5:2`) owned by root, group root, mode `0000`.
+  Only root may open it, and an open allocates a new pair.
+- Every slave, `/dev/ptmx` and `/dev/tty` belong to the tty group (gid `5`), by path and by
+  descriptor. A slave belongs to the user that opened its master and starts at mode `0620`; group
+  access to it goes by the tty group, never by the opener's group.
+- `runtime_fs.path_filestat_set_mode` on `/dev/pts/N` and `runtime_fs.fd_filestat_set_mode` on a
+  slave descriptor (`chmod`, `fchmod`) ask the process owner to change the slave's mode, keeping
+  the low 12 bits of the unsigned mode. `/dev/console` reports its backing slave's owner and mode,
+  so changing it by path or by descriptor changes that slave. Only the slave's owner or root may
+  (`EPERM`, 63, otherwise); a caller outside the tty group cannot set `S_ISGID`. Terminal
+  descriptors carry the mode-setting right for this. Changing the mode of
+  `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
+  `chown` of any terminal stays unimplemented (`ENOSYS`).
 
 ### Software output flow control
 
@@ -2647,8 +2669,9 @@ runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_
 runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
 ```
 
-`nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports one to four
-processors, capped at the per-process pthread limit regardless of current occupancy. Both
+`nprocessors` writes the kernel's CPU count as a little-endian u32. The kernel reports the host's
+`navigator.hardwareConcurrency`, from one to sixteen processors: half the per-process limit of 32
+secondary pthreads, regardless of current occupancy. Both
 `sysconf(_SC_NPROCESSORS_ONLN)` and `sysconf(_SC_NPROCESSORS_CONF)` use this count.
 The [memory group's](#memory-group-imports) `runtime_shm.parallelism` is a separate
 scheduling hint. Changing it leaves the kernel's CPU count alone.
@@ -2675,13 +2698,14 @@ operation, so no observer sees another mode and no second call needs the set-mod
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
-`path_open_mode` accepts three private oflags bits above Preview 1's.
+`path_open_mode` accepts four private oflags bits above Preview 1's.
 
 - `O_NOCTTY` (16) prevents acquisition of a controlling terminal.
 - Write intent (32) identifies `O_WRONLY` or `O_RDWR` because Preview 1 rights carry no access mode.
   An existing directory opened with write intent fails `EISDIR` in the same lookup.
 - Close-on-exec (64) installs the new descriptor with `FD_CLOEXEC`, including on read-only opens.
   Reopening a descriptor alias sets the flag on the new binding independently of the source.
+- `O_PATH` (128) opens a [path-only descriptor](#path-only-descriptors).
 
 Plain `path_open` and `path_open_cooperative` refuse the write-intent and close-on-exec bits with
 `EINVAL`. On every open call, `O_CREAT` together with `O_DIRECTORY` fails
@@ -2755,6 +2779,53 @@ profile's `fstat` of a pipe reports `S_IFIFO`, as Linux's does. A directory entr
 reports filetype 0 (unknown) too, so wasi-libc's `readdir` stats the entry and reports `DT_FIFO` from
 the extended filestat. A Unix socket's entry reports filetype 6 (`SOCKET_STREAM`), which `readdir`
 reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
+
+### Path-only descriptors
+
+A `path_open_mode` open with `O_PATH` (128) names an inode without opening it, as Linux's
+`O_PATH` does. Only `O_DIRECTORY`, the lookup's `SYMLINK_FOLLOW` flag and close-on-exec keep
+their meaning; `O_CREAT`, `O_EXCL`, `O_TRUNC`, write intent, `O_NOCTTY`, `fdflags` and `mode`
+are ignored before any other flag check, so `O_PATH | O_CREAT | O_DIRECTORY` is valid. The kernel
+resolves the name in one walk with the ordinary [descriptor path rules](#descriptor-path-behaviour)
+for directories (search permission on each ancestor, `..` at a rooted root stays there) and
+checks no permission on the inode itself, so a mode-`0000` file opens. It opens no driver: a FIFO
+does not wait for a partner, `/dev/ptmx` allocates no terminal, a device, terminal or socket is
+not opened, and nothing is truncated. The guest's virtual names (`/dev/null`, terminal devices,
+the synthetic `/etc` files and descriptor names such as `/dev/fd/N`) are not consulted. Without
+`SYMLINK_FOLLOW`, a final symbolic link gives a descriptor for the link itself. `O_DIRECTORY` on
+anything but a directory fails `ENOTDIR` (54).
+
+The descriptor holds the path rights and `FD_FILESTAT_GET` that fit the directory's inheriting
+rights, and no read, write or readdir right. A path-only directory keeps the requested inheriting
+rights, so an open through it can still grant read or write access to a file beneath it.
+`fd_fdstat_get` reports the named inode's filetype, no flags and those rights, which libc reports
+as `O_PATH` from `F_GETFL`. The filetype is the one the kernel reported when the descriptor was
+bound, so `fd_fdstat_get` needs no right and still answers after `fd_fdstat_set_rights` drops
+them all. `runtime_proc.fd_kind` reports `0`.
+
+A path-only descriptor answers:
+
+- `fd_close`, `fd_dup`, `fd_renumber`, `fd_cloexec`, `fd_fdstat_get` and
+  `fd_fdstat_set_rights`, which only narrows;
+- `fd_filestat_get` and `fd_filestat_ext`, which describe the named inode;
+- use as the directory of every `*at` call when it names a directory, descriptor names such as
+  `dev/fd/N` and the synthetic `/etc` files beneath it included;
+- `fchdir`, which checks search permission when it runs;
+- `path_readlink` with an empty path, which reads the link a descriptor opened without
+  `SYMLINK_FOLLOW` names; any other descriptor answers `ENOENT` (44), as on Linux.
+
+Every other descriptor call returns `EBADF` (8) before its rights are checked, so `ENOTCAPABLE`
+never appears: reads, writes, seeks, `fd_fdstat_set_flags`, truncation, mode and time changes,
+seals, `mmap`, locks, `runtime_net` socket calls (not `ENOTSOCK`), `runtime_proc.tty_ioctl` (not
+`ENOTTY`), the event descriptors and `epoll_ctl`. `poll_oneoff` reports the descriptor's
+subscription with `EBADF`, which libc's `poll` reports as `POLLNVAL`. Opening a path-only
+descriptor's name, such as `/dev/fd/N`, fails `ENXIO` (60): Linux opens the inode again there,
+which needs the kernel to reopen by descriptor.
+
+The descriptor survives `dup`, `fork`, exec (subject to close-on-exec), sibling threads and spawn
+bindings like every other kind, and the receiver learns from the kernel which kind of inode it
+names. A spawn file action opens path-only when its `oflags` carry libc's `O_PATH`, which shares
+`O_SEARCH`'s bit, or `O_EXEC`, and keeps only `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`.
 
 ### File identity
 

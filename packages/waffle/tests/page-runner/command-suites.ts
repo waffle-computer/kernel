@@ -1,4 +1,5 @@
 import { checkNotificationResult, notificationSources } from "../notification-command.js"
+import { checkThreadLimitsResult, threadLimitsSources } from "../thread-limits-command.js"
 import { resolve } from "node:path"
 import { browserBundle } from "../../testing/browser-runner-lifecycle.js"
 import { record, strings } from "../../testing/page-runner/protocol.js"
@@ -8,7 +9,7 @@ import type { SuiteAdapter } from "../../testing/page-runner/suite-host.js"
 export type CommandRequest = { entry: string; exportName: string; args: readonly string[] }
 export type CommandDescriptor = CommandRequest & { id: string }
 type Command = CommandRequest & {
-  suite: "guest-watch" | "notification"
+  suite: "guest-watch" | "notification" | "thread-limits"
   sources: Readonly<Record<string, string>>
   caseMs: number
   check(result: unknown): void
@@ -47,6 +48,15 @@ export const commands = [
       if (!record(result.relay) || result.relay.iterations !== 200_000)
         throw new Error("notification relay proof did not finish")
     },
+  },
+  {
+    suite: "thread-limits",
+    entry: "/thread-limits.js",
+    exportName: "threadLimitsCommand",
+    args: [],
+    sources: threadLimitsSources,
+    caseMs: 300_000,
+    check: checkThreadLimitsResult,
   },
 ] satisfies Command[]
 function counter(value: unknown): value is number {

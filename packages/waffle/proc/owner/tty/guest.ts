@@ -32,6 +32,7 @@ export type DecodedTtyOwnerRequest = Extract<
       | typeof OwnerRequestKind.TTY_IOCTL
       | typeof OwnerRequestKind.TTY_CLOSE
       | typeof OwnerRequestKind.TTY_DESCRIBE
+      | typeof OwnerRequestKind.TTY_SET_MODE
   }
 >
 
@@ -198,6 +199,14 @@ export function serveGuestTtyRequest(
       )
       return { parked: false, result: 0, replyPayload: encodeTtyDescriptorReply(desc) }
     }
+    case OwnerRequestKind.TTY_SET_MODE:
+      image.root.ttys.setSlaveMode(
+        buildOwnerTtyCaller(image, isCurrent),
+        frame.slot,
+        frame.generation,
+        frame.mode,
+      )
+      return { parked: false, result: 0 }
     case OwnerRequestKind.TTY_CLOSE:
       buildOwnerTtyCaller(image, isCurrent)
       image.root.ttys.closeHold(image.holder, frame.endpointId)

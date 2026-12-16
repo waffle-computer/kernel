@@ -1,4 +1,4 @@
-import { EINTR, ELOOP, ENXIO } from "../control/errno.js"
+import { EINTR, ELOOP, ENXIO, EROFS } from "../control/errno.js"
 import {
   finalLinkErrno,
   type OpenIntent,
@@ -6,7 +6,8 @@ import {
   slashedCreateErrno,
   unfollowedLinkErrno,
 } from "../control/open-rules.js"
-import { type Descriptor } from "../descriptors.js"
+import { type Descriptor, type Stream } from "../descriptors.js"
+import { directoryHandle } from "../descriptor-binding.js"
 import { createNullDevice, createSyntheticFile } from "../devices.js"
 import { descriptorFlagError, FDFLAG_NONBLOCK } from "../fd-flags.js"
 import {
@@ -24,6 +25,7 @@ import {
   type CooperativePath,
   type FileHandle,
   type FileStat,
+  type PathOnlyOpen,
   type ResolvedPath,
   type TtyDeviceIdentity,
   type WasiOpenRequest,
@@ -40,6 +42,7 @@ import {
   RIGHT_PATH_FILESTAT_SET_MODE,
   RIGHT_PATH_FILESTAT_SET_SIZE,
   RIGHT_PATH_OPEN,
+  RIGHTS_PATH_ONLY,
 } from "../rights.js"
 import {
   EACCES,
@@ -63,6 +66,7 @@ import {
   O_DIRECTORY,
   O_EXCL,
   O_NOCTTY,
+  O_PATH,
   O_WRITE,
   O_TRUNC,
   PREVIEW1_OFLAGS,
@@ -78,6 +82,7 @@ import {
   resolveRootAuthority,
   reopenRoot,
   wasiWriteResult,
+  type TtySlaveDeviceIdentity,
   type WasiState,
 } from "./constants.js"
 import { NodeKinds } from "../node-kinds.js"
@@ -107,8 +112,9 @@ export function resolvePathDir(
   }
   const entry = state.descriptors.get(ufd)
   if (!entry) return EBADF
-  if (entry.resource.kind !== NodeKinds.DIRECTORY) return ENOTDIR
-  return { entry, handle: entry.resource.handle, allowAbsolute: false }
+  const handle = directoryHandle(entry.resource)
+  if (handle === undefined) return ENOTDIR
+  return { entry, handle, allowAbsolute: false }
 }
 
 const TRAILING_SLASHES = /\/+$/
@@ -256,8 +262,8 @@ function openTtyDevice(
   if (trailingSlash || (oflags & O_DIRECTORY) !== 0) return ENOTDIR
   if ((oflags & O_CREAT) !== 0 && (oflags & O_EXCL) !== 0) return EEXIST
   if ((oflags & ~PREVIEW1_OFLAGS) !== 0) return EINVAL
-  const opener = state.openTtyDevice
-  if (!opener) return ENOSYS
+  const devices = state.ttyDevices
+  if (!devices) return ENOSYS
   const { amode, accessFlags } = ttyOpenAccessMode(grant.base)
   const access = state.opts.fs.access
   if (access) {
@@ -275,7 +281,7 @@ function openTtyDevice(
   // Defer controlling-terminal acquisition until descriptor install and guest fdOut write succeed.
   const openFlags =
     ((fdflags & FDFLAG_NONBLOCK) !== 0 ? TTY_OPEN_NONBLOCK : 0) | TTY_OPEN_NOCTTY | accessFlags
-  const opened = opener(device, openFlags)
+  const opened = devices.open(device, openFlags)
   if (typeof opened === "number") return opened
   let fd: number | undefined
   try {
@@ -595,9 +601,27 @@ function setModeIn(
   if (typeof resolved === "number") return resolved
   const handle = resolved.node
   if (handle === undefined) return ENOENT
+  const stat = fs.stat(handle)
   // As on Linux, only a symlink, reached with AT_SYMLINK_NOFOLLOW, keeps its mode.
-  if (fs.stat(handle).kind === NodeKinds.SYMLINK) return ENOTSUP
+  if (stat.kind === NodeKinds.SYMLINK) return ENOTSUP
+  const device = stat.ttyDevice
+  if (isSlaveDevice(device)) return state.ttyDevices?.setMode(device, mode >>> 0) ?? ENOSYS
   return fs.setMode?.(handle, mode >>> 0) ?? ENOTSUP
+}
+
+/** A slave's mode belongs to the terminal owner, whether `/dev/pts/N` or `/dev/console` names it. */
+function isSlaveDevice(device: TtyDeviceIdentity | undefined): device is TtySlaveDeviceIdentity {
+  return device?.kind === TtyDeviceKind.PTS || device?.kind === TtyDeviceKind.CONSOLE
+}
+
+/**
+ * `fchmod` of a terminal descriptor. A pseudoterminal slave's mode belongs to the terminal owner;
+ * any other terminal is a node of the read-only devfs, as its path is.
+ */
+export function setTerminalMode(state: WasiState, terminal: Stream, mode: number): number {
+  const device = terminal.stat?.().ttyDevice
+  if (!isSlaveDevice(device)) return EROFS
+  return state.ttyDevices?.setMode(device, mode >>> 0) ?? ENOSYS
 }
 
 export function pathOpenCooperative(
@@ -654,6 +678,10 @@ export function pathOpen(
   profileOflags = 0,
 ): number {
   if (oflags & ~(PREVIEW1_OFLAGS | profileOflags)) return EINVAL
+  if (oflags & O_PATH) {
+    const request = { dirflags, oflags, rightsBase, rightsInheriting, fdOut }
+    return pathOnlyOpen(state, fd, ptr, len, request)
+  }
   // As Linux's build_open_flags, O_CREAT with O_DIRECTORY is EINVAL before any lookup.
   if (oflags & O_CREAT && oflags & O_DIRECTORY) return EINVAL
   const noctty = (oflags & O_NOCTTY) !== 0
@@ -707,7 +735,7 @@ export function pathOpen(
   let finalLink: "exclusive-create" | "follow" | "nofollow" = "nofollow"
   if (exclusive) finalLink = "exclusive-create"
   else if (follow) finalLink = "follow"
-  const authority = dir.resource.kind === NodeKinds.DIRECTORY ? dir.resource.handle : undefined
+  const authority = directoryHandle(dir.resource)
   const named = () => {
     if (slashedCreate(baseOflags, name)) return slashedCreateOpen(state, target, name, baseOflags)
     const alias = resolveDescriptorPath(
@@ -736,6 +764,62 @@ export function pathOpen(
     )
   }
   return restartableOpen(state, () => authorize(named))
+}
+
+/** The open arguments a path-only open keeps. */
+interface PathOnlyRequest {
+  readonly dirflags: number
+  readonly oflags: number
+  readonly rightsBase: bigint
+  readonly rightsInheriting: bigint
+  readonly fdOut: number
+}
+
+/**
+ * An `O_PATH` open. As Linux's `build_open_how` keeps only `O_PATH_FLAGS` before any other check,
+ * just `O_DIRECTORY`, the final-link lookup flag and close-on-exec survive, and `O_CREAT`,
+ * `O_EXCL`, `O_TRUNC`, the access mode and the descriptor flags are dropped. One kernel walk
+ * names the inode without opening it: no FIFO rendezvous, device, terminal, synthetic-file or
+ * descriptor-alias open, and no truncation. The descriptor holds only the path rights.
+ */
+function pathOnlyOpen(
+  state: WasiState,
+  fd: number,
+  ptr: number,
+  len: number,
+  request: PathOnlyRequest,
+): number {
+  const name = readPathOperand(state, fd, ptr, len)
+  const target = resolvePathDir(state, fd)
+  if (typeof target === "number") return target
+  const { entry: dir, handle } = target
+  if (!(dir.rightsBase & RIGHT_PATH_OPEN)) return ENOTCAPABLE
+  const base = BigInt.asUintN(64, request.rightsBase) & RIGHTS_PATH_ONLY
+  const inheriting = BigInt.asUintN(64, request.rightsInheriting)
+  if ((base & dir.rightsInheriting) !== base) return ENOTCAPABLE
+  if ((inheriting & dir.rightsInheriting) !== inheriting) return ENOTCAPABLE
+  const fdOut = request.fdOut >>> 0
+  if (fdOut + 4 > state.memory.bytes().length) return EFAULT
+  const fs = state.opts.fs
+  const authority = directoryHandle(dir.resource)
+  const options: PathOnlyOpen = {
+    follow: followsFinal(lookupFlags(request.dirflags), name),
+    directory: (request.oflags & O_DIRECTORY) !== 0,
+    rooted: wasiRooted(state),
+    allowAbsolute: authority === ROOT_HANDLE,
+    grant: { base, inheriting, authority, cloexec: (request.oflags & O_CLOEXEC) !== 0 },
+  }
+  const open = () => {
+    const opened = fs.openPathOnly?.(handle, name, options)
+    if (opened === undefined) return -ENOTSUP
+    if (state.descriptors.get(opened) !== undefined) return opened
+    state.descriptors.close(opened)
+    return -EBADF
+  }
+  // A handled signal restarts the walk under `SA_RESTART`, as for every other open.
+  return restartableOpen(state, () =>
+    wasiWriteResult(state, withOpenRights(state, dir, 0, base | inheriting, open), fdOut),
+  )
 }
 
 /**

@@ -175,7 +175,7 @@ export interface VfsConnection extends VfsIdentity {
   readonly port: MessagePort
   /** Monotonic attachment generation this connection waits for before publishing on the lane. */
   readonly attachGeneration?: number
-  /** Bounded slot (`0..31`) in `eventNotify` assigned on attach, if known ahead of launch. */
+  /** Bounded slot (`0..MAX_ADMITTED_LANES - 1`) in `eventNotify` assigned on attach, if known ahead of launch. */
   readonly eventNotifySlot?: number | undefined
 }
 

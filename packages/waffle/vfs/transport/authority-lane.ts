@@ -64,6 +64,8 @@ const StageReplyResourceTag = {
   REOPEN_NON_VFS: 5,
   /** A pipe end whose ring the child holds a reference of its own to. */
   ENDPOINT: 6,
+  /** A path-only description (`O_PATH`). */
+  PATH: 7,
 } as const
 
 const StageForkResourceTag = {
@@ -76,6 +78,7 @@ const StageForkResourceTag = {
   NULL_DEVICE: 6,
   SYNTHETIC_FILE: 7,
   HOST_STREAM: 8,
+  PATH: 9,
 } as const
 
 const ForkSlotFlag = {
@@ -710,6 +713,11 @@ function writeStageVfsEntry(cursor: BinaryCursor, entry: StageVfsEntry): void {
       cursor.writeU64(entry.rights)
       writeOptionalWasiRights(cursor, entry.wasiRightsBase, entry.wasiRightsInheriting)
       return
+    case NodeKinds.PATH:
+      cursor.writeU8(StageReplyResourceTag.PATH)
+      cursor.writeU64(entry.rights)
+      writeOptionalWasiRights(cursor, entry.wasiRightsBase, entry.wasiRightsInheriting)
+      return
     case NodeKinds.SOCKET:
       cursor.writeU8(StageReplyResourceTag.SOCKET)
       cursor.writeU64(entry.rights)
@@ -754,6 +762,8 @@ function readStageVfsEntry(cursor: BinaryCursor): StageVfsEntry {
       return { fd, resource: NodeKinds.FILE, rights, ...readOptionalWasiRights(cursor) }
     case StageReplyResourceTag.DIRECTORY:
       return { fd, resource: NodeKinds.DIRECTORY, rights, ...readOptionalWasiRights(cursor) }
+    case StageReplyResourceTag.PATH:
+      return { fd, resource: NodeKinds.PATH, rights, ...readOptionalWasiRights(cursor) }
     case StageReplyResourceTag.SOCKET:
       return { fd, resource: NodeKinds.SOCKET, rights, ...readOptionalWasiRights(cursor) }
     case StageReplyResourceTag.ENDPOINT:
@@ -854,6 +864,9 @@ function writeStageForkResource(cursor: BinaryCursor, resource: StageForkResourc
     case StageForkResourceKind.DIRECTORY:
       cursor.writeU8(StageForkResourceTag.DIRECTORY)
       return
+    case StageForkResourceKind.PATH:
+      cursor.writeU8(StageForkResourceTag.PATH)
+      return
     case StageForkResourceKind.SOCKET:
       cursor.writeU8(StageForkResourceTag.SOCKET)
       return
@@ -897,6 +910,8 @@ function readStageForkResource(cursor: BinaryCursor, flags: number): StageForkRe
       return { kind: StageForkResourceKind.FILE }
     case StageForkResourceTag.DIRECTORY:
       return { kind: StageForkResourceKind.DIRECTORY }
+    case StageForkResourceTag.PATH:
+      return { kind: StageForkResourceKind.PATH }
     case StageForkResourceTag.SOCKET:
       return { kind: StageForkResourceKind.SOCKET }
     case StageForkResourceTag.ENDPOINT:

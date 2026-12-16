@@ -81,7 +81,7 @@ export interface AttachedLaneState {
   readonly sentPipeMaps: Map<number, number>
   /** Active event-FD wait registrations owned by this lane; auto-drained on detach/exit. */
   readonly eventWaitTokens: Map<number, RegisteredEventWait>
-  /** Bounded slot index (`0..EVENT_NOTIFY_SLOTS - 1`) in `SharedFilesystem.eventNotify`, or `-1`. */
+  /** Bounded slot index (`0..MAX_ADMITTED_LANES - 1`) in `SharedFilesystem.eventNotify`, or `-1`. */
   eventNotifySlot: number
   readonly descriptors: LaneDescriptors
   readonly view: LaneView
@@ -196,6 +196,14 @@ function decodeOpenAccess(flags: number): OpenOptions["access"] {
 }
 
 export function decodeOpenOptions(flags: number, mode: number): OpenOptions {
+  // As Linux keeps only `O_PATH_FLAGS` of an `O_PATH` open, before any other flag is checked.
+  if ((flags & OpenFlagBit.PATH) !== 0) {
+    return {
+      access: OpenAccess.PATH,
+      noFollow: (flags & OpenFlagBit.NOFOLLOW) !== 0,
+      directory: (flags & OpenFlagBit.DIRECTORY) !== 0,
+    }
+  }
   return {
     access: decodeOpenAccess(flags),
     create: (flags & OpenFlagBit.CREATE) !== 0,

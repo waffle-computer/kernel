@@ -28,6 +28,7 @@ import {
   type WorkspaceRemovalOps,
 } from "../vfs/ownership/index.js"
 import { beginLaneAttach } from "../vfs/runtime-bridge.js"
+import { MAX_RUNTIME_THREADS } from "../core/control/thread-limits.js"
 import {
   DoorbellState,
   LANE_PAYLOAD_BYTES,
@@ -500,7 +501,8 @@ describe("VFS Phase 1 Transport & Ownership", () => {
     const lane1 = supervisor.admitLane()
     expect(lane1.view.sab.byteLength).toBe(LANE_TOTAL_BYTES)
     expect(LANE_TOTAL_BYTES).toBe(68 * 1024)
-    expect(MAX_ADMITTED_LANES).toBe(30)
+    // Thread images at the page cap each hold a lane beside the process images' lanes.
+    expect(MAX_ADMITTED_LANES).toBeGreaterThan(MAX_RUNTIME_THREADS)
 
     const lane2 = supervisor.admitLane()
     expect(() => supervisor.admitLane()).toThrow(VfsErrnoError) // maxLanes enforced!

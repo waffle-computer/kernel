@@ -10,7 +10,7 @@ import {
 import { descriptorEndpointInode, isCharacterDevice } from "./descriptor-binding.js"
 import { VirtualWhence } from "./virtual-cursor.js"
 import { SeekWhence } from "./seek-whence.js"
-import { withDescriptor } from "./wasi/descriptor-call.js"
+import { openedDescriptor, withDescriptor, type OpenedResource } from "./wasi/descriptor-call.js"
 import { FIRST_PREOPEN_FD } from "./fd-numbering.js"
 import {
   RIGHTS_ALL,
@@ -137,7 +137,7 @@ import {
   wasiRooted,
   wasiWriteResult,
   FinalLookup,
-  type TtyDeviceOpener,
+  type TtyDevices,
   type WasiOptions,
   type WasiState,
 } from "./wasi/constants.js"
@@ -160,13 +160,14 @@ import {
   pathProbe,
   pathRealpath,
   pathSetMode,
+  setTerminalMode,
   reopenAlias,
   reopenFd,
   resolvePathDir,
   withPathDir,
   type PathDir,
 } from "./wasi/paths.js"
-import { NodeKinds } from "./node-kinds.js"
+import { NodeKinds, PathTarget } from "./node-kinds.js"
 
 export type { WasiOptions } from "./wasi/constants.js"
 
@@ -301,7 +302,7 @@ export class Wasi {
       opts,
       descriptors: this.descriptors,
       memory: undefined!,
-      openTtyDevice: opts.openTtyDevice,
+      ttyDevices: opts.ttyDevices,
       explicitMachineId,
       posixLockedHandles: new Set(),
     }
@@ -360,6 +361,7 @@ export class Wasi {
       fd_filestat_set_mode: this.descriptorCall(
         RIGHT_FD_FILESTAT_SET_MODE,
         (resource, mode: number) => {
+          if (resource.kind === NodeKinds.TERMINAL) return setTerminalMode(state, resource, mode)
           if (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY)
             return ENOTSUP
           return this.opts.fs.setMode?.(resource.handle, mode >>> 0) ?? ENOTSUP
@@ -385,7 +387,7 @@ export class Wasi {
 
   private openFileAt(
     fd: number,
-    resource: Extract<Resource, { handle: number }>,
+    resource: Extract<Resource, { kind: "file" | "directory" }>,
     base: bigint,
     inheriting: bigint,
     preopen?: string,
@@ -508,9 +510,9 @@ export class Wasi {
     this.extension = entries
   }
 
-  /** Attach or replace the checked devfs TTY device opener (backing `/dev/{ptmx,tty,pts/N}`). */
-  setTtyDeviceOpener(opener: TtyDeviceOpener | undefined): void {
-    this.state.openTtyDevice = opener
+  /** Attach or replace the terminal devices (backing `/dev/{ptmx,tty,console,pts/N}`). */
+  setTtyDevices(devices: TtyDevices | undefined): void {
+    this.state.ttyDevices = devices
   }
 
   /** Whether `module` imports a `runtime_fs` name that neither core nor an extension serves. */
@@ -681,7 +683,7 @@ export class Wasi {
     right: bigint,
     run: (socket: Stream, rights: bigint) => number,
   ): number {
-    const entry = this.descriptors.get(fd >>> 0)
+    const entry = openedDescriptor(this.descriptors, fd >>> 0)
     if (!entry) return EBADF
     if (entry.resource.kind !== NodeKinds.SOCKET) return ENOTSOCK
     if ((entry.rightsBase & right) !== right) return ENOTCAPABLE
@@ -875,7 +877,11 @@ export class Wasi {
     // A stream with no inode still has a device number when it is a character device, and a
     // kernel pipe or socket end the inode number its link text names.
     let stream: StreamIdentity | undefined
-    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
+    if (
+      resource.kind === NodeKinds.FILE ||
+      resource.kind === NodeKinds.DIRECTORY ||
+      resource.kind === NodeKinds.PATH
+    ) {
       node = this.opts.fs.stat(resource.handle)
     } else if (resource.kind === NodeKinds.TERMINAL) {
       node = resource.stat?.() ?? null
@@ -961,6 +967,21 @@ export class Wasi {
   }
 
   /** Write the target of symlink `node` to guest `buf` (at most `capacity` bytes), its length to `used`. */
+  /**
+   * As Linux's `readlinkat(fd, "")`: the link a path-only descriptor opened with `O_NOFOLLOW` names.
+   * Any other descriptor names no symbolic link, which is ENOENT.
+   */
+  private readlinkDescriptor(fd: number, buf: number, capacity: number, used: number): number {
+    const entry = this.descriptors.get(fd >>> 0)
+    if (!entry) return fd >>> 0 === WASI_AT_FDCWD ? ENOENT : EBADF
+    const { resource } = entry
+    if (resource.kind !== NodeKinds.PATH || resource.target !== PathTarget.SYMLINK) return ENOENT
+    if ((entry.rightsBase & RIGHT_PATH_READLINK) === 0n) return ENOTCAPABLE
+    return this.descriptors.withGrantRight(entry, RIGHT_PATH_READLINK, () =>
+      this.readlinkInto(resource.handle, buf, capacity, used),
+    )
+  }
+
   private readlinkInto(node: FileHandle, buf: number, capacity: number, used: number): number {
     let target: string
     try {
@@ -1027,12 +1048,15 @@ export class Wasi {
     return this.opts.fs.read(file.handle, chunks)
   }
 
+  /** An operation on an opened descriptor; a path-only one is `EBADF` (`withDescriptor`). */
   descriptorCall<Args extends unknown[]>(
     right: bigint,
-    operation: (resource: Resource, ...args: Args) => number,
+    operation: (resource: OpenedResource, ...args: Args) => number,
   ): (fd: number, ...args: Args) => number {
     return (fd, ...args) =>
-      withDescriptor(this.descriptors, fd, right, (entry) => operation(entry.resource, ...args))
+      withDescriptor(this.descriptors, fd, right, (entry) =>
+        entry.resource.kind === NodeKinds.PATH ? EBADF : operation(entry.resource, ...args),
+      )
   }
 
   private functions() {
@@ -1126,6 +1150,7 @@ export class Wasi {
         ),
       fd_fdstat_set_rights: (fd: number, base: bigint, inheriting: bigint) =>
         this.descriptors.setRights(fd, BigInt.asUintN(64, base), BigInt.asUintN(64, inheriting)),
+      // `fstat` serves a path-only descriptor too.
       fd_filestat_get: (fd: number, ptr: number) =>
         withDescriptor(this.descriptors, fd, RIGHT_FD_FILESTAT_GET, (entry) =>
           this.fdFilestat(entry, ptr, PREVIEW1_FILESTAT),
@@ -1429,6 +1454,7 @@ export class Wasi {
         used >>>= 0
         const size = this.bytes().length
         if (ptr + len > size || buf + capacity > size || used + 4 > size) return 21
+        if (len === 0) return this.readlinkDescriptor(fd, buf, capacity, used)
         // `link/` names what the link points to, so readlink of it fails EINVAL, as on Linux.
         return this.pathCall(fd, ptr, len, RIGHT_PATH_READLINK, FinalLookup.NOFOLLOW, ({ node }) =>
           node === undefined ? ENOENT : this.readlinkInto(node, buf, capacity, used),

@@ -8,12 +8,9 @@ import {
   setAdd,
   setHas,
 } from "../intrinsics.ts"
-import {
-  type Descriptor,
-  type DescriptorTable,
-  type Readiness,
-  type Stream,
-} from "../../core/descriptors.js"
+import { type DescriptorTable, type Readiness, type Stream } from "../../core/descriptors.js"
+import { isStream } from "../../core/descriptor-binding.js"
+import type { OpenedDescriptor } from "../../core/wasi/descriptor-call.js"
 import { objectFreeze } from "../intrinsics/core.js"
 import type { ControlCells } from "../../core/control/cells.js"
 import { EFAULT, ENOSYS } from "../../core/control/errno.js"
@@ -258,7 +255,7 @@ export interface PollWakeContext {
   readonly wake?: Int32Array
   readonly park?: Int32Array
   readonly pollRight: bigint
-  descriptor(fd: number, rights: bigint): Descriptor
+  descriptor(fd: number, rights: bigint): OpenedDescriptor
 }
 
 function selectProcessPollWord(
@@ -277,12 +274,7 @@ function selectProcessPollWord(
       if (isDirectoryPollKind(sub.kind)) return { kind: WaitWordKind.DIRECTORY, word: dirWake }
       if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
       const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
-      if (
-        resource &&
-        resource.kind !== NodeKinds.FILE &&
-        resource.kind !== NodeKinds.DIRECTORY &&
-        sameWord(resource.notification, dirWake)
-      ) {
+      if (resource && isStream(resource) && sameWord(resource.notification, dirWake)) {
         return { kind: WaitWordKind.DIRECTORY, word: dirWake }
       }
     }
@@ -299,12 +291,7 @@ function findProcessPollNetNotify(
     const sub = subscriptions[i]!
     if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
     const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
-    if (
-      resource &&
-      resource.kind !== NodeKinds.FILE &&
-      resource.kind !== NodeKinds.DIRECTORY &&
-      resource.pollNotify
-    ) {
+    if (resource && isStream(resource) && resource.pollNotify) {
       return resource.pollNotify
     }
   }
@@ -320,8 +307,7 @@ function hasProcessPollParkLocalPending(
     const sub = subscriptions[i]!
     if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
     const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
-    if (!resource || resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY)
-      continue
+    if (!resource || !isStream(resource)) continue
     if (
       streamReportsLocalPending(
         resource,
@@ -354,7 +340,7 @@ function collectProcessPollStreams(
     if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
     const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
     if (!resource) continue
-    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
+    if (!isStream(resource)) {
       hasNonStreamFd = true
       continue
     }

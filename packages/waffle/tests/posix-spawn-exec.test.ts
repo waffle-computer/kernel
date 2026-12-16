@@ -4224,6 +4224,7 @@ describe("S1c Round 4 & Round 5 review coverage (ordered alias export, deferred 
           kernelStatus: false,
           characterDevice: false,
           directory: true,
+          pathTarget: undefined,
           append: false,
         },
         payload,
