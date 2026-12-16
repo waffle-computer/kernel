@@ -1,6 +1,7 @@
 // POSIX TTY, PTY, termios, ioctl and devfs path conformance through Waffle's patched wasi-libc.
 // Built by tooling/test-wasi-libc.ts with -D_GNU_SOURCE, waffle-process.o,
 // and run by tests/tty-libc.test.ts through the real runtime, broker and Workers.
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pty.h>
@@ -33,6 +34,36 @@ _Static_assert(offsetof(struct winsize, ws_ypixel) == 6, "ws_ypixel offset");
 
 #define IMPORT(name) __attribute__((import_module("runtime_proc"), import_name(name)))
 IMPORT("spawn") extern int32_t process_spawn(const char *request, uint32_t length);
+IMPORT("tty_ioctl") extern int32_t runtime_tty_ioctl(int32_t fd, uint32_t request, uint32_t arg);
+
+// Linux's _IOR('T', 0x39, int). The pinned libc's ioctl() does not route it yet, so the fixture
+// calls the runtime import directly; it returns 0 or a negative errno.
+#define LINUX_TIOCGPTLCK 0x80045439u
+// The group Linux distributions give devpts slaves, /dev/ptmx and /dev/tty.
+#define TTY_GROUP_ID 5
+
+static int pty_lock_state(int master) {
+  int locked = -1;
+  int32_t result = runtime_tty_ioctl(master, LINUX_TIOCGPTLCK, (uint32_t)(uintptr_t)&locked);
+  return result < 0 ? result : locked;
+}
+
+// The names readdir("/dev/pts") returns, space-separated, without "." and "..".
+static void list_pts(char *out, size_t cap) {
+  out[0] = '\0';
+  DIR *dir = opendir("/dev/pts");
+  if (!dir)
+    return;
+  struct dirent *entry;
+  while ((entry = readdir(dir)) != NULL) {
+    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+      continue;
+    if (out[0] != '\0')
+      strncat(out, " ", cap - strlen(out) - 1);
+    strncat(out, entry->d_name, cap - strlen(out) - 1);
+  }
+  closedir(dir);
+}
 
 static int failures;
 static volatile sig_atomic_t hup_count;
@@ -206,15 +237,44 @@ int main(int argc, char **argv) {
   char p3[32] = {0};
   CHECK(ptsname_r(m3, p3, sizeof p3) == 0 && strcmp(p3, "/dev/pts/2") == 0);
 
-  // Locked peer fails EACCES through both devfs open and TIOCGPTPEER.
-  CHECK(open(p3, O_RDWR | O_NOCTTY) == -1 && errno == EACCES);
-  CHECK(ioctl(m3, TIOCGPTPEER, O_RDWR | O_NOCTTY) == -1 && errno == EACCES);
+  // A locked slave fails EIO through both devfs open and TIOCGPTPEER, as Linux's pty_open does,
+  // and is already listed in /dev/pts beside the ptmx clone node.
+  CHECK(open(p3, O_RDWR | O_NOCTTY) == -1 && errno == EIO);
+  CHECK(ioctl(m3, TIOCGPTPEER, O_RDWR | O_NOCTTY) == -1 && errno == EIO);
+  CHECK(pty_lock_state(m3) == 1);
+  CHECK(pty_lock_state(s1) == -ENOTTY);
+  char listing[128];
+  list_pts(listing, sizeof listing);
+  CHECK(strcmp(listing, "0 1 2 ptmx") == 0);
+
+  // /dev/pts/ptmx is devpts's root-owned mode-0000 clone node of /dev/ptmx.
+  struct stat clone_st, ptmx_st;
+  CHECK(stat("/dev/pts/ptmx", &clone_st) == 0 && stat("/dev/ptmx", &ptmx_st) == 0);
+  CHECK(S_ISCHR(clone_st.st_mode) && (clone_st.st_mode & 07777) == 0);
+  CHECK(clone_st.st_uid == 0 && clone_st.st_gid == 0 && clone_st.st_rdev == ptmx_st.st_rdev);
+  CHECK(getuid() != 0 && open("/dev/pts/ptmx", O_RDWR | O_NOCTTY) == -1 && errno == EACCES);
 
   CHECK(grantpt(m3) == 0);
   CHECK(unlockpt(m3) == 0);
+  CHECK(pty_lock_state(m3) == 0);
 
   int s3_peer = ioctl(m3, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
   CHECK(s3_peer >= 0);
+
+  // The slave, /dev/ptmx and /dev/tty belong to the tty group; the slave's owner changes its mode
+  // by path and by descriptor, and ownership changes stay unimplemented.
+  struct stat mode_st;
+  CHECK(stat(p3, &mode_st) == 0 && mode_st.st_uid == getuid() && mode_st.st_gid == TTY_GROUP_ID);
+  CHECK((mode_st.st_mode & 07777) == 0620);
+  CHECK(ptmx_st.st_gid == TTY_GROUP_ID && (ptmx_st.st_mode & 07777) == 0666);
+  CHECK(fstat(m3, &mode_st) == 0 && mode_st.st_gid == TTY_GROUP_ID);
+  CHECK(stat("/dev/tty", &mode_st) == 0 && mode_st.st_gid == TTY_GROUP_ID);
+  CHECK(chmod(p3, 0600) == 0);
+  CHECK(fstat(s3_peer, &mode_st) == 0 && (mode_st.st_mode & 07777) == 0600);
+  CHECK(mode_st.st_gid == TTY_GROUP_ID);
+  CHECK(fchmod(s3_peer, 0620) == 0);
+  CHECK(stat(p3, &mode_st) == 0 && (mode_st.st_mode & 07777) == 0620);
+  CHECK(chown(p3, getuid(), TTY_GROUP_ID) == -1 && errno == ENOSYS);
   CHECK(grantpt(s3_peer) == -1 && errno == EINVAL);
   CHECK(unlockpt(s3_peer) == -1 && errno == EINVAL);
   CHECK((fcntl(s3_peer, F_GETFD) & FD_CLOEXEC) != 0);
@@ -280,6 +340,7 @@ int main(int argc, char **argv) {
   CHECK(pts_path_st.st_ino == pts_fd_st.st_ino &&
         pts_path_st.st_mtim.tv_sec == pts_fd_st.st_mtim.tv_sec &&
         pts_path_st.st_mtim.tv_nsec == pts_fd_st.st_mtim.tv_nsec);
+  CHECK(tty_fd_st.st_gid == TTY_GROUP_ID);
   CHECK(ttyname_r(tty_fd, ok_buf, sizeof ok_buf) == 0 && strcmp(ok_buf, "/dev/tty") == 0);
   CHECK(tcgetsid(tty_fd) == sid);
   CHECK(tcgetpgrp(tty_fd) == sid);

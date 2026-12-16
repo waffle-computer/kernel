@@ -37,6 +37,8 @@ type WorkerMsg =
       readonly readOnlyBindAt?: string
       /** The lane caller's uid and gid; the test default when absent. */
       readonly uid?: number
+      /** The lane caller's supplementary groups. */
+      readonly groups?: readonly number[]
       readonly cwd?: string
       readonly park?: SharedArrayBuffer
       readonly port: MessagePort
@@ -145,7 +147,7 @@ function startInstance(msg: Extract<WorkerMsg, { type: "create-instance" }>): vo
     }
     const admitted = supervisor.registerExternalLane(msg.laneId, msg.sab)
     dispatcher.attachLane(admitted.view, msg.port, {
-      caller: testCaller(msg.contextKey, msg.uid),
+      caller: testCaller(msg.contextKey, msg.uid, msg.groups),
       ...(msg.slotTable ? { slotTable: msg.slotTable } : {}),
       ...(msg.park ? { park: msg.park } : {}),
     })
@@ -185,8 +187,8 @@ function failLaneUnlessReady(
   )
 }
 
-function testCaller(contextKey: number, uid = 1000) {
-  return { uid, gid: uid, groups: [], contextKey, umask: 0 }
+function testCaller(contextKey: number, uid = 1000, groups: readonly number[] = []) {
+  return { uid, gid: uid, groups, contextKey, umask: 0 }
 }
 
 /**

@@ -143,6 +143,8 @@ export class TestVfs extends VfsWasiFileSystem {
       readonly readOnlyBindAt?: string
       /** The caller's uid and gid; 1000, the root directory's owner, by default. */
       readonly uid?: number
+      /** The caller's supplementary groups; none by default. */
+      readonly groups?: readonly number[]
       /** The lane's client class; `VfsGuestClient` by default. */
       readonly guestClient?: new (options: GuestClientOptions) => VfsGuestClient
     } = {},
@@ -168,6 +170,7 @@ export class TestVfs extends VfsWasiFileSystem {
         ...(options.ttyTable ? { ttyTable: options.ttyTable } : {}),
         ...(options.readOnlyBindAt ? { readOnlyBindAt: options.readOnlyBindAt } : {}),
         ...(options.uid === undefined ? {} : { uid: options.uid }),
+        ...(options.groups === undefined ? {} : { groups: options.groups }),
         port: channel.port1,
       },
       [channel.port1],
@@ -178,7 +181,7 @@ export class TestVfs extends VfsWasiFileSystem {
       slotTable,
       doorbellPort: channel.port2,
       ownerEpoch: 1,
-      caller: { uid, gid: uid, groups: [], contextKey, umask: 0 },
+      caller: { uid, gid: uid, groups: options.groups ?? [], contextKey, umask: 0 },
     })
     super(client, options)
     this.instanceId = instanceId

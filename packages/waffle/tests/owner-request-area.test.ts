@@ -317,6 +317,7 @@ describe("owner request codec", () => {
       "REBOOT",
       "CLAIM_SIGNALFD",
       "SIGQUEUE",
+      "TTY_SET_MODE",
     ])
 
     const spawnBytes = encodeOwnerRequest(body())

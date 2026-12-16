@@ -34,7 +34,7 @@ import {
   captureNetworkPort,
   captureOperations,
   createRaiseSigpipe,
-  createWorkerTtyDeviceOpener,
+  createWorkerTtyDevices,
   createWorkerWasi,
   detachTerminalListeners,
   disposeKernelSockets,
@@ -1418,7 +1418,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         })
         standaloneProc.attachSignalBackend(process.signalBackend)
         installProcessImports(processImports, process.imports, checkActive, observedPoll)
-        wasi.setTtyDeviceOpener(createWorkerTtyDeviceOpener(runtimeProcess, checkActive))
+        wasi.setTtyDevices(createWorkerTtyDevices(runtimeProcess, checkActive))
       } else {
         executor.beforeBindings?.(bindingsContext)
         if (done) return

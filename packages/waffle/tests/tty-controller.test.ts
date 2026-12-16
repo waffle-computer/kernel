@@ -29,6 +29,7 @@ import {
   encodeOwnerTtyOpenSlave,
   encodeOwnerTtyOpenpt,
   encodeOwnerTtyRead,
+  encodeOwnerTtySetMode,
   encodeOwnerTtyWrite,
 } from "../proc/owner/request-codec.js"
 import { readOutcome } from "../proc/outcome.js"
@@ -76,6 +77,7 @@ import {
   TtyIoctl,
   TtyOpenFlag,
   TtyTableView,
+  TTY_GROUP_ID,
 } from "../proc/tty/table.js"
 import { DevfsDriver } from "../vfs/devfs.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
@@ -531,15 +533,15 @@ describe("TtyController — table publication, slots, locks, and lifecycle", () 
       locked: true,
       generation: 1,
       uid: 1000,
-      gid: 1000,
+      mode: 0o620,
     })
 
-    // Slave open refused with EACCES while locked
+    // A locked slave refuses its open with EIO, as Linux's pty_open does
     expect(() => controller.openPeerByMaster(c, m1.endpointId, 0)).toThrow(ProcessError)
     try {
       controller.openPeerByMaster(c, m1.endpointId, 0)
     } catch (e) {
-      expect((e as ProcessError).errno).toBe(EACCES)
+      expect((e as ProcessError).errno).toBe(EIO)
     }
 
     // Unlock via TIOCSPTLCK(0) -> now openable!
@@ -578,6 +580,63 @@ describe("TtyController — table publication, slots, locks, and lifecycle", () 
       expect((e as ProcessError).errno).toBe(EBADF)
     }
 
+    controller.dispose()
+  })
+
+  test("devpts parity: lock state, EIO before the permission-checked open, tty group access, owner-only mode changes", () => {
+    const { table, controller } = makeController()
+    const owner = makeCaller()
+    const m = controller.openPtmx(owner, 0)
+    const lockState = () => {
+      const op = controller.ioctl(owner, m.endpointId, TtyIoctl.TIOCGPTLCK, 0, new Uint8Array(0))
+      if (op.kind !== "done" || !op.payload) throw new Error("TIOCGPTLCK parked")
+      return new DataView(op.payload.buffer, op.payload.byteOffset, 4).getInt32(0, true)
+    }
+    const errnoOf = (operation: () => unknown) => {
+      try {
+        operation()
+      } catch (error) {
+        return (error as ProcessError).errno
+      }
+      return 0
+    }
+    expect(lockState()).toBe(1)
+    expect(errnoOf(() => controller.openSlaveBySlot(owner, m.slot, m.generation, 0))).toBe(EIO)
+
+    // A stranger outside the tty group fails the mode check before the lock check, as on Linux.
+    const stranger = makeCaller({ imageKey: 2, uid: 3000, gid: 3000 })
+    expect(errnoOf(() => controller.openSlaveBySlot(stranger, m.slot, m.generation, 0))).toBe(
+      EACCES,
+    )
+
+    controller.ioctl(owner, m.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+    expect(lockState()).toBe(0)
+
+    // Mode 0620 lets the tty group (gid 5) write, whatever the opener's own group.
+    const ttyMember = makeCaller({ imageKey: 3, uid: 2000, gid: 2000, groups: [TTY_GROUP_ID] })
+    const writeOnly = TtyOpenFlag.WRONLY | TtyOpenFlag.NOCTTY
+    expect(controller.openSlaveBySlot(ttyMember, m.slot, m.generation, writeOnly).role).toBe(
+      "slave",
+    )
+    expect(
+      errnoOf(() => controller.openSlaveBySlot(stranger, m.slot, m.generation, writeOnly)),
+    ).toBe(EACCES)
+
+    expect(errnoOf(() => controller.setSlaveMode(stranger, m.slot, m.generation, 0o666))).toBe(
+      EPERM,
+    )
+    controller.setSlaveMode(owner, m.slot, m.generation, 0o2600)
+    // The owner is outside the tty group, so set-group-id drops as in Linux's setattr_prepare.
+    expect(table.readSlot(m.slot).mode).toBe(0o600)
+    expect(
+      errnoOf(() => controller.openSlaveBySlot(ttyMember, m.slot, m.generation, writeOnly)),
+    ).toBe(EACCES)
+    const root = makeCaller({ imageKey: 4, uid: 0, gid: 0 })
+    controller.setSlaveMode(root, m.slot, m.generation, 0o2620)
+    expect(table.readSlot(m.slot).mode).toBe(0o2620)
+    expect(errnoOf(() => controller.setSlaveMode(owner, m.slot, m.generation + 1, 0o600))).toBe(
+      ENOENT,
+    )
     controller.dispose()
   })
 
@@ -1032,8 +1091,11 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     expect(descriptors.closeOnExec(masterFd)).toBe(true)
     expect(abi.imports.fd_kind!(masterFd)).toBe(2) // terminal
 
-    // Locked peer fails EACCES
-    expect(abi.imports.tty_open_peer!(masterFd, 0, 1028)).toBe(-EACCES)
+    // Locked peer fails EIO
+    expect(abi.imports.tty_open_peer!(masterFd, 0, 1028)).toBe(-EIO)
+    view.setInt32(1032, -1, true)
+    expect(abi.imports.tty_ioctl!(masterFd, TtyIoctl.TIOCGPTLCK, 1032)).toBe(0)
+    expect(view.getInt32(1032, true)).toBe(1)
 
     // Unlock via TIOCSPTLCK(0)
     view.setInt32(1032, 0, true)
@@ -1054,6 +1116,11 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       xpixel: 1280,
       ypixel: 800,
     })
+
+    // TIOCGPTLCK reports the unlocked pair; a slave has no lock to report
+    expect(abi.imports.tty_ioctl!(masterFd, TtyIoctl.TIOCGPTLCK, 2032)).toBe(0)
+    expect(view.getUint32(2032, true)).toBe(0)
+    expect(abi.imports.tty_ioctl!(slaveFd, TtyIoctl.TIOCGPTLCK, 2032)).toBe(-ENOTTY)
 
     // TIOCGPTN returns slot 0
     expect(abi.imports.tty_ioctl!(masterFd, TtyIoctl.TIOCGPTN, 2032)).toBe(0)
@@ -1234,6 +1301,14 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       expect(slaveBySlot.role).toBe("slave")
       expect(slaveBySlot.slot).toBe(master.slot)
       expect(slaveBySlot.generation).toBe(master.generation)
+      // The owner serves chmod of the slave and publishes the mode devfs reads.
+      expect(
+        (await call(encodeOwnerTtySetMode(master.slot, master.generation, 0o600))).result,
+      ).toBe(0)
+      expect(new TtyTableView(ttyTable).readSlot(master.slot).mode).toBe(0o600)
+      expect(
+        (await call(encodeOwnerTtySetMode(master.slot, master.generation + 1, 0o600))).result,
+      ).toBe(-ENOENT)
       // O_NOCTTY kept the session without a controlling terminal
       expect((await call(encodeOwnerTtyOpenCtty(0))).result).toBe(-ENXIO)
 
@@ -1674,7 +1749,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     const st1 = await devfs.getattr(ctx, hit1!.inode.ino)
     expect(st1.kind).toBe("device")
     expect(st1.uid).toBe(1000)
-    expect(st1.gid).toBe(1000)
+    expect(st1.gid).toBe(TTY_GROUP_ID)
     expect(st1.mode).toBe(0o620)
     expect(st1.deviceId).toBe("pts:0:1")
     expect(st1.rdev).toBe(136n << 8n)
@@ -1695,6 +1770,59 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     await expect(devfs.getattr(ctx, hit1!.inode.ino)).rejects.toThrow(VfsErrnoError)
     const hit2 = await devfs.lookup(ctx, ptsDir!.inode.ino, enc.encode("0"))
     expect((await devfs.getattr(ctx, hit2!.inode.ino)).deviceId).toBe("pts:0:2")
+    controller.dispose()
+  })
+
+  test("DevfsDriver lists /dev/pts like devpts: ptmx clone node plus every named slave, locked ones included", async () => {
+    const { tableBuf, controller } = makeController()
+    const c = makeCaller()
+    const devfs = new DevfsDriver({ ttyTable: tableBuf })
+    const ctx = { contextKey: 1, uid: 1000, gid: 1000, umask: 0o022 }
+    const ptsDir = (await devfs.lookup(ctx, devfs.rootInode, enc.encode("pts")))!.inode.ino
+    const list = async (limit = 256) => {
+      const names: string[] = []
+      let cursor: { handleId?: number; afterName?: Uint8Array } = {}
+      for (;;) {
+        const page = await devfs.readDirectory(ctx, ptsDir, cursor, limit)
+        for (const entry of page.entries) names.push(dec.decode(entry.name))
+        if (page.done) return names
+        cursor = page.nextCursor!
+      }
+    }
+    expect(await list()).toEqual(["ptmx"])
+
+    const masters = Array.from({ length: 12 }, () => controller.openPtmx(c, 0))
+    controller.ioctl(c, masters[1]!.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+    controller.closeHold(c.imageKey, masters[3]!.endpointId)
+    const expected = ["0", "1", "10", "11", "2", "4", "5", "6", "7", "8", "9", "ptmx"]
+    expect(await list()).toEqual(expected)
+    // Small pages resume by name and see the same byte-ordered listing.
+    expect(await list(2)).toEqual(expected)
+
+    // Each listed slave's inode is the one its lookup returns.
+    const page = await devfs.readDirectory(ctx, ptsDir, {}, 256)
+    for (const entry of page.entries) {
+      const hit = await devfs.lookup(ctx, ptsDir, entry.name)
+      expect(hit!.inode.ino).toBe(entry.ino)
+      expect(hit!.inode.kind).toBe(entry.kind)
+    }
+
+    const clone = (await devfs.lookup(ctx, ptsDir, enc.encode("ptmx")))!.inode
+    expect(clone).toMatchObject({ kind: "device", mode: 0, uid: 0, gid: 0, deviceId: "ptmx" })
+    expect(clone.rdev).toBe(
+      (
+        await devfs.getattr(
+          ctx,
+          (await devfs.lookup(ctx, devfs.rootInode, enc.encode("ptmx")))!.inode.ino,
+        )
+      ).rdev,
+    )
+    expect(await devfs.getattr(ctx, clone.ino)).toMatchObject({ mode: 0, uid: 0, gid: 0 })
+    for (const name of ["ptmx", "tty"]) {
+      const node = (await devfs.lookup(ctx, devfs.rootInode, enc.encode(name)))!.inode
+      expect(node).toMatchObject({ mode: 0o666, uid: 0, gid: TTY_GROUP_ID })
+    }
+    expect((await devfs.lookup(ctx, devfs.rootInode, enc.encode("null")))!.inode.gid).toBe(0)
     controller.dispose()
   })
 
@@ -2206,7 +2334,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       })
       expect(stA.kind).toBe("device")
       expect(stA.uid).toBe(1111)
-      expect(stA.gid).toBe(1111)
+      expect(stA.gid).toBe(TTY_GROUP_ID)
 
       // Root B (pid 20) resolves Root B's /dev/pts/0 (uid 2222)!
       const stB = await engine.statPath(pts0, {
@@ -2214,7 +2342,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       })
       expect(stB.kind).toBe("device")
       expect(stB.uid).toBe(2222)
-      expect(stB.gid).toBe(2222)
+      expect(stB.gid).toBe(TTY_GROUP_ID)
 
       // Unbound foreign pid (99) NEVER sees Root A or Root B's /dev/pts/0 (even if only 1 table exists)!
       await host.handleRequest({ id: 9, type: "setTtyTable", contextKey: 20, buffer: null })
@@ -2548,6 +2676,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       uid: 1000,
       gid: 1000,
     })
+    // Group access goes by the tty group, which every slave belongs to, never the owner's group.
     const grp = makeCaller({
       imageKey: 2,
       pid: 101,
@@ -2555,7 +2684,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       pgid: 101,
       sid: 101,
       uid: 2000,
-      gid: 1000,
+      gid: TTY_GROUP_ID,
     })
     const suppGrp = makeCaller({
       imageKey: 3,
@@ -2565,7 +2694,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       sid: 102,
       uid: 2001,
       gid: 2001,
-      groups: [1000],
+      groups: [TTY_GROUP_ID],
     })
     const other = makeCaller({
       imageKey: 4,
@@ -2574,7 +2703,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
       pgid: 103,
       sid: 103,
       uid: 3000,
-      gid: 3000,
+      gid: 1000,
     })
     const root = makeCaller({
       imageKey: 5,
