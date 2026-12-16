@@ -33,8 +33,8 @@ import {
   deliverTtySessionLeaderSignal,
   hasLiveSessionGroup,
   reconcileOwnerGroupLifecycles,
-  serveGuestKillGroup,
   serveGuestSetpgid,
+  serveGuestSignalSend,
   serveGuestSetsid,
   type GroupChangeOutcome,
 } from "./groups.js"
@@ -72,8 +72,6 @@ import {
   clearImagePark,
   encodeSignalMaskReply,
   serveClaimSignalfd,
-  serveGuestKillJob,
-  serveGuestKillPid,
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
@@ -133,12 +131,10 @@ import {
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
 import {
   hasThreadSignals,
-  serveThreadKill,
-  serveThreadSignalClaim,
   serveThreadSignalMask,
   serveThreadSignalPending,
-} from "./thread-kill.ts"
-import { hasThreadSignal } from "./thread-signals.ts"
+} from "./thread-signals/requests.ts"
+import { hasThreadSignal } from "./thread-signals/pending.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
 import { OwnerThreads, refuseStartPermit } from "./threads.js"
 
@@ -1014,6 +1010,7 @@ export class ProcessOwnerService {
       image.retired = true
       image.spawnCancel?.abort()
       image.root.threads?.retire(key)
+      image.root.timers?.dropThreadSignals(key)
       this.threadSpawns?.retired(key)
       clearImagePark(image, true)
     }
@@ -1077,16 +1074,12 @@ export class ProcessOwnerService {
           result = await this.claimedSpawn(image, lane, id, frame.body)
           break
         case OwnerRequestKind.KILL_PID:
-          emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestKillPid(image, frame.pid, frame.signal),
-          )
-          break
+        case OwnerRequestKind.SIGQUEUE:
         case OwnerRequestKind.KILL_JOB:
+        case OwnerRequestKind.KILL_GROUP:
+        case OwnerRequestKind.THREAD_KILL:
           emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestKillJob(image, frame.job, frame.signal),
-          )
+          result = await this.claimedSignal(image, () => serveGuestSignalSend(image, frame))
           break
         case OwnerRequestKind.SETPGID:
           emitRefused = false
@@ -1097,12 +1090,6 @@ export class ProcessOwnerService {
         case OwnerRequestKind.SETSID:
           emitRefused = false
           result = await this.claimedGroupChange(image, () => serveGuestSetsid(image))
-          break
-        case OwnerRequestKind.KILL_GROUP:
-          emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestKillGroup(image, frame.pgid, frame.signal),
-          )
           break
         case OwnerRequestKind.SIGNAL_DISPOSITION:
           emitRefused = false
@@ -1141,7 +1128,7 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TIMER_GETTIME:
         case OwnerRequestKind.TIMER_GETOVERRUN:
         case OwnerRequestKind.TIMER_DELETE:
-        case OwnerRequestKind.CLAIM_TIMER_SIGNAL:
+        case OwnerRequestKind.CLAIM_QUEUED_SIGNAL:
           emitRefused = false
           checkSignalCaller(image)
           ;({ result, replyPayload } = serveTimerOwnerRequest(image, frame))
@@ -1172,14 +1159,6 @@ export class ProcessOwnerService {
         case OwnerRequestKind.THREAD_ID_OF:
           emitRefused = false
           result = this.threadIdOf(image, frame.selector)
-          break
-        case OwnerRequestKind.THREAD_KILL:
-          emitRefused = false
-          result = await this.claimedThreadKill(image, frame.selector, frame.signal)
-          break
-        case OwnerRequestKind.THREAD_SIGNAL_CLAIM:
-          emitRefused = false
-          result = hasThreadSignals(image) ? serveThreadSignalClaim(image) : -ProcessErrno.INVAL
           break
         case OwnerRequestKind.THREAD_SIGNAL_PENDING:
           emitRefused = false
@@ -1350,19 +1329,9 @@ export class ProcessOwnerService {
     set: bigint | undefined,
   ): Promise<{ readonly result: number; readonly replyPayload: Uint8Array }> {
     // A shared secondary's mask is its own: no closing job holds it up.
-    if (hasThreadSignals(image)) {
-      const outcome = serveThreadSignalMask(image, how, set)
-      if (outcome.fatalPids.length > 0) {
-        await this.claimedSignal(image, () => ({
-          pids: outcome.fatalPids,
-          fatalPids: outcome.fatalPids,
-          signal: outcome.fatalSignal,
-        }))
-      }
-      return { result: 0, replyPayload: encodeSignalMaskReply(outcome.previous) }
-    }
-    const preSwept = checkSignalCaller(image)
-    const outcome = serveGuestSignalMask(image, how, set, preSwept)
+    const outcome = hasThreadSignals(image)
+      ? serveThreadSignalMask(image, how, set)
+      : serveGuestSignalMask(image, how, set, checkSignalCaller(image))
     if (outcome.fatalPids.length > 0) {
       await this.claimedSignal(image, () => ({
         pids: outcome.fatalPids,
@@ -1549,18 +1518,6 @@ export class ProcessOwnerService {
     this.continuations?.dispose(image.root)
     this.publishBootTransition(image.root, result.transition)
     return 0
-  }
-
-  /** `thread_kill`: `tgkill` within the caller's process, reported like any other delivery. */
-  private async claimedThreadKill(
-    image: OwnerImage,
-    selector: number,
-    signal: number,
-  ): Promise<number> {
-    const threads = image.root.threads
-    if (!threads) return -ENOSYS
-    if (selector < MAIN_THREAD_ID || selector >= THREAD_ID_LIMIT) return -ProcessErrno.INVAL
-    return this.claimedSignal(image, () => serveThreadKill(image, threads, selector, signal))
   }
 
   private threadIdOf(image: OwnerImage, selector: number): number {

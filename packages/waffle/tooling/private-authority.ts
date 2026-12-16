@@ -110,7 +110,7 @@ const trustedModules: Readonly<Record<string, string>> = {
     "The process owner borrows private image controls while copying a threaded epoch.",
   "proc/owner/thread-spawns.ts":
     "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
-  "proc/owner/thread-kill.ts":
+  "proc/owner/thread-signals/requests.ts":
     "Process-owner Worker thread-directed signal turns; guests never import it.",
   "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",
   "proc/tty/discipline.ts": "Process-owner Worker TTY line discipline; guests never import it.",
@@ -282,7 +282,7 @@ export const enforcedModules = [
   "proc/owner/request-codec.ts",
   "proc/owner/timer-codec.ts",
   "proc/owner/thread-codec.ts",
-  "proc/owner/thread-signals.ts",
+  "proc/owner/thread-signals/pending.ts",
   "proc/owner/wire-io.ts",
   "proc/owner/worker-transport.ts",
   "proc/owner/attachment.ts",

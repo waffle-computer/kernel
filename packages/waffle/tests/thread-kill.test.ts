@@ -24,9 +24,13 @@ import {
 } from "../proc/owner/request-codec.js"
 import {
   encodeOwnerThreadKill,
-  encodeOwnerThreadSignalClaim,
   encodeOwnerThreadSignalPending,
 } from "../proc/owner/thread-codec.js"
+import {
+  decodeClaimQueuedSignalReply,
+  encodeOwnerClaimQueuedSignal,
+  SiCode,
+} from "../proc/owner/timer-codec.js"
 import { outcomeWord, readOutcome } from "../proc/outcome.js"
 import {
   createSignalState,
@@ -52,6 +56,20 @@ async function threadedProcess(threads = 1) {
   const f = await ownerWithThreads(cleanup, threads)
   const row = () => directoryState(f.child)
   const ask = (lane: OwnerRequestLane, body: Uint8Array) => laneResult(lane, lane.publish(body))
+  /** Claim the signal the hint names, as a secondary's `claim_signal` does. */
+  const claimHinted = async (lane: OwnerRequestLane, hint: Int32Array) => {
+    const signal = Atomics.load(hint, 0)
+    if (signal === NO_THREAD_SIGNAL) return 0
+    const id = lane.publish(encodeOwnerClaimQueuedSignal(signal))
+    if ((await laneResult(lane, id)) !== 1) return 0
+    expect(decodeClaimQueuedSignalReply(lane.reply(id))).toEqual({
+      code: SiCode.SI_TKILL,
+      pid: row().processIdentity.pid,
+      uid: expect.any(Number),
+      value: 0,
+    })
+    return signal
+  }
   const reply = async (lane: OwnerRequestLane, body: Uint8Array) => {
     const id = lane.publish(body)
     const result = await laneResult(lane, id)
@@ -71,7 +89,9 @@ async function threadedProcess(threads = 1) {
       ...secondary,
       hint: () => Atomics.load(hint, 0),
       park: () => Atomics.load(park, 0),
-      claim: () => ask(secondary.lane, encodeOwnerThreadSignalClaim()),
+      claim: () => claimHinted(secondary.lane, hint),
+      claimSignal: (signal: number, allowBlocked = false) =>
+        ask(secondary.lane, encodeOwnerClaimQueuedSignal(signal, allowBlocked)),
       pending: async () => (await reply(secondary.lane, encodeOwnerThreadSignalPending())).value,
       mask: (how: number, set?: bigint) => reply(secondary.lane, encodeOwnerSignalMask(how, set)),
     }
@@ -83,7 +103,7 @@ async function threadedProcess(threads = 1) {
 }
 
 describe("thread_kill frames", () => {
-  test("the selector and signal round-trip; claim and pending carry no argument", () => {
+  test("the selector and signal round-trip; pending carries no argument", () => {
     expect(decodeOwnerRequestFrame(encodeOwnerThreadKill(2, Signal.SIGUSR1))).toEqual({
       kind: OwnerRequestKind.THREAD_KILL,
       selector: 2,
@@ -94,17 +114,14 @@ describe("thread_kill frames", () => {
       selector: 0xffffffff,
       signal: -5,
     })
-    expect(decodeOwnerRequestFrame(encodeOwnerThreadSignalClaim())).toEqual({
-      kind: OwnerRequestKind.THREAD_SIGNAL_CLAIM,
-    })
     expect(decodeOwnerRequestFrame(encodeOwnerThreadSignalPending())).toEqual({
       kind: OwnerRequestKind.THREAD_SIGNAL_PENDING,
     })
     const frame = encodeOwnerThreadKill(2, 10)
     expect(() => decodeOwnerRequestFrame(frame, frame.length - 1)).toThrow("malformed")
-    const claim = encodeOwnerThreadSignalClaim()
-    claim[2] = 1
-    expect(() => decodeOwnerRequestFrame(claim)).toThrow("malformed")
+    const pending = encodeOwnerThreadSignalPending()
+    pending[2] = 1
+    expect(() => decodeOwnerRequestFrame(pending)).toThrow("malformed")
   })
 })
 
@@ -334,8 +351,24 @@ describe("the owner's thread_kill", () => {
     expect(await g.kill(g.main, 2, 0)).toBe(0)
     expect(readOutcome(g.row().signals.outcome)).toBeNull()
     expect(g.thread().hint()).toBe(NO_THREAD_SIGNAL)
-    // A main image has no thread set to claim from.
-    expect(await g.ask(g.main, encodeOwnerThreadSignalClaim())).toBe(-EINVAL)
+  })
+
+  test("a thread claims only the signal sent to it, and waits for none", async () => {
+    const f = await threadedProcess()
+    const t = f.thread()
+    expect(await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)).toBe(0)
+    expect(await f.dispose(Signal.SIGUSR2, RuntimeSignalMode.HANDLE)).toBe(0)
+    // A signal sent to the process is not the thread's to claim.
+    expect(await f.ask(f.main, encodeOwnerKillPid(f.child.pid, Signal.SIGUSR2))).toBe(0)
+    expect(await t.claimSignal(Signal.SIGUSR2)).toBe(0)
+    // A stale hint claims nothing; the hint names what is left.
+    expect(await f.kill(f.main, 2, Signal.SIGUSR1)).toBe(0)
+    expect(await t.claimSignal(Signal.SIGUSR2)).toBe(0)
+    expect(t.hint()).toBe(Signal.SIGUSR1)
+    expect(await t.claimSignal(Signal.SIGUSR1, true)).toBe(-EINVAL)
+    expect(await t.claim()).toBe(Signal.SIGUSR1)
+    expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    expect(f.processPending(Signal.SIGUSR2)).toBe(true)
   })
 })
 

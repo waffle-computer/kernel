@@ -9,7 +9,7 @@ import { eventually } from "./relay-lanes.ts"
 
 const ROOT_KEY = 1
 const LEADER_IMAGE = 1
-export const MAIN_IMAGE = 2
+const MAIN_IMAGE = 2
 /** The owner key of the first secondary `ownerWithThread` admits; later ones count up. */
 export const THREAD_IMAGE = 10
 const CALLER = { contextKey: 1, uid: 0, gid: 0, umask: 0o022 }

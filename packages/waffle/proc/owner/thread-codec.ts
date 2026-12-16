@@ -29,8 +29,7 @@ export const ThreadOwnerRequestKind = objectFreeze({
   THREAD_SPAWN: 33,
   THREAD_ID_OF: 36,
   THREAD_KILL: 40,
-  THREAD_SIGNAL_CLAIM: 41,
-  THREAD_SIGNAL_PENDING: 42,
+  THREAD_SIGNAL_PENDING: 41,
 } as const)
 
 export type DecodedThreadOwnerRequest =
@@ -52,11 +51,7 @@ export type DecodedThreadOwnerRequest =
       /** The guest's signal number as a signed word. The owner checks it. */
       readonly signal: number
     }
-  | {
-      readonly kind:
-        | typeof ThreadOwnerRequestKind.THREAD_SIGNAL_CLAIM
-        | typeof ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING
-    }
+  | { readonly kind: typeof ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING }
 
 type ThreadOwnerRequestKind = (typeof ThreadOwnerRequestKind)[keyof typeof ThreadOwnerRequestKind]
 
@@ -95,11 +90,6 @@ export function encodeOwnerThreadKill(selector: number, signal: number): Uint8Ar
   return frame
 }
 
-/** A secondary's `claim_signal`: take the lowest caught signal pending on the thread. */
-export function encodeOwnerThreadSignalClaim(): Uint8Array {
-  return encodeScalar(ThreadOwnerRequestKind.THREAD_SIGNAL_CLAIM, NO_ARGUMENT)
-}
-
 /** A secondary's `signal_pending`: the thread's and the process's pending signals it blocks. */
 export function encodeOwnerThreadSignalPending(): Uint8Array {
   return encodeScalar(ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING, NO_ARGUMENT)
@@ -110,7 +100,6 @@ export function isThreadOwnerRequestKind(kind: number): kind is ThreadOwnerReque
     kind === ThreadOwnerRequestKind.THREAD_SPAWN ||
     kind === ThreadOwnerRequestKind.THREAD_ID_OF ||
     kind === ThreadOwnerRequestKind.THREAD_KILL ||
-    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_CLAIM ||
     kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING
   )
 }
@@ -136,10 +125,7 @@ export function decodeThreadOwnerRequestFrame(
   if (kind === ThreadOwnerRequestKind.THREAD_ID_OF) return { kind, selector: value }
   if (kind === ThreadOwnerRequestKind.THREAD_KILL)
     return { kind, selector: value, signal: dataViewGetInt32(view, SIGNAL_OFFSET, true) }
-  if (
-    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_CLAIM ||
-    kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING
-  ) {
+  if (kind === ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING) {
     if (value !== NO_ARGUMENT) throw malformed()
     return { kind }
   }

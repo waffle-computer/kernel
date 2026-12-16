@@ -6,6 +6,8 @@ import { TestVfs } from "./vfs-test-fs.js"
 import { TaggedCells, controlLoad } from "../proc/control.js"
 import { outcomeWord, readOutcome } from "../proc/outcome.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
+import { NO_THREAD_SIGNAL } from "../core/control/park-lane.js"
+import { SiCode } from "../proc/owner/timer-codec.js"
 import {
   CATCHABLE_SIGNALS_MASK,
   SignalClaim,
@@ -353,9 +355,12 @@ function processABI(
   signalClaim: SignalClaim = SignalClaim.MAIN,
   kill?: (pid: number, signal: number) => void,
   ownerMask?: (pid: number, how: number, set?: bigint) => bigint,
-  threadSignals: Pick<ProcessService, "claimThreadSignal" | "threadSignalPending"> = {},
+  threadSignals: Pick<ProcessService, "claimQueuedSignal" | "threadSignalPending"> = {},
 ) {
-  const signals = transport()
+  const hint = new Int32Array(new SharedArrayBuffer(4))
+  hint[0] = NO_THREAD_SIGNAL
+  const signals =
+    signalClaim === SignalClaim.PROCESS_WIDE ? { ...transport(), threadSignal: hint } : transport()
   const memory = new WebAssembly.Memory({ initial: 1 })
   const descriptors = new DescriptorTable()
   const unused = (): never => {
@@ -386,7 +391,7 @@ function processABI(
       ...threadSignals,
     },
   })
-  return { abi, signals, words: new BigUint64Array(memory.buffer), descriptors }
+  return { abi, signals, hint, words: new BigUint64Array(memory.buffer), descriptors }
 }
 
 test("runtime_proc.signal mode 5 reads the kernel disposition", () => {
@@ -436,8 +441,6 @@ const EINVAL = -28
 const MASK_IN = 8
 const MASK_OUT = 16
 const SIGINFO_OUT = 64
-/** `si_code` of a signal sent to one thread. */
-const SI_TKILL = -6
 
 // A thread image keeps its own mask in the process owner: the image sends every operation there,
 // including a read, and never touches the process's cells, which its main image owns.
@@ -516,9 +519,14 @@ test("a member raises, claims and waits for no catchable signal", () => {
 })
 
 test("a thread image raises no catchable signal and claims only the signals sent to it", () => {
-  const owned = [SIGUSR1, 0]
+  const claims: number[][] = []
   const thread = processABI(SignalClaim.PROCESS_WIDE, undefined, undefined, {
-    claimThreadSignal: () => owned.shift()!,
+    // The owner takes the hinted signal from the thread's set and rewrites the hint.
+    claimQueuedSignal: (pid, signal, allowBlocked) => {
+      claims.push([pid, signal, allowBlocked ? 1 : 0])
+      thread.hint[0] = NO_THREAD_SIGNAL
+      return { code: SiCode.SI_TKILL, pid: 1, uid: 0, value: 0 }
+    },
     threadSignalPending: () => set(SIGUSR2),
   })
   const main = processABI()
@@ -530,11 +538,14 @@ test("a thread image raises no catchable signal and claims only the signals sent
     // A signal sent to the process stays pending for its main image.
     for (const f of [thread, main]) requestSignal(f.signals, SIGUSR1)
     expect(thread.abi.imports.interrupted!()).toBe(0)
-    // The owner hands out the thread's own signal once, as sent by its own process.
+    // The thread claims the signal its hint names, once, as sent by its own process.
+    expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(0)
+    thread.hint[0] = SIGUSR1
     expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(SIGUSR1)
     const info = new DataView(thread.words.buffer, SIGINFO_OUT)
-    expect([info.getInt32(0, true), info.getInt32(4, true)]).toEqual([SI_TKILL, 1])
+    expect([info.getInt32(0, true), info.getInt32(4, true)]).toEqual([SiCode.SI_TKILL, 1])
     expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(0)
+    expect(claims).toEqual([[1, SIGUSR1, 0]])
     // sigpending is the owner's answer for the thread.
     expect(thread.abi.imports.signal_pending!(MASK_OUT)).toBe(0)
     expect(thread.words[MASK_OUT / 8]).toBe(set(SIGUSR2))

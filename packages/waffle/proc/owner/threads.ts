@@ -20,7 +20,7 @@ import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
 import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
-import { createThreadSignals, type ThreadSignals } from "./thread-signals.ts"
+import { createThreadSignals, type ThreadSignals } from "./thread-signals/pending.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -526,11 +526,8 @@ export class OwnerThreads {
     image.park = undefined
     image.ack = undefined
     image.copy = undefined
-    // The pending set retires with its image, and the owner stops writing the lane.
-    if (image.signals) {
-      image.signals.pending = 0n
-      image.signals.hint = undefined
-    }
+    // The owner stops writing the lane; the service drops the pending set from its store.
+    if (image.signals) image.signals.hint = undefined
   }
 
   #writerFence(set: ProcessThreadSet, image: ThreadImage): ThreadCopy | undefined {

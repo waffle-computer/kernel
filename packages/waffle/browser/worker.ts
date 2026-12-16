@@ -994,10 +994,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       startStep(memorySampler, "runtime-loaded")
       const { runtimeState, interrupt } = adoptRuntimeState(runtime)
       const signalClaim = imageSignalClaim(req, isThreadMember)
-      const signalView = createWorkerSignalView(
-        runtimeState?.signals,
-        signalClaim === SignalClaim.PROCESS_WIDE ? req.parkLane : undefined,
-      )
+      const signalView = createWorkerSignalView(runtimeState?.signals, signalClaim, req.parkLane)
       signalDispatcher = new SignalDispatcher({
         signalView: () => signalView,
         hasPendingLanding: () =>

@@ -56,6 +56,7 @@ import {
   encodeOwnerKillGroup,
   encodeOwnerKillJob,
   encodeOwnerKillPid,
+  encodeOwnerSigqueue,
   encodeOwnerReboot,
   encodeOwnerReleaseStartStatus,
   encodeOwnerRequest,
@@ -65,10 +66,10 @@ import {
   encodeOwnerSignalMask,
 } from "./owner/request-codec.js"
 import {
-  decodeClaimTimerSignalReply,
+  decodeClaimQueuedSignalReply,
   decodeItimerspecReply,
   decodeItimervalReply,
-  encodeOwnerClaimTimerSignal,
+  encodeOwnerClaimQueuedSignal,
   encodeOwnerItimerGet,
   encodeOwnerItimerSet,
   encodeOwnerTimerCreate,
@@ -76,14 +77,13 @@ import {
   encodeOwnerTimerGetoverrun,
   encodeOwnerTimerGettime,
   encodeOwnerTimerSettime,
-  type ClaimedTimerSignal,
+  type ClaimedQueuedSignal,
   type RawItimerspec,
   type RawItimerval,
 } from "./owner/timer-codec.js"
 import {
   encodeOwnerThreadIdOf,
   encodeOwnerThreadKill,
-  encodeOwnerThreadSignalClaim,
   encodeOwnerThreadSignalPending,
   encodeOwnerThreadSpawn,
 } from "./owner/thread-codec.ts"
@@ -929,8 +929,7 @@ export class WorkerProcessClient {
       }
       return sig
     }
-    if (!this.canSignal(this.pid, pid))
-      throw new ProcessError(ProcessErrno.PERM, "process is outside the caller's ancestry")
+    this.checkSignalTarget(pid)
     if (sig === 0) return undefined
     if (booted && this.options.processOwner) return sig
     const target = this.find(pid)
@@ -948,6 +947,17 @@ export class WorkerProcessClient {
       return undefined
     }
     return sig
+  }
+  private checkSignalTarget(pid: number): void {
+    if (!this.canSignal(this.pid, pid))
+      throw new ProcessError(ProcessErrno.PERM, "process is outside the caller's ancestry")
+  }
+  /** The process owner keeps the value beside the pending signal, so this never delivers directly. */
+  sigqueue(pid: number, signal: number, value: number): void {
+    if (!this.options.processOwner) throw new ProcessError(ENOSYS, "sigqueue needs a process owner")
+    const sig = checkedKillSignal(signal)
+    this.checkSignalTarget(pid)
+    this.runOwnerBlocking(encodeOwnerSigqueue(pid, sig, value), "signal refused")
   }
   kill(pid: number, signal: number): void {
     const sig = this.tryDirectKill(pid, signal)
@@ -1059,14 +1069,14 @@ export class WorkerProcessClient {
     this.requireOwnerTimer(pid)
     this.runOwnerBlocking(encodeOwnerTimerDelete(timerId), "timer_delete refused")
   }
-  claimTimerSignal(pid: number, signo: number, allowBlocked = false): ClaimedTimerSignal | null {
+  claimQueuedSignal(pid: number, signo: number, allowBlocked = false): ClaimedQueuedSignal | null {
     if (pid !== this.pid || !this.options.processOwner) return null
     this.admit()
     const reply = this.runOwnerReplyBlocking(
-      encodeOwnerClaimTimerSignal(signo, allowBlocked),
+      encodeOwnerClaimQueuedSignal(signo, allowBlocked),
       "claim_timer_signal refused",
     )
-    return typedArrayByteLength(reply) === 0 ? null : decodeClaimTimerSignalReply(reply)
+    return typedArrayByteLength(reply) === 0 ? null : decodeClaimQueuedSignalReply(reply)
   }
   claimSignalfd(ofdId: bigint, maxRecords: number): Uint8Array {
     if (!this.options.processOwner) return new Uint8ArrayConstructor(0)
@@ -1118,10 +1128,6 @@ export class WorkerProcessClient {
       undefined,
       this.options.parkIfStopped,
     )
-  }
-  /** A secondary's `claim_signal`: the owner removes and returns its lowest caught signal, or 0. */
-  claimThreadSignal(): number {
-    return this.runOwnerBlocking(encodeOwnerThreadSignalClaim(), "thread signal claim refused")
   }
   /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
   threadSignalPending(): bigint {

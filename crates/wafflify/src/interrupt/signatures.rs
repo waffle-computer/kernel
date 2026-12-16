@@ -55,6 +55,7 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("waitid", &[I32, I32, I32, I32]),
     import("wait_job", &[I32, I32, I32]),
     import("kill", &[I32, I32]),
+    import("sigqueue", &[I32, I32, I32]),
     import("kill_job", &[I32, I32]),
     import("setpgid", &[I32, I32]),
     import("setsid", &[]),

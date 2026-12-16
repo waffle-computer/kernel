@@ -11,6 +11,7 @@ import {
   SignalDispatchKind,
 } from "../../core/control/signal-restart.js"
 import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
+import { NO_THREAD_SIGNAL } from "../../core/control/park-lane.ts"
 import { type ControlCells, controlLoad, controlWait } from "../control.js"
 import { unpackSigchldInfo } from "../directory/admission.js"
 import {
@@ -34,7 +35,7 @@ import {
   CATCHABLE_SIGNALS_MASK,
   changeSignalMask,
   checkedSignalNumber,
-  clearTimerPendingBit,
+  clearQueuedPendingBit,
   defaultSignalTerminates,
   deliverableSignalSet,
   fixedSignalMask,
@@ -42,6 +43,7 @@ import {
   isJobControlSignal,
   isLocalSignalScopeFor,
   JOB_CONTROL_SIGNALS_MASK,
+  PendingSource,
   processKillPending,
   requestSignal,
   setSignalDisposition,
@@ -53,6 +55,7 @@ import {
   stopsByDefault,
   takeMaskedPendingSignalWithInfo,
   takeSignalWithInfo,
+  threadSignalHint,
   type SignalTransport,
   type SignalView,
   SignalAction,
@@ -61,8 +64,8 @@ import {
 import {
   MAX_HOST_TIMEOUT_MS,
   RAW_TIMESPEC_BYTES,
-  SI_TIMER,
-  type ClaimedTimerSignal,
+  SiCode,
+  type ClaimedQueuedSignal,
 } from "../owner/timer-codec.js"
 import { ProcessExitKind, ProcessErrno, ProcessError, Signal } from "../types.js"
 
@@ -81,9 +84,6 @@ const SIGNAL_IMPORT_NAMES = objectFreeze([
 
 export type SignalImportName = (typeof SIGNAL_IMPORT_NAMES)[number]
 
-const SI_USER = 0
-/** `si_code` of a signal sent to one thread with `tgkill` (`thread_kill`). */
-const SI_TKILL = -6
 const SIGNO_BYTES = 4
 const NS_PER_MS = 1_000_000n
 const NS_PER_SEC = 1_000_000_000n
@@ -114,7 +114,7 @@ export interface SignalHandlerBackend {
 /** Write the 24-byte `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
 function writeRawSiginfo(
   view: DataView,
-  code = SI_USER,
+  code: number = SiCode.SI_USER,
   pid = 0,
   status = 0,
   valLo = 0,
@@ -194,17 +194,34 @@ function runSigsuspendWait(ctx: SigsuspendWaitContext): void {
 
 interface ClaimedStandardSignal {
   readonly signal: number
-  readonly source: "standard"
+  readonly source: typeof PendingSource.STANDARD
   readonly sigchldInfoWord: bigint
 }
 
-interface ClaimedManagedTimerSignal {
+interface ClaimedManagedQueuedSignal {
   readonly signal: number
-  readonly source: "timer"
-  readonly timer: ClaimedTimerSignal
+  readonly source: typeof PendingSource.QUEUED
+  readonly queued: ClaimedQueuedSignal
 }
 
-type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedTimerSignal
+type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
+
+/** Today's 24-byte record carries the sender and value; the sender uid reaches only `signalfd`. */
+function writeQueuedSiginfo(view: DataView, queued: ClaimedQueuedSignal): void {
+  if (queued.code !== SiCode.SI_TIMER) {
+    writeRawSiginfo(view, queued.code, queued.pid, 0, queued.value)
+    return
+  }
+  writeRawSiginfo(
+    view,
+    queued.code,
+    queued.timerId,
+    0,
+    queued.sivalLo,
+    queued.sivalHi,
+    queued.overrun,
+  )
+}
 
 function writeClaimedSiginfo(
   host: ManagedSignalBackendOptions,
@@ -212,16 +229,8 @@ function writeClaimedSiginfo(
   claimed: ClaimedManagedSignal,
 ): void {
   const view = host.view(infoPtr, RAW_SIGINFO_BYTES)
-  if (claimed.source === "timer") {
-    writeRawSiginfo(
-      view,
-      SI_TIMER,
-      claimed.timer.timerId,
-      0,
-      claimed.timer.sivalLo,
-      claimed.timer.sivalHi,
-      claimed.timer.overrun,
-    )
+  if (claimed.source === PendingSource.QUEUED) {
+    writeQueuedSiginfo(view, claimed.queued)
     return
   }
   if (claimed.signal === Signal.SIGCHLD) {
@@ -309,11 +318,9 @@ interface ManagedSignalService {
   defaultSignal(pid: number, signal: number): void
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
-  /** A secondary's `claim_signal`: its lowest pending, unblocked, caught signal, or 0. */
-  claimThreadSignal?(): number
+  claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedQueuedSignal | null
   /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
   threadSignalPending?(): bigint
-  claimTimerSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedTimerSignal | null
   isBooted?(): boolean
 }
 
@@ -522,21 +529,21 @@ export function createManagedSignalBackend(
             )
       host.checkFatal()
       if (claimed.signal === 0) return null
-      if (claimed.source === "standard") {
+      if (claimed.source === PendingSource.STANDARD) {
         return {
           signal: claimed.signal,
-          source: "standard",
+          source: PendingSource.STANDARD,
           sigchldInfoWord: claimed.sigchldInfoWord,
         }
       }
       const allowBlocked = waitMask !== undefined
-      const timer = host.inChildMode()
+      const queued = host.inChildMode()
         ? null
-        : (host.service.claimTimerSignal?.(host.pid, claimed.signal, allowBlocked) ?? null)
+        : (host.service.claimQueuedSignal?.(host.pid, claimed.signal, allowBlocked) ?? null)
       host.checkFatal()
-      if (timer) return { signal: claimed.signal, source: "timer", timer }
-      if (!host.service.claimTimerSignal || host.inChildMode()) {
-        clearTimerPendingBit(
+      if (queued) return { signal: claimed.signal, source: PendingSource.QUEUED, queued }
+      if (!host.service.claimQueuedSignal || host.inChildMode()) {
+        clearQueuedPendingBit(
           host.signalView.signals.signalState,
           claimed.signal,
           host.signalView.signals.interrupt,
@@ -677,16 +684,21 @@ export function createManagedSignalBackend(
       return 0
     })
 
-  /** A secondary claims from its own set on the owner: only its own process can have sent it. */
+  /**
+   * A secondary claims the signal its hint names from its own set on the owner, with the siginfo
+   * it was sent with. The owner rechecks it, so a stale hint claims nothing.
+   */
   const claimThreadSignal = (infoPtr: number): number => {
-    if (!host.service.claimThreadSignal) return -ENOSYS
+    if (!host.service.claimQueuedSignal) return -ENOSYS
     host.view(infoPtr, RAW_SIGINFO_BYTES)
     host.parkIfStopped?.()
     host.checkFatal()
-    const signal = host.service.claimThreadSignal()
+    const signal = threadSignalHint(host.signals)
+    if (signal === NO_THREAD_SIGNAL) return 0
+    const queued = host.service.claimQueuedSignal(host.pid, signal, false)
     host.checkFatal()
-    if (signal <= 0) return signal
-    writeRawSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), SI_TKILL, host.pid)
+    if (!queued) return 0
+    writeQueuedSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), queued)
     return signal
   }
 

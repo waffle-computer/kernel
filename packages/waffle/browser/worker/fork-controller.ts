@@ -19,6 +19,7 @@ import {
 import {
   copyForkChildSignals,
   createLocalSignalTransport,
+  SignalClaim,
   snapshotForkExecSignals,
   type SignalTransport,
   type SignalView,
@@ -64,14 +65,16 @@ function hasOnlyStaticForkImports(module: WebAssembly.Module): boolean {
 }
 
 /**
- * The image's signal view over its row's transport. A shared secondary passes its park lane: its
- * transport then carries the lane's thread-signal hint, which every probe of the image reads.
+ * The image's signal view over its row's transport. A shared secondary's transport also carries
+ * its park lane's thread-signal hint, which every probe of the image reads.
  */
 export function createWorkerSignalView(
   signals: SignalTransport | undefined,
-  threadLane?: SharedArrayBuffer,
+  claim: SignalClaim = SignalClaim.MAIN,
+  parkLane?: SharedArrayBuffer,
 ): SignalView | undefined {
   if (!signals) return undefined
+  const threadLane = claim === SignalClaim.PROCESS_WIDE ? parkLane : undefined
   return {
     physicalOutcome: signals.outcome,
     physicalInterrupt: signals.interrupt,

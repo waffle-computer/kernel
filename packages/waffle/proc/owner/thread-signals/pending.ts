@@ -1,7 +1,7 @@
-import { NO_THREAD_SIGNAL } from "../../core/control/park-lane.js"
-import { type ControlCells, controlLoad, controlStore } from "../control.js"
-import { directoryState, type DirectoryHandle } from "../directory.js"
-import { objectFreeze } from "../intrinsics.ts"
+import { NO_THREAD_SIGNAL } from "../../../core/control/park-lane.js"
+import { type ControlCells, controlLoad, controlStore } from "../../control.js"
+import { directoryState, type DirectoryHandle } from "../../directory.js"
+import { objectFreeze } from "../../intrinsics.ts"
 import {
   CATCHABLE_SIGNALS_MASK,
   defaultSignalTerminates,
@@ -13,20 +13,19 @@ import {
   signalDisposition,
   signalMask,
   stopsByDefault,
-} from "../signals.js"
-import { ProcessErrno, ProcessError } from "../types.js"
+} from "../../signals.js"
+import { ProcessErrno, ProcessError } from "../../types.js"
+import type { ClaimedQueuedValue } from "../timer-codec.js"
 
 /**
- * A shared secondary thread's signals, kept only by the process owner. The owner's `pending` set
- * is the one record of the signals directed at the thread; the park-lane hint only tells the
- * thread to claim one. Every change to the set, the mask or a disposition rewrites the hint in
- * the same owner turn (`publishThreadHint`).
+ * A shared secondary thread's mask and hint, kept by the process owner. Its pending signals live
+ * in the owner's queued-siginfo store with the siginfo each was sent with (`ThreadSignalStore`);
+ * the park-lane hint only tells the thread to claim one. Every change to the set, the mask or a
+ * disposition rewrites the hint in the same owner turn (`publishThreadHint`).
  */
 export interface ThreadSignals {
   /** The thread's own mask: its creator's at admission, then changed by its own `signal_mask`. */
   mask: bigint
-  /** Signals directed at this thread (`thread_kill`) and not yet claimed or discarded. */
-  pending: bigint
   /** The thread's `ParkLaneWord.THREAD_SIGNAL` cell, dropped when the image retires. */
   hint?: Int32Array
 }
@@ -37,7 +36,20 @@ export function createThreadSignals(
   hint: Int32Array | undefined,
 ): ThreadSignals | undefined {
   if (mask === undefined) return undefined
-  return hint ? { mask, pending: 0n, hint } : { mask, pending: 0n }
+  return hint ? { mask, hint } : { mask }
+}
+
+/** The owner's queued-siginfo store, the one holder of every secondary's pending signals. */
+export interface ThreadSignalStore {
+  threadPending(key: number): bigint
+  discardThreadSignals(key: number, signals: bigint): void
+  takeThreadSignal(key: number, signo: number): ClaimedQueuedValue | undefined
+}
+
+/** A secondary as a signal turn sees it: its owner key and its mask and hint. */
+export interface SignalTarget {
+  readonly key: number
+  readonly signals: ThreadSignals
 }
 
 /** An image as `creatorSignalMask` reads it. */
@@ -128,14 +140,14 @@ function caughtSignals(set: bigint, cells: ControlCells): bigint {
 }
 
 /**
- * Rewrite the hint from the set, the mask and the dispositions: the lowest pending, unblocked,
- * caught signal, or `NO_THREAD_SIGNAL`. Returns whether it went from clear to set, the one change
- * that must wake the thread.
+ * Rewrite the hint from the pending set, the mask and the dispositions: the lowest pending,
+ * unblocked, caught signal, or `NO_THREAD_SIGNAL`. Returns whether it went from clear to set, the
+ * one change that must wake the thread.
  */
-export function publishThreadHint(record: ThreadSignals, cells: ControlCells): boolean {
+function publishThreadHint(record: ThreadSignals, pending: bigint, cells: ControlCells): boolean {
   const hint = record.hint
   if (!hint) return false
-  const next = lowestSignal(caughtSignals(record.pending & ~record.mask, cells))
+  const next = lowestSignal(caughtSignals(pending & ~record.mask, cells))
   const previous = controlLoad(hint, 0)
   if (previous !== next) controlStore(hint, 0, next)
   return previous === NO_THREAD_SIGNAL && next !== NO_THREAD_SIGNAL
@@ -159,23 +171,27 @@ export interface ThreadDelivery {
  * itself because the thread need not run for them. Rewrites the hint.
  */
 export function deliverThreadSignals(
-  record: ThreadSignals,
+  store: ThreadSignalStore,
+  thread: SignalTarget,
   cells: ControlCells,
   protectedInit: boolean,
 ): ThreadDelivery {
+  const pending = store.threadPending(thread.key)
+  let delivered = 0n
   let fatal = 0
   let stop = 0
-  for (let rest = record.pending & ~record.mask; rest !== 0n;) {
+  for (let rest = pending & ~thread.signals.mask; rest !== 0n;) {
     const signal = lowestSignal(rest)
     const bit = signalBit(signal)
     rest &= ~bit
     const fate = fateOf(cells, signal, protectedInit)
     if (fate === ThreadSignalFate.CAUGHT) continue
-    record.pending &= ~bit
+    delivered |= bit
     if (fate === ThreadSignalFate.TERMINATE) fatal ||= signal
     if (fate === ThreadSignalFate.STOP) stop ||= signal
   }
-  return { fatal, stop, armed: publishThreadHint(record, cells) }
+  if (delivered !== 0n) store.discardThreadSignals(thread.key, delivered)
+  return { fatal, stop, armed: publishThreadHint(thread.signals, pending & ~delivered, cells) }
 }
 
 /**
@@ -184,14 +200,14 @@ export function deliverThreadSignals(
  * unblocked instance by `deliverThreadSignals`.
  */
 export function sweepThreadDisposition(
-  record: ThreadSignals,
+  store: ThreadSignalStore,
+  thread: SignalTarget,
   cells: ControlCells,
   signal: number,
   protectedInit: boolean,
 ): ThreadDelivery {
-  const bit = signalBit(signal)
-  if ((record.pending & bit) !== 0n && discardsEvenBlocked(cells, signal)) record.pending &= ~bit
-  return deliverThreadSignals(record, cells, protectedInit)
+  if (discardsEvenBlocked(cells, signal)) store.discardThreadSignals(thread.key, signalBit(signal))
+  return deliverThreadSignals(store, thread, cells, protectedInit)
 }
 
 /** `SIG_IGN`, or `SIG_DFL` with an ignore default: Linux's `sig_handler_ignored`. */
@@ -207,28 +223,45 @@ function discardsEvenBlocked(cells: ControlCells, signal: number): boolean {
 
 /** Remove `signals` from the thread's set (the stop and continue discards) and rewrite the hint. */
 export function discardThreadSignals(
-  record: ThreadSignals,
+  store: ThreadSignalStore,
+  thread: SignalTarget,
   cells: ControlCells,
   signals: readonly number[],
 ): void {
-  for (const signal of signals) record.pending &= ~signalBit(signal)
-  publishThreadHint(record, cells)
+  let set = 0n
+  for (const signal of signals) set |= signalBit(signal)
+  store.discardThreadSignals(thread.key, set)
+  publishThreadHint(thread.signals, store.threadPending(thread.key), cells)
 }
 
 /**
- * `claim_signal` on a secondary: remove and return the lowest pending, unblocked, caught signal,
- * or 0. It never claims a process signal. Rewrites the hint.
+ * `claim_signal` on a secondary, for the signal its hint named: take `signal` from the thread's
+ * set with the siginfo it was sent with if it is still pending, unblocked and caught, or nothing.
+ * It never claims a process signal. Rewrites the hint.
  */
-export function claimThreadSignal(record: ThreadSignals, cells: ControlCells): number {
-  const signal = lowestSignal(caughtSignals(record.pending & ~record.mask, cells))
-  if (signal !== 0) record.pending &= ~signalBit(signal)
-  publishThreadHint(record, cells)
-  return signal
+export function claimThreadSignal(
+  store: ThreadSignalStore,
+  thread: SignalTarget,
+  cells: ControlCells,
+  signal: number,
+): ClaimedQueuedValue | undefined {
+  const pending = store.threadPending(thread.key)
+  const deliverable = caughtSignals(pending & ~thread.signals.mask, cells)
+  const sent =
+    (deliverable & signalBit(signal)) === 0n
+      ? undefined
+      : store.takeThreadSignal(thread.key, signal)
+  publishThreadHint(thread.signals, store.threadPending(thread.key), cells)
+  return sent
 }
 
 /** `signal_pending` on a secondary: (the thread's set ∪ the process's pending) ∩ its mask. */
-export function threadPendingSignals(record: ThreadSignals, cells: ControlCells): bigint {
-  return (record.pending | pendingSignalBits(cells)) & record.mask
+export function threadPendingSignals(
+  store: ThreadSignalStore,
+  thread: SignalTarget,
+  cells: ControlCells,
+): bigint {
+  return (store.threadPending(thread.key) | pendingSignalBits(cells)) & thread.signals.mask
 }
 
 /** Whether the owner holds a caught, unblocked signal the thread has not claimed yet. */

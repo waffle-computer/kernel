@@ -54,7 +54,7 @@ import {
   discardThreadSignals,
   sweepThreadDisposition,
   type ThreadDelivery,
-} from "./thread-signals.ts"
+} from "./thread-signals/pending.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -191,11 +191,12 @@ function discardRowThreadSignals(
   row: DirectoryProcess,
   signals: readonly number[],
 ): void {
+  const store = root.timers
   const threads = root.threads?.signalThreads(row.pid)
-  if (!threads || threads.length === 0) return
+  if (!store || !threads || threads.length === 0) return
   try {
     const cells = row.signals.signalState
-    for (const thread of threads) discardThreadSignals(thread.signals, cells, signals)
+    for (const thread of threads) discardThreadSignals(store, thread, cells, signals)
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   }
@@ -944,13 +945,11 @@ function sweepThreadDispositions(
 ): Omit<ThreadDelivery, "armed"> {
   let fatal = 0
   let stop = 0
+  const store = root.timers
+  if (!store) return { fatal, stop }
   for (const thread of root.threads?.signalThreads(row.pid) ?? []) {
-    const delivery = sweepThreadDisposition(
-      thread.signals,
-      row.signals.signalState,
-      signal,
-      protectedInit,
-    )
+    const cells = row.signals.signalState
+    const delivery = sweepThreadDisposition(store, thread, cells, signal, protectedInit)
     fatal ||= delivery.fatal
     stop ||= delivery.stop
     if (delivery.armed) wakeParkWord(thread.park)

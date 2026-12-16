@@ -18,7 +18,7 @@ import {
   allocateOwnerRequestArea,
   OWNER_DOORBELL_BYTES,
   OwnerLaneView,
-  OwnerRequestLane,
+  type OwnerRequestLane,
 } from "../proc/owner/lane.ts"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.ts"
 import { decodeOwnerRequestFrame, OwnerRequestKind } from "../proc/owner/request-codec.ts"

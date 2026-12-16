@@ -94,7 +94,7 @@ import { syntheticFileText } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 import type { TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { ResourceKind } from "./resource-kind.js"
-import type { ThreadSignals } from "./thread-signals.ts"
+import type { ThreadSignals } from "./thread-signals/pending.ts"
 export { checkedRequest }
 
 /** One process directory the page adopted, with the shared allocators its spawns draw from. */

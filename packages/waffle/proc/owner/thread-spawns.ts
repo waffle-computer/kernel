@@ -1,7 +1,7 @@
 import type { DirectoryHandle } from "../directory.js"
 import { PromiseConstructor } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
-import { creatorSignalMask, type ThreadSignals } from "./thread-signals.ts"
+import { creatorSignalMask, type ThreadSignals } from "./thread-signals/pending.ts"
 import type { OwnerThreads, ThreadAdmission, ThreadImage, ThreadReservation } from "./threads.ts"
 
 /** What the page needs to build the image of a reserved thread. */
