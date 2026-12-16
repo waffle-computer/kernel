@@ -63,7 +63,7 @@ const EVENTFD_VALID_FLAGS = EventfdFlag.CLOEXEC | EventfdFlag.NONBLOCK | Eventfd
 const TIMERFD_CREATE_VALID_FLAGS = TimerfdCreateFlag.CLOEXEC | TimerfdCreateFlag.NONBLOCK
 const EVENT_FD_GRANT = { base: EVENT_FD_WASI_RIGHTS, inheriting: 0n } as const
 const TIMER_SPEC_BYTES = 32
-const TIMER_SETTIME_REQUEST_BYTES = 40
+const TIMER_SETTIME_REQUEST_BYTES = 32
 const SIGNALFD_META_BYTES = 16
 
 export interface EventOpsHost {
@@ -234,17 +234,12 @@ function handleTimerfdSettime(host: EventOpsHost, state: AttachedLaneState, req:
     throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not a timerfd")
   }
   const dv = new DataView(req.payload.buffer, req.payload.byteOffset, TIMER_SETTIME_REQUEST_BYTES)
-  const old = timerfdSettime(
-    entry.ofd.resource.state,
-    req.flags,
-    {
-      intervalSec: dv.getBigInt64(0, true),
-      intervalNsec: Number(dv.getBigInt64(8, true)),
-      valueSec: dv.getBigInt64(16, true),
-      valueNsec: Number(dv.getBigInt64(24, true)),
-    },
-    dv.getBigInt64(32, true),
-  )
+  const old = timerfdSettime(entry.ofd.resource.state, req.flags, {
+    intervalSec: dv.getBigInt64(0, true),
+    intervalNsec: Number(dv.getBigInt64(8, true)),
+    valueSec: dv.getBigInt64(16, true),
+    valueNsec: Number(dv.getBigInt64(24, true)),
+  })
   host.finishOk(state, 0n, encodeItimerspec(old, state.view.payload))
 }
 

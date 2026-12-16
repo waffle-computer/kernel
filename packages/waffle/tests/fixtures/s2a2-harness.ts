@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../../core/control/boot-clock.js"
 import { createWiredSupervisor } from "../support/owned-supervisor.js"
 import {
   OWNER_DOORBELL_BYTES,
@@ -162,7 +163,7 @@ export function mountS2a2OwnerService(
 ) {
   const messages: OwnerPageMessage[] = []
   const service = new ProcessOwnerService({ postMessage: (msg) => messages.push(msg) })
-  service.handle({ type: "doorbell", doorbell: env.doorbell })
+  service.handle({ type: "doorbell", doorbell: env.doorbell, bootEpochNs: bootEpochNs() })
   if (options.kernel) {
     service.handle({
       type: "kernel",

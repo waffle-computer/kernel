@@ -178,6 +178,7 @@ export class ProcessImages {
       readonly commands: CommandScopes
       readonly signals: { registerPark(pid: number, park: Int32Array): () => void }
       readonly hostIdentity: RuntimeHostIdentity | null
+      readonly bootEpochNs: bigint
     },
     private readonly host: ImageHost,
   ) {
@@ -1002,6 +1003,7 @@ export class ProcessImages {
       pipes: this.owners.pipes,
       terminalOutputs: this.owners.terminalOutputs,
       hostIdentity: this.owners.hostIdentity,
+      bootEpochNs: this.owners.bootEpochNs,
       images: this.host,
       registerPark: (pid, view) => this.owners.signals.registerPark(pid, view),
       mainImage: (pid, key) => {

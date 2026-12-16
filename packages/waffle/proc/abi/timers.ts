@@ -7,7 +7,6 @@ import {
 import {
   CLOCK_MONOTONIC,
   CLOCK_REALTIME,
-  monotonicOriginNs,
   nowNs,
   type SupportedClock,
 } from "../../core/wasi/constants.js"
@@ -48,13 +47,7 @@ export interface TimerService {
     sivalLo: number,
     sivalHi: number,
   ): number
-  timerSettime?(
-    pid: number,
-    timerId: number,
-    flags: number,
-    value: RawItimerspec,
-    callerMonoOriginNs: bigint,
-  ): RawItimerspec
+  timerSettime?(pid: number, timerId: number, flags: number, value: RawItimerspec): RawItimerspec
   timerGettime?(pid: number, timerId: number): RawItimerspec
   timerGetoverrun?(pid: number, timerId: number): number
   timerDelete?(pid: number, timerId: number): void
@@ -76,7 +69,6 @@ export interface TimerAbiHost {
   readonly parkIfStopped?: () => void
   readonly view: (ptr: number, length: number) => DataView
   readonly nowNs?: (clockId: SupportedClock) => bigint
-  readonly monotonicOriginNs?: () => bigint
 }
 
 function readRawItimerval(view: DataView): RawItimerval {
@@ -212,9 +204,7 @@ export function runTimerSettime(
   if (oldPtr !== 0) host.view(oldPtr, RAW_ITIMERSPEC_BYTES)
   if (host.inChildMode()) return -ProcessErrno.INVAL
   if (!host.service.timerSettime) return -ENOSYS
-  const callerMonoOriginNs =
-    (flags & TIMER_ABSTIME) !== 0 ? (host.monotonicOriginNs ?? monotonicOriginNs)() : 0n
-  const previous = host.service.timerSettime(host.pid, timerId, flags, next, callerMonoOriginNs)
+  const previous = host.service.timerSettime(host.pid, timerId, flags, next)
   if (oldPtr !== 0) writeRawItimerspec(host.view(oldPtr, RAW_ITIMERSPEC_BYTES), previous)
   return 0
 }

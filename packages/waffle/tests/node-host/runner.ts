@@ -9,6 +9,7 @@ import { parseArgs } from "node:util"
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads"
 import { createRuntime, type Runtime, type RuntimeOptions } from "@waffle-os/runtime"
 import { NodeWorker, nodeWorkers, type NodeWorkers } from "@waffle-os/runtime/adapter/node"
+import { runBootClockCases } from "../fixtures/boot-clock-e2e.js"
 import { processGroupFailures, runProcessGroupScenarios } from "../fixtures/process-groups-e2e.js"
 import { runTtyScenarios, ttyFailures } from "../fixtures/tty-e2e.js"
 import { hostMount, runHostFixture, hostFixtureName } from "./host-directory.js"
@@ -286,6 +287,19 @@ async function tty(guests: Guests): Promise<string[]> {
   return ttyFailures(reports)
 }
 
+/** Guests on separate Node threads read one boot clock, as `/proc` does. */
+async function bootClock(guests: Guests): Promise<string[]> {
+  const runtime = await guestRuntime(workers(), guests)
+  const bootedAt = performance.now()
+  try {
+    const report = await runBootClockCases(runtime, bootedAt)
+    if (report.violations.length === 0) return []
+    return report.violations.concat(JSON.stringify({ probe: report.probe, relay: report.relay }))
+  } finally {
+    await runtime.dispose()
+  }
+}
+
 /** A runtime's own file is there and the other page's is not. */
 async function ownsFiles(runtime: Runtime, own: string, other: string): Promise<string[]> {
   const failures: string[] = []
@@ -427,6 +441,8 @@ async function runCase(id: NodeHostCase, directory: string): Promise<string[]> {
       return independentRuntimes(directory, await command())
     case "missing-worker-source":
       return missingWorkerSource(await command())
+    case "boot-clock":
+      return bootClock(await loadGuests(directory, NODE_HOST_GUESTS.bootClock))
     case "worker-release":
       return workerRelease()
   }

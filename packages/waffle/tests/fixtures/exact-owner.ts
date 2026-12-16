@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../../core/control/boot-clock.js"
 import type { FifoPipes } from "../../vfs/kernel/fifo.js"
 import { RIGHTS_ALL } from "../../core/rights.js"
 import { ProcessIdentityAllocator } from "../../proc/identity.js"
@@ -109,7 +110,7 @@ export async function createExactOwnerHarness(options?: {
     },
     options?.barrier,
   )
-  owner.handle({ type: "doorbell", doorbell })
+  owner.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   owner.handle({ type: "kernel", lane: authSab, epoch: supervisor.ownerEpoch })
   owner.handle({
     type: "root",

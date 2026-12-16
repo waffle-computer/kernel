@@ -1,3 +1,4 @@
+import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
@@ -338,6 +339,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
 ): Promise<void> {
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
+  if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
   const hooks = captureWorkerHost(host)
   if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
   const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer) =>

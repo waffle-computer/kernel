@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { createWiredSupervisor } from "./support/owned-supervisor.js"
 import { ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
@@ -527,7 +528,7 @@ async function verifyMixedFrameOrder(order: "attachment-first" | "launch-first")
   cleanup.push(() => service.stop())
 
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-  service.handle({ type: "doorbell", doorbell })
+  service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   service.handle({
     type: "root",
     key: 1,
@@ -1138,7 +1139,7 @@ test("guest self-delivery checks exact image slot, successive signals deliver cl
   cleanup.push(() => service.stop())
 
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-  service.handle({ type: "doorbell", doorbell })
+  service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   service.handle({
     type: "root",
     key: 1,

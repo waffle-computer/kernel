@@ -1,6 +1,6 @@
 import { bytesEqual } from "./bytes.js"
 import { clockTicks, MS_PER_SECOND, CLOCK_TICKS_PER_SECOND } from "../core/control/clock-ticks.js"
-import type { KernelClock } from "./kernel/kernel-clock.js"
+import type { BootClock } from "../core/control/boot-clock.js"
 import type { InodeId } from "./types.js"
 import { NodeKinds } from "../core/node-kinds.js"
 
@@ -12,7 +12,7 @@ import { NodeKinds } from "../core/node-kinds.js"
 /** What the machine-wide files report. The clock and reserved byte count are live. */
 export interface ProcfsSystem {
   /** The clock process start times are stamped with: `uptime` and `btime` read it too. */
-  readonly clock: KernelClock
+  readonly clock: BootClock
   readonly cpus: number
   readonly memoryBytes: number
   readonly reservedBytes?: () => number

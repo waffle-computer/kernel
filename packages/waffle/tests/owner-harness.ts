@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import { OwnerReplies } from "./support/owner-replies.js"
@@ -270,7 +271,7 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
   const service = owner.service
   const send = owner.send
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
-  send({ type: "doorbell", doorbell })
+  send({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   const kernelLane = options.kernel ? fakeKernelLane(options.kernel) : undefined
   if (kernelLane) send({ type: "kernel", lane: kernelLane.sab, epoch: kernelLane.ownerEpoch })
   send({

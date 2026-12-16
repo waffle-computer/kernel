@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { afterEach, describe, expect, test } from "bun:test"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
 import { controlLoad, controlStore } from "../proc/control.js"
@@ -137,7 +138,7 @@ function setupDirectOwner() {
       if (message.type === "signal-notice") notices.push(message)
     },
   })
-  service.handle({ type: "doorbell", doorbell })
+  service.handle({ type: "doorbell", doorbell, bootEpochNs: bootEpochNs() })
   service.handle({
     type: "root",
     key: 1,

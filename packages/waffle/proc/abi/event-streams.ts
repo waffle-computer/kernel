@@ -21,7 +21,6 @@ import type { EventFdFileSystem, FileHandle, FileSystem } from "../../core/files
 import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_FD_FDSTAT_SET_FLAGS, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { SlotKind } from "../../core/slot-kind.js"
-import { monotonicOriginNs } from "../../core/wasi/constants.js"
 import {
   EVENT_FD_WASI_RIGHTS,
   EVENTFD_UINT64_MAX,
@@ -97,7 +96,6 @@ export interface EventStreamHost {
   readonly parkIfStopped?: () => void
   readonly checkActive?: () => void
   readonly inChildMode: () => boolean
-  readonly monotonicOriginNs?: () => bigint
 }
 
 export interface EventAbiHost extends EventStreamHost {
@@ -694,7 +692,6 @@ export function runTimerfdSettime(
   const intervalNsec = dataViewGetInt32(newView, 8, true)
   const valueSec = dataViewGetBigInt64(newView, 16, true)
   const valueNsec = dataViewGetInt32(newView, 24, true)
-  const originNs = host.monotonicOriginNs ? host.monotonicOriginNs() : monotonicOriginNs()
   const res = events.timerfdSettime(
     entry.resource.kernelHandle,
     flags | 0,
@@ -702,7 +699,6 @@ export function runTimerfdSettime(
     intervalNsec,
     valueSec,
     valueNsec,
-    originNs,
   )
   if (res.errno !== 0) return -res.errno
   if (oldPtr >>> 0 !== 0) {

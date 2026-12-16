@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { fileURLToPath } from "node:url"
@@ -534,6 +535,7 @@ for (const stop of ["dispose", "fault"] as const) {
     const worker = forgetfulOwnerWorker()
     let fenced: Promise<boolean> | undefined
     const host = new ProcessOwnerHost({
+      bootEpochNs: bootEpochNs(),
       ...pipeFreeOwnerHost,
       worker: () => worker as unknown as Worker,
       ...ledgerKernelHost(fs),
@@ -586,6 +588,7 @@ test("a refused owner lane admission keeps its charge until the owner drops its 
     else post(message)
   }
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     ...ledgerKernelHost(fs),
@@ -636,6 +639,7 @@ function recordedOwner(host: ConstructorParameters<typeof ProcessOwnerHost>[0]["
     else post(message)
   }
   const owner = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     kernel: host,
@@ -3854,6 +3858,7 @@ test("a returned owner terminate releases no authority lane until the owner's ex
   const { fs, fake, charges } = await ledgerRealm()
   const { worker, exit } = slowExitOwnerWorker()
   const owner = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     ...pipeFreeOwnerHost,
     worker: () => worker as unknown as Worker,
     kernel: {
@@ -3921,7 +3926,7 @@ test("a kernel stop the page asked for keeps the kernel's lifetime watch for its
   const locks = new FakeLocks()
   const worker = { postMessage() {}, terminate() {} } as unknown as Worker
   const { client, ready } = VfsWorkerHostClient.createForOwner(
-    { mounts: [] },
+    { mounts: [], bootEpochNs: bootEpochNs() },
     worker,
     locks as unknown as LockManager,
   )

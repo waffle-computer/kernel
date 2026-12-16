@@ -1026,11 +1026,10 @@ describe("Slice S2 R1 regressions", () => {
     // P2 #1: timerfd preserves it_interval when disarmed with it_value == {0, 0}.
     const timer = createTimerfdState(TimerfdClockId.MONOTONIC, 0, {
       nowNs: () => 1_000_000n,
-      monotonicOriginNs: () => 0n,
       setTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
       clearTimer: () => {},
     })
-    timerfdSettime(timer, 0, { intervalSec: 2n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 }, 0n)
+    timerfdSettime(timer, 0, { intervalSec: 2n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 })
     expect(timer.armed).toBe(false)
     expect(timerfdGettime(timer)).toEqual({
       intervalSec: 2n,
@@ -1038,12 +1037,12 @@ describe("Slice S2 R1 regressions", () => {
       valueSec: 0n,
       valueNsec: 0,
     })
-    const prev = timerfdSettime(
-      timer,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 },
-      0n,
-    )
+    const prev = timerfdSettime(timer, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 0,
+    })
     expect(prev).toEqual({ intervalSec: 2n, intervalNsec: 0, valueSec: 0n, valueNsec: 0 })
 
     // P2 #2a: VfsEventNotifyManager defers standalone SAB allocation until needed.

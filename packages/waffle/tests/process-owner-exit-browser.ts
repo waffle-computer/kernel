@@ -1,3 +1,4 @@
+import { bootEpochNs } from "../core/control/boot-clock.js"
 import { commandOwners, releaseCommandRoot } from "../browser/command-owner.js"
 import type { OwnerRoots } from "../browser/process-broker/owner-roots.js"
 import {
@@ -729,6 +730,7 @@ export async function ownerStartupWithQueuedBacking() {
     if (message.type !== "holdLifetime") throw new Error("The owner has no lock yet")
   }
   const host = new ProcessOwnerHost({
+    bootEpochNs: bootEpochNs(),
     worker: () => worker,
     allocate: (size) => new SharedArrayBuffer(size),
     allocateGrowable: (initial, maximum) =>
