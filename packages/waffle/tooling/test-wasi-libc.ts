@@ -1350,6 +1350,7 @@ async function runHostVerification(continuations: () => Promise<void>): Promise<
           "./tests/libc-root-paths.test.ts",
           "./tests/preview1-socket-libc.test.ts",
           "./tests/signal-libc.test.ts",
+          "./tests/sigqueue.test.ts",
           "./tests/posix-modes-libc.test.ts",
           "./tests/mmap-shared-libc.test.ts",
           "./tests/process-groups-libc.test.ts",
