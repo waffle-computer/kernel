@@ -7,7 +7,7 @@ import { MetaImage } from "../vfs/diskfs/opfs-identity.js"
 import { runtimeOpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,

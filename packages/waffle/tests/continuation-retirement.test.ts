@@ -24,7 +24,7 @@ import { FORK_TASK } from "./fixtures/continuation-stage.js"
 import { tryReadStream } from "./fixtures/relay-lanes.js"
 
 import { pipeFixture, PARENT } from "./fixtures/continuation-pipe.js"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 const CHILD = 22
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {

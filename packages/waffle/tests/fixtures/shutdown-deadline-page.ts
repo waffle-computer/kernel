@@ -8,7 +8,7 @@ import { supervisedHost } from "../support/process-host.js"
 import { inProcessOwner } from "../owner-page-helpers.js"
 import { successorAfterRelease } from "./kept-page-startup.js"
 import { kernelWorkerClass } from "./runtime-kernel-worker.js"
-import { VfsOwnerLostError } from "../../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
 
 /**
  * Runtimes whose kernel Worker never answers one disposal request. Without a shutdown deadline the

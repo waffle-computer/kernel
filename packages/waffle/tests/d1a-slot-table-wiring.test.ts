@@ -50,7 +50,7 @@ import {
 } from "../vfs/transport/lane-layout.js"
 import { ROOT_CALLER, type CallerContext } from "../vfs/types.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 /**
  * An unproven stop leaves the process's lane, slot table and its own two cells as debt, and the

@@ -69,7 +69,7 @@ import {
   loadI64,
   storeI64,
 } from "../vfs/transport/lane-layout.js"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()

@@ -101,7 +101,7 @@ import { createNetHarness } from "./fixtures/n1-socket-harness.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { guestModule } from "./fixtures/publication-wasm.js"
 import { GateState, OpenGate } from "./fixtures/sibling-open-gate.js"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 const cleanups: (() => void | Promise<void>)[] = []
 const ignoreError = () => {}

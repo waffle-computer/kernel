@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { BLOCK_SIZE, VfsEngine } from "../vfs/index.js"
 import { BLOCKS_PER_EXTENT, DiskfsDriver, FaultingMemoryDisk } from "../vfs/diskfs/index.js"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 /** Blocks in the file that fills a data extent of its own. */
 const DATA_BLOCKS = 512

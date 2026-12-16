@@ -12,7 +12,7 @@ import type {
   UnlinkOptions,
 } from "../types.js"
 import { OpenAccess } from "../../core/open-access.js"
-import { VfsOwnerLostError } from "../runtime-error.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 export interface RuntimeViewScope {
   readonly viewId: string

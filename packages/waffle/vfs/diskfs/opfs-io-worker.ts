@@ -43,6 +43,7 @@ import {
   storageErrorDetail,
 } from "./storage-availability.js"
 import type { StorageErrorDetail } from "../runtime-error.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 /**
  * Protocol messages between OpfsExtentDisk (Kernel Worker) and the sibling OPFS I/O Worker.
@@ -290,7 +291,7 @@ function workerFailure(
   if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
-  if (error instanceof CorruptDiskError && error.code === "CORRUPT_DISK") {
+  if (error instanceof CorruptDiskError && error.code === VfsErrorCode.CorruptDisk) {
     return { code: OpfsIoErrorCode.CORRUPT_DISK }
   }
   if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
@@ -304,7 +305,10 @@ function workerFailure(
 
 /** A committed block the extent file is too short to hold. */
 function shortBlockRead(bytes: number, extent: number, block: number): CorruptDiskError {
-  return new CorruptDiskError("CORRUPT_DISK", `Short block read (${bytes}) at e${extent}:${block}`)
+  return new CorruptDiskError(
+    VfsErrorCode.CorruptDisk,
+    `Short block read (${bytes}) at e${extent}:${block}`,
+  )
 }
 
 function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
@@ -539,7 +543,7 @@ export class OpfsIoWorkerEngine {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
       if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
         throw new CorruptDiskError(
-          "CORRUPT_DISK",
+          VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
         )
       }
@@ -780,7 +784,7 @@ export class OpfsIoWorkerEngine {
     } catch (error) {
       if (domErrorName(error) !== "NotFoundError") throw error
       throw new CorruptDiskError(
-        "CORRUPT_DISK",
+        VfsErrorCode.CorruptDisk,
         `OPFS extent ${this.volumePath}/${opfsExtentFileName(extent)} is missing`,
       )
     }

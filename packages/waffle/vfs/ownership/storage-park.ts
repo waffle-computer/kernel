@@ -3,7 +3,9 @@ import { ReattachVerdict, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { raceAbort } from "../diskfs/opfs-probe.js"
 import { StorageGate } from "../diskfs/storage-gate.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
-import { OwnerLossReason, VfsError, type OwnerLoss, VfsOwnerLostError } from "../runtime-error.js"
+import { OwnerLossReason, VfsError, type OwnerLoss } from "../runtime-error.js"
+import { VfsErrorCode } from "../shared/error-code.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import type { KernelWorkerMountConfig } from "../worker/protocol.js"
 
 /** The workspace lock a volume holds now: a park lets it go, a reattach takes it again. */
@@ -271,6 +273,6 @@ function releaseLock(volume: ParkableVolume): void {
 
 /** Another owner holds the workspace lock, or the catalog no longer publishes the workspace. */
 function isSupersession(error: unknown): boolean {
-  if (error instanceof VfsError) return error.code === "WORKSPACE_BUSY"
+  if (error instanceof VfsError) return error.code === VfsErrorCode.WorkspaceBusy
   return isVfsErrnoError(error) && error.errno === Errno.ENOENT
 }

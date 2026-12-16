@@ -190,9 +190,15 @@ function decodeWith<Message>(
   return shapes[kind]!(fields) ? (data as Message) : undefined
 }
 
-/** A message a viewer sent, or `undefined` for anything this build does not understand. */
-export const decodeViewerMessage = (data: unknown): ViewerMessage | undefined =>
-  decodeWith<ViewerMessage>(viewerShapes, data)
+/**
+ * A message a viewer sent, or `undefined` for anything this build does not understand. A detach
+ * that names no terminal comes back as `{ kind }` alone, whatever `undefined` fields it carried.
+ */
+export function decodeViewerMessage(data: unknown): ViewerMessage | undefined {
+  const message = decodeWith<ViewerMessage>(viewerShapes, data)
+  if (message?.kind !== ViewMessageKind.Detach) return message
+  return (message as Fields).term === undefined ? { kind: ViewMessageKind.Detach } : message
+}
 
 /** A message the leader sent, or `undefined` for anything this build does not understand. */
 export const decodeLeaderMessage = (data: unknown): LeaderMessage | undefined =>

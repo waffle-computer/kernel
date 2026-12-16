@@ -20,8 +20,9 @@ await runtime.filesystem.ready();
 ```
 
 `ready()` resolves once the kernel worker has mounted the root, and rejects with the startup error,
-such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `runtime.filesystem.state.status`
-moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
+such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/runtime` exports the
+codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
+`runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
 | Error                                             | Meaning                                                                                                                                                                                     |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -7,6 +7,7 @@ import {
   unpackPbn,
   type PhysicalRef,
 } from "./format.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const ROOT_RECORD_MAGIC = 0x54524657 // "WFRT" little-endian
 const ROOT_RECORD_VERSION = 1
@@ -122,21 +123,21 @@ export function encodeRootRecord(record: RootRecord): Uint8Array {
  */
 export function verifyRootEnvelope(page: Uint8Array, expected: PhysicalRef): void {
   if (page.byteLength !== BLOCK_SIZE) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Root record page is not 4 KiB")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Root record page is not 4 KiB")
   }
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
   const storedCrc = view.getUint32(ROOT_CRC_OFFSET, true)
   const actualCrc = crc32(page, 0, ROOT_CRC_OFFSET)
   if (storedCrc !== actualCrc || actualCrc !== expected.crc >>> 0) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Root record CRC mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Root record CRC mismatch")
   }
   // Root allocations start at a positive incarnation.
   const incarnation = view.getBigUint64(8, true)
   if (incarnation === 0n || expected.incarnation === 0n) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Root record incarnation is zero")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Root record incarnation is zero")
   }
   if (incarnation !== expected.incarnation) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Root record incarnation mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Root record incarnation mismatch")
   }
 }
 
@@ -156,12 +157,12 @@ export function decodeRootRecord(page: Uint8Array, expected: PhysicalRef): RootR
   verifyRootEnvelope(page, expected)
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
   if (view.getUint32(0, true) !== ROOT_RECORD_MAGIC) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid root record magic")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid root record magic")
   }
   const version = view.getUint32(4, true)
   if (version !== ROOT_RECORD_VERSION) {
     throw new CorruptDiskError(
-      "CORRUPT_DISK",
+      VfsErrorCode.CorruptDisk,
       `Root record version ${version} under a version ${ROOT_RECORD_VERSION} superblock`,
     )
   }
@@ -197,7 +198,7 @@ export function decodeRootRecord(page: Uint8Array, expected: PhysicalRef): RootR
   const allocatedBlocks = view.getBigUint64(48, true)
   const highWaterMark = view.getBigUint64(56, true)
   if (nextIno < 2n || nextIncarnation <= incarnation || ownerEpoch < 1n) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Root record counters are out of bounds")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Root record counters are out of bounds")
   }
   if (
     allocatedBlocks === 0n ||
@@ -206,7 +207,10 @@ export function decodeRootRecord(page: Uint8Array, expected: PhysicalRef): RootR
     highWaterMark > 1n << 43n ||
     expected.pbn >= highWaterMark
   ) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Root record allocation bounds are invalid")
+    throw new CorruptDiskError(
+      VfsErrorCode.CorruptDisk,
+      "Root record allocation bounds are invalid",
+    )
   }
   const roots: DiskfsRoots = {
     inodes: inodes.ref,
@@ -225,7 +229,10 @@ export function decodeRootRecord(page: Uint8Array, expected: PhysicalRef): RootR
     if (ref.pbn === NULL_PBN) continue
     unpackPbn(ref.pbn)
     if (ref.pbn >= highWaterMark) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Root record tree ref exceeds highWaterMark")
+      throw new CorruptDiskError(
+        VfsErrorCode.CorruptDisk,
+        "Root record tree ref exceeds highWaterMark",
+      )
     }
   }
 

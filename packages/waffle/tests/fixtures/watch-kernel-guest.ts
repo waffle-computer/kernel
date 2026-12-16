@@ -1,6 +1,6 @@
 import { FilesystemError, type FileHandle } from "../../core/filesystem.js"
 import { VfsRuntimeClient, type VfsConnection } from "../../vfs/runtime-bridge.js"
-import { VfsOwnerLostError } from "../../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
 
 const ECANCELED = 11
 

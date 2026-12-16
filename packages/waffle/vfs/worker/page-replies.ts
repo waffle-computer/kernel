@@ -1,4 +1,6 @@
-import { OPFS_VFS, VfsError, VfsOwnerLostError, wireVfsError } from "../runtime-error.js"
+import { OPFS_VFS, VfsError, wireVfsError } from "../runtime-error.js"
+import { VfsErrorCode } from "../shared/error-code.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { CorruptDiskError } from "../diskfs/format.js"
@@ -111,12 +113,12 @@ export function formatErrorResponse(
 ): Extract<KernelWorkerResponse, { ok: false }> {
   if (
     err instanceof UnsupportedFormatError ||
-    (err instanceof CorruptDiskError && err.code === "UNSUPPORTED_FORMAT")
+    (err instanceof CorruptDiskError && err.code === VfsErrorCode.UnsupportedFormat)
   ) {
     return { id, ok: false, code: err.code, message: err.message }
   }
   // Diskfs volumes in the kernel Worker are OPFS volumes.
-  if (err instanceof CorruptDiskError && err.code === "CORRUPT_DISK") {
+  if (err instanceof CorruptDiskError && err.code === VfsErrorCode.CorruptDisk) {
     return { id, ok: false, vfsError: { code: err.code, vfs: OPFS_VFS }, message: err.message }
   }
   if (err instanceof VfsError)

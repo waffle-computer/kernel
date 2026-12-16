@@ -9,6 +9,7 @@ import {
   type ReadonlyBytes,
 } from "./format.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 export const INLINE_DATA_MAX_BYTES = 256
 
@@ -178,17 +179,18 @@ export function encodeInode(inode: DiskInode): Uint8Array {
 
 export function decodeInode(bytes: ReadonlyBytes): DiskInode {
   if (bytes.byteLength < INODE_FIXED_BYTES) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Truncated inode record")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated inode record")
   }
   const view = readView(bytes)
   const kind = CODE_TO_KIND[bytes[16]!]
-  if (!kind) throw new CorruptDiskError("CORRUPT_DISK", `Unknown inode kind code ${bytes[16]}`)
+  if (!kind)
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, `Unknown inode kind code ${bytes[16]}`)
   const flags = bytes[17]!
   const inlineLen = view.getUint16(18, true)
   const hasDigest = (flags & FLAG_VERIFIED_DIGEST) !== 0
   const digestLen = hasDigest ? VERIFIED_DIGEST_BYTES : 0
   if (INODE_FIXED_BYTES + inlineLen + digestLen !== bytes.byteLength) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Inode inline payload length mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Inode inline payload length mismatch")
   }
   const hasInline = (flags & FLAG_INLINE) !== 0
   const digestStart = INODE_FIXED_BYTES + inlineLen
@@ -244,10 +246,11 @@ function readU64LE(bytes: ReadonlyBytes, offset: number): bigint {
 
 export function decodeDirEntry(bytes: ReadonlyBytes): DirEntryRecord {
   if (bytes.byteLength !== 17) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid directory entry record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid directory entry record length")
   }
   const kind = CODE_TO_KIND[bytes[16]!]
-  if (!kind) throw new CorruptDiskError("CORRUPT_DISK", `Unknown dir entry kind ${bytes[16]}`)
+  if (!kind)
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, `Unknown dir entry kind ${bytes[16]}`)
   return {
     targetIno: readU64LE(bytes, 0),
     entryVersion: readU64LE(bytes, 8),
@@ -266,7 +269,7 @@ export function encodeFileBlock(rec: FileBlockRecord): Uint8Array {
 
 export function decodeFileBlock(bytes: ReadonlyBytes): FileBlockRecord {
   if (bytes.byteLength !== 20) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid file block record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid file block record length")
   }
   return {
     ref: {
@@ -285,7 +288,7 @@ export function encodeOrphan(rec: OrphanRecord): Uint8Array {
 
 export function decodeOrphan(bytes: Uint8Array): OrphanRecord {
   if (bytes.byteLength !== 8) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid orphan record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid orphan record length")
   }
   return {
     ownerEpoch: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(
@@ -307,7 +310,7 @@ export function encodeStage(rec: StageRecord): Uint8Array {
 
 export function decodeStage(bytes: Uint8Array): StageRecord {
   if (bytes.byteLength !== 32) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid stage record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid stage record length")
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   return {
@@ -324,7 +327,10 @@ export function encodeReceipt(rec: ReceiptRecord): Uint8Array {
   const cBytes = utf8Encoder.encode(rec.entryVersion.content)
   const mBytes = utf8Encoder.encode(rec.entryVersion.metadata)
   if (rec.bindingDigest.byteLength !== 32) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Receipt bindingDigest must be 32 bytes (SHA-256)")
+    throw new CorruptDiskError(
+      VfsErrorCode.CorruptDisk,
+      "Receipt bindingDigest must be 32 bytes (SHA-256)",
+    )
   }
   const effectFlag = rec.effect === "detached-tree" ? 1 : 0
   const total =
@@ -360,13 +366,13 @@ export function encodeReceipt(rec: ReceiptRecord): Uint8Array {
 
 export function decodeReceipt(bytes: Uint8Array): ReceiptRecord {
   if (bytes.byteLength < 68) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid receipt record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid receipt record length")
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const fpLen = view.getUint32(24, true)
   let pos = 28 + fpLen
   if (pos + 40 > bytes.byteLength) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Receipt fingerprint length mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Receipt fingerprint length mismatch")
   }
   const fingerprint = bytes.slice(28, pos)
   const bindingDigest = bytes.slice(pos, pos + 32)
@@ -374,12 +380,12 @@ export function decodeReceipt(bytes: Uint8Array): ReceiptRecord {
   const fields: string[] = []
   for (let i = 0; i < 4; i++) {
     if (pos + 2 > bytes.byteLength) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Truncated receipt entry version")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated receipt entry version")
     }
     const len = view.getUint16(pos, true)
     pos += 2
     if (pos + len > bytes.byteLength) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Truncated receipt entry version string")
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Truncated receipt entry version string")
     }
     fields.push(utf8Decoder.decode(bytes.subarray(pos, pos + len)))
     pos += len
@@ -388,12 +394,12 @@ export function decodeReceipt(bytes: Uint8Array): ReceiptRecord {
   if (pos + 1 === bytes.byteLength) {
     const flag = bytes[pos++]!
     if (flag !== 0 && flag !== 1) {
-      throw new CorruptDiskError("CORRUPT_DISK", `Unknown receipt effect flag: ${flag}`)
+      throw new CorruptDiskError(VfsErrorCode.CorruptDisk, `Unknown receipt effect flag: ${flag}`)
     }
     effect = flag === 1 ? "detached-tree" : "published"
   }
   if (pos !== bytes.byteLength) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Trailing bytes in receipt record")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Trailing bytes in receipt record")
   }
   return {
     commitSequence: view.getBigUint64(0, true),
@@ -424,12 +430,12 @@ export function encodeExtentState(rec: ExtentStateRecord): Uint8Array {
 
 export function decodeExtentState(bytes: Uint8Array): ExtentStateRecord {
   if (bytes.byteLength !== 20) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid extent state record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid extent state record length")
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const group = view.getUint32(16, true)
   if (group !== EXTENT_GROUP_METADATA && group !== EXTENT_GROUP_DATA) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid extent locality group")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid extent locality group")
   }
   return {
     extentId: view.getUint32(0, true),
@@ -448,11 +454,11 @@ export function encodeFreeIntervalCount(blockCount: bigint): Uint8Array {
 
 export function decodeFreeIntervalCount(bytes: Uint8Array): bigint {
   if (bytes.byteLength !== 8) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Invalid free interval record length")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid free interval record length")
   }
   const count = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true)
   if (count === 0n) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Zero-length free interval record")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Zero-length free interval record")
   }
   return count
 }
@@ -460,11 +466,11 @@ export function decodeFreeIntervalCount(bytes: Uint8Array): bigint {
 /** Verify a raw 4 KiB data block against its parent FileBlockRecord CRC-32. */
 export function verifyDataBlock(bytes: Uint8Array, ref: PhysicalRef): void {
   if (bytes.byteLength !== BLOCK_SIZE) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Data block is not 4 KiB")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Data block is not 4 KiB")
   }
   const actual = crc32(bytes, 0, BLOCK_SIZE)
   if (actual !== ref.crc >>> 0) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Data block CRC mismatch")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Data block CRC mismatch")
   }
 }
 

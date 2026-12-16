@@ -11,7 +11,7 @@ import {
   type VfsIdentity,
 } from "../runtime-bridge.js"
 import { runStopListenerSafe } from "./host-write-queue.js"
-import { VfsOwnerLostError } from "../runtime-error.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 /** True when an attach rejection proves the kernel never mapped the refused park hold. */
 export function isCleanAttachRefusal(error: unknown, unavailable: boolean): boolean {

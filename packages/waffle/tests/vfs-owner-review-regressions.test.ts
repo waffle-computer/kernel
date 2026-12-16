@@ -48,7 +48,7 @@ import {
   type KernelWorkerFakeOptions,
 } from "./fixtures/runtime-kernel-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-import { VfsOwnerLostError } from "../vfs/runtime-error.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 

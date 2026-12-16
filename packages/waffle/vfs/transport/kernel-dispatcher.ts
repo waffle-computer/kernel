@@ -3,7 +3,7 @@ import { StageCompletions } from "../kernel/stage-completions.js"
 import { type AuthorityServer, dispatchAuthorityFrame } from "./authority-lane.js"
 import { KickFlag, atomicsWaitAsync } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
-import { VfsOwnerLostError } from "../runtime-error.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 import { openFusedFirstChunk, readFusedChunk, type FusedOpening } from "./fused-read-file.js"
 import type { VfsEngine } from "../engine.js"
 
