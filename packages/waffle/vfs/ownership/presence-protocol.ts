@@ -42,7 +42,7 @@ export interface HereMessage {
   readonly phase?: LeaderPhase
 }
 
-export interface ReadyMessage {
+interface ReadyMessage {
   readonly kind: typeof PresenceMessageKind.Ready
   readonly rev: number
   readonly leaderId: string
