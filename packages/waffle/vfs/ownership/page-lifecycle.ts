@@ -1,8 +1,9 @@
 /**
- * The page lifecycle for persistent filesystems: the one place that listens for
- * `visibilitychange`, `pagehide` and `pageshow` on their behalf. Loaded only by a filesystem
- * whose root is a persistent OPFS volume.
+ * The page lifecycle for persistent filesystems and workspace presence: the one place that listens
+ * for `visibilitychange`, `pagehide` and `pageshow` on their behalf. Loaded only by a filesystem
+ * whose root is a persistent OPFS volume, or by presence.
  */
+import type { OwnerLoss } from "../runtime-error.js"
 
 /** How a persistent workspace treats a hidden page; `workspaceOwnership.park`. */
 export const StorageParkPolicy = Object.freeze({
@@ -32,6 +33,27 @@ export type PageSignal = (typeof PageSignal)[keyof typeof PageSignal]
 export interface PageLifecycleSource {
   /** Call `listener` with each change, for the page's life. */
   listen(listener: (signal: PageSignal) => void): void
+  /** Whether the page is visible when the controller starts. */
+  visible(): boolean
+}
+
+/** What happened to the page's persistent storage, as an observer hears it. */
+export const StorageChange = Object.freeze({
+  /** A filesystem let go of its storage; its runtime stays in memory. */
+  Parked: "parked",
+  /** A filesystem took its storage back, or kept it because its park was cancelled. */
+  Resumed: "resumed",
+  /** A filesystem lost its storage or shut down: it holds none from now on. */
+  Ended: "ended",
+} as const)
+export type StorageChange = (typeof StorageChange)[keyof typeof StorageChange]
+
+/** A page-wide listener: workspace presence, which follows the storage its runtime holds. */
+export interface PageObserver {
+  /** The page became visible or hidden. */
+  visibility(visible: boolean): void
+  /** A registered filesystem's storage changed; `loss` says why it ended, if it was lost. */
+  storage(change: StorageChange, loss: OwnerLoss | undefined): void
 }
 
 /** What the controller asks of one filesystem. */
@@ -42,8 +64,8 @@ export interface StorageParkParticipant {
   starting(): boolean
   /** Abandon the opening with `reason`. */
   abandonStart(reason: Error): void
-  /** Let go of storage while processes stay in memory. */
-  park(): Promise<unknown>
+  /** Let go of storage while processes stay in memory. Answers whether storage is parked now. */
+  park(): Promise<boolean>
   /** Take storage back, or cancel a park still within its budget. */
   reattach(): Promise<unknown>
   /** Commit everything acknowledged so far. */
@@ -58,24 +80,54 @@ const HIDDEN_START = "The page was hidden while its persistent filesystem was op
  * policy tries to park on entry to the back/forward cache. `visible` and `pageshow` take storage
  * back. The kernel runs one park or reattach at a time and a reattach that arrives while a park
  * is still within its budget cancels it, so requests sent in arrival order are enough.
+ *
+ * Observers hear visibility, and every park, reattach and end of a registered filesystem's storage
+ * once that filesystem has finished it, so presence lets its liveness lock go only after storage.
  */
 export class PageLifecycle {
   private readonly participants = new Map<StorageParkParticipant, ParticipantState>()
+  private readonly observers = new Set<PageObserver>()
+  private shown: boolean
 
   constructor(source: PageLifecycleSource) {
+    this.shown = source.visible()
     source.listen((signal) => this.apply(signal))
   }
 
-  /** Register `participant` until the returned function runs. */
-  watch(participant: StorageParkParticipant): () => void {
+  /** Whether the page is visible now. */
+  get visible(): boolean {
+    return this.shown
+  }
+
+  /**
+   * Register `participant`. The returned function unregisters it once, telling observers its
+   * storage ended, with `loss` when it was lost.
+   */
+  watch(participant: StorageParkParticipant): (loss?: OwnerLoss) => void {
     this.participants.set(participant, {
       parksWhenHidden: parksWhenHidden(participant.policy),
       away: false,
     })
-    return () => this.participants.delete(participant)
+    return (loss) => {
+      if (!this.participants.delete(participant)) return
+      this.tell(StorageChange.Ended, loss)
+    }
+  }
+
+  /** Register `observer` until the returned function runs. */
+  observe(observer: PageObserver): () => void {
+    this.observers.add(observer)
+    return () => this.observers.delete(observer)
   }
 
   private apply(signal: PageSignal): void {
+    this.storageSignal(signal)
+    if (signal !== PageSignal.Hidden && signal !== PageSignal.Visible) return
+    this.shown = signal === PageSignal.Visible
+    for (const observer of Array.from(this.observers)) observer.visibility(this.shown)
+  }
+
+  private storageSignal(signal: PageSignal): void {
     for (const [participant, state] of this.participants) {
       if (signal === PageSignal.Visible || signal === PageSignal.Restored) {
         this.return(participant, state)
@@ -96,13 +148,19 @@ export class PageLifecycle {
       return
     }
     state.away = true
-    settle(participant.park())
+    participant.park().then((parked) => {
+      if (parked) this.tell(StorageChange.Parked, undefined)
+    }, ignore)
   }
 
   private return(participant: StorageParkParticipant, state: ParticipantState): void {
     if (!state.away) return
     state.away = false
-    settle(participant.reattach())
+    participant.reattach().then(() => this.tell(StorageChange.Resumed, undefined), ignore)
+  }
+
+  private tell(change: StorageChange, loss: OwnerLoss | undefined): void {
+    for (const observer of Array.from(this.observers)) observer.storage(change, loss)
   }
 }
 
@@ -114,8 +172,10 @@ interface ParticipantState {
 
 /** A park, reattach or checkpoint reports its own failure: a lost owner fails the filesystem. */
 function settle(pending: Promise<unknown>): void {
-  pending.catch(() => {})
+  pending.catch(ignore)
 }
+
+function ignore(): void {}
 
 let autoParks: boolean | undefined
 
@@ -137,6 +197,7 @@ function freezesHiddenPages(): boolean {
 /** The page's own document and window, or nothing to listen to outside a page. */
 function pageSource(): PageLifecycleSource {
   return {
+    visible: () => globalThis.document?.visibilityState !== "hidden",
     listen(listener) {
       const page = globalThis.document
       if (!page || typeof addEventListener !== "function") return
@@ -158,10 +219,10 @@ function fromBackForwardCache(event: Event): boolean {
   return event instanceof PageTransitionEvent && event.persisted
 }
 
-let pageLifecycle: PageLifecycle | undefined
+let controller: PageLifecycle | undefined
 
 /** The page's lifecycle controller, created with its listeners on first use. */
-export function watchPageLifecycle(participant: StorageParkParticipant): () => void {
-  pageLifecycle ??= new PageLifecycle(pageSource())
-  return pageLifecycle.watch(participant)
+export function pageLifecycle(): PageLifecycle {
+  controller ??= new PageLifecycle(pageSource())
+  return controller
 }

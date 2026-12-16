@@ -305,8 +305,8 @@ export class SharedFilesystem {
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
   /** Event, signalfd, and lazy 96 KiB socket-epoll bridge coordinator. */
   private readonly eventBridges?: SharedFsEventCoordinator
-  /** Ends this filesystem's page lifecycle registration. */
-  private leaveLifecycle: (() => void) | undefined
+  /** Ends this filesystem's page lifecycle registration, with the loss that ended it, if any. */
+  private leaveLifecycle: ((loss?: OwnerLoss) => void) | undefined
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
@@ -638,15 +638,24 @@ export class SharedFilesystem {
       this.leaveLifecycle = lifecycle.watch(participant)
       return
     }
-    void import("../vfs/ownership/page-lifecycle.js").then(({ watchPageLifecycle }) => {
-      if (this.shuttingDown || this.disposal) return
-      this.leaveLifecycle = watchPageLifecycle(participant)
+    void import("../vfs/ownership/page-lifecycle.js").then(({ pageLifecycle }) => {
+      if (this.shuttingDown || this.disposal || this.ownershipLost) return
+      this.leaveLifecycle = pageLifecycle().watch(participant)
     })
   }
 
-  private async parkStorage(): Promise<void> {
+  /** Leave the page lifecycle once: its observers hear that this storage ended, and why. */
+  private endLifecycle(loss?: OwnerLoss): void {
+    const leave = this.leaveLifecycle
+    this.leaveLifecycle = undefined
+    leave?.(loss)
+  }
+
+  private async parkStorage(): Promise<boolean> {
     await this.readyPromise
-    if (await this.host.parkStorage()) this.markParked(true)
+    const parked = await this.host.parkStorage()
+    if (parked) this.markParked(true)
+    return parked
   }
 
   private async reattachStorage(): Promise<void> {
@@ -1261,7 +1270,7 @@ export class SharedFilesystem {
   beginShutdown(): void {
     if (this.shuttingDown) return
     this.shuttingDown = true
-    this.leaveLifecycle?.()
+    this.endLifecycle()
     const host = this.host as VfsWorkerHostClient | undefined
     if (!host || this.skipKernelShutdown || this.ownershipLost) return
     const arm = () =>
@@ -1450,7 +1459,9 @@ export class SharedFilesystem {
     this.stopWatches()
     attemptStop(() => this.stopWorkers())
     if (!this.disposed) this.transitionState({ status: SharedFilesystemStatus.Failed, error })
-    this.onOwnershipLost?.({ reason, message: error.message })
+    const loss: OwnerLoss = { reason, message: error.message }
+    this.endLifecycle(loss)
+    this.onOwnershipLost?.(loss)
   }
 
   /** Run one host operation under admission: refused once sealed, joined by `drain`. */

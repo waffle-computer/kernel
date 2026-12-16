@@ -1,9 +1,9 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
+import { DrivenPage } from "./fixtures/driven-page.js"
 import {
   PageLifecycle,
   PageSignal,
-  type PageLifecycleSource,
   type StorageParkPolicy,
 } from "../vfs/ownership/page-lifecycle.js"
 import type { SharedFilesystemState } from "../browser/shared-fs-state.js"
@@ -32,17 +32,6 @@ const WRITES: readonly OpfsIoKind[] = [
   OpfsIoKind.WRITE_RUNS,
   OpfsIoKind.PUBLISH_ROOT,
 ]
-
-/** A page whose visibility the test drives. */
-class FakePage implements PageLifecycleSource {
-  private listener: ((signal: PageSignal) => void) | undefined
-  listen(listener: (signal: PageSignal) => void): void {
-    this.listener = listener
-  }
-  emit(signal: PageSignal): void {
-    this.listener?.(signal)
-  }
-}
 
 /** An OPFS I/O Worker that keeps every engine it attaches, and can hold one request kind. */
 class HeldOpfsWorker extends TestOpfsWorker {
@@ -76,7 +65,7 @@ class HeldOpfsWorker extends TestOpfsWorker {
 
 interface ParkedPage {
   readonly fs: SharedFilesystem
-  readonly page: FakePage
+  readonly page: DrivenPage
   readonly io: HeldOpfsWorker[]
   readonly losses: OwnerLoss[]
 }
@@ -97,7 +86,7 @@ function open(
   } = {},
 ): ParkedPage {
   void storage
-  const page = new FakePage()
+  const page = new DrivenPage()
   const io: HeldOpfsWorker[] = []
   const fs = new SharedFilesystem(
     {
