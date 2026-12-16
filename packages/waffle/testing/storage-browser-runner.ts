@@ -44,7 +44,8 @@ async function inWorker<T>(
       context = await lifecycle.persistent("webkit", profile, undefined, webkitReleaseLog)
     } else context = await browser.newContext()
     const page = await context.newPage()
-    if (browser.browserType().name() === "chromium") await exposeClearSiteData(context, page)
+    if (request.kind === "run" && browser.browserType().name() === "chromium")
+      await exposeClearSiteData(context, page)
     const caseName =
       request.kind === "list"
         ? `${browser.browserType().name()} list storage cases`
@@ -69,7 +70,8 @@ async function inWorker<T>(
 }
 /**
  * Let a case clear the origin's OPFS under a live runtime, as Chromium's Clear site data does.
- * Firefox and WebKit offer no automation for it, so their cases find no binding.
+ * Firefox and WebKit offer no automation for it, so their cases find no binding. Listing the
+ * cases runs none, so it needs no binding either.
  */
 async function exposeClearSiteData(context: BrowserContext, page: Page): Promise<void> {
   const cdp = await context.newCDPSession(page)
