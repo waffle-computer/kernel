@@ -275,7 +275,7 @@ what it created before it rejects. Every page passes the same workspace name to 
 | `"joining"`  | Asking for 250 ms whether another page leads.                                                                                                              |
 | `"starting"` | Nobody answered and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
 | `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
-| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves.                                         |
+| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
 | `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                              |
 | `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault`, or the app disposed it. `state.error` holds a failure.                                           |
 
@@ -296,6 +296,33 @@ the browser keeps refusing the leader's lock, presence ends with an `EIO` error.
 
 `await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
 under way, and then lets a follower take over.
+
+### Mirror the leader's terminals
+
+A follower can watch and type into the leader's terminals. The leader shares each terminal once
+with `shareTerminal` and attaches its own UI to `local`. On each new lease it serves its followers:
+
+```ts
+import { joinWorkspace, shareTerminal } from "@waffle-os/runtime/workspaces";
+
+const shell = shareTerminal(boot.console, { title: "console" });
+terminalUi.attach(shell.local);
+
+presence.onChange = () => {
+  presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] }));
+  presence.lease?.publish({ windows: openWindows() });
+  if (presence.view) showFollowerTerminals(presence.view);
+};
+```
+
+A follower's `presence.view` lists the leader's terminals in `terminals` and reports changes to
+`onTerminalsChange`. Each `RemoteTerminal` has the shape a terminal UI attaches to. Its `output`
+starts with `ESC c` and the recent scrollback, then continues live. The view attaches while the
+leader's runtime is ready and the follower page is visible. It ends when the leader parks, loses its
+workspace, leaves or closes, and when the follower hides. The view keeps its object and attaches
+again with a fresh reset once the leader is back and the page is shown. A lease's views end with the
+lease. Call `serve` again on the new lease after the leader resumes from a park. See
+[runtime views](guides/runtime-views.md) for flow control and the size policy.
 
 ## Storage cleared under a live runtime
 

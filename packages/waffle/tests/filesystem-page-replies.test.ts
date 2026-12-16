@@ -293,7 +293,7 @@ test("a refused view request whose refusal reply is lost still settles the hands
     expect(await ready.catch((error: unknown) => error)).toMatchObject(workspaceTooLong)
     // The kernel that failed startup refuses the request before any handshake, and the first
     // send of that refusal fails: only its fallback reply reaches the page.
-    const port = client.createViewPort({ terminals: [{ id: "fail-first-reply" }] as never })
+    const port = client.createViewPort({})
     const outcome = await Promise.race([
       connectRuntimeView(port).then(
         () => "connected",

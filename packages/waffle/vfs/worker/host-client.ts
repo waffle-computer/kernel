@@ -2,10 +2,10 @@ import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
 import {
   OWNER_LOST,
+  OwnerLossReason,
   VfsError,
   vfsErrorFromWire,
   wireVfsError,
-  type OwnerLossReason,
   VfsOwnerLostError,
 } from "../runtime-error.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
@@ -44,6 +44,9 @@ import type {
 import {
   REPLY_SEND_FAILED,
   OpfsLeaseEvent,
+  ViewPortMessageKind,
+  type ViewPortReply,
+  type ViewPortRevoke,
   STARTUP_STAGE_EVENT,
   type HostStartupStageNotification,
   type PageAnswer,
@@ -96,6 +99,7 @@ import type {
   LazyPathSpec,
 } from "../transport/kernel-lazy-paths.js"
 import { LazyPathsHost } from "./lazy-paths-host.js"
+import type { PortViews, ViewExtras } from "../ownership/view-registry.js"
 
 import type { SocketEpollWakeEntry, SocketEpollWatchResult } from "./socket-epoll-bridge.js"
 
@@ -210,6 +214,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
   )
   private nextId = 1
   private disposed = false
+  /** The registry of port views, loading or loaded. */
+  private views: Promise<PortViews> | undefined
+  /** Set once port views end: every later one is refused. */
+  private viewsEnded: { readonly superseded: boolean } | undefined
   private initSent = false
   static {
     kernelInitSent = (client) => client?.initSent ?? false
@@ -348,6 +356,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     if (this.lost) return
     this.lost = true
     this.fenced = false
+    this.endViews(reason === OwnerLossReason.Superseded || reason === OwnerLossReason.StorageLost)
     this.lifetimeWatch?.ready.reject(error)
     if (!this.ownsWorker) this.stopExitWatch()
     this.close(error)
@@ -372,6 +381,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
 
   private close(error: Error): void {
     this.fatal ??= error
+    this.endViews(false)
     this.lazyPaths.close()
     this.mountTable = []
     this.rejectPending(error)
@@ -1330,34 +1340,33 @@ export class VfsWorkerHostClient extends HostPathRequests {
   }
 
   /**
-   * Issue a RuntimeView port synchronously. The kernel answers on it: a view bound directly
-   * to the granted owner-issued root, or a refusal `connectRuntimeView` rejects with.
+   * Issue a RuntimeView port synchronously. The kernel answers once, for the filesystem grant:
+   * a port bound directly to the granted root, or a refusal. The page's view registry then
+   * serves the view on the returned port: its filesystem port, its terminals and its surfaces,
+   * or the refusal `connectRuntimeView` rejects with. A request that fails unanswered is refused.
    */
   createViewPort(grants: RuntimeViewGrants): MessagePort {
     const root = grants.filesystem ? this.remotes.handleOf(grants.filesystem.root) : undefined
-    // The caller's end stays answerable here: the kernel answers once, on its own channel, and
-    // that answer is relayed. A request that fails unanswered is refused on the caller's end.
     const view = new MessageChannelConstructor()
     const kernel = new MessageChannelConstructor()
-    let answered = false
-    const answer = (message: unknown, transfer: Transferable[] = []): void => {
-      if (answered) return
-      answered = true
+    const answer = Promise.withResolvers<ViewExtras>()
+    kernel.port2.onmessage = (event: MessageEvent<ViewPortReply>) => {
+      kernel.port2.onmessage = null
+      const reply = event.data
+      if (reply.kind === ViewPortMessageKind.Opened && reply.fsPort) {
+        // The kernel's filesystem view lives until the page view ends and says so here.
+        answer.resolve({ fsPort: reply.fsPort, release: () => revokeViewPort(kernel.port2) })
+        return
+      }
       kernel.port2.close()
-      view.port1.postMessage(message, transfer)
-      view.port1.close()
-    }
-    kernel.port2.onmessage = (event: MessageEvent) => {
-      const fsPort = (event.data as { readonly fsPort?: MessagePort } | null)?.fsPort
-      answer(event.data, fsPort ? [fsPort] : [])
+      if (reply.kind === ViewPortMessageKind.Refused) answer.reject(new Error(reply.message))
+      else answer.resolve({})
     }
     void this.call(
       {
         type: KernelRequestType.VIEW_PORT,
         port: kernel.port1,
         writable: grants.filesystem?.writable ?? false,
-        terminals: Array.from(grants.terminals ?? [], (t) => ({ id: t.id })),
-        surfaces: Array.from(grants.surfaces ?? [], (s) => ({ id: s.id })),
         ...(root !== undefined ? { root } : {}),
       },
       [kernel.port1],
@@ -1365,10 +1374,42 @@ export class VfsWorkerHostClient extends HostPathRequests {
       // A lost success reply still means the worker answered on the view channel; a lost
       // refusal reply means it never did.
       if (error instanceof ReplySendError && error.succeeded) return
-      const message = error instanceof Error ? error.message : String(error)
-      answer({ kind: "view-error", message })
+      kernel.port2.close()
+      answer.reject(error)
     })
+    const surfaces = Array.from(grants.surfaces ?? [], (surface) => ({ id: surface.id }))
+    const extras = answer.promise.then((granted) => ({ surfaces, ...granted }))
+    // A refusal can come before the registry has loaded to hear it; the registry still does.
+    extras.catch(() => {})
+    this.viewRegistry().then(
+      (views) => views.servePort(view.port1, grants, extras),
+      // A page that cannot load the registry serves no view: give back what the kernel granted.
+      () => {
+        view.port1.close()
+        void extras.then(releaseViewExtras, () => {})
+      },
+    )
     return view.port2
+  }
+
+  /** The registry of this runtime's port views, loaded with the first one. */
+  private viewRegistry(): Promise<PortViews> {
+    this.views ??= import("../ownership/view-registry.js").then(({ PortViews }) => {
+      const views = new PortViews()
+      if (this.viewsEnded) views.end(this.viewsEnded.superseded)
+      return views
+    })
+    return this.views
+  }
+
+  /** End every port view, and refuse every later one: the runtime ended or was superseded. */
+  private endViews(superseded: boolean): void {
+    this.viewsEnded ??= { superseded }
+    const { viewsEnded } = this
+    this.views?.then(
+      (views) => views.end(viewsEnded.superseded),
+      () => {},
+    )
   }
 
   /**
@@ -1377,6 +1418,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
    */
   async dispose(): Promise<void> {
     if (this.disposed) return
+    this.endViews(false)
     const disposing = this.initSent ? this.call({ type: KernelRequestType.DISPOSE }) : undefined
     this.disposed = true
     try {
@@ -1549,6 +1591,18 @@ export function isAmbiguousWorkerSend(error: unknown): boolean {
     return ambiguousWorkerSends.has(error)
   }
   return false
+}
+
+/** Give back what a view was granted but never served. */
+function releaseViewExtras({ fsPort, release }: ViewExtras): void {
+  fsPort?.close()
+  release?.()
+}
+
+/** Tell the kernel a view ended, so the filesystem view it opened for that view ends too. */
+function revokeViewPort(port: MessagePort): void {
+  port.postMessage({ kind: ViewPortMessageKind.Revoke } satisfies ViewPortRevoke)
+  port.close()
 }
 
 function disposedError(): VfsErrnoError {

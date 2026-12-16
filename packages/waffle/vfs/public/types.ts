@@ -1,3 +1,4 @@
+import type { BootedTerminal } from "../../core/terminal-handle.js"
 import type {
   BytePath,
   CommitReceipt,
@@ -273,19 +274,8 @@ export interface MountManager {
   unmount(id: string, options?: { readonly detach?: boolean }): Promise<void>
 }
 
-// Opaque subsystem-owned capability markers retained from existing non-FS contracts.
-/** @public A package entry exports it because public signatures name it. */
-export interface TerminalCapability {
-  readonly id: string
-}
-
 /** @public A package entry exports it because public signatures name it. */
 export interface SurfaceCapability {
-  readonly id: string
-}
-
-/** @public A package entry exports it because public signatures name it. */
-export interface TerminalView {
   readonly id: string
 }
 
@@ -294,16 +284,65 @@ export interface SurfaceView {
   readonly id: string
 }
 
+/**
+ * @public A terminal the leader page shares with views of its runtime; `shareTerminal` from
+ * `@waffle-os/runtime/workspaces` makes one.
+ */
+export interface SharedTerminal {
+  readonly id: string
+  readonly title: string
+  /**
+   * The leader's own end of the terminal: attach the leader's UI to it in place of the terminal.
+   * Its reads pace the terminal's output, its input and size count as the leader's, and closing
+   * it closes the terminal.
+   */
+  readonly local: BootedTerminal
+}
+
+/** @public One shared terminal a view may watch, and whether it may type into it. */
+export interface TerminalGrant {
+  readonly terminal: SharedTerminal
+  readonly writable: boolean
+}
+
+/**
+ * @public A view's end of a shared terminal, shaped like the terminal a UI attaches to. Closing
+ * it detaches this view only.
+ */
+export interface RemoteTerminal {
+  readonly id: string
+  readonly title: string
+  /** The view may only watch: `write` accepts nothing. */
+  readonly readOnly: boolean
+  /** The terminal's output: first `ESC c` and the recent scrollback, then live output. */
+  readonly output: ReadableStream<Uint8Array>
+  /** Queue input for the leader. Returns the bytes accepted, 0 while the input window is full. */
+  write(bytes: Uint8Array): number
+  /** Resolves once the input window has room; rejects once the view's end is closed. */
+  writable(): Promise<void>
+  /** This view's size. It applies once this view has typed, until another party types. */
+  resize(cols: number, rows: number): void
+  close(): void
+  closeAndDrain(): Promise<void>
+}
+
 export interface RuntimeViewGrants {
   readonly filesystem?: { readonly root: RootedFilesystem; readonly writable: boolean }
-  readonly terminals?: readonly TerminalCapability[]
+  readonly terminals?: readonly TerminalGrant[]
   readonly surfaces?: readonly SurfaceCapability[]
 }
 
 export interface RuntimeView {
   readonly filesystem?: RootedFilesystem
-  readonly terminals: readonly TerminalView[]
+  /** The terminals this view may use now. */
+  readonly terminals: readonly RemoteTerminal[]
   readonly surfaces: readonly SurfaceView[]
+  /** What the leader last published with `lease.publish`, for a follower's view. */
+  readonly state: JsonValue | undefined
+  /** Called with the new list whenever a terminal is added or removed, or the view ends. */
+  onTerminalsChange: ((terminals: readonly RemoteTerminal[]) => void) | undefined
+  /** Called with each state the leader publishes. */
+  onStateChange: ((state: JsonValue) => void) | undefined
   disconnect(): void
 }
 

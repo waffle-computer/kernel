@@ -32,3 +32,20 @@ test("messages without an integer revision, a leader or a known phase are ignore
   for (const data of malformed)
     expect(decodePresenceMessage(data, PRESENCE_REVISION)).toBeUndefined()
 })
+
+test("a view's ready decodes only within this revision and with a viewer id", () => {
+  const ready = {
+    kind: PresenceMessageKind.Ready,
+    rev: PRESENCE_REVISION,
+    leaderId: "a",
+    viewerId: "v",
+  }
+  expect(decodePresenceMessage(ready, PRESENCE_REVISION)).toEqual(ready)
+  for (const data of [
+    { ...ready, rev: PRESENCE_REVISION + 1 },
+    { ...ready, viewerId: "" },
+    { ...ready, viewerId: 7 },
+    { ...ready, leaderId: "" },
+  ])
+    expect(decodePresenceMessage(data, PRESENCE_REVISION)).toBeUndefined()
+})
