@@ -1722,9 +1722,16 @@
     {
       "name": "surface.get_capabilities",
       "group": "surface",
-      "category": "deferred",
-      "reason": "Return explicit browser-supported surface formats, usages, alpha and presentation policy via checked capability metadata; do not expose native window handles.",
-      "slice": "G2"
+      "category": "selected",
+      "reason": "Checked query output lists the stable-frame presentation policy with the browser's preferred canvas format first; native window handles stay private.",
+      "call": {
+        "opcode": 121,
+        "context": "top",
+        "lowering": {
+          "kind": "query",
+          "adapter": "surface-capabilities"
+        }
+      }
     },
     {
       "name": "surface.get_current_texture",

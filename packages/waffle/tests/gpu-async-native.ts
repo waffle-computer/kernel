@@ -5,6 +5,7 @@ import { GpuQualificationLifecycle } from "./gpu-browser-qualification.js"
 
 export const asyncNativeControls = [
   "metadata",
+  "surface-capabilities",
   "mapping",
   "scopes-compilation-work-loss",
   "mapping-negative",
