@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
-import { after, before, test } from "node:test"
+import { after, test } from "node:test"
 import {
   WASI_THREADS_TARGET,
   wasiBuildConfiguration,
@@ -33,8 +33,36 @@ const INPUT = "make dna\n"
 const GENERATED = 'static const char generated[] = "MAKE DNA\\n";\n'
 const GeneratorStatus = { Ok: 0, Input: 3 } as const
 
-let scratch = ""
-let generator = ""
+/**
+ * The pinned threads sysroot and the generator, built once at module load. A cold sysroot install
+ * outlasts Bun's five-second hook timeout, which Bun's `node:test` options cannot raise.
+ */
+function buildGenerator(): { readonly scratch: string; readonly generator: string } {
+  assert.ok(existsSync(runner), "Run `bun run prepare:package` to build the command runner")
+  const [command, args] = wasiSysrootCommand(recipe)
+  execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
+  const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-kernel-"))
+  const config = wasiBuildConfiguration(recipe, { profile: true })
+  mkdirSync(join(scratch, "src"))
+  mkdirSync(join(scratch, "build"))
+  writeFileSync(join(scratch, "src/input.txt"), INPUT)
+  const generator = join(scratch, "build/generator.wasm")
+  execFileSync(
+    config.linker,
+    [`--target=${config.target}`, `--sysroot=${config.sysroot}`, "-O2"].concat(
+      config.cFlags,
+      generatorSource,
+      config.cLinkFlags,
+      "-Wl,--import-memory,--export-memory,--max-memory=33554432",
+      "-o",
+      generator,
+    ),
+    { stdio: "inherit" },
+  )
+  return { scratch, generator }
+}
+
+const { scratch, generator } = buildGenerator()
 
 function run(
   host: Host,
@@ -53,32 +81,8 @@ function run(
   return result
 }
 
-before(() => {
-  assert.ok(existsSync(runner), "Run `bun run prepare:package` to build the command runner")
-  const [command, args] = wasiSysrootCommand(recipe)
-  execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
-  scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-kernel-"))
-  const config = wasiBuildConfiguration(recipe, { profile: true })
-  mkdirSync(join(scratch, "src"))
-  mkdirSync(join(scratch, "build"))
-  writeFileSync(join(scratch, "src/input.txt"), INPUT)
-  generator = join(scratch, "build/generator.wasm")
-  execFileSync(
-    config.linker,
-    [`--target=${config.target}`, `--sysroot=${config.sysroot}`, "-O2"].concat(
-      config.cFlags,
-      generatorSource,
-      config.cLinkFlags,
-      "-Wl,--import-memory,--export-memory,--max-memory=33554432",
-      "-o",
-      generator,
-    ),
-    { stdio: "inherit" },
-  )
-})
-
 after(() => {
-  if (scratch) rmSync(scratch, { recursive: true, force: true })
+  rmSync(scratch, { recursive: true, force: true })
 })
 
 for (const host of hosts) {
