@@ -478,8 +478,66 @@ function emitLimitsDecoder(tables: WireTables): string[] {
   return lines
 }
 
+/** One scalar or enum-array member of an output struct whose arrays stay views into the reply. */
+function surfaceCapabilityMember(field: Field): { decl: string; stmt: string } {
+  const member = camelId(field.name)
+  if (field.type.startsWith(WirePrefix.bitflag)) {
+    const cType = cScalarType(field.type)
+    return {
+      decl: `${cType} ${member};`,
+      stmt: `out->${member} = (${cType})waffle_gpu_read_u64(r);`,
+    }
+  }
+  if (field.type.startsWith(`${WirePrefix.array}${WirePrefix.enum}`))
+    return {
+      decl: `WaffleGpuU32Array ${member};`,
+      stmt: `out->${member} = waffle_gpu_read_u32_array(r);`,
+    }
+  throw new Error(`Unsupported surface capabilities field type: ${field.type}`)
+}
+
+function emitSurfaceCapabilitiesDecoder(tables: WireTables): string[] {
+  const layout = tables.structs.surface_capabilities
+  if (!layout) throw new Error("Missing surface_capabilities struct")
+  const [chain, ...fields] = layout.fields
+  if (!chain?.type.startsWith(WirePrefix.chain))
+    throw new Error("Missing surface_capabilities chain")
+  const members = fields.map(surfaceCapabilityMember)
+  return [
+    "typedef struct WaffleGpuU32Array {",
+    "    const uint8_t *data;",
+    "    uint32_t count;",
+    "} WaffleGpuU32Array;",
+    "static inline WaffleGpuU32Array waffle_gpu_read_u32_array(WaffleGpuReader *r) {",
+    "    WaffleGpuU32Array a = { NULL, 0u };",
+    "    uint32_t count = waffle_gpu_read_u32(r);",
+    "    waffle_gpu_read_align(r, 4u);",
+    "    if (r->error || count > (r->length - r->offset) / 4u) { r->error = 1; return a; }",
+    "    a.data = r->data + r->offset;",
+    "    a.count = count;",
+    "    r->offset += (size_t)count * 4u;",
+    "    return a;",
+    "}",
+    "static inline uint32_t waffle_gpu_u32_array_at(WaffleGpuU32Array a, uint32_t i) {",
+    "    if (i >= a.count) return 0u;",
+    "    const uint8_t *p = a.data + (size_t)i * 4u;",
+    "    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) | ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);",
+    "}",
+    "typedef struct WaffleGpuDecodedSurfaceCapabilities {",
+    ...members.map((item) => `    ${item.decl}`),
+    "} WaffleGpuDecodedSurfaceCapabilities;",
+    "static inline int waffle_gpu_decode_surface_capabilities(WaffleGpuReader *r, WaffleGpuDecodedSurfaceCapabilities *out) {",
+    "    if (r == NULL || out == NULL || r->error) return 0;",
+    "    waffle_gpu_read_align(r, 4u);",
+    "    if (waffle_gpu_read_u32(r) != 0u) { r->error = 1; return 0; }",
+    ...members.map((item) => `    ${item.stmt}`),
+    "    return !r->error;",
+    "}",
+  ]
+}
+
 function emitOutputStructDecoders(tables: WireTables): string[] {
-  const lines = emitLimitsDecoder(tables)
+  const lines = emitLimitsDecoder(tables).concat(emitSurfaceCapabilitiesDecoder(tables))
   lines.push(
     "typedef struct WaffleGpuDecodedAdapterInfo {",
     "    WaffleGpuStringSlice vendor;",
@@ -565,6 +623,11 @@ function emitQueryFieldDecode(field: Field): { decl: string; stmt: string } {
     return {
       decl: `WaffleGpuDecodedAdapterInfo ${member};`,
       stmt: `waffle_gpu_decode_adapter_info(r, &out->${member});`,
+    }
+  if (field.type === "struct.surface_capabilities")
+    return {
+      decl: `WaffleGpuDecodedSurfaceCapabilities ${member};`,
+      stmt: `waffle_gpu_decode_surface_capabilities(r, &out->${member});`,
     }
   throw new Error(`Unsupported query output field: ${field.type}`)
 }

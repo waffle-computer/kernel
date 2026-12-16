@@ -1,10 +1,18 @@
 import type { CallLayout, WireTables } from "../../tooling/gpu-stream-model.js"
 import { gpuDictionaryMembers, gpuStream } from "./generated/tables.js"
-import { outputStruct, utf8CodePointLength, wireNumber, type WireObject } from "./codec.js"
+import {
+  outputStruct,
+  utf8CodePointLength,
+  wireHandle,
+  wireNumber,
+  type WireObject,
+} from "./codec.js"
 import { nativeCall, nativeObject, type Dictionary } from "./lowering.js"
 import type { CompletionOwner } from "./completions.js"
+import type { HandleTable } from "./handles.js"
+import { surfaceCapabilities } from "./surfaces.js"
 import { GpuLoweringKind, GpuQueryAdapter, GpuWireType } from "./wire-names.js"
-import { type ServiceCredit, GpuCallError, GpuResourceError } from "./protocol.js"
+import { type ServiceCredit, GpuCallError, GpuProtocolError, GpuResourceError } from "./protocol.js"
 import { EINVAL } from "../../core/control/errno.js"
 
 const tables: WireTables = gpuStream
@@ -14,6 +22,7 @@ const uintMax = 0xffffffff
 
 export class NativeMetadata {
   readonly #adapters = new WeakMap<object, object>()
+  constructor(readonly handles: HandleTable) {}
   device(device: object, adapter: object): void {
     this.#adapters.set(device, adapter)
   }
@@ -46,6 +55,8 @@ export class NativeMetadata {
         value[output.name] = adapterInfo(nativeObject(native))
       } else if (adapter === GpuQueryAdapter.limits)
         value.limits = limits(nativeObject(Reflect.get(receiver, "limits")))
+      else if (adapter === GpuQueryAdapter.surfaceCapabilities)
+        value.capabilities = this.#surfaceCapabilities(fields)
       else
         value.features = {
           features: features(
@@ -58,7 +69,7 @@ export class NativeMetadata {
         }
       publishOutput(owner, token, call.opcode, call.output.payload, value)
     } catch (error) {
-      if (error instanceof GpuResourceError) throw error
+      if (error instanceof GpuResourceError || error instanceof GpuProtocolError) throw error
       owner.publish("query-result", token, -EINVAL, {
         opcode: call.opcode,
         payload: null,
@@ -66,6 +77,30 @@ export class NativeMetadata {
       })
     }
   }
+  /** Capabilities name no native window object; the adapter handle is only checked to be live. */
+  #surfaceCapabilities(fields: WireObject): WireObject {
+    this.handles.native(wireHandle(fields.adapter), "adapter")
+    const gpu = this.handles.native(tables.root, "instance")
+    const native = surfaceCapabilities(nativeCall(gpu, "getPreferredCanvasFormat", []))
+    return {
+      next_in_chain: [],
+      usages: BigInt(
+        native.usages.reduce((bits, usage) => bits | cValue("bitflag.texture_usage", usage), 0),
+      ),
+      formats: native.formats.map((format) => browserValue("enum.texture_format", format)),
+      present_modes: native.presentModes.map((mode) => browserValue("enum.present_mode", mode)),
+      alpha_modes: native.alphaModes.map((mode) => browserValue("enum.composite_alpha_mode", mode)),
+    }
+  }
+}
+/** The C value lowered to `native`. An alias (`auto` -> `opaque`) yields to the same-named value. */
+function browserValue(type: string, native: string): number {
+  const names = tables.browserEnums[type] ?? {}
+  const candidates = Object.keys(names).filter((name) => names[name] === native)
+  const name =
+    candidates.length === 1 ? candidates[0] : candidates.find((candidate) => candidate === native)
+  if (name === undefined) throw new GpuCallError("Missing generated C enum lowering")
+  return cValue(type, name)
 }
 function features(receiver: object, type: string, property: string): number[] {
   const collection = nativeObject(Reflect.get(receiver, property))

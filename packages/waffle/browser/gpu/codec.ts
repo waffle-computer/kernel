@@ -383,7 +383,7 @@ class OutputWriter {
       this.#u32(value ? GpuOptionalBool.true : GpuOptionalBool.false)
       return
     }
-    if (type === GpuWireType.uint64 || type === GpuWireType.usize) {
+    if (type === GpuWireType.uint64 || type === GpuWireType.usize || type.startsWith("bitflag.")) {
       if (typeof value !== "bigint" || value < 0n || value > 0xffffffffffffffffn)
         throw new GpuCallError("Invalid C u64 output")
       const at = this.#advance(8)

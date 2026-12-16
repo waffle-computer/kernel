@@ -617,6 +617,26 @@ describe("generated waffle_gpu_wire.h C encoder/decoder round-trip", () => {
       const compInfoPayload = new Uint8Array(outputStruct("compilation_info", compInfoValue))
       outputStruct("compilation_info", compInfoValue, compInfoPayload)
 
+      const capabilitiesValue = {
+        returned: enumValue("enum.status", "success"),
+        capabilities: {
+          next_in_chain: [],
+          usages: 0x17n,
+          formats: [
+            enumValue("enum.texture_format", "BGRA8_unorm"),
+            enumValue("enum.texture_format", "RGBA8_unorm"),
+            enumValue("enum.texture_format", "RGBA16_float"),
+          ],
+          present_modes: [enumValue("enum.present_mode", "fifo")],
+          alpha_modes: [
+            enumValue("enum.composite_alpha_mode", "opaque"),
+            enumValue("enum.composite_alpha_mode", "premultiplied"),
+          ],
+        },
+      }
+      const capabilitiesPayload = new Uint8Array(outputStruct("query_121", capabilitiesValue))
+      outputStruct("query_121", capabilitiesValue, capabilitiesPayload)
+
       const cByteArray = (name: string, bytes: Uint8Array) =>
         `static const uint8_t ${name}[] = { ${Array.from(bytes, (b) => `${b}u`).join(", ")} };`
 
@@ -652,6 +672,7 @@ ${cByteArray("k_surface_tex_reply", surfaceTexReply)}
 ${cByteArray("k_batched_work_replies", batchedWorkReplies)}
 ${cByteArray("k_query_info_payload", queryInfoPayload)}
 ${cByteArray("k_comp_info_payload", compInfoPayload)}
+${cByteArray("k_capabilities_payload", capabilitiesPayload)}
 
 int main(void) {
     uint8_t buf[4096];
@@ -815,6 +836,31 @@ int main(void) {
             || memcmp(msg.message.data, "unused var", 10u) != 0) return 41;
         if (r.offset != r.length) return 42;
     }
+    {
+        WaffleGpuReader r = { k_capabilities_payload, sizeof(k_capabilities_payload), 0, 0 };
+        WaffleGpuQuerySurfaceGetCapabilities q;
+        if (!waffle_gpu_decode_query_surface_get_capabilities(&r, &q)) return 90;
+        const WaffleGpuDecodedSurfaceCapabilities *c = &q.capabilities;
+        if (q.returned != WGPUStatus_Success || c->usages != (WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst
+            | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment)) return 91;
+        if (c->formats.count != 3u || waffle_gpu_u32_array_at(c->formats, 0u) != WGPUTextureFormat_BGRA8Unorm
+            || waffle_gpu_u32_array_at(c->formats, 1u) != WGPUTextureFormat_RGBA8Unorm
+            || waffle_gpu_u32_array_at(c->formats, 2u) != WGPUTextureFormat_RGBA16Float) return 92;
+        if (c->presentModes.count != 1u || waffle_gpu_u32_array_at(c->presentModes, 0u) != WGPUPresentMode_Fifo
+            || c->alphaModes.count != 2u || waffle_gpu_u32_array_at(c->alphaModes, 0u) != WGPUCompositeAlphaMode_Opaque
+            || waffle_gpu_u32_array_at(c->alphaModes, 1u) != WGPUCompositeAlphaMode_Premultiplied
+            || waffle_gpu_u32_array_at(c->alphaModes, 2u) != 0u) return 93;
+        WaffleGpuReader truncated = { k_capabilities_payload, sizeof(k_capabilities_payload) - 4u, 0, 0 };
+        if (waffle_gpu_decode_query_surface_get_capabilities(&truncated, &q)) return 94;
+    }
+    {
+        WaffleGpuWriter w = { buf, sizeof(buf), 0, 0 };
+        WaffleGpuEncodeContext ctx = { &w, resolve_fake, NULL };
+        FakeObj adapter_obj = { WAFFLE_GPU_OBJECT_ADAPTER, adapter };
+        waffle_gpu_encode_call_surface_get_capabilities(&ctx, 13u, surface, (WGPUAdapter)&adapter_obj);
+        if (w.error) return 95;
+        print_hex("surface_capabilities", buf, w.offset);
+    }
     /* 9. Nullable WGPUStringView sentinel ({NULL, WGPU_STRLEN} vs {NULL, 0} vs {"", 0}), unencodable chain rejection, and batched completion decoding */
     {
         WaffleGpuWriter w = { buf, sizeof(buf), 0, 0 };
@@ -915,6 +961,13 @@ int main(void) {
           }),
       )
 
+      const capabilitiesCall = decodeCall(outputs.get("surface_capabilities")!)
+      expect(capabilitiesCall.layout.name).toBe("surface.get_capabilities")
+      expect(capabilitiesCall.fields).toEqual({
+        token: 13,
+        receiver: { id: 4, generation: 1 },
+        adapter: { id: 2, generation: 1 },
+      })
       expect(bytesToHex(outputs.get("request_adapter")!)).toBe(
         expected.vectors[0]!.hex.replaceAll(/\s+/g, ""),
       )

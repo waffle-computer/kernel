@@ -38,6 +38,7 @@ export const GpuQueryAdapter = {
   hasFeature: "has-feature",
   wgslFeatures: "wgsl-features",
   hasWgslFeature: "has-wgsl-feature",
+  surfaceCapabilities: "surface-capabilities",
 } as const
 export type GpuQueryAdapter = (typeof GpuQueryAdapter)[keyof typeof GpuQueryAdapter]
 
