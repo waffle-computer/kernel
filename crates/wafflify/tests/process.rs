@@ -422,6 +422,21 @@ fn input_over_the_size_limit_is_refused() {
     assert!(error.reason.contains(&limit), "{error}");
 }
 
+/// A module of hundreds of megabytes must not hold its output in a buffer that grew by doubling.
+#[test]
+fn the_instrumented_module_is_allocated_at_its_exact_size() {
+    let module = common::module(
+        r#"(module (memory 1) (data (i32.const 0) "data")
+             (func (export "_start") (loop (br_if 0 (i32.const 0))))
+             (func (param i32) (result i32) (local.get 0)))"#,
+    );
+    let output = interrupt::instrument(&module, &InterruptOptions::default(), &[])
+        .unwrap()
+        .bytes;
+    assert!(output.len() > module.len());
+    assert_eq!(output.capacity(), output.len());
+}
+
 #[test]
 fn a_misplaced_hint_is_a_pass_bug() {
     let module = common::module(r#"(module (func (if (i32.const 1) (then))))"#);

@@ -20,10 +20,11 @@ use wasmparser::{
     TypeRef, ValType, ValidPayload, Validator, ValidatorResources, WasmFeatures,
 };
 
-/// The largest input the tool reads: the same 48 MiB as the largest module the runtime's
-/// admitted store keeps (`packages/waffle/interrupt/admitted-store.ts`), so the tool's memory can
-/// be sized from it.
-pub const MAX_INPUT_BYTES: usize = 48 * 1024 * 1024;
+/// The largest input the tool reads: room for the largest programs the runtime admits, such as
+/// a desktop application of 80 to 150 MB, and the same bound as the largest entry the runtime's
+/// admitted store keeps (`packages/waffle/interrupt/admitted-store.ts`). The WebAssembly build
+/// sizes its memory per input (`packages/waffle/memory/wafflify-limits.ts`).
+pub const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
 
 /// A pseudo-table for `call_ref`: every function a `ref.func`, an initializer or an element
 /// segment names, and every exported function, since the host can pass an export back as a
