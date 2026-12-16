@@ -19,7 +19,6 @@ import {
   wait32,
   wait32Result,
   wait64Result,
-  when,
 } from "./threads-guest-module.js"
 
 // Generated threaded Preview 1 guests for the regressions the runtime runner drives. Each one

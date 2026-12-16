@@ -87,7 +87,10 @@ async function runJoined(
   backing: () => SharedGuestSnapshot | undefined,
 ) {
   const input = new TransformStream<Uint8Array>()
-  const running = runtime.spawn(command, [mode], { ...options, stdin: input.readable })
+  const running = runtime.spawn(command, [mode, String(siblings[mode])], {
+    ...options,
+    stdin: input.readable,
+  })
   const mainEnded = () => Array.from(images.finished).some((worker) => !images.tids.has(worker))
   const released = () =>
     images.returned.size === siblings[mode] && backing()?.aliases.transferred === 1
