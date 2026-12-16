@@ -1,4 +1,9 @@
 import { expect, onTestFinished, setDefaultTimeout, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import wabt from "wabt"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { InterruptModuleCache } from "../interrupt/loader.js"
 import { loadWafflify, wafflifyPages, WafflifyMemoryError } from "../interrupt/wafflify.js"
@@ -65,6 +70,42 @@ test("the tool refuses by name a module its memory cannot hold", async () => {
   const plain = new Uint8Array(fork.byteLength)
   plain.set(command.subarray(0, 4096))
   expect(() => wafflifyPages(plain)).not.toThrow()
+})
+
+// A driver whose heap has grown past 2 GiB, as the fork transform's does for a 90 MB module.
+// It leaves its diagnostic at the first byte above 2 GiB, where a wasm32 pointer is a negative i32.
+const highDiagnostic = "refused above 2 GiB"
+const highAddress = 2 ** 31
+const highPages = highAddress / PAGE_BYTES + 1
+const highDriver = `(module
+  (import "env" "memory" (memory 1))
+  (data $diagnostic "${highDiagnostic}")
+  (func (export "allocate") (param i32) (result i32) (i32.const 1024))
+  (func (export "process") (param i32) (result i32)
+    (drop (memory.grow (i32.sub (i32.const ${highPages}) (memory.size))))
+    (memory.init $diagnostic (i32.const ${highAddress}) (i32.const 0) (i32.const ${highDiagnostic.length}))
+    (i32.const 0))
+  (func (export "message") (result i32) (i32.const ${highAddress}))
+  (func (export "message_len") (result i32) (i32.const ${highDiagnostic.length}))
+  (func (export "output") (result i32) (i32.const 0))
+  (func (export "output_len") (result i32) (i32.const 0))
+  (func (export "exhausted") (result i32) (i32.const 0)))`
+
+test("the tool reads results its driver left above 2 GiB", async () => {
+  const compiler = await wabt()
+  const parsed = compiler.parseWat("driver.wat", highDriver)
+  const directory = mkdtempSync(join(tmpdir(), "wafflify-high-"))
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
+  const url = pathToFileURL(join(directory, "driver.wasm"))
+  try {
+    writeFileSync(url, parsed.toBinary({}).buffer)
+  } finally {
+    parsed.destroy()
+  }
+  const process = await loadWafflify(url)
+  expect(() => process(new Uint8Array(8), ordinary, pages(highPages))).toThrow(
+    new WebAssembly.CompileError(highDiagnostic),
+  )
 })
 
 test.each([

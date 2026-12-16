@@ -159,6 +159,15 @@ function bounded<T>(driver: Driver, source: Uint8Array, memoryBytes: number, cal
   }
 }
 
+/** The driver's pointers and lengths are wasm32 `usize` values, which reach JavaScript as signed `i32`. */
+function unsigned(value: number): number {
+  return value >>> 0
+}
+
+function view(buffer: ArrayBuffer, pointer: number, length: number): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(buffer, unsigned(pointer), unsigned(length))
+}
+
 function checkInput(source: Uint8Array): void {
   if (source.byteLength > WAFFLIFY_MAXIMUM_INPUT_BYTES)
     throw new WebAssembly.CompileError("Wafflify input exceeds the size limit")
@@ -174,19 +183,21 @@ function processModule(
   const memory = new WebAssembly.Memory({ initial: WAFFLIFY_INITIAL_PAGES, maximum: maximumPages })
   const driver = new WebAssembly.Instance(module, { env: { memory } }).exports as Driver
   const memoryBytes = maximumPages * PAGE_BYTES
-  const offset = bounded(driver, source, memoryBytes, () => driver.allocate(source.byteLength))
+  const offset = bounded(driver, source, memoryBytes, () =>
+    unsigned(driver.allocate(source.byteLength)),
+  )
   if (offset === REFUSED)
     throw new WebAssembly.CompileError("Wafflify input exceeds the size limit")
-  new Uint8Array(memory.buffer, offset, source.byteLength).set(source)
+  view(memory.buffer, offset, source.byteLength).set(source)
   const success = bounded(driver, source, memoryBytes, () =>
     driver.process(profile === InterruptProfile.Supervised),
   )
   // Both calls can grow memory and detach the old buffer. No view escapes this invocation.
   const buffer = memory.buffer
-  const message = decoder.decode(new Uint8Array(buffer, driver.message(), driver.message_len()))
+  const message = decoder.decode(view(buffer, driver.message(), driver.message_len()))
   if (!success) throw new WebAssembly.CompileError(message)
   return {
-    bytes: new Uint8Array(buffer, driver.output(), driver.output_len()).slice(),
+    bytes: view(buffer, driver.output(), driver.output_len()).slice(),
     receipt: parsePreparedReceipt(JSON.parse(message)),
     memoryBytes: buffer.byteLength,
   }
