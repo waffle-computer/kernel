@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test"
 import { DescriptorTable, type Resource, type Stream } from "../core/descriptors.js"
-import { EINVAL, EISDIR, ESPIPE } from "../core/control/errno.js"
+import { EFAULT, EINVAL, EISDIR, ESPIPE } from "../core/control/errno.js"
 import { FilesystemError } from "../core/filesystem.js"
 import { Wasi } from "../core/wasi.js"
 import { TestVfs as MemFS } from "./vfs-test-fs.js"
@@ -148,7 +148,8 @@ test("zero-count file writes skip invalid iovecs but still write the result coun
       f.view().setUint32(128, 0xabcdef, true)
       expect(f.transfer(name, f.fd, 0n, 128, -1, 0)).toBe(0)
       expect(f.view().getUint32(128, true)).toBe(0)
-      expect(f.transfer(name, f.fd, 0n, 128, -1, 1)).toBe(29)
+      // An iovec array outside memory is EFAULT.
+      expect(f.transfer(name, f.fd, 0n, 128, -1, 1)).toBe(EFAULT)
     }
     expect(f.fs.seek(f.file.handle, 0n, "current")).toBe(0n)
     expect(new TextDecoder().decode(f.fs.readFile("/data"))).toBe("abcdef")

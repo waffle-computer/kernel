@@ -83,7 +83,8 @@ import {
   filetype as statFiletype,
   type FilestatRecord,
 } from "./wasi/filestat.js"
-import { Fdstat, Iovec, GuestPointer, Prestat, WasiSize } from "./wasi/layout.js"
+import { Fdstat, GuestPointer, Prestat, WasiSize } from "./wasi/layout.js"
+import { checkedGuestIovecs, guestIovecs } from "./wasi/iovecs.js"
 import { truncatePathIn } from "./wasi/truncate.js"
 import { type GuestWatchReadiness } from "./guest-watch.js"
 import { isCanonicalPath, pathByteLength, writePathBytes } from "./path-bytes.js"
@@ -681,21 +682,7 @@ export class Wasi {
   }
 
   private iovecs(ptr: number, count: number): Uint8Array[] {
-    const view = this.view()
-    if (count === 1)
-      return [
-        this.state.memory.range(
-          view.getUint32(ptr, true),
-          view.getUint32(ptr + Iovec.BufLen, true),
-        ),
-      ]
-    const out: Uint8Array[] = []
-    for (let i = 0; i < count; i++) {
-      const buf = view.getUint32(ptr + i * Iovec.Bytes, true)
-      const len = view.getUint32(ptr + i * Iovec.Bytes + Iovec.BufLen, true)
-      out.push(this.state.memory.range(buf, len))
-    }
-    return out
+    return guestIovecs(this.state.memory, ptr, count)
   }
 
   private socketCall(
@@ -777,25 +764,8 @@ export class Wasi {
     )
   }
 
-  private checkedIovecs(
-    ptr: number,
-    count: number,
-    out: number,
-    flagsOut?: number,
-  ): Uint8Array[] | number {
-    ptr >>>= 0
-    count >>>= 0
-    out >>>= 0
-    const size = this.bytes().length
-    if (out + 4 > size || count * Iovec.Bytes > size - ptr || ptr > size) return EFAULT
-    if (flagsOut !== undefined && (flagsOut >>> 0) + 2 > size) return EFAULT
-    const view = this.view()
-    for (let i = 0; i < count; i++) {
-      const at = view.getUint32(ptr + i * Iovec.Bytes, true)
-      const length = view.getUint32(ptr + i * Iovec.Bytes + Iovec.BufLen, true)
-      if (at + length > size) return EFAULT
-    }
-    return this.iovecs(ptr, count)
+  private checkedIovecs(ptr: number, count: number, out: number, flagsOut?: number) {
+    return checkedGuestIovecs(this.state.memory, ptr, count, out, flagsOut)
   }
 
   private runSocketIo(
@@ -1128,15 +1098,17 @@ export class Wasi {
   private functions() {
     const sizes = (list: Uint8Array[], countPtr: number, sizePtr: number) => {
       const view = this.view()
-      view.setUint32(countPtr, list.length, true)
+      view.setUint32(countPtr >>> 0, list.length, true)
       view.setUint32(
-        sizePtr,
+        sizePtr >>> 0,
         list.reduce((n, a) => n + a.length, 0),
         true,
       )
       return SUCCESS
     }
     const fill = (list: Uint8Array[], ptrs: number, buf: number) => {
+      ptrs >>>= 0
+      buf >>>= 0
       const view = this.view()
       const mem = this.bytes()
       for (let i = 0; i < list.length; i++) {
@@ -1193,6 +1165,7 @@ export class Wasi {
       fd_datasync: this.descriptorCall(RIGHT_FD_DATASYNC, sync),
       fd_sync: this.descriptorCall(RIGHT_FD_SYNC, sync),
       fd_fdstat_get: (fd: number, ptr: number) => {
+        ptr >>>= 0
         if (fd >>> 0 === WASI_AT_FDCWD) {
           const target = resolvePathDir(this.state, fd)
           if (typeof target === "number") return target
@@ -1339,6 +1312,7 @@ export class Wasi {
       fd_renumber: (from: number, to: number) =>
         this.descriptors.renumber(from, to) ? SUCCESS : EBADF,
       fd_seek: (fd: number, offset: bigint, whence: number, newOffsetPtr: number) => {
+        newOffsetPtr >>>= 0
         // Seeking by 0 from the cursor only reads it: `fd_tell` authorizes it as well as `fd_seek`.
         const right =
           offset === 0n && whence === VirtualWhence.CUR
@@ -1376,6 +1350,7 @@ export class Wasi {
         )
       },
       fd_tell: this.descriptorCall(RIGHT_FD_TELL, (resource, ptr: number) => {
+        ptr >>>= 0
         if (resource.kind === NodeKinds.DEVICE && resource.virtualFile) {
           const offset = tellVirtualFile(resource.virtualFile)
           if (typeof offset === "number") return -offset
@@ -1590,7 +1565,10 @@ export class Wasi {
       },
       proc_raise: () => ENOSYS,
       random_get: (ptr: number, len: number) => {
+        ptr >>>= 0
+        len >>>= 0
         const mem = this.bytes()
+        if (ptr + len > mem.length) return EFAULT
         for (let at = 0; at < len; at += 65536) {
           const chunk = new Uint8Array(Math.min(65536, len - at))
           getRandomValues(chunk)

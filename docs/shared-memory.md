@@ -16,7 +16,16 @@ On WebKit a terminated Worker still parked in an untimed native wait can keep sh
 
 The filesystem follows it and has no growable shared backing. Each guest process or thread talks to the VFS kernel worker through one fixed 69,632-byte lane: 4 KiB of control words and a 64 KiB payload area. File data stays in the kernel worker's own memory or in browser storage.
 
-A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memory` (capped at `PROGRAM_MAX_MEMORY_BYTES`, 256 MiB, or its smaller declared maximum; threaded images default to 32 MiB at link time, honor explicit declared maxima up to 256 MiB bounded by the page ledger, and keep stock declarations above 256 MiB capped at 32 MiB). Its full declared maximum is charged before construction. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
+A non-threaded `wasm32-wasip1` program may opt into one bounded shared `env.memory`; threaded images always import one, and the threaded SDK links a 32 MiB maximum by default. `admittedMaximumPages` in `memory/shared-memory-limits.ts` decides the maximum either kind runs with:
+
+- A declared maximum up to 256 MiB is kept.
+- A larger declared maximum runs with the default instead (32 MiB threaded, 256 MiB non-threaded) when the initial memory fits in that default. Stock toolchains declare 1 GiB or 4 GiB maxima that most programs never use, and Safari reserves the whole maximum.
+- A larger declared maximum is kept, up to 3.75 GiB (61,440 pages), when the initial memory alone exceeds the default. A program that needs a large heap says so with its initial size. The top 256 MiB of the wasm32 address space is never live guest memory.
+- Initial memory above 3.75 GiB is refused when the module is compiled.
+
+`verifyWasiGuest` applies the same rule at build time, so a program whose declared maximum the runtime would replace fails its build instead.
+
+The full admitted maximum is charged before construction. A bounded runtime refuses a maximum its budget cannot hold, and an engine that cannot reserve it throws a `RangeError` that admission reports the same way; both are `SharedMemoryAdmissionError` (`ENOMEM`) and the process never starts. When such a guest attaches a writable `MAP_SHARED` extent on a tmpfs or memfd file, `waffle-fs` maps the guest's existing `WebAssembly.Memory` as a tracked `SharedGuestMapper` rather than allocating a second shared buffer, and reserves the mapped length against the tmpfs budget so copy-out on detach, `exec`, exit or crash cannot fail with `ENOSPC`. Copy-on-grow charges old and new copy-out ranges concurrently before switching authority. The `SharedGuestBacking` retires only once both physical Worker stops and `waffle-fs`'s detach receipt are proven; an unproven stop or unproven kernel detach keeps the backing charged as debt.
 
 ## Explicit bounded declarations
 
@@ -37,11 +46,11 @@ The application asserts the capacity; Waffle does not measure it. The factory re
 
 `createRuntime` accepts only an object issued by that factory. A literal, a spread copy, `null`, or a default-provenance platform read back from an earlier snapshot is refused with `TypeError` before any backing or Worker exists. Only an omitted or `undefined` option selects the default.
 
-| Policy          | Default or explicit unbounded               | Explicit bounded                 |
-| --------------- | ------------------------------------------- | -------------------------------- |
-| Admission       | No limit, unless a native refusal set a cap | Declared budget                  |
-| Default group   | Growable, 65,536 pages                      | Fixed, 16,384 pages              |
-| Worker controls | Unbounded                                   | 64 MiB lifetime quota per Worker |
+| Policy          | Default or explicit unbounded               | Explicit bounded                                                     |
+| --------------- | ------------------------------------------- | -------------------------------------------------------------------- |
+| Admission       | No limit, unless a native refusal set a cap | Declared budget                                                      |
+| Default group   | Growable, 65,536 pages                      | Fixed, 16,384 pages                                                  |
+| Worker controls | Unbounded                                   | 64 MiB lifetime quota per process image, shared by its thread images |
 
 Snapshots report `source: "default"` for omission and `source: "application"` for a declaration. Neither is a measurement.
 
@@ -63,7 +72,7 @@ A ticket that creates a memory group reserves its construction headroom but neve
 
 Guest-memory charges return only after successful physical Worker termination and cleanup. Signals, logical exit and filesystem quiescence do not return them. Failed physical stops remain charged debt.
 
-Each bounded Worker claims bytes from its own control quota before constructing a control or pipe buffer. A successful physical stop returns unused quota only. Consumed bytes stay as page-lifetime debt, because transferred endpoints can outlive their creator.
+Each bounded Worker claims bytes from its control quota before constructing a control or pipe buffer. A process image's main and thread images share one quota, as Linux charges resource limits per thread group: the first image admitted for a shared guest backing opens it, and every later image of that backing draws on it without charging a quota of its own. Exec and fork give the new image generation its own quota. The backing's safety fence settles it: the images fence once every image stopped, or the no-agent fence of a launch no Worker ran. Neither a thread's exit nor an aborted thread launch returns anything. Settlement returns unused quota only. Consumed bytes stay as page-lifetime debt, because transferred endpoints can outlive their creator. When the fence cannot prove every image stopped, the whole shared quota stays as debt. Any other bounded Worker settles its own quota at its physical stop.
 
 The filesystem kernel maps a pipe's existing buffers, and allocates none, only while it relays an end of the pipe to a lane in another Worker or releases a lane's reference to one. Those buffers include the pipe's root directory wake word and the root's growable pipe registry, so the kernel counts as one more mapper of that root's process directory: a command root's directory and registry are refunded only once the kernel also reports it unmapped the root's pipes, or its exit is proven. The kernel also maps every root's process directory read-only for `/proc` while the root is adopted, and counts as a mapper of it until it acknowledges dropping that mapping or its exit is proven. An unproven kernel exit keeps them charged.
 
