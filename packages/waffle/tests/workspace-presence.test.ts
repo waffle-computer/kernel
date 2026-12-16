@@ -178,6 +178,28 @@ test("a suspended leader: starters wait, report it after the window, and yield w
   expect(starts(leader)).toBe(1)
 })
 
+test("a live leader whose page lock drops takes it back and keeps its followers", async () => {
+  const origin = world()
+  const leader = origin.open("leader")
+  await leads(leader)
+  const signal = leader.presence.lease!.signal
+  const b = origin.open("b")
+  await follows(b, leader)
+
+  leader.suspend()
+  leader.resume()
+  await until(
+    () => origin.locks.holder(leaderLockName(WORKSPACE)) === "leader",
+    "the leader takes its liveness lock back",
+  )
+  await follows(b, leader)
+  expect(leader.role).toBe(PresenceRole.Leader)
+  expect(signal.aborted).toBe(false)
+  expect(starts(leader)).toBe(1)
+  expect(starts(b)).toBeLessThanOrEqual(1)
+  expect(b.live).toBeUndefined()
+})
+
 test("a page waiting on a suspended leader's storage leads once that page is gone", async () => {
   const origin = world()
   const leader = origin.open("leader")
