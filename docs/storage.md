@@ -301,24 +301,33 @@ under way, and then lets a follower take over.
 
 Clearing the site's data deletes a workspace's OPFS files while its runtime still holds them open.
 So that a checkpoint never reports success for writes that went to deleted files, the OPFS I/O
-worker resolves `waffle-disks/<workspace>/meta` again from the OPFS root at each checkpoint: every
-`sync()`, durable write and background commit. It runs the same check before it opens, creates or
-removes a file in the volume directory, and when a write through its open handles fails. The check
-asks `isSameEntry` whether the file at that path is the one the worker holds open. Chromium,
-Firefox and WebKit compare entries by path, so the worker also compares the file's size and its
-16-byte open-intent token with the open file.
+worker checks at each checkpoint (every `sync()`, durable write and background commit) that
+`meta` is still the file it holds open. It runs the same check before it opens, creates or removes
+a file in the volume directory, and when a request fails.
+
+The check reads `meta` through the handle the volume opened it with. Chromium, Firefox and WebKit
+locate a file handle by its path, so that read fails with `NotFoundError` once nothing is at the
+path, and otherwise reads whatever file is there now. The worker keeps every byte `meta` holds in
+memory, as it read it at open and wrote it since, and the file is the volume's own only while it
+holds exactly those bytes. A `meta` removed and created again, restored from a backup, or left
+empty therefore counts as another file, even though `isSameEntry` compares paths and calls it the
+same entry.
 
 When `meta` is gone or is another file, the checkpoint fails before it writes, and nothing is
 written, created or removed under the path. Pending and later calls reject with `OWNER_LOST`, the
 status becomes `"failed"`, and `filesystem.onOwnershipLost` receives `{ reason: "storage-lost" }`.
-The volume closes its handles and releases the workspace lock. Writes since the last checkpoint are
-lost. Dispose the runtime and create a new one, which formats a fresh workspace.
+A volume opened through `workspaces.open()` rejects every later call with the same `OWNER_LOST`
+error. The volume closes its handles and releases the workspace lock. Writes since the last
+checkpoint are lost. Dispose the runtime and create a new one, which formats a fresh workspace.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
-while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. In
-Chromium every write through the old handles then fails with `InvalidStateError`, and the failed
-write reports `storage-lost`. Firefox and WebKit offer no way to automate Clear site data, so their
-behavior there is untested. The check runs on every engine.
+while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
+Chromium profile on disk keeps the deleted files open, and writes and flushes through the old
+handles still succeed. The check at the next checkpoint, or at the next file the volume opens,
+reports `storage-lost`. In an off-the-record Chromium profile, writes through the old handles fail
+with `InvalidStateError`, and the failed write reports `storage-lost`. Firefox and WebKit offer no
+way to automate Clear site data, so their behavior there is untested. The check runs on every
+engine.
 
 ## Open elsewhere
 

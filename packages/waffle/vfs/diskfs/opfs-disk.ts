@@ -101,6 +101,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   private onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
   private starting = true
   private onStorageLost: ((error: Error) => void) | undefined
+  private _storageLoss: VfsOwnerLostError | undefined
 
   private constructor(options: OpfsExtentDiskOptions, readOnly: boolean) {
     const { port, dirName, maxHandles, handoffMs } = options
@@ -149,6 +150,10 @@ export class OpfsExtentDisk implements ExtentDisk {
   }
 
   /** True from the moment close() begins, before its request reaches the I/O Worker. */
+  get storageLoss(): VfsOwnerLostError | undefined {
+    return this._storageLoss
+  }
+
   get closing(): boolean {
     return this.closed
   }
@@ -440,13 +445,13 @@ export class OpfsExtentDisk implements ExtentDisk {
    * write again, and report it once. Requests past the gate get the same answer from the I/O
    * Worker; the close still goes through, so its handles on the old files close.
    */
-  private storageLost(message: string): Error {
+  private storageLost(message: string): VfsOwnerLostError {
+    if (this._storageLoss) return this._storageLoss
     const error = new VfsOwnerLostError(message)
+    this._storageLoss = error
     this._faulted = true
     this.gate.fail(error)
-    const report = this.onStorageLost
-    this.onStorageLost = undefined
-    report?.(error)
+    this.onStorageLost?.(error)
     return error
   }
 
@@ -455,6 +460,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   }
 
   private assertOpen(): void {
+    if (this._storageLoss) throw this._storageLoss
     if (this.lost) throw this.lost
     if (this.closed) throw new VfsErrnoError(Errno.EIO, "OPFS disk is closed")
   }

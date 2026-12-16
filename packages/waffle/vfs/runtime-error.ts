@@ -37,9 +37,12 @@ export interface OwnerLoss {
   readonly message: string
 }
 
+/** The `code` of every `VfsOwnerLostError`, on the error and in a kernel Worker reply. */
+export const OWNER_LOST = "OWNER_LOST"
+
 /** The filesystem owner is gone: it was terminated or replaced, or its storage was lost. */
 export class VfsOwnerLostError extends Error {
-  readonly code = "OWNER_LOST" as const
+  readonly code = OWNER_LOST
 
   constructor(message = "Filesystem owner was terminated or replaced") {
     super(message)

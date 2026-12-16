@@ -432,6 +432,42 @@ test("detaching during the final read leaves discarded bytes for a duplicate des
   }
 })
 
+/** A driver whose storage goes away: every read after `lose()` meets the owner's loss. */
+class LostStorageDriver extends TmpfsDriver {
+  private lost = false
+
+  lose(): void {
+    this.lost = true
+  }
+
+  override async readPages(...args: Parameters<TmpfsDriver["readPages"]>) {
+    if (this.lost) throw new VfsOwnerLostError("OPFS volume waffle-disks/lost is gone")
+    return super.readPages(...args)
+  }
+}
+
+test("a request that meets lost storage retires its lane with OWNER_LOST, never an errno", async () => {
+  const engine = new VfsEngine()
+  const driver = new LostStorageDriver({ budget: engine.tmpfsBudget })
+  const mount = await engine.mount({ at: "/", driver })
+  const supervisor = new LaneSupervisor()
+  const dispatcher = new VfsKernelDispatcher(engine, supervisor)
+  const { guest, ctrl } = attachGuest(supervisor, dispatcher, ROOT_CALLER)
+  try {
+    const fd = await guest.open("/lost", { access: "readwrite", create: true })
+    await guest.write(fd, enc.encode("bytes"))
+    await guest.seek(fd, 0n, "set")
+    driver.lose()
+    const read = await guest.read(fd, new Uint8Array(5)).catch((error: unknown) => error)
+    expect(read).toBeInstanceOf(VfsOwnerLostError)
+    expect(Atomics.load(ctrl, WORD_STATE)).toBe(LaneState.OWNER_LOST)
+  } finally {
+    guest.close()
+    await dispatcher.close()
+    await engine.unmount(mount.id)
+  }
+})
+
 test("detachLaneSettled waits for an earlier retired attachment's in-flight task", async () => {
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver: new TmpfsDriver({ budget: engine.tmpfsBudget }) })

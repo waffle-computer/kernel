@@ -1,6 +1,7 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
 import {
+  OWNER_LOST,
   VfsError,
   vfsErrorFromWire,
   wireVfsError,
@@ -1613,6 +1614,7 @@ function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: fal
   if (msg.vfsError) return vfsErrorFromWire(msg.vfsError, msg.message)
   if (msg.code === "UNSUPPORTED_FORMAT") return new UnsupportedFormatError(msg.message)
   if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
+  if (msg.code === OWNER_LOST) return new VfsOwnerLostError(msg.message)
   if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)
   return new Error(msg.message)
 }

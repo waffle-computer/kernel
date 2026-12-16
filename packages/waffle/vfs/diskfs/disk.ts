@@ -1,4 +1,5 @@
 import { Errno, VfsErrnoError } from "../errno.js"
+import type { VfsOwnerLostError } from "../runtime-error.js"
 import { BLOCK_SIZE } from "../types.js"
 import {
   BLOCKS_PER_EXTENT,
@@ -21,6 +22,8 @@ export interface ExtentDisk {
   readonly readOnly: boolean
   /** True when the underlying backend experienced a fatal flush/barrier fault requiring reopen. */
   readonly faulted?: boolean
+  /** The volume's storage is gone: every request fails with this error, the owner's loss. */
+  readonly storageLoss?: VfsOwnerLostError
   /** Both 4 KiB superblock slots returned by `OPEN`, avoiding extra meta RPCs on mount. */
   readonly initialMetaSlots?: readonly [Uint8Array, Uint8Array]
   /** Requests wait at a closed gate while the volume is parked; no collection starts. */

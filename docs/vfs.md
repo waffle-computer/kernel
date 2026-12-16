@@ -211,9 +211,9 @@ A read-only or forced read-only volume never writes the token, so its `meta` sta
 Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
 change; a parked owner never matches a missing token.
 
-A mounted owner also uses the token to check its storage. Before each checkpoint, and before it
-opens, creates or removes a file in the volume directory, the I/O worker resolves `meta` at its path
-again and checks that it is the file it holds open, with `isSameEntry` and by size and token. A
+A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
+removes a file in the volume directory, the I/O worker reads `meta` through the handle it opened it
+with and compares every byte with what it read at open and has written since, the token included. A
 `meta` that is gone or was replaced ends the runtime's ownership with reason `"storage-lost"`; see
 [Storage ownership](storage.md#storage-cleared-under-a-live-runtime).
 

@@ -13,6 +13,7 @@ import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
 import { OwnerLossReason, VfsError, type OwnerLoss } from "../vfs/runtime-bridge.js"
+import { VfsOwnerLostError } from "../vfs/runtime-error.js"
 import {
   PageLifecycle,
   PageSignal,
@@ -963,7 +964,10 @@ async function storageRemovedUnderLiveRuntime(
     check(losses.length === 0, `Untouched storage reported ${losses[0]?.reason}`)
     return
   }
-  check(synced instanceof Error, "A checkpoint into removed storage succeeded")
+  check(
+    synced instanceof VfsOwnerLostError,
+    `A checkpoint into removed storage gave ${String(synced)}`,
+  )
   const loss = await lost.promise
   check(loss.reason === OwnerLossReason.StorageLost, `Removed storage reported ${loss.reason}`)
   check(losses.length === 1, `The loss was reported ${losses.length} times`)
