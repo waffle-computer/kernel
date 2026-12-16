@@ -170,7 +170,8 @@ export function createOwnerHarness(options: OwnerHarnessOptions) {
       payload.id === undefined
         ? Promise.resolve(undefined)
         : joins.payload(payload.sourceImage!, payload.id, payload.attachment),
-    bindPipe: (reservation, fdflags) => pipes.bind(reservation, fdflags),
+    bindPipe: (reservation, fdflags, descriptionId) =>
+      pipes.bind(reservation, fdflags, descriptionId),
     releasePipe: (reservation) => pipes.release(reservation),
     releaseTtyTransfer: (root, transferId) =>
       send({ type: "tty-release-transfer", root, transferId }),

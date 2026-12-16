@@ -151,6 +151,8 @@ export interface PipeEndpointHandle extends BootstrapClaimed {
   lifetime: SharedArrayBuffer
   /** Shared by every inherited/duplicated reference to this open description. */
   fdflags: SharedArrayBuffer
+  /** Stable open-description id minted once per new `fdflags` cell and preserved on transfer. */
+  descriptionId?: string
   registry?: PipePublicationRegistryHandle
 }
 
@@ -681,12 +683,18 @@ export class PipeState {
     this.signal()
   }
   /** A reference for `pid`'s end with its lifetime cell: a reservation bound at once. */
-  retain(pid: number, mode: PipeDirection, fdflags?: SharedArrayBuffer): PipeEndpoint {
+  retain(
+    pid: number,
+    mode: PipeDirection,
+    fdflags?: SharedArrayBuffer,
+    descriptionId?: string,
+  ): PipeEndpoint {
     this.checkProcess(pid)
     // Allocate before acquiring a ring reference, so failed allocation owns no endpoint.
     const flags = fdflags ?? this.allocateShared(ENDPOINT_CELL_BYTES)
+    const descId = fdflags === undefined ? cryptoRandomUUID() : descriptionId
     const lifetime = this.allocateShared(ENDPOINT_CELL_BYTES)
-    return this.bind(this.reserve(pid, mode), lifetime, flags)
+    return this.bind(this.reserve(pid, mode), lifetime, flags, descId)
   }
   private checkProcess(pid: number): void {
     if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff || this.closed)
@@ -716,9 +724,10 @@ export class PipeState {
     reservation: PipeReservation,
     lifetime: SharedArrayBuffer | ArrayBuffer,
     fdflags: SharedArrayBuffer | ArrayBuffer,
+    descriptionId?: string,
   ): PipeEndpoint {
     const { pid, mode, slot, incarnation } = this.checkedReservation(reservation)
-    return new PipeEndpoint(this, pid, mode, slot, incarnation, lifetime, fdflags)
+    return new PipeEndpoint(this, pid, mode, slot, incarnation, lifetime, fdflags, descriptionId)
   }
   /** Drop an unbound reservation's reference. */
   release(reservation: PipeReservation): void {
@@ -1173,6 +1182,7 @@ export class PipeEndpoint implements Stream {
     readonly incarnation: number,
     lifetime: SharedArrayBuffer | ArrayBuffer,
     fdflags: SharedArrayBuffer | ArrayBuffer,
+    readonly descriptionId?: string,
   ) {
     this.notification = state.wake
     const endpoint = {
@@ -1190,6 +1200,7 @@ export class PipeEndpoint implements Stream {
             slot,
             incarnation,
             directoryWake: state.sharedDirectoryWake,
+            ...(descriptionId !== undefined ? { descriptionId } : {}),
           },
           pipeFlags: { buffer: fdflags as SharedArrayBuffer, posted: undefined },
           hold: () => this.holdRing(),
@@ -1229,6 +1240,7 @@ export class PipeEndpoint implements Stream {
       incarnation: this.incarnation,
       lifetime: typedArrayBuffer(this.lifetime) as SharedArrayBuffer,
       fdflags: typedArrayBuffer(this.flags) as SharedArrayBuffer,
+      ...(this.descriptionId !== undefined ? { descriptionId: this.descriptionId } : {}),
       registry: this.state.registry?.handle(),
     }
   }
@@ -1236,11 +1248,21 @@ export class PipeEndpoint implements Stream {
     if (!this.live) throw new Error("pipe endpoint is closed")
     return pid === this.pid
       ? this
-      : this.state.retain(pid, this.mode, typedArrayBuffer(this.flags) as SharedArrayBuffer)
+      : this.state.retain(
+          pid,
+          this.mode,
+          typedArrayBuffer(this.flags) as SharedArrayBuffer,
+          this.descriptionId,
+        )
   }
   retainSuccessor(): PipeEndpoint {
     if (!this.live) throw new Error("pipe endpoint is closed")
-    return this.state.retain(this.pid, this.mode, typedArrayBuffer(this.flags) as SharedArrayBuffer)
+    return this.state.retain(
+      this.pid,
+      this.mode,
+      typedArrayBuffer(this.flags) as SharedArrayBuffer,
+      this.descriptionId,
+    )
   }
   inherit(pid: number): PipeEndpoint {
     return this.forProcess(pid)
@@ -1499,8 +1521,9 @@ export class PipeController {
     reservation: PipeReservation,
     lifetime: SharedArrayBuffer,
     fdflags: SharedArrayBuffer,
+    descriptionId?: string,
   ): PipeEndpoint {
-    return this.state.bind(reservation, lifetime, fdflags)
+    return this.state.bind(reservation, lifetime, fdflags, descriptionId)
   }
   release(reservation: PipeReservation): void {
     this.state.release(reservation)
@@ -1508,7 +1531,12 @@ export class PipeController {
   duplicate(endpoint: PipeEndpoint): PipeEndpoint {
     if (endpoint.handle().id !== this.state.id) throw new Error("endpoint belongs to another pipe")
     if (!endpoint.live) throw new Error("pipe endpoint is closed")
-    return this.state.retain(endpoint.pid, endpoint.mode, endpoint.handle().fdflags)
+    return this.state.retain(
+      endpoint.pid,
+      endpoint.mode,
+      endpoint.handle().fdflags,
+      endpoint.descriptionId,
+    )
   }
   revoke(pid: number): void {
     this.state.registry?.revoke(pid)
@@ -1627,6 +1655,7 @@ export function attachPipeEndpoint(
     handle.incarnation,
     handle.lifetime,
     handle.fdflags,
+    handle.descriptionId,
   )
 }
 export function attachPipeController(

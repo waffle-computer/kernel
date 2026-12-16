@@ -191,9 +191,25 @@ test("idle pipe watch/unwatch 100 times leaves zero parked Atomics.waitAsync wai
   }
 })
 
+function withHangCap<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+}
+
 test("unrelated notification on a shared wake word causes zero feedback wakes; a real write wakes with POLLIN", async () => {
   const sharedWake = new Int32Array(new SharedArrayBuffer(4))
-  const controller = new PipeController({ capacity: 64, wake: sharedWake })
+  const controller = new PipeController({ capacity: 64, wake: sharedWake, relay: "manual" })
   const handle = controller.sharedHandle()
   const page = rootCheckingSource(handle)
   const relay = new PipeRingRelay(page.source)
@@ -213,29 +229,124 @@ test("unrelated notification on a shared wake word causes zero feedback wakes; a
     installer: OWN_INSTALLER,
   }
   const masks: number[] = []
+  let scanCount = 0
+  let scanWaiter: ReturnType<typeof Promise.withResolvers<void>> | undefined
+  const wakeWaiter = Promise.withResolvers<number>()
   try {
-    const ok = await relay.watchPipeEpoll(10n, [target], (mask) => {
-      masks.push(mask)
-      // Simulate mixed-poll watchKick notifying the same shared wake word on every wake.
-      Atomics.add(sharedWake, 0, 1)
-      Atomics.notify(sharedWake, 0)
-    })
+    const ok = await relay.watchPipeEpoll(
+      10n,
+      [target],
+      (mask) => {
+        masks.push(mask)
+        wakeWaiter.resolve(mask)
+        // Simulate mixed-poll watchKick notifying the same shared wake word on every wake.
+        Atomics.add(sharedWake, 0, 1)
+        Atomics.notify(sharedWake, 0)
+      },
+      () => {
+        scanCount++
+        scanWaiter?.resolve()
+        return false
+      },
+    )
     expect(ok).toBe(true)
 
-    // Unrelated directory wake while the watched pipe is still empty -> MUST NOT wake or loop!
+    // Unrelated directory wake while the watched pipe is still empty -> pump scans once, zero wakes!
+    const scansBefore = scanCount
+    scanWaiter = Promise.withResolvers<void>()
     Atomics.add(sharedWake, 0, 1)
     Atomics.notify(sharedWake, 0)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await withHangCap(scanWaiter.promise, "unrelated shared wake pump scan")
+    expect(scanCount).toBe(scansBefore + 1)
     expect(masks).toEqual([])
 
-    // Real 1-byte write -> MUST deliver exactly 1 wake carrying POLLIN (and still no feedback loop)!
+    // Real 1-byte write -> MUST deliver exactly 1 wake carrying POLLIN, with no feedback loop!
+    const scansBeforeWrite = scanCount
     expect(writer.tryWrite([new Uint8Array([42])])).toBe(1)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(await withHangCap(wakeWaiter.promise, "real write POLLIN wake")).toBe(PollEvent.POLLIN)
+    // The callback itself bumped sharedWake once; observe that follow-up scan sees unchanged state.
+    if (scanCount < scansBeforeWrite + 2) {
+      scanWaiter = Promise.withResolvers<void>()
+      await withHangCap(scanWaiter.promise, "post-callback unchanged pump scan")
+    }
     expect(masks).toEqual([PollEvent.POLLIN])
   } finally {
     relay.unwatchPipeEpoll(10n)
     reader.close()
     writer.close()
     controller.dispose()
+  }
+})
+
+test("shared WakePump does not sleep through a concurrent write arriving during another subscriber's callback", async () => {
+  const sharedWake = new Int32Array(new SharedArrayBuffer(4))
+  const ctrlA = new PipeController({ capacity: 64, wake: sharedWake, relay: "manual" })
+  const ctrlB = new PipeController({ capacity: 64, wake: sharedWake, relay: "manual" })
+  const handleA = ctrlA.sharedHandle()
+  const handleB = ctrlB.sharedHandle()
+  const handles = new Map([
+    [handleA.id, handleA],
+    [handleB.id, handleB],
+  ])
+  const relay = new PipeRingRelay({
+    map: async (pipeId) => handles.get(pipeId),
+    unmap: () => {},
+  })
+  const readerA = ctrlA.retain(PID, PipeDirection.READ)
+  const writerA = ctrlA.retain(PID, PipeDirection.WRITE)
+  const readerB = ctrlB.retain(PID, PipeDirection.READ)
+  const writerB = ctrlB.retain(PID, PipeDirection.WRITE)
+  const endA = readerA.handle()
+  const endB = readerB.handle()
+  const targetA: PipeRelayTarget = {
+    ring: {
+      pipeId: endA.id,
+      pid: endA.pid,
+      slot: endA.slot,
+      incarnation: endA.incarnation,
+      directoryWake: true,
+    },
+    direction: PipeDirection.READ,
+    user: 1n,
+    installer: OWN_INSTALLER,
+  }
+  const targetB: PipeRelayTarget = {
+    ring: {
+      pipeId: endB.id,
+      pid: endB.pid,
+      slot: endB.slot,
+      incarnation: endB.incarnation,
+      directoryWake: true,
+    },
+    direction: PipeDirection.READ,
+    user: 2n,
+    installer: OWN_INSTALLER,
+  }
+  const wokeA = Promise.withResolvers<number>()
+  const wokeB = Promise.withResolvers<number>()
+  try {
+    // Register A first, then B, on the same shared wake word.
+    expect(await relay.watchPipeEpoll(100n, [targetA], (mask) => wokeA.resolve(mask))).toBe(true)
+    expect(
+      await relay.watchPipeEpoll(101n, [targetB], (mask) => {
+        wokeB.resolve(mask)
+        // Write to A inside B's callback (after the pump already scanned A in this pass!).
+        // Pre-scan seq capture ensures the next waitAsync returns "not-equal" and delivers A immediately.
+        expect(writerA.tryWrite([new Uint8Array([99])])).toBe(1)
+      }),
+    ).toBe(true)
+
+    expect(writerB.tryWrite([new Uint8Array([7])])).toBe(1)
+    expect(await withHangCap(wokeB.promise, "subscriber B wake")).toBe(PollEvent.POLLIN)
+    expect(await withHangCap(wokeA.promise, "concurrent subscriber A wake")).toBe(PollEvent.POLLIN)
+  } finally {
+    relay.unwatchPipeEpoll(100n)
+    relay.unwatchPipeEpoll(101n)
+    readerA.close()
+    writerA.close()
+    readerB.close()
+    writerB.close()
+    ctrlA.dispose()
+    ctrlB.dispose()
   }
 })

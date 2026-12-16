@@ -72,7 +72,13 @@ import { createEpollState, EpollRegistry, type EpollCaller } from "../vfs/kernel
 import { createEventfdState, eventfdTryRead, eventfdTryWrite } from "../vfs/kernel/eventfd.js"
 import { CanonicalOfd, OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
 import { DeviceEndpoint, PipeDirection, SlotKind } from "../core/slot-kind.js"
-import { PipeController } from "../proc/pipes.js"
+import { attachPipeEndpoint, PipeController } from "../proc/pipes.js"
+import { SharedPipe } from "../proc/pipe/shared-pipe.js"
+import { decodeOwnerRequest, encodeOwnerRequest } from "../proc/owner/request-codec.js"
+import { ResourceKind } from "../proc/owner/resource-kind.js"
+import { joinSpawnResources, splitSpawnResources } from "../proc/owner/attachment.js"
+import { FsContextTable } from "../vfs/kernel/process-table.js"
+import { VfsEngine } from "../vfs/engine.js"
 import {
   readSocketEpollSlot,
   SOCKET_EPOLL_SLAB_BYTES,
@@ -2165,10 +2171,10 @@ describe("Slice S3: Round 1 review regressions", () => {
     registry.releaseOfd(tty)
   })
 
-  test("EPOLL_WAIT_POLL and EVENT_FD_POLL await in-flight nested signalfd maskUpdating without disarming EPOLLONESHOT on stale mask", async () => {
+  async function setupNestedSignalfdEpoll(initialPending: bigint) {
     const USR1_BIT = 1n << BigInt(Signal.SIGUSR1 - 1)
     const USR2_BIT = 1n << BigInt(Signal.SIGUSR2 - 1)
-    const pendingByPid = new Map<number, bigint>([[10, USR1_BIT]])
+    const pendingByPid = new Map<number, bigint>([[10, initialPending]])
     const registry = new EpollRegistry({
       readPendingSignals: (pid) => pendingByPid.get(pid) ?? 0n,
     })
@@ -2180,7 +2186,6 @@ describe("Slice S3: Round 1 review regressions", () => {
     const outerFd = fds.install(outer)
     const innerFd = fds.install(inner)
     const sfdFd = fds.install(sfdOfd)
-
     await registry.ctl({
       epOfd: inner,
       targetOfd: sfdOfd,
@@ -2201,6 +2206,24 @@ describe("Slice S3: Round 1 review regressions", () => {
       caller: MAIN_CALLER(10),
       fds,
     })
+    return {
+      USR1_BIT,
+      USR2_BIT,
+      pendingByPid,
+      registry,
+      fds,
+      sfdState,
+      sfdOfd,
+      inner,
+      outer,
+      outerFd,
+      sfdFd,
+    }
+  }
+
+  test("EPOLL_WAIT_POLL and EVENT_FD_POLL await in-flight nested signalfd maskUpdating without disarming EPOLLONESHOT on stale mask", async () => {
+    const { USR2_BIT, pendingByPid, registry, fds, sfdState, sfdOfd, inner, outer, outerFd } =
+      await setupNestedSignalfdEpoll(1n << BigInt(Signal.SIGUSR1 - 1))
 
     // Start in-flight mask replacement maskA(USR1) -> maskB(USR2).
     const maskGate = Promise.withResolvers<void>()
@@ -2403,6 +2426,276 @@ describe("Slice S3: Round 1 review regressions", () => {
     } finally {
       table.dispose()
       ns.dispose()
+    }
+  })
+
+  test("same-turn EPOLL_WAIT_POLL and EVENT_FD_POLL run synchronously without microtask gap against SIGNALFD_OPEN mask replacement", async () => {
+    const {
+      USR1_BIT,
+      USR2_BIT,
+      pendingByPid,
+      registry,
+      fds,
+      sfdOfd,
+      inner,
+      outer,
+      outerFd,
+      sfdFd,
+    } = await setupNestedSignalfdEpoll(0n)
+
+    const maskGate = Promise.withResolvers<void>()
+    const results: bigint[] = []
+    const host: EventOpsHost = {
+      processTable: {
+        requireProcess: () => ({ contextKey: 1, taskPid: 10, fds }),
+      } as never,
+      epoll: registry,
+      signalfdBridge: {
+        setMask: async () => {
+          await maskGate.promise
+        },
+        deleteMask() {},
+      },
+      finishOk: (_state, res) => {
+        results.push(res)
+      },
+      enrollWait() {},
+      unwatchWait: () => 0,
+    }
+    const laneState = {
+      activeContextKey: 1,
+      detached: false,
+      descriptors: undefined,
+      view: { payload: new Uint8Array(256) },
+    } as never
+
+    // Same synchronous turn: stable polls finish synchronously BEFORE SIGNALFD_OPEN starts!
+    const fastWait = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EPOLL_WAIT_POLL,
+      flags: 0,
+      arg0: BigInt(outerFd),
+      arg1: 4n << 32n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never)
+    const fastPoll = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EVENT_FD_POLL,
+      flags: 0,
+      arg0: BigInt(outerFd),
+      arg1: 0n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never)
+    // Both stable polls MUST have already completed synchronously with 0n (zero microtask gap)!
+    expect(results).toEqual([0n, 0n])
+
+    // Still in the same turn: start SIGNALFD_OPEN (maskA -> maskB, held ack), raise USR1, and notify.
+    const openUpdate = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.SIGNALFD_OPEN,
+      flags: 0,
+      arg0: BigInt(sfdFd),
+      arg1: USR2_BIT,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never)
+    pendingByPid.set(10, USR1_BIT)
+    const notifyA = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EPOLL_NOTIFY_SIGNAL,
+      flags: 0,
+      arg0: BigInt(Signal.SIGUSR1),
+      arg1: 0n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never)
+    // Polls started while maskUpdating is in flight MUST park until maskB commits!
+    const slowWait = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EPOLL_WAIT_POLL,
+      flags: 0,
+      arg0: BigInt(outerFd),
+      arg1: 4n << 32n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never)
+    const slowPoll = dispatchEventOp(host, laneState, {
+      opcode: VfsOpcode.EVENT_FD_POLL,
+      flags: 0,
+      arg0: BigInt(outerFd),
+      arg1: 0n,
+      arg2: 0n,
+      payload: new Uint8Array(0),
+    } as never)
+
+    await Promise.resolve()
+    // Only fastWait(0n), fastPoll(0n), and notifyA(0n) have finished; openUpdate + slow polls wait on maskGate.
+    expect(results).toEqual([0n, 0n, 0n])
+
+    // Commit maskB (USR2): slow polls see maskB, NOT stale maskA -> 0 hits, EPOLLONESHOT intact!
+    maskGate.resolve()
+    await Promise.all([fastWait, fastPoll, openUpdate, notifyA, slowWait, slowPoll])
+    expect(results).toEqual([0n, 0n, 0n, BigInt(sfdFd), 0n, 0n])
+
+    // Raise SIGUSR2 -> outer EPOLLONESHOT fires once!
+    pendingByPid.set(10, USR2_BIT)
+    registry.notifySignalPublished(10, Signal.SIGUSR2)
+    const outerState = (outer.resource as { state: ReturnType<typeof createEpollState> }).state
+    expect(registry.evaluate(outerState, MAIN_CALLER(10), 4, true).events.length).toBe(1)
+
+    registry.releaseOfd(outer)
+    registry.releaseOfd(inner)
+    registry.releaseOfd(sfdOfd)
+  })
+
+  test("inheriting the second of two independent pipe readers binds the child to B (not A) across descriptionId and WirePipe", async () => {
+    const controller = new PipeController({ capacity: 64, relay: "manual" })
+    const readA = controller.retain(10, PipeDirection.READ)
+    const readB = controller.retain(10, PipeDirection.READ)
+    const writer = controller.retain(10, PipeDirection.WRITE)
+    const engine = new VfsEngine()
+    const releasedCells: string[] = []
+    const contexts = new FsContextTable(engine, {
+      onCellRelease: (cellId) => releasedCells.push(cellId),
+    })
+    const registry = new EpollRegistry()
+    try {
+      readB.fdflags = 4
+      expect(readA.descriptionId).toBeDefined()
+      expect(readB.descriptionId).toBeDefined()
+      expect(readA.descriptionId).not.toBe(readB.descriptionId)
+
+      // Verify WirePipe + request-codec + joinSpawnResources preserves readB.descriptionId verbatim.
+      const split = splitSpawnResources(
+        [{ kind: NodeKinds.PIPE, endpoint: readB.handle() }],
+        undefined,
+      )
+      const encoded = encodeOwnerRequest({
+        executable: "/bin/true",
+        argv: ["/bin/true"],
+        env: {},
+        cwd: "/",
+        job: 0,
+        fds: [],
+        resources: split.resources,
+        bindings: [],
+        launchData: false,
+      })
+      const decoded = decodeOwnerRequest(encoded)
+      const decodedPipe = decoded.resources[0] as {
+        readonly kind: string
+        readonly descriptionId?: string
+      }
+      expect(decodedPipe?.descriptionId).toBe(readB.descriptionId)
+      const sharedPipe = new SharedPipe(controller.sharedHandle())
+      const reservation = sharedPipe.reserve(11, PipeDirection.READ)
+      const joined = joinSpawnResources(
+        [
+          {
+            kind: ResourceKind.PIPE,
+            reservation,
+            descriptionId: decodedPipe?.descriptionId,
+          },
+        ],
+        split.attachment,
+        (res, fdflags, descId) => {
+          const lifetime = new SharedArrayBuffer(4)
+          return controller.bind(res, lifetime, fdflags, descId).handle()
+        },
+      ) as { readonly kind: "pipe"; readonly endpoint: ReturnType<typeof readB.handle> }[]
+      const childReadB = attachPipeEndpoint(structuredClone(joined[0]!.endpoint))
+      try {
+        expect(childReadB.descriptionId).toBe(readB.descriptionId)
+        expect(childReadB.fdflags).toBe(4)
+
+        const parent = contexts.createProcess({ contextKey: 1, task: { taskPid: 10 } })
+        const child = contexts.createProcess({ contextKey: 2, task: { taskPid: 11 } })
+        const readGrant = { base: RIGHT_FD_READ | RIGHT_POLL_FD_READWRITE, inheriting: 0n }
+        const fdA = parent.fds.installEndpoint(
+          {
+            kind: SlotKind.PIPE,
+            endpointId: 0,
+            secondary: false,
+            cloexec: false,
+            grant: readGrant,
+            ring: {
+              ring: { ...readA.kernelEndpoint.ring!, flagsId: "cell-A" },
+              installer: 1,
+            },
+          },
+          3,
+        )
+        const fdB = parent.fds.installEndpoint(
+          {
+            kind: SlotKind.PIPE,
+            endpointId: 0,
+            secondary: false,
+            cloexec: false,
+            grant: readGrant,
+            ring: {
+              ring: { ...readB.kernelEndpoint.ring!, flagsId: "cell-B" },
+              installer: 1,
+            },
+          },
+          4,
+        )
+        const ofdA = parent.fds.require(fdA).ofd
+        const ofdB = parent.fds.require(fdB).ofd
+        expect(ofdA).not.toBe(ofdB)
+
+        // Transfer ONLY B into child fd 4 -> MUST bind to ofdB (NOT ofdA) and release redundant cell-child-B!
+        const childFd = child.fds.installEndpoint(
+          {
+            kind: SlotKind.PIPE,
+            endpointId: 0,
+            secondary: false,
+            cloexec: false,
+            grant: readGrant,
+            ring: {
+              ring: { ...childReadB.kernelEndpoint.ring!, flagsId: "cell-child-B" },
+              installer: 2,
+            },
+          },
+          4,
+        )
+        const childOfd = child.fds.require(childFd).ofd
+        expect(childOfd).toBe(ofdB)
+        expect(childOfd).not.toBe(ofdA)
+        expect(releasedCells).toEqual(["cell-child-B"])
+        expect(readA.fdflags).toBe(0)
+        expect(readB.fdflags).toBe(4)
+        expect(childReadB.fdflags).toBe(4)
+
+        // Child ADDs fd 4 to shared epfd; parent DELs fd 4 through B -> succeeds with 0 (NOT ENOENT)!
+        const ep = makeEpollOfd(registry)
+        parent.fds.install(ep)
+        child.fds.install(ep, { retain: true })
+        await registry.ctl({
+          epOfd: ep,
+          targetOfd: childOfd,
+          targetFd: 4,
+          op: EpollCtlOp.ADD,
+          rawEvents: EpollEventFlag.EPOLLIN,
+          data: 200n,
+          caller: MAIN_CALLER(11),
+          fds: child.fds,
+        })
+        await registry.ctl({
+          epOfd: ep,
+          targetOfd: ofdB,
+          targetFd: 4,
+          op: EpollCtlOp.DEL,
+          rawEvents: 0,
+          data: 0n,
+          caller: MAIN_CALLER(10),
+          fds: parent.fds,
+        })
+        registry.releaseOfd(ep)
+      } finally {
+        childReadB.close()
+      }
+    } finally {
+      readA.close()
+      readB.close()
+      writer.close()
+      controller.dispose()
     }
   })
 })

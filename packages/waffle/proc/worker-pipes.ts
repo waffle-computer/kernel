@@ -367,10 +367,14 @@ export class WorkerPipeBroker {
    * Receipt: the child's endpoint for a reservation the owner took, with a fresh lifetime
    * cell charged here. The reservation holds a reference, so its pipe is still attached.
    */
-  bind(reservation: PipeReservation, fdflags: SharedArrayBuffer): PipeEndpointHandle {
+  bind(
+    reservation: PipeReservation,
+    fdflags: SharedArrayBuffer,
+    descriptionId?: string,
+  ): PipeEndpointHandle {
     const controller = this.pipe(reservation).controller
     const lifetime = (this.options.allocateShared ?? allocatePipeBuffer)(4)
-    return controller.bind(reservation, lifetime, fdflags).handle()
+    return controller.bind(reservation, lifetime, fdflags, descriptionId).handle()
   }
   /**
    * A new pipe for the fs kernel's FIFO holder, charged to root `root` and enrolled in `registry`,

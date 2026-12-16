@@ -41,6 +41,7 @@ import {
   releaseSignalfdState,
   updateSignalfdMask,
   type SignalfdOwnerBridge,
+  type SignalfdState,
 } from "../kernel/signalfd.js"
 import {
   createTimerfdState,
@@ -379,18 +380,18 @@ async function handleSignalfdInfo(
   }
 }
 
-async function awaitEpollSignalfdStable(
+async function awaitAndFinishEpollPoll(
   host: EventOpsHost,
   proc: FsContext,
   state: AttachedLaneState,
   epfd: number,
   epInc: number | undefined,
   initialEntry: ProcessFdEntry,
-): Promise<ProcessFdEntry> {
-  if (initialEntry.ofd.resource.kind !== OfdResourceKind.EPOLL) return initialEntry
-  let pending = host.epoll.collectPendingSignalfdUpdates(initialEntry.ofd.resource.state)
-  if (!pending) return initialEntry
+  initialPending: readonly Promise<void>[],
+  finish: (entry: ProcessFdEntry) => void,
+): Promise<void> {
   let entry = initialEntry
+  let pending: readonly Promise<void>[] | undefined = initialPending
   while (pending) {
     const ofd = entry.ofd
     ofd.pinIo()
@@ -408,22 +409,61 @@ async function awaitEpollSignalfdStable(
     }
     pending = host.epoll.collectPendingSignalfdUpdates(entry.ofd.resource.state)
   }
-  return entry
+  finish(entry)
 }
 
-async function handleEventFdPoll(
+function finishEpollEventFdPoll(
+  host: EventOpsHost,
+  proc: FsContext,
+  state: AttachedLaneState,
+  req: RequestSnapshot,
+  entry: ProcessFdEntry,
+  watchToken: number,
+): void {
+  const ofd = entry.ofd
+  const res = ofd.resource
+  if (res.kind !== OfdResourceKind.EPOLL) {
+    throw new VfsErrnoError(Errno.EINVAL, "Descriptor is no longer an epoll instance")
+  }
+  const slotWatch: SlotWatchTarget = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
+  const evaluated = host.epoll.evaluate(res.state, epollCallerOf(proc, state, req.flags), 1, false)
+  const mask = evaluated.events.length > 0 ? PollEvent.POLLIN : 0
+  host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
+  host.finishOk(state, BigInt(mask), 0)
+}
+
+async function finishSignalfdEventFdPoll(
+  host: EventOpsHost,
+  state: AttachedLaneState,
+  ofd: CanonicalOfd,
+  sfdState: SignalfdState,
+  watchToken: number,
+  slotWatch: SlotWatchTarget,
+): Promise<void> {
+  ofd.pinIo()
+  try {
+    await awaitSignalfdMaskStable(sfdState)
+    host.enrollWait(state, ofd, watchToken, sfdState.waiterTokens, slotWatch)
+    const len = encodeSignalfdMeta(ofd.id, sfdState.mask, state.view.payload)
+    host.finishOk(state, BigInt(sfdState.maskEpoch >>> 0), len)
+  } finally {
+    await ofd.unpinIo()
+  }
+}
+
+function handleEventFdPoll(
   host: EventOpsHost,
   state: AttachedLaneState,
   req: RequestSnapshot,
-): Promise<void> {
+): Promise<void> | void {
   const proc = host.processTable.requireProcess(state.activeContextKey)
   const fd = Number(req.arg0)
   const expectedInc = expectedIncarnationOf(req.arg1)
-  let entry = requireEventEntry(proc, state, fd, FD_RIGHT_POLL, expectedInc)
+  const entry = requireEventEntry(proc, state, fd, FD_RIGHT_POLL, expectedInc)
   const watchToken = Number(BigInt.asUintN(32, req.arg2))
-  let ofd = entry.ofd
-  let res = ofd.resource
-  let slotWatch: SlotWatchTarget = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
+  const ofd = entry.ofd
+  const res = ofd.resource
+  const slotWatch: SlotWatchTarget = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
   if (res.kind === OfdResourceKind.EVENTFD) {
     const mask = eventfdPollMask(res.state)
     host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
@@ -437,36 +477,25 @@ async function handleEventFdPoll(
     return
   }
   if (res.kind === OfdResourceKind.EPOLL) {
-    entry = await awaitEpollSignalfdStable(host, proc, state, fd, expectedInc, entry)
-    ofd = entry.ofd
-    res = ofd.resource
-    if (res.kind !== OfdResourceKind.EPOLL) {
-      throw new VfsErrnoError(Errno.EINVAL, "Descriptor is no longer an epoll instance")
+    const pending = host.epoll.collectPendingSignalfdUpdates(res.state)
+    if (!pending) {
+      finishEpollEventFdPoll(host, proc, state, req, entry, watchToken)
+      return
     }
-    slotWatch = { fds: proc.fds, fd: entry.fd, slotId: entry.slotId }
-    const evaluated = host.epoll.evaluate(
-      res.state,
-      epollCallerOf(proc, state, req.flags),
-      1,
-      false,
-    )
-    const mask = evaluated.events.length > 0 ? PollEvent.POLLIN : 0
-    host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
-    host.finishOk(state, BigInt(mask), 0)
-    return
+    return awaitAndFinishEpollPoll(host, proc, state, fd, expectedInc, entry, pending, (live) => {
+      finishEpollEventFdPoll(host, proc, state, req, live, watchToken)
+    })
   }
   if (res.kind !== OfdResourceKind.SIGNALFD) {
     throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not a kernel event descriptor")
   }
-  ofd.pinIo()
-  try {
-    await awaitSignalfdMaskStable(res.state)
+  if (!res.state.maskUpdating) {
     host.enrollWait(state, ofd, watchToken, res.state.waiterTokens, slotWatch)
     const len = encodeSignalfdMeta(ofd.id, res.state.mask, state.view.payload)
     host.finishOk(state, BigInt(res.state.maskEpoch >>> 0), len)
-  } finally {
-    await ofd.unpinIo()
+    return
   }
+  return finishSignalfdEventFdPoll(host, state, ofd, res.state, watchToken, slotWatch)
 }
 
 function handleEpollCreate(host: EventOpsHost, state: AttachedLaneState, req: RequestSnapshot) {
@@ -517,24 +546,15 @@ async function handleEpollCtl(
   host.finishOk(state, 0n, 0)
 }
 
-async function handleEpollWaitPoll(
+function finishEpollWaitPoll(
   host: EventOpsHost,
+  proc: FsContext,
   state: AttachedLaneState,
   req: RequestSnapshot,
-): Promise<void> {
-  const proc = host.processTable.requireProcess(state.activeContextKey)
-  const epfd = Number(BigInt.asIntN(32, req.arg0))
-  const epInc = expectedIncarnationOf(req.arg1)
-  const maxevents = Number(BigInt.asIntN(32, req.arg1 >> 32n))
-  const watchToken = Number(BigInt.asUintN(32, req.arg2))
-  if (!Number.isInteger(maxevents) || maxevents <= 0 || maxevents > EPOLL_MAX_VALID_EVENTS) {
-    throw new VfsErrnoError(Errno.EINVAL, `Invalid epoll_pwait maxevents ${maxevents}`)
-  }
-  let entry = requireEventEntry(proc, state, epfd, FD_RIGHT_POLL, epInc)
-  if (entry.ofd.resource.kind !== OfdResourceKind.EPOLL) {
-    throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not an epoll instance")
-  }
-  entry = await awaitEpollSignalfdStable(host, proc, state, epfd, epInc, entry)
+  entry: ProcessFdEntry,
+  maxevents: number,
+  watchToken: number,
+): void {
   if (entry.ofd.resource.kind !== OfdResourceKind.EPOLL) {
     throw new VfsErrnoError(Errno.EINVAL, "Descriptor is no longer an epoll instance")
   }
@@ -551,6 +571,33 @@ async function handleEpollWaitPoll(
     host.enrollWait(state, entry.ofd, watchToken, ep.waiterTokens, slotWatch)
   }
   host.finishOk(state, BigInt(result.events.length), result.payloadBytes)
+}
+
+function handleEpollWaitPoll(
+  host: EventOpsHost,
+  state: AttachedLaneState,
+  req: RequestSnapshot,
+): Promise<void> | void {
+  const proc = host.processTable.requireProcess(state.activeContextKey)
+  const epfd = Number(BigInt.asIntN(32, req.arg0))
+  const epInc = expectedIncarnationOf(req.arg1)
+  const maxevents = Number(BigInt.asIntN(32, req.arg1 >> 32n))
+  const watchToken = Number(BigInt.asUintN(32, req.arg2))
+  if (!Number.isInteger(maxevents) || maxevents <= 0 || maxevents > EPOLL_MAX_VALID_EVENTS) {
+    throw new VfsErrnoError(Errno.EINVAL, `Invalid epoll_pwait maxevents ${maxevents}`)
+  }
+  const entry = requireEventEntry(proc, state, epfd, FD_RIGHT_POLL, epInc)
+  if (entry.ofd.resource.kind !== OfdResourceKind.EPOLL) {
+    throw new VfsErrnoError(Errno.EINVAL, "Descriptor is not an epoll instance")
+  }
+  const pending = host.epoll.collectPendingSignalfdUpdates(entry.ofd.resource.state)
+  if (!pending) {
+    finishEpollWaitPoll(host, proc, state, req, entry, maxevents, watchToken)
+    return
+  }
+  return awaitAndFinishEpollPoll(host, proc, state, epfd, epInc, entry, pending, (live) => {
+    finishEpollWaitPoll(host, proc, state, req, live, maxevents, watchToken)
+  })
 }
 
 function handleEpollNotifySignal(
@@ -598,9 +645,11 @@ export async function dispatchEventOp(
     case VfsOpcode.SIGNALFD_INFO:
       await handleSignalfdInfo(host, state, req)
       return true
-    case VfsOpcode.EVENT_FD_POLL:
-      await handleEventFdPoll(host, state, req)
+    case VfsOpcode.EVENT_FD_POLL: {
+      const pending = handleEventFdPoll(host, state, req)
+      if (pending) await pending
       return true
+    }
     case VfsOpcode.EVENT_FD_UNWATCH: {
       const slot = host.unwatchWait(state, Number(BigInt.asUintN(32, req.arg0)))
       host.finishOk(state, BigInt(slot), 0)
@@ -612,9 +661,11 @@ export async function dispatchEventOp(
     case VfsOpcode.EPOLL_CTL:
       await handleEpollCtl(host, state, req)
       return true
-    case VfsOpcode.EPOLL_WAIT_POLL:
-      await handleEpollWaitPoll(host, state, req)
+    case VfsOpcode.EPOLL_WAIT_POLL: {
+      const pending = handleEpollWaitPoll(host, state, req)
+      if (pending) await pending
       return true
+    }
     case VfsOpcode.EPOLL_NOTIFY_SIGNAL:
       handleEpollNotifySignal(host, state, req)
       return true

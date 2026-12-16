@@ -56,6 +56,8 @@ export interface WirePipe {
   readonly mode: PipeDirection
   readonly slot: number
   readonly incarnation: number
+  /** Stable open-description id carried across spawn so the child reuses the exact pipe OFD. */
+  readonly descriptionId?: string
 }
 
 /** Why an exact-spawn descriptor slot cannot be transferred to the child if it survives. */
@@ -159,7 +161,11 @@ export type CommittedResource =
       readonly target: HostTerminalTarget
       readonly pipe?: true
     }
-  | { readonly kind: typeof ResourceKind.PIPE; readonly reservation: PipeReservation }
+  | {
+      readonly kind: typeof ResourceKind.PIPE
+      readonly reservation: PipeReservation
+      readonly descriptionId?: string
+    }
   | {
       readonly kind: typeof ResourceKind.TTY
       readonly transferId: number
@@ -341,6 +347,7 @@ interface DescribedPipe {
   readonly slot: number
   readonly incarnation: number
   readonly fdflags: SharedArrayBuffer
+  readonly descriptionId?: string
 }
 
 function wirePipe(endpoint: DescribedPipe): WirePipe {
@@ -349,6 +356,7 @@ function wirePipe(endpoint: DescribedPipe): WirePipe {
     mode: endpoint.mode,
     slot: endpoint.slot,
     incarnation: endpoint.incarnation,
+    ...(endpoint.descriptionId !== undefined ? { descriptionId: endpoint.descriptionId } : {}),
   }
 }
 
@@ -779,7 +787,11 @@ function remapBindingReferences(bindings: { reference: number }[], remap: readon
 export function joinSpawnResources(
   committed: readonly CommittedResource[],
   attachment: SpawnAttachment | undefined,
-  bind: (reservation: PipeReservation, fdflags: SharedArrayBuffer) => PipeEndpointHandle,
+  bind: (
+    reservation: PipeReservation,
+    fdflags: SharedArrayBuffer,
+    descriptionId?: string,
+  ) => PipeEndpointHandle,
   bindings?: { reference: number }[],
   resolveCursor?: (cursor: StagedCellRef) => SharedArrayBuffer | undefined,
 ): unknown[] {
@@ -846,7 +858,11 @@ function joinResource(
     }
   >,
   entry: AttachmentEntry | null,
-  bind: (reservation: PipeReservation, fdflags: SharedArrayBuffer) => PipeEndpointHandle,
+  bind: (
+    reservation: PipeReservation,
+    fdflags: SharedArrayBuffer,
+    descriptionId?: string,
+  ) => PipeEndpointHandle,
 ): unknown {
   if (resource.kind === ResourceKind.PLAIN) {
     if (entry !== null) throw malformed("malformed launch attachment: unexpected entry")
@@ -891,7 +907,10 @@ function joinResource(
   if (resource.kind === NodeKinds.PIPE) {
     const pipe = requireEntry(entry, ResourceKind.PIPE)
     const fdflags = checkedCell(pipe.fdflags, Int32Array.BYTES_PER_ELEMENT, "pipe flags")
-    return { kind: NodeKinds.PIPE, endpoint: bind(resource.reservation, fdflags) }
+    return {
+      kind: NodeKinds.PIPE,
+      endpoint: bind(resource.reservation, fdflags, resource.descriptionId),
+    }
   }
   const tty = requireEntry(entry, ResourceKind.TTY)
   const fdflags = checkedCell(tty.fdflags, Int32Array.BYTES_PER_ELEMENT, "tty flags")

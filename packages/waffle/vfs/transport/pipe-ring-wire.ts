@@ -16,7 +16,8 @@ const RingLayout = {
   FLAGS: 12,
   ID_LENGTH: 16,
   STATUS_LENGTH: 20,
-  BYTES: 24,
+  DESC_LENGTH: 24,
+  BYTES: 28,
 } as const
 
 const RingFlag = {
@@ -32,9 +33,12 @@ export function encodePipeRings(rings: readonly InstallRing[]): Uint8Array {
   const ids = rings.map((ring) => ({
     pipe: encoder.encode(ring.pipeId),
     flags: encoder.encode(ring.flagsId),
+    desc: encoder.encode(ring.descriptionId),
   }))
   let length = 0
-  for (const id of ids) length += RingLayout.BYTES + id.pipe.byteLength + id.flags.byteLength
+  for (const id of ids) {
+    length += RingLayout.BYTES + id.pipe.byteLength + id.flags.byteLength + id.desc.byteLength
+  }
   const payload = new Uint8Array(length)
   const view = new DataView(payload.buffer)
   let offset = 0
@@ -51,10 +55,13 @@ export function encodePipeRings(rings: readonly InstallRing[]): Uint8Array {
     )
     view.setUint32(offset + RingLayout.ID_LENGTH, id.pipe.byteLength, true)
     view.setUint32(offset + RingLayout.STATUS_LENGTH, id.flags.byteLength, true)
+    view.setUint32(offset + RingLayout.DESC_LENGTH, id.desc.byteLength, true)
     payload.set(id.pipe, offset + RingLayout.BYTES)
     offset += RingLayout.BYTES + id.pipe.byteLength
     payload.set(id.flags, offset)
     offset += id.flags.byteLength
+    payload.set(id.desc, offset)
+    offset += id.desc.byteLength
   }
   return payload
 }
@@ -71,10 +78,14 @@ export function decodePipeRings(payload: Uint8Array, count: number): readonly In
   for (let index = 0; index < count; index++) {
     if (offset + RingLayout.BYTES > payload.byteLength) throw truncated()
     const idLength = view.getUint32(offset + RingLayout.ID_LENGTH, true)
+    const statusLength = view.getUint32(offset + RingLayout.STATUS_LENGTH, true)
+    const descLength = view.getUint32(offset + RingLayout.DESC_LENGTH, true)
     const idStart = offset + RingLayout.BYTES
     const flagsStart = idStart + idLength
-    const end = flagsStart + view.getUint32(offset + RingLayout.STATUS_LENGTH, true)
+    const descStart = flagsStart + statusLength
+    const end = descStart + descLength
     if (end > payload.byteLength) throw truncated()
+    const descriptionId = decodeCellId(payload.subarray(descStart, end))
     rings.push({
       pid: view.getUint32(offset + RingLayout.PID, true),
       slot: view.getUint32(offset + RingLayout.SLOT, true),
@@ -82,7 +93,8 @@ export function decodePipeRings(payload: Uint8Array, count: number): readonly In
       directoryWake:
         (view.getUint32(offset + RingLayout.FLAGS, true) & RingFlag.DIRECTORY_WAKE) !== 0,
       pipeId: decoder.decode(payload.subarray(idStart, flagsStart)),
-      flagsId: decodeCellId(payload.subarray(flagsStart, end)),
+      flagsId: decodeCellId(payload.subarray(flagsStart, descStart)),
+      ...(descriptionId !== undefined ? { descriptionId } : {}),
     })
     offset = end
   }

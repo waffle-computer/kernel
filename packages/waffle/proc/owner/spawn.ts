@@ -914,6 +914,7 @@ function retainResource(
     into.resources.push({
       kind: NodeKinds.PIPE,
       reservation: reserveChildEnd(image, pid, resource, into),
+      ...(resource.descriptionId !== undefined ? { descriptionId: resource.descriptionId } : {}),
     })
     return
   }
@@ -1096,6 +1097,9 @@ function commitExactResources(
       committed.push({
         kind: NodeKinds.PIPE,
         reservation: reserveChildEnd(image, prepared.pid, resource.end, prepared),
+        ...(resource.end.descriptionId !== undefined
+          ? { descriptionId: resource.end.descriptionId }
+          : {}),
       })
       continue
     }

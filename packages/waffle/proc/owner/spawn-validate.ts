@@ -56,6 +56,8 @@ function checkedMode(value: unknown): PipeDirection {
   return value
 }
 
+const MAX_PIPE_DESCRIPTION_ID_LENGTH = 64
+
 /** A named pipe end, checked for shape before any ring word is read. */
 function checkedPipe(value: unknown): WirePipe {
   const end = value as WirePipe
@@ -66,7 +68,10 @@ function checkedPipe(value: unknown): WirePipe {
     !Number.isInteger(end.slot) ||
     end.slot < 0 ||
     !Number.isInteger(end.incarnation) ||
-    end.incarnation < 0
+    end.incarnation < 0 ||
+    (end.descriptionId !== undefined &&
+      (typeof end.descriptionId !== "string" ||
+        end.descriptionId.length > MAX_PIPE_DESCRIPTION_ID_LENGTH))
   )
     throw fail(ProcessErrno.INVAL, "malformed spawn pipe binding")
   return {
@@ -74,6 +79,7 @@ function checkedPipe(value: unknown): WirePipe {
     mode: checkedMode(end.mode),
     slot: end.slot,
     incarnation: end.incarnation,
+    ...(end.descriptionId !== undefined ? { descriptionId: end.descriptionId } : {}),
   }
 }
 

@@ -197,10 +197,10 @@ export class PipeRingRelay {
       this.cleanupWatchUsers(watch)
       return false
     }
-    watch.lastState = this.snapshotWatchState(watch, hideHangup?.() ?? false)
     for (const word of wakeWords) {
       this.subscribeWakePump(word, watch)
     }
+    watch.lastState = this.snapshotWatchState(watch, hideHangup?.() ?? false)
     return true
   }
 
@@ -304,10 +304,13 @@ export class PipeRingRelay {
   }
 
   private async runWakePump(pump: WakePump): Promise<void> {
+    let seq = Atomics.load(pump.wake, 0)
     while (!pump.stopped && pump.subscribers.size > 0) {
-      const seq = Atomics.load(pump.wake, 0)
       await waitChanged(pump.wake, seq)
       if (pump.stopped || pump.subscribers.size === 0) return
+      // Capture seq BEFORE scanning subscribers so writes arriving during the scan or
+      // inside a wake callback advance pump.wake past seq and trigger an immediate rescan.
+      seq = Atomics.load(pump.wake, 0)
       for (const watch of Array.from(pump.subscribers)) {
         if (watch.stopped) continue
         this.notifyWatchIfChanged(watch)

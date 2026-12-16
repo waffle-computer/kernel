@@ -543,6 +543,8 @@ export interface PipeRing {
   readonly incarnation: number
   /** The pipe's ring changes notify the installing process's directory wake word. */
   readonly directoryWake: boolean
+  /** Stable open-description id shared across inherited references to the same pipe end. */
+  readonly descriptionId?: string
 }
 
 /**

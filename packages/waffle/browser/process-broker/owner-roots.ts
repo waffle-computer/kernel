@@ -86,7 +86,11 @@ export interface OwnerRootsHost {
   /** An image of root `rootPid` had a counted notice dispatched, or its join released. */
   attachmentsNoticed(rootPid: number): void
   /** The child's endpoint for an owner reservation; `release` drops an unbound one. */
-  bindPipe(reservation: PipeReservation, fdflags: SharedArrayBuffer): PipeEndpointHandle
+  bindPipe(
+    reservation: PipeReservation,
+    fdflags: SharedArrayBuffer,
+    descriptionId?: string,
+  ): PipeEndpointHandle
   releasePipe(reservation: PipeReservation): void
   /** The page's pipe registry of the served root `rootPid`. */
   pipeRegistry(rootPid: number): PipePublicationRegistry | undefined
@@ -230,7 +234,8 @@ export class OwnerRoots {
       ...(broker.cell
         ? { cell: (cellId: string, installer: number) => broker.cell!(cellId, installer) }
         : {}),
-      bindPipe: (reservation, fdflags) => broker.bindPipe(reservation, fdflags),
+      bindPipe: (reservation, fdflags, descriptionId) =>
+        broker.bindPipe(reservation, fdflags, descriptionId),
       releasePipe: (reservation) => broker.releasePipe(reservation),
       trackTtyTransfers: (root, ids) => this.trackTtyTransfers(root, ids),
       releaseTtyTransfer: (root, transferId) => {

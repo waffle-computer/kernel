@@ -742,8 +742,10 @@ export class ProcessFdTable {
     const resource = endpointResource(request)
     const options = endpointInstallOptions(resource, request.grant, request.cloexec)
     const anonPipeKey =
-      this.anonPipes && resource.kind === OfdResourceKind.PIPE_END && request.ring !== undefined
-        ? `${request.ring.ring.pipeId}:${resource.direction}`
+      this.anonPipes &&
+      resource.kind === OfdResourceKind.PIPE_END &&
+      request.ring?.ring.descriptionId !== undefined
+        ? request.ring.ring.descriptionId
         : undefined
     if (anonPipeKey !== undefined) {
       const existing = this.anonPipes!.byKey.get(anonPipeKey)
@@ -784,12 +786,12 @@ export class ProcessFdTable {
   private registerAnonPipe(ofd: CanonicalOfd, binding: PipeRingBinding | undefined): void {
     if (
       !this.anonPipes ||
-      binding === undefined ||
+      binding?.ring.descriptionId === undefined ||
       ofd.resource.kind !== OfdResourceKind.PIPE_END
     ) {
       return
     }
-    this.trackAnonPipe(`${binding.ring.pipeId}:${ofd.resource.direction}`, ofd)
+    this.trackAnonPipe(binding.ring.descriptionId, ofd)
   }
 
   /** Hold what an installed endpoint's lane handed over: a pipe end's ring or a terminal. */
