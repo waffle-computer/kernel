@@ -12,6 +12,7 @@ import {
   type OwnerPage,
   type OwnerPageMessage,
 } from "../../proc/owner/service.js"
+import type { OwnerSpawnStep } from "../../proc/owner/spawn.js"
 import { PipePublicationRegistry } from "../../proc/pipe/registry.js"
 import {
   createWorkerProcessTransport,
@@ -38,14 +39,18 @@ export function mountOwnerRoot(
   root: RootOptions,
   cleanup: (() => void)[],
   page: Omit<OwnerPage, "postMessage"> = {},
+  barrier?: (step: OwnerSpawnStep) => Promise<void> | void,
 ) {
   const doorbell = new SharedArrayBuffer(OWNER_DOORBELL_BYTES)
   const pages: OwnerPageMessage[] = []
   const vfsAllocator = new SharedArrayBuffer(8)
-  const service = new ProcessOwnerService({
-    ...page,
-    postMessage: (message) => pages.push(message),
-  })
+  const service = new ProcessOwnerService(
+    {
+      ...page,
+      postMessage: (message) => pages.push(message),
+    },
+    barrier,
+  )
   cleanup.push(() => service.stop())
   service.handle({ type: OwnerControlType.DOORBELL, doorbell })
   const attach = (options: RootOptions, identity?: SharedArrayBuffer) =>

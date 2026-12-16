@@ -42,12 +42,14 @@ unsafe extern "C" fn __main_argc_argv(argc: c_int, argv: *mut *mut c_char) -> c_
     system::round_trip();
     threads::semaphore();
     sockets::round_trip();
+    events::round_trip();
     terminal::round_trip();
     threads::creation(threads::entry);
     unsafe { passed() }
     libc::EXIT_SUCCESS
 }
 
+mod events;
 mod files;
 mod identity;
 mod macros;

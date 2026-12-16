@@ -27,7 +27,7 @@ import {
   writeContinuationFinish,
   type OwnerRequestBody,
 } from "../../proc/owner/request-codec.js"
-import type { OwnerLaunchTransport } from "../../proc/owner/spawn.js"
+import type { OwnerLaunchTransport, OwnerSpawnStep } from "../../proc/owner/spawn.js"
 import { jobStopToken } from "../../proc/signals.js"
 import { Signal } from "../../proc/types.js"
 import { ProcfsSource } from "../../vfs/kernel/procfs-source.js"
@@ -165,16 +165,22 @@ export async function continuationOwner(
     threaded?: boolean
     contextKey?: number
     body?: OwnerRequestBody
+    barrier?: (step: OwnerSpawnStep) => Promise<void> | void
   } = {},
 ) {
   const env = options.env ?? (await createKernelEnv())
   const page = pageFor(env)
   const stops: (() => void)[] = []
   const rootContextKey = options.contextKey ?? ROOT
-  const owner = mountOwnerRoot({ key: ROOT, contextKey: rootContextKey }, stops, {
-    continuation: options.disabled ? undefined : page.continuation,
-    reportError: (error) => page.errors.push(error),
-  })
+  const owner = mountOwnerRoot(
+    { key: ROOT, contextKey: rootContextKey },
+    stops,
+    {
+      continuation: options.disabled ? undefined : page.continuation,
+      reportError: (error) => page.errors.push(error),
+    },
+    options.barrier,
+  )
   const { leader, service, doorbell, pages } = owner
   const { directory } = leader
   const procfs = new ProcfsSource(env.processTable)
