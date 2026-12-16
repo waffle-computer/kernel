@@ -154,16 +154,20 @@ async function expectStartupError(
   }
 }
 
-/** Damage stays a retryable I/O error: callers offer deletion only for UNSUPPORTED_FORMAT. */
+/** Damage is CORRUPT_DISK, which a named root may erase; a newer format never is. */
 function expectCorrupt(message: string): (error: unknown) => void {
   return (error) => {
-    check(
-      !(error instanceof VfsError),
-      `Expected an I/O error, got VfsError ${(error as VfsError).code}`,
-    )
-    check(isVfsErrnoError(error) && error.errno === Errno.EIO, `Expected EIO, got ${String(error)}`)
+    check(isCorruptDisk(error), `Expected VfsError CORRUPT_DISK, got ${String(error)}`)
     check(error.message === message, `Wrong corrupt-disk reason: ${error.message}`)
   }
+}
+
+function isCorruptDisk(error: unknown): error is VfsError {
+  return error instanceof VfsError && error.code === "CORRUPT_DISK"
+}
+
+function isPlainEio(error: unknown): error is Error {
+  return !(error instanceof VfsError) && isVfsErrnoError(error) && error.errno === Errno.EIO
 }
 
 function expectUnsupported(message: string): (error: unknown) => void {
@@ -474,11 +478,16 @@ async function entryNames(dir: FileSystemDirectoryHandle): Promise<string[]> {
 type VolumeDamage = (volume: FileSystemDirectoryHandle) => Promise<unknown>
 
 /**
- * Damage to an OPFS diskfs volume that `openVolume` must report as an I/O error rather than
- * formatting over a damaged directory.
+ * Damage to an OPFS diskfs volume that `openVolume` must refuse, with the verdict it reports,
+ * rather than formatting over a damaged directory.
  */
 function damagedVolumeCases(): readonly WorkspaceCase[] {
-  const table: readonly (readonly [string, VolumeDamage, (name: string) => RegExp])[] = [
+  const table: readonly (readonly [
+    string,
+    VolumeDamage,
+    (name: string) => RegExp,
+    readonly [string, (error: unknown) => error is Error],
+  ])[] = [
     [
       "a diskfs meta entry of the wrong kind",
       async (volume) => {
@@ -486,6 +495,7 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
         await volume.getDirectoryHandle("meta", { create: true })
       },
       () => /type|mismatch|directory|file|meta/i,
+      ["an I/O error", isPlainEio],
     ],
     [
       "diskfs extents without their meta file",
@@ -494,10 +504,11 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
         new RegExp(
           `OPFS diskfs volume "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" has extent files but no "meta" file`,
         ),
+      ["CORRUPT_DISK", isCorruptDisk],
     ],
   ]
-  return table.map(([what, damage, pattern]) => ({
-    label: `reports ${what} as an I/O error`,
+  return table.map(([what, damage, pattern, [verdict, isVerdict]]) => ({
+    label: `reports ${what} as ${verdict}`,
     workspaces: 1,
     async run(open, _physical, workspace) {
       const first = await open(0)
@@ -514,8 +525,8 @@ function damagedVolumeCases(): readonly WorkspaceCase[] {
       )
       check(refused !== undefined, `A volume with ${what} mounted`)
       check(
-        !(refused instanceof VfsError) && isVfsErrnoError(refused) && refused.errno === Errno.EIO,
-        `Expected EIO for ${what}, got ${refused instanceof Error ? `${refused.name}: ${refused.message}` : typeof refused}`,
+        isVerdict(refused),
+        `Expected ${verdict} for ${what}, got ${refused instanceof Error ? `${refused.name}: ${refused.message}` : typeof refused}`,
       )
       check(pattern(name).test(refused.message), `Wrong damaged-volume reason: ${refused.message}`)
       const after = await entryNames(volume)
@@ -622,7 +633,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    label: "reports a reserved diskfs major version as an I/O error, never UNSUPPORTED_FORMAT",
+    label: "reports a reserved diskfs major version as CORRUPT_DISK, never UNSUPPORTED_FORMAT",
     workspaces: 1,
     async run(_open, _measure, _workspace, fixture) {
       const disk = fixture(0)
@@ -631,7 +642,7 @@ const workspaceCases: readonly WorkspaceCase[] = [
     },
   },
   {
-    label: "reports a future diskfs format with a damaged v1 invariant as an I/O error",
+    label: "reports a future diskfs format with a damaged v1 invariant as CORRUPT_DISK",
     workspaces: 1,
     async run(_open, _measure, _workspace, fixture) {
       const disk = fixture(0)

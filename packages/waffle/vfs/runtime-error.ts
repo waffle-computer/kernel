@@ -3,6 +3,8 @@ export type VfsErrorCode =
   | "STORAGE_UNAVAILABLE"
   | "WORKSPACE_BUSY"
   | "STORAGE_HANDOFF_TIMEOUT"
+  /** The volume's own bytes are damaged; a named root can be erased with `workspaces.eraseCorrupt`. */
+  | "CORRUPT_DISK"
   | "UNSUPPORTED_FORMAT"
   | "OWNER_LOST"
   | "IO_ERROR"
