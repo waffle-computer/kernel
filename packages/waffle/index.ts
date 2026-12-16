@@ -80,7 +80,9 @@ export {
   UnsupportedFormatError,
   getVfsDescriptor,
   OwnerLossReason,
+  RuntimeStartupStage,
   VfsError,
+  VfsErrorCode,
   type DurableWriteReceipt,
   type FilesystemWatchHandle,
   type FilesystemWatchOptions,
@@ -88,7 +90,6 @@ export {
   type ReadFileOptions,
   type StorageErrorDetail,
   type VfsDescriptor,
-  type VfsErrorCode,
   type WriteFileOptions,
 } from "./vfs/runtime-bridge.js"
 export type {
@@ -162,7 +163,6 @@ export type {
   RuntimeProcessIdentity,
   ProcessAdmissionEvent,
   ProcessAdmissionObserver,
-  RuntimeStartupStage,
   RuntimeStartupObserver,
   MemoryGroupPolicyOptions,
   WorkerSource,
