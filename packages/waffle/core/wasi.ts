@@ -47,11 +47,7 @@ import {
   RIGHTS_SET_MODE,
 } from "./rights.js"
 import { controlLoad } from "./control/cells.js"
-import {
-  RestartClass,
-  RestartError,
-  runInterruptibleImport,
-} from "./control/signal-restart.js"
+import { RestartClass, RestartError, runInterruptibleImport } from "./control/signal-restart.js"
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "./fd-flags.js"
 import { Riflags, Roflags } from "./sock-flags.js"
 import { ExecutionUnwind } from "./unwind.js"

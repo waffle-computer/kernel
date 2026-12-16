@@ -160,7 +160,8 @@ test("an interrupted wait with a fork landing returns 1 and leaves the mask to t
     },
   })
   writeClock(h.view, NEVER_NS)
-  expect(maskedPoll(h, maskBackend(h, () => landing))).toBe(FORK_LANDING_PENDING)
+  const backend = maskBackend(h, () => landing)
+  expect(maskedPoll(h, backend)).toBe(FORK_LANDING_PENDING)
   expect(h.log).toEqual([`swap ${MASK}`, "dispatch"])
 })
 
