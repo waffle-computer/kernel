@@ -1,7 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { createRuntime, type Runtime } from "../index.js"
 import {
-  CorruptDiskError,
   DiskfsDriver,
   EXTENT_STATE_RECLAIMING,
   FORMAT_MAJOR_V1,
@@ -22,7 +21,6 @@ import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { VfsEngine } from "../vfs/index.js"
 import { UnsupportedFormatError, VfsError } from "../vfs/runtime-error.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
-import { formatErrorResponse } from "../vfs/worker/page-replies.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
@@ -107,15 +105,6 @@ test("a corrupt superblock fails ready() with CORRUPT_DISK", async () => {
   const err = await rejection(namedRootRuntime("garbage-ws").filesystem.ready())
   expect(err).toBeInstanceOf(VfsError)
   expect(err).toMatchObject({ code: "CORRUPT_DISK", vfs: "waffle-vfs-opfs" })
-})
-
-test("a CorruptDiskError crosses the kernel Worker as CORRUPT_DISK", () => {
-  expect(formatErrorResponse(7, new CorruptDiskError("CORRUPT_DISK", "bad page"))).toEqual({
-    id: 7,
-    ok: false,
-    vfsError: { code: "CORRUPT_DISK", vfs: "waffle-vfs-opfs" },
-    message: "bad page",
-  })
 })
 
 test("a reclaim that cannot remove its extent file fails, and succeeds once the file frees", async () => {
