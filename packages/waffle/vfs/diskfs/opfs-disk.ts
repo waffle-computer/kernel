@@ -10,7 +10,6 @@ import {
   META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
   MAX_RUNTIME_OPFS_HANDLES,
-  OPFS_CLOSE_GRACE_MS,
   OPFS_QUEUE_WAIT_MS,
   OpfsMessage,
   type OpfsDiskSignal,
@@ -362,14 +361,15 @@ export class OpfsExtentDisk implements ExtentDisk {
       this.onHandoffWait?.(msg.detail)
       return
     }
-    if (msg.id === this.closeId) this.watchClose(OPFS_CLOSE_GRACE_MS)
+    if (msg.id === this.closeId) this.watchClose()
   }
 
-  private watchClose(delay: number): void {
+  /** Fail the close only if the I/O Worker goes silent for a whole queue wait: it is hung. */
+  private watchClose(): void {
     clearTimeout(this.closeWatch)
     this.closeWatch = setTimeout(
       () => this.fail(new VfsErrnoError(Errno.EIO, "OPFS I/O worker close timed out")),
-      delay,
+      OPFS_QUEUE_WAIT_MS,
     )
   }
 
@@ -402,7 +402,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     // CLOSE queues behind any request still waiting out another handle: end that wait first.
     this.abortHandoff()
     this.closeId = this.nextId
-    this.watchClose(OPFS_QUEUE_WAIT_MS)
+    this.watchClose()
     try {
       await this.send({ id: 0, incarnation: this.incarnation, kind: OpfsIoKind.CLOSE })
       this._handlesClosed = true

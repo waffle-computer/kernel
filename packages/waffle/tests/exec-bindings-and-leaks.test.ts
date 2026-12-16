@@ -5,7 +5,7 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { ForkPrecommitCache } from "../browser/process-broker/fork-precommit.js"
 import { EXEC_COMPLETION_BYTES, readExecCompletion } from "../proc/exec.js"
-import { InterruptModuleCache } from "../interrupt/loader-internal.js"
+import { InterruptModuleCache, MAX_ACTIVE_REWRITE_BYTES } from "../interrupt/loader-internal.js"
 import { ExecutableBindingStore } from "../proc/bindings.js"
 import {
   ExecutableRegistry,
@@ -334,7 +334,7 @@ test("ExecutableBindingStore fences direct stat across candidate write + overwri
   expect(store.lookup("f:1", "c:1")).toBeUndefined()
 })
 
-test("InterruptModuleCache.compileRevision skips read on warm hit, bounds revisionIndex LRU, and enforces unified 192 MiB pre-read budget", async () => {
+test("InterruptModuleCache.compileRevision skips read on warm hit, bounds revisionIndex LRU, and enforces the unified pre-read budget", async () => {
   const cache = new InterruptModuleCache(2)
   const wasm = wasiCat()
   let reads = 0
@@ -376,12 +376,12 @@ test("InterruptModuleCache.compileRevision skips read on warm hit, bounds revisi
     .revisionIndex
   expect(internalRevIndex.size).toBeLessThanOrEqual(64)
 
-  // 3. Sparse > 192 MiB file rejected BEFORE calling readOwned().
+  // 3. A sparse file over the active budget is rejected BEFORE calling readOwned().
   let sparseReads = 0
   await expect(
     cache.compileRevision(
       "file:sparse\0c:1",
-      193 * 1024 * 1024,
+      MAX_ACTIVE_REWRITE_BYTES + 1,
       async () => {
         sparseReads++
         return new Uint8Array(0)
