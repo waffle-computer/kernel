@@ -10,10 +10,12 @@ import {
 import { workerWrites } from "../intrinsics/core.js"
 import { controlLoad } from "../control.js"
 import {
+  claimedSignalPending,
   deliverableSignalSet,
   mayHoldPendingSignal,
   SignalClaim,
-  signalPending,
+  threadSignalPending,
+  threadSignalSet,
   type SignalView,
 } from "../signals.js"
 
@@ -29,7 +31,11 @@ export interface SignalDispatcherOptions {
   readonly hasPendingLanding?: () => boolean
   readonly checkFatal: () => void
   readonly parkIfJobStopped?: () => void
-  /** An image that takes no catchable signal binds no guest dispatcher and runs no handler. */
+  /**
+   * Which signals the image's handlers take. The main image takes the process's; a shared
+   * secondary takes those the process owner holds for it, announced by its hint; an own-memory
+   * member binds no guest dispatcher and runs no handler.
+   */
   readonly signalClaim?: SignalClaim
 }
 
@@ -44,14 +50,34 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   private criticalDepth = 0
   private hostDispatchDepth = 0
   private deferredRestartClass: RestartClassValue | undefined
+  private readonly claim: SignalClaim
 
-  constructor(private readonly options: SignalDispatcherOptions) {}
+  constructor(private readonly options: SignalDispatcherOptions) {
+    this.claim = options.signalClaim ?? SignalClaim.MAIN
+  }
 
   /** Bind the guest's exported `__waffle_signal_dispatch` function right after instantiation. */
   bind(exportFn: unknown): void {
-    const takesSignals = (this.options.signalClaim ?? SignalClaim.MAIN) === SignalClaim.MAIN
+    const takesSignals = this.claim !== SignalClaim.MEMBER
     this.guestDispatch =
       takesSignals && typeof exportFn === "function" ? (exportFn as () => number) : undefined
+  }
+
+  /** Nonconsuming readiness of the signals this image's handlers take. */
+  private pending(view: SignalView): boolean {
+    return claimedSignalPending(this.claim, view.signals)
+  }
+
+  /** The cheap pre-check: a handled signal may be deliverable to this image. */
+  private mayHold(view: SignalView): boolean {
+    if (this.claim === SignalClaim.MAIN) return mayHoldPendingSignal(view.signals.signalState)
+    return threadSignalPending(view.signals)
+  }
+
+  /** The exact deliverable set two wait attempts compare. */
+  private deliverable(view: SignalView): bigint {
+    if (this.claim === SignalClaim.MAIN) return deliverableSignalSet(view.signals.signalState)
+    return threadSignalSet(view.signals)
   }
 
   get hasDispatcher(): boolean {
@@ -113,9 +139,11 @@ export class SignalDispatcher implements SignalDispatcherHandle {
    * interrupt hint indicates a signal may be deliverable.
    */
   canDispatchAtCheckpoint(): boolean {
+    // Checkpoint delivery is the main image's only: a secondary takes its signals at waits.
+    if (this.claim !== SignalClaim.MAIN) return false
     const view = this.checkpointView()
     if (!view) return false
-    return controlLoad(view.signals.interrupt, 0) !== 0 && signalPending(view.signals)
+    return controlLoad(view.signals.interrupt, 0) !== 0 && this.pending(view)
   }
 
   private checkpointView(): SignalView | undefined {
@@ -130,9 +158,8 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     this.emptyWait = undefined
     const view = this.checkpointView()
     if (!view) return false
-    const state = view.signals.signalState
-    if (!previous) return mayHoldPendingSignal(state)
-    const pending = deliverableSignalSet(state)
+    if (!previous) return this.mayHold(view)
+    const pending = this.deliverable(view)
     return (
       pending !== 0n && (pending !== previous.pending || controlLoad(park, 0) !== previous.sequence)
     )
@@ -141,9 +168,9 @@ export class SignalDispatcher implements SignalDispatcherHandle {
   /** Sample before invoking the thunk. Even the same pending bit may be a fresh delivery. */
   dispatchAfterWait(park: Int32Array): void {
     const view = this.checkpointView()
-    if (!view || !mayHoldPendingSignal(view.signals.signalState)) return
+    if (!view || !this.mayHold(view)) return
     const sequence = controlLoad(park, 0)
-    const pending = deliverableSignalSet(view.signals.signalState)
+    const pending = this.deliverable(view)
     if (pending !== 0n) this.drain({ sequence, pending })
   }
 
@@ -157,7 +184,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
     if (this.options.hasPendingLanding?.()) return
     if (!this.guestDispatch || this.criticalDepth > 0) return
     const view = this.options.signalView()
-    if (!view || !signalPending(view.signals)) return
+    if (!view || !this.pending(view)) return
     this.dispatchPendingSignals()
   }
 
@@ -201,7 +228,7 @@ export class SignalDispatcher implements SignalDispatcherHandle {
           : { kind: SignalDispatchKind.capped }
       }
       const view = this.options.signalView()
-      if (!view || !signalPending(view.signals)) break
+      if (!view || !this.pending(view)) break
       const flags = this.invokeOnce(dispatch)
       if ((flags & DispatchFlags.RAN) !== 0) {
         this.emptyWait = undefined

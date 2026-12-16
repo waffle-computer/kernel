@@ -343,6 +343,18 @@ const FIXTURES: &[(&str, &str, [Expect; 2])] = &[
         both(Refused("invalid runtime_proc.thread_id_of signature")),
     ),
     (
+        "thread-directed signal",
+        r#"(module
+            (import "runtime_proc" "thread_kill" (func (param i32 i32) (result i32)))
+            (func (export "f")))"#,
+        ORDINARY_ONLY,
+    ),
+    (
+        "thread-directed signal without its signal",
+        r#"(module (import "runtime_proc" "thread_kill" (func (param i32) (result i32))))"#,
+        both(Refused("invalid runtime_proc.thread_kill signature")),
+    ),
+    (
         "unknown runtime_proc import",
         r#"(module (import "runtime_proc" "nope" (func (result i32))))"#,
         both(Refused("unsupported runtime_proc import nope")),

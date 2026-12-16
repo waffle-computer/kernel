@@ -148,6 +148,8 @@ export const OwnerRequestKind = objectFreeze({
   CLAIM_SIGNALFD: 38,
   SIGQUEUE: 39,
   TTY_SET_MODE: TtyOwnerRequestKind.TTY_SET_MODE,
+  THREAD_KILL: ThreadOwnerRequestKind.THREAD_KILL,
+  THREAD_SIGNAL_PENDING: ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */

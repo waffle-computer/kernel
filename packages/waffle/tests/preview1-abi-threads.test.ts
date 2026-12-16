@@ -148,6 +148,23 @@ test("thread_id_of takes one i32 selector and returns one i32 before and after r
   }
 })
 
+test("thread_kill takes an i32 selector and an i32 signal and returns one i32 before and after rewriting", () => {
+  const send = { module: "runtime_proc", name: "thread_kill", params: [I32, I32], results: [I32] }
+  const bytes = threadedModule({ imports: [spawn, send] })
+  expect(source(bytes)).toEqual({ valid: true })
+  expect(admitted(supervised(bytes))).toEqual({ valid: true })
+  for (const shape of [
+    { params: [I32] },
+    { params: [I32, I64] },
+    { params: [I32, I32, I32] },
+    { results: [] },
+  ]) {
+    const invalid = threadedModule({ imports: [spawn, { ...send, ...shape }] })
+    expect(reasonOf(source(invalid))).toBe("invalid import signature for runtime_proc.thread_kill")
+    expect(() => supervised(invalid)).toThrow("invalid runtime_proc.thread_kill signature")
+  }
+})
+
 test("supervised wait imports must be rewritten bytes of a threaded image, in pairs, typed exactly", () => {
   const wait32 = {
     module: "runtime_proc",

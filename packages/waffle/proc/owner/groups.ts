@@ -35,6 +35,7 @@ import {
   type LogicalGroupTarget,
 } from "./signals.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
+import { serveThreadKill } from "./thread-signals/requests.ts"
 import {
   cancelIncompleteCatchableStop,
   hasCompletedLogicalStop,
@@ -467,6 +468,7 @@ export type DecodedSignalSendRequest = Extract<
       | typeof OwnerRequestKind.SIGQUEUE
       | typeof OwnerRequestKind.KILL_JOB
       | typeof OwnerRequestKind.KILL_GROUP
+      | typeof OwnerRequestKind.THREAD_KILL
   }
 >
 
@@ -484,5 +486,7 @@ export function serveGuestSignalSend(
       return serveGuestKillJob(image, frame.job, frame.signal)
     case OwnerRequestKind.KILL_GROUP:
       return serveGuestKillGroup(image, frame.pgid, frame.signal)
+    case OwnerRequestKind.THREAD_KILL:
+      return serveThreadKill(image, frame.selector, frame.signal)
   }
 }

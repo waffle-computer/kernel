@@ -131,7 +131,12 @@ import {
   serveChildConfirmed,
 } from "./sigchld.js"
 import { createOwnerTimerStore, serveTimerOwnerRequest } from "./timers.js"
-import { hasOwnSignalMask, serveThreadSignalMask } from "./thread-masks.ts"
+import {
+  hasThreadSignals,
+  serveThreadSignalMask,
+  serveThreadSignalPending,
+} from "./thread-signals/requests.ts"
+import { hasThreadSignal } from "./thread-signals/pending.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
 import { OwnerThreads, refuseStartPermit } from "./threads.js"
 
@@ -332,7 +337,8 @@ export class ProcessOwnerService {
             return root ? isLogicalProcessStopped(root, caller.logicalPid) : false
           },
           isCallerInterrupted: (caller) =>
-            isTtyCallerSignalPending(caller, (key) => this.resolveLiveImageRow(key)),
+            isTtyCallerSignalPending(caller, (key) => this.resolveLiveImageRow(key)) ||
+            hasThreadSignal(this.images.get(caller.imageKey)?.threadSignals),
           allocateTransferId: () => this.nextTtyTransferId++,
           resolveCaller: (imageKey) => this.resolveLiveTtyCaller(imageKey),
           onSlotNotify: (slot) => {
@@ -791,7 +797,7 @@ export class ProcessOwnerService {
       park,
       retired: false,
       startArg: binding.startArg,
-      ...(binding.signalMask === undefined ? {} : { signalMask: binding.signalMask }),
+      ...(binding.signals ? { threadSignals: binding.signals } : {}),
     }
     lane.sampleUsage = imageUsage(main.handle, message.parkLane)
     addImagePark(main.root, main.handle.pid, park)
@@ -985,6 +991,7 @@ export class ProcessOwnerService {
       image.retired = true
       image.spawnCancel?.abort()
       image.root.threads?.retire(key)
+      image.root.timers?.dropThreadSignals(key)
       this.threadSpawns?.retired(key)
       clearImagePark(image, true)
     }
@@ -1051,6 +1058,7 @@ export class ProcessOwnerService {
         case OwnerRequestKind.SIGQUEUE:
         case OwnerRequestKind.KILL_JOB:
         case OwnerRequestKind.KILL_GROUP:
+        case OwnerRequestKind.THREAD_KILL:
           emitRefused = false
           result = await this.claimedSignal(image, () => serveGuestSignalSend(image, frame))
           break
@@ -1133,6 +1141,12 @@ export class ProcessOwnerService {
         case OwnerRequestKind.THREAD_ID_OF:
           emitRefused = false
           result = this.threadIdOf(image, frame.selector)
+          break
+        case OwnerRequestKind.THREAD_SIGNAL_PENDING:
+          emitRefused = false
+          if (!hasThreadSignals(image)) throw new ProcessError(ProcessErrno.INVAL, "not a thread")
+          result = 0
+          replyPayload = encodeSignalMaskReply(serveThreadSignalPending(image))
           break
         case OwnerRequestKind.CONTINUATION_RESERVE:
         case OwnerRequestKind.CONTINUATION_FINISH: {
@@ -1296,13 +1310,10 @@ export class ProcessOwnerService {
     how: number,
     set: bigint | undefined,
   ): Promise<{ readonly result: number; readonly replyPayload: Uint8Array }> {
-    // A shared secondary's mask is its own: no closing job or fatal acknowledgement holds it up.
-    if (hasOwnSignalMask(image)) {
-      const previous = serveThreadSignalMask(image, how, set)
-      return { result: 0, replyPayload: encodeSignalMaskReply(previous) }
-    }
-    const preSwept = checkSignalCaller(image)
-    const outcome = serveGuestSignalMask(image, how, set, preSwept)
+    // A shared secondary's mask is its own: no closing job holds it up.
+    const outcome = hasThreadSignals(image)
+      ? serveThreadSignalMask(image, how, set)
+      : serveGuestSignalMask(image, how, set, checkSignalCaller(image))
     if (outcome.fatalPids.length > 0) {
       await this.claimedSignal(image, () => ({
         pids: outcome.fatalPids,

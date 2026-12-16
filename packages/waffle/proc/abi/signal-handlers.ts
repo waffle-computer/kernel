@@ -11,6 +11,7 @@ import {
   SignalDispatchKind,
 } from "../../core/control/signal-restart.js"
 import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
+import { NO_THREAD_SIGNAL } from "../../core/control/park-lane.ts"
 import { type ControlCells, controlLoad, controlWait } from "../control.js"
 import { unpackSigchldInfo } from "../directory/admission.js"
 import {
@@ -50,10 +51,11 @@ import {
   signalMask,
   SignalMaskHow,
   SignalClaim,
-  signalPending,
+  claimedSignalPending,
   stopsByDefault,
   takeMaskedPendingSignalWithInfo,
   takeSignalWithInfo,
+  threadSignalHint,
   type SignalTransport,
   type SignalView,
   SignalAction,
@@ -155,6 +157,7 @@ function parseSignalMode(
 
 interface SigsuspendWaitContext {
   readonly signalView: SignalView
+  readonly signalClaim: SignalClaim
   readonly waitWord: ControlCells
   readonly dispatcher?: SignalDispatcher
   readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
@@ -174,7 +177,7 @@ function runSigsuspendWait(ctx: SigsuspendWaitContext): void {
     ctx.parkIfStopped?.()
     ctx.checkFatal()
     if (ctx.hasPendingLanding()) return
-    if (signalPending(ctx.signalView.signals)) {
+    if (claimedSignalPending(ctx.signalClaim, ctx.signalView.signals)) {
       if (!ctx.dispatcher) return
       if (ctx.dispatcher.isInCriticalSection) return
       const outcome = ctx.dispatcher.dispatchPendingSignals()
@@ -205,7 +208,7 @@ type ClaimedManagedSignal = ClaimedStandardSignal | ClaimedManagedQueuedSignal
 
 /** Today's 24-byte record carries the sender and value; the sender uid reaches only `signalfd`. */
 function writeQueuedSiginfo(view: DataView, queued: ClaimedQueuedSignal): void {
-  if (queued.code === SiCode.SI_QUEUE) {
+  if (queued.code !== SiCode.SI_TIMER) {
     writeRawSiginfo(view, queued.code, queued.pid, 0, queued.value)
     return
   }
@@ -316,6 +319,8 @@ interface ManagedSignalService {
   signalDisposition?(pid: number, signal: number, mode: number): number
   signalMask?(pid: number, how: number, set?: bigint): bigint
   claimQueuedSignal?(pid: number, signo: number, allowBlocked?: boolean): ClaimedQueuedSignal | null
+  /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
+  threadSignalPending?(): bigint
   isBooted?(): boolean
 }
 
@@ -330,8 +335,8 @@ export interface ManagedSignalBackendOptions {
   readonly wait?: (milliseconds: number, word: ControlCells, expected: number) => void
   readonly nowNs?: (clockId: SupportedClock) => bigint
   /**
-   * Which pending signals the image takes. An image other than its process's main image takes no
-   * catchable signal: it blocks every one, raises none, and cannot claim or wait for one.
+   * Which pending signals the image takes. A shared secondary takes only the signals sent to it
+   * (`thread_kill`), which the process owner holds; an own-memory member takes none.
    */
   readonly signalClaim?: SignalClaim
   readonly inChildMode: () => boolean
@@ -360,15 +365,15 @@ function memberMask(baseHow: number, set: bigint | undefined, old?: DataView): n
 }
 
 /**
- * `signal_mask` for a shared secondary: the owner keeps the thread's own mask. The process mask,
- * which the main image owns and delivery reads, never changes, so nothing is dispatched here.
+ * `signal_mask` for a shared secondary: the owner keeps the thread's own mask and delivers, in the
+ * same turn, the pending thread signals the change unblocks. A default stop or termination they
+ * cause is enforced here, before the caller's own dispatch. Returns the previous mask.
  */
 function threadOwnMask(
   host: ManagedSignalBackendOptions,
   baseHow: number,
   set: bigint | undefined,
-  old?: DataView,
-): number {
+): bigint {
   if (!host.service.signalMask)
     throw new ProcessError(ProcessErrno.NOTSUP, "a thread's signal mask needs its process owner")
   let previous: bigint
@@ -378,8 +383,8 @@ function threadOwnMask(
     host.checkFatal()
     throw error
   }
-  if (old) dataViewSetBigUint64(old, 0, previous, true)
-  return 0
+  if (set !== undefined) host.afterJobControlAction()
+  return previous
 }
 
 function applyManagedMaskSet(
@@ -435,8 +440,11 @@ export function createManagedSignalBackend(
   const dispatchIfDeliverable = (): void => {
     if (!host.hasPendingLanding()) host.dispatcher?.dispatchPendingSignals()
   }
-  const member = host.signalClaim === SignalClaim.MEMBER
-  const processWide = (host.signalClaim ?? SignalClaim.MAIN) !== SignalClaim.MAIN
+  const signalClaim = host.signalClaim ?? SignalClaim.MAIN
+  const member = signalClaim === SignalClaim.MEMBER
+  /** A shared secondary of a process row, with its own mask and owner-held pending set. */
+  const thread = signalClaim === SignalClaim.PROCESS_WIDE
+  const processWide = signalClaim !== SignalClaim.MAIN
 
   const defaultSignal = (signal: number): number => {
     checkedSignalNumber(signal)
@@ -545,10 +553,23 @@ export function createManagedSignalBackend(
     return null
   }
 
+  /**
+   * A secondary takes the signal its hint names from its own set on the owner, with the siginfo it
+   * was sent with. The owner rechecks it, so a stale hint takes nothing.
+   */
+  const takeThreadSignal = () => {
+    const signal = threadSignalHint(host.signalView.signals)
+    if (signal === NO_THREAD_SIGNAL) return undefined
+    const queued = host.service.claimQueuedSignal?.(host.pid, signal, false)
+    host.checkFatal()
+    return queued ? { signal, queued } : undefined
+  }
+
   const interrupted = (): number => {
     host.parkIfStopped?.()
     host.checkFatal()
-    if (processWide) return 0
+    if (member) return 0
+    if (thread) return takeThreadSignal()?.signal ?? 0
     const claimed = claimNextSignal()
     host.checkFatal()
     return claimed ? claimed.signal : 0
@@ -664,16 +685,34 @@ export function createManagedSignalBackend(
       const set =
         setPtr === 0 ? undefined : dataViewGetBigUint64(host.view(setPtr, SIGSET_BYTES), 0, true)
       if (member) return memberMask(baseHow, set, old)
-      if (processWide) return threadOwnMask(host, baseHow, set, old)
+      if (thread) {
+        const previous = threadOwnMask(host, baseHow, set)
+        if (old) dataViewSetBigUint64(old, 0, previous, true)
+        if (set !== undefined && !noDispatch) dispatchIfDeliverable()
+        return 0
+      }
       const { result } = applyManagedMaskSet(host, baseHow, set, oldPtr, old, defaultSignal)
       if (result !== 0) return result
       if (set !== undefined && !noDispatch) dispatchIfDeliverable()
       return 0
     })
 
+  const claimThreadSignal = (infoPtr: number): number => {
+    if (!host.service.claimQueuedSignal) return -ENOSYS
+    host.view(infoPtr, RAW_SIGINFO_BYTES)
+    host.parkIfStopped?.()
+    host.checkFatal()
+    if (host.hasPendingLanding()) return 0
+    const taken = takeThreadSignal()
+    if (!taken) return 0
+    writeQueuedSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), taken.queued)
+    return taken.signal
+  }
+
   const claimSignal = (infoPtr: number): number =>
     host.runResult(() => {
-      if (processWide) return -ProcessErrno.INVAL
+      if (member) return -ProcessErrno.INVAL
+      if (thread) return claimThreadSignal(infoPtr)
       // Validate output span before consuming any signal.
       host.view(infoPtr, RAW_SIGINFO_BYTES)
       host.parkIfStopped?.()
@@ -687,7 +726,7 @@ export function createManagedSignalBackend(
 
   const sigsuspend = (maskPtr: number, maskLen: number): number =>
     host.runResult(() => {
-      if (processWide) return -ProcessErrno.INVAL
+      if (member) return -ProcessErrno.INVAL
       const len = maskLen >>> 0
       if (len !== 0 && len !== SIGSET_BYTES) return -ProcessErrno.INVAL
       host.checkFatal()
@@ -697,20 +736,14 @@ export function createManagedSignalBackend(
           : undefined
       let oldMask: bigint | undefined
       if (tempMask !== undefined) {
-        const swap = applyManagedMaskSet(
-          host,
-          SignalMaskHow.SETMASK,
-          tempMask,
-          0,
-          undefined,
-          defaultSignal,
-        )
+        const swap = swapTemporaryMask(tempMask)
         if (swap.result !== 0) return swap.result
         oldMask = swap.previous
       }
       const waitWord = host.park ?? host.wake ?? host.signalView.physicalInterrupt
       runSigsuspendWait({
         signalView: host.signalView,
+        signalClaim,
         waitWord,
         dispatcher: host.dispatcher,
         wait: host.wait,
@@ -721,15 +754,8 @@ export function createManagedSignalBackend(
       if (host.hasPendingLanding()) return 1
       // Normal return only: Wasm exception unwind (longjmp/siglongjmp) skips mask restoration.
       if (oldMask !== undefined) {
-        const restored = applyManagedMaskSet(
-          host,
-          SignalMaskHow.SETMASK,
-          oldMask,
-          0,
-          undefined,
-          defaultSignal,
-        )
-        if (restored.result !== 0) return restored.result
+        const restored = restoreTemporaryMask(oldMask)
+        if (restored !== 0) return restored
         dispatchIfDeliverable()
         if (host.hasPendingLanding()) return 1
       }
@@ -791,22 +817,7 @@ export function createManagedSignalBackend(
       const previous = fixedSignalMask(SignalMaskHow.SETMASK, tempMask)
       return { result: 0, previous }
     }
-    if (processWide) {
-      if (!host.service.signalMask) {
-        throw new ProcessError(
-          ProcessErrno.NOTSUP,
-          "a thread's signal mask needs its process owner",
-        )
-      }
-      let previous: bigint
-      try {
-        previous = host.service.signalMask(host.pid, SignalMaskHow.SETMASK, tempMask)
-      } catch (error) {
-        host.checkFatal()
-        throw error
-      }
-      return { result: 0, previous }
-    }
+    if (thread) return { result: 0, previous: threadOwnMask(host, SignalMaskHow.SETMASK, tempMask) }
     return applyManagedMaskSet(host, SignalMaskHow.SETMASK, tempMask, 0, undefined, defaultSignal)
   }
 
@@ -815,23 +826,21 @@ export function createManagedSignalBackend(
       fixedSignalMask(SignalMaskHow.SETMASK, oldMask)
       return 0
     }
-    if (processWide) {
-      if (!host.service.signalMask) {
-        throw new ProcessError(
-          ProcessErrno.NOTSUP,
-          "a thread's signal mask needs its process owner",
-        )
-      }
-      try {
-        host.service.signalMask(host.pid, SignalMaskHow.SETMASK, oldMask)
-      } catch (error) {
-        host.checkFatal()
-        throw error
-      }
+    if (thread) {
+      threadOwnMask(host, SignalMaskHow.SETMASK, oldMask)
       return 0
     }
     return applyManagedMaskSet(host, SignalMaskHow.SETMASK, oldMask, 0, undefined, defaultSignal)
       .result
+  }
+
+  /** `sigpending`: a secondary asks the owner, which holds its set. */
+  const pendingSet = (): bigint => {
+    if (member) return 0n
+    if (!thread) return blockedPendingSignals(host.signalView.signals.signalState)
+    if (!host.service.threadSignalPending)
+      throw new ProcessError(ProcessErrno.NOTSUP, "a thread's pending signals need its owner")
+    return host.service.threadSignalPending()
   }
 
   return {
@@ -847,12 +856,8 @@ export function createManagedSignalBackend(
     signalMask: signalMaskImport,
     signalPending: (ptr) =>
       host.runResult(() => {
-        dataViewSetBigUint64(
-          host.view(ptr, SIGSET_BYTES),
-          0,
-          member ? 0n : blockedPendingSignals(host.signalView.signals.signalState),
-          true,
-        )
+        const view = host.view(ptr, SIGSET_BYTES)
+        dataViewSetBigUint64(view, 0, pendingSet(), true)
         return 0
       }),
     claimSignal,
