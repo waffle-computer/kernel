@@ -279,7 +279,7 @@ async function heldLinks() {
   const links: Awaited<ReturnType<typeof hold>>[] = []
   for (const access of ["read", "write", "readwrite"] as const) {
     const file = await k.engine.openPath("/target", { access, create: true }, ROOT_CALLER)
-    const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file }, { label: "/target" })
+    const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file })
     const fd = k.table.getProcess(FIRST)!.fds.install(ofd)
     links.push(await hold(fds, String(fd), access, "/target"))
   }

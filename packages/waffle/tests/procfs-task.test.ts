@@ -419,7 +419,7 @@ test("a numeric member's image, uid and fd links come from its typed context", a
   expect(await engine.readlinkPath(`${base}/exe`)).toEqual(encodeBytePath("/bin/result"))
   expect(await engine.readlinkPath("/proc/self", caller)).toEqual(encodeBytePath(String(PID)))
   const file = await engine.openPath("/result", { access: "write", create: true }, ROOT_CALLER)
-  const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file }, { label: "/result" })
+  const ofd = new CanonicalOfd({ kind: OfdResourceKind.VFS, file })
   const fd = table.requireProcess(TID).fds.install(ofd)
   const dir = await engine.openPath(`${base}/fd`, { access: "read" }, caller)
   cleanup.push(() => dir.close())
