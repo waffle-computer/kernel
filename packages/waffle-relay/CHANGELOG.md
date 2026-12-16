@@ -4,7 +4,7 @@
 
 ### Patch Changes
 
-- Updated dependencies [d719c8f]
+- Updated dependencies [d719c8f, ee63d37]
   - @waffle-os/runtime@0.0.197
 
 ## 0.0.196
