@@ -359,8 +359,14 @@ function processABI(
 ) {
   const hint = new Int32Array(new SharedArrayBuffer(4))
   hint[0] = NO_THREAD_SIGNAL
-  const signals =
-    signalClaim === SignalClaim.PROCESS_WIDE ? { ...transport(), threadSignal: hint } : transport()
+  const signals = transport()
+  // As in a Worker, only a secondary's signal view carries its park lane's hint.
+  const threadView = {
+    physicalOutcome: signals.outcome,
+    physicalInterrupt: signals.interrupt,
+    signals: { ...signals, threadSignal: hint },
+    spawnDiagnostic: "",
+  }
   const memory = new WebAssembly.Memory({ initial: 1 })
   const descriptors = new DescriptorTable()
   const unused = (): never => {
@@ -373,6 +379,7 @@ function processABI(
     fs: new TestVfs(),
     pid: 1,
     signals,
+    ...(signalClaim === SignalClaim.PROCESS_WIDE ? { signalView: threadView } : {}),
     signalClaim,
     service: {
       cwd: unused,

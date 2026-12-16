@@ -693,7 +693,7 @@ export function createManagedSignalBackend(
     host.view(infoPtr, RAW_SIGINFO_BYTES)
     host.parkIfStopped?.()
     host.checkFatal()
-    const signal = threadSignalHint(host.signals)
+    const signal = threadSignalHint(host.signalView.signals)
     if (signal === NO_THREAD_SIGNAL) return 0
     const queued = host.service.claimQueuedSignal(host.pid, signal, false)
     host.checkFatal()
