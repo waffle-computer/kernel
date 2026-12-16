@@ -72,9 +72,11 @@ memory with `wafflifyMemoryBytes` in
 charges it to the page's shared-memory budget until the call returns:
 
 - Interrupt instrumentation takes 16 MiB plus 4.25 bytes per input byte.
-  Measured real programs peaked at 3.3 to 4.1 bytes per input byte.
+  Real programs grown to 50 to 150 MB peaked at 3.3 to 3.7 bytes per
+  input byte.
 - A module that imports `wafflify.suspend` also runs the fork transform,
-  which takes 24 bytes per input byte. Measured, it peaked at 18 to 22.
+  which takes 24 bytes per input byte. At the same sizes it peaked at 21.4
+  to 21.9.
 
 A page that cannot afford the charge refuses the launch with `ENOMEM`. When
 the memory a module needs is above the 4 GiB a wasm32 memory can hold, the

@@ -13,7 +13,7 @@ import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { createRuntime, createWafflifyTestRuntime } from "../runtime.js"
 import { assembleWasmModule, I32, wasmName } from "./fixtures/n1-wasm-programs.js"
-import { largeCommand, LARGE_MODULE_BYTES } from "./fixtures/scaled-wasm.js"
+import { largeCommand, LARGE_MODULE_BYTES, withDataSegments } from "./fixtures/scaled-wasm.js"
 import { MemoryAdmittedStore } from "./interrupt-admitted-fixture.js"
 import { testCap } from "./subprocess-caps.js"
 import { WafflifyCacheFixture } from "./wafflify-cache-fixture.js"
@@ -36,6 +36,22 @@ test("the tool prepares a module over 100 MB in the memory sized for it", async 
   const { bytes: output, receipt } = process(command, ordinary)
   expect(receipt.source.bytes).toBe(command.byteLength)
   expect(receipt.output.bytes).toBe(output.byteLength)
+  expect(WebAssembly.validate(output)).toBe(true)
+})
+
+test("the tool prepares a module whose data section holds several large segments in the memory sized for it", async () => {
+  const process = await loadWafflify()
+  const command = assembleWasmModule({
+    types: [[0x60, 0, 0]],
+    imports: [],
+    startTypeIndex: 0,
+    startFuncIndex: 0,
+    body: [0, WasmOp.End],
+  })
+  // A later segment made a section built by doubling outgrow the memory sized for its input.
+  const assets = withDataSegments(command, [40 * MIB, MIB])
+  const { bytes: output, receipt } = process(assets, ordinary)
+  expect(receipt.source.bytes).toBe(assets.byteLength)
   expect(WebAssembly.validate(output)).toBe(true)
 })
 

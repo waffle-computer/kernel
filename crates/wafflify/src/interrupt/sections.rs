@@ -115,6 +115,11 @@ impl<'a> Input<'a> {
         self.ranges[section as usize].clone()
     }
 
+    /// The section's length in bytes, or 0 when it is absent.
+    fn length(&self, section: u8) -> usize {
+        self.range(section).map_or(0, |range| range.len())
+    }
+
     /// A reader over the section's contents, at its absolute position; an absent section reads
     /// as an empty vector.
     fn reader(&self, section: u8) -> BinaryReader<'a> {
@@ -460,7 +465,8 @@ fn element_section(
     }
     let mut reader = input.reader(id::ELEMENT);
     let count = reader.read_var_u32()?;
-    let mut out = Vec::new();
+    // Shifted function indices grow only where a shift crosses a LEB128 boundary.
+    let mut out = Vec::with_capacity(input.length(id::ELEMENT));
     count.encode(&mut out);
     for _ in 0..count {
         element_segment(input.bytes, &mut reader, &mut out, context, stats)?;
@@ -523,7 +529,8 @@ fn data_section(
     }
     let mut reader = input.reader(id::DATA);
     let count = reader.read_var_u32()?;
-    let mut out = Vec::new();
+    // Segments and their offsets are copied unchanged, so the section is at most the input's.
+    let mut out = Vec::with_capacity(input.length(id::DATA));
     count.encode(&mut out);
     for _ in 0..count {
         let flags = reader.read_var_u32()?;
@@ -630,7 +637,7 @@ fn code_section(
     let start_gate = code::host_check(fatal);
     let mut pending = code_input.hints;
     let mut moved = Vec::new();
-    let length = input.range(id::CODE).map_or(0, |range| range.len());
+    let length = input.length(id::CODE);
     let mut out = Vec::with_capacity(length + length / CODE_GROWTH_HEADROOM);
     (bodies + added).encode(&mut out);
     let mut body = Vec::new();

@@ -6,11 +6,13 @@ import { readFileSync } from "node:fs"
 import {
   WASM_FUNC_TYPE,
   WASM_MEMORY_NAME,
+  WasmDataSegment,
   WasmElemSegment,
   WasmImportKind,
   WasmOp,
   WasmSection,
 } from "../../memory/wasm-format.js"
+import { i32Const } from "./n1-wasm-programs.js"
 
 const PREAMBLE_BYTES = 8
 const LEB_PAYLOAD = 0x7f
@@ -266,6 +268,26 @@ function wasmCommand(library: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> 
     else out.push(encode(section.id, [section.payload]))
   }
   return join(out)
+}
+
+/**
+ * The module with a data section of one active segment per entry of `segmentBytes`, placed back
+ * to back from address 0. The module must have no data section and end with its code section.
+ */
+export function withDataSegments(
+  module: Uint8Array,
+  segmentBytes: readonly number[],
+): Uint8Array<ArrayBuffer> {
+  let address = 0
+  const segments = segmentBytes.map((length) => {
+    const flags: number[] = [WasmDataSegment.Active]
+    const header = flags.concat(i32Const(address), [WasmOp.End], uleb(length))
+    address += length
+    const segment = new Uint8Array(header.length + length)
+    segment.set(header)
+    return segment
+  })
+  return join([module, encode(WasmSection.Data, vector(segments.length, segments))])
 }
 
 /** The size every large-module test reaches: over 100 MB of real code. */
