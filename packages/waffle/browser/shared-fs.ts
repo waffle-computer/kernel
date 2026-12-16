@@ -307,8 +307,8 @@ export class SharedFilesystem {
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
   /** Event, signalfd, and lazy 96 KiB socket-epoll bridge coordinator. */
   private readonly eventBridges?: SharedFsEventCoordinator
-  /** Ends this filesystem's page lifecycle registration. */
-  private leaveLifecycle: (() => void) | undefined
+  /** Ends this filesystem's page lifecycle registration, with the loss that ended it, if any. */
+  private leaveLifecycle: ((loss?: OwnerLoss) => void) | undefined
   /** Set once the filesystem stops hearing page lifecycle changes, for good. */
   private leftLifecycle = false
 
@@ -643,13 +643,13 @@ export class SharedFilesystem {
       this.enterLifecycle(() => lifecycle.watch(participant))
       return
     }
-    void import("../vfs/ownership/page-lifecycle.js").then(({ watchPageLifecycle }) =>
-      this.enterLifecycle(() => watchPageLifecycle(participant)),
+    void import("../vfs/ownership/page-lifecycle.js").then(({ pageLifecycle }) =>
+      this.enterLifecycle(() => pageLifecycle().watch(participant)),
     )
   }
 
   /** Join the page lifecycle, unless the filesystem already left it. */
-  private enterLifecycle(watch: () => () => void): void {
+  private enterLifecycle(watch: () => (loss?: OwnerLoss) => void): void {
     if (this.leftLifecycle || this.shuttingDown || this.disposal) return
     const leave = watch()
     // Joining a hidden page can abandon the opening before `leave` is kept.
@@ -657,16 +657,22 @@ export class SharedFilesystem {
     else this.leaveLifecycle = leave
   }
 
-  /** Stop hearing page lifecycle changes: at shutdown, a failed start or a lost owner. */
-  private exitLifecycle(): void {
+  /**
+   * Stop hearing page lifecycle changes: at shutdown, a failed start or a lost owner. Observers
+   * hear that this storage ended, with `loss` when it was lost.
+   */
+  private exitLifecycle(loss?: OwnerLoss): void {
     this.leftLifecycle = true
-    this.leaveLifecycle?.()
+    const leave = this.leaveLifecycle
     this.leaveLifecycle = undefined
+    leave?.(loss)
   }
 
-  private async parkStorage(): Promise<void> {
+  private async parkStorage(): Promise<boolean> {
     await this.readyPromise
-    if (await this.host.parkStorage()) this.markParked(true)
+    const parked = await this.host.parkStorage()
+    if (parked) this.markParked(true)
+    return parked
   }
 
   private async reattachStorage(): Promise<void> {
@@ -1457,7 +1463,8 @@ export class SharedFilesystem {
     if (this.ownershipLost) return
     this.ownershipLost = true
     this.fatal ??= error
-    this.exitLifecycle()
+    const loss: OwnerLoss = { reason, message: error.message }
+    this.exitLifecycle(loss)
     Atomics.store(
       new Int32Array(this.coreBackings.rootRevocation),
       REVOCATION_WORD,
@@ -1471,7 +1478,7 @@ export class SharedFilesystem {
     this.stopWatches()
     attemptStop(() => this.stopWorkers())
     if (!this.disposed) this.transitionState({ status: SharedFilesystemStatus.Failed, error })
-    this.onOwnershipLost?.({ reason, message: error.message })
+    this.onOwnershipLost?.(loss)
   }
 
   /** Run one host operation under admission: refused once sealed, joined by `drain`. */

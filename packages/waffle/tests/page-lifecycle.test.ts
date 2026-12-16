@@ -1,41 +1,43 @@
 import { expect, test } from "bun:test"
+import { DrivenPage } from "./fixtures/driven-page.js"
 import {
   PageLifecycle,
   PageSignal,
   StorageParkPolicy,
-  type PageLifecycleSource,
   type StorageParkParticipant,
+  StorageChange,
+  type PageObserver,
 } from "../vfs/ownership/page-lifecycle.js"
+import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 
-class FakePage implements PageLifecycleSource {
-  private listener: ((signal: PageSignal) => void) | undefined
-  constructor(private hiddenNow = false) {}
-  listen(listener: (signal: PageSignal) => void): void {
-    this.listener = listener
+/** An observer that records what it hears, in order. */
+function observer() {
+  const heard: string[] = []
+  const losses: (OwnerLoss | undefined)[] = []
+  const observing: PageObserver = {
+    visibility: (visible) => void heard.push(visible ? "visible" : "hidden"),
+    storage: (change, loss) => {
+      heard.push(change)
+      losses.push(loss)
+    },
   }
-  hidden(): boolean {
-    return this.hiddenNow
-  }
-  emit(...signals: PageSignal[]): void {
-    for (const signal of signals) {
-      if (signal === PageSignal.Hidden || signal === PageSignal.Visible)
-        this.hiddenNow = signal === PageSignal.Hidden
-      this.listener?.(signal)
-    }
-  }
+  return { observing, heard, losses }
 }
 
 function participant(
   policy: StorageParkPolicy | undefined,
-  { starting = false }: { starting?: boolean } = {},
+  { starting = false, parks = true }: { starting?: boolean; parks?: boolean } = {},
 ) {
   const calls: string[] = []
-  const state = { starting }
+  const state = { starting, parks }
   const filesystem: StorageParkParticipant = {
     policy,
     starting: () => state.starting,
     abandonStart: (reason) => void calls.push(`abandon: ${reason.message}`),
-    park: async () => void calls.push("park"),
+    park: async () => {
+      calls.push("park")
+      return state.parks
+    },
     reattach: async () => void calls.push("reattach"),
     checkpoint: async () => void calls.push("checkpoint"),
   }
@@ -43,7 +45,7 @@ function participant(
 }
 
 test("a parking policy parks once on hidden and reattaches once on visible", () => {
-  const page = new FakePage()
+  const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
   const { filesystem, calls } = participant(StorageParkPolicy.Hidden)
   lifecycle.watch(filesystem)
@@ -53,7 +55,7 @@ test("a parking policy parks once on hidden and reattaches once on visible", () 
 })
 
 test("never syncs on hidden, yet still tries to park for the back/forward cache", () => {
-  const page = new FakePage()
+  const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
   const { filesystem, calls } = participant(StorageParkPolicy.Never)
   lifecycle.watch(filesystem)
@@ -63,7 +65,7 @@ test("never syncs on hidden, yet still tries to park for the back/forward cache"
 })
 
 test("auto without a DOM never parks on hidden", () => {
-  const page = new FakePage()
+  const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
   const { filesystem, calls } = participant(undefined)
   lifecycle.watch(filesystem)
@@ -72,7 +74,7 @@ test("auto without a DOM never parks on hidden", () => {
 })
 
 test("hidden while opening abandons the opening only where hidden pages park", () => {
-  const page = new FakePage()
+  const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
   const parking = participant(StorageParkPolicy.Hidden, { starting: true })
   const syncing = participant(StorageParkPolicy.Never, { starting: true })
@@ -84,7 +86,7 @@ test("hidden while opening abandons the opening only where hidden pages park", (
 })
 
 test("a filesystem that leaves the lifecycle hears nothing more", () => {
-  const page = new FakePage()
+  const page = new DrivenPage()
   const lifecycle = new PageLifecycle(page)
   const { filesystem, calls } = participant(StorageParkPolicy.Hidden)
   const leave = lifecycle.watch(filesystem)
@@ -94,8 +96,56 @@ test("a filesystem that leaves the lifecycle hears nothing more", () => {
   expect(calls).toEqual(["park"])
 })
 
+test("observers hear visibility, and storage changes only after the filesystem made them", async () => {
+  expect(new PageLifecycle(new DrivenPage(true)).visible).toBe(false)
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  expect(lifecycle.visible).toBe(true)
+  const { filesystem } = participant(StorageParkPolicy.Hidden)
+  lifecycle.watch(filesystem)
+  const { observing, heard } = observer()
+  lifecycle.observe(observing)
+  page.emit(PageSignal.Hidden)
+  expect(lifecycle.visible).toBe(false)
+  await Bun.sleep(0)
+  page.emit(PageSignal.Visible)
+  await Bun.sleep(0)
+  expect(heard).toEqual(["hidden", StorageChange.Parked, "visible", StorageChange.Resumed])
+})
+
+test("a cancelled park is not reported as parked", async () => {
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  const { filesystem } = participant(StorageParkPolicy.Hidden, { parks: false })
+  lifecycle.watch(filesystem)
+  const { observing, heard } = observer()
+  lifecycle.observe(observing)
+  page.emit(PageSignal.Hidden)
+  await Bun.sleep(0)
+  expect(heard).toEqual(["hidden"])
+})
+
+test("leaving the lifecycle tells observers once that the storage ended, with its loss", async () => {
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  const { observing, heard, losses } = observer()
+  const stop = lifecycle.observe(observing)
+  const leave = lifecycle.watch(participant(StorageParkPolicy.Hidden).filesystem)
+  const loss = { reason: OwnerLossReason.Superseded, message: "another owner" }
+  leave(loss)
+  leave()
+  expect(heard).toEqual([])
+  await Bun.sleep(0)
+  expect(heard).toEqual([StorageChange.Ended])
+  expect(losses).toEqual([loss])
+  stop()
+  lifecycle.watch(participant(StorageParkPolicy.Hidden).filesystem)()
+  await Bun.sleep(0)
+  expect(heard).toEqual([StorageChange.Ended])
+})
+
 test("a filesystem that joins a page already hidden acts as if it had just hidden", () => {
-  const page = new FakePage(true)
+  const page = new DrivenPage(true)
   const lifecycle = new PageLifecycle(page)
   const ready = participant(StorageParkPolicy.Hidden)
   const opening = participant(StorageParkPolicy.Hidden, { starting: true })
@@ -107,4 +157,36 @@ test("a filesystem that joins a page already hidden acts as if it had just hidde
   expect(ready.calls).toEqual(["park", "reattach"])
   expect(opening.calls).toEqual([expect.stringMatching(/^abandon: .*hidden/)])
   expect(syncing.calls).toEqual(["checkpoint"])
+})
+
+test("a filesystem that left is not reported parked or resumed by a park or reattach in flight", async () => {
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  const parking = Promise.withResolvers<boolean>()
+  const reattaching = Promise.withResolvers<void>()
+  const filesystem: StorageParkParticipant = {
+    policy: StorageParkPolicy.Hidden,
+    starting: () => false,
+    abandonStart: () => {},
+    park: () => parking.promise,
+    reattach: () => reattaching.promise,
+    checkpoint: async () => {},
+  }
+  const { observing, heard } = observer()
+  lifecycle.observe(observing)
+  const leave = lifecycle.watch(filesystem)
+  page.emit(PageSignal.Hidden)
+  parking.resolve(true)
+  await Bun.sleep(0)
+  page.emit(PageSignal.Visible)
+  leave()
+  reattaching.resolve()
+  await Bun.sleep(0)
+  expect(heard).toEqual(["hidden", StorageChange.Parked, "visible", StorageChange.Ended])
+
+  const second = lifecycle.watch({ ...filesystem, park: () => parking.promise })
+  page.emit(PageSignal.Hidden)
+  second()
+  await Bun.sleep(0)
+  expect(heard.slice(4)).toEqual(["hidden", StorageChange.Ended])
 })

@@ -50,7 +50,8 @@ import {
 import { type ContextKey, ROOT_CALLER, type CallerContext, StorageBackend } from "./types.js"
 import { VfsWasiFileSystem } from "./wasi/adapter.js"
 export { wasiErrnoFromError as fsErrno } from "./wasi/errno-map.js"
-import { RuntimeStartupStage, UnsupportedFormatError } from "./worker/protocol.js"
+import { RuntimeStartupStage } from "./shared/startup-stage.js"
+import { UnsupportedFormatError } from "./worker/protocol.js"
 
 export { RuntimeStartupStage, UnsupportedFormatError }
 

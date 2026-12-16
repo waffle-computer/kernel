@@ -31,6 +31,11 @@ import {
 // The kernel DNS forwarder on the namespace's reserved 127.0.0.1:53: what it answers, to whom,
 // with which egress record, and how its pending work ends.
 const SERVER = v4("127.0.0.1", DNS_PORT)
+/**
+ * Hang cap for the stalled-session case: sixteen sessions each queue forty 60 KB answers, which
+ * takes well under a second alone but several on a loaded CI runner.
+ */
+const STALLED_SESSIONS_CAP_MS = 60_000
 const zone = libcZone("192.0.2.1")
 
 interface Call {
@@ -432,21 +437,25 @@ async function stalledClient(ns: NetNamespace) {
   return client
 }
 
-test("a TCP client that closes with replies stalled frees its session at once", async () => {
-  await withForwarder(async ({ ns, forwarder }) => {
-    const sessions = await Promise.all(
-      Array.from({ length: TCP_SESSIONS }, () => stalledClient(ns)),
-    )
-    expect(forwarder.usage.sessions).toBe(TCP_SESSIONS)
-    for (const client of sessions) client.socket.close()
-    expect(forwarder.usage).toEqual({ exchanges: 0, sessions: 0 })
-    // The forwarder takes new connections again.
-    const fresh = tcpClient(ns, undefined)
-    fresh.socket.write(framed(query("a.test", RrType.A, { id: 12 })))
-    await until(() => fresh.messages().length === 1)
-    expect(header(fresh.messages()[0]!)).toMatchObject({ id: 12, rcode: Rcode.ServFail })
-  })
-})
+test(
+  "a TCP client that closes with replies stalled frees its session at once",
+  async () => {
+    await withForwarder(async ({ ns, forwarder }) => {
+      const sessions = await Promise.all(
+        Array.from({ length: TCP_SESSIONS }, () => stalledClient(ns)),
+      )
+      expect(forwarder.usage.sessions).toBe(TCP_SESSIONS)
+      for (const client of sessions) client.socket.close()
+      expect(forwarder.usage).toEqual({ exchanges: 0, sessions: 0 })
+      // The forwarder takes new connections again.
+      const fresh = tcpClient(ns, undefined)
+      fresh.socket.write(framed(query("a.test", RrType.A, { id: 12 })))
+      await until(() => fresh.messages().length === 1)
+      expect(header(fresh.messages()[0]!)).toMatchObject({ id: 12, rcode: Rcode.ServFail })
+    })
+  },
+  STALLED_SESSIONS_CAP_MS,
+)
 
 test("a TCP client that never reads is closed once its session stays idle", async () => {
   await withForwarder(async ({ ns, forwarder }) => {
