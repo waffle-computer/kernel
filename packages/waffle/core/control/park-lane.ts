@@ -89,6 +89,11 @@ export const NO_THREAD_SIGNAL = 0
 const PARK_LANE_WORDS = ParkLaneWord.THREAD_SIGNAL + 1
 export const PARK_LANE_BYTES = PARK_LANE_WORDS * Int32ArrayConstructor.BYTES_PER_ELEMENT
 
+/** Whether `words` spans a whole park lane. A shorter buffer is never read as an image's lane. */
+export function isParkLane(words: Int32Array | undefined): words is Int32Array {
+  return words !== undefined && words.length >= PARK_LANE_WORDS
+}
+
 /**
  * An image's start permit: `PENDING` until an owner turn grants or revokes it. A secondary thread
  * image moves on from `GRANTED` to `ENTERED` once the owner accepted its start report and answered

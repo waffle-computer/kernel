@@ -33,10 +33,9 @@ export interface ThreadSignals {
 /** The signal record a new secondary starts with, or none for a member's thread. */
 export function createThreadSignals(
   mask: bigint | undefined,
-  hint: Int32Array | undefined,
+  hint: Int32Array,
 ): ThreadSignals | undefined {
-  if (mask === undefined) return undefined
-  return hint ? { mask, hint } : { mask }
+  return mask === undefined ? undefined : { mask, hint }
 }
 
 /** The owner's queued-siginfo store, the one holder of every secondary's pending signals. */

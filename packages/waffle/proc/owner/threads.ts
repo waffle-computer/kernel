@@ -376,12 +376,10 @@ export class OwnerThreads {
     if (!row || !epochOpen(row, reservation.epoch))
       throw new ProcessError(ProcessErrno.AGAIN, "process no longer admits threads")
     const task = laneWord(admission.parkLane, ParkLaneWord.SECONDARY_TASK)
-    if (!task) throw new ProcessError(ProcessErrno.INVAL, "missing thread park lane")
+    const hint = laneWord(admission.parkLane, ParkLaneWord.THREAD_SIGNAL)
+    if (!task || !hint) throw new ProcessError(ProcessErrno.INVAL, "missing thread park lane")
     const id = this.gate.allocateTaskId()
-    const signals = createThreadSignals(
-      signalMask,
-      laneWord(admission.parkLane, ParkLaneWord.THREAD_SIGNAL),
-    )
+    const signals = createThreadSignals(signalMask, hint)
     const image = this.#add(set, reservation.tid, reservation.epoch, admission, signals)
     try {
       // Keep this tag even after unpublication. A retiring lane never becomes a main image.

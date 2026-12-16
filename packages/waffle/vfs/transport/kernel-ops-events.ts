@@ -1,4 +1,4 @@
-import { MAIN_IMAGE, ParkLaneWord } from "../../core/control/park-lane.js"
+import { isParkLane, MAIN_IMAGE, ParkLaneWord } from "../../core/control/park-lane.js"
 import {
   EPOLL_CREATE_KNOWN_FLAGS,
   EPOLL_EVENT_DATA_OFFSET,
@@ -80,10 +80,8 @@ export interface EventOpsHost {
 
 function isLaneMainSignalClaim(state: AttachedLaneState, flags: number): boolean {
   if ((flags & EpollWaitPollFlag.SECONDARY_CALLER) !== 0) return false
-  if (state.park && state.park.length > ParkLaneWord.SECONDARY_TASK) {
-    return Atomics.load(state.park, ParkLaneWord.SECONDARY_TASK) === MAIN_IMAGE
-  }
-  return true
+  if (!isParkLane(state.park)) return true
+  return Atomics.load(state.park, ParkLaneWord.SECONDARY_TASK) === MAIN_IMAGE
 }
 
 function epollCallerOf(proc: FsContext, state: AttachedLaneState, flags = 0): EpollCaller {
