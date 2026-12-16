@@ -213,6 +213,18 @@ test("the close watchdog waits behind queued I/O and trim, then observes eight-h
   expect(disk.handlesClosed).toBe(true)
 })
 
+test("a slow close completes on its reply, however long the Worker took after starting", async () => {
+  const { disk, lease } = await volume(8)
+  for (let i = 0; i < 7; i++) await disk.provisionExtent(i)
+  jest.useFakeTimers()
+  lease.opfsPort.addEventListener("message", ({ data }) => {
+    if (data.type === OpfsMessage.STARTED) jest.advanceTimersByTime(OPFS_QUEUE_WAIT_MS - 1)
+  })
+  await disk.close()
+  expect(disk.handlesClosed).toBe(true)
+  expect(disk.faulted).toBe(false)
+})
+
 test("an active close whose final answer disappears expires after its last progress", async () => {
   const { disk, worker, lease } = await volume(8)
   for (let i = 0; i < 7; i++) await disk.provisionExtent(i)
