@@ -284,7 +284,6 @@ export class SocketReservationTracker {
               cloexec: req.cloexec,
               nonBlock: req.nonBlock,
               rights: req.rights,
-              label: req.label,
             }),
           },
         }
@@ -352,7 +351,6 @@ export class SocketReservationTracker {
     return new CanonicalOfd(
       { kind: OfdResourceKind.SOCKET_END, endpointId, datagram },
       {
-        label: spec.label ?? `socket:${endpointId}`,
         nonBlock: spec.nonBlock,
         pinRegistry: this.pinRegistry,
         onLastFdClosed: this.onLastFdClosed,

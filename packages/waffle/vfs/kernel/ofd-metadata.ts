@@ -9,6 +9,7 @@ import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
+import { endpointInode, SlotKind } from "../../core/slot-kind.js"
 import type { VfsOpenFile } from "../ofd.js"
 import type { CallerContext, PathStat } from "../types.js"
 import type { CanonicalOfd, CanonicalOfdResource } from "./ofd.js"
@@ -68,14 +69,25 @@ export function statedFile(resource: CanonicalOfdResource): VfsOpenFile | undefi
   return undefined
 }
 
-/** Endpoints without an inode report the description's identity and the caller's credentials. */
+/** The inode number an endpoint without an inode reports: a pipe's or socket's own, which the
+ * guest's `fstat` and the `/proc` link text also report, or else the description's id. */
+function endpointIno(ofd: CanonicalOfd): bigint {
+  const resource = ofd.resource
+  if (resource.kind === OfdResourceKind.PIPE_END)
+    return BigInt(endpointInode(SlotKind.PIPE, resource.endpointId))
+  if (resource.kind === OfdResourceKind.SOCKET_END)
+    return BigInt(endpointInode(SlotKind.SOCKET, resource.endpointId))
+  return ofd.id
+}
+
+/** Endpoints without an inode report their own identity and the caller's credentials. */
 export function endpointStat(ofd: CanonicalOfd, caller: CallerContext): PathStat {
   const kind: PathStat["kind"] =
     ofd.resource.kind === OfdResourceKind.SOCKET_END ? NodeKinds.SOCKET : NodeKinds.FIFO
   const mode = 0o600
   const now = BigInt(Date.now()) * 1_000_000n
   return {
-    ino: ofd.id,
+    ino: endpointIno(ofd),
     dev: 0n,
     kind,
     mode,
@@ -87,6 +99,11 @@ export function endpointStat(ofd: CanonicalOfd, caller: CallerContext): PathStat
     atimeNs: now,
     mtimeNs: now,
     ctimeNs: now,
-    version: { file: ofd.label, entry: "", content: "0", metadata: "0" },
+    version: {
+      file: `${ofd.resource.kind}:${ofd.id.toString(16)}`,
+      entry: "",
+      content: "0",
+      metadata: "0",
+    },
   }
 }
