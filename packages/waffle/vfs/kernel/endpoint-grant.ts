@@ -1,4 +1,5 @@
 import {
+  RIGHT_FD_FILESTAT_SET_MODE,
   RIGHT_FD_READ,
   RIGHT_FD_SEEK,
   RIGHT_FD_TELL,
@@ -62,6 +63,8 @@ const PIPE_READ_CEILING = STREAM_CEILING & ~RIGHT_FD_WRITE
 const PIPE_WRITE_CEILING = STREAM_CEILING & ~RIGHT_FD_READ
 /** Host streams include the sockets the host relays (preview1 listeners and what they accept). */
 const HOST_STREAM_CEILING = STREAM_CEILING | RIGHT_SOCK_ACCEPT
+/** A terminal answers `fchmod`: a slave's mode goes to the terminal owner, as on Linux. */
+const TTY_CEILING = STREAM_CEILING | RIGHT_FD_FILESTAT_SET_MODE
 /** Devices may serve a seekable virtual file. */
 const DEVICE_CEILING = RIGHTS_ALL & ~PATH_RIGHTS
 
@@ -87,7 +90,8 @@ function endpointCeiling(target: EndpointCeilingTarget): bigint {
   if (target.kind === OfdResourceKind.PIPE_END) {
     return target.direction === PipeDirection.READ ? PIPE_READ_CEILING : PIPE_WRITE_CEILING
   }
-  if (target.kind === OfdResourceKind.TTY || isKernelEventResource(target)) return STREAM_CEILING
+  if (target.kind === OfdResourceKind.TTY) return TTY_CEILING
+  if (isKernelEventResource(target)) return STREAM_CEILING
   return target.deviceKind === DeviceEndpoint.HOST_STREAM ? HOST_STREAM_CEILING : DEVICE_CEILING
 }
 

@@ -6,7 +6,7 @@ import { runLibcGuestFixture } from "./libc-guest-runner.js"
 const fixtures = process.env.WAFFLE_LIBC_FIXTURES
 
 describe.skipIf(!fixtures)("patched libc TTY & PTY surface (bun run test:libc)", () => {
-  test("C conformance: termios, winsize, openpty, echo, ttyname, /dev/tty, /dev/pts, locked peer, tcsetpgrp, login_tty", async () => {
+  test("C conformance: termios, winsize, openpty, echo, ttyname, /dev/tty, /dev/pts listing and modes, locked peer and TIOCGPTLCK, tty group, tcsetpgrp, login_tty", async () => {
     const { exit, stdout, stderr } = await runLibcGuestFixture(
       fixtures!,
       "tty-libc.wasm",

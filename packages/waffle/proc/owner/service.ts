@@ -1114,7 +1114,8 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TTY_WRITE:
         case OwnerRequestKind.TTY_IOCTL:
         case OwnerRequestKind.TTY_CLOSE:
-        case OwnerRequestKind.TTY_DESCRIBE: {
+        case OwnerRequestKind.TTY_DESCRIBE:
+        case OwnerRequestKind.TTY_SET_MODE: {
           emitRefused = false
           isTtyOp = true
           const ttyReply = serveGuestTtyRequest(image, frame, this.isImageCurrent(image), () =>

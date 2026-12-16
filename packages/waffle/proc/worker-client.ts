@@ -1544,4 +1544,7 @@ export class WorkerProcessClient {
   ttyOpenDevice(callerPid: number, device: TtyDeviceIdentity, flags: number): TtyEndpoint {
     return openWorkerTtyDevice(this.admitTty(callerPid), device, flags)
   }
+  ttySetMode(callerPid: number, slot: number, generation: number, mode: number): void {
+    this.admitTty(callerPid).setMode(slot, generation, mode)
+  }
 }
