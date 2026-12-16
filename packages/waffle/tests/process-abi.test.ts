@@ -1974,3 +1974,24 @@ test("spawn asks the owner only for bindings whose parent descriptor is not clos
   expect(f.abi.imports.fd_cloexec!(reader, 2)).toBe(1)
   expect(f.abi.imports.fd_cloexec!(flagged, 2)).toBe(1)
 })
+
+test("fd_cloexec leaves preopened directories non-close-on-exec while marking ordinary descriptors and duplicates", () => {
+  const f = fixture()
+  const rootDir = { kind: "directory", handle: 42 } as const
+  const preopen = f.descriptors.open(rootDir, 7n, 3n, undefined, "/")
+  const duped = f.abi.imports.fd_dup!(preopen, 10, 0)
+  const [pipeRd] = f.pipe()
+
+  // Simulate a POSIX login-shell sweep setting FD_CLOEXEC across fds >= 3.
+  for (const fd of [preopen, pipeRd, duped]) {
+    expect(f.abi.imports.fd_cloexec!(fd, 1)).toBe(0)
+  }
+  expect(f.abi.imports.fd_cloexec!(preopen, 2)).toBe(0)
+  expect(f.abi.imports.fd_cloexec!(pipeRd, 2)).toBe(1)
+  expect(f.abi.imports.fd_cloexec!(duped, 2)).toBe(1)
+
+  // Explicitly closing the preopen makes subsequent fd_cloexec return -EBADF.
+  f.descriptors.close(preopen)
+  expect(f.abi.imports.fd_cloexec!(preopen, 1)).toBe(-ProcessErrno.BADF)
+  expect(f.abi.imports.fd_cloexec!(preopen, 2)).toBe(-ProcessErrno.BADF)
+})

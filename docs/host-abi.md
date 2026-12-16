@@ -607,7 +607,12 @@ but not its preopen metadata. A closed `fd` returns `-EBADF`, and other flag bit
 `-EINVAL`.
 
 `fd_cloexec` mode `0` clears the flag, `1` sets it, and `2` returns it as `0` or `1`. Other
-modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. These calls do not wait.
+modes return `-EINVAL`, and a closed `fd` returns `-EBADF`. Preopened directory descriptors
+remain non-close-on-exec when mode `1` is requested (returning `0` with mode `2` still
+reporting `0`) so POSIX descriptor-hygiene sweeps such as login-shell startup cannot strip the
+WASI root preopen across `exec`; explicit `close`, `closefrom`, and omitting the preopen from
+explicit-fd `exec` continue to revoke preopens, and duplicates of a preopen are ordinary
+descriptors that honor `FD_CLOEXEC`. These calls do not wait.
 
 A language runtime that needs all three standard streams can call `fill_stdio` for each
 missing descriptor. It binds a read-write null device at exactly fd 0, 1 or 2. Reads return

@@ -1511,23 +1511,28 @@ export class DescriptorTable {
     }
     return entry.cloexec
   }
-  /** Set or clear one binding's close-on-exec flag. Returns WASI errno (0 on success). */
+  /**
+   * Set or clear one binding's close-on-exec flag. Returns WASI errno (0 on success).
+   * Preopened directories remain non-close-on-exec so POSIX descriptor-hygiene sweeps
+   * (such as login shells marking fds 3..19 `FD_CLOEXEC`) cannot drop the WASI root preopen.
+   */
   setCloexec(fd: number, cloexec: boolean): number {
     const entry = this.#validate(fd)
     if (!entry) return EBADF
+    const effective = entry.preopen !== undefined ? false : cloexec
     const handle = bindingHandle(entry)
     if (this.#control && entry.kernelFd !== undefined && handle !== undefined) {
-      const err = this.#control.setCloexec(handle, cloexec)
+      const err = this.#control.setCloexec(handle, effective)
       if (err === EBADF || err === ESTALE) {
         this.#evictStale(fd, entry)
         return err
       }
       if (err !== 0) return err
-      entry.cloexec = cloexec
+      entry.cloexec = effective
       if (!this.#adoptFlagStep(entry, handle)) entry.slotGen = GRANT_STALE
       return 0
     }
-    entry.cloexec = cloexec
+    entry.cloexec = effective
     return 0
   }
   /**
