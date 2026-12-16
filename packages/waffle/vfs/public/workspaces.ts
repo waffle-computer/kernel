@@ -576,6 +576,10 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
       return { status: "deleted" }
     },
 
+    async eraseCorrupt(): Promise<void> {
+      throw new VfsErrnoError(Errno.ENOTSUP, "Named root volumes are OPFS volumes")
+    },
+
     export(
       id: WorkspaceId,
       options?: { readonly signal?: AbortSignal; readonly limits?: Partial<ArchiveLimits> },

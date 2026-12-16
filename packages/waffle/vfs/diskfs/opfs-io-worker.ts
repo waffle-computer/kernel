@@ -14,7 +14,7 @@ import {
 import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
-import { BLOCKS_PER_EXTENT, decodeSuperblockSlot } from "./format.js"
+import { BLOCKS_PER_EXTENT, CorruptDiskError, decodeSuperblockSlot } from "./format.js"
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
@@ -228,6 +228,9 @@ function workerFailure(
 ): Pick<OpfsIoFailure, "code" | "detail"> {
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
+  if (error instanceof CorruptDiskError && error.code === "CORRUPT_DISK") {
+    return { code: OpfsIoErrorCode.CORRUPT_DISK }
+  }
   if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
     return { code: OpfsIoErrorCode.ESTALE }
   }
@@ -438,17 +441,17 @@ export class OpfsIoWorkerEngine {
     dirName: string,
     create: boolean,
   ): Promise<FileSystemFileHandle> {
-    if (!create) return dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     try {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-    }
-    if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
-      throw new VfsErrnoError(
-        Errno.EIO,
-        `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
-      )
+      if (await hasExtentFile(dir as unknown as ProbeDirectory)) {
+        throw new CorruptDiskError(
+          "CORRUPT_DISK",
+          `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
+        )
+      }
+      if (!create) throw error
     }
     return dir.getFileHandle(DISKFS_OPFS_META, { create: true })
   }
@@ -809,7 +812,15 @@ export class OpfsIoWorkerEngine {
     if (existing) {
       this.closeExtent(existing)
     }
-    await this.dirHandle!.removeEntry(fileName).catch(() => {})
+    // A file left behind keeps the extent RECLAIMING, and the next mount's recovery retries it.
+    await this.dirHandle!.removeEntry(fileName).catch((error: unknown) => {
+      if (domErrorName(error) === "NotFoundError") return
+      const { name, message, file } = storageErrorDetail(error, `${this.volumePath}/${fileName}`)
+      throw new VfsErrnoError(
+        Errno.EIO,
+        `OPFS file ${file} could not be removed (${name}: ${message})`,
+      )
+    })
   }
 
   private closeExtent(slot: ExtentHandleSlot): void {

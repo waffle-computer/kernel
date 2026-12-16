@@ -614,9 +614,27 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
       ? { takeover: { channel: coordinationChannel, probeFree: probeWorkspaceFree } }
       : {}),
   })
+  /** Erase a named root, which only the kernel's mount knows: catalog workspaces are refused. */
+  const eraseCorrupt = async (name: string): Promise<void> => {
+    const releaseLock = await lockWorkspace(name, { wait: false })
+    try {
+      if ((await opfsCatalog.readSnapshot()).rows.has(name)) {
+        throw new VfsErrnoError(
+          Errno.EINVAL,
+          `Workspace ${name} is in the workspace catalog; use remove() instead`,
+        )
+      }
+      const { eraseCorruptVolume } = await import("./browser-workspace-disk.js")
+      await eraseCorruptVolume(name, { host, source })
+    } finally {
+      await releaseLock()
+    }
+  }
+
   return {
     ...api,
     open: (id, openOptions) => startOpen(openOptions, (read) => openServed(id, read)),
+    eraseCorrupt,
   }
 }
 
@@ -642,6 +660,7 @@ export const workspaces: WorkspacesApi = {
   open: (id, options) => withBrowserApi((api) => api.open(id, options)),
   requestTakeover: (id, options) => withBrowserApi((api) => api.requestTakeover(id, options)),
   remove: (id, options) => withBrowserApi((api) => api.remove(id, options)),
+  eraseCorrupt: (name) => withBrowserApi((api) => api.eraseCorrupt(name)),
   export: (id, options) => browserApi().export(id, options),
   import: (source, options) => withBrowserApi((api) => api.import(source, options)),
 }
