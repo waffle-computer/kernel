@@ -432,7 +432,7 @@ export function deliverTtySessionLeaderSignal(
  * the root may signal any group in the root, including its own, and the runtime root itself is
  * never targeted.
  */
-export function serveGuestKillGroup(
+function serveGuestKillGroup(
   image: OwnerImage,
   pgidArg: number,
   signal: number,

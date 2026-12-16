@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { EAGAIN, EFAULT, EINTR, EINVAL, ENOSYS } from "../core/control/errno.js"
 import { DispatchFlags, RAW_SIGINFO_BYTES, SIGSET_BYTES } from "../core/control/signal-restart.js"
 import { DescriptorTable } from "../core/descriptors.js"
-import { ProcessABI, type ProcessService } from "../proc/abi.js"
+import { ProcessABI } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { createManagedSignalBackend, RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { controlLoad, type ControlCells } from "../proc/control.js"
@@ -42,6 +42,7 @@ import { createRuntime } from "../runtime.js"
 import { commandSignalImports } from "../../../tools/program-wasi-command.ts"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
+import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const NS_PER_MS = 1_000_000n
@@ -102,21 +103,9 @@ function createSigtimedwaitFixture(options?: SigtimedwaitFixtureOptions) {
     signals: transport,
     spawnDiagnostic: "",
   }
-  const service: ProcessService = {
-    cwd: () => "/",
-    wait: () => null,
-    waitid: () => null,
-    childExited: () => false,
-    waitJob: () => null,
-    jobEmpty: () => false,
-    jobCleanupReady: () => false,
-    kill: () => {},
-    killJob: () => {},
-    defaultSignal: () => {},
-    startStatus: () => 0,
-    jobOf: () => 1,
-    ...(options?.claimQueuedSignal ? { claimQueuedSignal: options.claimQueuedSignal } : {}),
-  }
+  const service = makeBaseService(
+    options?.claimQueuedSignal ? { claimQueuedSignal: options.claimQueuedSignal } : {},
+  )
   let landingCheck: (() => boolean) | undefined
   const dispatcher = new SignalDispatcher({
     signalView: () => view,

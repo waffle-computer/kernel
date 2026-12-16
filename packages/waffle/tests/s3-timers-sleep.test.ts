@@ -628,7 +628,10 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     )
     clock.advanceMs(25)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
-    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)?.overrun).toBe(1)
+    expect(timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)).toMatchObject({
+      code: SiCode.SI_TIMER,
+      overrun: 1,
+    })
     expect(timers.timerGetoverrun(logicalPid, id)).toBe(1)
 
     // Now ignore SIGUSR1 (even while blocked): firing must NOT enqueue or alter overrunLast.
@@ -917,7 +920,7 @@ describe("S3 OwnerTimerStore: ITIMER_REAL & POSIX timers", () => {
     clock.advanceMs(1)
     serveGuestSignalMask(env.image, SignalMaskHow.UNBLOCK, 1n << BigInt(Signal.SIGUSR1 - 1), [])
     const claimed = timers.claimQueuedSignal(logicalPid, row, Signal.SIGUSR1)
-    expect(claimed?.overrun).toBe(DELAYTIMER_MAX)
+    expect(claimed).toMatchObject({ code: SiCode.SI_TIMER, overrun: DELAYTIMER_MAX })
     expect(timers.timerGetoverrun(logicalPid, id)).toBe(DELAYTIMER_MAX)
   })
 

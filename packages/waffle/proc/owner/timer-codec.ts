@@ -84,7 +84,7 @@ export interface RawItimerspec {
   readonly valueNsec: number
 }
 
-export interface ClaimedTimerNotification {
+interface ClaimedTimerNotification {
   readonly code: typeof SiCode.SI_TIMER
   readonly timerId: number
   readonly sivalLo: number

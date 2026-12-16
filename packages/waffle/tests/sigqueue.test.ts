@@ -42,6 +42,7 @@ import { createRuntime } from "../runtime.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.ts"
 import { compileInlineCProbe } from "./linux-events-libc-build.ts"
+import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
 useGlobalWorkerRestore(afterEach)
@@ -77,27 +78,13 @@ function createAbi(service: Partial<ProcessService>) {
     requestedSignal: new Int32Array(new SharedArrayBuffer(4)),
     outcome: outcomeWord(),
   }
-  const base: ProcessService = {
-    cwd: () => "/",
-    wait: () => null,
-    waitid: () => null,
-    childExited: () => false,
-    waitJob: () => null,
-    jobEmpty: () => false,
-    jobCleanupReady: () => false,
-    kill: () => {},
-    killJob: () => {},
-    defaultSignal: () => {},
-    startStatus: () => 0,
-    jobOf: () => 1,
-  }
   const abi = new ProcessABI({
     memory: () => new WebAssembly.Memory({ initial: 1 }),
     descriptors: new DescriptorTable(),
     fs: new TestVfs(),
     pid: 2,
     processIdentity: { pid: 2, parentPid: 1 },
-    service: { ...base, ...service },
+    service: makeBaseService(service),
     signals: transport,
     signalView: {
       physicalOutcome: transport.outcome,
