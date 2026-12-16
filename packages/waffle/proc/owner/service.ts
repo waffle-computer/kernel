@@ -33,8 +33,8 @@ import {
   deliverTtySessionLeaderSignal,
   hasLiveSessionGroup,
   reconcileOwnerGroupLifecycles,
-  serveGuestKillGroup,
   serveGuestSetpgid,
+  serveGuestSignalSend,
   serveGuestSetsid,
   type GroupChangeOutcome,
 } from "./groups.js"
@@ -72,9 +72,6 @@ import {
   clearImagePark,
   encodeSignalMaskReply,
   serveClaimSignalfd,
-  serveGuestKillJob,
-  serveGuestKillPid,
-  serveGuestSigqueue,
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
@@ -1070,22 +1067,11 @@ export class ProcessOwnerService {
           result = await this.claimedSpawn(image, lane, id, frame.body)
           break
         case OwnerRequestKind.KILL_PID:
-          emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestKillPid(image, frame.pid, frame.signal),
-          )
-          break
         case OwnerRequestKind.SIGQUEUE:
-          emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestSigqueue(image, frame.pid, frame.signal, frame.value),
-          )
-          break
         case OwnerRequestKind.KILL_JOB:
+        case OwnerRequestKind.KILL_GROUP:
           emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestKillJob(image, frame.job, frame.signal),
-          )
+          result = await this.claimedSignal(image, () => serveGuestSignalSend(image, frame))
           break
         case OwnerRequestKind.SETPGID:
           emitRefused = false
@@ -1096,12 +1082,6 @@ export class ProcessOwnerService {
         case OwnerRequestKind.SETSID:
           emitRefused = false
           result = await this.claimedGroupChange(image, () => serveGuestSetsid(image))
-          break
-        case OwnerRequestKind.KILL_GROUP:
-          emitRefused = false
-          result = await this.claimedSignal(image, () =>
-            serveGuestKillGroup(image, frame.pgid, frame.signal),
-          )
           break
         case OwnerRequestKind.SIGNAL_DISPOSITION:
           emitRefused = false
