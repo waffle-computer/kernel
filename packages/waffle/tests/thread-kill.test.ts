@@ -35,7 +35,8 @@ import { outcomeWord, readOutcome } from "../proc/outcome.js"
 import {
   createSignalState,
   jobStopSignal,
-  SIGNAL_PENDING,
+  SIGNAL_ANY_PENDING,
+  SIGNAL_QUEUED_PENDING,
   SignalMaskHow,
   type SignalTransport,
   threadSignalPending,
@@ -97,7 +98,7 @@ async function threadedProcess(threads = 1) {
     }
   }
   const processPending = (signal: number) =>
-    (controlLoad(row().signals.signalState, signal) & SIGNAL_PENDING) !== 0
+    (controlLoad(row().signals.signalState, signal) & SIGNAL_ANY_PENDING) !== 0
   const notices = () => f.pages.filter((m) => m.type === OwnerPageType.SIGNAL_NOTICE)
   return { ...f, row, ask, kill, dispose, thread, processPending, notices }
 }
@@ -163,6 +164,38 @@ describe("the owner's thread_kill", () => {
     expect(await t.claim()).toBe(Signal.SIGUSR1)
     expect(t.hint()).toBe(Signal.SIGUSR2)
     expect(await t.claim()).toBe(Signal.SIGUSR2)
+    expect(await t.claim()).toBe(0)
+  })
+
+  test("every send that leaves the signal caught and deliverable wakes the thread", async () => {
+    const f = await threadedProcess()
+    const t = f.thread()
+    for (const signal of [Signal.SIGUSR1, Signal.SIGUSR2, Signal.SIGTSTP, Signal.SIGCONT])
+      await f.dispose(signal, RuntimeSignalMode.HANDLE)
+    const wakesOn = async (signal: number) => {
+      const park = t.park()
+      const noticed = f.notices().length
+      expect(await f.kill(f.main, 2, signal)).toBe(0)
+      expect(t.park()).toBeGreaterThan(park)
+      expect(f.notices().slice(noticed)).toEqual([
+        expect.objectContaining({ pids: [f.child.pid], fatalPids: [], signal }),
+      ])
+    }
+    // The hint already names SIGUSR2; a lower signal replaces it.
+    await wakesOn(Signal.SIGUSR2)
+    await wakesOn(Signal.SIGUSR1)
+    expect(t.hint()).toBe(Signal.SIGUSR1)
+    // A higher one leaves the hint as it is, and still wakes the thread.
+    expect(await t.claim()).toBe(Signal.SIGUSR1)
+    await wakesOn(Signal.SIGTSTP)
+    await wakesOn(Signal.SIGUSR2)
+    expect(t.hint()).toBe(Signal.SIGUSR2)
+    expect(await t.claim()).toBe(Signal.SIGUSR2)
+    // A caught SIGCONT discards the caught SIGTSTP the hint named and takes its place.
+    expect(t.hint()).toBe(Signal.SIGTSTP)
+    await wakesOn(Signal.SIGCONT)
+    expect(t.hint()).toBe(Signal.SIGCONT)
+    expect(await t.claim()).toBe(Signal.SIGCONT)
     expect(await t.claim()).toBe(0)
   })
 
@@ -316,13 +349,30 @@ describe("the owner's thread_kill", () => {
     expect(readOutcome(f.row().signals.outcome)).toMatchObject({ code: Signal.SIGKILL })
   })
 
-  test("to the main image it is process delivery to the caller's own row", async () => {
+  test("to the main image it is process delivery to the caller's own row, sent as SI_TKILL", async () => {
     const f = await threadedProcess()
     const t = f.thread()
     await f.dispose(Signal.SIGUSR1, RuntimeSignalMode.HANDLE)
+    await f.dispose(Signal.SIGUSR2, RuntimeSignalMode.HANDLE)
     expect(await f.kill(t.lane, MAIN_THREAD_ID, Signal.SIGUSR1)).toBe(0)
     expect(f.processPending(Signal.SIGUSR1)).toBe(true)
     expect(t.hint()).toBe(NO_THREAD_SIGNAL)
+    const queued = (signal: number) =>
+      (controlLoad(f.row().signals.signalState, signal) & SIGNAL_QUEUED_PENDING) !== 0
+    expect(queued(Signal.SIGUSR1)).toBe(true)
+    const id = f.main.publish(encodeOwnerClaimQueuedSignal(Signal.SIGUSR1))
+    expect(await laneResult(f.main, id)).toBe(1)
+    expect(decodeClaimQueuedSignalReply(f.main.reply(id))).toEqual({
+      code: SiCode.SI_TKILL,
+      pid: f.row().processIdentity.pid,
+      uid: expect.any(Number),
+      value: 0,
+    })
+    // A signal already pending keeps its first siginfo: kill's SI_USER stays.
+    expect(await f.ask(f.main, encodeOwnerKillPid(f.child.pid, Signal.SIGUSR2))).toBe(0)
+    expect(await f.kill(t.lane, MAIN_THREAD_ID, Signal.SIGUSR2)).toBe(0)
+    expect(f.processPending(Signal.SIGUSR2)).toBe(true)
+    expect(queued(Signal.SIGUSR2)).toBe(false)
   })
 
   test("results: probes, missing threads, invalid signals and an exiting process", async () => {

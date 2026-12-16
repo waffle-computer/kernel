@@ -528,8 +528,9 @@ function settleOwnerDelivery(
 }
 
 /**
- * Process delivery to the caller's own row, as `kill(getpid(), sig)`: `thread_kill` to the main
- * image, and `SIGKILL` or `SIGSTOP` to any thread of the process.
+ * Process delivery to the caller's own row with `tgkill`'s siginfo (`SI_TKILL`, the caller's
+ * process and user): `thread_kill` to the main image, and `SIGKILL` or `SIGSTOP` to any thread of
+ * the process.
  */
 export function deliverToCallerRow(
   image: OwnerImage,
@@ -537,7 +538,24 @@ export function deliverToCallerRow(
   signal: number,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
-  return deliverOwnerTargets(image.root, [row], signal, false, preSwept, row.processIdentity.pid)
+  const sent = { code: SiCode.SI_TKILL, pid: row.processIdentity.pid, uid: image.caller.uid, value: 0 }
+  return deliverWithSiginfo(image.root, row, signal, sent, preSwept)
+}
+
+/**
+ * Deliver `signal` to one process with the siginfo `sent` names, kept beside the pending signal
+ * where `queueSignalValue` keeps it; every other delivery takes `kill`'s path and reads `SI_USER`.
+ */
+function deliverWithSiginfo(
+  root: OwnerRoot,
+  target: DirectoryProcess,
+  signal: number,
+  sent: ClaimedQueuedValue,
+  preSwept: readonly number[],
+): GuestSignalOutcome {
+  if (!queueSignalValue(root, target, signal, sent))
+    return deliverOwnerTargets(root, [target], signal, false, preSwept, sent.pid)
+  return settleOwnerDelivery(root, [target], signal, false, preSwept, [target.pid], new Set())
 }
 
 function deliverLogicalTarget(
@@ -764,14 +782,12 @@ export function serveGuestSigqueue(
     uid: image.caller.uid,
     value,
   }
-  if (!queueSignalValue(image.root, target, sig, queued))
-    return deliverOwnerTargets(image.root, [target], sig, false, preSwept, sender)
-  return settleOwnerDelivery(image.root, [target], sig, false, preSwept, [target.pid], new Set())
+  return deliverWithSiginfo(image.root, target, sig, queued, preSwept)
 }
 
 /**
- * Keep a `sigqueue` value with its pending signal where the target keeps it pending: blocked or
- * handled. False leaves the delivery to `kill`'s path: uncatchable, job-control and default-action
+ * Keep a sender's siginfo (`sigqueue`'s value, `tgkill`'s sender) with its pending signal where
+ * the target keeps it pending: blocked or handled. False leaves the delivery to `kill`'s path: uncatchable, job-control and default-action
  * signals, ignored ones, threads, exited targets, and roots without a queue owner. A signal that
  * is already pending keeps its first delivery.
  */

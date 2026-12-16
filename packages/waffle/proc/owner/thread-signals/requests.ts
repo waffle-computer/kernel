@@ -9,7 +9,6 @@ import { directoryLogicalMembers, directoryState, wakeDirectory } from "../../di
 import {
   checkedSignalNumber,
   isCatchableSignal,
-  signalBit,
   stopsByDefault,
   wakeParkWord,
 } from "../../signals.js"
@@ -30,6 +29,7 @@ import {
 } from "../stop.ts"
 import {
   changedMask,
+  deliverableThreadSignal,
   deliverThreadSignals,
   ignoredAtSend,
   type SignalTarget,
@@ -130,20 +130,23 @@ function sendToThread(
     store.queueThreadSignal(target.key, signal, sent)
   }
   const delivery = deliverThreadSignals(store, target, cells, protectedInit)
-  if (signal === Signal.SIGCONT) {
-    const caught = store.threadPending(target.key) & ~target.signals.mask & signalBit(signal)
-    continueForThread(root, logicalPid, members, caught !== 0n ? target.key : undefined)
-  }
-  return actOnDelivery(root, row, target, delivery, signal, preSwept)
+  const caught = deliverableThreadSignal(store, target, signal)
+  if (signal === Signal.SIGCONT)
+    continueForThread(root, logicalPid, members, caught ? target.key : undefined)
+  return actOnDelivery(root, row, target, delivery, caught ? signal : 0, preSwept)
 }
 
-/** Run a delivery's process-wide default action, or wake the thread for its caught signal. */
+/**
+ * Run a delivery's process-wide default action, or wake the thread for `caught`, the signal the
+ * send left pending, unblocked and caught on it. The thread is woken whatever its hint was: a
+ * lower signal may replace the hint, and a wait that ran no handler sleeps on with a set hint.
+ */
 function actOnDelivery(
   root: OwnerRoot,
   row: DirectoryProcess,
   thread: SignalThread,
   delivery: ThreadDelivery,
-  signal: number,
+  caught: number,
   preSwept: readonly number[],
 ): GuestSignalOutcome {
   if (delivery.fatal) {
@@ -154,11 +157,11 @@ function actOnDelivery(
     stopForDelivery(root, row, delivery.stop)
     return { pids: withPid(preSwept, row.pid), fatalPids: preSwept, signal: delivery.stop }
   }
-  if (!delivery.armed) return sweptOnly(preSwept)
+  if (caught === 0) return sweptOnly(preSwept)
   // The owner wrote the hint before this wake and the notice that follows it.
   wakeParkWord(thread.park)
   wakeDirectory(root.directory)
-  return { pids: withPid(preSwept, row.pid), fatalPids: preSwept, signal }
+  return { pids: withPid(preSwept, row.pid), fatalPids: preSwept, signal: caught }
 }
 
 /**

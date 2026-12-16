@@ -22,13 +22,13 @@ export async function laneResult(lane: OwnerRequestLane, id: number) {
 /**
  * A process owner with one child row whose main image has spawned and admitted `threads`
  * secondaries (local IDs 2, 3, ...). Each secondary's request lane and private park lane are
- * returned in order.
+ * returned in order, beside the session leader's and the child's main image's lanes.
  */
 export async function ownerWithThreads(cleanup: (() => void)[], threads = 1) {
   const owner = mountOwnerRoot({ key: ROOT_KEY, contextKey: CALLER.contextKey }, cleanup)
   const { doorbell, leader, pages, service } = owner
   const register = (key: number, process: typeof leader) => owner.register(key, process, CALLER)
-  register(LEADER_IMAGE, leader)
+  const leaderLane = register(LEADER_IMAGE, leader)
   const child = reserveOwnerChild(leader)
   const main = register(MAIN_IMAGE, child)
   const secondaries: { lane: OwnerRequestLane; parkLane: SharedArrayBuffer; key: number }[] = []
@@ -56,7 +56,7 @@ export async function ownerWithThreads(cleanup: (() => void)[], threads = 1) {
     expect(await laneResult(main, spawn)).toBe(index + 2)
     secondaries.push({ lane: new OwnerRequestLane(area, doorbell), parkLane, key })
   }
-  return { ...owner, child, main, secondaries }
+  return { ...owner, leaderLane, child, main, secondaries }
 }
 
 /** `ownerWithThreads` with one secondary, named as the `thread_id_of` tests use it. */

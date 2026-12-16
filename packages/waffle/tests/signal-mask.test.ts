@@ -356,6 +356,7 @@ function processABI(
   kill?: (pid: number, signal: number) => void,
   ownerMask?: (pid: number, how: number, set?: bigint) => bigint,
   threadSignals: Pick<ProcessService, "claimQueuedSignal" | "threadSignalPending"> = {},
+  parkIfStopped?: () => void,
 ) {
   const hint = new Int32Array(new SharedArrayBuffer(4))
   hint[0] = NO_THREAD_SIGNAL
@@ -380,6 +381,7 @@ function processABI(
     pid: 1,
     signals,
     ...(signalClaim === SignalClaim.PROCESS_WIDE ? { signalView: threadView } : {}),
+    ...(parkIfStopped ? { parkIfStopped } : {}),
     signalClaim,
     service: {
       cwd: unused,
@@ -561,6 +563,45 @@ test("a thread image raises no catchable signal and claims only the signals sent
   } finally {
     thread.descriptors.dispose()
     main.descriptors.dispose()
+  }
+})
+
+test("a thread image's interrupted() takes its own signal, and a landing stops claim_signal", () => {
+  const claims: number[] = []
+  let landOnPark = false
+  const thread = processABI(
+    SignalClaim.PROCESS_WIDE,
+    undefined,
+    undefined,
+    {
+      claimQueuedSignal: (_pid, signal) => {
+        claims.push(signal)
+        thread.hint[0] = NO_THREAD_SIGNAL
+        return { code: SiCode.SI_TKILL, pid: 1, uid: 0, value: 0 }
+      },
+    },
+    () => {
+      if (landOnPark) thread.abi.markLandingPending()
+    },
+  )
+  try {
+    setSignalDisposition(thread.signals.signalState, SIGUSR1, HANDLE, thread.signals.interrupt)
+    expect(thread.abi.imports.interrupted!()).toBe(0)
+    thread.hint[0] = SIGUSR1
+    // A fork landing that becomes pending while the claim parks takes nothing, as on the main image.
+    landOnPark = true
+    expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(0)
+    landOnPark = false
+    thread.abi.exitChildMode()
+    expect(claims).toEqual([])
+    expect(thread.hint[0]).toBe(SIGUSR1)
+    // A raw guest polls the signal sent to it, as the main image polls the process's.
+    expect(thread.abi.imports.interrupted!()).toBe(SIGUSR1)
+    expect(claims).toEqual([SIGUSR1])
+    expect(thread.abi.imports.interrupted!()).toBe(0)
+    expect(claims).toEqual([SIGUSR1])
+  } finally {
+    thread.descriptors.dispose()
   }
 })
 

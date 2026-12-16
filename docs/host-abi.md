@@ -341,8 +341,11 @@ sends to itself is taken at its next delivery point, like one from another threa
 
 The process owner serves the send in one turn, in Linux's order:
 
-- To local `1` the signal is delivered to the process, which only the main thread takes.
-  `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+- To local `1` the signal is delivered to the process, which only the main thread takes. Where
+  the process keeps it pending (blocked, or handled), the owner records the sender as `sigqueue`
+  does, and `claim_signal`, `sigtimedwait` and `signalfd` report `SI_TKILL` (`-6`) with the
+  process ID and uid. A signal already pending keeps its first sender, and a job-control signal
+  reads as `kill`'s. `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
 - A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
   in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
   every pending stop signal, whatever the target's mask or disposition.
@@ -1629,7 +1632,10 @@ handler that returns nor a blocked `SIGABRT` keeps the process alive, matching P
 members and the secondaries they create with `-28` (`EINVAL`). On a secondary of a process row,
 `claim_signal` takes the lowest caught, unblocked signal pending on that thread, writes
 `code = SI_TKILL` (`-6`) and `pid` = the process ID, and returns its number, or `0` when it holds
-none. On the main image, `claim_signal` validates
+none or a Phase 1 fork landing is pending. `runtime_proc.interrupted() -> i32` takes the same
+signal without writing a record: the lowest deliverable handled signal of the process on the main
+image, the lowest caught, unblocked signal sent to the thread on a secondary, and `0` on an
+own-memory member and the secondaries it creates. On the main image, `claim_signal` validates
 a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
 `val_lo`, `val_hi`, `overrun`) before consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1

@@ -942,7 +942,7 @@ function sweepThreadDispositions(
   row: DirectoryProcess,
   signal: number,
   protectedInit: boolean,
-): Omit<ThreadDelivery, "armed"> {
+): ThreadDelivery {
   let fatal = 0
   let stop = 0
   const store = root.timers
@@ -952,7 +952,6 @@ function sweepThreadDispositions(
     const delivery = sweepThreadDisposition(store, thread, cells, signal, protectedInit)
     fatal ||= delivery.fatal
     stop ||= delivery.stop
-    if (delivery.armed) wakeParkWord(thread.park)
   }
   return { fatal, stop }
 }

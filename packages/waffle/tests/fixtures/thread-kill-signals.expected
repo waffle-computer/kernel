@@ -1,6 +1,15 @@
 siginfo: signo yes, code SI_TKILL, pid self yes, on target yes
+main siginfo: send 0, sigsuspend -1 EINTR, code SI_TKILL, pid self yes, on main yes
 read SA_RESTART: waiting after handler yes, result 1 0, handler on target yes
 read plain: result -1 EINTR, handler on target yes
+accept SA_RESTART: waiting after handler yes, result 0 0, handler on target yes
+accept plain: result -1 EINTR, handler on target yes
+recvmsg SA_RESTART: waiting after handler yes, result 1 0, handler on target yes
+recvmsg plain: result -1 EINTR, handler on target yes
+terminal read SA_RESTART: waiting after handler yes, result 2 0, handler on target yes
+terminal read plain: result -1 EINTR, handler on target yes
+flock SA_RESTART: waiting after handler yes, result 0 0, handler on target yes
+flock plain: result -1 EINTR, handler on target yes
 poll SA_RESTART: result -1 EINTR, handler on target yes
 nanosleep SA_RESTART: result -1 EINTR, handler on target yes
 clock_nanosleep SA_RESTART: result -1 EINTR, handler on target yes

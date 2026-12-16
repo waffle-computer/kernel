@@ -553,10 +553,23 @@ export function createManagedSignalBackend(
     return null
   }
 
+  /**
+   * A secondary takes the signal its hint names from its own set on the owner, with the siginfo it
+   * was sent with. The owner rechecks it, so a stale hint takes nothing.
+   */
+  const takeThreadSignal = () => {
+    const signal = threadSignalHint(host.signalView.signals)
+    if (signal === NO_THREAD_SIGNAL) return undefined
+    const queued = host.service.claimQueuedSignal?.(host.pid, signal, false)
+    host.checkFatal()
+    return queued ? { signal, queued } : undefined
+  }
+
   const interrupted = (): number => {
     host.parkIfStopped?.()
     host.checkFatal()
-    if (processWide) return 0
+    if (member) return 0
+    if (thread) return takeThreadSignal()?.signal ?? 0
     const claimed = claimNextSignal()
     host.checkFatal()
     return claimed ? claimed.signal : 0
@@ -684,22 +697,16 @@ export function createManagedSignalBackend(
       return 0
     })
 
-  /**
-   * A secondary claims the signal its hint names from its own set on the owner, with the siginfo
-   * it was sent with. The owner rechecks it, so a stale hint claims nothing.
-   */
   const claimThreadSignal = (infoPtr: number): number => {
     if (!host.service.claimQueuedSignal) return -ENOSYS
     host.view(infoPtr, RAW_SIGINFO_BYTES)
     host.parkIfStopped?.()
     host.checkFatal()
-    const signal = threadSignalHint(host.signalView.signals)
-    if (signal === NO_THREAD_SIGNAL) return 0
-    const queued = host.service.claimQueuedSignal(host.pid, signal, false)
-    host.checkFatal()
-    if (!queued) return 0
-    writeQueuedSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), queued)
-    return signal
+    if (host.hasPendingLanding()) return 0
+    const taken = takeThreadSignal()
+    if (!taken) return 0
+    writeQueuedSiginfo(host.view(infoPtr, RAW_SIGINFO_BYTES), taken.queued)
+    return taken.signal
   }
 
   const claimSignal = (infoPtr: number): number =>

@@ -140,16 +140,13 @@ function caughtSignals(set: bigint, cells: ControlCells): bigint {
 
 /**
  * Rewrite the hint from the pending set, the mask and the dispositions: the lowest pending,
- * unblocked, caught signal, or `NO_THREAD_SIGNAL`. Returns whether it went from clear to set, the
- * one change that must wake the thread.
+ * unblocked, caught signal, or `NO_THREAD_SIGNAL`. Waking the thread is the sender's part.
  */
-function publishThreadHint(record: ThreadSignals, pending: bigint, cells: ControlCells): boolean {
+function publishThreadHint(record: ThreadSignals, pending: bigint, cells: ControlCells): void {
   const hint = record.hint
-  if (!hint) return false
+  if (!hint) return
   const next = lowestSignal(caughtSignals(pending & ~record.mask, cells))
-  const previous = controlLoad(hint, 0)
-  if (previous !== next) controlStore(hint, 0, next)
-  return previous === NO_THREAD_SIGNAL && next !== NO_THREAD_SIGNAL
+  if (controlLoad(hint, 0) !== next) controlStore(hint, 0, next)
 }
 
 /** The process-wide default actions a delivery left for the owner to run. */
@@ -158,8 +155,6 @@ export interface ThreadDelivery {
   readonly fatal: number
   /** The lowest stopping default delivered, or 0. */
   readonly stop: number
-  /** The hint went from clear to set: the caller wakes the thread. */
-  readonly armed: boolean
 }
 
 /**
@@ -190,13 +185,27 @@ export function deliverThreadSignals(
     if (fate === ThreadSignalFate.STOP) stop ||= signal
   }
   if (delivered !== 0n) store.discardThreadSignals(thread.key, delivered)
-  return { fatal, stop, armed: publishThreadHint(thread.signals, pending & ~delivered, cells) }
+  publishThreadHint(thread.signals, pending & ~delivered, cells)
+  return { fatal, stop }
+}
+
+/**
+ * Whether `signal` is in the thread's set and its mask leaves it unblocked. After a delivery that
+ * means caught: the thread has a handler to run for it.
+ */
+export function deliverableThreadSignal(
+  store: ThreadSignalStore,
+  thread: SignalTarget,
+  signal: number,
+): boolean {
+  return (store.threadPending(thread.key) & ~thread.signals.mask & signalBit(signal)) !== 0n
 }
 
 /**
  * The process changed `signal`'s disposition. An ignoring disposition removes it from the set,
  * blocked or not, as Linux's `do_sigaction` flushes it; any other change delivers a pending,
- * unblocked instance by `deliverThreadSignals`.
+ * unblocked instance by `deliverThreadSignals`. It wakes no thread: every delivery already took
+ * the unblocked signals no handler catches, so a disposition change never makes one deliverable.
  */
 export function sweepThreadDisposition(
   store: ThreadSignalStore,

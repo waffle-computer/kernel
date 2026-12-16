@@ -35,10 +35,11 @@ const fixtures: readonly ThreadFixture[] = [
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
   // Signals sent to one thread: handlers, interrupted waits, masks, sigpending, default actions.
+  // Its waits include Unix sockets and flock.
   {
     name: "thread-kill-signals",
     programPath: "/bin/thread-kill-signals",
-    objects: ["waffle-process.o"],
+    objects: ["waffle-process.o", "waffle-sockets.o", "waffle-locks.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
   {
