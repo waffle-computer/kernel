@@ -4,7 +4,6 @@ import { admitAfterExitLock } from "./exit-lock.js"
 import { ensureTtyTableBootTime, type TtyTableView } from "../../proc/tty/table.js"
 import { DevfsDriver } from "../devfs.js"
 import { DiskfsDriver } from "../diskfs/engine.js"
-import { pageOpfsControl } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
 import { diskVolumeId } from "../diskfs/workspace-lock.js"
 import { VfsEngine } from "../engine.js"
@@ -36,7 +35,7 @@ import { TmpfsBudget, TmpfsDriver } from "../tmpfs.js"
 import { VfsKernelDispatcher } from "../transport/kernel-dispatcher.js"
 import { RelayTargetKind, type EndpointRelayServer } from "../transport/kernel-ops-relay.js"
 import { LaneSupervisor } from "../transport/supervisor.js"
-import { StorageUnavailableError, type StorageErrorDetail } from "../runtime-error.js"
+import type { StorageErrorDetail } from "../runtime-error.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../diskfs/opfs-messages.js"
 import {
   type ContextKey,
@@ -59,15 +58,19 @@ import { LazyPathRegistry } from "./lazy-paths.js"
 import { KernelCells } from "./kernel-cells.js"
 import { KernelEndpointHolds } from "./kernel-endpoint-holds.js"
 import { PageRequests } from "./page-request.js"
-import type { ExtentDisk } from "../diskfs/disk.js"
-import type { OpfsExtentDisk as OpfsDisk } from "../diskfs/opfs-disk.js"
 import { SpawnHost } from "./spawn-host.js"
 import {
   replaceWholeFileIfMatches,
   validateMatchFileRequest,
   validateWriteFileRequest,
 } from "./conditional-write.js"
-import { diskWorkspaceId, lockEligibleDisk } from "./disk-open.js"
+import {
+  diskWorkspaceId,
+  lockEligibleDisk,
+  openOpfsVolume,
+  type OpenedDisk,
+  type OpfsVolumeHost,
+} from "./disk-open.js"
 import {
   HOST_CREATE_CALLER,
   listFilesRecursive,
@@ -144,18 +147,6 @@ const DEFAULT_TMPFS_BUDGET_BYTES = 512 * 1024 * 1024
 interface WorkerMessageScope {
   onmessage: ((event: MessageEvent) => void) | null
   postMessage(message: unknown, transfer?: Transferable[]): void
-}
-
-/** A workspace disk under its exclusive lock, and how to close it and its I/O transport. */
-export interface OpenedDisk {
-  readonly disk: ExtentDisk
-  readonly close: () => Promise<void>
-  /** Fault a stalled I/O transport so `close()` does not queue behind a hung bootstrap read. */
-  readonly abort?: (error: Error) => void
-  /** The volume is mounted: later handoff waits are silent and end in `EIO`. */
-  readonly endStartup?: () => void
-  /** End the volume's handoff waits for good, failing them `ECANCELED`. */
-  readonly abortHandoff?: () => void
 }
 
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
@@ -1330,12 +1321,7 @@ export class VfsKernelWorkerHost {
     return (event) => this.emitEvent?.({ type: STARTUP_STAGE_EVENT, ...event })
   }
 
-  /**
-   * An OPFS volume holds the workspace Web Lock for as long as its disk is open, so
-   * `workspaces.requestTakeover` and every other owner see it busy. The disk takes over the lock
-   * this kernel already holds.
-   */
-  private async openOpfsDisk(
+  private openOpfsDisk(
     workspace: string,
     create: boolean,
     spec: KernelWorkerMountConfig,
@@ -1343,79 +1329,33 @@ export class VfsKernelWorkerHost {
     releaseLock: (() => void) | undefined,
     onHandoffWait?: (detail: StorageErrorDetail) => void,
   ): Promise<OpenedDisk> {
-    if (openSignal.aborted) throw abortError(openSignal, "OPFS open cancelled")
-    const io = await this.page.volume(spec.opfs, openSignal)
-    if (io.ownerRuntimeId !== this.config.ownerRuntimeId) {
-      this.page.discard(io)
-      throw new VfsErrnoError(Errno.EIO, "OPFS lease belongs to a different runtime")
-    }
-    const lost = new AbortController()
-    const signal = AbortSignal.any([openSignal, lost.signal])
-    let disk: OpfsDisk | undefined
-    let retiring = false
-    // A lost I/O Worker fails the disk terminally. A running filesystem is fenced, unless the
-    // volume had begun closing; during startup the mount, or else `init`, fails with the error.
-    const onLost = (unavailable: boolean) => {
-      const error = unavailable
-        ? new StorageUnavailableError("OPFS storage or Web Locks permission was denied")
-        : new VfsErrnoError(Errno.EIO, "OPFS I/O worker failed")
-      lost.abort(error)
-      disk?.fail(error)
-      if (
-        retiring ||
-        disk?.closing ||
-        Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk)
-      )
-        return
-      if (this.initialized) {
-        this.reportOwnerLost(error.message)
-        return
-      }
-      // A startup mount still waiting on a workspace lock fails with the same error.
-      this.startupLoss ??= error
-      this.lifetime.abort(error)
-    }
-    const control = pageOpfsControl(io.opfsControl, onLost, () => {
-      disk?.markRetired()
+    return openOpfsVolume(this.opfsVolumeHost(), {
+      workspace,
+      create,
+      spec,
+      openSignal,
+      releaseLock,
+      onHandoffWait,
     })
-    const close = async () => {
-      retiring = true
-      let confirmed = false
-      try {
-        await disk?.close()
-        confirmed = disk?.handlesClosed === true
-      } finally {
-        io.opfsPort.close()
-        await control.retire(confirmed)
-      }
-    }
-    const closeDisk = () => close().finally(releaseLock)
-    try {
-      this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId: io.leaseId })
-      if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
-      const { OpfsExtentDisk } = await import("../diskfs/opfs-disk.js")
-      if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
-      disk = await OpfsExtentDisk.open({
-        port: io.opfsPort,
-        maxHandles: io.maxHandles,
-        dirName: workspace,
-        incarnation: 1,
-        create,
-        ...(spec.readOnly !== undefined ? { readOnly: spec.readOnly } : {}),
-        handoffMs: this.config.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
-        ...(onHandoffWait ? { onHandoffWait } : {}),
-        signal,
-      })
-    } catch (error) {
-      await close().catch(() => {})
-      throw error
-    }
+  }
+
+  private opfsVolumeHost(): OpfsVolumeHost {
     return {
-      disk,
-      close: closeDisk,
-      abort: (error) => disk?.fail(error),
-      endStartup: () => disk?.endStartup(),
-      abortHandoff: () => disk?.abortHandoff(),
+      page: this.page,
+      ownerRuntimeId: this.config.ownerRuntimeId,
+      handoffMs: this.config.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
+      accept: (leaseId) => this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId }),
+      retiring: (closeDisk) =>
+        Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk),
+      lost: (error) => {
+        if (this.initialized) {
+          this.reportOwnerLost(error.message)
+          return
+        }
+        // A startup mount still waiting on a workspace lock fails with the same error.
+        this.startupLoss ??= error
+        this.lifetime.abort(error)
+      },
     }
   }
 
