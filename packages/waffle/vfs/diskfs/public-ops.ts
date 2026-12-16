@@ -1,6 +1,6 @@
 import type { ArchiveMetadata } from "../archive/format.js"
 import { bytesEqual, validateEntryName } from "../bytes.js"
-import { Errno, VfsErrnoError } from "../errno.js"
+import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
   assertUnsealedDirectory,
   assertUnsealedForContent,
@@ -928,7 +928,9 @@ async function linkExistingSealedDiskInode(
 ): Promise<DiskInode> {
   let target = destInodesByDestId.get(extLink.targetIno)
   if (!target) {
-    target = await host.requireInode(extLink.targetIno).catch(() => {
+    target = await host.requireInode(extLink.targetIno).catch((error: unknown) => {
+      // Only a missing target is stale; a disk failure, such as lost storage, answers as itself.
+      if (!isVfsErrnoError(error) || error.errno !== Errno.ENOENT) throw error
       throw new VfsErrnoError(Errno.ESTALE, "Linked sealed store inode no longer exists")
     })
     destInodesByDestId.set(target.ino, target)

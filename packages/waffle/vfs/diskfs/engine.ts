@@ -589,11 +589,14 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private assertSyncable(): void {
-    this.syncDiskFault()
+    this.assertUnfaulted()
     if (this.released) throw new VfsErrnoError(Errno.EIO, "Filesystem is closed")
-    if (this.publicationFaulted) {
-      throw publicationFault(this.disk)
-    }
+  }
+
+  /** A faulted volume answers every request with its fault, lost storage first, even once closed. */
+  private assertUnfaulted(): void {
+    this.syncDiskFault()
+    if (this.publicationFaulted) throw publicationFault(this.disk)
   }
 
   private durableReceipt(): CommitReceipt {
@@ -1033,6 +1036,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /** Entry check for a new operation: also refuses operations once release has begun. */
   private assertAdmissible(): void {
+    this.assertUnfaulted()
     if (this.closing) throw new VfsErrnoError(Errno.EIO, "Filesystem is closing")
     this.assertWritable()
   }
@@ -1056,11 +1060,7 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   private assertWritable(): void {
-    this.syncDiskFault()
-    if (this.released) throw new VfsErrnoError(Errno.EIO, "Filesystem is closed")
-    if (this.publicationFaulted) {
-      throw publicationFault(this.disk)
-    }
+    this.assertSyncable()
     if (this.readOnlyDriver) throw new VfsErrnoError(Errno.EROFS, "Read-only filesystem")
   }
 

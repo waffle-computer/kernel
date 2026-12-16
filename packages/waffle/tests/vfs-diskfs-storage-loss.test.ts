@@ -126,4 +126,17 @@ describe("diskfs storage loss", () => {
     expect(await rejection(driver.sync(0n))).toBe(loss)
     expect(await rejection(driver.sync(BigInt(Number.MAX_SAFE_INTEGER)))).toBe(loss)
   })
+
+  test("a volume whose storage is lost answers with the loss after it closes", async () => {
+    const disk = new LosingDisk()
+    const { driver, root } = await mount(disk)
+    await writeBytes(root, "a.txt", new Uint8Array([1]))
+    const loss = disk.lose()
+    expect(await rejection(driver.sync(0n))).toBe(loss)
+    await driver.release()
+
+    expect(await rejection(driver.sync(0n))).toBe(loss)
+    expect(await rejection(driver.collectGarbage())).toBe(loss)
+    expect(await rejection(driver.rotateFallbackSlot())).toBe(loss)
+  })
 })
