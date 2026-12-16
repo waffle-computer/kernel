@@ -22,7 +22,7 @@ import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import { createWorkspacesApi } from "../vfs/public/workspaces.js"
 import { OPFS_VFS, StorageUnavailableError, VfsError } from "../vfs/runtime-error.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
-import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
@@ -31,29 +31,9 @@ setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const FAST_HANDOFF: OpfsHandoffWindows = { metaMs: 60, extentMs: 60 }
 
-const cleanup: (() => unknown)[] = []
-afterEach(async () => {
-  for (const stop of cleanup.splice(0).toReversed())
-    await Promise.resolve()
-      .then(stop)
-      .catch(() => {})
-})
-
-function withBrowserStorage() {
-  const storage = installFakeBrowserStorage()
-  cleanup.push(() => storage.restore())
-  return storage
-}
+const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 
 type Storage = ReturnType<typeof withBrowserStorage>
-
-// Settle through `.then`: Bun's `expect(promise).rejects` does not pump Worker replies.
-function rejection(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(
-    () => new Error("expected a rejection"),
-    (error: unknown) => error,
-  )
-}
 
 const fastOpfsIo = () => new TestOpfsWorker(FAST_HANDOFF).asWorker()
 

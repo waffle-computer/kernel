@@ -22,36 +22,16 @@ import { VfsEngine } from "../vfs/index.js"
 import { UnsupportedFormatError, VfsError } from "../vfs/runtime-error.js"
 import { BLOCK_SIZE } from "../vfs/types.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
-import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-const cleanup: (() => unknown)[] = []
-afterEach(async () => {
-  for (const stop of cleanup.splice(0).toReversed())
-    await Promise.resolve()
-      .then(stop)
-      .catch(() => {})
-})
-
-function withBrowserStorage() {
-  const storage = installFakeBrowserStorage()
-  cleanup.push(() => storage.restore())
-  return storage
-}
+const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 
 type Storage = ReturnType<typeof withBrowserStorage>
-
-// Settle through `.then`: Bun's `expect(promise).rejects` does not pump Worker replies.
-function rejection(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(
-    () => new Error("expected a rejection"),
-    (error: unknown) => error,
-  )
-}
 
 function namedRootRuntime(name: string): Runtime {
   const Kernel = kernelWorkerClass()
