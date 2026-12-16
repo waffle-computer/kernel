@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { EFBIG, EINVAL, EIO, ENOSPC, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
+import { EFAULT, EFBIG, EINVAL, EIO, ENOSPC, ENOTCAPABLE, SUCCESS } from "../core/control/errno.js"
 import { describeResource } from "../core/descriptors.js"
 import { FDFLAG_APPEND } from "../core/fd-flags.js"
 import { reopenDescriptor } from "../core/fd-reopen.js"
@@ -286,7 +286,7 @@ test("positional null I/O checks vector and result addresses even at EOF", () =>
     h.iovecs([Uint8Array.of(1)])
     h.view().setUint32(OUT, UNWRITTEN, true)
     expect(call(fd, 0, 1, 7n, pastEnd)).toBe(EIO)
-    expect(call(fd, pastEnd, 1, 7n, OUT)).toBe(EIO)
+    expect(call(fd, pastEnd, 1, 7n, OUT)).toBe(EFAULT)
     h.view().setUint32(0, pastEnd, true)
     expect(call(fd, 0, 1, 7n, OUT)).toBe(EIO)
     expect(h.view().getUint32(OUT, true)).toBe(UNWRITTEN)

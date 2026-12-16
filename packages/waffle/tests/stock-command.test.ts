@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { spawnSync } from "node:child_process"
 import wabt from "wabt"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.ts"
+import { runWasiCommand } from "../../../tools/program-wasi-command.ts"
+import { loadStockLocks } from "../../../tools/program-wasi-locks.ts"
+import { guestPathOf } from "../../../tools/program-wasi-kernel.ts"
 
 const runner = resolve(import.meta.dir, "../../../tools/program-wasi-command.ts")
 const compiler = await wabt()
@@ -55,14 +58,44 @@ test("both byte admission passes require one exact route function and refuse leg
   }
 })
 
-test("stock commands refuse imported memory with and without thread spawn", () => {
+test("imported memory routes the command to the kernel; the stock host still refuses it", async () => {
   const memory = '(import "env" "memory" (memory 1 2 shared))'
   const thread = '(import "wasi" "thread-spawn" (func (param i32) (result i32)))'
   const entries = '(func (export "_start")) (func (export "wasi_thread_start") (param i32 i32))'
+  const locks = await loadStockLocks()
   for (const imports of [memory, thread + memory]) {
+    // The kernel path takes the command, and needs a --dir host directory holding the program.
     const result = invoke(imports + entries)
     expect(result.status).not.toBe(0)
-    expect(result.stderr).toContain("stock commands require private")
+    expect(result.stderr).toContain("exactly one --dir host directory")
+    expect(() =>
+      runWasiCommand(compile(imports + entries), { args: [], env: {}, preopens: {}, locks }),
+    ).toThrow("stock commands require private")
+  }
+})
+
+test("a relative --dir name leaves the default working directory at /", () => {
+  // Preview 1 names a preopen "." for paths relative to the guest cwd; it has no absolute place.
+  const result = invoke(route + command, ["--dir", `.=${process.cwd()}`])
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.stderr).not.toContain("Error")
+})
+
+test("host paths map through grants by whole path segments", () => {
+  const root = mkdtempSync(resolve(process.env.WASI_LIBC_SCRATCH_ROOT ?? tmpdir(), "waffle-grant-"))
+  try {
+    const host = resolve(root, "tree")
+    for (const name of ["..foo", "nested"]) mkdirSync(resolve(host, name), { recursive: true })
+    const grants = [{ guest: "/work", host }]
+    expect(guestPathOf(resolve(host, "..foo"), grants)).toBe("/work/..foo")
+    expect(guestPathOf(host, grants)).toBe("/work")
+    expect(guestPathOf(root, grants)).toBeUndefined()
+    // The deepest covering grant wins.
+    const nested = grants.concat({ guest: "/inner", host: resolve(host, "nested") })
+    expect(guestPathOf(resolve(host, "nested"), nested)).toBe("/inner")
+    expect(guestPathOf(host, [{ guest: ".", host }])).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })
 

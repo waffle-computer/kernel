@@ -396,7 +396,7 @@ export function wasiReadPathname(state: WasiState, ptr: number, len: number): st
 
 export function wasiWriteResult(state: WasiState, result: number, out: number): number {
   if (result < 0) return -result
-  state.memory.view().setUint32(out, result, true)
+  state.memory.view().setUint32(out >>> 0, result, true)
   return SUCCESS
 }
 
