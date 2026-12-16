@@ -30,6 +30,7 @@ import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { ImageRecord } from "../kernel/image-record.js"
 import type { TaskBinding } from "../kernel/task-binding.js"
 import type { ReadRectsRequest } from "../shared/read-rects.js"
+import type { RuntimeStartupStage } from "../shared/startup-stage.js"
 import type { SocketEpollWakeEntry } from "./socket-epoll-bridge.js"
 
 /** Shared backing and its origin, as authenticated by the page. */
@@ -83,21 +84,6 @@ export interface OpfsOffer {
 export interface OpfsLease extends OpfsOffer {
   readonly maxHandles: number
 }
-
-/** Where a filesystem startup is, as reported to a `RuntimeStartupObserver`. */
-export const RuntimeStartupStage = objectFreeze({
-  Opening: "opening",
-  /** Another owner holds the workspace lock, and the mount waits for it. */
-  LockWaiting: "lock-waiting",
-  LockAcquired: "lock-acquired",
-  /** An OPFS file is still held by a previous owner's handle, and the mount waits it out. */
-  StorageHandoff: "storage-handoff",
-  /** The workspace volume is mounted. */
-  StorageReady: "storage-ready",
-  Ready: "ready",
-  Failed: "failed",
-} as const)
-export type RuntimeStartupStage = (typeof RuntimeStartupStage)[keyof typeof RuntimeStartupStage]
 
 /** The kernel reached a startup stage while mounting a workspace during `init`. */
 export const STARTUP_STAGE_EVENT = "startup-stage"

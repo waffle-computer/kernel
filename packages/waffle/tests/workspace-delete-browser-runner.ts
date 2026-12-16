@@ -1,11 +1,12 @@
 import { resolve } from "node:path"
-import type { Browser, BrowserContext, Page } from "playwright"
+import type { BrowserContext, Page } from "playwright"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import {
   BrowserRunnerLifecycle,
   browserBundle,
   engines,
 } from "../testing/browser-runner-lifecycle.js"
+import { withEngineContext } from "./fixtures/engine-context.js"
 import { Errno } from "../vfs/errno.js"
 import type { DeletePageApi } from "./workspace-delete-browser.js"
 
@@ -169,53 +170,18 @@ async function verifyConsentingAndIdleTakeover(
   }
 }
 
-async function closeBrowserContext(
-  lifecycle: BrowserRunnerLifecycle,
-  context: BrowserContext | undefined,
-  persistent: boolean,
-): Promise<void> {
-  if (!context) return
-  if (persistent) {
-    await lifecycle.closeContext(context)
-    return
-  }
-  await context.close()
-}
-
 async function runBrowser(
   lifecycle: BrowserRunnerLifecycle,
   origin: string,
   engine: EngineName,
 ): Promise<void> {
-  const previousTmp = process.env.TMPDIR
-  if (engine === "firefox" && process.platform === "linux") {
-    process.env.TMPDIR = await lifecycle.directory(
-      process.env.WAFFLE_BROWSER_SHM_ROOT ?? "/dev/shm",
-      "waffle-ff-del-",
-    )
-  }
-  const browser: Browser = await lifecycle.launch(engine)
-  let context: BrowserContext | undefined
-  let profile: string | undefined
-  try {
-    if (engine === "webkit") {
-      profile = await lifecycle.directory(lifecycle.scratch, "webkit-delete-profile-")
-      context = await lifecycle.persistent("webkit", profile)
-    } else {
-      context = await browser.newContext()
-    }
+  await withEngineContext(lifecycle, engine, "delete", async (context, browser) => {
     await verifyClosedPageWorkerDelete(context, origin)
     await verifyConsentingAndIdleTakeover(context, origin)
     console.log(
       `PASS ${engine} ${browser.version()}: closed-page worker delete, consenting & idle OPFS takeover`,
     )
-  } finally {
-    await closeBrowserContext(lifecycle, context, Boolean(profile))
-    if (profile && context) await lifecycle.removeDirectory(profile)
-    await lifecycle.closeBrowser(browser)
-    if (previousTmp === undefined) delete process.env.TMPDIR
-    else process.env.TMPDIR = previousTmp
-  }
+  })
 }
 
 async function main(args: readonly string[]): Promise<void> {
