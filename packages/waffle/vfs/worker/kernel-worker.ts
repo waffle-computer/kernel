@@ -1392,6 +1392,7 @@ export class VfsKernelWorkerHost {
         volumes: () =>
           this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
         mounting: () => this.diskMountsUnderWay > 0,
+        handingOver: () => this.mountsHeld,
         relock: (volume, signal) => this.relockDisk(volume, signal),
         lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
         budgetMs: this.parkBudgetMs,
@@ -1427,7 +1428,8 @@ export class VfsKernelWorkerHost {
   private serveTakeover(): void {
     if (this.disposed || this.parkedWaitsEnded) return
     this.takeover ??= WorkspaceTakeover.serve({
-      ownedDisks: () => this.ownedDisks(),
+      // A parked runtime holds no workspace lock: the lock's next holder answers instead.
+      ownedDisks: () => (this.storagePark?.parked ? [] : this.ownedDisks()),
       // A runtime still starting cannot checkpoint through its filesystem: it is not asked.
       releaseDeadline: () => {
         const timeoutMs = this.config?.releaseTimeoutMs
@@ -1435,6 +1437,7 @@ export class VfsKernelWorkerHost {
       },
       holdMounts: (expiresAt) => {
         this.mountsHeld = true
+        this.storagePark?.handOver()
         return settleBefore(Promise.allSettled(this.attachingMounts), expiresAt)
       },
       askRelease: (workspaces, expiresAt, ended) =>
