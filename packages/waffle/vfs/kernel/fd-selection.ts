@@ -56,6 +56,7 @@ export function exportsBySlot(source: ProcessFdTable, entry: ProcessFdEntry): bo
   const res = entry.ofd.resource
   if (
     res.kind === OfdResourceKind.VFS ||
+    res.kind === OfdResourceKind.PATH ||
     res.kind === OfdResourceKind.SOCKET_END ||
     isKernelEventResource(res)
   ) {

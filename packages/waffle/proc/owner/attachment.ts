@@ -28,7 +28,7 @@ import type { PipeDirection } from "../../core/slot-kind.js"
 import type { PipeEndpoint, PipeEndpointHandle, PipeReservation } from "../pipes.js"
 import type { TtyRole } from "../tty/table.js"
 import { ProcessErrno, ProcessError } from "../types.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { NodeKinds, type FilesystemResource } from "../../core/node-kinds.js"
 import { SyntheticKind } from "../../core/synthetic-names.js"
 import { ResourceKind } from "./resource-kind.js"
 import type { SyntheticFileName } from "../../core/synthetic-files.js"
@@ -70,7 +70,7 @@ export type UntransferableReason = (typeof UntransferableReason)[keyof typeof Un
 export type WireResource =
   | {
       readonly kind: typeof ResourceKind.VFS
-      readonly resource: "file" | "directory"
+      readonly resource: FilesystemResource
       readonly kernelFd: number
       readonly slotIncarnation?: number
     }
@@ -118,7 +118,7 @@ export interface StagedCellRef {
 export type CommittedResource =
   | {
       readonly kind: typeof ResourceKind.VFS
-      readonly resource: "file" | "directory"
+      readonly resource: FilesystemResource
       readonly kernelFd: number
     }
   | { readonly kind: typeof ResourceKind.SOCKET; readonly kernelFd: number }
@@ -126,8 +126,7 @@ export type CommittedResource =
   | {
       readonly kind: typeof ResourceKind.VFS_STAGED
       readonly resource:
-        | "file"
-        | "directory"
+        | FilesystemResource
         | typeof ResourceKind.SOCKET
         | typeof ResourceKind.ENDPOINT
       readonly kernelFd: number
@@ -512,7 +511,7 @@ function splitToken(token: unknown, allowInlineObject: boolean): SplitToken {
   const kind = kindOf(token)
   if (kind === "filesystem") {
     const file = token as {
-      resource: "file" | "directory"
+      resource: FilesystemResource
       kernelFd: number
       slotIncarnation?: number
       fdflags?: number

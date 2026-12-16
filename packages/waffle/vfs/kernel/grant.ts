@@ -33,6 +33,7 @@ import {
   RIGHT_PATH_UNLINK_FILE,
   RIGHT_POLL_FD_READWRITE,
   RIGHT_SOCK_ACCEPT,
+  RIGHTS_PATH_ONLY,
 } from "../../core/rights.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -150,6 +151,8 @@ export const GrantTarget = objectFreeze({
   FILE: NodeKinds.FILE,
   DIRECTORY: NodeKinds.DIRECTORY,
   SOCKET: NodeKinds.SOCKET,
+  /** A path-only description, whose grant never holds more than `RIGHTS_PATH_ONLY`. */
+  PATH: NodeKinds.PATH,
 } as const)
 export type GrantTargetValue = (typeof GrantTarget)[keyof typeof GrantTarget]
 
@@ -164,6 +167,7 @@ const DIRECTORY_WRITE_RIGHTS = RIGHT_FD_WRITE | ACCESS_MODE_RIGHTS
 function kernelBoundBase(kernelRights: bigint, target: GrantTargetValue): bigint {
   if (target === GrantTarget.SOCKET) return wasiBaseWithin(kernelRights, true)
   const within = wasiBaseWithin(kernelRights, false)
+  if (target === GrantTarget.PATH) return within & RIGHTS_PATH_ONLY
   if (target === GrantTarget.DIRECTORY) return within | DIRECTORY_WRITE_RIGHTS
   return within | ACCESS_MODE_RIGHTS
 }

@@ -63,6 +63,7 @@ import {
 } from "./socket-client.js"
 import { isSlotRelayedEndpoint, refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
 import { NodeKinds } from "../../core/node-kinds.js"
+import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
 import { FT_SOCKET_DGRAM } from "../../core/wasi/constants.js"
 
 /** Full WASI rights mask granted to newly created kernel sockets (`socket`, `socketpair`). */
@@ -178,7 +179,8 @@ export function createRuntimeNetImports(options: SocketAbiOptions): RuntimeNetIm
     fd: number,
     requiredRight: bigint,
   ): { readonly entry: Descriptor; readonly grant: SocketDescriptorGrant } | number => {
-    const entry = descriptors.get(fd >>> 0)
+    // A path-only descriptor is no socket to call: `EBADF`, as Linux's `fdget` hides it.
+    const entry = openedDescriptor(descriptors, fd >>> 0)
     if (!entry) return EBADF
     if (entry.resource.kind !== NodeKinds.SOCKET) return ENOTSOCK
     const handle = entry.resource.kernelHandle

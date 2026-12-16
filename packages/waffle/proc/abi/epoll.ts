@@ -15,6 +15,7 @@ import {
 import type { EpollWaitPollResult, EventFdFileSystem } from "../../core/filesystem.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { RIGHT_POLL_FD_READWRITE } from "../../core/rights.js"
+import { openedDescriptor } from "../../core/wasi/descriptor-call.js"
 import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
 import {
   EPOLL_EVENT_BYTES,
@@ -120,9 +121,10 @@ export function runEpollCtl(
 
   // Step 2: borrow epfd and targetFd (EBADF).
   if (epfd < 0 || targetFd < 0) return -EBADF
-  const epEntry = host.descriptors.get(epfd >>> 0)
+  const epEntry = openedDescriptor(host.descriptors, epfd >>> 0)
   if (!epEntry) return -EBADF
-  const targetEntry = host.descriptors.get(targetFd >>> 0)
+  // A path-only target is EBADF, as Linux's `fdget` hides an `O_PATH` file.
+  const targetEntry = openedDescriptor(host.descriptors, targetFd >>> 0)
   if (!targetEntry) return -EBADF
 
   const epKernelFd = descriptorKernelFd(epEntry)
@@ -165,7 +167,7 @@ function validateEpollPwaitInputs(
     tempMask = dataViewGetBigUint64(host.view(sigmaskPtr, SIGSET_BYTES), 0, true)
   }
   if (epfd < 0) return { error: -EBADF }
-  const entry = host.descriptors.get(epfd >>> 0)
+  const entry = openedDescriptor(host.descriptors, epfd >>> 0)
   if (!entry) return { error: -EBADF }
   if ((entry.rightsBase & RIGHT_POLL_FD_READWRITE) === 0n) return { error: -ENOTCAPABLE }
   const kernelFd = descriptorKernelFd(entry)

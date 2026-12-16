@@ -527,7 +527,7 @@ function handleFdGetSeals(
   req: Phase2OpRequest,
 ): void {
   const proc = host.processTable.requireProcess(contextKey)
-  const entry = proc.fds.require(Number(req.arg0), undefined, host.descriptors)
+  const entry = proc.fds.requireOpened(Number(req.arg0), host.descriptors)
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
     throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
   }
@@ -541,7 +541,7 @@ function handleFdAddSeals(
   req: Phase2OpRequest,
 ): void {
   const proc = host.processTable.requireProcess(contextKey)
-  const entry = proc.fds.require(Number(req.arg0), undefined, host.descriptors)
+  const entry = proc.fds.requireOpened(Number(req.arg0), host.descriptors)
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
     throw new VfsErrnoError(Errno.EINVAL, "File does not support sealing")
   }
@@ -570,7 +570,7 @@ async function handleMmapSharedAttach(
   const fd = Number(BigInt.asUintN(32, req.arg0))
   const addr = Number(BigInt.asUintN(32, req.arg1))
   const length = Number(BigInt.asUintN(32, req.arg1 >> 32n))
-  const entry = proc.fds.require(fd, undefined, host.descriptors)
+  const entry = proc.fds.requireOpened(fd, host.descriptors)
   if (entry.ofd.resource.kind !== OfdResourceKind.VFS) {
     throw new VfsErrnoError(Errno.ENODEV, "MAP_SHARED requires a regular file")
   }
