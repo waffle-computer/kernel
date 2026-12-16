@@ -146,6 +146,7 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_ID_OF: ThreadOwnerRequestKind.THREAD_ID_OF,
   REBOOT: 37,
   CLAIM_SIGNALFD: 38,
+  TTY_SET_MODE: TtyOwnerRequestKind.TTY_SET_MODE,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */
@@ -229,6 +230,12 @@ export type DecodedOwnerRequest =
   | {
       readonly kind: typeof OwnerRequestKind.TTY_OPEN_CTTY
       readonly flags: number
+    }
+  | {
+      readonly kind: typeof OwnerRequestKind.TTY_SET_MODE
+      readonly slot: number
+      readonly generation: number
+      readonly mode: number
     }
   | { readonly kind: typeof OwnerRequestKind.FORK_RESERVE }
   | {
@@ -1215,6 +1222,7 @@ export {
   encodeOwnerTtyOpenSlave,
   encodeOwnerTtyOpenpt,
   encodeOwnerTtyRead,
+  encodeOwnerTtySetMode,
   encodeOwnerTtyWrite,
 } from "../tty/endpoint.ts"
 import { ResourceKind } from "./resource-kind.js"
@@ -1340,6 +1348,13 @@ export function decodeOwnerRequestFrame(bytes: Uint8Array, length?: number): Dec
       const flags = reader.u32()
       reader.end()
       return { kind: OwnerRequestKind.TTY_OPEN_CTTY, flags }
+    }
+    case OwnerRequestKind.TTY_SET_MODE: {
+      const slot = reader.u32()
+      const generation = reader.u32()
+      const mode = reader.u32()
+      reader.end()
+      return { kind: OwnerRequestKind.TTY_SET_MODE, slot, generation, mode }
     }
     case OwnerRequestKind.FORK_RESERVE:
       reader.end()

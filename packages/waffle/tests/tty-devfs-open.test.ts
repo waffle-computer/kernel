@@ -3,18 +3,22 @@ import {
   EACCES,
   EEXIST,
   EINVAL,
+  EIO,
   ELOOP,
   ENOENT,
   ENOSYS,
   ENOTDIR,
   ENOTSUP,
   ENXIO,
+  EPERM,
+  EROFS,
   SUCCESS,
 } from "../core/control/errno.ts"
 import { FDFLAG_APPEND, FDFLAG_DSYNC, FDFLAG_NONBLOCK } from "../core/fd-flags.js"
 import { ReservedDevice } from "../core/filesystem.js"
 import {
   RIGHT_FD_FILESTAT_GET,
+  RIGHT_FD_FILESTAT_SET_MODE,
   RIGHT_FD_READ,
   RIGHT_FD_SEEK,
   RIGHT_FD_TELL,
@@ -30,13 +34,20 @@ import {
   O_DIRECTORY,
   O_EXCL,
   O_NOCTTY,
+  type TtyDevices,
 } from "../core/wasi/constants.js"
 import { installLibcProfile } from "../core/wasi/libc-profile.js"
 import { ProcessError } from "../proc/types.js"
 import type { TtyCaller } from "../proc/tty/caller.js"
 import { TtyController } from "../proc/tty/controller.js"
 import { createOwnerTtyTransport, type TtyEndpoint } from "../proc/tty/endpoint.js"
-import { allocateTtyTable, TtyIoctl, TtyTableView, TtyTableWriter } from "../proc/tty/table.js"
+import {
+  allocateTtyTable,
+  TTY_GROUP_ID,
+  TtyIoctl,
+  TtyTableView,
+  TtyTableWriter,
+} from "../proc/tty/table.js"
 import { guestFunction, guestModule } from "./fixtures/publication-wasm.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
@@ -45,6 +56,12 @@ const PATH_AT = 128
 const OUT_AT = 1024
 const STAT_AT = 2048
 const IO_AT = 3072
+/** The libc profile's 96-byte extended filestat and its mode, uid and gid words. */
+const EXT_STAT_BYTES = 96
+const EXT_MODE_OFFSET = 68
+const EXT_UID_OFFSET = 72
+const EXT_GID_OFFSET = 76
+const LOOKUP_FOLLOW = 1
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -74,6 +91,8 @@ const runtimeFsMod = guestModule("runtime_fs", [
   },
   { name: "fd_filestat_ext", parameters: ["i32", "i32", "i32"] },
   { name: "path_filestat_ext", parameters: ["i32", "i32", "i32", "i32", "i32", "i32"] },
+  { name: "path_filestat_set_mode", parameters: ["i32", "i32", "i32", "i32", "i32"] },
+  { name: "fd_filestat_set_mode", parameters: ["i32", "i32"] },
 ])
 
 function makeCaller(overrides: Partial<TtyCaller> = {}): TtyCaller {
@@ -90,11 +109,11 @@ function makeCaller(overrides: Partial<TtyCaller> = {}): TtyCaller {
   }
 }
 
-function createDirectTtyOpener(
+function createDirectTtyDevices(
   controller: TtyController,
   table: SharedArrayBuffer,
   caller: TtyCaller,
-) {
+): TtyDevices {
   const view = new TtyTableView(table)
   const direct = createOwnerTtyTransport(view, () => {
     throw new Error("unused owner lane runner")
@@ -135,32 +154,40 @@ function createDirectTtyOpener(
       )
     },
   }
-  return (
-    device: Parameters<NonNullable<ConstructorParameters<typeof Wasi>[0]["openTtyDevice"]>>[0],
-    flags: number,
-  ) => {
+  const errnoOf = <T>(request: () => T): T | number => {
     try {
-      if (device.kind === "ptmx") {
-        return transport.wrapEndpoint(controller.openPtmx(caller, flags), flags)
-      }
-      if (device.kind === "tty") {
-        return transport.wrapEndpoint(controller.openControllingTty(caller, flags), flags)
-      }
-      return transport.wrapEndpoint(
-        controller.openSlaveBySlot(caller, device.slot, device.generation, flags),
-        flags,
-      )
+      return request()
     } catch (error) {
       if (error instanceof ProcessError) return error.errno
       throw error
     }
+  }
+  return {
+    open: (device, flags) =>
+      errnoOf(() => {
+        if (device.kind === "ptmx") {
+          return transport.wrapEndpoint(controller.openPtmx(caller, flags), flags)
+        }
+        if (device.kind === "tty") {
+          return transport.wrapEndpoint(controller.openControllingTty(caller, flags), flags)
+        }
+        return transport.wrapEndpoint(
+          controller.openSlaveBySlot(caller, device.slot, device.generation, flags),
+          flags,
+        )
+      }),
+    setMode: (device, mode) =>
+      errnoOf(() => {
+        controller.setSlaveMode(caller, device.slot, device.generation, mode)
+        return SUCCESS
+      }),
   }
 }
 
 function createHarness(caller = makeCaller()) {
   const table = allocateTtyTable()
   const controller = new TtyController(table)
-  const fs = new TestVfs({ ttyTable: table })
+  const fs = new TestVfs({ ttyTable: table, groups: caller.groups ?? [] })
   const memory = new WebAssembly.Memory({ initial: 4 })
   const wasi = new Wasi({
     args: [],
@@ -168,7 +195,7 @@ function createHarness(caller = makeCaller()) {
     fs,
     preopens: { "/": "/" },
     namespaces: { env: { memory } },
-    openTtyDevice: createDirectTtyOpener(controller, table, caller),
+    ttyDevices: createDirectTtyDevices(controller, table, caller),
     stdout() {},
     stderr() {},
     sleep() {},
@@ -298,6 +325,19 @@ function createHarness(caller = makeCaller()) {
       ctime: view.getBigUint64(STAT_AT + 56, true),
     }
   }
+  const ownership = (err: number) => ({
+    err,
+    mode: view.getUint32(STAT_AT + EXT_MODE_OFFSET, true),
+    uid: view.getUint32(STAT_AT + EXT_UID_OFFSET, true),
+    gid: view.getUint32(STAT_AT + EXT_GID_OFFSET, true),
+  })
+  const pathOwnership = (path: string) =>
+    ownership(rfsCall("path_filestat_ext", ROOT, 1, PATH_AT, putStr(path), STAT_AT, EXT_STAT_BYTES))
+  const fdOwnership = (fd: number) =>
+    ownership(rfsCall("fd_filestat_ext", fd, STAT_AT, EXT_STAT_BYTES))
+  const chmod = (path: string, mode: number) =>
+    rfsCall("path_filestat_set_mode", ROOT, PATH_AT, putStr(path), LOOKUP_FOLLOW, mode)
+  const fchmod = (fd: number, mode: number) => rfsCall("fd_filestat_set_mode", fd, mode)
   const fdFdstat = (fd: number) => {
     const err = p1Call("fd_fdstat_get", fd, STAT_AT)
     return {
@@ -322,6 +362,10 @@ function createHarness(caller = makeCaller()) {
     pathStat,
     fdStat,
     fdFdstat,
+    pathOwnership,
+    fdOwnership,
+    chmod,
+    fchmod,
     putStr,
     close() {
       wasi.descriptors.dispose()
@@ -340,7 +384,7 @@ function unlockMaster(wasi: Wasi, masterFd: number): number {
 }
 
 describe("devfs TTY device-open boundary", () => {
-  test("Preview 1, path_open_mode, and path_open_cooperative converge on openTtyDevice with zero VFS handles retained", () => {
+  test("Preview 1, path_open_mode, and path_open_cooperative converge on ttyDevices.open with zero VFS handles retained", () => {
     const h = createHarness()
     try {
       const retainedHandles = new Set<number>()
@@ -474,10 +518,10 @@ describe("devfs TTY device-open boundary", () => {
       const m = h.openP1("dev/ptmx")
       expect(m.err).toBe(SUCCESS)
 
-      // Locked peer fails EACCES on every path.
-      expect(h.openP1("dev/pts/0").err).toBe(EACCES)
-      expect(h.openMode("dev/pts/0").err).toBe(EACCES)
-      expect(h.openCoop("dev/pts/0").err).toBe(EACCES)
+      // A locked slave fails EIO on every path, as Linux's pty_open does.
+      expect(h.openP1("dev/pts/0").err).toBe(EIO)
+      expect(h.openMode("dev/pts/0").err).toBe(EIO)
+      expect(h.openCoop("dev/pts/0").err).toBe(EIO)
 
       unlockMaster(h.wasi, m.fd)
 
@@ -587,10 +631,80 @@ describe("devfs TTY device-open boundary", () => {
     }
   })
 
-  test("device-open permissions enforce mode/uid/gid across all 3 open paths and preserve 64-bit high-generation inodes", () => {
-    const h = createHarness(makeCaller({ uid: 1000, gid: 1000 }))
+  test("slave chmod and fchmod reach the terminal owner; every terminal node is in the tty group", () => {
+    const h = createHarness()
     try {
-      // Master owned by uid 2000, gid 1000 (mode 0620 -> group write-only, no group read).
+      // libc's open asks for the mode-setting right, which fchmod needs.
+      const rights = RIGHTS_ALL | RIGHT_FD_FILESTAT_SET_MODE
+      const m = h.openP1("dev/ptmx", { rights })
+      expect(m.err).toBe(SUCCESS)
+      unlockMaster(h.wasi, m.fd)
+      // A session leader's first slave open without O_NOCTTY makes it the controlling terminal.
+      const s = h.openP1("dev/pts/0", { rights })
+      expect(s.err).toBe(SUCCESS)
+      const ctty = h.openP1("dev/tty", { rights })
+      expect(ctty.err).toBe(SUCCESS)
+
+      const slaveOwnership = { mode: 0o620, uid: 1000, gid: TTY_GROUP_ID }
+      expect(h.pathOwnership("dev/pts/0")).toEqual({ err: SUCCESS, ...slaveOwnership })
+      expect(h.fdOwnership(s.fd)).toEqual({ err: SUCCESS, ...slaveOwnership })
+      const deviceOwnership = { err: SUCCESS, mode: 0o666, uid: 0, gid: TTY_GROUP_ID }
+      for (const path of ["dev/ptmx", "dev/tty"]) {
+        expect(h.pathOwnership(path)).toEqual(deviceOwnership)
+      }
+      expect(h.fdOwnership(m.fd)).toEqual(deviceOwnership)
+      expect(h.fdOwnership(ctty.fd)).toEqual(deviceOwnership)
+      expect(h.pathOwnership("dev/pts/ptmx")).toEqual({ err: SUCCESS, mode: 0, uid: 0, gid: 0 })
+
+      // The owner changes the mode by path and by descriptor; both views see it.
+      expect(h.chmod("dev/pts/0", 0o600)).toBe(SUCCESS)
+      expect(h.fdOwnership(s.fd).mode).toBe(0o600)
+      expect(h.fchmod(s.fd, 0o640)).toBe(SUCCESS)
+      expect(h.pathOwnership("dev/pts/0").mode).toBe(0o640)
+      expect(new TtyTableView(h.table).readSlot(0).mode).toBe(0o640)
+
+      // /dev/ptmx and /dev/tty stay read-only devfs nodes by path and by descriptor.
+      expect(h.chmod("dev/ptmx", 0o600)).toBe(EROFS)
+      expect(h.fchmod(m.fd, 0o600)).toBe(EROFS)
+      expect(h.fchmod(ctty.fd, 0o600)).toBe(EROFS)
+
+      // A stranger's slave: neither path nor descriptor lets a non-owner change it.
+      const stranger = makeCaller({
+        imageKey: 2,
+        pid: 20,
+        logicalPid: 20,
+        pgid: 20,
+        sid: 20,
+        uid: 3000,
+      })
+      const foreign = h.controller.openPtmx(stranger, 0)
+      h.controller.ioctl(stranger, foreign.endpointId, TtyIoctl.TIOCSPTLCK, 0, new Uint8Array(0))
+      h.controller.setSlaveMode(stranger, foreign.slot, foreign.generation, 0o622)
+      const foreignSlave = h.openP1("dev/pts/1", {
+        rights: RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_SET_MODE,
+      })
+      expect(foreignSlave.err).toBe(SUCCESS)
+      expect(h.chmod("dev/pts/1", 0o666)).toBe(EPERM)
+      expect(h.fchmod(foreignSlave.fd, 0o666)).toBe(EPERM)
+      expect(h.pathOwnership("dev/pts/1")).toEqual({
+        err: SUCCESS,
+        mode: 0o622,
+        uid: 3000,
+        gid: TTY_GROUP_ID,
+      })
+      for (const fd of [foreignSlave.fd, ctty.fd, s.fd, m.fd]) {
+        expect(h.p1Call("fd_close", fd)).toBe(SUCCESS)
+      }
+    } finally {
+      h.close()
+    }
+  })
+
+  test("device-open permissions enforce mode/uid/gid across all 3 open paths and preserve 64-bit high-generation inodes", () => {
+    const h = createHarness(makeCaller({ uid: 1000, gid: 1000, groups: [TTY_GROUP_ID] }))
+    try {
+      // Master owned by uid 2000; its slave belongs to the tty group (mode 0620 -> group
+      // write-only, no group read), which the caller is a member of.
       const otherOwner = makeCaller({
         imageKey: 2,
         pid: 20,
@@ -609,7 +723,7 @@ describe("devfs TTY device-open boundary", () => {
         new Uint8Array(0),
       )
 
-      // Caller (uid 1000, gid 1000) has group write-only (0620): RDWR and RDONLY fail EACCES on all 3 paths!
+      // Caller (uid 1000, tty group member) has group write-only (0620): RDWR and RDONLY fail EACCES on all 3 paths!
       expect(h.openP1("dev/pts/0", { rights: RIGHT_FD_READ | RIGHT_FD_WRITE }).err).toBe(EACCES)
       expect(h.openMode("dev/pts/0", { rights: RIGHT_FD_READ | RIGHT_FD_WRITE }).err).toBe(EACCES)
       expect(h.openCoop("dev/pts/0", { rights: RIGHT_FD_READ | RIGHT_FD_WRITE }).err).toBe(EACCES)
@@ -628,7 +742,7 @@ describe("devfs TTY device-open boundary", () => {
       expect(h.p1Call("fd_close", wMode.fd)).toBe(SUCCESS)
       expect(h.p1Call("fd_close", wCoop.fd)).toBe(SUCCESS)
 
-      // Completely foreign owner (uid 3000, gid 3000, mode 0620): even WRONLY fails EACCES!
+      // Foreign owner (uid 3000, mode 0620) whose slave the caller is about to chmod first.
       const stranger = makeCaller({
         imageKey: 3,
         pid: 30,
@@ -646,6 +760,9 @@ describe("devfs TTY device-open boundary", () => {
         0,
         new Uint8Array(0),
       )
+      // Only the owner changes the mode; once it drops group write, even WRONLY fails EACCES.
+      expect(h.chmod("dev/pts/1", 0o600)).toBe(EPERM)
+      h.controller.setSlaveMode(stranger, strangerMaster.slot, strangerMaster.generation, 0o600)
       expect(h.openP1("dev/pts/1", { rights: RIGHT_FD_WRITE }).err).toBe(EACCES)
       expect(h.openMode("dev/pts/1", { rights: RIGHT_FD_WRITE }).err).toBe(EACCES)
       expect(h.openCoop("dev/pts/1", { rights: RIGHT_FD_WRITE }).err).toBe(EACCES)
@@ -659,7 +776,6 @@ describe("devfs TTY device-open boundary", () => {
         locked: false,
         generation: highGen,
         uid: 1000,
-        gid: 1000,
         mode: 0o620,
         master: { readable: false, writable: true, hangup: false, nbytes: 0 },
         slave: { readable: false, writable: true, hangup: false, nbytes: 0 },
@@ -719,9 +835,9 @@ describe("devfs TTY device-open boundary", () => {
       expect(h.p1Call("fd_close", dupFd)).toBe(SUCCESS)
       expect(h.p1Call("fd_close", appended.fd)).toBe(SUCCESS)
 
-      // Clearing the opener with setTtyDeviceOpener(undefined) disables new TTY opens even when
-      // an opener was supplied in the Wasi constructor.
-      h.wasi.setTtyDeviceOpener(undefined)
+      // Clearing the devices with setTtyDevices(undefined) disables new TTY opens even when
+      // devices were supplied in the Wasi constructor.
+      h.wasi.setTtyDevices(undefined)
       expect(h.openP1("dev/ptmx").err).toBe(ENOSYS)
       expect(h.openMode("dev/ptmx").err).toBe(ENOSYS)
       expect(h.openCoop("dev/ptmx").err).toBe(ENOSYS)

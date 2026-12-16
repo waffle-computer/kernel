@@ -703,7 +703,7 @@ describe("P1 #2 & R2 P1 #1: Phase 1 fork-child TTY isolation, real WorkerForkCon
           (local $fd i32)
           (local $err i32)
           (local $n i32)
-          ;; Open /pts slave via production createWorkerTtyDeviceOpener -> WorkerProcessClient.ttyTransport().
+          ;; Open /pts slave via production createWorkerTtyDevices -> WorkerProcessClient.ttyTransport().
           (if (call $path_open (i32.const 3) (i32.const 0) (i32.const 16) (i32.const 3) (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 32))
             (then (call $fail (i32.const 10))))
           (local.set $fd (i32.load (i32.const 32)))

@@ -316,6 +316,7 @@ describe("owner request codec", () => {
       "THREAD_ID_OF",
       "REBOOT",
       "CLAIM_SIGNALFD",
+      "TTY_SET_MODE",
     ])
 
     const spawnBytes = encodeOwnerRequest(body())

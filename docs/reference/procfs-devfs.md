@@ -259,10 +259,15 @@ itself still receives its whole argv.
 | `/dev/zero` | Reads fill the buffer with zeros. Writes discard the bytes. |
 | `/dev/full` | Reads return zeros. Writes fail with `ENOSPC`, including empty writes. |
 | `/dev/random`, `/dev/urandom` | Both fill reads with random bytes and accept writes without retaining the data. |
-| `/dev/ptmx` | Opens a new pseudoterminal master. |
-| `/dev/pts/N` | Names the slave for PTY number N. |
-| `/dev/tty` | Opens the caller's controlling terminal. |
+| `/dev/ptmx` | Opens a new pseudoterminal master. Root owns it, group tty (gid 5), mode `0666`. |
+| `/dev/pts/N` | Names the slave for PTY number N. It belongs to the master's opener and group tty, mode `0620` until its owner changes it. Opening it fails with `EIO` while the pair is locked. |
+| `/dev/pts/ptmx` | A clone of `/dev/ptmx` owned by root, group root, mode `0000`. Only root can open it. |
+| `/dev/tty` | Opens the caller's controlling terminal. Group tty, mode `0666`. |
 | `/dev/shm` | A separate tmpfs mount with mode `01777` for named shared files. |
+
+Listing `/dev/pts` returns `ptmx` and every allocated pair's number, locked pairs
+included, in name byte order. A pair leaves the listing when its master's last
+descriptor closes.
 
 For character devices, `stat`, `fstat` and directory entries report Preview 1
 filetype 2 (`CHARACTER_DEVICE`). Libc reports `S_IFCHR` and `DT_CHR`.

@@ -1,5 +1,11 @@
-import { type TtyTableView, ensureTtyTableBootTime, MAX_PTYS } from "../proc/tty/table.js"
-import { RetainedDirCursorTable, bytesEqual } from "./bytes.js"
+import {
+  type TtySlotSnapshot,
+  type TtyTableView,
+  ensureTtyTableBootTime,
+  MAX_PTYS,
+  TTY_GROUP_ID,
+} from "../proc/tty/table.js"
+import { RetainedDirCursorTable, bytesEqual, compareBytes } from "./bytes.js"
 import { Errno, VfsErrnoError } from "./errno.js"
 import {
   type AppliedMutation,
@@ -37,6 +43,12 @@ const INO_FULL = 8n
 const INO_RANDOM = 9n
 const INO_SHM_DIR = 10n
 const INO_CONSOLE = 11n
+const INO_PTS_PTMX = 12n
+
+/** The group of every node outside the tty group. */
+const ROOT_GID = 0
+/** `/dev/pts/ptmx`, which Linux's devpts creates with its default `ptmxmode=000`. */
+const PTMX_CLONE_NODE_MODE = 0o000
 
 /** The byte devices' names, which are also their device ids. */
 const ByteDevice = {
@@ -65,6 +77,8 @@ type StaticDevEntry = DevNode & {
   readonly nameBytes: Uint8Array
   readonly ino: InodeId
   readonly mode: number
+  /** The owning group: the tty group for `/dev/ptmx` and `/dev/tty`, root otherwise. */
+  readonly gid?: number
   readonly nlink: bigint
   readonly versionTag: string
 }
@@ -95,6 +109,7 @@ const STATIC_ROOT_ENTRIES: readonly StaticDevEntry[] = [
     ino: INO_PTMX,
     kind: NodeKinds.DEVICE,
     mode: 0o666,
+    gid: TTY_GROUP_ID,
     nlink: 1n,
     deviceId: TtyDeviceKind.PTMX,
     rdev: DeviceNumber.PTMX,
@@ -131,6 +146,7 @@ const STATIC_ROOT_ENTRIES: readonly StaticDevEntry[] = [
     ino: INO_TTY,
     kind: NodeKinds.DEVICE,
     mode: 0o666,
+    gid: TTY_GROUP_ID,
     nlink: 1n,
     deviceId: TtyDeviceKind.TTY,
     rdev: DeviceNumber.TTY,
@@ -158,14 +174,27 @@ const STATIC_ROOT_ENTRIES: readonly StaticDevEntry[] = [
   },
 ]
 
-const STATIC_ROOT_DIR_ENTRIES: readonly DirectoryEntry[] = STATIC_ROOT_ENTRIES.map((def) => ({
-  name: def.nameBytes,
-  ino: def.ino,
-  kind: def.kind,
-}))
+/** The clone node Linux's devpts keeps beside the slaves: opening it allocates a new pair. */
+const PTS_PTMX_ENTRY: StaticDevEntry = {
+  nameBytes: utf8Encoder.encode("ptmx"),
+  ino: INO_PTS_PTMX,
+  kind: NodeKinds.DEVICE,
+  mode: PTMX_CLONE_NODE_MODE,
+  nlink: 1n,
+  deviceId: TtyDeviceKind.PTMX,
+  rdev: DeviceNumber.PTMX,
+  versionTag: "dev:pts:ptmx",
+}
+
+function directoryEntry(def: StaticDevEntry): DirectoryEntry {
+  return { name: def.nameBytes, ino: def.ino, kind: def.kind }
+}
+
+const STATIC_ROOT_DIR_ENTRIES: readonly DirectoryEntry[] = STATIC_ROOT_ENTRIES.map(directoryEntry)
+const PTS_PTMX_DIR_ENTRY = directoryEntry(PTS_PTMX_ENTRY)
 
 const STATIC_BY_INO = new Map<InodeId, StaticDevEntry>(
-  STATIC_ROOT_ENTRIES.map((def) => [def.ino, def]),
+  STATIC_ROOT_ENTRIES.concat(PTS_PTMX_ENTRY).map((def) => [def.ino, def]),
 )
 
 const PTS_NAME_BYTES = utf8Encoder.encode("pts")
@@ -193,6 +222,31 @@ function decodePtsIno(ino: InodeId): PtsBinding | undefined {
   const ptsId = Number(ino & 0xffff_ffffn)
   if (ptsId < 0 || ptsId >= MAX_PTYS) return undefined
   return { ptsId, generation }
+}
+
+/** A slot's slave while `/dev/pts/N` names it: from allocation until the master's last close. */
+function livePtsSlot(view: TtyTableView, slot: number): TtySlotSnapshot | undefined {
+  const info = view.readSlot(slot)
+  return info.openable && info.generation !== 0 ? info : undefined
+}
+
+/**
+ * `ptmx` and every named slave, locked ones included, as Linux's devpts lists them. Entries are in
+ * name byte order, which a directory cursor resumes from (`RetainedDirCursorTable`).
+ */
+function ptsDirectoryEntries(view: TtyTableView | undefined): DirectoryEntry[] {
+  const entries = [PTS_PTMX_DIR_ENTRY]
+  if (!view) return entries
+  for (let slot = 0; slot < MAX_PTYS; slot++) {
+    const info = livePtsSlot(view, slot)
+    if (!info) continue
+    entries.push({
+      name: utf8Encoder.encode(String(slot)),
+      ino: encodePtsIno(slot, BigInt(info.generation)),
+      kind: NodeKinds.DEVICE,
+    })
+  }
+  return entries.sort((left, right) => compareBytes(left.name, right.name))
 }
 
 function parsePtsSlotName(name: Uint8Array): number | undefined {
@@ -312,7 +366,7 @@ export class DevfsDriver implements FilesystemDriver {
       },
       info.mode,
       info.uid,
-      info.gid,
+      TTY_GROUP_ID,
       1n,
       BigInt(generation),
     )
@@ -340,12 +394,15 @@ export class DevfsDriver implements FilesystemDriver {
   }
 
   private lookupPts(context: CallerContext, name: Uint8Array): LookupResult | undefined {
+    if (bytesEqual(name, PTS_PTMX_ENTRY.nameBytes)) {
+      return { inode: this.staticRecord(PTS_PTMX_ENTRY), entryVersion: PTS_PTMX_ENTRY.versionTag }
+    }
     const slot = parsePtsSlotName(name)
     if (slot === undefined) return undefined
     const view = this.resolveTtyTable(context)
     if (!view) return undefined
-    const info = view.readSlot(slot)
-    if (!info.openable || info.generation === 0) return undefined
+    const info = livePtsSlot(view, slot)
+    if (!info) return undefined
     const gen = BigInt(info.generation)
     const ino = encodePtsIno(slot, gen)
     return {
@@ -358,7 +415,7 @@ export class DevfsDriver implements FilesystemDriver {
         },
         info.mode,
         info.uid,
-        info.gid,
+        TTY_GROUP_ID,
         1n,
         gen,
       ),
@@ -382,7 +439,7 @@ export class DevfsDriver implements FilesystemDriver {
       },
       info.mode,
       info.uid,
-      info.gid,
+      TTY_GROUP_ID,
       1n,
       pts.generation,
     )
@@ -438,10 +495,13 @@ export class DevfsDriver implements FilesystemDriver {
           : STATIC_ROOT_DIR_ENTRIES,
       }))
     }
-    if (inode === INO_PTS_DIR || inode === INO_SHM_DIR) {
+    if (inode === INO_PTS_DIR) {
       return this.dirCursors.readPage(inode, cursor, limit, () => ({
-        entries: [],
+        entries: ptsDirectoryEntries(this.resolveTtyTable(context)),
       }))
+    }
+    if (inode === INO_SHM_DIR) {
+      return this.dirCursors.readPage(inode, cursor, limit, () => ({ entries: [] }))
     }
     throw new VfsErrnoError(Errno.ENOTDIR, "Not a directory")
   }
@@ -493,7 +553,7 @@ export class DevfsDriver implements FilesystemDriver {
   }
 
   private staticRecord(def: StaticDevEntry): InodeRecord {
-    return this.makeRecord(def.ino, def, def.mode, 0, 0, def.nlink, 1n)
+    return this.makeRecord(def.ino, def, def.mode, 0, def.gid ?? ROOT_GID, def.nlink, 1n)
   }
 
   private makeRecord(

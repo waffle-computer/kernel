@@ -490,7 +490,7 @@ terminal subsystem (`proc/tty/`):
   `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all 64 PTY slots are live.
 - `runtime_proc.tty_open_peer(master_fd: i32, flags: i32, out_fd: i32) -> i32`:
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
-  and returning `0` or `-errno`. Fails with `-EACCES` while the pair is locked (`TIOCSPTLCK`),
+  and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
   `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
   for unknown `flags`. Unless `O_NOCTTY` (bit `4`) is set, a session leader without a controlling
   terminal acquires the pair as its controlling terminal.
@@ -498,7 +498,9 @@ terminal subsystem (`proc/tty/`):
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),
   `TIOCGWINSZ`, `TIOCSWINSZ` (8-byte `struct winsize`),
-  `TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID`, `TIOCGPTN`, `TIOCSPTLCK`, `FIONREAD` (4-byte integer pointer),
+  `TIOCGPGRP`, `TIOCSPGRP`, `TIOCGSID`, `TIOCGPTN`, `TIOCSPTLCK`, `TIOCGPTLCK` (`0x80045439`,
+  writes `1` while the pair is locked and `0` after unlocking; master only), `FIONREAD` (4-byte
+  integer pointer),
   `TIOCSCTTY`, `TIOCNOTTY`, `TCFLSH`, `TCSBRK`, `TCXONC` (direct integer argument), and
   `TIOCGPTPEER` (direct `flags` integer; installs and returns the new slave fd `>= 0`).
   Returns `0` (or the new fd for `TIOCGPTPEER`) on success, or `-errno`.
@@ -507,6 +509,24 @@ Both master and slave endpoints report `fd_kind === 2` (`terminal`), WASI `fd_fd
 filetype `FT_CHAR` (`2`), share open-description `FDFLAG_NONBLOCK` across `dup`/`spawn`/`exec`
 aliases, support blocking and nonblocking WASI `fd_read`/`fd_write` and `runtime_proc.read`/`write`,
 and publish readiness and wake notifications in the root's shared `TtyTable`.
+
+The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5,mode=620`):
+
+- Opening `/dev/pts/N` checks the slave's mode first (`-EACCES`), then fails with `EIO` (29)
+  while the pair is locked, as `TIOCGPTPEER` does.
+- `/dev/pts` lists `ptmx` and the index of every pair from allocation until its master's last
+  close, locked pairs included. Entries come in name byte order (`0`, `1`, `10`, `2`, …, `ptmx`).
+- `/dev/pts/ptmx` is a clone node of `/dev/ptmx` (`5:2`) owned by root, group root, mode `0000`.
+  Only root may open it, and an open allocates a new pair.
+- Every slave, `/dev/ptmx` and `/dev/tty` belong to the tty group (gid `5`), by path and by
+  descriptor. A slave belongs to the user that opened its master and starts at mode `0620`; group
+  access to it goes by the tty group, never by the opener's group.
+- `runtime_fs.path_filestat_set_mode` on `/dev/pts/N` and `runtime_fs.fd_filestat_set_mode` on a
+  slave descriptor (`chmod`, `fchmod`) ask the process owner to change the slave's mode. Only the
+  slave's owner or root may (`EPERM`, 63, otherwise); a caller outside the tty group cannot set
+  `S_ISGID`. Terminal descriptors carry the mode-setting right for this. Changing the mode of
+  `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
+  `chown` of any terminal stays unimplemented (`ENOSYS`).
 
 ### Software output flow control
 
