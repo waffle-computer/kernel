@@ -9,7 +9,7 @@ import {
   WAIT64_BYTES,
 } from "../core/control/park-lane.js"
 import { RuntimeSignalMode } from "../core/control/signal-restart.js"
-import { EAGAIN, EINVAL } from "../core/control/errno.js"
+import { EAGAIN } from "../core/control/errno.js"
 import { RunState } from "../proc/directory/admission.js"
 import { hasWaitStopEvent, selectOutcome } from "../proc/outcome.js"
 import { JOB_STOP_ACK_FUTEX } from "../proc/signals.js"
@@ -320,7 +320,8 @@ test(
     await command.signal(usr)
     launch.images.signal(GO)
     expect((await launch.program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
-    expect(Array.from({ length: 6 }, (_, i) => word(answer(i)))).toEqual([0, 0, 0, -EINVAL, usr, 0])
+    // The sibling claims nothing: no signal was sent to it, and it never takes the process's.
+    expect(Array.from({ length: 6 }, (_, i) => word(answer(i)))).toEqual([0, 0, 0, 0, usr, 0])
   },
   TEST_CAP_MS,
 )

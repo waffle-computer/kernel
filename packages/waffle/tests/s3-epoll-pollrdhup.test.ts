@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { EFAULT, EINTR, ENOSYS } from "../core/control/errno.js"
+import { NO_THREAD_SIGNAL } from "../core/control/park-lane.js"
+import { DispatchFlags } from "../core/control/signal-restart.js"
 import {
   DescriptorTable,
   OpenDescription,
@@ -1216,6 +1218,8 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       readonly dispatcher?: SignalDispatcher
       readonly onThreadMask?: (how: number, set?: bigint) => bigint
       readonly onWait?: () => void
+      /** A secondary's park-lane hint word, which its signal view carries. */
+      readonly threadSignal?: Int32Array
     } = {},
   ) {
     const memory = new WebAssembly.Memory({ initial: 1 })
@@ -1224,6 +1228,7 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       interrupt: new Int32Array(new SharedArrayBuffer(4)),
       requestedSignal: new Int32Array(new SharedArrayBuffer(4)),
       signalState: createSignalState(),
+      ...(options.threadSignal ? { threadSignal: options.threadSignal } : {}),
     }
     const wake = new Int32Array(new SharedArrayBuffer(4))
     const park = new Int32Array(new SharedArrayBuffer(4))
@@ -1527,6 +1532,59 @@ describe("Slice S3: ProcessABI epoll_pwait temporary mask, secondary private mas
       { how: SignalMaskHow.SETMASK, set: USR1 },
     ])
   })
+
+  // The wait wakes for a signal the image takes, and its dispatch runs no handler: the main image's
+  // libc finds no handler for the claimed signal, and a secondary's hint is stale when it claims.
+  for (const claim of [SignalClaim.MAIN, SignalClaim.PROCESS_WIDE]) {
+    test(`epoll_pwait on a ${claim} image resumes when a wake ran no handler (ERESTARTNOHAND)`, () => {
+      const READY = { errno: 0, count: 1, payload: new Uint8Array(12) }
+      const PENDING = { errno: 0, count: 0, payload: new Uint8Array(0) }
+      for (const handlerRuns of [false, true]) {
+        const hint = new Int32Array(new SharedArrayBuffer(4))
+        let harness!: ReturnType<typeof makeEpollAbiHarness>
+        let polls = 0
+        let dispatches = 0
+        const dispatcher = new SignalDispatcher({
+          signalView: () => harness.abi.signalView,
+          checkFatal: () => {},
+          signalClaim: claim,
+        })
+        dispatcher.bind(() => {
+          dispatches++
+          if (claim === SignalClaim.MAIN)
+            takeSignalWithInfo(harness.signals.signalState, harness.signals.interrupt)
+          else Atomics.store(hint, 0, NO_THREAD_SIGNAL)
+          return handlerRuns ? DispatchFlags.RAN : 0
+        })
+        harness = makeEpollAbiHarness({
+          signalClaim: claim,
+          dispatcher,
+          threadSignal: hint,
+          onWaitPoll: () => (polls++ < 2 ? PENDING : READY),
+          onWait: () => {
+            if (dispatches > 0) return
+            if (claim === SignalClaim.MAIN) requestSignal(harness.signals, Signal.SIGUSR1, true)
+            else Atomics.store(hint, 0, Signal.SIGUSR1)
+          },
+        })
+        setSignalDisposition(
+          harness.signals.signalState,
+          Signal.SIGUSR1,
+          SignalDisposition.HANDLE,
+          harness.signals.interrupt,
+        )
+        const epfd = harness.abi.imports.epoll_create1!(0)
+        const rc = harness.abi.imports.epoll_pwait!(epfd, 256, 4, -1n as unknown as number, 0, 128)
+        expect(dispatches).toBe(1)
+        if (handlerRuns) {
+          expect(rc).toBe(-EINTR)
+          continue
+        }
+        expect(rc).toBe(0)
+        expect(new DataView(harness.memory.buffer).getInt32(128, true)).toBe(1)
+      }
+    })
+  }
 })
 
 describe("Slice S3: multi-Worker pthread signalfd-in-epoll & dup2 waking parked poll(epfd)", () => {

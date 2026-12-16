@@ -54,12 +54,17 @@ export const MAX_HOST_TIMEOUT_MS = 0x7fffffff
 export const DELAYTIMER_MAX = 0x7fffffff
 export const MAX_POSIX_TIMERS = 64
 /** Linux `si_code` values for the deliveries Waffle reports. */
-export const SiCode = objectFreeze({ SI_USER: 0, SI_QUEUE: -1, SI_TIMER: -2 } as const)
+export const SiCode = objectFreeze({
+  SI_USER: 0,
+  SI_QUEUE: -1,
+  SI_TIMER: -2,
+  SI_TKILL: -6,
+} as const)
 
 export const RAW_TIMESPEC_BYTES = 16
 export const RAW_ITIMERVAL_BYTES = 32
 export const RAW_ITIMERSPEC_BYTES = 32
-/** `CLAIM_QUEUED_SIGNAL` reply: `ID` is the timer for `SI_TIMER` and the sender for `SI_QUEUE`. */
+/** A queued-signal claim reply: `ID` is the timer for `SI_TIMER` and the sender otherwise. */
 const ClaimReply = objectFreeze({
   CODE: 0,
   ID: 4,
@@ -92,9 +97,12 @@ interface ClaimedTimerNotification {
   readonly overrun: number
 }
 
-/** A `sigqueue` delivery: the kernel names the sender, the caller chose only the value. */
+/**
+ * A signal one process sent: a `sigqueue` delivery (`SI_QUEUE`), whose caller chose only the
+ * value, or a `thread_kill` (`SI_TKILL`), whose value is 0. The kernel names the sender.
+ */
 export interface ClaimedQueuedValue {
-  readonly code: typeof SiCode.SI_QUEUE
+  readonly code: typeof SiCode.SI_QUEUE | typeof SiCode.SI_TKILL
   readonly pid: number
   readonly uid: number
   readonly value: number
@@ -340,7 +348,7 @@ export function encodeClaimQueuedSignalReply(claimed: ClaimedQueuedSignal): Uint
   const bytes = new Uint8ArrayConstructor(ClaimReply.BYTES)
   const view = new DataViewConstructor(typedArrayBuffer(bytes), 0, ClaimReply.BYTES)
   dataViewSetInt32(view, ClaimReply.CODE, claimed.code, true)
-  if (claimed.code === SiCode.SI_QUEUE) {
+  if (claimed.code !== SiCode.SI_TIMER) {
     dataViewSetInt32(view, ClaimReply.ID, claimed.pid | 0, true)
     dataViewSetUint32(view, ClaimReply.UID, claimed.uid >>> 0, true)
     dataViewSetInt32(view, ClaimReply.SIVAL_LO, claimed.value | 0, true)
@@ -356,7 +364,7 @@ export function encodeClaimQueuedSignalReply(claimed: ClaimedQueuedSignal): Uint
 export function decodeClaimQueuedSignalReply(bytes: Uint8Array): ClaimedQueuedSignal {
   const view = viewOf(bytes, ClaimReply.BYTES)
   const code = dataViewGetInt32(view, ClaimReply.CODE, true)
-  if (code === SiCode.SI_QUEUE) {
+  if (code === SiCode.SI_QUEUE || code === SiCode.SI_TKILL) {
     return {
       code,
       pid: dataViewGetInt32(view, ClaimReply.ID, true),

@@ -71,6 +71,7 @@ import {
   isCollectedProcess,
 } from "../../proc/directory.js"
 import { mayHoldPendingSignal } from "../../proc/signals.js"
+import { NO_THREAD_SIGNAL, parkLaneThreadSignal } from "../../core/control/park-lane.js"
 import { WORKER_PROCESS_MESSAGE } from "../../proc/owner/worker-transport.js"
 import { epochAdmits, MAIN_THREAD_ID } from "../../proc/directory/arbiter.js"
 import {
@@ -1299,7 +1300,11 @@ export class ProcessImages {
     Object.assign(child, this.host.takeController(pid))
     this.host.forgetController(pid)
   }
-  /** A delayed notice can only prompt a check of this generation's own deliverable cells. */
+  /**
+   * A delayed notice can only prompt a check of this generation's own state: the process cells
+   * for the main image's wait, and each secondary's own hint for its wait. The owner writes a hint
+   * before it sends the notice, and a waiter registers before it probes.
+   */
   wakeSignalWait(pid: number, directoryId: string): void {
     const child = this.children.get(pid)
     const shared = child?.sharedGuest
@@ -1316,8 +1321,12 @@ export class ProcessImages {
     if (image.phase !== ImagePhase.CURRENT || image.generation !== child.generation) return
     const { signals, imageAdmission } = workerProcessState(child.transport)
     if (!epochAdmits(signals.arbiter, imageAdmission, child.generation)) return
-    if (readOutcome(signals.outcome) || !mayHoldPendingSignal(signals.signalState)) return
-    shared.wakeSignalWait?.()
+    if (readOutcome(signals.outcome)) return
+    if (mayHoldPendingSignal(signals.signalState)) shared.wakeSignalWait?.()
+    for (const thread of shared.threads.values()) {
+      const hint = parkLaneThreadSignal(thread.threadPark.sab)
+      if (Atomics.load(hint, 0) !== NO_THREAD_SIGNAL) thread.wakeSignalWait?.()
+    }
   }
   private currentChild(child: RuntimeChild): boolean {
     const image = this.options.table.get(child.context.pid)?.image

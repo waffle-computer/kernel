@@ -6,8 +6,12 @@ import { controlStore } from "../proc/control.ts"
 import { directoryState } from "../proc/directory.ts"
 import { allocateOwnerRequestArea, OwnerRequestLane } from "../proc/owner/lane.ts"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.ts"
-import { encodeOwnerSetpgid } from "../proc/owner/request-codec.ts"
-import { encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.ts"
+import {
+  encodeOwnerKillPid,
+  encodeOwnerSetpgid,
+  encodeOwnerSignalDisposition,
+} from "../proc/owner/request-codec.ts"
+import { encodeOwnerThreadKill, encodeOwnerThreadSpawn } from "../proc/owner/thread-codec.ts"
 import type { OwnerRoot } from "../proc/owner/spawn.ts"
 import { SignalDisposition, takeSignal } from "../proc/signals.ts"
 import {
@@ -28,7 +32,9 @@ import {
   TtyOpenFlag,
 } from "../proc/tty/table.ts"
 import { Signal } from "../proc/types.ts"
+import { RuntimeSignalMode } from "../core/control/signal-restart.ts"
 import { reserveOwnerChild } from "./owner-harness.ts"
+import { ownerWithThreads } from "./fixtures/owner-thread.ts"
 import { mountOwnerRoot } from "./fixtures/owner-root.ts"
 
 // A session leader whose terminal is its controlling terminal, with its own group in the
@@ -178,4 +184,52 @@ test("a background thread's terminal write goes through under TOSTOP while its p
 
   expect((await send(owner.main, write)).res).toBe(-EINTR)
   expect(takeSignal(signals.signalState, signals.interrupt)).toBe(Signal.SIGTTOU)
+})
+
+test("SIGCONT interrupts the terminal read only of the thread whose handler takes it", async () => {
+  const f = await ownerWithThreads(cleanup, 3)
+  const root = (f.service as unknown as { roots: Map<number, OwnerRoot> }).roots.get(ROOT_KEY)!
+  // The child shares the leader's foreground group, so its reads wait for input.
+  const master = decodeTtyEndpointReply((await send(f.leaderLane, encodeOwnerTtyOpenpt(0))).payload)
+  const unlock = encodeOwnerTtyIoctl(master.endpointId, TtyIoctl.TIOCSPTLCK, 0, EMPTY)
+  expect((await send(f.leaderLane, unlock)).res).toBe(0)
+  expect((await send(f.leaderLane, encodeOwnerTtyOpenPeer(master.endpointId, 0))).res).toBe(0)
+  const childPid = directoryState(f.child).processIdentity.pid
+  root.ttys.onSpawnProcess(directoryState(f.leader).processIdentity.pid, childPid, false)
+  const ctty = await send(f.main, encodeOwnerTtyOpenCtty(TtyOpenFlag.NOCTTY))
+  expect(ctty.res).toBe(0)
+  const tty = decodeTtyEndpointReply(ctty.payload).endpointId
+  const handle = encodeOwnerSignalDisposition(Signal.SIGCONT, RuntimeSignalMode.HANDLE)
+  expect((await send(f.main, handle)).res).toBe(0)
+
+  const read = encodeOwnerTtyRead(tty, READ_BYTES, false)
+  // The third thread sends; the main image and the first two threads read.
+  const [a, b, sender] = f.secondaries.map((thread) => thread.lane)
+  const main = { lane: f.main, id: f.main.publish(read) }
+  const first = { lane: a!, id: a!.publish(read) }
+  const second = { lane: b!, id: b!.publish(read) }
+  await waitUntil(() => root.ttys.parkedImageKeysForLogical(childPid).length === 3)
+  const waiting = (wait: typeof main) => wait.lane.result(wait.id) === undefined
+
+  // pthread_kill(SIGCONT) wakes only its target: its handler makes the read fail with EINTR.
+  expect((await send(sender!, encodeOwnerThreadKill(2, Signal.SIGCONT))).res).toBe(0)
+  await waitUntil(() => !waiting(first))
+  expect(first.lane.result(first.id)).toBe(-EINTR)
+  expect((await send(sender!, encodeOwnerThreadKill(3, 0))).res).toBe(0)
+  expect([waiting(main), waiting(second)]).toEqual([true, true])
+
+  // kill(SIGCONT) goes to the process: the main image's handler takes it, and no thread's.
+  expect((await send(f.leaderLane, encodeOwnerKillPid(childPid, Signal.SIGCONT))).res).toBe(0)
+  await waitUntil(() => !waiting(main))
+  expect(main.lane.result(main.id)).toBe(-EINTR)
+  expect((await send(sender!, encodeOwnerThreadKill(3, 0))).res).toBe(0)
+  expect(waiting(second)).toBe(true)
+
+  // The other thread's read still waits for input, and takes it.
+  const line = new TextEncoder().encode("x\n")
+  expect((await send(f.leaderLane, encodeOwnerTtyWrite(master.endpointId, line, false))).res).toBe(
+    2,
+  )
+  await waitUntil(() => !waiting(second))
+  expect(second.lane.result(second.id)).toBe(2)
 })

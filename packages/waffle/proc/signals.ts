@@ -28,6 +28,7 @@ import {
   controlExchange,
   controlNotify,
 } from "./control.ts"
+import { NO_THREAD_SIGNAL } from "../core/control/park-lane.ts"
 import { SIGNAL_STATE_WORDS } from "./directory/admission.ts"
 import { type OutcomeWord, claimOutcome, readOutcome } from "./outcome.ts"
 
@@ -127,7 +128,8 @@ export function pruneSupervisorFatalSignals(supervisor: object): void {
 function signalCell(signal: number): boolean {
   return signal !== 32 && signal !== 33
 }
-function signalBit(signal: number): bigint {
+/** The bit `signal` takes in a 64-bit signal set (bit `signal - 1`). */
+export function signalBit(signal: number): bigint {
   return 1n << BigIntConstructor(signal - 1)
 }
 export const SignalMaskHow = objectFreeze({ BLOCK: 0, UNBLOCK: 1, SETMASK: 2 })
@@ -366,6 +368,15 @@ export function blockedPendingSignals(state: ControlCells): bigint {
     if ((cell & SIGNAL_BLOCKED) !== 0 && (cell & SIGNAL_ANY_PENDING) !== 0) {
       pending |= signalBit(signal)
     }
+  }
+  return pending
+}
+/** Catchable signals pending on the process, standard or timer, whether its mask blocks them or not. */
+export function pendingSignalBits(state: ControlCells): bigint {
+  let pending = 0n
+  for (let signal = 1; signal <= 64; signal++) {
+    if (!signalCell(signal) || !isCatchableSignal(signal)) continue
+    if ((controlLoad(state, signal) & SIGNAL_ANY_PENDING) !== 0) pending |= signalBit(signal)
   }
   return pending
 }
@@ -1024,6 +1035,12 @@ export interface SignalTransport {
   readonly sigchldInfo?: BigInt64Array
   /** The row's process arbiter (`proc/arbiter.ts`); directory-backed processes only. */
   readonly arbiter?: ControlCells
+  /**
+   * A shared secondary thread's signal hint (`ParkLaneWord.THREAD_SIGNAL`): nonzero while the
+   * process owner holds a caught signal for this thread that its mask does not block. Only that
+   * thread's own transport carries it.
+   */
+  readonly threadSignal?: ControlCells
 }
 
 /** Advance and wake a per-lane Int32 park word (no-op if undefined). */
@@ -1174,16 +1191,36 @@ export function signalPending(transport: SignalTransport): boolean {
 }
 
 /**
+ * The lowest caught, unblocked signal the process owner holds for this secondary thread, or
+ * `NO_THREAD_SIGNAL`. The owner alone writes the hint; the thread only reads it.
+ */
+export function threadSignalHint(transport: SignalTransport): number {
+  return transport.threadSignal ? controlLoad(transport.threadSignal, 0) : NO_THREAD_SIGNAL
+}
+
+/** Whether the process owner holds a caught, unblocked signal for this secondary thread. */
+export function threadSignalPending(transport: SignalTransport): boolean {
+  return threadSignalHint(transport) !== NO_THREAD_SIGNAL
+}
+
+/** The secondary's hinted signal as a one-signal set, or the empty set. */
+export function threadSignalSet(transport: SignalTransport): bigint {
+  const hint = threadSignalHint(transport)
+  return hint === NO_THREAD_SIGNAL ? 0n : signalBit(hint)
+}
+
+/**
  * Which pending signals an image observes, fixed when its front-end and transports are built.
- * Only a process's main image claims catchable signals.
+ * Only a process's main image claims process-directed catchable signals.
  */
 export const SignalClaim = objectFreeze({
   /** The process's main image: a pending catchable signal interrupts its waits with `EINTR`. */
   MAIN: "main",
   /**
-   * Another image of the process, which takes no catchable signal: only process-wide work (a
-   * kill, a stop and its continue, an exec's quiesce) ends or parks its waits, and a pending
-   * catchable signal stays for the main image.
+   * A shared secondary thread, which takes no process-directed catchable signal: process-wide
+   * work (a kill, a stop and its continue, an exec's quiesce) and the signals directed at this
+   * thread (`threadSignalPending`) end or park its waits, and a process-directed catchable
+   * signal stays for the main image.
    */
   PROCESS_WIDE: "process-wide",
   /** A separate-memory member cannot publish handlers in the leader's libc table either. */
@@ -1194,5 +1231,5 @@ export type SignalClaim = (typeof SignalClaim)[keyof typeof SignalClaim]
 /** Whether `claim`'s image has pending work that interrupts a wait: `signalPending` for the main image. */
 export function claimedSignalPending(claim: SignalClaim, transport: SignalTransport): boolean {
   if (claim === SignalClaim.MAIN) return signalPending(transport)
-  return processKillPending(transport)
+  return processKillPending(transport) || threadSignalPending(transport)
 }

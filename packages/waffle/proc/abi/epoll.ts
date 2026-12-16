@@ -31,7 +31,12 @@ import {
   runUnifiedWaitLoop,
   type WaitLoopOutcome,
 } from "../../core/wasi/wait-loop.js"
-import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
+import {
+  RestartClass,
+  RestartError,
+  runInterruptibleImport,
+  SIGSET_BYTES,
+} from "../../core/control/signal-restart.js"
 import {
   dataViewGetBigUint64,
   dataViewGetUint32,
@@ -305,14 +310,29 @@ export function runEpollPwait(
   }
 
   const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
-  const outcome = waitEpollBlocking(host, events, ep, maxevents, deadlineNs, callerFlags, readNow)
+  // Handlers run WHILE tempMask is still active, on any image that takes signals. A handler that
+  // performs `siglongjmp` unwinds via Wasm exception and skips normal-return restore. `NOHAND`:
+  // the wait resumes only when no handler ran.
+  const outcome = runInterruptibleImport(
+    host.signalBackend.dispatcher,
+    () => {
+      const waited = waitEpollBlocking(
+        host,
+        events,
+        ep,
+        maxevents,
+        deadlineNs,
+        callerFlags,
+        readNow,
+      )
+      if (waited.status === WaitLoopStatus.INTERRUPTED) throw new RestartError(RestartClass.NOHAND)
+      return waited
+    },
+    () => undefined,
+    { postEffect: false },
+  )
 
-  if (outcome.status === WaitLoopStatus.INTERRUPTED) {
-    // Dispatch handled signals on the main image WHILE tempMask is still active.
-    // A handler that performs `siglongjmp` unwinds via Wasm exception and skips normal-return restore.
-    if (host.signalClaim === SignalClaim.MAIN) {
-      host.signalBackend.dispatchIfDeliverable?.()
-    }
+  if (outcome === undefined) {
     if (host.hasPendingLanding()) return 1
     return finishEpollNormalReturn(host, oldMask, -EINTR)
   }
