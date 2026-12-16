@@ -10,7 +10,7 @@ import { KickFlag } from "../../proc/intrinsics/host.js"
 import type { VfsGuestClient } from "./guest-client.js"
 import type { TerminalReply } from "./guest-client-encoding.js"
 import {
-  EVENT_NOTIFY_SLOTS,
+  MAX_ADMITTED_LANES,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
   VfsOpcode,
   WORD_WATCH_KICK_ARMED,
@@ -37,9 +37,9 @@ export class GuestEventNotify {
     if (!this.sab) return undefined
     if (this.slot === EVENT_NOTIFY_SLOT_UNASSIGNED) {
       const assigned = querySlot()
-      if (assigned >= 0 && assigned < EVENT_NOTIFY_SLOTS) this.slot = assigned
+      if (assigned >= 0 && assigned < MAX_ADMITTED_LANES) this.slot = assigned
     }
-    if (this.slot < 0 || this.slot >= EVENT_NOTIFY_SLOTS) return undefined
+    if (this.slot < 0 || this.slot >= MAX_ADMITTED_LANES) return undefined
     this.cachedWord = new Int32ArrayConstructor(
       this.sab,
       this.slot * Int32Array.BYTES_PER_ELEMENT,

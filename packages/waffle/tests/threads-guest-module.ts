@@ -39,13 +39,13 @@ export const wait64 = (address: number) => wait64Result(address, -1n).concat([0x
 export const DROP = [0x1a]
 export const UNREACHABLE = 0x00
 export const I32_EQ = 0x46
-export const I32_NE = 0x47
-export const RETURN = 0x0f
+const I32_NE = 0x47
+const RETURN = 0x0f
 export const END = 0x0b
 const IF_EMPTY = [0x04, 0x40]
 const LOOP_EMPTY = [0x03, 0x40]
 /** A branch from inside an `if` back to the loop around it. */
-export const BR_LOOP_FROM_IF = [0x0c, 1]
+const BR_LOOP_FROM_IF = [0x0c, 1]
 const LOCAL_GET = 0x20
 const I32_ATOMIC_LOAD = [0xfe, 0x10, 2, 0]
 const I32_ATOMIC_STORE = [0xfe, 0x17, 2, 0]

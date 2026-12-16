@@ -120,7 +120,10 @@ class LimitsPage {
       .sharedGuests.filter(({ id }) => !this.#earlier.has(id))
   }
 
-  /** Every process exits 0, every image Worker stops and every backing passes its fence. */
+  /**
+   * Every process exits 0, every image Worker stops, every backing passes its fence and the ledger
+   * keeps no debt.
+   */
   async finish(): Promise<void> {
     const results = await deadline(
       Promise.all(this.commands.map((command) => command.result)),
@@ -145,6 +148,8 @@ class LimitsPage {
           backing.aliases.retained === 0,
         `backing did not retire: ${JSON.stringify(backing)}`,
       )
+    const { debtBytes } = this.runtime.sharedMemory.snapshot()
+    check(debtBytes === 0, `the ledger kept ${debtBytes} bytes of debt`)
     check(
       Array.from(this.images.tids.keys()).every((worker) => this.images.stopped.has(worker)),
       "a thread image Worker was not stopped",

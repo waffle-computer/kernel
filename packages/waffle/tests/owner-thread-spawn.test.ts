@@ -337,7 +337,7 @@ describe("owner thread-spawn", () => {
 
   test("a process runs exactly the thread cap, and the next spawn answers EAGAIN", async () => {
     const owner = mountOwner()
-    const tids: number[] = []
+    const tids: (number | undefined)[] = []
     for (let index = 0; index < MAX_PROCESS_THREADS; index++) {
       const { id, payload } = await owner.spawn(owner.main)
       owner.admit(payload!, THREAD_IMAGE + index)

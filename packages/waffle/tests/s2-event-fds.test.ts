@@ -94,7 +94,7 @@ import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import {
   CallHold,
   EVENT_NOTIFY_BYTES,
-  EVENT_NOTIFY_SLOTS,
+  MAX_ADMITTED_LANES,
   EVENT_NOTIFY_SLOT_UNASSIGNED,
   FcntlFdCmd,
   VfsOpcode,
@@ -276,11 +276,11 @@ describe("Slice S2: EventNotify bounded slots & forced lane detach", () => {
 
     // Attach and detach more sequential lanes than there are slots, verifying slot recycling.
     const seenSlots = new Set<number>()
-    for (let i = 0; i <= EVENT_NOTIFY_SLOTS; i++) {
+    for (let i = 0; i <= MAX_ADMITTED_LANES; i++) {
       const lane = rig.attachLane()
       expect(lane.identity.laneId).toBe(i + 1)
       expect(lane.eventNotifySlot).toBeGreaterThanOrEqual(0)
-      expect(lane.eventNotifySlot).toBeLessThan(EVENT_NOTIFY_SLOTS)
+      expect(lane.eventNotifySlot).toBeLessThan(MAX_ADMITTED_LANES)
       seenSlots.add(lane.eventNotifySlot)
       rig.dispatcher.detachLane(lane.identity.laneId)
       rig.supervisor.releaseLane(lane.identity.laneId)

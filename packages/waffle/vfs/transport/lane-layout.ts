@@ -39,8 +39,7 @@ const PROCESS_IMAGE_LANES = 30
  */
 export const MAX_ADMITTED_LANES = PROCESS_IMAGE_LANES + MAX_RUNTIME_THREADS
 /** Bounded per-filesystem event-notify slot table, one 4-byte slot per guest lane, recycled on detach. */
-export const EVENT_NOTIFY_SLOTS = MAX_ADMITTED_LANES
-export const EVENT_NOTIFY_BYTES = EVENT_NOTIFY_SLOTS * Int32Array.BYTES_PER_ELEMENT
+export const EVENT_NOTIFY_BYTES = MAX_ADMITTED_LANES * Int32Array.BYTES_PER_ELEMENT
 export const EVENT_NOTIFY_SLOT_UNASSIGNED = -1
 /** Default transport admission ceiling for single-syscall fused readFile & staged framed writes. */
 export const MAX_FUSED_READ_BYTES = 4 * 1024 * 1024 // 4 MiB
