@@ -117,7 +117,7 @@ test(
 )
 
 test(
-  "a refused sibling control word returns its grant and aborts the alias",
+  "a refused sibling control word aborts the alias and leaves its process running",
   async () => {
     const images = new ThreadImageWorkers()
     images.install()
@@ -132,14 +132,16 @@ test(
     )
     const command = runtime.spawn("/bin/threaded", [])
     await eventually(() => images.memories.size === 1 && images.word(READY) === 1, true)
-    // The ticket fits exactly. Its first image word does not.
-    const pad = await leaveAvailable(GRANT)
+    // The ticket joins its process's control quota and charges nothing. Its first 8-byte image
+    // word does not fit.
+    const headroom = 4
+    const pad = await leaveAvailable(headroom)
     images.signal(GO)
     await eventually(() => images.word(MAIN_READY), 1)
     const remaining = runtime.sharedMemory.snapshot().availableBytes
     images.signal(DONE)
     expect(images.word(answer(0))).toBe(-EAGAIN)
-    expect(remaining).toBeGreaterThanOrEqual(GRANT)
+    expect(remaining).toBeGreaterThanOrEqual(headroom)
     expect((await program.settled(command)).exit).toMatchObject({ kind: "exited", code: 0 })
     expect(pad.byteLength).toBeGreaterThan(0)
   },

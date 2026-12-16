@@ -153,6 +153,18 @@ export interface Ticket {
   abort(): void
   launched(): LaunchedTicket
 }
+/** One image's view of its control accounting. */
+interface ImageControl {
+  retain(): GraphicsControlRetention
+  readonly grant: SharedControlGrant
+  receipt(buffer: SharedArrayBuffer): void
+  stopped(unmapped: boolean): void
+  failed(): void
+}
+/** A bounded control quota and the images that draw on it. */
+interface ProcessQuota {
+  member(): ImageControl
+}
 export interface LaunchedTicket {
   controlAllocated(buffer: SharedArrayBuffer): void
   stopped(unmapped?: boolean): void
@@ -306,6 +318,8 @@ export class SharedMemoryLedger {
   private readonly uncollected = new Set<Holder>()
   /** Group memory wrappers already handed out, each with its own receipt. */
   private readonly exposedWrappers = new WeakSet<SharedArrayBuffer>()
+  /** The bounded control quota of each shared backing's process generation. */
+  private readonly processQuotas = new WeakMap<SharedGuestAliasRecord["backing"], ProcessQuota>()
   private readonly finalizer: { register(target: object, id: number): void }
   private ceiling: number | null = null
   private readonly contradictions: SharedMemoryContradiction[] = []
@@ -400,8 +414,7 @@ export class SharedMemoryLedger {
       snapshot: () => this.snapshot(),
       check: (plan) => {
         try {
-          this.validateSharedAlias(runtime, plan)
-          this.validatePlan(plan)
+          this.validatePlan(plan, this.validateSharedAlias(runtime, plan))
           return { kind: "admitted" }
         } catch (error) {
           if (!(error instanceof SharedMemoryAdmissionError)) throw error
@@ -652,7 +665,8 @@ export class SharedMemoryLedger {
     const holder = this.values.get(value)
     if (holder) holder.state = ChargeState.Debt
   }
-  private validatePlan(plan: ProcessPlan): void {
+  /** An image joining its process's bounded quota adds no control headroom of its own. */
+  private validatePlan(plan: ProcessPlan, alias?: SharedGuestAliasRecord): void {
     if (plan.guest.kind === "undeclared" && this.effectiveBudget() !== null)
       throw new SharedMemoryAdmissionError({
         kind: SharedMemoryRefusalKind.CONFIGURATION,
@@ -662,12 +676,14 @@ export class SharedMemoryLedger {
     this.capacity(
       guestBytes(this.platform, plan.guest) +
         group +
-        (plan.controls ? this.controlCharge(CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES) : 0),
+        (plan.controls && !(alias && this.processQuotas.has(alias.backing))
+          ? this.controlCharge(CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES)
+          : 0),
     )
   }
   private admit(runtime: symbol, plan: ProcessPlan): Ticket {
     const alias = this.validateSharedAlias(runtime, plan)
-    this.validatePlan(plan)
+    this.validatePlan(plan, alias)
     const amount = guestBytes(this.platform, plan.guest)
     const guest =
       plan.guest.kind === "declared"
@@ -682,9 +698,9 @@ export class SharedMemoryLedger {
         : undefined
     const group = typeof plan.group === "object" ? this.headroom(runtime, plan.group.create) : null
     const stopUnmaps = plan.group === GroupPlan.NONE
-    let control: ReturnType<SharedMemoryLedger["controlGrant"]>
+    let control: ImageControl
     try {
-      control = this.controlGrant(runtime, plan.controls, stopUnmaps)
+      control = this.controlGrant(runtime, plan.controls, stopUnmaps, alias)
     } catch (error) {
       this.release(group)
       if (guest) this.holders.delete(guest)
@@ -760,7 +776,18 @@ export class SharedMemoryLedger {
       ? 0
       : length
   }
-  private controlGrant(runtime: symbol, enabled: boolean, stopUnmaps: boolean) {
+  /**
+   * An image's controls. Under a bounded policy the first image of a shared backing opens its
+   * process generation's quota, and every later image of that backing joins it.
+   */
+  private controlGrant(
+    runtime: symbol,
+    enabled: boolean,
+    stopUnmaps: boolean,
+    alias?: SharedGuestAliasRecord,
+  ): ImageControl {
+    const joined = alias && this.processQuotas.get(alias.backing)
+    if (joined) return joined.member()
     const counted = this.controlCharge(1) !== 0
     const charge = (length: number) => (counted ? length : 0)
     let retention: GraphicsControlRetention | undefined
@@ -798,6 +825,22 @@ export class SharedMemoryLedger {
           this.bindBacking(holder, buffer)
         },
       }
+    const quota = this.processQuota(runtime, stopUnmaps, retain, () => {
+      receiptsStarted = true
+    })
+    if (alias) this.processQuotas.set(alias.backing, quota)
+    return quota.member()
+  }
+  /**
+   * One bounded control quota. Its state word goes to every member image's Worker, so it settles
+   * only once every member settled: the stop quorum of its images.
+   */
+  private processQuota(
+    runtime: symbol,
+    stopUnmaps: boolean,
+    retain: () => GraphicsControlRetention,
+    receiptStarted: () => void,
+  ): ProcessQuota {
     const shape: BufferShape = { kind: "fixed-buffer", length: bytes(CONTROL_GRANT_BYTES) }
     const stateShape: BufferShape = {
       kind: "fixed-buffer",
@@ -808,7 +851,7 @@ export class SharedMemoryLedger {
       "guest-control",
       shape,
       CONTROL_GRANT_BYTES,
-      charge(CONTROL_GRANT_BYTES),
+      this.controlCharge(CONTROL_GRANT_BYTES),
       "worker",
     )
     let state: SharedArrayBuffer
@@ -822,53 +865,63 @@ export class SharedMemoryLedger {
     }
     const grant: SharedControlGrant = { kind: "bounded", state, limit: CONTROL_GRANT_BYTES }
     const seen = new WeakSet<SharedArrayBuffer>()
-    let settled = false
+    let members = 0
+    let closed = false
     let received = 0
     const settle = () => {
       this.holders.delete(holder)
-      // The grant's state word went only to the stopped Worker. Without exit proof (a memory
-      // group member), its Worker may still map the word.
+      // The grant's state word went only to the member Workers, all stopped. Without exit proof
+      // (a memory group member), a Worker may still map the word.
       if (stopUnmaps) this.releaseProven(state, runtime, "control")
       const consumed = consumedControlBytes(grant)
       if (!consumed) return
-      const debt = this.record(
+      const spent = this.record(
         runtime,
         "guest-control",
         { kind: "fixed-buffer", length: bytes(consumed) },
         consumed,
-        charge(consumed),
+        this.controlCharge(consumed),
         "worker",
       )
-      debt.state = ChargeState.Debt
+      spent.state = ChargeState.Debt
     }
-    return {
-      retain,
-      grant,
-      receipt: (buffer: SharedArrayBuffer) => {
-        receiptsStarted = true
-        if (seen.has(buffer)) return
-        seen.add(buffer)
-        received += buffer.byteLength
-        if (received > consumedControlBytes(grant))
-          throw new TypeError("Control receipt exceeds charged allocations")
-      },
-      stopped: (unmapped: boolean) => {
-        if (settled) return
-        settled = true
-        if (stopUnmaps && !unmapped) {
+    const retainAsDebt = () => {
+      closed = true
+      holder.unproven = true
+      holder.state = ChargeState.Debt
+    }
+    const receipt = (buffer: SharedArrayBuffer) => {
+      receiptStarted()
+      if (seen.has(buffer)) return
+      seen.add(buffer)
+      received += buffer.byteLength
+      if (received > consumedControlBytes(grant))
+        throw new TypeError("Control receipt exceeds charged allocations")
+    }
+    const member = (): ImageControl => {
+      if (closed) throw new Error("Process control quota already settled")
+      members++
+      let done = false
+      return {
+        retain,
+        grant,
+        receipt,
+        stopped: (unmapped: boolean) => {
+          if (done || closed) return
+          done = true
           // An unproven non-group Worker may still draw from its control grant and map its state.
-          holder.unproven = true
-          holder.state = ChargeState.Debt
-          return
-        }
-        this.holders.transfer(settle)
-      },
-      failed: () => {
-        settled = true
-        holder.unproven = true
-        holder.state = ChargeState.Debt
-      },
+          if (stopUnmaps && !unmapped) return retainAsDebt()
+          if (--members) return
+          closed = true
+          this.holders.transfer(settle)
+        },
+        failed: () => {
+          done = true
+          retainAsDebt()
+        },
+      }
     }
+    return { member }
   }
   private registerReceipt(holder: Holder, target: object): void {
     if (!Number.isSafeInteger(this.next)) throw new RangeError("Reservation identity exhausted")

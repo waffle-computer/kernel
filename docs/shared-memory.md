@@ -37,11 +37,11 @@ The application asserts the capacity; Waffle does not measure it. The factory re
 
 `createRuntime` accepts only an object issued by that factory. A literal, a spread copy, `null`, or a default-provenance platform read back from an earlier snapshot is refused with `TypeError` before any backing or Worker exists. Only an omitted or `undefined` option selects the default.
 
-| Policy          | Default or explicit unbounded               | Explicit bounded                 |
-| --------------- | ------------------------------------------- | -------------------------------- |
-| Admission       | No limit, unless a native refusal set a cap | Declared budget                  |
-| Default group   | Growable, 65,536 pages                      | Fixed, 16,384 pages              |
-| Worker controls | Unbounded                                   | 64 MiB lifetime quota per Worker |
+| Policy          | Default or explicit unbounded               | Explicit bounded                                                     |
+| --------------- | ------------------------------------------- | -------------------------------------------------------------------- |
+| Admission       | No limit, unless a native refusal set a cap | Declared budget                                                      |
+| Default group   | Growable, 65,536 pages                      | Fixed, 16,384 pages                                                  |
+| Worker controls | Unbounded                                   | 64 MiB lifetime quota per process image, shared by its thread images |
 
 Snapshots report `source: "default"` for omission and `source: "application"` for a declaration. Neither is a measurement.
 
@@ -63,7 +63,7 @@ A ticket that creates a memory group reserves its construction headroom but neve
 
 Guest-memory charges return only after successful physical Worker termination and cleanup. Signals, logical exit and filesystem quiescence do not return them. Failed physical stops remain charged debt.
 
-Each bounded Worker claims bytes from its own control quota before constructing a control or pipe buffer. A successful physical stop returns unused quota only. Consumed bytes stay as page-lifetime debt, because transferred endpoints can outlive their creator.
+Each bounded Worker claims bytes from its control quota before constructing a control or pipe buffer. A process image's main and thread images share one quota, as Linux charges resource limits per thread group: the first image admitted for a shared guest backing opens it, and every later image of that backing draws on it without charging a quota of its own. Exec and fork give the new image generation its own quota. The quota settles once every image that received it has physically stopped, so a thread's exit returns nothing while another image of its process runs. That settlement returns unused quota only. Consumed bytes stay as page-lifetime debt, because transferred endpoints can outlive their creator. An image whose stop is unproven keeps the whole shared quota as debt.
 
 The filesystem kernel maps a pipe's existing buffers, and allocates none, only while it relays an end of the pipe to a lane in another Worker or releases a lane's reference to one. Those buffers include the pipe's root directory wake word and the root's growable pipe registry, so the kernel counts as one more mapper of that root's process directory: a command root's directory and registry are refunded only once the kernel also reports it unmapped the root's pipes, or its exit is proven. The kernel also maps every root's process directory read-only for `/proc` while the root is adopted, and counts as a mapper of it until it acknowledges dropping that mapping or its exit is proven. An unproven kernel exit keeps them charged.
 
