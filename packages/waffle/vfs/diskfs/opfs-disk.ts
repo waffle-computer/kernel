@@ -71,8 +71,10 @@ export class OpfsExtentDisk implements ExtentDisk {
 
   private readonly port: MessagePort
   private readonly volume: Pick<OpfsExtentDiskOptions, "dirName" | "maxHandles" | "handoffMs">
-  /** Stamped on each request as it leaves the gate; a reattach moves to the next one. */
+  /** Stamped on each request as it leaves the gate; a reattach that opens moves to the next one. */
   private incarnation: number
+  /** Settles once the last reattach's `OPEN` has, whatever it answered. */
+  private reopening: Promise<unknown> = Promise.resolve()
   /** Closed while the volume is parked: requests wait here, never at a detached I/O Worker. */
   private readonly gate = new StorageGate()
   /** The open-intent token `meta` held when the volume detached. */
@@ -406,9 +408,13 @@ export class OpfsExtentDisk implements ExtentDisk {
     this.gate.fail(new VfsErrnoError(Errno.EIO, "OPFS disk closed"))
     // CLOSE queues behind any request still waiting out another handle: end that wait first.
     this.abortHandoff()
-    this.closeId = this.nextId
     this.watchClose()
     try {
+      // A reattach's `OPEN` in flight decides which incarnation the I/O Worker holds.
+      await this.reopening
+      // The page may have retired the I/O Worker meanwhile.
+      if (this._handlesClosed) return
+      this.closeId = this.nextId
       await this.post({ kind: OpfsIoKind.CLOSE }, [])
       this._handlesClosed = true
     } finally {
@@ -482,10 +488,16 @@ export class OpfsExtentDisk implements ExtentDisk {
     this.assertOpen()
     const expected = this.detachedToken
     this.detachedToken = undefined
-    this.incarnation += 1
+    const incarnation = this.incarnation + 1
+    // The I/O Worker takes the new incarnation only when `OPEN` succeeds, and so does the disk.
+    const opening = this.post(this.openRequest(false), [], incarnation).then((res) => {
+      this.incarnation = incarnation
+      return res
+    })
+    this.reopening = opening.catch(() => {})
     let res: Extract<OpfsIoResponse, { ok: true }>
     try {
-      res = await this.post(this.openRequest(false), [])
+      res = await opening
     } catch (error) {
       if (isVfsErrnoError(error) && error.errno === Errno.ENOENT)
         return ReattachVerdict.STORAGE_LOST
@@ -518,10 +530,11 @@ export class OpfsExtentDisk implements ExtentDisk {
   private async post(
     body: OpfsIoBody,
     transfer: Transferable[],
+    incarnation = this.incarnation,
   ): Promise<Extract<OpfsIoResponse, { ok: true }>> {
     if (this.lost) throw this.lost
     const id = this.nextId++
-    const payload = { ...body, id, incarnation: this.incarnation } as OpfsIoRequest
+    const payload = { ...body, id, incarnation } as OpfsIoRequest
     const response = await new Promise<OpfsIoResponse>((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       this.port.postMessage(payload, transfer)

@@ -106,7 +106,8 @@ export class StoragePark {
    * Shutdown: cancel a park before `DETACH` and fail every request held at a gate, and every
    * later one, with `ECANCELED`. A parked volume keeps what its park committed: its driver drops
    * work since then, so disposal has nothing to flush. The kernel's shutdown signal stops a
-   * reattach waiting on a lock, and its handoff abort ends one waiting on a volume.
+   * reattach waiting on a lock, and its handoff abort ends one waiting on a volume. A reattach
+   * that answers later neither resumes nor reports a loss: its volumes stay parked.
    */
   endWaits(): void {
     if (this.ended) return
@@ -183,6 +184,8 @@ export class StoragePark {
     if (!volumes) return
     for (const volume of volumes) {
       const verdict = await this.reattachOne(volume)
+      // Shutdown that began meanwhile owns the outcome: the volumes stay parked for its close.
+      if (this.ended) throw this.ended
       if (verdict === ReattachVerdict.STORAGE_LOST) {
         await this.lose(
           OwnerLossReason.StorageLost,
@@ -213,6 +216,8 @@ export class StoragePark {
       return ReattachVerdict.SUPERSEDED
     }
     volume.lock.release = release
+    // Shutdown's close lets the lock go again.
+    if (this.ended) throw this.ended
     try {
       return await volume.disk.reattach()
     } catch (error) {

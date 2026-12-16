@@ -46,6 +46,8 @@ the files, all before the page hears, and
 token), `storage-lost` (the volume is gone) or `fault`. The page then boots a new runtime from
 storage. Disposing a parked runtime fails the waiting requests with `ECANCELED` and keeps what
 the park committed; work applied in memory since then is dropped, as a crash would drop it.
+Disposal that begins during a reattach owns the outcome: the volumes stay parked, and a late
+answer neither resumes them nor reports a loss.
 
 One page-wide controller is the only listener for `visibilitychange`, `pagehide` and `pageshow`.
 A filesystem that registers on a page already hidden counts as hidden at once. The controller

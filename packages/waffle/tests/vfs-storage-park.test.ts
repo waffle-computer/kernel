@@ -445,6 +445,106 @@ test("a filesystem opened on a hidden page abandons its start and leaves the lif
   expect(diskLocksHeld(storage)).toEqual([])
 })
 
+/**
+ * Leave a dirty write in memory on a parked page, hold the reattach's `OPEN` in flight and begin
+ * disposal; the `OPEN` answers only after shutdown has ended the parked waits. Answers how a
+ * diskfs mount waiting on the parked storage ended, which marks that moment.
+ */
+async function disposeDuringReattach({ fs, page, io }: ParkedPage, child: string) {
+  await fs.writeFile("/parked.txt", "in memory")
+  const waiting = rejection(fs.mounts.mount(diskMount(child)))
+  const opening = io[0]!.hold([OpfsIoKind.OPEN])
+  page.emit(PageSignal.Visible)
+  await opening.entered
+  const disposed = fs.dispose()
+  const ended = await waiting
+  opening.release()
+  await disposed
+  return ended
+}
+
+test("disposal during a reattach that would resume keeps the volume parked for its close", async () => {
+  const storage = withBrowserStorage()
+  const Kernel = uncataloguedKernel()
+  const parkedPage = open(storage, "park-dispose-resume", { Kernel })
+  await parkedPage.fs.ready()
+  await parkedPage.fs.writeFile("/a.txt", "a")
+  parkedPage.page.emit(PageSignal.Hidden)
+  await parked(parkedPage.fs)
+
+  const ended = await disposeDuringReattach(parkedPage, "park-dispose-resume-child")
+  expect(ended).toMatchObject({ errno: Errno.ECANCELED })
+  expect(parkedPage.losses).toEqual([])
+  expect(diskLocksHeld(storage)).toEqual([])
+  const again = open(storage, "park-dispose-resume", { policy: "never", Kernel })
+  await again.fs.ready()
+  expect(await text(again.fs, "/a.txt")).toBe("a")
+  expect(await again.fs.readFile("/parked.txt")).toBeUndefined()
+})
+
+test("disposal during a reattach that finds another owner reports no loss", async () => {
+  const storage = withBrowserStorage()
+  const Kernel = uncataloguedKernel()
+  const parkedPage = open(storage, "park-dispose-superseded", { Kernel })
+  await parkedPage.fs.ready()
+  parkedPage.page.emit(PageSignal.Hidden)
+  await parked(parkedPage.fs)
+  const second = open(storage, "park-dispose-superseded", { policy: "never", Kernel })
+  await second.fs.ready()
+  await second.fs.writeFile("/theirs.txt", "second")
+  await second.fs.sync()
+  await second.fs.dispose()
+
+  const ended = await disposeDuringReattach(parkedPage, "park-dispose-superseded-child")
+  expect(ended).toMatchObject({ errno: Errno.ECANCELED })
+  expect(parkedPage.losses).toEqual([])
+  expect(parkedPage.fs.ownershipLost).toBe(false)
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test("disposal during a reattach that finds storage gone reports no loss", async () => {
+  const storage = withBrowserStorage()
+  const Kernel = uncataloguedKernel()
+  const parkedPage = open(storage, "park-dispose-storage-lost", { Kernel })
+  await parkedPage.fs.ready()
+  parkedPage.page.emit(PageSignal.Hidden)
+  await parked(parkedPage.fs)
+  const [volume] = await volumeDirectories(storage)
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
+  await disks.removeEntry(volume!, { recursive: true })
+
+  const ended = await disposeDuringReattach(parkedPage, "park-dispose-storage-lost-child")
+  expect(ended).toMatchObject({ errno: Errno.ECANCELED })
+  expect(parkedPage.losses).toEqual([])
+  expect(parkedPage.fs.ownershipLost).toBe(false)
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test("disposal that aborts a contended reattach still closes the volume cleanly", async () => {
+  const storage = withBrowserStorage()
+  const { fs, page, losses } = open(storage, "park-dispose-contended")
+  await fs.ready()
+  await fs.writeFile("/a.txt", "a")
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  const [volume] = await volumeDirectories(storage)
+  const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT)
+  const meta = await (await disks.getDirectoryHandle(volume!)).getFileHandle(DISKFS_OPFS_META)
+  // Another handle still holds `meta`, so the reattach's `OPEN` waits for it.
+  const stray = await meta.createSyncAccessHandle()
+  cleanup.push(() => stray.close())
+  const contended = Promise.withResolvers<void>()
+  storage.hooks.onOpenSyncAccessHandle = (path) => {
+    if (path.endsWith(`/${DISKFS_OPFS_META}`)) contended.resolve()
+  }
+  page.emit(PageSignal.Visible)
+  await contended.promise
+
+  await fs.dispose()
+  expect(losses).toEqual([])
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
 test("every mounted volume parks, or none does", async () => {
   const storage = withBrowserStorage()
   const Kernel = uncataloguedKernel({ parkBudgetMs: SHORT_PARK_BUDGET_MS })
