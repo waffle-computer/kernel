@@ -69,6 +69,10 @@ The default filesystem is in memory. Set `filesystem: { storage: "opfs", name: "
 
 Another runtime, usually in another tab, owns the workspace. Close that runtime first, or set `filesystem.onBusy` to `"wait"` so startup waits for the lease. Tabs cannot share a live workspace. See [Storage ownership](storage.md).
 
+## `VfsError` with code `STORAGE_HANDOFF_TIMEOUT`
+
+The runtime holds the workspace lock, but an OPFS file stayed held by another handle for the whole handoff window. A closing tab or worker usually still holds it, for example after a reload or after clearing site data on a live page. `error.detail` names the file and carries the browser's error. Retry once the other page has closed. See [Workspace leases](vfs.md#workspace-leases).
+
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
 The workspace was written by a newer or unsupported diskfs format. Waffle does not read or migrate that format and leaves the data untouched. Delete the old OPFS directory or open a different `filesystem.name`. See [Filesystem storage](vfs.md#formats).

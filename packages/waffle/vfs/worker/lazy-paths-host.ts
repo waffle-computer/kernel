@@ -7,7 +7,7 @@ import {
   type LazyPathRegistration,
   type LazyPathSpec,
 } from "../transport/kernel-lazy-paths.js"
-import { VfsError } from "../runtime-error.js"
+import { VfsError, wireVfsError } from "../runtime-error.js"
 import { LazyPathEventType, type LazyPathEvent, type PageAnswer } from "./protocol.js"
 
 interface HostRegistration {
@@ -50,7 +50,7 @@ function normalizePrefixList(
 function formatMaterializeError(error: unknown): Extract<PageAnswer, { readonly ok: false }> {
   const message = error instanceof Error ? error.message : String(error)
   const errno = error instanceof VfsErrnoError ? error.errno : undefined
-  const vfsError = error instanceof VfsError ? { code: error.code, vfs: error.vfs } : undefined
+  const vfsError = error instanceof VfsError ? wireVfsError(error) : undefined
   return { ok: false, error: { message, errno, vfsError } }
 }
 
