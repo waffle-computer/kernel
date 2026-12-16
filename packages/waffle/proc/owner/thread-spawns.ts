@@ -55,16 +55,16 @@ export class OwnerThreadSpawns {
   readonly #byImage = new Map<number, PendingThreadSpawn>()
 
   /**
-   * Serve a spawn under `reservation`, the caller's reserved thread id: returns the page's launch
-   * payload and the caller's eventual result.
+   * Reserve a thread id in the caller's epoch. Throws `EAGAIN` as `reserveThread` does; otherwise
+   * returns the page's launch payload and the caller's eventual result.
    */
   begin(
     threads: OwnerThreads,
     caller: ThreadSpawnCaller,
-    reservation: ThreadReservation,
     startArg: number,
     rooted: boolean,
   ): { readonly payload: ThreadLaunchPayload; readonly result: Promise<number> } {
+    const reservation = threads.reserveThread(caller.handle, caller.generation)
     const signalMask = creatorSignalMask(caller)
     const ticket = this.#nextTicket++
     const { promise, resolve } = PromiseConstructor.withResolvers<number>()

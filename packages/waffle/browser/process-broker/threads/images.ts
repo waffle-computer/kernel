@@ -1,5 +1,13 @@
-import { MAX_RUNTIME_THREADS, THREAD_SLOT_WAIT_MS } from "../../../core/control/thread-limits.ts"
+import {
+  MAX_RUNTIME_THREADS,
+  THREAD_IMAGE_STOP_WAIT_MS,
+} from "../../../core/control/thread-limits.ts"
+import {
+  SharedMemoryAdmissionError,
+  SharedMemoryRefusalKind,
+} from "../../../memory/shared-memory-refusal.ts"
 import type { ThreadLaunchPayload } from "../../../proc/owner/thread-spawns.ts"
+import { ProcessErrno, ProcessError } from "../../../proc/types.ts"
 
 /** A thread image the page built but has not yet bound to its owner reservation. */
 export interface BuiltThreadImage {
@@ -40,58 +48,84 @@ export interface ThreadSpawnReplies {
   report(error: unknown): void
 }
 
-/** A launch that found the page at its cap, waiting for an image to stop. */
+/** A launch that found no room while an image was leaving, waiting for that image to stop. */
 interface QueuedLaunch {
   readonly payload: ThreadLaunchPayload
-  /** The slot wait passed: the launch fails once no image is stopping. */
-  expired: boolean
   readonly timer: ReturnType<typeof setTimeout>
+}
+
+/** The ledger or the platform had no room for the image's memory; a stop can make room. */
+function noRoom(error: unknown): boolean {
+  if (error instanceof RangeError) return true
+  if (!(error instanceof SharedMemoryAdmissionError)) return false
+  return error.refusal.kind !== SharedMemoryRefusalKind.CONFIGURATION
+}
+
+/** The spawn's process, epoch or reservation went away first: the owner already answered it. */
+function gone(error: unknown): boolean {
+  return error instanceof ProcessError && error.errno === ProcessErrno.AGAIN
 }
 
 /**
  * The page side of `thread-spawn`. Every reservation the owner hands over is either bound to an
- * image or reported failed, so the owner never holds a thread id nothing will run. The runtime
- * cap counts an image from its launch until its stop witness: a stopping image still holds its
- * Worker, filesystem lane and memory. A launch at the cap waits in order for a place. It keeps
- * waiting while any image is stopping, since each stop settles, and otherwise fails after the
- * slot wait, as the owner's process cap does.
+ * image or reported failed, so the owner never holds a thread id nothing will run.
+ *
+ * An image holds a Worker, a filesystem lane and charged memory from its launch until its stop
+ * witness, so the runtime cap and the memory ledger count it until then. An image is leaving once
+ * its thread announced its exit or its stop began. A launch with no room waits, in order, only
+ * while an image is leaving, and for at most `THREAD_IMAGE_STOP_WAIT_MS`, since a stop can hang;
+ * with nothing leaving it fails at once.
  */
 export class ProcessThreadImages {
   #running = 0
-  /** Counted images whose stop began. */
-  #stopping = 0
+  /** Admitted images without a stop witness. */
+  readonly #live = new Set<number>()
+  /** Live images whose thread announced its exit or whose stop began. */
+  readonly #leaving = new Set<number>()
   #queued: QueuedLaunch[] = []
+  #disposed = false
 
   constructor(
     private readonly steps: ThreadImageSteps,
     private readonly replies: ThreadSpawnReplies,
-    private readonly slotWaitMs = THREAD_SLOT_WAIT_MS,
+    private readonly stopWaitMs = THREAD_IMAGE_STOP_WAIT_MS,
   ) {}
 
-  /** Threads counted against the runtime cap. */
+  /** Thread images counted against the runtime cap. */
   get running(): number {
     return this.#running
   }
 
-  /** Launches waiting for a place under the runtime cap. */
+  /** Launches waiting for a leaving image to stop. */
   get queued(): number {
     return this.#queued.length
   }
 
   launch(payload: ThreadLaunchPayload): void {
-    if (this.#running < MAX_RUNTIME_THREADS && !this.#queued.length) {
-      this.#start(payload)
-      return
-    }
-    const entry: QueuedLaunch = {
-      payload,
-      expired: false,
-      timer: setTimeout(() => {
-        entry.expired = true
-        this.#serveQueue()
-      }, this.slotWaitMs),
-    }
-    this.#queued.push(entry)
+    if (this.#disposed) return
+    if (this.#queued.length) this.#enqueue(payload)
+    else if (this.#running < MAX_RUNTIME_THREADS) this.#start(payload)
+    else this.#refuse(payload)
+  }
+
+  /** Image `key`'s thread announced its exit: it runs no more guest code once its lock is free. */
+  exiting(key: number): void {
+    if (this.#live.has(key)) this.#leaving.add(key)
+  }
+
+  /** Main image `mainImage`'s process stopped or replaced its image: its queued launches fail. */
+  cancel(mainImage: number): void {
+    const cancelled = this.#queued.filter((entry) => entry.payload.mainImage === mainImage)
+    if (!cancelled.length) return
+    this.#queued = this.#queued.filter((entry) => entry.payload.mainImage !== mainImage)
+    for (const entry of cancelled) this.#fail(entry)
+  }
+
+  /** The runtime is going away: queued launches end with it and nothing more launches. */
+  dispose(): void {
+    this.#disposed = true
+    for (const entry of this.#queued) clearTimeout(entry.timer)
+    this.#queued = []
   }
 
   #start(payload: ThreadLaunchPayload): void {
@@ -99,45 +133,61 @@ export class ProcessThreadImages {
     void this.#launch(payload)
   }
 
-  /** Start queued launches while places are free, then fail expired ones if none can free. */
+  #refuse(payload: ThreadLaunchPayload): void {
+    if (this.#leaving.size) this.#enqueue(payload)
+    else this.replies.threadFailed(payload.ticket)
+  }
+
+  #enqueue(payload: ThreadLaunchPayload): void {
+    const entry: QueuedLaunch = {
+      payload,
+      timer: setTimeout(() => {
+        this.#queued = this.#queued.filter((queued) => queued !== entry)
+        this.replies.threadFailed(payload.ticket)
+      }, this.stopWaitMs),
+    }
+    this.#queued.push(entry)
+  }
+
+  #fail(entry: QueuedLaunch): void {
+    clearTimeout(entry.timer)
+    this.replies.threadFailed(entry.payload.ticket)
+  }
+
+  #stopped(key: number): void {
+    this.#running--
+    this.#live.delete(key)
+    this.#leaving.delete(key)
+    this.#serveQueue()
+  }
+
+  /** Room may have freed: start queued launches while there is room, or fail them if none can. */
   #serveQueue(): void {
     while (this.#queued.length && this.#running < MAX_RUNTIME_THREADS) {
       const entry = this.#queued.shift()!
       clearTimeout(entry.timer)
       this.#start(entry.payload)
     }
-    if (this.#stopping) return
-    const expired = this.#queued.filter((entry) => entry.expired)
-    if (!expired.length) return
-    this.#queued = this.#queued.filter((entry) => !entry.expired)
-    for (const entry of expired) this.replies.threadFailed(entry.payload.ticket)
-  }
-
-  #released(): void {
-    this.#running--
-    this.#serveQueue()
+    if (this.#leaving.size || !this.#queued.length) return
+    const failed = this.#queued
+    this.#queued = []
+    for (const entry of failed) this.#fail(entry)
   }
 
   async #launch(payload: ThreadLaunchPayload): Promise<void> {
     const image = await this.#admitted(payload)
-    if (!image) {
-      this.#released()
-      return
-    }
-    let stopping = false
+    if (!image) return
+    const key = image.key
+    this.#live.add(key)
     void image.stopping.then(() => {
-      stopping = true
-      this.#stopping++
+      if (this.#live.has(key)) this.#leaving.add(key)
     })
-    const release = () => {
-      if (stopping) this.#stopping--
-      this.#released()
-    }
-    void image.stopped.then(release, release)
-    if (await image.started.catch(() => false)) this.replies.threadReady(image.key)
+    const stopped = () => this.#stopped(key)
+    void image.stopped.then(stopped, stopped)
+    if (await image.started.catch(() => false)) this.replies.threadReady(key)
   }
 
-  /** The admitted image, or undefined once the spawn was reported failed. */
+  /** The admitted image, or undefined once the launch was refused, queued or reported failed. */
   async #admitted(payload: ThreadLaunchPayload): Promise<BuiltThreadImage | undefined> {
     let image: BuiltThreadImage | undefined
     try {
@@ -145,11 +195,22 @@ export class ProcessThreadImages {
       image.admit()
       return image
     } catch (error) {
-      this.replies.threadFailed(payload.ticket)
-      this.replies.report(error)
+      this.#running--
       if (image) this.#abort(image)
+      this.#buildFailed(payload, error)
       return undefined
     }
+  }
+
+  #buildFailed(payload: ThreadLaunchPayload, error: unknown): void {
+    if (this.#disposed) return
+    if (noRoom(error)) {
+      this.#refuse(payload)
+      return
+    }
+    this.replies.threadFailed(payload.ticket)
+    if (!gone(error)) this.replies.report(error)
+    this.#serveQueue()
   }
 
   #abort(image: BuiltThreadImage): void {

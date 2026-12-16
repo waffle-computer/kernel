@@ -83,6 +83,7 @@ import {
 } from "./owner/timer-codec.js"
 import {
   encodeOwnerThreadIdOf,
+  encodeOwnerThreadExit,
   encodeOwnerThreadKill,
   encodeOwnerThreadSignalPending,
   encodeOwnerThreadSpawn,
@@ -1081,47 +1082,46 @@ export class WorkerProcessClient {
     )
   }
   /**
+   * A thread request. Its wait acknowledges a job stop on this same ticket, even once the reply is
+   * ready, so the caller joins the stop quorum while it waits: a stopped sibling cannot finish its
+   * start section, and `SIGSTOP` to any thread stops the caller too.
+   */
+  private threadRequest(frame: Uint8Array): number {
+    return runOwnerFrameBlocking(
+      this.forkLaneContext(true),
+      frame,
+      undefined,
+      this.options.parkIfStopped,
+    )
+  }
+  /**
    * `wasi.thread-spawn`: the owner reserves a thread id and the page launches its image. Returns
    * the thread id once the image ran its start section, or a negated errno.
    */
   threadSpawn(startArg: number, rooted: boolean): number {
     if (!this.options.processOwner) return -ProcessErrno.NOTSUP
-    // A stopped sibling cannot finish its start section. Acknowledge the stop while
-    // waiting for that same spawn reply, so the caller joins the stop quorum too.
-    return runOwnerFrameBlocking(
-      this.forkLaneContext(true),
-      encodeOwnerThreadSpawn(startArg, rooted),
-      undefined,
-      this.options.parkIfStopped,
-    )
+    return this.threadRequest(encodeOwnerThreadSpawn(startArg, rooted))
   }
-  /**
-   * `thread_id_of`: the owner resolves a local thread of this image's set to its public task ID.
-   * Like `thread-spawn`, the wait acknowledges a job stop on this same ticket, even once the reply
-   * is ready.
-   */
+  /** `thread_id_of`: the owner resolves a local thread of this image's set to its public task ID. */
   threadIdOf(selector: number): number {
     if (!this.options.processOwner) return -ENOSYS
-    return runOwnerFrameBlocking(
-      this.forkLaneContext(true),
-      encodeOwnerThreadIdOf(selector),
-      undefined,
-      this.options.parkIfStopped,
-    )
+    return this.threadRequest(encodeOwnerThreadIdOf(selector))
   }
   /**
    * `thread_kill`: the owner sends `signal` to local thread `selector` of this image's set and
-   * returns 0 or a negated errno. Like `thread_id_of`, the wait acknowledges a job stop on this
-   * same ticket, since `SIGSTOP` to any thread stops the caller too.
+   * returns 0 or a negated errno.
    */
   threadKill(selector: number, signal: number): number {
     if (!this.options.processOwner) return -ENOSYS
-    return runOwnerFrameBlocking(
-      this.forkLaneContext(true),
-      encodeOwnerThreadKill(selector, signal),
-      undefined,
-      this.options.parkIfStopped,
-    )
+    return this.threadRequest(encodeOwnerThreadKill(selector, signal))
+  }
+  /**
+   * `thread_exit`: this secondary announces its exit, so the owner frees its place before libc
+   * wakes a joiner. Returns 0 or a negated errno.
+   */
+  threadExit(): number {
+    if (!this.options.processOwner) return -ENOSYS
+    return this.threadRequest(encodeOwnerThreadExit())
   }
   /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
   threadSignalPending(): bigint {

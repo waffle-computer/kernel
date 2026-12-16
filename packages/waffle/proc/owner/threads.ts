@@ -5,7 +5,7 @@ import {
   isCollectedProcess,
   type DirectoryHandle,
 } from "../directory.js"
-import { MAX_PROCESS_THREADS, THREAD_SLOT_WAIT_MS } from "../../core/control/thread-limits.js"
+import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
 import { NO_THREAD } from "../directory/admission.js"
 import {
   ArbiterState,
@@ -16,17 +16,7 @@ import {
   MAIN_THREAD_ID,
   THREAD_ID_LIMIT,
 } from "../directory/arbiter.js"
-import {
-  abortSignalAborted,
-  atomicsLoad,
-  atomicsStore,
-  cancelTimeout,
-  listenAbort,
-  objectFreeze,
-  PromiseConstructor,
-  scheduleTimeout,
-  unlistenAbort,
-} from "../intrinsics.ts"
+import { atomicsLoad, atomicsStore, objectFreeze } from "../intrinsics.ts"
 import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
 import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
@@ -55,6 +45,12 @@ export interface ThreadImage {
   phase: ThreadImagePhase
   /** The page retired the image: it reports no more readiness but stays in the stop quorum. */
   retired: boolean
+  /**
+   * The thread announced its exit (`thread_exit`): it no longer counts against the thread cap,
+   * publishes no task and takes no signal. Like a retired image it stays in the stop quorum, the
+   * copy fence and fork's sibling check until its stop witness.
+   */
+  exited: boolean
   /** Park-lane views, dropped on retirement: the owner stops mapping the lane before it acks. */
   copy?: Int32Array
   entryPending?: boolean
@@ -130,8 +126,6 @@ export interface ThreadGate {
   armCopyTimeout?(expire: () => void): () => void
   /** Hold the image's settlement even if its physical stop arrives before retirement. */
   holdForCopy?(key: number, released: Promise<void>): void
-  /** How long a spawn at the process's thread cap waits for a place; `THREAD_SLOT_WAIT_MS`. */
-  readonly slotWaitMs?: number
 }
 
 function laneWord(lane: SharedArrayBuffer | undefined, index: number): Int32Array | undefined {
@@ -171,8 +165,12 @@ function sameRow(a: DirectoryHandle, b: DirectoryHandle): boolean {
   return a.directory === b.directory && a.slot === b.slot && a.pid === b.pid
 }
 
+/** Neither retired nor announced its exit: the image can still run guest code. */
+function live(image: ThreadImage): boolean {
+  return !image.retired && !image.exited
+}
+
 const noBinding = () => new ProcessError(ProcessErrno.SRCH, "no live thread with that local ID")
-const limitReached = () => new ProcessError(ProcessErrno.AGAIN, "process thread limit reached")
 
 function writePermit(image: ThreadImage, state: number, phase: ThreadImagePhase): void {
   image.phase = phase
@@ -209,8 +207,6 @@ export class OwnerThreads {
   readonly #processes = new Map<number, ProcessThreadSet>()
   readonly #byKey = new Map<number, ProcessThreadSet>()
   readonly #copies = new Map<ProcessThreadSet, ThreadCopy>()
-  /** Spawns waiting at a thread cap; each re-checks its process when a place may have freed. */
-  readonly #slotWaiters = new Set<() => void>()
 
   constructor(private readonly gate: ThreadGate) {}
 
@@ -315,7 +311,6 @@ export class OwnerThreads {
     if (row && controlLoad(row.imageAdmission) === -(registration.generation - 1))
       installExecGeneration(row, registration.generation)
     this.settlePermits(registration.handle.pid, row)
-    this.#slotsChanged()
     return image
   }
 
@@ -333,7 +328,7 @@ export class OwnerThreads {
       set.epoch !== epoch ||
       !caller ||
       caller.epoch !== epoch ||
-      caller.retired ||
+      !live(caller) ||
       caller.phase !== ThreadImagePhase.GRANTED ||
       !row ||
       row.processKind !== "process" ||
@@ -353,7 +348,6 @@ export class OwnerThreads {
     fenceSignalClaims(row.signals.signalState)
     set.reserved.clear()
     this.settlePermits(handle.pid, row)
-    this.#slotsChanged()
   }
 
   /**
@@ -375,44 +369,6 @@ export class OwnerThreads {
     const reservation = { pid: handle.pid, tid: set.nextTid++, epoch }
     set.reserved.add(reservation)
     return reservation
-  }
-
-  /**
-   * Reserve as `reserveThread` does, but a process at its thread cap first waits for a place.
-   * libc wakes `pthread_join` from the exiting thread before `wasi_thread_start` returns, so a
-   * joiner's next spawn can arrive before the exit's retirement does. The wait re-checks after
-   * every retirement, stop, dropped reservation, seal and new epoch, and refuses with `EAGAIN`
-   * once the epoch closes or the slot wait passes, or with `ESRCH` once `cancel` aborts.
-   */
-  async reserveThreadWhenFree(
-    handle: DirectoryHandle,
-    epoch: number,
-    cancel: AbortSignal,
-  ): Promise<ThreadReservation> {
-    let expired = false
-    let wake = () => {}
-    const expire = () => {
-      expired = true
-      wake()
-    }
-    const timer = scheduleTimeout(expire, this.gate.slotWaitMs ?? THREAD_SLOT_WAIT_MS)
-    listenAbort(cancel, expire)
-    try {
-      for (;;) {
-        if (abortSignalAborted(cancel))
-          throw new ProcessError(ProcessErrno.SRCH, "the spawning thread retired")
-        const set = this.#openSet(handle, epoch)
-        if (expired || !this.#full(set)) return this.reserveThread(handle, epoch)
-        await new PromiseConstructor<void>((resolve) => {
-          wake = resolve
-          this.#slotWaiters.add(resolve)
-        })
-      }
-    } finally {
-      cancelTimeout(timer)
-      unlistenAbort(cancel, expire)
-      this.#slotWaiters.delete(wake)
-    }
   }
 
   /**
@@ -472,13 +428,13 @@ export class OwnerThreads {
     return this.#boundLocal(caller, selector).image
   }
 
-  /** Row `pid`'s current-epoch secondaries that have a signal record and have not retired. */
+  /** Row `pid`'s current-epoch secondaries that have a signal record and have not exited. */
   signalThreads(pid: number): SignalThread[] {
     const set = this.#processes.get(pid)
     if (!set) return []
     const threads: SignalThread[] = []
     for (const image of set.images.values()) {
-      if (isSignalThread(image) && !image.retired && image.epoch === set.epoch) threads.push(image)
+      if (isSignalThread(image) && live(image) && image.epoch === set.epoch) threads.push(image)
     }
     return threads
   }
@@ -501,7 +457,26 @@ export class OwnerThreads {
 
   /** Drop a reservation no image will bind; its thread id is not reused. */
   dropReservation(reservation: ThreadReservation): void {
-    if (this.#processes.get(reservation.pid)?.reserved.delete(reservation)) this.#slotsChanged()
+    this.#processes.get(reservation.pid)?.reserved.delete(reservation)
+  }
+
+  /**
+   * The caller's thread announced its exit (`thread_exit`). libc does so after it takes the thread
+   * list lock and before it wakes a joiner, so the joiner's next spawn finds the place free. Its
+   * retirement follows only after a hop through the page. Only a granted, live secondary can
+   * announce, once; returns whether it did. Its image keeps its Worker, stop-quorum entry and copy
+   * fence until it retires and stops.
+   */
+  threadExit(caller: ThreadCaller): boolean {
+    const set = this.#byKey.get(caller.key)
+    const image = set?.images.get(caller.key)
+    if (!set || !image || !sameRow(set.handle, caller.handle) || image.epoch !== caller.generation)
+      return false
+    if (image.tid === MAIN_THREAD_ID || !live(image) || image.phase !== ThreadImagePhase.GRANTED)
+      return false
+    this.#unpublish(caller.key)
+    image.exited = true
+    return true
   }
 
   /** Decide every `PENDING` permit of row `pid` with `grantPermit`. */
@@ -582,7 +557,6 @@ export class OwnerThreads {
     image.copy = undefined
     // The owner stops writing the lane; the service drops the pending set from its store.
     if (image.signals) image.signals.hint = undefined
-    this.#slotsChanged()
   }
 
   #writerFence(set: ProcessThreadSet, image: ThreadImage): ThreadCopy | undefined {
@@ -601,7 +575,6 @@ export class OwnerThreads {
     set.images.delete(key)
     if (set.mainImage === key) set.mainImage = undefined
     if (set.images.size === 0) this.#processes.delete(set.handle.pid)
-    this.#slotsChanged()
   }
 
   /**
@@ -682,13 +655,13 @@ export class OwnerThreads {
     return undefined
   }
 
-  /** The public task of a granted, unretired image of the set's current epoch, if it has one. */
+  /** The public task of a granted, live image of the set's current epoch, if it has one. */
   #boundTask(
     set: ProcessThreadSet,
     image: ThreadImage | undefined,
     row: DirectoryProcess,
   ): number | undefined {
-    if (!image || image.retired || image.epoch !== set.epoch) return undefined
+    if (!image || !live(image) || image.epoch !== set.epoch) return undefined
     if (image.phase !== ThreadImagePhase.GRANTED) return undefined
     if (image.tid === MAIN_THREAD_ID)
       return set.mainImage === image.key ? set.handle.pid : undefined
@@ -745,6 +718,7 @@ export class OwnerThreads {
           ? ThreadImagePhase.REVOKED
           : ThreadImagePhase.STARTING,
       retired: false,
+      exited: false,
       ...(source.copyControl?.byteLength === COPY_CONTROL_BYTES
         ? { copy: new Int32Array(source.copyControl) }
         : {}),
@@ -759,28 +733,12 @@ export class OwnerThreads {
   }
 
   #admissible(handle: DirectoryHandle, epoch: number): ProcessThreadSet {
-    const set = this.#openSet(handle, epoch)
-    if (this.#full(set) || set.nextTid >= THREAD_ID_LIMIT) throw limitReached()
-    return set
-  }
-
-  #openSet(handle: DirectoryHandle, epoch: number): ProcessThreadSet {
     const set = this.#processes.get(handle.pid)
     if (!set || set.epoch !== epoch || !epochOpen(liveRow(handle), epoch))
       throw new ProcessError(ProcessErrno.AGAIN, "process no longer admits threads")
+    if (this.#threadCount(set) >= MAX_PROCESS_THREADS || set.nextTid >= THREAD_ID_LIMIT)
+      throw new ProcessError(ProcessErrno.AGAIN, "process thread limit reached")
     return set
-  }
-
-  #full(set: ProcessThreadSet): boolean {
-    return this.#threadCount(set) >= MAX_PROCESS_THREADS
-  }
-
-  /** A place, a reservation or an epoch's admission may have changed: every waiter re-checks. */
-  #slotsChanged(): void {
-    if (!this.#slotWaiters.size) return
-    const waiters = Array.from(this.#slotWaiters)
-    this.#slotWaiters.clear()
-    for (const wake of waiters) wake()
   }
 
   #grantPermit(set: ProcessThreadSet, image: ThreadImage, row: DirectoryProcess | undefined): void {
@@ -793,14 +751,15 @@ export class OwnerThreads {
   }
 
   /**
-   * Secondary threads of the current epoch, reserved or bound and not yet retired. A retired image
-   * ran its last guest instruction or never will; until its stop witness it still holds a Worker,
-   * which the page's own cap counts, and stays in the stop quorum and fork's sibling check.
+   * Secondary threads of the current epoch, reserved or bound, that have neither announced their
+   * exit nor retired. Until its stop witness such an image still holds a Worker, which the page's
+   * own cap counts, and stays in the stop quorum and fork's sibling check.
    */
   #threadCount(set: ProcessThreadSet): number {
     let count = set.reserved.size
     for (const image of set.images.values()) {
-      if (image.epoch === set.epoch && image.tid !== MAIN_THREAD_ID && !image.retired) count++
+      if (image.epoch !== set.epoch || image.tid === MAIN_THREAD_ID) continue
+      if (!image.retired && !image.exited) count++
     }
     return count
   }

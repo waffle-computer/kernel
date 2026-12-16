@@ -14,6 +14,7 @@ import { ThreadImageWorkers } from "./threads-runtime-images.js"
 import {
   holdLayout,
   holdModule,
+  REFUSED_ATTEMPTS,
   RetryWord,
   stormLayout,
   stormModule,
@@ -100,9 +101,16 @@ class ProcessWords {
     Atomics.notify(words, address / Int32Array.BYTES_PER_ELEMENT)
   }
 
-  answers(count: number): number[] {
+  answers(count: number, base: number = holdLayout.results): number[] {
     return Array.from({ length: count }, (_, index) =>
-      this.word(holdLayout.results + index * Int32Array.BYTES_PER_ELEMENT),
+      this.word(base + index * Int32Array.BYTES_PER_ELEMENT),
+    )
+  }
+
+  /** Every answer to the spawns past a full cap. */
+  refusals(): number[] {
+    return [this.word(holdLayout.extra)].concat(
+      this.answers(REFUSED_ATTEMPTS - 1, holdLayout.extras),
     )
   }
 }
@@ -253,8 +261,11 @@ async function fillProcess(page: LimitsPage): Promise<ProcessWords> {
     tids.every((tid) => tid > 0) && new Set(tids).size === MAX_PROCESS_THREADS,
     `process thread ids ${JSON.stringify(tids)}`,
   )
-  const extra = words.word(holdLayout.extra)
-  check(extra === SPAWN_AGAIN, `spawn past the process cap answered ${extra}`)
+  const refusals = words.refusals()
+  check(
+    refusals.every((answer) => answer === SPAWN_AGAIN),
+    `spawns past the process cap answered ${JSON.stringify(refusals)}`,
+  )
   return words
 }
 
@@ -278,8 +289,11 @@ async function pageCap(page: LimitsPage) {
   }
   const third = await page.start(PROGRAMS.none)
   await until(() => third.word(holdLayout.filled) === 1, "third process spawned")
-  const refused = third.word(holdLayout.extra)
-  check(refused === SPAWN_AGAIN, `spawn past the page cap answered ${refused}`)
+  const refused = third.refusals()
+  check(
+    refused.every((answer) => answer === SPAWN_AGAIN),
+    `spawns past the page cap answered ${JSON.stringify(refused)}`,
+  )
   check(page.images.threadImages === MAX_RUNTIME_THREADS, "a refused spawn launched an image")
   first.signal(holdLayout.returnGate)
   third.signal(holdLayout.retry, RetryWord.RETRY)

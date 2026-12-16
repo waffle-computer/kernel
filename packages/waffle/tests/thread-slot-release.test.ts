@@ -3,141 +3,103 @@ import { controlLoad } from "../core/control/cells.ts"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.ts"
 import { MAX_PROCESS_THREADS } from "../core/control/thread-limits.ts"
 import { MAIN_THREAD_ID } from "../proc/directory/arbiter.ts"
-import { OwnerThreads, type ThreadReservation } from "../proc/owner/threads.ts"
+import { OwnerThreads } from "../proc/owner/threads.ts"
 import { ProcessErrno, ProcessError } from "../proc/types.ts"
 import { createWorkerProcessTransport, workerProcessState } from "../proc/worker-client.ts"
 
-/** Long enough that a test only passes when something other than the slot wait ends the wait. */
-const HANG_CAP_MS = 60_000
-/** Short enough to run the expiry in a unit test. */
-const SHORT_WAIT_MS = 20
 const MAIN_KEY = 1
 const FIRST_THREAD_KEY = 2
 const FIRST_SECONDARY_TID = MAIN_THREAD_ID + 1
+/** Spawns tried past a full cap: each must be refused, none may wait. */
+const REFUSED_ATTEMPTS = MAX_PROCESS_THREADS + 1
 
-/** One process row whose main image is registered, with every secondary slot bound. */
-function fullProcess(slotWaitMs: number) {
+/** One process row whose main image is registered, with every secondary slot bound and granted. */
+function fullProcess() {
   const transport = createWorkerProcessTransport({ capacity: 4 })
   const row = workerProcessState(transport)
   const handle = { directory: transport.directory, slot: transport.slot, pid: transport.pid }
-  const epoch = controlLoad(row.imageAdmission, 0)
+  const generation = controlLoad(row.imageAdmission, 0)
   let nextTask = 100
-  const threads = new OwnerThreads({
-    allocateTaskId: () => nextTask++,
-    jobStopped: () => false,
-    slotWaitMs,
-  })
+  const threads = new OwnerThreads({ allocateTaskId: () => nextTask++, jobStopped: () => false })
   const parkLane = () => new SharedArrayBuffer(PARK_LANE_BYTES)
-  threads.registerMain({ key: MAIN_KEY, handle, generation: epoch, parkLane: parkLane() })
+  threads.registerMain({ key: MAIN_KEY, handle, generation, parkLane: parkLane() })
   const keys = Array.from({ length: MAX_PROCESS_THREADS }, (_, index) => FIRST_THREAD_KEY + index)
-  for (const key of keys)
-    threads.bindThread(threads.reserveThread(handle, epoch), { key, parkLane: parkLane() })
-  const cancel = new AbortController()
-  const waitForSlot = () => threads.reserveThreadWhenFree(handle, epoch, cancel.signal)
-  return { threads, handle, epoch, keys, cancel, waitForSlot }
+  for (const key of keys) {
+    threads.bindThread(threads.reserveThread(handle, generation), { key, parkLane: parkLane() })
+    threads.grantPermit(key)
+  }
+  const caller = (key: number) => ({ key, handle, generation })
+  const reserve = () => threads.reserveThread(handle, generation)
+  return { threads, handle, generation, keys, caller, reserve }
 }
 
-/** A promise's outcome, readable without awaiting it. */
-function observe<T>(promise: Promise<T>) {
-  const seen: { value?: T; error?: unknown; settled: boolean } = { settled: false }
-  promise.then(
-    (value) => Object.assign(seen, { value, settled: true }),
-    (error: unknown) => Object.assign(seen, { error, settled: true }),
-  )
-  return seen
-}
-
-function errnoOf(error: unknown): number | undefined {
-  return error instanceof ProcessError ? error.errno : undefined
-}
-
-describe("thread slot release", () => {
-  test("a retired thread stops counting against the process cap before its stop witness", () => {
-    const p = fullProcess(HANG_CAP_MS)
-    expect(errnoOf(catchSync(() => p.threads.reserveThread(p.handle, p.epoch)))).toBe(
-      ProcessErrno.AGAIN,
-    )
-    p.threads.retire(p.keys[0]!)
-    const reservation = p.threads.reserveThread(p.handle, p.epoch)
-    expect(reservation.tid).toBe(FIRST_SECONDARY_TID + MAX_PROCESS_THREADS)
-    // The image still owes its stop witness: fork and the stop quorum still see it.
-    expect(p.threads.image(p.keys[0]!)?.retired).toBe(true)
-    expect(p.threads.hasSiblings(MAIN_KEY)).toBe(true)
-  })
-
-  test("a spawn at the cap waits for a thread to retire, then reserves its place", async () => {
-    const p = fullProcess(HANG_CAP_MS)
-    const waiting = observe(p.waitForSlot())
-    await Bun.sleep(0)
-    expect(waiting.settled).toBe(false)
-    p.threads.retire(p.keys[0]!)
-    await until(() => waiting.settled)
-    expect(waiting.error).toBeUndefined()
-    expect((waiting.value as ThreadReservation).tid).toBe(FIRST_SECONDARY_TID + MAX_PROCESS_THREADS)
-  })
-
-  test("one retirement admits one of several waiting spawns", async () => {
-    const p = fullProcess(HANG_CAP_MS)
-    const first = observe(p.waitForSlot())
-    const second = observe(p.waitForSlot())
-    p.threads.retire(p.keys[0]!)
-    await until(() => first.settled || second.settled)
-    await Bun.sleep(0)
-    expect([first.settled, second.settled].filter(Boolean)).toHaveLength(1)
-    p.threads.imageStopped(p.keys[1]!)
-    await until(() => first.settled && second.settled)
-    expect([first.error, second.error]).toEqual([undefined, undefined])
-  })
-
-  test("a dropped reservation wakes a waiting spawn", async () => {
-    const p = fullProcess(HANG_CAP_MS)
-    p.threads.retire(p.keys[0]!)
-    const held = p.threads.reserveThread(p.handle, p.epoch)
-    const waiting = observe(p.waitForSlot())
-    await Bun.sleep(0)
-    expect(waiting.settled).toBe(false)
-    p.threads.dropReservation(held)
-    await until(() => waiting.settled)
-    expect(waiting.error).toBeUndefined()
-  })
-
-  test("with no thread retiring, the spawn past the cap answers EAGAIN after the slot wait", async () => {
-    const p = fullProcess(SHORT_WAIT_MS)
-    const refused = await p.waitForSlot().catch((error: unknown) => error)
-    expect(errnoOf(refused)).toBe(ProcessErrno.AGAIN)
-  })
-
-  test("a caller that retires while waiting answers ESRCH", async () => {
-    const p = fullProcess(HANG_CAP_MS)
-    const waiting = observe(p.waitForSlot())
-    p.cancel.abort()
-    await until(() => waiting.settled)
-    expect(errnoOf(waiting.error)).toBe(ProcessErrno.SRCH)
-  })
-
-  test("an exec seal ends the wait with EAGAIN", async () => {
-    const p = fullProcess(HANG_CAP_MS)
-    const waiting = observe(p.waitForSlot())
-    await Bun.sleep(0)
-    p.threads.sealExec(p.handle, MAIN_KEY, p.epoch)
-    await until(() => waiting.settled)
-    expect(errnoOf(waiting.error)).toBe(ProcessErrno.AGAIN)
-  })
-})
-
-function catchSync(run: () => unknown): unknown {
+function errnoOf(run: () => unknown): number | undefined {
   try {
     run()
   } catch (error) {
-    return error
+    return error instanceof ProcessError ? error.errno : undefined
   }
   return undefined
 }
 
-async function until(ready: () => boolean): Promise<void> {
-  const deadline = performance.now() + HANG_CAP_MS
-  while (!ready()) {
-    if (performance.now() > deadline) throw new Error("hang cap")
-    await Bun.sleep(1)
-  }
-}
+describe("thread exit announcement", () => {
+  test("a spawn past a full cap answers EAGAIN at once, every time", () => {
+    const p = fullProcess()
+    const refusals = Array.from({ length: REFUSED_ATTEMPTS }, () => errnoOf(p.reserve))
+    expect(refusals).toEqual(Array<number>(REFUSED_ATTEMPTS).fill(ProcessErrno.AGAIN))
+  })
+
+  test("an announced exit frees its place before the image retires or stops", () => {
+    const p = fullProcess()
+    const leaving = p.keys[0]!
+    expect(p.threads.threadExit(p.caller(leaving))).toBe(true)
+    const reservation = p.reserve()
+    expect(reservation.tid).toBe(FIRST_SECONDARY_TID + MAX_PROCESS_THREADS)
+    // Until its stop witness the image stays in fork's sibling check and the stop quorum.
+    const image = p.threads.image(leaving)!
+    expect(image.exited).toBe(true)
+    expect(image.retired).toBe(false)
+    expect(p.threads.hasSiblings(MAIN_KEY)).toBe(true)
+    expect(errnoOf(p.reserve)).toBe(ProcessErrno.AGAIN)
+  })
+
+  test("an exited thread publishes no task and takes no signal", () => {
+    const p = fullProcess()
+    const leaving = p.keys[0]!
+    const tid = p.threads.image(leaving)!.tid
+    expect(p.threads.publicTaskId(p.caller(MAIN_KEY), tid)).toBeGreaterThan(0)
+    p.threads.threadExit(p.caller(leaving))
+    expect(p.threads.image(leaving)!.task).toBeUndefined()
+    expect(errnoOf(() => p.threads.publicTaskId(p.caller(MAIN_KEY), tid))).toBe(ProcessErrno.SRCH)
+    expect(p.threads.signalThreads(p.handle.pid).map((image) => image.key)).not.toContain(leaving)
+  })
+
+  test("only a granted, live secondary announces, and only once", () => {
+    const p = fullProcess()
+    expect(p.threads.threadExit(p.caller(MAIN_KEY))).toBe(false)
+    const leaving = p.keys[0]!
+    expect(p.threads.threadExit(p.caller(leaving))).toBe(true)
+    expect(p.threads.threadExit(p.caller(leaving))).toBe(false)
+    const retired = p.keys[1]!
+    p.threads.retire(retired)
+    expect(p.threads.threadExit(p.caller(retired))).toBe(false)
+    const stale = { ...p.caller(p.keys[2]!), generation: p.generation + 1 }
+    expect(p.threads.threadExit(stale)).toBe(false)
+  })
+
+  test("a thread that never announced frees its place when it retires", () => {
+    const p = fullProcess()
+    p.threads.retire(p.keys[0]!)
+    expect(p.reserve().tid).toBe(FIRST_SECONDARY_TID + MAX_PROCESS_THREADS)
+    expect(p.threads.hasSiblings(MAIN_KEY)).toBe(true)
+  })
+
+  test("an exiting thread cannot start an exec", () => {
+    const p = fullProcess()
+    const leaving = p.keys[0]!
+    p.threads.threadExit(p.caller(leaving))
+    expect(errnoOf(() => p.threads.sealExec(p.handle, leaving, p.generation))).toBe(
+      ProcessErrno.SRCH,
+    )
+  })
+})

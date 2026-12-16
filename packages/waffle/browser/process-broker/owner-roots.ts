@@ -101,6 +101,8 @@ export interface OwnerRootsHost {
   restore?(event: import("../../proc/owner/service-messages.js").RestorePageMessage): void
   /** Build the image of a reserved thread; see `ProcessOwnerHostOptions.launchThread`. */
   launchThread(payload: ThreadLaunchPayload): void
+  /** Thread image `key` announced its exit; see `ProcessOwnerHostOptions.threadExiting`. */
+  threadExiting(key: number): void
   /** Precommit `FORK_EXEC` target cache owned by the broker. */
   readonly forkPrecommit?: ForkPrecommitCache
   /** Undo a refused child's attach; see `SpawnReceiptsHost.rollback`. */
@@ -303,6 +305,7 @@ export class OwnerRoots {
       launch: (payload) => this.receipts.receive(payload),
       restore: (event) => broker.restore?.(event),
       launchThread: (payload) => broker.launchThread(payload),
+      threadExiting: (key) => broker.threadExiting(key),
       signalNotice: (notice) => this.handleSignalNotice(notice),
       fenceForkContext: (imageKey) =>
         broker.socketLanes

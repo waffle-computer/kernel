@@ -6,15 +6,31 @@ import {
   type ThreadImageSteps,
 } from "../browser/process-broker/threads/images.ts"
 import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.ts"
+import {
+  SharedMemoryAdmissionError,
+  SharedMemoryRefusalKind,
+} from "../memory/shared-memory-refusal.ts"
+import { bytes } from "../memory/platform.ts"
+import { ProcessErrno, ProcessError } from "../proc/types.ts"
 
 const FIRST_KEY = 100
-/** Long enough that a test only passes when a stop, not the slot wait, ends a queued launch. */
+const MAIN_IMAGE = 1
+const OTHER_MAIN_IMAGE = 2
+/** Long enough that a test only passes when a stop, not the stop wait, ends a queued launch. */
 const HANG_CAP_MS = 60_000
 /** Short enough to run the expiry in a unit test. */
 const SHORT_WAIT_MS = 20
 
 function payload(ticket: number): ThreadLaunchPayload {
-  return { ticket, rooted: true, mainImage: 1, creator: 1, pid: 7, tid: ticket + 1, startArg: 0 }
+  return {
+    ticket,
+    rooted: true,
+    mainImage: MAIN_IMAGE,
+    creator: MAIN_IMAGE,
+    pid: 7,
+    tid: ticket + 1,
+    startArg: 0,
+  }
 }
 
 /** A built image the test drives: it records admit and abort, and settles start and stop on cue. */
@@ -39,7 +55,7 @@ function image(key: number, options: { readonly admitThrows?: boolean } = {}) {
   return { built, calls, started, stopping, stopped }
 }
 
-function component(build: ThreadImageSteps["build"], slotWaitMs = HANG_CAP_MS) {
+function component(build: ThreadImageSteps["build"], stopWaitMs = HANG_CAP_MS) {
   const replies = { ready: [] as number[], failed: [] as number[], reported: [] as unknown[] }
   const threads = new ProcessThreadImages(
     { build },
@@ -48,19 +64,19 @@ function component(build: ThreadImageSteps["build"], slotWaitMs = HANG_CAP_MS) {
       threadFailed: (ticket) => replies.failed.push(ticket),
       report: (error) => replies.reported.push(error),
     },
-    slotWaitMs,
+    stopWaitMs,
   )
   return { threads, replies }
 }
 
 /** A component running `MAX_RUNTIME_THREADS` images, each built image kept by its ticket. */
-async function fullPage(slotWaitMs: number) {
+async function fullPage(stopWaitMs: number) {
   const images = new Map<number, ReturnType<typeof image>>()
   const parts = component(async (launch) => {
     const entry = image(FIRST_KEY + launch.ticket)
     images.set(launch.ticket, entry)
     return entry.built
-  }, slotWaitMs)
+  }, stopWaitMs)
   for (let ticket = 0; ticket < MAX_RUNTIME_THREADS; ticket++) parts.threads.launch(payload(ticket))
   await settle()
   expect(parts.threads.running).toBe(MAX_RUNTIME_THREADS)
@@ -111,15 +127,22 @@ describe("page thread images", () => {
     expect(MAX_RUNTIME_THREADS).toBe(2 * MAX_PROCESS_THREADS)
   })
 
-  test("a launch at the runtime cap waits for a stopping image, then takes its place", async () => {
-    const { threads, replies, images } = await fullPage(SHORT_WAIT_MS)
-    images.get(0)!.stopping.resolve()
+  test("with nothing leaving, a launch past the runtime cap fails at once", async () => {
+    const { threads, replies, images } = await fullPage(HANG_CAP_MS)
+    threads.launch(payload(MAX_RUNTIME_THREADS))
+    expect(replies.failed).toEqual([MAX_RUNTIME_THREADS])
+    expect(replies.reported).toEqual([])
+    expect(threads.queued).toBe(0)
+    images.get(0)!.stopped.resolve()
     await settle()
+    expect(images.has(MAX_RUNTIME_THREADS)).toBe(false)
+  })
+
+  test("a launch at the runtime cap waits for an image whose thread announced its exit", async () => {
+    const { threads, replies, images } = await fullPage(HANG_CAP_MS)
+    threads.exiting(FIRST_KEY)
     threads.launch(payload(MAX_RUNTIME_THREADS))
     expect(threads.queued).toBe(1)
-    // Past the slot wait, a launch still waits while an image is stopping: every stop settles.
-    await new Promise((resolve) => setTimeout(resolve, SHORT_WAIT_MS * 2))
-    expect(replies.failed).toEqual([])
     images.get(0)!.stopped.resolve()
     await settle()
     expect(threads.queued).toBe(0)
@@ -128,8 +151,18 @@ describe("page thread images", () => {
     expect(replies.failed).toEqual([])
   })
 
+  test("an image whose stop began is leaving too", async () => {
+    const { threads, images } = await fullPage(HANG_CAP_MS)
+    images.get(0)!.stopping.resolve()
+    await settle()
+    threads.launch(payload(MAX_RUNTIME_THREADS))
+    expect(threads.queued).toBe(1)
+  })
+
   test("queued launches start in order as images stop", async () => {
     const { threads, images } = await fullPage(HANG_CAP_MS)
+    threads.exiting(FIRST_KEY)
+    threads.exiting(FIRST_KEY + 1)
     const later = [MAX_RUNTIME_THREADS, MAX_RUNTIME_THREADS + 1]
     for (const ticket of later) threads.launch(payload(ticket))
     images.get(0)!.stopped.resolve()
@@ -141,15 +174,116 @@ describe("page thread images", () => {
     expect(images.has(later[1]!)).toBe(true)
   })
 
-  test("with no image stopping, a launch past the runtime cap fails after the slot wait", async () => {
-    const { threads, replies, images } = await fullPage(SHORT_WAIT_MS)
+  test("a stop that never settles holds a queued launch only for the stop wait", async () => {
+    const { threads, replies } = await fullPage(SHORT_WAIT_MS)
+    threads.exiting(FIRST_KEY)
     threads.launch(payload(MAX_RUNTIME_THREADS))
-    await new Promise((resolve) => setTimeout(resolve, SHORT_WAIT_MS * 2))
+    await until(() => replies.failed.length > 0)
     expect(replies.failed).toEqual([MAX_RUNTIME_THREADS])
+    expect(replies.reported).toEqual([])
     expect(threads.queued).toBe(0)
+  })
+
+  test("when the last leaving image stops without making room, queued launches fail", async () => {
+    const { threads, replies, images } = await fullPage(HANG_CAP_MS)
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(MAX_RUNTIME_THREADS))
+    threads.launch(payload(MAX_RUNTIME_THREADS + 1))
     images.get(0)!.stopped.resolve()
     await settle()
-    expect(threads.running).toBe(MAX_RUNTIME_THREADS - 1)
+    expect(images.has(MAX_RUNTIME_THREADS)).toBe(true)
+    expect(replies.failed).toEqual([MAX_RUNTIME_THREADS + 1])
+  })
+
+  test("a ledger refusal waits for a leaving image and retries when it stops", async () => {
+    const leaving = image(FIRST_KEY)
+    const retried = image(FIRST_KEY + 1)
+    const builds = [
+      async () => leaving.built,
+      async (): Promise<BuiltThreadImage> => {
+        throw budgetRefusal()
+      },
+      async () => retried.built,
+    ]
+    const { threads, replies } = component(() => builds.shift()!())
+    threads.launch(payload(0))
+    await settle()
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(1))
+    await settle()
+    expect(threads.queued).toBe(1)
+    expect(threads.running).toBe(1)
+    leaving.stopped.resolve()
+    await settle()
+    expect(retried.calls).toEqual(["admit"])
+    expect(replies.failed).toEqual([])
+    expect(replies.reported).toEqual([])
+  })
+
+  test("a ledger refusal with nothing leaving fails at once and reports nothing", async () => {
+    const { threads, replies } = component(async () => {
+      throw budgetRefusal()
+    })
+    threads.launch(payload(4))
+    await settle()
+    expect(replies.failed).toEqual([4])
+    expect(replies.reported).toEqual([])
+    expect(threads.running).toBe(0)
+  })
+
+  test("a launch whose process went away fails without a report", async () => {
+    const { threads, replies } = component(async () => {
+      throw new ProcessError(ProcessErrno.AGAIN, "the thread's process image is gone")
+    })
+    threads.launch(payload(6))
+    await settle()
+    expect(replies.failed).toEqual([6])
+    expect(replies.reported).toEqual([])
+  })
+
+  test("a process's stop cancels only its own queued launches, without a report", async () => {
+    const { threads, replies } = await fullPage(HANG_CAP_MS)
+    threads.exiting(FIRST_KEY)
+    const ours = MAX_RUNTIME_THREADS
+    const theirs = MAX_RUNTIME_THREADS + 1
+    threads.launch(payload(ours))
+    threads.launch({ ...payload(theirs), mainImage: OTHER_MAIN_IMAGE })
+    threads.cancel(MAIN_IMAGE)
+    expect(replies.failed).toEqual([ours])
+    expect(threads.queued).toBe(1)
+    expect(replies.reported).toEqual([])
+  })
+
+  test("disposal drops queued launches and launches nothing more", async () => {
+    const { threads, replies, images } = await fullPage(SHORT_WAIT_MS)
+    threads.exiting(FIRST_KEY)
+    threads.launch(payload(MAX_RUNTIME_THREADS))
+    threads.dispose()
+    expect(threads.queued).toBe(0)
+    threads.launch(payload(MAX_RUNTIME_THREADS + 1))
+    await new Promise((resolve) => setTimeout(resolve, SHORT_WAIT_MS * 2))
+    images.get(0)!.stopped.resolve()
+    await settle()
+    expect(replies.failed).toEqual([])
+    expect(replies.reported).toEqual([])
     expect(images.has(MAX_RUNTIME_THREADS)).toBe(false)
   })
 })
+
+function budgetRefusal(): SharedMemoryAdmissionError {
+  return new SharedMemoryAdmissionError({
+    kind: SharedMemoryRefusalKind.BUDGET,
+    requested: bytes(1),
+    available: bytes(0),
+    budget: bytes(1),
+    awaitingRelease: bytes(0),
+  })
+}
+
+async function until(ready: () => boolean): Promise<void> {
+  const deadline = performance.now() + HANG_CAP_MS
+  while (!ready()) {
+    if (performance.now() > deadline) throw new Error("hang cap")
+    await new Promise((resolve) => setTimeout(resolve, 1))
+  }
+}

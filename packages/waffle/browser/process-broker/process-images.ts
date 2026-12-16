@@ -46,7 +46,7 @@ import {
   retireSharedGuest,
   type SharedMemoryHost,
 } from "./threads/shared-memory.js"
-import type { ProcessThreadImages } from "./threads/images.js"
+import { PageThreads } from "./threads/component.js"
 import {
   type SenderAdmission,
   senderRevoked,
@@ -130,13 +130,6 @@ import { ExecutionKind, type ResolvedExecutable } from "../../proc/registry.js"
 import { ImagePhase } from "../../proc/table.js"
 import { GroupIntent } from "./group-membership.js"
 
-/** The thread component, once loaded: its image launcher and its process-wide stop. */
-interface ThreadComponent {
-  readonly stopSiblings: typeof import("./threads/launch.js").stopExecSiblings
-  readonly images: ProcessThreadImages
-  readonly stop: (host: ThreadLaunchHost, main: RuntimeChild) => Promise<void>[]
-}
-
 /** Owns each incarnation from local acquisition through its exact physical stop. */
 export class ProcessImages {
   private readonly children = new Map<number, RuntimeChild>()
@@ -144,8 +137,13 @@ export class ProcessImages {
   private readonly main: MainImageLauncher
   readonly unproven = new UnprovenWorkers()
   readonly #imageStops = new Map<number, Promise<void>>()
-  /** The thread component, loaded on the runtime's first `thread-spawn`. */
-  #threadComponent?: Promise<ThreadComponent>
+  readonly #threads = new PageThreads(
+    () => this.threadLaunchHost(),
+    (ticket, error) => {
+      this.host.threadFailed(ticket)
+      this.host.report(error)
+    },
+  )
   #operations?: OperationOwner
   #operationsUnavailable = false
 
@@ -594,6 +592,7 @@ export class ProcessImages {
   }
 
   stopAll(): Promise<void>[] {
+    this.#threads.dispose()
     return Array.from(this.children.values(), (child) =>
       Promise.resolve().then(() => this.stop(child)),
     )
@@ -978,18 +977,11 @@ export class ProcessImages {
    * builds it through the same launcher steps as its process's main image.
    */
   launchThread(payload: ThreadLaunchPayload): void {
-    this.#threadComponent ??= import("./threads/launch.js").then((module) => ({
-      images: module.createThreadImages(this.threadLaunchHost()),
-      stop: module.stopThreadImages,
-      stopSiblings: module.stopExecSiblings,
-    }))
-    void this.#threadComponent.then(
-      (component) => component.images.launch(payload),
-      (error) => {
-        this.host.threadFailed(payload.ticket)
-        this.host.report(error)
-      },
-    )
+    this.#threads.launch(payload)
+  }
+  /** Thread image `key` announced its exit. */
+  threadExiting(key: number): void {
+    this.#threads.exiting(key)
   }
   private threadLaunchHost(): ThreadLaunchHost {
     return (this.#threadHost ??= {
@@ -1392,11 +1384,8 @@ export class ProcessImages {
       },
       stopSiblings: async () => {
         if (!child.sharedGuest?.threads.size) return
-        const component = await this.#threadComponent!
         try {
-          await component.stopSiblings(this.threadLaunchHost(), child, caller.key, () =>
-            this.stopFormerMain(child),
-          )
+          await this.#threads.stopSiblings(child, caller.key, () => this.stopFormerMain(child))
         } finally {
           // A sibling may have selected proc_exit just before its Worker stopped.
           // Its output has drained and no completion message can still arrive.
@@ -1595,7 +1584,7 @@ export class ProcessImages {
     const errors: unknown[] = []
     // A threaded process's other images stop beside its main image. A process with none takes no
     // extra turn before its own stop.
-    const threadStops = hasThreadStops(child.sharedGuest) ? await this.stopThreadImages(child) : []
+    const threadStops = hasThreadStops(child.sharedGuest) ? await this.#threads.stop(child) : []
     this.disposeNetwork(child)
     // Socket detach, filesystem quiescence and the owner's acknowledgement, before terminate's
     // counted-message drain. The image fence usually joined them already.
@@ -1614,12 +1603,6 @@ export class ProcessImages {
         else this.host.report(stopped.reason)
       }
     if (errors.length) throw new AggregateError(errors, "Child native resource stop failed")
-  }
-  /** Start the stop of every thread image of `child`'s process; none when it has none. */
-  private async stopThreadImages(child: RuntimeChild): Promise<Promise<void>[]> {
-    if (!this.#threadComponent) return []
-    const component = await this.#threadComponent
-    return component.stop(this.threadLaunchHost(), child)
   }
   private stopSafely(child: RuntimeChild): void {
     try {

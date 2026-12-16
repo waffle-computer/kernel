@@ -1142,6 +1142,10 @@ export class ProcessOwnerService {
           emitRefused = false
           result = this.threadIdOf(image, frame.selector)
           break
+        case OwnerRequestKind.THREAD_EXIT:
+          emitRefused = false
+          result = this.threadExit(image)
+          break
         case OwnerRequestKind.THREAD_SIGNAL_PENDING:
           emitRefused = false
           if (!hasThreadSignals(image)) throw new ProcessError(ProcessErrno.INVAL, "not a thread")
@@ -1460,9 +1464,8 @@ export class ProcessOwnerService {
   }
 
   /**
-   * `thread-spawn`: reserve a thread id in the caller's epoch, waiting at the thread cap for an
-   * exiting thread's place, and ask the page for its image. The caller's reply waits for the
-   * image's start report (`THREAD_READY`) or its failure.
+   * `thread-spawn`: reserve a thread id in the caller's epoch and ask the page for its image. The
+   * caller's reply waits for the image's start report (`THREAD_READY`) or its failure.
    */
   private async threadSpawn(image: OwnerImage, startArg: number, rooted: boolean): Promise<number> {
     if (image.continuation === ContinuationKind.PRE_EXEC) return -ProcessErrno.AGAIN
@@ -1476,19 +1479,7 @@ export class ProcessOwnerService {
     }
     checkSignalCaller(image)
     assertBootAdmissionOpen(image.root)
-    const cancel = (image.spawnCancel ??= new AbortController()).signal
-    const reservation = await threads.reserveThreadWhenFree(image.handle, image.generation, cancel)
-    if (image.retired) {
-      threads.dropReservation(reservation)
-      return -ProcessErrno.SRCH
-    }
-    const { payload, result } = this.threadSpawns.begin(
-      threads,
-      image,
-      reservation,
-      startArg,
-      rooted,
-    )
+    const { payload, result } = this.threadSpawns.begin(threads, image, startArg, rooted)
     if (!this.postPageMessage({ type: OwnerPageType.THREAD_LAUNCH, payload }))
       throw new OwnerFaulted()
     return result
@@ -1512,6 +1503,19 @@ export class ProcessOwnerService {
     this.cancelPendingWork(image.root)
     this.continuations?.dispose(image.root)
     this.publishBootTransition(image.root, result.transition)
+    return 0
+  }
+
+  /**
+   * `thread_exit`: the caller's secondary frees its place in this turn, and the page hears that
+   * its image is leaving before any launch the joiner's next spawn asks for.
+   */
+  private threadExit(image: OwnerImage): number {
+    const threads = image.root.threads
+    if (!threads) return -ENOSYS
+    if (!this.isImageCurrent(image) || !threads.threadExit(image)) return -ProcessErrno.SRCH
+    if (!this.postPageMessage({ type: OwnerPageType.THREAD_EXITING, key: image.key }))
+      throw new OwnerFaulted()
     return 0
   }
 

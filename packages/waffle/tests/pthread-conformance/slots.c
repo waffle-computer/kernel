@@ -16,9 +16,29 @@ enum {
   rounds = 12,
   // Two processes cycling at their caps together fill the page's thread cap.
   pair_rounds = 4,
+  // Room per thread beyond its stack: guard, TLS and thread descriptor.
+  thread_overhead = 64 * 1024,
+  // Detached rounds can still hold the last round's stacks while the next one starts.
+  committed_rounds = 2,
 };
 
 static sem_t finished;
+
+// libc takes each thread's stack from malloc. WebKit before 327337@main can crash its web process
+// when a shared memory grows while another Worker instantiates it or drops an instance of it
+// (https://bugs.webkit.org/show_bug.cgi?id=330591), which is what every round here does. Growing
+// the heap once, before any thread starts, lets every later pthread_create allocate without
+// growing memory.
+static void commit_thread_stacks(void) {
+  pthread_attr_t attr;
+  size_t stack;
+  REQUIRE(pthread_attr_init(&attr) == 0);
+  REQUIRE(pthread_attr_getstacksize(&attr, &stack) == 0);
+  REQUIRE(pthread_attr_destroy(&attr) == 0);
+  void *heap = malloc(committed_rounds * threads_per_round * (stack + thread_overhead));
+  REQUIRE(heap != NULL);
+  free(heap);
+}
 
 static void *returns(void *arg) { return arg; }
 
@@ -93,6 +113,7 @@ static void pair(char *self) {
 
 int main(int argc, char **argv) {
   REQUIRE(argc == 2);
+  commit_thread_stacks();
   if (!strcmp(argv[1], "joined")) joined(rounds);
   else if (!strcmp(argv[1], "detached")) detached();
   else if (!strcmp(argv[1], "pair")) pair(argv[0]);
