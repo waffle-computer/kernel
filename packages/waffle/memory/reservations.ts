@@ -855,6 +855,10 @@ export class SharedMemoryLedger {
     stopUnmaps: boolean,
     receiptStarted: () => void,
   ): BoundedQuota {
+    // The policy at admission decides what the quota and its consumed bytes charge, even when a
+    // later runtime declares another policy before it settles.
+    const counted = this.controlCharge(1) !== 0
+    const charge = (length: number) => (counted ? length : 0)
     const shape: BufferShape = { kind: "fixed-buffer", length: bytes(CONTROL_GRANT_BYTES) }
     const stateShape: BufferShape = {
       kind: "fixed-buffer",
@@ -865,7 +869,7 @@ export class SharedMemoryLedger {
       "guest-control",
       shape,
       CONTROL_GRANT_BYTES,
-      this.controlCharge(CONTROL_GRANT_BYTES),
+      charge(CONTROL_GRANT_BYTES),
       "worker",
     )
     let state: SharedArrayBuffer
@@ -893,7 +897,7 @@ export class SharedMemoryLedger {
         "guest-control",
         { kind: "fixed-buffer", length: bytes(consumed) },
         consumed,
-        this.controlCharge(consumed),
+        charge(consumed),
         "worker",
       )
       spent.state = ChargeState.Debt
@@ -914,6 +918,7 @@ export class SharedMemoryLedger {
         this.holders.transfer(settle)
       },
       retainAsDebt: () => {
+        if (closed) return
         closed = true
         holder.unproven = true
         holder.state = ChargeState.Debt
