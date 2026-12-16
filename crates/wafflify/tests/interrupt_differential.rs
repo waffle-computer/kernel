@@ -355,6 +355,18 @@ const FIXTURES: &[(&str, &str, [Expect; 2])] = &[
         both(Refused("invalid runtime_proc.thread_kill signature")),
     ),
     (
+        "masked poll",
+        r#"(module
+            (import "runtime_proc" "ppoll" (func (param i32 i32 i32 i32 i32) (result i32)))
+            (func (export "f")))"#,
+        ORDINARY_ONLY,
+    ),
+    (
+        "masked poll without its mask",
+        r#"(module (import "runtime_proc" "ppoll" (func (param i32 i32 i32 i32) (result i32))))"#,
+        both(Refused("invalid runtime_proc.ppoll signature")),
+    ),
+    (
         "unknown runtime_proc import",
         r#"(module (import "runtime_proc" "nope" (func (result i32))))"#,
         both(Refused("unsupported runtime_proc import nope")),
