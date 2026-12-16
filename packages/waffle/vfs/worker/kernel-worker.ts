@@ -621,6 +621,12 @@ export class VfsKernelWorkerHost {
     await this.remote.endWatches()
   }
 
+  /** Whether `disk`'s workspace lock is held now: parking lets it go, a reattach takes it back. */
+  private holdsWorkspaceLock(disk: MountedDiskHandle): boolean {
+    if (!this.storagePark?.parked || !disk.parkable) return true
+    return disk.parkable.lock.release !== undefined
+  }
+
   /** Every disk this kernel still owns: mounted, or retiring after an unmount. */
   private ownedDisks(): MountedDiskHandle[] {
     return this.mountedDisks.concat(Array.from(this.retiringDisks.keys()))
@@ -1437,8 +1443,9 @@ export class VfsKernelWorkerHost {
   private serveTakeover(): void {
     if (this.disposed || this.parkedWaitsEnded) return
     this.takeover ??= WorkspaceTakeover.serve({
-      // A parked runtime holds no workspace lock: the lock's next holder answers instead.
-      ownedDisks: () => (this.storagePark?.parked ? [] : this.ownedDisks()),
+      // A parked volume holds no workspace lock: the lock's next holder answers instead. One a
+      // reattach has locked again is this kernel's while its reopen finishes.
+      ownedDisks: () => this.ownedDisks().filter((disk) => this.holdsWorkspaceLock(disk)),
       // A runtime still starting cannot checkpoint through its filesystem: it is not asked.
       releaseDeadline: () => {
         const timeoutMs = this.config?.releaseTimeoutMs
