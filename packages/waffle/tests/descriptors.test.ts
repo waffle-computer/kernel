@@ -910,3 +910,27 @@ test("dispose surfaces a reentrant dupTo release failure during drop even when n
   expect(targetReleased).toBe(1)
   expect(captureError(() => table.dispose())).toBeUndefined()
 })
+test("setCloexec leaves preopened directories non-close-on-exec while honoring duplicates and reused slots", () => {
+  const table = new DescriptorTable()
+  const directory: Resource = { kind: "directory", handle: 1 }
+  const preopen = table.open(directory, 7n, 3n, undefined, "/")
+  const copy = table.dup(preopen)
+  const ordinary = table.add(pipeDescription(), rights)
+
+  expect(table.setCloexec(preopen, true)).toBe(0)
+  expect(table.closeOnExec(preopen)).toBe(false)
+
+  expect(table.setCloexec(copy, true)).toBe(0)
+  expect(table.closeOnExec(copy)).toBe(true)
+
+  expect(table.setCloexec(ordinary, true)).toBe(0)
+  expect(table.closeOnExec(ordinary)).toBe(true)
+
+  // Explicitly closing the preopen still revokes it, and reusing its fd for an ordinary descriptor honors cloexec.
+  table.close(preopen)
+  expect(table.setCloexec(preopen, true)).toBe(8) // EBADF
+  const reused = table.dupTo(ordinary, preopen, false)
+  expect(reused).toBe(preopen)
+  expect(table.setCloexec(reused, true)).toBe(0)
+  expect(table.closeOnExec(reused)).toBe(true)
+})

@@ -997,3 +997,41 @@ test("an authority lane admits and clones fds even when all guest lane slots are
   expect(await auth.owner.spawnFds(PARENT, CHILD + 1, [fd], { taskPid: CHILD + 1 })).toEqual([fd])
   await auth.owner.exitProcess(CHILD + 1)
 })
+
+test("F_SETFD(FD_CLOEXEC) sweep leaves root preopen live across exact exec while dropping ordinary fds", async () => {
+  const k = await kernel()
+  const parent = k.table.requireProcess(PARENT)
+  const root = await k.engine.openPath(
+    encodeBytePath("/"),
+    { access: "read", directory: true },
+    ROOT_CALLER,
+  )
+  const grant = { base: RIGHT_PATH_OPEN, inheriting: RIGHT_FD_READ, preopen: "/" }
+  parent.fds.installAt(3, new CanonicalOfd({ kind: "vfs", file: root }), { grant })
+  const leaked = await k.open("/leaked")
+  const dupedRoot = parent.fds.dup(3)
+
+  // Sweep FD_CLOEXEC across fds >= 3 (as interactive login shells do at startup).
+  const preopenStep = parent.fds.setFdFlags(3, FD_FLAG_CLOEXEC)
+  expect(preopenStep.after).toBe(preopenStep.before)
+  expect(parent.fds.getFdFlags(3)).toBe(0)
+
+  parent.fds.setFdFlags(leaked, FD_FLAG_CLOEXEC)
+  parent.fds.setFdFlags(dupedRoot, FD_FLAG_CLOEXEC)
+  expect(parent.fds.getFdFlags(leaked)).toBe(FD_FLAG_CLOEXEC)
+  expect(parent.fds.getFdFlags(dupedRoot)).toBe(FD_FLAG_CLOEXEC)
+
+  const reserved = await k.call({
+    type: "reserveExec",
+    sourceContextKey: PARENT,
+    childContextKey: CHILD,
+    fds: [],
+    streams: [],
+  })
+  expect(reserved.ok).toBe(true)
+  await populate(k)
+  const child = k.table.requireProcess(CHILD)
+  expect(child.fds.require(3).grant).toEqual(grant)
+  expect(child.fds.get(leaked)).toBeUndefined()
+  expect(child.fds.get(dupedRoot)).toBeUndefined()
+})

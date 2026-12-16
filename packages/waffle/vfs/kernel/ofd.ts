@@ -1147,10 +1147,22 @@ export class ProcessFdTable {
     return this.require(fd).cloexec ? FD_FLAG_CLOEXEC : 0
   }
 
-  /** Set slot `fd`'s close-on-exec flag; returns the generation step the change made. */
+  /**
+   * Set slot `fd`'s close-on-exec flag; returns the generation step the change made.
+   * Preopened directory descriptors carry the process's WASI filesystem root capability
+   * (analogous to Linux's `fs->root`, which is not in the POSIX descriptor table), so
+   * `F_SETFD(FD_CLOEXEC)` leaves preopen slots non-close-on-exec; explicit `close`,
+   * `closefrom`, and explicit-fd `exec` continue to revoke preopens.
+   */
   setFdFlags(fd: number, flags: number, expectedIncarnation?: number): GenerationStep {
     const entry = this.requireGrant(fd, undefined, expectedIncarnation)
     const before = this.slotGeneration(fd)
+    if (entry.grant.preopen !== undefined) {
+      if (!entry.cloexec) return { before, after: before }
+      entry.cloexec = false
+      this.syncSlot(entry)
+      return { before, after: this.slotGeneration(fd) }
+    }
     entry.cloexec = (flags & FD_FLAG_CLOEXEC) !== 0
     this.syncSlot(entry)
     return { before, after: this.slotGeneration(fd) }
