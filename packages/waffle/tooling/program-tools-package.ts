@@ -37,7 +37,14 @@ export const wasiCommandSources = [
   "program-wasi-clock.ts",
   "program-wasi-locks.ts",
   "program-wasi-lock-table.ts",
+  "program-wasi-kernel.ts",
+  "wasm-function-imports.ts",
 ] as const
+/**
+ * The runner's kernel path loads the runtime by its package name, so an installed runner uses
+ * the package's own Node entry points instead of carrying a second copy of the runtime.
+ */
+const wasiCommandExternals = ["node:*", "@waffle-os/runtime", "@waffle-os/runtime/*"]
 export const programToolSources = [
   "tar-gz.ts",
   "ci-release-download.ts",
@@ -48,6 +55,7 @@ export const programToolSources = [
   "program-fork-verifier.ts",
   "program-fork-wasm.ts",
   "wasm-format.ts",
+  "shared-memory-limits.ts",
   "program-optimize.ts",
   "program-derivation.ts",
   "program-preparation.ts",
@@ -132,7 +140,7 @@ async function bundleWasiCommand(root: string, source: string): Promise<void> {
     target: "node",
     format: "esm",
     minify: true,
-    external: ["node:*"],
+    external: wasiCommandExternals,
     define: { WAFFLE_BUNDLED_WASI_COMMAND: "true" },
   })
   const [entry] = result.outputs

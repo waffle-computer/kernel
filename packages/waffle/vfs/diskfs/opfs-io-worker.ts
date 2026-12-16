@@ -24,12 +24,16 @@ import {
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
 import { hasExtentFile, type ProbeDirectory } from "./opfs-probe.js"
+import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
 import {
   classifySyncAccessHandleError,
+  domErrorName,
   isStorageUnavailableError,
   requireOpfsRoot,
   requireSyncAccessHandleCapable,
+  storageErrorDetail,
 } from "./storage-availability.js"
+import type { StorageErrorDetail } from "../runtime-error.js"
 
 /**
  * Protocol messages between OpfsExtentDisk (Kernel Worker) and the sibling OPFS I/O Worker.
@@ -136,14 +140,12 @@ export type OpfsIoResponse =
       readonly bytes?: ArrayBuffer
       readonly slots?: readonly [ArrayBuffer, ArrayBuffer]
     }
-  | {
+  | (OpfsIoFailure & {
       readonly id: number
       readonly ok: false
-      readonly code: string
-      readonly message: string
       readonly fatalFault?: boolean
       readonly uncertainClose?: true
-    }
+    })
 
 interface OpfsSyncAccessHandle {
   read(buffer: ArrayBufferView, options?: { at?: number }): number
@@ -156,6 +158,7 @@ interface OpfsSyncAccessHandle {
 
 interface OpfsSyncFileHandle {
   createSyncAccessHandle(): Promise<OpfsSyncAccessHandle>
+  getFile(): Promise<unknown>
 }
 
 /**
@@ -163,28 +166,75 @@ interface OpfsSyncFileHandle {
  * The successor must acquire meta before it can use the volume. Give worker shutdown time to
  * release meta, then keep the shorter handoff window for the initial extent opens.
  */
-const SYNC_META_HANDOFF_MS = 3_000
-const SYNC_HANDLE_HANDOFF_MS = 1_000
+export interface OpfsHandoffWindows {
+  /** Retry window for meta and catalog slot handles, from the start of the open. */
+  readonly metaMs: number
+  /** Retry window for extent handles, from meta acquisition. */
+  readonly extentMs: number
+}
+const DEFAULT_HANDOFF_WINDOWS: OpfsHandoffWindows = { metaMs: 3_000, extentMs: 1_000 }
 const SYNC_HANDLE_RETRY_MS = 20
-const RETRYABLE_SYNC_HANDLE_ERRORS = new Set([
-  "InvalidStateError",
-  "NoModificationAllowedError",
-  "NotReadableError",
-])
 
-function classifyWorkerErrorCode(
+/** What one failed `createSyncAccessHandle()` says about its file. */
+const OpenFailure = Object.freeze({
+  /** Another handle holds the file, such as a predecessor still shutting down. */
+  CONTENDED: "contended",
+  /** Worth retrying, but no proof of another handle. */
+  TRANSIENT: "transient",
+  /** Retrying cannot help. */
+  FATAL: "fatal",
+} as const)
+type OpenFailure = (typeof OpenFailure)[keyof typeof OpenFailure]
+
+/**
+ * Chromium and Firefox report contention as NoModificationAllowedError. WebKit reports it as
+ * InvalidStateError, which Chromium also raises for unrelated failures (`FILE_ERROR_FAILED`), so
+ * InvalidStateError is retried while the file stays readable but never proves contention.
+ * Reading the file takes no sync access lock.
+ */
+async function classifyOpenFailure(file: OpfsSyncFileHandle, error: unknown): Promise<OpenFailure> {
+  const name = domErrorName(error)
+  if (name === "NoModificationAllowedError") return OpenFailure.CONTENDED
+  if (name === "NotReadableError") return OpenFailure.TRANSIENT
+  if (name !== "InvalidStateError") return OpenFailure.FATAL
+  const readable = await file.getFile().then(
+    () => true,
+    () => false,
+  )
+  return readable ? OpenFailure.TRANSIENT : OpenFailure.FATAL
+}
+
+/** What a sync handle open that kept failing until its retry window closed reports. */
+type HandleOpenCode = typeof OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT | typeof OpfsIoErrorCode.EIO
+
+/** A sync handle open that kept failing until its retry window closed. */
+class OpfsHandleOpenError extends Error {
+  constructor(
+    readonly code: HandleOpenCode,
+    readonly detail: StorageErrorDetail,
+  ) {
+    const reason = `${detail.name}: ${detail.message}`
+    super(
+      code === OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT
+        ? `OPFS file ${detail.file} is still held by another handle after the handoff window (${reason})`
+        : `OPFS file ${detail.file} could not be opened (${reason})`,
+    )
+  }
+}
+
+function workerFailure(
   kind: OpfsIoRequest["kind"],
   error: unknown,
-  domName: string | undefined,
-): string {
-  if (isStorageUnavailableError(error)) return "STORAGE_UNAVAILABLE"
-  if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) return "ESTALE"
-  if (error instanceof OpfsMetadataBusyError || domName === "NoModificationAllowedError") {
-    return "EBUSY"
+): Pick<OpfsIoFailure, "code" | "detail"> {
+  if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
+  if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
+  if (error instanceof VfsErrnoError && error.errno === Errno.ESTALE) {
+    return { code: OpfsIoErrorCode.ESTALE }
   }
-  if (kind === OpfsIoKind.OPEN && domName === "NotFoundError") return "ENOENT"
-  if (domName === "QuotaExceededError") return "ENOSPC"
-  return "EIO"
+  const name = domErrorName(error)
+  if (kind === OpfsIoKind.OPEN && name === "NotFoundError") return { code: OpfsIoErrorCode.ENOENT }
+  if (name === "QuotaExceededError") return { code: OpfsIoErrorCode.ENOSPC }
+  return { code: OpfsIoErrorCode.EIO }
 }
 
 function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
@@ -198,41 +248,37 @@ function maxMetaSequence(slot0: ArrayBuffer, slot1: ArrayBuffer): bigint {
   return 0n
 }
 
-class OpfsMetadataBusyError extends Error {
-  constructor() {
-    super("OPFS metadata handle is busy. Retry opening the workspace.")
+/** Wait out one retry interval; false once `deadline` has passed. */
+async function retryBefore(deadline: number): Promise<boolean> {
+  if (performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, SYNC_HANDLE_RETRY_MS))
   }
+  return performance.now() < deadline
 }
 
-function canRetrySyncHandleOpen(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false
-  const name = (error as { readonly name?: unknown }).name
-  return typeof name === "string" && RETRYABLE_SYNC_HANDLE_ERRORS.has(name)
-}
-
-async function isMetadataContention(file: FileSystemFileHandle, error: unknown): Promise<boolean> {
-  if (!(error instanceof DOMException)) return false
-  if (error.name === "NoModificationAllowedError") return true
-  if (error.name !== "InvalidStateError") return false
-  // WebKit uses InvalidStateError for lock contention and for invalid file handles.
-  // getFile checks the same handle without acquiring the sync access lock.
-  return file.getFile().then(
-    () => true,
-    () => false,
-  )
-}
-
+/**
+ * Open `file`'s sync handle, retrying until `handoffDeadline` while another handle may hold it.
+ * A failure that is not worth retrying is thrown as is. Once the window closes, an open that
+ * began inside it and saw nothing but contention fails with `onContention`; anything else fails
+ * `EIO`. Both carry the browser's last error and `path`.
+ */
 async function openSyncAccessHandle(
-  handle: OpfsSyncFileHandle,
+  file: OpfsSyncFileHandle,
+  path: string,
   handoffDeadline: number,
+  onContention: HandleOpenCode,
 ): Promise<OpfsSyncAccessHandle> {
+  let contendedOnly = performance.now() < handoffDeadline
   for (;;) {
     try {
-      return await handle.createSyncAccessHandle()
+      return await file.createSyncAccessHandle()
     } catch (error) {
-      if (!canRetrySyncHandleOpen(error) || performance.now() >= handoffDeadline) throw error
-      await new Promise((resolve) => setTimeout(resolve, SYNC_HANDLE_RETRY_MS))
-      if (performance.now() >= handoffDeadline) throw error
+      const failure = await classifyOpenFailure(file, error)
+      if (failure === OpenFailure.FATAL) throw error
+      contendedOnly &&= failure === OpenFailure.CONTENDED
+      if (await retryBefore(handoffDeadline)) continue
+      const code = contendedOnly ? onContention : OpfsIoErrorCode.EIO
+      throw new OpfsHandleOpenError(code, storageErrorDetail(error, path))
     }
   }
 }
@@ -252,6 +298,8 @@ interface ExtentHandleSlot {
  */
 export class OpfsIoWorkerEngine {
   private dirHandle: FileSystemDirectoryHandle | null = null
+  /** The open volume's OPFS path, for error reports. */
+  private volumePath = ""
   private metaHandle: OpfsSyncAccessHandle | null = null
   private readonly extentHandles = new Map<number, ExtentHandleSlot>()
   private readonly touchedExtents = new Set<number>()
@@ -265,7 +313,10 @@ export class OpfsIoWorkerEngine {
   private handoffDeadline = 0
   private lastPublishedSequence = 0n
 
-  constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
+  constructor(
+    private readonly notify?: (notice: OpfsNotice) => void,
+    private readonly handoff: OpfsHandoffWindows = DEFAULT_HANDOFF_WINDOWS,
+  ) {}
 
   /** The ceiling survives OPEN, including a trim delivered before the first OPEN. */
   trim(newCap: number): boolean | typeof OpfsMessage.FAULTED {
@@ -301,7 +352,7 @@ export class OpfsIoWorkerEngine {
         response: {
           id: req.id,
           ok: false,
-          code: "ESTALE",
+          code: OpfsIoErrorCode.ESTALE,
           message: "I/O worker incarnation mismatch",
         },
         transfer: [],
@@ -310,13 +361,12 @@ export class OpfsIoWorkerEngine {
     try {
       return await this.dispatch(req)
     } catch (error) {
-      const err = error as { name?: string; message?: string }
-      const code = classifyWorkerErrorCode(req.kind, error, err?.name)
+      const err = error as { message?: string }
       return {
         response: {
           id: req.id,
           ok: false,
-          code,
+          ...workerFailure(req.kind, error),
           message: String(err?.message ?? error),
           ...(this.uncertainClose ? { uncertainClose: true as const } : {}),
           ...(this.faulted ? { fatalFault: true } : {}),
@@ -428,19 +478,20 @@ export class OpfsIoWorkerEngine {
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
     const metaFile = await this.openMetaFile(dir, dirName, create)
     requireSyncAccessHandleCapable(metaFile)
+    const volumePath = `${DISKFS_OPFS_ROOT}/${dirName}`
     const meta = await openSyncAccessHandle(
       metaFile,
-      performance.now() + SYNC_META_HANDOFF_MS,
-    ).catch(async (error: unknown) => {
-      if (await isMetadataContention(metaFile, error)) throw new OpfsMetadataBusyError()
-      const unavailable = classifySyncAccessHandleError(
-        error,
-        "OPFS FileSystemSyncAccessHandle is unavailable",
+      `${volumePath}/${DISKFS_OPFS_META}`,
+      performance.now() + this.handoff.metaMs,
+      OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
+    ).catch((error: unknown) => {
+      throw (
+        classifySyncAccessHandleError(error, "OPFS FileSystemSyncAccessHandle is unavailable") ??
+        error
       )
-      if (unavailable) throw unavailable
-      throw error
     })
-    this.handoffDeadline = performance.now() + SYNC_HANDLE_HANDOFF_MS
+    this.handoffDeadline = performance.now() + this.handoff.extentMs
+    this.volumePath = volumePath
     this.dirHandle = dir
     this.metaHandle = meta
     this.incarnation = incarnation
@@ -476,7 +527,13 @@ export class OpfsIoWorkerEngine {
     try {
       const fh = await this.dirHandle.getFileHandle(fileName, { create })
       requireSyncAccessHandleCapable(fh)
-      const handle = await openSyncAccessHandle(fh, this.handoffDeadline)
+      const path = `${this.volumePath}/${fileName}`
+      const handle = await openSyncAccessHandle(
+        fh,
+        path,
+        this.handoffDeadline,
+        OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
+      )
       const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }
       this.extentHandles.set(extent, slot)
       return slot
@@ -663,17 +720,20 @@ export class OpfsIoWorkerEngine {
   private async openCatalogHandle(slot: 0 | 1, create: boolean): Promise<OpfsSyncAccessHandle> {
     const root = await requireOpfsRoot("OPFS workspace catalog is unavailable")
     const dir = await root.getDirectoryHandle(WORKSPACE_CATALOG_DIR, { create })
-    const file = await dir.getFileHandle(workspaceCatalogSlotName(slot), { create })
+    const name = workspaceCatalogSlotName(slot)
+    const file = await dir.getFileHandle(name, { create })
     requireSyncAccessHandleCapable(file)
-    return openSyncAccessHandle(file, performance.now() + SYNC_META_HANDOFF_MS).catch(
-      async (error: unknown) => {
-        if (await isMetadataContention(file, error)) throw new OpfsMetadataBusyError()
-        const unavailable = classifySyncAccessHandleError(
-          error,
-          "OPFS workspace catalog SyncAccessHandle is unavailable",
+    const path = `${WORKSPACE_CATALOG_DIR}/${name}`
+    // The catalog is shared by every workspace, so its contention is never a workspace handoff.
+    const deadline = performance.now() + this.handoff.metaMs
+    return openSyncAccessHandle(file, path, deadline, OpfsIoErrorCode.EIO).catch(
+      (error: unknown) => {
+        throw (
+          classifySyncAccessHandleError(
+            error,
+            "OPFS workspace catalog SyncAccessHandle is unavailable",
+          ) ?? error
         )
-        if (unavailable) throw unavailable
-        throw error
       },
     )
   }
@@ -790,8 +850,12 @@ export class OpfsIoWorkerEngine {
 const CLOSE_PROGRESS_INTERVAL = 8
 
 /** Both ports append to one FIFO. A fault receipt acknowledges a notice, never runs I/O. */
-export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
-  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice))
+export function attachOpfsIoWorkerPort(
+  port: MessagePort,
+  trims?: MessagePort,
+  handoff?: OpfsHandoffWindows,
+): OpfsIoWorkerEngine {
+  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice), handoff)
   let queue: Promise<void> = Promise.resolve()
   let closed = false
   // The page serializes trims. Disconnect may interrupt either the FIFO wait or the fault receipt.

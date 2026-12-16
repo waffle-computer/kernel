@@ -167,7 +167,17 @@ The volume's share of the runtime OPFS handle budget stays reserved until the sa
 
 After a lock handoff, an OPFS successor retries opening the metadata handle for up to three
 seconds while the previous worker shuts down. It must acquire that handle before it can use
-the volume. Initial extent opens have a separate one-second retry window.
+the volume. Initial extent opens have a separate one-second retry window, measured from when the
+metadata handle opens.
+
+Holding the lock means no live owner can hold these files, so contention here is a predecessor
+still closing, never another tab. Chromium and Firefox report contention as
+`NoModificationAllowedError`. If every failure in a window was that error, the open fails with
+`VfsError` code `STORAGE_HANDOFF_TIMEOUT`, whose `detail` carries the browser's error name and
+message and the OPFS file. WebKit reports contention as `InvalidStateError`, which Chromium also
+raises for unrelated failures, so it is retried while the file stays readable but ends in `EIO`.
+Any other failure in the window, contention on an extent opened after its window, and contention
+on a workspace catalog file fail with `EIO` naming the file and the browser's error.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
 disposes its runtime first, or a coordinating owner asks it to let go through

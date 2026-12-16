@@ -1,8 +1,8 @@
 import { Errno, VfsErrnoError } from "../errno.js"
-import { StorageUnavailableError } from "../runtime-error.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
 import { CorruptDiskError, type BlockAddress } from "./format.js"
+import { opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import {
@@ -394,14 +394,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     })
     if (!response.ok) {
       if (response.fatalFault) this._faulted = true
-      if (response.code === "STORAGE_UNAVAILABLE") {
-        throw new StorageUnavailableError(response.message)
-      }
-      if (response.code === "ENOENT") throw new VfsErrnoError(Errno.ENOENT, response.message)
-      if (response.code === "EBUSY") throw new VfsErrnoError(Errno.EBUSY, response.message)
-      if (response.code === "ESTALE") throw new VfsErrnoError(Errno.ESTALE, response.message)
-      if (response.code === "ENOSPC") throw new VfsErrnoError(Errno.ENOSPC, response.message)
-      throw new VfsErrnoError(Errno.EIO, response.message)
+      throw opfsIoError(response)
     }
     return response
   }

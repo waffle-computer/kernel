@@ -160,9 +160,6 @@ export function normalizeError(err: unknown, storage: string): Error {
     return new VfsError("UNSUPPORTED_FORMAT", storage, err.message, { cause: err })
   }
   if (err instanceof VfsError) return err
-  if (isVfsErrnoError(err) && err.errno === Errno.EBUSY) {
-    return new VfsError("WORKSPACE_BUSY", storage, err.message, { cause: err })
-  }
   return err instanceof Error ? err : new Error(String(err))
 }
 

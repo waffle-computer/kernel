@@ -33,7 +33,7 @@ test.each(["unknown", "busy"])(
     const workspace = reason === "busy" ? id : crypto.randomUUID()
     expect(
       await rejection(fs.mounts.mount(diskMount(workspace, "/failed-mount/nested"))),
-    ).toMatchObject({ errno: reason === "busy" ? Errno.EBUSY : Errno.ENOENT })
+    ).toMatchObject(reason === "busy" ? { code: "WORKSPACE_BUSY" } : { errno: Errno.ENOENT })
     expect(await fs.lookup("/failed-mount")).toBeUndefined()
     await fs.sync()
     await fs.dispose()

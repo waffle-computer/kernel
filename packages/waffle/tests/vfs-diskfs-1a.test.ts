@@ -1451,8 +1451,12 @@ describe("Diskfs Storage 1A: format, CoW B+tree, cold paging, FileStage, receipt
       errorsByFile.set("meta", [lockError("InvalidStateError")])
       expect((await open(9, 3)).response).toMatchObject({
         ok: false,
-        code: "EBUSY",
-        message: expect.stringMatching(/retry/i),
+        code: "EIO",
+        detail: {
+          name: "InvalidStateError",
+          message: "InvalidStateError while handing off",
+          file: "waffle-disks/retry-vol/meta",
+        },
       })
       closedMetaFile = new DOMException("Handle is closed", "InvalidStateError")
       errorsByFile.set("meta", [closedMetaFile])

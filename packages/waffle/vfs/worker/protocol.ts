@@ -1,4 +1,4 @@
-import { UnsupportedFormatError, type VfsErrorCode } from "../runtime-error.js"
+import { UnsupportedFormatError, type WireVfsError } from "../runtime-error.js"
 import { isContextKey, type CreatorLane, type LanePortMessage } from "../transport/lane-layout.js"
 import type { PipeRing } from "../../core/filesystem.js"
 import type { PipeDirection } from "../../core/slot-kind.js"
@@ -86,11 +86,6 @@ export const OpfsLeaseEvent = {
   REJECT: "reject-opfs-lease",
   COMPLETE_PUBLICATION: "complete-opfs-publication",
 } as const
-
-interface WireVfsError {
-  readonly code: VfsErrorCode
-  readonly vfs: string
-}
 
 export type PageAnswer =
   | { readonly ok: true; readonly value: unknown; readonly transfer?: never }

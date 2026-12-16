@@ -357,6 +357,46 @@ function checkLazyCompiler(scratch: string, installed: string, runtime: string) 
   }
 }
 
+/**
+ * A guest that imports shared memory runs on the kernel, which the installed runner loads by
+ * the package's own name: no repository and no second copy of the runtime.
+ */
+function checkKernelRunner(
+  compiler: Awaited<ReturnType<typeof wabt>>,
+  scratch: string,
+  runner: string,
+) {
+  const directory = join(scratch, "kernel")
+  mkdirSync(directory)
+  const module = compiler.parseWat(
+    "shared.wat",
+    `(module
+    (import "env" "memory" (memory 1 1 shared))
+    (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+    (export "memory" (memory 0))
+    (data (i32.const 16) "on the kernel\\n")
+    (func (export "_start")
+      (i32.store (i32.const 0) (i32.const 16))
+      (i32.store (i32.const 4) (i32.const 14))
+      (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+      (call $exit (i32.const 7))))`,
+    { threads: true },
+  )
+  try {
+    writeFileSync(join(directory, "shared.wasm"), module.toBinary({}).buffer, { mode: 0o755 })
+  } finally {
+    module.destroy()
+  }
+  const result = spawnSync(
+    "node",
+    [runner, "--dir", `${directory}=${directory}`, "--", join(directory, "shared.wasm")],
+    { cwd: scratch, encoding: "utf8", input: "" },
+  )
+  assert.equal(result.status, 7, result.stderr)
+  assert.equal(result.stdout, "on the kernel\n")
+}
+
 async function checkRunner(scratch: string, installed: string) {
   const runner = join(installed, "tooling/program/wasi-command.mjs")
   const imported = spawnSync(
@@ -371,6 +411,7 @@ async function checkRunner(scratch: string, installed: string) {
   assert.equal(imported.status, 0, imported.stderr)
   assert.equal(imported.stdout, "imported\n")
   const compiler = await wabt()
+  checkKernelRunner(compiler, scratch, runner)
   const module = compiler.parseWat(
     "clock.wat",
     `(module

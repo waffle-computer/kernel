@@ -1,6 +1,6 @@
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
-import { StorageUnavailableError, VfsError } from "../runtime-error.js"
+import { VfsError, vfsErrorFromWire, wireVfsError } from "../runtime-error.js"
 import type { ExecSelection } from "../kernel/exec-successor.js"
 import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
@@ -748,7 +748,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
       if (offered) this.opfs.reject(offered.leaseId)
       const message = error instanceof Error ? error.message : String(error)
       const errno = error instanceof VfsErrnoError ? error.errno : undefined
-      const vfsError = error instanceof VfsError ? { code: error.code, vfs: error.vfs } : undefined
+      const vfsError = error instanceof VfsError ? wireVfsError(error) : undefined
       isolate(() => {
         void post({ ok: false, error: { message, errno, vfsError } }).catch(() => {})
       })
@@ -1586,11 +1586,7 @@ function isolate(callback: () => void): void {
 }
 
 function decodeWorkerError(msg: Extract<KernelWorkerResponse, { readonly ok: false }>): Error {
-  if (msg.vfsError) {
-    return msg.vfsError.code === "STORAGE_UNAVAILABLE"
-      ? new StorageUnavailableError(msg.message, msg.vfsError.vfs)
-      : new VfsError(msg.vfsError.code, msg.vfsError.vfs, msg.message)
-  }
+  if (msg.vfsError) return vfsErrorFromWire(msg.vfsError, msg.message)
   if (msg.code === "UNSUPPORTED_FORMAT") return new UnsupportedFormatError(msg.message)
   if (msg.code === REPLY_SEND_FAILED) return new ReplySendError(msg.message, msg.succeeded === true)
   if (msg.errno !== undefined) return new VfsErrnoError(msg.errno as ErrnoCode, msg.message)
