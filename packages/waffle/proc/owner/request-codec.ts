@@ -146,6 +146,9 @@ export const OwnerRequestKind = objectFreeze({
   THREAD_ID_OF: ThreadOwnerRequestKind.THREAD_ID_OF,
   REBOOT: 37,
   CLAIM_SIGNALFD: 38,
+  THREAD_KILL: ThreadOwnerRequestKind.THREAD_KILL,
+  THREAD_SIGNAL_CLAIM: ThreadOwnerRequestKind.THREAD_SIGNAL_CLAIM,
+  THREAD_SIGNAL_PENDING: ThreadOwnerRequestKind.THREAD_SIGNAL_PENDING,
 } as const)
 
 /** 24-byte child-mode signal snapshot carried by `FORK_EXEC`. */

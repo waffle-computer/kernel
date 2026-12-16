@@ -89,13 +89,13 @@ test("cut-time signal snapshot captures dispositions, SIGCHLD flags, and caller 
     ...main,
     key: 2,
     holder: main.key,
-    signalMask: 0n,
+    threadSignals: { mask: 0n, pending: 0n },
   }
   const secondarySigpipe: OwnerImage = {
     ...main,
     key: 3,
     holder: main.key,
-    signalMask: sigpipeOnly,
+    threadSignals: { mask: sigpipeOnly, pending: 0n },
   }
 
   // Capture snapshots at the fenced cut for all three callers.
@@ -190,7 +190,7 @@ test("imageSignalClaim and forkCallerInterrupted distinguish main, deferred main
     ...main,
     key: 2,
     holder: main.key,
-    signalMask: 0n,
+    threadSignals: { mask: 0n, pending: 0n },
   }
   expect(imageSignalClaim(main, row)).toBe(SignalClaim.MAIN)
   expect(imageSignalClaim(secondary, row)).toBe(SignalClaim.PROCESS_WIDE)
@@ -232,7 +232,7 @@ test("imageSignalClaim and forkCallerInterrupted distinguish main, deferred main
     ...killEnv.image,
     key: 2,
     holder: killEnv.image.key,
-    signalMask: 0n,
+    threadSignals: { mask: 0n, pending: 0n },
   }
   requestSignal(killRow.signals, Signal.SIGKILL)
   expect(forkCallerInterrupted(killEnv.image, killRow, true)).toBe(true)

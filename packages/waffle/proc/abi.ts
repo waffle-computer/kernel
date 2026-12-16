@@ -203,6 +203,15 @@ export interface ProcessService extends TimerService {
    * a negated errno. Without it, `thread_id_of` returns ENOSYS.
    */
   threadIdOf?(selector: number): number
+  /**
+   * `thread_kill`: send `signal` to local thread `selector` of the caller's process (`tgkill`),
+   * returning 0 or a negated errno. Without it, `thread_kill` returns ENOSYS.
+   */
+  threadKill?(selector: number, signal: number): number
+  /** A secondary's `claim_signal`: its lowest pending, unblocked, caught signal, or 0. */
+  claimThreadSignal?(): number
+  /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
+  threadSignalPending?(): bigint
   defaultSignal(pid: number, signal: number): void
   /** Live logical parent PID read directly from the directory row (reflects orphan reparenting). */
   parentProcessId?(): number
@@ -466,6 +475,15 @@ export class ProcessABI {
         this.result(() => {
           if (this.childMode || !options.service.threadIdOf) return -NOSYS
           return options.service.threadIdOf(selector!)
+        }),
+      // Never dispatches on return: a signal sent to the caller itself waits for the next
+      // dispatch point, as libc's signal-critical `pthread_kill` section expects.
+      thread_kill: (selector, signal) =>
+        this.result(() => {
+          if (this.childMode || !options.service.threadKill) return -NOSYS
+          const result = options.service.threadKill(selector!, signal!)
+          this.afterJobControlAction()
+          return result
         }),
       parent_process_id: () => {
         this.assertNotLanding()
@@ -1156,6 +1174,7 @@ export class ProcessABI {
       pid: this.options.pid,
       service: this.options.service,
       signalView: this.signalView,
+      signalClaim: this.signalClaim,
       dispatcher: this.options.signalDispatcher,
       park: this.options.park,
       wake: this.options.wake,

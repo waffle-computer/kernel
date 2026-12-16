@@ -34,6 +34,13 @@ const fixtures: readonly ThreadFixture[] = [
     objects: ["waffle-process.o"],
     memoryFlags: ["-Wl,--max-memory=268435456"],
   },
+  // Signals sent to one thread: handlers, interrupted waits, masks, sigpending, default actions.
+  {
+    name: "thread-kill-signals",
+    programPath: "/bin/thread-kill-signals",
+    objects: ["waffle-process.o"],
+    memoryFlags: ["-Wl,--max-memory=268435456"],
+  },
   {
     name: "libc-device",
     programPath: "/bin/device",

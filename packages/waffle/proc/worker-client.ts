@@ -80,7 +80,13 @@ import {
   type RawItimerspec,
   type RawItimerval,
 } from "./owner/timer-codec.js"
-import { encodeOwnerThreadIdOf, encodeOwnerThreadSpawn } from "./owner/thread-codec.ts"
+import {
+  encodeOwnerThreadIdOf,
+  encodeOwnerThreadKill,
+  encodeOwnerThreadSignalClaim,
+  encodeOwnerThreadSignalPending,
+  encodeOwnerThreadSpawn,
+} from "./owner/thread-codec.ts"
 import {
   allocateForkCompletion,
   buildCompletionContext,
@@ -146,8 +152,8 @@ import {
   readStartDiagnostic,
   OutcomeCell,
 } from "./outcome.js"
-import { ENOSYS } from "../core/control/errno.js"
-import { RuntimeSignalMode } from "../core/control/signal-restart.js"
+import { EIO, ENOSYS } from "../core/control/errno.js"
+import { RuntimeSignalMode, SIGSET_BYTES } from "../core/control/signal-restart.js"
 import {
   hasLiveDirectoryLeader,
   memberDisposition,
@@ -258,6 +264,18 @@ export interface DescribedSpawn {
   readonly body: Uint8Array
 }
 /** The image's owner channel with the claim its terminal waits take, when it has an owner. */
+/** An owner reply that carries one 64-bit signal set. */
+function decodeSignalSetReply(reply: Uint8Array): bigint {
+  if (typedArrayByteLength(reply) < SIGSET_BYTES)
+    throw new ProcessError(EIO, "malformed signal set reply")
+  const view = new DataViewConstructor(
+    typedArrayBuffer(reply),
+    typedArrayByteOffset(reply),
+    SIGSET_BYTES,
+  )
+  return dataViewGetBigUint64(view, 0, true)
+}
+
 function claimedOwner(options: WorkerProcessClientOptions): ClaimedProcessOwner | undefined {
   if (!options.processOwner) return undefined
   return { channel: options.processOwner, signalClaim: options.signalClaim }
@@ -971,12 +989,7 @@ export class WorkerProcessClient {
         encodeOwnerSignalMask(how, set),
         "signal mask refused",
       )
-      if (typedArrayByteLength(reply) < 8) throw new ProcessError(29, "malformed signal mask reply")
-      return dataViewGetBigUint64(
-        new DataViewConstructor(typedArrayBuffer(reply), typedArrayByteOffset(reply), 8),
-        0,
-        true,
-      )
+      return decodeSignalSetReply(reply)
     }
     if (this.completion.processKind === "thread") return fixedSignalMask(how, set)
     if (set === undefined) return signalMask(this.signals.signalState)
@@ -1091,6 +1104,33 @@ export class WorkerProcessClient {
       undefined,
       this.options.parkIfStopped,
     )
+  }
+  /**
+   * `thread_kill`: the owner sends `signal` to local thread `selector` of this image's set and
+   * returns 0 or a negated errno. Like `thread_id_of`, the wait acknowledges a job stop on this
+   * same ticket, since `SIGSTOP` to any thread stops the caller too.
+   */
+  threadKill(selector: number, signal: number): number {
+    if (!this.options.processOwner) return -ENOSYS
+    return runOwnerFrameBlocking(
+      this.forkLaneContext(true),
+      encodeOwnerThreadKill(selector, signal),
+      undefined,
+      this.options.parkIfStopped,
+    )
+  }
+  /** A secondary's `claim_signal`: the owner removes and returns its lowest caught signal, or 0. */
+  claimThreadSignal(): number {
+    return this.runOwnerBlocking(encodeOwnerThreadSignalClaim(), "thread signal claim refused")
+  }
+  /** A secondary's `signal_pending`: (its set ∪ the process's pending) ∩ its mask. */
+  threadSignalPending(): bigint {
+    this.admit()
+    const reply = this.runOwnerReplyBlocking(
+      encodeOwnerThreadSignalPending(),
+      "thread signal pending refused",
+    )
+    return decodeSignalSetReply(reply)
   }
   killJob(job: number, signal: number): void {
     const sig = checkedKillSignal(signal)

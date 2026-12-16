@@ -69,6 +69,7 @@ import {
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import { SI_TIMER } from "./timer-codec.js"
+import { hasThreadSignal } from "./thread-signals.ts"
 import {
   addLogicalMember,
   removeLogicalMember,
@@ -223,20 +224,21 @@ export function imageSignalClaim(
  * and on catchable signals only when the caller claims them and has not deferred them.
  */
 export function forkCallerInterrupted(
-  caller: Pick<OwnerImage, "key" | "holder" | "root">,
+  caller: Pick<OwnerImage, "key" | "holder" | "root" | "threadSignals">,
   row: DirectoryProcess,
   signalsDeferred = false,
 ): boolean {
   if (isLogicalProcessStopped(caller.root, row.pid)) return true
   if (signalsDeferred) return processKillPending(row.signals)
+  if (hasThreadSignal(caller.threadSignals)) return true
   return claimedSignalPending(imageSignalClaim(caller, row), row.signals)
 }
 
 function forkCallerMask(
-  caller: Pick<OwnerImage, "key" | "holder" | "signalMask">,
+  caller: Pick<OwnerImage, "key" | "holder" | "threadSignals">,
   row: DirectoryProcess,
 ): bigint {
-  if (caller.signalMask !== undefined) return caller.signalMask
+  if (caller.threadSignals) return caller.threadSignals.mask
   if (caller.key !== caller.holder || row.processKind === "thread") return CATCHABLE_SIGNALS_MASK
   return signalMask(row.signals.signalState)
 }
@@ -246,7 +248,7 @@ function forkCallerMask(
  * at a fenced fork cut (preserving a shared secondary's own mask when it differs from main's).
  */
 export function captureForkSignalSnapshot(
-  caller: Pick<OwnerImage, "key" | "holder" | "handle" | "signalMask">,
+  caller: Pick<OwnerImage, "key" | "holder" | "handle" | "threadSignals">,
 ): ForkSignalSnapshot {
   const row = directoryState(caller.handle)
   return snapshotForkSignals(
@@ -498,6 +500,19 @@ function deliverOwnerTargets(
   for (const pid of fatalPids) if (!pids.includes(pid)) pids.push(pid)
   wakeDirectory(root.directory)
   return { delivered, pids, fatalPids, signal }
+}
+
+/**
+ * Process delivery to the caller's own row, as `kill(getpid(), sig)`: `thread_kill` to the main
+ * image, and `SIGKILL` or `SIGSTOP` to any thread of the process.
+ */
+export function deliverToCallerRow(
+  image: OwnerImage,
+  row: DirectoryProcess,
+  signal: number,
+  preSwept: readonly number[],
+): GuestSignalOutcome {
+  return deliverOwnerTargets(image.root, [row], signal, false, preSwept, row.processIdentity.pid)
 }
 
 function deliverLogicalTarget(

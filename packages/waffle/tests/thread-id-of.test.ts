@@ -33,8 +33,7 @@ import {
   workerProcessState,
   type WorkerProcessTransport,
 } from "../proc/worker-client.ts"
-import { mountOwnerRoot } from "./fixtures/owner-root.ts"
-import { eventually } from "./fixtures/relay-lanes.ts"
+import { ownerWithThread, THREAD_IMAGE } from "./fixtures/owner-thread.ts"
 import { reserveOwnerChild } from "./owner-harness.ts"
 import { TestVfs } from "./vfs-test-fs.ts"
 
@@ -283,56 +282,9 @@ describe("thread_id_of frames", () => {
   })
 })
 
-const ROOT_KEY = 1
-const LEADER_IMAGE = 1
-const MAIN_IMAGE = 2
-const THREAD_IMAGE = 10
-const CALLER = { contextKey: 1, uid: 0, gid: 0, umask: 0o022 }
-
-/** A process owner with one child row whose main image has spawned and admitted a secondary. */
-async function ownerWithThread() {
-  const owner = mountOwnerRoot({ key: ROOT_KEY, contextKey: CALLER.contextKey }, cleanup)
-  const { doorbell, leader, pages, service } = owner
-  const register = (key: number, process: typeof leader) => owner.register(key, process, CALLER)
-  register(LEADER_IMAGE, leader)
-  const child = reserveOwnerChild(leader)
-  const main = register(MAIN_IMAGE, child)
-  const result = async (lane: OwnerRequestLane, id: number) => {
-    await eventually(() => lane.result(id) !== undefined, true)
-    return lane.result(id)
-  }
-  const spawn = main.publish(encodeOwnerThreadSpawn(0, true))
-  await eventually(() => pages.some((m) => m.type === OwnerPageType.THREAD_LAUNCH), true)
-  const launch = pages.find((m) => m.type === OwnerPageType.THREAD_LAUNCH)!
-  const area = allocateOwnerRequestArea()
-  const lane = parkLane()
-  service.handle({
-    type: OwnerControlType.ADMIT_THREAD,
-    key: THREAD_IMAGE,
-    mainImage: MAIN_IMAGE,
-    ticket: launch.payload.ticket,
-    lane: area.lane,
-    body: area.body,
-    parkLane: lane,
-  })
-  service.handle({ type: OwnerControlType.THREAD_READY, key: THREAD_IMAGE })
-  expect(await result(main, spawn)).toBe(2)
-  const task = Atomics.load(new Int32Array(lane), ParkLaneWord.SECONDARY_TASK)
-  return {
-    service,
-    leader,
-    child,
-    pages,
-    main,
-    thread: new OwnerRequestLane(area, doorbell),
-    task,
-    result,
-  }
-}
-
 describe("the owner's thread_id_of request", () => {
   test("answers on the caller's lane with no attachment disposition or new identity", async () => {
-    const f = await ownerWithThread()
+    const f = await ownerWithThread(cleanup)
     const identity = Array.from(new Int32Array(f.leader.identity))
     const pages = f.pages.length
     const ask = (lane: OwnerRequestLane, selector: number) =>
@@ -356,7 +308,7 @@ describe("the owner's thread_id_of request", () => {
   })
 
   test("the exec seal alone closes peer lookup before admission changes", async () => {
-    const f = await ownerWithThread()
+    const f = await ownerWithThread(cleanup)
     const { row, epoch } = process(f.child)
     const lookup = () => f.result(f.main, f.main.publish(encodeOwnerThreadIdOf(2)))
     expect(await lookup()).toBe(f.task)
@@ -368,7 +320,7 @@ describe("the owner's thread_id_of request", () => {
   })
 
   test("an undecodable frame keeps the attachment refusal", async () => {
-    const f = await ownerWithThread()
+    const f = await ownerWithThread(cleanup)
     const frame = encodeOwnerThreadIdOf(2)
     for (const bad of [frame.slice(0, 5), Uint8Array.of(1, 38, 2, 0, 0, 0)]) {
       const id = f.main.publish(bad)

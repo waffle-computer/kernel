@@ -1,0 +1,26 @@
+siginfo: signo yes, code SI_TKILL, pid self yes, on target yes
+read SA_RESTART: waiting after handler yes, result 1 0, handler on target yes
+read plain: result -1 EINTR, handler on target yes
+poll SA_RESTART: result -1 EINTR, handler on target yes
+nanosleep SA_RESTART: result -1 EINTR, handler on target yes
+clock_nanosleep SA_RESTART: result -1 EINTR, handler on target yes
+epoll_wait SA_RESTART: result -1 EINTR, handler on target yes
+cond_wait plain: waiting after handler yes, result 0 0, handler on target yes
+waitpid SA_RESTART: waiting after handler yes, result 0 0, handler on target yes
+waitpid plain: result -1 EINTR, handler on target yes
+sigsuspend plain: result -1 EINTR, handler on target yes
+pause SA_RESTART: result -1 EINTR, handler on target yes
+masked: pending USR2, handler before unblock no, handler before return yes, after 1, pending after -
+ignored unblocked: pending -
+ignored blocked: pending USR2
+ignored blocked: after unblock pending -
+caught blocked: pending USR2
+caught blocked: after SIG_IGN pending -
+ignored: handler ran no
+sigpending main: TERM
+sigpending thread: USR2 TERM
+sigpending main after: -
+results: probe 0, signal 65 EINVAL, signal 32 EINVAL
+default TERM to a thread: process signaled TERM
+SIGKILL to a thread: process signaled KILL
+done

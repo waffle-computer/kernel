@@ -94,6 +94,7 @@ import { syntheticFileText } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../../vfs/kernel/stage-action-kind.js"
 import type { TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { ResourceKind } from "./resource-kind.js"
+import type { ThreadSignals } from "./thread-signals.ts"
 export { checkedRequest }
 
 /** One process directory the page adopted, with the shared allocators its spawns draw from. */
@@ -186,10 +187,10 @@ export interface OwnerImage {
   /** Shared by the spawns this image has waiting for a FIFO, created on first use. */
   spawnCancel?: AbortController
   /**
-   * A shared secondary's own signal mask, present only for a thread of a process row. Set from
-   * its creator's mask at admission and changed only by the thread's own `signal_mask` calls.
+   * A shared secondary's own mask and pending set, present only for a thread of a process row
+   * and shared with its thread-set entry (`OwnerThreads`).
    */
-  signalMask?: bigint
+  readonly threadSignals?: ThreadSignals
   forkReservation?: OwnerForkReservation
   activeChildContext?: OwnerActiveChildContext
 }
@@ -851,8 +852,8 @@ function prepare(image: OwnerImage, raw: unknown): PreparedSpawn {
   const checked = checkedRequest(raw)
   // A thread with its own mask passes it when the request names none; an explicit mask wins.
   const request =
-    checked.signalMask === undefined && image.signalMask !== undefined
-      ? { ...checked, signalMask: image.signalMask }
+    checked.signalMask === undefined && image.threadSignals
+      ? { ...checked, signalMask: image.threadSignals.mask }
       : checked
   const processKind = checkedProcessKind(request.processKind)
   const selector = request.job

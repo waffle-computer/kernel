@@ -204,13 +204,14 @@ function checkSlaveAccess(
 
 /**
  * A handled SIGCONT interrupts a parked terminal wait with EINTR only for the image that runs the
- * handler: a main image outside a fork child. A thread image's waiter is woken and waits again.
+ * handler: the main image outside a fork child for a process-directed SIGCONT, or the secondary
+ * thread a SIGCONT was sent to. Every other image's waiter is woken and waits again.
  */
 function interruptsOnHandledContinue(
   caller: TtyCaller,
   interruptedImageKeys: ReadonlySet<number>,
 ): boolean {
-  if (caller.forkChild || callerSignalClaim(caller) !== SignalClaim.MAIN) return false
+  if (caller.forkChild || callerSignalClaim(caller) === SignalClaim.MEMBER) return false
   return interruptedImageKeys.has(caller.imageKey)
 }
 

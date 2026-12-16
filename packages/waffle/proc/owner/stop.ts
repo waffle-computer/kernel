@@ -47,8 +47,14 @@ import type { TtyParkContext } from "../tty/controller.js"
 import type { OwnerLaneView } from "./lane.js"
 import type { OwnerImage, OwnerRoot } from "./spawn.js"
 import { isProtectedInit } from "../directory/boot-state.js"
+import { MAIN_THREAD_ID } from "../directory/arbiter.js"
 import { memberDisposition } from "./directory-siblings.js"
 import { notifyParentChildState } from "./sigchld.js"
+import {
+  discardThreadSignals,
+  sweepThreadDisposition,
+  type ThreadDelivery,
+} from "./thread-signals.ts"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -174,6 +180,22 @@ function safeNotifyHandled(root: OwnerRoot, row: DirectoryProcess, signal: numbe
     controlCas(row.signals.interrupt, 0, 0, signal)
     controlNotify(row.signals.interrupt, 0)
     wakeRootRowParks(root, row.pid)
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}
+
+/** Remove `signals` from the pending set of every secondary of `row` (Linux flushes each thread). */
+function discardRowThreadSignals(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  signals: readonly number[],
+): void {
+  const threads = root.threads?.signalThreads(row.pid)
+  if (!threads || threads.length === 0) return
+  try {
+    const cells = row.signals.signalState
+    for (const thread of threads) discardThreadSignals(thread.signals, cells, signals)
   } catch (error) {
     if (!isCollectedProcess(error)) throw error
   }
@@ -553,17 +575,16 @@ export function cancelIncompleteCatchableStop(root: OwnerRoot, logicalPid: numbe
 const EMPTY_IMAGE_KEYS: ReadonlySet<number> = new Set()
 
 /**
- * Unconditionally resume a logically stopped process (`SIGCONT` generation side effect):
- * clears pending stop signals (standard and timer), clears stop state, publishes `CONTINUED`
- * and parent `CLD_CONTINUED` if previously stopped, wakes directory/parks, and re-drives TTY
- * waiters — without publishing a plain `SIGNAL_PENDING` `SIGCONT`.
+ * The send-time stop and continue discards: remove `signals` from the process cells (standard and
+ * timer) and from every secondary thread's pending set.
  */
-function discardLogicalPending(
+export function discardLogicalPending(
   root: OwnerRoot,
   logicalPid: number,
   signals: readonly number[],
   liveRows: readonly DirectoryProcess[],
 ): void {
+  for (const row of liveRows) discardRowThreadSignals(root, row, signals)
   if (root.timers) {
     root.timers.discardPendingSignals(logicalPid, signals, liveRows)
     return
@@ -573,6 +594,12 @@ function discardLogicalPending(
   }
 }
 
+/**
+ * Unconditionally resume a logically stopped process (`SIGCONT` generation side effect):
+ * clears pending stop signals (standard and timer), clears stop state, publishes `CONTINUED`
+ * and parent `CLD_CONTINUED` if previously stopped, wakes directory/parks, and re-drives TTY
+ * waiters — without publishing a plain `SIGNAL_PENDING` `SIGCONT`.
+ */
 export function resumeLogicalStop(
   root: OwnerRoot,
   logicalPid: number,
@@ -607,6 +634,38 @@ export function resumeLogicalStop(
   return existing !== undefined
 }
 
+function isSecondaryImage(root: OwnerRoot, imageKey: number): boolean {
+  const thread = root.threads?.image(imageKey)
+  return thread !== undefined && thread.tid !== MAIN_THREAD_ID
+}
+
+/** The images of `logicalPid` with a terminal wait a `SIGCONT` handler may interrupt. */
+function takeContinueWaiters(root: OwnerRoot, logicalPid: number): Set<number> {
+  const waiterKeys = new Set<number>(root.ttys.parkedImageKeysForLogical(logicalPid))
+  for (const key of root.ttys.takeStoppedTtyWaiters(logicalPid)) waiterKeys.add(key)
+  return waiterKeys
+}
+
+/**
+ * `SIGCONT` sent to one secondary thread: resume the process (`resumeLogicalStop`, which discards
+ * pending stop signals from the process and every thread) without publishing `SIGCONT` to the
+ * process cells. The caller has already put a caught `SIGCONT` in the thread's own set; when it
+ * did, `handledImageKey` names the thread so its terminal wait returns `EINTR`.
+ */
+export function continueForThread(
+  root: OwnerRoot,
+  logicalPid: number,
+  members: readonly DirectoryProcess[],
+  handledImageKey: number | undefined,
+): void {
+  const waiterKeys = takeContinueWaiters(root, logicalPid)
+  const interrupted =
+    handledImageKey !== undefined && waiterKeys.has(handledImageKey)
+      ? new Set([handledImageKey])
+      : EMPTY_IMAGE_KEYS
+  resumeLogicalStop(root, logicalPid, members, interrupted)
+}
+
 /** Deliver SIGCONT to `logicalPid`: clear pending stops, publish caught SIGCONT on the leader before clearing `jobStop`, then wake & re-drive TTY waiters. */
 function deliverLogicalContinue(
   root: OwnerRoot,
@@ -618,8 +677,7 @@ function deliverLogicalContinue(
     return { delivered: false, stopped: false, handled: false, pids }
   }
   discardLogicalPending(root, logicalPid, STOP_SIGNALS, members)
-  const waiterKeys = new Set<number>(root.ttys.parkedImageKeysForLogical(logicalPid))
-  for (const key of root.ttys.takeStoppedTtyWaiters(logicalPid)) waiterKeys.add(key)
+  const waiterKeys = takeContinueWaiters(root, logicalPid)
 
   const interruptedImageKeys = new Set<number>()
   const leader = members.find((row) => row.processKind === "process")
@@ -629,8 +687,10 @@ function deliverLogicalContinue(
     safeNotifyHandled(root, leader!, Signal.SIGCONT)
     root.onSignalPublished?.(leader!.pid, Signal.SIGCONT)
     for (const imageKey of waiterKeys) {
-      if (root.jobControl.resolveImageRow?.(imageKey)?.pid === leader!.pid)
-        interruptedImageKeys.add(imageKey)
+      if (root.jobControl.resolveImageRow?.(imageKey)?.pid !== leader!.pid) continue
+      // A secondary thread takes no process-directed signal: its terminal wait resumes.
+      if (isSecondaryImage(root, imageKey)) continue
+      interruptedImageKeys.add(imageKey)
     }
   } else if (leader !== undefined && action === SignalAction.BLOCKED) {
     wakeRootRowParks(root, leader.pid)
@@ -661,8 +721,7 @@ export function deliverLogicalJobControlSignal(
   }
 
   const pids = liveRows.map((m) => m.pid)
-  if (root.timers) root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], liveRows)
-  else for (let i = 0; i < liveRows.length; i++) safeClearPending(liveRows[i]!, Signal.SIGCONT)
+  discardLogicalPending(root, logicalPid, [Signal.SIGCONT], liveRows)
   if (signal === Signal.SIGSTOP) {
     const stopped = requestLogicalStop(root, logicalPid, Signal.SIGSTOP, liveRows)
     return { delivered: stopped, stopped, handled: false, pids }
@@ -758,25 +817,16 @@ export function serveGuestSignalDisposition(
     baseMode,
     protectedInit ? SignalDispositionOutcome.NONE : outcome,
   )
-  if (outcome === SignalDispositionOutcome.FATAL && !protectedInit) {
-    const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
-    const fatalPids = Array.from(
-      new Set(preSwept.concat(claimFatalForLogical(image.root, selfRow, allRows, sig))),
-    )
-    wakeDirectory(image.root.directory)
-    return { result: 0, fatalPids, fatalSignal: sig }
-  }
-  if (outcome === SignalDispositionOutcome.STOP && !protectedInit) {
-    const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
-    if (image.root.timers) {
-      image.root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], allRows)
-    }
-    const sid = controlLoad(selfRow.membership, 1)
-    const pgid = controlLoad(selfRow.membership, 0)
-    if (sig === Signal.SIGSTOP || !isOrphanedProcessGroupLive(image.root.directory, sid, pgid)) {
-      requestLogicalStop(image.root, logicalPid, sig, allRows)
+  const threads = sweepThreadDispositions(image.root, selfRow, sig, protectedInit)
+  if ((outcome === SignalDispositionOutcome.FATAL || threads.fatal) && !protectedInit) {
+    return {
+      result: 0,
+      fatalPids: terminateForDelivery(image.root, selfRow, sig, preSwept),
+      fatalSignal: sig,
     }
   }
+  if ((outcome === SignalDispositionOutcome.STOP || threads.stop) && !protectedInit)
+    stopForDelivery(image.root, selfRow, sig)
   return {
     result: 0,
     fatalPids: preSwept,
@@ -819,11 +869,7 @@ export function serveGuestDefaultStop(
     }
   }
   const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
-  if (image.root.timers) {
-    image.root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], allRows)
-  } else {
-    for (let i = 0; i < allRows.length; i++) safeClearPending(allRows[i]!, Signal.SIGCONT)
-  }
+  discardLogicalPending(image.root, logicalPid, [Signal.SIGCONT], allRows)
   const sid = controlLoad(selfRow.membership, 1)
   const pgid = controlLoad(selfRow.membership, 0)
   if (sig === Signal.SIGSTOP || !isOrphanedProcessGroupLive(image.root.directory, sid, pgid)) {
@@ -874,33 +920,72 @@ export function serveGuestSignalMask(
     protectedInit ? { ...change, fatal: 0, stop: undefined } : change,
   )
   if (change.fatal && !protectedInit) {
-    const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
-    const fatalPids = Array.from(
-      new Set(preSwept.concat(claimFatalForLogical(image.root, selfRow, allRows, change.fatal))),
-    )
-    wakeDirectory(image.root.directory)
+    const fatalPids = terminateForDelivery(image.root, selfRow, change.fatal, preSwept)
     return { result: 0, previous: change.previous, fatalPids, fatalSignal: change.fatal }
   }
-  if (change.stop && !protectedInit) {
-    const allRows = directoryLogicalMembers(image.root.directory, logicalPid)
-    if (image.root.timers) {
-      image.root.timers.discardPendingSignals(logicalPid, [Signal.SIGCONT], allRows)
-    }
-    const sid = controlLoad(selfRow.membership, 1)
-    const pgid = controlLoad(selfRow.membership, 0)
-    if (
-      change.stop === Signal.SIGSTOP ||
-      !isOrphanedProcessGroupLive(image.root.directory, sid, pgid)
-    ) {
-      requestLogicalStop(image.root, logicalPid, change.stop, allRows)
-    }
-  }
+  if (change.stop && !protectedInit) stopForDelivery(image.root, selfRow, change.stop)
   return {
     result: 0,
     previous: change.previous,
     fatalPids: preSwept,
     fatalSignal: preSwept.length > 0 ? Signal.SIGKILL : 0,
   }
+}
+
+/**
+ * Deliver `signal`'s new disposition to every secondary's pending set
+ * (`sweepThreadDisposition`). Returns the default actions the owner runs for the process.
+ */
+function sweepThreadDispositions(
+  root: OwnerRoot,
+  row: DirectoryProcess,
+  signal: number,
+  protectedInit: boolean,
+): Omit<ThreadDelivery, "armed"> {
+  let fatal = 0
+  let stop = 0
+  for (const thread of root.threads?.signalThreads(row.pid) ?? []) {
+    const delivery = sweepThreadDisposition(
+      thread.signals,
+      row.signals.signalState,
+      signal,
+      protectedInit,
+    )
+    fatal ||= delivery.fatal
+    stop ||= delivery.stop
+    if (delivery.armed) wakeParkWord(thread.park)
+  }
+  return { fatal, stop }
+}
+
+/**
+ * A terminating default delivered to `selfRow`'s process: it ends by `signal` on every member
+ * (`claimFatalForLogical`), whatever the main image's mask. Returns the fatal pids to report.
+ */
+export function terminateForDelivery(
+  root: OwnerRoot,
+  selfRow: DirectoryProcess,
+  signal: number,
+  preSwept: readonly number[],
+): number[] {
+  const allRows = directoryLogicalMembers(root.directory, selfRow.processIdentity.pid)
+  const claimed = claimFatalForLogical(root, selfRow, allRows, signal)
+  wakeDirectory(root.directory)
+  return Array.from(new Set(preSwept.concat(claimed)))
+}
+
+/**
+ * A stopping default delivered to `selfRow`'s process: discard pending `SIGCONT` and start a
+ * logical stop, which an orphaned process group suppresses for every stop but `SIGSTOP`.
+ */
+export function stopForDelivery(root: OwnerRoot, selfRow: DirectoryProcess, signal: number): void {
+  const logicalPid = selfRow.processIdentity.pid
+  const allRows = directoryLogicalMembers(root.directory, logicalPid)
+  discardLogicalPending(root, logicalPid, [Signal.SIGCONT], allRows)
+  const sid = controlLoad(selfRow.membership, 1)
+  const pgid = controlLoad(selfRow.membership, 0)
+  if (signal === Signal.SIGSTOP || !isOrphanedProcessGroupLive(root.directory, sid, pgid))
+    requestLogicalStop(root, logicalPid, signal, allRows)
 }
 
 function claimSiblingFatal(

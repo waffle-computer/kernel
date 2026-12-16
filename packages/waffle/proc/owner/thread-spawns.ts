@@ -1,7 +1,7 @@
 import type { DirectoryHandle } from "../directory.js"
 import { PromiseConstructor } from "../intrinsics.ts"
 import { ProcessErrno, ProcessError } from "../types.js"
-import { creatorSignalMask } from "./thread-masks.ts"
+import { creatorSignalMask, type ThreadSignals } from "./thread-signals.ts"
 import type { OwnerThreads, ThreadAdmission, ThreadImage, ThreadReservation } from "./threads.ts"
 
 /** What the page needs to build the image of a reserved thread. */
@@ -26,7 +26,7 @@ export interface ThreadSpawnCaller {
   readonly holder: number
   readonly handle: DirectoryHandle
   readonly generation: number
-  readonly signalMask?: bigint
+  readonly threadSignals?: ThreadSignals
 }
 
 interface PendingThreadSpawn {
@@ -90,8 +90,8 @@ export class OwnerThreadSpawns {
   }
 
   /**
-   * Bind the image and return its launch argument and initial mask, absent for a member's thread. Throws `EAGAIN` when the
-   * ticket names no unbound spawn. A pending spawn whose bind is refused, because `pid` is another
+   * Bind the image and return its launch argument and signal record, absent for a member's
+   * thread. Throws `EAGAIN` when the ticket names no unbound spawn. A pending spawn whose bind is refused, because `pid` is another
    * process or the reservation's epoch closed, ends with `EAGAIN` and its reservation dropped.
    */
   bind(ticket: number, pid: number, admission: ThreadAdmission) {
@@ -102,7 +102,7 @@ export class OwnerThreadSpawns {
     try {
       if (spawn.reservation.pid !== pid)
         throw new ProcessError(ProcessErrno.AGAIN, "thread spawn ticket names another process")
-      image = spawn.threads.bindThread(spawn.reservation, admission)
+      image = spawn.threads.bindThread(spawn.reservation, admission, spawn.signalMask)
     } catch (error) {
       spawn.threads.dropReservation(spawn.reservation)
       this.#finish(spawn, -ProcessErrno.AGAIN)
@@ -110,7 +110,7 @@ export class OwnerThreadSpawns {
     }
     spawn.image = image.key
     this.#byImage.set(image.key, spawn)
-    return { signalMask: spawn.signalMask, startArg: spawn.startArg }
+    return { signals: image.signals, startArg: spawn.startArg }
   }
 
   /**

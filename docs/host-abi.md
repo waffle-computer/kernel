@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -309,6 +309,41 @@ stays a transport error and never reads as a missing thread.
 The answer describes that moment only. The thread can exit before the caller uses the
 ID, and procfs still checks membership and access on every file operation. A guest
 that does not import `thread_id_of` sees no change.
+
+`runtime_proc.thread_kill: (selector: i32, sig: i32) -> i32` is `pthread_kill` (Linux
+`tgkill`) within the caller's process. It finds the target thread as `thread_id_of` finds it
+and sends `sig` to that thread alone. A `sig` of `0` only checks that the thread exists. The
+call reads no guest memory and never runs a handler before it returns: a signal the caller
+sends to itself is taken at its next delivery point, like one from another thread.
+
+| Condition                                                                          | Result                       |
+| ---------------------------------------------------------------------------------- | ---------------------------- |
+| Pending fork landing                                                               | Traps, as every import does  |
+| Borrowed fork child, or a host without a process owner                             | `-ENOSYS`                    |
+| `selector < 1` or `selector >= 2^29`                                               | `-EINVAL`, before any lookup |
+| `sig` is not `0`, `1..31` or `34..64`                                              | `-EINVAL`, before any lookup |
+| The process selected its exit or sealed an exec                                    | `0`, nothing is sent         |
+| No granted, unretired thread with that local ID in the caller's current generation | `-ESRCH`                     |
+| Otherwise                                                                          | `0`                          |
+
+The process owner serves the send in one turn, in Linux's order:
+
+- To local `1` the signal is delivered to the process, which only the main thread takes.
+  `SIGKILL` and `SIGSTOP` act on the whole process wherever they are sent.
+- A stop signal (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) discards every pending `SIGCONT`,
+  in the process and in each of its threads. `SIGCONT` resumes a stopped process and discards
+  every pending stop signal, whatever the target's mask or disposition.
+- The owner keeps each secondary's pending signals with its [mask](#signal-mask) and drops them
+  when the image retires. A signal the target does not block and whose disposition ignores it is
+  discarded at send. Any other signal becomes pending on the target. Repeated sends while it is
+  pending coalesce, and no other thread ever takes it.
+- When the target does not block the signal, a handler runs on the target thread at its next
+  delivery point, a terminating default ends the whole process, and a stopping default stops it
+  (`SIGTSTP`, `SIGTTIN` and `SIGTTOU` are discarded in an orphaned process group). The main
+  image's mask plays no part.
+
+A secondary created by an own-memory member blocks every catchable signal for good, so a
+catchable signal sent to it has no effect.
 
 ## Process groups and sessions
 
@@ -1503,11 +1538,14 @@ around `thread-spawn`, so a new thread starts with its creator's application mas
 libc that blocks signals while it creates a thread must restore the saved mask in the new thread,
 as musl does.
 
-A secondary's mask never changes which signals the process takes or which thread takes them.
-Only the main image claims or waits for a catchable signal, so a signal blocked by the process
-mask stays pending for the main image whatever a secondary's mask holds, and unblocking a
-signal in a secondary dispatches nothing. A secondary's `signal_pending` reports the process's
-blocked pending signals. A secondary's write to a pipe with no reader returns `EPIPE` without
+A secondary's mask decides only when it takes the signals sent to it with
+[`thread_kill`](#process-identity-import). Every process-directed signal goes to the main
+image, so a signal blocked by the process mask stays pending for the main image whatever a
+secondary's mask holds. Unblocking a signal pending on the secondary delivers it at once: unless
+`NO_DISPATCH` is set its handler runs before `signal_mask` returns, a terminating default ends
+the process, a stopping default stops it, and an ignoring default discards it. A secondary's
+`signal_pending` stores the signals pending on the thread or on the process that the thread's
+own mask blocks, as Linux's `sigpending` does. A secondary's write to a pipe with no reader returns `EPIPE` without
 raising `SIGPIPE`, and terminal background checks treat a secondary as blocking `SIGTTIN` and
 `SIGTTOU`, whatever its mask holds. A child's starting mask follows the order under
 [`runtime_proc.spawn`](#process-image-replacement).
@@ -1545,8 +1583,12 @@ only when `SIGABRT` is deliverable (not blocked or ignored), then `ABORT`, which
 whenever the raise returns. It blocks nothing and writes no `sigaction` state, and neither a
 handler that returns nor a blocked `SIGABRT` keeps the process alive, matching POSIX and Linux.
 
-`runtime_proc.claim_signal(info_ptr: u32) -> i32`, `sigsuspend`, and `sigtimedwait` reject
-secondary threads and own-memory members with `-28` (`EINVAL`). On the main image, `claim_signal` validates
+`runtime_proc.sigtimedwait` rejects secondary threads and own-memory members with `-28`
+(`EINVAL`). `runtime_proc.claim_signal(info_ptr: u32) -> i32` and `sigsuspend` reject own-memory
+members and the secondaries they create with `-28` (`EINVAL`). On a secondary of a process row,
+`claim_signal` takes the lowest caught, unblocked signal pending on that thread, writes
+`code = SI_TKILL` (`-6`) and `pid` = the process ID, and returns its number, or `0` when it holds
+none. On the main image, `claim_signal` validates
 a 24-byte `waffle_raw_siginfo` output span (`code`, `pid`, `status`,
 `val_lo`, `val_hi`, `overrun`) before consuming any signal, checks job-stop and fatal outcomes,
 claims the lowest deliverable handled signal (returning `0` if none is deliverable or a Phase 1
@@ -1558,8 +1600,9 @@ and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm del
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
-`-28` `EINVAL`). When `mask_len === 8`, it atomically replaces the process signal mask
-(preserving `SIGKILL`/`SIGSTOP` unblocked), parks on the thread park word across job-stop
+`-28` `EINVAL`). When `mask_len === 8`, it atomically replaces the caller's signal mask (the
+process mask on the main image, the thread's own on a secondary), preserving `SIGKILL`/`SIGSTOP`
+unblocked, and either form parks on the thread park word across job-stop
 and continue until a handled signal runs (or a guest without `__waffle_signal_dispatch`
 observes a pending signal), restores the previous mask on normal return (never on Wasm
 exception unwind such as `longjmp`/`siglongjmp`), dispatches any newly unblocked signals,
@@ -1593,17 +1636,21 @@ delivery points:
    owner-backed `runtime_proc.exec_access`, `runtime_proc.spawn` unclaimed cancellation, and
    `runtime_net.connect`/`accept4`/`recv`/`send`), plus post-effect delivery after committed
    results (bypassed during pending Phase 1 fork landings and by `wait_job(CLEANUP)`).
-2. Rewriter checkpoints (`runtime_proc.__waffle_fatal`) whenever `criticalDepth === 0` and no
-   fork landing is pending.
+2. Rewriter checkpoints (`runtime_proc.__waffle_fatal`) on the main image whenever
+   `criticalDepth === 0` and no fork landing is pending.
 3. Synchronous unmasking via `signal_mask` (without `NO_DISPATCH`) and self-targeting
    `signal(..., RAISE)`, `kill`, `kill_job`, and `kill_group`.
 4. `runtime_proc.sigsuspend` / `pause`.
-5. Return from a supervised `memory.atomic.wait32` or `memory.atomic.wait64` on a
-   [threaded program](#threaded-program-imports)'s main image, including waits in `pthread_join`.
-   A process or job signal sent through the process owner, including one from a sibling or
-   the foreground terminal, can wake that wait. The main image runs eligible handlers after
+5. Return from a supervised `memory.atomic.wait32` or `memory.atomic.wait64` on any image of a
+   [threaded program](#threaded-program-imports), including waits in `pthread_join` and
+   `pthread_cond_wait`. A process or job signal sent through the process owner, including one
+   from a sibling or the foreground terminal, can wake the main image's wait, and a signal sent
+   with `thread_kill` wakes the target secondary's. The image runs eligible handlers after
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
+
+A secondary of a process row takes only the signals sent to it, at points 1, 3, 4 and 5 and in
+`clock_nanosleep` and `epoll_pwait`.
 
 A supervised memory wait can return a spurious success. The guest rechecks its condition and
 any deadline, regardless of `SA_RESTART`. A signal preserves a mismatched value or an expired
@@ -1616,7 +1663,7 @@ Memory waits never return `EINTR` or a signal number.
 blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 `CHILD_EXIT`/`CHILD_STOP`/`CHILD_CONTINUE` subscriptions) restart when every
 executed handler set `SA_RESTART`; non-restartable imports (`NOHAND`: `poll_oneoff`, generic or
-timed `runtime_proc.poll`, `connect`, and timed sockets) return `EINTR` (or `0` for
+timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
@@ -2891,11 +2938,14 @@ the current program image. It can equal another task's public ID. Use
 `runtime_proc.thread_id()` to find the calling task in `/proc`, and
 `runtime_proc.thread_id_of(local)` to find another thread of the same image.
 
-A spawned thread takes no catchable signal, so the process's signals reach its main thread. In a
-process row it has its own [signal mask](#signal-mask), which starts as its creator's and changes
-only what the thread itself reports and passes on to the threads and children it creates. In an
-own-memory member it keeps the member's fixed mask. Its `claim_signal`, `sigsuspend`, and
-`sigtimedwait` return `-28` (`EINVAL`). Its raise of a catchable signal is discarded, except that
+A spawned thread takes no process-directed catchable signal, so the process's signals reach its
+main thread. Another thread of the process sends it one with
+[`thread_kill`](#process-identity-import). In a process row it has its own
+[signal mask](#signal-mask), which starts as its creator's and changes only what the thread
+itself reports and passes on to the threads and children it creates, and its own pending set.
+Its `claim_signal` takes from that set, and its `sigsuspend` and `pause` wait until it runs a
+handler. In an own-memory member it keeps the member's fixed mask, and its `claim_signal` and
+`sigsuspend` return `-28` (`EINVAL`). Its `sigtimedwait` returns `-28` (`EINVAL`). Its raise of a catchable signal is discarded, except that
 `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` act on the whole process. A write to a pipe with no
 reader returns `EPIPE` without raising `SIGPIPE`, whatever the thread's mask holds.
 
