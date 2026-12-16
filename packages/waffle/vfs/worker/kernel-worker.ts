@@ -1599,8 +1599,10 @@ export class VfsKernelWorkerHost {
     await attempt(() => this.dispatcher.close())
     this.ttyTables.clear()
     this.procfs.clear()
-    // A runtime taken over already committed and closed every disk.
-    if (this.initialized && !this.takeover?.takenOver) await attempt(() => this.engine.syncAll())
+    // A runtime taken over already committed and closed every disk. A parked one committed at
+    // its park, and its volumes write no more.
+    if (this.initialized && !this.takeover?.takenOver && !this.storagePark?.parked)
+      await attempt(() => this.engine.syncAll())
     await attempt(() => this.retireHostMounts())
     failures.push(...(await closeDisks(this.mountedDisks, this.retiringDisks)))
     if (failures.length === 1) throw failures[0]

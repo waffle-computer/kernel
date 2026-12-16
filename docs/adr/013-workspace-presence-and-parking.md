@@ -40,13 +40,16 @@ stamps its token at detach.
 When the page becomes visible, the kernel takes each lock back without waiting, reopens each
 volume without creating it, and compares tokens. It resumes in place only when every volume still
 holds the token it left. Otherwise the runtime has lost its workspaces: waiting requests fail
-`OWNER_LOST`, the volumes close and their locks are released before the page hears, and
+`OWNER_LOST`, each volume closes and releases its lock only once its I/O Worker is done with
+the files, all before the page hears, and
 `filesystem.onOwnershipLost` reports `superseded` (a held lock, a removed workspace or a foreign
 token), `storage-lost` (the volume is gone) or `fault`. The page then boots a new runtime from
-storage. Disposing a parked runtime fails the waiting requests with `ECANCELED`.
+storage. Disposing a parked runtime fails the waiting requests with `ECANCELED` and keeps what
+the park committed; work applied in memory since then is dropped, as a crash would drop it.
 
 One page-wide controller is the only listener for `visibilitychange`, `pagehide` and `pageshow`.
-It runs each change through every persistent filesystem in arrival order, and the kernel runs one
+A filesystem that registers on a page already hidden counts as hidden at once. The controller
+runs each change through every persistent filesystem in arrival order, and the kernel runs one
 park or reattach at a time, so a quick hidden-visible pair cancels a park that has not detached.
 The controller loads only for a persistent root, and the park code only on the first park.
 

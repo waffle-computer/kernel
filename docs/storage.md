@@ -220,9 +220,13 @@ const runtime = createRuntime({
 runtime.filesystem.onOwnershipLost = ({ reason }) => showReloadBanner(reason);
 ```
 
-A page hidden while its filesystem is still opening abandons the startup when its policy parks:
-`ready()` rejects with `Filesystem startup was abandoned`. Disposing a parked runtime fails the
-waiting requests with `ECANCELED` and needs no storage, since the park already committed.
+A page hidden while its filesystem is still opening abandons the startup when its policy parks,
+and so does a page that is already hidden when the runtime starts: `ready()` rejects with an error
+saying the page was hidden while the filesystem was opening.
+
+Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
+`ECANCELED`, and the workspace keeps what the park committed. Writes the kernel applied in memory
+while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
 
 ## Open elsewhere
 

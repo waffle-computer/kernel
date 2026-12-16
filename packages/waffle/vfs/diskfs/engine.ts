@@ -247,6 +247,8 @@ export class DiskfsDriver implements FilesystemDriver {
   private dirty = false
   private publicationFaulted = false
   private released = false
+  /** Set by `relinquish()`: the volume will not write again. */
+  private relinquished = false
   private committed!: CommittedSnapshot
   private commitChain: Promise<void> = Promise.resolve()
   private releasing: Promise<void> | undefined
@@ -393,7 +395,7 @@ export class DiskfsDriver implements FilesystemDriver {
         this.syncDiskFault()
         return !this.released && !this.publicationFaulted
       },
-      isClosing: () => this.closing || this.disk.holding === true,
+      isClosing: () => this.closing || this.relinquished || this.disk.holding === true,
       barrierInFlight: () => this.barrier !== undefined,
       collect: async (reclaimEmptyExtents) => {
         await this.settleBarrier()
@@ -696,7 +698,7 @@ export class DiskfsDriver implements FilesystemDriver {
   /** Reclaim an unlinked inode after its last open handle or revision lease goes away. */
   private scheduleOrphanReclaim(inode: InodeId): void {
     // Release refuses new work; a reclaim admitted earlier still runs before its final sync.
-    if (this.closing || !this.canReclaimOrphan(inode)) return
+    if (this.closing || this.relinquished || !this.canReclaimOrphan(inode)) return
     void this.runSerializedCommit(async () => {
       if (!this.canReclaimOrphan(inode)) return
       await this.withOpRollback(() => this.reclaimOpenOrphanIfDead(inode))
@@ -965,6 +967,15 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.closedOn
   }
 
+  /**
+   * The volume let go of its storage for good, parked at shutdown or lost to another owner. What
+   * it committed stays; work since then is dropped, as a crash after that commit would drop it,
+   * and neither a release nor a collection or reclaim writes again.
+   */
+  relinquish(): void {
+    this.relinquished = true
+  }
+
   /** Resolves once `release()` has closed the disk, whichever reference released it last. */
   whenReleased(): Promise<void> {
     return this.retirement.promise
@@ -1015,7 +1026,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   private async flushBeforeRelease(): Promise<void> {
     this.syncDiskFault()
-    if (this.readOnlyDriver || this.publicationFaulted) return
+    if (this.readOnlyDriver || this.publicationFaulted || this.relinquished) return
     // Operations admitted before `closing`, and a collection already running, are queued ahead
     // of this sync's chain turn. A whole-volume sync: the release covers whatever survived, not
     // one mutation, even on a clean volume.

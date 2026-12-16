@@ -15,6 +15,11 @@ export interface WorkspaceLockHold {
 export interface ParkableStorage {
   readonly disk: OpfsExtentDisk
   readonly lock: WorkspaceLockHold
+  /**
+   * The volume's one close: once its I/O Worker closed every handle, or the page confirmed it
+   * stopped, the lock goes. Later calls join the first.
+   */
+  readonly close: () => Promise<void>
 }
 
 /** A mounted OPFS volume that can let go of its storage while the runtime keeps it mounted. */
@@ -86,15 +91,16 @@ export class StoragePark {
 
   /**
    * Shutdown: cancel a park before `DETACH` and fail every request held at a gate, and every
-   * later one, with `ECANCELED`. The kernel's shutdown signal stops a reattach waiting on a lock,
-   * and its handoff abort ends one waiting on a volume.
+   * later one, with `ECANCELED`. A parked volume keeps what its park committed: its driver drops
+   * work since then, so disposal has nothing to flush. The kernel's shutdown signal stops a
+   * reattach waiting on a lock, and its handoff abort ends one waiting on a volume.
    */
   endWaits(): void {
     if (this.ended) return
     const ended = new VfsErrnoError(Errno.ECANCELED, "Storage stayed parked until shutdown")
     this.ended = ended
     this.parking?.abort(ended)
-    for (const volume of this.held ?? []) volume.disk.failGate(ended)
+    this.letGo(this.held ?? [], ended)
   }
 
   private serialize<T>(step: () => Promise<T>): Promise<T> {
@@ -114,6 +120,8 @@ export class StoragePark {
       volumes.map((volume) => volume.disk.detach(!volume.driver.readOnlyDriver)),
     )
     const failure = detached.find((outcome) => outcome.status === "rejected")
+    // Shutdown already failed the gates; its own close retires the volumes.
+    if (failure && this.ended) throw this.ended
     if (failure) {
       return this.lose(
         OwnerLossReason.Fault,
@@ -144,7 +152,9 @@ export class StoragePark {
     )
     const outcomes = await Promise.allSettled(turns)
     if (this.parking === cancel) this.parking = undefined
-    if (!signal.aborted && outcomes.every((outcome) => outcome.status === "fulfilled")) return true
+    // Shutdown that began meanwhile finds the volumes attached and flushes them itself.
+    const closed = outcomes.every((outcome) => outcome.status === "fulfilled")
+    if (closed && !signal.aborted && !this.ended) return true
     for (const volume of volumes) volume.disk.reopenGate()
     return false
   }
@@ -193,18 +203,29 @@ export class StoragePark {
   }
 
   /**
-   * Fail every held request with the loss and refuse every later park; close every held volume
-   * and let its lock go, so a successor finds both free; then tell the page, and throw.
+   * Fail every held request with the loss and refuse every later park. Close every held volume
+   * through its one close, so its lock goes only once its I/O Worker is done with the files and a
+   * successor finds both free; then tell the page, and throw.
    */
   private async lose(reason: OwnerLossReason, message: string): Promise<never> {
     const error = new VfsOwnerLostError(message)
     this.ended = error
     const held = this.held ?? []
-    for (const volume of held) volume.disk.failGate(error)
-    await Promise.allSettled(held.map((volume) => volume.disk.close()))
-    for (const volume of held) releaseLock(volume)
+    this.letGo(held, error)
+    await Promise.allSettled(held.map((volume) => volume.close()))
     this.host.lost({ reason, message })
     throw error
+  }
+
+  /**
+   * The held volumes never take their storage back: fail their gates with `error`, and let each
+   * driver drop what it has not committed, as a crash after the park would.
+   */
+  private letGo(volumes: readonly ParkableVolume[], error: Error): void {
+    for (const volume of volumes) {
+      volume.disk.failGate(error)
+      volume.driver.relinquish()
+    }
   }
 }
 

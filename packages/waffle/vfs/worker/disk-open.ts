@@ -274,7 +274,14 @@ export async function openOpfsVolume(
     }
   }
   const lock: WorkspaceLockHold = { release: releaseLock }
-  const closeDisk = () => close().finally(() => lock.release?.())
+  let closing: Promise<void> | undefined
+  // The volume's one close, whoever asks first: the lock goes only once the I/O Worker has closed
+  // every handle or the page has confirmed it stopped.
+  const closeDisk = () =>
+    (closing ??= close().finally(() => {
+      lock.release?.()
+      lock.release = undefined
+    }))
   try {
     host.accept(io.leaseId)
     if (signal.aborted) throw abortError(signal, "OPFS open cancelled")
@@ -301,6 +308,6 @@ export async function openOpfsVolume(
     abort: (error) => disk?.fail(error),
     endStartup: () => disk?.endStartup(),
     abortHandoff: () => disk?.abortHandoff(),
-    storage: { disk, lock },
+    storage: { disk, lock, close: closeDisk },
   }
 }

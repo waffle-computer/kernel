@@ -32,6 +32,8 @@ export type PageSignal = (typeof PageSignal)[keyof typeof PageSignal]
 export interface PageLifecycleSource {
   /** Call `listener` with each change, for the page's life. */
   listen(listener: (signal: PageSignal) => void): void
+  /** Whether the page is hidden now. */
+  hidden(): boolean
 }
 
 /** What the controller asks of one filesystem. */
@@ -62,16 +64,18 @@ const HIDDEN_START = "The page was hidden while its persistent filesystem was op
 export class PageLifecycle {
   private readonly participants = new Map<StorageParkParticipant, ParticipantState>()
 
-  constructor(source: PageLifecycleSource) {
+  constructor(private readonly source: PageLifecycleSource) {
     source.listen((signal) => this.apply(signal))
   }
 
-  /** Register `participant` until the returned function runs. */
+  /**
+   * Register `participant` until the returned function runs. A page already hidden, perhaps since
+   * before this module loaded, counts as hiding now.
+   */
   watch(participant: StorageParkParticipant): () => void {
-    this.participants.set(participant, {
-      parksWhenHidden: parksWhenHidden(participant.policy),
-      away: false,
-    })
+    const state = { parksWhenHidden: parksWhenHidden(participant.policy), away: false }
+    this.participants.set(participant, state)
+    if (this.source.hidden()) this.leave(participant, state, false)
     return () => this.participants.delete(participant)
   }
 
@@ -137,6 +141,7 @@ function freezesHiddenPages(): boolean {
 /** The page's own document and window, or nothing to listen to outside a page. */
 function pageSource(): PageLifecycleSource {
   return {
+    hidden: () => globalThis.document?.visibilityState === "hidden",
     listen(listener) {
       const page = globalThis.document
       if (!page || typeof addEventListener !== "function") return

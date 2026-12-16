@@ -307,6 +307,8 @@ export class SharedFilesystem {
   private readonly eventBridges?: SharedFsEventCoordinator
   /** Ends this filesystem's page lifecycle registration. */
   private leaveLifecycle: (() => void) | undefined
+  /** Set once the filesystem stops hearing page lifecycle changes, for good. */
+  private leftLifecycle = false
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
@@ -571,6 +573,7 @@ export class SharedFilesystem {
   private failStartup(client: VfsWorkerHostClient, cause: unknown, mapped: Error): void {
     if (cause instanceof ReplySendError && cause.succeeded) return
     this.startupFenced = true
+    this.exitLifecycle()
     client.fence(mapped)
     attemptStop(() => this.stopWorkers())
   }
@@ -635,13 +638,28 @@ export class SharedFilesystem {
       checkpoint: () => this.sync(),
     }
     if (lifecycle) {
-      this.leaveLifecycle = lifecycle.watch(participant)
+      this.enterLifecycle(() => lifecycle.watch(participant))
       return
     }
-    void import("../vfs/ownership/page-lifecycle.js").then(({ watchPageLifecycle }) => {
-      if (this.shuttingDown || this.disposal) return
-      this.leaveLifecycle = watchPageLifecycle(participant)
-    })
+    void import("../vfs/ownership/page-lifecycle.js").then(({ watchPageLifecycle }) =>
+      this.enterLifecycle(() => watchPageLifecycle(participant)),
+    )
+  }
+
+  /** Join the page lifecycle, unless the filesystem already left it. */
+  private enterLifecycle(watch: () => () => void): void {
+    if (this.leftLifecycle || this.shuttingDown || this.disposal) return
+    const leave = watch()
+    // Joining a hidden page can abandon the opening before `leave` is kept.
+    if (this.leftLifecycle || this.shuttingDown) leave()
+    else this.leaveLifecycle = leave
+  }
+
+  /** Stop hearing page lifecycle changes: at shutdown, a failed start or a lost owner. */
+  private exitLifecycle(): void {
+    this.leftLifecycle = true
+    this.leaveLifecycle?.()
+    this.leaveLifecycle = undefined
   }
 
   private async parkStorage(): Promise<void> {
@@ -1261,7 +1279,7 @@ export class SharedFilesystem {
   beginShutdown(): void {
     if (this.shuttingDown) return
     this.shuttingDown = true
-    this.leaveLifecycle?.()
+    this.exitLifecycle()
     const host = this.host as VfsWorkerHostClient | undefined
     if (!host || this.skipKernelShutdown || this.ownershipLost) return
     const arm = () =>
@@ -1437,6 +1455,7 @@ export class SharedFilesystem {
     if (this.ownershipLost) return
     this.ownershipLost = true
     this.fatal ??= error
+    this.exitLifecycle()
     Atomics.store(
       new Int32Array(this.coreBackings.rootRevocation),
       REVOCATION_WORD,
