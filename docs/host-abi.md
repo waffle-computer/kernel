@@ -30,6 +30,8 @@ are documented separately from those four checked sets.
 - `runtime_gpu`: `open`, `append`, `completions`, `payload`, `close`
 - `runtime_window`: `surfaces`, `surface_info`
 
+Every guest address, length and count these imports and `wasi_snapshot_preview1` take is an unsigned 32-bit value. A shared memory can grow past 2 GiB, where an `i32` argument reaches JavaScript as a negative number, so each handler reads it with `>>> 0` before use. An iovec array that does not fit in memory is `EFAULT`.
+
 ## WebGPU presentation
 
 Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to

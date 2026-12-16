@@ -134,12 +134,8 @@ export async function bootstrapDiskfsVolume(
   }
   const address = unpackPbn(envelope.rootRef.pbn)
   const root = new Uint8Array(BLOCK_SIZE)
-  try {
-    await disk.read(address, root)
-  } catch (err) {
-    if (err instanceof CorruptDiskError) throw err
-    throw new CorruptDiskError("CORRUPT_DISK", `Missing root record block: ${String(err)}`)
-  }
+  // A read that fails keeps its own error: only the disk can tell a missing block from I/O.
+  await disk.read(address, root)
   const effectiveReadOnly =
     Boolean(disk.readOnly) || Boolean(options.readOnly) || Boolean(forcedReadOnly)
   const rootRecord = classifiedRootRecord(root, envelope, selection.unsupported)

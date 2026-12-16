@@ -10,7 +10,7 @@ import {
   wasiBuildConfiguration,
   wasiSysrootCommand,
 } from "../program-build-tools.ts"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "../../packages/waffle/memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../shared-memory-limits.ts"
 import {
   DEFAULT_WASI_TARGET,
   WASI_TARGETS,

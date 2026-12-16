@@ -1906,6 +1906,7 @@ const ownScratchRoots: Readonly<Record<string, string>> = {
   "packages/waffle/tests/c-threads-runtime-browser-runner.ts": "PROCESS_SCRATCH_ROOT",
   "packages/waffle/tests/dns-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/fork-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
+  "packages/waffle/tests/large-memory-browser-runner.ts": "PROCESS_SCRATCH_ROOT",
   "packages/waffle/tests/libc-fixture-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/linux-events-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
   "packages/waffle/tests/signal-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",

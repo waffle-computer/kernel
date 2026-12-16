@@ -554,9 +554,27 @@ function instantiateCommand(
   return instance
 }
 
+/** The shell status of a command its host cannot execute, as `waitStatus` reports it. */
+export const CANNOT_EXECUTE = 126
+
+/**
+ * The stock host needs Node's `node:wasi`. Bun's ignores `returnOnExit`: `start()` returns
+ * nothing and `proc_exit` ends the whole process, so the guest's status and every check made
+ * after it, such as `--require-clock-read`, would be lost.
+ */
+export class StockHostUnavailableError extends Error {
+  override name = "StockHostUnavailableError"
+  constructor() {
+    super(
+      "The stock Preview 1 host needs Node 26: Bun's node:wasi does not return the guest's exit status",
+    )
+  }
+}
+
 export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): number {
   const abi = inspectDefaultLauncherAbi(bytes, { rewritten: true, privateCommand: true })
   if (!abi.valid) throw new TypeError(abi.reason)
+  if (process.versions.bun !== undefined) throw new StockHostUnavailableError()
   const module = new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>)
   const { args, env, preopens, cwd } = options
   const wasi = new WASI({ version: "preview1", args, env, preopens, returnOnExit: true })
@@ -626,6 +644,17 @@ function importsMemory(bytes: Uint8Array): boolean {
   )
 }
 
+/** A host that cannot run the stock path is the runner's "cannot execute" status, not a crash. */
+function stockStatus(run: () => number): number {
+  try {
+    return run()
+  } catch (error) {
+    if (!(error instanceof StockHostUnavailableError)) throw error
+    process.stderr.write(`${error.name}: ${error.message}\n`)
+    return CANNOT_EXECUTE
+  }
+}
+
 /** Options only the stock host serves; the kernel path refuses them instead of ignoring them. */
 const StockOnlyFlag = { argv0: "argv0", ...ClockFlag } as const
 
@@ -653,7 +682,7 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
       throw new Error(`--${stockOnly.join(", --")} applies only to guests that define their memory`)
     process.exitCode = await runKernelCommand({ program: path, args, cwd, env, directories })
   } else {
-    process.exitCode = runWasiCommand(bytes, {
+    const options = {
       realtime: parseRealtime(values[ClockFlag.realtime]),
       requireClockRead: values[ClockFlag.requireRead],
       cwd,
@@ -661,6 +690,7 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
       env,
       preopens: Object.fromEntries(directories.map(({ guest, host }) => [guest, host])),
       locks: await loadStockLocks(),
-    })
+    }
+    process.exitCode = stockStatus(() => runWasiCommand(bytes, options))
   }
 }
