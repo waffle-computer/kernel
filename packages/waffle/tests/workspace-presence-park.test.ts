@@ -47,6 +47,7 @@ class StoragePage {
         revision: PRESENCE_REVISION,
         probeWindowMs: 30,
         suspendedLeaderMs: 5_000,
+        livenessRetryMs: 2,
       },
     )
     cleanup.push(() => this.presence.leave())
