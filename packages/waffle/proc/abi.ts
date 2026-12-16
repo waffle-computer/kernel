@@ -6,6 +6,7 @@ import {
   atomicsAdd,
   atomicsLoad,
   atomicsNotify,
+  BigIntConstructor,
   ErrorConstructor,
   Int32ArrayConstructor,
   isSharedArrayBuffer,
@@ -66,6 +67,7 @@ import {
   type EventAbiHost,
   type EventStreamHost,
 } from "./abi/event-streams.js"
+import { runEpollCreate1, runEpollCtl, runEpollPwait, type EpollAbiHost } from "./abi/epoll.js"
 export { installEventFdMaterializers }
 import {
   runGetpgidImport,
@@ -431,6 +433,9 @@ export class ProcessABI {
       parkIfStopped: options.parkIfStopped,
       afterJobControlAction: () => this.afterJobControlAction(),
       notifyLocalWake: () => this.notifyLocalWake(),
+      notifySignalPublished: (sig) => {
+        options.fs.events?.epollNotifySignal(sig)
+      },
       view: (ptr, length) => this.view(ptr, length),
       runResult: (op) => this.result(op),
       exitWasi: (status) => {
@@ -609,6 +614,28 @@ export class ProcessABI {
         this.result(() => runTimerfdGettime(() => this.eventHost(), fd!, currPtr!)),
       signalfd: (fd, maskPtr, flags) =>
         this.result(() => runSignalfd(() => this.eventHost(), fd!, maskPtr!, flags!)),
+      epoll_create1: (flags) => this.result(() => runEpollCreate1(() => this.epollHost(), flags!)),
+      epoll_ctl: (epfd, op, targetFd, eventPtr) =>
+        this.result(() => runEpollCtl(() => this.epollHost(), epfd!, op!, targetFd!, eventPtr!)),
+      epoll_pwait: (
+        epfd: number,
+        eventsPtr: number,
+        maxevents: number,
+        timeoutNs: bigint | number,
+        sigmaskPtr: number,
+        outCountPtr: number,
+      ) =>
+        this.result(() =>
+          runEpollPwait(
+            () => this.epollHost(),
+            epfd,
+            eventsPtr,
+            maxevents,
+            BigIntConstructor(timeoutNs),
+            sigmaskPtr,
+            outCountPtr,
+          ),
+        ),
       ...signalImports,
     })
   }
@@ -641,6 +668,15 @@ export class ProcessABI {
     return {
       ...this.eventStreamHost(),
       view: (ptr, length) => this.view(ptr, length),
+    }
+  }
+  private epollHost(): EpollAbiHost {
+    return {
+      ...this.eventHost(),
+      span: (ptr, length) => this.span(ptr, length),
+      signalBackend: this.signalBackend,
+      hasPendingLanding: () => this.landingPending,
+      nowNs: this.options.nowNs,
     }
   }
   /** Enter Phase 1 fork child mode on this ABI instance. */

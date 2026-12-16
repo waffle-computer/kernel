@@ -1,0 +1,327 @@
+import {
+  EBADF,
+  EFAULT,
+  EINTR,
+  EINVAL,
+  ENOSYS,
+  ENOTCAPABLE,
+  EPERM,
+} from "../../core/control/errno.js"
+import {
+  descriptorKernelFd,
+  descriptorSlotIncarnation,
+  type Descriptor,
+} from "../../core/descriptors.js"
+import type { EpollWaitPollResult, EventFdFileSystem } from "../../core/filesystem.js"
+import { NodeKinds } from "../../core/node-kinds.js"
+import { RIGHT_POLL_FD_READWRITE } from "../../core/rights.js"
+import { CLOCK_MONOTONIC, nowNs, type SupportedClock } from "../../core/wasi/constants.js"
+import {
+  EPOLL_EVENT_BYTES,
+  EPOLL_EVENT_DATA_OFFSET,
+  EPOLL_MAX_VALID_EVENTS,
+  EpollCreateFlag,
+  EpollCtlOp,
+  EpollWaitPollFlag,
+} from "../../core/wasi/event-fd-constants.js"
+import {
+  WaitLoopStatus,
+  WaitProbeKind,
+  runUnifiedWaitLoop,
+  type WaitLoopOutcome,
+} from "../../core/wasi/wait-loop.js"
+import { SIGSET_BYTES } from "../../core/control/signal-restart.js"
+import {
+  dataViewGetBigUint64,
+  dataViewGetUint32,
+  dataViewSetInt32,
+  isInstance,
+  numberIsInteger,
+  typedArrayByteLength,
+  typedArraySet,
+} from "../intrinsics.ts"
+import { ProcessError } from "../types.js"
+import { SignalClaim, claimedSignalPending } from "../signals.js"
+import {
+  createEpollStream,
+  installCreatedEventStream,
+  isEpollStream,
+  selectEventWaitWord,
+  type EventAbiHost,
+} from "./event-streams.js"
+import type { SignalHandlerBackend } from "./signal-handlers.js"
+
+const OUT_COUNT_BYTES = 4
+
+export interface EpollAbiHost extends EventAbiHost {
+  readonly span: (ptr: number, length: number) => Uint8Array
+  readonly signalBackend: SignalHandlerBackend
+  readonly hasPendingLanding: () => boolean
+  readonly nowNs?: (clockId: SupportedClock) => bigint
+}
+
+interface ResolvedEpollFd {
+  readonly kernelFd: number
+  readonly incarnation: number
+}
+
+function resolveNonKernelCtlError(
+  targetEntry: Descriptor,
+  op: number,
+  targetKernelFd: number | undefined,
+): number {
+  if (
+    (op === EpollCtlOp.ADD || op === EpollCtlOp.MOD) &&
+    (targetEntry.rightsBase & RIGHT_POLL_FD_READWRITE) === 0n
+  ) {
+    return -ENOTCAPABLE
+  }
+  const kind = targetEntry.resource.kind
+  if (kind === NodeKinds.FILE || kind === NodeKinds.DIRECTORY || targetKernelFd === undefined) {
+    return -EPERM
+  }
+  return -EINVAL
+}
+
+export function runEpollCreate1(getHost: () => EpollAbiHost, flags: number): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+  const created = events.epollCreate(flags | 0)
+  if (typeof created === "number") return -created
+  return installCreatedEventStream(
+    host,
+    created.handle,
+    createEpollStream(getHost, created.handle),
+    (flags & EpollCreateFlag.CLOEXEC) !== 0,
+  )
+}
+
+export function runEpollCtl(
+  getHost: () => EpollAbiHost,
+  epfd: number,
+  op: number,
+  targetFd: number,
+  eventPtr: number,
+): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+
+  // Step 1: validate 16-byte eventPtr whenever op !== EPOLL_CTL_DEL.
+  let eventsMask = 0
+  let data = 0n
+  if ((op | 0) !== EpollCtlOp.DEL) {
+    if (eventPtr >>> 0 === 0) return -EFAULT
+    const evView = host.view(eventPtr, EPOLL_EVENT_BYTES)
+    eventsMask = dataViewGetUint32(evView, 0, true)
+    data = dataViewGetBigUint64(evView, EPOLL_EVENT_DATA_OFFSET, true)
+  }
+
+  // Step 2: borrow epfd and targetFd (EBADF).
+  if (epfd < 0 || targetFd < 0) return -EBADF
+  const epEntry = host.descriptors.get(epfd >>> 0)
+  if (!epEntry) return -EBADF
+  const targetEntry = host.descriptors.get(targetFd >>> 0)
+  if (!targetEntry) return -EBADF
+
+  const epKernelFd = descriptorKernelFd(epEntry)
+  const targetKernelFd = descriptorKernelFd(targetEntry)
+  if (epKernelFd === undefined || targetKernelFd === undefined) {
+    return resolveNonKernelCtlError(targetEntry, op | 0, targetKernelFd)
+  }
+
+  const errno = events.epollCtl(
+    epKernelFd,
+    descriptorSlotIncarnation(epEntry) ?? 0,
+    op | 0,
+    targetKernelFd,
+    descriptorSlotIncarnation(targetEntry) ?? 0,
+    eventsMask,
+    data,
+  )
+  return errno === 0 ? 0 : -errno
+}
+
+function validateEpollPwaitInputs(
+  host: EpollAbiHost,
+  epfd: number,
+  eventsPtr: number,
+  maxevents: number,
+  sigmaskPtr: number,
+  outCountPtr: number,
+):
+  | { readonly error: number }
+  | { readonly ep: ResolvedEpollFd; readonly tempMask: bigint | undefined } {
+  if (!numberIsInteger(maxevents) || maxevents <= 0 || maxevents > EPOLL_MAX_VALID_EVENTS) {
+    return { error: -EINVAL }
+  }
+  if (eventsPtr >>> 0 === 0 || outCountPtr >>> 0 === 0) return { error: -EFAULT }
+  // Validate full output buffer and optional sigmask BEFORE swapping masks or polling the kernel.
+  host.view(outCountPtr, OUT_COUNT_BYTES)
+  host.span(eventsPtr, maxevents * EPOLL_EVENT_BYTES)
+  let tempMask: bigint | undefined
+  if (sigmaskPtr >>> 0 !== 0) {
+    tempMask = dataViewGetBigUint64(host.view(sigmaskPtr, SIGSET_BYTES), 0, true)
+  }
+  if (epfd < 0) return { error: -EBADF }
+  const entry = host.descriptors.get(epfd >>> 0)
+  if (!entry) return { error: -EBADF }
+  if ((entry.rightsBase & RIGHT_POLL_FD_READWRITE) === 0n) return { error: -ENOTCAPABLE }
+  const kernelFd = descriptorKernelFd(entry)
+  if (!isEpollStream(entry.resource) || kernelFd === undefined) return { error: -EINVAL }
+  return {
+    ep: { kernelFd, incarnation: descriptorSlotIncarnation(entry) ?? 0 },
+    tempMask,
+  }
+}
+
+function writeEpollReply(
+  host: EpollAbiHost,
+  eventsPtr: number,
+  outCountPtr: number,
+  count: number,
+  payload: Uint8Array,
+): number {
+  try {
+    const bytes = typedArrayByteLength(payload)
+    if (bytes > 0) {
+      const dest = host.span(eventsPtr, bytes)
+      typedArraySet(dest, payload)
+    }
+    const outView = host.view(outCountPtr, OUT_COUNT_BYTES)
+    dataViewSetInt32(outView, 0, count | 0, true)
+    return 0
+  } catch (error) {
+    if (isInstance(error, ProcessError)) return -error.errno
+    throw error
+  }
+}
+
+function waitEpollBlocking(
+  host: EpollAbiHost,
+  events: EventFdFileSystem,
+  ep: ResolvedEpollFd,
+  maxevents: number,
+  deadlineNs: bigint | undefined,
+  callerFlags: number,
+  readNow: (clockId: SupportedClock) => bigint,
+): WaitLoopOutcome<EpollWaitPollResult> {
+  const watchToken = events.nextWaitToken()
+  let enrolled = false
+  let disarmWatchKick: (() => void) | undefined
+  return runUnifiedWaitLoop<EpollWaitPollResult>({
+    selectWord: () => selectEventWaitWord(host),
+    armWatchKick: () => {
+      disarmWatchKick = events.armWatchKick()
+    },
+    eventNotifyWord: () => events.eventNotifyWord(),
+    checkFatal: host.checkFatal ?? host.checkActive,
+    parkIfStopped: host.parkIfStopped,
+    isInterrupted: () => claimedSignalPending(host.signalClaim, host.signalView.signals),
+    deadlineNs,
+    nowMonoNs: () => readNow(CLOCK_MONOTONIC),
+    probe: () => {
+      // Mark enrolled before the RPC so thrown exceptions still release the token in cleanup.
+      enrolled = true
+      const polled = events.epollWaitPoll(
+        ep.kernelFd,
+        ep.incarnation,
+        maxevents,
+        watchToken,
+        callerFlags,
+      )
+      if (polled.errno !== 0 || polled.count > 0) {
+        return { kind: WaitProbeKind.READY, value: polled }
+      }
+      return { kind: WaitProbeKind.PENDING, waitMs: Infinity, hasUnregisteredAdapter: false }
+    },
+    wait: host.wait ? (word, expected, ms) => host.wait!(ms, word, expected) : undefined,
+    // Cleanup ONLY releases the wait token & watch-kick; never mutates signal masks.
+    cleanup: () => {
+      disarmWatchKick?.()
+      disarmWatchKick = undefined
+      if (enrolled) events.eventFdUnwatch(watchToken)
+    },
+  })
+}
+
+function finishEpollNormalReturn(
+  host: EpollAbiHost,
+  oldMask: bigint | undefined,
+  result: number,
+): number {
+  if (oldMask !== undefined) {
+    const restoreErr = host.signalBackend.restoreTemporaryMask?.(oldMask) ?? 0
+    if (restoreErr !== 0) return restoreErr
+    host.signalBackend.dispatchIfDeliverable?.()
+    if (host.hasPendingLanding()) return 1
+  }
+  return host.hasPendingLanding() ? 1 : result
+}
+
+export function runEpollPwait(
+  getHost: () => EpollAbiHost,
+  epfd: number,
+  eventsPtr: number,
+  maxevents: number,
+  timeoutNs: bigint,
+  sigmaskPtr: number,
+  outCountPtr: number,
+): number {
+  const host = getHost()
+  const events = host.fs.events
+  if (!events) return -ENOSYS
+
+  const validated = validateEpollPwaitInputs(
+    host,
+    epfd,
+    eventsPtr,
+    maxevents,
+    sigmaskPtr,
+    outCountPtr,
+  )
+  if ("error" in validated) return validated.error
+
+  const { ep, tempMask } = validated
+  const callerFlags = host.signalClaim !== SignalClaim.MAIN ? EpollWaitPollFlag.SECONDARY_CALLER : 0
+  const readNow = host.nowNs ?? nowNs
+
+  let oldMask: bigint | undefined
+  if (tempMask !== undefined) {
+    const swap = host.signalBackend.swapTemporaryMask?.(tempMask)
+    if (!swap) return -ENOSYS
+    if (swap.result !== 0) return swap.result
+    oldMask = swap.previous
+  }
+
+  if (timeoutNs === 0n) {
+    const polled = events.epollWaitPoll(ep.kernelFd, ep.incarnation, maxevents, 0, callerFlags)
+    if (polled.errno !== 0) return finishEpollNormalReturn(host, oldMask, -polled.errno)
+    const writeErr = writeEpollReply(host, eventsPtr, outCountPtr, polled.count, polled.payload)
+    return finishEpollNormalReturn(host, oldMask, writeErr)
+  }
+
+  const deadlineNs = timeoutNs > 0n ? readNow(CLOCK_MONOTONIC) + timeoutNs : undefined
+  const outcome = waitEpollBlocking(host, events, ep, maxevents, deadlineNs, callerFlags, readNow)
+
+  if (outcome.status === WaitLoopStatus.INTERRUPTED) {
+    // Dispatch handled signals on the main image WHILE tempMask is still active.
+    // A handler that performs `siglongjmp` unwinds via Wasm exception and skips normal-return restore.
+    if (host.signalClaim === SignalClaim.MAIN) {
+      host.signalBackend.dispatchIfDeliverable?.()
+    }
+    if (host.hasPendingLanding()) return 1
+    return finishEpollNormalReturn(host, oldMask, -EINTR)
+  }
+
+  if (outcome.status === WaitLoopStatus.TIMEOUT) {
+    dataViewSetInt32(host.view(outCountPtr, OUT_COUNT_BYTES), 0, 0, true)
+    return finishEpollNormalReturn(host, oldMask, 0)
+  }
+
+  const ready = outcome.value
+  if (ready.errno !== 0) return finishEpollNormalReturn(host, oldMask, -ready.errno)
+  const writeErr = writeEpollReply(host, eventsPtr, outCountPtr, ready.count, ready.payload)
+  return finishEpollNormalReturn(host, oldMask, writeErr)
+}

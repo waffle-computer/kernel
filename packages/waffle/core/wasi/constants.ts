@@ -110,6 +110,12 @@ export const EVENTTYPE_FD_WRITE = 2
  * host refuses this one. See docs/host-abi.md#poll-state.
  */
 export const EVENTTYPE_FD_STATE = 3
+/**
+ * Waffle's subscription to `POLLRDHUP` alone (used when a `pollfd` asks for `POLLRDHUP` without
+ * `POLLIN`, keeping every `pollfd` within two subscriptions). Fires on `POLLRDHUP`, `POLLERR`,
+ * `POLLHUP`, or `POLLNVAL`. See docs/host-abi.md#poll-state.
+ */
+export const EVENTTYPE_FD_RDHUP = 4
 export const EVENTRWFLAGS_HANGUP = 1
 
 export function pollHangup(kind: Resource["kind"], type: number, state: Readiness): boolean {

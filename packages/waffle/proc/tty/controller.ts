@@ -92,7 +92,7 @@ export interface TtyControllerHost {
   /** Live caller lookup for rechecking session/pgid/liveness when a parked waiter resumes. */
   resolveCaller?(imageKey: number): TtyCaller | undefined
   /** Called whenever any TTY slot publishes a readiness change, waking root directory/park words. */
-  onSlotNotify?(): void
+  onSlotNotify?(slot: number): void
   onControllingTty?(logicalPid: number, slot: number | undefined): void
   /** Optional initial endpoint ID / slot generation seed for deterministic boundary tests. */
   readonly initialEndpointId?: number
@@ -1670,6 +1670,8 @@ export class TtyController {
       master: pair.discipline.masterReadiness(),
       slave: pair.discipline.slaveReadiness(),
       masterIngressSpace: pair.discipline.masterIngress.space,
+      masterEndpointId: pair.masterEndpointId,
+      slaveEndpointId: pair.slaveEndpointId,
     })
   }
 
@@ -1686,6 +1688,8 @@ export class TtyController {
       master: dead,
       slave: dead,
       masterIngressSpace: 0,
+      masterEndpointId: 0,
+      slaveEndpointId: 0,
     })
   }
 }

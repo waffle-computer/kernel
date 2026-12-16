@@ -16,7 +16,7 @@ import { sendTo, udp, v4, withTable } from "./datagram-table.js"
 
 // A kernel socket's poll state, as Linux's tcp_poll, unix_poll and datagram_poll compute it:
 // tests/fixtures/libc-socket-poll.expected holds the rows a real Linux prints for the same steps.
-const { POLLIN, POLLOUT, POLLERR, POLLHUP } = PollEvent
+const { POLLIN, POLLOUT, POLLERR, POLLHUP, POLLRDHUP } = PollEvent
 // A loopback connect the namespace refused: an attempt that already failed, as Linux's connect
 // returns before the reset to its SYN arrives.
 const REFUSED_ATTEMPT = {
@@ -79,9 +79,9 @@ test("a connected socket's shutdowns: SHUT_WR stays writable, and both direction
     const finned = connectedPair(table)
     expect(state(finned.client)).toBe(POLLOUT)
     expect(finned.peer.shutdown(NetShutdownHow.WR)).toBe(0)
-    expect(state(finned.client)).toBe(POLLIN | POLLOUT)
+    expect(state(finned.client)).toBe(POLLIN | POLLOUT | POLLRDHUP)
     expect(finned.client.shutdown(NetShutdownHow.WR)).toBe(0)
-    expect(state(finned.client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(finned.client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
 
     const writeShut = connectedPair(table)
     expect(writeShut.client.shutdown(NetShutdownHow.WR)).toBe(0)
@@ -96,9 +96,9 @@ test("a connected socket's shutdowns: SHUT_WR stays writable, and both direction
 
     const readShut = connectedPair(table)
     expect(readShut.client.shutdown(NetShutdownHow.RD)).toBe(0)
-    expect(state(readShut.client)).toBe(POLLIN | POLLOUT)
+    expect(state(readShut.client)).toBe(POLLIN | POLLOUT | POLLRDHUP)
     expect(readShut.client.shutdown(NetShutdownHow.WR)).toBe(0)
-    expect(state(readShut.client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(readShut.client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
   })
 })
 
@@ -121,20 +121,20 @@ test("a Unix stream peer's close shuts both directions, and resets it when it le
     expect(state(reader)).toBe(POLLOUT)
     expect(writer.shutdown(NetShutdownHow.WR)).toBe(0)
     expect(state(writer)).toBe(POLLOUT)
-    expect(state(reader)).toBe(POLLIN | POLLOUT)
+    expect(state(reader)).toBe(POLLIN | POLLOUT | POLLRDHUP)
 
     const [closing, survivor] = unixPair(table)
     table.onLastRef(closing.id)
-    expect(state(survivor)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(survivor)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
     expect(survivor.takeSoError()).toBe(0)
 
     const [unread, reset] = unixPair(table)
     expect(reset.writeBytes(enc.encode("x"))).toEqual({ kind: SocketCallResult.Sent, count: 1 })
     expect(unread.queuedBytes).toBe(1)
     table.onLastRef(unread.id)
-    expect(state(reset)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP)
+    expect(state(reset)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDHUP)
     expect(reset.takeSoError()).toBe(ECONNRESET)
-    expect(state(reset)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(reset)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
   })
 })
 
@@ -152,9 +152,9 @@ test("a reset shuts both directions with ECONNRESET pending until SO_ERROR is re
   await withTable((table) => {
     const { client } = connectedPair(table)
     client.createLoopbackSink().reset?.()
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDHUP)
     expect(client.takeSoError()).toBe(ECONNRESET)
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
   })
 })
 
@@ -165,9 +165,9 @@ test("a fresh socket is writable and hung up, and a refused connect shuts both d
     const client = stream(table)
     expect(state(client)).toBe(POLLOUT | POLLHUP)
     expect(table.connectTcp(client, v4(LOOPBACK, port))).toEqual(REFUSED_ATTEMPT)
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDHUP)
     expect(client.takeSoError()).toBe(ECONNREFUSED)
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
 
     // The next connect reports the failure, ECONNABORTED once SO_ERROR took it, and reopens both
     // directions; the one after that connects.
@@ -217,9 +217,9 @@ test("an outbound connect that fails reports its error until SO_ERROR is read", 
     } finally {
       unsubscribe()
     }
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDHUP)
     expect(client.takeSoError()).toBe(ECONNREFUSED)
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
   })
 })
 

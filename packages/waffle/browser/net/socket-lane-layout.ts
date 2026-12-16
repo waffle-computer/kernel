@@ -165,6 +165,7 @@ export const NET_POLL_READABLE = 1
 export const NET_POLL_WRITABLE = 2
 export const NET_POLL_HANGUP = 4
 export const NET_POLL_ERROR = 8
+export const NET_POLL_RDHUP = 16
 
 export const NET_UNIX_PATH_MAX = 108
 export const NET_INET4_WIRE_LEN = 7

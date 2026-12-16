@@ -29,9 +29,9 @@ import { v4, withTable } from "./datagram-table.js"
 // Loopback TCP resets as Linux's tcp_close and tcp_reset do: a close with received bytes unread
 // or SO_LINGER at zero resets the peer in place of the FIN, and a send to a peer that closed draws
 // a reset. tests/fixtures/libc-socket-poll.expected holds Linux's rows for the same steps.
-const { POLLIN, POLLOUT, POLLERR, POLLHUP } = PollEvent
+const { POLLIN, POLLOUT, POLLERR, POLLHUP, POLLRDHUP } = PollEvent
 const LOOPBACK = "127.0.0.1"
-const RESET = POLLIN | POLLOUT | POLLERR | POLLHUP
+const RESET = POLLIN | POLLOUT | POLLERR | POLLHUP | POLLRDHUP
 const enc = new TextEncoder()
 // The ring connection's id, and the bytes of a TCP request's reply cells.
 const RING_CONNECTION = 7
@@ -93,7 +93,7 @@ test("a close with received bytes unread resets the peer in place of the FIN", a
     expect(state(client)).toBe(RESET)
     expect(drainedRead(client)).toBe(ECONNRESET)
     expect(drainedRead(client)).toBe(0)
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
     expect(send(client)).toEqual({ kind: SocketCallResult.Error, errno: EPIPE })
   })
 })
@@ -118,7 +118,7 @@ test("a close lingering zero seconds resets the peer, and a Unix close does not 
     expect(state(client)).toBe(RESET)
     // A send reports the pending reset once, as Linux's sk_stream_error does; the read then ends.
     expect(send(client)).toEqual({ kind: SocketCallResult.Error, errno: ECONNRESET })
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
     expect(drainedRead(client)).toBe(0)
 
     const pair = table.createSocketPair(NetDomain.UNIX, NetType.STREAM, 0)
@@ -126,7 +126,7 @@ test("a close lingering zero seconds resets the peer, and a Unix close does not 
     const [closing, survivor] = pair
     lingerZero(closing)
     table.onLastRef(closing.id)
-    expect(state(survivor)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(survivor)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
     expect(drainedRead(survivor)).toBe(0)
   })
 })
@@ -135,10 +135,10 @@ test("a send to a peer that closed is taken and draws its reset, and the next se
   await withTable((table) => {
     const { client, peer } = connectedPair(table)
     table.onLastRef(peer.id)
-    expect(state(client)).toBe(POLLIN | POLLOUT)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLRDHUP)
     expect(drainedRead(client)).toBe(0)
     expect(client.writeBytes(new Uint8Array())).toEqual({ kind: SocketCallResult.Sent, count: 0 })
-    expect(state(client)).toBe(POLLIN | POLLOUT)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLRDHUP)
     expect(send(client)).toEqual({ kind: SocketCallResult.Sent, count: 1 })
     expect(state(client)).toBe(RESET)
     expect(drainedRead(client)).toBe(0)
@@ -150,7 +150,7 @@ test("a send to a peer that closed is taken and draws its reset, and the next se
     expect(halfClosed.peer.shutdown(NetShutdownHow.WR)).toBe(0)
     expect(send(halfClosed.client)).toEqual({ kind: SocketCallResult.Sent, count: 1 })
     expect(halfClosed.peer.queuedBytes).toBe(1)
-    expect(state(halfClosed.client)).toBe(POLLIN | POLLOUT)
+    expect(state(halfClosed.client)).toBe(POLLIN | POLLOUT | POLLRDHUP)
   })
 })
 
@@ -237,7 +237,7 @@ test("a reset on a TCP connection already shut both ways is ignored", async () =
     expect(send(client).kind).toBe(SocketCallResult.Sent)
     expect(client.shutdown(NetShutdownHow.WR)).toBe(0)
     table.onLastRef(peer.id)
-    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP)
+    expect(state(client)).toBe(POLLIN | POLLOUT | POLLHUP | POLLRDHUP)
     expect(client.takeSoError()).toBe(0)
     expect(drainedRead(client)).toBe(0)
   })
@@ -305,7 +305,7 @@ test("a ring connection's close after the guest read every byte ends the kernel 
       Atomics.add(read, 0, 1)
       helper.handle({ type: NetRequestType.TCP_READ, id: RING_CONNECTION, bytes: 1 })
       helper.handle({ type: NetRequestType.CLOSE, id: RING_CONNECTION })
-      expect(state(peer)).toBe(POLLIN | POLLOUT)
+      expect(state(peer)).toBe(POLLIN | POLLOUT | POLLRDHUP)
       expect(peer.takeSoError()).toBe(0)
       expect(drainedRead(peer)).toBe(0)
     } finally {
@@ -424,7 +424,7 @@ test.each([false, true])(
         expect(host.read(conn, 16)).toEqual(enc.encode("z"))
         // The guest can exit before its owner handles tcp-read. Only the shared count survives.
         helper.dispose()
-        expect(state(peer)).toBe(POLLIN | POLLOUT)
+        expect(state(peer)).toBe(POLLIN | POLLOUT | POLLRDHUP)
         expect(peer.takeSoError()).toBe(0)
         expect(drainedRead(peer)).toBe(0)
       } finally {

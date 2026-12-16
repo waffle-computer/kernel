@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -401,9 +401,11 @@ Preview 1 leaves unused. Bit 0 keeps its Preview 1 meaning, `HANGUP`.
 | `0x0800` | `ERR`     | `POLLERR`                         |
 | `0x1000` | `HUP`     | `POLLHUP`                         |
 | `0x2000` | `NVAL`    | `POLLNVAL`                        |
+| `0x4000` | `RDHUP`   | `POLLRDHUP`                       |
 
-Each state bit is Linux's `poll` value shifted left by 8, and `0x0200`, Linux's `POLLPRI`, stays
-clear. A subscription fires when its state holds its own direction's bit, `ERR`, `HUP` or `NVAL`.
+The low state bits `IN` through `NVAL` are Linux's `poll` values shifted left by 8 (with `0x0200`,
+Linux's `POLLPRI`, staying clear), and `0x4000` carries `POLLRDHUP` in free bit 14 without shifting.
+A subscription fires when its state holds its own direction's bit, `ERR`, `HUP` or `NVAL`.
 libc's `poll` joins the events of one `pollfd` and masks them to the requested events as Linux
 does. A failed event is marked too: a closed descriptor is `NVAL` and one without the poll right is
 `ERR`.
@@ -459,12 +461,17 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   `OUT`. A stream whose readiness failed reports its error alone: `NVAL` for `EBADF`, `HUP` for
   `EPIPE` and `ERR` for any other error.
 
-`poll_oneoff` also takes a subscription tag Preview 1 leaves unused: `3`, `FD_STATE`
-(`EVENTTYPE_FD_STATE`), laid out as `FD_READ`'s `subscription_fd_readwrite`. It watches a
-descriptor with no direction, as Linux's `poll` watches a `pollfd` whose events are 0. It fires
-only when the descriptor's state holds `ERR`, `HUP` or `NVAL`, so a socket with unread bytes, muted
-by a program that is not reading it, never wakes the wait. Its event has type `3`, `nbytes` 0 and
-the marked state, computed as for `FD_READ`. A stock host refuses tag `3` with `EINVAL`.
+`poll_oneoff` also takes two subscription tags Preview 1 leaves unused:
+
+- `3`, `FD_STATE` (`EVENTTYPE_FD_STATE`), laid out as `FD_READ`'s `subscription_fd_readwrite`. It
+  watches a descriptor with no direction, as Linux's `poll` watches a `pollfd` whose events are 0.
+  It fires only when the descriptor's state holds `ERR`, `HUP` or `NVAL`, so a socket with unread
+  bytes, muted by a program that is not reading it, never wakes the wait. Its event has type `3`,
+  `nbytes` 0 and the marked state, computed as for `FD_READ`.
+- `4`, `FD_RDHUP` (`EVENTTYPE_FD_RDHUP`), laid out as `FD_READ`'s `subscription_fd_readwrite`. It
+  watches a stream socket for receive-side close (`POLLRDHUP`) plus `ERR`, `HUP` or `NVAL` without
+  waking on unread bytes alone. Its event has type `4`, `nbytes` 0 and the marked state including
+  `0x4000` (`RDHUP`). A stock host refuses tags `3` and `4` with `EINVAL`.
 
 Waffle's libc reads the state from a marked event in `poll`, `ppoll`, `select` and `pselect` (see
 `docs/wasi-libc.md`). A stock Preview 1 host marks no event, and libc's `poll` keeps upstream's
@@ -1737,10 +1744,28 @@ stop cancel every active timer handle.
   descriptor requires `RIGHT_FD_FDSTAT_SET_FLAGS`. `read` requires at least 128 bytes and returns
   exact 128-byte Linux `struct signalfd_siginfo` records claimed from the calling process's pending
   signals (main thread only; secondary threads observe neither readiness nor records).
-  All three event descriptor types are installed with WASI rights
+- `runtime_proc.epoll_create1(flags: i32) -> i32`: creates an `epoll` kernel descriptor with
+  canonical wire flags (`1` `EPOLL_CLOEXEC`). Rejects unknown flags with `-EINVAL`. Direct `read`
+  and `write` fail with `-EINVAL`; `poll` observes non-consuming readiness of the interest list.
+- `runtime_proc.epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u32) -> i32`: adds (`1`), deletes
+  (`2`), or modifies (`3`) `(targetOfd, fd)` in `epfd` using the 16-byte wire `epoll_event`
+  (`events: u32` at offset 0, `data: u64` at offset 8; `event_ptr` is ignored for `DEL`). Enforces
+  `EPERM` on non-pollable targets (regular files, directories, `memfd`, `/dev/null`, opaque host
+  streams), `EINVAL` on self-add/non-epoll `epfd`/invalid `op`/`EPOLLEXCLUSIVE` rules, `EEXIST`
+  before per-instance (`4,096`) and total (`16,384`) `ENOSPC` watch caps, `ENOENT`, and `ELOOP` on
+  cycles or nesting deeper than 4 edges (5 instances). Requires `RIGHT_POLL_FD_READWRITE` on `fd`
+  for `ADD`/`MOD` (`DEL` requires only descriptor hold).
+- `runtime_proc.epoll_pwait(epfd: i32, events_ptr: u32, maxevents: i32, timeout_ns: i64, sigmask_ptr: u32, out_count_ptr: u32) -> i32`:
+  waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
+  delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
+  Supports level-triggered, interest-keyed `EPOLLET`, `EPOLLONESHOT`, `EPOLLRDHUP`, nested `epoll`,
+  and optional atomic `sigmask_ptr` swap (restored on normal return only; bypassed on `siglongjmp`
+  unwind).
+  All four event descriptor types are installed with WASI rights
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
-  `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, and `anon_inode:[signalfd]`.
+  `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, `anon_inode:[signalfd]`, and
+  `anon_inode:[eventpoll]`.
   Its cells are initialized once, when it is published; adoption by the supervisor takes them
   as they are, so a signal sent to the child after publication stays pending.
 
@@ -3144,7 +3169,8 @@ The message imports use the address and length rules of `sendto` and `recvfrom`.
 `fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities
 are in descriptors. A successful receive writes the number delivered, including zero.
 Only Unix streams carry rights. Each batch requires a data byte and accepts at most
-253 regular files, pipe ends, and kernel event descriptors (`eventfd`, `timerfd`, `signalfd`).
+253 regular files, pipe ends, and kernel event descriptors (`eventfd`, `timerfd`, `signalfd`,
+`epoll`).
 A short send attaches the batch once, to the first
 byte written. The router reserves up to 1,024 descriptors per sender and 4,096 in
 total before taking references. Exhaustion returns `ENOBUFS`.

@@ -11,6 +11,8 @@ import {
   REOPEN_REFUSED,
   type PipeEndpoint,
   type PipeEndpointHandle,
+  type PipeEpollFifoOptions,
+  type PipeEpollReadiness,
   type PipeOptions,
   type PipeReservation,
   type PipeSharedHandle,
@@ -50,6 +52,13 @@ export class SharedPipe {
   }
   get closed(): boolean {
     return this.state.closed
+  }
+  get wake(): Int32Array {
+    return this.state.wake
+  }
+  /** Slot-independent, pipe-wide `epoll` readiness and keyed epochs. */
+  epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
+    return this.state.epollState(rights, fifo)
   }
   ringCount(mode: PipeDirection): number {
     return mode === PipeDirection.WRITE ? this.state.maxWriters : this.state.maxReaders

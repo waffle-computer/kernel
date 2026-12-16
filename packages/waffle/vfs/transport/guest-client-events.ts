@@ -4,6 +4,7 @@ import {
   RIGHT_FD_WRITE,
   RIGHT_POLL_FD_READWRITE,
 } from "../../core/rights.js"
+import { EPOLL_EVENT_DATA_OFFSET, EpollCtlOp } from "../../core/wasi/event-fd-constants.js"
 import { Int32ArrayConstructor, atomicsStore } from "../../proc/intrinsics/core.js"
 import { KickFlag } from "../../proc/intrinsics/host.js"
 import type { VfsGuestClient } from "./guest-client.js"
@@ -212,13 +213,76 @@ export function guestSignalfdInfoSync(
   )
 }
 
-export function guestEventFdPollSync(client: VfsGuestClient, t: WatchedEventTarget): TerminalReply {
+export function guestEventFdPollSync(
+  client: VfsGuestClient,
+  t: WatchedEventTarget,
+  callerFlags = 0,
+): TerminalReply {
   const [a0, a1, a2] = watchedArgs(t)
   return withSingleRight(client, t.fd, RIGHT_POLL_FD_READWRITE, () =>
-    client.invokeSync(VfsOpcode.EVENT_FD_POLL, 0, a0, a1, a2, EMPTY),
+    client.invokeSync(VfsOpcode.EVENT_FD_POLL, callerFlags >>> 0, a0, a1, a2, EMPTY),
   )
 }
 
 export function guestEventFdUnwatchSync(client: VfsGuestClient, watchToken: number): TerminalReply {
   return client.invokeSync(VfsOpcode.EVENT_FD_UNWATCH, 0, BigInt(watchToken >>> 0), 0n, 0n, EMPTY)
+}
+
+export function guestEpollCreateSync(client: VfsGuestClient, flags: number): TerminalReply {
+  return client.invokeSync(VfsOpcode.EPOLL_CREATE, flags >>> 0, 0n, 0n, 0n, EMPTY)
+}
+
+export function guestEpollCtlSync(
+  client: VfsGuestClient,
+  epfd: number,
+  epIncarnation: number,
+  op: number,
+  targetFd: number,
+  targetIncarnation: number,
+  events: number,
+  data: bigint,
+): TerminalReply {
+  const arg0 = (BigInt(epIncarnation >>> 0) << 32n) | BigInt(epfd >>> 0)
+  const arg1 = (BigInt(targetIncarnation >>> 0) << 32n) | BigInt(targetFd >>> 0)
+  const arg2 = BigInt(events >>> 0)
+  const payload = op === EpollCtlOp.DEL ? EMPTY : new Uint8Array(EPOLL_EVENT_DATA_OFFSET)
+  if (payload.byteLength === EPOLL_EVENT_DATA_OFFSET) {
+    new DataView(payload.buffer).setBigUint64(0, BigInt.asUintN(64, data), true)
+  }
+  const targetRight = op === EpollCtlOp.ADD || op === EpollCtlOp.MOD ? RIGHT_POLL_FD_READWRITE : 0n
+  const reqs =
+    epfd === targetFd
+      ? [{ fd: epfd, right: targetRight, anyOf: false }]
+      : [
+          { fd: epfd, right: 0n, anyOf: false },
+          { fd: targetFd, right: targetRight, anyOf: false },
+        ]
+  return client.withGrantRights(reqs, () =>
+    client.invokeSync(VfsOpcode.EPOLL_CTL, op | 0, arg0, arg1, arg2, payload),
+  )
+}
+
+export function guestEpollWaitPollSync(
+  client: VfsGuestClient,
+  epfd: number,
+  epIncarnation: number,
+  maxevents: number,
+  watchToken: number,
+  callerFlags: number,
+): TerminalReply {
+  const arg1 = (BigInt(maxevents >>> 0) << 32n) | BigInt(epIncarnation >>> 0)
+  return withSingleRight(client, epfd, RIGHT_POLL_FD_READWRITE, () =>
+    client.invokeSync(
+      VfsOpcode.EPOLL_WAIT_POLL,
+      callerFlags >>> 0,
+      BigInt(epfd >>> 0),
+      arg1,
+      BigInt(watchToken >>> 0),
+      EMPTY,
+    ),
+  )
+}
+
+export function guestEpollNotifySignalSync(client: VfsGuestClient, signo: number): TerminalReply {
+  return client.invokeSync(VfsOpcode.EPOLL_NOTIFY_SIGNAL, 0, BigInt(signo | 0), 0n, 0n, EMPTY)
 }

@@ -6,6 +6,7 @@ import {
   EBADF,
   EPIPE,
   EVENTRWFLAGS_HANGUP,
+  EVENTTYPE_FD_RDHUP,
   EVENTTYPE_FD_READ,
   EVENTTYPE_FD_WRITE,
   pollHangup,
@@ -16,45 +17,53 @@ import {
  * bits below it. Preview 1 defines only bit 0, `HANGUP`. See docs/host-abi.md#poll-state.
  */
 export const EVENTRWFLAGS_REVENTS = 0x8000
+/** Free bit 14 of `eventrwflags` carrying `PollEvent.POLLRDHUP` (never shifted left 8 bits). */
+export const EVENTRWFLAGS_RDHUP = 0x4000
 /** The state bits are Linux's `PollEvent` values shifted left by this much. */
 export const POLL_STATE_SHIFT = 8
 
-const { POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL } = PollEvent
+const { POLLIN, POLLOUT, POLLERR, POLLHUP, POLLNVAL, POLLRDHUP } = PollEvent
 const POLL_STATE_BITS = POLLIN | POLLOUT | POLLERR | POLLHUP | POLLNVAL
 /** The states Linux's `poll` reports whatever a `pollfd` asked for. */
 const STATE_REPORTS = POLLERR | POLLHUP | POLLNVAL
 const READ_REPORTS = POLLIN | STATE_REPORTS
 const WRITE_REPORTS = POLLOUT | STATE_REPORTS
+const RDHUP_REPORTS = POLLRDHUP | STATE_REPORTS
 
-/** An fd event's `eventrwflags`: Preview 1's `HANGUP`, then the marked poll state. */
+/** An fd event's `eventrwflags`: Preview 1's `HANGUP`, then the marked poll state and `RDHUP`. */
 export function pollEventFlags(hangup: boolean, state: number): number {
-  const marked = EVENTRWFLAGS_REVENTS | ((state & POLL_STATE_BITS) << POLL_STATE_SHIFT)
+  let marked = EVENTRWFLAGS_REVENTS | ((state & POLL_STATE_BITS) << POLL_STATE_SHIFT)
+  if ((state & POLLRDHUP) !== 0) marked |= EVENTRWFLAGS_RDHUP
   return hangup ? marked | EVENTRWFLAGS_HANGUP : marked
 }
 
 /**
  * Whether a subscription of `type` reports `state`: its own direction, or an error or hangup. An
- * `FD_STATE` subscription has no direction, so only an error or hangup reports.
+ * `FD_STATE` subscription has no direction, so only an error or hangup reports. An `FD_RDHUP`
+ * subscription reports `POLLRDHUP` in addition to errors and hangups.
  */
 export function pollStateReports(type: number, state: number): boolean {
   if (type === EVENTTYPE_FD_READ) return (state & READ_REPORTS) !== 0
   if (type === EVENTTYPE_FD_WRITE) return (state & WRITE_REPORTS) !== 0
+  if (type === EVENTTYPE_FD_RDHUP) return (state & RDHUP_REPORTS) !== 0
   return (state & STATE_REPORTS) !== 0
 }
 
 /**
  * A socket's whole state from its readiness, as Linux's `tcp_poll` reports it: the socket fills
- * `readable`, `writable` and `hangup` from its shutdowns, and a pending error adds `POLLERR`.
+ * `readable`, `writable`, `hangup`, and `rdhup` from its shutdowns, and a pending error adds `POLLERR`.
  */
 export function socketPollState(readiness: {
   readonly readable: boolean
   readonly writable: boolean
   readonly hangup: boolean
   readonly error: boolean
+  readonly rdhup?: boolean
 }): number {
   let state = readiness.readable ? POLLIN : 0
   if (readiness.writable) state |= POLLOUT
   if (readiness.hangup) state |= POLLHUP
+  if (readiness.rdhup) state |= POLLRDHUP
   return readiness.error ? state | POLLERR : state
 }
 
@@ -96,7 +105,7 @@ export function pollState(
  * kernel pipes and FIFOs. A guest-only stdio pipe can have both rights, so its writer
  * supplies Readiness.poll when the last reader closes.
  */
-function pipePollState(rightsBase: bigint, readiness: Readiness): number {
+export function pipePollState(rightsBase: bigint, readiness: Readiness): number {
   const reading = (rightsBase & RIGHT_FD_READ) !== 0n
   let state = 0
   if (reading) {

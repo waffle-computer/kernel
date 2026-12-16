@@ -37,6 +37,11 @@ export class PageRequests {
     return this.request<T>(message).catch(() => undefined)
   }
 
+  /** Like `ask`, but propagates decoded page errors (`VfsErrnoError` / `VfsError`) instead of returning `undefined`. */
+  askOrThrow<T>(message: (request: number) => KernelWorkerNotification): Promise<T | undefined> {
+    return this.request<T>(message)
+  }
+
   /**
    * Issue a cancellable page request whose abort sends `cancelMessage(request)` to the page and
    * rejects immediately with `cancelError()`, without affecting sibling requests.

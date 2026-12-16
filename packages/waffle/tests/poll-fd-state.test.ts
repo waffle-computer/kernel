@@ -20,7 +20,11 @@ import {
 } from "../core/control/errno.js"
 import { EVENTTYPE_CLOCK, EVENTTYPE_FD_STATE } from "../core/wasi/constants.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
-import { EVENTRWFLAGS_REVENTS, POLL_STATE_SHIFT } from "../core/wasi/poll-state.js"
+import {
+  EVENTRWFLAGS_RDHUP,
+  EVENTRWFLAGS_REVENTS,
+  POLL_STATE_SHIFT,
+} from "../core/wasi/poll-state.js"
 import { requestSignal, setSignalDisposition, SignalDisposition } from "../proc/signals.js"
 import { Signal } from "../proc/types.js"
 import { untilObserved } from "../testing/page-wait.js"
@@ -63,7 +67,8 @@ function markedState(reply: PollReply, error: number): number {
   expect(event).toMatchObject({ userdata: FD_USERDATA, type: EVENTTYPE_FD_STATE, error })
   const { flags } = event
   expect(flags & EVENTRWFLAGS_REVENTS).toBe(EVENTRWFLAGS_REVENTS)
-  return (flags & ~EVENTRWFLAGS_REVENTS) >> POLL_STATE_SHIFT
+  const state = (flags & ~(EVENTRWFLAGS_REVENTS | EVENTRWFLAGS_RDHUP)) >> POLL_STATE_SHIFT
+  return (flags & EVENTRWFLAGS_RDHUP) !== 0 ? state | PollEvent.POLLRDHUP : state
 }
 
 function expectState(reply: PollReply, state: number, error: number) {
@@ -232,7 +237,7 @@ test("FD_STATE leaves a refused loopback connection's error for the first send",
     expect(errno).toBe(SUCCESS)
     expect(await worker.call({ op: "connect", fd, addr })).toMatchObject({ errno: EINPROGRESS })
 
-    const shut = POLLIN | POLLOUT | POLLHUP
+    const shut = POLLIN | POLLOUT | POLLHUP | PollEvent.POLLRDHUP
     const pending = await pollFdState(worker, fd, HANG_NS)
     expect(markedState(pending, ECONNREFUSED)).toBe(shut | POLLERR)
     const send = () => worker.call({ op: "send", fd, data: enc.encode("x"), flags: 0 })

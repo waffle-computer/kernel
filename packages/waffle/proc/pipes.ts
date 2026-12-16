@@ -26,8 +26,10 @@ import {
 } from "./intrinsics.ts"
 import type { Readiness, Stream } from "../core/descriptors.js"
 import type { KernelEndpoint } from "../core/filesystem.js"
+import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { PipeDirection, SlotKind } from "../core/slot-kind.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
+import { pipePollState } from "../core/wasi/poll-state.js"
 import { PipeDelivery } from "./pipe/delivery.js"
 import { ProcessError } from "./types.js"
 import {
@@ -149,6 +151,8 @@ export interface PipeEndpointHandle extends BootstrapClaimed {
   lifetime: SharedArrayBuffer
   /** Shared by every inherited/duplicated reference to this open description. */
   fdflags: SharedArrayBuffer
+  /** Stable open-description id minted once per new `fdflags` cell and preserved on transfer. */
+  descriptionId?: string
   registry?: PipePublicationRegistryHandle
 }
 
@@ -198,6 +202,16 @@ function awaitHandoff(generation: Int32Array, seen: number): void {
 
 const WRITER_MASK_BITS = 31
 const WRITER_MASK_OVERFLOW = 1 << WRITER_MASK_BITS
+
+const PIPE_CLOSED_GEN_MASK = 0x00ff_ffff
+const PIPE_CLOSED_GEN_SHIFT = 5
+const PipeClosedBit = {
+  DISPOSED: 1,
+  EOF: 2,
+  READER_HANGUP: 4,
+  HAS_READERS: 8,
+  HIDE_HANGUP: 0x1000_0000,
+} as const
 
 function writerIndex(mask: number): number {
   return WRITER_MASK_BITS - mathClz32(mask & -mask)
@@ -426,6 +440,85 @@ export class PipeState {
     this.signal()
     return false
   }
+  /**
+   * Slot-independent, pipe-wide `epoll` readiness and keyed epochs (`inSeq = writeSeq`,
+   * `outSeq = sum of writer committedReadCursors`, `errHupSeq = pipe-wide closed/hangup/gen bits`).
+   */
+  epollState(rights: bigint, fifo?: PipeEpollFifoOptions): PipeEpollReadiness {
+    const hideHangup = fifo?.hideHangup === true
+    const canRead = (rights & RIGHT_FD_READ) !== 0n
+    const canWrite = (rights & RIGHT_FD_WRITE) !== 0n
+    let mask = 0
+    let inSeq = 0
+    let outSeq = 0
+    const disposed = this.disposed
+    const gen = atomicsLoad(this.control, PipeControl.GENERATION) & PIPE_CLOSED_GEN_MASK
+    let bits = 0
+    if (disposed) bits |= PipeClosedBit.DISPOSED
+    if (this.eof()) bits |= PipeClosedBit.EOF
+    if (this.readerHangup()) bits |= PipeClosedBit.READER_HANGUP
+    if (this.hasReaders()) bits |= PipeClosedBit.HAS_READERS
+    const errHupSeq =
+      ((gen << PIPE_CLOSED_GEN_SHIFT) | bits) ^ (hideHangup ? PipeClosedBit.HIDE_HANGUP : 0)
+
+    if (canRead) {
+      const nbytes = this.readEpollBytes(disposed)
+      const rawHangup = this.readEpollHangup(nbytes)
+      const hangup = hideHangup ? false : rawHangup
+      const readable = nbytes > 0 || hangup
+      mask |= pipePollState(rights & RIGHT_FD_READ, {
+        readable,
+        writable: false,
+        hangup,
+        nbytes: nbytes > 0 ? nbytes : 0,
+      })
+      inSeq = low(atomicsLoad(this.sequence, 0))
+    }
+
+    if (canWrite) {
+      const { anyFull, readCursorSum } = this.writerEpollStats()
+      const readers = this.hasReaders()
+      const rawHangup = disposed || (!readers && this.readerHangup())
+      const hangup = hideHangup ? false : rawHangup
+      const writeMask = pipePollState(rights & RIGHT_FD_WRITE, {
+        readable: false,
+        writable: (readers || hangup) && !disposed && !anyFull,
+        hangup,
+        nbytes: 0,
+      })
+      mask |= canRead ? writeMask & PollEvent.POLLOUT : writeMask
+      outSeq = readCursorSum
+    }
+
+    return { mask, inSeq, outSeq, errHupSeq }
+  }
+
+  private readEpollBytes(disposed: boolean): number {
+    if (disposed) return -1
+    if (this.relay) return this.relayAvailable({ live: !this.disposed })
+    return this.queued()
+  }
+
+  private readEpollHangup(nbytes: number): boolean {
+    if (nbytes < 0) return true
+    if (this.relay) return nbytes === 0 && this.relayDrained()
+    return this.eof()
+  }
+
+  private writerEpollStats(): { readonly anyFull: boolean; readonly readCursorSum: number } {
+    let anyFull = false
+    let readCursorSum = 0
+    for (let i = 0; i < this.writers.length; i++) {
+      const ring = this.writers[i]!
+      readCursorSum = (readCursorSum + low(ring.load(1))) | 0
+      const pid = ring.owner
+      const liveWriter =
+        pid > 0 && ring.references > 0 && !ring.closed && !this.registry?.isRevoked(pid)
+      if (liveWriter && !ring.writable) anyFull = true
+    }
+    return { anyFull, readCursorSum }
+  }
+
   private readerPending(ring: Ring): boolean {
     const pid = ring.owner
     if (pid === RECLAIMING) return !ring.abandoned
@@ -590,12 +683,18 @@ export class PipeState {
     this.signal()
   }
   /** A reference for `pid`'s end with its lifetime cell: a reservation bound at once. */
-  retain(pid: number, mode: PipeDirection, fdflags?: SharedArrayBuffer): PipeEndpoint {
+  retain(
+    pid: number,
+    mode: PipeDirection,
+    fdflags?: SharedArrayBuffer,
+    descriptionId?: string,
+  ): PipeEndpoint {
     this.checkProcess(pid)
     // Allocate before acquiring a ring reference, so failed allocation owns no endpoint.
     const flags = fdflags ?? this.allocateShared(ENDPOINT_CELL_BYTES)
+    const descId = fdflags === undefined ? cryptoRandomUUID() : descriptionId
     const lifetime = this.allocateShared(ENDPOINT_CELL_BYTES)
-    return this.bind(this.reserve(pid, mode), lifetime, flags)
+    return this.bind(this.reserve(pid, mode), lifetime, flags, descId)
   }
   private checkProcess(pid: number): void {
     if (!numberIsInteger(pid) || pid <= 0 || pid > 0x7fffffff || this.closed)
@@ -625,9 +724,10 @@ export class PipeState {
     reservation: PipeReservation,
     lifetime: SharedArrayBuffer | ArrayBuffer,
     fdflags: SharedArrayBuffer | ArrayBuffer,
+    descriptionId?: string,
   ): PipeEndpoint {
     const { pid, mode, slot, incarnation } = this.checkedReservation(reservation)
-    return new PipeEndpoint(this, pid, mode, slot, incarnation, lifetime, fdflags)
+    return new PipeEndpoint(this, pid, mode, slot, incarnation, lifetime, fdflags, descriptionId)
   }
   /** Drop an unbound reservation's reference. */
   release(reservation: PipeReservation): void {
@@ -1082,6 +1182,7 @@ export class PipeEndpoint implements Stream {
     readonly incarnation: number,
     lifetime: SharedArrayBuffer | ArrayBuffer,
     fdflags: SharedArrayBuffer | ArrayBuffer,
+    readonly descriptionId?: string,
   ) {
     this.notification = state.wake
     const endpoint = {
@@ -1099,6 +1200,7 @@ export class PipeEndpoint implements Stream {
             slot,
             incarnation,
             directoryWake: state.sharedDirectoryWake,
+            ...(descriptionId !== undefined ? { descriptionId } : {}),
           },
           pipeFlags: { buffer: fdflags as SharedArrayBuffer, posted: undefined },
           hold: () => this.holdRing(),
@@ -1138,6 +1240,7 @@ export class PipeEndpoint implements Stream {
       incarnation: this.incarnation,
       lifetime: typedArrayBuffer(this.lifetime) as SharedArrayBuffer,
       fdflags: typedArrayBuffer(this.flags) as SharedArrayBuffer,
+      ...(this.descriptionId !== undefined ? { descriptionId: this.descriptionId } : {}),
       registry: this.state.registry?.handle(),
     }
   }
@@ -1145,11 +1248,21 @@ export class PipeEndpoint implements Stream {
     if (!this.live) throw new Error("pipe endpoint is closed")
     return pid === this.pid
       ? this
-      : this.state.retain(pid, this.mode, typedArrayBuffer(this.flags) as SharedArrayBuffer)
+      : this.state.retain(
+          pid,
+          this.mode,
+          typedArrayBuffer(this.flags) as SharedArrayBuffer,
+          this.descriptionId,
+        )
   }
   retainSuccessor(): PipeEndpoint {
     if (!this.live) throw new Error("pipe endpoint is closed")
-    return this.state.retain(this.pid, this.mode, typedArrayBuffer(this.flags) as SharedArrayBuffer)
+    return this.state.retain(
+      this.pid,
+      this.mode,
+      typedArrayBuffer(this.flags) as SharedArrayBuffer,
+      this.descriptionId,
+    )
   }
   inherit(pid: number): PipeEndpoint {
     return this.forProcess(pid)
@@ -1408,8 +1521,9 @@ export class PipeController {
     reservation: PipeReservation,
     lifetime: SharedArrayBuffer,
     fdflags: SharedArrayBuffer,
+    descriptionId?: string,
   ): PipeEndpoint {
-    return this.state.bind(reservation, lifetime, fdflags)
+    return this.state.bind(reservation, lifetime, fdflags, descriptionId)
   }
   release(reservation: PipeReservation): void {
     this.state.release(reservation)
@@ -1417,7 +1531,12 @@ export class PipeController {
   duplicate(endpoint: PipeEndpoint): PipeEndpoint {
     if (endpoint.handle().id !== this.state.id) throw new Error("endpoint belongs to another pipe")
     if (!endpoint.live) throw new Error("pipe endpoint is closed")
-    return this.state.retain(endpoint.pid, endpoint.mode, endpoint.handle().fdflags)
+    return this.state.retain(
+      endpoint.pid,
+      endpoint.mode,
+      endpoint.handle().fdflags,
+      endpoint.descriptionId,
+    )
   }
   revoke(pid: number): void {
     this.state.registry?.revoke(pid)
@@ -1536,6 +1655,7 @@ export function attachPipeEndpoint(
     handle.incarnation,
     handle.lifetime,
     handle.fdflags,
+    handle.descriptionId,
   )
 }
 export function attachPipeController(
@@ -1543,4 +1663,15 @@ export function attachPipeController(
   options: Pick<PipeOptions, "relay" | "onClosed" | "allocateShared" | "relayYield"> = {},
 ): PipeController {
   return new PipeController(options, handle)
+}
+
+export interface PipeEpollFifoOptions {
+  readonly hideHangup: boolean
+}
+
+export interface PipeEpollReadiness {
+  readonly mask: number
+  readonly inSeq: number
+  readonly outSeq: number
+  readonly errHupSeq: number
 }

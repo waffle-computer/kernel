@@ -40,7 +40,8 @@ export function carriesGrantRequirements(opcode: number): boolean {
     opcode !== VfsOpcode.CLOSE &&
     opcode !== VfsOpcode.CLOSE_MANY &&
     opcode !== VfsOpcode.RESERVE_FD &&
-    opcode !== VfsOpcode.EVENT_FD_UNWATCH
+    opcode !== VfsOpcode.EVENT_FD_UNWATCH &&
+    opcode !== VfsOpcode.EPOLL_NOTIFY_SIGNAL
   )
 }
 

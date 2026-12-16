@@ -305,6 +305,21 @@ export type ServiceControlMessage =
       readonly type: typeof OwnerControlType.SIGNALFD_DELETE_MASK
       readonly ofdId: bigint
     }
+  | {
+      readonly type: typeof OwnerControlType.EPOLL_WATCH_SIGNAL
+      readonly id?: number
+      readonly pid: number
+      readonly watching: boolean
+    }
+  | {
+      readonly type: typeof OwnerControlType.EPOLL_WATCH_TTY
+      readonly id?: number
+      readonly watching: boolean
+    }
+  | {
+      readonly type: typeof OwnerControlType.EPOLL_SIGNAL_ACK
+      readonly id: number
+    }
 
 /** The same main registration is installed after an ordinary launch or a successful restore. */
 export type MainRegistration = Omit<
@@ -416,4 +431,16 @@ export type ServicePageMessage =
   | {
       readonly type: typeof OwnerPageType.SIGNALFD_MASK_ACK
       readonly id: number
+    }
+  | {
+      readonly type: typeof OwnerPageType.EPOLL_SIGNAL_WAKE
+      readonly root: number
+      readonly pid: number
+      readonly signal: number
+      readonly ack?: number
+    }
+  | {
+      readonly type: typeof OwnerPageType.EPOLL_TTY_WAKE
+      readonly root: number
+      readonly slot: number
     }

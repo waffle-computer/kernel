@@ -1,4 +1,6 @@
 import { EAGAIN, ECANCELED, EINVAL } from "../../core/control/errno.js"
+import { PollEvent } from "../../core/wasi/poll-event.js"
+import { writeSocketEpollSlot } from "../../vfs/worker/socket-epoll-bridge.js"
 import {
   readProcessContext,
   type LocalBind,
@@ -157,7 +159,9 @@ export class KernelSocketRouter {
       })
       throw error
     }
-    return new KernelSocketRouter(options, pinTableId, pinSab, drops)
+    const router = new KernelSocketRouter(options, pinTableId, pinSab, drops)
+    options.fs.bindSocketEpollRouter?.(router)
+    return router
   }
 
   async listenLocal({ directory, name, credentials }: LocalBind): Promise<RuntimeLocalListener> {
@@ -202,6 +206,26 @@ export class KernelSocketRouter {
     let total = 0
     for (const lane of this.lanes.values()) total += lane.pollWatches.size
     return total
+  }
+
+  /** Attach a 24B `SocketEpollSlab` slot to `endpointId`, publishing its initial readiness synchronously. */
+  watchSocketEpoll(
+    endpointId: number,
+    slotIndex: number,
+    words: Int32Array,
+    onWake: (slotIndex: number, mask: number) => void,
+  ): void {
+    const ep = this.services.sockets.get(endpointId)
+    if (!ep) {
+      writeSocketEpollSlot(words, slotIndex, PollEvent.POLLHUP, 1, 0, 1)
+      return
+    }
+    ep.attachEpollSlot(slotIndex, words, onWake)
+  }
+
+  /** Detach `slotIndex` from `endpointId`; no further slab writes occur after this call. */
+  unwatchSocketEpoll(endpointId: number, slotIndex: number): void {
+    this.services.sockets.get(endpointId)?.detachEpollSlot(slotIndex)
   }
 
   /** Attach one guest Worker's ticketed 68 KiB socket lane and port to this router. */
@@ -378,6 +402,7 @@ export class KernelSocketRouter {
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise
     this.disposed = true
+    this.services.fs.bindSocketEpollRouter?.(undefined)
     this.drops.fence.stop()
     const detachAll = Array.from(this.lanes.keys(), (id) => this.detachWorker(id))
     const closing = Array.from(this.listeners, async (opening) => {

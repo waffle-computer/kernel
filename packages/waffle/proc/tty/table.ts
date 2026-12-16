@@ -330,6 +330,14 @@ const W_UID = 9
 const W_GID = 10
 const W_MODE = 11
 const W_MASTER_SPACE = 15
+const W_MASTER_IN_SEQ = 16
+const W_MASTER_OUT_SEQ = 17
+const W_SLAVE_IN_SEQ = 18
+const W_SLAVE_OUT_SEQ = 19
+const W_MASTER_ENDPOINT_ID = 20
+const W_SLAVE_ENDPOINT_ID = 21
+const W_MASTER_ERR_HUP_SEQ = 22
+const W_SLAVE_ERR_HUP_SEQ = 23
 
 /**
  * Bind a root's shared `TtyTable` to its mounted devfs boot timestamp before publication.
@@ -348,6 +356,10 @@ const STATE_LOCKED = 4
 const READY_READABLE = 1
 const READY_WRITABLE = 2
 const READY_HANGUP = 4
+
+function becameSet(prev: number, next: number, bit: number): boolean {
+  return (prev & bit) === 0 && (next & bit) !== 0
+}
 
 function packReadiness(r: Readiness): number {
   return (
@@ -378,6 +390,14 @@ export interface TtySlotSnapshot {
   readonly master: Readiness
   readonly slave: Readiness
   readonly masterIngressSpace: number
+  readonly masterInSeq: number
+  readonly masterOutSeq: number
+  readonly slaveInSeq: number
+  readonly slaveOutSeq: number
+  readonly masterEndpointId: number
+  readonly slaveEndpointId: number
+  readonly masterErrHupSeq: number
+  readonly slaveErrHupSeq: number
 }
 
 export interface TtySlotPublish {
@@ -391,6 +411,8 @@ export interface TtySlotPublish {
   readonly master: Readiness
   readonly slave: Readiness
   readonly masterIngressSpace?: number
+  readonly masterEndpointId?: number
+  readonly slaveEndpointId?: number
 }
 
 export function allocateTtyTable(
@@ -415,8 +437,8 @@ export class TtyTableWriter {
   private readonly words: Int32Array
   private readonly groups: BigInt64Array
   private readonly consoleCell: BigInt64Array
-  private readonly onSlotNotify: (() => void) | undefined
-  constructor(buffer: SharedArrayBuffer, onSlotNotify?: () => void) {
+  private readonly onSlotNotify: ((slot: number) => void) | undefined
+  constructor(buffer: SharedArrayBuffer, onSlotNotify?: (slot: number) => void) {
     this.words = checkedTtyTable(buffer)
     this.groups = new BigInt64ArrayConstructor(buffer, TTY_GROUP_OFFSET, MAX_PTYS)
     this.consoleCell = new BigInt64ArrayConstructor(buffer, TTY_CONSOLE_OFFSET, 1)
@@ -449,6 +471,8 @@ export class TtyTableWriter {
     const masterNbytes = (state.master.nbytes ?? 0) | 0
     const masterSpace = (state.masterIngressSpace ?? 0) | 0
     const slaveNbytes = (state.slave.nbytes ?? 0) | 0
+    const slotChanged = prevGen !== (state.generation | 0) || prevState !== nextState
+
     const seq = atomicsLoad(this.words, base + W_SEQ)
     atomicsStore(this.words, base + W_SEQ, (seq + 1) | 0)
     atomicsStore(this.words, base + W_GENERATION, state.generation | 0)
@@ -461,26 +485,91 @@ export class TtyTableWriter {
     atomicsStore(this.words, base + W_UID, state.uid | 0)
     atomicsStore(this.words, base + W_GID, state.gid | 0)
     atomicsStore(this.words, base + W_MODE, state.mode | 0)
+    atomicsStore(this.words, base + W_MASTER_ENDPOINT_ID, (state.masterEndpointId ?? 0) | 0)
+    atomicsStore(this.words, base + W_SLAVE_ENDPOINT_ID, (state.slaveEndpointId ?? 0) | 0)
+    this.bumpRoleEpochs(
+      base,
+      slotChanged,
+      prevMasterBits,
+      nextMasterBits,
+      prevMasterNbytes,
+      masterNbytes,
+      prevMasterSpace,
+      masterSpace,
+      prevSlaveBits,
+      nextSlaveBits,
+      prevSlaveNbytes,
+      slaveNbytes,
+    )
     atomicsStore(this.words, base + W_SEQ, (seq + 2) | 0)
 
-    const slotChanged = prevGen !== (state.generation | 0) || prevState !== nextState
-    let notified = false
-    if (
+    const masterChanged =
       slotChanged ||
       prevMasterBits !== nextMasterBits ||
       prevMasterNbytes !== masterNbytes ||
       prevMasterSpace !== masterSpace
-    ) {
+    const slaveChanged =
+      slotChanged || prevSlaveBits !== nextSlaveBits || prevSlaveNbytes !== slaveNbytes
+    this.notifyPublished(slot, base, masterChanged, slaveChanged)
+  }
+  private bumpRoleEpochs(
+    base: number,
+    slotChanged: boolean,
+    prevMasterBits: number,
+    nextMasterBits: number,
+    prevMasterNbytes: number,
+    masterNbytes: number,
+    prevMasterSpace: number,
+    masterSpace: number,
+    prevSlaveBits: number,
+    nextSlaveBits: number,
+    prevSlaveNbytes: number,
+    slaveNbytes: number,
+  ): void {
+    const masterInEdge =
+      slotChanged ||
+      masterNbytes > prevMasterNbytes ||
+      becameSet(prevMasterBits, nextMasterBits, READY_READABLE) ||
+      becameSet(prevMasterBits, nextMasterBits, READY_HANGUP)
+    const masterOutEdge =
+      slotChanged ||
+      masterSpace > prevMasterSpace ||
+      becameSet(prevMasterBits, nextMasterBits, READY_WRITABLE)
+    const slaveInEdge =
+      slotChanged ||
+      slaveNbytes > prevSlaveNbytes ||
+      becameSet(prevSlaveBits, nextSlaveBits, READY_READABLE) ||
+      becameSet(prevSlaveBits, nextSlaveBits, READY_HANGUP)
+    const slaveOutEdge =
+      slotChanged ||
+      becameSet(prevSlaveBits, nextSlaveBits, READY_WRITABLE) ||
+      (masterNbytes < prevMasterNbytes && (nextSlaveBits & READY_WRITABLE) !== 0)
+    const masterErrHupEdge =
+      slotChanged || (prevMasterBits & READY_HANGUP) !== (nextMasterBits & READY_HANGUP)
+    const slaveErrHupEdge =
+      slotChanged || (prevSlaveBits & READY_HANGUP) !== (nextSlaveBits & READY_HANGUP)
+    if (masterInEdge) atomicsAdd(this.words, base + W_MASTER_IN_SEQ, 1)
+    if (masterOutEdge) atomicsAdd(this.words, base + W_MASTER_OUT_SEQ, 1)
+    if (slaveInEdge) atomicsAdd(this.words, base + W_SLAVE_IN_SEQ, 1)
+    if (slaveOutEdge) atomicsAdd(this.words, base + W_SLAVE_OUT_SEQ, 1)
+    if (masterErrHupEdge) atomicsAdd(this.words, base + W_MASTER_ERR_HUP_SEQ, 1)
+    if (slaveErrHupEdge) atomicsAdd(this.words, base + W_SLAVE_ERR_HUP_SEQ, 1)
+  }
+  private notifyPublished(
+    slot: number,
+    base: number,
+    masterChanged: boolean,
+    slaveChanged: boolean,
+  ): void {
+    if (masterChanged) {
       atomicsAdd(this.words, base + W_MASTER_NOTIFY, 1)
       atomicsNotify(this.words, base + W_MASTER_NOTIFY)
-      notified = true
     }
-    if (slotChanged || prevSlaveBits !== nextSlaveBits || prevSlaveNbytes !== slaveNbytes) {
+    if (slaveChanged) {
       atomicsAdd(this.words, base + W_SLAVE_NOTIFY, 1)
       atomicsNotify(this.words, base + W_SLAVE_NOTIFY)
-      notified = true
     }
-    if (notified) this.onSlotNotify?.()
+    if (masterChanged || slaveChanged) this.onSlotNotify?.(slot)
   }
   notifySlot(slot: number): void {
     const base = checkedSlot(slot) * SLOT_WORDS
@@ -488,7 +577,7 @@ export class TtyTableWriter {
     atomicsNotify(this.words, base + W_MASTER_NOTIFY)
     atomicsAdd(this.words, base + W_SLAVE_NOTIFY, 1)
     atomicsNotify(this.words, base + W_SLAVE_NOTIFY)
-    this.onSlotNotify?.()
+    this.onSlotNotify?.(slot)
   }
 }
 
@@ -549,6 +638,14 @@ export class TtyTableView {
       const uid = atomicsLoad(this.words, base + W_UID) >>> 0
       const gid = atomicsLoad(this.words, base + W_GID) >>> 0
       const mode = atomicsLoad(this.words, base + W_MODE) >>> 0
+      const masterInSeq = atomicsLoad(this.words, base + W_MASTER_IN_SEQ) | 0
+      const masterOutSeq = atomicsLoad(this.words, base + W_MASTER_OUT_SEQ) | 0
+      const slaveInSeq = atomicsLoad(this.words, base + W_SLAVE_IN_SEQ) | 0
+      const slaveOutSeq = atomicsLoad(this.words, base + W_SLAVE_OUT_SEQ) | 0
+      const masterEndpointId = atomicsLoad(this.words, base + W_MASTER_ENDPOINT_ID) >>> 0
+      const slaveEndpointId = atomicsLoad(this.words, base + W_SLAVE_ENDPOINT_ID) >>> 0
+      const masterErrHupSeq = atomicsLoad(this.words, base + W_MASTER_ERR_HUP_SEQ) | 0
+      const slaveErrHupSeq = atomicsLoad(this.words, base + W_SLAVE_ERR_HUP_SEQ) | 0
       const after = atomicsLoad(this.words, base + W_SEQ)
       if (before !== after) continue
       return {
@@ -563,6 +660,14 @@ export class TtyTableView {
         master: unpackReadiness(masterBits, masterNbytes),
         slave: unpackReadiness(slaveBits, slaveNbytes),
         masterIngressSpace,
+        masterInSeq,
+        masterOutSeq,
+        slaveInSeq,
+        slaveOutSeq,
+        masterEndpointId,
+        slaveEndpointId,
+        masterErrHupSeq,
+        slaveErrHupSeq,
       }
     }
   }
@@ -591,6 +696,44 @@ function ttyPollState(role: TtyRole, readiness: Readiness): number {
   if (readiness.hangup) return POLLIN | POLLOUT | POLLERR | POLLHUP
   const readable = readiness.readable ? POLLIN : 0
   return readiness.writable ? readable | POLLOUT : readable
+}
+
+export interface TtyEpollReadiness {
+  readonly mask: number
+  readonly inSeq: number
+  readonly outSeq: number
+  readonly errHupSeq: number
+}
+
+/**
+ * Authoritative `epoll` readiness and role-independent keyed epochs (`masterInSeq`/`masterOutSeq`
+ * vs `slaveInSeq`/`slaveOutSeq`) for a PTY endpoint in `table`.
+ */
+export function ttyEpollState(
+  table: TtyTableView,
+  ptyId: number,
+  role: TtyRole,
+): TtyEpollReadiness {
+  const expectedId = ptyId >>> 0
+  for (let slot = 0; slot < MAX_PTYS; slot++) {
+    const snap = table.readSlot(slot)
+    if (!snap.live) continue
+    const matchId = role === TtyRole.MASTER ? snap.masterEndpointId : snap.slaveEndpointId
+    if (matchId !== expectedId) continue
+    const readiness = role === TtyRole.MASTER ? snap.master : snap.slave
+    return {
+      mask: ttyPollState(role, readiness),
+      inSeq: role === TtyRole.MASTER ? snap.masterInSeq : snap.slaveInSeq,
+      outSeq: role === TtyRole.MASTER ? snap.masterOutSeq : snap.slaveOutSeq,
+      errHupSeq: role === TtyRole.MASTER ? snap.masterErrHupSeq : snap.slaveErrHupSeq,
+    }
+  }
+  return {
+    mask: ttyPollState(role, DEAD_READINESS),
+    inSeq: -1,
+    outSeq: -1,
+    errHupSeq: -1,
+  }
 }
 
 export function ttyIoctlOutputLength(req: number): number {

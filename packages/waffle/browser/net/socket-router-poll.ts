@@ -4,6 +4,7 @@ import { SlotAccess } from "../../vfs/kernel/slot-table.js"
 import {
   NET_POLL_ERROR,
   NET_POLL_HANGUP,
+  NET_POLL_RDHUP,
   NET_POLL_READABLE,
   NET_POLL_WRITABLE,
   NET_WORD_BYTES,
@@ -34,6 +35,7 @@ export function opPollReadiness(
     if (r.writable) mask |= NET_POLL_WRITABLE
     if (r.hangup) mask |= NET_POLL_HANGUP
     if (r.error) mask |= NET_POLL_ERROR
+    if (r.rdhup) mask |= NET_POLL_RDHUP
     return doneReply(0, mask, ep.peekSoError())
   })
 }

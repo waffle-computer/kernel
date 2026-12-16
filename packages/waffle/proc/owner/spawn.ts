@@ -132,6 +132,8 @@ export interface OwnerRoot {
   bootState?: BootState
   /** Latched terminal boot outcome once `bootState` leaves `RUNNING`. */
   bootOutcome?: BootOutcome
+  /** Invoked whenever `ProcessOwner` publishes a waitable signal `signal` on logical `pid`. */
+  readonly onSignalPublished?: (pid: number, signal: number) => void
 }
 
 /** Active Phase 1 fork child context bound to an image while child mode executes (I7). */
@@ -912,6 +914,7 @@ function retainResource(
     into.resources.push({
       kind: NodeKinds.PIPE,
       reservation: reserveChildEnd(image, pid, resource, into),
+      ...(resource.descriptionId !== undefined ? { descriptionId: resource.descriptionId } : {}),
     })
     return
   }
@@ -1094,6 +1097,9 @@ function commitExactResources(
       committed.push({
         kind: NodeKinds.PIPE,
         reservation: reserveChildEnd(image, prepared.pid, resource.end, prepared),
+        ...(resource.end.descriptionId !== undefined
+          ? { descriptionId: resource.end.descriptionId }
+          : {}),
       })
       continue
     }

@@ -42,6 +42,9 @@ export const OwnerControlType = objectFreeze({
   FORK_CONTEXT_RESUMED: "fork-context-resumed",
   SIGNALFD_SET_MASK: "signalfd-set-mask",
   SIGNALFD_DELETE_MASK: "signalfd-delete-mask",
+  EPOLL_WATCH_SIGNAL: "epoll-watch-signal",
+  EPOLL_WATCH_TTY: "epoll-watch-tty",
+  EPOLL_SIGNAL_ACK: "epoll-signal-ack",
 })
 
 /** The `type` of each owner-to-page message. */
@@ -70,6 +73,8 @@ export const OwnerPageType = objectFreeze({
   FENCE_FORK_CONTEXT: "fence-fork-context",
   RESUME_FORK_CONTEXT: "resume-fork-context",
   SIGNALFD_MASK_ACK: "signalfd-mask-ack",
+  EPOLL_SIGNAL_WAKE: "epoll-signal-wake",
+  EPOLL_TTY_WAKE: "epoll-tty-wake",
 })
 
 /** Private restore exchanges are bound to one reservation and use the existing owner channel. */

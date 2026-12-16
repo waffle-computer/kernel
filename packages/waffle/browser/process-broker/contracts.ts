@@ -168,9 +168,18 @@ export interface ProcessFilesystem {
   /** Bind the `ProcessOwner` bridge for `signalfd` mask commits and deletions. */
   setSignalfdMaskHandler?(
     handler:
-      | { setMask(ofdId: bigint, mask: bigint): Promise<void>; deleteMask(ofdId: bigint): void }
+      | {
+          setMask(ofdId: bigint, mask: bigint): Promise<void>
+          deleteMask(ofdId: bigint): void
+          watchSignal?(pid: number, watching: boolean): Promise<void> | void
+          watchTty?(watching: boolean): Promise<void> | void
+        }
       | undefined,
   ): void
+  /** Deliver a `(pid, signal)` wake hint from `ProcessOwner` to `waffle-fs`. */
+  notifyEpollSignal?(root: number, pid: number, signal: number): Promise<void>
+  /** Deliver a TTY transition wake hint from `ProcessOwner` to `waffle-fs`. */
+  notifyEpollTty?(root: number, slot: number): void
   /** Subscribe to Page-side VFS owner loss notifications (fired after `OWNER_LOST` is published). */
   onOwnerLost?(listener: () => void): () => void
   /** Resolve the context owning an attached guest lane id, if still live. */

@@ -440,9 +440,11 @@ export class OwnerTimerStore {
     if (action === SignalAction.HANDLED) {
       notifyHandledRow(root, target, Signal.SIGALRM)
       wakeDirectory(root.directory)
+      root.onSignalPublished?.(target.pid, Signal.SIGALRM)
     } else if (action === SignalAction.BLOCKED) {
       wakeProcessParks(root, target.pid)
       wakeDirectory(root.directory)
+      root.onSignalPublished?.(target.pid, Signal.SIGALRM)
     }
     return 0
   }
@@ -737,6 +739,7 @@ export class OwnerTimerStore {
       wakeProcessParks(root, target.pid)
       wakeDirectory(root.directory)
     }
+    root.onSignalPublished?.(target.pid, entry.signo)
   }
 
   /**
@@ -885,6 +888,9 @@ export class OwnerTimerStore {
         this.pruneEmpty(logicalPid, proc)
       }
       const action = publishSignal(targetRow.signals.signalState, Signal.SIGALRM)
+      if (action === SignalAction.HANDLED || action === SignalAction.BLOCKED) {
+        this.getRoot()?.onSignalPublished?.(targetRow.pid, Signal.SIGALRM)
+      }
       if (action === SignalAction.DEFAULT) {
         const root = this.getRoot()
         if (root && isProtectedInit(root, logicalPid)) return 0

@@ -32,6 +32,9 @@ import { hasLiveDirectoryLeader } from "./directory-siblings.js"
 import { claimOutcome, readOutcome } from "../outcome.js"
 import { installExecGeneration } from "./threads.js"
 import { readArbiter, ArbiterState } from "../directory/arbiter.js"
+import { OwnerPageType } from "./message-types.js"
+import type { ServicePageMessage } from "./service-messages.js"
+import { spawnError } from "../start-failure.js"
 import { failures } from "../start-errno.js"
 import {
   CATCHABLE_SIGNALS_MASK,
@@ -347,6 +350,9 @@ function deliverOne(
       result.action === SignalAction.BLOCKED
     ) {
       wakeRootParks(root, target.pid, primary)
+      if (result.action !== SignalAction.DEFAULT) {
+        root.onSignalPublished?.(target.pid, signal)
+      }
     }
     return result
   } catch (error) {
@@ -1066,4 +1072,157 @@ export function serveClaimSignalfd(
     })
   }
   return { result: records.length, replyPayload: encodeSignalfdBatch(records) }
+}
+
+export interface EpollSignalEvent {
+  readonly root: number
+  readonly pid: number
+  readonly signal: number
+}
+
+/**
+ * Process-owner Worker state for forwarding `(pid, signal)` and TTY transition wake hints to
+ * `waffle-fs` only while watched, and linearizing guest `kill` replies against `waffle-fs`.
+ */
+export class OwnerEpollWatches {
+  private readonly watchedSignalPids = new Set<number>()
+  private watchingTtys = false
+  private nextAck = 1
+  private readonly pendingAcks = new Map<
+    number,
+    { readonly root: number; readonly resolve: () => void }
+  >()
+  private activeBatch: EpollSignalEvent[] | undefined
+
+  constructor(
+    private readonly emitSignal: (
+      root: number,
+      pid: number,
+      signal: number,
+      ack?: number,
+    ) => boolean,
+    private readonly emitTty: (root: number, slot: number) => void,
+    private readonly isFaulted: () => boolean,
+  ) {}
+
+  watchSignal(pid: number, watching: boolean): void {
+    if (watching) this.watchedSignalPids.add(pid)
+    else this.watchedSignalPids.delete(pid)
+  }
+
+  watchTty(watching: boolean): void {
+    this.watchingTtys = watching
+  }
+
+  acknowledge(id: number): void {
+    const pending = this.pendingAcks.get(id)
+    if (!pending) return
+    this.pendingAcks.delete(id)
+    pending.resolve()
+  }
+
+  releaseRoot(root: number): void {
+    for (const [id, pending] of Array.from(this.pendingAcks)) {
+      if (pending.root !== root) continue
+      this.pendingAcks.delete(id)
+      pending.resolve()
+    }
+  }
+
+  releaseAll(): void {
+    for (const pending of Array.from(this.pendingAcks.values())) pending.resolve()
+    this.pendingAcks.clear()
+  }
+
+  notifySignal(root: number, pid: number, signal: number): void {
+    if (this.isFaulted() || !this.watchedSignalPids.has(pid)) return
+    if (this.activeBatch) {
+      this.activeBatch.push({ root, pid, signal })
+      return
+    }
+    this.emitSignal(root, pid, signal)
+  }
+
+  notifyTty(root: number, slot: number): void {
+    if (this.isFaulted() || !this.watchingTtys) return
+    this.emitTty(root, slot)
+  }
+
+  collect<T>(run: () => T): { readonly value: T; readonly batch: readonly EpollSignalEvent[] } {
+    const batch: EpollSignalEvent[] = []
+    this.activeBatch = batch
+    try {
+      return { value: run(), batch }
+    } finally {
+      this.activeBatch = undefined
+    }
+  }
+
+  async flush(batch: readonly EpollSignalEvent[]): Promise<void> {
+    if (batch.length === 0 || this.isFaulted()) return
+    const waits: Promise<void>[] = []
+    for (const entry of batch) {
+      const ack = this.nextAck++
+      const done = Promise.withResolvers<void>()
+      this.pendingAcks.set(ack, { root: entry.root, resolve: done.resolve })
+      const posted = this.emitSignal(entry.root, entry.pid, entry.signal, ack)
+      if (!posted) {
+        this.pendingAcks.delete(ack)
+        done.resolve()
+      } else {
+        waits.push(done.promise)
+      }
+    }
+    if (waits.length > 0) await Promise.all(waits)
+  }
+}
+
+/** Build a `SIGNAL_RESULT` page reply for a page-initiated signal request. */
+export function buildPageSignalReply(
+  id: number,
+  root: OwnerRoot | undefined,
+  run: (root: OwnerRoot) => {
+    readonly found: boolean
+    readonly delivered: boolean
+    readonly pids: readonly number[]
+    readonly fatalPids: readonly number[]
+  },
+  onFatal: (root: OwnerRoot) => void,
+): Extract<ServicePageMessage, { type: typeof OwnerPageType.SIGNAL_RESULT }> {
+  if (!root) {
+    return {
+      type: OwnerPageType.SIGNAL_RESULT,
+      id,
+      ok: false,
+      found: false,
+      delivered: false,
+      pids: [],
+      fatalPids: [],
+      errno: ProcessErrno.SRCH,
+    }
+  }
+  try {
+    const outcome = run(root)
+    if (outcome.fatalPids.length > 0) onFatal(root)
+    return {
+      type: OwnerPageType.SIGNAL_RESULT,
+      id,
+      ok: true,
+      found: outcome.found,
+      delivered: outcome.delivered,
+      pids: outcome.pids,
+      fatalPids: outcome.fatalPids,
+    }
+  } catch (error) {
+    return {
+      type: OwnerPageType.SIGNAL_RESULT,
+      id,
+      ok: false,
+      found: false,
+      delivered: false,
+      pids: [],
+      fatalPids: [],
+      errno: spawnError(error).errno,
+    }
+  }
 }

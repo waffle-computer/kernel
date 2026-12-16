@@ -166,6 +166,7 @@ import {
   signalMask,
   stopsByDefault,
   type SignalTransport,
+  SignalAction,
   SignalDispositionOutcome,
   SignalClaim,
 } from "./signals.js"
@@ -1202,7 +1203,15 @@ export class WorkerProcessClient {
         target.processIdentity.pid,
         target.pid,
       )
-    requestSignal(target.signals, signal, localSignal)
+    const delivered = requestSignal(target.signals, signal, localSignal)
+    if (
+      target.pid === this.pid &&
+      (delivered.action === SignalAction.HANDLED ||
+        delivered.action === SignalAction.BLOCKED ||
+        delivered.action === SignalAction.DEFAULT)
+    ) {
+      this.options.onDirectSignal?.(signal)
+    }
     settleDirectoryJobLifetimes(this.options.transport.directory)
     if (readOutcome(target.signals.outcome)?.kind === ProcessExitKind.SIGNALED)
       this.options.revokeProcess?.(target.pid, this.options.transport)

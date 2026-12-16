@@ -86,6 +86,9 @@ pub const RUNTIME_PROC_SIGNATURES: &[Signature] = &[
     import("timerfd_settime", &[I32, I32, I32, I32]),
     import("timerfd_gettime", &[I32, I32]),
     import("signalfd", &[I32, I32, I32]),
+    import("epoll_create1", &[I32]),
+    import("epoll_ctl", &[I32, I32, I32, I32]),
+    import("epoll_pwait", &[I32, I32, I32, I64, I32, I32]),
 ];
 
 /// The signature of the `runtime_proc` import `name`, if a guest may import it.

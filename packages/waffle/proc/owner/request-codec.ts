@@ -454,17 +454,22 @@ function writePipe(writer: Writer, pipe: WirePipe): void {
   writer.u8(pipe.mode === PipeDirection.READ ? 0 : 1)
   writer.u32(pipe.slot)
   writer.u32(pipe.incarnation)
+  writer.string(pipe.descriptionId ?? "")
 }
 
 function readPipe(reader: Reader): WirePipe {
   const pipeId = reader.string()
   const mode = reader.u8()
   if (mode > 1) throw malformed()
+  const slot = reader.u32()
+  const incarnation = reader.u32()
+  const descriptionId = reader.string()
   return {
     pipeId,
     mode: mode === 0 ? PipeDirection.READ : PipeDirection.WRITE,
-    slot: reader.u32(),
-    incarnation: reader.u32(),
+    slot,
+    incarnation,
+    ...(descriptionId !== "" ? { descriptionId } : {}),
   }
 }
 

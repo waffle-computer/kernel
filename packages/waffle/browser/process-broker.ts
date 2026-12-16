@@ -316,7 +316,8 @@ export class BrowserProcessBroker {
       withdrawCell: (cellId) => this.served.cells.withdrawn(cellId),
       cell: (cellId, installer) => this.served.cells.cell(cellId, installer),
       attachmentsNoticed: (rootPid) => this.served.noticed(rootPid),
-      bindPipe: (reservation, fdflags) => this.pipes.bind(reservation, fdflags),
+      bindPipe: (reservation, fdflags, descriptionId) =>
+        this.pipes.bind(reservation, fdflags, descriptionId),
       releasePipe: (reservation) => this.pipes.release(reservation),
       settlePorts: (key) => this.images.settleOwnerPorts(key),
       launchThread: (payload) => this.images.launchThread(payload),

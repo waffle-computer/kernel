@@ -51,6 +51,7 @@ export interface TimerfdState {
   handle: TimerfdHandle | null
   readonly waiterTokens: Set<EventWaitToken>
   readonly clock: TimerfdClockHooks
+  onNotify?: ((mask: number) => void) | undefined
   closed: boolean
 }
 
@@ -131,6 +132,7 @@ function expireIfDue(timer: TimerfdState, now: bigint): boolean {
   timer.ticks += 1n
   timer.inSeq = (timer.inSeq + 1) | 0
   wakeEventWaiters(timer.waiterTokens)
+  timer.onNotify?.(PollEvent.POLLIN)
   return true
 }
 
@@ -262,4 +264,5 @@ export function releaseTimerfdState(timer: TimerfdState): void {
   timer.expired = false
   wakeEventWaiters(timer.waiterTokens)
   timer.waiterTokens.clear()
+  timer.onNotify?.(PollEvent.POLLHUP)
 }

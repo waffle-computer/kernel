@@ -77,6 +77,8 @@ import {
   servePageSignalJob,
   servePageSignalPid,
   servePageSignalTargets,
+  buildPageSignalReply,
+  OwnerEpollWatches,
   SignalfdMaskStore,
   type GuestSignalOutcome,
 } from "./signals.js"
@@ -221,6 +223,7 @@ export class ProcessOwnerService {
   private threadSpawns?: OwnerThreadSpawns
   private continuations?: OwnerContinuations
   private restoreTransport?: import("./continuation/transport.js").RestoreTransport
+  private readonly epollWatches: OwnerEpollWatches
 
   constructor(
     private readonly page: OwnerPage,
@@ -230,6 +233,18 @@ export class ProcessOwnerService {
     tickMs: number | null = OWNER_RECHECK_MS,
   ) {
     this.tick = tickMs === null ? null : new WakeTick(tickMs)
+    this.epollWatches = new OwnerEpollWatches(
+      (root, pid, signal, ack) =>
+        this.postPageMessage({
+          type: OwnerPageType.EPOLL_SIGNAL_WAKE,
+          root,
+          pid,
+          signal,
+          ...(ack === undefined ? {} : { ack }),
+        }),
+      (root, slot) => this.postPageMessage({ type: OwnerPageType.EPOLL_TTY_WAKE, root, slot }),
+      () => this.faulted,
+    )
     this.fence = new NamedPipeFence({
       received: (key) => this.received.get(key),
       faulted: () => this.faulted,
@@ -341,7 +356,10 @@ export class ProcessOwnerService {
             isTtyCallerSignalPending(caller, (key) => this.resolveLiveImageRow(key)),
           allocateTransferId: () => this.nextTtyTransferId++,
           resolveCaller: (imageKey) => this.resolveLiveTtyCaller(imageKey),
-          onSlotNotify: () => wakeRootTtyWaiters(this.roots.get(message.key)),
+          onSlotNotify: (slot) => {
+            wakeRootTtyWaiters(this.roots.get(message.key))
+            this.epollWatches.notifyTty(message.key, slot)
+          },
           onControllingTty: (pid, slot) => publishControllingTty(message.directory, pid, slot),
         })
         const root: OwnerRoot = {
@@ -372,6 +390,8 @@ export class ProcessOwnerService {
           }),
           bootState:
             directoryReaperPid(message.directory) !== 0 ? BootState.RUNNING : BootState.NONE,
+          onSignalPublished: (pid, signal) =>
+            this.epollWatches.notifySignal(message.key, pid, signal),
           ...(message.machineId === undefined ? {} : { machineId: message.machineId }),
           ...(message.acknowledgeSignals ? { acknowledgeSignals: true } : {}),
           ...(message.fenceForkContexts ? { fenceForkContexts: true } : {}),
@@ -499,6 +519,21 @@ export class ProcessOwnerService {
         return
       case OwnerControlType.SIGNALFD_DELETE_MASK:
         this.signalfdMasks.delete(message.ofdId)
+        return
+      case OwnerControlType.EPOLL_WATCH_SIGNAL:
+        this.epollWatches.watchSignal(message.pid, message.watching)
+        if (message.id !== undefined) {
+          this.postPageMessage({ type: OwnerPageType.SIGNALFD_MASK_ACK, id: message.id })
+        }
+        return
+      case OwnerControlType.EPOLL_WATCH_TTY:
+        this.epollWatches.watchTty(message.watching)
+        if (message.id !== undefined) {
+          this.postPageMessage({ type: OwnerPageType.SIGNALFD_MASK_ACK, id: message.id })
+        }
+        return
+      case OwnerControlType.EPOLL_SIGNAL_ACK:
+        this.epollWatches.acknowledge(message.id)
         return
     }
   }
@@ -912,11 +947,13 @@ export class ProcessOwnerService {
       this.signalAcks.delete(id)
       pending.resolve(-ProcessErrno.SRCH)
     }
+    this.epollWatches.releaseRoot(root)
   }
 
   private releaseAllSignalAcks(): void {
     for (const pending of Array.from(this.signalAcks.values())) pending.resolve(-WASI_EIO)
     this.signalAcks.clear()
+    this.epollWatches.releaseAll()
   }
 
   private handlePageSignal(
@@ -929,46 +966,11 @@ export class ProcessOwnerService {
       readonly fatalPids: readonly number[]
     },
   ): void {
-    const root = this.roots.get(rootKey)
-    if (!root) {
-      this.postPageMessage({
-        type: OwnerPageType.SIGNAL_RESULT,
-        id,
-        ok: false,
-        found: false,
-        delivered: false,
-        pids: [],
-        fatalPids: [],
-        errno: ProcessErrno.SRCH,
-      })
-      return
-    }
-    let reply: Extract<OwnerPageMessage, { type: typeof OwnerPageType.SIGNAL_RESULT }>
-    try {
-      const outcome = run(root)
-      if (outcome.fatalPids.length > 0) this.reconcileRootLifecycles(root)
-      reply = {
-        type: OwnerPageType.SIGNAL_RESULT,
-        id,
-        ok: true,
-        found: outcome.found,
-        delivered: outcome.delivered,
-        pids: outcome.pids,
-        fatalPids: outcome.fatalPids,
-      }
-    } catch (error) {
-      reply = {
-        type: OwnerPageType.SIGNAL_RESULT,
-        id,
-        ok: false,
-        found: false,
-        delivered: false,
-        pids: [],
-        fatalPids: [],
-        errno: spawnError(error).errno,
-      }
-    }
-    this.postPageMessage(reply)
+    this.postPageMessage(
+      buildPageSignalReply(id, this.roots.get(rootKey), run, (root) =>
+        this.reconcileRootLifecycles(root),
+      ),
+    )
   }
 
   private rootUnreferenced(key: number): void {
@@ -1343,12 +1345,16 @@ export class ProcessOwnerService {
   }
 
   private async claimedSignal(image: OwnerImage, run: () => GuestSignalOutcome): Promise<number> {
-    const outcome = run()
+    const { value: outcome, batch } = this.epollWatches.collect(run)
     if (outcome.fatalPids.length > 0) this.reconcileRootLifecycles(image.root)
-    if (outcome.pids.length === 0) return 0
+    if (outcome.pids.length === 0) {
+      await this.epollWatches.flush(batch)
+      return 0
+    }
     const waitAck = image.root.acknowledgeSignals === true && outcome.fatalPids.length > 0
     if (!waitAck) {
       this.postSignalNotice(image.root.key, outcome)
+      await this.epollWatches.flush(batch)
       return 0
     }
     const ack = this.nextSignalAck++
@@ -1360,7 +1366,8 @@ export class ProcessOwnerService {
       this.signalAcks.delete(ack)
       throw error
     }
-    return acknowledged.promise
+    const [res] = await Promise.all([acknowledged.promise, this.epollWatches.flush(batch)])
+    return res
   }
 
   private postSignalNotice(root: number, outcome: GuestSignalOutcome, ack?: number): void {

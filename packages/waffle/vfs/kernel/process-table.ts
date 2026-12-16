@@ -20,6 +20,7 @@ import {
 import {
   CanonicalOfd,
   allocateDescriptionId,
+  type AnonPipeOfdRegistry,
   type DescriptorBorrow,
   FD_RIGHT_STAT,
   MAX_OPEN_FDS_PER_PROCESS,
@@ -156,6 +157,7 @@ export interface FsContextTableOptions {
   readonly onLastFdClosed?: (drop: LastRefDrop) => void
   readonly onLastRef?: (drop: LastRefDrop) => void
   readonly onFinalRelease?: (ofd: CanonicalOfd) => void
+  readonly onCellRelease?: (cellId: string) => void
   readonly onContextInherited?: (sourceContextKey: ContextKey, childContextKey: ContextKey) => void
   readonly onContextRetired?: (contextKey: ContextKey) => void
   /** Hold the endpoints lanes hand over (`EndpointHolds`). */
@@ -252,7 +254,12 @@ export class FsContextTable {
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly onLastFdClosed: ((drop: LastRefDrop) => void) | undefined
   private readonly onLastRef: ((drop: LastRefDrop) => void) | undefined
-  private readonly onFinalRelease: ((ofd: CanonicalOfd) => void) | undefined
+  private readonly anonPipes: AnonPipeOfdRegistry = {
+    byKey: new Map(),
+    keyByOfd: new WeakMap(),
+  }
+  private readonly onFinalRelease: (ofd: CanonicalOfd) => void
+  private readonly onCellRelease: ((cellId: string) => void) | undefined
   private readonly onContextInherited:
     | ((sourceContextKey: ContextKey, childContextKey: ContextKey) => void)
     | undefined
@@ -278,7 +285,14 @@ export class FsContextTable {
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef
-    this.onFinalRelease = options?.onFinalRelease
+    this.onFinalRelease = (ofd) => {
+      const pipeKey = this.anonPipes.keyByOfd.get(ofd)
+      if (pipeKey !== undefined && this.anonPipes.byKey.get(pipeKey) === ofd) {
+        this.anonPipes.byKey.delete(pipeKey)
+      }
+      options?.onFinalRelease?.(ofd)
+    }
+    this.onCellRelease = options?.onCellRelease
     this.endpointHolds = options?.endpointHolds
     this.fifoPipes = options?.fifoPipes
     this.readFlagsCell = options?.readFlagsCell
@@ -373,8 +387,15 @@ export class FsContextTable {
           pinRegistry: options.pinRegistry ?? this.pinRegistry,
           onLastFdClosed: options.onLastFdClosed ?? this.onLastFdClosed,
           onLastRef: options.onLastRef ?? this.onLastRef,
-          onFinalRelease: options.onFinalRelease ?? this.onFinalRelease,
+          onFinalRelease: options.onFinalRelease
+            ? (ofd) => {
+                this.onFinalRelease(ofd)
+                options.onFinalRelease?.(ofd)
+              }
+            : this.onFinalRelease,
           endpointHolds: this.endpointHolds,
+          anonPipes: this.anonPipes,
+          onCellRelease: this.onCellRelease,
         }),
       threadCancels: new Map(),
       alive: true,

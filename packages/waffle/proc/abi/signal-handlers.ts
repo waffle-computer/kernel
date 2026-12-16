@@ -104,6 +104,9 @@ export interface SignalHandlerBackend {
   claimSignal(infoPtr: number): number
   sigsuspend(maskPtr: number, maskLen: number): number
   sigtimedwait(setPtr: number, signoPtr: number, infoPtr: number, timeoutPtr: number): number
+  swapTemporaryMask?(tempMask: bigint): { readonly result: number; readonly previous?: bigint }
+  restoreTemporaryMask?(oldMask: bigint): number
+  dispatchIfDeliverable?(): void
 }
 
 /** Write the 24-byte `waffle_raw_siginfo` record consumed by libc's `__waffle_signal_dispatch`. */
@@ -330,6 +333,7 @@ export interface ManagedSignalBackendOptions {
   readonly parkIfStopped?: () => void
   readonly afterJobControlAction: () => void
   readonly notifyLocalWake: () => void
+  readonly notifySignalPublished?: (signal: number) => void
   readonly view: (ptr: number, length: number) => DataView
   readonly runResult: (operation: () => number) => number
   readonly exitWasi: (status: number) => never
@@ -405,6 +409,7 @@ function applyManagedMaskSet(
   if (change.fatal) return { result: defaultSignal(change.fatal), previous: change.previous }
   if (!host.inChildMode() && change.stop) {
     requestSignal(host.signalView.signals, change.stop, false)
+    host.notifySignalPublished?.(change.stop)
     host.notifyLocalWake()
     host.afterJobControlAction()
   }
@@ -457,6 +462,7 @@ export function createManagedSignalBackend(
         host.service.kill(host.pid, signal)
       } else {
         requestSignal(host.signals, signal, isLocalSignalScopeFor(host.service, host.pid))
+        host.notifySignalPublished?.(signal)
         host.notifyLocalWake()
       }
       host.afterJobControlAction()
@@ -482,6 +488,7 @@ export function createManagedSignalBackend(
     if (outcome === SignalDispositionOutcome.FATAL) return defaultSignal(signal)
     if (outcome === SignalDispositionOutcome.STOP) {
       requestSignal(host.signals, signal, false)
+      host.notifySignalPublished?.(signal)
       host.notifyLocalWake()
       host.afterJobControlAction()
     }
@@ -549,6 +556,38 @@ export function createManagedSignalBackend(
     return 0
   }
 
+  const raiseStandardSignal = (sig: number): number => {
+    if (
+      !host.inChildMode() &&
+      host.service.signalDisposition &&
+      (sig === Signal.SIGCHLD || host.service.isBooted?.())
+    ) {
+      host.service.kill(host.pid, sig)
+      host.afterJobControlAction()
+      dispatchIfDeliverable()
+      return 0
+    }
+    const localScope =
+      host.signalView.onTerminalSignal === undefined &&
+      isLocalSignalScopeFor(host.service, host.pid)
+    const result = requestSignal(host.signalView.signals, sig, localScope)
+    if (
+      result.action === SignalAction.DEFAULT &&
+      result.outcome?.kind === ProcessExitKind.SIGNALED
+    ) {
+      return defaultSignal(result.outcome.code)
+    }
+    if (
+      result.action === SignalAction.HANDLED ||
+      result.action === SignalAction.BLOCKED ||
+      result.action === SignalAction.DEFAULT
+    ) {
+      host.notifySignalPublished?.(sig)
+    }
+    dispatchIfDeliverable()
+    return 0
+  }
+
   const signal = (sig: number, mode: number): number =>
     host.runResult(() => {
       checkedSignalNumber(sig)
@@ -573,30 +612,7 @@ export function createManagedSignalBackend(
       ) {
         return -ProcessErrno.NOTSUP
       }
-      if (parsed.baseMode === RuntimeSignalMode.RAISE) {
-        if (
-          !host.inChildMode() &&
-          host.service.signalDisposition &&
-          (sig === Signal.SIGCHLD || host.service.isBooted?.())
-        ) {
-          host.service.kill(host.pid, sig)
-          host.afterJobControlAction()
-          dispatchIfDeliverable()
-          return 0
-        }
-        const localScope =
-          host.signalView.onTerminalSignal === undefined &&
-          isLocalSignalScopeFor(host.service, host.pid)
-        const result = requestSignal(host.signalView.signals, sig, localScope)
-        if (
-          result.action === SignalAction.DEFAULT &&
-          result.outcome?.kind === ProcessExitKind.SIGNALED
-        ) {
-          return defaultSignal(result.outcome.code)
-        }
-        dispatchIfDeliverable()
-        return 0
-      }
+      if (parsed.baseMode === RuntimeSignalMode.RAISE) return raiseStandardSignal(sig)
       if (!host.inChildMode() && host.service.signalDisposition) {
         try {
           host.service.signalDisposition(host.pid, sig, parsed.baseMode | parsed.chldFlags)
@@ -758,6 +774,57 @@ export function createManagedSignalBackend(
       return host.hasPendingLanding() ? 1 : rc
     })
 
+  const swapTemporaryMask = (
+    tempMask: bigint,
+  ): { readonly result: number; readonly previous?: bigint } => {
+    host.checkFatal()
+    if (member) {
+      const previous = fixedSignalMask(SignalMaskHow.SETMASK, tempMask)
+      return { result: 0, previous }
+    }
+    if (processWide) {
+      if (!host.service.signalMask) {
+        throw new ProcessError(
+          ProcessErrno.NOTSUP,
+          "a thread's signal mask needs its process owner",
+        )
+      }
+      let previous: bigint
+      try {
+        previous = host.service.signalMask(host.pid, SignalMaskHow.SETMASK, tempMask)
+      } catch (error) {
+        host.checkFatal()
+        throw error
+      }
+      return { result: 0, previous }
+    }
+    return applyManagedMaskSet(host, SignalMaskHow.SETMASK, tempMask, 0, undefined, defaultSignal)
+  }
+
+  const restoreTemporaryMask = (oldMask: bigint): number => {
+    if (member) {
+      fixedSignalMask(SignalMaskHow.SETMASK, oldMask)
+      return 0
+    }
+    if (processWide) {
+      if (!host.service.signalMask) {
+        throw new ProcessError(
+          ProcessErrno.NOTSUP,
+          "a thread's signal mask needs its process owner",
+        )
+      }
+      try {
+        host.service.signalMask(host.pid, SignalMaskHow.SETMASK, oldMask)
+      } catch (error) {
+        host.checkFatal()
+        throw error
+      }
+      return 0
+    }
+    return applyManagedMaskSet(host, SignalMaskHow.SETMASK, oldMask, 0, undefined, defaultSignal)
+      .result
+  }
+
   return {
     dispatcher: host.dispatcher,
     assertNotLanding: host.assertNotLanding,
@@ -782,6 +849,9 @@ export function createManagedSignalBackend(
     claimSignal,
     sigsuspend,
     sigtimedwait,
+    swapTemporaryMask,
+    restoreTemporaryMask,
+    dispatchIfDeliverable,
   }
 }
 

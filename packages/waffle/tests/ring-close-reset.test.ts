@@ -7,7 +7,11 @@ import { decodeWireSockAddr, NET_DOMAIN_INET4 } from "../browser/net/socket-lane
 import { ECONNRESET, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { EVENTTYPE_FD_READ } from "../core/wasi/constants.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
-import { EVENTRWFLAGS_REVENTS, POLL_STATE_SHIFT } from "../core/wasi/poll-state.js"
+import {
+  EVENTRWFLAGS_RDHUP,
+  EVENTRWFLAGS_REVENTS,
+  POLL_STATE_SHIFT,
+} from "../core/wasi/poll-state.js"
 import {
   createNetHarness,
   startLoopbackListener,
@@ -35,7 +39,8 @@ async function checkPoll(worker: SocketWorkerRig, fd: number, error: number): Pr
   ])
   const flags = result.events[0]!.flags
   expect(flags & EVENTRWFLAGS_REVENTS).toBe(EVENTRWFLAGS_REVENTS)
-  expect((flags & ~EVENTRWFLAGS_REVENTS) >> POLL_STATE_SHIFT).toBe(
+  expect(flags & EVENTRWFLAGS_RDHUP).toBe(EVENTRWFLAGS_RDHUP)
+  expect((flags & ~(EVENTRWFLAGS_REVENTS | EVENTRWFLAGS_RDHUP)) >> POLL_STATE_SHIFT).toBe(
     POLLIN | POLLOUT | POLLHUP | (error === SUCCESS ? 0 : POLLERR),
   )
 }

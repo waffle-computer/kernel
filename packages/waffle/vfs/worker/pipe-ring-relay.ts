@@ -1,10 +1,13 @@
 import type { ServedPipe } from "./protocol.js"
 import type { PipeRing } from "../../core/filesystem.js"
+import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../../core/rights.js"
 import { PipeDirection } from "../../core/slot-kind.js"
+import { PollEvent } from "../../core/wasi/poll-event.js"
 import { ProcessError } from "../../core/control/errors.js"
 import {
   PipeErrno,
   type PipeEndpoint,
+  type PipeEpollReadiness,
   type PipeReservation,
   type PipeSharedHandle,
 } from "../../proc/pipes.js"
@@ -92,6 +95,32 @@ interface MappedPipe {
   readonly users: Set<bigint>
 }
 
+interface WakePump {
+  readonly wake: Int32Array
+  readonly buffer: SharedArrayBuffer
+  readonly byteOffset: number
+  readonly subscribers: Set<EpollPipeWatch>
+  stopped: boolean
+}
+
+interface EpollPipeWatch {
+  stopped: boolean
+  onWake: ((mask: number) => void) | undefined
+  readonly hideHangup: (() => boolean) | undefined
+  readonly ownedUsers: bigint[]
+  readonly pumps: WakePump[]
+  readPipe?: SharedPipe | undefined
+  writePipe?: SharedPipe | undefined
+  readonly rights: bigint
+  lastState?: PipeEpollReadiness | undefined
+}
+
+function epollReadinessEqual(a: PipeEpollReadiness, b: PipeEpollReadiness): boolean {
+  return (
+    a.mask === b.mask && a.inSeq === b.inSeq && a.outSeq === b.outSeq && a.errHupSeq === b.errHupSeq
+  )
+}
+
 /**
  * The kernel's side of the endpoint relay: it maps the pipes whose rings it holds for lanes,
  * moves bytes for a lane whose realm cannot map them, reserves a spawn child's or exec successor's
@@ -103,6 +132,8 @@ interface MappedPipe {
 export class PipeRingRelay {
   private readonly pipes = new Map<string, MappedPipe>()
   private readonly users = new Map<bigint, string>()
+  private readonly epollWatches = new Map<bigint, EpollPipeWatch>()
+  private readonly wakePumps = new Map<SharedArrayBuffer, Map<number, WakePump>>()
 
   constructor(private readonly source: PipeRingSource) {}
 
@@ -115,6 +146,176 @@ export class PipeRingRelay {
   mappedHandle(user: bigint): ServedPipe | undefined {
     const pipeId = this.users.get(user)
     return pipeId === undefined ? undefined : this.pipes.get(pipeId)?.handle
+  }
+
+  /**
+   * Adopt the pipe ring(s) for an epoll-watched `PIPE_END` OFD (retaining the root mapping charge
+   * while watched) and subscribe to the shared per-wake-word `Atomics.waitAsync` pump forwarding
+   * ONLY real state transitions to `onWake(mask)`.
+   */
+  async watchPipeEpoll(
+    watchId: bigint,
+    targets: readonly PipeRelayTarget[],
+    onWake: (mask: number) => void,
+    hideHangup?: () => boolean,
+  ): Promise<boolean> {
+    if (this.epollWatches.has(watchId)) return true
+    let rights = 0n
+    for (const target of targets) {
+      rights |= target.direction === PipeDirection.READ ? RIGHT_FD_READ : RIGHT_FD_WRITE
+    }
+    const watch: EpollPipeWatch = {
+      stopped: false,
+      onWake,
+      hideHangup,
+      ownedUsers: [],
+      pumps: [],
+      rights,
+    }
+    this.epollWatches.set(watchId, watch)
+    const wakeWords: Int32Array[] = []
+    for (const target of targets) {
+      let pipe: SharedPipe | undefined
+      if (target.adopted) {
+        pipe = await this.adopted(target.user)
+      } else {
+        const userId = allocateDescriptionId()
+        watch.ownedUsers.push(userId)
+        pipe = await this.use({ ...target, user: userId })
+      }
+      if (watch.stopped) {
+        this.cleanupWatchUsers(watch)
+        return false
+      }
+      if (!pipe) continue
+      if (target.direction === PipeDirection.READ) watch.readPipe = pipe
+      else watch.writePipe = pipe
+      wakeWords.push(pipe.wake)
+    }
+    if (!watch.readPipe && !watch.writePipe) {
+      this.epollWatches.delete(watchId)
+      this.cleanupWatchUsers(watch)
+      return false
+    }
+    for (const word of wakeWords) {
+      this.subscribeWakePump(word, watch)
+    }
+    watch.lastState = this.snapshotWatchState(watch, hideHangup?.() ?? false)
+    return true
+  }
+
+  /** Stop the epoll watch for `watchId`, detach its wake pumps, and release any adopted mapping. */
+  unwatchPipeEpoll(watchId: bigint): void {
+    const watch = this.epollWatches.get(watchId)
+    if (!watch) return
+    this.epollWatches.delete(watchId)
+    watch.stopped = true
+    watch.onWake = undefined
+    watch.readPipe = undefined
+    watch.writePipe = undefined
+    watch.lastState = undefined
+    while (watch.pumps.length > 0) {
+      this.unsubscribeWakePump(watch.pumps.pop()!, watch)
+    }
+    this.cleanupWatchUsers(watch)
+  }
+
+  /** Synchronously read keyed `epoll` readiness for a watched pipe or FIFO OFD. */
+  readPipeEpoll(watchId: bigint, hideHangup: boolean): PipeEpollReadiness | undefined {
+    const watch = this.epollWatches.get(watchId)
+    if (!watch || watch.stopped) return undefined
+    return this.snapshotWatchState(watch, hideHangup)
+  }
+
+  private snapshotWatchState(
+    watch: EpollPipeWatch,
+    hideHangup: boolean,
+  ): PipeEpollReadiness | undefined {
+    const fifo = { hideHangup }
+    if (watch.readPipe && watch.writePipe && watch.readPipe === watch.writePipe) {
+      return watch.readPipe.epollState(watch.rights, fifo)
+    }
+    if (watch.readPipe && !watch.writePipe) {
+      return watch.readPipe.epollState(watch.rights & RIGHT_FD_READ, fifo)
+    }
+    if (watch.writePipe && !watch.readPipe) {
+      return watch.writePipe.epollState(watch.rights & RIGHT_FD_WRITE, fifo)
+    }
+    if (!watch.readPipe || !watch.writePipe) return undefined
+    const r = watch.readPipe.epollState(watch.rights & RIGHT_FD_READ, fifo)
+    const w = watch.writePipe.epollState(watch.rights & RIGHT_FD_WRITE, fifo)
+    return {
+      mask: r.mask | (w.mask & PollEvent.POLLOUT),
+      inSeq: r.inSeq,
+      outSeq: w.outSeq,
+      errHupSeq: r.errHupSeq ^ w.errHupSeq,
+    }
+  }
+
+  private subscribeWakePump(word: Int32Array, watch: EpollPipeWatch): void {
+    const buffer = word.buffer as SharedArrayBuffer
+    const byteOffset = word.byteOffset
+    let byOffset = this.wakePumps.get(buffer)
+    if (!byOffset) {
+      byOffset = new Map()
+      this.wakePumps.set(buffer, byOffset)
+    }
+    let pump = byOffset.get(byteOffset)
+    let created = false
+    if (!pump || pump.stopped) {
+      pump = { wake: word, buffer, byteOffset, subscribers: new Set(), stopped: false }
+      byOffset.set(byteOffset, pump)
+      created = true
+    }
+    if (!pump.subscribers.has(watch)) {
+      pump.subscribers.add(watch)
+      watch.pumps.push(pump)
+    }
+    if (created) void this.runWakePump(pump)
+  }
+
+  private unsubscribeWakePump(pump: WakePump, watch: EpollPipeWatch): void {
+    pump.subscribers.delete(watch)
+    if (pump.subscribers.size > 0 || pump.stopped) return
+    pump.stopped = true
+    const byOffset = this.wakePumps.get(pump.buffer)
+    if (byOffset?.get(pump.byteOffset) === pump) {
+      byOffset.delete(pump.byteOffset)
+      if (byOffset.size === 0) this.wakePumps.delete(pump.buffer)
+    }
+    // Wake the single parked `Atomics.waitAsync` waiter so it exits immediately and leaks nothing.
+    notify(pump.wake)
+  }
+
+  private cleanupWatchUsers(watch: EpollPipeWatch): void {
+    while (watch.ownedUsers.length > 0) {
+      this.ended(watch.ownedUsers.pop()!)
+    }
+  }
+
+  private notifyWatchIfChanged(watch: EpollPipeWatch): void {
+    const next = this.snapshotWatchState(watch, watch.hideHangup?.() ?? false)
+    if (!next) return
+    if (watch.lastState && epollReadinessEqual(watch.lastState, next)) return
+    watch.lastState = next
+    if (next.mask !== 0) {
+      watch.onWake?.(next.mask)
+    }
+  }
+
+  private async runWakePump(pump: WakePump): Promise<void> {
+    let seq = Atomics.load(pump.wake, 0)
+    while (!pump.stopped && pump.subscribers.size > 0) {
+      await waitChanged(pump.wake, seq)
+      if (pump.stopped || pump.subscribers.size === 0) return
+      // Capture seq BEFORE scanning subscribers so writes arriving during the scan or
+      // inside a wake callback advance pump.wake past seq and trigger an immediate rescan.
+      seq = Atomics.load(pump.wake, 0)
+      for (const watch of Array.from(pump.subscribers)) {
+        if (watch.stopped) continue
+        this.notifyWatchIfChanged(watch)
+      }
+    }
   }
 
   /** One nonblocking transfer on `target`'s ring. */

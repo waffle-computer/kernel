@@ -49,6 +49,7 @@ import {
   type FdOpsHost,
 } from "./kernel-ops-fd.js"
 import { VfsEventNotifyManager } from "./event-notify.js"
+import { EpollRegistry, type EpollHostHooks } from "../kernel/epoll.js"
 import type { SignalfdOwnerBridge } from "../kernel/signalfd.js"
 import type { TimerfdClockHooks } from "../kernel/timerfd.js"
 import {
@@ -134,6 +135,8 @@ export interface KernelDispatcherOptions {
   readonly timerfdClock?: TimerfdClockHooks
   /** Bridge committing `signalfd` mask updates and deletions in `ProcessOwner`. */
   readonly signalfdBridge?: SignalfdOwnerBridge
+  /** External source hooks (`waffle-net`, `ProcessOwner`, `PipeRingRelay`, `TtyTable`) for `epoll`. */
+  readonly epollHost?: EpollHostHooks
   /** Consumer-agnostic lazy path/prefix materializer registry. */
   readonly lazyPaths?: LazyPathLookup
 }
@@ -166,6 +169,7 @@ export const DOORBELL_RECHECK_MS = 250
 export class VfsKernelDispatcher {
   readonly processTable: FsContextTable
   readonly sharedMappings: SharedMappingManager
+  readonly epoll: EpollRegistry
   private readonly deferredProducerRetire = new Set<ContextKey>()
   private readonly attached = new Map<number, AttachedLaneState>()
   /** Replacement attachments waiting for an earlier attachment's task on the same lane to settle. */
@@ -229,8 +233,10 @@ export class VfsKernelDispatcher {
     this.processTable =
       options.processTable ??
       new FsContextTable(engine, this.pinRegistry ? { pinRegistry: this.pinRegistry } : undefined)
+    this.epoll = new EpollRegistry(options.epollHost)
     this.eventOpsHost = {
       processTable: this.processTable,
+      epoll: this.epoll,
       timerfdClock: options.timerfdClock,
       signalfdBridge: options.signalfdBridge,
       finishOk: (laneState, res, frameLen) => this.finishOk(laneState, res, frameLen ?? 0),

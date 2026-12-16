@@ -51,8 +51,12 @@ import {
   isPipeRingEvent,
   isProducerMemoryEvent,
   isSignalfdEvent,
+  isSocketEpollEvent,
   isTerminalEvent,
   SignalfdEventType,
+  SocketEpollEventType,
+  type SignalfdEvent,
+  type SocketEpollEvent,
   type KernelWorkerInitConfig,
   type KernelWorkerInitResult,
   type KernelWorkerNotification,
@@ -84,7 +88,16 @@ import type {
 } from "../transport/kernel-lazy-paths.js"
 import { LazyPathsHost } from "./lazy-paths-host.js"
 
-type PageValue = PipeSharedHandle | SharedArrayBuffer | OpfsLease | number | boolean | undefined
+import type { SocketEpollWakeEntry, SocketEpollWatchResult } from "./socket-epoll-bridge.js"
+
+type PageValue =
+  | PipeSharedHandle
+  | SharedArrayBuffer
+  | OpfsLease
+  | SocketEpollWatchResult
+  | number
+  | boolean
+  | undefined
 
 type MountMutation = DistributiveOmit<
   Extract<
@@ -171,6 +184,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   private endpointServer: KernelEndpointServer | undefined
   private producerMemoryHandler: ProducerMemoryHandler | undefined
   private signalfdMaskHandler: SignalfdMaskHandler | undefined
+  private socketEpollHandler: SocketEpollWatchHandler | undefined
   /** Each pipe's last event still being served (`inPipeOrder`). */
   private readonly pipeEvents = new Map<string, Promise<void>>()
   private readonly watchWakeListeners = new Set<(laneId: number) => void>()
@@ -450,17 +464,11 @@ export class VfsWorkerHostClient extends HostPathRequests {
       return
     }
     if (isSignalfdEvent(data)) {
-      if (data.type === SignalfdEventType.SET_MASK) {
-        void this.answerPage(data.request, () =>
-          this.signalfdMaskHandler
-            ? this.signalfdMaskHandler.setMask(data.ofdId, data.mask).then(() => true)
-            : Promise.resolve(true),
-        )
-        return
-      }
-      if (this.signalfdMaskHandler) {
-        isolate(() => this.signalfdMaskHandler!.deleteMask(data.ofdId))
-      }
+      this.handleSignalfdEvent(data)
+      return
+    }
+    if (isSocketEpollEvent(data)) {
+      this.handleSocketEpollEvent(data)
       return
     }
     if (isLazyPathEvent(data)) {
@@ -476,6 +484,79 @@ export class VfsWorkerHostClient extends HostPathRequests {
     const listener = this.watchListeners.get(data.watchId)
     if (data.kind === WatchBatchKind.closed) this.watchListeners.delete(data.watchId)
     if (listener) isolate(() => listener(data))
+  }
+
+  private handleSignalfdEvent(data: SignalfdEvent): void {
+    if (data.type === SignalfdEventType.SET_MASK) {
+      void this.answerPage(data.request, () =>
+        this.signalfdMaskHandler
+          ? this.signalfdMaskHandler.setMask(data.ofdId, data.mask).then(() => true)
+          : Promise.resolve(true),
+      )
+      return
+    }
+    if (data.type === SignalfdEventType.WATCH_SIGNAL) {
+      if (data.request !== undefined) {
+        void this.answerPage(data.request, () =>
+          this.signalfdMaskHandler?.watchSignal
+            ? Promise.resolve(this.signalfdMaskHandler.watchSignal(data.pid, data.watching)).then(
+                () => true,
+              )
+            : Promise.resolve(true),
+        )
+        return
+      }
+      if (this.signalfdMaskHandler?.watchSignal) {
+        isolate(() => {
+          void this.signalfdMaskHandler!.watchSignal!(data.pid, data.watching)
+        })
+      }
+      return
+    }
+    if (data.type === SignalfdEventType.WATCH_TTY) {
+      if (data.request !== undefined) {
+        void this.answerPage(data.request, () =>
+          this.signalfdMaskHandler?.watchTty
+            ? Promise.resolve(this.signalfdMaskHandler.watchTty(data.watching)).then(() => true)
+            : Promise.resolve(true),
+        )
+        return
+      }
+      if (this.signalfdMaskHandler?.watchTty) {
+        isolate(() => {
+          void this.signalfdMaskHandler!.watchTty!(data.watching)
+        })
+      }
+      return
+    }
+    if (this.signalfdMaskHandler) {
+      isolate(() => this.signalfdMaskHandler!.deleteMask(data.ofdId))
+    }
+  }
+
+  private handleSocketEpollEvent(data: SocketEpollEvent): void {
+    if (data.type === SocketEpollEventType.WATCH) {
+      void this.answerPage(data.request, () => {
+        const handler = this.socketEpollHandler
+        if (!handler) {
+          return Promise.reject(
+            new VfsErrnoError(Errno.ENOTSUP, "Socket epoll bridge is unavailable"),
+          )
+        }
+        return handler.watch(data.endpointId, data.slotIndex, data.needsSlab)
+      })
+      return
+    }
+    void this.answerPage(data.request, () => {
+      const handler = this.socketEpollHandler
+      if (!handler) {
+        return Promise.reject(
+          new VfsErrnoError(Errno.ENOTSUP, "Socket epoll bridge is unavailable"),
+        )
+      }
+      handler.unwatch(data.endpointId, data.slotIndex)
+      return Promise.resolve(true)
+    })
   }
 
   /**
@@ -1110,6 +1191,35 @@ export class VfsWorkerHostClient extends HostPathRequests {
     this.signalfdMaskHandler = handler
   }
 
+  /** Bind the page-side lazy `SocketEpollSlab` watch/unwatch bridge. */
+  setSocketEpollHandler(handler: SocketEpollWatchHandler | undefined): void {
+    this.socketEpollHandler = handler
+  }
+
+  /** Deliver a coalesced batch of socket-epoll readiness wakes to `waffle-fs`. */
+  notifySocketEpollWake(entries: readonly SocketEpollWakeEntry[]): Promise<void> {
+    return this.call({ type: KernelRequestType.SOCKET_EPOLL_WAKE, entries }) as Promise<void>
+  }
+
+  /** Deliver a `(pid, signal)` wake hint from `ProcessOwner` to `waffle-fs`. */
+  notifyEpollSignal(root: number, pid: number, signal: number): Promise<void> {
+    return this.call({
+      type: KernelRequestType.NOTIFY_EPOLL_SIGNAL,
+      root,
+      pid,
+      signal,
+    }) as Promise<void>
+  }
+
+  /** Deliver a TTY transition wake hint from `ProcessOwner` to `waffle-fs`. */
+  notifyEpollTty(root: number, slot: number): Promise<void> {
+    return this.call({
+      type: KernelRequestType.NOTIFY_EPOLL_TTY,
+      root,
+      slot,
+    }) as Promise<void>
+  }
+
   /** Send a typed kernel worker request and await its response. */
   callKernel<T>(
     body: DistributiveOmit<KernelWorkerRequest, "id">,
@@ -1420,10 +1530,18 @@ function disposedError(): VfsErrnoError {
   return new VfsErrnoError(Errno.EBADF, "VFS Kernel Worker is disposed")
 }
 
-/** Page-side handler syncing `signalfd` masks from `VfsKernelWorker` to `ProcessOwner`. */
+/** Page-side handler syncing `signalfd` masks and epoll watch hints from `VfsKernelWorker` to `ProcessOwner`. */
 export interface SignalfdMaskHandler {
   setMask(ofdId: bigint, mask: bigint): Promise<void>
   deleteMask(ofdId: bigint): void
+  watchSignal?(pid: number, watching: boolean): Promise<void> | void
+  watchTty?(watching: boolean): Promise<void> | void
+}
+
+/** Page-side handler serving lazy 96 KiB `SocketEpollSlab` watches from `VfsKernelWorker`. */
+export interface SocketEpollWatchHandler {
+  watch(endpointId: number, slotIndex: number, needsSlab: boolean): Promise<SocketEpollWatchResult>
+  unwatch(endpointId: number, slotIndex: number): void
 }
 
 /** What the page serves the kernel for the endpoints it relays: pipe rings and description cells. */

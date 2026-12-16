@@ -1,6 +1,12 @@
 import { FilesystemError } from "../core/filesystem.js"
+import { MessageChannelConstructor } from "../proc/intrinsics/host.js"
 import { isVfsErrnoError } from "../vfs/errno.js"
-import type { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
+import type { ExecSelection, ExecSnapshot } from "../vfs/kernel/exec-successor.js"
+import type { ImageRecord } from "../vfs/kernel/image-record.js"
+import type { SignalfdMaskHandler, VfsWorkerHostClient } from "../vfs/worker/host-client.js"
+import type { SharedFsParkRegistry } from "../vfs/worker/park-registry.js"
+import { createSocketKernelBridge } from "../vfs/worker/socket-bridge.js"
+import { SocketEpollPageBridge } from "../vfs/worker/socket-epoll-bridge.js"
 import type { ContextKey } from "../vfs/types.js"
 import type { OwnedKernelInit } from "../vfs/worker/protocol.js"
 import { reservationUpdates, runtimeBudgetBytes } from "../memory/runtime-budget.js"
@@ -11,16 +17,59 @@ import {
   VFS_LANE_BYTES,
   VFS_SLOT_TABLE_BYTES,
   VfsBacking,
+  beginLaneAttach,
   createIdentityAllocator,
   createOwnerStatesBuffer,
+  createProcessVfsIdentity,
+  createSpawnedVfsIdentity,
   fsErrno,
+  isVfsIdentityRevoked,
+  isVfsTemplateRevoked,
   laneTargetGeneration,
+  revokeVfsIdentity,
+  wakeVfsLaneLost,
   type VfsConnection,
   type SharedBufferAllocator,
   type VfsIdentity,
   type VfsIdentityBackings,
 } from "../vfs/runtime-bridge.js"
 import { EVENT_NOTIFY_BYTES } from "../vfs/transport/lane-layout.js"
+import type { TaskBinding } from "../vfs/kernel/task-binding.js"
+import { RollbackError } from "./rollback-error.js"
+
+interface SuccessorParkHold {
+  readonly sab: SharedArrayBuffer
+  release(): void
+  unproven(): void
+  expose(): void
+}
+
+interface SpawnedChildLane {
+  readonly rootPid?: number | undefined
+  readonly contextKey: ContextKey
+  readonly cloned: boolean
+  readonly parentContextKey: ContextKey
+  readonly task: TaskBinding
+  readonly image?: ImageRecord
+  readonly parentCaller: VfsIdentity["caller"]
+  readonly retiresChildContextKey?: ContextKey
+  readonly cwd?: string
+}
+
+interface StagedSuccessorLane {
+  readonly identity: VfsIdentity
+  publish(): void
+  rollback(spare?: boolean): Promise<void>
+}
+
+interface ReservedSuccessorLane {
+  readonly identity: VfsIdentity
+  readonly kernelFds: readonly number[]
+  readonly stagedCwd?: string | null
+  populate(): Promise<ExecSnapshot | undefined>
+  publish(): void | Promise<void>
+  rollback(): Promise<void>
+}
 
 interface ChargedLane {
   readonly charge: BufferCharge
@@ -85,7 +134,7 @@ export function chargeContext(
  * An identity's backings from the page's ledger. A rolled-back lane that came from the spare
  * pool goes back to it while `keepsSpare()` allows.
  */
-export function ledgerBackings(
+function ledgerBackings(
   reservations: RuntimeReservations,
   spareLanes: SharedArrayBuffer[],
   spareSlotTables: SharedArrayBuffer[],
@@ -478,5 +527,344 @@ export class StagedGuestLanes {
   close(): void {
     for (const { port } of this.lanes.values()) port.close()
     this.lanes.clear()
+  }
+}
+
+/**
+ * Page-owned event & epoll bridge coordinator for `SharedFilesystem` (`signalfd` masks,
+ * `ProcessOwner` signal/TTY epoll wake hints, and the lazy 96 KiB `SocketEpollSlab`).
+ */
+export class SharedFsEventCoordinator {
+  readonly socketEpoll: SocketEpollPageBridge
+
+  constructor(
+    private readonly host: VfsWorkerHostClient,
+    private readonly readyPromise: () => Promise<void>,
+    private readonly onKernelStopped: (listener: () => void) => () => boolean,
+    private readonly reservations: RuntimeReservations | undefined,
+    exposeOnDelivery: boolean,
+  ) {
+    this.socketEpoll = new SocketEpollPageBridge({
+      reservations,
+      exposeOnDelivery,
+      deliverWakes: (entries) => host.notifySocketEpollWake(entries),
+    })
+    host.setSocketEpollHandler({
+      watch: (endpointId, slotIndex, needsSlab) =>
+        this.socketEpoll.watchSocketEpoll(endpointId, slotIndex, needsSlab),
+      unwatch: (endpointId, slotIndex) =>
+        this.socketEpoll.unwatchSocketEpoll(endpointId, slotIndex),
+    })
+  }
+
+  setSignalfdMaskHandler(handler: SignalfdMaskHandler | undefined): void {
+    this.host.setSignalfdMaskHandler(handler)
+  }
+
+  notifyEpollSignal(root: number, pid: number, signal: number, active: boolean): Promise<void> {
+    if (!active) return Promise.resolve()
+    return this.host.notifyEpollSignal(root, pid, signal).catch(() => {})
+  }
+
+  notifyEpollTty(root: number, slot: number, active: boolean): void {
+    if (!active) return
+    void this.host.notifyEpollTty(root, slot).catch(() => {})
+  }
+
+  socketKernelBridge() {
+    return createSocketKernelBridge(
+      this.readyPromise(),
+      this.host,
+      this.onKernelStopped,
+      this.reservations,
+      (router) => this.socketEpoll.setRouter(router),
+    )
+  }
+}
+
+/** Rolled-back lanes kept for reuse; more would hold reservations nothing may ask for again. */
+const SPARE_LANES = 4
+
+export interface SharedFsSuccessorHost {
+  readonly reservations: RuntimeReservations | undefined
+  readonly hasLaneAllocator: boolean
+  readonly spareLanes: SharedArrayBuffer[]
+  readonly spareSlotTables: SharedArrayBuffer[]
+  readonly lanes: Map<number, VfsIdentity>
+  readonly staged: StagedGuestLanes
+  readonly charges: ContextLaneCharges
+  readonly parks: SharedFsParkRegistry
+  host(): VfsWorkerHostClient
+  isDisposed(): boolean
+  isKernelStopped(): boolean
+  isOwnershipLost(): boolean
+  rootOf(contextKey: ContextKey): number | undefined
+  chargeLane(identity: VfsIdentity): VfsIdentity
+  exposeProcess(contextKey: ContextKey): void
+  postingPark(
+    contextKey: ContextKey,
+    laneId: number,
+    park: SuccessorParkHold | undefined,
+  ): SharedArrayBuffer | undefined
+  postingLane(identity: VfsIdentity): void
+  exitSpawned(contextKey: ContextKey, retiresChildContextKey?: ContextKey): Promise<void>
+  releaseLanes(identity: Pick<VfsIdentity, "contextKey">): void
+  releaseChargeOnKernel(charged: ChargedLanes | undefined, refund: () => void): void
+  track<T>(pending: Promise<T>): Promise<T>
+}
+
+/**
+ * Owns spare-lane recycling and transactional `exec`/`spawn` successor lane staging for
+ * `SharedFilesystem`.
+ */
+export class SharedFsSuccessorLanes {
+  constructor(private readonly fs: SharedFsSuccessorHost) {}
+
+  clearSpares(): void {
+    this.fs.spareLanes.length = 0
+    this.fs.spareSlotTables.length = 0
+  }
+
+  takeSpareLane(): SharedArrayBuffer | undefined {
+    return this.fs.spareLanes.pop()
+  }
+
+  /** Every new identity backing comes from this runtime's ledger; a standalone facade has none. */
+  mintBackings(): VfsIdentityBackings | undefined {
+    const reservations = this.fs.reservations
+    if (!reservations) return undefined
+    return ledgerBackings(
+      reservations,
+      this.fs.spareLanes,
+      this.fs.spareSlotTables,
+      () => !this.fs.isDisposed() && this.fs.spareLanes.length < SPARE_LANES,
+    )
+  }
+
+  /** Charge the lane, reserve the context and attach before any irreversible exec work. */
+  async reserveSuccessor(
+    source: VfsIdentity,
+    selection: ExecSelection,
+    cwd?: string,
+    park?: SuccessorParkHold,
+    image?: ImageRecord,
+  ): Promise<ReservedSuccessorLane> {
+    if (this.fs.isDisposed() || isVfsIdentityRevoked(source)) {
+      park?.release()
+      throw new FilesystemError(11, "Filesystem is revoked or disposed")
+    }
+    const backings = this.mintBackings()
+    let identity: VfsIdentity
+    try {
+      identity = this.fs.chargeLane(createProcessVfsIdentity(source, backings))
+    } catch (error) {
+      park?.release()
+      throw error
+    }
+    // Exec admits a new transport, but under the same pid and over the same process directory,
+    // which an embedder that held the source can still reach: exposure carries over.
+    if (this.fs.charges.exposed(source.contextKey)) this.fs.exposeProcess(identity.contextKey)
+    const channel = new MessageChannelConstructor()
+    this.fs.lanes.set(identity.laneId, identity)
+    this.fs.staged.stage(identity.laneId, channel.port2)
+    let attaching = false
+    const rollback = async () => {
+      revokeVfsIdentity(identity)
+      const unclaimed = this.fs.staged.drop(identity.laneId)
+      if (!attaching) {
+        channel.port1.close()
+        park?.release()
+      }
+      if (attaching) await this.fs.exitSpawned(identity.contextKey)
+      this.fs.lanes.delete(identity.laneId)
+      if (unclaimed) this.spareLane(identity)
+    }
+    const host = this.fs.host()
+    try {
+      const kernelFds = await host.reserveExec(
+        source.contextKey,
+        identity.contextKey,
+        selection,
+        image,
+      )
+      attaching = true
+      const attachGeneration = beginLaneAttach(identity.sab)
+      const parkSab = this.fs.postingPark(identity.contextKey, identity.laneId, park)
+      this.fs.postingLane(identity)
+      const attached = await host.attachSpawnedLane(
+        identity.laneId,
+        identity.contextKey,
+        identity.sab,
+        channel.port1,
+        "adopt",
+        source.contextKey,
+        source.caller,
+        attachGeneration,
+        identity.slotTable,
+        undefined,
+        cwd,
+        parkSab,
+        image,
+        undefined,
+        this.fs.rootOf(source.contextKey),
+      )
+      this.fs.staged.setEventNotifySlot(identity.laneId, attached.eventNotifySlot)
+      if (this.fs.isOwnershipLost()) {
+        wakeVfsLaneLost(identity, this.fs.parks.viewFor(identity.laneId))
+      }
+      const publish = () => this.fs.track(host.publishProcess(identity.contextKey))
+      return {
+        identity,
+        kernelFds,
+        populate: () => this.fs.staged.populate(host, identity),
+        ...(attached.stagedCwd !== undefined ? { stagedCwd: attached.stagedCwd } : {}),
+        publish,
+        rollback,
+      }
+    } catch (error) {
+      const refusal = isVfsErrnoError(error)
+        ? new FilesystemError(fsErrno(error), error.message)
+        : error
+      await rollback().catch((cleanup: unknown) => {
+        throw new RollbackError(refusal, cleanup)
+      })
+      throw refusal
+    }
+  }
+
+  /** Page receipt of a spawned child: mint its identity around the owner's context and attach it. */
+  async attachSpawned(
+    template: VfsIdentity,
+    child: SpawnedChildLane,
+    park?: SuccessorParkHold,
+  ): Promise<StagedSuccessorLane> {
+    let identity: VfsIdentity
+    try {
+      if (this.fs.isDisposed() || isVfsTemplateRevoked(template)) {
+        throw new FilesystemError(11, "Filesystem is revoked or disposed")
+      }
+      const backings = this.mintBackings()
+      identity = this.fs.chargeLane(
+        createSpawnedVfsIdentity(template, child.contextKey, child.parentCaller, backings),
+      )
+    } catch (error) {
+      park?.release()
+      await this.fs
+        .exitSpawned(child.contextKey, child.retiresChildContextKey)
+        .catch((cleanup: unknown) => {
+          throw new RollbackError(error, cleanup)
+        })
+      throw error
+    }
+    const channel = new MessageChannelConstructor()
+    this.fs.lanes.set(identity.laneId, identity)
+    this.fs.staged.stage(identity.laneId, channel.port2)
+    let attaching = false
+    const rollback = async (spare = true) => {
+      revokeVfsIdentity(identity)
+      const unclaimed = this.fs.staged.drop(identity.laneId)
+      if (!attaching) {
+        channel.port1.close()
+        park?.release()
+      }
+      await this.fs.exitSpawned(identity.contextKey, child.retiresChildContextKey)
+      this.fs.lanes.delete(identity.laneId)
+      if (unclaimed && spare) this.spareLane(identity)
+    }
+    const host = this.fs.host()
+    try {
+      attaching = true
+      const attachGeneration = beginLaneAttach(identity.sab)
+      const parkSab = this.fs.postingPark(identity.contextKey, identity.laneId, park)
+      this.fs.postingLane(identity)
+      const attached = await host.attachSpawnedLane(
+        identity.laneId,
+        identity.contextKey,
+        identity.sab,
+        channel.port1,
+        child.cloned ? "adopt" : "create",
+        child.parentContextKey,
+        child.parentCaller,
+        attachGeneration,
+        identity.slotTable,
+        child.retiresChildContextKey,
+        child.cwd,
+        parkSab,
+        child.image,
+        child.task,
+        child.rootPid,
+      )
+      this.fs.staged.mapped(identity.laneId, attached.initialPipeMaps)
+      this.fs.staged.setEventNotifySlot(identity.laneId, attached.eventNotifySlot)
+      if (this.fs.isOwnershipLost()) {
+        wakeVfsLaneLost(identity, this.fs.parks.viewFor(identity.laneId))
+      }
+      const publish = () =>
+        void this.fs.track(host.publishProcess(identity.contextKey)).catch(() => {})
+      return { identity, publish, rollback }
+    } catch (error) {
+      const refusal = isVfsErrnoError(error)
+        ? new FilesystemError(fsErrno(error), error.message)
+        : error
+      await rollback().catch((cleanup: unknown) => {
+        throw new RollbackError(refusal, cleanup)
+      })
+      throw refusal
+    }
+  }
+
+  private recycleOrRelease(
+    pool: SharedArrayBuffer[],
+    sab: SharedArrayBuffer,
+    posted: boolean,
+    charged: ChargedLanes | undefined,
+    refund: () => void,
+  ): void {
+    if (!posted) {
+      if (pool.length < SPARE_LANES) {
+        new Uint8Array(sab).fill(0)
+        pool.push(sab)
+        return
+      }
+      refund()
+      return
+    }
+    if (
+      (this.fs.isKernelStopped() || Boolean(charged?.kernelReleased)) &&
+      pool.length < SPARE_LANES
+    ) {
+      new Uint8Array(sab).fill(0)
+      pool.push(sab)
+      return
+    }
+    this.fs.releaseChargeOnKernel(charged, refund)
+  }
+
+  private spareLane(identity: VfsIdentity): void {
+    if (!this.fs.hasLaneAllocator || this.fs.isDisposed()) return
+    if (!this.fs.charges.canRefund(identity.contextKey)) {
+      this.fs.releaseLanes(identity)
+      return
+    }
+    if (this.fs.spareLanes.length >= SPARE_LANES && this.fs.spareSlotTables.length >= SPARE_LANES) {
+      this.fs.releaseLanes(identity)
+      return
+    }
+    for (const cell of ownCells(identity)) this.fs.reservations?.release("filesystem-cell", cell)
+    const charged = this.fs.charges.takeCharges(identity.contextKey)
+    const lanePosted = Boolean(charged?.lanes.get(identity.laneId)?.pinned)
+    const slotTablePosted = Boolean(charged?.slotTable?.pinned)
+    this.recycleOrRelease(this.fs.spareLanes, identity.sab, lanePosted, charged, () => {
+      for (const lane of charged?.lanes.values() ?? []) lane.charge.release()
+    })
+    this.recycleOrRelease(
+      this.fs.spareSlotTables,
+      identity.slotTable,
+      slotTablePosted,
+      charged,
+      () => {
+        charged?.slotTable?.charge.release()
+      },
+    )
   }
 }

@@ -373,6 +373,14 @@ export const VfsOpcode = {
   EVENT_FD_POLL: 97,
   /** Unregister watch token `arg0` (if non-zero) and return this lane's bounded `eventNotifySlot` in `res`. */
   EVENT_FD_UNWATCH: 98,
+  /** Create an epoll instance: `flags` `EpollCreateFlag` bits. */
+  EPOLL_CREATE: 99,
+  /** Modify epoll interest table: `flags` op (`ADD`/`DEL`/`MOD`), `arg0` `(epInc << 32) | epfd`, `arg1` `(targetInc << 32) | targetFd`, `arg2` events (u32), 8B payload data (u64). */
+  EPOLL_CTL: 100,
+  /** Single-payload epoll wait poll: `flags` `EpollWaitPollFlag`, `arg0` epfd, `arg1` `(maxevents << 32) | epInc`, `arg2` watchToken. Replies with count in `res` and `count * 16 B` in payload. */
+  EPOLL_WAIT_POLL: 101,
+  /** Local guest `raise(signo)` signal publication hint (`arg0` signo) for epoll-watched `signalfd` items. */
+  EPOLL_NOTIFY_SIGNAL: 102,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.

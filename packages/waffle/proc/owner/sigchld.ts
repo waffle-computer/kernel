@@ -209,6 +209,7 @@ export function publishSigchld(
     const result = requestSignal(target.signals, Signal.SIGCHLD)
     if (result.action === SignalAction.HANDLED || result.action === SignalAction.BLOCKED) {
       onPending?.()
+      root.onSignalPublished?.(target.pid, Signal.SIGCHLD)
     }
     if (!deferWake && result.action === SignalAction.HANDLED) {
       wakeDirectory(root.directory)

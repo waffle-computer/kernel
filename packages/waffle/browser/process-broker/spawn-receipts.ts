@@ -96,7 +96,11 @@ export interface SpawnReceiptsHost {
   /** Resolve a shared description offset cell published by a lane of the source's root. */
   cell?(cellId: string, installer: number): Promise<SharedArrayBuffer | undefined>
   /** The child's endpoint for one reservation, with a lifetime cell charged to it. */
-  bindPipe(reservation: PipeReservation, fdflags: SharedArrayBuffer): PipeEndpointHandle
+  bindPipe(
+    reservation: PipeReservation,
+    fdflags: SharedArrayBuffer,
+    descriptionId?: string,
+  ): PipeEndpointHandle
   /** Drop a reservation that no endpoint owns. */
   releasePipe(reservation: PipeReservation): void
   /** Record owner-minted TTY transfer holds under `root` so discard can release unadopted ones. */
@@ -305,7 +309,8 @@ export class SpawnReceipts {
       transport.resources = joinSpawnResources(
         committed,
         attachment,
-        (reservation, flags) => this.host.bindPipe(reservation, flags),
+        (reservation, flags, descriptionId) =>
+          this.host.bindPipe(reservation, flags, descriptionId),
         transport.bindings,
         cells ? (ref: StagedCellRef) => cells.get(`${ref.installer}:${ref.id}`) : undefined,
       )
@@ -835,11 +840,11 @@ export class SpawnReceipts {
       transport.resources = joinSpawnResources(
         entry.committed,
         attachment,
-        (reservation, fdflags) => {
+        (reservation, fdflags, descriptionId) => {
           if (!entry.reservations.has(reservation))
             throw new ProcessError(ProcessErrno.INVAL, "reservation is not held by this receipt")
           // A bind that throws leaves its reservation raw, for the refusal to release.
-          const handle = this.host.bindPipe(reservation, fdflags)
+          const handle = this.host.bindPipe(reservation, fdflags, descriptionId)
           entry.reservations.delete(reservation)
           bound.push(handle)
           return handle
