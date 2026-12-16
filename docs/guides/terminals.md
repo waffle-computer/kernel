@@ -59,6 +59,13 @@ slave at `/dev/pts/N` and reach its controlling terminal through `/dev/tty`.
 Use `tcgetattr` and `tcsetattr` from `<termios.h>` to change echo, canonical
 editing or noncanonical `VMIN` and `VTIME` reads.
 
+A new pair starts locked, as on Linux. Call `unlockpt` (or `ioctl(master,
+TIOCSPTLCK, &zero)`) before opening the slave; until then the open fails with
+`EIO`. `ioctl(master, TIOCGPTLCK, &locked)` reads the lock. `ls /dev/pts` lists
+every pair, locked or not, beside the `ptmx` clone node. Slaves belong to the
+user who opened the master and to the tty group (gid 5) with mode `0620`, so
+`mesg n` style `chmod` and `fchmod` work for that user.
+
 A shell uses `tcsetpgrp` to foreground a job's [process group](../processes.md#process-groups)
 and takes the terminal back after the job stops or exits. With `ISIG` set,
 the line discipline sends `SIGINT` for `VINTR`, `SIGQUIT` for `VQUIT` and
