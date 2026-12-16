@@ -492,37 +492,51 @@ test("rollback with a missing reservation tag leaves the replacement and its cre
 
 test("abort during in-flight non-threaded stageContext waits for staging before fencing the child context", async () => {
   const env = await createKernelEnv()
-  const stageEntered = Promise.withResolvers<void>()
-  const releaseStage = Promise.withResolvers<void>()
+  const preparedEntered = Promise.withResolvers<void>()
+  const releasePrepared = Promise.withResolvers<void>()
+  const order: string[] = []
   const originalStage = env.processTable.stageContext.bind(env.processTable)
-  let heldOnce = true
+  const originalRetire = env.processTable.retireContext.bind(env.processTable)
+  let childContextKey = 0
   env.processTable.stageContext = async (req, suspend) => {
-    if (heldOnce) {
-      heldOnce = false
-      stageEntered.resolve()
-      await releaseStage.promise
-    }
-    return originalStage(req, suspend)
+    const res = await originalStage(req, suspend)
+    if (req.childContextKey === childContextKey) order.push("stage")
+    return res
+  }
+  env.processTable.retireContext = async (contextKey, successor) => {
+    if (contextKey === childContextKey) order.push("retire")
+    return originalRetire(contextKey, successor)
   }
 
-  const f = await continuationOwner(cleanup, { env })
+  const f = await continuationOwner(cleanup, {
+    env,
+    barrier: async (step) => {
+      if (step !== "prepared") return
+      preparedEntered.resolve()
+      await releasePrepared.promise
+    },
+  })
   cleanup.push(() => env.dispose())
 
   const id = reserve(f.main.lane)
-  await stageEntered.promise
+  await preparedEntered.promise
   const attempt = f.tickets[0]!
   expect(attempt).toBeDefined()
-  const childContextKey = attempt.reservation.contextKey
+  childContextKey = attempt.reservation.contextKey
 
-  // Page refuses budget asynchronously while stageContext is still in flight.
+  // Page refuses budget asynchronously while runStagePhase is paused before stageContext.
   attempt.fail(new RangeError("injected budget refusal"))
   await eventually(() => attempt.rollbacks.length, 1)
 
-  // Rollback must not return -ENOMEM to the parent before in-flight staging settles and is fenced.
+  // Rollback must not invoke fenceContext or return -ENOMEM before in-flight staging settles.
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(order).toEqual([])
   expect(f.main.lane.result(id)).toBeUndefined()
 
-  releaseStage.resolve()
+  releasePrepared.resolve()
   expect(await result(f.main.lane, id)).toBe(-ENOMEM)
+  expect(order).toEqual(["stage", "retire"])
   expect(env.processTable.getProcess(childContextKey)).toBeUndefined()
   expect(f.errors).toEqual([])
   expect(f.diagnostics()).toEqual([])

@@ -1436,6 +1436,7 @@ export class ProcessOwnerService {
         failedCleanup: (parent, attempt, error) =>
           this.failedContinuationCleanup(parent, attempt, error),
         fault: (error) => this.faultOwner(error),
+        ...(this.barrier ? { barrier: this.barrier } : {}),
       })
     }
     if (!this.isImageCurrent(image)) return
