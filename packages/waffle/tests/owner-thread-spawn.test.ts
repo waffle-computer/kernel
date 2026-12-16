@@ -131,6 +131,16 @@ function mountOwner(
   }
 }
 
+/** Start `MAX_PROCESS_THREADS` threads of `owner.main`, keyed from `THREAD_IMAGE`. */
+async function fillThreadCap(owner: ReturnType<typeof mountOwner>): Promise<void> {
+  for (let index = 0; index < MAX_PROCESS_THREADS; index++) {
+    const { id, payload } = await owner.spawn(owner.main)
+    owner.admit(payload!, THREAD_IMAGE + index)
+    owner.service.handle({ type: OwnerControlType.THREAD_READY, key: THREAD_IMAGE + index })
+    expect(await owner.result(owner.main, id)).toBe(payload!.tid)
+  }
+}
+
 /** The receiving image has not taken its end yet. Inspect the queue without starting a handler. */
 function kickPair() {
   const { port1, port2 } = new MessageChannel()
@@ -365,6 +375,24 @@ describe("owner thread-spawn", () => {
       const id = lane.publishFixed(writeOwnerForkReserveFixed(lane.scratch), false)
       expect(await owner.result(lane, id)).toBe(-ENOSYS)
     }
+  })
+
+  test("a spawn at the thread cap waits for a thread to retire, then takes its place", async () => {
+    const owner = mountOwner()
+    await fillThreadCap(owner)
+    // libc woke the joiner before the joined thread's exit reached the owner as its retirement,
+    // and the thread's Worker has not stopped.
+    const id = owner.main.publish(encodeOwnerThreadSpawn(START_ARG, true))
+    owner.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: THREAD_IMAGE })
+    await waitUntil(() => owner.launches().length === MAX_PROCESS_THREADS + 1)
+    const next = owner.launches()[MAX_PROCESS_THREADS]!
+    expect(next.tid).toBe(2 + MAX_PROCESS_THREADS)
+    owner.admit(next, THREAD_IMAGE + MAX_PROCESS_THREADS)
+    owner.service.handle({
+      type: OwnerControlType.THREAD_READY,
+      key: THREAD_IMAGE + MAX_PROCESS_THREADS,
+    })
+    expect(await owner.result(owner.main, id)).toBe(next.tid)
   })
 
   test("a ticket binds only into the process that reserved it", async () => {

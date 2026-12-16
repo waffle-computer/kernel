@@ -3096,6 +3096,26 @@ own-memory member it keeps the member's fixed mask. Its `claim_signal`, `sigsusp
 `SIGTSTP`, `SIGTTIN`, `SIGTTOU` and `SIGCONT` act on the whole process. A write to a pipe with no
 reader returns `EPIPE` without raising `SIGPIPE`, whatever the thread's mask holds.
 
+### Thread limits
+
+A process runs at most 32 secondary threads at once, and the page at most 64 thread images across
+every process. A thread keeps its place in its process until the process owner retires it, right
+after `wasi_thread_start` returns. It no longer counts once retired, although its Worker may still
+be stopping. libc wakes `pthread_join` from the exiting thread itself, just before that return, so
+a joiner's next `thread-spawn` can reach the owner before the exit does. A spawn at the process
+limit therefore waits for a thread of its process to retire. It returns `-EAGAIN` (`-6`) if none
+retires within 2 seconds.
+
+A retired image still holds its Worker, filesystem lane and memory, so it counts against the
+page limit until its Worker stops. A spawn at the page limit waits for an image to stop. It waits
+as long as any image is stopping, because every stop finishes. With none stopping, it returns
+`-EAGAIN` after the same 2 seconds. A waiting spawn returns `-EAGAIN` at once when its process
+exits or another thread starts `exec`.
+
+libc's `pthread_create` holds the thread list lock while it waits, and an exiting thread needs
+that lock to finish. A detached thread that is still exiting therefore keeps its place until the
+spawn returns. `Threads:` in `/proc/self/status` counts the threads that have not been retired.
+
 ## Canonical path query
 
 `runtime_fs.path_realpath(dirfd: u32, path_ptr: u32, path_len: u32, buf_ptr: u32, buf_len: u32, used_ptr: u32) -> i32`

@@ -47,14 +47,21 @@ function deadline<T>(promise: Promise<T>, label: string): Promise<T> {
 
 /**
  * Wait for `progress` to reach `target`, failing only when it stops advancing for the hang cap, so
- * a slow host that keeps finishing threads never trips it. Resolves with the longest gap between
- * two advances.
+ * a slow host that keeps finishing threads never trips it, or when `failure` reports one. Resolves
+ * with the longest gap between two advances.
  */
-async function untilAdvanced(progress: () => number, target: number, label: string) {
+async function untilAdvanced(
+  progress: () => number,
+  target: number,
+  label: string,
+  failure: () => string | undefined,
+) {
   let seen = progress()
   let advancedAt = performance.now()
   let longestGap = 0
   for (;;) {
+    const failed = failure()
+    if (failed) throw new Error(`${label}: ${failed}`)
     const current = progress()
     const now = performance.now()
     if (current !== seen) {
@@ -295,7 +302,10 @@ function allEntered(...processes: ProcessWords[]): boolean {
   return processes.every((words) => words.word(holdLayout.entered) === MAX_PROCESS_THREADS)
 }
 
-/** Two processes each spawn and join their full thread cap, round after round. */
+/**
+ * Two processes each spawn and join their full thread cap, round after round, so together they
+ * also fill the page's cap. A joined thread's place frees for the next round: no spawn is refused.
+ */
 async function storm(page: LimitsPage) {
   const started = performance.now()
   const processes: ProcessWords[] = []
@@ -303,7 +313,18 @@ async function storm(page: LimitsPage) {
     processes.push(await page.start(PROGRAMS.storm))
   const threads = MAX_PROCESS_THREADS * STORM_ROUNDS
   const joined = () => processes.reduce((sum, words) => sum + words.word(stormLayout.done), 0)
-  const longestStallMs = await untilAdvanced(joined, threads * STORM_PROCESSES, "storm threads")
+  const refused = () => {
+    const answers = processes.map((words) => words.word(stormLayout.refused))
+    if (answers.some((answer) => answer !== 0))
+      return `a spawn after a join was refused: ${JSON.stringify(answers)}`
+    return undefined
+  }
+  const longestStallMs = await untilAdvanced(
+    joined,
+    threads * STORM_PROCESSES,
+    "storm threads",
+    refused,
+  )
   await page.finish()
   for (const words of processes)
     check(words.word(stormLayout.done) === threads, "a storm round lost a thread")
@@ -315,7 +336,6 @@ async function storm(page: LimitsPage) {
     ms: performance.now() - started,
     longestStallMs,
     threadImages: page.images.threadImages,
-    refusedRetries: processes.map((words) => words.word(stormLayout.refusals)),
     ledger: ledger(page.runtime.sharedMemory.snapshot()),
     heapBytes: heapBytes(),
   }

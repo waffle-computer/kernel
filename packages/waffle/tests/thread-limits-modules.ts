@@ -85,8 +85,8 @@ export const stormLayout = {
   /** Threads that ran, counted by each before it returns. */
   done: 0,
   answer: 4,
-  backoff: 8,
-  refusals: 12,
+  /** The first spawn answer that was not a thread id; main traps after recording it. */
+  refused: 8,
 } as const
 
 /** Wait until the word at `address` reaches `target`, rechecking after every change. */
@@ -96,14 +96,18 @@ function awaitCount(address: number, target: number) {
 }
 
 /**
- * Main runs `rounds` rounds of `threads` threads and joins each round before the next. A spawn
- * refused while the last round's threads still retire is retried after a short backoff, and the
- * refusals are counted; any other answer traps.
+ * Main runs `rounds` rounds of `threads` threads and joins each round before the next. Each thread
+ * counts itself and returns, as libc's exit wakes `pthread_join` before `wasi_thread_start`
+ * returns, so main's next round can spawn before the last round's exits reach the kernel. Every
+ * spawn must succeed: a refusal is recorded and traps.
  */
 export function stormModule(threads: number, rounds: number) {
   const p = stormLayout
-  const spawnOne = retryWhileRefused(p.answer, spawn(Role.WORKER), p.backoff, p.refusals).concat(
-    when(load(p.answer).concat(i32(0), [I32_LE_S]), [UNREACHABLE]),
+  const spawnOne = store(p.answer, spawn(Role.WORKER)).concat(
+    when(
+      load(p.answer).concat(i32(0), [I32_LE_S]),
+      store(p.refused, load(p.answer)).concat([UNREACHABLE]),
+    ),
   )
   const round = (index: number) =>
     Array.from({ length: threads }, () => spawnOne)

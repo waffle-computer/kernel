@@ -1,6 +1,7 @@
 /**
- * Secondary threads one process runs at once, the `RLIMIT_NPROC` analog. A spawn past it answers
- * `EAGAIN`, as Linux's `pthread_create` does.
+ * Secondary threads one process runs at once, the `RLIMIT_NPROC` analog. A thread counts until it
+ * retires, which follows its return, not until its Worker stops. A spawn past it answers `EAGAIN`,
+ * as Linux's `pthread_create` does, once `THREAD_SLOT_WAIT_MS` passes with no thread retiring.
  */
 export const MAX_PROCESS_THREADS = 32
 
@@ -12,9 +13,17 @@ const PAGE_THREADS_PER_PROCESS_LIMIT = 2
 
 /**
  * Secondary thread images the page runs at once, across every process, the `threads-max` analog.
- * An image counts from its launch until its stop witness.
+ * An image counts from its launch until its stop witness. A launch past it waits for an image
+ * to stop, for at most `THREAD_SLOT_WAIT_MS` unless an image is already stopping.
  */
 export const MAX_RUNTIME_THREADS = PAGE_THREADS_PER_PROCESS_LIMIT * MAX_PROCESS_THREADS
+
+/**
+ * How long a spawn at a full thread cap waits for a thread to release its place before `EAGAIN`.
+ * libc wakes `pthread_join` from the exiting thread itself, before `wasi_thread_start` returns, so
+ * a joiner can spawn before the kernel has seen the exit; this covers that report's way back.
+ */
+export const THREAD_SLOT_WAIT_MS = 2_000
 
 /**
  * Secondary threads a program sized to the CPU count needs per CPU: one pool worker and one named

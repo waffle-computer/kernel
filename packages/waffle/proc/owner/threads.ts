@@ -5,7 +5,7 @@ import {
   isCollectedProcess,
   type DirectoryHandle,
 } from "../directory.js"
-import { MAX_PROCESS_THREADS } from "../../core/control/thread-limits.js"
+import { MAX_PROCESS_THREADS, THREAD_SLOT_WAIT_MS } from "../../core/control/thread-limits.js"
 import { NO_THREAD } from "../directory/admission.js"
 import {
   ArbiterState,
@@ -16,7 +16,17 @@ import {
   MAIN_THREAD_ID,
   THREAD_ID_LIMIT,
 } from "../directory/arbiter.js"
-import { atomicsLoad, atomicsStore, objectFreeze } from "../intrinsics.ts"
+import {
+  abortSignalAborted,
+  atomicsLoad,
+  atomicsStore,
+  cancelTimeout,
+  listenAbort,
+  objectFreeze,
+  PromiseConstructor,
+  scheduleTimeout,
+  unlistenAbort,
+} from "../intrinsics.ts"
 import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
 import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
@@ -110,6 +120,8 @@ export interface ThreadGate {
   armCopyTimeout?(expire: () => void): () => void
   /** Hold the image's settlement even if its physical stop arrives before retirement. */
   holdForCopy?(key: number, released: Promise<void>): void
+  /** How long a spawn at the process's thread cap waits for a place; `THREAD_SLOT_WAIT_MS`. */
+  readonly slotWaitMs?: number
 }
 
 function laneWord(lane: SharedArrayBuffer | undefined, index: number): Int32Array | undefined {
@@ -150,6 +162,7 @@ function sameRow(a: DirectoryHandle, b: DirectoryHandle): boolean {
 }
 
 const noBinding = () => new ProcessError(ProcessErrno.SRCH, "no live thread with that local ID")
+const limitReached = () => new ProcessError(ProcessErrno.AGAIN, "process thread limit reached")
 
 function writePermit(image: ThreadImage, state: number, phase: ThreadImagePhase): void {
   image.phase = phase
@@ -186,6 +199,8 @@ export class OwnerThreads {
   readonly #processes = new Map<number, ProcessThreadSet>()
   readonly #byKey = new Map<number, ProcessThreadSet>()
   readonly #copies = new Map<ProcessThreadSet, ThreadCopy>()
+  /** Spawns waiting at a thread cap; each re-checks its process when a place may have freed. */
+  readonly #slotWaiters = new Set<() => void>()
 
   constructor(private readonly gate: ThreadGate) {}
 
@@ -290,6 +305,7 @@ export class OwnerThreads {
     if (row && controlLoad(row.imageAdmission) === -(registration.generation - 1))
       installExecGeneration(row, registration.generation)
     this.settlePermits(registration.handle.pid, row)
+    this.#slotsChanged()
     return image
   }
 
@@ -327,6 +343,7 @@ export class OwnerThreads {
     fenceSignalClaims(row.signals.signalState)
     set.reserved.clear()
     this.settlePermits(handle.pid, row)
+    this.#slotsChanged()
   }
 
   /**
@@ -348,6 +365,44 @@ export class OwnerThreads {
     const reservation = { pid: handle.pid, tid: set.nextTid++, epoch }
     set.reserved.add(reservation)
     return reservation
+  }
+
+  /**
+   * Reserve as `reserveThread` does, but a process at its thread cap first waits for a place.
+   * libc wakes `pthread_join` from the exiting thread before `wasi_thread_start` returns, so a
+   * joiner's next spawn can arrive before the exit's retirement does. The wait re-checks after
+   * every retirement, stop, dropped reservation, seal and new epoch, and refuses with `EAGAIN`
+   * once the epoch closes or the slot wait passes, or with `ESRCH` once `cancel` aborts.
+   */
+  async reserveThreadWhenFree(
+    handle: DirectoryHandle,
+    epoch: number,
+    cancel: AbortSignal,
+  ): Promise<ThreadReservation> {
+    let expired = false
+    let wake = () => {}
+    const expire = () => {
+      expired = true
+      wake()
+    }
+    const timer = scheduleTimeout(expire, this.gate.slotWaitMs ?? THREAD_SLOT_WAIT_MS)
+    listenAbort(cancel, expire)
+    try {
+      for (;;) {
+        if (abortSignalAborted(cancel))
+          throw new ProcessError(ProcessErrno.SRCH, "the spawning thread retired")
+        const set = this.#openSet(handle, epoch)
+        if (expired || !this.#full(set)) return this.reserveThread(handle, epoch)
+        await new PromiseConstructor<void>((resolve) => {
+          wake = resolve
+          this.#slotWaiters.add(resolve)
+        })
+      }
+    } finally {
+      cancelTimeout(timer)
+      unlistenAbort(cancel, expire)
+      this.#slotWaiters.delete(wake)
+    }
   }
 
   /**
@@ -402,7 +457,7 @@ export class OwnerThreads {
 
   /** Drop a reservation no image will bind; its thread id is not reused. */
   dropReservation(reservation: ThreadReservation): void {
-    this.#processes.get(reservation.pid)?.reserved.delete(reservation)
+    if (this.#processes.get(reservation.pid)?.reserved.delete(reservation)) this.#slotsChanged()
   }
 
   /** Decide every `PENDING` permit of row `pid` with `grantPermit`. */
@@ -481,6 +536,7 @@ export class OwnerThreads {
     image.park = undefined
     image.ack = undefined
     image.copy = undefined
+    this.#slotsChanged()
   }
 
   #writerFence(set: ProcessThreadSet, image: ThreadImage): ThreadCopy | undefined {
@@ -499,6 +555,7 @@ export class OwnerThreads {
     set.images.delete(key)
     if (set.mainImage === key) set.mainImage = undefined
     if (set.images.size === 0) this.#processes.delete(set.handle.pid)
+    this.#slotsChanged()
   }
 
   /**
@@ -649,12 +706,28 @@ export class OwnerThreads {
   }
 
   #admissible(handle: DirectoryHandle, epoch: number): ProcessThreadSet {
+    const set = this.#openSet(handle, epoch)
+    if (this.#full(set) || set.nextTid >= THREAD_ID_LIMIT) throw limitReached()
+    return set
+  }
+
+  #openSet(handle: DirectoryHandle, epoch: number): ProcessThreadSet {
     const set = this.#processes.get(handle.pid)
     if (!set || set.epoch !== epoch || !epochOpen(liveRow(handle), epoch))
       throw new ProcessError(ProcessErrno.AGAIN, "process no longer admits threads")
-    if (this.#threadCount(set) >= MAX_PROCESS_THREADS || set.nextTid >= THREAD_ID_LIMIT)
-      throw new ProcessError(ProcessErrno.AGAIN, "process thread limit reached")
     return set
+  }
+
+  #full(set: ProcessThreadSet): boolean {
+    return this.#threadCount(set) >= MAX_PROCESS_THREADS
+  }
+
+  /** A place, a reservation or an epoch's admission may have changed: every waiter re-checks. */
+  #slotsChanged(): void {
+    if (!this.#slotWaiters.size) return
+    const waiters = Array.from(this.#slotWaiters)
+    this.#slotWaiters.clear()
+    for (const wake of waiters) wake()
   }
 
   #grantPermit(set: ProcessThreadSet, image: ThreadImage, row: DirectoryProcess | undefined): void {
@@ -666,11 +739,15 @@ export class OwnerThreads {
       writePermit(image, PermitState.GRANTED, ThreadImagePhase.GRANTED)
   }
 
-  /** Secondary threads of the current epoch, bound or reserved. */
+  /**
+   * Secondary threads of the current epoch, reserved or bound and not yet retired. A retired image
+   * ran its last guest instruction or never will; until its stop witness it still holds a Worker,
+   * which the page's own cap counts, and stays in the stop quorum and fork's sibling check.
+   */
   #threadCount(set: ProcessThreadSet): number {
     let count = set.reserved.size
     for (const image of set.images.values()) {
-      if (image.epoch === set.epoch && image.tid !== MAIN_THREAD_ID) count++
+      if (image.epoch === set.epoch && image.tid !== MAIN_THREAD_ID && !image.retired) count++
     }
     return count
   }

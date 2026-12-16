@@ -48,6 +48,11 @@ argument supplied by libc. The pthread startup code initializes thread-local
 storage (TLS). Use [`/proc/self/task`](../reference/procfs-devfs.md) to
 inspect public task IDs.
 
+A process runs up to 32 threads besides its main thread, and a page up to 64.
+A pool can join every worker and start a full new pool at once: a spawn at
+the limit waits for the joined threads to give their places back. See
+[thread limits](../host-abi.md#thread-limits).
+
 Waffle supervises `memory.atomic.wait32` and `memory.atomic.wait64` so
 stops and signal delivery can interrupt waits, including the main thread's
 wait inside a join. Recheck the condition after waking. A stop and resume
