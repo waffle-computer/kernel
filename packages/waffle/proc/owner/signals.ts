@@ -30,7 +30,7 @@ import {
 import { atomicsStore } from "../intrinsics.ts"
 import { hasLiveDirectoryLeader } from "./directory-siblings.js"
 import { claimOutcome, readOutcome } from "../outcome.js"
-import { installExecGeneration } from "./threads.js"
+import { installExecGeneration, liveImage } from "./threads.js"
 import { readArbiter, ArbiterState } from "../directory/arbiter.js"
 import { OwnerPageType } from "./message-types.js"
 import type { ServicePageMessage } from "./service-messages.js"
@@ -72,7 +72,6 @@ import {
 } from "../directory/boot-state.js"
 import { clearParentStartReceipts, publishSigchld } from "./sigchld.js"
 import { SiCode, type ClaimedQueuedSignal, type ClaimedQueuedValue } from "./timer-codec.js"
-import { liveImage } from "./image-life.js"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
 import {
   addLogicalMember,

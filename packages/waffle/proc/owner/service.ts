@@ -138,7 +138,7 @@ import {
 } from "./thread-signals/requests.ts"
 import { hasThreadSignal } from "./thread-signals/pending.ts"
 import type { OwnerThreadSpawns } from "./thread-spawns.ts"
-import { OwnerThreads, refuseStartPermit } from "./threads.js"
+import { announceThreadExit, OwnerThreads, refuseStartPermit } from "./threads.js"
 
 export type { ForkResumeTarget }
 export type { PipeNoticeDisposition } from "./service-messages.js"
@@ -1513,12 +1513,8 @@ export class ProcessOwnerService {
    * its image is leaving before any launch the joiner's next spawn asks for.
    */
   private threadExit(image: OwnerImage): number {
-    const threads = image.root.threads
-    if (!threads) return -ENOSYS
-    if (!this.isImageCurrent(image) || !threads.threadExit(image)) return -ProcessErrno.SRCH
-    // Its signal life ends here, as at retirement: nothing pending on it is delivered later.
-    image.exited = true
-    image.root.timers?.dropThreadSignals(image.key)
+    const result = announceThreadExit(image, this.isImageCurrent(image))
+    if (result !== 0) return result
     if (!this.postPageMessage({ type: OwnerPageType.THREAD_EXITING, key: image.key }))
       throw new OwnerFaulted()
     return 0

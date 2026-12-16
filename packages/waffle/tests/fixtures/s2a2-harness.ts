@@ -113,6 +113,7 @@ export function makeS2a2OwnerEnv(
     ...(options.commandTransfer ? { commandTransfer: options.commandTransfer } : {}),
     lane: new OwnerLaneView(area),
     retired: false,
+    exited: false,
   }
   return { root, identities, pipes, pipeDirectory, ttys, area, doorbell, guestLane, image }
 }

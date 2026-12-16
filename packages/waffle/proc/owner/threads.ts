@@ -1,4 +1,4 @@
-import { NO_THREAD_SIGNAL } from "../../core/control/park-lane.js"
+import { ENOSYS } from "../../core/control/errno.js"
 import { controlCas, controlLoad, controlStore } from "../control.js"
 import {
   directoryHasProcessSibling,
@@ -19,11 +19,16 @@ import {
 } from "../directory/arbiter.js"
 import { atomicsLoad, atomicsStore, objectFreeze } from "../intrinsics.ts"
 import { cannotCopy, ThreadCopy } from "./continuation/thread-copy.js"
-import { liveImage } from "./image-life.js"
-import { COPY_CONTROL_BYTES, ParkLaneWord, PermitState } from "../../core/control/park-lane.js"
+import {
+  COPY_CONTROL_BYTES,
+  NO_THREAD_SIGNAL,
+  ParkLaneWord,
+  PermitState,
+} from "../../core/control/park-lane.js"
 import { fenceSignalClaims, JOB_STOP_ACK_FUTEX, wakeParkWord } from "../signals.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { createThreadSignals, type ThreadSignals } from "./thread-signals/pending.ts"
+import type { OwnerTimerStore } from "./timers.js"
 
 type DirectoryProcess = ReturnType<typeof directoryState>
 
@@ -119,6 +124,41 @@ export interface ThreadCaller {
   readonly key: number
   readonly handle: DirectoryHandle
   readonly generation: number
+}
+
+/** How an owner record of an image keeps its end: the page retired it, or its thread announced. */
+export interface ImageLife {
+  readonly retired: boolean
+  /** The thread announced its exit (`thread_exit`); only a secondary can. */
+  readonly exited: boolean
+}
+
+/** The image can still make requests and take signals: it neither retired nor announced its exit. */
+export function liveImage(image: ImageLife): boolean {
+  return !image.retired && !image.exited
+}
+
+/** The owner record of an image announcing `thread_exit`, with its process's thread and timer stores. */
+export interface ExitingImage extends ThreadCaller {
+  exited: boolean
+  readonly root: {
+    readonly threads?: OwnerThreads
+    readonly timers?: Pick<OwnerTimerStore, "dropThreadSignals">
+  }
+}
+
+/**
+ * Serve `thread_exit` for `image`, `current` when its row and generation still admit it. The thread
+ * frees its place and its signal life ends in this turn, as at retirement: nothing pending on it
+ * is delivered later. Returns the guest's result.
+ */
+export function announceThreadExit(image: ExitingImage, current: boolean): number {
+  const threads = image.root.threads
+  if (!threads) return -ENOSYS
+  if (!current || !threads.threadExit(image)) return -ProcessErrno.SRCH
+  image.exited = true
+  image.root.timers?.dropThreadSignals(image.key)
+  return 0
 }
 
 /** The root assigns public task ids and owns the process's job-stop state. */
