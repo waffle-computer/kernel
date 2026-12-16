@@ -3,6 +3,7 @@ import { createRuntime, type Runtime } from "../index.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { opfsIoError } from "../vfs/diskfs/opfs-io-errors.js"
+import { storageErrorDetail } from "../vfs/diskfs/storage-availability.js"
 import { MIN_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
 import { attachOpfsIoWorkerPort, OpfsIoWorkerEngine } from "../vfs/diskfs/opfs-io-worker.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
@@ -137,6 +138,22 @@ test("only a refused workspace lock is WORKSPACE_BUSY, with and without a reload
 test("a kernel-internal EBUSY stays a plain errno at startup", () => {
   const handover = new VfsErrnoError(Errno.EBUSY, "Workspaces are being handed over")
   expect(normalizeError(handover, "waffle-vfs-opfs")).toBe(handover)
+})
+
+test("a verdict's detail takes its name and message only from a real browser error", () => {
+  const file = "waffle-disks/detail-ws/meta"
+  const contention = new DOMException("held by a stale handle", "NoModificationAllowedError")
+  expect(storageErrorDetail(contention, file)).toEqual({
+    name: "NoModificationAllowedError",
+    message: "held by a stale handle",
+    file,
+  })
+  const lookalike = { name: "NoModificationAllowedError", message: "not a DOMException" }
+  expect(storageErrorDetail(lookalike, file)).toEqual({
+    name: "Error",
+    message: "[object Object]",
+    file,
+  })
 })
 
 test("after startup, extent contention past the budget fails PROVISION and WRITE_RUNS with EIO and detail", async () => {

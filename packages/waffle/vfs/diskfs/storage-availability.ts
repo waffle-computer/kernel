@@ -59,11 +59,15 @@ export function classifyWebLockError(
   return classifyDomError(error, LOCK_DENIED_DOM_ERRORS, context)
 }
 
-/** The browser's report of a failed operation on the OPFS file at `file`. */
+/**
+ * The browser's report of a failed operation on the OPFS file at `file`. Only a real
+ * `DOMException` or `Error` supplies the name and message; anything else is a plain `Error`.
+ */
 export function storageErrorDetail(error: unknown, file: string): StorageErrorDetail {
-  const message =
-    error instanceof Error || error instanceof DOMException ? error.message : String(error)
-  return { name: domErrorName(error) ?? "Error", message, file }
+  if (error instanceof DOMException || error instanceof Error) {
+    return { name: error.name, message: error.message, file }
+  }
+  return { name: "Error", message: String(error), file }
 }
 
 /** Map `createSyncAccessHandle()` permission denial errors, leaving contention to the caller. */

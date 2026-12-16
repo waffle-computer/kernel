@@ -429,7 +429,11 @@ test("HANDOFF_ABORT ends a wait that blocks the request FIFO with ECANCELED", as
   port1.postMessage({ id: 2, incarnation: 1, kind: OpfsIoKind.CLOSE })
   expect(await next()).toEqual({
     type: OpfsMessage.HANDOFF_WAIT,
-    detail: { name: CONTENTION, message: "held by a stale handle", file: "waffle-disks/fifo-ws/meta" },
+    detail: {
+      name: CONTENTION,
+      message: "held by a stale handle",
+      file: "waffle-disks/fifo-ws/meta",
+    },
   })
   port1.postMessage({ type: OpfsMessage.HANDOFF_ABORT })
   expect(await next()).toMatchObject({
@@ -460,6 +464,32 @@ test("closing a mounted disk ends a handoff wait instead of queueing behind it",
   await disk.close()
   expect(disk.handlesClosed).toBe(true)
   expect(await provision).toMatchObject({ errno: Errno.ECANCELED })
+})
+
+test("aborting an open's signal during a handoff wait stops the I/O worker waiting", async () => {
+  const storage = withBrowserStorage()
+  refuseSyncHandle(storage, "waffle-disks/signal-ws/meta")
+  const { port1 } = ioChannel()
+  const stopped = Promise.withResolvers<unknown>()
+  port1.addEventListener("message", ({ data }: MessageEvent<{ readonly code?: string }>) => {
+    if (data.code === OpfsIoErrorCode.ECANCELED) stopped.resolve(data)
+  })
+  const owner = new AbortController()
+  const reason = new Error("the page left")
+  const open = OpfsExtentDisk.open({
+    port: port1,
+    dirName: "signal-ws",
+    incarnation: 1,
+    maxHandles: MIN_RUNTIME_OPFS_HANDLES,
+    handoffMs: DEFAULT_HANDOFF_TIMEOUT_MS,
+    signal: owner.signal,
+    onHandoffWait: () => owner.abort(reason),
+  })
+  expect(await rejection(open)).toBe(reason)
+  expect(await stopped.promise).toMatchObject({
+    ok: false,
+    detail: { file: "waffle-disks/signal-ws/meta" },
+  })
 })
 
 test("aborting the ownership signal during a handoff wait rejects startup with its reason", async () => {

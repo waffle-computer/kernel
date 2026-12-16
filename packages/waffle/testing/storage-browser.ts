@@ -5,7 +5,10 @@ import { DiskfsDriver } from "../vfs/diskfs/engine.js"
 import { FORMAT_MAJOR_V1, selectSuperblock } from "../vfs/diskfs/format.js"
 import { OpfsExtentDisk } from "../vfs/diskfs/opfs-disk.js"
 import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
-import { DEFAULT_HANDOFF_TIMEOUT_MS, DEFAULT_RUNTIME_OPFS_HANDLES } from "../vfs/diskfs/opfs-messages.js"
+import {
+  DEFAULT_HANDOFF_TIMEOUT_MS,
+  DEFAULT_RUNTIME_OPFS_HANDLES,
+} from "../vfs/diskfs/opfs-messages.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
 import { createOpfsWorkspacesApi } from "../vfs/public/browser-workspaces.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"

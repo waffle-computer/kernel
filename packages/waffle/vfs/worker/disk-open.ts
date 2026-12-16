@@ -158,11 +158,7 @@ async function acquireDiskLock(
   }
   const expired = AbortSignal.timeout(grace)
   try {
-    return await waitForWorkspaceLock(
-      workspace,
-      AbortSignal.any([cancelled, expired]),
-      onLockWait,
-    )
+    return await waitForWorkspaceLock(workspace, AbortSignal.any([cancelled, expired]), onLockWait)
   } catch (error) {
     if (cancelled.aborted || !expired.aborted) throw error
     throw workspaceBusy(error)
