@@ -1,6 +1,8 @@
 import { drainDiagnostic } from "../diagnostic.js"
-import type { Wasi } from "../../core/index.js"
-import { waitStatus } from "../../proc/outcome.js"
+import { fatalInterrupt } from "../../interrupt/check.js"
+import type { ProcessObserver } from "../../proc/observation.js"
+import { type Wasi, WasiExit } from "../../core/index.js"
+import { type OutcomeWord, readOutcome, waitStatus } from "../../proc/outcome.js"
 import { describeStartError, wasmExceptionDiagnostic } from "../../proc/start-diagnostic.ts"
 import { startFailure } from "../../proc/start-failure.js"
 import { FIRST_IMAGE_GENERATION, ProcessExitKind, type ProcessExit } from "../../proc/types.js"
@@ -119,4 +121,30 @@ export function writeRuntimeDiagnostic(
 ): void | Promise<void> {
   const bytes = new TextEncoder().encode(`${describeWorkerError(error)}\n`)
   return drainDiagnostic(bytes, write)
+}
+
+/**
+ * The interrupt poll's answer for a running image: a fatal signal's code, or the exit another thread
+ * or the owner already settled, thrown as the guest's exit; zero while the process runs.
+ */
+export function pollWasmFatal(
+  observer: ProcessObserver | undefined,
+  outcome: OutcomeWord | null,
+  localOutcome: ProcessExit | null,
+  observedOutcome: () => ProcessExit | null,
+  checkRetired: () => void,
+): number {
+  if (!observer) {
+    const code = fatalInterrupt(outcome)
+    if (code !== 0) return code
+    const settled = outcome ? readOutcome(outcome) : localOutcome
+    if (settled) throw new WasiExit(waitStatus(settled))
+    checkRetired()
+    return 0
+  }
+  const settled = observedOutcome()
+  if (settled?.kind === ProcessExitKind.SIGNALED) return settled.code
+  if (settled) throw new WasiExit(waitStatus(settled))
+  checkRetired()
+  return 0
 }

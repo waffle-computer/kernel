@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { statfsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { EINVAL, ENOSYS } from "../core/control/errno.js"
+import { EBADF, EINVAL, ENOSYS } from "../core/control/errno.js"
 import { encodePathBytes } from "../core/path-bytes.js"
 import { RIGHT_FD_FILESTAT_GET, RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { STATFS_RECORD_BYTES, SYSINFO_RECORD_BYTES } from "../core/wasi/system-records.js"
@@ -461,4 +461,29 @@ test("a descriptor with no filesystem behind it answers ENOSYS", async () => {
     ["fstatfs hosts", { op: "fstatfs", fd: R.file }],
   ])
   expect(probeErrno(records, "fstatfs hosts")).toBe(ENOSYS)
+})
+
+test("a path-only descriptor reports the filesystem of the inode it names", async () => {
+  const records = await runFdLinksProbe([
+    ["setsid", { op: "setsid" }],
+    ["openpt", { op: "openpt", out: R.master }],
+    ["openPeer", { op: "openPeer", master: R.master, out: R.slave }],
+    ["symlink", { op: "symlink", target: "/dev/pts/0", link: "tmp/pts-link" }],
+    ["openPath tmp", { op: "openPath", path: "tmp", out: R.file }],
+    ["openPath pts", { op: "openPath", path: "dev/pts/0", out: R.devNull }],
+    ["openPath link", { op: "openPath", path: "tmp/pts-link", out: R.ctty, nofollow: true }],
+    // A path-only descriptor serves no data: reading it fails EBADF, as on Linux.
+    ["read pts", { op: "read", fd: R.devNull }],
+    ["fstatfs tmp", { op: "fstatfs", fd: R.file }],
+    ["fstatfs pts", { op: "fstatfs", fd: R.devNull }],
+    ["fstatfs link", { op: "fstatfs", fd: R.ctty }],
+    ["statfs tmp", { op: "statfs", path: "tmp" }],
+    ["statfs pts", { op: "statfs", path: "dev/pts/0" }],
+  ])
+  expect(probeErrno(records, "read pts")).toBe(EBADF)
+  expect(probeOk(records, "fstatfs tmp")).toEqual(probeOk(records, "statfs tmp"))
+  expect(statfsOf(records, "fstatfs pts").type).toBe(Number(FsMagic.DEVPTS))
+  expect(probeOk(records, "fstatfs pts")).toEqual(probeOk(records, "statfs pts"))
+  // The link itself lives on /tmp, not on the devpts node it points at.
+  expect(probeOk(records, "fstatfs link")).toEqual(probeOk(records, "statfs tmp"))
 })

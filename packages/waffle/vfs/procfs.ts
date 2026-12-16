@@ -102,6 +102,7 @@ const FD_OWNER_BITS: Readonly<Record<ProcFd["access"], number>> = {
   write: 0o3,
   readwrite: 0o7,
   search: 0,
+  path: 0,
 }
 
 // Ordinary entries have bit 63 clear (system entries occupy 1..11). A nested directory

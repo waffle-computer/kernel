@@ -157,7 +157,7 @@ export const ROOT_CALLER: CallerContext = Object.freeze({
 })
 
 export interface OpenOptions {
-  readonly access: "read" | "write" | "readwrite" | "search"
+  readonly access: "read" | "write" | "readwrite" | "search" | "path"
   readonly create?: boolean
   readonly exclusive?: boolean
   readonly truncate?: boolean

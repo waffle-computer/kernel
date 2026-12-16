@@ -1,3 +1,5 @@
+import { SlotKind } from "../../core/slot-kind.js"
+import { adoptedPathTarget, pathTargetNodeKind } from "../../core/descriptor-binding.js"
 import {
   accessAtViaClient,
   accessInodeViaClient,
@@ -41,6 +43,7 @@ import {
   type ProbeKind,
   type ResolvedPath,
   type CreateIntent,
+  type PathOnlyOpen,
   type RetainIntent,
   type WasiGrantRequest,
   type SocketBinding,
@@ -50,7 +53,7 @@ import { validateMachineId } from "../../core/synthetic-files.js"
 import { decodePathBytes, encodePathBytes } from "../../core/path-bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { EACCES, EBADF, EINVAL, ENOENT, EPERM, EROFS } from "../../core/control/errno.js"
-import { decodePathStat, encodeTwoPaths } from "../transport/codec.js"
+import { decodePathStat } from "../transport/codec.js"
 import type { VfsGuestClient } from "../transport/guest-client.js"
 import type { GuestOpenOptions } from "../transport/guest-client-encoding.js"
 import {
@@ -59,7 +62,6 @@ import {
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
   ProbeFlagBit,
-  RenameFlagBit,
   ReplyFlagBit,
   StatFlagBit,
   VfsOpcode,
@@ -68,6 +70,7 @@ import {
   closeHeldSlot,
   closeSlots,
   decodeSlotReply,
+  describeSlot,
   grantOpenFlag,
   grantOpenPayload,
   NO_GRANT_AUTHORITY,
@@ -100,13 +103,14 @@ import { createVfsEventAdapter } from "./adapter-events.js"
 import { createVfsDescriptorControl } from "./descriptor-control.js"
 import { resolveCooperativePath } from "./cooperative.js"
 import { bindSocketAt, connectSocketAt, unlinkSocketAt } from "./socket-paths.js"
+import { linkAt, readlinkAt, readlinkReply, removeAt, renameAt, symlinkAt } from "./name-paths.js"
 import { evictQueued, parentQueued, restoreMap, type ForkFrame } from "./fork-frames.js"
 import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
 import { pathStatToFileStat, posixToWasiErrno, vfsEntriesToWasi } from "./errno-map.js"
 import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-records.js"
 import { readFdflags, writeFdflags } from "./status-flags.js"
-import { NodeKinds } from "../../core/node-kinds.js"
+import { NodeKinds, type PathTargetValue } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
 
 /** A slot a released handle frees, with the release a held endpoint's close may call for. */
@@ -592,6 +596,41 @@ export class VfsWasiFileSystem implements FileSystem {
     return fd
   }
 
+  /**
+   * Adopt the path-only slot a spawn or exec cloned at `fd`. The kernel's description says what it
+   * names, so a path-only directory still serves as a `*at` directory in the new image.
+   */
+  adoptPathFd(fd: number): { readonly handle: FileHandle; readonly target: PathTargetValue } {
+    const description = describeSlot(this.client, fd)
+    if (description.kind !== SlotKind.PATH) throw new FilesystemError(EBADF, "Not a path-only slot")
+    const target = adoptedPathTarget(description)
+    const nodeKind = pathTargetNodeKind(target)
+    const handle = this.registerOpen(fd, nodeKind, 1, description.slotIncarnation, description)
+    return { handle, target }
+  }
+
+  openPathOnly(directory: FileHandle, path: string, options: PathOnlyOpen): number {
+    if (path.startsWith("/") && !options.allowAbsolute) throw new FilesystemError(EPERM)
+    let rooted = options.rooted
+    if (directory === ROOT_HANDLE) {
+      directory = CWD_HANDLE
+      path = "/" + path
+      rooted = true
+    }
+    if (!canonical(path)) throw new FilesystemError(EINVAL)
+    const dirFd = this.requireDirFd(directory)
+    if (dirFd === null) throw new FilesystemError(EBADF)
+    // One kernel walk decides everything; no lookup here may open what the path names.
+    const { fd } = this.openRelativeFd(dirFd, path, {
+      access: OpenAccess.PATH,
+      noFollow: !options.follow,
+      directory: options.directory,
+      rooted,
+      grant: options.grant,
+    })
+    return fd
+  }
+
   reopen(handle: FileHandle, intent?: RetainIntent): FileHandle {
     const fd = this.requireOpenFd(handle)
     if (fd === null) throw new FilesystemError(8, "Invalid file handle")
@@ -794,36 +833,23 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   symlink(path: ResolvedPath, target: string): number {
-    if (!canonical(path.name, target)) return 28
-    const loc = resolveTargetLocation(this.handles, path)
-    if (!loc) return 8
-    const reply = this.client.invokeSync(
-      VfsOpcode.SYMLINK_AT,
-      loc.rooted ? StatFlagBit.ROOTED : 0,
-      BigInt(loc.dirFd),
-      0n,
-      0n,
-      encodeTwoPaths(encodePathBytes(target), encodePathBytes(loc.relPath)),
-    )
-    return posixToWasiErrno(reply.errno)
+    return symlinkAt(this.client, this.handles, path, target)
   }
 
   readlink(handle: FileHandle): string {
     const rec = this.handles.get(handle)
+    if (rec?.kind === "open" && rec.nodeKind === NodeKinds.SYMLINK) {
+      const target = readlinkAt(this.client, rec.fd, "", false)
+      if (typeof target === "number") throw new FilesystemError(target)
+      return target
+    }
     if (!rec || rec.kind !== "transient") throw new FilesystemError(28, "Not a symlink handle")
     const epoch = this.lookups.sync()
     const scope = this.incarnations.get(rec.dirFd)
     const cacheKey = `${rec.rooted ? 1 : 0}:${rec.relPath}`
     const hit = this.lookups.hit(this.lookups.readlink, scope, cacheKey, epoch)
     if (hit !== undefined) return hit
-    const reply = this.client.invokeSync(
-      VfsOpcode.READLINK_AT,
-      rec.rooted ? StatFlagBit.ROOTED : 0,
-      BigInt(rec.dirFd),
-      0n,
-      0n,
-      encodePathBytes(rec.relPath),
-    )
+    const reply = readlinkReply(this.client, rec.dirFd, rec.relPath, rec.rooted)
     if (reply.errno !== 0) throw new FilesystemError(posixToWasiErrno(reply.errno))
     const target = decodePathBytes(reply.payload)
     if (this.lookups.cacheable(reply)) {
@@ -1337,21 +1363,7 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   link(from: ResolvedPath, to: ResolvedPath): number {
-    if (!canonical(from.name, to.name)) return 28
-    const src = resolveTargetLocation(this.handles, from)
-    const dst = resolveTargetLocation(this.handles, to)
-    if (!src || !dst) return 8
-    const node = from.node === undefined ? undefined : this.handles.get(from.node)
-    const follow = node?.kind === "transient" && node.follow
-    const reply = this.client.invokeSync(
-      VfsOpcode.LINK_AT,
-      (src.rooted || dst.rooted ? RenameFlagBit.ROOTED : 0) | (follow ? RenameFlagBit.FOLLOW : 0),
-      BigInt(src.dirFd),
-      BigInt(dst.dirFd),
-      0n,
-      encodeTwoPaths(encodePathBytes(src.relPath), encodePathBytes(dst.relPath)),
-    )
-    return posixToWasiErrno(reply.errno)
+    return linkAt(this.client, this.handles, from, to)
   }
 
   /** The path a final symlink chain names, relative to `dirFd`, or ELOOP after 40 links. */
@@ -1362,10 +1374,11 @@ export class VfsWasiFileSystem implements FileSystem {
       if (typeof lstat === "number") return lstat
       if (lstat.kind === CachedStatKind.ENOENT || lstat.stat.kind !== NodeKinds.SYMLINK)
         return current
-      const target = this.readlinkAt(dirFd, current, rooted)
+      const reply = readlinkReply(this.client, dirFd, current, rooted)
+      if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
       // A magic link's text names an open file, not a path: the chase cannot land anywhere.
-      if (target === undefined) return ENOENT
-      if (typeof target === "number") return target
+      if ((reply.replyFlags & ReplyFlagBit.MAGIC_LINK) !== 0) return ENOENT
+      const target = decodePathBytes(reply.payload)
       if (target.startsWith("/") && !rooted) return 63
       const { parent } = splitParentAndLeaf(current)
       // A rooted absolute target restarts at the root, whatever directory `dirFd` names.
@@ -1374,50 +1387,12 @@ export class VfsWasiFileSystem implements FileSystem {
     return 32
   }
 
-  /** A link's target, undefined for a descriptor magic link, or a positive WASI errno. */
-  private readlinkAt(dirFd: number, path: string, rooted: boolean): string | number | undefined {
-    const reply = this.client.invokeSync(
-      VfsOpcode.READLINK_AT,
-      rooted ? StatFlagBit.ROOTED : 0,
-      BigInt(dirFd),
-      0n,
-      0n,
-      encodePathBytes(path),
-    )
-    if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
-    if ((reply.replyFlags & ReplyFlagBit.MAGIC_LINK) !== 0) return undefined
-    return decodePathBytes(reply.payload)
-  }
-
   removePath(path: ResolvedPath, directory: boolean): number {
-    if (!canonical(path.name)) return 28
-    const loc = resolveTargetLocation(this.handles, path)
-    if (!loc) return 8
-    const reply = this.client.invokeSync(
-      directory ? VfsOpcode.RMDIR_AT : VfsOpcode.UNLINK_AT,
-      loc.rooted ? StatFlagBit.ROOTED : 0,
-      BigInt(loc.dirFd),
-      0n,
-      0n,
-      encodePathBytes(loc.relPath),
-    )
-    return posixToWasiErrno(reply.errno)
+    return removeAt(this.client, this.handles, path, directory)
   }
 
   rename(from: ResolvedPath, to: ResolvedPath): number {
-    if (!canonical(from.name, to.name)) return 28
-    const src = resolveTargetLocation(this.handles, from)
-    const dst = resolveTargetLocation(this.handles, to)
-    if (!src || !dst) return 8
-    const reply = this.client.invokeSync(
-      VfsOpcode.RENAME_AT,
-      src.rooted || dst.rooted ? RenameFlagBit.ROOTED : 0,
-      BigInt(src.dirFd),
-      BigInt(dst.dirFd),
-      0n,
-      encodeTwoPaths(encodePathBytes(src.relPath), encodePathBytes(dst.relPath)),
-    )
-    return posixToWasiErrno(reply.errno)
+    return renameAt(this.client, this.handles, from, to)
   }
 
   private registerOpen(

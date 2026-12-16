@@ -189,9 +189,11 @@ export function describeResource(resource: Resource, release?: () => void): Open
   return new OpenDescription(
     resource,
     release ??
-      (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY
-        ? () => resource.close?.()
-        : undefined),
+      (resource.kind === NodeKinds.FILE ||
+      resource.kind === NodeKinds.DIRECTORY ||
+      resource.kind === NodeKinds.PATH
+        ? undefined
+        : () => resource.close?.()),
   )
 }
 

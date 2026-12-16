@@ -536,6 +536,11 @@ export const OpenFlagBit = objectFreeze({
    * fd: the in-realm runtime's own cached directories, which no guest number may alias.
    */
   RUNTIME: 1 << 16,
+  /**
+   * A path-only open (`O_PATH`): resolve the name and retain its inode without opening it. Only
+   * `NOFOLLOW`, `DIRECTORY` and `CLOEXEC` keep their meaning; every other open bit is ignored.
+   */
+  PATH: 1 << 17,
 } as const)
 
 /** `INSTALL_ENDPOINT` and `INSTALL_PIPE` flag bits. */
@@ -634,6 +639,7 @@ export const NarrowGrantFlag = objectFreeze({
 
 /** The access bits an open request carries; a search open carries neither read nor write. */
 export function openAccessFlags(access: OpenOptions["access"]): number {
+  if (access === OpenAccess.PATH) return OpenFlagBit.PATH
   if (access === OpenAccess.SEARCH) return OpenFlagBit.SEARCH
   if (access === OpenAccess.WRITE) return OpenFlagBit.WRITE
   if (access === OpenAccess.READWRITE) return OpenFlagBit.READ | OpenFlagBit.WRITE

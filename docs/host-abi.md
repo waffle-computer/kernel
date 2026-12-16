@@ -2702,13 +2702,14 @@ operation, so no observer sees another mode and no second call needs the set-mod
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
-`path_open_mode` accepts three private oflags bits above Preview 1's.
+`path_open_mode` accepts four private oflags bits above Preview 1's.
 
 - `O_NOCTTY` (16) prevents acquisition of a controlling terminal.
 - Write intent (32) identifies `O_WRONLY` or `O_RDWR` because Preview 1 rights carry no access mode.
   An existing directory opened with write intent fails `EISDIR` in the same lookup.
 - Close-on-exec (64) installs the new descriptor with `FD_CLOEXEC`, including on read-only opens.
   Reopening a descriptor alias sets the flag on the new binding independently of the source.
+- `O_PATH` (128) opens a [path-only descriptor](#path-only-descriptors).
 
 Plain `path_open` and `path_open_cooperative` refuse the write-intent and close-on-exec bits with
 `EINVAL`. On every open call, `O_CREAT` together with `O_DIRECTORY` fails
@@ -2850,6 +2851,54 @@ sources `/proc/uptime`, `/proc/loadavg` and `/proc/meminfo` read, through the fi
 
 As in Linux's `do_sysinfo`, memory is counted in whole 4096-byte pages: with `mem_unit` 1 the
 words hold the pages' bytes, and with `mem_unit` 4096 they hold pages.
+
+### Path-only descriptors
+
+A `path_open_mode` open with `O_PATH` (128) names an inode without opening it, as Linux's
+`O_PATH` does. Only `O_DIRECTORY`, the lookup's `SYMLINK_FOLLOW` flag and close-on-exec keep
+their meaning; `O_CREAT`, `O_EXCL`, `O_TRUNC`, write intent, `O_NOCTTY`, `fdflags` and `mode`
+are ignored before any other flag check, so `O_PATH | O_CREAT | O_DIRECTORY` is valid. The kernel
+resolves the name in one walk with the ordinary [descriptor path rules](#descriptor-path-behaviour)
+for directories (search permission on each ancestor, `..` at a rooted root stays there) and
+checks no permission on the inode itself, so a mode-`0000` file opens. It opens no driver: a FIFO
+does not wait for a partner, `/dev/ptmx` allocates no terminal, a device, terminal or socket is
+not opened, and nothing is truncated. The guest's virtual names (`/dev/null`, terminal devices,
+the synthetic `/etc` files and descriptor names such as `/dev/fd/N`) are not consulted. Without
+`SYMLINK_FOLLOW`, a final symbolic link gives a descriptor for the link itself. `O_DIRECTORY` on
+anything but a directory fails `ENOTDIR` (54).
+
+The descriptor holds the path rights and `FD_FILESTAT_GET` that fit the directory's inheriting
+rights, and no read, write or readdir right. A path-only directory keeps the requested inheriting
+rights, so an open through it can still grant read or write access to a file beneath it.
+`fd_fdstat_get` reports the named inode's filetype, no flags and those rights, which libc reports
+as `O_PATH` from `F_GETFL`. The filetype is the one the kernel reported when the descriptor was
+bound, so `fd_fdstat_get` needs no right and still answers after `fd_fdstat_set_rights` drops
+them all. `runtime_proc.fd_kind` reports `0`.
+
+A path-only descriptor answers:
+
+- `fd_close`, `fd_dup`, `fd_renumber`, `fd_cloexec`, `fd_fdstat_get` and
+  `fd_fdstat_set_rights`, which only narrows;
+- `fd_filestat_get` and `fd_filestat_ext`, which describe the named inode;
+- `fd_statfs`, which reports the filesystem that holds the named inode;
+- use as the directory of every `*at` call when it names a directory, descriptor names such as
+  `dev/fd/N` and the synthetic `/etc` files beneath it included;
+- `fchdir`, which checks search permission when it runs;
+- `path_readlink` with an empty path, which reads the link a descriptor opened without
+  `SYMLINK_FOLLOW` names; any other descriptor answers `ENOENT` (44), as on Linux.
+
+Every other descriptor call returns `EBADF` (8) before its rights are checked, so `ENOTCAPABLE`
+never appears: reads, writes, seeks, `fd_fdstat_set_flags`, truncation, mode and time changes,
+seals, `mmap`, locks, `runtime_net` socket calls (not `ENOTSOCK`), `runtime_proc.tty_ioctl` (not
+`ENOTTY`), the event descriptors and `epoll_ctl`. `poll_oneoff` reports the descriptor's
+subscription with `EBADF`, which libc's `poll` reports as `POLLNVAL`. Opening a path-only
+descriptor's name, such as `/dev/fd/N`, fails `ENXIO` (60): Linux opens the inode again there,
+which needs the kernel to reopen by descriptor.
+
+The descriptor survives `dup`, `fork`, exec (subject to close-on-exec), sibling threads and spawn
+bindings like every other kind, and the receiver learns from the kernel which kind of inode it
+names. A spawn file action opens path-only when its `oflags` carry libc's `O_PATH`, which shares
+`O_SEARCH`'s bit, or `O_EXEC`, and keeps only `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`.
 
 ### File identity
 

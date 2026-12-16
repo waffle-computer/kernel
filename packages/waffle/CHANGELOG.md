@@ -1,5 +1,12 @@
 # @waffle-os/runtime
 
+## 0.0.196
+
+### Patch Changes
+
+- bddb518: Every process reads `CLOCK_MONOTONIC` from runtime boot, the same zero `/proc/uptime`, `btime` and process start times use. A guest started seconds after boot now reads seconds rather than milliseconds, readings exchanged between processes keep causal order, an absolute monotonic deadline set in one process fires at the same instant for another, and `ps` no longer prints a negative elapsed time.
+- d8c68f6: An OPFS workspace close now completes on the I/O Worker's reply. A Worker that is still closing handles is no longer reported as "OPFS I/O worker close timed out" 1.5 seconds after it started; the close fails only when the Worker stays silent for a full queue wait.
+
 ## 0.0.195
 
 ### Patch Changes

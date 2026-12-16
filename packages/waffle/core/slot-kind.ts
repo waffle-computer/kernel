@@ -13,6 +13,8 @@ export const SlotKind = objectFreeze({
   TIMERFD: 7,
   SIGNALFD: 8,
   EPOLL: 9,
+  /** A path-only description (`O_PATH`). */
+  PATH: 10,
 } as const)
 
 export type SlotKindValue = (typeof SlotKind)[keyof typeof SlotKind]

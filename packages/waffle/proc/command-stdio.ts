@@ -81,12 +81,18 @@ export class CommandStdio {
     if (this.abort.aborted || this.isCanceled?.()) throw new CommandStdioError("CANCELED")
   }
 
-  private resource(fd: number, right: bigint): Exclude<Resource, { kind: "directory" }> {
+  private resource(
+    fd: number,
+    right: bigint,
+  ): Exclude<Resource, { kind: typeof NodeKinds.DIRECTORY | typeof NodeKinds.PATH }> {
     this.check()
     const descriptor = this.descriptors.get(fd)
     if (!descriptor || !(descriptor.rightsBase & right)) throw new CommandStdioError("EBADF")
-    if (descriptor.resource.kind === NodeKinds.DIRECTORY) throw new CommandStdioError("EBADF")
-    return descriptor.resource
+    const resource = descriptor.resource
+    if (resource.kind === NodeKinds.DIRECTORY || resource.kind === NodeKinds.PATH) {
+      throw new CommandStdioError("EBADF")
+    }
+    return resource
   }
 
   private async read(): Promise<Uint8Array | null> {

@@ -2,6 +2,8 @@ import { expect } from "bun:test"
 import wabt from "wabt"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { createRuntime, type Runtime } from "../../runtime.js"
+import { RIGHT_FD_FILESTAT_GET } from "../../core/rights.js"
+import { O_PATH } from "../../core/wasi/constants.js"
 import { TtyIoctl } from "../../proc/tty/table.js"
 import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../../browser/net/socket-lane-layout.js"
 
@@ -31,6 +33,13 @@ export type ProbeStep =
       readonly out: Reg
       readonly rights: bigint
       readonly oflags?: number
+      readonly nofollow?: boolean
+    }
+  /** `path_open_mode` with `O_PATH`: a path-only descriptor naming `path`. */
+  | {
+      readonly op: "openPath"
+      readonly path: ProbePath
+      readonly out: Reg
       readonly nofollow?: boolean
     }
   | { readonly op: "mkdir"; readonly path: ProbePath }
@@ -250,6 +259,12 @@ function stepCode(strings: StringTable, step: ProbeStep): string {
       `(call $pathOpen (i32.const ${ROOT_FD}) (i32.const ${lookupFlags(step.nofollow)}) ${PATH_ARGS} (i32.const ${step.oflags ?? 0}) (i64.const ${step.rights}) (i64.const 0) (i32.const 0) (i32.const ${RESULT}))`,
       `${setReg(step.out, `(i32.load (i32.const ${RESULT}))`)} (call $putU32 ${reg(step.out)})`,
     )}`
+    case "openPath":
+      return `${buildPath(strings, step.path)}
+    ${record(
+      `(call $openMode (i32.const ${ROOT_FD}) (i32.const ${lookupFlags(step.nofollow)}) ${PATH_ARGS} (i32.const ${O_PATH}) (i64.const ${RIGHT_FD_FILESTAT_GET}) (i64.const 0) (i32.const 0) (i32.const 0) (i32.const ${RESULT}))`,
+      `${setReg(step.out, `(i32.load (i32.const ${RESULT}))`)} (call $putU32 ${reg(step.out)})`,
+    )}`
     case "mkdir":
       return `${buildPath(strings, step.path)}
     ${record(`(call $mkdir (i32.const ${ROOT_FD}) ${PATH_ARGS})`)}`
@@ -344,6 +359,7 @@ async function buildFdLinksProbe(steps: readonly ProbeStep[]): Promise<Uint8Arra
   (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
   (import "runtime_fs" "path_filestat_ext" (func $statExt (param i32 i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_fs" "fd_filestat_ext" (func $fstatExt (param i32 i32 i32) (result i32)))
+  (import "runtime_fs" "path_open_mode" (func $openMode (param i32 i32 i32 i32 i32 i64 i64 i32 i32 i32) (result i32)))
   (import "runtime_fs" "path_access" (func $access (param i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_fs" "path_open_cooperative" (func $coop (param i32 i32 i32 i32 i32 i64 i64 i32 i64 i32) (result i32)))
   (import "runtime_fs" "memfd_create" (func $memfd (param i32 i32 i32 i32) (result i32)))

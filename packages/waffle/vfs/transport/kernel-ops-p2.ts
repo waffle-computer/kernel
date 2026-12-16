@@ -220,7 +220,7 @@ async function handleFstat(
 ): Promise<void> {
   const { ofd } = host.processTable
     .requireProcess(key)
-    .fds.require(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
+    .fds.requireNaming(Number(req.arg0), FD_RIGHT_STAT, host.descriptors)
   const file = statedFile(ofd.resource)
   if (!file) {
     host.finishOk(0n, encodePathStat(endpointStat(ofd, req.caller), host.getPayloadView()))
