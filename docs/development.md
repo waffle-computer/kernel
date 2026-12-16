@@ -149,6 +149,17 @@ bun packages/waffle/tooling/build-gpu-fixture.ts "$GPU_FIXTURE_DIR"
 bun run test:browser
 ```
 
+### Run the large shared-memory guest
+
+The runner builds `tests/fixtures/large-memory.c` with wasi-sdk 35 for 1 GiB of initial memory
+and a 3.75 GiB maximum. In each browser it first checks that a 1 GiB reservation budget refuses
+the guest with `ENOMEM`, then runs it under the default policy with buffers above 2 GiB.
+
+```sh
+WASI_SDK_PATH=/absolute/wasi-sdk-35 PROCESS_SCRATCH_ROOT=/absolute/scratch/root \
+  bun packages/waffle/tests/large-memory-browser-runner.ts chromium
+```
+
 ### Run the local TCP relay matrix
 
 The network runner first runs the unchanged no-relay loopback cases, then the relay cases.

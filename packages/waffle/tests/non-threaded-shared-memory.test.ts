@@ -12,9 +12,9 @@ import {
 } from "../memory/reservations.js"
 import {
   PROGRAM_MAX_MEMORY_PAGES,
-  THREAD_ADMISSION_MAX_MEMORY_PAGES,
+  SHARED_MEMORY_MAX_PAGES,
   THREAD_DEFAULT_MEMORY_PAGES,
-} from "../memory/platform.js"
+} from "../memory/shared-memory-limits.js"
 import {
   declareSharedMemoryModule,
   inspectSharedMemorySource,
@@ -112,6 +112,16 @@ function buildModuleBytes(options: {
   )
 }
 
+function refusal(create: () => unknown): SharedMemoryAdmissionError {
+  try {
+    create()
+  } catch (error) {
+    if (error instanceof SharedMemoryAdmissionError) return error
+    throw error
+  }
+  throw new Error("expected a shared-memory admission refusal")
+}
+
 const runtimes = new Set<RuntimeReservations>()
 
 afterEach(() => {
@@ -120,110 +130,56 @@ afterEach(() => {
 })
 
 describe("Non-threaded shared-memory Wasm profile & admission", () => {
-  test("admits up to 256 MiB for both non-threaded and threaded shared memory while preserving 32 MiB SDK default", () => {
-    expect(Number(PROGRAM_MAX_MEMORY_PAGES)).toBe(4096)
-    expect(Number(THREAD_DEFAULT_MEMORY_PAGES)).toBe(512)
-    expect(Number(THREAD_ADMISSION_MAX_MEMORY_PAGES)).toBe(4096)
+  test("keeps the stock defaults and admits large maxima only when initial memory needs them", () => {
+    expect(PROGRAM_MAX_MEMORY_PAGES).toBe(4096)
+    expect(THREAD_DEFAULT_MEMORY_PAGES).toBe(512)
+    expect(SHARED_MEMORY_MAX_PAGES * PAGE_BYTES).toBe(0xf000_0000)
 
-    const nonThreaded256 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4096 },
-    })
-    const inspected = inspectSharedMemorySource(nonThreaded256)
-    expect(inspected).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(4096),
-      sourceMaximumPages: pages(4096),
-      threaded: false,
-    })
-
-    const nonThreadedOver = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4097 },
-    })
-    expect(inspectSharedMemorySource(nonThreadedOver)).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(4096),
-      sourceMaximumPages: pages(4097),
-      threaded: false,
-    })
-    const nonThreadedInitialOver = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 4097, maximum: 4097 },
-    })
-    expect(() => inspectSharedMemorySource(nonThreadedInitialOver)).toThrow(
-      /Unsupported non-threaded shared-memory/,
-    )
-
-    const threaded32 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 512 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(inspectSharedMemorySource(threaded32)).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(512),
-      sourceMaximumPages: pages(512),
-      threaded: true,
-    })
-
-    const threadedOver32 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 1024 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(inspectSharedMemorySource(threadedOver32)).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(1024),
-      sourceMaximumPages: pages(1024),
-      threaded: true,
-    })
-    const threaded256 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4096 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(inspectSharedMemorySource(threaded256)).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(4096),
-      sourceMaximumPages: pages(4096),
-      threaded: true,
-    })
-    const threadedOver256 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 4097 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(inspectSharedMemorySource(threadedOver256)).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(512),
-      sourceMaximumPages: pages(4097),
-      threaded: true,
-    })
-    const threadedStock16384 = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 2, maximum: 16384 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(inspectSharedMemorySource(threadedStock16384)).toEqual({
-      initialPages: pages(2),
-      actualMaximumPages: pages(512),
-      sourceMaximumPages: pages(16384),
-      threaded: true,
-    })
-    const threadedStockInitialOver = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 513, maximum: 16384 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(() => inspectSharedMemorySource(threadedStockInitialOver)).toThrow(
-      /Unsupported threaded Preview 1/,
-    )
-    const threadedInitialOver = buildModuleBytes({
-      memoryImport: { flags: SHARED_WITH_MAX, initial: 4097, maximum: 4097 },
-      threadSpawn: true,
-      threadStart: true,
-    })
-    expect(() => inspectSharedMemorySource(threadedInitialOver)).toThrow(
-      /Unsupported threaded Preview 1/,
-    )
+    // [threaded, initial, declared maximum, admitted maximum (undefined = refused)]
+    const cases: readonly (readonly [boolean, number, number, number | undefined])[] = [
+      // Declared maxima up to 256 MiB are kept as declared.
+      [false, 2, 4096, 4096],
+      [true, 2, 512, 512],
+      [true, 2, 1024, 1024],
+      [true, 2, 4096, 4096],
+      // Larger stock declarations still run at the default when their initial memory fits it.
+      [false, 2, 4097, 4096],
+      [true, 2, 4097, 512],
+      [true, 2, 16384, 512],
+      [true, 2, 65536, 512],
+      [false, 4096, 65536, 4096],
+      [true, 512, 16384, 512],
+      // Initial memory above the default keeps the declared maximum, up to the 3.75 GiB ceiling.
+      [false, 4097, 4097, 4097],
+      [true, 513, 16384, 16384],
+      [true, 4097, 4097, 4097],
+      [true, 16384, 61440, 61440],
+      [false, 16384, 61440, 61440],
+      [true, 16384, 65536, 61440],
+      [false, 61440, 65536, 61440],
+      // Initial memory above the ceiling is refused.
+      [true, 61441, 65536, undefined],
+      [false, 61441, 65536, undefined],
+    ]
+    for (const [threaded, initial, maximum, admitted] of cases) {
+      const source = buildModuleBytes({
+        memoryImport: { flags: SHARED_WITH_MAX, initial, maximum },
+        threadSpawn: threaded,
+        threadStart: threaded,
+      })
+      if (admitted === undefined) {
+        expect(() => inspectSharedMemorySource(source)).toThrow(
+          /initial pages exceed the 61440-page ceiling/,
+        )
+        continue
+      }
+      expect(inspectSharedMemorySource(source)).toEqual({
+        initialPages: pages(initial),
+        actualMaximumPages: pages(admitted),
+        sourceMaximumPages: pages(maximum),
+        threaded,
+      })
+    }
   })
 
   test("rejects unshared, unbounded, defined-memory, or wasi_thread_start-only shapes", () => {
@@ -436,6 +392,60 @@ describe("SharedGuestBacking lifecycle: full max charge, exec seal, waffle-fs ma
     backing.seal("exit")
     await backing.fence({ kind: "no-agent" })
     expect(backing.retire()).toEqual({ kind: "awaiting-collection" })
+  })
+
+  test("charges a 3.75 GiB maximum in full and refuses it cleanly over budget or when the engine refuses", async () => {
+    const largest = {
+      owner,
+      initialPages: pages(1),
+      actualMaximumPages: pages(SHARED_MEMORY_MAX_PAGES),
+      sourceMaximumPages: pages(SHARED_MEMORY_MAX_PAGES),
+    }
+    const largestBytes = SHARED_MEMORY_MAX_PAGES * PAGE_BYTES
+    const fits = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(largestBytes),
+      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+    })
+    const accepted = new SharedMemoryLedger(fits).openRuntime(fits)
+    runtimes.add(accepted)
+    const backing = accepted.sharedGuests.create(largest)
+    expect(accepted.snapshot().reservedBytes).toBe(bytes(largestBytes))
+    expect(() =>
+      accepted.sharedGuests.create({
+        ...largest,
+        owner: { ...owner, pid: 8 },
+        actualMaximumPages: pages(1),
+      }),
+    ).toThrow(SharedMemoryAdmissionError)
+    backing.seal("exit")
+    await backing.fence({ kind: "no-agent" })
+
+    const lowMemory = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(1024 ** 3),
+      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
+    })
+    const refused = new SharedMemoryLedger(lowMemory).openRuntime(lowMemory)
+    runtimes.add(refused)
+    const overBudget = refusal(() => refused.sharedGuests.create(largest))
+    expect(overBudget.code).toBe("ENOMEM")
+    expect(overBudget.refusal).toMatchObject({ kind: "budget", requested: largestBytes })
+    expect(refused.snapshot().reservedBytes).toBe(bytes(0))
+
+    // An engine that cannot reserve the maximum (iOS Safari reserves it up front) throws a
+    // RangeError at construction; admission turns that into ENOMEM and keeps nothing charged.
+    const engineRefuses = new SharedMemoryLedger(fits, undefined, undefined, () => {
+      throw new RangeError("Out of memory")
+    }).openRuntime(fits)
+    runtimes.add(engineRefuses)
+    const platformRefusal = refusal(() => engineRefuses.sharedGuests.create(largest))
+    expect(platformRefusal.code).toBe("ENOMEM")
+    expect(platformRefusal.refusal.kind).toBe("platform")
+    expect(platformRefusal.message).toBe(
+      "Shared memory platform refused guest-memory: Out of memory",
+    )
+    expect(engineRefuses.snapshot().reservedBytes).toBe(bytes(0))
   })
 
   test("supports exec replacement sealing and joins waffle-fs mapper detach + Worker stop before retiring", async () => {

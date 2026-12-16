@@ -8,7 +8,7 @@ import {
   wasiBuildConfiguration,
   wasiTarget,
 } from "../../../../tools/program-build-tools.ts"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "../../memory/platform.js"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../../memory/shared-memory-limits.js"
 import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { run, withPackedToolchain } from "./packed-toolchain.ts"

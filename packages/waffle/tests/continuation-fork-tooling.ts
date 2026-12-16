@@ -18,7 +18,7 @@ import {
 } from "../../../tools/program-build-tools.ts"
 import { InterruptProfile } from "../core/interrupt-profile.ts"
 import { ContinuationAbi } from "../interrupt/continuation-abi.ts"
-import { THREAD_DEFAULT_MEMORY_PAGES } from "../memory/platform.ts"
+import { THREAD_DEFAULT_MEMORY_PAGES } from "../memory/shared-memory-limits.ts"
 import { PAGE_BYTES } from "../memory/wasm-pages.ts"
 import { buildRawProbes, ordinaryStart } from "./continuation-fork-probes.ts"
 import { buildRunnerProbes } from "./continuation-fork-runners.ts"
