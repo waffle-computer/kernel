@@ -1,5 +1,6 @@
-// The function imports a module declares, read from its import section without compiling it. The
-// preparation validator checks the instrumentation imports this way, on bytes of any backing.
+// The imports a module declares, read from its import section without compiling it. The
+// preparation validator checks the instrumentation imports this way, on bytes of any backing, and
+// the command runner picks its host from the memory imports.
 import assert from "node:assert/strict"
 
 type WasmFormat = typeof import("./wasm-format.ts")
@@ -7,6 +8,11 @@ type WasmFormat = typeof import("./wasm-format.ts")
 export interface WasmFunctionImport {
   readonly module: string
   readonly name: string
+}
+
+/** One import of any kind; `kind` is a `WasmImportKind` value. */
+export interface WasmImport extends WasmFunctionImport {
+  readonly kind: number
 }
 
 /** The magic number and version that open every module. */
@@ -98,18 +104,33 @@ function importSection(
   section: Cursor,
   format: WasmFormat,
   forbiddenModule?: string,
-): readonly WasmFunctionImport[] {
-  const imports: WasmFunctionImport[] = []
+): readonly WasmImport[] {
+  const imports: WasmImport[] = []
   for (let remaining = section.leb(); remaining > 0; remaining--) {
     const module = section.text()
     const name = section.text()
     assert.notEqual(module, forbiddenModule, `Unexpected import ${module}.${name}`)
     const kind = section.byte()
-    if (kind === format.WasmImportKind.Function) imports.push({ module, name })
+    imports.push({ module, name, kind })
     skipDescriptor(section, kind, format)
   }
   assert.ok(section.done, "Trailing WebAssembly import section bytes")
   return imports
+}
+
+/** Every import, in declaration order; none when the module has no import section. */
+export function wasmImports(
+  bytes: Uint8Array,
+  format: WasmFormat,
+  forbiddenModule?: string,
+): readonly WasmImport[] {
+  const module = new Cursor(bytes, WASM_PREAMBLE_BYTES)
+  while (!module.done) {
+    const id = module.byte()
+    const body = new Cursor(module.take(module.leb()))
+    if (id === format.WasmSection.Import) return importSection(body, format, forbiddenModule)
+  }
+  return []
 }
 
 /** Every function import, in declaration order; none when the module has no import section. */
@@ -118,11 +139,7 @@ export function wasmFunctionImports(
   format: WasmFormat,
   forbiddenModule?: string,
 ): readonly WasmFunctionImport[] {
-  const module = new Cursor(bytes, WASM_PREAMBLE_BYTES)
-  while (!module.done) {
-    const id = module.byte()
-    const body = new Cursor(module.take(module.leb()))
-    if (id === format.WasmSection.Import) return importSection(body, format, forbiddenModule)
-  }
-  return []
+  return wasmImports(bytes, format, forbiddenModule)
+    .filter((entry) => entry.kind === format.WasmImportKind.Function)
+    .map(({ module, name }) => ({ module, name }))
 }

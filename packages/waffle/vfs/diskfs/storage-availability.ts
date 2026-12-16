@@ -1,4 +1,9 @@
-import { StorageUnavailableError, VfsError } from "../runtime-error.js"
+import {
+  OPFS_VFS,
+  StorageUnavailableError,
+  VfsError,
+  type StorageErrorDetail,
+} from "../runtime-error.js"
 
 const LOCK_DENIED_DOM_ERRORS: ReadonlySet<string> = new Set(["SecurityError", "NotAllowedError"])
 const OPFS_ROOT_UNAVAILABLE_DOM_ERRORS: ReadonlySet<string> = new Set([
@@ -19,7 +24,7 @@ export function isStorageUnavailableError(error: unknown): error is VfsError {
   )
 }
 
-function domErrorName(error: unknown): string | undefined {
+export function domErrorName(error: unknown): string | undefined {
   if (error instanceof DOMException) return error.name
   if (error && typeof error === "object" && "name" in error && typeof error.name === "string") {
     return error.name
@@ -41,7 +46,7 @@ function classifyDomError(
   if (error instanceof StorageUnavailableError) return error
   const name = domErrorName(error)
   if (name === undefined || !deniedNames.has(name)) return undefined
-  return new StorageUnavailableError(`${context}: ${errorMessage(error)}`, "waffle-vfs-opfs", {
+  return new StorageUnavailableError(`${context}: ${errorMessage(error)}`, OPFS_VFS, {
     cause: error,
   })
 }
@@ -54,7 +59,14 @@ export function classifyWebLockError(
   return classifyDomError(error, LOCK_DENIED_DOM_ERRORS, context)
 }
 
-/** Map `createSyncAccessHandle()` permission denial errors (leaving `EBUSY` contention intact). */
+/** The browser's report of a failed operation on the OPFS file at `file`. */
+export function storageErrorDetail(error: unknown, file: string): StorageErrorDetail {
+  const message =
+    error instanceof Error || error instanceof DOMException ? error.message : String(error)
+  return { name: domErrorName(error) ?? "Error", message, file }
+}
+
+/** Map `createSyncAccessHandle()` permission denial errors, leaving contention to the caller. */
 export function classifySyncAccessHandleError(
   error: unknown,
   context = "OPFS FileSystemSyncAccessHandle is unavailable",

@@ -1868,7 +1868,7 @@ test("a detached disk serves open files until the last one closes", async () => 
   expect(new TextDecoder().decode(into)).toBe("held")
   // The detached volume still holds its disk, and with it the workspace lock.
   const busy = await rejection(runtime.mounts.mount(diskMount(workspace, "/again")))
-  expect(busy).toMatchObject({ errno: Errno.EBUSY })
+  expect(busy).toMatchObject({ code: "WORKSPACE_BUSY" })
   await file.close()
   await root.close()
   await eventually(() => runtime.mounts.mount(diskMount(workspace, "/again")))
@@ -2467,7 +2467,7 @@ test("a normal unmount does not wait on a detached bind's open file", async () =
   expect(new TextDecoder().decode(into)).toBe("bound")
   // The open file still holds the disk, and with it the workspace lock.
   const busy = await rejection(runtime.mounts.mount(diskMount(workspace, "/again")))
-  expect(busy).toMatchObject({ errno: Errno.EBUSY })
+  expect(busy).toMatchObject({ code: "WORKSPACE_BUSY" })
   await file.close()
   await viaBind.close()
   await eventually(() => runtime.mounts.mount(diskMount(workspace, "/again")))

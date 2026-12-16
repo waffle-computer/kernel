@@ -252,6 +252,7 @@ jobs:
               - "packages/waffle/core/memory-views.ts"
               - "packages/waffle/core/path-bytes.ts"
               - "tools/program-wasi-command.ts"
+              - "tools/program-wasi-kernel.ts"
               - "tools/program-wasi-lock-table.ts"
               - "tools/program-wasi-locks.ts"
               - "tools/runtime-source.ts"
@@ -355,7 +356,7 @@ jobs:
               - "packages/waffle/tooling/{build-network,ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/{network-translator,program}/**"
               - "tools/ci-*.ts"
-              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots}.c"
+              - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
@@ -500,6 +501,7 @@ jobs:
               - "packages/waffle/core/memory-views.ts"
               - "packages/waffle/core/path-bytes.ts"
               - "tools/program-wasi-command.ts"
+              - "tools/program-wasi-kernel.ts"
               - "tools/program-wasi-lock-table.ts"
               - "tools/program-wasi-locks.ts"
               - "tools/runtime-source.ts"
@@ -1412,6 +1414,12 @@ jobs:
           export C_THREAD_FIXTURE_DIR="$c_thread_root/fixture"
           bun packages/waffle/scripts/build-c-thread-fixture.ts "$C_THREAD_FIXTURE_DIR" >/dev/null
           bun packages/waffle/tests/c-threads-runtime-browser-runner.ts --case pair chromium
+      - name: Run the 3.75 GiB shared-memory guest in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+        run: bun packages/waffle/tests/large-memory-browser-runner.ts chromium
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'

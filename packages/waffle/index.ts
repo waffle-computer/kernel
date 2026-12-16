@@ -82,6 +82,7 @@ export {
   type FilesystemWatchHandle,
   type FilesystemWatchOptions,
   type ReadFileOptions,
+  type StorageErrorDetail,
   type VfsDescriptor,
   type VfsErrorCode,
   type WriteFileOptions,

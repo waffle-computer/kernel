@@ -1,4 +1,4 @@
-import { VfsError } from "../runtime-error.js"
+import { VfsError, wireVfsError } from "../runtime-error.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { CorruptDiskError } from "../diskfs/format.js"
@@ -116,7 +116,7 @@ export function formatErrorResponse(
     return { id, ok: false, code: err.code, message: err.message }
   }
   if (err instanceof VfsError)
-    return { id, ok: false, vfsError: { code: err.code, vfs: err.vfs }, message: err.message }
+    return { id, ok: false, vfsError: wireVfsError(err), message: err.message }
   if (isVfsErrnoError(err)) {
     return { id, ok: false, errno: err.errno, message: err.message }
   }

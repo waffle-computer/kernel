@@ -2,7 +2,8 @@
 
 On Node 26, use the installed package's Worker factories. Each call to
 `nodeWorkers()` tracks the filesystem, process owner, Preview 1 and notification
-threads it starts through `node:worker_threads`.
+threads it starts through `node:worker_threads`. Under Bun the same factories
+start Bun's own Workers.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
