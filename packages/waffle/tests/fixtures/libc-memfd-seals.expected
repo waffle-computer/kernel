@@ -1,0 +1,8 @@
+conflict-flags: EINVAL
+plain-memfd: mode=0777 seals=SEAL add=EPERM
+noexec-seal: mode=0666 fchmod_x=EPERM fchmod_rw=ok
+exec-flag: locked=SEAL open=0
+seals-enforced: shrink=EPERM grow=EPERM write=EPERM seal=EPERM
+proc-reopen: link=/memfd:sealed-doc (deleted) data=hello-memfd
+scm-rights: seals=ok write=EPERM data=hello-memfd
+epoll-memfd: EPERM

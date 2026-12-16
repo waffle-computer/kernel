@@ -42,6 +42,10 @@
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
 #include <sys/select.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/timerfd.h>
+#include <sys/signalfd.h>
 #include <spawn.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -70,6 +74,15 @@ _Static_assert(_Alignof(siginfo_t) == 8, "siginfo_t align");
 _Static_assert(offsetof(siginfo_t, si_pid) == 16, "siginfo_t.si_pid offset");
 _Static_assert(offsetof(siginfo_t, si_uid) == 20, "siginfo_t.si_uid offset");
 _Static_assert(offsetof(siginfo_t, si_status) == 24, "siginfo_t.si_status offset");
+_Static_assert(sizeof(struct epoll_event) == 16, "epoll_event size");
+_Static_assert(_Alignof(struct epoll_event) == 8, "epoll_event align");
+_Static_assert(offsetof(struct epoll_event, events) == 0, "epoll_event.events offset");
+_Static_assert(offsetof(struct epoll_event, data.u64) == 8, "epoll_event.data.u64 offset");
+_Static_assert(sizeof(struct signalfd_siginfo) == 128, "signalfd_siginfo size");
+_Static_assert(_Alignof(struct signalfd_siginfo) == 8, "signalfd_siginfo align");
+_Static_assert(sizeof(struct itimerspec) == 32, "itimerspec size");
+_Static_assert(POLLRDHUP == 0x0400, "POLLRDHUP value");
+_Static_assert(EPOLLRDHUP == 0x2000, "EPOLLRDHUP value");
 
 void fill_siginfo_chld(siginfo_t *info, pid_t pid, uid_t uid, int status) {
   memset(info, 0, sizeof(*info));
@@ -120,6 +133,11 @@ sighandler_t ignore(int sig) { return signal(sig, SIG_IGN); }
 _Bool check_startup(int *err, char **env, clockid_t monotonic, clockid_t realtime) {
   return err == &errno && env == environ && monotonic == CLOCK_MONOTONIC &&
          realtime == CLOCK_REALTIME;
+}
+
+_Bool check_clocks(clockid_t boottime, clockid_t realtime_alarm, clockid_t boottime_alarm) {
+  return boottime == CLOCK_BOOTTIME && realtime_alarm == CLOCK_REALTIME_ALARM &&
+         boottime_alarm == CLOCK_BOOTTIME_ALARM;
 }
 
 _Bool check_status(int s, _Bool exited, _Bool signaled, _Bool stopped, _Bool continued, int code,
