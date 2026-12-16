@@ -599,6 +599,34 @@ describe("path-only open", () => {
     expect(access(openPath(guest, ".", { oflags: O_DIRECTORY }), X_OK)).toBe(SUCCESS)
   })
 
+  test("access through a descriptor name of a directory needs no search permission", () => {
+    const F_OK = 0
+    const R_OK = 4
+    const X_OK = 1
+    const guest = createGuest()
+    mkdir(guest, "locked")
+    mkdir(guest, "readOnly")
+    const setMode = (path: string, mode: number) => {
+      const len = putPath(guest, path)
+      return guest.profileCall("path_filestat_set_mode", ROOT, PATH_AT, len, 0, mode)
+    }
+    expect(setMode("locked", 0o000)).toBe(SUCCESS)
+    expect(setMode("readOnly", 0o400)).toBe(SUCCESS)
+    const access = (path: string, amode: number) => {
+      const name = putPath(guest, path)
+      return guest.profileCall("path_access", ROOT, PATH_AT, name, amode, LOOKUP_SYMLINK_FOLLOW)
+    }
+    const locked = openPath(guest, "locked", { oflags: O_DIRECTORY })
+    const readOnly = openPath(guest, "readOnly", { oflags: O_DIRECTORY })
+    expect(access(`dev/fd/${locked}`, F_OK)).toBe(access("locked", F_OK))
+    expect(access(`dev/fd/${locked}`, F_OK)).toBe(SUCCESS)
+    expect(access(`dev/fd/${locked}`, X_OK)).toBe(EACCES)
+    expect(access(`dev/fd/${readOnly}`, R_OK)).toBe(access("readOnly", R_OK))
+    expect(access(`dev/fd/${readOnly}`, R_OK)).toBe(SUCCESS)
+    const opened = open(guest, "readOnly", { oflags: O_DIRECTORY, base: RIGHT_FD_READ })
+    expect(access(`dev/fd/${opened}`, R_OK)).toBe(SUCCESS)
+  })
+
   test("fdstat reports the named filetype after every right is dropped", () => {
     const guest = createGuest()
     createFile(guest, "file", "data")

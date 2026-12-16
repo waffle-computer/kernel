@@ -221,8 +221,7 @@ function descriptorAccess(state: WasiState, resource: Resource, amode: number): 
   const fs = state.opts.fs
   const directory = directoryHandle(resource)
   if (directory !== undefined) {
-    const result = fs.access?.(directory, ".", amode, true, wasiRooted(state))
-    return { errno: result?.errno ?? ENOSYS, isDirectory: true }
+    return { errno: fs.accessInode?.(directory, amode) ?? ENOSYS, isDirectory: true }
   }
   if (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.PATH) {
     return { errno: ownEndpointAccessError(amode), isDirectory: false }
