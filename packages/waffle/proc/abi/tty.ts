@@ -10,6 +10,14 @@ import {
   typedArraySubarray,
   Uint8ArrayConstructor,
 } from "../intrinsics.ts"
+import {
+  RIGHT_FD_FDSTAT_SET_FLAGS,
+  RIGHT_FD_FILESTAT_GET,
+  RIGHT_FD_FILESTAT_SET_MODE,
+  RIGHT_FD_READ,
+  RIGHT_FD_WRITE,
+  RIGHT_POLL_FD_READWRITE,
+} from "../../core/rights.js"
 import { decodeTtyEndpointReply, TtyEndpoint } from "../tty/endpoint.js"
 import {
   isTtyIntArgIoctl,
@@ -21,12 +29,13 @@ import {
 } from "../tty/table.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 
-const READ = 1n << 1n
-const FDSTAT_SET_FLAGS = 1n << 3n
-const WRITE = 1n << 6n
-const FILESTAT_GET = 1n << 21n
-const POLL = 1n << 27n
-const PTY_RIGHTS = READ | WRITE | FILESTAT_GET | POLL | FDSTAT_SET_FLAGS
+const PTY_RIGHTS =
+  RIGHT_FD_READ |
+  RIGHT_FD_WRITE |
+  RIGHT_FD_FILESTAT_GET |
+  RIGHT_POLL_FD_READWRITE |
+  RIGHT_FD_FDSTAT_SET_FLAGS |
+  RIGHT_FD_FILESTAT_SET_MODE
 
 export interface TtyAbiHost {
   readonly pid: number
@@ -45,8 +54,8 @@ function installTtyDescriptor(
   let rightsBase = PTY_RIGHTS
   const rdonly = (flags & TtyOpenFlag.RDONLY) !== 0
   const wronly = (flags & TtyOpenFlag.WRONLY) !== 0
-  if (rdonly && !wronly) rightsBase &= ~WRITE
-  else if (wronly && !rdonly) rightsBase &= ~READ
+  if (rdonly && !wronly) rightsBase &= ~RIGHT_FD_WRITE
+  else if (wronly && !rdonly) rightsBase &= ~RIGHT_FD_READ
   try {
     return descriptors.add(describeResource(endpoint), {
       rightsBase,

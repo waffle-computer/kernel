@@ -1,4 +1,4 @@
-import { EINTR, ELOOP, ENXIO } from "../control/errno.js"
+import { EINTR, ELOOP, ENXIO, EROFS } from "../control/errno.js"
 import {
   finalLinkErrno,
   type OpenIntent,
@@ -6,7 +6,7 @@ import {
   slashedCreateErrno,
   unfollowedLinkErrno,
 } from "../control/open-rules.js"
-import { type Descriptor } from "../descriptors.js"
+import { type Descriptor, type Stream } from "../descriptors.js"
 import { directoryHandle } from "../descriptor-binding.js"
 import { createNullDevice, createSyntheticFile } from "../devices.js"
 import { descriptorFlagError, FDFLAG_NONBLOCK } from "../fd-flags.js"
@@ -82,6 +82,7 @@ import {
   resolveRootAuthority,
   reopenRoot,
   wasiWriteResult,
+  type TtySlaveDeviceIdentity,
   type WasiState,
 } from "./constants.js"
 import { NodeKinds } from "../node-kinds.js"
@@ -261,8 +262,8 @@ function openTtyDevice(
   if (trailingSlash || (oflags & O_DIRECTORY) !== 0) return ENOTDIR
   if ((oflags & O_CREAT) !== 0 && (oflags & O_EXCL) !== 0) return EEXIST
   if ((oflags & ~PREVIEW1_OFLAGS) !== 0) return EINVAL
-  const opener = state.openTtyDevice
-  if (!opener) return ENOSYS
+  const devices = state.ttyDevices
+  if (!devices) return ENOSYS
   const { amode, accessFlags } = ttyOpenAccessMode(grant.base)
   const access = state.opts.fs.access
   if (access) {
@@ -280,7 +281,7 @@ function openTtyDevice(
   // Defer controlling-terminal acquisition until descriptor install and guest fdOut write succeed.
   const openFlags =
     ((fdflags & FDFLAG_NONBLOCK) !== 0 ? TTY_OPEN_NONBLOCK : 0) | TTY_OPEN_NOCTTY | accessFlags
-  const opened = opener(device, openFlags)
+  const opened = devices.open(device, openFlags)
   if (typeof opened === "number") return opened
   let fd: number | undefined
   try {
@@ -600,9 +601,27 @@ function setModeIn(
   if (typeof resolved === "number") return resolved
   const handle = resolved.node
   if (handle === undefined) return ENOENT
+  const stat = fs.stat(handle)
   // As on Linux, only a symlink, reached with AT_SYMLINK_NOFOLLOW, keeps its mode.
-  if (fs.stat(handle).kind === NodeKinds.SYMLINK) return ENOTSUP
+  if (stat.kind === NodeKinds.SYMLINK) return ENOTSUP
+  const device = stat.ttyDevice
+  if (isSlaveDevice(device)) return state.ttyDevices?.setMode(device, mode >>> 0) ?? ENOSYS
   return fs.setMode?.(handle, mode >>> 0) ?? ENOTSUP
+}
+
+/** A slave's mode belongs to the terminal owner, whether `/dev/pts/N` or `/dev/console` names it. */
+function isSlaveDevice(device: TtyDeviceIdentity | undefined): device is TtySlaveDeviceIdentity {
+  return device?.kind === TtyDeviceKind.PTS || device?.kind === TtyDeviceKind.CONSOLE
+}
+
+/**
+ * `fchmod` of a terminal descriptor. A pseudoterminal slave's mode belongs to the terminal owner;
+ * any other terminal is a node of the read-only devfs, as its path is.
+ */
+export function setTerminalMode(state: WasiState, terminal: Stream, mode: number): number {
+  const device = terminal.stat?.().ttyDevice
+  if (!isSlaveDevice(device)) return EROFS
+  return state.ttyDevices?.setMode(device, mode >>> 0) ?? ENOSYS
 }
 
 export function pathOpenCooperative(

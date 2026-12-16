@@ -329,9 +329,12 @@ function createGuest(): Guest & { readonly ttyOpens: () => number; readonly abi:
     fs,
     preopens: { "/": "/" },
     namespaces: { env: { memory } },
-    openTtyDevice: () => {
-      ttyOpens++
-      return ENXIO
+    ttyDevices: {
+      open: () => {
+        ttyOpens++
+        return ENXIO
+      },
+      setMode: () => ENXIO,
     },
     stdout() {},
     stderr() {},

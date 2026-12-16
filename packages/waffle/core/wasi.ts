@@ -137,7 +137,7 @@ import {
   wasiRooted,
   wasiWriteResult,
   FinalLookup,
-  type TtyDeviceOpener,
+  type TtyDevices,
   type WasiOptions,
   type WasiState,
 } from "./wasi/constants.js"
@@ -160,6 +160,7 @@ import {
   pathProbe,
   pathRealpath,
   pathSetMode,
+  setTerminalMode,
   reopenAlias,
   reopenFd,
   resolvePathDir,
@@ -301,7 +302,7 @@ export class Wasi {
       opts,
       descriptors: this.descriptors,
       memory: undefined!,
-      openTtyDevice: opts.openTtyDevice,
+      ttyDevices: opts.ttyDevices,
       explicitMachineId,
       posixLockedHandles: new Set(),
     }
@@ -360,6 +361,7 @@ export class Wasi {
       fd_filestat_set_mode: this.descriptorCall(
         RIGHT_FD_FILESTAT_SET_MODE,
         (resource, mode: number) => {
+          if (resource.kind === NodeKinds.TERMINAL) return setTerminalMode(state, resource, mode)
           if (resource.kind !== NodeKinds.FILE && resource.kind !== NodeKinds.DIRECTORY)
             return ENOTSUP
           return this.opts.fs.setMode?.(resource.handle, mode >>> 0) ?? ENOTSUP
@@ -508,9 +510,9 @@ export class Wasi {
     this.extension = entries
   }
 
-  /** Attach or replace the checked devfs TTY device opener (backing `/dev/{ptmx,tty,pts/N}`). */
-  setTtyDeviceOpener(opener: TtyDeviceOpener | undefined): void {
-    this.state.openTtyDevice = opener
+  /** Attach or replace the terminal devices (backing `/dev/{ptmx,tty,console,pts/N}`). */
+  setTtyDevices(devices: TtyDevices | undefined): void {
+    this.state.ttyDevices = devices
   }
 
   /** Whether `module` imports a `runtime_fs` name that neither core nor an extension serves. */
