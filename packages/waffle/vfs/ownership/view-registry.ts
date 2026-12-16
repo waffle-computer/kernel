@@ -203,6 +203,7 @@ export class ViewRegistry {
   ): (data: unknown) => void {
     const view = new ServedView(id, link, this)
     if (this.closed) {
+      extras.fsPort?.close()
       view.end(this.closed.reason, this.closed.message, true)
       return () => {}
     }
@@ -210,6 +211,7 @@ export class ViewRegistry {
     try {
       resolved = resolveGrants(grants())
     } catch (error) {
+      extras.fsPort?.close()
       view.end(ViewRevokeReason.Refused, messageOf(error), true)
       return () => {}
     }
@@ -285,7 +287,9 @@ export class PortViews {
       if (receive) receive(event.data)
       else if (decodeViewerMessage(event.data)?.kind === ViewMessageKind.Ready) ready.resolve()
     }
-    // Nothing goes to the viewer before `ready`, a refusal included.
+    // Nothing goes to the viewer before `ready`, a refusal included; a refusal that comes
+    // first waits for it.
+    extras.catch(() => {})
     void ready.promise
       .then(() => extras)
       .then(

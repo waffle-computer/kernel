@@ -8,6 +8,7 @@ export type {
   DurableReceipt,
   EntryCondition,
   FileStage,
+  JsonValue,
   MountManager,
   MountSpec,
   OpenFile,
