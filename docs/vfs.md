@@ -191,14 +191,23 @@ workspace catalog file, and any other failure, fails with `EIO` naming the file 
 error.
 
 There is no multi-tab sharing of one workspace. To move a workspace to a new owner, the old owner
-disposes its runtime first, or a coordinating owner asks it to let go through
-`requestTakeover` (see [Storage ownership](storage.md)).
+disposes its runtime first, a coordinating owner asks it to let go through `requestTakeover`, or
+the old owner parks its hidden page (see [Storage ownership](storage.md#park-a-hidden-page)).
 
 ## Formats
 
 Diskfs writes the `waffle-diskfs-v1` format. A volume written by a newer schema fails to open with
 `VfsError` code `UNSUPPORTED_FORMAT`, leaving the data untouched. Delete the directory or open a
 different workspace name.
+
+The OPFS volume's `meta` file holds two superblock slots, one block each, followed by a 16-byte
+open-intent token at byte 8,192, past the two 4 KiB blocks. Opening a volume only reads the token. Before an
+owner's first change to the volume, its I/O worker writes and flushes a fresh random token, once
+per open; a park of a writable volume stamps it too. A parked owner resumes only when the token it
+left is still there, so any later writer supersedes it and a reader that changed nothing does not.
+A read-only or forced read-only volume never writes the token, so its `meta` stays byte-identical.
+Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
+change; a parked owner never matches a missing token.
 
 ## Durability
 
