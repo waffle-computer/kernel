@@ -12,6 +12,7 @@ import {
   VIEW_REVISION,
   ViewMessageKind,
   type LeaderMessage,
+  type TerminalTarget,
   type ViewerMessage,
   type ViewLink,
 } from "./view-protocol.js"
@@ -68,6 +69,8 @@ function resolveGrants(grants: ViewGrants): Grant[] {
 class ServedView implements MirrorViewer {
   private readonly mirrors = new Map<string, TerminalMirror>()
   private readonly unlisten = new Map<string, () => void>()
+  /** The last copy of a terminal this view was sent: each add counts one more. */
+  private generation = 0
   private release: (() => void) | undefined
   private over = false
 
@@ -116,7 +119,7 @@ class ServedView implements MirrorViewer {
     const message = decodeViewerMessage(data)
     if (!message) return
     if (message.kind === ViewMessageKind.Detach) {
-      this.detach(message.term)
+      this.detach(message)
       return
     }
     if (message.kind === ViewMessageKind.Ready) return
@@ -142,11 +145,20 @@ class ServedView implements MirrorViewer {
    */
   end(reason: ViewRevokeReason, message: string, tell: boolean): void {
     if (this.over) return
-    if (tell) this.send({ kind: ViewMessageKind.Revoked, reason, message })
     this.over = true
+    if (tell) this.tell({ kind: ViewMessageKind.Revoked, reason, message })
     for (const id of Array.from(this.mirrors.keys())) this.drop(id)
     this.release?.()
     this.link.close()
+  }
+
+  /** A last word to a view that is ending: if its carrier already closed, nobody hears it. */
+  private tell(message: LeaderMessage): void {
+    try {
+      this.link.post(message)
+    } catch {
+      // The viewer is gone; the view ends all the same.
+    }
   }
 
   private terminal(
@@ -155,7 +167,7 @@ class ServedView implements MirrorViewer {
       { kind: typeof ViewMessageKind.Ready | typeof ViewMessageKind.Detach }
     >,
   ): void {
-    const mirror = this.mirrors.get(message.term)
+    const mirror = this.current(message)
     if (!mirror) return
     switch (message.kind) {
       case ViewMessageKind.Input:
@@ -170,8 +182,20 @@ class ServedView implements MirrorViewer {
     }
   }
 
+  /**
+   * The mirror `target` names, or `undefined` for one the view no longer has: what was in flight
+   * for a copy since replaced is dropped. A copy never sent breaks the protocol.
+   */
+  private current(target: TerminalTarget): TerminalMirror | undefined {
+    const mirror = this.mirrors.get(target.term)
+    if (!mirror || target.gen < mirror.generation) return undefined
+    if (target.gen === mirror.generation) return mirror
+    this.refuse("A view named a terminal it was never sent")
+    return undefined
+  }
+
   private add({ share, writable }: Grant): TerminalMirror {
-    const mirror = new TerminalMirror(share, this, writable)
+    const mirror = new TerminalMirror(share, this, writable, ++this.generation)
     this.mirrors.set(share.id, mirror)
     this.unlisten.set(share.id, share.listen({ ended: () => this.remove(share.id) }))
     return mirror
@@ -192,9 +216,12 @@ class ServedView implements MirrorViewer {
     return true
   }
 
-  private detach(term: string | undefined): void {
-    if (term === undefined) this.registry.revoke(this.id, ViewRevokeReason.Gone, "", false)
-    else this.drop(term)
+  private detach(message: Extract<ViewerMessage, { kind: typeof ViewMessageKind.Detach }>): void {
+    if (!("term" in message)) {
+      this.registry.revoke(this.id, ViewRevokeReason.Gone, "", false)
+      return
+    }
+    if (this.current(message)) this.drop(message.term)
   }
 }
 

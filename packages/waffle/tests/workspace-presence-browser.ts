@@ -12,6 +12,7 @@ import {
   type SharedTerminal,
   type WorkspacePresence,
 } from "../workspaces.js"
+import { TERMINAL_RESET } from "../vfs/ownership/view-protocol.js"
 import { FakeTerminal } from "./fixtures/fake-terminal.js"
 
 /** One page's view of its presence, as the runner reads it. */
@@ -110,6 +111,9 @@ function watchView(): void {
   readMirror(view.terminals[0])
 }
 
+const startsWithReset = (chunk: Uint8Array): boolean =>
+  chunk[0] === TERMINAL_RESET[0] && chunk[1] === TERMINAL_RESET[1]
+
 function readMirror(remote: RemoteTerminal | undefined): void {
   if (!remote || remote === mirrored.reading) return
   mirrored.reading = remote
@@ -120,7 +124,7 @@ function readMirror(remote: RemoteTerminal | undefined): void {
       if (mirrored.paused) await new Promise<void>((resume) => (mirrored.resume = resume))
       const next = await reader.read()
       if (next.done) return
-      if (next.value[0] === 0x1b && next.value[1] === 0x63) mirrored.resets++
+      if (startsWithReset(next.value)) mirrored.resets++
       mirrored.text += decoder.decode(next.value, { stream: true })
     }
   })()

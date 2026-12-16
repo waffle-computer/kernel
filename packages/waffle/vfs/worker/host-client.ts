@@ -1374,7 +1374,14 @@ export class VfsWorkerHostClient extends HostPathRequests {
     const extras = answer.promise.then((granted) => ({ surfaces, ...granted }))
     // A refusal can come before the registry has loaded to hear it; the registry still does.
     extras.catch(() => {})
-    void this.viewRegistry().then((views) => views.servePort(view.port1, grants, extras))
+    this.viewRegistry().then(
+      (views) => views.servePort(view.port1, grants, extras),
+      // A page that cannot load the registry serves no view: give back what the kernel granted.
+      () => {
+        view.port1.close()
+        void extras.then(releaseViewExtras, () => {})
+      },
+    )
     return view.port2
   }
 
@@ -1392,7 +1399,10 @@ export class VfsWorkerHostClient extends HostPathRequests {
   private endViews(superseded: boolean): void {
     this.viewsEnded ??= { superseded }
     const { viewsEnded } = this
-    void this.views?.then((views) => views.end(viewsEnded.superseded))
+    this.views?.then(
+      (views) => views.end(viewsEnded.superseded),
+      () => {},
+    )
   }
 
   /**
@@ -1574,6 +1584,12 @@ export function isAmbiguousWorkerSend(error: unknown): boolean {
     return ambiguousWorkerSends.has(error)
   }
   return false
+}
+
+/** Give back what a view was granted but never served. */
+function releaseViewExtras({ fsPort, release }: ViewExtras): void {
+  fsPort?.close()
+  release?.()
 }
 
 /** Tell the kernel a view ended, so the filesystem view it opened for that view ends too. */

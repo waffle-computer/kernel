@@ -39,6 +39,8 @@ interface Pending {
  */
 export class MirroredTerminal implements RemoteTerminal {
   readonly id: string
+  /** Which copy of the terminal this is, for the leader to tell it from one it replaced. */
+  private readonly gen: number
   readonly title: string
   readonly readOnly: boolean
   readonly output: ReadableStream<Uint8Array>
@@ -57,6 +59,7 @@ export class MirroredTerminal implements RemoteTerminal {
     private readonly detached: (terminal: MirroredTerminal) => void,
   ) {
     this.id = info.id
+    this.gen = info.gen
     this.title = info.title
     this.readOnly = !info.writable
     this.output = new ReadableStream<Uint8Array>(
@@ -96,7 +99,12 @@ export class MirroredTerminal implements RemoteTerminal {
     const count = Math.min(bytes.length, MIRROR_INPUT_BYTES - this.unacknowledged)
     if (count <= 0) return 0
     this.unacknowledged += count
-    this.link.post({ kind: ViewMessageKind.Input, term: this.id, bytes: bytes.slice(0, count) })
+    this.link.post({
+      kind: ViewMessageKind.Input,
+      term: this.id,
+      gen: this.gen,
+      bytes: bytes.slice(0, count),
+    })
     return count
   }
 
@@ -111,7 +119,7 @@ export class MirroredTerminal implements RemoteTerminal {
 
   resize(cols: number, rows: number): void {
     if (this.ended || this.closed) return
-    this.link.post({ kind: ViewMessageKind.Resize, term: this.id, cols, rows })
+    this.link.post({ kind: ViewMessageKind.Resize, term: this.id, gen: this.gen, cols, rows })
   }
 
   /** Detach this view from the terminal; the leader and other views keep it. */
@@ -121,7 +129,7 @@ export class MirroredTerminal implements RemoteTerminal {
     this.closed = true
     this.queue.length = 0
     this.end()
-    if (live) this.link.post({ kind: ViewMessageKind.Detach, term: this.id })
+    if (live) this.link.post({ kind: ViewMessageKind.Detach, term: this.id, gen: this.gen })
     this.detached(this)
   }
 
@@ -151,7 +159,12 @@ export class MirroredTerminal implements RemoteTerminal {
     // An ended terminal returns nothing: the leader forgot its window, and a terminal it adds
     // again under the same id starts a new one.
     if (next.credit > 0 && !this.ended)
-      this.link.post({ kind: ViewMessageKind.Credit, term: this.id, bytes: next.credit })
+      this.link.post({
+        kind: ViewMessageKind.Credit,
+        term: this.id,
+        gen: this.gen,
+        bytes: next.credit,
+      })
   }
 
   private failWaiters(): void {

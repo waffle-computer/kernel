@@ -9,6 +9,7 @@ import { ViewRegistry } from "../vfs/ownership/view-registry.js"
 import type { RootedFilesystem, RuntimeViewGrants } from "../vfs/public/types.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
 import {
+  collect,
   leaderTerminal,
   only,
   registryView,
@@ -44,7 +45,13 @@ test("a terminal granted read-only after it was writable stops taking the view's
   const revoked = new Promise<unknown>((resolve) => {
     viewer.addEventListener("message", (event) => resolve(event.data))
   })
-  viewer.postMessage({ kind: ViewMessageKind.Input, term: shared.id, bytes: enc.encode("x\n") })
+  // The read-only copy is the view's second copy of this terminal.
+  viewer.postMessage({
+    kind: ViewMessageKind.Input,
+    term: shared.id,
+    gen: 2,
+    bytes: enc.encode("x\n"),
+  })
   await until(() => client.ended, "the view is revoked")
   expect(await revoked).toMatchObject({ reason: ViewRevokeReason.Protocol })
   expect(terminal.typed).toBe("before\n")
@@ -63,6 +70,58 @@ test("a terminal granted writable after it was read-only takes the view's input"
   await until(() => view.terminals[0]?.readOnly === false, "the view sees the terminal writable")
   only(view).write(enc.encode("now\n"))
   await until(() => terminal.typed === "now\n", "the upgraded view types")
+}, 20_000)
+
+test("input in flight when a terminal turns read-only is dropped, and the view lives", async () => {
+  const { terminal, shared } = leaderTerminal(cleanup)
+  const registry = new ViewRegistry()
+  let writable = true
+  const { view, client, hold, deliver } = registryView(cleanup, registry, () => ({
+    terminals: [{ terminal: shared, writable }],
+  }))
+  await client.init
+  hold()
+  expect(only(view).write(enc.encode("typed before the downgrade\n"))).toBe(27)
+
+  writable = false
+  registry.update(() => ({ terminals: [{ terminal: shared, writable }] }))
+  await until(() => view.terminals[0]?.readOnly === true, "the view sees the terminal read-only")
+  deliver()
+  await settle()
+  terminal.emit("still served\n")
+  const output = collect(only(view).output)
+  await until(() => output.text.endsWith("still served\n"), "the view keeps its terminal")
+  expect(client.ended).toBe(false)
+  expect(terminal.typed).toBe("")
+}, 20_000)
+
+test("credit in flight when a terminal turns writable is dropped, and the view lives", async () => {
+  const { terminal, shared } = leaderTerminal(cleanup, 1024)
+  // The scrollback drops bytes and keeps no line feed: every reset of it is empty.
+  terminal.emit("#".repeat(1500))
+  const registry = new ViewRegistry()
+  let writable = false
+  const { view, client, hold, deliver } = registryView(cleanup, registry, () => ({
+    terminals: [{ terminal: shared, writable }],
+  }))
+  await client.init
+  const before = collect(only(view).output)
+  hold()
+  terminal.emit("x".repeat(501))
+  await until(() => before.text.endsWith("x".repeat(501)), "the view reads the output")
+
+  writable = true
+  registry.update(() => ({ terminals: [{ terminal: shared, writable }] }))
+  await until(() => view.terminals[0]?.readOnly === false, "the view sees the terminal writable")
+  // The 501 bytes of credit for the old terminal arrive after the new one was sent nothing.
+  deliver()
+  await settle()
+  const after = collect(only(view).output)
+  terminal.emit("\nstill served\n")
+  await until(() => after.text.endsWith("still served\n"), "the view keeps its terminal")
+  expect(client.ended).toBe(false)
+  only(view).write(enc.encode("ok\n"))
+  await until(() => terminal.typed === "ok\n", "the upgraded view types")
 }, 20_000)
 
 test("a grant that names one terminal twice is refused", async () => {
@@ -105,6 +164,14 @@ test("a registry hears a view it refused at attach", async () => {
   registryView(cleanup, registry, () => ({}), "late")
   expect(forgotten).toEqual(["viewer", "late"])
 }, 20_000)
+
+/** Input a port view's first copy of read-only terminal `term` must not take. */
+const typeIntoReadOnly = (term: string) => ({
+  kind: ViewMessageKind.Input,
+  term,
+  gen: 1,
+  bytes: enc.encode("x"),
+})
 
 /** A runtime with a note, a root of it, and a terminal to grant beside it. */
 async function runtimeWithNote() {
@@ -161,7 +228,7 @@ test("a port view revoked for a protocol error loses its filesystem in the runti
   const { view, filesystem } = await stubbornView(port)
   expect(await readNote(filesystem)).toBe("secret")
 
-  port.postMessage({ kind: ViewMessageKind.Input, term: shared.id, bytes: enc.encode("x") })
+  port.postMessage(typeIntoReadOnly(shared.id))
   await until(() => view.terminals.length === 0, "the view is revoked")
   expect(await untilRefused(filesystem)).toBeInstanceOf(Error)
   expect(await filesystem.mkdir("after-revoke").catch((error: unknown) => error)).toBeInstanceOf(
@@ -184,7 +251,7 @@ test("a revoked view's own filesystem closes", async () => {
   const port = fs.createViewPort(grants)
   const view = await connectRuntimeView(port)
   expect(dec.decode((await view.filesystem!.readFile("note.txt")).bytes)).toBe("secret")
-  port.postMessage({ kind: ViewMessageKind.Input, term: shared.id, bytes: enc.encode("x") })
+  port.postMessage(typeIntoReadOnly(shared.id))
   await until(() => view.terminals.length === 0, "the view is revoked")
   expect(
     await view.filesystem!.readFile("note.txt").catch((error: unknown) => error),

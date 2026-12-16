@@ -30,13 +30,16 @@ export class TerminalMirror implements ShareMirror {
   private behind = false
   /** Input received and not yet acknowledged. */
   private unacknowledged = 0
+  /** The last thing the view got was an empty reset: another one would change nothing. */
+  private blank = false
   private closed = false
 
-  /** A new view of `share`. It gets nothing until `reset()`. */
+  /** A new view of `share`, its `generation`th copy of a terminal. It gets nothing until `reset()`. */
   constructor(
     private readonly share: TerminalShare,
     private readonly viewer: MirrorViewer,
     readonly writable: boolean,
+    readonly generation: number,
   ) {
     share.attach(this)
   }
@@ -46,13 +49,20 @@ export class TerminalMirror implements ShareMirror {
   }
 
   get info(): TerminalInfo {
-    return { id: this.share.id, title: this.share.title, writable: this.writable }
+    return {
+      id: this.share.id,
+      gen: this.generation,
+      title: this.share.title,
+      writable: this.writable,
+    }
   }
 
-  /** Replace the view's screen with the scrollback. */
+  /** Replace the view's screen with the scrollback, unless both are empty already. */
   reset(): void {
     if (this.closed) return
     const snapshot = this.share.snapshot()
+    if (snapshot.length === 0 && this.blank) return
+    this.blank = snapshot.length === 0
     this.outstanding += snapshot.length
     this.viewer.send({ kind: ViewMessageKind.Reset, term: this.id, snapshot })
   }
@@ -69,6 +79,7 @@ export class TerminalMirror implements ShareMirror {
       return
     }
     this.outstanding += chunk.length
+    this.blank = false
     this.viewer.send({ kind: ViewMessageKind.Output, term: this.id, bytes: chunk })
   }
 

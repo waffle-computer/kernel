@@ -13,8 +13,8 @@ const loadViews = () => import("./presence-views.js")
 
 /**
  * One leader lease's follower views. What the lease is asked before the code loads is kept and
- * replayed in order once it has: the grants, the state, the followers that said `ready`, and an
- * end that came meanwhile.
+ * replayed in order once it has: the grants, the state and the followers that said `ready`. A
+ * lease that ends first takes nothing more, and once loaded only tells those followers it ended.
  */
 export class LazyLeaderViews {
   private views: LeaderViews | undefined
@@ -27,6 +27,7 @@ export class LazyLeaderViews {
   constructor(private readonly host: ViewHost) {}
 
   serve(grants: GrantFollower): void {
+    if (this.ending) return
     if (this.views) {
       this.views.serve(grants)
       return
@@ -36,6 +37,7 @@ export class LazyLeaderViews {
   }
 
   publish(state: JsonValue): void {
+    if (this.ending) return
     if (this.views) {
       this.views.publish(state)
       return
@@ -45,6 +47,7 @@ export class LazyLeaderViews {
   }
 
   ready(viewerId: string): void {
+    if (this.ending) return
     if (this.views) {
       this.views.ready(viewerId)
       return
@@ -54,8 +57,9 @@ export class LazyLeaderViews {
   }
 
   end(reason: ViewRevokeReason, message: string): void {
-    if (this.views) this.views.end(reason, message)
-    else this.ending ??= { reason, message }
+    if (this.ending) return
+    this.ending = { reason, message }
+    this.views?.end(reason, message)
   }
 
   private load(): void {
@@ -71,11 +75,15 @@ export class LazyLeaderViews {
 
   private loaded(views: LeaderViews): void {
     this.views = views
+    const waiting = Array.from(this.waiting)
+    this.waiting.clear()
+    if (this.ending) {
+      views.end(this.ending.reason, this.ending.message, waiting)
+      return
+    }
     if (this.grants) views.serve(this.grants)
     if (this.state) views.publish(this.state.value)
-    for (const viewerId of this.waiting) views.ready(viewerId)
-    this.waiting.clear()
-    if (this.ending) views.end(this.ending.reason, this.ending.message)
+    for (const viewerId of waiting) views.ready(viewerId)
   }
 }
 

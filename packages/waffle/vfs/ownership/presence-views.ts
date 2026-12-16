@@ -82,12 +82,16 @@ export class LeaderViews {
     else this.waiting.add(viewerId)
   }
 
-  /** The lease ended: revoke every view, telling the ones still waiting too. */
-  end(reason: ViewRevokeReason, message: string): void {
+  /**
+   * The lease ended: revoke every view, and tell the followers still waiting, with those in
+   * `waiting` that said `ready` before this code loaded.
+   */
+  end(reason: ViewRevokeReason, message: string, waiting: Iterable<string> = []): void {
     if (this.ended) return
     this.ended = true
     this.registry.revokeAll(reason, message)
-    for (const id of Array.from(this.waiting)) this.open(id, () => ({}))
+    for (const id of new Set(Array.from(this.waiting).concat(Array.from(waiting))))
+      this.open(id, () => ({}))
     this.waiting.clear()
     for (const id of Array.from(this.watches.keys())) this.forget(id)
   }

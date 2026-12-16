@@ -97,8 +97,13 @@ export function registryView(
 ) {
   const channel = new MessageChannel()
   const view = new ObservedView(() => client.disconnect())
+  // While held, what the viewer sends waits here, as if still in flight to the leader.
+  const flight = { held: false, queue: [] as ViewerMessage[] }
   const viewerLink: ViewLink<ViewerMessage> = {
-    post: (message) => channel.port2.postMessage(message),
+    post: (message) => {
+      if (flight.held) flight.queue.push(message)
+      else channel.port2.postMessage(message)
+    },
     close: () => channel.port2.close(),
   }
   const client: ViewClient = new ViewClient(viewerLink, {
@@ -114,7 +119,14 @@ export function registryView(
   const receive = registry.attach(id, leaderLink, grants)
   channel.port1.onmessage = (event: MessageEvent) => receive(event.data)
   cleanup.push(() => view.disconnect())
-  return { view, client, viewer: channel.port2 }
+  const hold = () => {
+    flight.held = true
+  }
+  const deliver = () => {
+    flight.held = false
+    for (const message of flight.queue.splice(0)) channel.port2.postMessage(message)
+  }
+  return { view, client, viewer: channel.port2, hold, deliver }
 }
 
 export function only(view: RuntimeView): RemoteTerminal {

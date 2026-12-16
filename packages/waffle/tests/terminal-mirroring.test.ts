@@ -59,7 +59,7 @@ test("a view hears nothing before it says ready, then init and a reset of each t
   const [init, reset] = heard.map(decodeLeaderMessage)
   expect(init).toMatchObject({
     kind: ViewMessageKind.Init,
-    terminals: [{ id: shared.id, title: "", writable: true }],
+    terminals: [{ id: shared.id, gen: 1, title: "", writable: true }],
   })
   expect(reset).toMatchObject({ kind: ViewMessageKind.Reset, term: shared.id })
   expect(
@@ -213,6 +213,7 @@ test("a read-only view cannot type, and a view that types anyway is revoked", as
   channel.port2.postMessage({
     kind: ViewMessageKind.Input,
     term: shared.id,
+    gen: 1,
     bytes: enc.encode("rm -rf\n"),
   })
   await until(() => heard.at(-1)?.kind === ViewMessageKind.Revoked, "the view is revoked")
@@ -316,7 +317,7 @@ test("a view that returns more output credit than it was sent is revoked", async
   const { viewer, revoked } = await rawPortView({
     terminals: [{ terminal: shared, writable: false }],
   })
-  viewer.postMessage({ kind: ViewMessageKind.Credit, term: shared.id, bytes: 1_000_000 })
+  viewer.postMessage({ kind: ViewMessageKind.Credit, term: shared.id, gen: 1, bytes: 1_000_000 })
   expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
 })
 
@@ -328,9 +329,68 @@ test("a view that sends more input than its window is revoked, and nothing is ty
   viewer.postMessage({
     kind: ViewMessageKind.Input,
     term: shared.id,
+    gen: 1,
     bytes: new Uint8Array(MIRROR_INPUT_BYTES + 1),
   })
   expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
   await settle()
   expect(terminal.input).toEqual([])
+})
+
+test("chunks larger than the window with no line feed to start from reset a view once", async () => {
+  const { terminal, shared } = leaderTerminal(1024)
+  terminal.emit("prompt\n")
+  const view = await portView({ terminals: [{ terminal: shared, writable: false }] })
+  const viewer = collect(only(view).output)
+  await until(() => viewer.chunks.length === 1, "the view gets its attach reset")
+  viewer.pause()
+
+  for (let chunk = 0; chunk < 50; chunk++) terminal.emit("#".repeat(2000))
+  terminal.emit("\nafter\n")
+  viewer.resume()
+  await until(() => viewer.text.endsWith("after\n"), "live output follows")
+  // The attach reset, then one empty reset: the scrollback holds no line feed to start from.
+  expect(viewer.chunks.filter(isReset).map((chunk) => chunk.length)).toEqual([
+    TERMINAL_RESET.length + "prompt\n".length,
+    TERMINAL_RESET.length,
+  ])
+}, 20_000)
+
+test("a view that names a copy of a terminal it was never sent is revoked", async () => {
+  const { shared } = leaderTerminal()
+  const { viewer, revoked } = await rawPortView({
+    terminals: [{ terminal: shared, writable: false }],
+  })
+  viewer.postMessage({ kind: ViewMessageKind.Credit, term: shared.id, gen: 9, bytes: 0 })
+  expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
+})
+
+test("a port view that says ready in another revision is refused, and its grants are released", async () => {
+  const channel = new MessageChannel()
+  const heard: LeaderMessage[] = []
+  channel.port2.onmessage = (event: MessageEvent) => heard.push(decodeLeaderMessage(event.data)!)
+  cleanup.push(() => channel.port2.close())
+  let released = 0
+  new PortViews().servePort(
+    channel.port1,
+    {},
+    Promise.resolve({
+      release: () => {
+        released++
+      },
+    }),
+  )
+  channel.port2.postMessage({
+    kind: ViewMessageKind.Ready,
+    rev: VIEW_REVISION + 1,
+    viewerId: "port",
+  })
+  await until(() => heard.length === 1 && released === 1, "the view is refused")
+  expect(heard).toEqual([
+    {
+      kind: ViewMessageKind.Revoked,
+      reason: ViewRevokeReason.Protocol,
+      message: expect.stringContaining(`revision ${VIEW_REVISION + 1}`),
+    },
+  ])
 })

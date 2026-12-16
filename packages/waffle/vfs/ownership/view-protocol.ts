@@ -47,28 +47,37 @@ export const ViewMessageKind = {
 } as const
 export type ViewMessageKind = (typeof ViewMessageKind)[keyof typeof ViewMessageKind]
 
-/** A terminal as a viewer first learns of it. */
+/**
+ * A terminal as a viewer first learns of it. `gen` counts this view's copies of terminals: a
+ * terminal removed and added again under the same `id` comes back with a higher one.
+ */
 export interface TerminalInfo {
   readonly id: string
+  readonly gen: number
   readonly title: string
   readonly writable: boolean
 }
 
+/**
+ * What a viewer says about one terminal names the copy it means by `term` and `gen`, so the
+ * leader can drop what was in flight for a copy it already replaced.
+ */
+export interface TerminalTarget {
+  readonly term: string
+  readonly gen: number
+}
+
 export type ViewerMessage =
   | { readonly kind: typeof ViewMessageKind.Ready; readonly rev: number; readonly viewerId: string }
-  | {
-      readonly kind: typeof ViewMessageKind.Input
-      readonly term: string
-      readonly bytes: Uint8Array
-    }
-  | {
+  | ({ readonly kind: typeof ViewMessageKind.Input; readonly bytes: Uint8Array } & TerminalTarget)
+  | ({
       readonly kind: typeof ViewMessageKind.Resize
-      readonly term: string
       readonly cols: number
       readonly rows: number
-    }
-  | { readonly kind: typeof ViewMessageKind.Credit; readonly term: string; readonly bytes: number }
-  | { readonly kind: typeof ViewMessageKind.Detach; readonly term?: string }
+    } & TerminalTarget)
+  | ({ readonly kind: typeof ViewMessageKind.Credit; readonly bytes: number } & TerminalTarget)
+  | { readonly kind: typeof ViewMessageKind.Detach }
+  | ({ readonly kind: typeof ViewMessageKind.Detach } & TerminalTarget)
 
 export type LeaderMessage =
   | {
@@ -135,9 +144,11 @@ const isRevokeReason = (value: unknown): value is ViewRevokeReason =>
 
 function isTerminalInfo(value: unknown): value is TerminalInfo {
   if (typeof value !== "object" || value === null) return false
-  const { id, title, writable } = value as Fields
-  return isText(id) && typeof title === "string" && typeof writable === "boolean"
+  const { id, gen, title, writable } = value as Fields
+  return isText(id) && isCount(gen) && typeof title === "string" && typeof writable === "boolean"
 }
+
+const isTarget = ({ term, gen }: Fields): boolean => isText(term) && isCount(gen)
 
 function isSurfaceList(value: unknown): value is readonly { readonly id: string }[] {
   return Array.isArray(value) && value.every((surface: unknown) => isText((surface as Fields)?.id))
@@ -146,11 +157,12 @@ function isSurfaceList(value: unknown): value is readonly { readonly id: string 
 /** What each viewer message must carry besides its kind. */
 const viewerShapes: Readonly<Record<ViewerMessage["kind"], (fields: Fields) => boolean>> = {
   [ViewMessageKind.Ready]: ({ rev, viewerId }) => isCount(rev) && isText(viewerId),
-  [ViewMessageKind.Input]: ({ term, bytes }) => isText(term) && isBytes(bytes),
-  [ViewMessageKind.Resize]: ({ term, cols, rows }) =>
-    isText(term) && isDimension(cols) && isDimension(rows),
-  [ViewMessageKind.Credit]: ({ term, bytes }) => isText(term) && isCount(bytes),
-  [ViewMessageKind.Detach]: ({ term }) => term === undefined || isText(term),
+  [ViewMessageKind.Input]: (fields) => isTarget(fields) && isBytes(fields.bytes),
+  [ViewMessageKind.Resize]: (fields) =>
+    isTarget(fields) && isDimension(fields.cols) && isDimension(fields.rows),
+  [ViewMessageKind.Credit]: (fields) => isTarget(fields) && isCount(fields.bytes),
+  [ViewMessageKind.Detach]: (fields) =>
+    (fields.term === undefined && fields.gen === undefined) || isTarget(fields),
 }
 
 /** What each leader message must carry besides its kind. */

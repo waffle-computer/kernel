@@ -12,11 +12,11 @@ const bytes = new TextEncoder().encode("ls\n")
 test("viewer messages decode with their fields, and anything else is ignored", () => {
   const valid = [
     { kind: ViewMessageKind.Ready, rev: 1, viewerId: "v" },
-    { kind: ViewMessageKind.Input, term: "t", bytes },
-    { kind: ViewMessageKind.Resize, term: "t", cols: 80, rows: 24 },
-    { kind: ViewMessageKind.Credit, term: "t", bytes: 0 },
+    { kind: ViewMessageKind.Input, term: "t", gen: 1, bytes },
+    { kind: ViewMessageKind.Resize, term: "t", gen: 1, cols: 80, rows: 24 },
+    { kind: ViewMessageKind.Credit, term: "t", gen: 2, bytes: 0 },
     { kind: ViewMessageKind.Detach },
-    { kind: ViewMessageKind.Detach, term: "t" },
+    { kind: ViewMessageKind.Detach, term: "t", gen: 1 },
   ]
   for (const message of valid) expect(decodeViewerMessage(message)).toBe(message)
   const invalid: unknown[] = [
@@ -24,19 +24,24 @@ test("viewer messages decode with their fields, and anything else is ignored", (
     "ready",
     { kind: "toString" },
     { kind: ViewMessageKind.Init, terminals: [], surfaces: [] },
-    { kind: ViewMessageKind.Input, term: "t", bytes: "ls" },
-    { kind: ViewMessageKind.Input, term: "", bytes },
-    { kind: ViewMessageKind.Resize, term: "t", cols: 0, rows: 24 },
-    { kind: ViewMessageKind.Resize, term: "t", cols: 80, rows: 70_000 },
-    { kind: ViewMessageKind.Credit, term: "t", bytes: -1 },
-    { kind: ViewMessageKind.Credit, term: "t", bytes: 1.5 },
+    { kind: ViewMessageKind.Input, term: "t", gen: 1, bytes: "ls" },
+    { kind: ViewMessageKind.Input, term: "", gen: 1, bytes },
+    // Every message about one terminal names which copy of it the viewer means.
+    { kind: ViewMessageKind.Input, term: "t", bytes },
+    { kind: ViewMessageKind.Credit, term: "t", gen: -1, bytes: 1 },
+    { kind: ViewMessageKind.Detach, term: "t" },
+    { kind: ViewMessageKind.Detach, gen: 1 },
+    { kind: ViewMessageKind.Resize, term: "t", gen: 1, cols: 0, rows: 24 },
+    { kind: ViewMessageKind.Resize, term: "t", gen: 1, cols: 80, rows: 70_000 },
+    { kind: ViewMessageKind.Credit, term: "t", gen: 1, bytes: -1 },
+    { kind: ViewMessageKind.Credit, term: "t", gen: 1, bytes: 1.5 },
     { kind: ViewMessageKind.Ready, rev: 1, viewerId: "" },
   ]
   for (const message of invalid) expect(decodeViewerMessage(message)).toBeUndefined()
 })
 
 test("leader messages decode with their fields, and anything else is ignored", () => {
-  const terminal = { id: "t", title: "console", writable: true }
+  const terminal = { id: "t", gen: 1, title: "console", writable: true }
   const valid = [
     { kind: ViewMessageKind.Init, terminals: [terminal], surfaces: [{ id: "s" }], state: null },
     { kind: ViewMessageKind.TerminalAdded, terminal },
@@ -52,6 +57,7 @@ test("leader messages decode with their fields, and anything else is ignored", (
     { kind: ViewMessageKind.Init, terminals: [{ id: "t" }], surfaces: [] },
     { kind: ViewMessageKind.Init, terminals: [], surfaces: [{}] },
     { kind: ViewMessageKind.TerminalAdded, terminal: { ...terminal, writable: "yes" } },
+    { kind: ViewMessageKind.TerminalAdded, terminal: { id: "t", title: "", writable: true } },
     { kind: ViewMessageKind.Reset, term: "t", snapshot: [1] },
     { kind: ViewMessageKind.State },
     { kind: ViewMessageKind.Revoked, reason: "bored", message: "" },

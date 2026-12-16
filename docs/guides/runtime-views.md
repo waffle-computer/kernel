@@ -108,7 +108,9 @@ The terminal's reader never waits on a view.
 The leader page serves its followers on each lease. `serve` takes a function, called with each
 follower view's id, that answers that view's grants. Calling `serve` again grants every attached
 view anew: terminals it no longer grants are removed, new ones are added, and a terminal whose
-`writable` changed is removed and added again, starting over with a reset. `publish` sends a small
+`writable` changed is removed and added again, starting over with a reset. Input, credit and
+resizes the view sent for the replaced copy are dropped, so input typed before a downgrade never
+reaches the terminal. `publish` sends a small
 JSON state to every follower view now and to each later one.
 
 ```ts
