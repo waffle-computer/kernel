@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { DescriptorTable } from "../core/descriptors.js"
-import { ProcessABI } from "../proc/abi.js"
+import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { ProcessErrno, ProcessError, Signal } from "../proc/types.js"
 import { TestVfs } from "./vfs-test-fs.js"
 import { TaggedCells, controlLoad } from "../proc/control.js"
@@ -353,6 +353,7 @@ function processABI(
   signalClaim: SignalClaim = SignalClaim.MAIN,
   kill?: (pid: number, signal: number) => void,
   ownerMask?: (pid: number, how: number, set?: bigint) => bigint,
+  threadSignals: Pick<ProcessService, "claimThreadSignal" | "threadSignalPending"> = {},
 ) {
   const signals = transport()
   const memory = new WebAssembly.Memory({ initial: 1 })
@@ -382,6 +383,7 @@ function processABI(
       jobOf: unused,
       defaultSignal: unused,
       ...(ownerMask ? { signalMask: ownerMask } : {}),
+      ...threadSignals,
     },
   })
   return { abi, signals, words: new BigUint64Array(memory.buffer), descriptors }
@@ -425,13 +427,17 @@ test("a member always blocks catchable signals and cannot write the leader mask"
   }
 })
 
-// A thread other than its process's main image takes no catchable signal (SignalClaim.PROCESS_WIDE).
+// A thread other than its process's main image takes no process-directed catchable signal
+// (SignalClaim.PROCESS_WIDE): only those the process owner holds for it.
 const SIGUSR1 = 10
+const SIGUSR2 = 12
 const SIGKILL = 9
 const EINVAL = -28
 const MASK_IN = 8
 const MASK_OUT = 16
 const SIGINFO_OUT = 64
+/** `si_code` of a signal sent to one thread. */
+const SI_TKILL = -6
 
 // A thread image keeps its own mask in the process owner: the image sends every operation there,
 // including a read, and never touches the process's cells, which its main image owns.
@@ -486,29 +492,59 @@ test("a thread image returns the owner's refusal of a mask change", () => {
   }
 })
 
-test.each([SignalClaim.PROCESS_WIDE, SignalClaim.MEMBER])(
-  "%s raises, claims and waits for no catchable signal",
-  (claim) => {
-    const thread = processABI(claim)
-    const main = processABI()
-    try {
-      for (const f of [thread, main])
-        setSignalDisposition(f.signals.signalState, SIGUSR1, HANDLE, f.signals.interrupt)
-      expect(thread.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
-      expect(controlLoad(thread.signals.signalState, SIGUSR1) & SIGNAL_PENDING).toBe(0)
-      // A signal sent to the process stays pending for its main image.
-      for (const f of [thread, main]) requestSignal(f.signals, SIGUSR1)
-      expect(thread.abi.imports.interrupted!()).toBe(0)
-      expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(EINVAL)
-      expect(thread.abi.imports.sigsuspend!(0, 0)).toBe(EINVAL)
-      expect(signalPending(thread.signals)).toBe(true)
-      expect(main.abi.imports.interrupted!()).toBe(SIGUSR1)
-    } finally {
-      thread.descriptors.dispose()
-      main.descriptors.dispose()
-    }
-  },
-)
+test("a member raises, claims and waits for no catchable signal", () => {
+  const member = processABI(SignalClaim.MEMBER)
+  const main = processABI()
+  try {
+    for (const f of [member, main])
+      setSignalDisposition(f.signals.signalState, SIGUSR1, HANDLE, f.signals.interrupt)
+    expect(member.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(controlLoad(member.signals.signalState, SIGUSR1) & SIGNAL_PENDING).toBe(0)
+    // A signal sent to the process stays pending for its main image.
+    for (const f of [member, main]) requestSignal(f.signals, SIGUSR1)
+    expect(member.abi.imports.interrupted!()).toBe(0)
+    expect(member.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(EINVAL)
+    expect(member.abi.imports.sigsuspend!(0, 0)).toBe(EINVAL)
+    expect(member.abi.imports.signal_pending!(MASK_OUT)).toBe(0)
+    expect(member.words[MASK_OUT / 8]).toBe(0n)
+    expect(signalPending(member.signals)).toBe(true)
+    expect(main.abi.imports.interrupted!()).toBe(SIGUSR1)
+  } finally {
+    member.descriptors.dispose()
+    main.descriptors.dispose()
+  }
+})
+
+test("a thread image raises no catchable signal and claims only the signals sent to it", () => {
+  const owned = [SIGUSR1, 0]
+  const thread = processABI(SignalClaim.PROCESS_WIDE, undefined, undefined, {
+    claimThreadSignal: () => owned.shift()!,
+    threadSignalPending: () => set(SIGUSR2),
+  })
+  const main = processABI()
+  try {
+    for (const f of [thread, main])
+      setSignalDisposition(f.signals.signalState, SIGUSR1, HANDLE, f.signals.interrupt)
+    expect(thread.abi.imports.signal!(SIGUSR1, RuntimeSignalMode.RAISE)).toBe(0)
+    expect(controlLoad(thread.signals.signalState, SIGUSR1) & SIGNAL_PENDING).toBe(0)
+    // A signal sent to the process stays pending for its main image.
+    for (const f of [thread, main]) requestSignal(f.signals, SIGUSR1)
+    expect(thread.abi.imports.interrupted!()).toBe(0)
+    // The owner hands out the thread's own signal once, as sent by its own process.
+    expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(SIGUSR1)
+    const info = new DataView(thread.words.buffer, SIGINFO_OUT)
+    expect([info.getInt32(0, true), info.getInt32(4, true)]).toEqual([SI_TKILL, 1])
+    expect(thread.abi.imports.claim_signal!(SIGINFO_OUT)).toBe(0)
+    // sigpending is the owner's answer for the thread.
+    expect(thread.abi.imports.signal_pending!(MASK_OUT)).toBe(0)
+    expect(thread.words[MASK_OUT / 8]).toBe(set(SIGUSR2))
+    expect(signalPending(thread.signals)).toBe(true)
+    expect(main.abi.imports.interrupted!()).toBe(SIGUSR1)
+  } finally {
+    thread.descriptors.dispose()
+    main.descriptors.dispose()
+  }
+})
 
 test("a thread image sends a raised job-control signal to its whole process", () => {
   const sent: number[][] = []
