@@ -1,3 +1,4 @@
+import { installBootEpoch } from "../core/control/boot-clock.js"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
 import { WasmJsKind } from "../memory/wasm-format.js"
@@ -77,7 +78,6 @@ import {
   writeWorkerFile,
   type GroupAttachment,
 } from "./worker/job-stop.js"
-import { fatalInterrupt } from "../interrupt/check.js"
 import { type ControlCells, controlLoad, controlWait } from "../proc/control.js"
 import {
   type OutcomeWord,
@@ -130,28 +130,6 @@ import {
   takeLifetimeReady,
 } from "./worker/dependencies.js"
 
-function pollWasmFatal(
-  observer: ProcessObserver | undefined,
-  outcome: OutcomeWord | null,
-  localOutcome: ProcessExit | null,
-  observedOutcome: () => ProcessExit | null,
-  checkRetired: () => void,
-): number {
-  if (!observer) {
-    const code = fatalInterrupt(outcome)
-    if (code !== 0) return code
-    const settled = outcome ? readOutcome(outcome) : localOutcome
-    if (settled) throw new WasiExit(waitStatus(settled))
-    checkRetired()
-    return 0
-  }
-  const settled = observedOutcome()
-  if (settled?.kind === ProcessExitKind.SIGNALED) return settled.code
-  if (settled) throw new WasiExit(waitStatus(settled))
-  checkRetired()
-  return 0
-}
-
 async function prepareGraphics(
   connection: GraphicsConnection | undefined,
   memory: () => WebAssembly.Memory | undefined,
@@ -190,6 +168,7 @@ import { NodeKinds } from "../core/node-kinds.js"
 import { OutputStream, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
+  pollWasmFatal,
   workerCompletionMessage,
   workerFinishResult,
   writeRuntimeDiagnostic,
@@ -338,6 +317,7 @@ async function bootstrapWorker<R extends RuntimeWorkerRequest>(
 ): Promise<void> {
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
+  if (req.bootEpochNs !== undefined) installBootEpoch(req.bootEpochNs)
   const hooks = captureWorkerHost(host)
   if (!req.controlGrant) throw new TypeError("Worker bootstrap requires a shared control grant")
   const allocateShared = createSharedControlAllocator(req.controlGrant, (buffer) =>

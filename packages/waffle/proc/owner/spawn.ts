@@ -195,6 +195,28 @@ export interface OwnerImage {
   activeChildContext?: OwnerActiveChildContext
 }
 
+/**
+ * What a thread image shares with its main image: the process, its credentials and the epoch's
+ * TTY holder. The main image's VFS lane id stays with it (fork enters the child through the
+ * caller's own lane), as does its per-image fork state.
+ */
+export function threadImageBase(
+  main: OwnerImage,
+): Omit<OwnerImage, "key" | "lane" | "park" | "retired" | "vfsLaneId"> {
+  return {
+    root: main.root,
+    handle: main.handle,
+    generation: main.generation,
+    contextKey: main.contextKey,
+    holder: main.holder,
+    ...(main.continuation === ContinuationKind.THREADED ? { continuation: main.continuation } : {}),
+    caller: main.caller,
+    ...(main.cgroup === undefined ? {} : { cgroup: main.cgroup }),
+    ...(main.hostPrograms === undefined ? {} : { hostPrograms: main.hostPrograms }),
+    ...(main.commandTransfer ? { commandTransfer: main.commandTransfer } : {}),
+  }
+}
+
 /** The spawn as the requester describes it. Nothing in it holds a reference. */
 export type OwnerSpawnRequest = OwnerRequestBody
 

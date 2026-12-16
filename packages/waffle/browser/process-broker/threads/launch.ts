@@ -71,6 +71,8 @@ export interface ThreadLaunchHost {
   readonly pipes: WorkerPipeBroker
   readonly terminalOutputs: TerminalOutputs
   readonly hostIdentity: RuntimeHostIdentity | null
+  /** The boot epoch every thread Worker installs before guest code runs. */
+  readonly bootEpochNs: bigint
   readonly images: ImageHost
   registerPark(pid: number, park: Int32Array): () => void
   /** The live main image of process `pid` the owner registered as `key`. */
@@ -295,6 +297,7 @@ function publishThreadImage(
     ...(owner ? { processOwner: owner.channel } : {}),
     ...(graphics ? { graphics } : {}),
     hostIdentity: host.hostIdentity,
+    bootEpochNs: host.bootEpochNs,
     memoryObservation: record.memory.buffer,
     controlGrant: record.ticket.control,
     ...claimBootstrapCapabilities(record.claim.buffer, {

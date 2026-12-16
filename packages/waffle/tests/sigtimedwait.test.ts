@@ -519,7 +519,6 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
     const scheduled = new Map<number, { cb: () => void }>()
     const clock: TimerClockHooks = {
       nowNs: () => monoNs,
-      monotonicOriginNs: () => 0n,
       setTimer: (cb) => {
         const id = nextHandleId++
         scheduled.set(id, { cb })
@@ -542,13 +541,12 @@ describe("POSIX runtime_proc.sigtimedwait", () => {
       0xdead_beef,
       0x0000_0042,
     )
-    timers.timerSettime(
-      logicalPid,
-      tid,
-      0,
-      { intervalSec: 0n, intervalNsec: 0, valueSec: 0n, valueNsec: 5_000_000 },
-      0n,
-    )
+    timers.timerSettime(logicalPid, tid, 0, {
+      intervalSec: 0n,
+      intervalNsec: 0,
+      valueSec: 0n,
+      valueNsec: 5_000_000,
+    })
     const parkBeforeTimer = Atomics.load(ownerPark, 0)
     monoNs += 10n * NS_PER_MS
     for (const entry of Array.from(scheduled.values())) entry.cb()

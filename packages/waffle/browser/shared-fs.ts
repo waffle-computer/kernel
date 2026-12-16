@@ -16,6 +16,7 @@ import {
   type SharedFilesystemState,
   type SharedFilesystemStateObserver,
 } from "./shared-fs-state.js"
+import { unixNowNs } from "../core/control/boot-clock.js"
 import { stampTtyTableBootTimeOnce } from "../core/tty-table-boot.js"
 import { RECHECK_MS } from "../core/lifetime.js"
 import { ExitDeadline } from "./exit-deadline.js"
@@ -296,7 +297,8 @@ export class SharedFilesystem {
   private readonly shutdownTracker: ShutdownDeadlineTracker
   /** Disposal began: from then on, the kernel must keep answering what waits on it. */
   private shuttingDown = false
-  private readonly devfsBootTimeNs = BigInt(Date.now()) * 1_000_000n
+  /** The runtime's boot: guest clocks, `/proc` and the devfs and TTY-table stamps count from it. */
+  readonly bootEpochNs = unixNowNs()
   private readonly stampedTtyTables = new WeakSet<SharedArrayBuffer>()
   /** Process directories the kernel maps for `/proc`, by root. */
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
@@ -411,7 +413,7 @@ export class SharedFilesystem {
       VfsWorkerHostClient.createForOwner(
         {
           mounts,
-          devfsBootTimeNs: this.devfsBootTimeNs,
+          bootEpochNs: this.bootEpochNs,
           eventNotify: this.coreBackings.eventNotify,
           ...(options.filesystemBudget?.tmpfsBytes !== undefined
             ? { tmpfsBytes: options.filesystemBudget.tmpfsBytes }
@@ -847,7 +849,7 @@ export class SharedFilesystem {
   setTtyTable(contextKey: ContextKey, buffer: SharedArrayBuffer | null): void {
     if (this.disposed) return
     if (buffer && !this.stampedTtyTables.has(buffer)) {
-      stampTtyTableBootTimeOnce(buffer, this.devfsBootTimeNs)
+      stampTtyTableBootTimeOnce(buffer, this.bootEpochNs)
       this.stampedTtyTables.add(buffer)
     }
     void this.host.setTtyTable(contextKey, buffer).catch(() => {})
