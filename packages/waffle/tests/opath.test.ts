@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { EACCES, EBADF, ELOOP, ENOENT, ENOTDIR, ENXIO, SUCCESS } from "../core/control/errno.js"
+import {
+  EACCES,
+  EBADF,
+  ELOOP,
+  ENOENT,
+  ENOTDIR,
+  ENOTSOCK,
+  ENXIO,
+  SUCCESS,
+} from "../core/control/errno.js"
 import { type Resource } from "../core/descriptors.js"
-import { NodeKinds, PathTarget } from "../core/node-kinds.js"
+import { NodeKinds, PathTarget, type PathTargetValue } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import {
   RIGHTS_ALL,
@@ -19,6 +28,7 @@ import {
   FT_DIR,
   FT_FILE,
   FT_SYMLINK,
+  FT_UNKNOWN,
   LOOKUP_SYMLINK_FOLLOW,
   O_CLOEXEC,
   O_CREAT,
@@ -29,6 +39,17 @@ import {
   O_WRITE,
 } from "../core/wasi/constants.js"
 import { installLibcProfile } from "../core/wasi/libc-profile.js"
+import type { KernelSocketEndpoint } from "../browser/net/endpoints.js"
+import { claimLaneSocket } from "../browser/net/socket-claim.js"
+import {
+  NET_LANE_HEADER_BYTES,
+  NET_WORD_DESC_ID,
+  NET_WORD_FD,
+  NET_WORD_INCARNATION,
+} from "../browser/net/socket-lane-layout.js"
+import { createRuntimeNetImports } from "../browser/worker/socket-abi.js"
+import type { KernelSocketClient, KernelSocketStreamHost } from "../browser/worker/socket-client.js"
+import { SharedSlotTableWriter, SlotAccess, slotTableByteLength } from "../vfs/kernel/slot-table.js"
 import { ProcessABI, type ProcessService } from "../proc/abi.js"
 import { createFilesystemDescriptorCodec } from "../proc/filesystem-codec.js"
 import { parseSpawnRequestJson } from "../proc/owner/spawn-action-parse.js"
@@ -38,6 +59,7 @@ import { createWorkerProcessTransport, workerProcessState } from "../proc/worker
 import { OfdResourceKind } from "../vfs/kernel/ofd-resource-kind.js"
 import { createSiblingVfsIdentity, VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import { StatFlagBit, VfsOpcode } from "../vfs/transport/lane-layout.js"
+import { decodeSlotDescription, encodeSlotDescription } from "../vfs/transport/slot-description.js"
 import type { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { encodePathBytes } from "../core/path-bytes.js"
 import { createExactOwnerHarness, exactRootSpawnRequest } from "./fixtures/exact-owner.js"
@@ -112,6 +134,7 @@ const preview1 = guestModule("wasi_snapshot_preview1", [
   { name: "fd_renumber", parameters: ["i32", "i32"] },
   { name: "fd_fdstat_get", parameters: ["i32", "i32"] },
   { name: "fd_fdstat_set_flags", parameters: ["i32", "i32"] },
+  { name: "fd_fdstat_set_rights", parameters: ["i32", "i64", "i64"] },
   { name: "fd_filestat_get", parameters: ["i32", "i32"] },
   { name: "fd_filestat_set_size", parameters: ["i32", "i64"] },
   { name: "fd_filestat_set_times", parameters: ["i32", "i64", "i64", "i32"] },
@@ -141,6 +164,7 @@ const runtimeFs = guestModule("runtime_fs", [
   { name: "path_mkfifo", parameters: ["i32", "i32", "i32", "i32"] },
   { name: "fd_filestat_ext", parameters: ["i32", "i32", "i32"] },
   { name: "fd_filestat_set_mode", parameters: ["i32", "i32"] },
+  { name: "path_filestat_set_mode", parameters: ["i32", "i32", "i32", "i32", "i32"] },
   { name: "fd_get_seals", parameters: ["i32", "i32"] },
   { name: "fd_add_seals", parameters: ["i32", "i32"] },
   { name: "fd_lock", parameters: ["i32", "i32", "i32", "i32", "i64", "i64", "i32"] },
@@ -542,6 +566,115 @@ describe("path-only open", () => {
     expect(guest.profileCall("fchdir", openPath(guest, "dir/inner"))).toBe(ENOTDIR)
   })
 
+  test("a non-root caller opens a mode-0000 directory but cannot search it", () => {
+    const guest = createGuest()
+    mkdir(guest, "locked")
+    createFile(guest, "locked/inner", "hidden")
+    const len = putPath(guest, "locked")
+    expect(guest.profileCall("path_filestat_set_mode", ROOT, PATH_AT, len, 0, 0)).toBe(SUCCESS)
+    const dir = openPath(guest, "locked", { oflags: O_DIRECTORY })
+    expect(dir).toBeGreaterThanOrEqual(0)
+    expect(fdstat(guest, dir)).toMatchObject({ errno: SUCCESS, filetype: FT_DIR })
+    expect(open(guest, "inner", { dirfd: dir, base: RIGHT_FD_READ })).toBe(-EACCES)
+    expect(openPath(guest, "inner", { dirfd: dir })).toBe(-EACCES)
+    expect(guest.profileCall("fchdir", dir)).toBe(EACCES)
+  })
+
+  test("fdstat reports the named filetype after every right is dropped", () => {
+    const guest = createGuest()
+    createFile(guest, "file", "data")
+    expect(guest.profileCall("path_mkfifo", ROOT, PATH_AT, putPath(guest, "fifo"), 0o600)).toBe(
+      SUCCESS,
+    )
+    const named: [string, number][] = [
+      ["file", FT_FILE],
+      ["fifo", FT_UNKNOWN],
+      ["dev/ptmx", FT_CHAR],
+    ]
+    for (const [path, filetype] of named) {
+      const fd = openPath(guest, path)
+      expect(guest.call("fd_fdstat_set_rights", fd, 0n, 0n)).toBe(SUCCESS)
+      expect([path, fdstat(guest, fd)]).toMatchObject([
+        path,
+        { errno: SUCCESS, filetype, base: 0n, inheriting: 0n },
+      ])
+    }
+  })
+
+  test("*at aliases resolve through a path-only directory as through an open one", () => {
+    const guest = createGuest()
+    createFile(guest, "file", "data")
+    const file = open(guest, "file", { base: RIGHT_FD_READ })
+    const root = openPath(guest, ".", { oflags: O_DIRECTORY })
+    for (const dirfd of [ROOT, root]) {
+      const alias = open(guest, `dev/fd/${file}`, { dirfd, base: RIGHT_FD_READ })
+      expect([dirfd, readText(guest, alias)]).toEqual([dirfd, { errno: SUCCESS, text: "data" }])
+      const hosts = open(guest, "etc/hosts", { dirfd, base: RIGHT_FD_READ })
+      expect([dirfd, readText(guest, hosts).text]).toEqual([
+        dirfd,
+        expect.stringContaining("localhost"),
+      ])
+      expect([dirfd, open(guest, "dev/null", { dirfd, base: RIGHT_FD_READ }) >= 0]).toEqual([
+        dirfd,
+        true,
+      ])
+    }
+    // A path-only directory reached through its descriptor name is a directory.
+    const len = putPath(guest, `dev/fd/${root}/`)
+    expect(
+      guest.call("path_filestat_get", ROOT, LOOKUP_SYMLINK_FOLLOW, PATH_AT, len, STAT_AT),
+    ).toBe(SUCCESS)
+    expect(view(guest).getUint8(STAT_AT + FILESTAT_FILETYPE)).toBe(FT_DIR)
+  })
+
+  test("socket calls and the socket router refuse it with EBADF, not ENOTSOCK", () => {
+    const guest = createGuest()
+    createFile(guest, "file", "data")
+    const fd = openPath(guest, "file")
+    const opened = open(guest, "file", { base: RIGHT_FD_READ })
+    const net = createRuntimeNetImports({
+      client: {} as KernelSocketClient,
+      host: {} as KernelSocketStreamHost,
+      descriptors: guest.wasi.descriptors,
+      memory: () => guest.memory,
+      checkActive: () => {},
+    })
+    const calls = (target: number) => [
+      net.listen!(target, 1),
+      net.shutdown!(target, 1),
+      net.getsockname!(target, DATA_AT, OUT_AT),
+      net.getpeername!(target, DATA_AT, OUT_AT),
+    ]
+    expect(calls(fd)).toEqual([EBADF, EBADF, EBADF, EBADF])
+    expect(calls(opened)).toEqual([ENOTSOCK, ENOTSOCK, ENOTSOCK, ENOTSOCK])
+    // The page's router pins the slot a request names; a path-only slot is no socket to claim.
+    const KERNEL_FD = 3
+    const DESC_ID = 5
+    const INCARNATION = 7
+    const writer = new SharedSlotTableWriter(new SharedArrayBuffer(slotTableByteLength(8)))
+    writer.writeSlot(KERNEL_FD, {
+      descId: DESC_ID,
+      kind: SlotKind.PATH,
+      cloexec: false,
+      nonBlock: false,
+      append: false,
+      datagram: false,
+      access: SlotAccess.STAT,
+      endpointId: 0,
+      slotIncarnation: INCARNATION,
+    })
+    const words = new Int32Array(NET_LANE_HEADER_BYTES / 4)
+    words[NET_WORD_FD] = KERNEL_FD
+    words[NET_WORD_DESC_ID] = DESC_ID
+    words[NET_WORD_INCARNATION] = INCARNATION
+    const lane = { words, slotTable: writer.cells, pinIndex: 0 }
+    const pinWords = new Int32Array(new SharedArrayBuffer(4))
+    const endpoint = { fdsClosed: false, destroyed: false } as KernelSocketEndpoint
+    expect(claimLaneSocket(lane, pinWords, SlotAccess.STAT, () => endpoint)).toEqual({
+      error: EBADF,
+    })
+  })
+
   test("a descriptor name of a path-only descriptor opens nothing", () => {
     const guest = createGuest()
     createFile(guest, "file", "data")
@@ -567,8 +700,42 @@ describe("path-only descriptors across descriptor operations", () => {
     expect(readText(guest, fd).errno).toBe(EBADF)
     expect(guest.wasi.descriptors.get(fd)?.resource).toMatchObject({
       kind: NodeKinds.PATH,
-      target: PathTarget.OTHER,
+      target: PathTarget.FILE,
     })
+  })
+
+  test("a slot description carries every kind of inode a path-only slot names", () => {
+    const described = (pathTarget: PathTargetValue | undefined) => {
+      const payload = new Uint8Array(256)
+      encodeSlotDescription(
+        {
+          fd: 5,
+          generation: 1,
+          descId: 2,
+          slotIncarnation: 3,
+          kind: pathTarget === undefined ? SlotKind.VFS : SlotKind.PATH,
+          endpointId: 0,
+          datagram: false,
+          cloexec: true,
+          access: 0,
+          grant: { base: RIGHTS_PATH_ONLY, inheriting: RIGHTS_ALL },
+          relay: false,
+          directoryWake: false,
+          viaCtty: false,
+          kernelStatus: false,
+          characterDevice: false,
+          directory: pathTarget === PathTarget.DIRECTORY,
+          pathTarget,
+          append: false,
+        },
+        payload,
+      )
+      return decodeSlotDescription(5, payload)
+    }
+    for (const target of Object.values(PathTarget)) {
+      expect(described(target)).toMatchObject({ pathTarget: target, cloexec: true })
+    }
+    expect(described(undefined).pathTarget).toBeUndefined()
   })
 
   test("a sibling thread adopts a path-only directory and uses it as a *at directory", () => {
@@ -728,5 +895,18 @@ describe("path-only descriptors in spawn and fork", () => {
     const entry = child.fds.require(kfd)
     expect(entry.ofd.resource.kind).toBe(OfdResourceKind.PATH)
     expect(entry.ofd).toBe(parent.fds.require(kfd).ofd)
+  })
+
+  test("the kernel keeps no status flags on a path-only description", async () => {
+    const h = await createExactOwnerHarness()
+    cleanup.push(() => h.dispose())
+    await mkfifo(h.parentVfs, "/fifo")
+    const kfd = await h.parentVfs.open("/fifo", { access: OpenAccess.PATH, nonBlock: true })
+    const ofd = h.processTable.requireProcess(100).fds.require(kfd).ofd
+    expect(ofd.resource.kind).toBe(OfdResourceKind.PATH)
+    expect({ nonBlock: ofd.nonBlock, append: ofd.append }).toEqual({
+      nonBlock: false,
+      append: false,
+    })
   })
 })

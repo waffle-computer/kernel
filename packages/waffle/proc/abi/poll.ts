@@ -340,7 +340,7 @@ function collectProcessPollStreams(
     if (sub.kind !== PollKind.FD_READ && sub.kind !== PollKind.FD_WRITE) continue
     const resource = ctx.descriptors.get(sub.id >>> 0)?.resource
     if (!resource) continue
-    if (resource.kind === NodeKinds.FILE || resource.kind === NodeKinds.DIRECTORY) {
+    if (!isStream(resource)) {
       hasNonStreamFd = true
       continue
     }

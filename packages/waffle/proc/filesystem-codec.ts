@@ -32,12 +32,7 @@ import {
 import { ProcessErrno, ProcessError } from "./types.js"
 import { ResourceKind } from "./owner/resource-kind.js"
 import type { WorkerDescriptorCodec, WorkerProcessTransport } from "./worker-client.js"
-import {
-  NodeKinds,
-  PathTarget,
-  isFilesystemResource,
-  type FilesystemResource,
-} from "../core/node-kinds.js"
+import { NodeKinds, isFilesystemResource, type FilesystemResource } from "../core/node-kinds.js"
 import { resolveSocketDatagram } from "../core/filesystem.js"
 import { FT_SOCKET, FT_SOCKET_DGRAM } from "../core/wasi/constants.js"
 
@@ -313,8 +308,7 @@ function importPathOnly(
   client: VfsRuntimeClient | undefined,
 ): OpenDescription {
   if (!client) {
-    const passive = { kind: NodeKinds.PATH, handle: token.kernelFd, target: PathTarget.OTHER }
-    return new OpenDescription(passive)
+    return new OpenDescription({ kind: NodeKinds.PATH, handle: token.kernelFd, target: undefined })
   }
   const { handle, target } = client.adoptPathFd(token.kernelFd)
   return new OpenDescription({ kind: NodeKinds.PATH, handle, target }, () => {

@@ -4,18 +4,9 @@ import { descriptorFlagError, FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../fd-flags
 import { ENOTSUP, ESTALE } from "../control/errno.js"
 import { DescriptorSlotChanged } from "../relay/endpoint.js"
 import { FilesystemError, type FileHandle, type FileSystem } from "../filesystem.js"
-import { NodeKinds, PathTarget } from "../node-kinds.js"
-import {
-  EBADF,
-  FT_CHAR,
-  FT_DIR,
-  FT_FILE,
-  FT_SOCKET,
-  FT_SYMLINK,
-  FT_UNKNOWN,
-  SUCCESS,
-} from "./constants.js"
-import { filetype } from "./filestat.js"
+import { NodeKinds } from "../node-kinds.js"
+import { EBADF, FT_CHAR, FT_DIR, FT_FILE, FT_SOCKET, FT_UNKNOWN, SUCCESS } from "./constants.js"
+import { inodeFiletype } from "./filestat.js"
 import { Fdstat } from "./layout.js"
 
 /** F_GETFL checks the binding before reading flags. A replaced pipe reports EBADF. */
@@ -39,12 +30,14 @@ function filetypeOf(resource: Resource): number {
   return FT_FILE
 }
 
-/** A path-only descriptor's filetype is its inode's, which only a stat of an `OTHER` target tells. */
-function descriptorFiletype(resource: Resource, fs: FileSystem): number {
+/**
+ * A path-only descriptor's filetype is that of the inode it names, which the kernel reported when
+ * the descriptor was bound: reading it needs no right and no call. The page's record of a child's
+ * slot does not know it.
+ */
+function descriptorFiletype(resource: Resource): number {
   if (resource.kind !== NodeKinds.PATH) return filetypeOf(resource)
-  if (resource.target === PathTarget.DIRECTORY) return FT_DIR
-  if (resource.target === PathTarget.SYMLINK) return FT_SYMLINK
-  return filetype(fs.stat(resource.handle))
+  return resource.target === undefined ? FT_UNKNOWN : inodeFiletype(resource.target)
 }
 
 /** Read live open-description flags for a stream I/O blocking decision (`fd_read` / `fd_write`). */
@@ -97,7 +90,7 @@ export function writeFdstat(
 ): number {
   const fdflags = readFdflags(entry, fs)
   if (fdflags < 0) return -fdflags
-  view.setUint8(ptr + Fdstat.Filetype, descriptorFiletype(entry.resource, fs))
+  view.setUint8(ptr + Fdstat.Filetype, descriptorFiletype(entry.resource))
   view.setUint16(ptr + Fdstat.Flags, fdflags, true)
   view.setBigUint64(ptr + Fdstat.RightsBase, entry.rightsBase, true)
   view.setBigUint64(ptr + Fdstat.RightsInheriting, entry.rightsInheriting, true)

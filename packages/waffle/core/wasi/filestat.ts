@@ -1,5 +1,5 @@
 import type { FileStat } from "../filesystem.ts"
-import { NodeKinds } from "../node-kinds.js"
+import { NodeKinds, type PathTargetValue } from "../node-kinds.js"
 import { FT_CHAR, FT_DIR, FT_FILE, FT_SOCKET, FT_SYMLINK, FT_UNKNOWN } from "./preview1-flags.js"
 
 /** Preview 1 `filestat`: dev, ino, filetype, nlink, size and three times (docs/host-abi.md). */
@@ -51,6 +51,27 @@ export function filetype(node: FileStat): number {
   if (node.kind === NodeKinds.SOCKET) return FT_SOCKET
   if (node.rdev !== undefined) return FT_CHAR
   return FT_FILE
+}
+
+/**
+ * The Preview 1 filetype of an inode of `kind`. Preview 1 has no FIFO filetype, so a FIFO is
+ * `UNKNOWN`, and every devfs device is a character device, as on Linux.
+ */
+export function inodeFiletype(kind: PathTargetValue): number {
+  switch (kind) {
+    case NodeKinds.DEVICE:
+      return FT_CHAR
+    case NodeKinds.DIRECTORY:
+      return FT_DIR
+    case NodeKinds.SYMLINK:
+      return FT_SYMLINK
+    case NodeKinds.SOCKET:
+      return FT_SOCKET
+    case NodeKinds.FIFO:
+      return FT_UNKNOWN
+    case NodeKinds.FILE:
+      return FT_FILE
+  }
 }
 
 /** The inode fields a Preview 1 `filestat` carries besides its filetype. */

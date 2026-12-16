@@ -828,7 +828,7 @@ async function readlinkDescription(
   const proc = host.processTable.requireProcess(contextKey)
   const { ofd } = proc.fds.requireNaming(dirFd, FD_RIGHT_STAT, host.descriptors)
   const resource = ofd.resource
-  if (resource.kind !== OfdResourceKind.PATH || !resource.file.symlink) {
+  if (resource.kind !== OfdResourceKind.PATH || resource.file.nodeKind !== NodeKinds.SYMLINK) {
     throw new VfsErrnoError(Errno.ENOENT, "Descriptor names no symbolic link")
   }
   ofd.pinIo()

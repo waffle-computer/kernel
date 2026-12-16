@@ -176,8 +176,12 @@ export type Resource =
       characterDevice?: boolean
     }
   | { kind: "directory"; handle: FileHandle }
-  /** A path-only descriptor (`O_PATH`): it names an inode and holds no access to it. */
-  | { kind: "path"; handle: FileHandle; target: PathTargetValue }
+  /**
+   * A path-only descriptor (`O_PATH`): it names an inode and holds no access to it. `target` is
+   * the kind of inode it names, unknown only in the page's record of a child's slot, which never
+   * resolves through it.
+   */
+  | { kind: "path"; handle: FileHandle; target: PathTargetValue | undefined }
   | Stream
 
 export { OpenDescription, describeResource }

@@ -173,8 +173,10 @@ export class CanonicalOfd {
   constructor(resource: CanonicalOfdResource, options?: CanonicalOfdOptions) {
     this.resource = resource
     this.label = options?.label ?? `${resource.kind}:${this.id.toString(16)}`
-    this.nonBlock = Boolean(options?.nonBlock)
-    this.append = Boolean(options?.append)
+    // A path-only description keeps no status flags, as Linux keeps only `O_PATH_FLAGS`.
+    const flagged = resource.kind !== OfdResourceKind.PATH
+    this.nonBlock = flagged && Boolean(options?.nonBlock)
+    this.append = flagged && Boolean(options?.append)
     this.pinRegistry = options?.pinRegistry
     this.onLastFdClosed = options?.onLastFdClosed
     this.onLastRef = options?.onLastRef

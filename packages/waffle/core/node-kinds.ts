@@ -14,14 +14,19 @@ export const NodeKinds = objectFreeze({
   PATH: "path",
 } as const)
 
-/** What a path-only descriptor names, as far as the operations it allows care. */
+/**
+ * The kind of inode a path-only descriptor names, as the kernel reports it. It decides the
+ * descriptor's filetype and which operations it serves: a directory serves as a `*at` directory
+ * and for `fchdir`, and a symbolic link opened without following is what `readlinkat(fd, "")`
+ * reads.
+ */
 export const PathTarget = objectFreeze({
-  /** A directory: the descriptor serves as a `*at` directory and for `fchdir`. */
+  FILE: NodeKinds.FILE,
   DIRECTORY: NodeKinds.DIRECTORY,
-  /** A symbolic link opened without following: `readlinkat(fd, "")` reads it. */
   SYMLINK: NodeKinds.SYMLINK,
-  /** Any other inode. */
-  OTHER: "other",
+  SOCKET: NodeKinds.SOCKET,
+  FIFO: NodeKinds.FIFO,
+  DEVICE: NodeKinds.DEVICE,
 } as const)
 export type PathTargetValue = (typeof PathTarget)[keyof typeof PathTarget]
 

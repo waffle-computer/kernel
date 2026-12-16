@@ -1,6 +1,6 @@
 import type { PipeFlags } from "./relay/description-cell.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
-import { NodeKinds } from "./node-kinds.js"
+import { NodeKinds, type PathTargetValue } from "./node-kinds.js"
 import type { SeekWhence } from "./seek-whence.js"
 import type { SyntheticFileName } from "./synthetic-files.js"
 import { SLOT_CLOSED, type SlotClosed } from "./slot-closed.js"
@@ -604,8 +604,8 @@ export interface AdoptedSlot {
   readonly slotKind: number
   readonly endpointId: number
   readonly directory: boolean
-  /** A path-only slot naming a symbolic link. */
-  readonly symlink: boolean
+  /** The kind of inode a path-only slot names. */
+  readonly pathTarget: PathTargetValue | undefined
   readonly append: boolean
   /** The kernel serves the endpoint through a relay, never a direct mapping. */
   readonly relay: boolean

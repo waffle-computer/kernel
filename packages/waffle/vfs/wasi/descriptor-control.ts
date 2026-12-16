@@ -9,6 +9,7 @@ import type {
   SlotCacheSnapshot,
   SlotGrantView,
 } from "../../core/filesystem.js"
+import { adoptedPathTarget, pathTargetNodeKind } from "../../core/descriptor-binding.js"
 import { ROOT_HANDLE } from "../../core/filesystem.js"
 import { EBADF } from "../../core/control/errno.js"
 import { allocateSharedControl } from "../../memory/allocator.ts"
@@ -90,8 +91,8 @@ function describedNodeKind(description: SlotDescription): FileStat["kind"] {
   if (description.kind !== SlotKind.VFS && description.kind !== SlotKind.PATH) {
     return ENDPOINT_NODE_KIND
   }
-  if (description.directory) return NodeKinds.DIRECTORY
-  return description.symlink ? NodeKinds.SYMLINK : NodeKinds.FILE
+  if (description.kind === SlotKind.PATH) return pathTargetNodeKind(adoptedPathTarget(description))
+  return description.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
 }
 
 interface OpenHandleInfo {
@@ -404,7 +405,7 @@ export function createVfsDescriptorControl(
           slotKind: description.kind,
           endpointId: description.endpointId,
           directory: description.directory,
-          symlink: description.symlink,
+          pathTarget: description.pathTarget,
           append: description.append,
           relay: description.relay,
           directoryWake: description.directoryWake,

@@ -1,6 +1,7 @@
 import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { exportsBySlot, selectForClone } from "./fd-selection.js"
 import { OpenAccess, type OpenAccessValue } from "../../core/open-access.js"
+import type { PathTargetValue } from "../../core/node-kinds.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { LockIdentity, VfsLockManager } from "../locks.js"
 import { allocateFdSlotId } from "../ofd.js"
@@ -185,8 +186,8 @@ export interface SlotDescription {
   readonly characterDevice: boolean
   /** A filesystem slot naming a directory, opened or path-only. */
   readonly directory: boolean
-  /** A path-only slot naming a symbolic link (`O_PATH | O_NOFOLLOW`). */
-  readonly symlink: boolean
+  /** The kind of inode a path-only slot names; undefined for every other slot. */
+  readonly pathTarget: PathTargetValue | undefined
   /** A filesystem slot whose description appends. */
   readonly append: boolean
 }
@@ -1243,7 +1244,10 @@ export class ProcessFdTable {
         entry.ofd.resource.kind === OfdResourceKind.VFS &&
         entry.ofd.resource.file.device !== undefined,
       directory: holdsInode(entry.ofd.resource) && entry.ofd.resource.file.directory,
-      symlink: entry.ofd.resource.kind === OfdResourceKind.PATH && entry.ofd.resource.file.symlink,
+      pathTarget:
+        entry.ofd.resource.kind === OfdResourceKind.PATH
+          ? entry.ofd.resource.file.nodeKind
+          : undefined,
       append: meta.append,
     }
   }

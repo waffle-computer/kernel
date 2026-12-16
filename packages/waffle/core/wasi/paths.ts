@@ -797,7 +797,10 @@ function pathOnlyOpen(
     state.descriptors.close(opened)
     return -EBADF
   }
-  return wasiWriteResult(state, withOpenRights(state, dir, 0, base | inheriting, open), fdOut)
+  // A handled signal restarts the walk under `SA_RESTART`, as for every other open.
+  return restartableOpen(state, () =>
+    wasiWriteResult(state, withOpenRights(state, dir, 0, base | inheriting, open), fdOut),
+  )
 }
 
 /**

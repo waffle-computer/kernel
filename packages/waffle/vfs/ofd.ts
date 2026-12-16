@@ -26,6 +26,7 @@ import {
   type LockRequest,
   type MountFlags,
   type MountId,
+  type NodeKind,
   type OpenOptions,
   type PathStat,
   type PreparedMutation,
@@ -67,8 +68,8 @@ export interface VfsOpenFile {
   readonly access: OpenOptions["access"]
   /** Whether the description names a directory (fixed for the inode's lifetime). */
   readonly directory: boolean
-  /** Whether the description names a symbolic link, which only a path-only open reaches. */
-  readonly symlink: boolean
+  /** The kind of inode the description names; only a path-only open reaches a symbolic link. */
+  readonly nodeKind: NodeKind
   /**
    * The description is a FIFO's retained inode, opened with `OpenOptions.fifo`: it moves no data,
    * and the kernel's FIFO table owns it.
@@ -172,7 +173,7 @@ export interface SharedOfdState {
    */
   readonly description: DescriptionAccess | undefined
   readonly directory: boolean
-  readonly symlink: boolean
+  readonly nodeKind: NodeKind
   readonly fifo: boolean
   readonly device: ReturnType<typeof openedDevice>
   append: boolean
@@ -330,7 +331,7 @@ export function createOpenFileHandle(
     inode: shared.inode,
     access: shared.access,
     directory: shared.directory,
-    symlink: shared.symlink,
+    nodeKind: shared.nodeKind,
     fifo: shared.fifo,
     device: shared.device,
     control: shared.mount.driver.writeControl !== undefined,

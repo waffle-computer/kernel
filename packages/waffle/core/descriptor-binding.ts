@@ -131,19 +131,21 @@ export function resourceNodeKind(resource: Resource): FileStat["kind"] {
   if (resource.kind !== NodeKinds.PATH) return NodeKinds.FILE
   return pathTargetNodeKind(resource.target)
 }
-/** The node kind a path-only handle records: the kind of inode it names. */
-export function pathTargetNodeKind(target: PathTargetValue): FileStat["kind"] {
+/**
+ * The node kind a path-only handle records: a directory or symbolic link as itself, so the handle
+ * serves as a `*at` directory or for `readlinkat`, and any other inode as a file.
+ */
+export function pathTargetNodeKind(target: PathTargetValue | undefined): FileStat["kind"] {
   if (target === PathTarget.DIRECTORY) return NodeKinds.DIRECTORY
   if (target === PathTarget.SYMLINK) return NodeKinds.SYMLINK
   return NodeKinds.FILE
 }
-/** What an adopted path-only slot names, from its description's directory and symlink flags. */
+/** What an adopted path-only slot names, as the kernel's description of it says. */
 export function adoptedPathTarget(slot: {
-  readonly directory: boolean
-  readonly symlink: boolean
+  readonly pathTarget: PathTargetValue | undefined
 }): PathTargetValue {
-  if (slot.directory) return PathTarget.DIRECTORY
-  return slot.symlink ? PathTarget.SYMLINK : PathTarget.OTHER
+  if (slot.pathTarget === undefined) throw new TypeError("path-only slot names no inode kind")
+  return slot.pathTarget
 }
 /**
  * The directory handle `resource` serves as a `*at` directory or for `fchdir`: an open directory's,
