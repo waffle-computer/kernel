@@ -96,6 +96,11 @@ export interface SuperblockEnvelope {
   readonly lifecycle: LifecycleCode
 }
 
+/**
+ * Bytes or files a volume needs are structurally invalid or missing. `CORRUPT_DISK` is the verdict
+ * `workspaces.eraseCorrupt` erases on, so it is raised only from what was read, never to wrap a
+ * failed read: I/O, availability and handoff failures keep their own errors.
+ */
 export class CorruptDiskError extends VfsErrnoError {
   readonly code: "CORRUPT_DISK" | "UNSUPPORTED_FORMAT" | "DELETED_WORKSPACE"
 

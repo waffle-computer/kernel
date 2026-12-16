@@ -31,12 +31,7 @@ import {
 } from "../core/control/signal-restart.js"
 import { DescriptorTable, OpenDescription, type Stream } from "../core/descriptors.js"
 import { Wasi } from "../core/wasi.js"
-import {
-  ProcessABI,
-  ProcessSignalExit,
-  type OwnerSpawnTicket,
-  type ProcessService,
-} from "../proc/abi.js"
+import { ProcessABI, ProcessSignalExit, type OwnerSpawnTicket } from "../proc/abi.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { RuntimeSignalMode } from "../proc/abi/signal-handlers.js"
 import { controlLoad, type ControlCells } from "../proc/control.js"
@@ -64,6 +59,7 @@ import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { makeS2a2OwnerEnv } from "./fixtures/s2a2-harness.ts"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { withoutResizableBuffer } from "./fixtures/memory-conversion.js"
+import { makeBaseService } from "./fixtures/process-service-stub.ts"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const CHLD_FLAG_NOCLDSTOP = 0x100
@@ -92,24 +88,6 @@ function makeSignalView(signals: SignalTransport): SignalView {
     physicalInterrupt: signals.interrupt,
     signals,
     spawnDiagnostic: "",
-  }
-}
-
-function makeBaseService(overrides?: Partial<ProcessService>): ProcessService {
-  return {
-    cwd: () => "/",
-    wait: () => null,
-    waitid: () => null,
-    childExited: () => false,
-    waitJob: () => null,
-    jobEmpty: () => false,
-    jobCleanupReady: () => false,
-    kill: () => {},
-    killJob: () => {},
-    defaultSignal: () => {},
-    startStatus: () => 0,
-    jobOf: () => 1,
-    ...overrides,
   }
 }
 
@@ -477,20 +455,7 @@ describe("S1b ProcessABI signal imports (claim_signal, sigsuspend, SIGCHLD flags
       signalView: () => view,
       checkFatal: () => {},
     })
-    const service = {
-      cwd: () => "/",
-      wait: () => null,
-      waitid: () => null,
-      childExited: () => false,
-      waitJob: () => null,
-      jobEmpty: () => false,
-      jobCleanupReady: () => false,
-      kill: () => {},
-      killJob: () => {},
-      defaultSignal: () => {},
-      startStatus: () => 0,
-      jobOf: () => 1,
-    }
+    const service = makeBaseService()
     const abi = new ProcessABI({
       memory: () => memory,
       descriptors: new DescriptorTable(),

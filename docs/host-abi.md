@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with their handler tables. The graphics imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `inherited_fd`, `__waffle_fatal`
 - `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -1459,6 +1459,22 @@ collected, so probing it returns `0` when permitted or `-63` (`EPERM`) otherwise
 retaining `TaskExitZombie` until reaped), and matches Waffle's process-table lifecycle
 and non-zero signal handling.
 
+`runtime_proc.sigqueue(pid: i32, sig: i32, value: i32) -> i32` sends `sig` with the caller's
+`value` (`union sigval`, 4 bytes on wasm32) to one process. It takes the same permission check as
+`kill`, so it is refused with `-63` (`EPERM`) exactly where `kill` is, and signal `0` is the same
+existence and permission probe. `pid <= 0` returns `-71` (`ESRCH`) before the signal is checked,
+as Linux `rt_sigqueueinfo` names no process groups. The process owner records the sender's
+logical PID and uid itself; only the value comes from the caller. Where the target keeps the
+signal pending (blocked, or handled), the owner queues the sender and value beside it and
+delivers them as `SI_QUEUE` (`-1`) through `claim_signal`, `sigtimedwait` and `signalfd`. A
+signal that is already pending keeps its first delivery, so a second `sigqueue` of it changes
+nothing: Waffle keeps one pending delivery per signal, real-time signals (`34..64`) included.
+Every other outcome (a default action, an ignored signal, a job-control signal) is `kill`'s. The
+owner drops a queued value when the signal is discarded (ignored, or consumed by a stop or
+continue) and when the process exits; across `exec` the signal stays pending as an ordinary one,
+without its value. A fork child before `exec` may only signal itself, as with `kill`, and does so
+without a value.
+
 `runtime_proc.probe_process(pid: i32) -> i32` performs the same read-only null-signal
 probe by logical process PID `P` (the value returned by `process_id` and
 `parent_process_id`) rather than execution handle `E`. It checks every live or
@@ -1557,6 +1573,8 @@ number. Standard deliveries write `code = SI_USER` (`0`) or `CLD_*` (`SIGCHLD` c
 POSIX timer notifications write `code = SI_TIMER` (`-2`), `pid = timer_id`, `status = 0`,
 `val_lo`/`val_hi` from `sigev_value` (or `timer_id` when created with `WAFFLE_TIMER_DEFAULT_SIVAL`),
 and `overrun` (clamped at `DELAYTIMER_MAX`, or `0` for an orphaned pre-rearm delivery).
+`sigqueue` deliveries write `code = SI_QUEUE` (`-1`), the sender's logical PID in `pid`, the value
+in `val_lo`, and zero elsewhere. The record has no sender uid; `signalfd` reports it.
 
 `runtime_proc.sigsuspend(mask_ptr: u32, mask_len: u32) -> i32` implements `pause()` when
 `mask_len === 0` and `sigsuspend()` when `mask_len === 8` (rejecting other lengths with
@@ -1577,7 +1595,8 @@ optional (`0` for null) 24-byte `waffle_raw_siginfo` record matching `claim_sign
 `0 <= tv_nsec < 1_000_000_000`) are validated before consuming any signal or waiting; null
 `set_ptr`/`signo_ptr` or out-of-bounds spans return `-21` (`EFAULT`), and invalid timeout fields
 return `-28` (`EINVAL`). Any pending catchable signal in `set` is atomically dequeued regardless of
-its blocked state or disposition (including `SIGCHLD` metadata and `SI_TIMER` POSIX timer entries),
+its blocked state or disposition (including `SIGCHLD` metadata, `SI_TIMER` POSIX timer entries and
+`SI_QUEUE` values),
 writing `*signo_ptr` (and `*info_ptr` when non-null) and returning `0`. A zero timeout never blocks
 and returns `-6` (`EAGAIN`) when no signal in `set` is pending; a finite timeout measures elapsed
 time against `CLOCK_MONOTONIC` and returns `-6` (`EAGAIN`) on expiry. An unblocked handled signal
@@ -1750,7 +1769,9 @@ stop cancel every active timer handle.
   `SIGSTOP` stripped) and canonical wire flags (`1` `CLOEXEC`, `2` `NONBLOCK`). Updating an existing
   descriptor requires `RIGHT_FD_FDSTAT_SET_FLAGS`. `read` requires at least 128 bytes and returns
   exact 128-byte Linux `struct signalfd_siginfo` records claimed from the calling process's pending
-  signals (main thread only; secondary threads observe neither readiness nor records).
+  signals (main thread only; secondary threads observe neither readiness nor records). A
+  `sigqueue` record carries `ssi_code = SI_QUEUE`, the sender in `ssi_pid` and `ssi_uid`, and the
+  value in `ssi_int` and, zero-extended, `ssi_ptr`.
 - `runtime_proc.epoll_create1(flags: i32) -> i32`: creates an `epoll` kernel descriptor with
   canonical wire flags (`1` `EPOLL_CLOEXEC`). Rejects unknown flags with `-EINVAL`. Direct `read`
   and `write` fail with `-EINVAL`; `poll` observes non-consuming readiness of the interest list.
