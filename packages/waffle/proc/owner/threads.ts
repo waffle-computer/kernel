@@ -759,7 +759,7 @@ export class OwnerThreads {
     let count = set.reserved.size
     for (const image of set.images.values()) {
       if (image.epoch !== set.epoch || image.tid === MAIN_THREAD_ID) continue
-      if (!image.retired && !image.exited) count++
+      if (live(image)) count++
     }
     return count
   }
