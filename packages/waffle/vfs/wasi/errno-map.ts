@@ -164,7 +164,8 @@ function parseTtySlotGeneration(
 function parseTtyDeviceIdentity(stat: PathStat): TtyDeviceIdentity | undefined {
   if (stat.kind !== NodeKinds.DEVICE || !stat.version.content.startsWith("dev:c:")) return undefined
   const tag = stat.version.entry
-  if (tag === "dev:ptmx") return { kind: TtyDeviceKind.PTMX }
+  // `/dev/pts/ptmx` is devpts's clone of `/dev/ptmx`: opening either allocates a new pair.
+  if (tag === "dev:ptmx" || tag === "dev:pts:ptmx") return { kind: TtyDeviceKind.PTMX }
   if (tag === "dev:tty") return { kind: TtyDeviceKind.TTY }
   if (tag.startsWith("dev:pts:")) {
     const parsed = parseTtySlotGeneration(tag.slice("dev:pts:".length))

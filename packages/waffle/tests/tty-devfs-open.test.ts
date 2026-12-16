@@ -40,7 +40,11 @@ import { installLibcProfile } from "../core/wasi/libc-profile.js"
 import { ProcessError } from "../proc/types.js"
 import type { TtyCaller } from "../proc/tty/caller.js"
 import { TtyController } from "../proc/tty/controller.js"
-import { createOwnerTtyTransport, type TtyEndpoint } from "../proc/tty/endpoint.js"
+import {
+  createOwnerTtyTransport,
+  encodeOwnerTtySetMode,
+  type TtyEndpoint,
+} from "../proc/tty/endpoint.js"
 import {
   allocateTtyTable,
   TTY_GROUP_ID,
@@ -178,6 +182,8 @@ function createDirectTtyDevices(
       }),
     setMode: (device, mode) =>
       errnoOf(() => {
+        // Encode the owner request as the Worker transport does, so its field checks apply.
+        encodeOwnerTtySetMode(device.slot, device.generation, mode)
         controller.setSlaveMode(caller, device.slot, device.generation, mode)
         return SUCCESS
       }),
@@ -187,7 +193,7 @@ function createDirectTtyDevices(
 function createHarness(caller = makeCaller()) {
   const table = allocateTtyTable()
   const controller = new TtyController(table)
-  const fs = new TestVfs({ ttyTable: table, groups: caller.groups ?? [] })
+  const fs = new TestVfs({ ttyTable: table, uid: caller.uid, groups: caller.groups ?? [] })
   const memory = new WebAssembly.Memory({ initial: 4 })
   const wasi = new Wasi({
     args: [],
@@ -628,6 +634,96 @@ describe("devfs TTY device-open boundary", () => {
       }
     } finally {
       h.close()
+    }
+  })
+
+  test("root opens the /dev/pts/ptmx clone node like /dev/ptmx on every open path; others get EACCES", () => {
+    const root = createHarness(makeCaller({ uid: 0, gid: 0 }))
+    try {
+      const opened = [
+        root.openP1("dev/pts/ptmx"),
+        root.openMode("dev/pts/ptmx", { oflags: O_NOCTTY }),
+        root.openCoop("dev/pts/ptmx", { oflags: O_NOCTTY }),
+      ]
+      const slots = opened.map(({ err, fd }) => {
+        expect(err).toBe(SUCCESS)
+        expect(root.wasi.descriptors.get(fd)!.resource.kind).toBe("terminal")
+        return unlockMaster(root.wasi, fd)
+      })
+      // Each open allocated a new pair, whose slave the listing and lookups now name.
+      expect(slots).toEqual([0, 1, 2])
+      for (const slot of slots) expect(root.pathStat(`dev/pts/${slot}`).err).toBe(SUCCESS)
+      for (const { fd } of opened) expect(root.p1Call("fd_close", fd)).toBe(SUCCESS)
+    } finally {
+      root.close()
+    }
+
+    const user = createHarness()
+    try {
+      expect(user.openP1("dev/pts/ptmx").err).toBe(EACCES)
+      expect(user.openMode("dev/pts/ptmx", { oflags: O_NOCTTY }).err).toBe(EACCES)
+      expect(user.openCoop("dev/pts/ptmx", { oflags: O_NOCTTY }).err).toBe(EACCES)
+      expect(new TtyTableView(user.table).readSlot(0).generation).toBe(0)
+    } finally {
+      user.close()
+    }
+  })
+
+  test("slave chmod and fchmod take an unsigned mode and keep only the mode bits", () => {
+    const h = createHarness()
+    try {
+      const rights = RIGHTS_ALL | RIGHT_FD_FILESTAT_SET_MODE
+      const m = h.openP1("dev/ptmx", { rights })
+      unlockMaster(h.wasi, m.fd)
+      const s = h.openP1("dev/pts/0", { rights, oflags: 0 })
+      expect(s.err).toBe(SUCCESS)
+      // Wasm passes mode_t as a signed i32, so a set high bit arrives negative.
+      const HIGH_BIT = 0x8000_0000 | 0
+      expect(h.chmod("dev/pts/0", HIGH_BIT | 0o600)).toBe(SUCCESS)
+      expect(h.pathOwnership("dev/pts/0").mode).toBe(0o600)
+      expect(h.fchmod(s.fd, HIGH_BIT | 0o640)).toBe(SUCCESS)
+      expect(h.fdOwnership(s.fd).mode).toBe(0o640)
+      for (const fd of [s.fd, m.fd]) expect(h.p1Call("fd_close", fd)).toBe(SUCCESS)
+    } finally {
+      h.close()
+    }
+  })
+
+  test("chmod of /dev/console and fchmod of a console descriptor both change its backing slave", () => {
+    const h = createHarness()
+    try {
+      const console = h.controller.openHostMaster(80, 24, {
+        owner: { uid: 1000, gid: 1000 },
+        console: true,
+      })
+      const rights = RIGHTS_ALL | RIGHT_FD_FILESTAT_SET_MODE
+      const fd = h.openP1("dev/console", { rights }).fd
+      expect(h.pathOwnership("dev/console").mode).toBe(0o620)
+
+      expect(h.chmod("dev/console", 0o600)).toBe(SUCCESS)
+      expect(h.pathOwnership("dev/console").mode).toBe(0o600)
+      expect(h.fdOwnership(fd).mode).toBe(0o600)
+      expect(h.pathOwnership(`dev/pts/${console.slot}`).mode).toBe(0o600)
+
+      expect(h.fchmod(fd, 0o640)).toBe(SUCCESS)
+      expect(h.pathOwnership("dev/console").mode).toBe(0o640)
+      expect(h.p1Call("fd_close", fd)).toBe(SUCCESS)
+    } finally {
+      h.close()
+    }
+
+    // The console's owner rule is its slave's: another user may not change it either way.
+    const stranger = createHarness(makeCaller({ uid: 3000, groups: [TTY_GROUP_ID] }))
+    try {
+      stranger.controller.openHostMaster(80, 24, { owner: { uid: 1000, gid: 1000 }, console: true })
+      const rights = RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_SET_MODE
+      const opened = stranger.openP1("dev/console", { rights })
+      expect(opened.err).toBe(SUCCESS)
+      expect(stranger.chmod("dev/console", 0o666)).toBe(EPERM)
+      expect(stranger.fchmod(opened.fd, 0o666)).toBe(EPERM)
+      expect(stranger.pathOwnership("dev/console").mode).toBe(0o620)
+    } finally {
+      stranger.close()
     }
   })
 

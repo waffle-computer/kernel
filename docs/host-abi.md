@@ -524,9 +524,11 @@ The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5
   descriptor. A slave belongs to the user that opened its master and starts at mode `0620`; group
   access to it goes by the tty group, never by the opener's group.
 - `runtime_fs.path_filestat_set_mode` on `/dev/pts/N` and `runtime_fs.fd_filestat_set_mode` on a
-  slave descriptor (`chmod`, `fchmod`) ask the process owner to change the slave's mode. Only the
-  slave's owner or root may (`EPERM`, 63, otherwise); a caller outside the tty group cannot set
-  `S_ISGID`. Terminal descriptors carry the mode-setting right for this. Changing the mode of
+  slave descriptor (`chmod`, `fchmod`) ask the process owner to change the slave's mode, keeping
+  the low 12 bits of the unsigned mode. `/dev/console` reports its backing slave's owner and mode,
+  so changing it by path or by descriptor changes that slave. Only the slave's owner or root may
+  (`EPERM`, 63, otherwise); a caller outside the tty group cannot set `S_ISGID`. Terminal
+  descriptors carry the mode-setting right for this. Changing the mode of
   `/dev/ptmx`, `/dev/tty` or another terminal fails with `EROFS` (69), by path and by descriptor.
   `chown` of any terminal stays unimplemented (`ENOSYS`).
 

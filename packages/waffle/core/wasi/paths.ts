@@ -78,6 +78,7 @@ import {
   resolveRootAuthority,
   reopenRoot,
   wasiWriteResult,
+  type TtySlaveDeviceIdentity,
   type WasiState,
 } from "./constants.js"
 import { NodeKinds } from "../node-kinds.js"
@@ -599,8 +600,13 @@ function setModeIn(
   // As on Linux, only a symlink, reached with AT_SYMLINK_NOFOLLOW, keeps its mode.
   if (stat.kind === NodeKinds.SYMLINK) return ENOTSUP
   const device = stat.ttyDevice
-  if (device?.kind === TtyDeviceKind.PTS) return state.ttyDevices?.setMode(device, mode) ?? ENOSYS
+  if (isSlaveDevice(device)) return state.ttyDevices?.setMode(device, mode >>> 0) ?? ENOSYS
   return fs.setMode?.(handle, mode >>> 0) ?? ENOTSUP
+}
+
+/** A slave's mode belongs to the terminal owner, whether `/dev/pts/N` or `/dev/console` names it. */
+function isSlaveDevice(device: TtyDeviceIdentity | undefined): device is TtySlaveDeviceIdentity {
+  return device?.kind === TtyDeviceKind.PTS || device?.kind === TtyDeviceKind.CONSOLE
 }
 
 /**
@@ -609,8 +615,8 @@ function setModeIn(
  */
 export function setTerminalMode(state: WasiState, terminal: Stream, mode: number): number {
   const device = terminal.stat?.().ttyDevice
-  if (device?.kind !== TtyDeviceKind.PTS) return EROFS
-  return state.ttyDevices?.setMode(device, mode) ?? ENOSYS
+  if (!isSlaveDevice(device)) return EROFS
+  return state.ttyDevices?.setMode(device, mode >>> 0) ?? ENOSYS
 }
 
 export function pathOpenCooperative(

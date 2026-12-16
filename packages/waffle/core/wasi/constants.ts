@@ -88,16 +88,20 @@ export const O_WRITE = 32
 /** Private path_open_mode flag: install the binding with FD_CLOEXEC. */
 export const O_CLOEXEC = 64
 
-/** A pseudoterminal slave, `/dev/pts/N`, at the generation its lookup or descriptor names. */
-type PtsDeviceIdentity = Extract<TtyDeviceIdentity, { kind: typeof TtyDeviceKind.PTS }>
+/** A pseudoterminal slave, named by `/dev/pts/N` or, for the boot console, `/dev/console`. */
+export type TtySlaveDeviceIdentity = Extract<
+  TtyDeviceIdentity,
+  { kind: typeof TtyDeviceKind.PTS | typeof TtyDeviceKind.CONSOLE }
+>
 
 /** The process's terminal devices, which the terminal owner serves. */
 export interface TtyDevices {
   /** Open a checked devfs identity (`ptmx`, `tty`, `console` or `pts`): a `Stream`, or a positive
    * WASI errno. */
   open(device: TtyDeviceIdentity, flags: number): Stream | number
-  /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N`): `SUCCESS` or a positive WASI errno. */
-  setMode(device: PtsDeviceIdentity, mode: number): number
+  /** Change a slave's mode (`chmod`/`fchmod` of `/dev/pts/N` or `/dev/console`): `SUCCESS` or a
+   * positive WASI errno. */
+  setMode(device: TtySlaveDeviceIdentity, mode: number): number
 }
 
 export { RIGHTS_TTY } from "../rights.js"
