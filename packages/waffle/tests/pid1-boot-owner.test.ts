@@ -62,7 +62,12 @@ import {
 import { LANE_TOTAL_BYTES, VfsOpcode } from "../vfs/transport/lane-layout.js"
 import { VfsWasiFileSystem } from "../vfs/wasi/adapter.js"
 import { ProcessOwnerService, type OwnerPageMessage } from "../proc/owner/service.js"
-import { allocateTtyTable, TtyTableView, TtyTableWriter } from "../proc/tty/table.js"
+import {
+  allocateTtyTable,
+  TTY_GROUP_ID,
+  TtyTableView,
+  TtyTableWriter,
+} from "../proc/tty/table.js"
 import { HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY } from "../proc/tty/caller.js"
 import { TtyController } from "../proc/tty/controller.js"
 import {
@@ -643,7 +648,7 @@ test("/dev/console pins (slot, generation), decodes noctty: true, returns ENXIO 
   expect(looked!.entryVersion).toBe(`dev:console:0:${consoleDesc.generation}`)
   expect(looked!.inode.rdev).toBe(DeviceNumber.CONSOLE)
   expect(looked!.inode.uid).toBe(GUEST_UID)
-  expect(looked!.inode.gid).toBe(GUEST_GID)
+  expect(looked!.inode.gid).toBe(TTY_GROUP_ID)
   expect(looked!.inode.mode).toBe(0o620)
 
   const fileStat = pathStatToFileStat({
