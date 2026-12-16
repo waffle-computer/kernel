@@ -16,6 +16,7 @@ import {
   wasmName,
 } from "../packages/waffle/tests/fixtures/n1-wasm-programs.ts"
 import { wasiCat } from "../packages/waffle/tests/fixtures/wasi-cat.ts"
+import { largeCommand } from "../packages/waffle/tests/fixtures/scaled-wasm.ts"
 import {
   guestModule,
   wait32,
@@ -91,6 +92,7 @@ const cases = [
     input: guestModule({ initial: wait32(0), secondary: wait64(8) }),
     profile: InterruptProfile.Supervised,
   },
+  { name: "over 100 MB", input: largeCommand(), profile: InterruptProfile.Ordinary },
 ]
 
 const sdk = process.env.WAFFLIFY_THREADED_FIXTURE

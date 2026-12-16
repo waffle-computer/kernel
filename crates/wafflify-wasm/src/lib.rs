@@ -1,8 +1,11 @@
 //! One private instance per call. Rust owns all buffers, including the input the host fills.
 //! No caller-supplied pointer is ever dereferenced. Dropping the instance frees the whole heap.
+//! The host sizes the imported memory for each input; [`exhausted`] says whether a trap was
+//! the heap reaching that size.
 #![cfg(target_arch = "wasm32")]
 
-use std::cell::RefCell;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::{Cell, RefCell};
 use wafflify::interrupt::Profile;
 use wafflify::{MAX_INPUT_BYTES, ProcessOptions};
 use wafflify_cli::{check_cutoff, receipt_json};
@@ -16,6 +19,44 @@ struct Call {
 
 thread_local! {
     static CALL: RefCell<Call> = RefCell::default();
+    static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The system allocator, recording a refused allocation before the runtime aborts on it.
+struct Recording;
+
+fn record(pointer: *mut u8) -> *mut u8 {
+    if pointer.is_null() {
+        EXHAUSTED.set(true);
+    }
+    pointer
+}
+
+unsafe impl GlobalAlloc for Recording {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record(unsafe { System.alloc(layout) })
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        record(unsafe { System.alloc_zeroed(layout) })
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        record(unsafe { System.realloc(pointer, layout, size) })
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Recording = Recording;
+
+/// Whether an allocation failed: the memory the host gave this call is used up.
+#[unsafe(no_mangle)]
+pub extern "C" fn exhausted() -> bool {
+    EXHAUSTED.get()
 }
 
 #[unsafe(no_mangle)]
