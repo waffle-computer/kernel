@@ -19,17 +19,21 @@ test("shared constructor coverage rejects an unclassified allocation and classif
   expect(sharedReservationFindings(root)).toEqual([])
 })
 
-test("a WebAssembly.Memory is shared memory when its descriptor says so or cannot be read", () => {
+test("every WebAssembly.Memory outside an approved file is flagged, whatever its descriptor", () => {
   const construction = (source: string) =>
     unaccountedSharedConstruction("browser/memory.ts", source)
-  expect(construction("new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })")).toBe(
-    true,
-  )
-  expect(
-    construction("new WebAssembly.Memory({\n  initial: 1,\n  maximum: 2,\n  shared,\n})"),
-  ).toBe(true)
-  expect(construction("new WebAssembly.Memory(descriptor)")).toBe(true)
-  expect(construction("new WebAssembly.Memory({ initial: 1, maximum: 2 })")).toBe(false)
+  for (const source of [
+    "new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })",
+    "new WebAssembly.Memory({ ...descriptor })",
+    "new WebAssembly.Memory({ initial: 1, ...options })",
+    "new WebAssembly.Memory({ initial: pages({ minimum: 1 }), maximum: 2, shared: true })",
+    "new WebAssembly.Memory(descriptor)",
+    // Private and uncharged: a bounded page that counts private memory would miss it.
+    "new WebAssembly.Memory({ initial: 1, maximum: 2 })",
+  ])
+    expect(construction(source), source).toBe(true)
+  const charged = "new WebAssembly.Memory({ initial: 1, maximum: 2 })"
+  expect(unaccountedSharedConstruction("interrupt/wafflify.ts", charged)).toBe(false)
 })
 
 test("every approved native construction site still exists", () => {

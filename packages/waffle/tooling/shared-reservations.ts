@@ -2,8 +2,10 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join, relative } from "node:path"
 
 /**
- * Files allowed to construct shared memory natively, each with why. Only a genuine fixed or
- * standalone native fallback belongs here: runtime paths allocate through the ledger.
+ * Files allowed to construct shared memory or a WebAssembly.Memory natively, each with why. Only
+ * a genuine fixed or standalone native fallback, or a site that charges the ledger before it
+ * constructs, belongs here: runtime paths allocate through the ledger. A private memory is
+ * guarded too, because a bounded page that counts private memory charges it.
  */
 const boundaries: Readonly<Record<string, string>> = {
   "memory/reservations.ts": "Page-wide charge-before-construction authority.",
@@ -23,26 +25,29 @@ const boundaries: Readonly<Record<string, string>> = {
     "LaneSupervisor.admitLane's fixed 68 KiB lane, bounded by maxLanes; only transport tests call it.",
   "vfs/runtime-bridge.ts":
     "Standalone native fallback for identities minted without backings; the page runtime passes its ledger.",
+  "interrupt/wafflify.ts":
+    "The driver's private memory: pageWafflify charges it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
 }
 const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt", "runtime"]
-// A WebAssembly.Memory counts when its descriptor literal asks for `shared`, or when the
-// descriptor is not a literal and so cannot be read. A private memory is not shared memory.
 const nativeConstruction =
-  /\bnew\s+(?:SharedArrayBuffer|SharedArrayBufferConstructor|NativeSharedArrayBuffer)\s*\(|\bnew\s+WebAssembly\.Memory\s*\(\s*(?:[^{\s]|\{[^}]*\bshared\b)|\bcreateGrowableSharedArrayBuffer\s*\(|\bReflect\.construct\s*\(\s*SharedArrayBuffer/
+  /\bnew\s+(?:SharedArrayBuffer|SharedArrayBufferConstructor|NativeSharedArrayBuffer|WebAssembly\.Memory)\s*\(|\bcreateGrowableSharedArrayBuffer\s*\(|\bReflect\.construct\s*\(\s*SharedArrayBuffer/
 /** The guard's failure, naming what to do instead. Shared with the quality probes. */
 export function unaccountedSharedMessage(files: readonly string[]): string {
   return [
-    `Shared memory constructed outside the page ledger in ${files.join(", ")}.`,
-    "Every SharedArrayBuffer and shared WebAssembly.Memory the runtime creates is charged to the",
-    "ledger in memory/reservations.ts. Allocate it through one of these instead:",
+    `Shared or Wasm memory constructed outside the page ledger in ${files.join(", ")}.`,
+    "Every SharedArrayBuffer and WebAssembly.Memory the runtime creates is charged to the ledger",
+    "in memory/reservations.ts. Allocate it through one of these instead:",
     "- allocateSharedControl(bytes) from memory/allocator.ts, for a fixed buffer in a realm that",
     "  installed an allocator: the page runtime or a guest Worker.",
     "- RuntimeReservations.buffer(label, shape) on the page, attached to the Workers that map it,",
     "  for backing that crosses Workers or grows. release(label, buffer) returns it once nothing",
     "  can reach it.",
+    "- RuntimeReservations.admit(plan) before constructing a private WebAssembly.Memory, as",
+    "  memory/wafflify.ts does.",
     "Do not pack new state into an existing buffer's layout to avoid allocating.",
     "Add the file to the approved list in tooling/shared-reservations.ts only for a genuine fixed",
-    "or standalone native fallback, with a one-line reason.",
+    "or standalone native fallback, or a site that charges before it constructs, with a one-line",
+    "reason.",
   ].join("\n")
 }
 export function unaccountedSharedConstruction(path: string, source: string): boolean {
