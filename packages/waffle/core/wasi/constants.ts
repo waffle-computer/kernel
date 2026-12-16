@@ -89,7 +89,7 @@ export const O_WRITE = 32
 export const O_CLOEXEC = 64
 
 /** A pseudoterminal slave, `/dev/pts/N`, at the generation its lookup or descriptor names. */
-export type PtsDeviceIdentity = Extract<TtyDeviceIdentity, { kind: typeof TtyDeviceKind.PTS }>
+type PtsDeviceIdentity = Extract<TtyDeviceIdentity, { kind: typeof TtyDeviceKind.PTS }>
 
 /** The process's terminal devices, which the terminal owner serves. */
 export interface TtyDevices {

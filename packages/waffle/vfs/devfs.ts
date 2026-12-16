@@ -230,23 +230,26 @@ function livePtsSlot(view: TtyTableView, slot: number): TtySlotSnapshot | undefi
   return info.openable && info.generation !== 0 ? info : undefined
 }
 
+/** Every slot with its decimal name, in the name byte order a directory cursor resumes from. */
+const PTS_SLOTS_BY_NAME = Array.from({ length: MAX_PTYS }, (_, slot) => ({
+  slot,
+  name: utf8Encoder.encode(String(slot)),
+})).toSorted((left, right) => compareBytes(left.name, right.name))
+
 /**
- * `ptmx` and every named slave, locked ones included, as Linux's devpts lists them. Entries are in
- * name byte order, which a directory cursor resumes from (`RetainedDirCursorTable`).
+ * Every named slave, locked ones included, then `ptmx`, as Linux's devpts lists them. Entries are in
+ * name byte order (`RetainedDirCursorTable` resumes by name), and `ptmx` sorts after every number.
  */
 function ptsDirectoryEntries(view: TtyTableView | undefined): DirectoryEntry[] {
-  const entries = [PTS_PTMX_DIR_ENTRY]
-  if (!view) return entries
-  for (let slot = 0; slot < MAX_PTYS; slot++) {
+  if (!view) return [PTS_PTMX_DIR_ENTRY]
+  const entries: DirectoryEntry[] = []
+  for (const { slot, name } of PTS_SLOTS_BY_NAME) {
     const info = livePtsSlot(view, slot)
     if (!info) continue
-    entries.push({
-      name: utf8Encoder.encode(String(slot)),
-      ino: encodePtsIno(slot, BigInt(info.generation)),
-      kind: NodeKinds.DEVICE,
-    })
+    entries.push({ name, ino: encodePtsIno(slot, BigInt(info.generation)), kind: NodeKinds.DEVICE })
   }
-  return entries.sort((left, right) => compareBytes(left.name, right.name))
+  entries.push(PTS_PTMX_DIR_ENTRY)
+  return entries
 }
 
 function parsePtsSlotName(name: Uint8Array): number | undefined {

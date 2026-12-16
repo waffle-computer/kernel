@@ -1,5 +1,4 @@
 import {
-  EACCES,
   EAGAIN,
   EBADF,
   EINTR,
@@ -48,8 +47,8 @@ import {
   WINSIZE_BYTES,
   type Termios,
   TtyRole,
-  TTY_GROUP_ID,
 } from "./table.js"
+import { checkSlaveAccess, nextSlaveMode, SLAVE_INITIAL_MODE } from "./slave-access.js"
 import { SignalClaim } from "../signals.js"
 import { callerSignalClaim, HOST_TTY_CALLER, HOST_TTY_IMAGE_KEY, type TtyCaller } from "./caller.js"
 import { TtyRoleWord } from "./endpoint.js"
@@ -183,36 +182,6 @@ export function encodeTtyDescriptorReply(info: TtyEndpointDescriptor): Uint8Arra
   view.setUint32(TTY_DESCRIPTOR_ENDPOINT_ID_OFFSET, info.endpointId >>> 0, true)
   view.setUint32(TTY_DESCRIPTOR_ROLE_OFFSET, endpointRoleWord(info), true)
   return out
-}
-
-/** The superuser, whom devpts permission checks never refuse. */
-const ROOT_UID = 0
-/** The mode bits `chmod` keeps: permissions plus set-user-id, set-group-id and sticky. */
-const SLAVE_MODE_MASK = 0o7777
-const S_ISGID = 0o2000
-/** A new slave's mode, as Linux distributions mount devpts with `mode=620`. */
-const SLAVE_INITIAL_MODE = 0o620
-
-function inTtyGroup(caller: TtyCaller): boolean {
-  return caller.gid === TTY_GROUP_ID || caller.groups?.includes(TTY_GROUP_ID) === true
-}
-
-function checkSlaveAccess(
-  caller: TtyCaller,
-  pair: { readonly uid: number; readonly mode: number },
-  flags: number,
-): void {
-  if (caller.uid === ROOT_UID) return
-  const rdonly = (flags & TtyOpenFlag.RDONLY) !== 0
-  const wronly = (flags & TtyOpenFlag.WRONLY) !== 0
-  const wantRead = !wronly || rdonly
-  const wantWrite = !rdonly || wronly
-  let shift = 0
-  if (caller.uid === pair.uid) shift = 6
-  else if (inTtyGroup(caller)) shift = 3
-  const granted = (pair.mode >>> shift) & 0o7
-  const requested = (wantRead ? 4 : 0) | (wantWrite ? 2 : 0)
-  if ((granted & requested) !== requested) throw fail(EACCES, "permission denied")
 }
 
 /**
@@ -475,12 +444,7 @@ export class TtyController {
     if (!pair || pair.generation !== expectedGeneration) {
       throw fail(ENOENT, "PTY slave generation is gone")
     }
-    if (caller.uid !== ROOT_UID && caller.uid !== pair.uid) {
-      throw fail(EPERM, "only the PTY slave's owner may change its mode")
-    }
-    let next = mode & SLAVE_MODE_MASK
-    if (caller.uid !== ROOT_UID && !inTtyGroup(caller)) next &= ~S_ISGID
-    pair.mode = next
+    pair.mode = nextSlaveMode(caller, pair, mode)
     this.publish(pair)
   }
 
