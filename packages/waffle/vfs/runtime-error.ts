@@ -1,13 +1,6 @@
-export type VfsErrorCode =
-  | "INVALID_VFS_SETTINGS"
-  | "STORAGE_UNAVAILABLE"
-  | "WORKSPACE_BUSY"
-  | "STORAGE_HANDOFF_TIMEOUT"
-  /** The volume's own bytes are damaged; a named root can be erased with `workspaces.eraseCorrupt`. */
-  | "CORRUPT_DISK"
-  | "UNSUPPORTED_FORMAT"
-  | "OWNER_LOST"
-  | "IO_ERROR"
+import { VfsErrorCode } from "./shared/error-code.js"
+
+export { VfsErrorCode }
 
 /** The `vfs` of errors raised by OPFS-backed storage. */
 export const OPFS_VFS = "waffle-vfs-opfs"
@@ -54,7 +47,7 @@ export class VfsError extends Error {
 export class StorageUnavailableError extends VfsError {
   override readonly name = "StorageUnavailableError"
   constructor(message: string, vfs = OPFS_VFS, options?: ErrorOptions) {
-    super("STORAGE_UNAVAILABLE", vfs, message, options)
+    super(VfsErrorCode.StorageUnavailable, vfs, message, options)
   }
 }
 
@@ -72,13 +65,14 @@ export function wireVfsError(error: VfsError): WireVfsError {
 }
 
 export function vfsErrorFromWire(wire: WireVfsError, message: string): VfsError {
-  if (wire.code === "STORAGE_UNAVAILABLE") return new StorageUnavailableError(message, wire.vfs)
+  if (wire.code === VfsErrorCode.StorageUnavailable)
+    return new StorageUnavailableError(message, wire.vfs)
   return new VfsError(wire.code, wire.vfs, message, wire.detail ? { detail: wire.detail } : {})
 }
 
 export class UnsupportedFormatError extends Error {
   override readonly name = "UnsupportedFormatError"
-  readonly code = "UNSUPPORTED_FORMAT" as const
+  readonly code = VfsErrorCode.UnsupportedFormat
 
   constructor(message = "Workspace uses an unsupported storage format") {
     super(message)

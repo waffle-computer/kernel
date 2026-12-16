@@ -2,6 +2,7 @@ import { bytesEqual } from "../bytes.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { BLOCK_SIZE } from "../types.js"
 import { crc32 } from "./crc32.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const SUPERBLOCK_MAGIC = new Uint8Array([0x57, 0x41, 0x46, 0x46, 0x4c, 0x45, 0x46, 0x53]) // "WAFFLEFS"
 export const FORMAT_MAJOR_V1 = 1
@@ -104,15 +105,21 @@ export interface SuperblockEnvelope {
   readonly lifecycle: LifecycleCode
 }
 
+/** Why a volume's bytes cannot be mounted: damaged, from a newer format, or deleting. */
+export type CorruptDiskCode =
+  | typeof VfsErrorCode.CorruptDisk
+  | typeof VfsErrorCode.UnsupportedFormat
+  | "DELETED_WORKSPACE"
+
 /**
  * Bytes or files a volume needs are structurally invalid or missing. `CORRUPT_DISK` is the verdict
  * `workspaces.eraseCorrupt` erases on, so it is raised only from what was read, never to wrap a
  * failed read: I/O, availability and handoff failures keep their own errors.
  */
 export class CorruptDiskError extends VfsErrnoError {
-  readonly code: "CORRUPT_DISK" | "UNSUPPORTED_FORMAT" | "DELETED_WORKSPACE"
+  readonly code: CorruptDiskCode
 
-  constructor(code: "CORRUPT_DISK" | "UNSUPPORTED_FORMAT" | "DELETED_WORKSPACE", message: string) {
+  constructor(code: CorruptDiskCode, message: string) {
     super(Errno.EIO, message)
     this.code = code
   }
@@ -131,9 +138,13 @@ export function packPbn(address: BlockAddress): bigint {
 
 /** Decode and validate a u64 PBN (rejects NULL_PBN and nonzero upper 21 bits). */
 export function unpackPbn(pbn: bigint): BlockAddress {
-  if (pbn === NULL_PBN) throw new CorruptDiskError("CORRUPT_DISK", "Cannot unpack NULL_PBN")
+  if (pbn === NULL_PBN)
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Cannot unpack NULL_PBN")
   if (pbn < 0n || pbn >> 43n !== 0n) {
-    throw new CorruptDiskError("CORRUPT_DISK", `PBN upper 21 bits nonzero: ${pbn.toString(16)}`)
+    throw new CorruptDiskError(
+      VfsErrorCode.CorruptDisk,
+      `PBN upper 21 bits nonzero: ${pbn.toString(16)}`,
+    )
   }
   return {
     extent: Number(pbn >> 11n),
@@ -280,7 +291,7 @@ export function selectSuperblock(
   const s1 = checkedSlot(slot1Bytes)
   const { activeSlot, chosen, fallback } = chooseNewerSlot(s0, s1, slot0Bytes, slot1Bytes)
   if (expectedUuid && !bytesEqual(chosen.uuid, expectedUuid)) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Superblock UUID does not match workspace")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Superblock UUID does not match workspace")
   }
   return {
     activeSlot,
@@ -296,7 +307,7 @@ function checkedSlot(bytes: Uint8Array): DecodedSuperblock | undefined {
   const slot = decodeSuperblockSlot(bytes)
   if (!slot) return undefined
   const defect = slotDefect(slot)
-  if (defect) throw new CorruptDiskError("CORRUPT_DISK", defect)
+  if (defect) throw new CorruptDiskError(VfsErrorCode.CorruptDisk, defect)
   return slot
 }
 
@@ -311,7 +322,10 @@ function chooseNewerSlot(
   readonly fallback: DecodedSuperblock | undefined
 } {
   if (!s0 && !s1) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Both superblock slots are invalid or torn")
+    throw new CorruptDiskError(
+      VfsErrorCode.CorruptDisk,
+      "Both superblock slots are invalid or torn",
+    )
   }
   if (s0 && !s1) return { activeSlot: 0, chosen: s0, fallback: undefined }
   if (!s0 && s1) return { activeSlot: 1, chosen: s1, fallback: undefined }
@@ -319,11 +333,14 @@ function chooseNewerSlot(
   const b = s1!
   // A slot naming another volume must not decide this volume's format, whichever is newer.
   if (!bytesEqual(a.uuid, b.uuid)) {
-    throw new CorruptDiskError("CORRUPT_DISK", "Superblock slots name different volumes")
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Superblock slots name different volumes")
   }
   if (a.commitSequence === b.commitSequence) {
     if (!bytesEqual(bytes0, bytes1)) {
-      throw new CorruptDiskError("CORRUPT_DISK", "Conflicting equal-sequence superblock slots")
+      throw new CorruptDiskError(
+        VfsErrorCode.CorruptDisk,
+        "Conflicting equal-sequence superblock slots",
+      )
     }
     return { activeSlot: 0, chosen: a, fallback: b }
   }

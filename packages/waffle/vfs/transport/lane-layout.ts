@@ -15,6 +15,7 @@ import {
   postCoalescedPortKick,
   type WaitAsyncResult,
 } from "../../proc/intrinsics/host.js"
+import type { VfsErrorCode } from "../shared/error-code.js"
 
 /**
  * Fixed 68 KiB (4 KiB control + 64 KiB payload) SAB lane layout (Spec Section 10.1).
@@ -768,7 +769,8 @@ export const ProbeStatus = objectFreeze({
 export const ERRNO_OWNER_LOST = -1
 
 export class VfsOwnerLostError extends Error {
-  readonly code = "OWNER_LOST" as const
+  // A literal, typed by the domain: the process graph carries no copy of `VfsErrorCode`.
+  readonly code: typeof VfsErrorCode.OwnerLost = "OWNER_LOST"
 
   constructor(message = "Filesystem owner was terminated or replaced") {
     super(message)

@@ -18,7 +18,15 @@ test("viewer messages decode with their fields, and anything else is ignored", (
     { kind: ViewMessageKind.Detach },
     { kind: ViewMessageKind.Detach, term: "t", gen: 1 },
   ]
-  for (const message of valid) expect(decodeViewerMessage(message)).toBe(message)
+  for (const message of valid) expect(decodeViewerMessage(message)).toEqual(message)
+  // A detach whose terminal fields came through as `undefined` detaches the whole view.
+  const whole = decodeViewerMessage({
+    kind: ViewMessageKind.Detach,
+    term: undefined,
+    gen: undefined,
+  })
+  expect(whole).toEqual({ kind: ViewMessageKind.Detach })
+  expect(whole && "term" in whole).toBe(false)
   const invalid: unknown[] = [
     null,
     "ready",

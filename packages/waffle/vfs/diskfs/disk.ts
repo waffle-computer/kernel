@@ -6,6 +6,7 @@ import {
   decodeSuperblockSlot,
   type BlockAddress,
 } from "./format.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 export interface ExtentWriteBatchItem {
   readonly address: BlockAddress
@@ -124,7 +125,7 @@ export class FaultingMemoryDisk implements ExtentDisk {
     const durable = this.durableExtents.get(address.extent)?.get(address.block)
     if (!durable) {
       throw new CorruptDiskError(
-        "CORRUPT_DISK",
+        VfsErrorCode.CorruptDisk,
         `Missing physical block e${address.extent}:${address.block}`,
       )
     }

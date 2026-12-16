@@ -280,16 +280,21 @@ test("a refused grant rejects the connection with EACCES", async () => {
 async function rawPortView(grants: ViewGrants) {
   const channel = new MessageChannel()
   const heard: LeaderMessage[] = []
+  const ended = { released: false }
   channel.port2.onmessage = (event: MessageEvent) => heard.push(decodeLeaderMessage(event.data)!)
   cleanup.push(() => channel.port2.close())
-  new PortViews().servePort(channel.port1, grants, Promise.resolve({}))
+  const release = () => {
+    ended.released = true
+  }
+  new PortViews().servePort(channel.port1, grants, Promise.resolve({ release }))
   channel.port2.postMessage({ kind: ViewMessageKind.Ready, rev: VIEW_REVISION, viewerId: "port" })
-  await until(() => heard.length >= 2, "the view is served")
+  const served = 1 + (grants.terminals?.length ?? 0)
+  await until(() => heard.length >= served, "the view is served")
   const revoked = async () => {
     await until(() => heard.at(-1)?.kind === ViewMessageKind.Revoked, "the view is revoked")
     return heard.at(-1)
   }
-  return { viewer: channel.port2, heard, revoked }
+  return { viewer: channel.port2, heard, revoked, ended }
 }
 
 test("a caught-up view gets a reset for one chunk larger than its window, then live output", async () => {
@@ -363,6 +368,54 @@ test("a view that names a copy of a terminal it was never sent is revoked", asyn
   })
   viewer.postMessage({ kind: ViewMessageKind.Credit, term: shared.id, gen: 9, bytes: 0 })
   expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
+})
+
+test("a view that names a terminal it was never sent, or a copy before the first, is revoked", async () => {
+  const { shared } = leaderTerminal()
+  for (const target of [
+    { term: "never-sent", gen: 9 },
+    { term: shared.id, gen: 0 },
+  ]) {
+    const { viewer, revoked } = await rawPortView({
+      terminals: [{ terminal: shared, writable: false }],
+    })
+    viewer.postMessage({ kind: ViewMessageKind.Credit, ...target, bytes: 0 })
+    expect(await revoked()).toMatchObject({ reason: ViewRevokeReason.Protocol })
+  }
+})
+
+test("a message in flight for a terminal that ended is dropped, and the view lives", async () => {
+  const kept = leaderTerminal()
+  const ending = leaderTerminal()
+  const { viewer, heard } = await rawPortView({
+    terminals: [
+      { terminal: kept.shared, writable: true },
+      { terminal: ending.shared, writable: false },
+    ],
+  })
+  ending.terminal.close()
+  await until(
+    () => heard.some((message) => message.kind === ViewMessageKind.TerminalRemoved),
+    "the view hears the terminal ended",
+  )
+  viewer.postMessage({ kind: ViewMessageKind.Credit, term: ending.shared.id, gen: 2, bytes: 0 })
+  viewer.postMessage({
+    kind: ViewMessageKind.Input,
+    term: kept.shared.id,
+    gen: 1,
+    bytes: enc.encode("x"),
+  })
+  await until(() => kept.terminal.typed === "x", "the view still types")
+  expect(heard.map((message) => message.kind)).not.toContain(ViewMessageKind.Revoked)
+})
+
+test("a view that detaches with its terminal fields left undefined ends", async () => {
+  const { shared } = leaderTerminal()
+  const { viewer, ended } = await rawPortView({
+    terminals: [{ terminal: shared, writable: false }],
+  })
+  viewer.postMessage({ kind: ViewMessageKind.Detach, term: undefined, gen: undefined })
+  await until(() => ended.released, "the view ends")
 })
 
 test("a port view that says ready in another revision is refused, and its grants are released", async () => {

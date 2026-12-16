@@ -1,5 +1,6 @@
 import { Errno, VfsErrnoError } from "../errno.js"
 import { StorageUnavailableError, UnretiredCatalogWorkerError, VfsError } from "../runtime-error.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 import { DriverKind, StorageBackend } from "../types.js"
 import { OpfsIoKind } from "./opfs-layout.js"
 import { opfsIoError } from "./opfs-io-errors.js"
@@ -351,7 +352,7 @@ function launch({ worker, opfsIo }: OpfsSource): Worker {
   if (opfsIo) return opfsIo()
   if (typeof worker === "function")
     throw new VfsError(
-      "INVALID_VFS_SETTINGS",
+      VfsErrorCode.InvalidVfsSettings,
       StorageBackend.OPFS,
       "An OPFS runtime with a workers.fs factory requires a workers.opfsIo factory",
     )
