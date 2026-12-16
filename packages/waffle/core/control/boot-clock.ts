@@ -14,6 +14,8 @@ const perfNow = performance.now.bind(performance)
 const timeOrigin = performance.timeOrigin
 const NS_PER_MS = 1_000_000n
 const NS_PER_MS_NUMBER = 1e6
+/** Up to here, a millisecond reading times 1e6 is still an exact integer number of nanoseconds. */
+const MAX_EXACT_MS = Number.MAX_SAFE_INTEGER / NS_PER_MS_NUMBER
 const floor = Math.floor
 const round = Math.round
 
@@ -23,6 +25,15 @@ function nanoseconds(ms: number): bigint {
   return (
     BigIntConstructor(whole) * NS_PER_MS + BigIntConstructor(round((ms - whole) * NS_PER_MS_NUMBER))
   )
+}
+
+/**
+ * A `performance.now()` reading as integer nanoseconds: one BigInt for the first 104 days of a
+ * realm's life, the exact split after that. Every clock read takes this path.
+ */
+function sinceOriginNs(ms: number): bigint {
+  if (ms < MAX_EXACT_MS) return BigIntConstructor(round(ms * NS_PER_MS_NUMBER))
+  return nanoseconds(ms)
 }
 
 const originNs = nanoseconds(timeOrigin)
@@ -36,7 +47,7 @@ let lastNs = 0n
  * and the page's boot epoch when it creates a runtime.
  */
 export function unixNowNs(): bigint {
-  return nanoseconds(timeOrigin + perfNow())
+  return originNs + sinceOriginNs(perfNow())
 }
 
 /** Count this realm's clock from the runtime's boot epoch. A new epoch is a new boot. */
@@ -60,7 +71,7 @@ export function bootEpochNs(): bigint {
  * this realm's previous reading.
  */
 export function sinceBootNs(): bigint {
-  const now = offsetNs + nanoseconds(perfNow())
+  const now = offsetNs + sinceOriginNs(perfNow())
   if (now > lastNs) lastNs = now
   return lastNs
 }
