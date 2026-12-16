@@ -17,7 +17,14 @@ Letting go cannot cost the page its processes, which live in kernel memory. It a
 correctness when the page comes back: another tab may have written the workspace in between, and
 the returning owner's open files can pin revisions whose blocks are free under the latest root.
 
+Several tabs of one app can open the same workspace, and only one runtime can own it. A tab that
+opens it with `onBusy: "wait"` waits without knowing whether the owner is starting, running or
+frozen, and two visible tabs that start together race for the lock with no rule for which one
+yields.
+
 ## Decision
+
+### Parking
 
 A hidden page parks its workspaces when its policy says so (`workspaceOwnership.park`): `"auto"`
 parks on engines that freeze hidden pages, detected by feature (`-webkit-touch-callout`, then
@@ -53,6 +60,43 @@ runs each change through every persistent filesystem in arrival order, and the k
 park or reattach at a time, so a quick hidden-visible pair cancels a park that has not detached.
 The controller loads only for a persistent root, and the park code only on the first park.
 
+### Presence
+
+`joinWorkspace(id, { start })` from `@waffle-os/runtime/workspaces` makes a page one member of the
+workspace's presence. The leader is the page whose runtime holds the workspace lock. There is no
+separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<id>` with two
+messages, `probe` and `here`, and each message carries the protocol revision.
+
+- A joining page posts `probe` and listens for 250 ms. A visible page that hears no `here` calls
+  `start`, which creates its runtime with `onBusy: "wait"` and the `signal` presence passes. A
+  hidden page waits until it is shown, so a background tab never takes the workspace.
+- A page leads from the moment its runtime holds the workspace lock (`LockAcquired`). It then
+  takes the leader liveness lock `waffle-leader-<id>` exclusively and announces `here`: at once,
+  again when the runtime is ready, and in answer to every `probe`. Only a page whose runtime holds
+  storage announces.
+- A starting page that hears `here` before its runtime holds storage aborts the start and follows.
+  Two visible pages that join a cold workspace together race once for the lock, the loser pays one
+  aborted start, and nothing is queued that could hand leadership back and forth.
+- A follower requests the liveness lock in shared mode. The grant means the leader page closed,
+  crashed or was suspended. The follower releases it at once and joins again, and the first
+  visible page that finds no leader starts and boots from disk. The old leader's processes are
+  gone. Its durable writes are not.
+- A start that waits 5 seconds on held storage without hearing `here` reports
+  `wait: "suspended-leader"`, since a frozen page keeps the lock its Worker holds. The page keeps
+  waiting and leads once the storage frees.
+- WebKit drops a suspended page's own Web Locks but keeps its Workers' locks. A leader whose
+  liveness lock is dropped while its runtime still holds storage takes the lock back and
+  announces again, so pages that started meanwhile yield. Its lease does not end.
+- Presence hears storage changes from the page lifecycle controller after the filesystem has made
+  them. A parked leader releases its liveness lock after its storage, so a visible follower can
+  take over, and a leader that resumes in place takes the lock back. A runtime that loses its
+  workspaces as `superseded` or `storage-lost` is disposed and the page joins again: it follows
+  whoever replaced it, or boots from disk. A `fault`, a failed start and `leave()` end presence.
+- A page that hears `here` from another revision follows with `wait: "other-version"` and does not
+  start while that leader lives. Revisions are not negotiated.
+
+Presence loads only in apps that import `joinWorkspace`.
+
 ## Alternatives considered
 
 - **Release in `pagehide`.** Safari does not finish asynchronous work there, and a synchronous spin
@@ -68,6 +112,16 @@ The controller loads only for a persistent root, and the park code only on the f
   writers would corrupt the volume.
 - **Refuse I/O while parked**, as SQLite's `opfs-sahpool` `pauseVfs` does. Processes kept in
   memory would see spurious errors for work that only has to wait.
+- **An election lock held for the page's life**, as PGlite's multi-tab worker and
+  `broadcast-channel`'s `LeaderElectionWebLock` do. The elected tab is not the tab that holds
+  storage: a tab elected while a frozen owner's Worker still holds the workspace would claim to
+  lead with no runtime, and WebKit dropping a suspended page's locks would move leadership while
+  the old runtime still owns the workspace.
+- **Queue every start on the workspace lock.** A page waiting in line leads as soon as the page
+  before it goes, even when a visible tab has already taken over, so leadership could bounce
+  between tabs. Followers here wait on the liveness lock and join again instead.
+- **A channel per protocol revision.** Pages on different revisions would not hear each other, and
+  a newer page would start and wait behind the older leader without saying why.
 
 ## Consequences
 
@@ -77,3 +131,7 @@ The controller loads only for a persistent root, and the park code only on the f
 - Parking commits on every hide, so a workspace whose commit does not finish within the budget
   stays held, and other tabs keep waiting for that owner.
 - `meta` gains a 16-byte record after its superblocks; older volumes gain it on their first change.
+- With presence, a second tab follows the first instead of failing `WORKSPACE_BUSY`, and boots the
+  workspace from disk when the first closes. The first tab's running processes do not move.
+- A desktop leader that the browser freezes keeps the workspace until it thaws or closes, and
+  other tabs report `suspended-leader` meanwhile.

@@ -229,6 +229,65 @@ Disposing a parked runtime completes without taking its storage back. Waiting re
 `ECANCELED`, and the workspace keeps what the park committed. Writes the kernel applied in memory
 while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
 
+## Workspace presence
+
+Tabs that open the same workspace can share it through presence instead of failing
+`WORKSPACE_BUSY` or waiting in line. One page leads: its runtime owns the workspace. The others
+follow and start nothing until the leader goes. Join with the function that starts this page's
+runtime:
+
+```ts
+import { createRuntime } from "@waffle-os/runtime";
+import { joinWorkspace } from "@waffle-os/runtime/workspaces";
+
+const presence = joinWorkspace("notes", {
+  async start({ signal, onStartupStage }) {
+    const runtime = createRuntime({
+      filesystem: { storage: "opfs", name: "notes" },
+      workspaceOwnership: { onBusy: "wait", signal },
+      onStartupStage,
+    });
+    try {
+      await runtime.filesystem.ready();
+    } catch (error) {
+      await runtime.dispose();
+      throw error;
+    }
+    return runtime;
+  },
+});
+presence.onChange = (state) => render(state);
+```
+
+Pass `signal` and `onStartupStage` through: presence aborts a start another page made moot, and
+learns from the startup stages when the runtime holds the workspace. A start that fails disposes
+what it created before it rejects. Every page passes the same workspace name to `joinWorkspace`.
+
+`presence.state.role` is one of:
+
+| `role`       | Meaning                                                                                                                                                    |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"joining"`  | Asking for 250 ms whether another page leads.                                                                                                              |
+| `"starting"` | Nobody answered and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence. |
+| `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
+| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves.                                         |
+| `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                              |
+| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault`, or the app disposed it. `state.error` holds a failure.                                           |
+
+A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
+the first visible follower starts its own runtime, which boots from what is stored. The leader's
+running processes are gone. A leader that parks lets a visible follower take over the same way,
+and if nobody did, it resumes in place when shown. A leader whose runtime is `superseded` or loses
+its storage disposes that runtime and joins again, following whoever replaced it.
+
+A page that a desktop browser froze, or that WebKit suspended, keeps the workspace lock its Worker
+holds without answering anyone. A page that starts meanwhile reports `wait: "suspended-leader"`
+and keeps waiting. If the frozen page comes back, it announces itself and the waiting page follows
+it. If it closes, the waiting page leads.
+
+`await presence.leave()` disposes this page's runtime, if it started one, and then lets a follower
+take over.
+
 ## Open elsewhere
 
 `list({ liveness: true })` and `inspect(id, { liveness: true })` add `openElsewhere` to each entry:
