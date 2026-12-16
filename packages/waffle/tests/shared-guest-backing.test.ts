@@ -161,10 +161,11 @@ test("L1 native initial 17 grows to 512 under one 32 MiB charge and initial-firs
   expect(runtime.snapshot().sharedGuests[0]?.aliases.transferred).toBe(2)
   backing.seal()
   await first.stop(firstWorker.lifecycle)
-  expect(runtime.snapshot().reservedBytes).toBe(heapBytes + workerBytes)
   await second.stop(secondWorker.lifecycle)
-  expect(runtime.snapshot().reservedBytes).toBe(heapBytes)
+  expect(runtime.snapshot().reservedBytes).toBe(heapBytes + workerBytes)
+  // The images fence proves every image stopped, which settles the quota.
   await imagesFence(backing)
+  expect(runtime.snapshot().reservedBytes).toBe(heapBytes)
   expect(backing.retire()).toEqual({ kind: "awaiting-collection" })
   expect(runtime.snapshot().awaitingReleaseBytes).toBe(heapBytes)
   expect(runtime.snapshot().debtBytes).toBe(0)
@@ -204,9 +205,10 @@ test("L3 uncertain transfer cannot abort, repeated failure retains only one heap
   initial.failed(new Error("duplicate transfer failure"))
   backing.fail(new Error("duplicate aggregate failure"))
   expect(backing.retire().kind).toBe("debt")
-  expect(runtime.snapshot().debtBytes).toBe(heapBytes)
+  // The bootstrap that may have escaped also carried the process's control quota state word.
+  expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
   await initial.stop(worker.lifecycle)
-  expect(runtime.snapshot().debtBytes).toBe(heapBytes)
+  expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
   expect(
     runtime.snapshot().holders.filter((holder) => holder.scope === "shared-guest"),
   ).toHaveLength(1)
@@ -428,7 +430,7 @@ test("a failed image and unfinished runtime disposal never become release", asyn
   runtime.dispose()
   const fresh = ledger.openRuntime(platform)
   runtimes.add(fresh)
-  expect(fresh.snapshot().debtBytes).toBe(heapBytes)
+  expect(fresh.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
   const next = fresh.sharedGuests.create({ owner, ...shape })
   expect(next.id).not.toBe(backing.id)
   expect(() => fresh.admit(plan(initial))).toThrow("scope mismatch")
@@ -436,7 +438,7 @@ test("a failed image and unfinished runtime disposal never become release", asyn
   expect(fresh.snapshot().sharedGuests.find((entry) => entry.id === next.id)?.phase).toBe("live")
   fresh.dispose()
   expect(fresh.snapshot().sharedGuests.every((entry) => entry.phase === "debt")).toBe(true)
-  expect(fresh.snapshot().debtBytes).toBe(2 * heapBytes)
+  expect(fresh.snapshot().debtBytes).toBe(2 * heapBytes + CONTROL_GRANT_BYTES)
 })
 
 test("successful stop is cached before reentrant hooks and no-entry Workers can roll back", async () => {

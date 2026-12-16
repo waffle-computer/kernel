@@ -116,7 +116,7 @@ test("a joining thread's admission check needs no quota headroom", () => {
   expect(() => runtime.admit(plan(thread))).not.toThrow()
 })
 
-test("the quota settles once every image stopped, and exit leaves only consumed debt", async () => {
+test("the images fence settles the quota, and exit leaves only consumed debt", async () => {
   const { runtime, backing } = open(bounded(heapBytes + quotaBytes))
   const baseline = runtime.snapshot().reservedBytes
   const { main, threads } = launchProcess(runtime, backing)
@@ -126,12 +126,12 @@ test("the quota settles once every image stopped, and exit leaves only consumed 
   expect(runtime.snapshot().reservedBytes).toBe(charged)
   backing.seal()
   await main.alias.stop(stopped)
-  // The other threads still map the quota's state word and may still draw on it.
+  for (const thread of threads.slice(THREADS / 2)) await thread.alias.stop(stopped)
+  // Every image stopped, but only the fence proves it.
   expect(quotaHolders(runtime)).toHaveLength(1)
   expect(runtime.snapshot().reservedBytes).toBe(charged)
-  for (const thread of threads.slice(THREADS / 2)) await thread.alias.stop(stopped)
-  expect(quotaHolders(runtime)).toHaveLength(0)
   await backing.fence({ kind: "images", revoked: Promise.resolve() })
+  expect(quotaHolders(runtime)).toHaveLength(0)
   expect(backing.retire().kind).toBe("awaiting-collection")
   expect(runtime.snapshot()).toMatchObject({
     reservedBytes: baseline + 96,
@@ -140,7 +140,7 @@ test("the quota settles once every image stopped, and exit leaves only consumed 
   })
 })
 
-test("an unproven image stop keeps the one quota as debt", async () => {
+test("an unproven thread stop keeps the one quota as debt", async () => {
   const { runtime, backing } = open(bounded(heapBytes + quotaBytes))
   const { main, threads } = launchProcess(runtime, backing)
   const failing = threads[0]!
@@ -157,15 +157,31 @@ test("an unproven image stop keeps the one quota as debt", async () => {
   expect(runtime.snapshot().debtBytes).toBe(heapBytes + CONTROL_GRANT_BYTES)
 })
 
-test("an image aborted before launch leaves the process quota to the others", () => {
+test("a thread launch aborted mid-admission leaves the process quota charged", () => {
   const { runtime, backing } = open(bounded(heapBytes + quotaBytes))
   const main = launch(runtime, backing, MAIN_TID)
+  const charged = runtime.snapshot().reservedBytes
   const alias = backing.alias(1)
   const ticket = runtime.admit(plan(alias))
   ticket.abort()
   alias.abortBeforeTransfer()
   expect(quotaHolders(runtime)).toHaveLength(1)
+  expect(runtime.snapshot().reservedBytes).toBe(charged)
   expect(() => main.allocate(64)).not.toThrow()
+  expect(() => launch(runtime, backing, 2)).not.toThrow()
+})
+
+test("a main launch rolled back before any Worker returns the quota at its no-agent fence", async () => {
+  const { runtime, backing } = open(bounded(heapBytes + quotaBytes))
+  const alias = backing.alias(MAIN_TID)
+  const ticket = runtime.admit(plan(alias))
+  ticket.abort()
+  expect(quotaHolders(runtime)).toHaveLength(1)
+  alias.abortBeforeTransfer()
+  await backing.fence({ kind: "no-agent" })
+  expect(quotaHolders(runtime)).toHaveLength(0)
+  expect(backing.retire().kind).toBe("awaiting-collection")
+  expect(runtime.snapshot()).toMatchObject({ reservedBytes: heapBytes, debtBytes: 0 })
 })
 
 test("the default policy keeps unbounded per-image controls with no quota", () => {
