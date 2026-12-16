@@ -9,7 +9,7 @@ import { Errno, VfsErrnoError } from "../errno.js"
 import type { SharedTerminal } from "../public/types.js"
 
 /** A shared terminal's default scrollback, which is also each view's output window. */
-export const DEFAULT_SCROLLBACK_BYTES = 64 * 1024
+const DEFAULT_SCROLLBACK_BYTES = 64 * 1024
 /** The largest scrollback a shared terminal keeps. */
 const MAX_SCROLLBACK_BYTES = 16 * 1024 * 1024
 /** Where a snapshot starts, once the scrollback has dropped bytes: just after a line feed. */

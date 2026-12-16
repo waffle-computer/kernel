@@ -2,8 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { Errno } from "../vfs/errno.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
-import { ObservedView } from "../vfs/ownership/observed-view.js"
-import { connectPortView, ViewClient } from "../vfs/ownership/view-client.js"
+import { connectPortView } from "../vfs/ownership/view-client.js"
 import {
   decodeLeaderMessage,
   MIRROR_INPUT_BYTES,
@@ -11,8 +10,6 @@ import {
   VIEW_REVISION,
   ViewMessageKind,
   type LeaderMessage,
-  type ViewerMessage,
-  type ViewLink,
 } from "../vfs/ownership/view-protocol.js"
 import { ViewRevokeReason } from "../vfs/ownership/view-revoke.js"
 import { PortViews, ViewRegistry, type ViewGrants } from "../vfs/ownership/view-registry.js"
@@ -22,6 +19,7 @@ import {
   leaderTerminal as sharedTerminal,
   only,
   portView as servedPortView,
+  registryView,
   settle,
   type Cleanup,
 } from "./fixtures/mirror-views.js"
@@ -73,28 +71,10 @@ test("the live terminal list adds and removes terminals as grants and terminals 
   const first = leaderTerminal()
   const second = leaderTerminal()
   const registry = new ViewRegistry()
-  const channel = new MessageChannel()
   const lists: string[][] = []
-  const view = new ObservedView(() => client.disconnect())
-  view.onTerminalsChange = (terminals) => lists.push(terminals.map((terminal) => terminal.id))
-  const viewerLink: ViewLink<ViewerMessage> = {
-    post: (message) => channel.port2.postMessage(message),
-    close: () => channel.port2.close(),
-  }
-  const client: ViewClient = new ViewClient(viewerLink, {
-    terminals: (terminals) => view.terminalsChanged(terminals),
-    state: (state) => view.stateChanged(state),
-    ended: () => {},
-  })
-  channel.port2.onmessage = (event: MessageEvent) => client.receive(event.data)
-  const leaderLink: ViewLink<LeaderMessage> = {
-    post: (message, transfer = []) => channel.port1.postMessage(message, transfer),
-    close: () => channel.port1.close(),
-  }
   let grants: ViewGrants = { terminals: [{ terminal: first.shared, writable: true }] }
-  const receive = registry.attach("viewer", leaderLink, () => grants)
-  channel.port1.onmessage = (event: MessageEvent) => receive(event.data)
-  cleanup.push(() => view.disconnect())
+  const { view, client } = registryView(cleanup, registry, () => grants)
+  view.onTerminalsChange = (terminals) => lists.push(terminals.map((terminal) => terminal.id))
   await client.init
   expect(lists.at(-1)).toEqual([first.shared.id])
 

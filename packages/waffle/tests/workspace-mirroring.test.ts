@@ -298,7 +298,11 @@ test("a page hears it follows with its view already in place", async () => {
 function droppableViewerLocks() {
   const drops: (() => void)[] = []
   const wrap = (locks: Pick<LockManager, "request">): Pick<LockManager, "request"> => ({
-    request: ((name: string, options: LockOptions, callback: LockGrantedCallback) => {
+    request: ((
+      name: string,
+      options: LockOptions,
+      callback: (lock: Lock | null) => Promise<unknown>,
+    ) => {
       if (!name.startsWith("waffle-viewer-")) return locks.request(name, options, callback)
       return locks.request(name, options, (lock) => {
         const dropped = Promise.withResolvers<never>()
